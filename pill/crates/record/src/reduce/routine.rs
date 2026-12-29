@@ -832,6 +832,12 @@ fn target_named_for(ctx: &Ctx, sight: &Sight, target: &ExecTarget) -> R<String> 
     })
 }
 
+/// [`target_named_for`] whoever sends this command, for the words of an ask
+/// that names a target in any field (`plain`).
+pub(crate) fn target_words(ctx: &Ctx, target: &ExecTarget) -> R<String> {
+    target_named_for(ctx, &Sight::of(ctx, &ctx.actor)?, target)
+}
+
 /// An outcome's title as the asker may read it ([`named_for`]).
 fn outcome_named_for(ctx: &Ctx, sight: &Sight, outcome: &OutcomeId) -> R<String> {
     named_for(ctx, sight, outcome.as_str(), "an outcome", |viewer, row: &Outcome| viewer.sees_outcome(ctx, row), |o| o.title)
@@ -1959,14 +1965,7 @@ pub(crate) fn proposal_part(ctx: &mut Ctx, a: &RoutineCreate, except: Option<&As
         blocks: if programs.is_some() {
             programs_blocks(ctx, &sight, None, &Shape::made(a))?
         } else {
-            // Where its threads run is said as `routine_fields` says it:
-            // `plain` reads a target as text, a machine's id and all.
-            let mut unplaced = a.clone();
-            let target = unplaced.settings.target.take();
-            let mut fields = super::plain::fields(ctx, &Command::RoutineCreate(unplaced))?.unwrap_or_default();
-            if let Some(target) = &target {
-                fields.push(("Its threads run".to_owned(), target_named_for(ctx, &sight, target)?));
-            }
+            let fields = super::plain::fields(ctx, &Command::RoutineCreate(a.clone()))?.unwrap_or_default();
             let prompt = match &a.does {
                 RoutineDoes::Turn { text, .. } => Some(text.as_str()),
                 _ => None,

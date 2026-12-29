@@ -1166,7 +1166,57 @@ fn an_ask_about_a_routine_names_the_machine_its_threads_run_on_and_never_its_id(
     let mut notes = create(in_project(&ops), "Notes", hourly(), turn("Write the notes."), None);
     notes.settings = on(ExecTarget::Vm { node: studio });
     let (_, _, blocks) = said(&raised(&w.ok(World::agent(&hive), Command::RoutinePropose(notes))));
-    assert!(blocks.contains("Its threads run") && blocks.contains("in the Isolated VM on Studio"), "{blocks}");
+    assert!(blocks.contains("target in the Isolated VM on Studio"), "{blocks}");
+}
+
+/// A thread's own `routine.create` or `routine.update` that touches no
+/// program is asked in plain words: where its threads run is said there by
+/// the machine's name, never by its id. A machine kept for a sealed
+/// compartment, or not there at all, is only "a node": the thread that
+/// raised the ask reads it, and may send any id it likes.
+#[test]
+fn an_ask_to_make_or_change_a_routine_with_no_program_names_its_machine_and_never_its_id() {
+    let mut w = World::new();
+    let ops = w.project("Ops");
+    let hive = w.hive(&ops);
+    let vault = w.project("Vault");
+    let sealed: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Client A".into(), sealed: true })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(sealed) }));
+    let (studio, cellar) = (pair(&mut w, "Studio", "a1"), pair(&mut w, "Vault cellar", "b2"));
+    let kept = Reach { projects: ProjectReach::Only { projects: vec![vault] }, threads: ThreadReach::None, ..Reach::default() };
+    for (node, reach) in [(&studio, Reach::everywhere()), (&cellar, kept)] {
+        let place = w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(node)).expect("a paired machine has a place").id;
+        w.ok(w.member(), Command::ReachSet(ReachSet { target: ReachTarget::Place { place }, reach: Some(reach), force: true, inherit: false }));
+    }
+    let gone = NodeId::parse("nod_01M9TXHAKJR5DPYQXQCJC9REB1").unwrap();
+    let id: RoutineId = made(&w.ok(w.member(), Command::RoutineCreate(create(in_project(&ops), "Notes", hourly(), turn("Write the notes."), None))));
+    // Not on his word, so each is asked.
+    on_the_hubs_turn(&mut w, &hive);
+
+    for (n, (target, want)) in [
+        (ExecTarget::Node { node: studio.clone() }, "target on Studio"),
+        (ExecTarget::Vm { node: studio }, "target in the Isolated VM on Studio"),
+        (ExecTarget::Node { node: cellar.clone() }, "target on a node"),
+        (ExecTarget::Vm { node: cellar }, "target in the Isolated VM on a node"),
+        (ExecTarget::Node { node: gone }, "target on a node"),
+        (ExecTarget::SandboxAuto, "target in a sandbox, at each provider that runs threads in turn"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let settings = RoutineSettings { target: Some(target), ..RoutineSettings::default() };
+        let mut fresh = create(in_project(&ops), &format!("Digest {n}"), hourly(), turn("Write the digest."), None);
+        fresh.settings = settings.clone();
+        for command in [Command::RoutineUpdate(RoutineUpdate { settings: Some(settings), ..update(&id) }), Command::RoutineCreate(fresh)] {
+            let ask = raised(&w.ok(World::agent(&hive), command));
+            let PartSpec::Change { before, after, .. } = &ask.parts[0].spec else { panic!("a change: {ask:?}") };
+            let blocks = serde_json::to_string(&ask.parts[0].blocks).unwrap();
+            assert!(after.contains(want) && blocks.contains(want), "{want}: {after}\n{blocks}");
+            for words in [&ask.title, before, after, &blocks] {
+                assert!(!words.contains(NodeId::PREFIX) && !words.contains("Vault cellar"), "{words}");
+            }
+        }
+    }
 }
 
 #[test]

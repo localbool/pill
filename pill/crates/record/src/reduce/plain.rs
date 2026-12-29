@@ -798,6 +798,11 @@ fn say(value: &Value, named: &dyn Fn(&str) -> Name, depth: usize, key: &str) -> 
         Value::Number(n) => n.to_string(),
         Value::String(text) => {
             let text = text.trim();
+            // Where threads run (`vm:<node>`): in words, never by the
+            // machine's or the provider's id.
+            if key == "target" && text.parse::<ExecTarget>().is_ok() {
+                return named(text).known().unwrap_or_else(|| "one not found".to_owned());
+            }
             if looks_like_id(text) {
                 return match named(text) {
                     Name::Is(name) => name,
@@ -934,8 +939,14 @@ pub(super) fn sandbox_provider_name(ctx: &Ctx, id: &str, sight: Option<&Sight>) 
 /// A row's name, by its id: what a member would know it by. A row the
 /// thread asking may not see (one kept for a sealed compartment it is
 /// outside) reads as one not found, as one that is not there does, so its
-/// own ask never tells a thread what such a row is called.
+/// own ask never tells a thread what such a row is called. A target
+/// (`vm:<node>`, an [`ExecTarget`]) is said as a routine's ask says where
+/// its threads run (`routine::target_words`): its machine named only to a
+/// thread that sees the machine.
 fn name_of(ctx: &Ctx, id: &str, sight: Option<&Sight>) -> Name {
+    if let Ok(target) = id.parse::<ExecTarget>() {
+        return super::routine::target_words(ctx, &target).map_or(Name::NotFound, Name::Is);
+    }
     match name_seen(ctx, id, sight) {
         Ok(name) => name,
         Err(_) => Name::NotFound,
@@ -3251,6 +3262,32 @@ mod tests {
 
     fn nobody(_: &str) -> Name {
         Name::NotFound
+    }
+
+    /// Where threads run is said in words in any field that holds it, and
+    /// never by an id, whether or not it is named. Text in any other field
+    /// that only reads like one is said as it was written.
+    #[test]
+    fn a_target_is_said_in_words_and_never_by_an_id() {
+        let targets = [
+            "node:nod_01JD0000000000000000000000",
+            "vm:nod_01JD0000000000000000000000",
+            "sandbox:sbx_01JD0000000000000000000000",
+            "sandbox:sbx_01JD0000000000000000000000,sbx_01JD0000000000000000000001",
+            "sandbox:auto",
+        ];
+        for target in targets {
+            let named = |id: &str| if id == target { Name::Is("on Studio".to_owned()) } else { Name::NotFound };
+            let settings = serde_json::json!({ "settings": { "target": target, "first_run": true } });
+            let (_, after) = words_with("routine.update", &settings, &named);
+            assert!(after.contains("target on Studio") && !after.contains(target), "{after}");
+            let (_, after) = words_with("routine.update", &settings, &nobody);
+            assert!(after.contains("target one not found") && !after.contains("_01JD"), "{after}");
+            let (_, after) = words_with("routine.update", &serde_json::json!({ "note": target }), &named);
+            assert_eq!(after, format!("Note: {target}"));
+        }
+        let (_, after) = words_with("routine.update", &serde_json::json!({ "target": "the spring list" }), &nobody);
+        assert_eq!(after, "Target: the spring list");
     }
 
     /// Auto-settle is said as Off or after how long, never in milliseconds.
