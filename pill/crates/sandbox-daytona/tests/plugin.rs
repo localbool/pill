@@ -150,6 +150,7 @@ fn handle(world: &Shared, req: &Seen) -> Reply {
             s["state"] = json!(next);
             Reply::json(200, s.clone())
         }
+        ("POST", ["sandbox", id, "last-activity"]) if w.sandboxes.contains_key(*id) => Reply::raw(201, ""),
         ("GET", ["sandbox", id, "toolbox-proxy-url"]) => {
             if !w.sandboxes.contains_key(*id) {
                 return Reply::json(404, json!({ "statusCode": 404, "message": "Sandbox not found", "error": "Not Found" }));
@@ -379,7 +380,7 @@ fn describe_answers_v1_2_without_a_key_or_the_network() {
     assert!(out.json["resources"].get("gpus").is_none(), "CPU-only");
     let fields: Vec<&String> = out.json["fields"].as_object().unwrap().keys().collect();
     assert_eq!(fields, ["active_count", "age", "image", "live_sandboxes", "owning_thread", "resources", "stop_action", "warm_bases"]);
-    assert_eq!(out.json["capabilities"], json!({ "endpoint": true, "resume": true }));
+    assert_eq!(out.json["capabilities"], json!({ "endpoint": true, "resume": true, "renew": true }));
 }
 
 #[test]
@@ -455,8 +456,10 @@ fn a_full_lifecycle_through_the_toolbox() {
     assert_eq!(plugin.run(&["status", "--", &id]).json["state"], "stopped");
     assert_eq!(plugin.run(&["resume", "--", &id]).json, json!({ "id": id, "state": "running" }));
     assert_eq!(seen(&mock, "POST", "/start").len(), 1);
-    assert_eq!(plugin.run(&["resume", "--", &id]).json["state"], "running");
+    let again = plugin.run(&["resume", "--", &id]);
+    assert_eq!((again.json["state"].as_str(), again.stderr.as_str()), (Some("running"), ""));
     assert_eq!(seen(&mock, "POST", "/start").len(), 1, "running is running");
+    assert_eq!(seen(&mock, "POST", &format!("/sandbox/{id}/last-activity")).len(), 1, "its idle timer started again, once found running and not once woken");
     assert_eq!(plugin.run(&["kill", "--", &id]).json["state"], "stopped");
     assert_eq!(seen(&mock, "POST", "/stop").last().unwrap().query(), "force=true");
     assert_eq!(plugin.run(&["destroy", "--", &id]).json, json!({ "id": id, "state": "destroyed" }));
@@ -1191,6 +1194,13 @@ fn a_v2_linux_sandbox_through_its_life() {
     assert_eq!(plugin.run(&["stop", "--", &id]).json["state"], "stopped", "stopped already: stopped");
     assert_eq!(plugin.run(&["resume", "--", &id]).json["state"], "running");
     assert_eq!(seen(&home, "POST", "/start").len(), 1);
+    assert!(seen(&home, "POST", "/reset-idle-timer").is_empty(), "woken: its idle timer starts by itself");
+    // Running: its idle timer started again; refused (the stand-in knows no
+    // such path), it is running all the same, and warned of.
+    let again = plugin.run(&["resume", "--", &id]);
+    assert_eq!(again.json, json!({ "id": id, "state": "running" }));
+    assert!(again.stderr.starts_with("warning: the sandbox's idle timer was not started again: daytona.io answered 404"), "{}", again.stderr);
+    assert_eq!(seen(&home, "POST", &format!("/sandboxes/{id}/reset-idle-timer")).len(), 1);
     assert_eq!(plugin.run(&["destroy", "--", &id]).json["state"], "destroyed");
     assert_eq!(plugin.run(&["status", "--", &id]).error_code(), Some("not_found"));
     assert_eq!(plugin.run(&["destroy", "--", &id]).json["state"], "destroyed", "gone already: destroyed");

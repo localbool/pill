@@ -168,8 +168,9 @@ struct Said {
 /// What is known of the shells on a node ([`Terminals::open_shell`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shells {
-    /// It says one is open.
-    Open,
+    /// It says one is open. `busy`: one of them runs a program other than
+    /// its shell in its foreground ([`TerminalSessionInfo::busy`]).
+    Open { busy: bool },
     /// It says none is, or is of a build with no terminals.
     None,
     /// Connected, it did not answer.
@@ -275,6 +276,9 @@ struct State {
     waiting: HashMap<u64, Asked>,
     viewers: HashMap<Key, HashMap<u64, Viewer>>,
     by_line: HashMap<u64, HashSet<Key>>,
+    /// The connected nodes a terminal of which was watched since that was
+    /// last asked ([`Terminals::take_watched`]).
+    watched: HashSet<NodeId>,
     /// Counts the subscribes and unsubscribes as they arrive.
     generation: u64,
     /// Each subscribe's terminal and place in order as it arrived, by line
@@ -372,6 +376,7 @@ impl Terminals {
             if state.nodes.remove(node).is_none() {
                 return;
             }
+            state.watched.remove(node);
             // Dropped: each ask waiting on it hears it went away.
             state.waiting.retain(|_, asked| &asked.node != node);
             Self::lines_of_node(&mut state, node)
@@ -433,7 +438,7 @@ impl Terminals {
         let asked = tokio::time::Instant::now();
         let answer = self.ask(node, Expect::List, |req| HubTerminalFrame::List { req }, Duration::from_millis(TERMINAL_LIST_WAIT_MS)).await;
         let shells = match answer {
-            Ok(Answer { reply: TerminalReply::Sessions { sessions }, .. }) if sessions.iter().any(|session| !session.exited) => Shells::Open,
+            Ok(Answer { reply: TerminalReply::Sessions { sessions }, .. }) if sessions.iter().any(|session| !session.exited) => Shells::Open { busy: sessions.iter().any(|session| session.busy && !session.exited) },
             Ok(Answer { reply: TerminalReply::Sessions { .. }, .. }) => Shells::None,
             // It went away as it was asked.
             _ if !self.offers(node) => return unready(),
@@ -450,6 +455,15 @@ impl Terminals {
     /// ask it left unanswered.
     pub(crate) fn may_hold_shell(&self, node: &NodeId) -> bool {
         locked(&self.state).nodes.get(node).is_some_and(|said| said.pty && said.unheard_since.is_none_or(|since| since.elapsed() < SHELLS_UNHEARD_MOST))
+    }
+
+    /// Whether a member watches a terminal on `node` now, or has since this
+    /// was last asked: typing into one is watching it, as only its viewers
+    /// may.
+    pub(crate) fn take_watched(&self, node: &NodeId) -> bool {
+        let mut state = locked(&self.state);
+        let since = state.watched.remove(node);
+        since || state.viewers.keys().any(|(of, _)| of == node)
     }
 
     /// Sends `node` an order made under a new `req`, and waits for its
@@ -775,6 +789,9 @@ impl Terminals {
                 return Err(why);
             }
         };
+        if self.outbox.connected(&node) {
+            locked(&self.state).watched.insert(node.clone());
+        }
         let subscribed = FeedFrame::TerminalSubscribed(TerminalSubscribed { req, session: TerminalSessionInfo { node: node.clone(), ..session } });
         // What it lacks, chosen under the lock; pushed with it let go, each
         // piece waiting for room. Live events meanwhile wait in `pending`.

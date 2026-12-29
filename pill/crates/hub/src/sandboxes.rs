@@ -190,6 +190,9 @@ pub struct Described {
     /// Its sandboxes are reached only on a server bound to every interface
     /// (v1.2 `capabilities.bind_all_interfaces`).
     pub binds_all: bool,
+    /// A `resume` of a running sandbox moves the time its provider stops it
+    /// at on (v1.5 `capabilities.renew`).
+    pub renews: bool,
 }
 
 /// The optional options of `create` a plugin may say it takes. A heavy job
@@ -267,6 +270,9 @@ fn advance_up_s(items: &mut [Value], elapsed_s: u64) {
 pub struct Sandboxes {
     keys: Arc<Keys>,
     described: Mutex<HashMap<PathBuf, Described>>,
+    /// The plugins whose `describe` failed as it was asked whether they
+    /// renew ([`Sandboxes::renews`]), and when.
+    undescribed: Mutex<HashMap<PathBuf, Instant>>,
     lists: Mutex<Lists>,
     /// How many pushes of `pill-node` run at once into each provider's
     /// sandboxes (`crate::sandbox_bin::ensure_in_sandbox`): this hub's own.
@@ -1048,6 +1054,7 @@ pub fn described(out: &Value) -> Result<Described, String> {
     };
     let capabilities = SandboxCapabilities { endpoint: flag("endpoint")?, resume: flag("resume")?, isolated: create.iter().any(|o| o == "isolated"), closed_inbound, endpoint_revoke: flag("endpoint_revoke")? };
     let binds_all = flag("bind_all_interfaces")?;
+    let renews = flag("renew")?;
     // v1.2, beside `fields` too: its sizes and GPUs. Left out by an older
     // plugin: none, and a job asks no size of it.
     let resources = match &out["resources"] {
@@ -1055,7 +1062,7 @@ pub fn described(out: &Value) -> Result<Described, String> {
         said @ Value::Object(_) => serde_json::from_value::<SandboxResources>(said.clone()).map_err(|err| format!("`resources` is its sizes, ceilings, GPUs, Macs and templates (sizes, max_vcpu, max_ram_gb, default_vcpu, default_ram_gb, gpus, macos, templates): {err}"))?.sanitized(),
         _ => return Err("`resources` is an object of its sizes, ceilings, GPUs and Macs".into()),
     };
-    Ok(Described { name, secrets, fields, setup_url, tier, create, capabilities, resources, binds_all })
+    Ok(Described { name, secrets, fields, setup_url, tier, create, capabilities, resources, binds_all, renews })
 }
 
 /// How long `warm save` may take, as the spec has it.
@@ -1254,6 +1261,25 @@ pub struct ThreadSandbox {
 pub const THREAD_CREATE_WITHIN: Duration = Duration::from_secs(180);
 pub const RESUME_WITHIN: Duration = Duration::from_secs(120);
 
+/// What a plugin printed on stderr, as one line of the hub's log: its lines
+/// joined, cut to [`WARNED_MOST`] characters. None: nothing.
+fn warned_line(stderr: &str) -> Option<String> {
+    let line = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+    (!line.is_empty()).then(|| line.chars().filter(|c| !c.is_control()).take(WARNED_MOST).collect())
+}
+
+/// The most of a plugin's warning logged ([`warned_line`]).
+const WARNED_MOST: usize = 400;
+
+/// How long a `resume` of a sandbox that runs already may take
+/// ([`Sandboxes::renew`]): its thread's lock is held meanwhile, which a
+/// member's stop waits half a minute for at most.
+pub const RENEW_WITHIN: Duration = Duration::from_secs(12);
+
+/// How long a plugin whose `describe` failed is taken as one that does not
+/// renew before it is asked again ([`Sandboxes::renews`]).
+const UNDESCRIBED_KEPT: Duration = Duration::from_secs(20 * 60);
+
 /// `create`'s arguments for a thread's sandbox: only the options its plugin
 /// takes. Isolation and an inbound mode asked of a plugin that cannot keep
 /// them are refused, never left out: a sandbox for someone who is not the
@@ -1320,7 +1346,7 @@ fn coded(called: Called, what: &str) -> Result<Value, (Option<String>, String)> 
 
 impl Sandboxes {
     pub fn new(keys: Arc<Keys>) -> Sandboxes {
-        Sandboxes { keys, described: Mutex::default(), lists: Mutex::default(), pushes: crate::sandbox_bin::PushLimiter::default(), paused: Mutex::default(), unpaused: tokio::sync::watch::Sender::new(HashMap::new()), pause_ttl: PROVIDER_PAUSE_TTL }
+        Sandboxes { keys, described: Mutex::default(), undescribed: Mutex::default(), lists: Mutex::default(), pushes: crate::sandbox_bin::PushLimiter::default(), paused: Mutex::default(), unpaused: tokio::sync::watch::Sender::new(HashMap::new()), pause_ttl: PROVIDER_PAUSE_TTL }
     }
 
     /// Why a provider is taken as paused by its operator now, when it was
@@ -1904,14 +1930,67 @@ impl Sandboxes {
 
     /// Wakes a stopped sandbox (v1.1 `resume`). The plugin is told its time.
     pub async fn resume(&self, provider: &SandboxProvider, sandbox: &str) -> Result<ResumeOutcome, String> {
+        self.resume_within(provider, sandbox, RESUME_WITHIN).await.map(|(outcome, _)| outcome)
+    }
+
+    /// Whether a provider's running sandboxes are renewed
+    /// ([`Sandboxes::renew`]): an integrated provider's as pill.dev knows its
+    /// plugin, a custom plugin's as its `describe` says (read now if not yet;
+    /// not said, or not read: no). One not read is said once, and asked
+    /// again only [`UNDESCRIBED_KEPT`] later.
+    pub async fn renews(&self, provider: &SandboxProvider) -> bool {
+        if !provider.effective_capabilities().resume {
+            return false;
+        }
+        if provider.kind == SandboxKind::Integrated {
+            return pill_proto::places::integrated_renews(&provider.plugin);
+        }
+        let Ok(program) = program_of(provider) else { return false };
+        let known = self.described.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&program).cloned();
+        if let Some(d) = known {
+            return d.renews;
+        }
+        let failed = self.undescribed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&program).copied();
+        if failed.is_some_and(|at| at.elapsed() < UNDESCRIBED_KEPT) {
+            return false;
+        }
+        match self.describe_provider(provider).await {
+            Ok(d) => {
+                self.undescribed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&program);
+                d.renews
+            }
+            Err(why) => {
+                eprintln!("pill-hub: whether {}'s sandboxes in use can be kept running longer could not be read from its plugin: {}", provider.name, redact_token(&why));
+                self.undescribed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(program, Instant::now());
+                false
+            }
+        }
+    }
+
+    /// Moves the time a running sandbox's provider stops it at on from now
+    /// (v1.5 `capabilities.renew`): the `resume` of one that runs. One that
+    /// does not is woken by it, so its caller makes sure it does. A plugin
+    /// whose provider refused to move it answers `running` all the same and
+    /// warns on stderr: logged here.
+    pub async fn renew(&self, provider: &SandboxProvider, sandbox: &str) -> Result<ResumeOutcome, String> {
+        let (outcome, warned) = self.resume_within(provider, sandbox, RENEW_WITHIN).await?;
+        if let Some(warned) = warned_line(&warned) {
+            eprintln!("pill-hub: WARNING: {}'s plugin, asked to keep sandbox {sandbox} running longer: {}", provider.name, redact_token(&warned));
+        }
+        Ok(outcome)
+    }
+
+    /// [`Sandboxes::resume`], within `within`: with what the plugin printed
+    /// on stderr, its secrets redacted.
+    async fn resume_within(&self, provider: &SandboxProvider, sandbox: &str, within: Duration) -> Result<(ResumeOutcome, String), String> {
         if !provider.effective_capabilities().resume {
             return Err(format!("{} cannot wake a stopped sandbox", provider.name));
         }
         let sandbox = sandbox_id(sandbox)?;
         let (program, env) = self.env(provider).await?;
-        let within = RESUME_WITHIN;
         let called = call_env(&program, &["resume", "--", sandbox], &env, &[(TIMEOUT_VAR, within.as_secs().to_string())], within, None).await.map_err(|why| redact_token(&why))?;
         self.forget_lists(provider);
+        let warned = called.stderr.clone();
         let said = coded(called, "resume");
         // Paused by its operator: kept so until it answers otherwise. Any
         // other answer of the plugin's own (one with a code) says it is not
@@ -1923,7 +2002,7 @@ impl Sandboxes {
             Ok(_) | Err((Some(_), _)) => self.clear_provider_paused(provider.id.as_str()),
             Err((None, _)) => {}
         }
-        resume_outcome(said)
+        resume_outcome(said).map(|outcome| (outcome, warned))
     }
 
     /// A sandbox's state as its plugin says it (`status`): `starting`,
@@ -9509,6 +9588,48 @@ mod tests {
         assert!(!of(json!({ "endpoint": true })).unwrap().capabilities.endpoint_revoke);
         assert!(!of(json!({ "endpoint": true, "endpoint_revoke": null })).unwrap().capabilities.endpoint_revoke);
         assert!(of(json!({ "endpoint_revoke": "yes" })).unwrap_err().contains("capabilities.endpoint_revoke"));
+    }
+
+    /// v1.5's renewal is a capability a plugin says; one before says none.
+    #[test]
+    fn a_v1_5_describe_says_whether_it_renews() {
+        let of = |caps: Value| described(&json!({ "api": 1, "name": "X", "fields": {}, "capabilities": caps }));
+        assert!(of(json!({ "resume": true, "renew": true })).unwrap().renews);
+        assert!(!of(json!({ "resume": true })).unwrap().renews);
+        assert!(!of(json!({ "resume": true, "renew": null })).unwrap().renews);
+        assert!(of(json!({ "renew": "yes" })).unwrap_err().contains("capabilities.renew"));
+    }
+
+    /// A plugin whose `describe` fails is not run again for each sandbox and
+    /// sweep that asks whether it renews; one described since is as it says.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_plugin_that_cannot_describe_itself_is_not_asked_each_time_whether_it_renews() {
+        let (dir, plugin) = script("pill-sandbox-mute", "#!/bin/sh\nhere=$(dirname \"$0\")\necho asked >> \"$here/asked\"\n[ -f \"$here/well\" ] || exit 1\necho '{\"api\":1,\"name\":\"Mute\",\"fields\":{},\"capabilities\":{\"resume\":true,\"renew\":true}}'\n");
+        let keys = Arc::new(Keys::open(&dir.0.join("keys.db"), &dir.0.join("local.key")).unwrap());
+        let sandboxes = Sandboxes::new(keys);
+        let mut provider = mock_provider(&plugin);
+        provider.capabilities.resume = true;
+        let asked = || std::fs::read_to_string(plugin.with_file_name("asked")).unwrap_or_default().lines().count();
+        for _ in 0..3 {
+            assert!(!sandboxes.renews(&provider).await);
+        }
+        assert_eq!(asked(), 1, "asked once, then left alone a while");
+        std::fs::write(plugin.with_file_name("well"), "").unwrap();
+        let long_ago = Instant::now().checked_sub(UNDESCRIBED_KEPT).expect("up for longer");
+        sandboxes.undescribed.lock().unwrap().insert(plugin.clone(), long_ago);
+        assert!(sandboxes.renews(&provider).await, "asked again later");
+        assert!(sandboxes.undescribed.lock().unwrap().is_empty());
+        assert!(sandboxes.renews(&provider).await);
+        assert_eq!(asked(), 2, "known from then on");
+    }
+
+    /// What a plugin warns of is one line of the log, cut.
+    #[test]
+    fn a_plugins_warning_is_one_short_line() {
+        assert_eq!(warned_line(" \n\n"), None);
+        assert_eq!(warned_line("one\n  two\u{7}\n").as_deref(), Some("one two"));
+        assert_eq!(warned_line(&"x".repeat(5_000)).unwrap().len(), WARNED_MOST);
     }
 
     /// Links are revoked only by a provider that can, never asked public,

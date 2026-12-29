@@ -119,7 +119,7 @@ pub const MAX_RAM_GB: u32 = 16;
 /// thread's sandbox) a day, the longest: Daytona's own default stops one
 /// idle for 15 minutes, and a live thread's outbound connections and
 /// background work never count as activity. `resume` starts its idle
-/// timer again.
+/// timer again, a running one's too ([`still_used`]).
 pub(crate) const TTL_LEAST_S: u64 = 600;
 pub(crate) const TTL_MOST_S: u64 = 86_400;
 /// The most of stdin `exec` passes on.
@@ -450,7 +450,7 @@ pub fn describe() -> Value {
         fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: false, age: true, resources: true, stop_action: true, warm_bases: false },
         // A Daytona sandbox's preview is private by default (`public:
         // false`): no inbound mode to name.
-        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false }),
+        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false, renew: true }),
         resources: Some(describe_resources()),
         tier: None,
     };
@@ -979,12 +979,24 @@ fn destroy_by(api: &Api, env: &Env, id: &str, deadline: &Deadline) -> Result<Val
     Ok(json!({ "id": id, "state": "destroyed" }))
 }
 
+/// Starts a running sandbox's idle timer again (`path`: v0's
+/// `last-activity`, v2's `reset-idle-timer`). A few seconds of what
+/// `resume` has left at most, and never its failure: refused or not
+/// answered, the timer is as it was, which is said on stderr.
+pub(crate) fn still_used(api: &Api, path: &str, deadline: &Deadline) {
+    if let Ok(within) = deadline.request() {
+        if let Err(err) = api.call(Method::POST, path, None, &[], within.min(Duration::from_secs(10))) {
+            eprintln!("warning: the sandbox's idle timer was not started again: {err}");
+        }
+    }
+}
+
 /// `resume`: wakes a stopped, paused or archived sandbox (`POST /start`)
 /// and waits until it has started. Started is running, waking is waited
 /// for, a stop still going is waited out. Back to stopped once its start
 /// was taken (past a few looks Daytona may need to say so) is
 /// `resume_failed`; gone is `not_found`. Still waking when the time is up:
-/// `starting`.
+/// `starting`. One found running has its idle timer started again.
 pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
     let deadline = env.deadline(env.resume_wait, "resume");
     let running = || Ok(json!({ "id": id, "state": "running" }));
@@ -1014,6 +1026,9 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
             return Err(Fail::new(1, codes::NOT_FOUND, format!("Daytona's sandbox {id} is {state}")));
         }
         if state == "started" {
+            if !waking {
+                still_used(api, &format!("/sandbox/{}/last-activity", segment(id)), &deadline);
+            }
             return running();
         }
         if STARTING.contains(&state) || BUSY.contains(&state) {

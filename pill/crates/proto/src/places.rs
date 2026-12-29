@@ -2196,6 +2196,15 @@ pub fn integrated_binds_all(id: &str) -> bool {
     matches!(id, "blaxel.ai" | "modal.com")
 }
 
+/// Whether an integrated provider stops a thread's sandbox at a time that a
+/// `resume` of it, running, moves on (v1.5 `capabilities.renew`): boat.dev a
+/// day after its last wake, Daytona once idle for a day by its own count,
+/// which nothing at work inside is part of. E2B's day (an hour on Hobby) is
+/// the most one may run without a pause: nothing moves it.
+pub fn integrated_renews(id: &str) -> bool {
+    matches!(id, "boat.dev" | "daytona.io")
+}
+
 /// Whether an integrated provider's sandboxes made with a time to live
 /// (`--ttl`) are destroyed when it runs out, so one kept never bills on
 /// unseen: boat.dev, E2B, boxd, Modal and Blaxel. instabox.sh (archive),
@@ -2702,6 +2711,9 @@ mod tests {
         }
         // Only Blaxel and Modal bind every interface; sprites sets no TTL.
         assert!(integrated_binds_all("blaxel.ai") && integrated_binds_all("modal.com") && !integrated_binds_all("boat.dev"));
+        // What renews can be asked to: each has a `resume`.
+        assert_eq!(INTEGRATED_IDS.into_iter().filter(|id| integrated_renews(id)).collect::<Vec<_>>(), ["boat.dev", "daytona.io"]);
+        assert!(INTEGRATED_IDS.into_iter().filter(|id| integrated_renews(id)).all(|id| integrated_capabilities(id).resume));
         assert!(integrated("e2b.dev", true).sets_ttl() && !integrated("sprites.dev", true).sets_ttl());
         assert!(!integrated("modal.com", true).effective_capabilities().resume && !integrated("morph.so", true).supports_threads());
     }

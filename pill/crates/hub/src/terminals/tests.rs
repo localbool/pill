@@ -800,7 +800,7 @@ async fn an_open_shell_is_its_nodes_word_and_silence_counts_only_so_long() {
     assert!(none_sent(&mut sent[1]) && !terminals.may_hold_shell(&older) && !terminals.may_hold_shell(&away));
 
     let exited = TerminalSessionInfo { exited: true, ..session(&studio, "a") };
-    for (sessions, open) in [(vec![], Shells::None), (vec![exited.clone()], Shells::None), (vec![exited, session(&studio, "b")], Shells::Open)] {
+    for (sessions, open) in [(vec![], Shells::None), (vec![exited.clone()], Shells::None), (vec![exited, session(&studio, "b")], Shells::Open { busy: false }), (vec![TerminalSessionInfo { busy: true, ..session(&studio, "c") }], Shells::Open { busy: true })] {
         let answer = async {
             let order = next(&mut sent[0]).await;
             assert!(matches!(order, HubTerminalFrame::List { .. }), "{order:?}");

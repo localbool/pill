@@ -35,7 +35,10 @@
 //!   ([`SandboxLinks::link_has_open_shell`]) and nothing new for
 //!   [`crate::config::Config::sandbox_idle_ms`] is let go and stopped (a
 //!   snapshot, nothing billed); the next turn wakes it (`resume`), and one
-//!   whose snapshot is gone is made again, as closed as it was.
+//!   whose snapshot is gone is made again, as closed as it was. One in use
+//!   is not left to the time its provider would stop it at, where that can
+//!   be moved on ([`SandboxLinks::renew_used`]); one kept awake by a
+//!   terminal nobody uses is.
 //! - **Gone with its thread.** Archived or removed, its sandbox is
 //!   destroyed and its secret dropped.
 
@@ -247,7 +250,8 @@ impl Store {
                  workspace TEXT NOT NULL DEFAULT '',
                  member_stopped INTEGER NOT NULL DEFAULT 0,
                  shell_at INTEGER NOT NULL DEFAULT 0,
-                 still_runs INTEGER NOT NULL DEFAULT 0
+                 still_runs INTEGER NOT NULL DEFAULT 0,
+                 watched_at INTEGER NOT NULL DEFAULT 0
              );
              CREATE INDEX IF NOT EXISTS idx_thread_sandboxes_link_id ON thread_sandboxes (link_id);
              CREATE TABLE IF NOT EXISTS link_helpers (
@@ -279,6 +283,7 @@ impl Store {
         let _ = conn.execute("ALTER TABLE thread_sandboxes ADD COLUMN workspace TEXT NOT NULL DEFAULT ''", []);
         let _ = conn.execute("ALTER TABLE thread_sandboxes ADD COLUMN member_stopped INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE thread_sandboxes ADD COLUMN shell_at INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE thread_sandboxes ADD COLUMN watched_at INTEGER NOT NULL DEFAULT 0", []);
         // Those left `destroying` before `still_runs` was kept may run still.
         if conn.execute("ALTER TABLE thread_sandboxes ADD COLUMN still_runs INTEGER NOT NULL DEFAULT 0", []).is_ok() {
             let _ = conn.execute("UPDATE thread_sandboxes SET still_runs = 1 WHERE state = 'destroying'", []);
@@ -498,12 +503,12 @@ impl Store {
     /// [`Store::touch_running`], of the sandbox `link` is, as a terminal is
     /// opened there: noted as holding a shell from now
     /// ([`Store::shell_at`]), before the shell is, so a link that drops
-    /// right after is known to have had one. `None`: it is no thread's
-    /// sandbox. Err: the file could not be read, so neither is known.
+    /// right after is known to have had one, and as watched then
+    /// ([`Store::watched_at`]). `None`: it is no thread's sandbox. Err: the file could not be read, so neither is known.
     pub fn touch_running_link(&self, link: &NodeId, at: Millis) -> Result<Option<bool>, String> {
         let conn = self.conn();
         let touched = conn
-            .execute("UPDATE thread_sandboxes SET last_active_at = MAX(last_active_at, ?1), shell_at = MAX(shell_at, ?1) WHERE link_id = ?2 AND state = 'running'", params![at, link.as_str()])
+            .execute("UPDATE thread_sandboxes SET last_active_at = MAX(last_active_at, ?1), shell_at = MAX(shell_at, ?1), watched_at = MAX(watched_at, ?1) WHERE link_id = ?2 AND state = 'running'", params![at, link.as_str()])
             .is_ok_and(|changed| changed > 0);
         if touched {
             return Ok(Some(true));
@@ -537,6 +542,19 @@ impl Store {
     pub fn shell_at(&self, thread: &ThreadId) -> Option<Millis> {
         let conn = self.conn();
         conn.query_row("SELECT shell_at FROM thread_sandboxes WHERE thread_id = ?1", [thread.as_str()], |row| row.get::<_, i64>(0)).optional().ok().flatten().filter(|at| *at != 0)
+    }
+
+    /// Notes a member watched a terminal in the thread's sandbox at `at`.
+    pub fn saw_watched(&self, thread: &ThreadId, at: Millis) {
+        let _ = self.conn().execute("UPDATE thread_sandboxes SET watched_at = MAX(watched_at, ?1) WHERE thread_id = ?2", params![at, thread.as_str()]);
+    }
+
+    /// When a member last watched a terminal in the thread's sandbox, or
+    /// opened one there; None: never known to. Kept as [`Store::shell_at`]
+    /// is, so a hub started again neither forgets it nor counts it anew.
+    pub fn watched_at(&self, thread: &ThreadId) -> Option<Millis> {
+        let conn = self.conn();
+        conn.query_row("SELECT watched_at FROM thread_sandboxes WHERE thread_id = ?1", [thread.as_str()], |row| row.get::<_, i64>(0)).optional().ok().flatten().filter(|at| *at != 0)
     }
 
     /// Puts a running sandbox last used at or before `cutoff` to sleep, in
@@ -911,6 +929,13 @@ pub struct SandboxLinks {
     /// sleep for another's wake nor by the reaper again for
     /// [`STOP_FAILED_BACKOFF`]. Only threads with a binding are kept.
     stop_failed: Mutex<HashMap<ThreadId, (String, Millis, String)>>,
+    /// Each thread's running sandbox whose provider was last asked to move
+    /// on the time it stops it at, and when
+    /// ([`SandboxLinks::renew_used`]): asked again [`RENEW_EVERY`] later.
+    renewed: Mutex<HashMap<ThreadId, (String, Millis)>>,
+    /// Held while they are renewed: a sweep that finds it held leaves them
+    /// to the one under way ([`SandboxLinks::renew_used`]).
+    renewing: tokio::sync::Mutex<()>,
     /// Threads whose live link's older server is kept, not upgraded, for a
     /// turn handed on it and not begun yet ([`SandboxLinks::link_has_handed_turn`]),
     /// or for a transfer, a job or a terminal it would cut:
@@ -1885,6 +1910,8 @@ impl SandboxLinks {
             reach_failures: Mutex::default(),
             unwelcomed: Mutex::default(),
             stop_failed: Mutex::default(),
+            renewed: Mutex::default(),
+            renewing: tokio::sync::Mutex::default(),
             upgrade_held,
             transfers: Mutex::default(),
             active_jobs: Mutex::default(),
@@ -2395,8 +2422,13 @@ impl SandboxLinks {
     /// When anything last happened over `b`'s link: its own last use, and
     /// the last piece of its thread or of any helper over it.
     fn link_last_active(&self, b: &Binding) -> Millis {
-        let last = self.link_threads(b).iter().filter_map(|thread| self.transcripts.view(thread).and_then(|view| view.last_at)).max().unwrap_or(0);
-        b.last_active_at.max(last)
+        b.last_active_at.max(self.link_last_piece(b))
+    }
+
+    /// When the last piece of `b`'s thread, or of any helper over its link,
+    /// came; 0: none has.
+    fn link_last_piece(&self, b: &Binding) -> Millis {
+        self.link_threads(b).iter().filter_map(|thread| self.transcripts.view(thread).and_then(|view| view.last_at)).max().unwrap_or(0)
     }
 
     /// Where each turn over `b`'s link stands ([`TurnMarks`]).
@@ -3547,8 +3579,11 @@ impl SandboxLinks {
         // One being opened is not listed until its node has opened it, or
         // given up: noted since then, it is taken as open.
         let opened_by = self.clock.now() - pill_proto::terminal::TERMINAL_ORDER_WAIT_MS as Millis;
+        if files.terminals().take_watched(&b.link) {
+            self.store.saw_watched(&b.thread, self.clock.now());
+        }
         match files.terminals().open_shell(&b.link).await {
-            Shells::Open => {
+            Shells::Open { .. } => {
                 self.store.saw_shell(&b.thread, self.clock.now());
                 true
             }
@@ -3559,6 +3594,20 @@ impl SandboxLinks {
             Shells::Unheard => files.terminals().may_hold_shell(&b.link),
             Shells::Away => self.shell_lately(b),
         }
+    }
+
+    /// Whether the shells open in `b`'s sandbox are a reason to have its
+    /// provider keep it running longer ([`SandboxLinks::renew_used`]): a
+    /// member watched one within [`SHELL_WATCHED_MOST`], or one runs a
+    /// program now, as its node says. One left open and forgotten at its
+    /// prompt is none: it keeps the hub from putting its sandbox to sleep,
+    /// but not its provider from stopping it, so it is never billed for good.
+    async fn shell_is_used(&self, b: &Binding) -> bool {
+        if self.store.watched_at(&b.thread).is_some_and(|at| self.clock.now() - at < millis(SHELL_WATCHED_MOST)) {
+            return true;
+        }
+        let Some(files) = self.files.get() else { return false };
+        files.terminals().open_shell(&b.link).await == crate::terminals::Shells::Open { busy: true }
     }
 
     /// Whether a shell was seen open in `b`'s running sandbox lately enough
@@ -6740,7 +6789,108 @@ impl SandboxLinks {
         self.checkpointing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|thread, slot| slot.refreshing.is_some() || Arc::strong_count(&slot.pass) > 1 || bound.iter().any(|b| b.thread == *thread));
         let left: Vec<Binding> = bound.into_iter().filter(|b| b.state == BindingState::Running && !in_use.iter().any(|used| used.thread == b.thread)).collect();
         self.refresh_due_checkpoints(&left);
+        // Never waited for: a provider slow to answer holds up no sweep.
+        let me = self.clone();
+        tokio::spawn(async move { me.renew_used(&providers).await });
         slept
+    }
+
+    /// Has the provider of each running sandbox in use move on the time it
+    /// would stop it at, where it can ([`crate::sandboxes::Sandboxes::renews`]):
+    /// boat.dev stops one a day after its last wake (two hours on its trial)
+    /// whatever runs in it, which would cut a terminal being used or a long
+    /// turn. Each at most every [`RENEW_EVERY`], one that failed too.
+    ///
+    /// In use is what [`SandboxLinks::is_used`] says, less than what keeps
+    /// one from an idle sleep ([`SandboxLinks::reap_now`]). One that is not
+    /// is never renewed, so its provider's time still ends it.
+    ///
+    /// Asked by a `resume`, which would wake one that sleeps: so only with
+    /// its thread's lock held (nothing puts it to sleep meanwhile) and its
+    /// link up. One stopped at its provider's own site a moment ago, its
+    /// drop not heard yet, may be woken all the same, and is idle then as
+    /// any is. One whose lock another holds is left to the next sweep.
+    ///
+    /// One pass at a time, however slow a provider is: while one runs, a
+    /// later sweep's does nothing.
+    async fn renew_used(&self, providers: &[SandboxProvider]) {
+        let Ok(_one) = self.renewing.try_lock() else { return };
+        self.renew_due(providers).await;
+    }
+
+    /// [`SandboxLinks::renew_used`]'s pass, `renewing` held.
+    async fn renew_due(&self, providers: &[SandboxProvider]) {
+        let running: Vec<Binding> = self.store.all().into_iter().filter(|b| b.state == BindingState::Running && !b.sandbox_id.is_empty()).collect();
+        self.renewed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|thread, _| running.iter().any(|b| b.thread == *thread));
+        let mut due: Vec<(Binding, SandboxProvider)> = Vec::new();
+        for provider in providers {
+            let there: Vec<&Binding> = running.iter().filter(|b| b.provider == provider.id && self.renewal_due(b)).collect();
+            // Asked once for all of its sandboxes, and of none for nothing.
+            if !there.is_empty() && self.sandboxes().renews(provider).await {
+                due.extend(there.into_iter().map(|b| (b.clone(), provider.clone())));
+            }
+        }
+        futures_util::StreamExt::for_each_concurrent(futures_util::stream::iter(due), RENEWALS_AT_ONCE, |(b, provider)| async move { self.renew(&b, &provider).await }).await;
+    }
+
+    /// [`SandboxLinks::renew_used`], for one.
+    async fn renew(&self, b: &Binding, provider: &SandboxProvider) {
+        if !self.is_used(b).await {
+            return;
+        }
+        let Some(_held) = self.try_hold(&b.thread) else { return };
+        let still = self.binding(&b.thread).is_some_and(|cur| cur.state == BindingState::Running && cur.sandbox_id == b.sandbox_id && self.outbox.connected(&cur.link));
+        if !still {
+            return;
+        }
+        self.renewed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(b.thread.clone(), (b.sandbox_id.clone(), self.clock.now()));
+        let why = match self.sandboxes().renew(provider, &b.sandbox_id).await {
+            Ok(ResumeOutcome::Running) => return,
+            // One that ran would have said so.
+            Ok(ResumeOutcome::Starting) => {
+                eprintln!("pill-hub: WARNING: thread {}'s sandbox {} was to be kept running longer, and {} is starting it: it had been stopped there, and is woken", b.thread, b.sandbox_id, provider.name);
+                return;
+            }
+            Ok(other) => format!("{other:?}"),
+            Err(why) => why,
+        };
+        eprintln!("pill-hub: WARNING: thread {}'s sandbox {} is in use and {} could not be asked to keep it running longer: {}", b.thread, b.sandbox_id, provider.name, redact_token(&why));
+    }
+
+    fn renewal_due(&self, b: &Binding) -> bool {
+        let renewed = self.renewed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        renewed.get(&b.thread).is_none_or(|(sandbox, at)| *sandbox != b.sandbox_id || self.clock.now() - at >= millis(RENEW_EVERY))
+    }
+
+    /// Whether `b`'s running sandbox is in use, so its provider is asked to
+    /// keep it running longer: used lately, or a transfer, a job or a turn
+    /// of its threads, or a terminal used ([`SandboxLinks::shell_is_used`]).
+    ///
+    /// Two things keep it from an idle sleep and are no use of it here, as
+    /// either may last for good: a terminal left open that nobody watches
+    /// and nothing runs in, and a turn held until a limit is over
+    /// ([`SandboxLinks::link_runs_turn`]).
+    async fn is_used(&self, b: &Binding) -> bool {
+        // An open terminal is noted as a use at each sweep
+        // ([`Store::saw_shell`]): with one, only what its threads said tells
+        // whether anything else used it lately.
+        let shell = self.store.shell_at(&b.thread).is_some();
+        let last = if shell { self.link_last_piece(b) } else { self.link_last_active(b) };
+        self.clock.now() - last < millis(self.config.idle_after)
+            || self.has_active_transfer(&b.thread)
+            || self.has_active_job(&b.thread)
+            || self.link_has_active_local_job(b).await
+            || self.link_runs_turn(b).await
+            || (shell && self.shell_is_used(b).await)
+    }
+
+    /// [`SandboxLinks::link_has_active_turn`], a turn held after a limit
+    /// left out: its thread's row runs all the while it waits, and nothing
+    /// of it is on the node until it is tried again.
+    async fn link_runs_turn(&self, b: &Binding) -> bool {
+        let held = |thread: &ThreadId| self.transcripts.view(thread).is_some_and(|view| view.retry.is_some() && !view.turn_open);
+        let threads: Vec<ThreadId> = self.link_threads(b).into_iter().filter(|thread| !held(thread)).collect();
+        self.has_active_turn_for(&threads).await
     }
 
     /// How many threads' sandboxes are live at each provider: being made,
@@ -6797,6 +6947,18 @@ pub const EVICT_IDLE_LEAST: Duration = Duration::from_secs(5);
 /// one that keeps failing costs a `stop` (up to its call's time, both
 /// threads' locks held) at most this often.
 pub const STOP_FAILED_BACKOFF: Duration = Duration::from_secs(5 * 60);
+
+/// How often a sandbox in use is renewed at its provider
+/// ([`SandboxLinks::renew_used`]): several times within the shortest time
+/// one gives (boat.dev's trial, two hours), so one that fails is made up for.
+pub const RENEW_EVERY: Duration = Duration::from_secs(20 * 60);
+
+/// How many are renewed at once: each runs its provider's plugin.
+const RENEWALS_AT_ONCE: usize = 4;
+
+/// How long after a member last watched a terminal it still has its sandbox
+/// renewed, nothing running in it ([`SandboxLinks::shell_is_used`]).
+pub const SHELL_WATCHED_MOST: Duration = Duration::from_secs(24 * 3_600);
 
 /// The turn `view`'s thread last handed over `link` (`view.sent`): its id
 /// as kept (None: kept before turns were) and its message. None when its
@@ -8777,6 +8939,11 @@ pub(crate) mod tests {
         store.set_state(&b.thread, BindingState::Waking);
         assert_eq!(store.shell_at(&b.thread), None);
         store.set_state(&b.thread, BindingState::Running);
+        // When one was last watched is kept too, from its opening on.
+        assert_eq!(store.watched_at(&b.thread), Some(30));
+        store.saw_watched(&b.thread, 44);
+        store.saw_watched(&b.thread, 43);
+        assert_eq!(store.watched_at(&b.thread), Some(44));
         store.touch(&b.thread, 50);
         store.touch(&b.thread, 20);
         let got = store.get(&b.thread).unwrap().unwrap();
@@ -8927,7 +9094,7 @@ pub(crate) mod tests {
         /// state in `state`. It notes `created`, `execs`, `resumes` and `stops`
         /// beside itself; `expire` beside it: its snapshots are gone;
         /// `paused`: it makes none; `workspace`: the folder a fresh one works
-        /// in.
+        /// in; `renews`: it says a `resume` moves on a running one's time.
         ///
         /// Its server's `pill-node` is of the release `version` beside it
         /// says, else the hub's: the bootstrap refuses another than asked
@@ -8949,7 +9116,8 @@ here=$(dirname "$0"); root="$here/boxes"; mkdir -p "$root"
 c="$1"; shift
 gone() { echo '{"error":{"code":"not_found","message":"no such sandbox"}}'; exit 1; }
 case "$c" in
-describe) echo '{"api":1,"name":"Mock Cloud","create":["project","ttl","from","inbound","isolated"],"fields":{"live_sandboxes":true,"stop_action":true},"capabilities":{"endpoint":true,"resume":true}}' ;;
+describe) r=false; [ -f "$here/renews" ] && r=true
+  echo "{\"api\":1,\"name\":\"Mock Cloud\",\"create\":[\"project\",\"ttl\",\"from\",\"inbound\",\"isolated\"],\"fields\":{\"live_sandboxes\":true,\"stop_action\":true},\"capabilities\":{\"endpoint\":true,\"resume\":true,\"renew\":$r}}" ;;
 create)
   if [ -f "$here/paused" ]; then echo '{"error":{"code":"unavailable","message":"the provider is paused by operator"}}'; exit 1; fi
   me=$(basename "$0"); if [ -f "$here/refuses-$me" ]; then echo "$me" >> "$here/refused"; cat "$here/refuses-$me"; exit 1; fi
@@ -9017,7 +9185,8 @@ esac
         /// holds what `drop-on` says is never run (noted in `swallowed`),
         /// and its connection is dropped with it. With `shells` beside it as
         /// it says hello it takes terminals, and lists one for each word
-        /// there then: `open`, or `exited`; `silent`, and it answers no list.
+        /// there then: `open`, `busy` or `exited`; `silent`, and it answers no
+        /// list. Any may be watched.
         /// Each list asked is noted in `lists`, and answered after `list-ms`.
         /// It is of the release `version` beside it says, else the hub's;
         /// with `no-bases` it cannot go on with a thread that ran elsewhere,
@@ -9101,9 +9270,14 @@ esac
                                     }
                                     let shells = std::fs::read_to_string(here.join("shells")).unwrap_or_default();
                                     if shells.trim() != "silent" {
-                                        let sessions = shells.split_whitespace().enumerate().map(|(n, stands)| shell(n, stands == "exited")).collect();
+                                        let sessions = shells.split_whitespace().enumerate().map(|(n, stands)| TerminalSessionInfo { busy: stands == "busy", ..shell(n, stands == "exited") }).collect();
                                         let _ = tx.send(NodeFrame::Terminal(NodeTerminalFrame::Reply { req, reply: TerminalReply::Sessions { sessions } }));
                                     }
+                                    None
+                                }
+                                Ok(HubFrame::Terminal(HubTerminalFrame::Subscribe { req, terminal_id, .. })) => {
+                                    let session = TerminalSessionInfo { id: terminal_id, ..shell(0, false) };
+                                    let _ = tx.send(NodeFrame::Terminal(NodeTerminalFrame::Reply { req, reply: TerminalReply::Subscribed { session, replay: Vec::new(), gap: false } }));
                                     None
                                 }
                                 Ok(HubFrame::RunJob(order)) => {
@@ -10096,6 +10270,222 @@ esac
                 assert_eq!(w.state(&thread), BindingState::Sleeping);
                 assert_eq!(lines(&w.here.join("stops")).len(), 1, "{name}");
             }
+        }
+
+        /// The stand-in provider says its running sandboxes are renewed.
+        async fn renewing(w: &World) {
+            std::fs::write(w.here.join("renews"), "").unwrap();
+            assert!(w.links().sandboxes().describe_provider(&w.provider).await.unwrap().renews);
+        }
+
+        fn renewals(w: &World) -> usize {
+            lines(&w.here.join("resumes")).len()
+        }
+
+        /// One whole renewal pass, after any a sweep left under way.
+        async fn renewed(w: &World) -> usize {
+            let _one = w.links().renewing.lock().await;
+            w.links().renew_due(std::slice::from_ref(&w.provider)).await;
+            renewals(w)
+        }
+
+        /// A sweep, which notes the terminals open and watched, then a
+        /// whole renewal pass.
+        async fn swept(w: &World) -> usize {
+            assert_eq!(w.links().reap_now().await, 0, "its terminal keeps it awake");
+            renewed(w).await
+        }
+
+        /// A sandbox a terminal was just opened in has its provider's time
+        /// moved on by the sweep, now and then and not each time; its shell
+        /// ended and it idle, never again.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_with_an_open_terminal_is_renewed_now_and_then() {
+            let mut w = World::start("renew-shell").await;
+            renewing(&w).await;
+            let (thread, link) = made_with_shells(&mut w, "open").await;
+            w.links().terminal_opening(&link).unwrap();
+            assert_eq!(w.reaped().await, 0);
+            until("its first renewal, by the sweep itself", || renewals(&w) == 1).await;
+            assert_eq!(swept(&w).await, 1, "not each sweep");
+            w.clock.advance(millis(RENEW_EVERY));
+            assert_eq!(swept(&w).await, 2);
+            assert_eq!((w.state(&thread), w.welcomed.load(Ordering::Acquire)), (BindingState::Running, 1), "its link as it was");
+
+            // Idle, but not put to sleep (its stop failed lately, say): left
+            // to its provider's own time.
+            std::fs::write(w.here.join("shells"), "").unwrap();
+            w.links().link_has_open_shell(&w.links().binding(&thread).unwrap()).await;
+            w.clock.advance(millis(RENEW_EVERY));
+            w.links().link_has_open_shell(&w.links().binding(&thread).unwrap()).await;
+            assert_eq!(w.links().store.shell_at(&thread), None);
+            assert_eq!(renewed(&w).await, 2, "idle");
+        }
+
+        /// A terminal left open that nobody watched for a day, nothing
+        /// running in it, no longer has its sandbox renewed, though the hub
+        /// does not put it to sleep under it; watched again, or a program
+        /// running in it, it does.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_terminal_nobody_uses_no_longer_has_its_sandbox_renewed() {
+            let mut w = World::start("renew-forgotten").await;
+            renewing(&w).await;
+            let (thread, link) = made_with_shells(&mut w, "exited open").await;
+            w.clock.advance(millis(RENEW_EVERY));
+            assert_eq!(swept(&w).await, 0, "never watched, nothing runs in it");
+
+            // Watched, by a client that then leaves its screen.
+            let files = w.links().files.get().unwrap().clone();
+            let terminals = files.terminals();
+            terminals.subscribe(7, 1, link.clone(), "pty-1".into(), None).await.unwrap();
+            assert_eq!(terminals.viewers(&link, "pty-1"), [7]);
+            assert_eq!(swept(&w).await, 1, "watched now");
+            w.clock.advance(millis(SHELL_WATCHED_MOST));
+            assert_eq!(swept(&w).await, 2, "still watched, however long");
+            terminals.line_closed(7);
+            w.clock.advance(millis(SHELL_WATCHED_MOST) - 1);
+            assert_eq!(swept(&w).await, 3, "watched within the day");
+            w.clock.advance(millis(RENEW_EVERY));
+            assert_eq!(swept(&w).await, 3, "nobody has for a day");
+
+            // Watched for a moment between two sweeps.
+            terminals.subscribe(8, 1, link.clone(), "pty-1".into(), None).await.unwrap();
+            terminals.line_closed(8);
+            assert_eq!(swept(&w).await, 4, "looked at since the last sweep");
+            w.clock.advance(millis(SHELL_WATCHED_MOST));
+            assert_eq!(swept(&w).await, 4);
+
+            // Unwatched, but a program runs in it: while it does.
+            std::fs::write(w.here.join("shells"), "exited busy").unwrap();
+            assert_eq!(swept(&w).await, 5, "busy");
+            w.clock.advance(millis(SHELL_WATCHED_MOST));
+            assert_eq!(swept(&w).await, 6, "busy, however long");
+            std::fs::write(w.here.join("shells"), "exited open").unwrap();
+            w.clock.advance(millis(RENEW_EVERY));
+            assert_eq!(swept(&w).await, 6, "back at its prompt");
+            assert_eq!(w.state(&thread), BindingState::Running, "never put to sleep under its shell");
+
+            // Nor does it hide what else uses its sandbox.
+            w.row_set(&thread, "state", json!("running"));
+            assert_eq!(swept(&w).await, 7, "a turn");
+        }
+
+        /// A turn held until a limit is over keeps its sandbox awake but not
+        /// renewed; run again, it is.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_turn_held_after_a_limit_does_not_have_its_sandbox_renewed() {
+            use crate::transcripts::{KeptRetry, Meta};
+            let mut w = World::start("renew-held").await;
+            renewing(&w).await;
+            let (thread, _) = w.made("Build").await;
+            let turn: pill_proto::TurnId = IdGen::new().id(9);
+            w.row_set(&thread, "turn", json!(turn));
+            w.row_set(&thread, "state", json!("running"));
+            let held = KeptRetry { turn: turn.to_string(), seq: 1, attempts: 1, since: w.clock.now(), until: w.clock.now() + 5 * 3_600_000, ..KeptRetry::default() };
+            w.hub.transcripts.set_durable(&thread, Meta::Retry(Some(Box::new(held)))).await;
+            assert!(w.hub.transcripts.view(&thread).is_some_and(|view| view.retry.is_some()));
+            w.clock.advance(3_600_000);
+            assert_eq!(swept(&w).await, 0, "held");
+            assert_eq!(w.state(&thread), BindingState::Running);
+            w.hub.transcripts.set_durable(&thread, Meta::Retry(None)).await;
+            assert_eq!(swept(&w).await, 1, "it runs");
+        }
+
+        /// A renewal that fails is tried again only as late as one that did
+        /// not. A sandbox made in another's place is due at once, and what
+        /// was noted of one that no longer runs goes.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_failed_renewal_waits_and_a_new_sandbox_does_not() {
+            let mut w = World::start("renew-failed").await;
+            renewing(&w).await;
+            let (thread, _) = w.made("Build").await;
+            std::fs::write(w.here.join("expire"), "").unwrap();
+            assert_eq!(renewed(&w).await, 1, "asked, and refused");
+            w.clock.advance(millis(RENEW_EVERY) - 1);
+            w.links().touch(&thread);
+            assert_eq!(renewed(&w).await, 1, "left alone meanwhile");
+            w.clock.advance(1);
+            assert_eq!(renewed(&w).await, 2);
+
+            let b = w.links().binding(&thread).unwrap();
+            w.links().store.put(&Binding { sandbox_id: "sb-another".into(), last_active_at: w.clock.now(), ..b.clone() }).unwrap();
+            assert_eq!(renewed(&w).await, 3, "another sandbox: due at once");
+            assert_eq!(lines(&w.here.join("resumes")).last().map(String::as_str), Some("sb-another"));
+            assert_eq!(renewed(&w).await, 3);
+
+            w.links().store.put(&b).unwrap();
+            assert_eq!(w.links().renewed.lock().unwrap().len(), 1);
+            w.links().store.set_state(&thread, BindingState::Sleeping);
+            assert_eq!(renewed(&w).await, 3);
+            assert!(w.links().renewed.lock().unwrap().is_empty(), "nothing kept of it");
+        }
+
+        /// A sweep that finds the last one's renewals still under way starts
+        /// none beside them.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn renewals_of_two_sweeps_never_run_at_once() {
+            let mut w = World::start("renew-once").await;
+            renewing(&w).await;
+            w.made("Build").await;
+            let at = std::slice::from_ref(&w.provider);
+            let under_way = w.links().renewing.lock().await;
+            w.links().renew_used(at).await;
+            assert_eq!(renewals(&w), 0, "left to the one under way");
+            drop(under_way);
+            w.links().renew_used(at).await;
+            assert_eq!(renewals(&w), 1);
+        }
+
+        /// A turn that says nothing for longer than a sandbox may be idle
+        /// still has its sandbox renewed.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_with_a_long_quiet_turn_is_renewed() {
+            use pill_proto::wire::{EntryFrame, TurnMark};
+            let mut w = World::start("renew-turn").await;
+            renewing(&w).await;
+            let (thread, link) = w.made("Build").await;
+            let begun = TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None };
+            let piece = EntryFrame { thread: thread.clone(), seq: 1, at: w.clock.now(), block: 0, open: false, entry: None, detail: None, turn: Some(begun), ask: None, retract: false };
+            assert!(matches!(w.hub.transcripts.take_from(&link, &piece, true), crate::transcripts::Taken::Next));
+            w.hub.transcripts.write(&link, piece).await;
+            w.hub.transcripts.flush().await;
+            w.clock.advance(3 * 3_600_000);
+            assert_eq!(w.links().reap_now().await, 0);
+            until("its renewal", || renewals(&w) == 1).await;
+            assert_eq!(w.state(&thread), BindingState::Running);
+        }
+
+        /// A renewal is a `resume`, which wakes what sleeps: never asked of
+        /// a sandbox asleep, one whose link is down or whose thread is held
+        /// (it may be going to sleep), nor at a provider that says nothing
+        /// of it. Held or down, it is asked at the next sweep.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn only_a_running_sandbox_nothing_holds_is_renewed() {
+            let mut w = World::start("renew-only").await;
+            let (thread, link) = w.made("Build").await;
+            let at = std::slice::from_ref(&w.provider);
+            w.links().renew_used(at).await;
+            assert_eq!(renewals(&w), 0, "its provider does not say it renews");
+            renewing(&w).await;
+
+            let held = w.links().hold_for_tests(&thread).await;
+            w.links().renew_used(at).await;
+            assert_eq!(renewals(&w), 0, "held");
+            drop(held);
+
+            w.hub.nodes.outbox().drop_node(&link, "dropped");
+            until("the drop taken in", || w.links().live(&thread).is_none()).await;
+            w.links().renew_used(at).await;
+            assert_eq!(renewals(&w), 0, "its link down");
+            assert_eq!(w.links().ensure_ready(&thread, at, EnsureOpts::default()).await.unwrap(), link);
+            w.links().renew_used(at).await;
+            assert_eq!(renewals(&w), 1, "back, and nothing holds it");
+
+            assert_eq!(w.reaped().await, 1);
+            w.clock.advance(millis(RENEW_EVERY));
+            w.links().touch(&thread);
+            w.links().renew_used(at).await;
+            assert_eq!((w.state(&thread), renewals(&w)), (BindingState::Sleeping, 1), "asleep");
         }
 
         /// Its shell ended, it is put to sleep to make room again too.
