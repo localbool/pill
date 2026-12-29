@@ -339,6 +339,14 @@ test("every secret refusal says what happened and what becomes of the value", ()
   r = at(lockedLogin, { why: "not_allowed" }, { ...ctx, name: "BANK", exists: true });
   assert.equal(r.words, "BANK is locked by the Vault password, so an ask cannot replace it. Change it in Settings, Vault, then pick it here.");
   assert.ok(!r.keep && !r.block && !r.missing && !r.replace);
+  // So are a locked card, and a locked custom secret with fields the ask does not fill.
+  for (const locked of [
+    "`BANK` is a card locked by the Vault password: its billing details and notes cannot be opened while locked, so it is not written over here; change it in Settings, Vault, then pick it as saved",
+    "`BANK` is locked by the Vault password and has fields this ask does not fill: they cannot be opened while locked, so it is not written over here; change it in Settings, Vault, then pick it as saved",
+  ]) {
+    assert.ok(hubSays.includes(locked.replace("`BANK`", "`{name}`")), "the hub still says it so");
+    assert.deepEqual(at(locked, { why: "not_allowed" }, { ...ctx, name: "BANK", exists: true }), r);
+  }
   // One that could not be read keeps its own words.
   r = at("the secret kept under `BANK` could not be read, so it is never written over or handed to an ask: keep this one under a new name", null, { ...ctx, name: "BANK" });
   assert.equal(r.keep, false);

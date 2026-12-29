@@ -1173,8 +1173,8 @@ impl WayIn {
         // One kept that does not open is never written over, nor handed on.
         // One the Vault password locks is no sign-in (none is ever locked):
         // it is picked by its name, or written over, with nothing opened;
-        // but never a login over a login, whose notes and TOTP key would go
-        // unseen (`unshown_kept`).
+        // but never where fields the ask's form does not show would go
+        // unseen (`unshown_kept_by_answer`).
         let prior = match self.keys.try_secret_raw(&name) {
             Ok(found) => found.map(|(value, _)| Prior::Value(value)),
             Err(why) if crate::keys::vault_lock::is_vault_locked_err(&why) => Some(Prior::Locked),
@@ -1264,11 +1264,11 @@ impl WayIn {
                 };
                 let (kind, label, fields) = typed_part.unwrap_or_default();
                 let mut parsed = crate::vault::parse(kind, &value, label.as_deref(), &fields).map_err(Rejected::invalid)?;
-                // The ask's form never shows a login's notes and TOTP key, so
-                // the member cannot know they would go: they stay.
+                // The ask's form never shows what is kept, so the member
+                // cannot know what an answer leaves out would go: it stays.
                 match &prior {
-                    Some(Prior::Value(kept)) => self.unshown_kept(&name, Some(kept), &mut parsed)?,
-                    Some(Prior::Locked) => self.unshown_kept(&name, None, &mut parsed)?,
+                    Some(Prior::Value(kept)) => self.unshown_kept_by_answer(&name, Some(kept), &mut parsed)?,
+                    Some(Prior::Locked) => self.unshown_kept_by_answer(&name, None, &mut parsed)?,
                     None => {}
                 }
                 self.stale_policy_dropped(&name).await?;

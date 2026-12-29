@@ -147,7 +147,12 @@ struct CardOut<'a> {
 /// A card read from its payload, checked: its canonical form and its
 /// safe metadata.
 fn card(raw: &str) -> Result<(Zeroizing<String>, Value), String> {
-    let card: CardIn = serde_json::from_str(raw).map_err(|_| "a card is a JSON object: {cardholder, number, exp_month, exp_year, cvv}".to_owned())?;
+    let given: CardIn = serde_json::from_str(raw).map_err(|_| "a card is a JSON object: {cardholder, number, exp_month, exp_year, cvv}".to_owned())?;
+    card_checked(&given)
+}
+
+/// A card checked and sealed.
+fn card_checked(card: &CardIn) -> Result<(Zeroizing<String>, Value), String> {
     let digits = Zeroizing::new(card.number.chars().filter(|c| !matches!(c, ' ' | '-')).collect::<String>());
     if !v::card_number_ok(&digits) {
         return Err("the card number is not one: 12 to 19 digits that pass the Luhn check".into());
@@ -546,6 +551,11 @@ impl Drop for CustomIn {
 
 fn custom(raw: &str, spec: &[SecretFieldSpec]) -> Result<(Zeroizing<String>, Value), String> {
     let given: CustomIn = serde_json::from_str(raw).map_err(|_| "a custom secret is a JSON object: {fields: {<key>: <value>}}".to_owned())?;
+    custom_checked(&given, spec)
+}
+
+/// A custom secret checked and sealed.
+fn custom_checked(given: &CustomIn, spec: &[SecretFieldSpec]) -> Result<(Zeroizing<String>, Value), String> {
     if given.fields.is_empty() || given.fields.len() > v::SECRET_FIELDS_MOST {
         return Err(format!("a custom secret has 1 to {} fields", v::SECRET_FIELDS_MOST));
     }
@@ -566,6 +576,71 @@ fn custom(raw: &str, spec: &[SecretFieldSpec]) -> Result<(Zeroizing<String>, Val
     let out = CustomOut { v: 1, kind: "custom", fields: &given.fields };
     let sealed = Zeroizing::new(serde_json::to_string(&out).map_err(|err| err.to_string())?);
     Ok((sealed, json!({ "field_keys": keys })))
+}
+
+/// `its`, left blank by an answer: the one kept.
+fn or_kept(its: &mut String, kept: &str) {
+    if its.trim().is_empty() {
+        its.zeroize();
+        its.push_str(kept);
+    }
+}
+
+/// An ask's answer over a kept secret of its own kind (`given` and `kept`,
+/// as they are sealed), with what its form never showed of the kept one: a
+/// field it leaves out or blank stays as it was. A login's addresses are not
+/// shown either, so the one given goes first and the kept ones stay after
+/// it. Sealed again with its metadata; None where the kind has no such
+/// fields, or what is kept does not read as one. Refused where the two do
+/// not fit in one: nothing kept is ever left out unsaid.
+fn answered_over(kind: SecretKind, given: &str, kept: &str) -> Result<Option<(Zeroizing<String>, Value)>, String> {
+    let unread = |_| "the answer is no secret of its kind".to_owned();
+    let (sealed, meta) = match kind {
+        SecretKind::Password => {
+            let Ok(kept) = serde_json::from_str::<PasswordIn>(kept) else { return Ok(None) };
+            let mut login: PasswordIn = serde_json::from_str(given).map_err(unread)?;
+            or_kept(&mut login.username, &kept.username);
+            or_kept(&mut login.totp_uri, &kept.totp_uri);
+            or_kept(&mut login.notes, &kept.notes);
+            login.urls.extend(kept.all_urls());
+            login.urls = login.all_urls();
+            if login.urls.len() > LOGIN_URLS_MOST {
+                return Err(format!("a login keeps at most {LOGIN_URLS_MOST} urls, and this one has them already: leave its website blank"));
+            }
+            login_checked(&login, true)?
+        }
+        SecretKind::Card => {
+            let Ok(kept) = serde_json::from_str::<CardIn>(kept) else { return Ok(None) };
+            let mut card: CardIn = serde_json::from_str(given).map_err(unread)?;
+            or_kept(&mut card.billing_name, &kept.billing_name);
+            or_kept(&mut card.billing_address, &kept.billing_address);
+            or_kept(&mut card.billing_email, &kept.billing_email);
+            or_kept(&mut card.notes, &kept.notes);
+            card_checked(&card)?
+        }
+        SecretKind::Custom => {
+            let Ok(kept) = serde_json::from_str::<CustomIn>(kept) else { return Ok(None) };
+            let mut custom: CustomIn = serde_json::from_str(given).map_err(unread)?;
+            for (key, value) in &kept.fields {
+                or_kept(custom.fields.entry(key.clone()).or_default(), value);
+            }
+            custom_checked(&custom, &[])?
+        }
+        SecretKind::Generic | SecretKind::ApiKey | SecretKind::Totp => return Ok(None),
+    };
+    if sealed.len() > SECRET_VALUE_MOST {
+        return Err(format!("a secret is at most {} KiB", SECRET_VALUE_MOST / 1024));
+    }
+    Ok(Some((sealed, meta)))
+}
+
+/// Whether a custom secret's answer (`given`, as it is sealed) fills every
+/// field noted of the one kept (`meta`), so that writing over it unopened
+/// loses none. Not told, it does not.
+fn fills_every_field(given: &str, meta: Option<&Value>) -> bool {
+    let Ok(given) = serde_json::from_str::<CustomIn>(given) else { return false };
+    let Some(keys) = meta.and_then(|meta| meta["field_keys"].as_array()) else { return false };
+    keys.iter().all(|key| key.as_str().and_then(|key| given.fields.get(key)).is_some_and(|value| !value.trim().is_empty()))
 }
 
 /// A value given for a secret of `kind`, checked: the plain value for
@@ -1901,32 +1976,72 @@ impl WayIn {
         Ok(())
     }
 
-    /// `parsed`, about to be written over what is kept under `name`
-    /// (`prior`; None: locked by the Vault password, so not opened), given
-    /// what the owner's client is never shown of it: a login's notes and TOTP
-    /// key, left out or blank, stay the kept ones, as a synced login's do
-    /// (VS-1R4). Only a login's over a login: another kind's fields are none
-    /// of them. Refused, with nothing written, where they cannot be told.
-    pub(crate) fn unshown_kept(&self, name: &str, prior: Option<&str>, parsed: &mut Parsed) -> Result<(), Rejected> {
+    /// `parsed`, about to be written from Settings over what is kept under
+    /// `name` (`prior`), given what the owner's client is never shown of it:
+    /// a login's notes and TOTP key, left out or blank, stay the kept ones,
+    /// as a synced login's do (VS-1R4). Its username and addresses are shown
+    /// there, so cleared they go. Only a login's over a login: another
+    /// kind's fields are none of them. Refused, with nothing written, where
+    /// they cannot be told.
+    fn unshown_kept(&self, name: &str, prior: &str, parsed: &mut Parsed) -> Result<(), Rejected> {
         if parsed.typed.kind != SecretKind::Password {
             return Ok(());
         }
-        // One whose kind could not be read is not one that is no login:
-        // nothing is written, or what is kept of it would be lost.
-        let typed = self.keys.try_secret_typed(name).map_err(|error| Rejected::Failed { error: format!("the secret could not be kept: {error}") })?;
-        if typed.is_none_or(|typed| typed.kind != SecretKind::Password) {
+        if self.kind_written_over(name)?.is_none_or(|typed| typed.kind != SecretKind::Password) {
             return Ok(());
         }
-        let Some(prior) = prior else {
-            return Err(Rejected::not_allowed(format!(
-                "`{name}` is a login locked by the Vault password: its notes and TOTP key cannot be opened while locked, so it is not written over here; change it in Settings, Vault, then pick it as saved"
-            )));
-        };
         if let Some((value, meta)) = crate::vault_sync::login_with_unshown_kept(&parsed.value, prior).map_err(Rejected::invalid)? {
             parsed.value = value;
             parsed.typed.meta = Some(meta);
         }
         Ok(())
+    }
+
+    /// `parsed`, an ask's answer about to be written over what is kept under
+    /// `name` (`prior`; None: locked by the Vault password, so not opened),
+    /// given what the ask's form never shows of it: its label, where the ask
+    /// names none, and every field left out or blank ([`answered_over`]).
+    /// Only over a secret of the same kind (either plain one is the other's):
+    /// another kind's are none of them. Refused, with nothing written, where
+    /// they cannot be told: a locked one's, but for a kind with none to lose.
+    pub(crate) fn unshown_kept_by_answer(&self, name: &str, prior: Option<&str>, parsed: &mut Parsed) -> Result<(), Rejected> {
+        let Some(typed) = self.kind_written_over(name)? else { return Ok(()) };
+        let kind = parsed.typed.kind;
+        if typed.kind != kind && !(typed.kind.is_plain() && kind.is_plain()) {
+            return Ok(());
+        }
+        if parsed.typed.label.is_none() {
+            parsed.typed.label.clone_from(&typed.label);
+        }
+        let Some(prior) = prior else {
+            // The app tells these by "locked by the Vault password"
+            // (`client/app/src/asks/refusal.ts`).
+            return match kind {
+                SecretKind::Generic | SecretKind::ApiKey | SecretKind::Totp => Ok(()),
+                SecretKind::Custom if fills_every_field(&parsed.value, typed.meta.as_ref()) => Ok(()),
+                SecretKind::Password => Err(Rejected::not_allowed(format!(
+                    "`{name}` is a login locked by the Vault password: its notes and TOTP key cannot be opened while locked, so it is not written over here; change it in Settings, Vault, then pick it as saved"
+                ))),
+                SecretKind::Card => Err(Rejected::not_allowed(format!(
+                    "`{name}` is a card locked by the Vault password: its billing details and notes cannot be opened while locked, so it is not written over here; change it in Settings, Vault, then pick it as saved"
+                ))),
+                SecretKind::Custom => Err(Rejected::not_allowed(format!(
+                    "`{name}` is locked by the Vault password and has fields this ask does not fill: they cannot be opened while locked, so it is not written over here; change it in Settings, Vault, then pick it as saved"
+                ))),
+            };
+        };
+        if let Some((value, meta)) = answered_over(kind, &parsed.value, prior).map_err(Rejected::invalid)? {
+            parsed.value = value;
+            parsed.typed.meta = Some(meta);
+        }
+        Ok(())
+    }
+
+    /// What is noted of the secret about to be written over. One whose kind
+    /// could not be read is not one with nothing to lose: refused as failed,
+    /// and nothing is written.
+    fn kind_written_over(&self, name: &str) -> Result<Option<Typed>, Rejected> {
+        self.keys.try_secret_typed(name).map_err(|error| Rejected::Failed { error: format!("the secret could not be kept: {error}") })
     }
 
     /// `key`: the vault's, of the owner's own unlocked screen that saves it.
@@ -1958,7 +2073,7 @@ impl WayIn {
             return Err(Rejected::invalid(format!("`{name}` holds a sign-in: it is never written over here")));
         }
         if let Some(prior) = prior.as_deref().filter(|_| changes_login) {
-            self.unshown_kept(&name, Some(prior), &mut parsed)?;
+            self.unshown_kept(&name, prior, &mut parsed)?;
         }
         drop(prior);
         let _writing = self.vault_writing().await?;
