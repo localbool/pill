@@ -160,8 +160,8 @@ impl Runs {
 
     /// `run` can be ended, by `gone`, until what this answers is dropped.
     fn begin(&self, run: String, gone: Arc<Notify>) -> Named {
-        self.named().insert(run.clone(), gone);
-        Named { runs: self.clone(), run }
+        self.named().insert(run.clone(), gone.clone());
+        Named { runs: self.clone(), run, gone }
     }
 
     /// The caller of `run` is gone. Kept for it if it has yet to look.
@@ -176,11 +176,16 @@ impl Runs {
 struct Named {
     runs: Runs,
     run: String,
+    gone: Arc<Notify>,
 }
 
 impl Drop for Named {
     fn drop(&mut self) {
-        self.runs.named().remove(&self.run);
+        let mut named = self.runs.named();
+        // (Never the place of another that was given the same name since.)
+        if named.get(&self.run).is_some_and(|gone| Arc::ptr_eq(gone, &self.gone)) {
+            named.remove(&self.run);
+        }
     }
 }
 

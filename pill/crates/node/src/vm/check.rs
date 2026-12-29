@@ -25,7 +25,8 @@
 //! `vm-exec --harness`, which reaches a model's address on this machine
 //! through the egress proxy alone; and one ended outright, which must be gone
 //! from the guest too, and no longer count as running in the node (on libkrun
-//! within [`LET_GO_WITHIN`]), whether or not it had read its input.
+//! within [`LET_GO_WITHIN`]), whether or not it had read its input, and
+//! whether or not it still printed.
 //!
 //! Where the machine has `mkfs.ext4`, the VM's overlay comes formatted from
 //! the warm pool (`overlay_pooled`), so the guest must mount what this
@@ -188,6 +189,8 @@ pub struct HarnessFound {
     /// `ended_ms` of one that had not read its input, more than anything
     /// between holds.
     pub ended_unread_ms: u64,
+    /// And of one that had not, and still printed.
+    pub ended_printing_ms: u64,
 }
 
 /// How long a VM's overlay is, and how much of the disk it takes: only what
@@ -682,6 +685,7 @@ async fn examine(manager: &Arc<VmManager>, driver: VmDriverKind, id: &str, folde
 const STAND_IN: &str = r#"mkdir -p ~/.local/bin && cat > ~/.local/bin/claude <<'EOF' && chmod +x ~/.local/bin/claude
 #!/bin/bash
 if [ "$1" = --wait ]; then echo waiting; exec sleep 987654; fi
+if [ "$1" = --wait-printing ]; then echo waiting; while sleep 0.1; do echo more; done & exec sleep 987654; fi
 read -r line
 echo "input $line"
 echo "arguments $*"
@@ -802,10 +806,14 @@ async fn examine_harness(manager: &Arc<VmManager>, driver: VmDriverKind, program
     }
     // Ended outright, as the engine ends a turn on Windows: gone from the
     // guest too, soon (the node gives the guest `CALLER_GONE_GRACE`). Then
-    // once more with input it never read, which its end must get past.
-    for unread in [false, true] {
-        let which = if unread { "a harness ended on the machine with input it had not read" } else { "a harness ended on the machine" };
-        let mut run = stand_in_run(manager, program, data, key, folder, &model, &["--wait"])?;
+    // with input it never read, which its end must get past, and printing
+    // besides, which must not pass for its end.
+    for (which, unread, arg, ended) in [
+        ("a harness ended on the machine", false, "--wait", &mut found.ended_ms),
+        ("a harness ended on the machine with input it had not read", true, "--wait", &mut found.ended_unread_ms),
+        ("a harness that still printed, ended on the machine with input it had not read,", true, "--wait-printing", &mut found.ended_printing_ms),
+    ] {
+        let mut run = stand_in_run(manager, program, data, key, folder, &model, &[arg])?;
         let mut child = crate::process::with_spawn_lock(|| run.spawn())?;
         let mut first = [0u8; 7];
         tokio::time::timeout(std::time::Duration::from_secs(30), child.stdout.as_mut().expect("piped").read_exact(&mut first)).await??;
@@ -837,10 +845,9 @@ async fn examine_harness(manager: &Arc<VmManager>, driver: VmDriverKind, program
         let ended_ms = ending.elapsed().as_millis() as u64;
         idle(manager, id).await?;
         let let_go_ms = ending.elapsed().as_millis() as u64;
-        if unread {
-            found.ended_unread_ms = ended_ms;
-        } else {
-            (found.ended_ms, found.let_go_ms) = (ended_ms, let_go_ms);
+        *ended = ended_ms;
+        if !unread {
+            found.let_go_ms = let_go_ms;
         }
         // (How long it counted as running is then this wait's, not its own.)
         if !gone {

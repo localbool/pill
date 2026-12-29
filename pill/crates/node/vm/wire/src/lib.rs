@@ -329,6 +329,32 @@ mod tests {
         assert!(tcp_connect(&mut ours, 4096).await.is_err());
     }
 
+    #[tokio::test]
+    async fn a_commands_end_asked_for_says_why_it_was_not_heard() {
+        use std::io::ErrorKind;
+        // As asked; by an agent from before it; with something else; not at all.
+        for (answer, want) in [
+            (Some((END, &b""[..])), Ok(())),
+            (Some((exec::ERROR, &b"a frame of kind 16 came before the request"[..])), Err((ErrorKind::Other, "kind 16"))),
+            (Some((exec::PONG, &b""[..])), Err((ErrorKind::InvalidData, "answered a command's end"))),
+            (None, Err((ErrorKind::UnexpectedEof, ""))),
+        ] {
+            let (mut ours, mut theirs) = tokio::io::duplex(1 << 10);
+            let agent = tokio::spawn(async move {
+                assert_eq!(read_frame(&mut theirs).await.unwrap(), Some((END, b"a-run".to_vec())));
+                if let Some((kind, body)) = answer {
+                    write_frame(&mut theirs, kind, body).await.unwrap();
+                }
+            });
+            match (end_run(&mut ours, "a-run").await, want) {
+                (Ok(()), Ok(())) => {}
+                (Err(err), Err((kind, says))) => assert!(err.kind() == kind && err.to_string().contains(says), "{err:?}"),
+                (got, want) => panic!("{got:?}, not {want:?}"),
+            }
+            agent.await.unwrap();
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn every_signal_passed_on_maps_both_ways_and_kill_and_stop_are_not() {

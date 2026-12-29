@@ -191,39 +191,48 @@ async fn tunnel(manager: &VmManager, mut stream: Stream, asked: &[u8], linger: s
 /// Carries a connection's bytes both ways until both sides ended or either
 /// fails. The end of one side is passed on to the other, which may still answer
 /// (it is TCP's: a caller may say all it has and then wait). Once the caller's
-/// side ended, though, nothing moving for `linger` ends it: a server that does
-/// not read, or takes no notice of the end, would hold the VM awake for as long
-/// as it runs. The caller's end counts behind bytes the guest does not take,
-/// too, where no read comes to it.
+/// side ended, though, nothing moving for `linger` from then on ends it: a server
+/// that does not read, or takes no notice of the end, would hold the VM awake for
+/// as long as it runs. The caller's end counts behind bytes the guest does not
+/// take, too, where no read comes to it.
 async fn carry<G>(stream: Stream, guest: G, linger: std::time::Duration)
 where
     G: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
 {
-    use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::time::Instant;
     let (mut from_caller, mut to_caller) = stream.into_split();
     let (mut from_guest, mut to_guest) = tokio::io::split(guest);
-    let (moved, ended) = (std::sync::Mutex::new(tokio::time::Instant::now()), AtomicBool::new(false));
-    let last = || moved.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // When something last happened, and whether the caller's side ended.
+    let state = std::sync::Mutex::new((Instant::now(), false));
+    let state = || state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let moved = || state().0 = Instant::now();
+    // (However long nothing moved before it, the time after it is whole.)
+    let caller_ended = || {
+        let mut state = state();
+        if !state.1 {
+            *state = (Instant::now(), true);
+        }
+    };
     let up = async {
         let mut buf = vec![0u8; 64 * 1024];
         loop {
             let n = from_caller.read(&mut buf).await?;
-            *last() = tokio::time::Instant::now();
             if n == 0 {
-                ended.store(true, Ordering::SeqCst);
+                caller_ended();
                 return to_guest.shutdown().await;
             }
+            moved();
             let mut left = &buf[..n];
             while !left.is_empty() {
                 match tokio::time::timeout(CALLER_LOOK, to_guest.write(left)).await {
                     Ok(Ok(0)) => return Err(std::io::ErrorKind::WriteZero.into()),
                     Ok(Ok(n)) => {
                         left = &left[n..];
-                        *last() = tokio::time::Instant::now();
+                        moved();
                     }
                     Ok(Err(err)) => return Err(err),
-                    Err(_) if caller_gone(&from_caller) => ended.store(true, Ordering::SeqCst),
+                    Err(_) if caller_gone(&from_caller) => caller_ended(),
                     Err(_) => {}
                 }
             }
@@ -234,19 +243,19 @@ where
         let mut buf = vec![0u8; 64 * 1024];
         loop {
             let n = from_guest.read(&mut buf).await?;
-            *last() = tokio::time::Instant::now();
+            moved();
             if n == 0 {
                 return to_caller.shutdown().await;
             }
             to_caller.write_all(&buf[..n]).await?;
-            *last() = tokio::time::Instant::now();
+            moved();
         }
     };
     let quiet = async {
         loop {
             tokio::time::sleep(CALLER_LOOK.min(linger)).await;
-            let still = last().elapsed();
-            if ended.load(Ordering::SeqCst) && still >= linger {
+            let (last, ended) = *state();
+            if ended && last.elapsed() >= linger {
                 return;
             }
         }
@@ -291,9 +300,11 @@ const CALLER_LOOK: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The guest's frames reach the command whole; what the command sends after
 /// the guest stopped reading is let go.
-/// The caller's side ending (it was killed, or timed out) is passed on at
-/// once: the guest sees its input end and ends the command; past `grace`
-/// the node lets go of the guest's side all the same.
+/// The caller's side ending (it was killed, or timed out), or taking no more
+/// output, is passed on at once: the guest sees its input end and ends the
+/// command, and what it still prints goes nowhere. Only the guest closing its
+/// side says that the command is over; past `grace` the node lets go of that
+/// side all the same.
 ///
 /// A command that never takes its input is ended too: the caller's end,
 /// behind that input, is looked for, and `tell` runs beside what is left of
@@ -312,12 +323,31 @@ where
     use tokio::io::AsyncWriteExt;
     let (mut from_cmd, mut to_cmd) = stream.into_split();
     let (mut from_guest, mut to_guest) = tokio::io::split(guest);
+    // Whichever way hears it first says so to the other.
+    let gone = tokio::sync::watch::Sender::new(false);
+    let until_gone = || async {
+        let _ = gone.subscribe().wait_for(|gone| *gone).await;
+    };
     let up = async {
-        pass_input(&mut from_cmd, &mut to_guest).await;
+        tokio::select! {
+            over = pass_input(&mut from_cmd, &mut to_guest) => if over == Over::Caller {
+                gone.send_replace(true);
+            },
+            () = until_gone() => {}
+        }
         let _ = to_guest.shutdown().await;
     };
+    // Over with the guest's side alone: what a caller that is gone does not
+    // take is read on and let go, or a command that prints would pass for ended.
     let down = async {
-        let _ = tokio::io::copy(&mut from_guest, &mut to_cmd).await;
+        let over = tokio::select! {
+            over = pass_output(&mut from_guest, &mut to_cmd) => over,
+            () = until_gone() => Over::Caller,
+        };
+        if over == Over::Caller {
+            gone.send_replace(true);
+            let _ = tokio::io::copy(&mut from_guest, &mut tokio::io::sink()).await;
+        }
         let _ = to_cmd.shutdown().await;
     };
     tokio::pin!(down);
@@ -338,16 +368,40 @@ where
     }
 }
 
-/// Passes the caller's input on until it ends, the guest takes no more, or
-/// the caller is gone with the guest not taking what it sent: waited on
-/// alone, such a write never ends, and the command would count as running,
-/// its VM awake on the network it had, for as long as the VM is there.
-async fn pass_input(from: &mut ReadHalf, to: &mut (impl tokio::io::AsyncWrite + Unpin)) {
+/// Whose side of a command's connection is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Over {
+    Caller,
+    Guest,
+}
+
+/// Passes the guest's frames on until its side is over, or the caller takes no
+/// more.
+async fn pass_output(from: &mut (impl tokio::io::AsyncRead + Unpin), to: &mut (impl tokio::io::AsyncWrite + Unpin)) -> Over {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         let n = match from.read(&mut buf).await {
-            Ok(0) | Err(_) => return,
+            Ok(0) | Err(_) => return Over::Guest,
+            Ok(n) => n,
+        };
+        if to.write_all(&buf[..n]).await.is_err() {
+            return Over::Caller;
+        }
+    }
+}
+
+/// Passes the caller's input on until it ends, the guest takes no more, or
+/// the caller is gone with the guest not taking what it sent: waited on
+/// alone, such a write never ends, and the command would count as running,
+/// its VM awake on the network it had, for as long as the VM is there. A guest
+/// that takes no more may have more to say, to a caller that is there.
+async fn pass_input(from: &mut ReadHalf, to: &mut (impl tokio::io::AsyncWrite + Unpin)) -> Over {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = match from.read(&mut buf).await {
+            Ok(0) | Err(_) => return Over::Caller,
             Ok(n) => n,
         };
         let passed = to.write_all(&buf[..n]);
@@ -355,8 +409,8 @@ async fn pass_input(from: &mut ReadHalf, to: &mut (impl tokio::io::AsyncWrite + 
         loop {
             match tokio::time::timeout(CALLER_LOOK, &mut passed).await {
                 Ok(Ok(())) => break,
-                Ok(Err(_)) => return,
-                Err(_) if caller_gone(from) => return,
+                Ok(Err(_)) => return Over::Guest,
+                Err(_) if caller_gone(from) => return Over::Caller,
                 Err(_) => {}
             }
         }
@@ -3452,6 +3506,62 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(5), pumped).await.expect("ended with the guest").unwrap();
     }
 
+    /// A caller gone while the command prints is told of all the same, and the
+    /// command is over once the guest closes its side, not when what it prints
+    /// has nowhere to go: whether it prints before that end is looked for or
+    /// after, and with input the guest never took or none.
+    #[tokio::test]
+    async fn a_caller_gone_from_a_command_that_prints_is_told_of_until_the_guest_ends() {
+        use tokio::io::AsyncWriteExt;
+        for (unread, first) in [(true, std::time::Duration::ZERO), (false, std::time::Duration::ZERO), (true, CALLER_LOOK * 2)] {
+            let (mut caller, node_side) = connected().await;
+            let (guest_side, guest) = tokio::io::duplex(1024);
+            let (_unread, mut prints) = tokio::io::split(guest);
+            let (tell, mut told) = tokio::sync::oneshot::channel();
+            let pumped = tokio::spawn(pump(node_side, guest_side, std::time::Duration::from_secs(60), async move {
+                let _ = tell.send(());
+                std::future::pending().await
+            }));
+            if unread {
+                assert!(fill(&mut caller).await > 1024, "more than the guest holds");
+            }
+            drop(caller);
+            let printing = async {
+                tokio::time::sleep(first).await;
+                while told.try_recv().is_err() {
+                    prints.write_all(b"tick").await.expect("the guest is read on");
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                // Told, and yet to end: more than anything between holds.
+                prints.write_all(&[b'x'; 1 << 20]).await.expect("the guest is read on");
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(10), printing).await.expect("told of, and read on");
+            assert!(!pumped.is_finished(), "the command is there");
+            prints.shutdown().await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), pumped).await.expect("ended with the guest").unwrap();
+        }
+    }
+
+    /// A command that ends with input it never took says all it has to a caller
+    /// that is there.
+    #[tokio::test]
+    async fn a_guest_that_takes_no_more_input_is_still_heard() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut caller, node_side) = connected().await;
+        let (output, mut says) = tokio::io::duplex(1024);
+        let (input, takes) = tokio::io::duplex(1024);
+        drop(takes);
+        let pumped = tokio::spawn(pump(node_side, tokio::io::join(output, input), std::time::Duration::from_secs(60), std::future::pending()));
+        caller.write_all(&[7u8; 4096]).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let saying = tokio::spawn(async move { says.write_all(&[b'x'; 1 << 20]).await });
+        let mut heard = Vec::new();
+        tokio::time::timeout(std::time::Duration::from_secs(10), caller.read_to_end(&mut heard)).await.expect("in time").unwrap();
+        assert_eq!(heard.len(), 1 << 20, "all of it");
+        saying.await.unwrap().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), pumped).await.expect("ended with the guest").unwrap();
+    }
+
     /// A connection to a server in the guest that neither reads nor ends is let
     /// go of once its caller is gone, with what it sent unread or none of it,
     /// and never while the caller is there.
@@ -3486,6 +3596,31 @@ mod tests {
         let mut taken = Vec::new();
         server.read_to_end(&mut taken).await.unwrap();
         assert!(taken.len() == sent && taken.iter().all(|b| *b == 7), "{} of {sent}", taken.len());
+        server.write_all(b"done").await.unwrap();
+        drop(server);
+        let mut answer = String::new();
+        caller.read_to_string(&mut answer).await.unwrap();
+        assert_eq!(answer, "done");
+        tokio::time::timeout(std::time::Duration::from_secs(5), carried).await.expect("ended with both sides").unwrap();
+    }
+
+    /// Nor is one cut off whose server had read nothing for longer than the
+    /// linger before the caller ended its side: the time is from that end.
+    #[tokio::test]
+    async fn a_tunnels_caller_that_waited_before_it_ended_its_side_has_its_answer() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let linger = CALLER_LOOK * 4;
+        let (mut caller, node_side) = connected().await;
+        let (guest_side, mut server) = tokio::io::duplex(1024);
+        let carried = tokio::spawn(carry(node_side, guest_side, linger));
+        let sent = fill(&mut caller).await;
+        tokio::time::sleep(linger + CALLER_LOOK).await;
+        caller.shutdown().await.unwrap();
+        tokio::time::sleep(linger / 2).await;
+        assert!(!carried.is_finished(), "cut off at once");
+        let mut taken = Vec::new();
+        server.read_to_end(&mut taken).await.unwrap();
+        assert_eq!(taken.len(), sent);
         server.write_all(b"done").await.unwrap();
         drop(server);
         let mut answer = String::new();
