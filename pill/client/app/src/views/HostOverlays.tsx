@@ -21,8 +21,9 @@
 // let go (`cancel`) by any of the member's own ways out, as before, and by another sheet over it.
 //
 // A web page a View opens for the first time on its site (`links.ts`) is asked about here too: the site as the title, the
-// whole address under it, never cut. Its actions wait a moment as a write's do, and one asked for while another shows is
-// answered dismissed, so what is under a press is what was read.
+// whole address under it, never cut. Its actions wait a moment with nothing pressed (`atRest`): a View says when it opens,
+// so it may have the member tapping where they will stand. One asked for while another shows is answered dismissed, so
+// what is under a press is what was read.
 
 import { For, Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -39,6 +40,26 @@ import { t } from "../i18n/t";
 
 /** How long a write's sheet, or a web page's, waits before its actions answer a press (a press meant for what it replaced). */
 const ARM_MS = 500;
+
+/**
+ * Calls `then` once nothing was pressed in the window for `ARM_MS`: counted anew from each key, and from each pointer as it
+ * is let go, never while one is down. So a run of taps or keys that began before is over, its last one too.
+ */
+function atRest(then: () => void): void {
+  const on = globalThis.window as Window | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const hold = () => clearTimeout(timer);
+  const wait = () => {
+    hold();
+    timer = setTimeout(() => {
+      for (const [type, heard] of PRESSES) on?.removeEventListener(type, heard, true);
+      then();
+    }, ARM_MS);
+  };
+  const PRESSES = [["pointerdown", hold], ["pointerup", wait], ["pointercancel", wait], ["keydown", wait], ["keyup", wait]] as const;
+  for (const [type, heard] of PRESSES) on?.addEventListener(type, heard, true);
+  wait();
+}
 
 type Ask =
   | { kind: "menu"; lines: MenuLine[]; done: (v: string | null) => void }
@@ -128,6 +149,8 @@ export interface Overlays {
   select(opts: SelectOpts): Promise<unknown>;
   /** Asks whether a web page may be opened; `go` runs in the member's own press. Answers whether it opened. */
   link(link: LinkAsk, go: (choice: LinkChoice) => boolean): Promise<boolean>;
+  /** The web page asked about answered as dismissed: the hub offers them no more. */
+  closeLink(): void;
   /** The host's own sheet for a prepared write (F3): never asked for by the frame. */
   mutation(c: MutationConfirm): MutationPrompt;
   /** What the frame itself asked for answered as dismissed (its document is replaced, the App lock came up); a write's sheet is not its. */
@@ -268,7 +291,7 @@ export function makeOverlays(at?: MenuAt): Overlays {
       : new Promise((done) => {
           const a: Ask = { kind: "link", link: asked, go, done };
           open(a);
-          setTimeout(() => ask() === a && setLinkArmed(a), ARM_MS);
+          atRest(() => ask() === a && setLinkArmed(a));
         });
   const linkReady = () => !!linkOf() && linkArmed() === linkOf();
   const openLink = (choice: LinkChoice) => {
@@ -283,7 +306,9 @@ export function makeOverlays(at?: MenuAt): Overlays {
   const linkParts = () => {
     const l = linkOf()?.link;
     if (!l) return ["", "", ""] as const;
-    const at = l.url.indexOf(l.host);
+    // After the scheme, whose own letters a short host may be (`https://s/`).
+    const at = "https://".length;
+    if (!l.url.startsWith(l.host, at)) return [l.url, "", ""] as const;
     return [l.url.slice(0, at), l.host, l.url.slice(at + l.host.length)] as const;
   };
 
@@ -364,6 +389,7 @@ export function makeOverlays(at?: MenuAt): Overlays {
     confirm: (opts) => (held() ? Promise.resolve(false) : new Promise((done) => open({ kind: "confirm", opts, done }))),
     select: (opts) => (held() ? Promise.resolve(opts.multiple ? [] : null) : new Promise((done) => open({ kind: "select", opts, done }))),
     link,
+    closeLink: () => void (linkOf() && dismiss()),
     mutation,
     closeAsks: () => void (writing() || dismiss()),
     menuOver: over,

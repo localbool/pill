@@ -23,6 +23,9 @@ export const views: Translated<typeof en> = {
   "about.titled": "关于{title}",
   "about.copyId": "复制 ID",
   "about.actions": "操作",
+  "about.allowedSites": "允许的网站",
+  "about.remove": "移除",
+  "about.removeHost": "移除{host}",
 
   "data.dataWhen": "数据更新于{when}",
   "data.dataInThisView": "此视图中的数据",

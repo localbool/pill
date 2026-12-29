@@ -1,6 +1,6 @@
 // About this view (Sidebar Pages S4, Surface 3): where it sits, its address, its version and when it last changed, the
-// thread that made it (opened by its name), its datasets with how each stands, and its actions with where each runs and
-// whether it may.
+// thread that made it (opened by its name), its datasets with how each stands, its actions with where each runs and
+// whether it may, and the sites the member lets it open with no ask, each with its Remove.
 // Flat groups a tone over the sheet, the View's facts on one rail, its datasets and its actions: labelled rows, never
 // prose; what a machine reads (an address, a dataset, an action) is in the code face; no id is shown but through Copy ID.
 
@@ -31,8 +31,11 @@ const Code = (props: { children: JSX.Element }): JSX.Element => (
   </code>
 );
 
-/** `sets`: the View's datasets and how each stands; with none (not read yet, never filled, or a hub that offers none of it) they are only named. */
-export function AboutSheet(props: { open: boolean; view: ViewRow; sets: readonly ViewDataset[] | null; onClose: () => void }): JSX.Element {
+/**
+ * `sets`: the View's datasets and how each stands; with none (not read yet, never filled, or a hub that offers none of it) they are only named.
+ * `sites`: the hosts it may open with no ask (`links.ts`), which `onTakeBack` takes back; none, no group.
+ */
+export function AboutSheet(props: { open: boolean; view: ViewRow; sets: readonly ViewDataset[] | null; sites: readonly string[]; onTakeBack: (host: string) => void; onClose: () => void }): JSX.Element {
   const m = useModel();
   const nodes = useRowsLoaded("node", () => ({ kind: "node" }));
   const thread = useRow("thread", () => props.view.created_by_thread);
@@ -86,6 +89,16 @@ export function AboutSheet(props: { open: boolean; view: ViewRow; sets: readonly
           },
         ]),
   ];
+  let sites: HTMLUListElement | undefined;
+  /** Takes a site back; the focus goes to the next one's Remove, else the last's, else the sheet's Close. */
+  const takeBack = (host: string, at: number) => {
+    const sheet = sites?.closest(".u-sheet");
+    props.onTakeBack(host);
+    requestAnimationFrame(() => {
+      const left = sheet?.querySelectorAll<HTMLElement>(".vw-sites button") ?? [];
+      (left[Math.min(at, left.length - 1)] ?? sheet?.querySelector<HTMLElement>(".u-sheet-x"))?.focus();
+    });
+  };
   const copyId = async () => toast((await copyText(props.view.id)) ? t("views.copied") : t("views.copyFailed"));
   return (
     <Sheet open={props.open} title={t("views.about.aboutThisView")} label={t("views.about.titled", { title: titleOf(props.view) })} onClose={props.onClose} class="vw-sheet vw-about" foot={<Btn icon="i-copy" onClick={() => void copyId()}>{t("views.about.copyId")}</Btn>}>
@@ -143,6 +156,29 @@ export function AboutSheet(props: { open: boolean; view: ViewRow; sets: readonly
                   <span class="u-chip" data-needs={approved(a) ? undefined : ""}>
                     {state(a)}
                   </span>
+                </span>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+      <Show when={props.sites.length}>
+        <h3 class="vw-h3">
+          {t("views.about.allowedSites")} <span class="vw-n num">{props.sites.length}</span>
+        </h3>
+        <ul ref={(el) => (sites = el)} class="vw-ledger vw-set vw-sites u-on-float" aria-label={t("views.about.allowedSites")}>
+          <For each={props.sites}>
+            {(host, i) => (
+              <li class="vw-lrow">
+                <span class="vw-lt">
+                  <span class="vw-ln">
+                    <Code>{host}</Code>
+                  </span>
+                </span>
+                <span class="vw-le">
+                  <Btn aria-label={t("views.about.removeHost", { host })} onClick={() => takeBack(host, i())}>
+                    {t("views.about.remove")}
+                  </Btn>
                 </span>
               </li>
             )}

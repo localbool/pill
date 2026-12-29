@@ -757,13 +757,20 @@ A View runs in a sandboxed frame with no network, so it cannot send what it read
 is a way round that, as an address carries whatever the View puts in it. On a hub that offers it
 (`view_open_links`, off unless the hub is told to), a View may ask Pill to open one, held to this:
 
-- **Your press.** One page for each press or key inside the View itself, never on its own, and never for a press on
-  Pill's own bars or sheets.
+- **Your press.** One page for each press or key inside the View itself, never on its own, never for a key held down,
+  and never for a press on Pill's own bars or sheets. A View cannot make a press, or make one count twice.
 - **`https` alone**, with no name or password in the address, 2,000 characters at most.
+- **Never Pill's own addresses.** `pill.link` and every name under it, the address this page is at, and each address or
+  relay this device knows its hub by are refused, as such a page may pair a device or act as it opens.
 - **You are asked first.** `Open <site>?`, with the whole address and the site as it is really spelled (`xn--…` for one
-  in another script). `Open` is for once. `Always from this view` is kept on that device, for you, that View and that
-  site, where no View can read or write it, and lasts only while the same author publishes the View: a version by
-  anyone else, a thread or a person, and you are asked again.
+  in another script). The answers wait until nothing has been pressed for half a second, so a run of quick taps a View
+  asked for never lands on them. `Open` is for once.
+- **`Always from this view`** is kept on that device, for you, that View and that site, where no View can read or write
+  it. It lasts only while the same author publishes the View: a version by anyone else, a thread or a person, and you are
+  asked again. **About this view** lists each site, with **Remove**, and signing the device out forgets them all. It is not
+  offered for an IP address or `localhost`, for an author the hub does not know, or for an earlier version you look at. Nor
+  is it in Safari, on an iPhone or on an iPad, where a browser opens a page only from a press on Pill itself: there you are
+  asked each time.
 
 It opens in your own browser, with no link back to Pill (`noopener`, `noreferrer`). Pill itself sends nothing.
 

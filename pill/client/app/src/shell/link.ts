@@ -895,10 +895,10 @@ export type SignOutCopy = string | { name: string; stopped?: Promise<unknown> };
  * engine stopped with its disk closed and its copy deleted with the outbox (`copy`, which stops the engine and names
  * the copy, and `dropCopy` once it stopped; marked for the next start, `WIPE_KEY`, until it is gone), what else it
  * keeps of the member thrown away (its drafts, `clearDrafts`; its pictures, `clearCaches`; the palette's Recent,
- * `clearFrecency`; their Appearance choices, `clearLook`; its View bundles, `SIGN_OUT_DATABASES`; every key of this
- * device's, though another tab forgot the config that named them), and the page loaded again onto the sign-in page. A
- * pairing after it, to the same hub or another, starts from nothing: no rows of the member before, no command of theirs
- * sent again.
+ * `clearFrecency`; the sites its Views may open, `clearViewLinks`; their Appearance choices, `clearLook`; its View
+ * bundles, `SIGN_OUT_DATABASES`; every key of this device's, though another tab forgot the config that named them), and
+ * the page loaded again onto the sign-in page. A pairing after it, to the same hub or another, starts from nothing: no
+ * rows of the member before, no command of theirs sent again.
  *
  * A screen whose `pill.hub` another tab has since rewritten for another device (it signed in again) only forgets its
  * own: that pairing's copy, drafts and pictures stay. An empty `pill.hub` (signed out elsewhere already) still wipes.
@@ -912,6 +912,7 @@ export async function signOutHere(opts: {
   clearDrafts?: (() => void) | null;
   clearCaches?: (() => void) | null;
   clearFrecency?: (() => void) | null;
+  clearViewLinks?: (() => void) | null;
   clearLook?: (() => void) | null;
   reload?: (another: boolean) => void;
   store?: MarkStore;
@@ -951,7 +952,7 @@ export async function signOutHere(opts: {
       const unmark = () => unmarkWipe(opts.store, name);
       if (await dropCopy(name, idb, ms, unmark)) unmark();
     }
-    for (const clear of [opts.clearDrafts, opts.clearCaches, opts.clearFrecency, opts.clearLook]) {
+    for (const clear of [opts.clearDrafts, opts.clearCaches, opts.clearFrecency, opts.clearViewLinks, opts.clearLook]) {
       try {
         clear?.();
       } catch {

@@ -1,6 +1,6 @@
 // Pictures of the ask before a View opens a web page (Kit 3 W6, `view_open_links`): `Open github.com?` over the View in
 // the running app, on a desktop (1440 by 900, a mouse), a tablet (834 by 1194, a finger) and a phone (390 by 844, a
-// finger), in Dark and in Light; and with the longest address there may be. Not a test.
+// finger), in Dark and in Light; with the longest address there may be; and what it may open, listed in About. Not a test.
 //
 //   CHROME=… node test/view-links-shots.mjs <folder>
 
@@ -45,6 +45,20 @@ try {
         await app.run("(document.querySelector('.vw-ov-link .u-sheet-x').click(), true)");
         await sleep(400);
       }
+      // Allowed for good, twice, then About with the two of them.
+      await openLinks(app, project, "pulls");
+      const v = rows(app.hub, "sidebar_page").find((r) => r.slug === "pulls");
+      await app.run(`(localStorage.setItem("pill.view_links." + __pill.the().status.member, ${J(J([{ page: v.id, since: v.author.since, hosts: ["github.com", "docs.example.com:8443"] }]))}), true)`);
+      await app.run(`(document.querySelector('.vw-screen [aria-label="View actions"]').click(), true)`);
+      await app.until(`[...document.querySelectorAll("[role=menuitem]")].some((x) => x.textContent.trim() === "About this view")`, 10_000);
+      await app.run(`([...document.querySelectorAll("[role=menuitem]")].find((x) => x.textContent.trim() === "About this view").click(), true)`);
+      await app.until("document.querySelectorAll('.vw-sites .vw-ln').length === 2", 10_000);
+      await sleep(600);
+      await app.run("(document.querySelector('.vw-sites').scrollIntoView({ block: 'nearest' }), true)");
+      await app.shot(join(out, `about-${d.name}-${theme}.png`));
+      facts.push({ name: `about-${d.name}-${theme}`, ...(await app.run(`({ buttons: [...document.querySelectorAll('.vw-sites .u-btn')].map((b) => { const x = b.getBoundingClientRect(); return [b.textContent.trim(), Math.round(x.width), Math.round(x.height), getComputedStyle(b).borderRadius, getComputedStyle(b).backgroundColor]; }), rows: [...document.querySelectorAll('.vw-sites > li')].map((r) => Math.round(r.getBoundingClientRect().height)), group: getComputedStyle(document.querySelector('.vw-sites')).backgroundColor })`)) });
+      await app.run("(document.querySelector('.vw-about .u-sheet-x').click(), localStorage.removeItem('pill.view_links.' + __pill.the().status.member), true)");
+      await sleep(300);
     }
 } finally {
   writeFileSync(join(out, "facts.json"), JSON.stringify(facts, null, 1));

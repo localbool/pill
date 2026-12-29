@@ -47,7 +47,7 @@ import { hasFeature } from "../../features";
 import { getPlatform } from "../../platform";
 import { NotWorking, PasteHelp, helpTitle } from "../CaptureStatus";
 import { browsesElsewhere, captureOffered, onFlowCapture } from "../accountCapture";
-import { FOLLOW_MOST_MS, STARTING_MOST_MS, captureStands, caughtSteps, catchReturn, chipOf, finishedElsewhere, helpClock, linkMiss, linkRefused, loopbackOf, offersHelp, pageIsUp, portFor, returnedTo } from "../oauthCapture";
+import { FOLLOW_MOST_MS, STARTING_MOST_MS, captureStands, caughtSteps, catchReturn, chipOf, finishedElsewhere, helpClock, linkMiss, linkRefused, loopbackOf, offersHelp, opensUnpressed, pageIsUp, portFor, returnedTo } from "../oauthCapture";
 import type { CaptureView, Catcher, Loopback, OwnWord } from "../oauthCapture";
 import "../../i18n/catalogs/en/fleet";
 import "../../i18n/catalogs/en/settingsInline";
@@ -1350,20 +1350,6 @@ export const toolAnnotationsReadOnly = (way: RawWay | undefined): boolean =>
 const OPENED_WATCH_MS = 2000;
 /** Two presses closer than this are one double press. */
 const DOUBLE_PRESS_MS = 500;
-
-/**
- * Whether the browser opens a page now, with the member's press some way behind (a wait on the hub since). Chrome and
- * Firefox do while the press is fresh, and say whether it is (`userActivation`). WebKit (Safari, and every browser on an
- * iPhone or iPad) opens one only while it handles the press itself, yet calls it fresh for seconds after: never there.
- * Edge and Opera say Chrome too, but where they are WebKit (Edge on an iPad, there as a Mac's). A browser that cannot say
- * is taken to.
- */
-const opensUnpressed = (): boolean => {
-  if (typeof navigator === "undefined") return true;
-  const ua = navigator.userAgent;
-  if (/iP(hone|ad|od)/.test(ua) || (/AppleWebKit\//.test(ua) && !/(Chrome|Chromium|Android)/.test(ua))) return false;
-  return !("userActivation" in navigator) || navigator.userActivation.isActive;
-};
 
 /** Two things to undo, as one. */
 const both = (a: (() => void) | undefined, b: () => void) => () => (a?.(), b());

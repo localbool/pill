@@ -258,6 +258,20 @@ export function openPage(page: string): boolean {
   }
 }
 
+/**
+ * Whether the browser opens a page now, with the member's press some way behind (a wait on the hub since). Chrome and
+ * Firefox do while the press is fresh, and say whether it is (`userActivation`). WebKit (Safari, and every browser on an
+ * iPhone or iPad) opens one only while it handles the press itself, yet calls it fresh for seconds after: never there.
+ * Edge and Opera say Chrome too, but where they are WebKit (Edge on an iPad, there as a Mac's). A browser that cannot say
+ * is taken to.
+ */
+export const opensUnpressed = (): boolean => {
+  if (typeof navigator === "undefined") return true;
+  const ua = navigator.userAgent;
+  if (/iP(hone|ad|od)/.test(ua) || (/AppleWebKit\//.test(ua) && !/(Chrome|Chromium|Android)/.test(ua))) return false;
+  return !("userActivation" in navigator) || navigator.userActivation.isActive;
+};
+
 /** `asked`'s answer, or `instead` where it takes longer than `ms`: an app that never answers never holds a sign-in up. */
 function within<T>(asked: Promise<T>, instead: T, ms = ANSWER_MOST_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;

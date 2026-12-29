@@ -22,6 +22,9 @@ export const views = english("views", {
   "about.titled": "About {title}",
   "about.copyId": "Copy ID",
   "about.actions": "Actions",
+  "about.allowedSites": "Allowed sites",
+  "about.remove": "Remove",
+  "about.removeHost": "Remove {host}",
 
   "data.dataWhen": "Data {when}",
   "data.dataInThisView": "Data in this view",

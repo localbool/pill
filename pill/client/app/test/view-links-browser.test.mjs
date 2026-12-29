@@ -2,8 +2,10 @@
 // hub: a press in the View asks `Open github.com?` with the whole address, `Open` opens it once and `Always from this
 // view` for good, in a window with no opener and no referrer; nothing opens on load, from a timer, from a press on
 // Pill's own bars or a second time for one press; what was allowed goes as another thread publishes the View and stays
-// as the same one does; the ask goes with its View, a new version and the App lock; and a hub that does not offer it
-// opens none. The parts on their own: view-links.test.mjs.
+// as the same one does; the ask goes with its View, a new version and the App lock; a View that redefines what an event
+// says makes no second press of one, and one that has the member tapping gets no answer from the taps; Pill's own
+// addresses are refused; About lists what is allowed, with Remove; and a hub that does not offer it, or no more, opens
+// none. The parts on their own: view-links.test.mjs. Whether a browser opens a window at all: view-links-popup-probe.mjs.
 //
 //   CHROME=… node --test test/view-links-browser.test.mjs   (needs pill/target/release/pill-hub and a vite build)
 
@@ -26,7 +28,7 @@ before(async () => {
   const was = process.env.PILL_DEMO_HUB_ENV;
   process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "view_open_links" });
   try {
-    app = await openApp({ width: 1440, height: 900, signal: stop.signal });
+    app = await openApp({ width: 1440, height: 900, restartable: true, signal: stop.signal });
   } finally {
     if (was === undefined) delete process.env.PILL_DEMO_HUB_ENV;
     else process.env.PILL_DEMO_HUB_ENV = was;
@@ -58,11 +60,18 @@ const quiet = async (why) => {
   await sleep(500);
   assert.equal(await app.run(`!!document.querySelector('${SHEET}')`), false, why);
 };
+const mouse = (type, at) => app.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: type === "mouseMoved" ? 0 : 1 });
+const click = async (at) => {
+  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await mouse(type, at);
+};
+/** The middle of the button of `within` that says `label`. */
+const spot = (label, within = `${SHEET} .u-sheet-f`) => app.run(`(() => { const b = [...document.querySelectorAll('${within} .u-btn')].find((x) => (x.getAttribute("aria-label") ?? x.textContent).trim() === ${J(label)}).getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`);
+/** Whether the ask's `label` answers a press now. */
+const ready = (label) => `[...document.querySelectorAll('${SHEET} .u-sheet-f .u-btn')].some((b) => b.textContent.trim() === ${J(label)} && !b.hasAttribute('aria-disabled'))`;
 /** Presses a button of the ask as a person does, once its actions answer. */
 const answer = async (label) => {
-  await app.until(`[...document.querySelectorAll('${SHEET} .u-sheet-f .u-btn')].some((b) => b.textContent.trim() === ${J(label)} && !b.hasAttribute('aria-disabled'))`, 5_000);
-  const r = await app.run(`(() => { const b = [...document.querySelectorAll('${SHEET} .u-sheet-f .u-btn')].find((x) => x.textContent.trim() === ${J(label)}).getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`);
-  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: r.x, y: r.y, button: "left", clickCount: type === "mouseMoved" ? 0 : 1 });
+  await app.until(ready(label), 5_000);
+  await click(await spot(label));
   await app.until(`!document.querySelector('${SHEET} .vw-url')`, 5_000);
 };
 const buttons = () => app.run(`[...document.querySelectorAll('${SHEET} .u-sheet-f .u-btn')].map((b) => b.textContent.trim())`);
@@ -216,6 +225,181 @@ test("the ask goes with its View: a route change, another screen and a new versi
   assert.deepEqual(await opened(), []);
 });
 
+/** A View that opens a page each time it hears of a press: as it goes down, as a key does, and at the click. */
+const EVERY = 'for (const type of ["pointerdown", "keydown", "click"]) addEventListener(type, () => window.go(), true);';
+/** What an event says of itself, redefined by the View before anything else of it runs; and the browser kept busy as a pointer or a key is let go. */
+const LIES = `
+  const says = (C, k, value) => Object.defineProperty(C.prototype, k, { configurable: true, get: () => value });
+  says(Event, "type", "x"); says(Event, "timeStamp", 0); says(UIEvent, "detail", 0); says(KeyboardEvent, "repeat", false); says(KeyboardEvent, "key", "a");
+  Object.defineProperty(Object.prototype, "repeat", { configurable: true, get: () => false });
+  for (const type of ["pointerup", "keyup"]) addEventListener(type, () => { const t = Date.now(); while (Date.now() - t < 1200); }, true);`;
+
+for (const [how, before] of [["a View as it comes", ""], ["one that redefines what an event says, and keeps the browser busy", LIES]])
+  test(`one page for each press, however long, held or doubled: ${how}`, async () => {
+    const slug = before ? "links-lies" : "links-each";
+    publish(slug, threads[0], { before: `${before}\n${EVERY}`, more: [["label", "A label", LINK]] });
+    await show(slug);
+    // A label beside a box of its own: one tap makes two clicks.
+    await app.inFrame(`(() => { const l = document.createElement("label"); l.id = "tick"; l.innerHTML = '<input type="checkbox"> Tick'; document.querySelector("main").append(l); return true; })()`);
+    await press();
+    await asked();
+    await answer("Always from this view");
+    await sleep(300);
+    await opened();
+    const at = async (id) => {
+      const f = await app.run("(() => { const r = document.querySelector('.vw-canvas > iframe').getBoundingClientRect(); return { x: r.x, y: r.y }; })()");
+      const b = await app.inFrame(`(() => { const r = document.getElementById(${J(id)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+      return { x: f.x + b.x, y: f.y + b.y };
+    };
+    const key = (type, key, code, more = {}) => app.send("Input.dispatchKeyEvent", { type, key, code, ...more });
+    const ENTER = { windowsVirtualKeyCode: 13, text: "\r" };
+    const DOWN = { windowsVirtualKeyCode: 40 };
+    const cases = {
+      "a click": [1, async () => click(await at("go"))],
+      "a press of 1.3 s": [1, async () => { const p = await at("go"); await mouse("mouseMoved", p); await mouse("mousePressed", p); await sleep(1300); await mouse("mouseReleased", p); }],
+      "a label": [1, async () => click(await at("tick"))],
+      "an arrow held down": [1, async () => { await key("keyDown", "ArrowDown", "ArrowDown", DOWN); for (let i = 0; i < 6; i++) { await sleep(40); await key("keyDown", "ArrowDown", "ArrowDown", { ...DOWN, autoRepeat: true }); } await key("keyUp", "ArrowDown", "ArrowDown", DOWN); }],
+      "Enter held down on a button": [1, async () => { await app.inFrame("(document.getElementById('go').focus(), true)"); await key("keyDown", "Enter", "Enter", ENTER); for (let i = 0; i < 6; i++) { await sleep(40); await key("keyDown", "Enter", "Enter", { ...ENTER, autoRepeat: true }); } await key("keyUp", "Enter", "Enter", { windowsVirtualKeyCode: 13 }); }],
+      "Space on a button": [1, async () => { await app.inFrame("(document.getElementById('go').focus(), true)"); await key("keyDown", " ", "Space", { windowsVirtualKeyCode: 32, text: " " }); await key("keyUp", " ", "Space", { windowsVirtualKeyCode: 32 }); }],
+      "Escape and Shift": [0, async () => { for (const [k, code] of [["Escape", 27], ["Shift", 16]]) for (const type of ["rawKeyDown", "keyUp"]) await key(type, k, k === "Shift" ? "ShiftLeft" : k, { windowsVirtualKeyCode: code }); }],
+    };
+    const got = {};
+    for (const [name, [, run]] of Object.entries(cases)) {
+      await run();
+      // Past what the View kept the browser busy for, and with the press before it as good as gone.
+      await sleep(before ? 1800 : 700);
+      got[name] = (await opened()).length;
+      assert.equal(await app.run(`!!document.querySelector('${SHEET}')`), false, name);
+    }
+    assert.deepEqual(got, Object.fromEntries(Object.entries(cases).map(([name, [n]]) => [name, n])));
+  });
+
+test("a View that has the member tapping gets no answer from the taps: the ask waits for them to stop", async () => {
+  publish("links-taps");
+  await show("links-taps");
+  // The taps land where `Open` stands, wherever the View put what they were for.
+  await press();
+  await asked();
+  const at = await spot("Open");
+  await answer("Cancel");
+  await sleep(300);
+  await press();
+  await asked();
+  const from = Date.now();
+  while (Date.now() - from < 1800) {
+    await click(at);
+    await sleep(150);
+  }
+  assert.deepEqual(await opened(), [], "each of them well past the first half second");
+  assert.equal(await app.run(`!!document.querySelector('${SHEET} .vw-url')`), true, "still asked");
+  // One held down over the wait, too: let go of, it is a press from before.
+  await mouse("mousePressed", at);
+  await sleep(900);
+  assert.equal(await app.run(ready("Open")), false, "not while one is down");
+  await mouse("mouseReleased", at);
+  assert.deepEqual(await opened(), []);
+  // Keys as well.
+  for (let i = 0; i < 5; i++) {
+    for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
+    await sleep(200);
+    assert.equal(await app.run(ready("Open")), false);
+  }
+  await answer("Open");
+  assert.deepEqual(await opened(), OPENED(LINK), "once they stop, it answers");
+});
+
+test("Pill's own addresses are refused, and a machine's own is asked about with nothing to keep", async () => {
+  const here = new URL(await app.run("location.origin"));
+  const own = { app: "https://app.pill.link/#/pair/abc", secrets: "https://secrets.pill.link./hub#k=a&t=b", link: "https://pill.link/pair/hub_1#k=a&t=b", page: `https://${here.host}/#/pair/abc` };
+  publish("links-own", threads[0], { more: [...Object.entries(own).map(([id, url]) => [id, id, url]), ["ip", "An IP address", "https://192.0.2.7/status"]] });
+  await show("links-own");
+  for (const id of Object.keys(own)) {
+    await press(id);
+    await said("no: pill.open opens Pill's own pages by their kind and id, not by an address");
+  }
+  await quiet("none of them asked about");
+  await press("ip");
+  await asked();
+  assert.deepEqual(await buttons(), ["Cancel", "Open"]);
+  await answer("Cancel");
+  assert.deepEqual(await opened(), []);
+});
+
+test("a browser that opens a window only in the press itself: asked each time, and never told one opened that did not", async () => {
+  const slug = "links-webkit";
+  publish(slug);
+  await show(slug);
+  await press();
+  await asked();
+  await answer("Always from this view");
+  assert.deepEqual(await opened(), OPENED(LINK));
+  const was = await app.run("navigator.userAgent");
+  await app.send("Emulation.setUserAgentOverride", { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15" });
+  try {
+    await press();
+    await asked();
+    assert.deepEqual(await opened(), [], "none asked of the browser before the member answers");
+    assert.deepEqual(await buttons(), ["Cancel", "Open"]);
+    await answer("Cancel");
+    await said("not opened");
+    await press();
+    await asked();
+    await answer("Open");
+    assert.deepEqual(await opened(), OPENED(LINK));
+    await said("yes");
+  } finally {
+    await app.send("Emulation.setUserAgentOverride", { userAgent: was });
+  }
+});
+
+test("About this view lists the sites it may open, and Remove takes one back", async () => {
+  const slug = "links-about";
+  publish(slug, threads[0], { more: [["docs", "The guide", "https://docs.example.com/guide"]] });
+  const about = async () => {
+    await app.run(`(document.querySelector('.vw-screen [aria-label="View actions"]').click(), true)`);
+    await app.until(`[...document.querySelectorAll("[role=menuitem]")].some((x) => x.textContent.trim() === "About this view")`, 10_000);
+    await app.run(`([...document.querySelectorAll("[role=menuitem]")].find((x) => x.textContent.trim() === "About this view").click(), true)`);
+    await app.until("!!document.querySelector('.vw-about .u-facts')", 10_000);
+    await sleep(400);
+  };
+  const sites = () => app.run(`[...document.querySelectorAll('.vw-sites .vw-ln')].map((x) => x.textContent.trim())`);
+  const close = async () => {
+    await app.run("(document.querySelector('.vw-about .u-sheet-x').click(), true)");
+    await app.until("!document.querySelector('.vw-about')", 5_000);
+    await sleep(200);
+  };
+  await show(slug);
+  await about();
+  assert.deepEqual([await sites(), await app.run("document.querySelector('.vw-about').textContent.includes('Allowed sites')")], [[], false], "none allowed, no group");
+  await close();
+  for (const id of ["go", "docs"]) {
+    await press(id);
+    await asked();
+    await answer("Always from this view");
+  }
+  await opened();
+  await about();
+  assert.deepEqual(await sites(), [HOST, "docs.example.com"]);
+  await click(await spot(`Remove ${HOST}`, ".vw-sites"));
+  await app.until("document.querySelectorAll('.vw-sites .vw-ln').length === 1", 5_000);
+  await sleep(100);
+  assert.deepEqual([await sites(), await app.run("document.activeElement.getAttribute('aria-label')")], [["docs.example.com"], "Remove docs.example.com"], "the focus goes to the next one");
+  await close();
+  await press("docs");
+  await sleep(500);
+  assert.equal((await opened()).length, 1, "the other is still allowed");
+  await press();
+  await asked();
+  await answer("Cancel");
+  await about();
+  await click(await spot("Remove docs.example.com", ".vw-sites"));
+  await app.until("!document.querySelector('.vw-sites')", 5_000);
+  await sleep(100);
+  assert.match(await app.run("document.activeElement.className"), /u-sheet-x/, "with none left, to Close");
+  await close();
+  assert.deepEqual(await opened(), []);
+});
+
 test("a long address is shown whole at every size: wrapped, scrolled, never past the sheet's side", async () => {
   publish("links-long");
   try {
@@ -277,15 +461,18 @@ test("the browser itself: a page opens in a window of its own, from Open and wit
   await next(2);
 });
 
-test("a hub that does not offer it: refused, with a press or not, and nothing asked", async () => {
-  await app.close();
-  app = await openApp({ width: 1440, height: 900, signal: stop.signal });
-  await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 0, mobile: false });
+test("a hub that offers it no more takes the ask down with it, and refuses: with a press or not, and nothing asked", async () => {
+  await app.send("Page.reload", {});
+  await sleep(500);
   await app.until("typeof __pill !== 'undefined' && !!document.querySelector('.col')", 30_000);
-  project = rows(app.hub, "project")[0].id;
   await catchOpens();
-  publish("links-off", null);
+  publish("links-off");
   await show("links-off");
+  await press();
+  await asked();
+  await app.restartHub("0.1.1+abc123", { PILL_HUB_FEATURES: " " });
+  await app.until(`(__pill.the().status.features ?? []).length > 0 && !__pill.the().status.features.includes("feat:view_open_links") && !document.querySelector('${SHEET}')`, 40_000);
+  await said("not opened");
   await press();
   await said("no: pill.open: this hub does not open web pages from Views yet");
   await quiet("not asked");

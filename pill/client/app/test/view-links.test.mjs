@@ -93,7 +93,32 @@ test("the bridge opens one web page for each press in the View, within 5 s of it
 
 // ------------------------------------------------------------------------------------------------ the frame: whose press
 
-test("the frame says each press the browser made, once, and none a script makes or Pick takes", async () => {
+/** A browser's own event: what is read of it is a getter of its class, as a browser has it, which a View may redefine. */
+class Ui extends FakeEvent {
+  constructor(type, { detail = 0, ...init } = {}) {
+    super(type, { isTrusted: true, target: null, ...init });
+    this._detail = detail;
+  }
+  get detail() {
+    return this._detail;
+  }
+}
+class Key extends Ui {
+  constructor(type, { key = "a", repeat = false, ...init } = {}) {
+    super(type, init);
+    this._key = key;
+    this._repeat = repeat;
+  }
+  get key() {
+    return this._key;
+  }
+  get repeat() {
+    return this._repeat;
+  }
+}
+
+/** A View's frame booted in a realm of its own; `without`: classes its browser does not have. */
+function framed(without = []) {
   const doc = new Doc();
   const script = doc.createElement("script");
   doc.documentElement.append(script);
@@ -101,35 +126,79 @@ test("the frame says each press the browser made, once, and none a script makes 
   const posts = [];
   const events = new Target();
   const defined = new Map();
-  let now = 1_000_000;
+  // Each its own class, so what a View does to one is not done to the next test's.
+  const kinds = { UIEvent: class extends Ui {}, KeyboardEvent: class extends Key {} };
+  for (const [name, from] of [["UIEvent", Ui], ["KeyboardEvent", Key]])
+    for (const k of ["detail", "key", "repeat"]) {
+      const d = Object.getOwnPropertyDescriptor(from.prototype, k);
+      if (d) Object.defineProperty(kinds[name].prototype, k, d);
+    }
   const g = {
     document: doc, parent: { postMessage: (m, o, transfer) => posts.push({ m, transfer }) }, console: { error() {}, warn() {}, log() {} }, scrollY: 0, innerWidth: 390, innerHeight: 800,
-    scrollTo() {}, requestAnimationFrame: () => 1, CSS: { escape: (s) => s }, Element: El, HTMLElement: class {}, customElements: { get: (n) => defined.get(n), define: (n, c) => defined.set(n, c) },
+    scrollTo() {}, requestAnimationFrame: () => 1, CSS: { escape: (x) => x }, Element: El, HTMLElement: class {}, customElements: { get: (n) => defined.get(n), define: (n, c) => defined.set(n, c) },
     MessageChannel: FakeChannel, MessagePort: FakePort, addEventListener: (t, f, o) => events.addEventListener(t, f, o), removeEventListener() {}, dispatchEvent: (e) => events.dispatchEvent(e),
-    setTimeout, clearTimeout, DOMException, Event: FakeEvent, structuredClone,
+    setTimeout, clearTimeout, DOMException, Event: FakeEvent, structuredClone, ...kinds,
   };
+  for (const name of without) delete g[name];
   const ctx = vm.createContext(g);
   vm.runInContext("window = globalThis;", ctx);
-  ctx.__now = () => now;
-  vm.runInContext("Date.now = () => __now();", ctx);
   vm.runInContext(frameScript({ token: "cd".repeat(16), kit: 3, mode: "dark", frame: "desk", pointer: "fine", scrollY: 0 }), ctx);
   const port = posts[0].transfer[0].other;
-  const presses = () => port.sent.filter((m) => m.t === "press").length;
-  const fire = (type, init = {}) => events.dispatchEvent(new FakeEvent(type, { isTrusted: true, target: null, ...init }));
-  const count = (fn) => {
-    const was = presses();
-    fn();
-    return presses() - was;
+  /** Fires each event as the browser would: one string of them in one task, each string in a task of its own. */
+  const presses = async (...tasks) => {
+    const was = port.sent.filter((m) => m.t === "press").length;
+    for (const task of tasks) {
+      for (const [type, init] of task) events.dispatchEvent(new (type.startsWith("key") ? kinds.KeyboardEvent : kinds.UIEvent)(type, init));
+      await new Promise((r) => setTimeout(r, 3));
+    }
+    return port.sent.filter((m) => m.t === "press").length - was;
   };
-  assert.equal(count(() => (fire("pointerdown"), fire("pointerup"), (now += 90), fire("click"))), 1, "a tap is one press");
-  assert.equal(count(() => (fire("keydown", { key: "Enter" }), fire("click"))), 1, "Enter on a button");
-  now += 5000;
-  assert.equal(count(() => fire("click")), 1, "a screen reader's click, with no pointer or key before it");
-  assert.equal(count(() => fire("keydown", { key: "Enter", repeat: true })), 0, "a key held down");
-  assert.equal(count(() => ["pointerdown", "keydown", "click"].forEach((t) => fire(t, { isTrusted: false }))), 0, "a script's own");
+  return { port, kinds, presses };
+}
+const DOWN = ["pointerdown"];
+const UP = ["pointerup"];
+const CLICK = ["click", { detail: 1 }];
+/** What the browser makes of a key, a label's click or a screen reader's. */
+const MADE = ["click", { detail: 0 }];
+const key = (type, k, more = {}) => [type, { key: k, ...more }];
+
+test("the frame says each press the browser made, once, and none a script makes, a held key repeats or Pick takes", async () => {
+  const { port, presses } = framed();
+  assert.equal(await presses([DOWN], [UP, CLICK]), 1, "a tap, or a press held as long as one likes");
+  assert.equal(await presses([DOWN], [UP], [CLICK]), 1, "a finger's click, a task after it lifts");
+  assert.equal(await presses([DOWN], [UP, CLICK, MADE]), 1, "a label's, with the click it makes on its field");
+  assert.equal(await presses([DOWN], [UP, CLICK], [DOWN], [UP, CLICK]), 2, "a double click is two");
+  assert.equal(await presses([key("keydown", "Enter")], [key("keypress", "Enter"), MADE], [key("keyup", "Enter")]), 1, "Enter on a button");
+  assert.equal(await presses([key("keydown", " ")], [key("keyup", " "), MADE]), 1, "Space on one");
+  const again = [[key("keydown", "Enter", { repeat: true })], [key("keypress", "Enter", { repeat: true }), MADE]];
+  assert.equal(await presses([key("keydown", "Enter")], [key("keypress", "Enter"), MADE], ...again, ...again, ...again, [key("keyup", "Enter")]), 1, "Enter held down on one");
+  assert.equal(await presses([MADE]), 1, "a screen reader's click, with no pointer or key behind it");
+  assert.equal(await presses([MADE, MADE]), 1, "and with the one it makes on a label's field");
+  for (const k of ["Escape", "Meta", "Control", "Alt", "Shift", "CapsLock"]) assert.equal(await presses([key("keydown", k)], [key("keyup", k)]), 0, `${k} presses nothing`);
+  assert.equal(await presses([["pointerdown", { isTrusted: false }], ["keydown", { isTrusted: false }], ["click", { isTrusted: false }]]), 0, "a script's own");
   port.onmessage({ data: { t: "pick", on: true } });
   await new Promise((r) => setTimeout(r, 5));
-  assert.equal(count(() => fire("pointerdown")), 0, "Edit with agent's pick");
+  assert.equal(await presses([DOWN], [UP]), 0, "Edit with agent's pick");
+});
+
+test("a View that redefines what an event says of itself makes no press more of one", async () => {
+  const { kinds, presses } = framed();
+  const says = (C, k, value) => Object.defineProperty(C.prototype, k, { configurable: true, get: () => value });
+  says(kinds.UIEvent, "detail", 0);
+  says(kinds.KeyboardEvent, "repeat", false);
+  says(kinds.KeyboardEvent, "key", "a");
+  // `type` too, in a real browser: view-links-browser.test.mjs (the stand-in is dispatched by its own).
+  assert.equal(await presses([DOWN], [UP, CLICK]), 1);
+  assert.equal(await presses([key("keydown", "ArrowDown")], ...Array(5).fill([key("keydown", "ArrowDown", { repeat: true })]), [key("keyup", "ArrowDown")]), 1);
+  assert.equal(await presses([key("keydown", "Escape")], [key("keydown", "Shift")]), 0);
+  assert.doesNotMatch(readFileSync(resolve(SRC, "sidebar-pages/frame.ts"), "utf8").split("// The member's own press")[1].split("// Pick:")[0].replace(/^\s*(\/\/|\/?\*).*$/gm, ""), /\be\.(?!isTrusted)|\bnow\(\)/, "nothing read of an event but isTrusted, and no clock");
+});
+
+test("where the browser has not what tells presses apart, those it would tell apart are none", async () => {
+  assert.deepEqual(await (async () => {
+    const { presses } = framed(["KeyboardEvent", "UIEvent"]);
+    return [await presses([DOWN], [UP, CLICK]), await presses([key("keydown", "Enter")]), await presses([MADE])];
+  })(), [1, 0, 0]);
 });
 
 // ------------------------------------------------------------------------------------------------ the host
@@ -170,7 +239,7 @@ test("the host: only where the hub says so, and only while the browser says a pr
 
 const memory = (init = {}) => {
   const kept = new Map(Object.entries(init));
-  return { kept, getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => void kept.set(k, v) };
+  return { kept, getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => void kept.set(k, v), removeItem: (k) => void kept.delete(k), key: (i) => [...kept.keys()][i] ?? null, get length() { return kept.size; } };
 };
 const FROM = { member: "mem_1", page: "spg_1", version: 1, since: 1 };
 
@@ -178,7 +247,7 @@ const FROM = { member: "mem_1", page: "spg_1", version: 1, since: 1 };
 function links(at, say, store = memory()) {
   const asked = [];
   const opened = [];
-  const seen = { at, say };
+  const seen = { at, say, unasked: true, own: [] };
   const open = L.makeLinks({
     from: () => seen.at,
     ask: async (a, go) => {
@@ -187,6 +256,8 @@ function links(at, say, store = memory()) {
       return seen.say ? go(seen.say) : false;
     },
     open: (url) => (opened.push(url), true),
+    opensUnasked: () => seen.unasked,
+    own: () => seen.own,
     store,
   });
   return { open, asked, opened, seen, store };
@@ -247,8 +318,8 @@ test("nothing opens for a View that left, moved on or was published again while 
 });
 
 test("what is kept is held to its shape and its most, and a store that fails asks again", async () => {
-  for (const junk of ["{", "null", "5", '{"page":"spg_1"}', '[null,{"page":"spg_1"},{"page":"spg_1","since":"1","hosts":["github.com"]},{"page":"spg_1","since":1,"hosts":"github.com"}]'])
-    assert.equal(L.allows(memory({ [L.allowedKey("mem_1")]: junk }), FROM, "github.com"), false, junk);
+  for (const junk of ["{", "null", "5", '{"page":"spg_1"}', '[null,{"page":"spg_1"},{"page":"spg_1","since":"1","hosts":["github.com"]},{"page":"spg_1","since":1,"hosts":"github.com"}]', '[{"page":"spg_1","since":0,"hosts":["github.com"]}]', '[{"page":"spg_1","since":-1,"hosts":["github.com"]}]'])
+    for (const since of [1, 0, -1]) assert.equal(L.allows(memory({ [L.allowedKey("mem_1")]: junk }), { ...FROM, since }, "github.com"), false, junk);
   const store = memory();
   for (let i = 0; i < L.HOSTS_KEPT + 5; i++) L.allow(store, FROM, `h${i}.example`);
   assert.deepEqual([L.allows(store, FROM, "h4.example"), L.allows(store, FROM, "h5.example")], [false, true]);
@@ -260,18 +331,84 @@ test("what is kept is held to its shape and its most, and a store that fails ask
   assert.equal(await links(FROM, null, null).open(PR), false, "no store at all: asked");
 });
 
-test("Pill's own pages are never opened by an address", async () => {
-  const was = Object.getOwnPropertyDescriptor(globalThis, "location");
-  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "https://pill.example" } });
-  try {
+test("Pill's own pages are never opened by an address, whichever of its apps asks", async () => {
+  const hub = { url: "wss://hub.tail1234.ts.net/feed", routes: [{ url: "wss://hub.tail1234.ts.net/feed" }, { url: "ws://192.168.1.20:7420/" }, { url: "wss://pill.example.com:8443/", on: false }, { url: "wss://relay.example/line", relay: { relayUrl: "https://relay.example" } }] };
+  const line = { routes: [{ url: "wss://learnt.example/" }] };
+  const PILLS = [
+    "https://pill.link/pair/hub_1#k=a&t=b", "https://www.pill.link/", "https://app.pill.link/#/pair/abc", "https://secrets.pill.link/hub_1#k=a&t=b", "https://secrets.pill.link:8443/", "https://PILL.link./pair/x", "https://app.pill.link./",
+    "https://hub.tail1234.ts.net/#/pair/abc", "https://hub.tail1234.ts.net./#/pair/abc", "https://hub.tail1234.ts.net:443/", "https://192.168.1.20:7420/", "https://pill.example.com:8443/", "https://relay.example/pair/x", "https://learnt.example/",
+  ];
+  const OTHERS = [PR, "https://pill.link.example/", "https://notpill.link/", "https://tail1234.ts.net/", "https://grafana.hub.tail1234.ts.net/", "https://hub.tail1234.ts.net:3000/", "https://pill.example.com/"];
+  for (const [app, here] of [["a browser on the hub", "https://hub.tail1234.ts.net/#/inbox"], ["the desktop app", "http://127.0.0.1:7420/"], ["the iOS app", "capacitor://localhost/"], ["the Android app", "https://localhost/"], ["app.pill.link", "https://app.pill.link/"]]) {
     const l = links(FROM, "always");
-    await assert.rejects(l.open("https://pill.example/#/pair/abc"), /by their kind and id/);
-    assert.deepEqual([l.asked, l.opened], [[], []]);
-    assert.equal(await l.open(PR), true);
-  } finally {
-    if (was) Object.defineProperty(globalThis, "location", was);
-    else delete globalThis.location;
+    l.seen.own = L.pillAddresses(here, hub, line, null);
+    for (const url of PILLS) await assert.rejects(l.open(url), /by their kind and id/, `${app}: ${url}`);
+    assert.deepEqual([l.asked, l.opened], [[], []], app);
+    for (const url of OTHERS) assert.equal(await l.open(url), true, `${app}: ${url}`);
   }
+  const l = links(FROM, "once");
+  l.seen.own = L.pillAddresses("http://127.0.0.1:7420/", null, undefined);
+  await assert.rejects(l.open("https://127.0.0.1:7420/"), /by their kind and id/, "the app's own page, with no hub known yet");
+  assert.equal(await l.open("https://127.0.0.1:3000/"), true, "another of this computer's");
+});
+
+test("an address that names no site for good is asked about each time, and none is kept", async () => {
+  for (const url of ["https://192.168.1.9/", "https://0x7f.1/", "https://[::1]/", "https://[fd00::2]:8443/a", "https://localhost/", "https://localhost./", "https://app.localhost:3000/"]) {
+    const l = links(FROM, "always");
+    assert.equal(await l.open(url), true, url);
+    assert.equal(await l.open(url), true, url);
+    assert.deepEqual([l.asked.map((a) => a.keep), l.store.kept.size], [[false, false], 0], url);
+  }
+  const l = links(FROM, "always");
+  await l.open("https://1.example/");
+  assert.equal(l.asked[0].keep, true, "a name that only starts with a number");
+});
+
+test("a browser that opens a window only in the press itself is never told to without one: the member is asked", async () => {
+  // `window.open` there gives null and opens nothing. It is not called, and the View is never told that a page opened.
+  const l = links(FROM, "always");
+  await l.open(PR);
+  assert.equal(l.store.kept.size, 1);
+  l.seen.unasked = false;
+  l.seen.say = null;
+  assert.equal(await l.open(PR), false, "allowed once, and asked all the same");
+  assert.deepEqual([l.asked.length, l.asked[1].keep, l.opened.length], [2, false, 1], "with nothing promised for the next time");
+  l.seen.say = "once";
+  assert.equal(await l.open(PR), true, "from the ask's own Open, a press on Pill");
+  assert.equal(l.opened.length, 2);
+  // Which browsers those are, by what each says it is.
+  const { opensUnpressed } = await load("settings/oauthCapture");
+  const was = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const on = (userAgent, isActive = true) => {
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent, userActivation: { isActive } } });
+    return opensUnpressed();
+  };
+  const KIT = "AppleWebKit/605.1.15 (KHTML, like Gecko)";
+  try {
+    for (const ua of [`Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ${KIT} Version/26.0 Safari/605.1.15`, `Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) ${KIT} Mobile/15E148`, `Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) ${KIT} CriOS/143.0 Mobile/15E148 Safari/604.1`]) assert.equal(on(ua), false, ua);
+    const chrome = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+    assert.deepEqual([on(chrome), on(chrome, false), on("Mozilla/5.0 (X11; Linux x86_64; rv:145.0) Gecko/20100101 Firefox/145.0")], [true, false, true]);
+  } finally {
+    if (was) Object.defineProperty(globalThis, "navigator", was);
+    else delete globalThis.navigator;
+  }
+});
+
+test("what is allowed is listed for the View, taken back one by one, and forgotten as the device signs out", async () => {
+  const store = memory({ "pill.theme": "dark", "pill.view_linksx": "kept" });
+  for (const url of [PR, "https://example.com:8443/"]) await links(FROM, "always", store).open(url);
+  await links({ ...FROM, page: "spg_2" }, "always", store).open(PR);
+  await links({ ...FROM, member: "mem_2" }, "always", store).open(PR);
+  assert.deepEqual(L.allowedHosts(FROM, store), ["github.com", "example.com:8443"]);
+  assert.deepEqual([L.allowedHosts({ ...FROM, since: 4 }, store), L.allowedHosts({ ...FROM, since: null }, store), L.allowedHosts({ ...FROM, member: null }, store)], [[], [], []], "another author's run opens none of them, so none is listed");
+  L.disallow(FROM, "github.com", store);
+  assert.deepEqual([L.allowedHosts(FROM, store), L.allows(store, FROM, "github.com")], [["example.com:8443"], false]);
+  assert.deepEqual([L.allowedHosts({ ...FROM, page: "spg_2" }, store), L.allowedHosts({ ...FROM, member: "mem_2" }, store)], [["github.com"], ["github.com"]], "another View's, and another member's, stay");
+  L.disallow(FROM, "example.com:8443", store);
+  assert.deepEqual(JSON.parse(store.kept.get(L.allowedKey("mem_1"))).map((a) => a.page), ["spg_2"], "a View with none left is gone");
+  L.clearAllViewLinks(store);
+  assert.deepEqual([...store.kept.keys()], ["pill.theme", "pill.view_linksx"]);
+  L.clearAllViewLinks(null);
 });
 
 test("a View's row says where its author's run starts only where the hub says who and since when", () => {
@@ -298,7 +435,7 @@ test("the ask: one at a time, never over a write or the App lock, and dismissed 
   const o = O.makeOverlays({ frame: () => null, locked: () => locked, rtl: () => false, settled: (f) => f(), open() {}, close() {}, watch() {} });
   const ask = { host: "github.com", url: PR, keep: true };
   const never = () => assert.fail("nothing was pressed");
-  for (const [how, end] of [["a new version, or the lock coming up", () => o.closeAsks()], ["the View gone", () => o.close()], ["another of the View's asks", () => void o.confirm({ title: "Sure?" })]]) {
+  for (const [how, end] of [["a new version, or the lock coming up", () => o.closeAsks()], ["the View gone", () => o.close()], ["a hub that offers them no more", () => o.closeLink()], ["another of the View's asks", () => void o.confirm({ title: "Sure?" })]]) {
     const first = o.link(ask, never);
     solid.flush();
     assert.equal(await o.link({ ...ask, host: "evil.example" }, never), false, "a second never takes its place");
@@ -318,6 +455,14 @@ test("the ask: one at a time, never over a write or the App lock, and dismissed 
   // By the source: the way out is Pill's own, with no opener and no referrer, and only for the View on screen.
   const src = (rel) => readFileSync(resolve(SRC, rel), "utf8");
   assert.match(src("views/ViewScreen.tsx"), /ask: overlays\.link,\n    open: openPage,/);
+  // A confirm of the View's own is not a web page's ask: what takes that one down leaves it.
+  const sure = o.confirm({ title: "Sure?" });
+  solid.flush();
+  o.closeLink();
+  solid.flush();
+  o.close();
+  assert.equal(await sure, false);
+  assert.match(src("views/ViewScreen.tsx"), /if \(gone \|\| !untrack\(linksOffered\) \|\| /, "and the answer itself asks the hub's word again");
   assert.match(src("settings/oauthCapture.ts"), /window\.open\(u\.href, "_blank", "noopener,noreferrer"\)/);
   assert.doesNotMatch(src("views/links.ts").replace(/^\s*(\/\/|\/?\*).*$/gm, ""), /window\.open|pill\.store|store_set/);
 });

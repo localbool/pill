@@ -11,10 +11,12 @@ export const LONG_LINK = (() => {
   return head + "k3".repeat(1000).slice(0, 2000 - head.length);
 })();
 
-export function linksHtml({ word = "First" } = {}) {
-  const rows = [["go", "Fix the menu's anchor", LINK], ["three", "Three at once", LINK], ["long", "A long address", LONG_LINK], ["http", "Plain http", "http:" + "//github.com/"], ["script", "A script", "javascript:alert(1)"], ["creds", "A password", "https:" + "//me:secret@github.com/"]];
+/** `more`: rows of its own, `[id, name, address]`. `before`: a script run before the View's own. */
+export function linksHtml({ word = "First", more = [], before = "" } = {}) {
+  const rows = [["go", "Fix the menu's anchor", LINK], ["three", "Three at once", LINK], ["long", "A long address", LONG_LINK], ["http", "Plain http", "http:" + "//github.com/"], ["script", "A script", "javascript:alert(1)"], ["creds", "A password", "https:" + "//me:secret@github.com/"], ...more];
   return `<main class="u-page"><h2>Pull requests</h2><p>${word}</p><ul class="lk">${rows.map(([id, name]) => `<li class="u-row"><span>${name}</span><button type="button" class="u-btn" id="${id}">Open</button></li>`).join("")}</ul></main>
 <style>.lk{list-style:none;margin:0;padding:0}.lk .u-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--u-rule)}</style>
+${before && `<script>${before}</script>`}
 <script>
 const URLS = ${J(Object.fromEntries(rows.map(([id, , url]) => [id, url])))};
 const tell = (v) => { document.body.dataset.said = v; };

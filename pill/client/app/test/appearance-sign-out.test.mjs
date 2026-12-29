@@ -54,6 +54,7 @@ beforeEach(async () => {
   left = S.connectAppearance({ offered: () => true, prefs, save: async () => {} });
   S.changeDevice({ density: "compact" });
   D.putDraft(D.NEW, R.startFrom("one", "Mine"));
+  for (const member of ["mem_1", "mem_2"]) kept.set(`pill.view_links.${member}`, JSON.stringify([{ page: "spg_1", since: 1, hosts: ["github.com"] }]));
   await settle();
   assert.deepEqual([S.synced().theme, D.draftOf(D.NEW)?.name, ["synced", "drafts", "device"].map((k) => kept.has(`pill.appearance.${k}`))], ["nord", "Mine", [true, true, true]], "there is something to clear");
 });
@@ -65,6 +66,7 @@ for (const [who, leave] of [["Settings and the setup guide", () => L.signOutThis
     assert.deepEqual([S.synced(), D.draftOf(D.NEW), D.draftNow(D.NEW)], [{}, null, null], "on the page");
     assert.deepEqual(["synced", "drafts", "on"].filter((k) => kept.has(`pill.appearance.${k}`)), [], "in storage");
     assert.equal(kept.has("pill.hub"), false);
+    assert.deepEqual([...kept.keys()].filter((k) => k.startsWith("pill.view_links.")), [], "the sites a View may open with no ask (views/links.ts)");
     assert.deepEqual([S.device().density, JSON.parse(kept.get("pill.appearance.device"))], ["compact", { density: "compact" }]);
     for (const what of ["drafts", "pictures", "recent", "reload"]) assert.ok(__did.includes(what), what);
   });
