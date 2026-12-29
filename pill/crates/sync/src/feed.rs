@@ -2447,8 +2447,8 @@ async fn say_now(say: &mut impl Say, bytes: Bytes) -> Result<(), Gone> {
 
 /// Closes a line, seeing the close off. One already gone needs none.
 async fn close_now(say: &mut impl Say, code: u16, reason: &str) {
-    if say.close(code, reason).await.is_ok() {
-        let _ = say.flush().await;
+    if say.close(code, reason).await.is_ok() && say.flush().await.is_ok() {
+        say.end().await;
     }
 }
 
@@ -2513,7 +2513,8 @@ struct Room {
 
 impl Room {
     fn new(bytes: usize) -> Room {
-        let all = u32::try_from(bytes).unwrap_or(u32::MAX).clamp(1, 1 << 30);
+        // No more than a semaphore holds, which on 32 bits is less.
+        let all = bytes.clamp(1, Semaphore::MAX_PERMITS.min(1 << 30)) as u32;
         Room { free: Arc::new(Semaphore::new(all as usize)), all }
     }
 
@@ -2706,7 +2707,8 @@ impl Hear for DirectHear {
                     return Heard::Closed;
                 }
                 if let Some(left) = &mut self.unknown {
-                    match left.checked_sub(message.len()) {
+                    // An empty one counts too, or they could go on for ever.
+                    match left.checked_sub(message.len().max(1)) {
                         Some(less) => *left = less,
                         None => return Heard::Closed,
                     }
@@ -3291,12 +3293,19 @@ async fn serve(inner: Arc<Inner>, mut say: impl Say, mut hear: impl Hear, mut he
         // after a second for a client that reads nothing.
         let (code, words) = (close_code(why), close_words(&reason));
         let to = if why == ByeWhy::Updating { locked(&inner.updating).clone() } else { None };
-        if conn.push_last(inner.frame(&FeedFrame::Bye(Bye { why, reason, to })), code, words.clone()) {
-            hear.ending(code, &words);
-            let _ = tokio::time::timeout(BYE_WITHIN, conn.ended()).await;
-        }
+        say_bye(&conn, &mut hear, inner.frame(&FeedFrame::Bye(Bye { why, reason, to })), code, words).await;
     }
     guard.finish(&mut tasks).await;
+}
+
+/// Queues a line's goodbye and its close, and waits for both to leave. The
+/// line is told why first, whether or not its writer still takes a goodbye:
+/// one that has just given up, or does so now, says nothing itself.
+async fn say_bye(conn: &Conn, hear: &mut impl Hear, bye: Bytes, code: u16, words: String) {
+    hear.ending(code, &words);
+    if conn.push_last(bye, code, words) {
+        let _ = tokio::time::timeout(BYE_WITHIN, conn.ended()).await;
+    }
 }
 
 /// How long a goodbye may take to leave for a client that reads nothing.
@@ -5918,6 +5927,65 @@ mod direct_line_tests {
         line.hear.known();
         to.send(vec![0; 4 << 10]).await.unwrap();
         assert!(line.recv().await.is_some());
+    }
+
+    #[tokio::test]
+    async fn empty_messages_of_an_unknown_line_are_counted_too() {
+        let (mut line, to, _from) = DirectLine::new(BYTES);
+        line.hear.unknown = Some(3);
+        for _ in 0..4 {
+            to.send(Vec::new()).await.unwrap();
+        }
+        for _ in 0..3 {
+            assert_eq!(line.recv().await, Some(Vec::new()));
+        }
+        assert_eq!(line.recv().await, None, "the fourth");
+    }
+
+    #[tokio::test]
+    async fn a_line_larger_than_a_semaphore_holds_is_held_to_what_it_does() {
+        let (mut line, _to, mut from) = DirectLine::new(usize::MAX);
+        line.send(vec![1u8; 10]).await.unwrap();
+        assert!(from.recv().await.is_some());
+    }
+
+    /// Why a line ends is told where its writer gave up just before: no
+    /// goodbye is taken then.
+    #[tokio::test]
+    async fn why_a_line_ends_is_told_though_its_writer_has_just_given_up() {
+        let conn = Conn::new(1, MemberId::parse("mem_01JD0000000000000000000011").unwrap(), None, Limits { frames: 16, bytes: 1 << 20, held: 16, low: 0 });
+        let (line, _to, mut from) = DirectLine::new(BYTES);
+        let DirectLine { mut say, mut hear } = line;
+        assert!(say.frame(Bytes::from_static(b"waiting")).await.is_ok());
+        // As the writer ends.
+        conn.close();
+        drop(say);
+        soon(say_bye(&conn, &mut hear, Bytes::from_static(b"bye"), 4001, "signed out".into())).await;
+        assert_eq!(from.recv().await, Some(DirectMessage::Binary(Bytes::from_static(b"waiting"))));
+        assert_eq!(from.recv().await, Some(DirectMessage::Close(4001, "signed out".into())));
+        assert_eq!(from.recv().await, None, "once");
+    }
+
+    /// And where it gives up just after: the line is told before the goodbye
+    /// is queued, so there is no moment in between with nothing said.
+    #[tokio::test]
+    async fn why_a_line_ends_is_told_before_its_goodbye_is_queued() {
+        struct Asked(Arc<Conn>, Option<bool>);
+        impl Hear for Asked {
+            async fn next(&mut self) -> Heard {
+                Heard::Closed
+            }
+            fn known(&mut self) {}
+            fn ending(&mut self, _code: u16, _reason: &str) {
+                self.1 = Some(self.0.lock().ending);
+            }
+        }
+        let conn = Arc::new(Conn::new(1, MemberId::parse("mem_01JD0000000000000000000011").unwrap(), None, Limits { frames: 16, bytes: 1 << 20, held: 16, low: 0 }));
+        let mut hear = Asked(conn.clone(), None);
+        conn.writer_ended();
+        soon(say_bye(&conn, &mut hear, Bytes::from_static(b"bye"), 4001, "signed out".into())).await;
+        assert_eq!(hear.1, Some(false), "told, and nothing queued yet");
+        assert!(conn.lock().ending, "then queued");
     }
 
     #[tokio::test]

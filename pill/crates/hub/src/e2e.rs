@@ -18,7 +18,8 @@
 //! all to upgrade, finish the handshake and send its first frame, and at most
 //! [`crate::relay::UNAUTH_TUNNEL_LIMIT`] (`PILL_HUB_RELAY_UNAUTH_LIMIT`)
 //! streams may be proving themselves at once; the rest are turned away
-//! before the upgrade (503). A hub demoted by a move takes none.
+//! before the upgrade (503). One refused is waited for a moment as it leaves,
+//! so it hears why, with at most [`crate::relay::LEAVING_LIMIT`] others. A hub demoted by a move takes none.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,7 +29,7 @@ use pill_sync::DirectLine;
 use tokio::net::TcpStream;
 use tokio::sync::{watch, Semaphore};
 
-use crate::relay::{handshake_then_bridge, Bridging, Counts, Limits};
+use crate::relay::{handshake_then_bridge, Bridging, Counts, Limits, LEAVING_LIMIT};
 
 /// The path a screen opens a direct end-to-end stream on, exactly.
 pub const PATH: &str = "/e2e";
@@ -37,6 +38,8 @@ pub const PATH: &str = "/e2e";
 pub struct Direct {
     identity: Arc<HubIdentity>,
     slots: Arc<Semaphore>,
+    /// Places for refused screens waited for as they leave.
+    leaving: Arc<Semaphore>,
     unauth: Duration,
     limits: Limits,
     counts: Arc<Counts>,
@@ -48,7 +51,7 @@ impl Direct {
     /// relay's streams have them. `demoted` turning true stops it taking
     /// streams.
     pub fn new(identity: Arc<HubIdentity>, unauth: Duration, unauth_limit: usize, demoted: watch::Receiver<bool>) -> Arc<Direct> {
-        Arc::new(Direct { identity, slots: Arc::new(Semaphore::new(unauth_limit.max(1))), unauth, limits: Limits::default(), counts: Arc::new(Counts::default()), demoted })
+        Arc::new(Direct { identity, slots: Arc::new(Semaphore::new(unauth_limit.max(1))), leaving: Arc::new(Semaphore::new(LEAVING_LIMIT)), unauth, limits: Limits::default(), counts: Arc::new(Counts::default()), demoted })
     }
 
     /// The hub's Ed25519 key, as a welcome names it (43 characters of
@@ -76,7 +79,7 @@ impl Direct {
         // close rather than `accept_direct`'s 4008.
         let deadline = crate::relay::deadline_after(self.unauth);
         let options = DirectOptions { handshake_timeout: self.unauth, max_message: self.limits.before };
-        let bridging = Bridging { deadline, limits: self.limits, slot: Some(slot), counts: self.counts.clone() };
+        let bridging = Bridging { deadline, limits: self.limits, slot: Some(slot), counts: self.counts.clone(), leaving: Some(self.leaving.clone()) };
         handshake_then_bridge(accept_direct(stream, &self.identity, options), serve, bridging).await;
     }
 }
