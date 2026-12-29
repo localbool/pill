@@ -215,6 +215,9 @@ pub(crate) fn skill_delete(ctx: &mut Ctx, a: &SkillDelete) -> R<Output> {
 }
 
 // ------------------------------------------------------------- MCP servers
+//
+// The owner's alone: a server is a command run on one of the workspace's
+// machines, or an address reached from there, with the secrets kept for it.
 
 fn need_server(ctx: &Ctx, id: &McpServerId) -> R<McpServerRow> {
     ctx.need::<McpServerRow>(id.as_str())
@@ -264,6 +267,7 @@ fn transport_kind(transport: &McpTransport) -> &'static str {
 }
 
 pub(crate) fn mcp_server_add(ctx: &mut Ctx, a: &McpServerAdd) -> R<Output> {
+    ctx.owner("mcp_server.add", "adds an MCP server")?;
     let name = mcp_server_name_check(&a.name).or_else(invalid)?;
     free_name(ctx, &name, None)?;
     if ctx.count(RowKind::McpServer, "1 = 1", &[])? >= MCP_SERVERS_MOST as i64 {
@@ -300,6 +304,7 @@ pub(crate) fn mcp_server_add(ctx: &mut Ctx, a: &McpServerAdd) -> R<Output> {
 }
 
 pub(crate) fn mcp_server_update(ctx: &mut Ctx, a: &McpServerUpdate) -> R<Output> {
+    ctx.owner("mcp_server.update", "changes an MCP server")?;
     let mut row = need_server(ctx, &a.id)?;
     let mut changed = Vec::new();
     if let Some(name) = &a.name {
@@ -362,6 +367,7 @@ pub(crate) fn mcp_server_update(ctx: &mut Ctx, a: &McpServerUpdate) -> R<Output>
 }
 
 pub(crate) fn mcp_server_set_access(ctx: &mut Ctx, a: &McpServerSetAccess) -> R<Output> {
+    ctx.owner("mcp_server.set_access", "says who gets an MCP server")?;
     mcp_server_update(ctx, &McpServerUpdate { id: a.id.clone(), name: None, host_node: None, transport: None, secrets: None, on: a.on, access: Some(a.access.clone()) })
 }
 
@@ -370,6 +376,7 @@ pub(crate) fn mcp_server_set_access(ctx: &mut Ctx, a: &McpServerSetAccess) -> R<
 /// caller's own). Without one, nothing was tried: refused. Its status, tool
 /// count and error are kept as found, and when.
 pub(crate) fn mcp_server_test(ctx: &mut Ctx, a: &McpServerTest) -> R<Output> {
+    ctx.owner("mcp_server.test", "tries an MCP server")?;
     let Some(found) = &a.result else {
         return invalid("an MCP server is tried by the hub on its host node");
     };
@@ -398,6 +405,7 @@ pub(crate) fn mcp_server_test(ctx: &mut Ctx, a: &McpServerTest) -> R<Output> {
 }
 
 pub(crate) fn mcp_server_remove(ctx: &mut Ctx, a: &McpServerRemove) -> R<Output> {
+    ctx.owner("mcp_server.remove", "removes an MCP server")?;
     let row = need_server(ctx, &a.id)?;
     ctx.remove(RowKind::McpServer, row.id.as_str())?;
     ctx.emit(EventKind::McpServerRemoved, ctx::row_ref(&row), json!({ "server": row.id, "name": row.name, "by": ctx.actor }));

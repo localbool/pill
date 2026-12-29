@@ -56,14 +56,26 @@ fn without_own_port<'a>(scheme: &str, at: &'a str) -> &'a str {
     at.strip_suffix(own).filter(|host| !host.is_empty() && (!host.contains(':') || host.ends_with(']'))).unwrap_or(at)
 }
 
+/// An origin's (`plain`) host and port, where it is a page a server gives:
+/// `http://` or `https://`. None for any other scheme.
+fn web(origin: &str) -> Option<(&str, &str)> {
+    origin.split_once("://").filter(|(scheme, _)| matches!(*scheme, "http" | "https"))
+}
+
+/// The host of `at`, with its port left out: whole, or none. What follows a
+/// name, or an IPv6 address's `]`, is a port or nothing.
+fn host_of(at: &str) -> Option<&str> {
+    let (host, rest) = match at.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').filter(|(host, _)| host.parse::<std::net::Ipv6Addr>().is_ok())?,
+        None => at.split_at(at.find(':').unwrap_or(at.len())),
+    };
+    (rest.is_empty() || rest.strip_prefix(':').is_some_and(|port| port.parse::<u16>().is_ok())).then_some(host)
+}
+
 /// Whether an origin (`plain`) is a page on this machine: `http://` or
 /// `https://`, on `localhost` or a loopback address, at any port.
 fn on_this_machine(origin: &str) -> bool {
-    let Some(at) = origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://")) else { return false };
-    let host = match at.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => at.split(':').next().unwrap_or_default(),
-    };
+    let Some(host) = web(origin).and_then(|(_, at)| host_of(at)) else { return false };
     host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.to_canonical().is_loopback())
 }
 
@@ -73,9 +85,11 @@ fn known(origin: &str, head: &Head) -> bool {
         return true;
     }
     // The address dialled: what the browser said, and what a proxy that
-    // changed it says it was. Neither is a page's to set.
-    let Some((scheme, at)) = origin.split_once("://") else { return false };
-    ["host", "x-forwarded-host"].iter().filter_map(|name| head.header(name)).any(|host| without_own_port(scheme, &host.trim().to_ascii_lowercase()) == at)
+    // changed it says it was: the first of several, which the proxy nearest
+    // the browser said. Neither is a page's to set.
+    let Some((scheme, at)) = web(origin) else { return false };
+    let dialled = [head.header("host"), head.header("x-forwarded-host").and_then(|hosts| hosts.split(',').next())];
+    dialled.into_iter().flatten().any(|host| without_own_port(scheme, &host.trim().to_ascii_lowercase()) == at)
 }
 
 /// The pages let in: those above, and those of the addresses the workspace
@@ -163,6 +177,10 @@ mod tests {
         }
         let proxied = head(&[("Host", "10.0.0.2:7420"), ("X-Forwarded-Host", "hub.example.com"), ("Origin", "https://hub.example.com")]);
         assert!(Origins::new(None).allow(&proxied).await, "a proxy that says the address dialled");
+        for hops in ["hub.example.com, internal.proxy", "Hub.example.com:443 ,10.0.0.9:8080, internal.proxy"] {
+            let proxied = head(&[("Host", "10.0.0.2:7420"), ("X-Forwarded-Host", hops), ("Origin", "https://hub.example.com")]);
+            assert!(Origins::new(None).allow(&proxied).await, "two proxies, the first said first: {hops}");
+        }
     }
 
     #[tokio::test]
@@ -182,10 +200,21 @@ mod tests {
             "https://hub.example.com.evil.example",
             "chrome-extension://abcdefghijklmnop",
             "capacitor://evil",
+            // The address dialled, but no page a server gave.
+            "ftp://hub.example.com",
+            "chrome-extension://hub.example.com",
+            // No address of this machine's.
+            "http://[::1]evil.example",
+            "http://[::1].evil.example:80",
+            "http://[localhost]",
+            "http://localhost:80:evil",
         ] {
             assert!(!allowed(origin, "hub.example.com").await, "{origin}");
         }
         let two = head(&[("Host", "hub.example.com"), ("Origin", "https://hub.example.com"), ("Origin", "https://evil.example")]);
         assert!(!Origins::new(None).allow(&two).await, "each of several is weighed");
+        // A proxy further in is no address a browser dialled.
+        let inner = head(&[("Host", "10.0.0.2:7420"), ("X-Forwarded-Host", "hub.example.com, evil.example"), ("Origin", "https://evil.example")]);
+        assert!(!Origins::new(None).allow(&inner).await);
     }
 }

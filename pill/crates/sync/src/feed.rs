@@ -1925,11 +1925,14 @@ const PAIR_PING: Duration = Duration::from_secs(20);
 /// A screen with a pairing link: the hub pairs it, or says why not. While a
 /// member is asked to approve it, the screen is told (`pair_waiting`) and
 /// the line is kept alive. A screen that goes away drops the pairing.
-async fn pair_line<S>(inner: &Inner, mut socket: WebSocketStream<S>, pair: pill_proto::client::Pair, mut held: Option<Box<dyn Held>>)
+async fn pair_line<S>(inner: &Inner, mut socket: WebSocketStream<S>, pair: pill_proto::client::Pair, held: Option<Box<dyn Held>>)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (waits, mut told) = crate::needs::PairWaits::new();
+    // Let in by whoever pairs it, once its link is known to be a good one and
+    // before it is spent: it then waits for a member's yes, minutes maybe, and
+    // is given its token, and is never cut before either.
+    let (waits, mut told) = crate::needs::PairWaits::held(held);
     let answer = inner.needs.devices.pair(pair, waits);
     tokio::pin!(answer);
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PAIR_PING, PAIR_PING);
@@ -1937,11 +1940,6 @@ where
         tokio::select! {
             answered = &mut answer => break Some(answered),
             Some(waiting) = told.recv() => {
-                // Its link is a good one: it waits for a member's yes, minutes
-                // maybe, and is no stranger meanwhile.
-                if !let_in(&mut held) {
-                    break None;
-                }
                 let frame = inner.frame(&FeedFrame::PairWaiting(waiting));
                 if socket.send(Message::Binary(frame.to_vec())).await.is_err() {
                     break None;

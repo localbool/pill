@@ -1063,8 +1063,13 @@ impl Socket {
                 };
                 let from = request["from"].as_u64().unwrap_or(0);
                 let limit = request["limit"].as_u64().map(|limit| limit.min(u32::MAX as u64) as u32);
-                // One another machine keeps is read there by a paired device.
-                if let Err(why) = self.machines(&actor).await.and_then(|machines| machines.allow(&node)) {
+                // One another machine keeps is read there by a paired device,
+                // and on any, by the owner.
+                let machines = match self.machines(&actor).await {
+                    Ok(machines) => machines.owners(&self.record, &actor).await,
+                    Err(why) => Err(why),
+                };
+                if let Err(why) = machines.and_then(|machines| machines.allow(&node)) {
                     return no(self.with_the_way_back(why));
                 }
                 match self.past.read(&self.outbox, &node, &source, &session, from, limit).await {
@@ -1602,7 +1607,9 @@ impl<R: AsyncRead + Unpin> Lines<R> {
             let ended = chunk.is_empty();
             let end = chunk.iter().position(|byte| *byte == b'\n');
             let taken = &chunk[..end.unwrap_or(chunk.len())];
-            if self.line.len() + taken.len() > self.most {
+            // Its end may be `\r\n`, the `\r` come before the `\n` has.
+            let ends = usize::from(taken.last().or(self.line.last()) == Some(&b'\r'));
+            if self.line.len() + taken.len() - ends > self.most {
                 self.line = Vec::new();
                 return bad(format!("a request is at most {} MiB", self.most >> 20));
             }
@@ -1667,9 +1674,21 @@ mod lines_tests {
         drop(at_most);
         assert!(writing.await.unwrap() < 4096 + 16 * 1024, "nor is the rest of it read");
         // One exactly as long as it may be is a request.
-        let (mut far, near) = tokio::io::duplex(8192);
-        far.write_all(&[&[b'y'; 4096][..], b"\n"].concat()).await.unwrap();
-        assert_eq!(lines(near, 4096).next_line().await.unwrap().map(|line| line.len()), Some(4096));
+        for end in [&b"\n"[..], b"\r\n"] {
+            let (mut far, near) = tokio::io::duplex(8192);
+            far.write_all(&[&[b'y'; 4096][..], end].concat()).await.unwrap();
+            assert_eq!(lines(near, 4096).next_line().await.unwrap().map(|line| line.len()), Some(4096), "{end:?}");
+        }
+        // Its `\r` come apart from its `\n`; and a `\r` that ends nothing is
+        // counted.
+        for (rest, held) in [(&b"\n"[..], Some(4096)), (b"z\n", None)] {
+            let (mut far, near) = tokio::io::duplex(8192);
+            let mut lines = lines(near, 4096);
+            far.write_all(&[&[b'y'; 4096][..], b"\r"].concat()).await.unwrap();
+            assert!(tokio::time::timeout(Duration::from_millis(50), lines.next_line()).await.is_err(), "it has not ended");
+            far.write_all(rest).await.unwrap();
+            assert_eq!(lines.next_line().await.ok().flatten().map(|line| line.len()), held, "{rest:?}");
+        }
     }
 
     #[tokio::test]

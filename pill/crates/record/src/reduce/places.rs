@@ -1813,7 +1813,7 @@ pub(crate) fn named_image(asked: &str, field: &str) -> R<Option<String>> {
 /// dropped or added here, and each keeps all it is (its name, key, fields,
 /// plan and whether it takes heavy jobs).
 pub(crate) fn sandbox_provider_reorder(ctx: &mut Ctx, a: &SandboxProviderReorder) -> R<Output> {
-    ctx.member("sandbox_provider.reorder")?;
+    ctx.owner("sandbox_provider.reorder", "reorders the sandbox providers")?;
     let mut row = workspace(ctx)?;
     // How many sandboxes, threads' and jobs', run at once across every
     // provider: limits alone, the order stays as it is.
@@ -1944,7 +1944,7 @@ pub(crate) fn plugin_attach(ctx: &mut Ctx, a: &PluginAttach) -> R<Output> {
 }
 
 pub(crate) fn sandbox_provider_remove(ctx: &mut Ctx, a: &OnSandboxProvider) -> R<Output> {
-    ctx.member("sandbox_provider.remove")?;
+    ctx.owner("sandbox_provider.remove", "removes a sandbox provider")?;
     let mut row = workspace(ctx)?;
     let before = row.sandbox_providers.len();
     row.sandbox_providers.retain(|p| p.id != a.provider);

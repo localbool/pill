@@ -1495,8 +1495,9 @@ impl WayIn {
             }
         }
         // A provider's or a plugin's key is kept, and its program run, before
-        // the record is told: a member who is no owner is refused first, in
-        // the record's own words (`reduce::places`).
+        // the record is told, and an MCP server's secrets kept: a member who is
+        // no owner is refused first, in the record's own words
+        // (`reduce::places`, `reduce::skills_mcp`).
         if let Some(does) = runs_for_the_owner(&envelope.command) {
             if built_on_heap(|| crate::registry::is_other_member(&self.record, &envelope.actor)).await.map_err(|error| Rejected::Failed { error })? {
                 return Err(Rejected::not_allowed(format!("only the workspace's owner {does}")));
@@ -10206,6 +10207,8 @@ fn runs_for_the_owner(command: &Command) -> Option<&'static str> {
         Command::SandboxProviderAdd(_) => Some("adds a sandbox provider"),
         Command::SandboxProviderUpdate(_) => Some("changes a sandbox provider"),
         Command::PluginAttach(_) => Some("attaches a plugin"),
+        Command::McpServerAdd(_) => Some("adds an MCP server"),
+        Command::McpServerUpdate(_) => Some("changes an MCP server"),
         _ => None,
     }
 }

@@ -460,11 +460,15 @@ impl FileStream {
             }
             Target::DerivedAsset { asset_key, revision } => {
                 let way = with.way.ok_or(NO_ASSET)?;
+                let machines = machines.owners(record, actor).await?;
                 let (source, size, media_type, name, etag) = derived_source(way, record, actor, &machines, &revision, &asset_key).await?;
                 (source, size, media_type, name, etag, true)
             }
             Target::DeliverableRevision { deliverable, revision } => {
                 let way = with.way.ok_or("a deliverable is streamed from the hub")?;
+                // What the hub keeps of it is its members' to open; the file
+                // on its machine is the owner's.
+                let machines = machines.owners(record, actor).await?;
                 let (found, head) = deliverable_seen(record, actor, &deliverable).await?;
                 let pinned = match &revision {
                     Some(id) => Some(revision_of(record, &found, id).await?),
@@ -528,6 +532,20 @@ impl FileStream {
             "expires_at": with.now + UPLOAD_TTL.as_millis() as pill_proto::Millis,
             "most": UPLOAD_MOST,
         }))
+    }
+
+    /// Whether `head`, from `peer`, shows a ticket that is good now, to read a
+    /// file by or to send one with. A look: nothing is spent or renewed.
+    pub(crate) fn knows(&self, head: &Head, peer: Option<IpAddr>) -> bool {
+        if !peer.is_some_and(allowed_peer) {
+            return false;
+        }
+        let path = head.path.split(['?', '#']).next().unwrap_or("");
+        let now = Instant::now();
+        if let Some(ticket) = path.strip_prefix(PATH_PREFIX) {
+            return self.held().get(ticket).is_some_and(|grant| grant.expires > now);
+        }
+        path.strip_prefix(UPLOAD_PREFIX).is_some_and(|ticket| self.uploads.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(ticket).is_some_and(|grant| grant.expires > now))
     }
 
     /// Answers one request for `UPLOAD_PREFIX…` from `peer`: `PUT` with the
@@ -2041,6 +2059,79 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut all)).await.expect("the answer ends").unwrap();
         let end = all.windows(4).position(|w| w == b"\r\n\r\n").expect("a head");
         (String::from_utf8(all[..end].to_vec()).unwrap().to_ascii_lowercase(), all[end + 4..].to_vec())
+    }
+
+    /// A node whose pieces past the first come once they are let through.
+    struct Slow {
+        bytes: Vec<u8>,
+        open: tokio::sync::watch::Receiver<bool>,
+    }
+
+    impl PieceReader for Slow {
+        fn piece(&self, offset: u64, length: u64) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + '_>> {
+            let mut open = self.open.clone();
+            let to = (offset + length).min(self.bytes.len() as u64) as usize;
+            let piece = self.bytes[offset as usize..to].to_vec();
+            Box::pin(async move {
+                if offset > 0 {
+                    let _ = open.wait_for(|open| *open).await;
+                }
+                Ok(piece)
+            })
+        }
+    }
+
+    /// SEC-3A H-3: connections kept open that ask nothing gave up no place, so
+    /// enough of them kept every screen from the app. They give way now; a
+    /// download, whose ticket says whose it is, is never cut for another, and
+    /// takes no place.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_idle_connection_gives_its_place_up_and_a_download_is_never_cut() {
+        use crate::knocks::{Knocks, Room, GRACE};
+        let streams = FileStream::new();
+        let (let_through, open) = tokio::sync::watch::channel(false);
+        let body = bytes(NODE_PIECE as usize + 1000);
+        let ticket = streams.keep(grant(Source::Node(Arc::new(Slow { bytes: body.clone(), open })), body.len() as u64, "application/zip", "a.zip", Disposition::Attachment), Instant::now()).unwrap();
+        let front = Arc::new(crate::front::Front { app: None, version: "0.0.0".into(), fleet: None, ids: crate::front::HubIds::default(), streams: Some(streams.clone()), gzipped: crate::front::GzipCache::default(), remote_mcp_oauth: None });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let knocks = Knocks::new("tests", Room { each: 2, elsewhere: 2, here: 2 });
+        let accepting = tokio::spawn(async move {
+            loop {
+                let (stream, peer) = listener.accept().await.unwrap();
+                let Some(knock) = knocks.enter(peer.ip()) else { continue };
+                let front = front.clone();
+                tokio::spawn(async move { front.serve(stream, Some(knock)).await });
+            }
+        });
+        // One request sent, and the start of its answer: none where it was
+        // turned away.
+        let ask = |request: String| async move {
+            let mut stream = tokio::net::TcpStream::connect(at).await.unwrap();
+            let _ = stream.write_all(request.as_bytes()).await;
+            let mut said = vec![0u8; 4096];
+            let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut said)).await.expect("answered, or closed").unwrap_or(0);
+            said.truncate(n);
+            (stream, said)
+        };
+        let idle = || ask("GET /pill.json HTTP/1.1\r\nhost: hub\r\n\r\n".into());
+
+        let (mut download, mut got) = ask(get("GET", &ticket, "")).await;
+        assert!(got.starts_with(b"HTTP/1.1 200 "), "{}", String::from_utf8_lossy(&got));
+        let (mut first, said) = idle().await;
+        assert!(said.starts_with(b"HTTP/1.1 200 "), "the download takes no place");
+        let (_second, said) = idle().await;
+        assert!(said.starts_with(b"HTTP/1.1 200 "));
+        assert!(idle().await.1.is_empty(), "both places are taken, and young");
+        tokio::time::sleep(GRACE + Duration::from_millis(200)).await;
+        assert!(idle().await.1.starts_with(b"HTTP/1.1 200 "), "the idle ones keep nobody out");
+        let ended = tokio::time::timeout(Duration::from_secs(5), first.read(&mut [0u8; 1])).await.expect("the first idle one is closed");
+        assert!(matches!(ended, Ok(0) | Err(_)), "{ended:?}");
+
+        let_through.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), download.read_to_end(&mut got)).await.expect("the download ends").unwrap();
+        assert!(got.ends_with(&body), "whole, though it began before any that was cut");
+        accepting.abort();
     }
 
     #[tokio::test]

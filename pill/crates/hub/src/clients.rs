@@ -1107,6 +1107,10 @@ impl Drop for Abandoned {
     }
 }
 
+/// Why a screen with a good link was not paired: its line was closed to make
+/// room for another. The link is not spent.
+const LINE_GIVEN_UP: &str = "too many screens at once: try the link again";
+
 impl PairedDevices {
     /// Whether the pairing link of this token's digest lets a screen in now.
     /// A look, with nothing written; one that fails says no, and the try is
@@ -1199,7 +1203,8 @@ impl Devices for PairedDevices {
                 None => REMOTE.try_with(|r| *r).ok(),
             };
             let shown = crate::keys::digest(&token);
-            let allowed = match self.lets_in(&shown).await {
+            let live = self.lets_in(&shown).await;
+            let allowed = match live {
                 true => self.live_tries.allow(None, &shown),
                 false => self.tries.allow(remote.map(|r| r.ip().to_string()), &shown),
             };
@@ -1247,6 +1252,11 @@ impl Devices for PairedDevices {
                 Some(_) => format!("pairing-requested:{digest}:{request}"),
                 None => format!("pairing-requested:{digest}"),
             };
+            // A good link, about to be spent: its line is not cut from here on,
+            // or the screen would be left with a link used and no token.
+            if live && !waits.let_in() {
+                return Err(LINE_GIVEN_UP.into());
+            }
             let applied = self.record.hub(once, pill_proto::Command::HubPairingRequested(asked)).await.map_err(|why| spent(&why.to_string()))?;
             if applied.replayed {
                 return Err("this pairing link has expired or was used".into());
@@ -1662,20 +1672,17 @@ impl Clients {
                             // Kept open between requests, it is counted
                             // apart from the screens signing in.
                             if !head.is_upgrade() {
-                                let kept = match requests.enter(remote.ip()) {
-                                    Some((kept, _)) => {
+                                let knock = match requests.enter(remote.ip()) {
+                                    Some(knock) => {
                                         drop(place);
-                                        kept
+                                        knock
                                     }
                                     // Whoever keeps the hub up asks this, and
                                     // is answered however many files are read.
-                                    None if head.path == "/healthz" => place,
+                                    None if head.path == "/healthz" => (place, turn),
                                     None => return,
                                 };
-                                return answers.spawn(async move {
-                                    front.serve(stream).await;
-                                    drop(kept);
-                                });
+                                return answers.spawn(async move { front.serve(stream, Some(knock)).await });
                             }
                             // Another site's page opens no line here.
                             if !origins.allow(&head).await {
@@ -2274,15 +2281,10 @@ mod pairing_id_tests {
     use pill_sync::{Devices, PairWaits};
     use std::sync::Arc;
 
-    /// A screen's pairing request takes its id from the hub's own generator
-    /// at the hub's clock ([`crate::way_in::WayIn::fresh_id`]), never a
-    /// throwaway one, on the real pairing path: a real link, the real
-    /// `PairedDevices::pair`, its id told to the waiting screen bracketed in
-    /// one frozen millisecond between two ULIDs the hub made one after the
-    /// other, so no id of another generator could fall between them.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_pairing_requests_id_comes_from_the_hubs_generator() {
-        let dir = std::env::temp_dir().join(format!("pill-hub-pairing-ids-{}-{}", std::process::id(), crate::now_ms()));
+    /// A hub with a pairing link made: the hub, its clock, the paired devices
+    /// it pairs by, and the link's token and the hub's key as it names them.
+    async fn with_a_link(name: &str) -> (std::path::PathBuf, crate::Hub, Arc<crate::ManualClock>, Arc<PairedDevices>, pill_proto::client::Pair) {
+        let dir = std::env::temp_dir().join(format!("pill-hub-{name}-{}-{}", std::process::id(), crate::now_ms()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
@@ -2308,11 +2310,22 @@ mod pairing_id_tests {
             other => panic!("a pairing link: {other:?}"),
         };
         let devices = Arc::new(PairedDevices { keys: hub.keys.clone(), record: hub.record.clone(), tries: Tries::new(), live_tries: Tries::new(), intake: Arc::new(crate::secret_intake::Intake::new(hub.way.clone())), way: hub.way.clone() });
+        let pair = pill_proto::client::Pair { token, hub_key: Some(hub_key), name: "A tablet".into(), os: None, client: None };
+        (dir, hub, clock, devices, pair)
+    }
 
+    /// A screen's pairing request takes its id from the hub's own generator
+    /// at the hub's clock ([`crate::way_in::WayIn::fresh_id`]), never a
+    /// throwaway one, on the real pairing path: a real link, the real
+    /// `PairedDevices::pair`, its id told to the waiting screen bracketed in
+    /// one frozen millisecond between two ULIDs the hub made one after the
+    /// other, so no id of another generator could fall between them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pairing_requests_id_comes_from_the_hubs_generator() {
+        let (dir, hub, clock, devices, pair) = with_a_link("pairing-ids").await;
         let before = clock.now();
         let a = hub.way.fresh_ulid();
         let (waits, mut told) = PairWaits::new();
-        let pair = pill_proto::client::Pair { token, hub_key: Some(hub_key), name: "A tablet".into(), os: None, client: None };
         let pairing = tokio::spawn({
             let devices = devices.clone();
             async move { devices.pair(pair, waits).await }
@@ -2324,6 +2337,53 @@ mod pairing_id_tests {
         let request = &waiting.request.as_str()[4..];
         assert!(a.as_str() < request && request < b.as_str(), "a pairing request's id between the hub's: {a}, {}, {b}", waiting.request);
         assert_eq!(waiting.request.made_at(), before, "made at the hub's clock: {}", waiting.request);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A line's place among those not known, taken back already or not: when
+    /// it was asked, how many pairing requests there were.
+    struct Place {
+        free: bool,
+        record: crate::record::Record,
+        asked: tokio::sync::mpsc::UnboundedSender<usize>,
+    }
+
+    impl pill_sync::Held for Place {
+        fn let_in(self: Box<Self>) -> bool {
+            let requests = tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(self.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)))).unwrap().map_or(0, |ws| ws.pairing_requests.len());
+            let _ = self.asked.send(requests);
+            self.free
+        }
+    }
+
+    /// SEC-3A H-3: a line closed to make room for another never takes a
+    /// pairing link with it: one given up before its link is spent spends
+    /// nothing, and the link then pairs; from then on it is never given up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_line_is_let_in_before_its_link_is_spent_and_one_given_up_spends_nothing() {
+        let (dir, hub, _clock, devices, pair) = with_a_link("pairing-let-in").await;
+        let (tx, mut asked) = tokio::sync::mpsc::unbounded_channel();
+        let place = |free: bool| -> Option<Box<dyn pill_sync::Held>> { Some(Box::new(Place { free, record: hub.record.clone(), asked: tx.clone() })) };
+
+        let (waits, _told) = PairWaits::held(place(false));
+        let given_up = devices.pair(pair.clone(), waits).await.unwrap_err();
+        assert_eq!(given_up, super::LINE_GIVEN_UP);
+        assert_eq!(asked.recv().await, Some(0));
+
+        // A made-up link is never let in: it stays among those not known.
+        let (waits, _told) = PairWaits::held(place(true));
+        devices.pair(pill_proto::client::Pair { token: format!("pd_{}", "0".repeat(36)), ..pair.clone() }, waits).await.unwrap_err();
+        assert!(asked.try_recv().is_err());
+
+        let (waits, mut told) = PairWaits::held(place(true));
+        let pairing = tokio::spawn({
+            let devices = devices.clone();
+            async move { devices.pair(pair, waits).await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(30), told.recv()).await.expect("told it waits in time").expect("the link was not spent");
+        assert_eq!(asked.recv().await, Some(0), "let in before its request was made");
+        pairing.abort();
+        drop(hub);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

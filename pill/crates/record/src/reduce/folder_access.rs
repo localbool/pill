@@ -19,7 +19,7 @@ fn already() -> R<Output> {
 
 /// `workspace.set_folder_access`.
 pub(crate) fn set_workspace(ctx: &mut Ctx, a: &SetFolderAccess) -> R<Output> {
-    ctx.member("workspace.set_folder_access")?;
+    ctx.owner("workspace.set_folder_access", "says which folders threads reach on the machines")?;
     let mut row: Workspace = ctx.need(WORKSPACE_KEY)?;
     if row.folder_access == a.mode {
         return already();
@@ -34,7 +34,7 @@ pub(crate) fn set_workspace(ctx: &mut Ctx, a: &SetFolderAccess) -> R<Output> {
 /// remote commands do. A cloud sandbox and an Agent-Managed server are the
 /// agents' own.
 pub(crate) fn set_node(ctx: &mut Ctx, a: &NodeSetFolderAccess) -> R<Output> {
-    ctx.member("node.set_folder_access")?;
+    ctx.owner("node.set_folder_access", "says which folders threads reach on a machine")?;
     let mut row: Node = ctx.need(a.node.as_str())?;
     if row.revoked {
         return invalid(format!("{} is revoked", row.name));

@@ -27,7 +27,7 @@ fn machine(ctx: &Ctx, node: &NodeId) -> R<Node> {
 }
 
 pub(crate) fn node_retention_configure(ctx: &mut Ctx, a: &NodeRetentionConfigure) -> R<Output> {
-    ctx.member("node.retention_configure")?;
+    ctx.owner("node.retention_configure", "says what a machine keeps on its disk")?;
     let mut row = machine(ctx, &a.node)?;
     let want = match a.applied_to(&row.retention) {
         Ok(want) => want,
@@ -55,7 +55,7 @@ pub(crate) fn node_storage_refresh(ctx: &mut Ctx, a: &OnNode) -> R<Output> {
 
 /// A cleanup now, as [`node_storage_refresh`] is passed on.
 pub(crate) fn node_gc_run(ctx: &mut Ctx, a: &NodeGcRun) -> R<Output> {
-    ctx.member("node.gc_run")?;
+    ctx.owner("node.gc_run", "cleans up a machine's disk")?;
     machine(ctx, &a.node)?;
     Ok(Output::Done)
 }

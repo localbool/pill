@@ -3051,8 +3051,9 @@ pub(crate) fn account_discover_models(ctx: &mut Ctx, a: &OnAccount) -> R<Output>
 /// out (`harness.sign_in`): the hub does it on the machine once the record
 /// took it (`pill_proto::hub_finishes`). The record keeps nothing of the
 /// account; it checks only that the harness is named and the machine is
-/// one still paired.
+/// one still paired, and that it is the workspace's owner's doing.
 pub(crate) fn harness_sign_in(ctx: &mut Ctx, a: &HarnessSignInChange) -> R<Output> {
+    ctx.owner("harness.sign_in", "signs a harness in on a machine")?;
     named(&a.harness, "the harness")?;
     paired_node(ctx, &a.node)?;
     Ok(Output::Done)

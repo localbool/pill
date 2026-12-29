@@ -6,7 +6,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use pill_proto::client::Wanted;
 use pill_proto::wire::{ActionDetail, EntryFrame, FilePiece, FolderPage};
@@ -265,7 +265,8 @@ pub trait Devices: Send + Sync + 'static {
     /// Pairs a device with a pairing link's token: the device, with its own
     /// token, or why not. A hub that pairs none by link says so. A hub that
     /// asks a member first says so through `waits` while the screen waits;
-    /// the future is dropped when the screen goes away.
+    /// the future is dropped when the screen goes away. A link found good is
+    /// said so ([`PairWaits::let_in`]) before it is spent.
     fn pair(&self, pair: pill_proto::client::Pair, waits: PairWaits) -> Fut<'_, Result<pill_proto::client::Paired, String>> {
         let _ = (pair, waits);
         Box::pin(async { Err("this hub pairs no device by link".to_owned()) })
@@ -312,20 +313,49 @@ pub enum DeviceNotice {
     UnregisterPush,
 }
 
-/// What a pairing screen is told while it waits for a member's approval:
-/// each one is sent to it as a `pair_waiting` frame.
-pub struct PairWaits(mpsc::UnboundedSender<pill_proto::client::PairWaiting>);
+/// The line of a pairing screen, as the hub pairs it: let in once its link is
+/// known to be a good one, and told while it waits for a member's approval
+/// (each is sent to it as a `pair_waiting` frame).
+pub struct PairWaits {
+    told: mpsc::UnboundedSender<pill_proto::client::PairWaiting>,
+    line: Mutex<Line>,
+}
+
+/// What a pairing screen's line is held by until it is let in.
+struct Line {
+    held: Option<Box<dyn crate::Held>>,
+    /// It was taken back before that: the line is on its way out.
+    out: bool,
+}
 
 impl PairWaits {
-    /// Waits told to the returned receiver: for the feed, and for tests.
+    /// Waits told to the returned receiver, of a line nothing holds: for tests.
     pub fn new() -> (PairWaits, mpsc::UnboundedReceiver<pill_proto::client::PairWaiting>) {
-        let (tx, rx) = mpsc::unbounded_channel();
-        (PairWaits(tx), rx)
+        PairWaits::held(None)
+    }
+
+    /// Waits told to the returned receiver, of a line held by `held`.
+    pub fn held(held: Option<Box<dyn crate::Held>>) -> (PairWaits, mpsc::UnboundedReceiver<pill_proto::client::PairWaiting>) {
+        let (told, waiting) = mpsc::unbounded_channel();
+        (PairWaits { told, line: Mutex::new(Line { held, out: false }) }, waiting)
+    }
+
+    /// The link is a good one: the line is no stranger's, and is never closed
+    /// to make room from now on. Asked before anything is done with the link,
+    /// so one spent is always answered. False where the line was given up
+    /// before this: the link is left as it is.
+    #[must_use]
+    pub fn let_in(&self) -> bool {
+        let mut line = self.line.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(held) = line.held.take() {
+            line.out = !held.let_in();
+        }
+        !line.out
     }
 
     /// Tells the screen it waits, until `expires_at`.
     pub fn say(&self, waiting: pill_proto::client::PairWaiting) {
-        let _ = self.0.send(waiting);
+        let _ = self.told.send(waiting);
     }
 }
 

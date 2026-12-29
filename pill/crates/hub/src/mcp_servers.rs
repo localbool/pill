@@ -19,12 +19,15 @@
 //!
 //! `mcp_server.test` is tried here on the server's host node (Slice 3,
 //! `pill_proto::wire::HUB_MCP_PROXY_FEATURE`, [`crate::mcp_proxy`]), and
-//! what it found applied for the record to keep: the member's alone, never
+//! what it found applied for the record to keep: the owner's alone, never
 //! with a finding of the caller's own.
 
 use pill_proto::{Actor, Applied, Command, McpServerId, McpServerRow, McpServerStatus, McpServerTest, McpTestOutcome, Rejected, RowKind, RowRef, SecretName};
 
 use crate::way_in::WayIn;
+
+/// Why another member is refused an MCP server's test.
+const TEST_OWNER_ONLY: &str = "only the workspace's owner tries an MCP server";
 
 fn failed(err: impl std::fmt::Display) -> Rejected {
     Rejected::Failed { error: err.to_string() }
@@ -101,7 +104,7 @@ impl WayIn {
         Ok(())
     }
 
-    /// `mcp_server.test`: the member's alone, of a server kept. Tried on
+    /// `mcp_server.test`: the owner's alone, of a server kept. Tried on
     /// its host node (`initialize`, then `tools/list`) through the hub's
     /// MCP servers ([`crate::mcp_proxy::McpHub::test`]), and what it found
     /// kept by the record (`result`, filled here alone: a caller that sends
@@ -120,6 +123,10 @@ impl WayIn {
         // No host is asked.
         if !matches!(envelope.actor, Actor::Member { .. }) {
             return Err(Rejected::MembersOnly { command: "mcp_server.test".to_owned() });
+        }
+        // It runs the server's command on a machine: the owner's alone.
+        if crate::registry::is_other_member(&self.record, &envelope.actor).await.map_err(|error| Rejected::Failed { error })? {
+            return Err(Rejected::not_allowed(TEST_OWNER_ONLY));
         }
         let id = test.id.clone();
         let at = id.clone();

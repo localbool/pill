@@ -3303,7 +3303,9 @@ impl Fleet {
     /// even while the nodes held say it is live, and one that could not be
     /// checked just now is told to try again (503), never that it is not
     /// paired. `record`: none only in tests, where what is held is all.
-    pub async fn relay(&self, mut stream: tokio::net::TcpStream, keys: &crate::keys::Keys, record: Option<&Record>) {
+    /// `let_in` is asked once its key is good, before a byte is sent: false,
+    /// and it is sent nothing.
+    pub async fn relay(&self, mut stream: tokio::net::TcpStream, keys: &crate::keys::Keys, record: Option<&Record>, let_in: impl FnOnce() -> bool) {
         use crate::front::{respond, take_head};
         let Some(head) = take_head(&mut stream).await else { return };
         let Some(name) = head.path.strip_prefix("/fleet/artifact/").map(|n| n.split('?').next().unwrap_or(n).to_owned()) else {
@@ -3320,7 +3322,12 @@ impl Fleet {
             (Some((id, key)), None) => Ok(Some(keys.admits(&id, &key))),
         };
         match admitted {
-            Ok(Some(crate::keys::Admit::Yes { .. })) => {}
+            // Its place given to another meanwhile, it asks again.
+            Ok(Some(crate::keys::Admit::Yes { .. })) => {
+                if !let_in() {
+                    return;
+                }
+            }
             Ok(_) => return respond(&mut stream, 401, "text/plain", &[], b"a paired node's key is needed", false).await,
             Err(why) => {
                 eprintln!("pill-hub: a node's fetch of a release file could not be checked: {why}");
@@ -4438,13 +4445,26 @@ pub(crate) mod tests {
 
     /// The relay's answer to one fetch: its status and body.
     async fn fetched(fleet: &Arc<Fleet>, keys: &Arc<crate::keys::Keys>, record: &Record, auth: Option<(&NodeId, &str)>) -> (u16, String) {
+        fetched_held(fleet, keys, record, auth, true).await.0
+    }
+
+    /// [`fetched`], of a connection still let in or not (`free`), and whether
+    /// it was asked to be.
+    async fn fetched_held(fleet: &Arc<Fleet>, keys: &Arc<crate::keys::Keys>, record: &Record, auth: Option<(&NodeId, &str)>, free: bool) -> ((u16, String), bool) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap();
         let (fleet, keys, record) = (fleet.clone(), keys.clone(), record.clone());
         let serving = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            fleet.relay(stream, &keys, Some(&record)).await;
+            let mut asked = false;
+            fleet
+                .relay(stream, &keys, Some(&record), || {
+                    asked = true;
+                    free
+                })
+                .await;
+            asked
         });
         let mut stream = tokio::net::TcpStream::connect(at).await.unwrap();
         let auth = auth.map(|(id, key)| format!("authorization: Pill-Node {id} {key}\r\n")).unwrap_or_default();
@@ -4452,10 +4472,10 @@ pub(crate) mod tests {
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut all = Vec::new();
         stream.read_to_end(&mut all).await.unwrap();
-        serving.await.unwrap();
+        let asked = serving.await.unwrap();
         let all = String::from_utf8_lossy(&all).into_owned();
         let status = all.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-        (status, all.split("\r\n\r\n").nth(1).unwrap_or_default().to_owned())
+        ((status, all.split("\r\n\r\n").nth(1).unwrap_or_default().to_owned()), asked)
     }
 
     #[tokio::test]
@@ -4473,6 +4493,13 @@ pub(crate) mod tests {
         assert_eq!(fetched(&fleet, &keys, &record, Some((&node, "not its key"))).await.0, 401);
         assert_eq!(fetched(&fleet, &keys, &record, Some((&stranger(), KEY))).await.0, 401);
         assert_eq!(fetched(&fleet, &keys, &record, None).await.0, 401);
+        // It keeps its place among the strangers until its key is checked:
+        // let in with a good one alone, and sent nothing where that came too
+        // late.
+        assert!(fetched_held(&fleet, &keys, &record, Some((&node, KEY)), true).await.1);
+        assert!(!fetched_held(&fleet, &keys, &record, Some((&node, "not its key")), true).await.1);
+        assert!(!fetched_held(&fleet, &keys, &record, None, true).await.1);
+        assert_eq!(fetched_held(&fleet, &keys, &record, Some((&node, KEY)), false).await, ((0, String::new()), true));
 
         // Revoked in the record with no read after: what is held says live,
         // the relay believes the record.

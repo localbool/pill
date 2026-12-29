@@ -816,7 +816,7 @@ pub(crate) fn always_part(ask: &Ask, spec: &PartSpec) -> bool {
 /// that way already is skipped. The hub sends the node its settings again
 /// on the event, so a node refuses a remote job the moment they are off.
 pub(crate) fn configure(ctx: &mut Ctx, a: &NodeRemoteCommandsConfigure) -> R<Output> {
-    ctx.member("node.remote_commands_configure")?;
+    ctx.owner("node.remote_commands_configure", "turns a machine's remote commands on or off")?;
     let mut row: Node = ctx.need(a.node.as_str())?;
     if row.revoked {
         return invalid(format!("{} is revoked", row.name));

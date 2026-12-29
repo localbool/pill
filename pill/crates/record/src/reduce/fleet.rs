@@ -25,7 +25,7 @@ fn workspace(ctx: &Ctx) -> R<Workspace> {
 
 /// `fleet.update_start`: roll out a version.
 pub(crate) fn start(ctx: &mut Ctx, a: &FleetUpdateStart) -> R<Output> {
-    ctx.member("fleet.update_start")?;
+    ctx.owner("fleet.update_start", "updates the hub and its machines")?;
     let mut row = workspace(ctx)?;
     let version = match a.version.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
         Some(v) => v.trim_start_matches('v').to_owned(),
@@ -66,7 +66,7 @@ pub(crate) fn start(ctx: &mut Ctx, a: &FleetUpdateStart) -> R<Output> {
 }
 
 fn set_state(ctx: &mut Ctx, what: &str, from: &[RolloutState], to: RolloutState, already: &str) -> R<Output> {
-    ctx.member(what)?;
+    ctx.owner(what, "changes how an update rolls out")?;
     let mut row = workspace(ctx)?;
     let now = ctx.now;
     let Some(fleet) = row.fleet.as_mut() else { return invalid("no rollout is under way") };
@@ -234,7 +234,7 @@ fn offer_gone(ctx: &mut Ctx, row: &Workspace, was: Option<&UpdateAvailable>) {
 
 /// `workspace.set_release_channel`.
 pub(crate) fn set_channel(ctx: &mut Ctx, a: &SetReleaseChannel) -> R<Output> {
-    ctx.member("workspace.set_release_channel")?;
+    ctx.owner("workspace.set_release_channel", "changes the release channel")?;
     let channel = a.release_channel.trim();
     if !CHANNELS.contains(&channel) {
         return invalid(format!("the release channels are {}", CHANNELS.join(", ")));
@@ -256,7 +256,7 @@ pub(crate) fn set_channel(ctx: &mut Ctx, a: &SetReleaseChannel) -> R<Output> {
 /// offered is looked at by the hub at once (`pill-hub`'s way in wakes the
 /// fleet).
 pub(crate) fn set_auto_update(ctx: &mut Ctx, a: &SetAutoUpdate) -> R<Output> {
-    ctx.member("workspace.set_auto_update")?;
+    ctx.owner("workspace.set_auto_update", "changes automatic updates")?;
     if a.is_empty() {
         return invalid("name what to change: `auto_update`, `schedule` or `auto_download`");
     }

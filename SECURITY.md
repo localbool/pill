@@ -1054,14 +1054,28 @@ A member who isn't an owner works in its projects and threads, but the machines 
 owner's. The hub refuses these to anyone else, whatever they are sent by:
 
 - naming, pausing, turning off or removing a machine, making a join token, and running work on the hub's
-  machine or not (a member may pair a machine of their own, `node.pair`); pausing or turning off the hub, and how screens reach it; adding or changing a sandbox
-  provider, and attaching a plugin (refused before its key is kept or its program run);
+  machine or not (a member may pair a machine of their own, `node.pair`); pausing, turning off or moving the
+  hub, and how screens reach it; updates, their channel, and whether they are automatic;
+- what is set on a machine: its remote commands, computer use, which folders threads reach there or on every
+  machine, its skills and MCP servers, what it keeps on its disk, and a Mac's Spotlight exclusions;
+- running a program on a machine or the hub: a job on a machine, or one in a cloud sandbox that takes its folder
+  from a machine or brings files back to it (`job.start`); adding, changing, trying or removing an MCP server;
+  adding, changing, ordering or removing a sandbox provider; and attaching a plugin or checking one. Each is
+  refused before a pasted key is kept or anything is run. A job in a cloud sandbox that touches no machine is
+  any member's;
 - a machine's own files and what is found on it: every read of a file or folder by its path, every `files.`
-  read, a stream ticket or a download link for one, and what is installed, signed in or kept there
-  (`git.detect`, `memory.detect`, `node.detect_local_skills`). What the hub keeps with a thread (files sent
-  in it, pictures its replies showed, its deliverables, what a turn changed) is its members' to open;
+  read, a stream ticket or a download link for one, a past session kept there, and what is installed, signed in
+  or kept there (`git.detect`, `memory.detect`, `node.detect_local_skills`). So is making a deliverable of a
+  file on a machine, and reading or saving that file through one. What the hub keeps with a thread (files sent
+  in it, pictures its replies showed, the revisions of its deliverables the hub holds, what a turn changed) is
+  its members' to open;
 - a harness's own sign-in on a machine, a terminal, and a metered integration session's live view and frames;
 - ending another member's pairing link or join token, or renaming their device.
+
+This is about what a member does themselves. A thread is held to its own walls (its folders, its project, what
+asks first), whoever started it, so a thread another member starts on a machine still runs commands there, and
+so does a job such a thread asks for and they say yes to. A routine or a connection that runs a script is any
+member's to make.
 
 ## The hub's local socket, and paired devices
 

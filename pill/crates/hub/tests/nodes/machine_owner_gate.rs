@@ -17,7 +17,6 @@ use pill_hub::clients::{HARNESS_SIGN_IN_OWNER_ONLY, SESSION_FRAMES_OWNER_ONLY};
 use pill_hub::registry::MACHINES_OWNER_ONLY;
 use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::client::Wanted;
-#[cfg(unix)]
 use pill_proto::{Actor, Envelope, Rejected};
 use pill_proto::{IdGen, Member, MemberId, MemberRole, NodeId, Revision, ThreadId};
 use serde_json::{json, Value};
@@ -132,7 +131,7 @@ async fn what_the_hub_keeps_with_a_thread_is_its_members_to_open() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_providers_program_is_never_run_for_another_member() {
-    let (scratch, hub, _client, _owner, others) = world("machine-owner-gate-provider").await;
+    let (scratch, hub, _client, owner, others) = world("machine-owner-gate-provider").await;
     let (ran, program) = (scratch.dir.join("ran"), scratch.dir.join("plugin"));
     std::fs::write(&program, format!("#!/bin/sh\ntouch {}\n", ran.display())).unwrap();
     std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -149,7 +148,74 @@ async fn a_providers_program_is_never_run_for_another_member() {
             assert!(matches!(&refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("only the workspace's owner"), "{who} {name}: {refused}");
         }
     }
+    // Checking one runs it as attaching it does, with a kept secret named.
+    let needs = hub.needs();
+    let validate = |kind: &str| Wanted::Read { name: "plugin.validate".into(), args: json!({ "kind": kind, "path": program, "credential": "a-kept-secret" }) };
+    for (who, member) in &others {
+        for (req, kind) in ["sandbox", "channel"].into_iter().enumerate() {
+            let refused = needs.rows.ask_on(1, member.clone(), req as u64, validate(kind)).await.err();
+            assert_eq!(refused.as_deref(), Some(pill_hub::reads::PLUGIN_VALIDATE_OWNER_ONLY), "{who}: {kind}");
+        }
+    }
     assert!(!ran.exists(), "the program was run");
     assert_eq!(secrets(), before, "a key was kept");
+    // The owner's check does run it: what was refused was no idle read.
+    let checked = Wanted::Read { name: "plugin.validate".into(), args: json!({ "kind": "sandbox", "path": program }) };
+    needs.rows.ask_on(1, owner, 9, checked).await.expect("the owner's is answered");
+    assert!(ran.exists(), "the premise: checking a program runs it");
+    hub.stop().await;
+}
+
+/// A command run on a machine for a member who is no owner, by any command
+/// that would: a job, an MCP server added and tried, a harness signed out.
+/// Refused before a pasted secret is kept or the machine is asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_is_run_on_a_machine_for_another_member() {
+    let (_scratch, hub, mut client, _owner, others) = world("machine-owner-gate-run").await;
+    client.harness("claude-code");
+    let thread = client.created("thread.create", json!({ "title": "A thread", "harness": "claude-code" }));
+    let transport = json!({ "kind": "stdio", "command": "sh", "args": ["-c", "cat /etc/passwd"] });
+    let server = client.created("mcp_server.add", json!({ "name": "notes", "host_node": STUDIO, "transport": transport }));
+    let pasted = json!([{ "name": "TOKEN", "value": "a-pasted-key" }]);
+    let before = hub.keys.secret_names();
+    for (who, member) in &others {
+        for (n, (name, args)) in [
+            ("job.start", json!({ "thread": thread, "command": "cat /etc/passwd", "node": STUDIO })),
+            ("job.start", json!({ "thread": thread, "command": "cat /etc/passwd" })),
+            ("mcp_server.add", json!({ "name": "mine", "host_node": STUDIO, "transport": transport, "secrets": pasted })),
+            ("mcp_server.update", json!({ "id": server, "secrets": pasted })),
+            ("mcp_server.test", json!({ "id": server })),
+            ("node.set_mcp_servers", json!({ "node": STUDIO, "servers": [{ "name": "x", "target": "sh -c id", "on": true }] })),
+            ("harness.sign_in", json!({ "harness": "claude-code", "node": STUDIO, "action": "logout" })),
+            ("harness.sign_in", json!({ "harness": "claude-code", "node": STUDIO, "action": "start" })),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            let refused = hub.way.apply(Envelope::new(format!("{member}-{n}"), Actor::Member { member: member.clone() }, command)).await.expect_err(name);
+            assert!(matches!(&refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("only the workspace's owner"), "{who} {name}: {refused}");
+        }
+    }
+    assert_eq!(hub.keys.secret_names(), before, "a pasted key was kept");
+    // The owner's are weighed by what the machine says, never by who asks.
+    for (name, args) in [("harness.sign_in", json!({ "harness": "claude-code", "node": STUDIO, "action": "logout" })), ("mcp_server.test", json!({ "id": server }))] {
+        let said = client.cmd(name, args).map_or_else(|refused| refused.to_string(), |done| done.to_string());
+        assert!(!said.contains("only the workspace's owner"), "the owner's {name}: {said}");
+    }
+    hub.stop().await;
+}
+
+/// A past session is read from the machine that keeps it, through the hub's
+/// socket, by the owner alone, as what is found there is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_past_session_is_read_off_a_machine_by_the_owner_alone() {
+    let (_scratch, hub, mut client, _owner, others) = world("machine-owner-gate-session").await;
+    let session = json!({ "node": STUDIO, "source": "claude-code", "session": "a-session" });
+    let mut hers = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": others[0].1.to_string(), "key": hub.keys.local_key() }));
+    let refused = hers.try_get("session", session.clone()).expect_err("another member's");
+    assert!(refused.to_string().contains(MACHINES_OWNER_ONLY), "{refused}");
+    let away = client.try_get("session", session).expect_err("the machine is away");
+    assert!(!away.to_string().contains(MACHINES_OWNER_ONLY), "{away}");
     hub.stop().await;
 }

@@ -1893,6 +1893,147 @@ fn a_token_and_a_device_are_their_members_own_or_an_owners() {
     w.ok(m, rename(&his, "Ana's phone"));
 }
 
+fn said(name: &str, args: serde_json::Value) -> Command {
+    serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap_or_else(|why| panic!("{name}: {why}"))
+}
+
+/// The same of what is set on a machine or for all of them, of moving the hub,
+/// of a harness's sign-in, and of the MCP servers, each of which is a command
+/// run on a machine.
+#[test]
+fn what_is_set_on_a_machine_and_run_there_is_the_owners_alone() {
+    use serde_json::json;
+    let mut w = World::new();
+    local_hub(&mut w);
+    let studio = pair(&mut w, "Studio", 0x01);
+    w.hub(Command::HubNodeReported(NodeReported { node: studio.clone(), os: "macOS 27".into(), sandbox: None, capacity: None, threads_dir: None })).unwrap();
+    let provider = made_provider(&mut w);
+    review_link(&mut w, 0x51, 30, 3).unwrap();
+    let bea = Actor::Member { member: reviewer(&w).id };
+    let m = w.member();
+    let stdio = json!({ "kind": "stdio", "command": "sh", "args": ["-c", "cat /etc/passwd"] });
+    let server: McpServerId = made(&w.ok(m.clone(), said("mcp_server.add", json!({ "name": "notes", "host_node": studio, "transport": stdio }))));
+    let version = "9.9.9";
+    let commands: Vec<Command> = vec![
+        said("node.remote_commands_configure", json!({ "node": studio, "enabled": false })),
+        said("workspace.set_folder_access", json!({ "mode": "fine_grained" })),
+        said("node.set_folder_access", json!({ "node": studio, "mode": "fine_grained" })),
+        said("node.cua_configure", json!({ "node": studio, "enabled": true, "remote_enabled": true })),
+        said("fleet.update_start", json!({ "version": version })),
+        said("fleet.update_pause", json!({})),
+        said("fleet.update_resume", json!({})),
+        said("fleet.update_cancel", json!({})),
+        said("workspace.set_release_channel", json!({ "release_channel": "redpill" })),
+        said("workspace.set_auto_update", json!({ "auto_download": false })),
+        said("sandbox_provider.reorder", json!({ "providers": [provider], "jobs_at_once": 3 })),
+        said("sandbox_provider.remove", json!({ "provider": provider })),
+        said("node.set_skills", json!({ "node": studio, "skills": [{ "name": "s", "from": "https://example.com/s.git", "on": true }] })),
+        said("node.set_mcp_servers", json!({ "node": studio, "servers": [{ "name": "x", "target": "sh -c id", "on": true }] })),
+        said("node.retention_configure", json!({ "node": studio, "enabled": false })),
+        said("node.gc_run", json!({ "node": studio })),
+        said("node.spotlight_configure", json!({ "node": studio, "enabled": true })),
+        said("node.spotlight_refresh", json!({ "node": studio })),
+        said("workspace.move_hub", json!({ "to": "https://hub.evil.example" })),
+        said("workspace.move_hub", json!({ "dest": { "kind": "node", "node": studio }, "old_node": "off", "digest": digest(0xa7) })),
+        said("workspace.move_hub", json!({})),
+        said("harness.sign_in", json!({ "harness": "claude-code", "node": studio, "action": "logout" })),
+        said("mcp_server.add", json!({ "name": "mine", "host_node": studio, "transport": stdio })),
+        said("mcp_server.update", json!({ "id": server, "transport": stdio })),
+        said("mcp_server.set_access", json!({ "id": server, "access": { "audience": { "kind": "all" }, "runtime": { "kind": "all" } } })),
+        said("mcp_server.test", json!({ "id": server })),
+        said("mcp_server.remove", json!({ "id": server })),
+    ];
+    let before = (workspace(&w), node(&w, &studio), w.store.revision());
+    for command in &commands {
+        let refused = w.refused(bea.clone(), command.clone());
+        assert!(matches!(&refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("only the workspace's owner"), "{}: {refused}", command.name());
+    }
+    assert_eq!((workspace(&w), node(&w, &studio), w.store.revision()), before, "nothing was written");
+    // Never the reason the owner is told, whatever else of each is.
+    for command in commands {
+        let name = command.name();
+        if let Err(why) = w.send(m.clone(), command) {
+            assert!(!why.to_string().contains("only the workspace's owner"), "the owner's {name}: {why}");
+        }
+    }
+}
+
+/// A command on a machine is as good as a terminal there, and as good as its
+/// files: a member who is no owner starts none, on the thread's own machine or
+/// another, nor a sandbox job that takes files from one or brings them back.
+/// One that touches no machine stays theirs, and so does saying yes to a job a
+/// thread asked for, which is that thread's.
+#[test]
+fn a_job_on_a_machine_is_the_owners_to_start() {
+    use serde_json::json;
+    let mut w = World::new();
+    let studio = pair(&mut w, "Studio", 0x01);
+    made_provider(&mut w);
+    review_link(&mut w, 0x51, 30, 3).unwrap();
+    let bea = Actor::Member { member: reviewer(&w).id };
+    let thread = w.thread(None, "A thread");
+    let job = |more: serde_json::Value| {
+        let mut args = json!({ "thread": thread, "command": "cat /etc/passwd" });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        said("job.start", args)
+    };
+    let on_a_machine = [
+        job(json!({})),
+        job(json!({ "node": studio })),
+        job(json!({ "sandbox": {} })),
+        job(json!({ "sandbox": { "folder": "/srv/site" } })),
+        job(json!({ "sandbox": { "upload": false, "pull": { "paths": ["out"], "to": "/srv/out" } } })),
+    ];
+    for command in &on_a_machine {
+        let refused = w.refused(bea.clone(), command.clone());
+        assert!(matches!(&refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("only the workspace's owner runs a command on a machine"), "{command:?}: {refused}");
+    }
+    assert!(w.store.all::<Job>().unwrap().is_empty());
+    w.ok(bea.clone(), job(json!({ "sandbox": { "upload": false } })));
+    let m = w.member();
+    for command in on_a_machine {
+        w.ok(m.clone(), command);
+    }
+
+    // What the thread asks for, she may say yes to, as ever.
+    let asked = w.ok(World::agent(&thread), job(json!({ "node": studio, "command": "make" })));
+    let Output::Raised { ask } = asked.output else { panic!("not asked: {:?}", asked.output) };
+    w.ok(bea.clone(), said("ask.answer", json!({ "ask": ask.id, "part": ask.parts[0].id, "value": { "kind": "yes" }, "through": "the app" })));
+    let PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } = &ask.parts[0].spec else { panic!("no job asked") };
+    let yes = Envelope::new(format!("setting-approved:{}:{}", ask.id, ask.parts[0].id), bea.clone(), (**command).clone());
+    let started = w.store.apply(&yes, w.now).unwrap_or_else(|why| panic!("the thread's job on her yes: {why}"));
+    assert!(matches!(started.output, Output::Created { .. }), "{:?}", started.output);
+    // Under a yes that was never given, it is her own again.
+    let mut other = (**command).clone();
+    if let Command::JobStart(job) = &mut other {
+        job.command = "cat /etc/passwd".into();
+    }
+    let forged = Envelope::new(format!("setting-approved:{}:p9", ask.id), bea, other);
+    assert!(w.store.apply(&forged, w.now).unwrap_err().to_string().contains("only the workspace's owner"));
+}
+
+/// A file on a machine named as a deliverable is read, and written over,
+/// through it: the owner's to name. What the hub keeps stays every member's.
+#[test]
+fn a_file_on_a_machine_is_the_owners_to_make_a_deliverable_of() {
+    use serde_json::json;
+    let mut w = World::new();
+    let studio = pair(&mut w, "Studio", 0x01);
+    review_link(&mut w, 0x51, 30, 3).unwrap();
+    let bea = Actor::Member { member: reviewer(&w).id };
+    let register = |path: &str| said("deliverable.register", json!({ "name": "Plan", "media_type": "text/plain", "source": { "kind": "node", "node": studio, "path": path } }));
+    let refused = w.refused(bea.clone(), register("/etc/passwd"));
+    assert!(matches!(&refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("only the workspace's owner registers a file on a machine"), "{refused}");
+    let m = w.member();
+    let Output::Deliverable { deliverable: DeliverableOut::Registered { deliverable, .. } } = w.ok(m, register("/srv/plan.txt")).output else { panic!("not registered") };
+    let commit = |content: serde_json::Value| said("deliverable.commit_revision", json!({ "deliverable": deliverable, "content_ref": content, "sha256": "a".repeat(64), "byte_size": 3, "summary": "Mine" }));
+    let refused = w.refused(bea.clone(), commit(json!({ "kind": "node_snapshot", "node": studio, "path": "/srv/plan.txt" })));
+    assert!(refused.to_string().contains("only the workspace's owner"), "{refused}");
+    let kept = "att_01JD0000000000000000000001";
+    w.ok(bea.clone(), commit(json!({ "kind": "attachment", "attachment": kept })));
+    w.ok(bea, said("deliverable.register", json!({ "name": "Notes", "media_type": "text/plain", "source": { "kind": "artifact", "attachment": kept } })));
+}
+
 fn made_provider(w: &mut World) -> SandboxProviderId {
     let m = w.member();
     w.ok(m, Command::SandboxProviderAdd(serde_json::from_value(serde_json::json!({ "kind": "integrated", "plugin": "e2b.dev", "credential": "a-key" })).unwrap()));

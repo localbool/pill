@@ -46,12 +46,17 @@ const METADATA_V6: [Ipv6Addr; 3] = [
     Ipv6Addr::new(0xfd20, 0xce, 0, 0, 0, 0, 0, 0x254),
 ];
 
+/// The same at IPv4 ones: Alibaba Cloud's, which is in the range a tailnet
+/// uses too, and Azure's host (WireServer), a public one.
+const METADATA_V4: [Ipv4Addr; 2] = [Ipv4Addr::new(100, 100, 100, 200), Ipv4Addr::new(168, 63, 129, 16)];
+
 /// Whether `ip` is one nothing is sent to: `169.254.0.0/16`, `fe80::/10`, or a
 /// metadata service's; an IPv4 one written inside an IPv6 one too (mapped,
 /// compatible, NAT64's `64:ff9b::/96`, 6to4's `2002::/16`).
 pub fn off_limits(ip: IpAddr) -> bool {
+    let never = |v4: Ipv4Addr| v4.is_link_local() || METADATA_V4.contains(&v4);
     match ip.to_canonical() {
-        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V4(v4) => never(v4),
         IpAddr::V6(v6) => {
             let s = v6.segments();
             let v4 = |high: u16, low: u16| Ipv4Addr::from((u32::from(high) << 16) | u32::from(low));
@@ -59,7 +64,7 @@ pub fn off_limits(ip: IpAddr) -> bool {
                 [0, 0, 0, 0, 0, 0, high, low] | [0x64, 0xff9b, 0, 0, 0, 0, high, low] | [0x2002, high, low, ..] => Some(v4(high, low)),
                 _ => None,
             };
-            (s[0] & 0xffc0) == 0xfe80 || METADATA_V6.contains(&v6) || inside.is_some_and(|v4| v4.is_link_local())
+            (s[0] & 0xffc0) == 0xfe80 || METADATA_V6.contains(&v6) || inside.is_some_and(never)
         }
     }
 }
@@ -167,7 +172,7 @@ where
 mod tests {
     use super::*;
 
-    const NEVER: [&str; 12] = [
+    const NEVER: [&str; 16] = [
         "169.254.169.254",
         "169.254.170.2",
         "169.254.0.1",
@@ -180,10 +185,14 @@ mod tests {
         "::a9fe:a9fe",
         "64:ff9b::a9fe:a9fe",
         "2002:a9fe:a9fe::1",
+        "100.100.100.200",
+        "168.63.129.16",
+        "::ffff:100.100.100.200",
+        "64:ff9b::a83f:8110",
     ];
     /// The owner's own, and anyone's.
-    const EVER: [&str; 13] = [
-        "127.0.0.1", "::1", "10.0.0.5", "172.16.3.4", "192.168.1.9", "100.64.0.2", "fd7a:115c:a1e0::1", "fd12::1", "fec0::1", "169.253.0.1", "93.184.216.34", "2606:4700::1111", "64:ff9b::0a00:0005",
+    const EVER: [&str; 15] = [
+        "100.100.100.100", "168.63.129.17", "127.0.0.1", "::1", "10.0.0.5", "172.16.3.4", "192.168.1.9", "100.64.0.2", "fd7a:115c:a1e0::1", "fd12::1", "fec0::1", "169.253.0.1", "93.184.216.34", "2606:4700::1111", "64:ff9b::0a00:0005",
     ];
 
     #[test]
