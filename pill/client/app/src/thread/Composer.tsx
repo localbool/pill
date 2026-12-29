@@ -1534,13 +1534,16 @@ export function Composer(props: {
   /** How many rows this composer's open list shows (the field names its list while it is open). */
   const rowsShown = () => document.getElementById(field?.element()?.getAttribute("aria-controls") ?? "")?.querySelectorAll("[role=option]:not([hidden], .mni-more)").length ?? 0;
   // The list says how many it holds as it opens and as a name is typed, never as these come in under it: said here. One
-  // held open for them (`status`) that still shows nothing shuts: the menu looks again only at the next key.
+  // held open for them (`status`) that still shows nothing shuts: the menu looks again only at the next key. Held until
+  // the rows are drawn, not only read: the menu shuts itself on a list it finds empty, and they come in after the word.
+  const [citeDrawn, setCiteDrawn] = createSignal(false);
   createEffect(citeRead, (read) => {
-    if (!read) return;
+    if (!read) return void setCiteDrawn(false);
     const f = requestAnimationFrame(() => {
       const n = rowsShown();
       if (n) announce(n === 1 ? t("composer.picker.found.one") : t("composer.picker.found.many", { n: String(n) }));
       else if (menu.isOpen()) menu.close();
+      setCiteDrawn(true);
     });
     return () => cancelAnimationFrame(f);
   });
@@ -3696,8 +3699,8 @@ export function Composer(props: {
                 ...(superpowers() ? [{ char: "/", boundary: "word" as const, maxLength: 32, pattern: chineseOffered() ? /[a-z0-9\u3400-\u9fff-]/i : /[a-z0-9-]/i, items: slashData(), filter: slashOffered, insert: () => "" }] : []),
               ]}
               controller={menu}
-              // Until every kind is read once, a name nothing matches yet keeps the list up rather than shut.
-              status={citeRead() || !citing() ? "idle" : "loading"}
+              // Until every kind is read once and drawn, a name nothing matches yet keeps the list up rather than shut.
+              status={(citeRead() && citeDrawn()) || !citing() ? "idle" : "loading"}
               onOpenChange={(open: boolean, details: { trigger: string | null; cancel: () => void }) => {
                 // Inside a fenced block still open, a `/` is the code's own.
                 if (open && details.trigger === "/" && field?.inOpenFence()) return void details.cancel();
