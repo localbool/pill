@@ -122,7 +122,7 @@ for (const frame of only) {
     const mine = corners.splice(0);
     const figs = mine.map((s) => `<figure><img src="data:image/png;base64,${s.png}"><figcaption>${s.label}</figcaption></figure>`).join("");
     await app.send("Emulation.setDeviceMetricsOverride", { width: 1480, height: 900, deviceScaleFactor: 1, mobile: false });
-    await app.run(`(() => { document.open(); document.write(${J(`<!doctype html><style>body{margin:0;padding:12px;background:#777;font:12px/16px system-ui;display:grid;grid-template-columns:repeat(3,auto);gap:12px;width:max-content}figure{margin:0}img{display:block}</style>${figs}`)}); document.close(); return true; })()`);
+    await app.run(`(() => { document.open(); document.write(${J(`<!doctype html><style>body{margin:0;padding:12px;background:#777;font:12px/16px system-ui;display:grid;grid-template-columns:repeat(3,auto);gap:12px;width:max-content}figure{margin:0}img{display:block;zoom:.5}</style>${figs}`)}); document.close(); return true; })()`);
     await wait(500);
     await app.shot(`${out}/${frame}-toasts-sheet.png`);
   } finally {

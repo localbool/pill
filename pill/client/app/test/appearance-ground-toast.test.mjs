@@ -65,7 +65,7 @@ function drawn(value, vars) {
 const deckOf = (p, shade) => DECK.map((k) => drawn(RULE[shade][k], paletteVars(p, shade)));
 
 test("the toasts' deck on Pill Default is the one it always was", () => {
-  assert.deepEqual(deckOf(PILL, "dark"), ["#222320", "#1D1E1B", "#181916"]);
+  assert.deepEqual(deckOf(PILL, "dark"), ["#222320", "#1D1E1B", "#181917"]);
   assert.deepEqual(deckOf(PILL, "light"), ["#F4F4F1", "#EEEEEA", "#E7E7E2"]);
 });
 

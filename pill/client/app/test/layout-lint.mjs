@@ -5189,12 +5189,16 @@ async function main() {
       + '<style>#lint-probe .lint-pbefore::before{content:"";display:inline-block;width:14px;height:4px;margin-right:6px;background:#FF4019;vertical-align:middle}</style>'
       + '<span class="lint-pbefore" style="color:#F4F4F1;font:500 13px/20px sans-serif">pseudo bar</span>'
       // Lockups: one drawn 76px wide whose two drawings share a gradient id (so the shown one may paint with the
-      // hidden one's), one in Paper showing the Ink drawing, and one showing its drawing with the buddy (its ::before)
+      // hidden one's), one on a light ground showing the Ink drawing, and one showing its drawing with the buddy (its ::before)
       // beside it. The probe sits outside the app's styles, so which drawing shows is set on each.
       + lockupProbe('lint-pwmk', 'ink', 76, 'lint-pg', 'lint-pg')
-      + '<div class="pd" data-mode="paper">' + lockupProbe('lint-pwmk-paper', 'ink', 120, 'lint-pgi', 'lint-pgp') + '</div>'
+      + lockupProbe('lint-pwmk-paper', 'ink', 120, 'lint-pgi', 'lint-pgp')
       + '<style>#lint-probe .lint-pdual::before{content:"";display:block;width:32px;height:16px}</style>'
       + lockupProbe('lint-pdual', 'ink', 120, 'lint-pdi', 'lint-pdp');
+    // The ground's tone is the root's to say: light while the probe is measured, the page's own again once it goes.
+    const root = document.documentElement;
+    p.dataset.was = root.dataset.ground ?? '';
+    root.dataset.ground = 'paper';
     document.body.appendChild(p);
   })()`);
   const caught = (await app.run(FLOORS_EXPR(true))).issues;
@@ -5205,7 +5209,7 @@ async function main() {
   // The orange rule proves it reads a shadow's colour and a ::before's, not only a box's own fill and words.
   if (caught.some((i) => i.rule === "orange" && /lint-pshadow.*box-shadow/.test(i.detail))) probed.add("orange box-shadow");
   if (caught.some((i) => i.rule === "orange" && /lint-pbefore.*::before has an orange background/.test(i.detail))) probed.add("orange ::before");
-  // The lockup rule proves its width floor, its id check, its drawing-for-the-mode check and its one-mark check (never
+  // The lockup rule proves its width floor, its id check, its drawing-for-the-ground check and its one-mark check (never
   // the buddy and a drawing at once), each on its own probe.
   if (caught.some((i) => i.rule === "lockup" && /lint-pwmk\b.* is 76px wide/.test(i.detail))) probed.add("lockup width");
   if (caught.some((i) => i.rule === "lockup" && /lint-pwmk\b.*: id lint-pg is in the document 2 times/.test(i.detail))) probed.add("lockup id");
@@ -5214,7 +5218,13 @@ async function main() {
   // The icon rule proves itself as the words' does: a faint icon, and a bright one its parent fades.
   if (caught.some((i) => i.rule === "contrast" && /^span \("lint faint icon"\) icon is /.test(i.detail))) probed.add("contrast icon");
   if (caught.some((i) => i.rule === "contrast" && /^span \("lint dim icon"\) icon is /.test(i.detail))) probed.add("contrast icon faded");
-  await app.run(`document.getElementById('lint-probe')?.remove()`);
+  await app.run(`(() => {
+    const p = document.getElementById('lint-probe');
+    if (!p) return;
+    if (p.dataset.was) document.documentElement.dataset.ground = p.dataset.was;
+    else delete document.documentElement.dataset.ground;
+    p.remove();
+  })()`);
   // And measures nothing that is not drawn: an icon or words under an ancestor at opacity 0 (a hover-revealed control).
   const ghosts = caught.filter((i) => i.rule === "contrast" && /^(span|b) \("lint hidden (icon|words)"\)/.test(i.detail));
   if (ghosts.length) {
