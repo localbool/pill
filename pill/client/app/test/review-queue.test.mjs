@@ -1844,7 +1844,7 @@ for (const at of [{ name: "a desktop", width: 1440, height: 900 }, { name: "an i
     const app = await withHubEnv({ PILL_HUB_FEATURES: "redpill" }, () => openApp({ width: at.width, height: at.height, hover: !at.touch, signal: t.signal }));
     try {
       if (at.touch) {
-        await app.send("Emulation.setDeviceMetricsOverride", { width: at.width, height: at.height, deviceScaleFactor: 1, mobile: true });
+        await app.send("Emulation.setDeviceMetricsOverride", { width: at.width, height: at.height, deviceScaleFactor: 0, mobile: true });
         await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
         await app.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 24, topMax: 24, left: 0, leftMax: 0, right: 0, rightMax: 0, bottom: 20, bottomMax: 20 } });
       }
