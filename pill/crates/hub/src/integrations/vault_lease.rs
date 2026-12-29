@@ -1115,9 +1115,9 @@ async fn check_job_lease(way: &WayIn, thread: &ThreadId, asked: &LeaseAsk) -> Re
     Ok((binding, env))
 }
 
-/// `job_start`'s `secret_leases` (taken out of `arguments` already): the
-/// machine it runs on checked to give a job its environment, every lease
-/// checked live, then each held for the job alone
+/// `job_start`'s `secret_leases` (taken out of `arguments` already): every
+/// lease checked live, then the machine it runs on checked to give a job its
+/// environment, then each held for the job alone
 /// ([`crate::jobs::Jobs::stage_leases`], `by` the command that starts it),
 /// its variable recorded in the job's
 /// `secrets` under `lease:<lease_id>` (a name, never a value). None is taken
@@ -1128,21 +1128,22 @@ pub async fn stage_job_leases(way: &Arc<WayIn>, thread: &ThreadId, by: &str, lea
     if leases.is_empty() {
         return Ok(());
     }
-    let jobs = way.files().and_then(|files| files.jobs()).cloned().ok_or("the hub is still starting: retry")?;
+    let files = way.files().ok_or("the hub is still starting: retry")?;
+    let jobs = files.jobs().cloned().ok_or("the hub is still starting: retry")?;
     // A lease is one thread's: never for a job started for another.
     if arguments.get("thread").and_then(Value::as_str).is_some_and(|of| of != thread.as_str()) {
         return Err("a secret lease is given only to a job of the thread it was lent".into());
     }
     let in_sandbox = arguments.get("sandbox").is_some_and(Value::is_object);
-    if !in_sandbox {
+    // The machine it runs on, and whether the call names it; none in a sandbox.
+    let machine = if in_sandbox {
+        None
+    } else {
         let named = arguments.get("node").and_then(Value::as_str).and_then(|node| node.parse::<NodeId>().ok());
+        let is_named = named.is_some();
         let node = named.or_else(|| way.transcripts.view(thread).and_then(|view| view.runner())).ok_or("this thread isn't on a machine yet: start it once first")?;
-        match check_feature_or_away(|| way.outbox.connected(&node), || jobs.gives_job_env(&node)) {
-            FeatureGate::Supported => {}
-            FeatureGate::Away => return Err("its machine is away: the secret lease is kept for when it is back".into()),
-            FeatureGate::Unsupported => return Err("its machine runs a pill.dev from before jobs were given secrets: update pill.dev on it, then retry".into()),
-        }
-    }
+        Some((node, is_named))
+    };
     let Some(args) = arguments.as_object_mut() else { return Err("`job_start` takes an object".into()) };
     let secrets = args.entry("secrets").or_insert_with(|| Value::Object(serde_json::Map::new()));
     if secrets.is_null() {
@@ -1158,6 +1159,20 @@ pub async fn stage_job_leases(way: &Arc<WayIn>, thread: &ThreadId, by: &str, lea
             return Err(format!("`{env}` is given twice"));
         }
         checked.push((asked, binding, env));
+    }
+    // Its machine only now, so a lease that is over is said to be, never
+    // kept for later. One the call names that this thread does not reach,
+    // paired or not, is left for the record to refuse as one not there:
+    // whether it is connected, or what it runs, is never said.
+    if let Some((node, is_named)) = machine {
+        let told = !is_named || files.machine_reachable_for(&way.record, &Actor::Thread { thread: thread.clone() }, &node).await.is_ok();
+        if told {
+            match check_feature_or_away(|| way.outbox.connected(&node), || jobs.gives_job_env(&node)) {
+                FeatureGate::Supported => {}
+                FeatureGate::Away => return Err("its machine is away: the secret lease is kept for when it is back".into()),
+                FeatureGate::Unsupported => return Err("its machine runs a pill.dev from before jobs were given secrets: update pill.dev on it, then retry".into()),
+            }
+        }
     }
     jobs.stage_leases(way, thread, by, checked.iter().map(|(asked, binding, _)| ((*asked).clone(), binding.expires_at)).collect())?;
     for (_, binding, env) in checked {
@@ -2893,7 +2908,8 @@ mod tests {
             let ran = lease_for_exec(&w.way, &thread, &w.leases[0], "example", &run, &node).await.unwrap_err();
             let mut args = json!({ "command": "env", "node": node });
             let started = stage_job_leases(&w.way, &thread, "call-1", &w.leases, &mut args).await.unwrap_err();
-            assert!(args.get("secrets").is_none(), "no lease named: {args}");
+            assert!(args["secrets"].as_object().is_none_or(|named| named.is_empty()), "no lease named: {args}");
+            assert!(!files.jobs().unwrap().holds_lease(&w.leases[0].lease_id), "nor held");
             assert_eq!(w.statuses().await, vec![Some(SecretLeaseStatus::Active)], "nothing spent");
             (ran, started)
         };
@@ -2915,6 +2931,80 @@ mod tests {
         let (ran, started) = refused().await;
         assert!(ran.contains("from before vault secret leases"), "{ran}");
         assert!(started.contains("from before jobs were given secrets"), "{started}");
+        w.end();
+    }
+
+    /// A job's lease that is over is said to be, wherever the job was to run:
+    /// never kept for when its machine is back, nor for its update.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_lease_that_is_over_is_never_said_to_be_kept_for_a_machine_away() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let w = Lent::new("over-away", &thread, &["app-key-value-0", "app-key-value-1"]).await;
+        let paired = w.way.send(w.member.clone(), None, "node.pair", json!({ "name": "the mac", "public_key": crate::keys::digest("ni-w4-over-away") }), vec![]).await.unwrap();
+        let Output::Created { row } = paired.output else { panic!() };
+        let node = NodeId::parse(&row.id).unwrap();
+        let start = async |lease: &LeaseAsk| stage_job_leases(&w.way, &thread, "call-1", std::slice::from_ref(lease), &mut json!({ "command": "env", "node": node })).await.unwrap_err();
+        for lease in &w.leases {
+            assert!(start(lease).await.contains("is away"), "live, its machine away");
+        }
+        // One ended by the owner, one spent.
+        w.way.send(w.member.clone(), None, "integration.secret_lease_lock", json!({ "ask": w.leases[0].ask, "part": "p1" }), vec![]).await.unwrap();
+        w.way.secret_leases.settle(w.way.secret_leases.binding(&w.leases[1].lease_id).unwrap(), SecretLeaseStatus::Used);
+        let over = async |when: &str| {
+            for lease in &w.leases {
+                let why = start(lease).await;
+                assert!(why.starts_with("the secret lease was not given: "), "{when}: {why}");
+                assert!(!why.contains("away") && !why.contains("from before"), "{when}: {why}");
+            }
+        };
+        over("away").await;
+        let (line, _sent) = w.way.outbox.line();
+        w.way.files().unwrap().note_features(&node, &[], false);
+        w.way.outbox.put(&node, 1, line);
+        over("connected, from before").await;
+        w.end();
+    }
+
+    /// A `job_start` with a lease on a machine its thread does not reach is
+    /// refused by the record as one with none is, in the same words whether
+    /// that machine is away, connected, from before leases or was never
+    /// paired; its lease is neither held nor spent.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_lease_never_tells_whether_a_machine_out_of_reach_is_connected() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let w = Lent::new("out-of-reach", &thread, &["app-key-value-0"]).await;
+        let created = async |command: &str, args: Value| match w.way.send(w.member.clone(), None, command, args, vec![]).await.unwrap().output {
+            Output::Created { row } => row.id,
+            other => panic!("{command}: {other:?}"),
+        };
+        let node = NodeId::parse(&created("node.pair", json!({ "name": "the mac", "public_key": crate::keys::digest("ni-w4-out-of-reach") })).await).unwrap();
+        let on = |node: &NodeId| json!({ "sandbox": null, "node": node });
+        let why = w.start("c0", on(&node)).await.unwrap_err();
+        assert_eq!(why, "its machine is away: the secret lease is kept for when it is back", "within its reach");
+
+        // Its thread moved behind a sealed wall the machine does not reach.
+        let vault = created("compartment.create", json!({ "name": "Clients", "sealed": true })).await;
+        let client = created("project.create", json!({ "name": "Client A" })).await;
+        w.way.send(w.member.clone(), None, "project.set_compartment", json!({ "project": client, "compartment": vault }), vec![]).await.unwrap();
+        w.way.send(w.member.clone(), None, "thread.move", json!({ "thread": thread, "project": client }), vec![]).await.unwrap();
+
+        let refused = async |call: &str, node: &NodeId| {
+            let why = w.start(call, on(node)).await.unwrap_err();
+            assert!(!w.holds(), "{call}: held for no job");
+            assert_eq!(w.statuses().await, vec![Some(SecretLeaseStatus::Active)], "{call}: nothing spent");
+            let bare = json!({ "thread": thread, "command": "env", "node": node });
+            let without = w.hub.tools.run_for_socket(&thread, false, "job.start", bare, format!("{call}-bare")).await.1.unwrap();
+            assert_eq!(why, without, "{call}: as with no lease");
+            assert!(!why.contains("away") && !why.contains("from before") && !why.contains("the mac"), "{call}: {why}");
+            why.replace(node.as_str(), "<node>")
+        };
+        let never_paired = refused("c1", &NodeId::parse("nod_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap()).await;
+        assert_eq!(refused("c2", &node).await, never_paired, "away");
+        let _seen = stand_in(&w.way, &node, "unused");
+        assert_eq!(refused("c3", &node).await, never_paired, "connected");
+        w.way.files().unwrap().note_features(&node, &[], false);
+        assert_eq!(refused("c4", &node).await, never_paired, "connected, from before");
         w.end();
     }
 
