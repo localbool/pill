@@ -4120,6 +4120,128 @@ async fn a_moves_let_go_frees_a_thread_unless_it_was_placed_again_since() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `itm_01MAZWTR43YAXSGHNE8P51RYJ1`: tokens taken away as a move copied the
+/// hub, whose drop `keys.db` refused, are not their threads' again on a hub
+/// started on that folder, or on its copy: of a thread whose machine was
+/// unpaired, of one that left an Agent-Managed server's project and is noted
+/// there still, and of one let go of by it that lives nowhere. Every other
+/// thread keeps the token it had: what runs with it goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hub_started_again_takes_back_no_token_left_from_a_machine_its_thread_left() {
+    use crate::transcripts::Host;
+    let (hub, owner, dir) = hub_that_runs("left-behind").await;
+    let (shop, other, server) = a_projects_server(&hub, &owner).await;
+    let apply = |id: String, name: &str, args: serde_json::Value| {
+        let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+        let (record, envelope) = (hub.record.clone(), pill_proto::Envelope::new(id, owner.clone(), command));
+        async move { record.apply(envelope).await.unwrap().output }
+    };
+    let (studio, attic) = (node('A'), node('B'));
+    for (name, id) in [("Studio", &studio), ("Attic", &attic)] {
+        apply(format!("pair-{name}"), "node.pair", serde_json::json!({ "id": id, "name": name, "public_key": crate::keys::digest(name) })).await;
+    }
+    let server = server.node.clone();
+    let on = |node: &NodeId| vec![Meta::Node(node.clone()), Meta::LastHost(Host::Node(node.clone()))];
+    let off = |node: &NodeId| vec![Meta::Node(node.clone()), Meta::LastHost(Host::Node(node.clone())), Meta::NoNode];
+    let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+    raw.busy_timeout(Duration::from_secs(5)).unwrap();
+    let sandbox = "sbx_01M90GF409V5KE71TTKBFF69GA";
+    let turn: pill_proto::TurnId = pill_proto::IdGen::new().id(7);
+    // Of which project, where it is noted, what its row names, and whether
+    // its token goes.
+    let cases = [
+        ("its machine unpaired", &shop, on(&attic), Some(("$.node", serde_json::json!(attic))), true),
+        ("off the server's project, noted there still", &other, on(&server), None, true),
+        ("let go of by the server, nowhere since", &other, off(&server), None, true),
+        ("on a machine", &shop, on(&studio), Some(("$.node", serde_json::json!(studio))), false),
+        ("on its own project's server, its row naming none", &shop, on(&server), None, false),
+        ("off the server's project, its row there still", &other, on(&server), Some(("$.node", serde_json::json!(server))), false),
+        ("moved off a machine into a sandbox, its turn not taken yet", &shop, off(&attic), Some(("$.sandbox_provider", serde_json::json!(sandbox))), false),
+        ("let go of by the server, run over its parent's sandbox link since", &other, off(&server), Some(("$.turn_off_machines", serde_json::json!(turn))), false),
+        ("let go of by the server, its turn in a sandbox, its row from before it said whose", &other, off(&server), Some(("$.turn_in_sandbox", serde_json::json!(true))), false),
+        ("let go of by the server, only its turn's sandbox said", &other, off(&server), Some(("$.turn_sandbox_provider", serde_json::json!(sandbox))), false),
+        ("in a sandbox since before its row said so", &shop, vec![Meta::LastHost(Host::Sandbox(node('C')))], None, false),
+        ("never run", &shop, vec![], None, false),
+    ];
+    let mut threads = Vec::new();
+    for (n, (what, project, noted, names, goes)) in cases.into_iter().enumerate() {
+        let thread: ThreadId = match apply(format!("thread-{n}"), "thread.create", serde_json::json!({ "title": format!("Token {n}"), "project": project })).await {
+            Output::Created { row } => row.id.parse().unwrap(),
+            made => panic!("{made:?}"),
+        };
+        for change in noted {
+            hub.transcripts.set_durable(&thread, change).await;
+        }
+        if let Some((field, value)) = names {
+            assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, ?1, json(?2)) WHERE id = ?3", [field, value.to_string().as_str(), thread.as_str()]).unwrap(), 1);
+        }
+        let token = hub.tokens.for_thread(&thread, 1).unwrap();
+        threads.push((what, thread, token, goes));
+    }
+    drop(raw);
+    // As the record alone has it: the drops below are what a hub does next.
+    apply("unpair".into(), "node.revoke", serde_json::json!({ "node": attic })).await;
+    hub.settle().await;
+
+    hub.record.freeze(true).await;
+    hub.keys.closed_for_copy().await;
+    for (what, thread, _, _) in threads.iter().filter(|(.., goes)| *goes) {
+        hub.tokens.forget(thread).expect_err(what);
+    }
+    let kept = hub.keys.tokens().unwrap();
+    assert!(threads.iter().all(|(_, thread, token, _)| kept.contains(&(thread.clone(), token.clone()))), "the premise: every one on disk still");
+    let config = (*hub.config).clone();
+    hub.stop().await;
+
+    let hub = crate::Hub::start(config, Arc::new(crate::ManualClock::at(1_900_000_000_000))).await.unwrap();
+    let kept = hub.keys.tokens().unwrap();
+    for (what, thread, token, goes) in &threads {
+        assert_eq!(hub.tokens.thread_of(token), (!goes).then(|| thread.clone()), "{what}");
+        assert_eq!(kept.contains(&(thread.clone(), token.clone())), !goes, "{what}: on disk");
+    }
+    stopped(hub, dir).await;
+}
+
+/// A shadow hub, on a copy of a folder, takes no token from it: one left from
+/// a machine unpaired since is there still, and goes as a hub that runs turns
+/// starts on that folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shadow_hub_drops_no_token_left_behind() {
+    use crate::transcripts::Host;
+    let (hub, owner, dir) = hub_that_runs("left-behind-shadow").await;
+    let apply = |id: &str, name: &str, args: serde_json::Value| {
+        let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+        let (record, envelope) = (hub.record.clone(), pill_proto::Envelope::new(id, owner.clone(), command));
+        async move { record.apply(envelope).await.unwrap().output }
+    };
+    let attic = node('B');
+    apply("pair", "node.pair", serde_json::json!({ "id": attic, "name": "Attic", "public_key": crate::keys::digest("Attic") })).await;
+    let thread: ThreadId = match apply("thread", "thread.create", serde_json::json!({ "title": "Left" })).await {
+        Output::Created { row } => row.id.parse().unwrap(),
+        made => panic!("{made:?}"),
+    };
+    for change in [Meta::Node(attic.clone()), Meta::LastHost(Host::Node(attic.clone()))] {
+        hub.transcripts.set_durable(&thread, change).await;
+    }
+    let token = hub.tokens.for_thread(&thread, 1).unwrap();
+    // As the record alone has it: its token is not taken by this hub.
+    apply("unpair", "node.revoke", serde_json::json!({ "node": attic })).await;
+    hub.settle().await;
+    let config = (*hub.config).clone();
+    hub.stop().await;
+
+    let row = (thread.clone(), token.clone());
+    for shadow in [true, false] {
+        let mut config = config.clone();
+        config.shadow = shadow;
+        let hub = crate::Hub::start(config, Arc::new(crate::ManualClock::at(1_900_000_000_000))).await.unwrap();
+        assert_eq!(hub.keys.tokens().unwrap().contains(&row), shadow, "on disk, a shadow: {shadow}");
+        assert_eq!(hub.tokens.thread_of(&token), shadow.then(|| thread.clone()), "a shadow: {shadow}");
+        hub.stop().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A turn stopped as it was being prepared, its thread noted on an
 /// Agent-Managed server: the server is sent the stop only where it takes the
 /// thread's work. It does not for one that moved out of its project (then

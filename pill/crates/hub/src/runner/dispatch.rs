@@ -5556,9 +5556,8 @@ impl Runner {
         // was made ready with, and never sent, included.
         self.skill_grants.give(&node, thread, None, &[]);
         self.mcp_hub.give(&node, thread, None, None, &[]);
-        if let Err(why) = self.tokens.forget(thread) {
-            eprintln!("pill-hub: the token thread {thread} had on the server it left is no longer taken, but was not dropped from disk: {why}");
-        }
+        // One not dropped from disk is said there, and dropped later.
+        let _ = self.tokens.forget(thread);
         self.ask_again(thread);
         self.holds_work_clear_deferred.remove(thread);
         let at = format!("left-server:{}:{}", self.record.revision(), self.clock.now());

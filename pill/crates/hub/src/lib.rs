@@ -716,6 +716,15 @@ impl Hub {
         // A token taken away as a move copied the hub goes from disk too,
         // once the copy is called off.
         tasks.push(tokio::spawn(tokens.clone().drop_as_it_thaws(record.each_thaw())));
+        // One a hub before this could not drop (it stopped first, or this is
+        // the copy) goes now, before the gateway is told of any. Never on a
+        // copy a move left, nor a shadow, neither of which runs a turn.
+        if !shadow && !record.is_demoted() {
+            let dropped = tokens.drop_left_behind(&record, &transcripts).await?;
+            if dropped > 0 {
+                eprintln!("pill-hub: took away {dropped} thread tokens left from machines their threads no longer live on");
+            }
+        }
         // What the gateway is told of every thread, before it can ask: a
         // token whose thread is not known here yet would be called ended.
         let seated = record.read(reach::seats).await.map_err(|err| err.to_string())?;
