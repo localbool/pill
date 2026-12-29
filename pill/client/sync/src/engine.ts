@@ -3716,9 +3716,13 @@ export class Engine {
     return this.screensAllowed.has(thread) || this.screensHeld.has(thread);
   }
 
-  /** A thread shown again that the hub was told is closed (`unseen`) is opened there, from the last piece held. Whether it was. */
+  /**
+   * A thread shown again that the hub does not have open, closed there (`unseen`) or refused (`failedOpen`), is opened
+   * there from the last piece held, as one opened afresh is. Whether it was.
+   */
   private unpark(thread: string): boolean {
-    if (!this.parked.delete(thread)) return false;
+    const refused = this.failedOpen.delete(thread);
+    if (!this.parked.delete(thread) && !refused) return false;
     this.line.send({ t: "open", thread, have: this.lastOf(thread) });
     return true;
   }
@@ -4414,7 +4418,7 @@ export class Engine {
   /**
    * The page shows the thread again (`ToWorker` `wake`): what moved while it was at rest goes now. Nothing older is asked
    * for at rest, so what its view lacks since (a new line sent the hub's own tail, shorter than the view) is asked for.
-   * One the hub was told is closed is no longer live, and says so until the hub has sent what came.
+   * One the hub was told is closed, or that it refused, is no longer live, and says so until the hub has sent what came.
    */
   private wake(id: number) {
     const sub = this.subs.get(id);

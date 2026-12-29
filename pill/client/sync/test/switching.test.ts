@@ -543,6 +543,36 @@ test("worker: a thread the hub refused is closed at once, refused before it was 
   }
 });
 
+test("worker: a thread the hub refused is asked for again as it is shown again, out of sight or only read ahead till then", async () => {
+  for (const how of ["its pane back", "opened over what read it ahead"] as const) {
+    const r = rig();
+    try {
+      const a = r.watch(A);
+      if (how === "its pane back") r.live(A, 0, 3);
+      else r.engine.handle({ op: "rest", sub: a });
+      r.read({ t: "failed", req: 0, thread: A, reason: "busy" } as HubFrame);
+      await r.settle();
+      assert.equal(r.windows(a).at(-1)!.failed, "busy", how);
+      if (how === "its pane back") r.engine.handle({ op: "rest", sub: a });
+      assert.deepEqual(r.said("open"), [A], how);
+      r.engine.handle({ op: "wake", sub: a });
+      await r.settle();
+      assert.deepEqual(r.said("open"), [A, A], how);
+      assert.equal(r.windows(a).at(-1)!.failed, undefined, `${how}: no longer said to have failed`);
+      // Shown again with nothing refused since: nothing to ask.
+      r.live(A, 0, 4);
+      await r.settle();
+      assert.equal(r.windows(a).at(-1)!.last, 4, how);
+      r.engine.handle({ op: "rest", sub: a });
+      r.engine.handle({ op: "wake", sub: a });
+      assert.deepEqual(r.said("open"), [A, A], how);
+      assert.deepEqual(r.said("close"), [], how);
+    } finally {
+      r.engine.stop();
+    }
+  }
+});
+
 test("worker: a thread left in a window jumped to, or with older pieces read in, is at its live tail again: let go of, or resting", async () => {
   for (const how of ["unsub", "rest"] as const) {
     const r = rig({ hydrateAfter: 0 });
