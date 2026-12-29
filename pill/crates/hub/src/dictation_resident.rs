@@ -381,8 +381,7 @@ impl WhisperServer {
         command.arg("-m").arg(model).arg("-t").arg(threads.to_string()).arg("--host").arg(&place.sock).arg("-nt");
         crate::keys::kek::scrub(command.as_std_mut());
         command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
-        die_with_the_hub(&mut command);
-        let mut child = runners::spawn_retrying_busy(&mut command, None).await.map_err(|err| format!("whisper-server did not start: {err}"))?;
+        let mut child = spawn_dying_with_the_hub(command).await.map_err(|err| format!("whisper-server did not start: {err}"))?;
         let said = drain(child.stderr.take());
         if let Some(pid) = child.id() {
             let _ = std::fs::write(&place.pid_file, format!("{pid}\n"));
@@ -443,32 +442,93 @@ impl Drop for WhisperServer {
     }
 }
 
-/// On Linux, a child that the kernel ends (`SIGTERM`) once the hub is gone,
-/// however it went (`SIGKILL`, out of memory): never left holding a model.
-/// The hub may be gone already as the child starts; then it never runs.
-/// Elsewhere, its pid file is how the next hub finds it.
+/// Starts `command` so that, on Linux, the kernel ends it (`SIGTERM`) once
+/// the hub is gone, however it went (`SIGKILL`, out of memory): never left
+/// holding a model. Elsewhere, its pid file is how the next hub finds it.
 #[cfg(target_os = "linux")]
-fn die_with_the_hub(command: &mut tokio::process::Command) {
-    let parent = std::process::id();
-    // SAFETY: only async-signal-safe calls (prctl, getppid) between fork and
-    // exec. The signal follows the thread that forks it: a runtime worker,
-    // which lives as long as the hub's runtime.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::getppid() as u32 != parent {
-                // The hub ended as it started. No allocation after fork.
-                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
-            }
-            Ok(())
-        });
-    }
+async fn spawn_dying_with_the_hub(mut command: tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+    let Some(spawner) = death_signal::spawner() else {
+        // No thread to tie it to: started without the signal, left to its
+        // pid file as elsewhere.
+        return runners::spawn_retrying_busy(&mut command, None).await;
+    };
+    death_signal::arm(&mut command);
+    runners::retrying_busy(|| death_signal::spawn_on(spawner, &mut command), None).await
 }
 
 #[cfg(not(target_os = "linux"))]
-fn die_with_the_hub(_command: &mut tokio::process::Command) {}
+async fn spawn_dying_with_the_hub(mut command: tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+    runners::spawn_retrying_busy(&mut command, None).await
+}
+
+/// `PR_SET_PDEATHSIG` follows the thread that forks, not its process, and no
+/// thread of the runtime is sure to last: a worker whose tasks
+/// `block_in_place` handed to another thread ends once idle. So what is to
+/// end with the hub is forked on one thread that never ends.
+#[cfg(target_os = "linux")]
+mod death_signal {
+    use std::sync::{mpsc, OnceLock};
+    use tokio::process::{Child, Command};
+
+    pub(super) struct Job {
+        runtime: tokio::runtime::Handle,
+        command: Command,
+        reply: mpsc::SyncSender<(Command, std::io::Result<Child>)>,
+    }
+
+    /// The thread to fork on, started once and never ended (its sender lives
+    /// in a static). None when it could not start.
+    pub(super) fn spawner() -> Option<&'static mpsc::Sender<Job>> {
+        static SPAWNER: OnceLock<Option<mpsc::Sender<Job>>> = OnceLock::new();
+        let start = || {
+            let (sender, jobs) = mpsc::channel::<Job>();
+            let run = move || {
+                for Job { runtime, mut command, reply } in jobs {
+                    let _entered = runtime.enter();
+                    // A panic here would end the thread, and with it every
+                    // child it started.
+                    let spawned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| command.spawn()));
+                    let _ = reply.send((command, spawned.unwrap_or_else(|_| Err(std::io::Error::other("starting it panicked")))));
+                }
+            };
+            let started = std::thread::Builder::new().name("pill-stt-spawner".into()).spawn(run);
+            started.map_err(|err| eprintln!("pill-hub: dictation: no thread to start whisper-server on ({err}): it starts without a death signal")).ok().map(|_| sender)
+        };
+        SPAWNER.get_or_init(start).as_ref()
+    }
+
+    /// Has the kernel end `command`'s child once the thread that forks it
+    /// ends: only ever started by [`spawn_on`]. The hub may be gone already
+    /// as the child starts; then it never runs.
+    pub(super) fn arm(command: &mut Command) {
+        let parent = std::process::id();
+        // SAFETY: only async-signal-safe calls (prctl, getppid) between fork
+        // and exec.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() as u32 != parent {
+                    // The hub ended as it started. No allocation after fork.
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+    }
+
+    /// Spawns `command` on `spawner`, as a child of the caller's runtime.
+    pub(super) fn spawn_on(spawner: &mpsc::Sender<Job>, command: &mut Command) -> std::io::Result<Child> {
+        let gone = || std::io::Error::other("the thread it starts on is gone");
+        let (reply, answer) = mpsc::sync_channel(1);
+        let job = Job { runtime: tokio::runtime::Handle::current(), command: std::mem::replace(command, Command::new("")), reply };
+        spawner.send(job).map_err(|_| gone())?;
+        let (returned, spawned) = answer.recv().map_err(|_| gone())?;
+        *command = returned;
+        spawned
+    }
+}
 
 /// Windows has no `whisper-server` socket yet: the resident runner fails
 /// closed there.
@@ -1014,6 +1074,91 @@ mod tests {
         assert!(why.starts_with("whisper-server ended as it started"), "{why}");
         assert_eq!(std::fs::read_to_string(&said).unwrap(), "kept\n");
         assert!(!shared.exists(), "the last one out removes the folder");
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// A `whisper-server` outlives the runtime worker that started it: one
+    /// whose tasks `block_in_place` handed to another thread ends once idle,
+    /// and a death signal following it would end the server with it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_server_outlives_the_worker_that_started_it() {
+        use std::future::Future as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = std::env::temp_dir().join(format!("pill-res-worker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        // Never ready: its start is still waited for all through the test.
+        let server = scratch.join("whisper-server");
+        std::fs::write(&server, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // One worker, so the one that starts the server is the one retired.
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).thread_keep_alive(Duration::from_millis(20)).enable_all().build().unwrap();
+        let data = scratch.clone();
+        let test = runtime.spawn(async move {
+            // SAFETY: gettid cannot fail.
+            let worker = PathBuf::from(format!("/proc/self/task/{}", unsafe { libc::gettid() }));
+            let mut starting = std::pin::pin!(WhisperServer::start(&server, &data, 1, &data, 1));
+            // Its first poll starts the server, on this worker.
+            assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(starting.as_mut().poll(cx).is_pending())).await);
+            assert!(worker.exists());
+            // Long enough for another thread to take this worker's tasks.
+            tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(200)));
+            let gone_by = Instant::now() + Duration::from_secs(10);
+            while worker.exists() {
+                assert!(Instant::now() < gone_by, "the worker that started the server never ended");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // A server that ended says so here.
+            if let Ok(ended) = tokio::time::timeout(Duration::from_millis(500), starting).await {
+                panic!("the server ended with the worker that started it: {:?}", ended.err());
+            }
+        });
+        let tested = runtime.block_on(test);
+        let _ = std::fs::remove_dir_all(&scratch);
+        tested.unwrap();
+    }
+
+    /// A `whisper-server` still ends with a hub that is killed: this test run
+    /// again stands for the hub.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_server_ends_with_a_hub_that_is_killed() {
+        use std::os::unix::fs::PermissionsExt as _;
+        const HUB: &str = "PILL_TEST_WHISPER_HUB";
+        if let Some(dir) = std::env::var_os(HUB).map(PathBuf::from) {
+            let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+            let ended = runtime.block_on(WhisperServer::start(&dir.join("whisper-server"), &dir.join("pid"), 1, &dir, 1));
+            panic!("the server ended first: {:?}", ended.err());
+        }
+        let scratch = std::env::temp_dir().join(format!("pill-res-killed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        // Says its pid in the file it is given as its model: `-m <model>`.
+        let server = scratch.join("whisper-server");
+        std::fs::write(&server, "#!/bin/sh\necho $$ > \"$2\"\nexec sleep 60\n").unwrap();
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let this = "dictation_resident::tests::a_server_ends_with_a_hub_that_is_killed";
+        let mut hub = std::process::Command::new(std::env::current_exe().unwrap()).args([this, "--exact"]).env(HUB, &scratch).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let by = Instant::now() + Duration::from_secs(20);
+        let pid = loop {
+            let said = std::fs::read_to_string(scratch.join("pid")).unwrap_or_default();
+            if let Some(pid) = said.strip_suffix('\n') {
+                break pid.to_owned();
+            }
+            assert!(Instant::now() < by, "the server never started");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        // Running: there, and not a zombie nobody reaped.
+        let running = || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| !stat.contains(") Z "));
+        assert!(running());
+        hub.kill().unwrap();
+        hub.wait().unwrap();
+        let by = Instant::now() + Duration::from_secs(10);
+        while running() {
+            assert!(Instant::now() < by, "the server outlived its hub");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = std::fs::remove_dir_all(&scratch);
     }
 }

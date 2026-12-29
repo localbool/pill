@@ -664,13 +664,18 @@ const BUSY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(20);
 /// is tried again, a bounded number of times and never past `deadline`. Any
 /// other error is returned at once, as is the refusal once out of tries.
 pub(crate) async fn spawn_retrying_busy(cmd: &mut tokio::process::Command, deadline: Option<tokio::time::Instant>) -> std::io::Result<tokio::process::Child> {
+    retrying_busy(|| cmd.spawn(), deadline).await
+}
+
+/// [`spawn_retrying_busy`], each try made by `spawn`.
+pub(crate) async fn retrying_busy(mut spawn: impl FnMut() -> std::io::Result<tokio::process::Child>, deadline: Option<tokio::time::Instant>) -> std::io::Result<tokio::process::Child> {
     #[cfg(unix)]
     {
         let busy = |err: &std::io::Error| err.kind() == std::io::ErrorKind::ExecutableFileBusy || err.raw_os_error() == Some(libc::ETXTBSY);
         let left = || deadline.map_or(BUSY_BACKOFF, |at| at.saturating_duration_since(tokio::time::Instant::now()));
         let mut retries = 0;
         loop {
-            match cmd.spawn() {
+            match spawn() {
                 Err(err) if busy(&err) => {
                     if retries >= BUSY_RETRIES || left().is_zero() {
                         return Err(err);
@@ -690,7 +695,7 @@ pub(crate) async fn spawn_retrying_busy(cmd: &mut tokio::process::Command, deadl
     #[cfg(not(unix))]
     {
         let _ = deadline;
-        cmd.spawn()
+        spawn()
     }
 }
 
