@@ -252,5 +252,18 @@ fn a_sandbox_screens_fields_are_kept_and_changed_one_by_one() {
     let taken = session(&w, SIM);
     assert_eq!((taken.controller, taken.agent_paused), (Some(ScreenController::Human), Some(true)));
     assert_eq!((taken.sandbox_os, taken.live_stream_mode, taken.width), (kept.sandbox_os, kept.live_stream_mode, kept.width), "left out, kept");
-    assert!(matches!(w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(screen)).output, Output::Skipped { .. }), "the same again changes nothing");
+    assert!(matches!(w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(screen.clone())).output, Output::Skipped { .. }), "the same again changes nothing");
+    // Something else of it seen meanwhile: still the person's, still paused.
+    let seen = IntegrationSessionUpsert { controller: None, agent_paused: None, width: Some(1440), ..screen.clone() };
+    w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(seen));
+    assert_eq!(session(&w, SIM).agent_paused, Some(true));
+    // Handed back: the agent goes on, though only who drives it is said.
+    let back = IntegrationSessionUpsert { controller: Some(ScreenController::Agent), agent_paused: None, ..screen.clone() };
+    w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(back.clone()));
+    let handed = session(&w, SIM);
+    assert_eq!((handed.controller, handed.agent_paused), (Some(ScreenController::Agent), Some(false)));
+    assert!(matches!(w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(back.clone())).output, Output::Skipped { .. }), "once");
+    // What is said of it is kept as it is said.
+    w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(IntegrationSessionUpsert { agent_paused: Some(true), ..back }));
+    assert_eq!(session(&w, SIM).agent_paused, Some(true));
 }

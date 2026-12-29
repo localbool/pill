@@ -355,8 +355,13 @@ impl SandboxOs {
 }
 /// Why a macOS job has nowhere to run.
 pub const NO_MACOS_PROVIDER: &str = "no heavy-job sandbox provider allows macOS: turn on Allow macOS for one in Settings → Places";
-/// Why a Windows job has nowhere to run.
-pub const NO_WINDOWS_PROVIDER: &str = "no heavy-job sandbox provider allows Windows: turn on Allow Windows for one in Settings → Places";
+/// The product feature Windows and Android sandboxes, and every sandbox's
+/// screen, are offered with ([`crate::features`]). Where a hub does not offer
+/// it, a job on either is refused before the record is told.
+pub const SANDBOX_SCREENS_FEATURE: &str = "sandbox_screens";
+/// Why a Windows job has nowhere to run. It names no switch: Settings has
+/// none for Windows until [`SANDBOX_SCREENS_FEATURE`] is shown.
+pub const NO_WINDOWS_PROVIDER: &str = "no heavy-job sandbox provider allows Windows";
 /// Why an Android job has nowhere to run.
 pub const NO_ANDROID_PROVIDER: &str = "no heavy-job sandbox provider has Android sandboxes";
 
@@ -548,6 +553,12 @@ impl JobSandbox {
     /// refused by [`JobSandbox::check`] before this is read of it.
     pub fn target_os(&self) -> SandboxOs {
         self.os.as_deref().and_then(SandboxOs::parse).unwrap_or_default()
+    }
+
+    /// Whether what it runs on is offered with [`SANDBOX_SCREENS_FEATURE`]:
+    /// Windows or Android.
+    pub fn needs_screens_feature(&self) -> bool {
+        matches!(self.target_os(), SandboxOs::Windows | SandboxOs::Android)
     }
 
     /// Whether it asks for a macOS sandbox (`os: "macos"`, case and spaces
@@ -2264,6 +2275,12 @@ mod tests {
             assert_eq!(names(job_providers(&on, &again).unwrap()), ["Both"], "{word}: never the first for heavy jobs");
         }
         assert_eq!(names(job_providers(&on, &os("linux")).unwrap()), ["Linux", "Both"], "Linux as before");
+        // No refusal names a switch no screen shows yet.
+        assert!(!NO_WINDOWS_PROVIDER.contains("Allow Windows") && !NO_WINDOWS_PROVIDER.contains("Settings"));
+        for (word, needs) in [("windows", true), (" Android ", true), ("linux", false), ("macos", false)] {
+            assert_eq!(os(word).needs_screens_feature(), needs, "{word}");
+        }
+        assert!(!JobSandbox::default().needs_screens_feature() && crate::features::PRODUCT_FEATURES.iter().any(|f| f.id == SANDBOX_SCREENS_FEATURE));
         assert_eq!(job_providers(&[plain], &os("android")).unwrap_err(), NO_ANDROID_PROVIDER);
     }
 

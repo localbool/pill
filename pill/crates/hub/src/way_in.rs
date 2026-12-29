@@ -3431,6 +3431,12 @@ impl WayIn {
         if envelope.command.caller() == Caller::Hub || matches!(envelope.actor, Actor::Hub) {
             return Err(Rejected::HubOnly { command: envelope.command.name().to_owned() });
         }
+        // A job in a Windows or Android sandbox is anyone's only where the
+        // hub offers them, whoever asks and however: here, so one a member
+        // or a Hive said yes to is held to it as well.
+        if matches!(&envelope.command, Command::JobStart(start) if start.sandbox.as_ref().is_some_and(pill_proto::sandbox_jobs::JobSandbox::needs_screens_feature)) && !self.offers_feature(pill_proto::sandbox_jobs::SANDBOX_SCREENS_FEATURE) {
+            return Err(Rejected::not_allowed(JOB_OS_NOT_OFFERED));
+        }
         let mut envelope = envelope;
         // How a thread's View is held, before anything of it is waited for.
         Box::pin(self.publish_kept_off(&mut envelope)).await;
@@ -9925,6 +9931,10 @@ fn approved_parts(ask: &pill_proto::Ask) -> Vec<String> {
         .map(|part| part.id.clone())
         .collect()
 }
+
+/// Why a job on Windows or Android is refused by a hub that does not offer
+/// their sandboxes.
+pub const JOB_OS_NOT_OFFERED: &str = "this hub offers no sandbox of that `os` for a job: leave it out for Linux";
 
 /// Who said yes to a part the hub finishes: a member, or a Hive thread
 /// for a job asked of Hive ([`hive_approved_job`]).

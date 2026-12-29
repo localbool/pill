@@ -5,7 +5,7 @@
 //! a line for the phone is quoted for it first, then whole for the sandbox,
 //! so a text, address or name is never read as anything else by either.
 
-use crate::screen::{not_done, picture, ran_answer, shell, Act, Chord, Ran, Way};
+use crate::screen::{not_done, picture, ran_answer, shell, Act, Chord, Does, Ran, Way};
 use crate::*;
 use pill_sandbox_sdk::protocol::ScreenActionAnswer;
 
@@ -43,7 +43,7 @@ pub(crate) fn action(api: &Api, env: &Env, id: &str, act: &Act, deadline: &Deadl
         Asked::Line(line) => line,
         Asked::Cannot(why) => return Ok(not_done(why)),
     };
-    let ran = shell(api, env, id, &line, None, deadline)?;
+    let ran = shell(api, env, id, &line, None, Does::of(act), deadline)?;
     if ran.exit == 127 {
         return Err(Fail::unsupported(format!("the sandbox has no Android to drive: {}", ran.why())));
     }
@@ -94,10 +94,20 @@ fn adb_shell(script: &str) -> String {
     shell_line(&["adb".to_owned(), "shell".to_owned(), script.to_owned()])
 }
 
+/// The line that takes the phone's picture by way of `file`, only the
+/// sandbox's user's to read: in a pipe, `base64` would exit 0 for an `adb`
+/// that is missing or failed.
+fn screenshot(file: &str) -> String {
+    format!(
+        "command -v adb >/dev/null || {{ echo 'adb is not in the sandbox' >&2; exit 127; }}; umask 077; adb exec-out screencap -p > {file}; x=$?; \
+if [ $x -eq 0 ]; then base64 < {file}; x=$?; fi; rm -f {file}; exit $x"
+    )
+}
+
 fn line(act: &Act) -> Result<Asked, Fail> {
     let swipe = |from: (i32, i32), to: (i32, i32), ms: u32| format!("input swipe {} {} {} {} {ms}", from.0, from.1, to.0, to.1);
     let script = match act {
-        Act::Screenshot => return Ok(Asked::Line("adb exec-out screencap -p | base64".into())),
+        Act::Screenshot => return Ok(Asked::Line(screenshot(&scratch_file("phone")))),
         Act::Tree { .. } => return Ok(Asked::Line("adb exec-out uiautomator dump /dev/tty".into())),
         Act::Click { at: (x, y), button: "left", twice: false } => format!("input tap {x} {y}"),
         Act::Click { at: (x, y), button: "left", twice: true } => format!("input tap {x} {y} && input tap {x} {y}"),
@@ -256,6 +266,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// A phone's picture is a whole one or none: an `adb` that is missing is
+    /// `127` (the sandbox has no Android), and one that failed, or was cut
+    /// off and still ended well, is never a picture. Nothing is left behind,
+    /// and what was there meanwhile was the user's alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_phone_s_picture_is_whole_or_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let whole = "\\211PNG\\r\\n\\032\\n\\000\\000\\000\\rIHDR\\000\\000\\002\\320\\000\\000\\005\\000 pixels ";
+        let end = "\\000\\000\\000\\000IEND\\256B\\140\\202";
+        let dir = std::env::temp_dir().join(format!("pill-instabox-picture-{}", std::process::id()));
+        let file = dir.join("shot");
+        let run = |adb: Option<String>| {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut path = dir.display().to_string();
+            if let Some(script) = adb {
+                std::fs::write(dir.join("adb"), format!("#!/bin/sh\n[ \"$*\" = 'exec-out screencap -p' ] || exit 9\nls -l {} | cut -c1-10 > {}\n{script}\n", file.display(), dir.join("mode").display())).unwrap();
+                std::fs::set_permissions(dir.join("adb"), std::fs::Permissions::from_mode(0o755)).unwrap();
+                path = format!("{path}:{}", std::env::var("PATH").unwrap());
+            }
+            let out = std::process::Command::new("/bin/sh").arg("-c").arg(screenshot(&file.display().to_string())).env("PATH", path).output().unwrap();
+            assert!(!file.exists(), "nothing is left behind");
+            let ran = Ran { stdout: String::from_utf8(out.stdout).unwrap(), stderr: String::from_utf8(out.stderr).unwrap(), exit: out.status.code().unwrap().into() };
+            (ran.exit, answer(&Act::Screenshot, &ran))
+        };
+        let (exit, shot) = run(Some(format!("printf '{whole}{end}'")));
+        assert_eq!((exit, shot.ok, shot.width, shot.height), (0, true, Some(720), Some(1280)), "{:?}", shot.text);
+        assert_eq!(std::fs::read_to_string(dir.join("mode")).unwrap().trim(), "-rw-------");
+        for (script, exit, why) in [
+            (format!("printf '{whole}'"), 0, "cut short"),
+            (format!("printf '{whole}{end}'; echo 'error: closed' >&2; exit 1"), 1, "error: closed"),
+            ("echo 'error: no devices/emulators found' >&2; exit 1".to_owned(), 1, "no devices"),
+        ] {
+            let (ended, shot) = run(Some(script.clone()));
+            assert_eq!((ended, shot.ok, shot.image_base64), (exit, false, None), "{script}");
+            assert!(shot.text.as_ref().unwrap().contains(why), "{script}: {:?}", shot.text);
+        }
+        assert_eq!(run(None).0, 127, "no `adb`: `unsupported`");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

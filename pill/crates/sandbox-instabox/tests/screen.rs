@@ -4,7 +4,7 @@
 
 use base64::Engine;
 use pill_sandbox_sdk::protocol::{ScreenActionAnswer, ScreenStartAnswer, ScreenVncAnswer};
-use pill_sandbox_sdk::testing::{conformance, MockApi, Out, Plugin, Reply, Seen};
+use pill_sandbox_sdk::testing::{conformance, Fault, MockApi, Out, Plugin, Reply, Seen};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
@@ -24,6 +24,8 @@ enum Server {
     None,
     /// One that ends without answering.
     Silent,
+    /// An older one that says it has no such tool as a tool's own failure.
+    Wordy,
 }
 
 #[derive(Default)]
@@ -38,6 +40,20 @@ struct World {
     /// The streamed `exec`'s answer, where a test says one.
     exec: Option<Reply>,
     boot_looks: u32,
+    /// Asleep: nothing is answered until it is woken.
+    asleep: Asleep,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum Asleep {
+    #[default]
+    Awake,
+    /// Idled: `wake` runs it, once whatever still puts it to sleep is done.
+    Idle { busy: u32 },
+    /// Stopped by a person, which `wake` does not undo.
+    Stopped,
+    /// `wake` says it runs, and it does not.
+    Stuck,
 }
 
 type Shared = Arc<Mutex<World>>;
@@ -46,12 +62,13 @@ fn x11(running: bool, controller: &str) -> Value {
     json!({ "installed": true, "installing": false, "running": running, "failed": false, "kind": "x11", "controller": controller, "agentPausable": true })
 }
 
-/// A PNG of `width` by 800 whose bytes do not compress, `len` long.
+/// A whole PNG of `width` by 800 whose bytes do not compress, `len` long.
 fn png(width: u32, len: usize) -> String {
     let mut bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
     bytes.extend(width.to_be_bytes());
     bytes.extend(800u32.to_be_bytes());
     bytes.extend((0..len).map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8));
+    bytes.extend(b"\0\0\0\0IEND\xae\x42\x60\x82");
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
@@ -71,7 +88,10 @@ fn tool(server: Server, os: &str, name: &str, args: &Value) -> Value {
     let text = |t: &str| json!({ "result": { "content": [{ "type": "text", "text": t }] } });
     let current = ["get_desktop_state", "get_window_state", "list_windows", "click", "hover", "drag", "scroll", "type_text", "press_key", "launch_app", "health_report"];
     let older = ["get_desktop_state", "list_windows", "click", "double_click", "move_cursor", "type_text", "hotkey"];
-    let has: &[&str] = if server == Server::Older { &older } else { &current };
+    let has: &[&str] = if matches!(server, Server::Older | Server::Wordy) { &older } else { &current };
+    if !has.contains(&name) && server == Server::Wordy {
+        return json!({ "result": { "isError": true, "content": [{ "type": "text", "text": format!("Unknown tool: {name}") }] } });
+    }
     if !has.contains(&name) {
         return json!({ "error": { "code": -32602, "message": "unknown tool" } });
     }
@@ -82,7 +102,9 @@ fn tool(server: Server, os: &str, name: &str, args: &Value) -> Value {
         "list_windows" => json!({ "result": { "content": [{ "type": "text", "text": "2 windows" }], "structuredContent": { "windows": [{ "pid": 7, "window_id": 70, "app_name": "Files", "z_index": 0 }, { "pid": 8, "window_id": 80, "app_name": "Chromium", "z_index": 1 }] } } }),
         "get_window_state" => text(&format!("tree of {args}")),
         // Older ones take no count.
-        "click" if server == Server::Older && args.get("count").is_some() => json!({ "result": { "isError": true, "content": [{ "type": "text", "text": "click: unknown argument count" }], "structuredContent": { "status": "refused", "refusal": { "code": "invalid_arguments" } } } }),
+        "click" if matches!(server, Server::Older | Server::Wordy) && args.get("count").is_some() => json!({ "result": { "isError": true, "content": [{ "type": "text", "text": "click: unknown argument count" }], "structuredContent": { "status": "refused", "refusal": { "code": "invalid_arguments" } } } }),
+        // Refused in the result's own `code`, as others are.
+        "scroll" if args["amount"] == 77 => json!({ "result": { "isError": true, "content": [{ "type": "text", "text": "scroll: amount is at most 50" }], "structuredContent": { "code": "invalid_arguments" } } }),
         "launch_app" if os == "macos" && args.get("urls").is_some() => json!({ "result": { "isError": true, "content": [{ "type": "text", "text": "needs an app" }] } }),
         "click" if args["x"] == 999 => json!({ "result": { "isError": true, "content": [{ "type": "text", "text": "off the screen" }] } }),
         _ => text(&format!("did {name} {args}")),
@@ -141,6 +163,20 @@ fn handle(world: &Shared, req: &Seen) -> Reply {
     let mut w = world.lock().unwrap();
     let path = req.path().to_owned();
     let denied = || Reply::error(403, "permission_denied", "workspace-key links are in preview for admin workspaces only");
+    let off = || Reply::error(409, "machine_not_running", "the machine is suspended");
+    match (req.method.as_str(), path.trim_start_matches("/v1/machines/m_1"), w.asleep) {
+        ("POST", "/wake", Asleep::Idle { busy: 0 }) => {
+            w.asleep = Asleep::Awake;
+            return Reply::json(200, json!({ "id": "m_1", "state": "running" }));
+        }
+        ("POST", "/wake", Asleep::Idle { busy }) => {
+            w.asleep = Asleep::Idle { busy: busy - 1 };
+            return Reply::error(409, "operation_conflict", "an operation is in progress");
+        }
+        ("POST", "/wake", Asleep::Awake | Asleep::Stuck) => return Reply::json(200, json!({ "id": "m_1", "state": "running" })),
+        ("POST", _, Asleep::Idle { .. } | Asleep::Stopped | Asleep::Stuck) => return off(),
+        _ => {}
+    }
     match (req.method.as_str(), path.trim_start_matches("/v1/machines/m_1")) {
         ("GET", "") => Reply::json(200, json!({ "id": "m_1", "state": "running", "template": { "id": "agent-browser" }, "metadata": { "pill": "1", "pill.os": w.os } })),
         ("POST", "/desktop") => {
@@ -246,7 +282,9 @@ fn a_failed_install_and_a_phone_that_never_boots_are_told() {
 /// unless a size is asked.
 #[test]
 fn an_android_screen_is_upright_once_its_phone_boots() {
-    let (mock, plugin, world) = sandbox("android", x11(false, "agent"));
+    let mut host = x11(false, "agent");
+    host["os"] = json!("linux");
+    let (mock, plugin, world) = sandbox("android", host);
     world.lock().unwrap().boot_looks = 2;
     // `--os` left out: as the sandbox's own metadata has it.
     let out = plugin.run(&["screen-start", "--", "m_1"]);
@@ -300,6 +338,24 @@ fn a_screenshot_past_1_mib_comes_back_whole() {
     ] {
         world.lock().unwrap().exec = Some(Reply::events(body));
         assert_eq!(act(&plugin, "linux", json!({ "action": "screenshot" })).error_code(), Some(code), "{body}");
+        // What acts may have been done by then: a code of its own, so it is never asked again as it is.
+        for asked in [json!({ "action": "click", "x": 1, "y": 2 }), json!({ "action": "type", "text": "x" }), json!({ "action": "open_url", "url": "https://a.example" })] {
+            let out = act(&plugin, "linux", asked.clone());
+            assert_eq!(out.error_code(), Some("action_uncertain"), "{asked}: {body}: {}", out.stdout);
+            assert!(out.stdout.contains("may or may not have been done"), "{}", out.stdout);
+        }
+    }
+    // So is one whose answer never came, or was a gateway's; one refused before it ran is not.
+    for (reply, looked, acted) in [
+        (Reply::fault(Fault::Close), "network", "action_uncertain"),
+        (Reply::raw(502, "bad gateway"), "http_502", "action_uncertain"),
+        (Reply::error(403, "missing_scope", "no"), "unauthorized", "unauthorized"),
+        (Reply::error(400, "unknown_field", "no"), "unknown_field", "unknown_field"),
+    ] {
+        world.lock().unwrap().exec = Some(reply);
+        assert_eq!(act(&plugin, "linux", json!({ "action": "screenshot" })).error_code(), Some(looked));
+        let out = act(&plugin, "linux", json!({ "action": "click", "x": 1, "y": 2 }));
+        assert_eq!(out.error_code(), Some(acted), "{}", out.stdout);
     }
     // A server that does not stream answers all of it at once.
     let answer = json!({ "jsonrpc": "2.0", "id": 2, "result": { "content": [{ "type": "text", "text": "2 windows" }] } });
@@ -340,6 +396,9 @@ fn each_action_is_the_server_s_own_tool() {
     // A tool that failed is told, not an error of the plugin's.
     let missed = act(&plugin, "linux", json!({ "action": "click", "x": 999, "y": 2 }));
     assert_eq!((missed.code, missed.json["ok"].as_bool(), missed.json["text"].as_str()), (0, Some(false), Some("off the screen")));
+    // Arguments it does not take, with no other form left: what it said of them.
+    let refused = act(&plugin, "linux", json!({ "action": "scroll", "direction": "up", "amount": 77 }));
+    assert_eq!((refused.code, refused.json["ok"].as_bool(), refused.json["text"].as_str()), (0, Some(false), Some("scroll: amount is at most 50")), "{}", refused.stdout);
     // One no version has: what there is, is said.
     let none = act(&plugin, "linux", json!({ "action": "mcp_tool", "tool": "fly" }));
     assert_eq!((none.code, none.error_code()), (3, Some("unsupported")), "{}", none.stdout);
@@ -351,12 +410,18 @@ fn each_action_is_the_server_s_own_tool() {
 #[test]
 fn an_older_server_is_asked_by_its_own_names() {
     let (mock, plugin, world) = sandbox("linux", x11(true, "agent"));
-    world.lock().unwrap().server = Server::Older;
+    for server in [Server::Older, Server::Wordy] {
+        world.lock().unwrap().server = server;
+        asked_by_older_names(&mock, &plugin);
+    }
+}
+
+fn asked_by_older_names(mock: &MockApi, plugin: &Plugin) {
     for (asked, tools) in [(json!({ "action": "double_click", "x": 1, "y": 2 }), ["click", "double_click"]), (json!({ "action": "move", "x": 1, "y": 2 }), ["hover", "move_cursor"]), (json!({ "action": "key", "key": "ctrl+l" }), ["press_key", "hotkey"])] {
         mock.forget();
-        let out = act(&plugin, "linux", asked.clone());
+        let out = act(plugin, "linux", asked.clone());
         assert_eq!(out.json["ok"], true, "{asked}: {}", out.stdout);
-        assert_eq!(called(&mock).iter().map(|c| c.0.clone()).collect::<Vec<_>>(), tools, "{asked}");
+        assert_eq!(called(mock).iter().map(|c| c.0.clone()).collect::<Vec<_>>(), tools, "{asked}");
     }
 }
 
@@ -379,7 +444,7 @@ fn linux_with_no_server_is_driven_by_x11_and_others_are_not() {
     world.lock().unwrap().server = Server::Silent;
     mock.forget();
     let out = act(&plugin, "linux", json!({ "action": "click", "x": 3, "y": 4 }));
-    assert_eq!(out.error_code(), Some("bad_answer"), "{}", out.stdout);
+    assert_eq!(out.error_code(), Some("action_uncertain"), "{}", out.stdout);
     assert!(out.stdout.contains("may or may not") && lines(&mock).is_empty(), "{:?}", lines(&mock));
     assert_eq!(act(&plugin, "linux", json!({ "action": "screenshot" })).json["ok"], true);
     // No X11 on Windows or a Mac to fall back on.
@@ -418,6 +483,17 @@ fn a_person_at_the_screen_is_never_typed_over() {
     assert_eq!(act(&plugin, "linux", json!({ "action": "click", "x": 1, "y": 2 })).json["ok"], true);
     let (_mock, plugin, _world) = sandbox("android", x11(true, "human"));
     assert_eq!(act(&plugin, "android", json!({ "action": "click", "x": 1, "y": 2 })).json["human_in_control"], true);
+    // Who drives it is not said, or in no word known: nobody's turn, though it is still looked at.
+    for (os, unsaid) in [("linux", Value::Null), ("linux", json!("")), ("linux", json!("robot")), ("android", Value::Null)] {
+        let mut desktop = x11(true, "agent");
+        desktop["controller"] = unsaid.clone();
+        let (mock, plugin, _world) = sandbox(os, desktop);
+        let out = act(&plugin, os, json!({ "action": "click", "x": 1, "y": 2 }));
+        assert_eq!(out.error_code(), Some("screen_failed"), "{os} {unsaid}: {}", out.stdout);
+        assert!(!mock.seen().iter().any(|r| r.path().ends_with("/exec")), "{os} {unsaid}");
+        let shot = act(&plugin, os, json!({ "action": "screenshot" }));
+        assert_eq!((&shot.json["ok"], shot.json.get("controller")), (&json!(true), None), "{os} {unsaid}: {}", shot.error_code().unwrap_or_default());
+    }
     // Who drives it cannot be read: not the agent's turn.
     let (mock, plugin, _world) = sandbox("linux", x11(true, "agent"));
     mock.always(Reply::error(403, "missing_scope", "no"));
@@ -440,6 +516,9 @@ fn control_that_cannot_change_hands_is_told() {
 fn a_screen_that_does_not_run_or_takes_no_actions_says_so() {
     let (mock, plugin, world) = sandbox("linux", x11(false, "agent"));
     assert_eq!(act(&plugin, "linux", json!({ "action": "screenshot" })).error_code(), Some("screen_not_running"));
+    let (phone, driven, _world) = sandbox("android", x11(false, "agent"));
+    assert_eq!(act(&driven, "android", json!({ "action": "click", "x": 1, "y": 2 })).error_code(), Some("screen_not_running"));
+    assert!(lines(&phone).is_empty(), "a phone nobody can see is not touched");
     world.lock().unwrap().desktop = json!({ "installed": true, "running": true, "kind": "wayland", "agentPausable": false });
     assert_eq!(act(&plugin, "linux", json!({ "action": "screenshot" })).error_code(), Some("unsupported"));
     assert_eq!(plugin.run(&["screen-start", "--", "m_1", "--os", "linux"]).json, json!({ "running": true, "kind": "wayland", "os": "linux", "controller": "agent", "agent_pausable": false }), "its size is not known, so not said");
@@ -478,6 +557,67 @@ fn a_phone_is_driven_by_adb() {
     }
     assert_eq!(act(&plugin, "android", json!({ "action": "move", "x": 1, "y": 1 })).json["ok"], false);
     assert!(lines(&mock).is_empty(), "none of them reached the phone");
+}
+
+/// One that idled is woken once and asked again; one that is not, or does
+/// not stay awake, is told at once, never waited on until the time is up.
+#[test]
+fn a_sandbox_that_idled_is_woken_once() {
+    let woken = |mock: &MockApi| mock.seen().iter().filter(|r| r.path().ends_with("/wake")).count();
+    let click = json!({ "action": "click", "x": 1, "y": 2 });
+    let nap = |world: &Shared, asleep: Asleep| world.lock().unwrap().asleep = asleep;
+    // On a desktop's own call, and on a command's where none is asked first.
+    for (os, desktop) in [("linux", x11(true, "agent")), ("android", x11(true, "agent")), ("windows", vm("windows"))] {
+        for busy in [0, 2] {
+            let (mock, plugin, world) = sandbox(os, desktop.clone());
+            nap(&world, Asleep::Idle { busy });
+            let out = act(&plugin, os, click.clone());
+            assert_eq!(out.json["ok"], true, "{os}: {}", out.stdout);
+            assert_eq!(woken(&mock), 1 + busy as usize, "{os}: once, after what held it");
+            nap(&world, Asleep::Idle { busy });
+            let started = plugin.run(&["screen-start", "--", "m_1", "--os", os]);
+            assert_eq!(started.json["running"], true, "{os}: {}", started.stdout);
+        }
+        for (asleep, wakes) in [(Asleep::Stopped, 1), (Asleep::Stuck, 1)] {
+            let (mock, plugin, world) = sandbox(os, desktop.clone());
+            nap(&world, asleep);
+            let started = std::time::Instant::now();
+            for args in [&["screen-start", "--", "m_1", "--os", os][..], &["screen-takeover", "--", "m_1", "--mode", "human"]] {
+                mock.forget();
+                let out = plugin.run(args);
+                assert_eq!(out.error_code(), Some("machine_not_running"), "{os} {asleep:?} {args:?}: {}", out.stdout);
+                assert_eq!(woken(&mock), wakes, "{os} {asleep:?} {args:?}");
+            }
+            mock.forget();
+            let out = act(&plugin, os, click.clone());
+            assert_eq!(out.error_code(), Some("machine_not_running"), "{os} {asleep:?}: {}", out.stdout);
+            assert_eq!(woken(&mock), wakes, "{os} {asleep:?}");
+            assert!(started.elapsed() < std::time::Duration::from_secs(15), "{os} {asleep:?}: told at once");
+        }
+    }
+}
+
+/// The key, cut across where a message is: no part of it is ever said.
+#[test]
+fn no_part_of_a_key_is_left_where_a_message_is_cut() {
+    let (_mock, plugin, world) = sandbox("linux", x11(true, "agent"));
+    let part = &KEY[KEY.len() - 9..];
+    // Its last nine characters are the first of what is kept.
+    let tail = |kept: usize| format!("{KEY}{}", "x".repeat(kept - 9));
+    let head = |kept: usize| format!("{}{KEY}", "x".repeat(kept - 9));
+    let message = |code: &str, message: String| Reply::events(&format!("event: error\ndata: {}\n\n", json!({ "error": { "code": code, "message": message } })));
+    for exec in [streamed("", &tail(500), 1), message("lost", head(300)), streamed(&json!({ "id": 2, "error": { "code": -32000, "message": head(500) } }).to_string(), "", 0)] {
+        world.lock().unwrap().exec = Some(exec);
+        for asked in [json!({ "action": "click", "x": 1, "y": 2 }), json!({ "action": "open_url", "url": "https://a.example" })] {
+            let out = act(&plugin, "linux", asked.clone());
+            assert!(out.stdout.contains("xxxx") && !out.stdout.contains(part) && !out.stdout.contains(&KEY[..9]), "{asked}: {}", out.stdout);
+        }
+    }
+    let mut stuck = x11(true, "agent");
+    stuck["controlError"] = json!(tail(400));
+    world.lock().unwrap().desktop = stuck;
+    let out = plugin.run(&["screen-takeover", "--mode", "human", "--", "m_1"]);
+    assert!(out.error_code() == Some("screen_failed") && !out.stdout.contains(part), "{}", out.stdout);
 }
 
 #[test]

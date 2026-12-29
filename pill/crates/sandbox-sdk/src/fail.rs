@@ -40,6 +40,9 @@ pub mod codes {
     /// v1.6: an action asked of a screen that does not run: `screen-start`
     /// comes first.
     pub const SCREEN_NOT_RUNNING: &str = "screen_not_running";
+    /// v1.6: an action that reached the sandbox and whose end is not known:
+    /// it may or may not have been done. Never asked again as it is.
+    pub const ACTION_UNCERTAIN: &str = "action_uncertain";
 }
 
 /// The exit code of arguments pill should not have sent.
@@ -84,6 +87,12 @@ impl Fail {
     /// Not done in time: exit 1, `timeout`.
     pub fn timeout(message: impl Into<String>) -> Fail {
         Fail::new(1, codes::TIMEOUT, message)
+    }
+
+    /// An action that may or may not have been done, and why that is not
+    /// known: exit 1, `action_uncertain`.
+    pub fn uncertain(why: &str) -> Fail {
+        Fail::new(1, codes::ACTION_UNCERTAIN, format!("the action may or may not have been done, so look at the screen before asking for it again: {why}"))
     }
 
     /// The provider answered what cannot be used: exit 1, `bad_answer`.

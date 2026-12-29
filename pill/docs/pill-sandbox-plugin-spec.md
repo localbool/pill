@@ -879,7 +879,8 @@ v1.6 hub asks a v1.5 plugin for none of it. `api` stays `1`.
   stops saying `windows`; a Windows job is held to the Max job size.
   Android needs no switch: it is a Linux sandbox, billed as one, and held
   to the same Max job size. A plugin that says `macos`, `windows` or
-  `android` and nothing of Linux is never sent a Linux job.
+  `android` and nothing of Linux is never sent a Linux job. Until the hub
+  offers the feature `sandbox_screens`, it refuses a job on either.
 
 ### Screens
 
@@ -929,8 +930,11 @@ reads what the sandbox runs itself.
   false with exit 0 is an action that reached the sandbox and was not done,
   `text` saying why; an error is one that did not, or that nothing there can
   do (`unsupported`). A screen that does not run is `screen_not_running`. A
-  plugin never does an action twice: one that may or may not have been done
-  is an error saying so. What it reads on stdin is quoted for every shell it
+  plugin never does an action twice: one that was sent and whose end is not
+  known (its output lost, out of time) is `action_uncertain`, and pill never
+  asks for it again as it is; any other error of an action means it was not
+  done. Where the plugin cannot tell who controls the screen, only looking
+  goes on. A picture is a PNG, JPEG or WebP. What it reads on stdin is quoted for every shell it
   passes and never written to a log or an error.
 - **`screen-takeover`** gives the screen to a person or back to the agent.
   While a person has it, an action that only looks goes on; any other

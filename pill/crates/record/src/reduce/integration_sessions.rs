@@ -94,7 +94,9 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &IntegrationSessionUpsert) -> R<Output> {
         changed |= keep_given(&mut row.width, a.width);
         changed |= keep_given(&mut row.height, a.height);
         changed |= keep_given(&mut row.controller, a.controller);
-        changed |= keep_given(&mut row.agent_paused, a.agent_paused);
+        // Handed back, the agent goes on, whether or not that is said too.
+        let handed_back = (a.controller == Some(ScreenController::Agent) && row.agent_paused == Some(true)).then_some(false);
+        changed |= keep_given(&mut row.agent_paused, a.agent_paused.or(handed_back));
         if !changed {
             return skipped("it was kept so already");
         }

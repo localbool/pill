@@ -1488,7 +1488,9 @@ impl SandboxProvider {
             return Err(format!("{name} has no Windows sandboxes"));
         };
         if !self.sizing.allow_windows {
-            return Err(format!("Windows sandboxes are off for {name}: turn on Allow Windows in Settings → Places"));
+            // Its switch is not named: no screen shows it yet
+            // (`sandbox_jobs::SANDBOX_SCREENS_FEATURE`).
+            return Err(format!("Windows sandboxes are off for {name}"));
         }
         self.check_own_base(asked, SandboxOs::Windows, None)?;
         if asked.size.is_some() && (asked.vcpu.is_some() || asked.ram_gb.is_some()) {
@@ -3436,7 +3438,7 @@ mod tests {
         assert_eq!(with, ["instabox.sh"]);
         assert!(integrated("boat.dev", true).check_job_request(&win()).unwrap_err().contains("has no Windows sandboxes"));
         let mut insta = integrated("instabox.sh", true);
-        assert!(!insta.allows_windows() && insta.check_job_request(&win()).unwrap_err().contains("turn on Allow Windows"));
+        assert!(!insta.allows_windows() && insta.check_job_request(&win()).unwrap_err().starts_with("Windows sandboxes are off for "));
         insta.sizing.allow_windows = true;
         assert!(insta.allows_windows() && !insta.allows_macos(), "each its own switch");
         assert_eq!(insta.check_job_request(&win()), Ok(shape(None)));

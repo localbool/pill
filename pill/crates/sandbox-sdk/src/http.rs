@@ -217,10 +217,21 @@ impl Api {
         self.read(status, &body).map(Answered::Whole)
     }
 
+    /// The secrets it sends and those it was told to hide.
+    fn secrets(&self) -> Vec<&str> {
+        self.auth.secret().into_iter().chain(self.extra_secrets.iter().map(String::as_str)).collect()
+    }
+
+    /// `text` with every secret of this client's hidden. What a plugin cuts
+    /// of an answer it hides first: [`crate::finish`] looks for a whole
+    /// secret, and would not know the part of one a cut left.
+    pub fn redact(&self, text: &str) -> String {
+        crate::redact_secrets(text, &self.secrets())
+    }
+
     /// An answer's JSON, or its error with every secret hidden.
     fn read(&self, status: u16, body: &[u8]) -> Result<Value, ApiError> {
-        let secrets: Vec<&str> = self.auth.secret().into_iter().chain(self.extra_secrets.iter().map(String::as_str)).collect();
-        answer_hiding(self.provider, status, body, &secrets)
+        answer_hiding(self.provider, status, body, &self.secrets())
     }
 
     /// Sends one request: its status, content type and whole body.
@@ -564,6 +575,7 @@ mod tests {
         let ApiError::Status { code, message, .. } = &err else { panic!("{err}") };
         assert!(!message.contains(&SECOND[..3]) && !code.contains(&SECOND[..5]) && !err.to_string().contains(KEY), "{err}");
         assert_eq!(code, "c[redacted]");
+        assert_eq!(api.redact(&format!("a {SECOND} b {KEY} c")), "a [redacted] b [redacted] c", "what a plugin cuts itself, the same");
         // The header still went out: hiding is in what the client says alone.
         assert_eq!(mock.seen().pop().unwrap().header("x-token-secret"), Some(SECOND));
     }

@@ -15,7 +15,7 @@ use crate::common;
 use common::*;
 use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::command::{Command, ThreadCreate};
-use pill_proto::wire::{HubFrame, NodeFrame, ToolCallFrame};
+use pill_proto::wire::{HubFrame, NodeFrame, ToolCallFrame, ToolResult};
 use pill_proto::{Actor, Envelope, NodeId, Output, ThreadId};
 use serde_json::{json, Value};
 
@@ -28,12 +28,18 @@ struct World {
 }
 
 async fn start(name: &str) -> World {
+    start_offering(name, None).await
+}
+
+/// As [`start`], on a hub told by name which unfinished parts to offer.
+async fn start_offering(name: &str, features: Option<&str>) -> World {
     let scratch = Scratch::new(name);
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
     let clock = std::sync::Arc::new(ManualClock::at(1_900_000_000_000));
     let mut config = Config::at(&data);
     config.tick_ms = 50;
+    config.features_override = features.map(str::to_owned);
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = Hub::start(config, clock).await.unwrap();
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
@@ -74,18 +80,50 @@ impl World {
 
     /// `thread`'s `job_start` with `arguments`: its answer.
     async fn job_start(&mut self, thread: &ThreadId, arguments: Value) -> Value {
+        let result = self.job_start_told(thread, arguments).await;
+        assert_eq!(result.error, None, "{}", result.call);
+        serde_json::from_str(&result.content).expect("a tool's answer is JSON")
+    }
+
+    /// As [`World::job_start`], refused or not.
+    async fn job_start_told(&mut self, thread: &ThreadId, arguments: Value) -> ToolResult {
         self.calls += 1;
         let call = format!("job-{}", self.calls);
         self.node.send(&NodeFrame::ToolCall(ToolCallFrame { call: call.clone(), thread: thread.clone(), tool: "job_start".into(), arguments, at: now_ms() })).await;
-        let result = self
-            .node
+        self.node
             .until("the tool's result", |frame| match frame {
                 HubFrame::ToolResult(result) if result.call == call => Some(result.clone()),
                 _ => None,
             })
-            .await;
-        assert_eq!(result.error, None, "{call}");
-        serde_json::from_str(&result.content).expect("a tool's answer is JSON")
+            .await
+    }
+}
+
+/// While Windows and Android sandboxes are unfinished, a job on either is
+/// refused by a hub that does not offer them, a member's as a thread's, and
+/// no word of it names a switch no screen has; one told to offer them weighs
+/// it as any other. Linux and macOS are as they were on both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_windows_or_android_job_waits_for_the_hub_to_offer_them() {
+    for (features, offers) in [(None, false), (Some("sandbox_screens"), true)] {
+        let mut w = start_offering(&format!("tools-job-os-{offers}"), features).await;
+        let home = w.member.created("thread.create", json!({ "title": "At home", "harness": "a-harness", "folder": "/srv/guide" }));
+        let home = w.opened(&home).await;
+        for os in ["windows", "Android"] {
+            let asked = json!({ "thread": home, "command": "make", "sandbox": { "upload": false, "os": os } });
+            let told = w.job_start_told(&home, asked.clone()).await;
+            let told = told.error.unwrap_or_else(|| panic!("{os}: the mock has none: {}", told.content));
+            let member = w.member.cmd("job.start", asked).unwrap_err().to_string();
+            for why in [told, member] {
+                assert_eq!(why.contains(pill_hub::way_in::JOB_OS_NOT_OFFERED), !offers, "{os}: {why}");
+                assert_eq!(why.contains("no heavy-job sandbox provider"), offers, "{os}: {why}");
+                assert!(!why.contains("Allow Windows"), "{os}: {why}");
+            }
+        }
+        let mac = w.job_start_told(&home, json!({ "thread": home, "command": "make", "sandbox": { "upload": false, "os": "macos" } })).await;
+        assert!(mac.error.as_ref().is_some_and(|why| why.contains("Allow macOS")), "as before: {:?}", mac.error);
+        let answer = w.job(&home, json!({ "upload": false, "os": "linux" })).await;
+        assert_eq!(answer["output"]["kind"], "created", "{answer}");
     }
 }
 

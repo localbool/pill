@@ -24,9 +24,14 @@
 //! shown on), only looking goes on. The desktop's owner is this key: each of
 //! its calls renews a takeover it made, so one ends by `--mode agent`, or 30
 //! seconds after the key's last call.
+//!
+//! An action whose end is not known once it was sent (its output lost, out
+//! of time, a server that ended without a word) is `action_uncertain`, and
+//! never asked again another way: a click or a text is never given twice.
 
 use crate::*;
 use pill_sandbox_sdk::http::Answered;
+use pill_sandbox_sdk::redact_url_tokens;
 use pill_sandbox_sdk::protocol::{ScreenActionAnswer, ScreenActionRequest, ScreenStartAnswer, ScreenStopAnswer, ScreenStreamAnswer, ScreenStreamRevokeAnswer, ScreenTakeoverAnswer, ScreenVncAnswer};
 
 /// The X display instabox.sh's desktop runs on.
@@ -43,6 +48,8 @@ const STREAM_MOST_S: u64 = 86_400;
 const STREAM_S: u64 = 3_600;
 /// How long `screen-start` asks a screen that runs how large it is.
 const SIZE_WITHIN: Duration = Duration::from_secs(15);
+/// The most one `wake` may take: instabox.sh holds it up to 45 s.
+const WAKE_WITHIN: Duration = Duration::from_secs(60);
 /// What starts the sandbox's computer-use server.
 pub const MCP: &str = "instabox-computer-use mcp";
 /// The most `type` types in one action.
@@ -56,6 +63,9 @@ const DRAG_MOST_MS: u32 = 10_000;
 /// drives the screen, as the server itself takes them.
 const LOOKING: [&str; 12] =
     ["list_windows", "list_apps", "get_window_state", "get_accessibility_tree", "get_screen_size", "get_desktop_state", "get_cursor_position", "get_browser_state", "health_report", "check_permissions", "get_config", "zoom"];
+/// The pictures passed on from the sandbox: what a browser draws and never
+/// runs, as an SVG may be.
+const PICTURES: [&str; 3] = ["image/png", "image/jpeg", "image/webp"];
 const HUMAN: &str = "A person is currently controlling the desktop: only looking (screenshot, list_windows, accessibility_tree) goes on until they hand it back.";
 
 /// Runs one `screen-...` command.
@@ -131,6 +141,7 @@ struct Desktop {
     kind: String,
     /// A `vm`'s: `windows` or `macos`.
     os: Option<Os>,
+    /// `agent` or `human`; empty where it does not say.
     controller: String,
     agent_pausable: bool,
     /// Why it stands as it does, where it says: its last install's log, a
@@ -140,11 +151,12 @@ struct Desktop {
 }
 
 impl Desktop {
-    fn read(v: &Value) -> Desktop {
+    /// `hide` takes the key out of what is cut here, before it is cut.
+    fn read(v: &Value, hide: impl Fn(&str) -> String) -> Desktop {
         let yes = |key: &str| v.get(key).and_then(Value::as_bool) == Some(true);
         let word = |key: &str| v.get(key).and_then(Value::as_str).filter(|s| !s.trim().is_empty());
         let tail = |s: &str| {
-            let s = s.trim();
+            let s = redact_url_tokens(&hide(s.trim()));
             s.chars().skip(s.chars().count().saturating_sub(400)).collect::<String>()
         };
         Desktop {
@@ -155,7 +167,7 @@ impl Desktop {
             // Absent from servers before the field: the one kind there was.
             kind: word("kind").unwrap_or("x11").to_owned(),
             os: word("os").and_then(Os::of),
-            controller: word("controller").unwrap_or("agent").to_owned(),
+            controller: word("controller").unwrap_or_default().to_owned(),
             agent_pausable: yes("agentPausable"),
             why: word("log").or_else(|| word("hint")).map(tail).unwrap_or_default(),
             control_error: word("controlError").map(tail),
@@ -173,7 +185,13 @@ impl Desktop {
         !self.shared() && self.controller == "human"
     }
 
-    /// Who drives it, as pill says it.
+    /// Whether it is the agent's to act on: one that does not say whose it
+    /// is, or says a word not known, is not.
+    fn agents(&self) -> bool {
+        self.shared() || self.controller == "agent"
+    }
+
+    /// Who drives it, as pill says it: `agent` where no person is known to.
     fn driver(&self) -> &'static str {
         if self.human() {
             "human"
@@ -188,12 +206,46 @@ fn machine_path(id: &str, path: &str) -> String {
     format!("/v1/machines/{}/{path}", segment(id))
 }
 
-/// One `desktop` call: its state now. Asked again while the sandbox is not
-/// taking commands yet, or after a moment's trouble: each is safe to repeat.
+/// A sandbox found not running while a screen's command is asked of it:
+/// woken once, never waited on as if it were starting.
+#[derive(Default)]
+struct Waking {
+    woken: bool,
+}
+
+impl Waking {
+    /// After `err`: whether to ask again. One that idled is woken
+    /// (`POST /wake`, held until it runs); one still not running then, or
+    /// that a person stopped (`wake` never undoes that), is `err`'s failure
+    /// at once. While another change holds it, it is asked again.
+    fn mends(&mut self, api: &Api, env: &Env, id: &str, err: &ApiError, deadline: &Deadline) -> Result<bool, Fail> {
+        if err.code() != "machine_not_running" {
+            return Ok(false);
+        }
+        let asleep = |why: String| Fail::new(1, err.code(), format!("the sandbox is not running, and {why}: resume it first"));
+        if self.woken {
+            return Err(asleep("still was not once it was woken".into()));
+        }
+        deadline.request()?;
+        match api.call(Method::POST, &machine_path(id, "wake"), Some(&json!({})), &[], deadline.left().min(WAKE_WITHIN)) {
+            Ok(_) => self.woken = true,
+            Err(busy) if busy.code() != "machine_not_running" && (not_yet(&busy) || passing(&busy)) => std::thread::sleep(env.poll.min(deadline.left())),
+            Err(refused) if refused.code() == "machine_not_running" => return Err(asleep(format!("could not be woken ({refused})"))),
+            Err(refused) => return Err(fail(refused)),
+        }
+        Ok(true)
+    }
+}
+
+/// One `desktop` call: its state now. Asked again once a sandbox that idled
+/// is woken, while one is not taking commands yet, or after a moment's
+/// trouble: each is safe to repeat.
 fn desktop(api: &Api, env: &Env, id: &str, body: Value, deadline: &Deadline) -> Result<Desktop, Fail> {
+    let mut waking = Waking::default();
     loop {
         match api.call(Method::POST, &machine_path(id, "desktop"), Some(&body), &[], deadline.request()?) {
-            Ok(v) => return Ok(Desktop::read(&v)),
+            Ok(v) => return Ok(Desktop::read(&v, |s| api.redact(s))),
+            Err(err) if waking.mends(api, env, id, &err, deadline)? => {}
             Err(err) if (not_yet(&err) || passing(&err)) && deadline.left() > env.poll + Duration::from_secs(1) => std::thread::sleep(env.poll),
             Err(err) => return Err(fail(err)),
         }
@@ -235,8 +287,13 @@ fn screen_failed(what: &str, desktop: &Desktop) -> Fail {
 fn start(api: &Api, env: &Env, id: &str, os: Option<Os>, width: Option<u32>, height: Option<u32>) -> Result<ScreenStartAnswer, Fail> {
     let deadline = env.deadline(env.screen_wait, "screen-start");
     let os = os.map_or_else(|| os_of(api, id, &deadline), Ok)?;
-    if os == Os::Android && !adb::booted_within(api, env, id, &deadline)? {
-        return Err(Fail::timeout(format!("the sandbox's Android did not boot within {} s", env.screen_wait.as_secs())));
+    if os == Os::Android {
+        // Wakes one that idled, or says it does not run, before a boot that
+        // would never come is waited for.
+        status(api, env, id, &deadline)?;
+        if !adb::booted_within(api, env, id, &deadline)? {
+            return Err(Fail::timeout(format!("the sandbox's Android did not boot within {} s", env.screen_wait.as_secs())));
+        }
     }
     let mut now = status(api, env, id, &deadline)?;
     let usual = if os == Os::Android { PHONE_SIZE } else { DESKTOP_SIZE };
@@ -258,12 +315,13 @@ fn start(api: &Api, env: &Env, id: &str, os: Option<Os>, width: Option<u32>, hei
         sized = Some(asked);
     }
     let now = wait_for(api, env, id, now, &deadline, |d| d.running)?;
-    let kind = if os == Os::Android { "android" } else { now.kind.as_str() };
+    // A phone's desktop is its Linux host's: what is shown is Android.
+    let (kind, shows) = if os == Os::Android { ("android", os) } else { (now.kind.as_str(), now.os.unwrap_or(os)) };
     let shown = shown_size(api, env, id, os, &now, &deadline).or(sized);
     Ok(ScreenStartAnswer {
         running: true,
         kind: kind.to_owned(),
-        os: now.os.unwrap_or(os).as_str().to_owned(),
+        os: shows.as_str().to_owned(),
         controller: now.driver().to_owned(),
         agent_pausable: now.agent_pausable,
         width: shown.map(|s| s.0),
@@ -278,7 +336,7 @@ fn shown_size(api: &Api, env: &Env, id: &str, os: Os, now: &Desktop, deadline: &
     // Never what keeps a screen that runs from being answered.
     let deadline = &Deadline::within(deadline.left().min(SIZE_WITHIN), "screen-start");
     if now.shared() {
-        let Ok(Mcp::Answer(result)) = mcp(api, env, id, "tools/call", tool_call("get_desktop_state", json!({ "metadata_only": "display" })), deadline) else { return None };
+        let Ok(Mcp::Answer(result)) = mcp(api, env, id, "tools/call", tool_call("get_desktop_state", json!({ "metadata_only": "display" })), Does::Looks, deadline) else { return None };
         let said = result.get("structuredContent")?;
         let scale = said.get("scale_factor").and_then(Value::as_f64).filter(|s| *s > 0.0).unwrap_or(1.0);
         let pixels = |key: &str| said.get(key).and_then(Value::as_f64).map(|n| (n * scale).round() as u32).filter(|n| *n > 0);
@@ -288,7 +346,7 @@ fn shown_size(api: &Api, env: &Env, id: &str, os: Os, now: &Desktop, deadline: &
         return None;
     }
     let line = if os == Os::Android { format!("{FILL_WITH_PHONE}; {GEOMETRY}") } else { GEOMETRY.to_owned() };
-    let ran = shell(api, env, id, &on_display(&line), None, deadline).ok()?;
+    let ran = shell(api, env, id, &on_display(&line), None, Does::Looks, deadline).ok()?;
     geometry(&ran.stdout)
 }
 
@@ -379,7 +437,35 @@ fn stop(api: &Api, env: &Env, id: &str) -> Result<ScreenStopAnswer, Fail> {
 
 // ------------------------------------------------------------ commands
 
-/// How a command run for the screen ended.
+/// What a command run for the screen does, and so what it is when its end is
+/// lost: one that only looks failed and may be asked again; one that acts may
+/// have been done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Does {
+    Looks,
+    Acts,
+}
+
+impl Does {
+    pub fn of(act: &Act) -> Does {
+        if act.looks() {
+            Does::Looks
+        } else {
+            Does::Acts
+        }
+    }
+
+    /// `fail`, of a command that was sent and whose end is not known.
+    fn lost(self, fail: Fail) -> Fail {
+        match self {
+            Does::Looks => fail,
+            Does::Acts => Fail::uncertain(&fail.message),
+        }
+    }
+}
+
+/// How a command run for the screen ended, the key taken out of what it
+/// printed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Ran {
     pub stdout: String,
@@ -391,12 +477,21 @@ impl Ran {
     /// What it said of why it failed: its stderr's end, else its stdout's.
     pub fn why(&self) -> String {
         let said = [&self.stderr, &self.stdout].into_iter().map(|s| s.trim()).find(|s| !s.is_empty()).unwrap_or("it said nothing");
+        let said = redact_url_tokens(said);
         said.chars().skip(said.chars().count().saturating_sub(500)).collect()
     }
 }
 
-/// Runs a command with its output streamed, so none of it is cut.
-fn streamed(api: &Api, env: &Env, id: &str, mut body: Value, stdin: Option<&str>, deadline: &Deadline) -> Result<Ran, Fail> {
+/// Whether a request that failed so may have reached the sandbox: no
+/// answer, or a server's trouble. Any other refusal comes before the
+/// command runs.
+fn may_have_run(err: &ApiError) -> bool {
+    passing(err) && !not_yet(err)
+}
+
+/// Runs a command with its output streamed, so none of it is cut. Nothing is
+/// sent once the time is up.
+fn streamed(api: &Api, env: &Env, id: &str, mut body: Value, stdin: Option<&str>, does: Does, deadline: &Deadline) -> Result<Ran, Fail> {
     // Stopped in the sandbox a little before the call gives up on it.
     let run_s = deadline.left().as_secs().saturating_sub(2).clamp(1, 600);
     body["timeoutSeconds"] = json!(run_s);
@@ -404,12 +499,15 @@ fn streamed(api: &Api, env: &Env, id: &str, mut body: Value, stdin: Option<&str>
     if let Some(stdin) = stdin {
         body["stdin"] = json!(stdin);
     }
+    let mut waking = Waking::default();
     let answered = loop {
-        let within = deadline.left().max(Duration::from_millis(200));
-        match api.call_events(Method::POST, &machine_path(id, "exec"), Some(&body), &[], within) {
+        deadline.request()?;
+        match api.call_events(Method::POST, &machine_path(id, "exec"), Some(&body), &[], deadline.left()) {
             Ok(answered) => break answered,
+            Err(err) if waking.mends(api, env, id, &err, deadline)? => {}
             // Refused before the command ran.
             Err(err) if not_yet(&err) && deadline.left() > env.poll + Duration::from_secs(2) => std::thread::sleep(env.poll),
+            Err(err) if may_have_run(&err) => return Err(does.lost(fail(err))),
             Err(err) => return Err(fail(err)),
         }
     };
@@ -431,24 +529,27 @@ fn streamed(api: &Api, env: &Env, id: &str, mut body: Value, stdin: Option<&str>
                     "exit" => end = Some(data),
                     "error" => {
                         let why = data.get("error").unwrap_or(&Value::Null);
-                        return Err(Fail::new(1, codes::NETWORK, format!("the command's output stopped ({}): {}", text(why, "code"), text(why, "message").chars().take(300).collect::<String>())));
+                        let said = |key: &str| api.redact(&text(why, key)).chars().take(300).collect::<String>();
+                        return Err(does.lost(Fail::new(1, codes::NETWORK, format!("the command's output stopped ({}): {}", said("code"), said("message")))));
                     }
                     _ => {}
                 }
             }
-            end.ok_or_else(|| Fail::new(1, codes::NETWORK, "the command's output ended before the command did"))?
+            end.ok_or_else(|| does.lost(Fail::new(1, codes::NETWORK, "the command's output ended before the command did")))?
         }
     };
     if end.get("timedOut").and_then(Value::as_bool) == Some(true) {
-        return Err(Fail::timeout(format!("the screen's action ran past {run_s} s and was stopped")));
+        return Err(does.lost(Fail::timeout(format!("the screen's action ran past {run_s} s and was stopped"))));
     }
-    ran.exit = end.get("exitCode").and_then(Value::as_i64).ok_or_else(|| Fail::bad_answer("instabox.sh ended a command without its exit code"))?;
+    ran.exit = end.get("exitCode").and_then(Value::as_i64).ok_or_else(|| does.lost(Fail::bad_answer("instabox.sh ended a command without its exit code")))?;
+    // Before any of it is cut.
+    (ran.stdout, ran.stderr) = (api.redact(&ran.stdout), api.redact(&ran.stderr));
     Ok(ran)
 }
 
 /// Runs a line of pill's own, through `sh`.
-pub(crate) fn shell(api: &Api, env: &Env, id: &str, line: &str, stdin: Option<&str>, deadline: &Deadline) -> Result<Ran, Fail> {
-    streamed(api, env, id, json!({ "argv": ["sh", "-c", line] }), stdin, deadline)
+pub(crate) fn shell(api: &Api, env: &Env, id: &str, line: &str, stdin: Option<&str>, does: Does, deadline: &Deadline) -> Result<Ran, Fail> {
+    streamed(api, env, id, json!({ "argv": ["sh", "-c", line] }), stdin, does, deadline)
 }
 
 fn on_display(line: &str) -> String {
@@ -461,8 +562,10 @@ fn on_display(line: &str) -> String {
 #[derive(Debug, Clone, PartialEq)]
 enum Mcp {
     Answer(Value),
-    /// It refused the request itself: a tool it does not know, say.
-    Refused { code: i64, message: String },
+    /// It has no such tool, so nothing was done.
+    NoTool,
+    /// It refused the request itself.
+    Refused(String),
     /// The sandbox has no such server.
     Missing,
     /// It ended with no answer: what it was asked may have been done.
@@ -486,9 +589,9 @@ pub fn mcp_lines(method: &str, params: &Value) -> String {
 }
 
 /// One request to a server started for it.
-fn mcp(api: &Api, env: &Env, id: &str, method: &str, params: Value, deadline: &Deadline) -> Result<Mcp, Fail> {
+fn mcp(api: &Api, env: &Env, id: &str, method: &str, params: Value, does: Does, deadline: &Deadline) -> Result<Mcp, Fail> {
     // Through the login shell, whose PATH holds it on every OS.
-    let ran = streamed(api, env, id, json!({ "cmd": MCP }), Some(&mcp_lines(method, &params)), deadline)?;
+    let ran = streamed(api, env, id, json!({ "cmd": MCP }), Some(&mcp_lines(method, &params)), does, deadline)?;
     Ok(mcp_answer(&ran))
 }
 
@@ -499,22 +602,34 @@ fn mcp_answer(ran: &Ran) -> Mcp {
     match ran.stdout.lines().find_map(ours) {
         Some(mut m) if m.get("error").is_some_and(|e| !e.is_null()) => {
             let err = m["error"].take();
-            Mcp::Refused { code: err.get("code").and_then(Value::as_i64).unwrap_or(0), message: err.get("message").and_then(Value::as_str).unwrap_or("no reason given").chars().take(500).collect() }
+            let message = err.get("message").and_then(Value::as_str).unwrap_or("no reason given");
+            if unknown_tool(err.get("code").and_then(Value::as_i64).unwrap_or(0), message) {
+                return Mcp::NoTool;
+            }
+            Mcp::Refused(message.chars().take(500).collect())
         }
-        Some(mut m) => Mcp::Answer(m["result"].take()),
+        Some(mut m) => match m["result"].take() {
+            result if answers_no_tool(&result) => Mcp::NoTool,
+            result => Mcp::Answer(result),
+        },
         None if ran.exit == 127 => Mcp::Missing,
         None => Mcp::Silent(ran.why()),
     }
 }
 
-/// A tool's result as an action's answer: its text, its first image and
-/// what it says in structure.
+/// A tool's result as an action's answer: its text, its first picture of a
+/// kind that is passed on ([`PICTURES`]) and what it says in structure.
 fn tool_answer(result: &Value) -> ScreenActionAnswer {
     let content = result.get("content").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     let of = |kind: &'static str| content.iter().filter(move |c| c.get("type").and_then(Value::as_str) == Some(kind));
     let text = of("text").filter_map(|c| c.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n");
-    let image = of("image").next();
-    let base64 = image.and_then(|i| i.get("data")).and_then(Value::as_str);
+    // One that does not say its kind is a PNG, if it reads as one.
+    let kind = |i: &Value| match i.get("mimeType").and_then(Value::as_str) {
+        Some(said) => PICTURES.into_iter().find(|p| p.eq_ignore_ascii_case(said.trim())),
+        None => i.get("data").and_then(Value::as_str).and_then(png_size).map(|_| PICTURES[0]),
+    };
+    let image = of("image").find_map(|i| Some((i.get("data").and_then(Value::as_str)?, kind(i)?)));
+    let base64 = image.map(|(data, _)| data);
     let structured = result.get("structuredContent").filter(|s| !s.is_null());
     let told = |key: &str| structured.and_then(|s| s.get(key)).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
     let size = base64.and_then(png_size).or_else(|| image.and(told("screenshot_width").zip(told("screenshot_height"))));
@@ -522,7 +637,7 @@ fn tool_answer(result: &Value) -> ScreenActionAnswer {
         ok: result.get("isError").and_then(Value::as_bool) != Some(true),
         text: Some(text).filter(|t| !t.is_empty()),
         image_base64: base64.map(str::to_owned),
-        image_mime: image.map(|i| i.get("mimeType").and_then(Value::as_str).unwrap_or("image/png").to_owned()),
+        image_mime: image.map(|(_, mime)| mime.to_owned()),
         width: size.map(|s| s.0),
         height: size.map(|s| s.1),
         structured: structured.cloned(),
@@ -540,11 +655,20 @@ fn png_size(base64: &str) -> Option<(u32, u32)> {
     at(16).zip(at(20))
 }
 
+/// Whether a PNG in base64 goes on to its last chunk: one cut short begins
+/// as well as a whole one.
+fn png_ends(base64: &str) -> bool {
+    // Five groups of four: more than the chunk's twelve bytes.
+    let tail = base64.len().checked_sub(20).and_then(|from| base64.get(from..));
+    tail.and_then(|t| base64::engine::general_purpose::STANDARD.decode(t).ok()).is_some_and(|t| t.ends_with(b"\0\0\0\0IEND\xae\x42\x60\x82"))
+}
+
 /// A picture a command printed in base64, as an action's answer; one that
 /// is no whole PNG is why it was not taken.
 pub(crate) fn picture(ran: &Ran) -> ScreenActionAnswer {
     let base64: String = ran.stdout.chars().filter(|c| !c.is_ascii_whitespace()).collect();
     match png_size(&base64) {
+        Some(_) if ran.exit == 0 && !png_ends(&base64) => not_done("the screenshot could not be taken: its picture was cut short"),
         Some((width, height)) if ran.exit == 0 => ScreenActionAnswer { ok: true, image_base64: Some(base64), image_mime: Some("image/png".into()), width: Some(width), height: Some(height), ..ScreenActionAnswer::default() },
         _ => {
             let why = if ran.stderr.trim().is_empty() { "it printed no picture".to_owned() } else { Ran { stdout: String::new(), ..ran.clone() }.why() };
@@ -756,14 +880,24 @@ fn action(api: &Api, env: &Env, id: &str, os: Option<Os>, act: &Act) -> Result<S
         Os::Android if !act.looks() => Some(status(api, env, id, &deadline)?),
         _ => None,
     };
-    let driver = now.as_ref().map(|d| d.driver().to_owned());
+    // Not said where it is not known, for one that only looks.
+    let driver = now.as_ref().filter(|d| d.human() || d.agents()).map(|d| d.driver().to_owned());
     if now.as_ref().is_some_and(Desktop::human) && !act.looks() {
         return Ok(ScreenActionAnswer { controller: driver, human_in_control: Some(true), ..not_done(HUMAN) });
     }
-    let answer = match (os, now) {
-        (Os::Android, _) => adb::action(api, env, id, act, &deadline)?,
-        (_, Some(now)) if now.kind == "wayland" => return Err(Fail::unsupported("this template's Wayland desktop is watched and used through its viewer alone: it takes no actions")),
-        (_, Some(now)) if !now.running => return Err(Fail::new(1, codes::SCREEN_NOT_RUNNING, "the sandbox's desktop does not run: start it with `screen-start`")),
+    if let Some(now) = &now {
+        if os != Os::Android && now.kind == "wayland" {
+            return Err(Fail::unsupported("this template's Wayland desktop is watched and used through its viewer alone: it takes no actions"));
+        }
+        if !now.running {
+            return Err(Fail::new(1, codes::SCREEN_NOT_RUNNING, "the sandbox's desktop does not run: start it with `screen-start`"));
+        }
+        if !now.agents() && !act.looks() {
+            return Err(Fail::new(1, codes::SCREEN_FAILED, "instabox.sh does not say who controls the sandbox's desktop, a person or the agent, so nothing was done to it"));
+        }
+    }
+    let answer = match os {
+        Os::Android => adb::action(api, env, id, act, &deadline)?,
         _ => on_desktop(api, env, id, os, act, &deadline)?,
     };
     Ok(ScreenActionAnswer { controller: driver, ..answer })
@@ -778,26 +912,31 @@ fn on_desktop(api: &Api, env: &Env, id: &str, os: Os, act: &Act, deadline: &Dead
     if let Act::Tree { app, window } = act {
         return tree(api, env, id, app.as_deref(), window, deadline);
     }
+    // Why the last form it has was refused, for once no other is left.
+    let mut refused = None;
     for (tool, arguments) in calls(act, os) {
-        match mcp(api, env, id, "tools/call", tool_call(tool, arguments), deadline)? {
-            Mcp::Answer(result) if refused_arguments(&result) => {}
+        match mcp(api, env, id, "tools/call", tool_call(tool, arguments), Does::of(act), deadline)? {
+            Mcp::Answer(result) if refused_arguments(&result) => refused = Some(ScreenActionAnswer { ok: false, ..tool_answer(&result) }),
             Mcp::Answer(result) => {
                 let answer = tool_answer(&result);
                 return match act {
                     // A Mac's own way, where its server opens no address without an app.
-                    Act::OpenUrl(url) if os == Os::Macos && !answer.ok => Ok(ran_answer(&shell(api, env, id, &shell_line(&["open".to_owned(), url.clone()]), None, deadline)?)),
-                    Act::Screenshot if answer.ok && answer.image_base64.is_none() => Err(Fail::bad_answer("the sandbox's computer-use server took a screenshot and gave no picture")),
+                    Act::OpenUrl(url) if os == Os::Macos && !answer.ok => Ok(ran_answer(&shell(api, env, id, &shell_line(&["open".to_owned(), url.clone()]), None, Does::Acts, deadline)?)),
+                    Act::Screenshot if answer.ok && answer.image_base64.is_none() => Err(Fail::bad_answer("the sandbox's computer-use server took a screenshot and gave no picture pill shows (PNG, JPEG or WebP)")),
                     _ => Ok(answer),
                 };
             }
-            Mcp::Refused { code, message } if unknown_tool(code, &message) => {}
-            Mcp::Refused { message, .. } => return Ok(not_done(message)),
+            Mcp::NoTool => {}
+            Mcp::Refused(message) => return Ok(not_done(message)),
             Mcp::Missing if os == Os::Linux => return x11(api, env, id, act, deadline),
             Mcp::Missing => return Err(no_server()),
             // Asked again another way only where doing it twice does nothing.
             Mcp::Silent(_) if os == Os::Linux && act.looks() => return x11(api, env, id, act, deadline),
-            Mcp::Silent(why) => return Err(Fail::bad_answer(format!("the sandbox's computer-use server ended without answering, so the action may or may not have been done: {why}"))),
+            Mcp::Silent(why) => return Err(Does::of(act).lost(Fail::bad_answer(format!("the sandbox's computer-use server ended without answering: {why}")))),
         }
+    }
+    if let Some(refused) = refused {
+        return Ok(refused);
     }
     Err(Fail::unsupported(format!("the sandbox's computer-use server has no tool for that{}", tools_there(api, env, id, deadline))))
 }
@@ -808,7 +947,7 @@ fn no_server() -> Fail {
 
 /// The tools the server lists, for a refusal: nothing where it does not say.
 fn tools_there(api: &Api, env: &Env, id: &str, deadline: &Deadline) -> String {
-    let Ok(Mcp::Answer(listed)) = mcp(api, env, id, "tools/list", Value::Null, deadline) else { return String::new() };
+    let Ok(Mcp::Answer(listed)) = mcp(api, env, id, "tools/list", Value::Null, Does::Looks, deadline) else { return String::new() };
     let names: Vec<&str> = listed.get("tools").and_then(Value::as_array).into_iter().flatten().filter_map(|t| t.get("name").and_then(Value::as_str)).take(60).collect();
     if names.is_empty() {
         String::new()
@@ -823,11 +962,28 @@ fn unknown_tool(code: i64, message: &str) -> bool {
     code == -32601 || ((code == -32602 || code == 0) && said.contains("tool") && (said.contains("unknown") || said.contains("not found")))
 }
 
+/// Whether a tool's result says `code`: as its refusal's, or its own.
+fn says_code(result: &Value, code: &str) -> bool {
+    let said = result.get("structuredContent");
+    let codes = [said.and_then(|s| s.get("refusal")).and_then(|r| r.get("code")), said.and_then(|s| s.get("code"))];
+    codes.into_iter().flatten().any(|c| c.as_str() == Some(code))
+}
+
 /// Whether a tool did nothing because this version of it does not take an
 /// argument it was given.
 fn refused_arguments(result: &Value) -> bool {
-    let refusal = result.get("structuredContent").and_then(|s| s.get("refusal"));
-    refusal.and_then(|r| r.get("code")).and_then(Value::as_str) == Some("invalid_arguments")
+    says_code(result, "invalid_arguments")
+}
+
+/// Whether a result is how the server says it has no such tool: some
+/// versions of it answer the call with an error of its own words, not the
+/// protocol's.
+fn answers_no_tool(result: &Value) -> bool {
+    if says_code(result, "unknown_tool") {
+        return true;
+    }
+    let text = result.get("content").and_then(Value::as_array).and_then(|c| c.iter().find_map(|c| c.get("text")?.as_str())).unwrap_or_default();
+    result.get("isError").and_then(Value::as_bool) == Some(true) && text.trim_start().get(..13).is_some_and(|t| t.eq_ignore_ascii_case("unknown tool:"))
 }
 
 /// An action as the server's tools take it: the name and arguments it has
@@ -899,10 +1055,11 @@ fn calls(act: &Act, os: Os) -> Vec<(&str, Value)> {
 /// `accessibility_tree`: the window named (`pid`, `window_id`), else the
 /// front one, of `app` where that is named.
 fn tree(api: &Api, env: &Env, id: &str, app: Option<&str>, window: &Map<String, Value>, deadline: &Deadline) -> Result<ScreenActionAnswer, Fail> {
-    let ask = |tool: &str, arguments: Value| match mcp(api, env, id, "tools/call", tool_call(tool, arguments), deadline)? {
+    let ask = |tool: &str, arguments: Value| match mcp(api, env, id, "tools/call", tool_call(tool, arguments), Does::Looks, deadline)? {
+        Mcp::Answer(result) if refused_arguments(&result) => Ok(ScreenActionAnswer { ok: false, ..tool_answer(&result) }),
         Mcp::Answer(result) => Ok(tool_answer(&result)),
-        Mcp::Refused { code, message } if unknown_tool(code, &message) => Err(Fail::unsupported("the sandbox's computer-use server reads no accessibility trees")),
-        Mcp::Refused { message, .. } => Ok(not_done(message)),
+        Mcp::NoTool => Err(Fail::unsupported("the sandbox's computer-use server reads no accessibility trees")),
+        Mcp::Refused(message) => Ok(not_done(message)),
         Mcp::Missing => Err(no_server()),
         Mcp::Silent(why) => Err(Fail::bad_answer(format!("the sandbox's computer-use server ended without answering: {why}"))),
     };
@@ -941,7 +1098,7 @@ fn x11(api: &Api, env: &Env, id: &str, act: &Act, deadline: &Deadline) -> Result
     let Some((line, stdin)) = x11_line(act) else {
         return Err(no_server());
     };
-    let ran = shell(api, env, id, &on_display(&line), stdin, deadline)?;
+    let ran = shell(api, env, id, &on_display(&line), stdin, Does::of(act), deadline)?;
     if ran.exit == 127 {
         return Err(Fail::unsupported(format!("the sandbox has no computer-use server, nor what does it without one: {}", ran.why())));
     }
@@ -960,7 +1117,7 @@ fn x11_line(act: &Act) -> Option<(String, Option<&str>)> {
         Act::Screenshot => {
             let file = format!("{}.png", scratch_file("screen"));
             format!(
-                "if command -v scrot >/dev/null; then scrot -o {file}; elif command -v import >/dev/null; then import -window root png:{file}; \
+                "umask 077; if command -v scrot >/dev/null; then scrot -o {file}; elif command -v import >/dev/null; then import -window root png:{file}; \
 else echo 'no screenshot tool in the sandbox (scrot, or import of ImageMagick)' >&2; exit 127; fi && base64 < {file}; x=$?; rm -f {file}; exit $x"
             )
         }
@@ -1118,10 +1275,62 @@ mod tests {
         let good = "Welcome\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n{\"id\":2,\"method\":\"ping\"}\r\n{\"id\":2,\"result\":{\"a\":1}}\r\n";
         assert_eq!(mcp_answer(&ran(good, 0)), Mcp::Answer(json!({ "a": 1 })));
         assert_eq!(mcp_answer(&ran(good, 1)), Mcp::Answer(json!({ "a": 1 })), "answered, however it left");
-        assert_eq!(mcp_answer(&ran("{\"id\":2,\"error\":{\"code\":-32602,\"message\":\"unknown tool\"}}", 0)), Mcp::Refused { code: -32602, message: "unknown tool".into() });
+        assert_eq!(mcp_answer(&ran("{\"id\":2,\"error\":{\"code\":-32602,\"message\":\"unknown tool\"}}", 0)), Mcp::NoTool);
+        assert_eq!(mcp_answer(&ran("{\"id\":2,\"error\":{\"code\":-32602,\"message\":\"missing field x\"}}", 0)), Mcp::Refused("missing field x".into()));
         assert_eq!((mcp_answer(&ran("", 127)), mcp_answer(&ran("{\"id\":1,\"result\":{}}", 0))), (Mcp::Missing, Mcp::Silent("warn".into())));
         assert!(unknown_tool(-32602, "unknown tool") && unknown_tool(-32601, "x") && unknown_tool(0, "Tool not found: x"));
         assert!(!unknown_tool(-32602, "missing field x") && !unknown_tool(-32000, "busy: unknown tool"));
+    }
+
+    /// The ways cua-driver says it has no such tool or takes no such
+    /// argument, each apart from a tool that failed.
+    #[test]
+    fn a_tool_or_an_argument_it_does_not_have_is_told_from_a_failure() {
+        let said = |text: &str, error: bool| json!({ "isError": error, "content": [{ "type": "text", "text": text }] });
+        let answer = |result: &Value| mcp_answer(&Ran { stdout: json!({ "id": 2, "result": result }).to_string(), ..Ran::default() });
+        for none in [said("Unknown tool: hover", true), json!({ "isError": true, "structuredContent": { "code": "unknown_tool" } }), json!({ "structuredContent": { "refusal": { "code": "unknown_tool" } } })] {
+            assert_eq!(answer(&none), Mcp::NoTool, "{none}");
+        }
+        for some in [said("Unknown tool: hover", false), said("no window", true), said("the page says Unknown tool: x", true), said("Unknown \u{e9}\u{e9}\u{e9}", true)] {
+            assert_eq!(answer(&some), Mcp::Answer(some.clone()), "{some}");
+        }
+        assert!(refused_arguments(&json!({ "structuredContent": { "code": "invalid_arguments" } })) && refused_arguments(&json!({ "structuredContent": { "refusal": { "code": "invalid_arguments" } } })));
+        assert!(!refused_arguments(&json!({ "structuredContent": { "code": "stale" } })) && !refused_arguments(&said("invalid_arguments", true)));
+    }
+
+    #[test]
+    fn only_a_picture_is_passed_on_as_one() {
+        let of = |images: Value| tool_answer(&json!({ "content": images }));
+        let image = |mime: &str| json!({ "type": "image", "mimeType": mime, "data": "AAAA" });
+        for (mime, kept) in [("image/png", "image/png"), ("IMAGE/JPEG", "image/jpeg"), ("image/webp", "image/webp")] {
+            assert_eq!(of(json!([image(mime)])).image_mime.as_deref(), Some(kept), "{mime}");
+        }
+        for not in ["image/svg+xml", "text/html", "image/png; x=<script>", ""] {
+            let answer = of(json!([image(not)]));
+            assert_eq!((answer.image_base64, answer.image_mime), (None, None), "{not}");
+        }
+        assert_eq!(of(json!([image("image/svg+xml"), image("image/png")])).image_mime.as_deref(), Some("image/png"), "the first that is one");
+        assert_eq!(of(json!([{ "type": "image", "data": "AAAA" }])).image_base64, None, "a kind not said, and no PNG");
+    }
+
+    #[test]
+    fn what_a_command_said_is_cut_with_no_part_of_a_key_left() {
+        let ran = Ran { stderr: format!("https://a?_token=abcdef{}", "x".repeat(495)), exit: 1, ..Ran::default() };
+        assert!(!ran.why().contains("abcdef"), "{}", ran.why());
+    }
+
+    /// Nothing is sent once the time is up: an action that never left is a
+    /// plain `timeout`, not one that may have been done.
+    #[test]
+    fn an_action_out_of_time_is_never_sent() {
+        let mock = pill_sandbox_sdk::testing::MockApi::start(|_| pill_sandbox_sdk::testing::Reply::json(200, json!({ "exitCode": 0 })));
+        let api = client(&mock.url, "ibk_test_0123456789abcdef").unwrap();
+        let env = Env::from_process();
+        for left in [Duration::ZERO, Duration::from_millis(150)] {
+            let fail = shell(&api, &env, "m_1", "xdotool click 1", None, Does::Acts, &Deadline::within(left, "screen-action")).unwrap_err();
+            assert_eq!(fail.code, "timeout", "{}", fail.message);
+        }
+        assert!(mock.seen().is_empty(), "{:?}", mock.seen());
     }
 
     #[test]
@@ -1134,10 +1343,22 @@ mod tests {
 
     #[test]
     fn a_desktop_reads_as_it_stands() {
-        let vm = Desktop::read(&json!({ "installed": true, "running": true, "kind": "vm", "os": "windows", "controller": "human", "yours": true, "agentPausable": false }));
+        let read = |v: Value| Desktop::read(&v, str::to_owned);
+        let vm = read(json!({ "installed": true, "running": true, "kind": "vm", "os": "windows", "controller": "human", "yours": true, "agentPausable": false }));
         assert!(!vm.human() && vm.shared() && vm.driver() == "agent" && vm.os == Some(Os::Windows), "every viewer's is no takeover");
-        let taken = Desktop::read(&json!({ "installed": true, "running": true, "controller": "human", "agentPausable": true }));
-        assert!(taken.human() && taken.kind == "x11" && taken.agent_pausable);
+        let taken = read(json!({ "installed": true, "running": true, "controller": "human", "agentPausable": true }));
+        assert!(taken.human() && !taken.agents() && taken.kind == "x11" && taken.agent_pausable);
+        for unsaid in [json!({ "running": true }), json!({ "running": true, "controller": "" }), json!({ "running": true, "controller": "robot" })] {
+            let now = read(unsaid.clone());
+            assert!(!now.agents() && !now.human(), "{unsaid}: neither's, so no agent's");
+        }
+        // The key is taken out before its end is cut off, never after.
+        let key = "ibk_0123456789abcdef";
+        let log = format!("{key}{}", "x".repeat(395));
+        let cut = Desktop::read(&json!({ "log": log, "controlError": log }), |s| s.replace(key, "[redacted]"));
+        for said in [Some(cut.why), cut.control_error] {
+            assert!(said.as_ref().is_some_and(|s| s.ends_with(&"x".repeat(395)) && !s.contains("cdef")), "{said:?}");
+        }
         assert_eq!(geometry("motd 1 2 3\n1280 800\n"), Some((1280, 800)));
         assert_eq!((geometry("0 800"), geometry("hello"), geometry("")), (None, None, None));
     }
