@@ -664,12 +664,18 @@ struct Watch {
     outward: Option<OutwardActionId>,
     profile: Option<IntegrationProfileRow>,
     /// What it is asked after under, `profile` and `node` with it: as the
-    /// latest call that reached it was ([`SpendWatchRegistry::watch`]), or,
+    /// latest call that reached it was (but one that would borrow it from a
+    /// payer owed an end: [`SpendWatchRegistry::watch`]), or,
     /// found again from its ask ([`from_ask`]), as the ask's profile, else the
     /// connection there is now. Once that is gone, asking after it is refused
     /// until a later call reaches it.
     planned: Planned,
     node: NodeId,
+    /// `profile`, `planned` and `node` are not its payer's own
+    /// ([`Payer::asks_as`]): what Link prints there of the card, the merchant
+    /// and the page is none for its payment, which is told where it stands
+    /// alone, and never made, until its payer's own call reaches it again.
+    borrowed: bool,
     deadline: Instant,
     /// Counts each follow started, so an older task stops.
     epoch: u64,
@@ -724,6 +730,12 @@ impl Payer {
     fn told(thread: &ThreadId) -> Self {
         Payer { thread: thread.clone(), own: false, profile: None }
     }
+
+    /// Whether `thread` asking with `profile` is this one, with the account it
+    /// paid with.
+    fn asks_as(&self, thread: &ThreadId, profile: Option<&IntegrationProfileRow>) -> bool {
+        self.own && self.thread == *thread && self.profile.as_ref().map(|p| &p.id) == profile.map(|p| &p.id)
+    }
 }
 
 impl Watch {
@@ -733,9 +745,9 @@ impl Watch {
     }
 
     /// The account and card its payment names, when it is written whole: never
-    /// `profile`, which may be another thread's.
+    /// `profile`, which may be another thread's, nor while that is borrowed.
     fn paid(&self) -> Option<Paid<'_>> {
-        self.payer.own.then_some(Paid { profile: self.payer.profile.as_ref(), card: self.card_label.as_deref() })
+        (self.payer.own && !self.borrowed).then_some(Paid { profile: self.payer.profile.as_ref(), card: self.card_label.as_deref() })
     }
 }
 
@@ -787,6 +799,9 @@ impl SpendWatchRegistry {
             kept.ask = watch.ask.or(kept.ask.take());
             kept.outward = watch.outward.or(kept.outward.take());
             let same = kept.payer.thread == watch.payer.thread;
+            // An end owed to its payment is asked after as its payer still: with
+            // another's account it could not be written whole, or made.
+            let keeps = kept.outward_owed && !kept.borrowed && watch.borrowed && watch.payer.asks_as(&kept.payer.thread, kept.payer.profile.as_ref());
             kept.card_label = watch.card_label.or(kept.card_label.take().filter(|_| same));
             kept.merchant = watch.merchant.or(kept.merchant.take().filter(|_| same));
             kept.said = watch.said.or(kept.said.take());
@@ -804,7 +819,9 @@ impl SpendWatchRegistry {
             kept.payer = watch.payer;
             // Asked after as the call that just reached it was: the connection
             // or profile it was first made under may be gone since.
-            (kept.profile, kept.planned, kept.node) = (watch.profile, watch.planned, watch.node);
+            if !keeps {
+                (kept.profile, kept.planned, kept.node, kept.borrowed) = (watch.profile, watch.planned, watch.node, watch.borrowed);
+            }
             return Some((kept.epoch, false));
         }
         if watches.len() >= SPEND_WATCH_MOST {
@@ -1148,11 +1165,16 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
         outward_untaken = put.took == Took::Failed && ends_payment(&request, confirmed);
         // One that may never write it takes it from nobody, nor does one whose
         // word was not taken and is no end, while an end is owed as another's.
-        let displaces = match put.took {
-            Took::Kept => true,
-            Took::Never => false,
-            Took::Failed => outward_untaken || kept.as_ref().is_none_or(|w| !w.outward_owed),
+        // Not taken is no word that it may: the record can fail before it weighs
+        // that, so it is asked.
+        let displaces = match (put.took, &kept) {
+            (Took::Kept, _) | (Took::Failed, None) => true,
+            (Took::Never, _) => false,
+            (Took::Failed, Some(w)) => (outward_untaken || !w.outward_owed) && (writer.thread == w.payer.thread || may_pay(way, &writer, w.outward_owed, put.action.as_ref().map(|(id, _)| id), &request.id).await),
         };
+        // Nor is anything owed as one that takes it from nobody: what is owed
+        // already is so still.
+        outward_untaken &= displaces;
         if displaces || kept.is_none() {
             payer = writer;
         }
@@ -1191,6 +1213,7 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
         let (card_label, merchant) = if payer.own && payer.thread == *thread { (payment_method, merchant) } else { known(&payer.thread) };
         let watch = Watch {
             thread: asker.clone(),
+            borrowed: !payer.asks_as(thread, profile),
             payer,
             ask: about,
             outward: outward.as_ref().map(|(id, _)| id.clone()),
@@ -1239,6 +1262,25 @@ async fn name_outward(way: &WayIn, thread: &ThreadId, outward: &OutwardActionId,
     if sees.await.unwrap_or(false) {
         extra.insert("pill_outward_id".into(), json!(outward));
     }
+}
+
+/// Whether `writer`, whose write to the payment of `request` was not taken, may
+/// write it at all, in place of another: `outward`, the one it wrote to, or the
+/// one there is. With none there, it may make its own, but not while one is
+/// `owed` as the other's. What cannot be read is no yes.
+async fn may_pay(way: &WayIn, writer: &Payer, owed: bool, outward: Option<&OutwardActionId>, request: &str) -> bool {
+    let (writer, outward, id) = (writer.clone(), outward.cloned(), request.to_owned());
+    let may = way.record.read(move |store| {
+        let there = match &outward {
+            Some(outward) => store.find::<OutwardAction>(outward.as_str())?,
+            None => payment_of(store, &id)?,
+        };
+        match there {
+            Some(action) => Ok(store.outward_may_touch(&Actor::Thread { thread: writer.thread.clone() }, &action)? || recorded_by(store, &action.id, &writer.thread, &id)?),
+            None => Ok(outward.is_none() && writer.own && !owed),
+        }
+    });
+    may.await.unwrap_or(false)
 }
 
 /// Whether the payment kept of `request` is one that `thread` did not record.
@@ -2012,6 +2054,9 @@ async fn check_once(way: &WayIn, id: &str, watch: &Watch, by: By) -> Result<Chec
     // Link was asked is what this is held against, or it would pass for said.
     let now = now.filter(|now| now.ask == watch.ask);
     let owed_before = watch.owed;
+    // Asked as another than its payment is written as by now: what is said
+    // there of the card and the merchant is none for that one.
+    let mut borrowed = now.as_ref().is_some_and(|now| watch.borrowed || !now.payer.asks_as(&watch.payer.thread, watch.payer.profile.as_ref()));
     let watch = now.as_ref().unwrap_or(watch);
     // An end came to be owed while Link was asked, the first or one more: this
     // word may be older.
@@ -2022,7 +2067,7 @@ async fn check_once(way: &WayIn, id: &str, watch: &Watch, by: By) -> Result<Chec
     if request.went_through() && (watch.owed > 0 || kept_ended(way, id, watch.ask.as_ref()).await) {
         request = match look(way, watch.profile.as_ref(), &watch.planned, &watch.node, id).await {
             Ok(seen) => {
-                overtaken = false;
+                (overtaken, borrowed) = (false, false);
                 seen
             }
             Err(why) => {
@@ -2039,10 +2084,11 @@ async fn check_once(way: &WayIn, id: &str, watch: &Watch, by: By) -> Result<Chec
             }
         };
     }
+    let watch = &Watch { borrowed: borrowed || watch.borrowed, ..watch.clone() };
     registry().lapses(id, watch.ask.as_ref(), request.expires_at);
     let last = spend_settles(&request.status);
     let through = request.went_through();
-    let merchant = request.merchant_name.clone().or_else(|| watch.merchant.clone());
+    let merchant = request.merchant_name.clone().filter(|_| !watch.borrowed).or_else(|| watch.merchant.clone());
     // What the record did not take is no end: it is asked after again.
     let owe = |payment: bool| {
         if let Some(epoch) = registry().owe(id, watch, payment) {
@@ -2627,7 +2673,7 @@ async fn recovered(way: &WayIn, ask: Option<&AskId>, said: Option<&str>) -> Resu
     let node = found.node.ok_or_else(|| Rejected::invalid("no machine keeps the Link account that request was made with"))?;
     let merchant = Some(found.merchant).filter(|m| !m.trim().is_empty());
     let payer = Payer::own(&thread, found.profile.as_ref());
-    let watch = Watch { thread, payer, ask: Some(found.ask), outward: None, profile: found.profile, planned: found.planned, node, deadline: Instant::now() + SPEND_POLL_EVERY, epoch: 0, card_label: found.card_label, merchant, said: None, sent: None, owed: 0, outward_owed: false, outward_refused: false, expires_at: None };
+    let watch = Watch { thread, payer, ask: Some(found.ask), outward: None, profile: found.profile, planned: found.planned, node, borrowed: false, deadline: Instant::now() + SPEND_POLL_EVERY, epoch: 0, card_label: found.card_label, merchant, said: None, sent: None, owed: 0, outward_owed: false, outward_refused: false, expires_at: None };
     Ok((found.id, watch, found.member))
 }
 
@@ -3004,6 +3050,7 @@ mod tests {
             planned: Planned::Unconnected,
             node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
             deadline: Instant::now() + Duration::from_secs(60),
+            borrowed: false,
             epoch: 0,
             card_label: None,
             merchant: None,
@@ -3065,6 +3112,7 @@ mod tests {
             planned: Planned::Unconnected,
             node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
             deadline: Instant::now() + Duration::from_secs(secs),
+            borrowed: false,
             epoch: 0,
             card_label: None,
             merchant: None,
@@ -3115,6 +3163,7 @@ mod tests {
             planned: Planned::Unconnected,
             node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
             deadline,
+            borrowed: false,
             epoch: 0,
             card_label: None,
             merchant: None,
@@ -3247,6 +3296,7 @@ mod tests {
             planned: Planned::Unconnected,
             node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
             deadline: Instant::now() + Duration::from_secs(secs),
+            borrowed: false,
             epoch: 0,
             card_label: None,
             merchant: None,
@@ -3330,10 +3380,12 @@ mod tests {
             .unwrap()
         };
         // A call with account `n`, the payment `payer`'s: who it is written as
-        // from then on, and the account it names, if it is written whole.
+        // from then on, and the account it names, if it is written whole: one
+        // asked after with another account is not.
         let call = |n: u8, payer: Payer| {
             let watch = Watch {
                 thread: mine.clone(),
+                borrowed: !payer.asks_as(&payer.thread, Some(&account(n))),
                 payer,
                 ask: Some("ask_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap()),
                 outward: None,
@@ -3362,7 +3414,8 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(call(1, Payer::own(&mine, Some(&account(1)))), (mine.clone(), named(1)));
             assert_eq!(call(2, Payer::told(&mine)), (mine.clone(), None), "another's word of it");
-            assert_eq!(call(2, Payer::own(&mine, Some(&account(1)))), (mine.clone(), named(1)), "never the account it is asked after with");
+            assert_eq!(call(2, Payer::own(&mine, Some(&account(1)))), (mine.clone(), None), "never the account it is asked after with");
+            assert_eq!(call(1, Payer::own(&mine, Some(&account(1)))), (mine.clone(), named(1)), "asked after as its own again");
             assert_eq!(call(2, Payer::own(&other, Some(&account(2)))), (other.clone(), named(2)), "the other's own");
             reg.owe("lsrq_1", &reg.get("lsrq_1").unwrap(), true);
             assert_eq!(reg.get("lsrq_1").unwrap().payer.thread, other, "owed to that one");
@@ -3388,6 +3441,71 @@ mod tests {
             assert_eq!(names(Payer::own(&other, None), ask, Some("Shop B")).as_deref(), Some("Shop B"));
             assert_eq!(names(Payer::own(&mine, None), 3 - ask, None), None);
         }
+    }
+
+    /// A payment is written whole only while Link is asked as the thread that
+    /// paid, with the account it paid with: else it is told where it stands
+    /// alone. One owed its end is asked after as its own thread all along,
+    /// whoever's word that the request waits comes in between.
+    #[test]
+    fn a_payment_is_written_whole_only_while_it_is_asked_after_as_its_own() {
+        let reg = SpendWatchRegistry::default();
+        let (mine, other): (ThreadId, ThreadId) = ("thr_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(), "thr_01ARZ3NDEKTSV4RRFFQ69G5FA2".parse().unwrap());
+        let account = |n: u8| -> IntegrationProfileRow {
+            serde_json::from_value(json!({
+                "id": format!("ipf_01ARZ3NDEKTSV4RRFFQ69G5FA{n}"), "integration_id": INTEGRATION, "name": format!("Account {n}"), "slug": format!("account-{n}"), "capability_tier": "standard", "created_at": 1, "updated_at": 1, "created_rev": 1, "rev": 1,
+            }))
+            .unwrap()
+        };
+        let (one, two) = (account(1), account(2));
+        let payer = Payer::own(&mine, Some(&one));
+        assert!(payer.asks_as(&mine, Some(&one)));
+        assert!(!payer.asks_as(&other, Some(&one)) && !payer.asks_as(&mine, Some(&two)) && !payer.asks_as(&mine, None), "another thread, or another account");
+        assert!(!Payer::told(&mine).asks_as(&mine, None) && Payer::own(&mine, None).asks_as(&mine, None));
+
+        // `by` calls with `with`, the payment staying the first thread's: the
+        // account it is asked after with then, and the one it is written with.
+        let called = |by: &ThreadId, with: &IntegrationProfileRow| {
+            let watch = Watch {
+                thread: mine.clone(),
+                payer: payer.clone(),
+                ask: None,
+                outward: None,
+                profile: Some(with.clone()),
+                planned: Planned::Profile(with.id.clone()),
+                node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
+                borrowed: !payer.asks_as(by, Some(with)),
+                deadline: Instant::now() + Duration::from_secs(60),
+                epoch: 0,
+                card_label: None,
+                merchant: None,
+                said: None,
+                sent: None,
+                owed: 0,
+                outward_owed: false,
+                outward_refused: false,
+                expires_at: None,
+            };
+            reg.watch("lsrq_1", watch).unwrap();
+            let kept = reg.get("lsrq_1").unwrap();
+            let asked = kept.profile.as_ref().map(|p| p.id.clone());
+            assert_eq!(asked.clone().map(Planned::Profile), Some(kept.planned.clone()), "the account and what is planned for it move together");
+            (asked.unwrap(), kept.paid().map(|paid| paid.profile.unwrap().id.clone()))
+        };
+        let own = (one.id.clone(), Some(one.id.clone()));
+        assert_eq!(called(&mine, &one), own);
+        assert_eq!(called(&other, &two), (two.id.clone(), None), "another thread's account");
+        assert_eq!(called(&mine, &one), own, "its own again");
+        assert_eq!(called(&other, &one), (one.id.clone(), None), "another thread, with the same account");
+        assert_eq!(called(&mine, &two), (two.id.clone(), None), "its own other account");
+        assert_eq!(called(&mine, &one), own);
+        reg.owe("lsrq_1", &reg.get("lsrq_1").unwrap(), true);
+        assert_eq!(called(&other, &two), own, "owed its end");
+        reg.took("lsrq_1", &mine, Took::Kept, true);
+        assert_eq!(called(&other, &two), (two.id.clone(), None), "owed no more");
+        // Owed while another's account is asked with already: moved on still.
+        reg.owe("lsrq_1", &reg.get("lsrq_1").unwrap(), true);
+        assert_eq!(called(&mine, &one), own);
     }
 
     /// A run is Link's word on the request its call named alone, printed whole
@@ -3596,6 +3714,7 @@ mod tests {
             planned: Planned::Unconnected,
             node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
             deadline: deadline(Some(1_000), 10_000_000),
+            borrowed: false,
             epoch: 0,
             card_label: None,
             merchant: None,
@@ -3661,6 +3780,7 @@ mod tests {
             planned: Planned::Unconnected,
             node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
             deadline: Instant::now() + SPEND_POLL_EVERY + Duration::from_secs(3),
+            borrowed: false,
             epoch: 0,
             card_label: None,
             merchant: None,
