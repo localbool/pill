@@ -174,6 +174,9 @@ async function before(app, tag, phone) {
     }
     if (wantsAny(["sheet-dia-standard", "sheet-dia-readonly"], tag)) {
       if (await press(app, ".um-int-sheet .um-int-chips", /^Dia/)) {
+        // Scrolled as Read-only's press will scroll it, so the two pictures stand side by side with the control at one height.
+        await app.until(`/debug mode/.test(${SHEET}?.innerText ?? '')`, 15_000).catch(() => {});
+        await app.run(`([...${SHEET}.querySelectorAll('.u-seg button, .u-seg [role="radio"], .u-seg label')].find((b) => /^Read-only/.test(b.textContent.trim()))?.scrollIntoView({ block: 'center' }), true)`);
         await shot(app, "sheet-dia-standard", `${chipChecked("dia")} && /debug mode/.test(${SHEET}?.innerText ?? '')`, tag);
         if (await press(app, ".um-int-sheet", /^Read-only/)) await shot(app, "sheet-dia-readonly", `${chipChecked("dia")} && !/debug mode/.test(${SHEET}?.innerText ?? '')`, tag);
         else missed.push(`sheet-dia-readonly-${tag}: no Read-only`);
