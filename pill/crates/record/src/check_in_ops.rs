@@ -27,6 +27,7 @@ use crate::check_in::{claimed_at, cut, fitted, flat, hold_seen, lane_entries, la
 use crate::ctx::{self, invalid, not_allowed, Ctx, Stop, R};
 use crate::hub::{self, Mark, WorkerStart};
 use crate::may;
+use crate::reduce::sight::Viewer;
 
 /// A micro check-in's digest's first line, whole: standing, never news to
 /// tell on ([`is_micro_digest`]).
@@ -1199,6 +1200,32 @@ pub(crate) fn waits_on_purpose(item: &Item) -> bool {
     item.stuck.is_some() || item.open_waits().next().is_some()
 }
 
+/// Whether an open ask for the member (not `for_hive`), whoever raised it,
+/// is about `item` and holds it: a blocking one, or any on a gated item.
+/// Only one that `sees` takes in counts. Read here alone for the idle sweep
+/// and for what the digest says the sweep will do, so they agree.
+pub(crate) fn member_ask_holds(ctx: &Ctx, item: &Item, mut sees: impl FnMut(&Ask) -> R<bool>) -> R<bool> {
+    let gated = !item.gate.is_empty();
+    for ask in ctx.list::<Ask>(crate::schema::OPEN_ASKS_OF_ITEM, &[Sql::Text(item.id.to_string())])? {
+        if ask.for_hive.is_none() && (ask.blocking || gated) && sees(&ask)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// [`member_ask_holds`] as `project`'s own work sees asks: one across a
+/// sealed wall never keeps a claim, nor tells of itself by keeping it.
+fn waits_on_member(ctx: &Ctx, project: &ProjectId, item: &Item) -> R<bool> {
+    let mut work: Option<Viewer> = None;
+    member_ask_holds(ctx, item, |ask| {
+        if work.is_none() {
+            work = Some(Viewer::work(ctx, Some(project))?);
+        }
+        work.as_ref().expect("made above").sees_ask(ctx, ask)
+    })
+}
+
 /// How long idle a claim is stalled, for `reclaim_after_check_ins`: the
 /// nudge's time, or its default when nudges are off.
 pub(crate) fn stalled_after(policy: &CheckInPolicy) -> Millis {
@@ -1229,9 +1256,10 @@ fn nudge_line(item: &Item, idle_ms: Millis) -> String {
 /// once. A claim whose thread is at work ([`thread_active_work`]: it runs
 /// or waits for room, holds background work, has a job queued or running,
 /// a helper at work or helpers it waits on, or waits on a peer's answer)
-/// or waits on an ask is never idle. Each claim is swept in its own
-/// savepoint: one that cannot be swept is left as it was and never stops
-/// the tick.
+/// or waits on an ask is never idle, and one whose item the member's answer
+/// holds ([`waits_on_member`]), whoever asked, is left alone. Each claim is
+/// swept in its own savepoint: one that cannot be swept is left as it was
+/// and never stops the tick.
 pub(crate) fn sweep_idle_claims(ctx: &mut Ctx) -> R<()> {
     if ctx.get::<Workspace>(WORKSPACE_KEY)?.is_some_and(|w| w.hub_state != HubState::Running) {
         return Ok(());
@@ -1288,7 +1316,7 @@ fn sweep_one(ctx: &mut Ctx, project: &Project, mut item: Item) -> R<()> {
     if !claim_governed_by_project(ctx, &project.id, &item, &thread)? {
         return Ok(());
     }
-    if !idle(ctx, &thread)? {
+    if !idle(ctx, &thread)? || waits_on_member(ctx, &project.id, &item)? {
         return Ok(());
     }
     let policy = &project.check_in_policy;
@@ -1382,7 +1410,7 @@ pub(crate) fn claim_governed_by_project(ctx: &Ctx, project: &ProjectId, item: &I
     if crate::reduce::assistant::held_from_work(ctx.conn, thread)? {
         return Ok(false);
     }
-    let viewer = crate::reduce::sight::Viewer::thread(ctx, thread)?;
+    let viewer = Viewer::thread(ctx, thread)?;
     if viewer.mine.own.project.as_ref().is_some_and(|p| p != project) {
         return Ok(false);
     }
@@ -1408,7 +1436,7 @@ pub(crate) fn claim_activity(ctx: &mut Ctx, thread: &str) -> R<()> {
     if crate::reduce::assistant::held_from_work(ctx.conn, &row)? {
         return Ok(());
     }
-    let viewer = crate::reduce::sight::Viewer::thread(ctx, &row)?;
+    let viewer = Viewer::thread(ctx, &row)?;
     for mut item in items {
         let now = ctx.now;
         if item.claim.as_ref().is_none_or(|c| c.nudged_at.is_some() || (c.active_at == Some(now) && c.idle_check_ins == 0)) {
@@ -1427,7 +1455,8 @@ pub(crate) fn claim_activity(ctx: &mut Ctx, thread: &str) -> R<()> {
 
 /// A periodic check-in of `project` opened: each claim stalled now (idle
 /// at least [`stalled_after`]) counts one more check-in through which it
-/// stayed so.
+/// stayed so. Never one the sweep leaves alone: it would be taken back by
+/// its count as soon as its wait is over.
 pub(crate) fn count_stalled(ctx: &mut Ctx, project: &ProjectId) -> R<()> {
     let row: Project = ctx.need(project.as_str())?;
     for mut item in stalled_to_count(ctx, &row)? {
@@ -1456,7 +1485,7 @@ pub(crate) fn stalled_to_count(ctx: &Ctx, row: &Project) -> R<Vec<Item>> {
         if !claim_governed_by_project(ctx, &row.id, &item, &thread)? {
             continue;
         }
-        if !idle(ctx, &thread)? || idle_for(ctx, &claim, &thread)? < after {
+        if !idle(ctx, &thread)? || idle_for(ctx, &claim, &thread)? < after || waits_on_member(ctx, &row.id, &item)? {
             continue;
         }
         counted.push(item);

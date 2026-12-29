@@ -11,6 +11,7 @@
 //! and names no role, channel or project of its own: every name in it is
 //! the project's.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use pill_proto::command::{CheckInEfficiencyMarkInput, CheckInScored, ProjectSetCheckInLedger};
@@ -315,10 +316,11 @@ pub struct StalledClaim {
     pub interrupted_reason: Option<String>,
     /// The hub's idle sweep may take it back (`check_in_ops::idle`, and it
     /// waits on nothing the sweep goes by): a claim Hive holds, one whose
-    /// item is stuck or waits on something open, or whose own thread is
-    /// blocked or has an open ask for the member is never said due for a
-    /// reclaim. One that is `waiting` only for another thread's ask about
-    /// its item still may be. Not on the wire.
+    /// item is stuck, waits on something open or is held by an open ask for
+    /// the member the digest sees, whoever raised it
+    /// (`check_in_ops::member_ask_holds`), or whose own thread is blocked or
+    /// has an open ask for the member is never said due for a reclaim. Not
+    /// on the wire.
     #[serde(skip)]
     pub(crate) sweep_eligible: bool,
 }
@@ -1461,39 +1463,45 @@ impl<'a> AskSight<'a> {
 
 // -------------------------------------------------------- stalled claims
 
-/// The first open ask blocking `thread` that the digest sees whole
-/// ([`AskSight::sees`]: the asker, each merged draft's thread, every item
-/// it names and the caller's own sight). One it does not see (across a
-/// sealed wall, say) is never named, nor hinted at: none, as with no ask.
-fn seen_blocking_ask(ctx: &Ctx, thread: &ThreadId, seen: &mut AskSight<'_>) -> R<Option<AskId>> {
-    for ask in hub::open_blocking_asks(ctx, thread)? {
-        if seen.sees(ctx, &ask)? {
-            return Ok(Some(ask.id));
+/// A thread's open asks, by id, as [`hub::open_blocking_asks`] orders them.
+fn open_asks_of(ctx: &Ctx, thread: &ThreadId) -> R<Vec<Ask>> {
+    let mut asks = ctx.list::<Ask>("thread = ? AND state = 'open'", &[Sql::Text(thread.to_string())])?;
+    asks.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(asks)
+}
+
+/// The first of a thread's open `asks` that blocks it and that the digest
+/// sees whole ([`AskSight::sees`]: the asker, each merged draft's thread,
+/// every item it names and the caller's own sight). One it does not see
+/// (across a sealed wall, say) is never named, nor hinted at: none, as with
+/// no ask.
+fn seen_blocking_ask(ctx: &Ctx, asks: &[Ask], seen: &mut AskSight<'_>) -> R<Option<AskId>> {
+    for ask in asks.iter().filter(|ask| ask.blocking) {
+        if seen.sees(ctx, ask)? {
+            return Ok(Some(ask.id.clone()));
         }
     }
     Ok(None)
 }
 
 /// Whether a governed claim waits on purpose ([`StalledClaim::waiting`]):
-/// its item is not stuck, and waits on something still open, or an open ask
-/// for the member (not `for_hive`) that the digest sees whole
-/// ([`AskSight::sees`]) was raised by its `thread`, or is about the item and
-/// blocks it (or any, on a gated item). One the digest does not see is as
-/// if it were not there.
-fn claim_waiting(ctx: &Ctx, item: &Item, thread: &ThreadId, seen: &mut AskSight<'_>) -> R<bool> {
-    if item.stuck.is_some() {
+/// its item is not stuck, its thread not archived, and it waits on something
+/// still open, or on an open ask for the member (not `for_hive`) that the
+/// digest sees whole ([`AskSight::sees`]): one of its thread's own (`asks`),
+/// or one that holds its item (`held`, `check_in_ops::member_ask_holds`).
+/// One the digest does not see is as if it were not there.
+///
+/// A wait open past its `stuck_after` still counts, on purpose, as in
+/// `hub::claim_waits_healthily`, which says why.
+fn claim_waiting(ctx: &Ctx, item: &Item, thread: &Thread, asks: &[Ask], held: bool, seen: &mut AskSight<'_>) -> R<bool> {
+    if item.stuck.is_some() || thread.state == ThreadState::Archived {
         return Ok(false);
     }
-    if item.open_waits().next().is_some() {
+    if held || item.open_waits().next().is_some() {
         return Ok(true);
     }
-    for ask in ctx.list::<Ask>("thread = ? AND state = 'open'", &[Sql::Text(thread.to_string())])? {
-        if ask.for_hive.is_none() && seen.sees(ctx, &ask)? {
-            return Ok(true);
-        }
-    }
-    for ask in ctx.list::<Ask>(crate::schema::OPEN_ASKS_OF_ITEM, &[Sql::Text(item.id.to_string())])? {
-        if ask.for_hive.is_none() && (ask.blocking || !item.gate.is_empty()) && seen.sees(ctx, &ask)? {
+    for ask in asks.iter().filter(|ask| ask.for_hive.is_none()) {
+        if seen.sees(ctx, ask)? {
             return Ok(true);
         }
     }
@@ -1502,6 +1510,8 @@ fn claim_waiting(ctx: &Ctx, item: &Item, thread: &ThreadId, seen: &mut AskSight<
 
 fn stalled(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<Vec<StalledClaim>> {
     let mut out = Vec::new();
+    // Each claiming thread's open asks, read once however many it holds.
+    let mut asked: HashMap<ThreadId, Vec<Ask>> = HashMap::new();
     for item in ctx.list::<Item>("project = ? AND state = 'open' AND claim_thread IS NOT NULL", &[Sql::Text(project.to_string())])? {
         // An item not seen is not named at all, nor counted: one owed by no
         // thread always is, however far its claim's thread went.
@@ -1556,16 +1566,23 @@ fn stalled(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen:
             .flatten()
             .filter(|turn| turn.how == HowEnded::Interrupted);
         // What the sweep skips is never said due: the same checks it makes.
-        // Its work was read above: none under way.
-        let sweep_eligible = !crate::check_in_ops::waits_on_purpose(&item) && crate::check_in_ops::idle_but_for_work(ctx, &thread)?;
+        // Its work was read above: none under way. An ask the digest does
+        // not see is as if it were not there: never hinted at by this.
+        let on_purpose = crate::check_in_ops::waits_on_purpose(&item);
+        let held = !on_purpose && crate::check_in_ops::member_ask_holds(ctx, &item, |ask| seen.sees(ctx, ask))?;
+        let sweep_eligible = !on_purpose && !held && crate::check_in_ops::idle_but_for_work(ctx, &thread)?;
+        let asks: &[Ask] = match asked.entry(thread.id.clone()) {
+            Entry::Occupied(read) => read.into_mut(),
+            Entry::Vacant(unread) => unread.insert(open_asks_of(ctx, &thread.id)?),
+        };
         out.push(StalledClaim {
             sweep_eligible,
             failed: failed.is_some(),
             failed_ms: failed.map(|turn| ctx.now.saturating_sub(turn.at).max(0)),
             failure_reason: failed.and_then(|turn| turn.reason.as_deref()).map(|r| cut(r, WORDS_CHARS)).filter(|r| !r.is_empty()),
             queued_count,
-            blocked_by: seen_blocking_ask(ctx, &thread.id, seen)?,
-            waiting: claim_waiting(ctx, &item, &thread.id, seen)?,
+            blocked_by: seen_blocking_ask(ctx, asks, seen)?,
+            waiting: claim_waiting(ctx, &item, &thread, asks, held, seen)?,
             interrupted_ms: interrupted.map(|turn| ctx.now.saturating_sub(turn.at).max(0)),
             interrupted_reason: interrupted.and_then(|turn| turn.reason.as_deref()).map(|r| cut(r, WORDS_CHARS)).filter(|r| !r.is_empty()),
             title: cut(&item.title, TITLE_CHARS),
@@ -4013,8 +4030,6 @@ fn stalled_through(s: &StalledClaim, digest: &CheckInDigest) -> String {
 /// idle timer a claim is stalled past. Nothing for one interrupted with
 /// messages waiting, which says that instead and is not healthy, nor for
 /// one blocked on an ask or waiting on purpose, which says that instead.
-/// The sweep's own clock still runs on one that waits only for another
-/// thread's ask about its item (`sweep_eligible`).
 fn against_timer(s: &StalledClaim, digest: &CheckInDigest) -> String {
     if waits_healthily(s) {
         return String::new();

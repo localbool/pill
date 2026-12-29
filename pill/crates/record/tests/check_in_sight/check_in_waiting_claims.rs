@@ -6,9 +6,11 @@
 //! holds it. The digest says it is `waiting`, with no timer and no friction.
 //! One that failed, ran out its lease or waits on nothing is Hive's still,
 //! and an ask across a sealed wall never makes a claim wait, nor tells of
-//! itself.
+//! itself. The hub's idle sweep goes by the same: a claim whose item the
+//! member's answer holds, whoever asked, is never nudged or taken back.
 //!
-//! `itm_01MB0N0BV6QW3ZW37559YN6TET` (`bugs/triage #88503`).
+//! `itm_01MB0N0BV6QW3ZW37559YN6TET` (`bugs/triage #88503`),
+//! `itm_01MB0VMD2TQA3NPHYAAD464KMV` (`#88851`).
 //!
 //! Run with `cargo nextest run -p pill-record --test check_in_sight check_in_waiting_claims::`.
 
@@ -26,6 +28,8 @@ const BEAT: Millis = 10 * MINUTE;
 const LEASE: Millis = 30 * MINUTE;
 /// A claim that runs past every read here.
 const LONG: Millis = 12 * HOUR;
+/// A claim that outlasts the sweep's nudge and its reclaim.
+const LONGEST: Millis = 3 * DAY;
 
 // ----------------------------------------------------------------- setup
 
@@ -53,6 +57,22 @@ fn lab_in(mut w: World) -> Lab {
     let settings = w.store.find::<Project>(project.as_str()).unwrap().unwrap().settings;
     assert!(settings.hive_check_in_skip_when_inactive, "the premise: skipped when inactive");
     Lab { w, project, outcome, workhorse, hive }
+}
+
+/// A lab whose record is a file, for [`gate`], and its folder.
+fn lab_on_disk(name: &str) -> (Lab, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("pill-waiting-claims-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    (lab_in(World::with(SqliteStore::open(dir.join("record.db")).unwrap())), dir)
+}
+
+/// `item` gated since it was claimed, as none is claimed gated.
+fn gate(lab: &Lab, dir: &std::path::Path, item: &ItemId) {
+    let raw = rusqlite::Connection::open(dir.join("record.db")).unwrap();
+    assert_eq!(raw.execute("UPDATE r_item SET body = json_set(body, '$.gate', json('[\"outside\"]')) WHERE id = ?", [item.as_str()]).unwrap(), 1);
+    drop(raw);
+    assert_eq!(lab.w.item(item).gate, ["outside"], "the premise: gated");
 }
 
 impl Lab {
@@ -180,6 +200,26 @@ impl Lab {
         let (digest, _, json) = self.digest();
         let row = json["stalled"].as_array().unwrap().iter().find(|s| s["item"] == item.as_str()).cloned().expect("named");
         (digest.stalled.iter().find(|s| &s.item == item).expect("named").waiting, row)
+    }
+
+    /// Whether the digest says the hub's sweep takes `item`'s claim back
+    /// next, read for `caller`.
+    fn due(&self, item: &ItemId, caller: Option<&dyn Fn(&ThreadId) -> bool>) -> bool {
+        let (_, text) = self.w.store.check_in_digest(&self.project, self.w.now, caller, Some(&pill_record::ReadGate::open())).unwrap();
+        let named = text.lines().find_map(|l| l.strip_prefix("  Stalled or warm claims, oldest idle first: ")).expect("named");
+        named.split("; ").find(|e| e.contains(item.as_str())).expect("named").contains("[hub reclaims next]")
+    }
+
+    /// One tick of the hub's: the items whose claims it nudged, and those
+    /// whose claims it took back.
+    fn sweep(&mut self) -> (Vec<String>, Vec<String>) {
+        let events = self.w.tick();
+        let of = |kind| {
+            let mut ids: Vec<String> = events_of(&events, kind).iter().map(|e| e.row.id.clone()).collect();
+            ids.sort();
+            ids
+        };
+        (of(EventKind::ItemClaimNudged), of(EventKind::ItemClaimReclaimed))
     }
 
     fn check_ins(&self) -> usize {
@@ -382,6 +422,122 @@ fn a_claiming_thread_across_a_sealed_wall_counts_by_its_item_alone() {
     }
 }
 
+/// A thread waiting for room, its item waiting on a time, is no work of
+/// Hive's while an ask the project sees holds it for the member. The same
+/// ask across a sealed wall holds nothing: the thread is work under way.
+#[test]
+fn a_thread_waiting_for_room_on_an_ask_across_a_sealed_wall_wakes_hive() {
+    for unseen in [false, true] {
+        let mut lab = lab();
+        let (vault, vaults) = lab.vault();
+        // The role's one turn at once is taken in another project: nothing
+        // here runs.
+        let role = lab.w.role("Courier", |role| role.at_once = Some(1));
+        let elsewhere = lab.w.project("Autumn launch");
+        assert_ne!(elsewhere, vault);
+        let busy = lab.w.thread_in(&elsewhere, &role, "Busy");
+        assert_eq!(lab.want_turn(&busy), Output::Started, "unseen {unseen}: the premise: the room is taken");
+        let item = lab.file_for(None, "Print the flyers");
+        let project = lab.project.clone();
+        let worker = lab.w.thread_in(&project, &role, "Worker");
+        lab.claim(&worker, &item, LONG);
+        lab.waits_long(&item);
+        let secret = lab.file("Nightjar brief");
+        lab.settle();
+        assert!(matches!(lab.want_turn(&worker), Output::Queued { .. }), "unseen {unseen}: the premise: no room");
+        let ask = lab.asks(&worker, Some(&secret), true, true);
+        if unseen {
+            lab.w.ok(lab.w.member(), command("item.move", json!({ "item": secret, "outcome": vaults })));
+        }
+        lab.settle();
+        assert_eq!(lab.beat(), unseen, "unseen {unseen}");
+        assert_eq!(lab.row(&worker).state, ThreadState::Queued, "unseen {unseen}: the premise: it waits for room still");
+        assert_eq!(lab.w.ask(&ask).state, AskState::Open, "unseen {unseen}: the premise: still open");
+    }
+}
+
+// --------------------------------------------------------- the idle sweep
+
+/// A claim whose item an ask for the member holds, raised by another
+/// thread, is neither nudged nor taken back nor counted stalled, and never
+/// said due: a blocking ask, or any on a gated item. One that holds
+/// nothing, one for Hive and one across a sealed wall keep no claim. The
+/// ask answered or withdrawn, the sweep takes its claim as any other.
+#[test]
+fn the_sweep_leaves_a_claim_the_members_answer_holds() {
+    let (mut lab, dir) = lab_on_disk("sweep");
+    let (vault, _) = lab.vault();
+    let hive = lab.hive.clone();
+    let project = lab.project.clone();
+    // In a role of the workspace's, so it may move.
+    let courier = lab.w.role("Courier", |_| {});
+    let asker = lab.w.thread_in(&project, &courier, "Asker");
+    let mover = lab.w.thread_in(&project, &courier, "Mover");
+
+    let (plain, _) = lab.claimed("Print the flyers", LONGEST);
+    let (held, _) = lab.claimed("Book the van", LONGEST);
+    let answered = lab.asks(&hive, Some(&held), true, true);
+    let (gated, _) = lab.claimed("Post the kit", LONGEST);
+    gate(&lab, &dir, &gated);
+    let withdrawn = lab.asks(&hive, Some(&gated), false, true);
+    let (free, _) = lab.claimed("Order the ink", LONGEST);
+    lab.asks(&hive, Some(&free), false, true);
+    let (hives, _) = lab.claimed("Fold the maps", LONGEST);
+    lab.asks(&asker, Some(&hives), true, false);
+    let (walled, _) = lab.claimed("Pack the boxes", LONGEST);
+    let secret = lab.asks(&mover, Some(&walled), true, true);
+    lab.w.ok(lab.w.member(), Command::ThreadMove(ThreadMove { thread: mover, project: Some(vault) }));
+    let unseen = lab.w.ask(&secret);
+    assert!(unseen.state == AskState::Open && unseen.item.as_ref() == Some(&walled), "the premise: open, about it still: {unseen:?}");
+
+    let ids = |items: &[&ItemId]| {
+        let mut ids: Vec<String> = items.iter().map(|i| i.to_string()).collect();
+        ids.sort();
+        ids
+    };
+    let swept = ids(&[&plain, &free, &hives, &walled]);
+    lab.w.pass(4 * HOUR + MINUTE);
+    assert_eq!(lab.sweep(), (swept.clone(), Vec::new()), "nudged");
+    lab.w.pass(20 * HOUR);
+    for (item, due, what) in [(&plain, true, "no ask"), (&held, false, "blocking"), (&gated, false, "on a gated item"), (&free, true, "holding nothing"), (&hives, true, "for Hive"), (&walled, true, "across a wall")] {
+        assert_eq!(lab.due(item, None), due, "{what}");
+    }
+    // Read for a caller that does not see who asked, the ask is as if it
+    // were not there: nothing said tells of it.
+    let blind = |thread: &ThreadId| thread != &hive;
+    assert!(lab.due(&held, Some(&blind)) && lab.due(&gated, Some(&blind)), "an ask the caller does not see is told of");
+    assert_eq!(lab.sweep(), (Vec::new(), swept), "taken back");
+    for item in [&held, &gated] {
+        let claim = lab.w.item(item).claim.expect("its claim is kept");
+        assert!(claim.nudged_at.is_none() && claim.idle_check_ins == 0, "{claim:?}");
+    }
+
+    lab.answer(&answered);
+    lab.w.ok(lab.w.member(), command("ask.withdraw", json!({ "ask": withdrawn, "note": "Not needed" })));
+    assert!(lab.due(&held, None) && lab.due(&gated, None), "their asks settled");
+    lab.w.pass(MINUTE);
+    assert_eq!(lab.sweep(), (Vec::new(), ids(&[&held, &gated])), "taken back once settled");
+    drop(lab);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every check-in opened while the member's answer holds an item's claim
+/// counts it stalled through none, so its count never takes it back the
+/// moment the answer comes.
+#[test]
+fn a_claim_the_members_answer_holds_is_counted_stalled_through_no_check_in() {
+    let mut lab = lab();
+    let hive = lab.hive.clone();
+    let (idle, _) = lab.claimed("Print the flyers", LONGEST);
+    let (held, _) = lab.claimed("Book the van", LONGEST);
+    lab.asks(&hive, Some(&held), true, true);
+    lab.settle();
+    lab.w.pass(4 * HOUR + MINUTE);
+    assert!(lab.beat(), "the premise: a check-in opens");
+    let count = |item: &ItemId| lab.w.item(item).claim.map(|c| c.idle_check_ins);
+    assert_eq!((count(&idle), count(&held)), (Some(1), Some(0)));
+}
+
 // -------------------------------------------------------------- the digest
 
 /// Idle past the nudge timer, claims that wait with no ask blocking their
@@ -428,11 +584,7 @@ fn the_digest_says_a_claim_waits_and_counts_no_friction() {
 /// Each ask that makes a claim wait, and those that do not.
 #[test]
 fn a_claim_waits_on_the_members_asks_alone() {
-    let dir = std::env::temp_dir().join(format!("pill-waiting-claims-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let db = dir.join("record.db");
-    let mut lab = lab_in(World::with(SqliteStore::open(&db).unwrap()));
+    let (mut lab, dir) = lab_on_disk("asks");
     let hive = lab.hive.clone();
     // Its thread's own, not blocking.
     let (own, worker) = lab.claimed("Print the flyers", LONG);
@@ -442,13 +594,9 @@ fn a_claim_waits_on_the_members_asks_alone() {
     lab.asks(&hive, Some(&held), true, true);
     let (free, _) = lab.claimed("Order the ink", LONG);
     lab.asks(&hive, Some(&free), false, true);
-    // Any about a gated item: gated since it was claimed, as none is
-    // claimed gated.
+    // Any about a gated item.
     let (gated, _) = lab.claimed("Post the kit", LONG);
-    let raw = rusqlite::Connection::open(&db).unwrap();
-    assert_eq!(raw.execute("UPDATE r_item SET body = json_set(body, '$.gate', json('[\"outside\"]')) WHERE id = ?", [gated.as_str()]).unwrap(), 1);
-    drop(raw);
-    assert_eq!(lab.w.item(&gated).gate, ["outside"], "the premise: gated");
+    gate(&lab, &dir, &gated);
     lab.asks(&hive, Some(&gated), false, true);
     // One for Hive to answer.
     let (hives, asker) = lab.claimed("Fold the maps", LONG);
