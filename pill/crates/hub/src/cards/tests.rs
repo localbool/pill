@@ -1904,7 +1904,7 @@ async fn the_kit_goes_in_after_the_policy_and_the_bridge_and_into_no_other_page(
 
 /// At its link the page's policy is the relay's header, there before any of
 /// it: the kit goes in after the helper, in the head, once the card is
-/// unlocked; and without `kit: 1` the page is as it was, to the byte.
+/// unlocked, with our doctype before the page's own; and without `kit: 1` the page is as it was, to the byte.
 #[tokio::test]
 async fn at_its_link_the_kit_goes_in_after_the_helper_and_into_no_other_page() {
     let (cards, _, dir) = open();
@@ -1924,7 +1924,7 @@ async fn at_its_link_the_kit_goes_in_after_the_helper_and_into_no_other_page() {
     assert!(helper < kit && kit < page.find("<title>Loan").unwrap(), "the helper, the kit, then the page's own");
     assert!(!page.contains("http-equiv"), "no second policy, which would stop the helper's post");
     let viewport = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n";
-    assert_eq!(page.replacen(&format!("{viewport}{}", app::KIT), "", 1), bare, "and nothing else changed");
+    assert_eq!(page.replacen(&format!("{viewport}{}", app::KIT), "", 1), format!("{}{bare}", app::PAGE_HEAD), "our doctype first, and nothing else changed");
     // The name a page is given where its own is kept back is not drawn as one.
     assert!(app::KIT.contains(LOCKED_TITLE));
     // Locked, its form is Pill's own page and has none.
