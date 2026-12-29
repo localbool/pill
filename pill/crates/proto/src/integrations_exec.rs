@@ -415,13 +415,14 @@ pub const UNRECORDED_PLUGIN_COMMANDS: [&str; 5] = ["integration.plugin_check", "
 /// record command: [`EXTENSION_PAIR_COMMAND`],
 /// [`UNRECORDED_SETUP_COMMANDS`], [`UNRECORDED_PLUGIN_COMMANDS`] and a
 /// metered render's approval, cancel and the member's own upsert
-/// ([`crate::media_render::MEDIA_RENDER_COMMANDS`], NI-W7).
+/// ([`crate::media_render::MEDIA_RENDER_COMMANDS`], NI-W7), and a running
+/// session's ([`crate::integration_sessions::UNRECORDED_SESSION_COMMANDS`]).
 ///
 /// Built from the lists themselves, so a command added to one is never left
 /// out here.
-pub const UNRECORDED_INTEGRATION_COMMANDS: [&str; 1 + UNRECORDED_SETUP_COMMANDS.len() + UNRECORDED_PLUGIN_COMMANDS.len() + crate::media_render::MEDIA_RENDER_COMMANDS.len()] = {
-    let mut all = [EXTENSION_PAIR_COMMAND; 1 + UNRECORDED_SETUP_COMMANDS.len() + UNRECORDED_PLUGIN_COMMANDS.len() + crate::media_render::MEDIA_RENDER_COMMANDS.len()];
-    let lists: [&[&str]; 3] = [&UNRECORDED_SETUP_COMMANDS, &UNRECORDED_PLUGIN_COMMANDS, &crate::media_render::MEDIA_RENDER_COMMANDS];
+pub const UNRECORDED_INTEGRATION_COMMANDS: [&str; 1 + UNRECORDED_SETUP_COMMANDS.len() + UNRECORDED_PLUGIN_COMMANDS.len() + crate::media_render::MEDIA_RENDER_COMMANDS.len() + crate::integration_sessions::UNRECORDED_SESSION_COMMANDS.len()] = {
+    let mut all = [EXTENSION_PAIR_COMMAND; 1 + UNRECORDED_SETUP_COMMANDS.len() + UNRECORDED_PLUGIN_COMMANDS.len() + crate::media_render::MEDIA_RENDER_COMMANDS.len() + crate::integration_sessions::UNRECORDED_SESSION_COMMANDS.len()];
+    let lists: [&[&str]; 4] = [&UNRECORDED_SETUP_COMMANDS, &UNRECORDED_PLUGIN_COMMANDS, &crate::media_render::MEDIA_RENDER_COMMANDS, &crate::integration_sessions::UNRECORDED_SESSION_COMMANDS];
     let (mut at, mut list) = (1, 0);
     while list < lists.len() {
         let mut n = 0;

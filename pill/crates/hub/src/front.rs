@@ -167,6 +167,10 @@ const PUBLIC_JSON: [&str; 3] = ["/pill.json", "/healthz", "/whats-new.json"];
 ///   its signed query (`thread/liveSession.ts`, the hub's
 ///   `pill_proto::run_cloud_viewer_url`); never `run.cloud` itself (a
 ///   wildcard never covers its bare domain).
+/// - `frame-src https://dashboard.instabox.sh`: a running cloud sandbox's
+///   screen in its provider's own viewer, where that is how it is shown
+///   (`pill_proto::sandbox_viewer_url`: that origin's `/desktop/<id>` with
+///   its token alone). By VNC, the usual way, nothing is framed.
 /// - `frame-src https://docs.google.com/{document,spreadsheets,presentation}/`:
 ///   a Google Doc, Sheet or Slides deck linked as a deliverable (DL-4)
 ///   shown live in the person's own Google session, in a sandboxed frame at
@@ -179,11 +183,11 @@ const PUBLIC_JSON: [&str; 3] = ["/pill.json", "/healthz", "/whats-new.json"];
 ///   hub's own page, so this policy is theirs too (`tauri.conf.json`'s is
 ///   for the page the shell carries itself, which frames nothing).
 /// - `frame-ancestors 'self'`, as every answer: see [`respond`].
-pub const APP_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob: http://127.0.0.1:*; connect-src 'self' ipc: http: https: ws: wss:; worker-src 'self' blob:; frame-src 'self' blob: https://docs.google.com/document/ https://docs.google.com/spreadsheets/ https://docs.google.com/presentation/ https://live.browser-use.com https://*.run.cloud; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'";
+pub const APP_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob: http://127.0.0.1:*; connect-src 'self' ipc: http: https: ws: wss:; worker-src 'self' blob:; frame-src 'self' blob: https://docs.google.com/document/ https://docs.google.com/spreadsheets/ https://docs.google.com/presentation/ https://live.browser-use.com https://*.run.cloud https://dashboard.instabox.sh; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'";
 
 /// [`APP_CSP`]'s `frame-src`, whole, as it stands there (a test holds the
 /// two together, and the app's provider test reads it).
-pub const APP_FRAME_SRC: &str = "frame-src 'self' blob: https://docs.google.com/document/ https://docs.google.com/spreadsheets/ https://docs.google.com/presentation/ https://live.browser-use.com https://*.run.cloud;";
+pub const APP_FRAME_SRC: &str = "frame-src 'self' blob: https://docs.google.com/document/ https://docs.google.com/spreadsheets/ https://docs.google.com/presentation/ https://live.browser-use.com https://*.run.cloud https://dashboard.instabox.sh;";
 
 /// The `content-security-policy` of the app's sandbox host page
 /// (`/sandbox/frame.html`, [`SANDBOX_FRAME`]), in place of [`APP_CSP`]: the
@@ -1103,6 +1107,11 @@ impl Front {
                     return write_response(stream, answer.status, "application/json", &headers, answer.body.to_string().as_bytes(), head_only, keep_alive).await;
                 }
             }
+        }
+        // A screen's VNC is a WebSocket ([`crate::screen_vnc`]): asked as a
+        // plain request, never the app's own page.
+        if crate::screen_vnc::is_path(path) {
+            return write_response(stream, 426, "text/plain", &[("upgrade", "websocket"), ("cache-control", "no-store")], b"", head_only, keep_alive).await;
         }
         let public = PUBLIC_JSON.contains(&path);
         // A browser's preflight before it reads `/pill.json` (or
@@ -2119,8 +2128,9 @@ mod tests {
             // Its own frames, and a linked Google document's (DL-4) alone:
             // Docs, Sheets and Slides, never another of Google's pages.
             // A cloud browser's live view (NI-P4): that one origin alone;
-            // a Run Cloud simulator's viewer: its fleet's hosts alone.
-            is("frame-src", &["'self'", "blob:", "https://docs.google.com/document/", "https://docs.google.com/spreadsheets/", "https://docs.google.com/presentation/", "https://live.browser-use.com", "https://*.run.cloud"]);
+            // a Run Cloud simulator's viewer: its fleet's hosts alone; an
+            // instabox.sh screen's own viewer: that one origin alone.
+            is("frame-src", &["'self'", "blob:", "https://docs.google.com/document/", "https://docs.google.com/spreadsheets/", "https://docs.google.com/presentation/", "https://live.browser-use.com", "https://*.run.cloud", "https://dashboard.instabox.sh"]);
             is("base-uri", &["'none'"]);
             is("form-action", &["'self'"]);
             // Its own frames shown (PDFs in `blob:` frames), no other site's.
@@ -2133,7 +2143,7 @@ mod tests {
             // wildcard and no scheme beside data: and blob: where it fetches,
             // but media from this machine's own loopback proxy alone.
             for name in ["default-src", "img-src", "font-src", "media-src", "frame-src", "object-src", "style-src", "script-src", "worker-src"] {
-                let google = |w: &str| ["https://docs.google.com/document/", "https://docs.google.com/spreadsheets/", "https://docs.google.com/presentation/", "https://live.browser-use.com", "https://*.run.cloud"].contains(&w);
+                let google = |w: &str| ["https://docs.google.com/document/", "https://docs.google.com/spreadsheets/", "https://docs.google.com/presentation/", "https://live.browser-use.com", "https://*.run.cloud", "https://dashboard.instabox.sh"].contains(&w);
                 let loopback = |w: &str| w == "http://127.0.0.1:*";
                 assert!(d[name].iter().all(|w| w.starts_with('\'') || w == "data:" || w == "blob:" || (name == "frame-src" && google(w)) || (name == "media-src" && loopback(w))), "{name}: {policy}");
             }
@@ -2941,12 +2951,15 @@ mod tests {
         assert!(!APP_CSP.contains("*.browser-use.com") && !APP_CSP.contains("connect.browser-use.com"), "{APP_CSP}");
         // A Run Cloud simulator's viewer: its fleet's hosts (one label under
         // `run.cloud`), never the bare domain, never another wildcard.
-        assert!(APP_FRAME_SRC.ends_with(" https://*.run.cloud;"), "{APP_FRAME_SRC}");
+        assert!(APP_FRAME_SRC.contains(" https://*.run.cloud "), "{APP_FRAME_SRC}");
+        // A cloud sandbox's screen: that one origin of its provider's, no other host of it.
+        assert!(APP_FRAME_SRC.ends_with(&format!(" https://{};", pill_proto::SANDBOX_VIEWER_HOST)), "{APP_FRAME_SRC}");
+        assert_eq!(APP_CSP.matches("instabox").count(), 1, "{APP_CSP}");
         let words: Vec<&str> = APP_FRAME_SRC.trim_end_matches(';').split_whitespace().collect();
         assert!(!words.contains(&"https://run.cloud") && !words.contains(&"https://*"), "{APP_FRAME_SRC}");
         assert_eq!(APP_CSP.matches('*').count(), 2, "the loopback media port and Run Cloud's viewers alone: {APP_CSP}");
         // The sandbox host page frames nothing.
-        assert!(SANDBOX_FRAME_CSP.contains("frame-src 'none'") && !SANDBOX_FRAME_CSP.contains("run.cloud"), "{SANDBOX_FRAME_CSP}");
+        assert!(SANDBOX_FRAME_CSP.contains("frame-src 'none'") && !SANDBOX_FRAME_CSP.contains("run.cloud") && !SANDBOX_FRAME_CSP.contains("instabox"), "{SANDBOX_FRAME_CSP}");
     }
 
     /// Every answer in `bytes`, in turn: its head (lower case) and its body,

@@ -2151,6 +2151,11 @@ pub fn hub_tools(only: Option<&[String]>) -> Vec<ToolSpec> {
     // `tool_find`; each the one entry for the setting it sends
     // (`pill_proto::SENT_THROUGH_HUB_TOOLS`).
     tools.extend(crate::sign_in_tools::specs().into_iter().filter(|tool| only.is_none_or(|only| named(only, crate::sign_in_tools::configured_name(&tool.name)))));
+    // A cloud sandbox's screen, started, driven and stopped
+    // (`crate::sandbox_screens`): never core, found with `tool_find`, never
+    // a contact's conversation's ([`allowed`]) nor a reader's, and only on a
+    // hub that offers them ([`Catalog::without_sandbox_screens`]).
+    tools.extend(crate::sandbox_screens::specs().into_iter().filter(|tool| only.is_none_or(|only| named(only, &tool.name.replacen("sandbox_screen_", "sandbox.screen_", 1)))));
     // Pill's built-in workflow guides, read on demand
     // (`crate::workflow_guides`): never core, found with `tool_find`,
     // never a contact's conversation's ([`allowed`]).
@@ -2960,6 +2965,11 @@ pub const WORKER_TOOLS: &[&str] = &[
     crate::git_handoff::REMOTE_REFS,
     crate::git_handoff::GIT_FETCH,
     crate::git_handoff::GIT_TAG,
+    // A cloud sandbox's screen (`crate::sandbox_screens`), its own alone:
+    // none core, each found with `tool_find`.
+    crate::sandbox_screens::START,
+    crate::sandbox_screens::ACTION,
+    crate::sandbox_screens::STOP,
     // `pill.link` cards and previews (`crate::cards`): a public link is
     // held to the member's word or blanket approval by the hub.
     crate::cards::CREATE,
@@ -3363,6 +3373,11 @@ pub const READS_ONLY_HELD: &[&str] = &[
     crate::integrations::media_render::START_TOOL,
     crate::integrations::media_render::UPDATE_TOOL,
     crate::integrations::media_render::CANCEL_TOOL,
+    // Nor starts, drives or stops a cloud sandbox's screen: a sandbox is
+    // made and billed for it.
+    crate::sandbox_screens::START,
+    crate::sandbox_screens::ACTION,
+    crate::sandbox_screens::STOP,
     // Nor saves or removes a prompt snippet: it reads them
     // (`record_rows`), and the record refuses it too.
     "snippet_save",
@@ -3591,6 +3606,10 @@ const SINGLE_PROJECT_CHANGES_MOST: usize = 12;
 /// and where bundles across projects are not.
 const CROSS_PROJECT_SAID: &str = "1 to 32 changes, in one or more projects, the workspace, or both.";
 const SINGLE_PROJECT_SAID: &str = "All in one project, or all outside projects.";
+/// What `job_start` says of a sandbox's `os`: as offered, and where Windows
+/// and Android are not ([`Catalog::without_sandbox_screens`]).
+const OS_SAID: &str = "`macos`, `windows` or `android`, where allowed; unset: Linux.";
+const OS_SAID_WITHOUT_SCREENS: &str = "`macos` where allowed; unset: Linux.";
 /// What both say of an icon of the View's own.
 const VIEW_ICON_SAID: &str = " Pick a fitting icon: a service's brand or your own file (`custom_icon`), else a standard `icon`.";
 
@@ -3625,6 +3644,10 @@ pub const SAVE_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this
 /// is a live public capability, never a reader's to mint.
 pub const DOWNLOAD_LINK_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it makes no download link; read the file where it is (`attachment_file`, `files_read_from_node`), or flag the link it needs to your own Hive (ask_raise or board_post)"}"#;
 
+/// Why a thread that only reads is refused a cloud sandbox's screen
+/// (`crate::sandbox_screens`).
+pub const SCREENS_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it starts and drives no cloud sandbox's screen; flag what it needs to your own Hive (ask_raise or board_post)"}"#;
+
 /// What a thread that only reads is told when it calls a tool in
 /// [`READS_ONLY_HELD`]: [`READS_ONLY_REFUSED`] for a deliverable tool
 /// (`deliverable_*`) alone, each other change its own words.
@@ -3651,6 +3674,8 @@ pub fn reads_only_refused(tool: &str) -> &'static str {
         FILES_WRITE_READS_ONLY_REFUSED
     } else if crate::integrations::media_render::WRITE_TOOLS.contains(&tool) {
         RENDER_READS_ONLY_REFUSED
+    } else if crate::sandbox_screens::is_tool(tool) {
+        SCREENS_READS_ONLY_REFUSED
     } else if tool == crate::vault_store::TOOL {
         VAULT_READS_ONLY_REFUSED
     } else if tool == "thread_rewind" {
@@ -6282,6 +6307,7 @@ fn waits_long(tool: &str, args: &Value) -> bool {
         crate::ops::WAIT => true,
         crate::git_handoff::PUBLISH | crate::git_handoff::FETCH | crate::git_handoff::PUSH | crate::git_handoff::DELETE | crate::git_handoff::REMOTE_REFS | crate::git_handoff::GIT_FETCH | crate::git_handoff::GIT_TAG => true,
         crate::integrations::REMOTE_MCP_OAUTH_START_TOOL | crate::integrations::REMOTE_MCP_OAUTH_POLL_TOOL => true,
+        _ if crate::sandbox_screens::is_tool(tool) => true,
         "job_start" => job_waits(args),
         "thread_ask_peer" => blocking == Some(true) || (wait && blocking != Some(false)),
         "board_read" => wait,
@@ -6581,6 +6607,9 @@ pub fn long_poll(tool: &str, arguments: &Value) -> bool {
         // A file carried into the thread's folder, or to a machine, may
         // take minutes.
         _ if carries_file(tool) => true,
+        // A cloud sandbox made and its screen started takes minutes; an
+        // action there, and the picture after it, up to two.
+        _ if crate::sandbox_screens::is_tool(tool) => true,
         // A sign-in the hub runs waits on its vendor as it starts (where to
         // sign in read, a client registered) and as its poll ends it (its
         // trade).
@@ -7338,6 +7367,27 @@ impl Catalog {
     /// call of it is refused by the read itself.
     pub fn without_models_search(mut self) -> Catalog {
         self.list.retain(|tool| tool.name != MODELS_SEARCH);
+        self.digest = digest_of(&self.list);
+        self
+    }
+
+    /// The tools as a hub that does not offer cloud sandboxes' screens
+    /// ([`crate::sandbox_screens::FEATURE`]) lists them: none of theirs
+    /// seen, found or run, and `job_start` saying nothing of the systems that
+    /// came with them. A job that names one is told why it is refused
+    /// ([`crate::sandbox_screens::os_not_offered`]).
+    pub fn without_sandbox_screens(mut self) -> Catalog {
+        fn unsaid(schema: &mut Value) {
+            match schema {
+                Value::String(text) if text.contains(OS_SAID) => *text = text.replace(OS_SAID, OS_SAID_WITHOUT_SCREENS),
+                Value::Object(fields) => fields.values_mut().for_each(unsaid),
+                Value::Array(items) => items.iter_mut().for_each(unsaid),
+                _ => {}
+            }
+        }
+        self.list.retain(|tool| !crate::sandbox_screens::is_tool(&tool.name));
+        self.schemas.retain(|name, _| !crate::sandbox_screens::is_tool(name));
+        self.list.iter_mut().filter(|tool| tool.name == "job_start").for_each(|tool| unsaid(&mut tool.input));
         self.digest = digest_of(&self.list);
         self
     }
@@ -9098,6 +9148,17 @@ impl Tools {
             let wrong = ArgsWrong::shape_if(error.as_deref().is_some_and(|why| why.starts_with("the arguments")));
             return (content, error, wrong);
         }
+        // A cloud sandbox's screen: done by the hub at its provider, held to
+        // the thread's own (`crate::sandbox_screens`). Only where this hub
+        // offers it.
+        if crate::sandbox_screens::is_tool(&frame.tool) {
+            if !self.catalog().list.iter().any(|tool| tool.name == frame.tool) {
+                return (String::new(), Some(self.refused(&frame.thread, caller, &frame.tool).await), ArgsWrong::None);
+            }
+            begun(start).await;
+            let (content, error, wrong) = Box::pin(crate::sandbox_screens::call(&self.way, &frame.thread, &frame.call, &frame.tool, &arguments)).await;
+            return (content, error, ArgsWrong::shape_if(wrong));
+        }
         // A built-in workflow guide: read by the hub, held to the thread's
         // scope (Home's or a project's). Only where this hub offers it.
         if crate::workflow_guides::is_tool(&frame.tool) {
@@ -10120,7 +10181,7 @@ type KeptAnswer = (String, Option<String>, Vec<ToolResultImage>);
 /// name or through `tool_run` (by then its frame is the tool it names).
 /// `deliverable_inspect` answers with `bytes_b64` for a raster deliverable
 /// alone; its other answers are left whole.
-pub const IMAGE_RESULT_TOOLS: &[&str] = &["attachment_picture", "wiki_asset_read", "assistant_request_attachment", crate::deliverables::INSPECT];
+pub const IMAGE_RESULT_TOOLS: &[&str] = &["attachment_picture", "wiki_asset_read", "assistant_request_attachment", crate::deliverables::INSPECT, crate::sandbox_screens::START, crate::sandbox_screens::ACTION];
 
 /// The pictures an MCP client is given as an image block: rasters alone,
 /// never SVG (which a client may run) or anything else.
@@ -10255,6 +10316,27 @@ pub(crate) mod tests {
         assert_eq!(on.schemas["secret_intake_link"], off.schemas["secret_intake_link"]);
         assert_eq!(mode(&Catalog::build(None).without_vault_password().without_cards()), None);
         assert_eq!(mode(&Catalog::build(None).without_cards().without_vault_password()), None);
+    }
+
+    /// A hub that does not offer cloud sandboxes' screens has none of their
+    /// tools, and `job_start` says nothing of the systems that came with
+    /// them; nothing else of any tool differs.
+    #[test]
+    fn a_sandboxs_screen_is_in_no_tool_until_it_is_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_sandbox_screens());
+        for tool in crate::sandbox_screens::TOOLS {
+            assert!(on.list.iter().any(|spec| spec.name == tool) && !off.list.iter().any(|spec| spec.name == tool) && !off.schemas.contains_key(tool), "{tool}");
+            assert!(pill_proto::tool_run::HUB_OWN_TOOLS.contains(&tool) && long_poll(tool, &json!({})) && waits_long(tool, &json!({})), "{tool}");
+            assert_eq!(reads_only_refused(tool), SCREENS_READS_ONLY_REFUSED);
+            assert!(!allowed(tool, &AssistantCaller::Contact(ContactCaller::default())) && allowed(tool, &AssistantCaller::Worker { drafts_outward: false }) && allowed(tool, &AssistantCaller::Hive) && allowed(tool, &AssistantCaller::Work), "{tool}");
+        }
+        assert_ne!(on.digest, off.digest);
+        for with in on.list.iter().filter(|spec| !crate::sandbox_screens::is_tool(&spec.name)) {
+            let without = off.list.iter().find(|spec| spec.name == with.name).expect("still there");
+            assert_eq!(with.name == "job_start", with.input != without.input, "{}", with.name);
+        }
+        let os = |catalog: &Catalog| catalog.list.iter().find(|spec| spec.name == "job_start").unwrap().input.to_string();
+        assert!(os(&on).contains(OS_SAID) && os(&off).contains(OS_SAID_WITHOUT_SCREENS) && !os(&off).contains("windows"));
     }
 
     /// NI-W4: a hub that offers no secret leases lists its tools without the

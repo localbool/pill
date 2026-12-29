@@ -218,6 +218,9 @@ pub struct WayIn {
     /// (`files.download_link`, `/d/<hub_id>/<token>`): held in memory alone,
     /// cleared with the tickets above.
     pub(crate) downloads: Arc<crate::file_downloads::FileDownloads>,
+    /// Cloud sandboxes' screens by VNC, and the tickets that open them
+    /// (`integration_session.vnc_ticket`): cleared with the tickets above.
+    pub(crate) screens_vnc: Arc<crate::screen_vnc::Vnc>,
     /// The files derived from deliverables' revisions
     /// ([`crate::derived_assets`]), once the cache is open.
     pub(crate) derived: OnceLock<Arc<crate::derived_assets::DerivedAssetCache>>,
@@ -956,7 +959,7 @@ impl WayIn {
                 // its MCP server is worked out again (Bridge 1). A hosted
                 // server's sign-in refreshes them itself, and only when one
                 // was kept or let go: never on each poll (Bridge 2).
-                if done.is_ok() && !crate::remote_mcp_oauth::COMMANDS.contains(&name) {
+                if done.is_ok() && !crate::remote_mcp_oauth::COMMANDS.contains(&name) && !pill_proto::UNRECORDED_SESSION_COMMANDS.contains(&name) {
                     if let Some(mcp) = self.mcp.get() {
                         mcp.refresh_soon();
                     }
@@ -7266,6 +7269,8 @@ impl WayIn {
                 }
                 self.streams.clear();
                 self.downloads.clear();
+                // And the screens watched by VNC, with their tickets.
+                self.screens_vnc.clear();
             }
             Command::DeviceRevoke(on) => {
                 // Should the read fail, the device is still let in by
@@ -7280,6 +7285,8 @@ impl WayIn {
                 self.streams.clear();
                 // So do the download links, and the downloads under way.
                 self.downloads.clear();
+                // And the screens watched by VNC, with their tickets.
+                self.screens_vnc.clear();
             }
             // The usage settings are the usage store's: changed now that the
             // record took the change, through the same path as the screen.

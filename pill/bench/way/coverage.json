@@ -3814,6 +3814,24 @@
       "flat": false,
       "exempt": "Registers, changes or reorders a paid cloud sandbox provider with real credentials: spend and network, absent from the isolated world (remove and reorder need one registered)."
     },
+    "sandbox_screen_action": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Drives a cloud sandbox's screen; the bench runs none (no sandbox provider, no network)."
+    },
+    "sandbox_screen_start": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Drives a cloud sandbox's screen; the bench runs none (no sandbox provider, no network)."
+    },
+    "sandbox_screen_stop": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Drives a cloud sandbox's screen; the bench runs none (no sandbox provider, no network)."
+    },
     "sandbox_stop": {
       "kind": "command",
       "core": null,

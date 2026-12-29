@@ -403,9 +403,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // one that does not say it names the kind in no tool, and raises none
     // (`vault::VAULT_CARD_SAVE_FEATURE`).
     stable("vault_card_save", "A vaulted card saved on file with a merchant, on an approval of its own"),
-    // Merged ahead of its tools and its screens: nothing of it is served or
-    // drawn yet. It moves on once a sandbox's screen can be started, watched
-    // and taken over from the app.
+    // Its tools and its takeover are the hub's now, and offered only where
+    // this is said; the app draws none of it yet. It moves on once a
+    // sandbox's screen can be watched and taken over from the app.
     hidden("sandbox_screens", "A cloud sandbox's screen, Linux, Windows, macOS or Android: driven by an agent, watched live and taken over"),
     // Unsaid, a browser goes on keeping its token as it did, and a hub takes
     // tokens from every device whatever is said here.

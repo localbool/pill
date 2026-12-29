@@ -776,7 +776,10 @@ async fn the_full_surface_lists_every_tool_and_no_tool_find_or_tool_run() {
     assert!(snippets.iter().all(|snippet| pill_hub::tools::WORKER_TOOLS.contains(snippet) && names.contains(snippet)), "{names:?}");
     let live = pill_hub::integrations::subscriptions::TOOLS;
     assert!(live.iter().all(|tool| pill_hub::tools::WORKER_TOOLS.contains(tool) && names.contains(tool)), "{names:?}");
-    assert_eq!(names.len(), pill_hub::tools::WORKER_TOOLS.len() - cards.len() + pill_hub::tools::sandbox_read_tools().len(), "{names:?}");
+    // Nor a cloud sandbox's screen, a feature this hub does not say it has.
+    let screens = pill_hub::sandbox_screens::TOOLS;
+    assert!(screens.iter().all(|screen| pill_hub::tools::WORKER_TOOLS.contains(screen) && !names.contains(screen)), "{names:?}");
+    assert_eq!(names.len(), pill_hub::tools::WORKER_TOOLS.len() - cards.len() - screens.len() + pill_hub::tools::sandbox_read_tools().len(), "{names:?}");
     for (n, tool) in [TOOL_FIND, TOOL_RUN].into_iter().enumerate() {
         let why = call(&mut w, &format!("meta-{n}"), &tid, tool, json!({ "query": "wiki", "name": "wiki_index" })).await.unwrap_err();
         assert!(why.contains("is not one of this thread's tools"), "{tool}: {why}");

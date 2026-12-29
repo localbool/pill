@@ -233,6 +233,8 @@ pub const BLOCKED_COMMANDS: &[&str] = &[
     "integration",
     "item.batch",
     "item.claim",
+    // A cloud sandbox's screen taken over or handed back: a person's press.
+    "integration_session",
     "item.decide_overlap",
     "item.drop",
     "item.hold",
@@ -413,6 +415,9 @@ pub const BLOCKED_READS: &[&str] = &[
     "items",
     "job",
     "lifecycle",
+    // A cloud sandbox screen's VNC ticket: the owner's app's alone, which
+    // drives a machine with it.
+    "integration_session",
     // Metered media renders (NI-W7): the app's own reads.
     "media_renders",
     "memory",

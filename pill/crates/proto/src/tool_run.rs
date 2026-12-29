@@ -124,6 +124,11 @@ pub const HUB_OWN_TOOLS: &[&str] = &[
     "git_remote_refs",
     "git_fetch",
     "git_tag",
+    // A cloud sandbox's screen, started, driven and stopped (`pill-hub`'s
+    // `sandbox_screens`).
+    "sandbox_screen_start",
+    "sandbox_screen_action",
+    "sandbox_screen_stop",
     // `harness_sign_in` is served under `harness.sign_in`'s own name.
     "harness_updates",
     "sidebar_page_auth",

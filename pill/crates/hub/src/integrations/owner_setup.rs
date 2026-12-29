@@ -900,6 +900,8 @@ pub(super) async fn unrecorded_step(way: &WayIn, actor: &Actor, name: &str, args
         // A metered render's Approve, Cancel and the member's own upsert
         // (NI-W7): the hub's renders, never the record's.
         render if pill_proto::media_render::MEDIA_RENDER_COMMANDS.contains(&render) => return built_on_heap(|| media_render::command(way, actor, name, args)).await,
+        // A cloud sandbox's screen taken over or handed back.
+        pill_proto::SESSION_TAKEOVER_COMMAND => Box::pin(crate::sandbox_screens::command(way, actor, name, args)).await,
         _ => return None,
     };
     Some(done)

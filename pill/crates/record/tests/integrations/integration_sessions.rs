@@ -41,6 +41,8 @@ fn upsert(id: &str, kind: IntegrationSessionKind, integration: &str, thread: Opt
         height: None,
         controller: None,
         agent_paused: None,
+        sandbox_provider: None,
+        sandbox_made: None,
     }
 }
 

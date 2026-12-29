@@ -97,6 +97,8 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &IntegrationSessionUpsert) -> R<Output> {
         // Handed back, the agent goes on, whether or not that is said too.
         let handed_back = (a.controller == Some(ScreenController::Agent) && row.agent_paused == Some(true)).then_some(false);
         changed |= keep_given(&mut row.agent_paused, a.agent_paused.or(handed_back));
+        changed |= keep_given(&mut row.sandbox_provider, a.sandbox_provider.clone());
+        changed |= keep_given(&mut row.sandbox_made, a.sandbox_made);
         if !changed {
             return skipped("it was kept so already");
         }
@@ -144,6 +146,8 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &IntegrationSessionUpsert) -> R<Output> {
         height: a.height,
         controller: a.controller,
         agent_paused: a.agent_paused,
+        sandbox_provider: a.sandbox_provider.clone(),
+        sandbox_made: a.sandbox_made,
         created_rev: Revision::ZERO,
         rev: Revision::ZERO,
     };

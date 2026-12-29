@@ -2019,6 +2019,8 @@ fn read_here<'a>(record: &'a Record, with: &'a crate::registry::ReadWith<'a>, ac
         // Each Link account's cards, bank accounts and balance: the
         // owner's alone, never a card's number.
         crate::integrations::WALLET_LIST_READ => built_on_heap(|| answer_wallet_list(with, actor, args)),
+        // A ticket to a cloud sandbox screen's VNC: the owner's app's alone.
+        pill_proto::reads::SESSION_VNC_TICKET_READ => built_on_heap(|| answer_session_vnc_ticket(with, actor, args)),
         // Which of a profile's secrets its machine keeps: the owner's, or a
         // thread's that sets integrations up for him, never one in an
         // Isolated VM (`crate::integrations::secrets_status_for_thread`);
@@ -2573,6 +2575,17 @@ async fn answer_sandbox_preview_revoke(record: &Record, with: &crate::registry::
 async fn answer_sandbox_destroy(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     let asked: pill_proto::reads::SandboxDestroy = crate::tool_args::from_args(args).map_err(shape(name))?;
     let places = with.places.ok_or("sandboxes are destroyed on the hub")?;
+    let done = built_on_heap(|| destroy_kept_sandbox(record, places, actor, asked)).await?;
+    // A screen it had is stopped with it.
+    if let (Some(way), Some(sandbox), Ok(provider)) = (with.way, done["sandbox"].as_str(), serde_json::from_value::<pill_proto::SandboxProviderId>(done["provider"].clone())) {
+        built_on_heap(|| crate::sandbox_screens::sandbox_destroyed(way, &provider, sandbox)).await;
+    }
+    Ok(done)
+}
+
+/// Destroys a sandbox a job kept, for `actor`, as `sandbox.destroy` does:
+/// whom it is reached by, never from under a job in it, and the record told.
+pub(crate) async fn destroy_kept_sandbox(record: &Record, places: &crate::places::Places, actor: &Actor, asked: pill_proto::reads::SandboxDestroy) -> Result<Value, String> {
     let (provider, job) = match kept_sandbox_reached(record, actor, &asked.sandbox, asked.provider.as_ref()).await {
         Ok(kept) => kept,
         // No job says it kept it: one a job left as it was being
@@ -2874,6 +2887,17 @@ async fn answer_wallet_list(with: &crate::registry::ReadWith<'_>, actor: &Actor,
         return Err(pill_record::DEVICE_ONLY.to_owned());
     }
     crate::integrations::stripe_link::wallet_list(way, actor, &args).await
+}
+
+/// A ticket to a screen's VNC (`SESSION_VNC_TICKET_READ`), for [`read_here`]:
+/// it drives a machine, so never for the hub's local key alone once a device
+/// is paired, no more than taking the screen over is.
+async fn answer_session_vnc_ticket(with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
+    let way = with.way.ok_or("a screen is watched through the hub")?;
+    if with.machines(&way.record, actor).await? != crate::registry::Machines::Any {
+        return Err(pill_record::DEVICE_ONLY.to_owned());
+    }
+    way.screens_vnc.ticket(way, actor, args).await
 }
 
 /// Which of a profile's secrets are kept (`SECRETS_STATUS_READ`), for [`read_here`].
@@ -3359,7 +3383,7 @@ fn mark_destroy_refusal(store: &pill_record::SqliteStore, actor: &Actor, provide
 /// at `now` (the record's clock), if it is not: destroyed or being
 /// destroyed, or past the time to live its job kept it for, when its provider ended it whatever the
 /// record was told.
-fn kept_preview_refusal(job: &pill_proto::Job, sandbox: &str, now: pill_proto::Millis) -> Option<String> {
+pub(crate) fn kept_preview_refusal(job: &pill_proto::Job, sandbox: &str, now: pill_proto::Millis) -> Option<String> {
     let sandbox = escape_unseen(sandbox);
     if job.sandbox_destroyed {
         return Some(format!("the sandbox `{sandbox}` was destroyed"));
@@ -3577,6 +3601,7 @@ mod tests {
                 "crate::cards::app::READS" => crate::cards::app::READS.to_vec(),
                 "crate::integrations::CATALOG_READ" => vec![crate::integrations::CATALOG_READ],
                 "crate::integrations::WALLET_LIST_READ" => vec![crate::integrations::WALLET_LIST_READ],
+                "pill_proto::reads::SESSION_VNC_TICKET_READ" => vec![pill_proto::reads::SESSION_VNC_TICKET_READ],
                 "crate::integrations::SECRETS_STATUS_READ" => vec![crate::integrations::SECRETS_STATUS_READ],
                 other => panic!("say what `{other}` holds here: it names a read this file answers"),
             }

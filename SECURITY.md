@@ -390,6 +390,15 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   emulator. The app frames its live view from that viewer's own host, one name deep under `run.cloud`
   (`ios-prod-20.run.cloud`), at a signed address, and never `run.cloud` itself. It is watch-only until
   you press **Take over**, as a cloud browser's is. Your screen loads the viewer itself.
+- **A cloud sandbox's screen.** Only while a thread runs one, with a sandbox provider you set up whose
+  sandboxes have screens (instabox.sh), and only on a hub told to offer them. The hub asks the provider,
+  through its plugin, to start the screen and to do each thing the thread asks on it, and gets its pictures
+  back. You watch it over VNC through your hub: the hub opens one WebSocket to the address the plugin names,
+  with that provider's key put in by the hub, and passes the bytes on. It opens it to a public `wss://`
+  address alone, resolved once and checked, never to your own network, and follows no redirect; your browser
+  is never given the key or the address. Where a provider has only a viewer of its own, the app frames it from
+  `https://dashboard.instabox.sh`, at a signed address the hub holds in memory alone: view-only until you
+  press **Take over**, and ended as you hand it back.
 - **Live Google documents (`docs.google.com`).** Only while you look at the live view of a Google Doc,
   Sheet or Slides deck linked as a deliverable. The app frames the document from
   `https://docs.google.com` (`/document/`, `/spreadsheets/` and `/presentation/` alone) in your own
@@ -649,6 +658,14 @@ dials nothing you did not ask for.
   holds a live ticket can read that one file. Every answer, errors included, is `private,
   no-store`, `nosniff`, `no-referrer` and sandboxed (`default-src 'none'; sandbox`). HTML, SVG, XML
   and script files are always sent as downloads, never shown.
+- **A cloud sandbox's screen, by ticket.** A screen is watched by VNC in a WebSocket at
+  `/api/integration-sessions/<id>/vnc`, under the same rules as a file's bytes: in the clear, only from this
+  machine or your tailnet; from anywhere else, only inside an end-to-end encrypted stream. Only the
+  workspace's owner can ask for a ticket, over their own signed-in line
+  (`integration_session.vnc_ticket`; never a thread's tool), for a screen of a thread they see. It is 256
+  random bits, opens one connection to that one screen within 30 seconds, is sent as a WebSocket
+  subprotocol rather than in the address, and is never logged. Whoever holds it is weighed again as it is
+  used. The connection ends with the screen, and every one ends when any device's access is revoked.
 - **The local network is yours to open.** The hub offers a local-network address only when you set
   its clients' address beyond this machine (`PILL_HUB_CLIENTS=0.0.0.0:<port>`). Turning `lan` off in
   the connection settings stops offering it to screens; the hub still listens where you told it to.
@@ -1499,6 +1516,8 @@ these from a caller that shows the local key alone, and takes them only from a s
   member's go (`hold.release`) or taking off a wait on one (`wait.remove`, `item.wait` with `replace`; a hold that
   waits for a time or a task is not held), spending a saved reset
   (`account.spend_reset`), and rolling Production back (`integration.web_deploy_rollback`);
+- taking a cloud sandbox's screen over from its agent, or handing it back (`integration_session.takeover`), and
+  asking for a ticket that watches and drives one (`integration_session.vnc_ticket`);
 - anything in the Vault that is yours alone. A refusal comes before what was sent is read, so it says nothing of
   what the Vault holds:
   - keeping, replacing or deleting a secret, putting an earlier version back, and saying whose it is or who may

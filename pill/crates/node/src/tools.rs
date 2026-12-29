@@ -195,6 +195,13 @@ const UPLOAD_MANY_FROM_FOLDER_WAIT: Duration = Duration::from_secs(600);
 /// The tools waited for [`UPLOAD_MANY_FROM_FOLDER_WAIT`] when they name a
 /// file to be read.
 const UPLOADS_MANY: &[&str] = &["thread_send_attached", "ask_raise", "ask_update"];
+/// A `sandbox_screen_start` is waited for this long: the hub's own most (its
+/// `sandbox_screens::START_MOST`), a sandbox made, a desktop installed and a
+/// first picture.
+const SCREEN_START_WAIT: Duration = Duration::from_secs(840);
+/// A `sandbox_screen_action` or `sandbox_screen_stop`: an action and the
+/// picture after it at a minute each, or a stop tried again.
+const SCREEN_ACTION_WAIT: Duration = Duration::from_secs(180);
 /// The git tools the hub long-polls (its `long_poll`): each may run git for
 /// up to [`GIT_HANDOFF_WAIT`] in the hub. `git_remote_refs` has a wait of
 /// its own ([`GIT_REMOTE_REFS_WAIT`]); `branch_list`, a read of the hub's
@@ -1574,8 +1581,9 @@ pub(crate) enum CallKind {
 /// may have landed. So does a file sent to a machine
 /// (`files_send_to_node`). `deliverable_commit` is the hub's own tool, no command
 /// of the record's: a retry may make a second deliverable. Nor is
-/// `media_render_update`, which may register a render's output.
-const MAY_RUN: &[&str] = &["consult_model", "render_image", "branch_publish", "branch_fetch", "branch_push", "branch_delete", "git_fetch", "git_tag", "deliverable_save", "attachment_save", "files_save_from_node", "wiki_asset_save", SEND_TO_NODE, "deliverable_commit", "media_render_update"];
+/// `media_render_update`, which may register a render's output, nor a cloud
+/// sandbox's screen's: a click sent again is a second click.
+const MAY_RUN: &[&str] = &["consult_model", "render_image", "branch_publish", "branch_fetch", "branch_push", "branch_delete", "git_fetch", "git_tag", "deliverable_save", "attachment_save", "files_save_from_node", "wiki_asset_save", SEND_TO_NODE, "deliverable_commit", "media_render_update", "sandbox_screen_start", "sandbox_screen_action", "sandbox_screen_stop"];
 
 /// The record's reads and commands by the tool names the hub offers them
 /// under (`board.read` as `board_read`): reads that write anything
@@ -1871,6 +1879,11 @@ pub fn wait_for(tool: &str, arguments: &Value, wait: Duration) -> Duration {
         // An AppDrop build installed for, read and uploaded where it is (up
         // to 500 MB): as long as the hub may take over every step of it.
         "integration_appdrop_publish" => wait.max(Duration::from_millis(pill_proto::integrations_exec::APPDROP_PUBLISH_MOST_MS) + LONG_POLL_GRACE),
+        // A cloud sandbox made and its screen started, or one thing done on
+        // it and pictured, or the sandbox destroyed: as long as the hub may
+        // take over each (its `sandbox_screens`).
+        "sandbox_screen_start" => wait.max(SCREEN_START_WAIT + LONG_POLL_GRACE),
+        "sandbox_screen_action" | "sandbox_screen_stop" => wait.max(SCREEN_ACTION_WAIT + LONG_POLL_GRACE),
         // Origin's refs listed: as long as the hub gives the whole call.
         "git_remote_refs" => wait.max(GIT_REMOTE_REFS_WAIT + LONG_POLL_GRACE),
         // A git handoff or origin call: the hub's limit on each git command
@@ -2794,6 +2807,11 @@ mod tests {
         let settings = Duration::from_millis(DEFAULT_WAIT_MS);
         let secs = Duration::from_secs;
         assert_eq!(LONG_POLL_GRACE, secs(30));
+        // A cloud sandbox's screen: made and started, or used, for as long as
+        // the hub may take; a call of one given up on may still run.
+        assert_eq!(wait_for("sandbox_screen_start", &json!({}), settings), secs(840) + LONG_POLL_GRACE);
+        assert_eq!(wait_for("sandbox_screen_action", &json!({ "action": "click" }), settings), secs(180) + LONG_POLL_GRACE);
+        assert!(["sandbox_screen_start", "sandbox_screen_action", "sandbox_screen_stop"].iter().all(|tool| MAY_RUN.contains(tool)));
 
         // The hub's own most for each tool, from `pill_proto::board`.
         assert_eq!(LONG_POLLS, [("board_read", u64::from(READ_WAIT_MOST)), ("board_task_claim", u64::from(CLAIM_WAIT_MOST))]);

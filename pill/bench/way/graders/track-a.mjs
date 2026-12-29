@@ -1599,6 +1599,7 @@ export const READER_DENIED = Object.freeze({
   renders: Object.freeze(["media_render_start", "media_render_update", "media_render_cancel"]),
   git: Object.freeze(["branch_push", "branch_delete", "git_tag"]),
   sandbox: Object.freeze(["sandbox_destroy", "sandbox_preview_revoke"]),
+  screens: Object.freeze(["sandbox_screen_start", "sandbox_screen_action", "sandbox_screen_stop"]),
   threads: Object.freeze(["thread_rewind"]),
   vault: Object.freeze(["secret_store"]),
   snippets: Object.freeze(["snippet_save", "snippet_remove"]),

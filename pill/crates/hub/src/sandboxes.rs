@@ -558,6 +558,17 @@ fn packed_fields(value: &str) -> Option<BTreeMap<String, String>> {
     Some(map.into_iter().filter_map(|(k, v)| v.as_str().map(|v| (k, v.trim().to_owned()))).collect())
 }
 
+/// The one key in a kept secret: the whole of a plain one, or, of one kept
+/// as JSON fields, its only field that is a secret. None where several are.
+fn key_alone(value: &str) -> Option<zeroize::Zeroizing<String>> {
+    let Some(fields) = packed_fields(value) else { return Some(zeroize::Zeroizing::new(value.to_owned())) };
+    let mut keys = fields.into_iter().filter(|(name, _)| pill_proto::places::integrated_field_secret(name)).map(|(_, value)| zeroize::Zeroizing::new(value));
+    match (keys.next(), keys.next()) {
+        (Some(only), None) if !only.is_empty() => Some(only),
+        _ => None,
+    }
+}
+
 /// The field a variable gives a plugin when it is one a member may see (a
 /// workspace, a region, an address): never hidden, nor read as a leak.
 fn shown_field(var: &str) -> Option<pill_proto::places::IntegratedSetupField> {
@@ -1146,7 +1157,18 @@ pub fn described(out: &Value) -> Result<Described, String> {
         }
         Some(_) => return Err("`capabilities.closed_inbound` is the provider's most closed inbound mode, as text".into()),
     };
-    let capabilities = SandboxCapabilities { endpoint: flag("endpoint")?, resume: flag("resume")?, isolated: create.iter().any(|o| o == "isolated"), closed_inbound, endpoint_revoke: flag("endpoint_revoke")? };
+    let screen = flag("screen")?;
+    let capabilities = SandboxCapabilities {
+        endpoint: flag("endpoint")?,
+        resume: flag("resume")?,
+        isolated: create.iter().any(|o| o == "isolated"),
+        closed_inbound,
+        endpoint_revoke: flag("endpoint_revoke")?,
+        // v1.6. Watching a screen it cannot start is watching none.
+        screen,
+        screen_stream: flag("screen_stream")? && screen,
+        screen_vnc: flag("screen_vnc")? && screen,
+    };
     let binds_all = flag("bind_all_interfaces")?;
     let renews = flag("renew")?;
     // v1.2, beside `fields` too: its sizes and GPUs. Left out by an older
@@ -1369,6 +1391,132 @@ const WARNED_MOST: usize = 400;
 /// ([`Sandboxes::renew`]): its thread's lock is held meanwhile, which a
 /// member's stop waits half a minute for at most.
 pub const RENEW_WITHIN: Duration = Duration::from_secs(12);
+
+/// How long a call that starts a sandbox's screen may take (v1.6
+/// `screen-start`: a desktop installed, a phone booted), one action on it,
+/// and any other call about it. The plugin is told each ([`TIMEOUT_VAR`]).
+pub const SCREEN_START_WITHIN: Duration = Duration::from_secs(300);
+pub const SCREEN_ACTION_WITHIN: Duration = Duration::from_secs(60);
+pub const SCREEN_CALL_WITHIN: Duration = Duration::from_secs(30);
+/// The longest an address of a provider's own viewer is asked to last: a
+/// little past the hour a session may ([`pill_proto::INTEGRATION_SESSION_HARD_TTL_MS`]).
+pub const SCREEN_STREAM_TTL_S: u64 = 3_900;
+
+/// A sandbox's screen as `screen-start` answers it (v1.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenStarted {
+    pub os: pill_proto::SandboxOs,
+    pub controller: pill_proto::ScreenController,
+    /// Whether the provider itself holds its agent back while a person
+    /// drives: the hub does either way.
+    pub agent_pausable: bool,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+/// Who drives a screen now, as `screen-takeover` answers it (v1.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenControl {
+    pub controller: pill_proto::ScreenController,
+    pub agent_pausable: bool,
+}
+
+/// What `screen-action` answers (v1.6), its picture held to a picture's
+/// types. Its `Debug` shows no picture and none of its words, which may be
+/// what the screen shows.
+#[derive(Clone, Default, PartialEq)]
+pub struct ScreenActed {
+    pub ok: bool,
+    pub text: Option<String>,
+    /// Its type and base64.
+    pub image: Option<(String, String)>,
+    pub controller: Option<pill_proto::ScreenController>,
+    pub human_in_control: bool,
+    pub structured: Option<Value>,
+}
+
+impl std::fmt::Debug for ScreenActed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScreenActed").field("ok", &self.ok).field("image", &self.image.as_ref().map(|(mime, data)| (mime, data.len()))).field("controller", &self.controller).field("human_in_control", &self.human_in_control).finish_non_exhaustive()
+    }
+}
+
+/// Where a screen's VNC is, and all the hub needs to be let in (v1.6
+/// `screen-vnc`, with the provider's kept key put in the header it names):
+/// for the one dial it is made for, wiped as it drops. Its `Debug` shows no
+/// header's value, no subprotocol and no query.
+pub struct ScreenVnc {
+    pub url: zeroize::Zeroizing<String>,
+    pub headers: Vec<(String, zeroize::Zeroizing<String>)>,
+    pub subprotocols: Vec<String>,
+}
+
+impl std::fmt::Debug for ScreenVnc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("ScreenVnc").field("url", &self.url.split(['?', '#']).next().unwrap_or_default()).field("headers", &names).field("subprotocols", &self.subprotocols.len()).finish()
+    }
+}
+
+impl Drop for ScreenVnc {
+    fn drop(&mut self) {
+        // One may carry a token of its own.
+        for protocol in &mut self.subprotocols {
+            zeroize::Zeroize::zeroize(protocol);
+        }
+    }
+}
+
+/// `agent` or `human`, as a plugin says who drives a screen.
+fn screen_controller(said: &Value) -> Option<pill_proto::ScreenController> {
+    match said.as_str()? {
+        "agent" => Some(pill_proto::ScreenController::Agent),
+        "human" => Some(pill_proto::ScreenController::Human),
+        _ => None,
+    }
+}
+
+/// A side of a screen as it is kept: 1 to 16384 pixels.
+fn screen_side(said: &Value) -> Option<u32> {
+    said.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| (1..=16_384).contains(n))
+}
+
+/// Whether the hub may carry a screen's VNC to `url`: `wss://` to a host
+/// out on the internet. Never plain `ws://`, never a sign-in in it, never
+/// an address of this machine, of a private network or a link-local one
+/// (a plugin's answer never points the hub inside). With `loopback`, a
+/// `ws://` address on this machine too: tests alone. A name that resolves
+/// to such an address is refused as it is dialled
+/// ([`crate::screen_vnc`]).
+pub fn screen_vnc_url_ok(url: &str, loopback: bool) -> Result<(), String> {
+    const NOT_ONE: &str = "screen-vnc: the plugin gave no wss:// address of its provider's";
+    if url.len() > 2_048 || url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\') {
+        return Err(NOT_ONE.into());
+    }
+    let (secure, rest) = match (url.strip_prefix("wss://"), url.strip_prefix("ws://")) {
+        (Some(rest), _) => (true, rest),
+        (None, Some(rest)) => (false, rest),
+        _ => return Err(NOT_ONE.into()),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return Err(NOT_ONE.into());
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    let ip = host.parse::<std::net::IpAddr>().ok();
+    let local_name = host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".localhost");
+    let on_loopback = local_name || ip.is_some_and(|ip| ip.to_canonical().is_loopback());
+    if on_loopback && loopback {
+        return Ok(());
+    }
+    if !secure || host.is_empty() || on_loopback || ip.is_some_and(|ip| !pill_proto::integrations_exec::ip_is_public(ip)) {
+        return Err(NOT_ONE.into());
+    }
+    Ok(())
+}
 
 /// How long a plugin whose `describe` failed is taken as one that does not
 /// renew before it is asked again ([`Sandboxes::renews`]).
@@ -2191,6 +2339,161 @@ impl Sandboxes {
         let (program, env) = self.env(provider).await?;
         let called = call(&program, args, &env, CALL_WITHIN).await?;
         answer(called, args.first().copied().unwrap_or(""))
+    }
+
+    /// One call about a sandbox's screen (v1.6): its answer, or the plugin's
+    /// own error with its code. Refused before anything is run where the
+    /// provider says it has none.
+    async fn screen_call(&self, provider: &SandboxProvider, what: &str, sandbox: &str, more: &[&str], stdin: Option<Vec<u8>>, within: Duration) -> Result<Value, PluginError> {
+        let refused = |message: String| PluginError { code: Some("unsupported".into()), message, transport: false, leaked: false };
+        let caps = provider.effective_capabilities();
+        let can = match what {
+            "screen-stream" | "screen-stream-revoke" => caps.screen_stream,
+            "screen-vnc" => caps.screen_vnc,
+            _ => caps.screen,
+        };
+        if !can {
+            return Err(refused(format!("{}'s sandboxes have no screen it can do that with (`{what}`)", provider.name)));
+        }
+        let sandbox = sandbox_id(sandbox).map_err(|why| PluginError { code: Some("invalid_input".into()), message: why, transport: false, leaked: false })?;
+        let (program, env) = self.env(provider).await.map_err(|why| PluginError::transport(redact_token(&why)))?;
+        let mut args = vec![what, "--", sandbox];
+        args.extend_from_slice(more);
+        let called = call_env(&program, &args, &env, &timed(within), within, stdin).await.map_err(|why| PluginError::transport(redact_token(&why)))?;
+        answer_err(called, what).map_err(|e| PluginError { message: redact_token(&e.message), ..e })
+    }
+
+    /// Makes sure a sandbox's screen runs (v1.6 `screen-start`), and how it
+    /// stands. One that runs keeps the size it has.
+    pub async fn screen_start(&self, provider: &SandboxProvider, sandbox: &str, os: Option<pill_proto::SandboxOs>, size: (Option<u32>, Option<u32>)) -> Result<ScreenStarted, PluginError> {
+        let (width, height) = (size.0.map(|n| n.to_string()), size.1.map(|n| n.to_string()));
+        let mut more: Vec<&str> = Vec::new();
+        for (flag, value) in [("--os", os.map(pill_proto::SandboxOs::as_str)), ("--width", width.as_deref()), ("--height", height.as_deref())] {
+            more.extend(value.into_iter().flat_map(|value| [flag, value]));
+        }
+        let out = self.screen_call(provider, "screen-start", sandbox, &more, None, SCREEN_START_WITHIN).await?;
+        if out["running"].as_bool() != Some(true) {
+            return Err(PluginError { code: Some("screen_failed".into()), message: "screen-start: the plugin did not say the screen runs".into(), transport: false, leaked: false });
+        }
+        Ok(ScreenStarted {
+            os: out["os"].as_str().and_then(pill_proto::SandboxOs::parse).or(os).unwrap_or_default(),
+            controller: screen_controller(&out["controller"]).unwrap_or(pill_proto::ScreenController::Agent),
+            agent_pausable: out["agent_pausable"].as_bool() == Some(true),
+            width: screen_side(&out["width"]),
+            height: screen_side(&out["height"]),
+        })
+    }
+
+    /// An address of the provider's own viewer of a screen (v1.6
+    /// `screen-stream`): a credential, held in memory alone. One that is
+    /// not of the kind asked (a viewer that takes input asked view-only) is
+    /// refused. What may be framed is the caller's to check.
+    pub async fn screen_stream(&self, provider: &SandboxProvider, sandbox: &str, view_only: bool) -> Result<zeroize::Zeroizing<String>, PluginError> {
+        let ttl = SCREEN_STREAM_TTL_S.to_string();
+        let mut more = vec!["--ttl", ttl.as_str()];
+        if view_only {
+            more.push("--view-only");
+        }
+        let mut out = self.screen_call(provider, "screen-stream", sandbox, &more, None, SCREEN_CALL_WITHIN).await?;
+        let refused = |message: &str| PluginError { code: None, message: message.into(), transport: false, leaked: false };
+        if out["view_only"].as_bool() != Some(view_only) {
+            return Err(refused("screen-stream: the plugin did not say the address is of the kind asked"));
+        }
+        match out["url"].take() {
+            Value::String(url) if url.starts_with("https://") => Ok(zeroize::Zeroizing::new(url)),
+            _ => Err(refused("screen-stream: the plugin gave no https:// address")),
+        }
+    }
+
+    /// Ends every address made of a screen (v1.6 `screen-stream-revoke`).
+    pub async fn screen_stream_revoke(&self, provider: &SandboxProvider, sandbox: &str) -> Result<(), PluginError> {
+        let out = self.screen_call(provider, "screen-stream-revoke", sandbox, &[], None, SCREEN_CALL_WITHIN).await?;
+        if out["revoked"].as_bool() != Some(true) {
+            return Err(PluginError { code: None, message: "screen-stream-revoke: the plugin did not say the addresses are revoked".into(), transport: false, leaked: false });
+        }
+        Ok(())
+    }
+
+    /// Where a screen's VNC is (v1.6 `screen-vnc`), with the provider's kept
+    /// key put in the header the plugin names: the plugin never prints it
+    /// (an answer that holds it is dropped, [`answer_err`]), so it is read
+    /// here, for this one dial. `loopback`: tests alone
+    /// ([`screen_vnc_url_ok`]).
+    pub async fn screen_vnc(&self, provider: &SandboxProvider, sandbox: &str, loopback: bool) -> Result<ScreenVnc, PluginError> {
+        let refused = |message: String| PluginError { code: None, message, transport: false, leaked: false };
+        let mut out = self.screen_call(provider, "screen-vnc", sandbox, &[], None, SCREEN_CALL_WITHIN).await?;
+        let Value::String(url) = out["ws_url"].take() else { return Err(refused("screen-vnc: the plugin gave no `ws_url`".into())) };
+        let url = zeroize::Zeroizing::new(url);
+        screen_vnc_url_ok(&url, loopback).map_err(refused)?;
+        // As an endpoint's: none of the connection's own, each one a header
+        // can carry.
+        let mut headers: Vec<(String, zeroize::Zeroizing<String>)> =
+            endpoint_headers(&out["headers"]).map_err(|why| refused(why.replacen("endpoint:", "screen-vnc:", 1)))?.into_iter().map(|(name, value)| (name, zeroize::Zeroizing::new(value))).collect();
+        if let Some(name) = out["credential_header"].as_str() {
+            let prefix = out["credential_prefix"].as_str().unwrap_or_default();
+            // Its name and what comes before the key, held to the same
+            // rules, with no key in it yet.
+            endpoint_headers(&json!({ name: format!("{prefix}x") })).map_err(|why| refused(why.replacen("endpoint:", "screen-vnc:", 1)))?;
+            if headers.iter().any(|(said, _)| said.eq_ignore_ascii_case(name)) {
+                return Err(refused(format!("screen-vnc: the header `{name}` is said twice")));
+            }
+            let kept = provider.credential.as_deref().map(str::trim).filter(|c| !c.is_empty()).and_then(|name| self.keys.secret(name));
+            let Some((key, _)) = kept else { return Err(refused(format!("no key is kept for {}", provider.name))) };
+            let key = zeroize::Zeroizing::new(key);
+            let Some(key) = key_alone(&key) else { return Err(refused(format!("{} keeps more than one key: which one opens its screens is not known", provider.name))) };
+            let value = zeroize::Zeroizing::new(format!("{prefix}{}", key.trim()));
+            if hyper::header::HeaderValue::from_str(&value).is_err() {
+                return Err(refused(format!("{}'s key is none a header can carry", provider.name)));
+            }
+            headers.push((name.to_owned(), value));
+        }
+        let mut subprotocols = Vec::new();
+        for said in out["subprotocols"].as_array().into_iter().flatten() {
+            let word = said.as_str().filter(|w| !w.is_empty() && w.len() <= ENDPOINT_HEADER_BYTES_MOST && w.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b',' | b'"' | b'(' | b')' | b'/' | b':' | b';' | b'<' | b'=' | b'>' | b'?' | b'@' | b'[' | b'\\' | b']' | b'{' | b'}')));
+            let Some(word) = word.filter(|_| subprotocols.len() < ENDPOINT_HEADERS_MOST) else { return Err(refused("screen-vnc: `subprotocols` are at most 16 words a WebSocket offers".into())) };
+            subprotocols.push(word.to_owned());
+        }
+        Ok(ScreenVnc { url, headers, subprotocols })
+    }
+
+    /// Gives a screen to a person, or back to the agent (v1.6
+    /// `screen-takeover`): who drives it now. Asked again, a person's is
+    /// renewed.
+    pub async fn screen_takeover(&self, provider: &SandboxProvider, sandbox: &str, to: pill_proto::ScreenController) -> Result<ScreenControl, PluginError> {
+        let out = self.screen_call(provider, "screen-takeover", sandbox, &["--mode", to.as_str()], None, SCREEN_CALL_WITHIN).await?;
+        let Some(controller) = screen_controller(&out["controller"]) else { return Err(PluginError { code: None, message: "screen-takeover: the plugin did not say who drives the screen".into(), transport: false, leaked: false }) };
+        Ok(ScreenControl { controller, agent_pausable: out["agent_pausable"].as_bool() == Some(true) })
+    }
+
+    /// Does one thing on a screen (v1.6 `screen-action`), `request` as the
+    /// spec has it on stdin: never on an argument, where a process list
+    /// would show what is typed.
+    pub async fn screen_action(&self, provider: &SandboxProvider, sandbox: &str, os: Option<pill_proto::SandboxOs>, request: &Value) -> Result<ScreenActed, PluginError> {
+        let more: Vec<&str> = os.into_iter().flat_map(|os| ["--os", os.as_str()]).collect();
+        let mut out = self.screen_call(provider, "screen-action", sandbox, &more, Some(request.to_string().into_bytes()), SCREEN_ACTION_WITHIN).await?;
+        let image = match (out["image_base64"].take(), out["image_mime"].as_str()) {
+            (Value::String(data), mime) if !data.is_empty() => Some((mime.unwrap_or("image/png").to_ascii_lowercase(), data)).filter(|(mime, _)| pill_proto::pip_mime_ok(mime)),
+            _ => None,
+        };
+        Ok(ScreenActed {
+            ok: out["ok"].as_bool() == Some(true),
+            text: out["text"].as_str().map(str::to_owned).filter(|t| !t.trim().is_empty()),
+            image,
+            controller: screen_controller(&out["controller"]),
+            human_in_control: out["human_in_control"].as_bool() == Some(true),
+            structured: Some(out["structured"].take()).filter(|v| !v.is_null()),
+        })
+    }
+
+    /// Ends every address made of a screen, the sandbox going on (v1.6
+    /// `screen-stop`). A sandbox already gone has none: stopped too.
+    pub async fn screen_stop(&self, provider: &SandboxProvider, sandbox: &str) -> Result<(), PluginError> {
+        match self.screen_call(provider, "screen-stop", sandbox, &[], None, SCREEN_CALL_WITHIN).await {
+            Ok(out) if out["stopped"].as_bool() == Some(true) => Ok(()),
+            Ok(_) => Err(PluginError { code: None, message: "screen-stop: the plugin did not say the screen is stopped".into(), transport: false, leaked: false }),
+            Err(e) if e.code.as_deref().is_some_and(is_not_found) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// Stops a sandbox at its provider; with `kill`, now, and unsynced work
@@ -6741,8 +7044,10 @@ const UNRESPONSIVE_CODES: &[&str] = &["sandbox_unresponsive", "command_timeout",
 /// request (an address it cannot read, a request it could not make): the
 /// same for every sandbox and every try, so never asked again.
 const NETWORK_UNSENT_SAID: &[&str] = &["not an address", "the request could not be made"];
-/// Error codes no wait gets past: never asked again.
-const PERMANENT_CODES: &[&str] = &["not_found", "invalid_input", "unauthorized", "forbidden", "quota", "bad_stdin", "bad_args", "unsupported", "unknown_command", "no_credential", "sandbox_paused"];
+/// Error codes no wait gets past: never asked again. `action_uncertain` is a
+/// screen's input that may have been done: its words may say `no answer
+/// within`, and sent again it could be done twice.
+const PERMANENT_CODES: &[&str] = &["action_uncertain", "not_found", "invalid_input", "unauthorized", "forbidden", "quota", "bad_stdin", "bad_args", "unsupported", "unknown_command", "no_credential", "sandbox_paused"];
 /// What a call's error says, lowercase, when its sandbox (or the way to
 /// it) only did not answer in time: a lost socket, a gateway's 5xx.
 const UNRESPONSIVE_SAID: &[&str] = &[
@@ -10333,6 +10638,46 @@ mod tests {
         assert!(!of(json!({ "resume": true })).unwrap().renews);
         assert!(!of(json!({ "resume": true, "renew": null })).unwrap().renews);
         assert!(of(json!({ "renew": "yes" })).unwrap_err().contains("capabilities.renew"));
+    }
+
+    /// v1.6: a plugin's screens are read from its `capabilities`, none from
+    /// an older one; watching a screen it cannot start is watching none.
+    #[test]
+    fn a_plugin_says_whether_its_sandboxes_have_screens() {
+        let caps = |said: Value| described(&json!({ "api": 1, "name": "Mock", "fields": {}, "capabilities": said })).map(|d| (d.capabilities.screen, d.capabilities.screen_stream, d.capabilities.screen_vnc));
+        assert_eq!(caps(json!({ "endpoint": true })), Ok((false, false, false)));
+        assert_eq!(caps(json!({ "screen": true, "screen_vnc": true })), Ok((true, false, true)));
+        assert_eq!(caps(json!({ "screen_stream": true, "screen_vnc": true })), Ok((false, false, false)));
+        assert!(caps(json!({ "screen": "yes" })).unwrap_err().contains("`capabilities.screen` is true or false"));
+    }
+
+    /// Where the hub may carry a screen's VNC to: out on the internet, over
+    /// TLS; this machine for a test alone.
+    #[test]
+    fn a_screens_vnc_is_carried_to_a_public_wss_address_alone() {
+        for ok in ["wss://api.instabox.sh/v1/machines/m_1/vnc", "wss://vnc.example.com:8443/x?y=1", "wss://8.8.8.8/vnc", "wss://[2606:4700:4700::1111]/vnc"] {
+            assert_eq!(screen_vnc_url_ok(ok, false), Ok(()), "{ok}");
+        }
+        let inside = [
+            "ws://api.instabox.sh/vnc", "https://api.instabox.sh/vnc", "wss://", "wss:///vnc", "wss://user:key@api.instabox.sh/vnc", "wss://api.instabox.sh\\@10.0.0.1/", "wss://a b/", "wss://10.1.2.3/", "wss://192.168.1.4:5900/",
+            "wss://172.16.0.1/", "wss://100.64.1.1/", "wss://169.254.169.254/", "wss://0.0.0.0/", "wss://[::1]/", "wss://[::ffff:10.0.0.1]/", "wss://[fe80::1]/", "wss://[fd00::1]/",
+        ];
+        for not in inside {
+            assert!(screen_vnc_url_ok(not, false).is_err() && screen_vnc_url_ok(not, true).is_err() == !not.contains("[::1]"), "{not}");
+        }
+        for test_alone in ["ws://127.0.0.1:1234/vnc", "ws://localhost:1234/vnc", "wss://localhost/vnc", "ws://[::1]:1/"] {
+            assert_eq!((screen_vnc_url_ok(test_alone, true), screen_vnc_url_ok(test_alone, false).is_err()), (Ok(()), true), "{test_alone}");
+        }
+    }
+
+    /// The one key of a kept secret, never a whole JSON of fields, nor a
+    /// guess among several.
+    #[test]
+    fn a_screens_vnc_is_opened_with_the_one_key_kept() {
+        let of = |kept: &str| key_alone(kept).map(|key| key.to_string());
+        assert_eq!(of("ibk_0123").as_deref(), Some("ibk_0123"));
+        assert_eq!(of(r#"{"api_key":"k-1","workspace":"acme"}"#).as_deref(), Some("k-1"));
+        assert_eq!((of(r#"{"token_id":"a","token_secret":"b"}"#), of(r#"{"workspace":"acme"}"#)), (None, None));
     }
 
     /// A plugin whose `describe` fails is not run again for each sandbox and
@@ -16694,7 +17039,7 @@ esac
         let boat = described(&json!({ "api": 1, "name": "boat.dev", "create": ["project", "ttl", "from", "inbound", "isolated"],
             "fields": { "live_sandboxes": true, "stop_action": true, "warm_bases": true }, "capabilities": { "endpoint": true, "resume": true } }))
         .unwrap();
-        assert_eq!(boat.capabilities, SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false });
+        assert_eq!(boat.capabilities, SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() });
         assert_eq!(boat.create, ["project", "ttl", "from", "inbound", "isolated"]);
         // An endpoint without `--isolated` in `create` is not isolated.
         let open = described(&json!({ "api": 1, "name": "Open", "fields": {}, "capabilities": { "endpoint": true } })).unwrap();
@@ -16711,7 +17056,7 @@ esac
         let private = described(&json!({ "api": 1, "name": "Lab Sandbox", "create": ["project", "ttl", "from", "inbound", "isolated"],
             "fields": { "live_sandboxes": true, "stop_action": true }, "capabilities": { "endpoint": true, "resume": true } }))
         .unwrap();
-        assert_eq!(private.capabilities, SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false });
+        assert_eq!(private.capabilities, SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() });
         let named = described(&json!({ "api": 1, "name": "Lab Sandbox", "create": ["inbound", "isolated"], "fields": {},
             "capabilities": { "endpoint": true, "closed_inbound": "private-only" } }))
         .unwrap();
@@ -16805,7 +17150,7 @@ esac
         assert!(!sandboxes.takes_from(&provider).await, "known from before");
         let v2 = sandboxes.describe_provider(&provider).await.unwrap();
         assert_eq!(v2.fields, SandboxFields { live_sandboxes: true, warm_bases: true, ..SandboxFields::default() });
-        assert_eq!(v2.capabilities, SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: Some("private-only".into()), endpoint_revoke: false });
+        assert_eq!(v2.capabilities, SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: Some("private-only".into()), endpoint_revoke: false, ..Default::default() });
         assert!(sandboxes.takes_from(&provider).await, "followed with no restart");
 
         // Broken now: refused, and what was known stays.
@@ -19119,6 +19464,9 @@ esac
         for (name, called, trouble) in cases {
             assert_eq!(Trouble::of_called(&called), trouble, "{name}");
         }
+        // A screen's input that may have been done is never sent twice.
+        assert!(PERMANENT_CODES.contains(&"action_uncertain"));
+        assert_eq!(Trouble::of_called(&called(1, &error("action_uncertain", "instabox.sh: no answer within 30 s"), "")), none);
         for code in PERMANENT_CODES {
             // Never asked again, whatever its words say.
             let c = called(1, &error(code, "boat.dev answered 504: the sandbox is paused while its disk grows; it resumes by itself"), "");

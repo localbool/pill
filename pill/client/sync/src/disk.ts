@@ -112,6 +112,9 @@ const KEPT_OFF: readonly string[] = [
   "integration.secret_lease_revoke",
   // A metered session stopped or a vault locked now: replayed after a reload it would stop a session started since.
   "integration.session_stop",
+  // A cloud sandbox's screen taken over or handed back: a press on what is on screen now. Replayed after a reload a
+  // take over would hold an agent back with nobody at the screen.
+  "integration_session.takeover",
   // A metered render approved, canceled or seeded (NI-W7): answered once, by the hub. Replayed after a reload an
   // Approve would start a render (and spend) the member no longer sees waiting.
   "media_render.approve",

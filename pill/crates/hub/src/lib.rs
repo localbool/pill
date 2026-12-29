@@ -137,6 +137,8 @@ pub mod relay;
 pub mod mobility;
 pub mod models_dev;
 pub mod sandboxes;
+pub mod sandbox_screens;
+pub mod screen_vnc;
 pub mod secret_leases;
 pub mod sandbox_git;
 pub mod sandbox_bin;
@@ -892,6 +894,7 @@ impl Hub {
             custom_plugins: Arc::new(custom_plugins::CustomPlugins::open(&config.data)),
             streams: file_stream::FileStream::new(),
             downloads: file_downloads::FileDownloads::new(),
+            screens_vnc: screen_vnc::Vnc::new(config.sandbox_loopback_endpoints),
             derived: std::sync::OnceLock::new(),
             setup: std::sync::OnceLock::new(),
             past: std::sync::OnceLock::new(),
@@ -947,6 +950,8 @@ impl Hub {
         let supervised = integrations::sessions::Sessions::new(record.clone(), way.lines.clone(), clock.clone(), integrations::sessions::SessionConfig::from_env());
         supervised.set_teardown(Arc::new(integrations::sessions::HubTeardown { way: Arc::downgrade(&way) }));
         supervised.set_live_source(Arc::new(integrations::sessions::HubTeardown { way: Arc::downgrade(&way) }));
+        supervised.set_screens(Arc::new(integrations::sessions::HubTeardown { way: Arc::downgrade(&way) }));
+        way.screens_vnc.set_way(&way);
         supervised.set_pictures(Arc::new(integrations::sessions::HubFiles { way: Arc::downgrade(&way) }));
         let _ = way.sessions.set(supervised.clone());
         // The files derived from deliverables' revisions.
@@ -1004,6 +1009,7 @@ impl Hub {
             let card_blocks = way.offers_feature(cards::blocks::FEATURE);
             let models_search = way.offers_feature(models_dev::FEATURE);
             let card_save = way.offers_feature(pill_proto::vault::VAULT_CARD_SAVE_FEATURE);
+            let screens = way.offers_feature(sandbox_screens::FEATURE);
             move |catalog: tools::Catalog| {
                 // Nothing of the Vault password is said where it is not offered.
                 let catalog = if vault_password { catalog } else { catalog.without_vault_password() };
@@ -1033,6 +1039,8 @@ impl Hub {
                 let catalog = if card_blocks { catalog } else { catalog.without_card_blocks() };
                 // Nor is the search of models.dev, where the hub makes none.
                 let catalog = if models_search { catalog } else { catalog.without_models_search() };
+                // Nor are cloud sandboxes' screens, nor the systems that come with them.
+                let catalog = if screens { catalog } else { catalog.without_sandbox_screens() };
                 // Nor are the tools of live subscriptions, where they are not.
                 if subscriptions { catalog } else { catalog.without_integration_subscriptions() }
             }
@@ -1807,7 +1815,7 @@ impl Hub {
                 // An app of another release than this hub's (an update that
                 // put the new app where this hub does not read it) is said.
                 front::warn_app_mismatch(front::app_dir().as_deref(), &config.app_version);
-                let serving = clients::Clients::start(listen, needs, way.lines.clone(), &config.app_version, offered.clone(), Some(fleet.clone()), ids, direct.clone(), Some(way.streams.clone()), Some(way.remote_mcp_oauth.clone()), origins::Origins::new(Some(record.clone()))).await?;
+                let serving = clients::Clients::start(listen, needs, way.lines.clone(), &config.app_version, offered.clone(), Some(fleet.clone()), ids, direct.clone(), Some(way.streams.clone()), Some(way.remote_mcp_oauth.clone()), origins::Origins::new(Some(record.clone())), way.screens_vnc.clone()).await?;
                 let _ = std::fs::write(config.data.join(CLIENTS_ADDRESS_FILE), serving.address().to_string());
                 Some(Arc::new(serving))
             }
@@ -2859,6 +2867,8 @@ impl Hub {
         // link, and a download under way through the relay stops.
         self.way.streams.clear();
         self.way.downloads.clear();
+        // Nor a screen's VNC.
+        self.way.screens_vnc.clear();
         // The start's sweeps first, so none goes on writing once the
         // runner below is gone.
         self.sweeps.abort_all();

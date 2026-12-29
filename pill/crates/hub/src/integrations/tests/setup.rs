@@ -2367,6 +2367,8 @@ async fn a_session_is_stopped_as_what_it_began_under() {
         height: None,
         controller: None,
         agent_paused: None,
+        sandbox_provider: None,
+        sandbox_made: None,
         created_rev: pill_proto::Revision(1),
         rev: pill_proto::Revision(1),
     };

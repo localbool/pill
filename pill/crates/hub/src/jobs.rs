@@ -6827,7 +6827,11 @@ impl Jobs {
         // Weighed with the reach read as the hub took the job (`Placed`):
         // a reach narrowed later, while it waits its turn, applies to the
         // next job, not this one.
-        let refused = pill_proto::sandbox_jobs::job_providers_for(&placed.providers, &asked, Some(&placed.reaching)).err();
+        // Nor a system this hub does not offer sandboxes of yet, whichever
+        // way the job was asked (a yes, a routine): as it is weighed when a
+        // command asks one (`WayIn`).
+        let offered = self.way.get().and_then(std::sync::Weak::upgrade).is_some_and(|way| way.offers_feature(crate::sandbox_screens::FEATURE));
+        let refused = crate::sandbox_screens::os_not_offered(offered, &asked).or_else(|| pill_proto::sandbox_jobs::job_providers_for(&placed.providers, &asked, Some(&placed.reaching)).err());
         let (end, sandbox_side) = match (open, refused) {
             (false, _) => (JobEnd::stopped(), true),
             (true, Some(why)) => (JobEnd::failed(why), false),

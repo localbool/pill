@@ -946,7 +946,10 @@ fn a_worker_is_offered_its_tier_within_its_budget() {
     // read, always asked of the machine's owner; deferred, never core).
     // 230 since `files_send_to_node` (a file sent to a machine, beside the
     // writes above; deferred, never core, held from a reader).
-    assert!(worker.len() <= 230, "{} worker tools", worker.len());
+    // 233 since a cloud sandbox's screen (`sandbox_screen_start`, `_action`,
+    // `_stop`; +3; deferred, never core, held from a reader, listed by a hub
+    // that offers `sandbox_screens` alone).
+    assert!(worker.len() <= 233, "{} worker tools", worker.len());
     assert!(WORKER_TOOLS.contains(&"project_check_in_state") && worker_names_of(&worker).contains("project_check_in_state"));
     for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }] {
         assert!(allowed("project_check_in_state", &caller) && !listed("project_check_in_state", &caller), "deferred for {caller:?}");
@@ -1539,9 +1542,14 @@ mod ceilings {
     // each within its ceiling; Hive 553_867 B, home 546_734 B, owner
     // 622_200 B, each ceiling to the next 500 B: 553_000 -> 554_000,
     // 546_000 -> 547_000, 621_500 -> 622_500.
-    pub const WORKER_BYTES: usize = 235_000;
-    pub const WRITER_TOOLS: usize = 237;
-    pub const WRITER_BYTES: usize = 241_500;
+    // A cloud sandbox's screen (itm_01MB1PMPM2N3SK7TYPTJGNZHVW; +3 to every
+    // tier, deferred, never core): worker 233, writer 240. Its ceilings are
+    // those it was reviewed with, its words cut to fit beside
+    // `files_send_to_node`: 235_000 -> 236_500, 241_500 -> 243_000,
+    // 554_000 -> 556_500, 547_000 -> 549_000, 622_500 -> 624_500.
+    pub const WORKER_BYTES: usize = 236_500;
+    pub const WRITER_TOOLS: usize = 240;
+    pub const WRITER_BYTES: usize = 243_000;
     // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
     // a worker's or a writer's; deferred, never core, under 1 KB as sent).
     // WB-3F `wiki_split` (`wiki_` prefix, never a worker's, never core):
@@ -1615,8 +1623,9 @@ mod ceilings {
     // In-app and push apart in `member_set_notification_prefs` (no new tool,
     // itm_01MAESRC2W0KKSCG05QFDC3GS5): that tool is 3_871 B as sent, and the
     // Hive's, home's and owner's lists stay within their ceilings.
-    pub const HIVE_TOOLS: usize = 533;
-    pub const HIVE_BYTES: usize = 554_000;
+    // A cloud sandbox's screen (+3, see the worker's note): Hive 536.
+    pub const HIVE_TOOLS: usize = 536;
+    pub const HIVE_BYTES: usize = 556_500;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1801,10 +1810,11 @@ mod ceilings {
     // `device_set_node` (+1, see the Hive's note): home 528, owner 609.
     // `sidebar_page_allow_paths` (+1, see the worker's note): home 529,
     // owner 610. `files_send_to_node` (+1, too): home 530, owner 611.
-    pub const HOME_TOOLS: usize = 530;
-    pub const HOME_BYTES: usize = 547_000;
-    pub const OWNER_TOOLS: usize = 611;
-    pub const OWNER_BYTES: usize = 622_500;
+    // A cloud sandbox's screen (+3, see the worker's note): home 533, owner 614.
+    pub const HOME_TOOLS: usize = 533;
+    pub const HOME_BYTES: usize = 549_000;
+    pub const OWNER_TOOLS: usize = 614;
+    pub const OWNER_BYTES: usize = 624_500;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its

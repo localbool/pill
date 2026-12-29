@@ -2551,12 +2551,16 @@ pub struct DirectLine {
     hear: DirectHear,
 }
 
-struct DirectSay {
+/// A direct line's end, to say what its client is to be sent
+/// ([`DirectLine::split`]).
+pub struct DirectSay {
     out: mpsc::UnboundedSender<FromFeedMessage>,
     room: Room,
 }
 
-struct DirectHear {
+/// A direct line's end, to hear what its client says
+/// ([`DirectLine::split`]).
+pub struct DirectHear {
     waiting: mpsc::UnboundedReceiver<ToFeedMessage>,
     last: LastWord,
     /// The largest message taken.
@@ -2609,29 +2613,56 @@ impl DirectLine {
         )
     }
 
+    /// Its two halves, for what is carried on it in the feed's place (a cloud
+    /// sandbox screen's VNC) and says and hears at once. The line ends as both
+    /// are dropped.
+    pub fn split(self) -> (DirectSay, DirectHear) {
+        (self.say, self.hear)
+    }
+
     /// Takes the next message, as the feed does: for what stands in for the
     /// feed in a test.
     #[doc(hidden)]
     pub async fn recv(&mut self) -> Option<Vec<u8>> {
-        loop {
-            match self.hear.next().await {
-                Heard::Frame(message) => return Some(message),
-                Heard::Alive | Heard::Text => {}
-                Heard::Closed => return None,
-            }
-        }
+        self.hear.recv().await
     }
 
     /// Sends one message, as the feed does ([`DirectLine::recv`]).
     #[doc(hidden)]
     pub async fn send(&mut self, bytes: impl Into<Bytes>) -> Result<(), LineEnded> {
-        self.say.frame(bytes.into()).await.map_err(|Gone| LineEnded)
+        self.say.send(bytes).await
     }
 
     /// Closes the line, as the feed does ([`DirectLine::recv`]).
     #[doc(hidden)]
     pub async fn close(&mut self, code: u16, reason: &str) {
         close_now(&mut self.say, code, reason).await;
+    }
+}
+
+impl DirectSay {
+    /// Sends one message, once there is room for it.
+    pub async fn send(&mut self, bytes: impl Into<Bytes>) -> Result<(), LineEnded> {
+        self.frame(bytes.into()).await.map_err(|Gone| LineEnded)
+    }
+
+    /// Says why the line ends, with a WebSocket's close code, after all that
+    /// was sent before it.
+    pub fn end_with(self, code: u16, reason: &str) {
+        let _ = self.out.send(FromFeedMessage::Close(code, reason.to_owned()));
+    }
+}
+
+impl DirectHear {
+    /// The next message; none once the other end is gone.
+    pub async fn recv(&mut self) -> Option<Vec<u8>> {
+        loop {
+            match self.next().await {
+                Heard::Frame(message) => return Some(message),
+                Heard::Alive | Heard::Text => {}
+                Heard::Closed => return None,
+            }
+        }
     }
 }
 

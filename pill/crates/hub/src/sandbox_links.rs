@@ -8536,7 +8536,7 @@ async fn dial_until(endpoint: &SandboxEndpoint, secret: &str, within: Duration) 
     }
 }
 
-fn tls() -> Result<tokio_rustls::TlsConnector, String> {
+pub(crate) fn tls() -> Result<tokio_rustls::TlsConnector, String> {
     static CONFIG: std::sync::OnceLock<Result<Arc<tokio_rustls::rustls::ClientConfig>, String>> = std::sync::OnceLock::new();
     CONFIG.get_or_init(|| pill_gateway::tls::client_config(&[])).clone().map(tokio_rustls::TlsConnector::from)
 }
