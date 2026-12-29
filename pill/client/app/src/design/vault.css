@@ -934,6 +934,10 @@ dl.vt-facts + dl.vt-facts.vt-facts {
   font: var(--u-t-code);
   font-variant-ligatures: none;
 }
+.vt-nm > span {
+  display: inline-block;
+  max-width: 100%;
+}
 /* Who made or wrote a secret (AVW-2): a chip, a name and a time, then its thread, each a token that wraps. */
 .vt-author.u-chip {
   color: var(--u-text);

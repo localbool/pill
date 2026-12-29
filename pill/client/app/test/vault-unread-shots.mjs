@@ -92,6 +92,7 @@ for (const finger of [false, true]) {
         await app.run(`(() => { for (let s = document.querySelector(".vt-area"); s; s = s.parentElement) s.scrollTop = 0; return true; })()`);
         await is(`${as}: its sync is not known`, `document.querySelector('[data-vault=provenance] .fault')?.textContent === "Can't be read"`);
         await is(`${as}: never Synced`, `!document.querySelector('.vt-detail').innerText.includes("Synced")`);
+        await is(`${as}: the name agents ask for breaks at a slash alone`, `(() => { const c = document.querySelector('.vt-area .vt-nm'), one = parseFloat(getComputedStyle(c).lineHeight); return c.children.length > 1 && [...c.children].every((p) => p.offsetHeight < one * 1.5); })()`);
         await is(`${as}: no Edit`, "!document.querySelector('.vt-edit-b')");
         await is(`${as}: its name whole in the table`, `(() => { const n = document.querySelector('.vt-r[data-secret=${J(name)}] .vt-name-n'); return !n?.clientWidth || n.scrollWidth <= n.clientWidth + 1; })()`);
         await snap(as);

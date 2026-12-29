@@ -562,6 +562,15 @@ test("a login whose sync the hub could not read says so, never Synced nor typed 
     assert.equal(source, name === "GITHUB_LOGIN" ? "1Password" : known ? "Archive.kdbx" : "KeePassXC", `${at}: its source by its own name, or its manager's`);
     assert.ok(await has(`${FACTS} dd .vt-gl > svg`), `${at}: under its manager's mark`);
     assert.equal((await menu()).includes("Delete login"), !known, `${at}: Delete`);
+    // The name agents ask for, a letter short of its room: on after its slash, "print-server" whole, not broken at its hyphen.
+    // Where a part alone is too long it is broken, never cut or run over; and in a page read from the right it still reads from the left.
+    const parts = (css, dir = "ltr") => run(`(() => { const d = document.createElement("div"), c = document.querySelector(".vt-nm").cloneNode(true); d.dir = ${J(dir)}; d.style.cssText = "overflow-wrap:anywhere;" + ${J(css)}; d.append(c); document.querySelector(".vt-facts dd").append(d); const at = [...c.children].map((p) => p.getBoundingClientRect()); const one = parseFloat(getComputedStyle(c).lineHeight); const said = { text: c.textContent, lines: at.map((b) => Math.round(b.height / one)), tops: new Set(at.map((b) => Math.round(b.top))).size, forward: at.every((b, i) => !i || b.top > at[i - 1].top || b.left >= at[i - 1].left), inside: d.scrollWidth <= d.clientWidth + 1 }; d.remove(); return said; })()`);
+    if (name.includes("/")) {
+      assert.deepEqual(await parts("width:15ch;font:var(--u-t-code)"), { text: name, lines: [1, 1], tops: 2, forward: true, inside: true }, `${at}: its name goes on after the slash`);
+      assert.deepEqual(await parts("width:40ch;font:var(--u-t-code)", "rtl"), { text: name, lines: [1, 1], tops: 1, forward: true, inside: true }, `${at}: from the right, its parts are in order`);
+      const tight = await parts("width:8ch;font:var(--u-t-code)");
+      assert.ok(tight.inside && tight.lines[1] > 1, `${at}: a part too long alone is broken, never run over: ${J(tight)}`);
+    }
   }
   // Deleted, it says what the hub does: its manager still has it.
   await run(`document.querySelector(".vt-more-b").click()`);

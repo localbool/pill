@@ -20,7 +20,7 @@
 // and an agent's one-time code say who may use them whether or not sync is on; a key says who reaches it; and one with
 // earlier versions lists them (`VaultAuthor.tsx`).
 
-import { Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { KIND_NAMES, PROVIDER_INFO, buildLoginEdit, buildPayload, cardMetaOf, entryFacts, entryHosts, entryTitle, fromManager, lastSyncWords, loginDeletes, loginDirection, loginEdits, payloadText } from "@pill/sync";
 import type { SecretFieldSpec, VaultEntry } from "@pill/sync";
@@ -300,6 +300,15 @@ function Address(props: { text: string }): JSX.Element {
 /** What deleting one whose sync could not be read does: gone here alone, as no source is known to take it from its manager. */
 export const leavesUnread = (e: Pick<VaultEntry, "provider">): string => t("settings.vaultEntry.leavesVaultMayReturn", { name: e.provider ? PROVIDER_INFO[e.provider].name : t("settings.vaultEntry.source") });
 
+/** The name agents ask for, read whole: too long for its line, it goes on after a slash, a part of it broken only where the line can't hold that part. */
+function Name(props: { text: string }): JSX.Element {
+  return (
+    <code class="vt-nm" dir="ltr">
+      <For each={props.text.match(/[^/]+\/?|\//g)}>{(part) => <span>{part}</span>}</For>
+    </code>
+  );
+}
+
 /** An entry in full. `tools`: what ends its head where it stands beside the table (the one before, the one after, Close). */
 export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.Element }): JSX.Element {
   const m = useModel();
@@ -429,7 +438,7 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
 
       <dl class="vt-facts" data-vault="facts">
         <Fact name={t("settings.vaultList.agentsAsk")} end={<CopyBtn text={entry().name} label={t("settings.licenses.copy", { name: entry().name })} />}>
-          <code class="vt-nm">{entry().name}</code>
+          <Name text={entry().name} />
         </Fact>
         <Show when={isLogin()}>
           <Show when={str(meta().username)}>
