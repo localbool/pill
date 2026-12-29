@@ -3407,8 +3407,12 @@ pub(crate) mod tests {
 
     /// A hub of its own, its gateway's settings (where any) `settings`.
     pub(crate) async fn a_hub(name: &str, settings: Option<Value>) -> (PathBuf, crate::Hub, Actor) {
+        a_hub_at(name, settings, Arc::new(crate::ManualClock::at(1_900_000_000_000))).await
+    }
+
+    /// [`a_hub`] on a clock its test moves.
+    pub(crate) async fn a_hub_at(name: &str, settings: Option<Value>, clock: Arc<crate::ManualClock>) -> (PathBuf, crate::Hub, Actor) {
         let dir = crate::nodes::door_tests::scratch(name);
-        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
         let mut config = crate::Config::at(&dir);
         if let Some(settings) = settings {
             let path = dir.join("gateway-settings.json");
@@ -4472,6 +4476,9 @@ pub(crate) mod tests {
         Told,
         /// Between a program's renewed sign-in kept and its profile marked.
         Renewed,
+        /// Between a program's profile looked at once its renewal worked, or
+        /// was refused for its scopes, and its mark.
+        Marking,
         /// Between a program's sign-in found out for a moment and it read
         /// again.
         Again,

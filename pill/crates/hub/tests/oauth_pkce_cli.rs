@@ -690,6 +690,44 @@ async fn a_scope_refusal_keeps_the_reason_another_check_gave() {
     }
 }
 
+/// A profile whose program is missing, or whose machine's permission was
+/// taken back, is told it needs its scopes in words of its own: the renewal
+/// that works once they are allowed mends neither, so the profile waits for a
+/// check to pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scope_refusal_never_has_a_renewal_mend_a_profile_broken_another_way() {
+    let refused = Some(pill_hub::integrations::oauth_pkce::SCOPES_REFUSED_REASON);
+    let mut w = World::open("oauth-pkce-invalid-scope-broken").await;
+    for broken in [ProfileAuthState::MissingBinary, ProfileAuthState::PermissionRevoked] {
+        w.sign_in("read_only").await;
+        assert_eq!(w.profile().await.auth_state, ProfileAuthState::Ok);
+        let check = pill_proto::Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(w.work.parse().unwrap(), broken, Some("its check said so".into())));
+        w.hub.record.hub(format!("test-broken:{}", broken.as_str()), check).await.unwrap();
+        w.clock.advance(3_600_000);
+        *w.zoho.refuse_refresh.lock().unwrap() = Some("invalid_scope".into());
+        // Told once, however often it is refused.
+        let mut revs = Vec::new();
+        for _ in 0..2 {
+            let said = w.member.done("integration.profile_test", json!({ "integration_id": "zoho-cliq", "profile_id": w.work }))["output"].clone();
+            assert!(said["ok"] == false && said["error"].as_str().unwrap().contains("invalid_scope"), "{said}");
+            let told = w.profile().await;
+            assert_eq!((told.auth_state, told.auth_reason.as_deref()), (ProfileAuthState::Expired, refused), "{broken:?}");
+            revs.push(told.rev);
+        }
+        assert_eq!(revs[0], revs[1], "{broken:?}: told once");
+
+        // The scopes allowed again: renewed, and still for its test to pass.
+        *w.zoho.refuse_refresh.lock().unwrap() = None;
+        let asked = w.later("integration.profile_test", json!({ "integration_id": "zoho-cliq", "profile_id": w.work }));
+        w.keeps().await;
+        let row = w.profile().await;
+        assert_eq!((row.auth_state, row.auth_reason.as_deref()), (ProfileAuthState::Expired, refused), "{broken:?}: not mended by the renewal");
+        w.probed().await;
+        assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"], true);
+        assert_eq!(w.profile().await.auth_state, ProfileAuthState::Ok);
+    }
+}
+
 /// A renewal refused with `invalid_scope` while a newer sign-in was kept says
 /// nothing of the profile: the refusal was the earlier sign-in's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
