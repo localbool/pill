@@ -3,6 +3,8 @@
 // technical details open; and Approve's confirm) and in the ask an agent's request to approve it raises in Inbox. Then a
 // server whose calls are far longer than any screen, and an agent's own ask with a block of code that names no file, which
 // is drawn as those lists are; so are a command the record itself asks to run (`command.sh`) and a probe (`probe.sh`).
+// Last, that command on its card in the thread that asked, and one as long as a command may be, down to its end and the
+// buttons that answer it.
 // Desktop (1440x900, a mouse), tablet (834x1194, a finger) and phone (390x844, a finger), in Ink and Paper, each
 // `trigger-<state>-<viewport>-<theme>.png` in one folder (by default test/shots-out/trigger-calls).
 //
@@ -120,6 +122,18 @@ const COMMAND = `TIDES_ARCHIVE=/srv/harbor/reports/archive tidewatch export --ar
 const PROBE = `tidewatch status --server https://${LONG_HOST}/coastal-reports/v2/status --token-file /Users/sam/.config/tidewatch/token --json`;
 const PROBES = { ...AGENTS, title: "Connect the tide desk", context: "Pill runs this to see whether the desk answers.", blocks: [{ kind: "code", title: "The probe it runs", path: "probe.sh", text: PROBE }] };
 
+/** A command as long as the record takes (8,000 characters, `JOB_COMMAND_MOST`), its last words the ones not to miss. */
+const MOST = (() => {
+  const end = "; rm -rf /srv/harbor", steps = ["cd /srv/harbor"];
+  for (let n = 1000; ; n += 137) {
+    const next = `tidewatch export --station=station-${n} --output=/Users/sam/projects/harbor/reports/station-${n}.csv`;
+    if ([...steps, next].join(" && ").length + end.length + 20 > 8_000) break;
+    steps.push(next);
+  }
+  const all = steps.join(" && ");
+  return `${all} && echo ${"=".repeat(8_000 - all.length - " && echo ".length - end.length)}${end}`;
+})();
+
 /** All the words under the element `find` names, those of highlighted code too (md/Code.tsx draws it in a shadow root). */
 const words = (app, find) => app.run(`((root) => { const out = []; const walk = (n) => { if (n.nodeType === 3) out.push(n.textContent); if (n.nodeName === 'STYLE') return; if (n.shadowRoot) walk(n.shadowRoot); n.childNodes.forEach(walk); if (/^(DIV|P|DT|DD|LI|H[1-6])$/.test(n.nodeName)) out.push(' '); }; if (root) walk(root); return out.join(''); })(${find})`);
 /** The element `find` names, brought to the middle of what scrolls it. */
@@ -161,15 +175,16 @@ for (const [view, width, height, finger] of VIEWS) {
       await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-hover", value: "none" }, { name: "any-pointer", value: "coarse" }] });
     }
     // The last ask is raised once the rest are pictured: Inbox's count is in theirs.
-    let clears, probe, command;
+    let clears, probe, command, most;
+    const [carded, longest] = ["Tidy the weather archive", "Export every station"].map((title) => madeId(cmd(app.hub, "thread.create", { project, title }), "thr"));
     /** The ask the record raises for a thread's command on a machine that takes them: the thread's own is refused until it is answered. */
-    const asksToRun = () => {
+    const asksToRun = (thread, words) => {
       const home = own.find((n) => n.name === "Home server");
       if (!home) throw new Error("no Home server to run a command on");
       cmd(app.hub, "node.remote_commands_configure", { node: home.id, enabled: true });
       let said = "";
       try {
-        said = J(cmd(app.hub, "job.start", { thread, command: COMMAND, node: home.id }, thread));
+        said = J(cmd(app.hub, "job.start", { thread, command: words, node: home.id }, thread));
       } catch (e) {
         said = `${e.stdout ?? ""}${e.stderr ?? ""}`;
       }
@@ -182,7 +197,8 @@ for (const [view, width, height, finger] of VIEWS) {
       if (last) {
         clears ??= madeId(cmd(app.hub, "ask.raise", CLEARS, thread), "ask");
         probe ??= madeId(cmd(app.hub, "ask.raise", PROBES, thread), "ask");
-        command ??= asksToRun();
+        command ??= asksToRun(thread, COMMAND);
+        most ??= [asksToRun(carded, COMMAND), asksToRun(longest, MOST)];
       }
       const tag = `${view}-${mode === "ink" ? "dark" : "light"}${page === app ? "" : "-webkit"}`;
       await page.send("Page.navigate", { url: "about:blank" });
@@ -237,7 +253,7 @@ for (const [view, width, height, finger] of VIEWS) {
               for (const x of at) if (first === undefined) { first = x.top; if (first > l.getBoundingClientRect().top + 8) bad.push('leaves a row empty over ' + m[0]); starts = Math.max(starts, x.left); } else if (x.top > first + 4) goesOn = Math.min(goesOn, x.left);
             }
             if (marks.length !== ends.length || ends.some(([x, y], i) => Math.abs(marks[i][0] - x - 2) > 1 || Math.abs(marks[i][1] + 4.5 - y) > 2)) bad.push('marks ' + JSON.stringify(marks) + ' where words break at ' + JSON.stringify(ends) + ' in ' + l.textContent.trim().slice(0, 40));
-            if (marks.some(([x]) => x + 9 > l.clientWidth)) bad.push('draws a mark past its side');
+            if (marks.some(([x]) => x + 9 > l.clientWidth - 8)) bad.push('draws a mark within 8px of its side');
             // Selected as a person would, it is the ask's own line (WebKit selects nothing in a shadow root from a script).
             const sel = l.getRootNode().getSelection?.() ?? getSelection(); sel.selectAllChildren(l); const copied = sel.toString(); sel.removeAllRanges();
             if ((copied || l.getRootNode().getSelection) && copied.trimEnd() !== l.textContent.trimEnd()) bad.push('copies ' + JSON.stringify(copied));
@@ -300,6 +316,30 @@ for (const [view, width, height, finger] of VIEWS) {
           await shot(name);
           await check(name, at, { says, never: [] });
           await whole(name, at);
+          // The pair the mark is for, as a phone's line has it: each breaks after `archive/`, the one with a space too.
+          if (ask === clears && view === "phone") {
+            const broken = await page.run(`(() => { const lines = [...(${at}).querySelector('.rbk-code diffs-container').shadowRoot.querySelectorAll('[data-line]')]; const top = (l, i) => { const w = document.createTreeWalker(l, NodeFilter.SHOW_TEXT); let from = 0; while (w.nextNode()) { const n = w.currentNode; if (i < from + n.data.length) { const r = document.createRange(); r.setStart(n, i - from); r.setEnd(n, i - from + 1); return Math.round(r.getBoundingClientRect().top); } from += n.data.length; } }; return [0, 4].map((i) => { const l = lines[i], t = l.textContent, a = t.indexOf('archive/'); return [top(l, 3) === top(l, a + 7), top(l, a + 7) < top(l, t.indexOf('old.csv')), l.hasAttribute('data-breaks')]; }); })()`);
+            if (J(broken) !== J([[true, true, true], [true, true, false]])) wrong.push(`${name}-${tag}: the two lines do not both break after archive/, the first alone marked: ${J(broken)}`);
+          }
+        })().catch((e) => wrong.push(`${name}-${tag}: ${String(e.message ?? e).slice(0, 300)}`));
+      }
+      // The same command on its card in the thread that asked, then the longest: as tall as it is, with no scroll of its
+      // own, so its last words and the button that runs it are read together.
+      for (const [name, from, says] of last ? [["card-command", carded, COMMAND], ["card-longest", longest, MOST]] : []) {
+        await (async () => {
+          const at = `[...document.querySelectorAll('article.ask')].find((a) => a.querySelector('.rbk-code'))`;
+          await page.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(from)} } })`);
+          await page.until(`(${at})?.querySelector('.rbk-code diffs-container')?.shadowRoot?.querySelector('[data-word]') && [...document.querySelectorAll('article.ask')].length === 1`, 20_000);
+          const run = `[...(${at}).querySelectorAll('.pt .acts .btn')].find((b) => b.textContent.trim() === 'Run command')`;
+          await page.run(name === "card-command" ? `(${at}).scrollIntoView({ block: 'center', behavior: 'instant' })` : `(${run}).scrollIntoView({ block: 'center', behavior: 'instant' })`);
+          await shot(name);
+          await check(name, at, { says: [says], never: [] });
+          await whole(name, at);
+          const held = await page.run(`(() => { const block = (${at}).querySelector('.rbk-code .pz-d'); return [block, ...block.querySelector('diffs-container').shadowRoot.querySelectorAll('pre,[data-code]')].filter((e) => e.scrollHeight > e.clientHeight + (e === block ? 0 : 1)).map((e) => e.scrollHeight + ' in ' + e.clientHeight); })()`);
+          for (const h of held) wrong.push(`${name}-${tag}: scrolls inside itself, ${h}`);
+          // Seen: on the screen, and nothing over it (the composer, the dock).
+          const seen = await page.run(`(() => { const texts = document.createTreeWalker([...(${at}).querySelector('.rbk-code diffs-container').shadowRoot.querySelectorAll('[data-line]')].at(-1), NodeFilter.SHOW_TEXT); let end; while (texts.nextNode()) if (texts.currentNode.data.trim()) end = texts.currentNode; const r = document.createRange(); r.selectNodeContents(end); const w = [...r.getClientRects()].at(-1), b = (${run}).getBoundingClientRect(), card = ${at}; const clear = (x, y) => y > 0 && y < innerHeight && card.contains(document.elementFromPoint(x, y)); return [clear(w.right - 2, w.top + w.height / 2), clear(b.left + b.width / 2, b.top + b.height / 2)]; })()`);
+          if (!seen.every(Boolean)) wrong.push(`${name}-${tag}: its last words and its button are not seen together: ${J(seen)}`);
         })().catch((e) => wrong.push(`${name}-${tag}: ${String(e.message ?? e).slice(0, 300)}`));
       }
     }

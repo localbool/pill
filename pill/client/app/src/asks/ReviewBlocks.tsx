@@ -68,7 +68,8 @@ type At = {
 
 /** What the record names a command it asks to run, and a connection's probe (`native_ask_blocks.rs`): neither is a file's. */
 const COMMANDS = new Set(["command.sh", "probe.sh"]);
-/** Whether a block's code is no file's, so it is read whole, wrapped: what an answer runs never goes on past its side unseen. */
+/** Whether a block's code is no file's, so it is read whole, wrapped: a command or a probe never goes on past its side unseen.
+ * A connection's `reader`, which runs too, is a file's: it scrolls sideways, as one named by an agent does. */
 const readWhole = (block: Row): boolean => !str(block.path) || COMMANDS.has(str(block.path));
 
 const sinkOf = (at: At): Sink | null => (at.live && at.part ? { kind: "ask", ask: at.ask, part: at.part } : null);

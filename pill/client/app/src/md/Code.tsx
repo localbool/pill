@@ -124,14 +124,16 @@ export function reachScroller(name: () => string, on: () => boolean, marked?: (s
  * below a long line set in past every line's own start (`hangOf`), so no part of it reads as a line, or a label, beside
  * it. Should a line ever not wrap, it scrolls: never cut with no way to it. */
 let listSheet: CSSStyleSheet | undefined;
-const LIST = "[data-code]{overflow:auto hidden;scrollbar-gutter:auto;padding-block:10px}[data-line]{padding-inline:calc(14px + var(--_hang)) 14px;text-indent:calc(-1*var(--_hang))}[data-word]{display:inline-block;vertical-align:top;max-width:100%;text-indent:0;overflow-wrap:anywhere}[data-word=flows],[data-word=anywhere]{display:inline}[data-word=anywhere]{word-break:break-all}[data-word=anywhere] [data-word]{word-break:break-word}";
+const LIST = "[data-code]{overflow:auto hidden;scrollbar-gutter:auto;padding-block:10px}[data-line]{padding-inline:calc(14px + var(--_hang)) 20px;text-indent:calc(-1*var(--_hang))}[data-word]{display:inline-block;vertical-align:top;max-width:100%;text-indent:0;overflow-wrap:anywhere}[data-word=flows],[data-word=anywhere]{display:inline}[data-word=anywhere]{word-break:break-all}[data-word=anywhere] [data-word]{word-break:break-word}";
 
-/** The mark's side, and its gap after the word: both within the 14px a row keeps clear at its end. */
+/** The mark's side, and its gap after the word: both within the 20px a row keeps clear at its end, 9 of them past the mark. */
 const MARK = 9, MARK_GAP = 2;
 /** Where a row breaks inside a word (`markBreaks`): the turn of the app's own Wrap sign. Drawn over the line by a
- * pseudo-element, so it takes no room and moves no word, and is in nothing that is selected, copied or read out. */
+ * pseudo-element, so it takes no room and moves no word, and is in nothing that is selected, copied or read out. A mask in
+ * diffs' shadow root, where the sprite is not: its drawing is kept in the icon system's `outside-sprite.json`. */
 const TURN = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 2.5h5.75a2.75 2.75 0 0 1 0 5.5H2.5M4.75 5.5 2.25 8l2.5 2.5'/%3E%3C/svg%3E\")";
-const BREAKS = `[data-breaks]::after{content:"";position:absolute;inset:0;pointer-events:none;forced-color-adjust:none;background:currentColor;opacity:.7;mask-image:var(--_turns);mask-position:var(--_breaks);mask-size:${MARK}px ${MARK}px;mask-repeat:no-repeat}`;
+/** Only where a mask is drawn: without one, its ground would be a bar over the words. */
+const BREAKS = `@supports (mask-image:none){[data-breaks]::after{content:"";position:absolute;inset:0;pointer-events:none;forced-color-adjust:none;background:currentColor;opacity:.7;mask-image:var(--_turns);mask-position:var(--_breaks);mask-size:${MARK}px ${MARK}px;mask-repeat:no-repeat}}`;
 
 /** How wide words are, in characters: a tab is 2. */
 const widthOf = (words: string): number => words.replaceAll("\t", "  ").length;
@@ -192,10 +194,12 @@ export function wordsKept(line: string, hang: number): Part[] {
 
 /** Each word of the lines in `root` whole on its line, as Settings says a command (PluginRuns.tsx, `worded`): `--output`
  * never splits after its dashes, where `--` alone means something else. One longer than a line breaks inside, after a
- * slash where it has one (an address, a path), as `slashed` there. A word is one however many colours it is drawn in. */
+ * slash where it has one (an address, a path), as `slashed` there. A word is one however many colours it is drawn in.
+ * What a line holds besides words (diffs' button for the rest of a line it cut) stays, after them. */
 function wholeWords(root: ShadowRoot, hang: number): void {
   for (const line of root.querySelectorAll<HTMLElement>("[data-line]")) {
     if (line.querySelector("[data-word]")) continue;
+    const others = [...line.children].filter((e) => !e.textContent);
     const texts = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
     const found: Text[] = [];
     while (texts.nextNode()) found.push(texts.currentNode as Text);
@@ -237,7 +241,7 @@ function wholeWords(root: ShadowRoot, hang: number): void {
       for (const piece of part.slice(value?.[0] ?? 0).split(/(?<=\/)(?!\/)/)) into.append(...take(piece.length), document.createElement("wbr"));
       return [word];
     });
-    line.replaceChildren(...parts);
+    line.replaceChildren(...parts, ...others);
   }
 }
 
@@ -321,6 +325,8 @@ export function Code(props: { name: string; text: string; label?: string; overfl
         disableFileHeader: true,
         overflow: overflow(),
         disableLineNumbers: props.list === true,
+        // Read whole: diffs cuts a line at 1,000 characters otherwise, and a command may be 8,000.
+        ...(props.list ? { tokenizeMaxLineLength: Infinity } : {}),
         onPostRender: (node, view, phase) => {
           reach(node, view, phase);
           const root = node.shadowRoot;
@@ -348,6 +354,7 @@ export function Code(props: { name: string; text: string; label?: string; overfl
       class="pz-d pz-c"
       style={props.list ? { "--_hang": `${hangOf(props.text)}ch` } : undefined}
       data-scroll-x={overflow() === "scroll" ? "" : undefined}
+      data-whole={props.list ? "" : undefined}
       ref={(el: HTMLDivElement) => ref((box = el))}
       tabindex={inner() ? undefined : "0"}
       role={inner() ? undefined : "group"}
