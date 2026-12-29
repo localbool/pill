@@ -106,12 +106,15 @@ const PILL_AWAY = /\bno answer from the hub\b|\bdid not reach the hub\b|\breach 
 const API_IS_OFF = /has not been used in project/i;
 /** Microsoft's word that the sign-in was taken and only what is behind it failed: "unauthenticated but …" is not it. */
 const TAKEN_NOT_CONNECTED = /(?<![\w-])authenticated but not connected/i;
+/** What a number beside "error" may be of, so it is no status: `batch 401 error`, `line 401: error`. */
+const NUMBERED = "batch|block|chunk|column|entry|index|item|line|offset|page|part|port|record|row|shard|step";
 /** The server answered, and refused who asked: never said as unreachable, whatever else stands beside it. */
 const AUTH_REFUSED = new RegExp(
   [
-    // `HTTP 401`, `HTTP/1.1 403`, `status_code=401`, `"code": 401`, `error 403`; `401 error`, `403 status`.
+    // `HTTP 401`, `HTTP/1.1 403`, `status_code=401`, `"code": 401`, `error 403`; `401 error`, `(401) error`, `403 status`,
+    // never a port's or a count's (`host:401 error`, `batch 401 error`): as the hub reads them (`answered`, health.rs).
     String.raw`(?:http(?:\/\d(?:\.\d)?)?|status(?:[ _]?code)?|code|error)["']?\s*[:=(]?\s*["']?40[13]\b`,
-    String.raw`\b40[13]\b["']?[\s:)-]{1,3}(?:http|status|code|(?:client )?error)\b`,
+    String.raw`(?<![\w:#-]|\b(?:${NUMBERED})[ #"'(]*)40[13]["']?[\s:)-]{1,3}(?:http(?!:\/\/)|status|(?:client )?error)(?![\w-])`,
     "unauthorized|unauthenticated|invalid_grant|invalid_token|invalid api key|bad credentials",
     "authentication failed|authentication required|rejected authentication|forbidden|access_denied",
     "refused the (?:token|key|sign-in)",
@@ -133,6 +136,8 @@ const TLS_CERT_ERROR = new RegExp(
   ].join("|"),
   "i",
 );
+/** Advice on a certificate the server may have ("If it uses a self-signed certificate, set …"), to its sentence's end. */
+const IF_ADVICE = /(?<![\w/.-])if\s.*?(?=[.!?;:](?:\s|$)|$)/gi;
 /** No connection to the server at all. Never a bare `timed out` (the check's own limit) or `is away` (a machine's). */
 const CONNECT_ERROR = new RegExp(
   [
@@ -162,7 +167,7 @@ function unreached(reason: unknown): { why: "tls" | "connect" | ""; said: string
   const said = (typeof reason === "string" ? reason : reason instanceof Error ? reason.message : "").replace(/\s+/g, " ").trim();
   if (!said || PILL_AWAY.test(said) || API_IS_OFF.test(said)) return { why: "", said };
   if (AUTH_REFUSED.test(said) && !TAKEN_NOT_CONNECTED.test(said)) return { why: "", said };
-  return { why: TLS_CERT_ERROR.test(said) ? "tls" : CONNECT_ERROR.test(said) ? "connect" : "", said };
+  return { why: TLS_CERT_ERROR.test(said.replace(IF_ADVICE, "")) ? "tls" : CONNECT_ERROR.test(said) ? "connect" : "", said };
 }
 
 /**

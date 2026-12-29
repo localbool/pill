@@ -101,6 +101,8 @@ test("Last error says a server not reached or a certificate not verified, never 
     // A certificate's, beside one that says only that it was not reached.
     ["Could not reach Acme. ACME_URL gave certificate verify failed.", "Could not verify the server's TLS certificate"],
   ]) assert.deepEqual(row(`its test failed: ${said}`), { line, details: said }, said);
+  // Advice on a certificate it may have, left out: what it said of the address stays.
+  assert.equal(row("its test failed: Could not reach Acme at https://acme.local (connection refused). If it uses a self-signed certificate, set ACME_VERIFY=false.").line, "Could not reach Acme at https://acme.local (connection refused)");
   // One left that still says it stays, whatever was left out beside it.
   assert.equal(row("its test failed: Something went wrong. Could not reach Acme. Check ACME_URL.").line, "Something went wrong. Could not reach Acme.");
   // Nothing left out: its own words stay, whatever its JSON adds.
