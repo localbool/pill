@@ -564,15 +564,23 @@ impl Drop for InFlight<'_> {
 /// locks the vault again right after. In the vault's turn, and only while
 /// the vault is not open for another part (its session would be spent): an
 /// unlock of its own, of `generation`, is over once read. A read that failed
-/// has the machine told to lock too, as it may never have heard of it.
+/// has the machine told to lock too, as it may never have heard of it; one
+/// away, or from before leases, is asked nothing, and the unlock is over all
+/// the same.
 async fn fetch(way: &WayIn, binding: &LeaseBinding) -> Result<SecretString, String> {
     let host = vault_host(way, &binding.vault).await?;
-    let files = files_for(way, &host)?;
     let turn = way.secret_leases.turn(&host.scope()).lock_owned().await;
     if way.secret_leases.opened_for_another(&binding.vault, &binding.ask, &binding.part, way.clock.now()) {
         return Err("its vault was opened again, for another lease".into());
     }
     let generation = way.secret_leases.generation(&binding.vault);
+    let files = match files_for(way, &host) {
+        Ok(files) => files,
+        Err(why) => {
+            way.secret_leases.forget_unlock(&binding.vault, generation);
+            return Err(why);
+        }
+    };
     let again = LockAgain::of(&files, &host, turn)?;
     let host = match host_still(way, &binding.vault, &host).await {
         Ok(host) => host,
@@ -2934,6 +2942,80 @@ mod tests {
         let why = files_for(&w.way, &host).err().unwrap();
         assert!(why.contains("from before vault secret leases"), "{why}");
         assert!(!w.seen.lock().unwrap().credentials.contains(&"s.late-token".to_owned()), "its credential was never sent");
+        w.end();
+    }
+
+    /// An item never read, its vault's machine away, ends the unlock opened
+    /// for it: the vault is not left shown open until its time runs out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_item_not_read_from_a_machine_away_leaves_no_unlock_behind() {
+        for forgotten in [false, true] {
+            let w = Opened::new(&format!("vault-fetch-away-{forgotten}"), "unused").await;
+            let (vault, now) = (VaultScope::of("openbao", None), w.clock.now());
+            let binding = LeaseBinding {
+                lease_id: "slse_never_read".into(),
+                ask: w.ask.clone(),
+                part: "p1".into(),
+                thread: w.thread.clone(),
+                vault: vault.clone(),
+                item_name: "secret/app#api_key".into(),
+                item_ref: None,
+                target_host: "api.example.com".into(),
+                env: Some("API_KEY".into()),
+                expires_at: now + 600_000,
+            };
+            assert!(w.way.secret_leases.is_open(&vault, now), "the premise");
+            assert!(w.way.outbox.take(&w.node, 1), "its machine goes away");
+            if forgotten {
+                w.way.files().unwrap().forget_features(&w.node);
+            }
+            let why = fetch(&w.way, &binding).await.err().unwrap();
+            assert!(why.ends_with(" is away"), "forgotten {forgotten}: {why}");
+            assert!(!w.way.secret_leases.is_open(&vault, now), "forgotten {forgotten}: its unlock is over");
+            assert!(!w.ops().contains(&"fetch"), "{:?}", w.ops());
+            w.end();
+        }
+    }
+
+    /// `integration_exec` given a lease for a machine that is away says so,
+    /// whatever is known of the machine still, and the lease is kept; one
+    /// connected from before integrations is said to be that.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_agents_run_with_a_lease_on_a_machine_away_keeps_the_lease() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let w = Lent::new("exec-away", &thread, &["app-key-value-0"]).await;
+        let paired = w.way.send(w.member.clone(), None, "node.pair", json!({ "name": "the mac", "public_key": crate::keys::digest("ni-w4-exec-away") }), vec![]).await.unwrap();
+        let Output::Created { row } = paired.output else { panic!() };
+        let node = NodeId::parse(&row.id).unwrap();
+        for (name, args) in [
+            ("thread.set_target", json!({ "thread": thread, "target": format!("node:{node}") })),
+            ("integration.connect", json!({ "integration_id": "github", "default_node": node })),
+            ("integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": "github", "all_profiles": true, "max_capability_tier": "standard" })),
+        ] {
+            w.way.send(w.member.clone(), None, name, args, vec![]).await.unwrap();
+        }
+        let files = w.way.files().unwrap().clone();
+        let refused = async || {
+            let lease = json!({ "ask": w.leases[0].ask, "lease_id": w.leases[0].lease_id });
+            let why = super::super::exec(&w.way, &thread, &json!({ "integration": "github", "args": ["pr", "list"], "secret_lease": lease })).await.unwrap_err();
+            assert_eq!(w.statuses().await, vec![Some(SecretLeaseStatus::Active)], "nothing spent: {why}");
+            why
+        };
+        let away = |why: String| assert!(why.ends_with(" is away: the secret lease is kept for when it is back"), "{why}");
+        // Never heard of since the hub started, then gone, then forgotten.
+        away(refused().await);
+        let seen = stand_in(&w.way, &node, "unused");
+        assert!(w.way.outbox.take(&node, 1), "its machine goes away");
+        away(refused().await);
+        files.forget_features(&node);
+        away(refused().await);
+
+        let (line, _sent) = w.way.outbox.line();
+        files.note_features(&node, &[], false);
+        w.way.outbox.put(&node, 2, line);
+        let why = refused().await;
+        assert!(why.contains("from before integrations run for other machines"), "{why}");
+        assert!(seen.lock().unwrap().ops.is_empty(), "nothing was sent to it");
         w.end();
     }
 

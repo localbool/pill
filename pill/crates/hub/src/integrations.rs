@@ -73,6 +73,7 @@ use pill_proto::{
 use pill_record::SqliteStore;
 use serde_json::{json, Value};
 
+use crate::jobs::{check_feature_or_away, FeatureGate};
 use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP};
 use crate::reads::built_on_heap;
 use crate::way_in::WayIn;
@@ -2997,6 +2998,24 @@ fn no_run_folder(asked: Option<String>, why: String) -> Result<RunPlace, String>
     }
 }
 
+/// Why a machine may not be sent an order (`gates`), or that it is `away`
+/// (`online` says not): read twice before it is refused for what it runs, as
+/// [`check_feature_or_away`] reads one feature, so a machine that leaves, or
+/// leaves and comes back, meanwhile is never said to need an update.
+fn integration_gates_or_away(online: impl Fn() -> bool, gates: impl Fn() -> Result<(), String>, away: impl FnOnce() -> String) -> Result<(), String> {
+    let mut refused = Ok(());
+    for _ in 0..2 {
+        if !online() {
+            return Err(away());
+        }
+        refused = gates();
+        if refused.is_ok() {
+            break;
+        }
+    }
+    refused
+}
+
 /// What a machine that starts no run in a folder it names is said to need.
 pub(crate) fn run_folder_update(machine: &str) -> String {
     format!("{machine} runs a pill.dev from before integrations start in a thread's folder: update pill.dev on that machine")
@@ -3963,10 +3982,12 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         let windows = hosting.as_ref().and_then(|node| pill_proto::integrations_exec::os_kind_of(&node.os)) == Some("windows");
         let ready = if windows {
             Err("a Windows machine starts it in none of a thread's: name files by their full paths".to_owned())
-        } else if files.starts_integrations_in_a_folder(&host) {
-            Ok(())
         } else {
-            Err(run_folder_update(&files.name_of(&host)))
+            match check_feature_or_away(|| way.outbox.connected(&host), || files.starts_integrations_in_a_folder(&host)) {
+                FeatureGate::Supported => Ok(()),
+                FeatureGate::Away => Err(format!("{} is away", files.name_of(&host))),
+                FeatureGate::Unsupported => Err(run_folder_update(&files.name_of(&host))),
+            }
         };
         place_run(RunSite { name: entry.name(), rule, proxied, thread, own, ready }, asked_folder)?
     };
@@ -3977,11 +3998,26 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     let (max_output_bytes, streams) = match &output_file {
         Some(_) => {
             let files = way.files().ok_or("the hub is still starting: retry")?;
-            if !files.runs_integration_exec_output_file(&host) {
-                return Err(format!("{} runs a pill.dev from before integration output files: update pill.dev on that machine, then retry", files.name_of(&host)));
+            match check_feature_or_away(|| way.outbox.connected(&host), || files.runs_integration_exec_output_file(&host)) {
+                FeatureGate::Supported => {}
+                FeatureGate::Away => return Err(format!("{} is away", files.name_of(&host))),
+                FeatureGate::Unsupported => return Err(format!("{} runs a pill.dev from before integration output files: update pill.dev on that machine, then retry", files.name_of(&host))),
             }
-            let streams = files.streams_integration_exec_output_file(&host);
-            let Some(most) = exec_output_file_bytes(args, streams) else {
+            let mut streams = files.streams_integration_exec_output_file(&host);
+            let mut most = exec_output_file_bytes(args, streams);
+            if most.is_none() {
+                // More than it is known to give back: gone since, or back,
+                // before it is said to be from before large ones.
+                match check_feature_or_away(|| way.outbox.connected(&host), || files.streams_integration_exec_output_file(&host)) {
+                    FeatureGate::Supported => {
+                        streams = true;
+                        most = exec_output_file_bytes(args, streams);
+                    }
+                    FeatureGate::Away => return Err(format!("{} is away", files.name_of(&host))),
+                    FeatureGate::Unsupported => {}
+                }
+            }
+            let Some(most) = most else {
                 return Err(crate::files::large_output_refused(&files.name_of(&host)));
             };
             (most, Some(streams))
@@ -4031,17 +4067,14 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         if secret_lease.is_some() {
             return Err(format!("{} `{}` takes no secret lease: it signs in as its profile alone", need.integration, need.op));
         }
-        if !way.outbox.connected(&host) {
-            return Err(format!("{} is away: nothing was run and no approval was used. Retry once it is back.", files.name_of(&host)));
-        }
-        files.integration_gates(&host, &op)?;
+        integration_gates_or_away(|| way.outbox.connected(&host), || files.integration_gates(&host, &op), || format!("{} is away: nothing was run and no approval was used. Retry once it is back.", files.name_of(&host)))?;
     }
     // Never a vault's own run: a vault is read for a lease by the hub alone.
     if secret_lease.is_some() {
         if pill_proto::integrations_exec::VaultKind::of_integration(&integration).is_some() {
             return Err(vault_lease::vault_takes_none(entry.name()));
         }
-        files.integration_gates(&host, &op)?;
+        integration_gates_or_away(|| way.outbox.connected(&host), || files.integration_gates(&host, &op), || format!("{} is away: the secret lease is kept for when it is back", files.name_of(&host)))?;
     }
     // The run's files, read and ready before anything good once is spent (an
     // approved draft's yes; a call with a lease or a pre-flight's is given
@@ -17696,6 +17729,83 @@ pub(crate) mod tests {
         assert_eq!(machine.seen().len(), 2, "{:?}", machine.seen());
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A call that asks more of its machine than every one does (a file for
+    /// its output, a folder to start in, a member's yes) says a machine that
+    /// is away is away, whatever is known of it still, and one connected from
+    /// before that is said to be. Nothing is sent to either.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_agents_run_on_a_machine_away_is_never_said_to_need_an_update() {
+        use pill_proto::integrations_exec::{INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_OUTPUT_FILE_FEATURE, INTEGRATION_PROFILES_V2_FEATURE};
+        let (dir, hub, actor, node) = connected_hub("exec-away").await;
+        crate::mirror(&hub.record, &hub.keys).await.unwrap();
+        for integration in ["bruno", "bigcapital"] {
+            send_wiped(&hub, &actor, &format!("connect-{integration}"), json!({ "name": "integration.connect", "args": { "integration_id": integration, "default_node": node } })).await;
+        }
+        send_wiped(&hub, &actor, "add-books", json!({ "name": "integration.profile_add", "args": { "integration_id": "bigcapital", "name": "Books", "slug": "books", "capability_tier": "standard", "fields": { "server": "https://books.example.com" } } })).await;
+        for integration in ["github", "bruno", "bigcapital"] {
+            send_wiped(&hub, &actor, &format!("access-{integration}"), json!({ "name": "integration.set_access", "args": { "place": { "kind": "home" }, "integration_id": integration, "all_profiles": true, "max_capability_tier": "standard" } })).await;
+        }
+        let thread: ThreadId = match send_wiped(&hub, &actor, "thread", json!({ "name": "thread.create", "args": { "title": "Triage", "target": format!("node:{node}") } })).await {
+            pill_proto::Output::Created { row } => row.id.parse().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let journal = ["journals", "create", "--date", "2026-12-01", "--entry", "12:250.00:", "--entry", "45::250.00", "--publish"];
+        let calls = [
+            (json!({ "integration": "github", "args": ["pr", "list"], "output_file": "out.bin" }), "Studio is away", "from before integration output files"),
+            (json!({ "integration": "github", "args": ["pr", "list"], "output_file": "out.bin", "output_kb": 16_384 }), "Studio is away", "from before integration output files"),
+            (json!({ "integration": "bruno", "args": ["run"], "folder": "api" }), "`folder` was not used and nothing was run: Studio is away", "from before integrations start in a thread's folder"),
+            (json!({ "integration": "bigcapital", "args": journal }), "Studio is away: nothing was run and no approval was used. Retry once it is back.", "from before integrations run for other machines"),
+        ];
+        let files = hub.way.files().unwrap().clone();
+        let refused = async |call: &Value| super::exec(&hub.way, &thread, call).await.unwrap_err();
+        let every: Vec<String> = pill_proto::wire::WIRE_FEATURES.iter().map(|f| (*f).to_owned()).collect();
+        // Never heard of since the hub started, heard of and gone, forgotten.
+        for known in ["never", "still", "forgotten"] {
+            match known {
+                "still" => files.note_features(&node, &every, false),
+                "forgotten" => files.forget_features(&node),
+                _ => {}
+            }
+            for (call, away, _) in &calls {
+                assert_eq!(refused(call).await, *away, "{known}: {call}");
+            }
+        }
+
+        let (line, mut sent) = hub.way.outbox.line();
+        files.note_features(&node, &[], false);
+        hub.way.outbox.put(&node, 1, line);
+        for (call, _, before) in &calls {
+            let why = refused(call).await;
+            assert!(why.contains(before), "{call}: {why}");
+        }
+        // One that gives back an output, but no large one.
+        files.note_features(&node, &[INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_EXEC_OUTPUT_FILE_FEATURE].map(str::to_owned), false);
+        assert_eq!(refused(&calls[1].0).await, crate::files::large_output_refused("Studio"));
+        while let Ok(out) = sent.try_recv() {
+            let crate::outbox::Out::Frame(text) = out else { continue };
+            assert!(!matches!(serde_json::from_str(&text), Ok(pill_proto::wire::HubFrame::Integration(_))), "sent: {text}");
+        }
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// [`integration_gates_or_away`] over a machine leaving, or leaving and
+    /// coming back, between its reads: refused for what it runs only where it
+    /// is there both times.
+    #[test]
+    fn a_machine_that_leaves_as_its_gates_are_read_is_said_to_be_away() {
+        let read = |online: [bool; 2], gates: [bool; 2]| {
+            let (on, asked) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+            let next = |at: &std::cell::Cell<usize>| at.replace(at.get() + 1);
+            integration_gates_or_away(|| online[next(&on)], || if gates[next(&asked)] { Ok(()) } else { Err("from before".into()) }, || "away".into())
+        };
+        assert_eq!(read([true, true], [true, true]), Ok(()));
+        assert_eq!(read([false, false], [true, true]), Err("away".into()), "never asked what it runs");
+        assert_eq!(read([true, false], [false, false]), Err("away".into()), "gone as they were read");
+        assert_eq!(read([true, true], [false, true]), Ok(()), "gone and back");
+        assert_eq!(read([true, true], [false, false]), Err("from before".into()));
     }
 
     /// Lets `order` be let go, and stops it there, not queued yet
