@@ -123,6 +123,7 @@ use crate::record::Record;
 use crate::registry::Machines;
 use crate::runner::Msg;
 use crate::tokens::Tokens;
+use crate::tool_args::{clipped_escaped, from_args};
 use crate::transcripts::Transcripts;
 
 /// The longest `connection_refresh` waits on Tailscale's program, each of
@@ -677,7 +678,7 @@ impl Socket {
         let Some(shown) = shown else {
             return Err("`as` is missing: who is calling, and its key or token".into());
         };
-        let shown: As = serde_json::from_value(shown.clone()).map_err(|err| format!("`as`: {err}"))?;
+        let shown: As = from_args(shown.clone()).map_err(|err| format!("`as`: {err}"))?;
         match shown {
             As::Member { member, key } => {
                 if !self.keys.is_local_key(&key) {
@@ -1596,7 +1597,7 @@ impl Socket {
         let args = request.get("args").unwrap_or(&none);
         let id = request["id"].as_str().map(str::to_owned);
         let expect: Vec<Expect> = match request.get("expect") {
-            Some(expect) => serde_json::from_value(expect.clone()).map_err(|err| Rejected::invalid(format!("`expect`: {err}")))?,
+            Some(expect) => from_args(expect.clone()).map_err(|err| Rejected::invalid(format!("`expect`: {err}")))?,
             None => Vec::new(),
         };
         // `expect` is a member's compare-and-set: a failed one answers with
@@ -1997,7 +1998,7 @@ fn usage_verb(usage: &crate::usage::Requests, request: &Value, now: pill_proto::
     if request["settings"].as_bool() == Some(true) || !request["change"].is_null() {
         let change: Option<pill_proto::usage::UsageChange> = match &request["change"] {
             Value::Null => None,
-            change => Some(serde_json::from_value(change.clone()).map_err(|err| format!("`change`: {err}"))?),
+            change => Some(from_args(change.clone()).map_err(|err| format!("`change`: {err}"))?),
         };
         return usage.settings(change.as_ref());
     }
@@ -2026,22 +2027,22 @@ fn dashboard_of(request: &Value, now: pill_proto::Millis) -> Result<Option<crate
     }
     let range = match &request["range"] {
         Value::Null => pill_proto::usage::UsageRange::D30,
-        Value::String(text) => pill_proto::usage::UsageRange::parse(text).ok_or_else(|| format!("`range` is one of 24h, 7d, 30d, 90d, all, not {text:?}"))?,
-        other => serde_json::from_value(other.clone()).map_err(|err| format!("`range`: {err}"))?,
+        Value::String(text) => pill_proto::usage::UsageRange::parse(text).ok_or_else(|| format!("`range` is one of 24h, 7d, 30d, 90d, all, not \"{}\"", clipped_escaped(text)))?,
+        other => from_args(other.clone()).map_err(|err| format!("`range`: {err}"))?,
     };
     let group_by = match request["group_by"].as_str().or(request["groupBy"].as_str()) {
         None => pill_proto::usage::UsageGroup::Model,
-        Some(text) => pill_proto::usage::UsageGroup::parse(text).ok_or_else(|| format!("`group_by` is one of model, provider, harness, role, project, thread, outcome, not {text:?}"))?,
+        Some(text) => pill_proto::usage::UsageGroup::parse(text).ok_or_else(|| format!("`group_by` is one of model, provider, harness, role, project, thread, outcome, not \"{}\"", clipped_escaped(text)))?,
     };
     let tz = request["tz"].as_str().map(str::to_owned);
     if let Some(tz) = &tz {
         if crate::usage::zone::Zone::parse(tz).is_none() {
-            return Err(format!("{tz:?} is not a time zone the database knows"));
+            return Err(crate::usage::zone::unknown(tz));
         }
     }
     let filter = match &request["filter"] {
         Value::Null => pill_proto::usage::UsageFilter::default(),
-        filter => serde_json::from_value(filter.clone()).map_err(|err| format!("`filter`: {err}"))?,
+        filter => from_args(filter.clone()).map_err(|err| format!("`filter`: {err}"))?,
     };
     Ok(Some(crate::usage::read::Ask { range, tz, group_by, filter, now, scope: None }))
 }
@@ -2205,5 +2206,36 @@ mod tests {
         assert_eq!(refusal_in("`hub_status` is not one of this thread's tools"), None);
         let forged = format!("something else\n{}", serde_json::to_string(&missing()).unwrap());
         assert_eq!(refusal_in(&forged), None, "the words must be the refusal's own");
+    }
+
+    /// What a `usage` request sent is said back cut and made plain, after the
+    /// part of it that is wrong.
+    #[test]
+    fn a_usage_request_refused_is_said_short_and_plain() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-usage-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let usage = crate::usage::Requests::open(&dir.join("usage.db"), crate::usage::Keep::default()).unwrap();
+        let refused = |request: Value| usage_verb(&usage, &request, 1_800_000_000_000, None).unwrap_err();
+        for sent in ["x".repeat(100_000), "`\n\u{1b}\u{2028}".repeat(1_000)] {
+            for (request, begins, says) in [
+                (json!({ "change": { "op": sent } }), "`change`: ", "expected one of `tz`"),
+                (json!({ "change": { "op": "tz", "tz": sent } }), "\"", "is not a time zone the database knows"),
+                (json!({ "range": sent }), "`range` is one of 24h, 7d, 30d, 90d, all, not \"", "…"),
+                (json!({ "range": { (sent.as_str()): 1 } }), "`range`: ", "expected one of `24h`"),
+                (json!({ "group_by": sent }), "`group_by` is one of model, provider, harness, role, project, thread, outcome, not \"", "…"),
+                (json!({ "tz": sent }), "\"", "is not a time zone the database knows"),
+                (json!({ "filter": { "include": sent } }), "`filter`: include: invalid type: string \"", "expected struct"),
+            ] {
+                let why = refused(request);
+                assert!(why.starts_with(begins) && why.contains(says), "{why}");
+                assert!(why.chars().count() < 400 && !why.contains(['\n', '\u{1b}', '\u{2028}']), "{why}");
+            }
+        }
+        assert_eq!(refused(json!({ "range": "1y" })), "`range` is one of 24h, 7d, 30d, 90d, all, not \"1y\"");
+        assert_eq!(refused(json!({ "tz": "Mars/Phobos" })), "\"Mars/Phobos\" is not a time zone the database knows");
+        assert!(dashboard_of(&json!({ "range": { "custom": { "from": 1, "to": 2 } }, "filter": {}, "tz": "Asia/Dubai" }), 3).unwrap().is_some());
+        drop(usage);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

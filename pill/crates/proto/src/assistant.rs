@@ -34,6 +34,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::echo::clipped_echo;
 use crate::ids::*;
 use crate::rows::{Actor, Address, Channel, ChannelAddress, ChannelRule, Contact, Revision, RowRef, RoutineWhen};
 
@@ -455,14 +456,14 @@ impl FromStr for RunsAt {
         let (kind, id) = text
             .trim()
             .split_once(':')
-            .ok_or_else(|| format!("`{text}` is not a place target: sandbox:<id>, vm:<node>, node:<node> or place:<id>"))?;
-        let bad = |e: crate::ids::IdError| format!("`{text}`: {e}");
+            .ok_or_else(|| format!("`{}` is not a place target: sandbox:<id>, vm:<node>, node:<node> or place:<id>", clipped_echo(text)))?;
+        let bad = |e: crate::ids::IdError| format!("`{}`: {e}", clipped_echo(text));
         Ok(match kind {
             "sandbox" => RunsAt::Sandbox(id.parse().map_err(bad)?),
             "vm" => RunsAt::Vm(id.parse().map_err(bad)?),
             "node" => RunsAt::Node(id.parse().map_err(bad)?),
             "place" => RunsAt::Place(id.parse().map_err(bad)?),
-            other => return Err(format!("`{other}` is not a kind of place target: sandbox, vm, node or place")),
+            other => return Err(format!("`{}` is not a kind of place target: sandbox, vm, node or place", clipped_echo(other))),
         })
     }
 }
@@ -3673,6 +3674,30 @@ mod tests {
         assert_eq!(serde_json::to_value(&at).unwrap(), serde_json::json!(text));
         assert!("all:x".parse::<RunsAt>().is_err());
         assert!(RunsAt::Sandbox("sbx_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap()).isolation_rank() < at.isolation_rank());
+    }
+
+    /// What was sent is said back cut and made plain, so what follows it is
+    /// said whole; a short plain one as it is.
+    #[test]
+    fn a_runs_at_refused_says_what_it_may_be_however_long_it_was() {
+        let refused = |text: &str| text.parse::<RunsAt>().unwrap_err();
+        assert_eq!(refused("mars"), "`mars` is not a place target: sandbox:<id>, vm:<node>, node:<node> or place:<id>");
+        assert_eq!(refused("all:x"), "`all` is not a kind of place target: sandbox, vm, node or place");
+        assert_eq!(refused("vm:x"), "`vm:x`: expected an id starting with `nod_`, got `x`");
+        for sent in ["x".repeat(8_000), "`".repeat(8_000), "\n\u{1b}\0".repeat(3_000), "\u{2028}\u{2029}".repeat(3_000)] {
+            for (text, remedy) in [
+                (format!("a{sent}"), " is not a place target: sandbox:<id>, vm:<node>, node:<node> or place:<id>"),
+                (format!("a{sent}:x"), " is not a kind of place target: sandbox, vm, node or place"),
+                (format!("vm:a{sent}"), ": expected an id starting with `nod_`, got `"),
+                (format!("place:plc_{sent}"), " does not end in a ULID"),
+            ] {
+                let why = refused(&text);
+                assert!(why.contains(remedy) && why.contains('…'), "{why}");
+                assert!(!why.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) && !why.contains("``"), "{why}");
+                // The hub cuts a type's own error past 256 characters.
+                assert!(why.chars().count() <= 256, "{why}");
+            }
+        }
     }
 
     /// Every iMessage provider pill.dev ships takes a phone number or an

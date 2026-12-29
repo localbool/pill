@@ -2701,7 +2701,7 @@ pub async fn call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> (
 
 fn args_of<T: serde::de::DeserializeOwned>(args: &Value) -> Result<T, String> {
     let args = if args.is_null() { json!({}) } else { args.clone() };
-    serde_path_to_error::deserialize(args).map_err(|err| format!("the arguments are not right at `{}`: {}", err.path(), err.inner()))
+    crate::tool_args::from_args(args).map_err(|err| format!("the arguments are not right: {err}"))
 }
 
 async fn run(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> Result<String, String> {

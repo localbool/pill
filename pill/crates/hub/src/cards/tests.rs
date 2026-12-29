@@ -2110,3 +2110,18 @@ fn a_card_of_a_template_from_a_later_hub_holds_up_no_other() {
     assert_eq!(still, body);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A card's arguments refused say where in them, what was sent cut and made
+/// plain, and every template there is; short of `blocks` where the hub does
+/// not offer it.
+#[test]
+fn a_cards_arguments_refused_are_said_short_and_plain() {
+    let refused = |args: serde_json::Value| args_of::<CardCreate>(&args).err().unwrap();
+    for sent in ["x".repeat(100_000), "`\n\u{1b}\u{2028}".repeat(1_000), "a`, `blocks`".repeat(1_000)] {
+        let why = refused(json!({ "title": "Weight", "template": sent }));
+        assert!(why.starts_with("the arguments are not right: template: unknown variant `") && why.contains("…`, expected one of `price`") && why.ends_with(", `blocks`"), "{why}");
+        assert!(why.chars().count() < 400 && !why.contains(['\n', '\u{1b}', '\u{2028}']), "{why}");
+        assert_eq!(why.matches(", `blocks`").count(), 1, "the caller's own is never taken for it: {why}");
+    }
+    assert_eq!(refused(serde_json::Value::Null), "the arguments are not right: missing field `title`");
+}

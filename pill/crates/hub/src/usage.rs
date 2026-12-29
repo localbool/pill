@@ -1083,7 +1083,7 @@ impl Requests {
             UsageChange::Tz { tz } => {
                 let tz = tz.trim();
                 if !tz.is_empty() && Zone::parse(tz).is_none() {
-                    return Err(format!("{tz:?} is not a time zone the database knows"));
+                    return Err(zone::unknown(tz));
                 }
             }
             UsageChange::Price { model, tier, from, .. } => {
@@ -1108,7 +1108,7 @@ impl Requests {
         if let UsageChange::Tz { tz } = change {
             let tz = tz.trim();
             if !tz.is_empty() && Zone::parse(tz).is_none() {
-                return Err(format!("{tz:?} is not a time zone the database knows"));
+                return Err(zone::unknown(tz));
             }
             let zone = Zone::parse(tz).or_else(|| Zone::parse(&machine_zone())).unwrap_or_else(Zone::utc);
             let kept_in = meta(&self.lock().conn, "rollup_tz").map_err(|err| err.to_string())?;

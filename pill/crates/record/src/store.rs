@@ -21,6 +21,32 @@ use crate::schema::SchemaError;
 use crate::hub::{whole_ms, HubTickTiming, PeerAnswerWaits, SettleSpans, SettleTiming};
 use crate::{feed, hub, reduce, schema};
 
+/// The most characters said of a refusal that may quote what was sent.
+const REFUSAL_CHARS: usize = 256;
+
+/// `text` cut to [`REFUSAL_CHARS`] characters (a `…` where there was more),
+/// each that breaks a line made a space.
+fn cut_plain(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut said: String = chars.by_ref().take(REFUSAL_CHARS).map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c }).collect();
+    if chars.next().is_some() {
+        said.push('…');
+    }
+    said
+}
+
+/// Reads arguments as serde does, its words for an error cut
+/// ([`cut_plain`]): they quote what was sent whole.
+struct CutArgs;
+
+impl ReadArgs for CutArgs {
+    type Error = String;
+
+    fn read<T: serde::de::DeserializeOwned>(&mut self, args: serde_json::Value) -> Result<T, String> {
+        serde_json::from_value(args).map_err(|err| cut_plain(&err.to_string()))
+    }
+}
+
 /// The notes on one page, by the page their body names.
 pub(crate) const NOTES_OF_PAGE: &str = "json_extract(body, '$.page') = ?";
 
@@ -5055,19 +5081,29 @@ impl SqliteStore {
         Ok(asks > 0)
     }
 
-    /// Any `deliverables.*` read by its name, with its arguments as JSON.
+    /// Any `deliverables.*` read by its name, with its arguments as JSON:
+    /// ones the hub made itself, a refusal of them cut short. A caller's own
+    /// are read by
+    /// [`deliverables_read_with`](SqliteStore::deliverables_read_with).
     pub fn deliverables_read(&self, actor: &Actor, name: &str, args: serde_json::Value) -> Result<serde_json::Value, StoreError> {
-        fn parsed<T: serde::de::DeserializeOwned>(name: &str, args: serde_json::Value) -> Result<T, StoreError> {
+        self.deliverables_read_with(actor, name, args, &mut CutArgs)
+    }
+
+    /// [`deliverables_read`](SqliteStore::deliverables_read) of a caller's
+    /// own arguments, read by `reader`: the hub's says where in them a value
+    /// is wrong, and what it quotes of them short, which this crate cannot.
+    pub fn deliverables_read_with<R: ReadArgs<Error = String>>(&self, actor: &Actor, name: &str, args: serde_json::Value, reader: &mut R) -> Result<serde_json::Value, StoreError> {
+        fn parsed<T: serde::de::DeserializeOwned, R: ReadArgs<Error = String>>(name: &str, args: serde_json::Value, reader: &mut R) -> Result<T, StoreError> {
             let args = if args.is_null() { serde_json::json!({}) } else { args };
-            serde_json::from_value(args).map_err(|err| StoreError::Refused(Box::new(Rejected::invalid(format!("the arguments of `{name}`: {err}")))))
+            reader.read(args).map_err(|why| StoreError::Refused(Box::new(Rejected::invalid(format!("the arguments of `{name}`: {why}")))))
         }
         match name {
-            "deliverables.list" => self.deliverables_list(actor, &parsed(name, args)?),
-            "deliverables.get" => self.deliverable_get(actor, &parsed(name, args)?),
-            "deliverables.revisions" => self.deliverable_revisions(actor, &parsed(name, args)?),
-            "deliverables.notes" => self.deliverable_notes(actor, &parsed(name, args)?),
-            "deliverables.pins" => self.deliverable_pins(actor, &parsed(name, args)?),
-            other => Err(StoreError::Refused(Box::new(Rejected::invalid(format!("`{other}` is not a deliverables read"))))),
+            "deliverables.list" => self.deliverables_list(actor, &parsed(name, args, reader)?),
+            "deliverables.get" => self.deliverable_get(actor, &parsed(name, args, reader)?),
+            "deliverables.revisions" => self.deliverable_revisions(actor, &parsed(name, args, reader)?),
+            "deliverables.notes" => self.deliverable_notes(actor, &parsed(name, args, reader)?),
+            "deliverables.pins" => self.deliverable_pins(actor, &parsed(name, args, reader)?),
+            other => Err(StoreError::Refused(Box::new(Rejected::invalid(format!("`{}` is not a deliverables read", cut_plain(other)))))),
         }
     }
 

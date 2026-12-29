@@ -18,6 +18,12 @@ pub struct Zone {
     tz: Option<Tz>,
 }
 
+/// Why `name`, which [`Zone::parse`] does not know, is refused: said back
+/// cut and escaped, as it is the caller's.
+pub(crate) fn unknown(name: &str) -> String {
+    format!("\"{}\" is not a time zone the database knows", crate::tool_args::clipped_escaped(name))
+}
+
 impl Zone {
     /// A zone the database knows, or none.
     pub fn parse(name: &str) -> Option<Zone> {

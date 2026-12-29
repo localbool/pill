@@ -937,6 +937,32 @@ fn the_list_reads_on_to_its_end_with_pages_in_one_order() {
     assert!(refused.to_string().contains("is not a cursor"), "{refused}");
 }
 
+/// What a refusal quotes of arguments no reader of the caller's own went
+/// over is cut, and so is a name that is no read; one given is what says it.
+#[test]
+fn a_read_refused_for_its_arguments_is_said_short() {
+    struct Mine;
+    impl ReadArgs for Mine {
+        type Error = String;
+        fn read<T: serde::de::DeserializeOwned>(&mut self, args: Value) -> Result<T, String> {
+            serde_json::from_value(args).map_err(|_| "mine".to_owned())
+        }
+    }
+    let w = World::new();
+    let human = w.member();
+    let sent = "x\n\u{1b}\u{2028}".repeat(10_000);
+    for name in ["deliverables.list", "deliverables.get", "deliverables.revisions", "deliverables.notes", "deliverables.pins"] {
+        let args = json!({ "deliverable": sent, "kind": sent, "asks": sent });
+        let refused = w.store.deliverables_read(&human, name, args.clone()).unwrap_err().to_string();
+        assert!(refused.contains(&format!("the arguments of `{name}`: ")) && refused.chars().count() < 400, "{refused}");
+        assert!(!refused.contains(['\n', '\u{1b}', '\u{2028}']), "{refused}");
+        let mine = w.store.deliverables_read_with(&human, name, args, &mut Mine).unwrap_err().to_string();
+        assert!(mine.ends_with(&format!("the arguments of `{name}`: mine")), "{mine}");
+    }
+    let none = w.store.deliverables_read(&human, &sent, json!({})).unwrap_err().to_string();
+    assert!(none.ends_with("` is not a deliverables read") && none.chars().count() < 400 && !none.contains('\n'), "{none}");
+}
+
 #[test]
 fn a_search_and_a_kind_reach_past_the_newest() {
     let mut w = World::new();

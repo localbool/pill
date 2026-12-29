@@ -87,6 +87,7 @@ use serde_json::{json, Map, Value};
 
 use crate::files::works_in_line;
 use crate::record::Record;
+use crate::tool_args::clipped_escaped;
 use crate::way_in::WayIn;
 
 // ------------------------------------------------------------------ names
@@ -2257,11 +2258,11 @@ pub fn normalized_patches(patches: &mut Value, now: pill_proto::Millis) -> Resul
         }
         if let Some(fields) = patch.get("op").and_then(Value::as_str).and_then(patch_fields) {
             if let Some(unknown) = patch.keys().find(|key| *key != "op" && !fields.contains(&key.as_str())) {
-                return Err(format!("patch {index} has no field `{unknown}`: it takes {}", fields.join(", ")));
+                return Err(format!("patch {index} has no field `{}`: it takes {}", clipped_escaped(unknown), fields.join(", ")));
             }
             if let Some(expect) = patch.get("expect").and_then(Value::as_object) {
                 if let Some(unknown) = expect.keys().find(|key| !matches!(key.as_str(), "value" | "formula")) {
-                    return Err(format!("patch {index}'s `expect` has no field `{unknown}`: it takes value, formula"));
+                    return Err(format!("patch {index}'s `expect` has no field `{}`: it takes value, formula", clipped_escaped(unknown)));
                 }
             }
         }
@@ -2316,11 +2317,7 @@ fn parse<T: serde::de::DeserializeOwned>(tool: &str, mut args: Value) -> Result<
     if let Some(patches) = args.get_mut("patches") {
         normalized_patches(patches, crate::now_ms()).map_err(|why| ToolError::new("invalid_arguments", format!("the arguments of `{tool}` at `patches`: {why}")))?;
     }
-    serde_path_to_error::deserialize(args).map_err(|err| {
-        let at = err.path().to_string();
-        let at = if at == "." { String::new() } else { format!(" at `{at}`") };
-        ToolError::new("invalid_arguments", format!("the arguments of `{tool}`{at}: {}", err.inner()))
-    })
+    crate::tool_args::from_args(args).map_err(|err| ToolError::new("invalid_arguments", format!("the arguments of `{tool}`: {err}")))
 }
 
 // --------------------------------------------------------- bounding answers
@@ -7564,5 +7561,28 @@ mod named_files {
         }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Arguments refused say where in them, and what was sent cut and made
+    /// plain, a patch's own fields too.
+    #[test]
+    fn arguments_refused_are_said_short_and_plain() {
+        let whole = json!({ "deliverable": "del_00000000000000000000000000", "base_revision": "rev_00000000000000000000000000", "patches": [], "summary": "s" });
+        for sent in ["x".repeat(100_000), "`\n\u{1b}\u{2028}".repeat(1_000)] {
+            for (field, value, says) in [
+                ("deliverable", json!(sent), "deliverable: expected an id starting with `del_`, got `"),
+                (sent.as_str(), json!(1), "unknown field `"),
+                ("patches", json!([{ "op": "xlsx_clear_cell", (sent.as_str()): 1 }]), " at `patches`: patch 0 has no field `"),
+                ("patches", json!([{ "op": "xlsx_clear_cell", "expect": { (sent.as_str()): 1 } }]), "patch 0's `expect` has no field `"),
+            ] {
+                let mut args = whole.clone();
+                args[field] = value;
+                let err = parse::<PatchArgs>(PATCH, args).err().unwrap();
+                assert!(err.arguments_wrong() && err.message.starts_with(&format!("the arguments of `{PATCH}`")) && err.message.contains(says), "{}", err.message);
+                assert!(err.message.chars().count() < 600 && !err.message.contains(['\n', '\u{1b}', '\u{2028}']), "{}", err.message);
+            }
+        }
+        let none = parse::<PatchArgs>(PATCH, Value::Null).err().unwrap();
+        assert!(none.message.starts_with(&format!("the arguments of `{PATCH}`: missing field `")), "{}", none.message);
     }
 }

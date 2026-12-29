@@ -936,11 +936,7 @@ struct PurgeArgs {
 
 fn parse<T: serde::de::DeserializeOwned>(tool: &str, args: Value) -> Result<T, ToolError> {
     let args = if args.is_null() { json!({}) } else { args };
-    serde_path_to_error::deserialize(args).map_err(|err| {
-        let at = err.path().to_string();
-        let at = if at == "." { String::new() } else { format!(" at `{at}`") };
-        ToolError::new("invalid_arguments", format!("the arguments of `{tool}`{at}: {}", err.inner()))
-    })
+    crate::tool_args::from_args(args).map_err(|err| ToolError::new("invalid_arguments", format!("the arguments of `{tool}`: {err}")))
 }
 
 /// A deliverable's provider, its document id there, and its link read.
@@ -2297,5 +2293,24 @@ mod tests {
         }
         assert_eq!(tool_of_read("deliverables.get"), None);
         assert!(WRITES.iter().all(|w| TOOLS.contains(w)) && !WRITES.contains(&STATUS));
+    }
+
+    /// Arguments refused say where in them, and what was sent cut and made
+    /// plain.
+    #[test]
+    fn arguments_refused_are_said_short_and_plain() {
+        for sent in ["x".repeat(100_000), "`\n\u{1b}\u{2028}".repeat(1_000)] {
+            for (args, begins) in [
+                (json!({ "deliverable": sent }), "the arguments of `deliverable_provider_status`: deliverable: expected an id starting with `del_`, got `"),
+                (json!({ (sent.as_str()): 1 }), "the arguments of `deliverable_provider_status`: "),
+            ] {
+                let err = parse::<StatusArgs>(STATUS, args).err().unwrap();
+                assert_eq!(err.code, "invalid_arguments");
+                assert!(err.message.starts_with(begins), "{}", err.message);
+                assert!(err.message.chars().count() < 400 && !err.message.contains(['\n', '\u{1b}', '\u{2028}']), "{}", err.message);
+            }
+        }
+        let none = parse::<StatusArgs>(STATUS, Value::Null).err().unwrap();
+        assert_eq!(none.message, "the arguments of `deliverable_provider_status`: missing field `deliverable`");
     }
 }

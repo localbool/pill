@@ -2671,7 +2671,7 @@ async fn answer_deliverables(record: &Record, actor: &Actor, name: &str, args: V
     // past their cap or a batch of pins on the shared ones.
     let fast = deliverables_read_uses_fast_pool(name, &args);
     let (who, name) = (actor.clone(), name.to_owned());
-    let read = move |store: &pill_record::SqliteStore| Ok((store.revision(), store.deliverables_read(&who, &name, args)));
+    let read = move |store: &pill_record::SqliteStore| Ok((store.revision(), store.deliverables_read_with(&who, &name, args, &mut crate::tool_args::WithPath)));
     let (rev, answer) = if fast { record.read_fast(read).await } else { record.read(read).await }.map_err(|err| err.to_string())?;
     let mut answer = answer.map_err(|err| err.to_string())?;
     answer["rev"] = serde_json::json!(rev);
@@ -6543,6 +6543,36 @@ mod tests {
         let answer = tokio::time::timeout(Duration::from_secs(2), poll).await.expect("answered once read").unwrap().unwrap();
         assert!(answer.to_string().contains("Alpha's news"), "{answer}");
         assert!(!answer.to_string().contains("Beta's news"), "{answer}");
+        drop((record, transcripts));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A caller's `deliverables.*` read refused for its arguments says where
+    /// in them, what was sent cut and made plain, and what it may be whole.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_deliverables_read_refused_is_said_short_and_plain() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-board-deliverables-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+        let path = dir.join("record.db");
+        let owner = crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
+        let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+        let me = Actor::Member { member: owner };
+        for sent in ["x".repeat(100_000), "`\n\u{1b}\u{2028}".repeat(1_000)] {
+            for name in ["deliverables.get", "deliverables.revisions", "deliverables.notes"] {
+                let why = answer_deliverables(&record, &me, name, json!({ "deliverable": sent })).await.unwrap_err();
+                assert!(why.contains(&format!("the arguments of `{name}`: deliverable: expected an id starting with `del_`, got `")), "{why}");
+                assert!(why.chars().count() < 400 && !why.contains(['\n', '\u{1b}', '\u{2028}']), "{why}");
+            }
+            let why = answer_deliverables(&record, &me, "deliverables.list", json!({ "kind": sent })).await.unwrap_err();
+            assert!(why.contains("the arguments of `deliverables.list`: kind: unknown variant `") && why.contains("…`, expected one of `") && why.ends_with('`'), "{why}");
+        }
+        let read = answer_deliverables(&record, &me, "deliverables.list", Value::Null).await.unwrap();
+        assert_eq!(read["deliverables"], json!([]));
         drop((record, transcripts));
         let _ = std::fs::remove_dir_all(&dir);
     }

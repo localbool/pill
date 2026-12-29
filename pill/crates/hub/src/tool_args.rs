@@ -655,6 +655,13 @@ fn debug_unit(text: &str) -> Option<usize> {
 /// backtick on. The split is at the last place it can be: a name may hold
 /// those words too, and nothing serde says after it does. None where what
 /// follows is not as serde says it, so it may be the caller's.
+///
+/// Serde also ends an unknown field at its closing backtick, with nothing
+/// after, for a struct with both `#[serde(flatten)]` and
+/// `#[serde(deny_unknown_fields)]`. No struct in `pill/crates` has both, so
+/// that is not read here: should one, its field's name would be said by the
+/// last case of [`plain_serde_error`], cut to [`SERDE_ERROR_CHARS`] rather
+/// than [`ECHO_CHARS`] and its backticks left as they are.
 fn split_unknown(text: &str) -> Option<(&str, &str)> {
     const EXPECTED: &str = "`, expected ";
     let none = ["`, there are no fields", "`, there are no variants"].into_iter().find_map(|none| text.strip_suffix(none));
@@ -739,7 +746,7 @@ fn value_at<'a>(args: &'a mut Value, path: &[&serde_path_to_error::Segment]) -> 
 }
 
 /// Reads a command's arguments by their own type, an error with its path.
-struct WithPath;
+pub(crate) struct WithPath;
 
 impl pill_proto::ReadArgs for WithPath {
     type Error = String;
@@ -1110,7 +1117,7 @@ fn clipped_json(value: &Value) -> String {
 /// `text` as a refusal says it back between backticks: escaped, no more
 /// than [`ECHO_CHARS`] characters of that (a `…` where there was more), with
 /// a backtick made a `?`.
-fn clipped_escaped(text: &str) -> String {
+pub(crate) fn clipped_escaped(text: &str) -> String {
     let mut chars = text.chars().map(|c| if c == '`' { '?' } else { c }).flat_map(char::escape_debug);
     let mut said: String = chars.by_ref().take(ECHO_CHARS).collect();
     if chars.next().is_some() {
@@ -2852,28 +2859,251 @@ mod tests {
         }
     }
 
-    /// Every read says what is wrong in its arguments through
+    /// The hub's reads that do say serde's raw error, each by its file, words
+    /// of it and why it may: what is read is no caller's arguments.
+    const RAW_READS: &[(&str, &str, &str)] = &[
+        ("agent_managed_nodes.rs", "<TunnelSpec>(entry)", "the hub's own kept file, to its log"),
+        ("channels.rs", "json!(capabilities.audience)", "a manifest already read"),
+        ("collision.rs", r#"json!({ "name": name, "args": args })"#, "a test's own command"),
+        ("custom_plugins.rs", "<StoredCustomPlugin>(raw.clone())", "the hub's own kept file"),
+        ("deliverables.rs", r#"spec["patches"].clone()"#, "a kept revision's patches, read when it was made"),
+        ("dictation.rs", "serde_json::from_value).map_err", "an account the hub wrote out itself"),
+        ("dictation_worker.rs", "from_value(first)", "the hub's own line to its worker"),
+        ("file_stream.rs", r#"read.get("deliverable")"#, "the record's own answer"),
+        ("integrations/appdrop.rs", r#"json!({ "name": name, "args": args })"#, "a test's own command"),
+        ("integrations/git_forge/tests.rs", r#"json!({ "name": name, "args": args })"#, "a test's own command"),
+        ("integrations/stripe_link.rs", "from_value(raise)", "an ask the hub makes, to its log"),
+        ("integrations/web_deploy.rs", "from_value(raise)", "an ask the hub makes"),
+        ("main.rs", r#"["row"]["connection"]"#, "the hub's own answer to its command line"),
+        ("readers.rs", "from_value(file)", "an item the hub makes"),
+        ("retention.rs", "<Matcher>(job.matcher.clone())", "a kept job's matcher"),
+        ("runner/idle_compaction.rs", "<pill_proto::IdleCompact>(detail.clone())", "the record's own event, to the hub's log"),
+        ("sandboxes.rs", "from_value(Value::Object(fields.clone()))", "a sandbox plugin's `describe`, for who writes it"),
+        ("sandboxes.rs", "<pill_proto::PluginTier>(tier.clone())", "a sandbox plugin's `describe`, for who writes it"),
+        ("sandboxes.rs", "<SandboxResources>(said.clone())", "a sandbox plugin's `describe`, for who writes it"),
+        ("secret_intake.rs", r#""through": "a secret form""#, "an answer the hub makes"),
+        ("sidebar_page_bridge.rs", r#""why": "a sidebar page's bridge""#, "a row the hub makes"),
+        ("vault_unlock.rs", r#""value": { "kind": "no" }"#, "an answer the hub makes"),
+    ];
+
+    /// `source`, each byte in its place, with what its comments, strings and
+    /// characters hold blanked: what is left is code, its brackets in pairs.
+    fn code_only(source: &str) -> String {
+        let bytes = source.as_bytes();
+        let from = |at: usize, what: &str| source[at..].find(what).map_or(source.len(), |found| at + found);
+        let mut out = bytes.to_vec();
+        let mut at = 0;
+        while at < bytes.len() {
+            let rest = &source[at..];
+            let in_word = at > 0 && (bytes[at - 1] == b'_' || bytes[at - 1].is_ascii_alphanumeric());
+            let raw = rest.strip_prefix('b').unwrap_or(rest).strip_prefix('r').map(|raw| raw.len() - raw.trim_start_matches('#').len());
+            let end = if rest.starts_with("//") {
+                from(at, "\n")
+            } else if rest.starts_with("/*") {
+                let (mut depth, mut end) = (1, at + 2);
+                while depth > 0 && end < bytes.len() {
+                    let (open, close) = (bytes[end..].starts_with(b"/*"), bytes[end..].starts_with(b"*/"));
+                    depth = if open { depth + 1 } else { depth - usize::from(close) };
+                    end += if open || close { 2 } else { 1 };
+                }
+                end
+            } else if let Some(hashes) = raw.filter(|hashes| !in_word && rest.trim_start_matches(['b', 'r', '#']).starts_with('"') && rest.find('"').is_some_and(|quote| quote <= hashes + 2)) {
+                let close = format!("\"{}", "#".repeat(hashes));
+                from(from(at, "\"") + 1, &close) + close.len()
+            } else if rest.starts_with('"') {
+                let mut end = at + 1;
+                while end < bytes.len() && bytes[end] != b'"' {
+                    end += if bytes[end] == b'\\' { 2 } else { 1 };
+                }
+                end + 1
+            } else if rest.starts_with("'\\") {
+                from(at + 3, "'") + 1
+            } else if let Some(c) = rest.strip_prefix('\'').and_then(|rest| rest.chars().next()).filter(|c| rest[1 + c.len_utf8()..].starts_with('\'')) {
+                // Not a lifetime, which no `'` closes.
+                at + c.len_utf8() + 2
+            } else {
+                at += 1;
+                continue;
+            };
+            let end = end.min(bytes.len());
+            out[at..end].iter_mut().filter(|b| **b != b'\n').for_each(|b| *b = b' ');
+            at = end;
+        }
+        String::from_utf8(out).expect("blanked whole")
+    }
+
+    /// Past the bracket that closes the one `code` has at `open`.
+    fn past_close(code: &str, open: usize) -> usize {
+        let mut depth = 0usize;
+        for (at, b) in code.bytes().enumerate().skip(open) {
+            match b {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return at + 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        code.len()
+    }
+
+    /// Whether an arm of the `match` whose block is `block` takes the error:
+    /// `Err(err) =>`, never `Err(_) =>`.
+    fn an_arm_takes_the_error(block: &str) -> bool {
+        block.match_indices("Err(").any(|(at, _)| {
+            let depth = block[..at].bytes().fold(0i32, |depth, b| depth + i32::from(matches!(b, b'(' | b'[' | b'{')) - i32::from(matches!(b, b')' | b']' | b'}')));
+            let end = past_close(block, at + 3);
+            let after = block[end..].trim_start();
+            depth == 1 && (after.starts_with("=>") || after.starts_with("if ")) && block[at + 4..end - 1].trim() != "_"
+        })
+    }
+
+    /// Where in `code` ([`code_only`]) a `serde_json::from_value` is read and
+    /// serde's own error for it taken, to be said: each as its first byte and
+    /// its last. Taken is by a `map_err` (or `map_or_else`, `or_else`) that
+    /// does not drop it (`|_|`), an arm of the read's `match` or an `if let
+    /// Err(err)`, over however many lines. One kept in a `let` first, or
+    /// handed on with `?` as it is, is not found.
+    fn raw_reads(code: &str) -> Vec<(usize, usize)> {
+        const READ: &str = concat!("serde_json::from_", "value");
+        let past_space = |at: usize| at + (code[at..].len() - code[at..].trim_start().len());
+        let mut found = Vec::new();
+        for (start, _) in code.match_indices(READ) {
+            let mut at = past_space(start + READ.len());
+            if code[at..].starts_with("::<") {
+                let mut depth = 0usize;
+                let types = code[at..].bytes().zip(code[at + 1..].bytes()).position(|(b, _)| {
+                    depth = if b == b'<' { depth + 1 } else { depth - usize::from(b == b'>') };
+                    b == b'>' && depth == 0
+                });
+                at = past_space(at + types.expect("its type closes") + 1);
+            }
+            if code[at..].starts_with('(') {
+                at = past_close(code, at);
+            } else {
+                // Passed on by its name: `.and_then(serde_json::from_value)`.
+                at += code[at..].len() - code[at..].trim_start_matches(|c: char| c == ')' || c.is_whitespace()).len();
+            }
+            let mut taken = false;
+            // What is called on it, a method at a time.
+            while let Some(call) = code[past_space(at)..].strip_prefix('.') {
+                let name = code.len() - call.len();
+                let open = name + call.find(|c: char| c != '_' && !c.is_ascii_alphanumeric()).unwrap_or(call.len());
+                if !code[open..].starts_with('(') {
+                    break;
+                }
+                let end = past_close(code, open);
+                let given = code[open + 1..end].trim_start();
+                let drops = given.starts_with("|_|") || given.starts_with("||");
+                taken |= matches!(&code[name..open], "map_err" | "map_or_else" | "or_else") && !drops;
+                at = end;
+            }
+            let before = code[..start].trim_end();
+            if before.ends_with("match") && code[past_space(at)..].starts_with('{') {
+                let open = past_space(at);
+                at = past_close(code, open);
+                taken |= an_arm_takes_the_error(&code[open..at]);
+            } else if let Some(pattern) = before.strip_suffix('=').and_then(|before| before.rsplit_once("let ")) {
+                let pattern = pattern.1.trim();
+                taken |= pattern.starts_with("Err(") && pattern != "Err(_)";
+            }
+            if taken {
+                found.push((start, at));
+            }
+        }
+        found
+    }
+
+    /// Every read of a caller's arguments says what is wrong in them through
     /// [`from_args`], never with serde's raw error, which quotes the caller
-    /// whole.
+    /// whole. Held over all the hub's source: a `serde_json::from_value`
+    /// whose error is taken to be said ([`raw_reads`], which says what it
+    /// does not find) is one of [`RAW_READS`], and nothing but this file
+    /// reads by `serde_path_to_error`.
     #[test]
     fn no_read_says_serdes_raw_error_of_its_arguments() {
-        let raw = concat!("serde_json::from_", "value");
-        let (mut folders, mut files) = (vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")], 0);
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let (mut folders, mut files) = (vec![src.clone()], 0);
+        let mut allowed = std::collections::BTreeSet::new();
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(&folder).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
                     folders.push(path);
-                } else if path.extension().is_some_and(|ext| ext == "rs") {
-                    files += 1;
-                    for (n, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
-                        let said = line.contains(raw) && ["the arguments ", "map_err(shape"].iter().any(|says| line.contains(says));
-                        assert!(!said, "{}:{}: read them with `crate::tool_args::from_args`", path.display(), n + 1);
-                    }
+                    continue;
+                }
+                if path.extension().is_none_or(|ext| ext != "rs") {
+                    continue;
+                }
+                files += 1;
+                let name = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+                let source = std::fs::read_to_string(&path).unwrap();
+                let code = code_only(&source);
+                let line = |at: usize| source[..at].matches('\n').count() + 1;
+                for (start, end) in raw_reads(&code) {
+                    let kept = RAW_READS.iter().position(|(file, words, _)| *file == name && source[start..end].contains(words));
+                    assert!(kept.is_some(), "{name}:{}: read a caller's arguments with `crate::tool_args::from_args`; what is none of a caller's goes in `RAW_READS`, with why", line(start));
+                    allowed.extend(kept);
+                }
+                if name != "tool_args.rs" {
+                    let direct = code.find("serde_path_to_error");
+                    assert!(direct.is_none(), "{name}:{}: read them with `crate::tool_args::from_args`", line(direct.unwrap_or_default()));
                 }
             }
         }
         assert!(files > 100, "the hub's source was not found: {files} files");
+        let gone: Vec<_> = RAW_READS.iter().enumerate().filter(|(at, _)| !allowed.contains(at)).map(|(_, read)| read).collect();
+        assert!(gone.is_empty(), "no longer read so, take them out of `RAW_READS`: {gone:?}");
+    }
+
+    /// [`raw_reads`] finds a raw error taken however the read is laid out,
+    /// and none where it is dropped, or in a comment or a string.
+    #[test]
+    fn a_raw_read_is_found_however_it_is_laid_out() {
+        let read = concat!("serde_json::from_", "value");
+        for (code, found) in [
+            ("let a: A = READ(args).map_err(|err| format!(\"the arguments of `{tool}`: {err}\"))?;", true),
+            ("let a: A = READ(args.clone())\n    .map_err(|err| {\n        no(format!(\"`{name}`: {err}\"))\n    })?;", true),
+            ("let a = READ::<Vec<A>>(args)\n    .map(B::of)\n    .map_err(shape)?;", true),
+            ("match READ::<A>(args) {\n    Ok(a) => { one(a); two().await }\n    Err(err) => return (String::new(), Some(format!(\"{err}\")), true),\n}", true),
+            ("match READ(args) {\n    Err(why) if strict => no(why),\n    _ => ok(),\n}", true),
+            ("if let Err(err) = READ::<A>(args) { return no(err); }", true),
+            ("to_value(a).and_then(READ).map_err(|err| err.to_string())", true),
+            ("f('\"', '\\'', r#\"\"{\"#, b\"(\"); READ(args).map_err(|err| no(err))", true),
+            ("READ(args).map_err(|_| \"no such thing\".to_owned())?", false),
+            ("READ(args).ok().or_else(|| other())", false),
+            ("READ(args).unwrap_or_default()", false),
+            ("let Ok(a) = READ::<A>(args) else { return Err(\"none\".into()) };", false),
+            ("match READ::<A>(args) { Ok(a) => Err(no(a)), Err(_) => ok() }", false),
+            ("if let Ok(a) = READ::<A>(args) { b(a).map_err(|err| no(err))?; }", false),
+            ("one(READ(args).ok()).map_err(|err| no(err))", false),
+            ("// READ(args).map_err(|err| no(err))\n/* /* */ READ(args).map_err(shape) */", false),
+            ("\"READ(args).map_err(shape)\"; r\"READ(args).map_err(shape)\"", false),
+        ] {
+            let code = code.replace("READ", read);
+            assert_eq!(raw_reads(&code_only(&code)).len(), usize::from(found), "{code}");
+        }
+    }
+
+    /// Where a task runs, refused, says what it may be whole, however long
+    /// or strange what was sent.
+    #[test]
+    fn a_place_target_refused_keeps_its_remedy() {
+        for sent in ["x".repeat(100_000), "`\n\u{1b}\u{2028}".repeat(1_000), format!("a`, expected `{}", "z".repeat(5_000))] {
+            for (target, remedy) in [
+                (sent.clone(), "is not a place target: sandbox:<id>, vm:<node>, node:<node> or place:<id>"),
+                (format!("{sent}:x"), "is not a kind of place target: sandbox, vm, node or place"),
+                (format!("vm:{sent}"), "expected an id starting with `nod_`"),
+                (format!("sandbox:sbx_{sent}"), "does not end in a ULID"),
+            ] {
+                let why = from_args::<HashMap<String, pill_proto::RunsAt>>(json!({ "target": target })).unwrap_err().to_string();
+                assert!(why.starts_with("target: `") && why.contains(remedy) && !why.contains(breaks_a_line), "{why}");
+                assert!(why.chars().count() <= SERDE_ERROR_CHARS, "{why}");
+            }
+        }
     }
 
     /// A type's own words for an error are cut to [`SERDE_ERROR_CHARS`] and

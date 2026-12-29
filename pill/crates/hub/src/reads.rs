@@ -3615,7 +3615,7 @@ async fn usage_thread(record: &Record, way: &crate::way_in::WayIn, sight: &Sight
     let threads = asked.asked()?;
     if let Some(tz) = &asked.tz {
         if crate::usage::zone::Zone::parse(tz).is_none() {
-            return Err(format!("{tz:?} is not a time zone the database knows"));
+            return Err(crate::usage::zone::unknown(tz));
         }
     }
     // Every one in one read of the record; the first not seen refuses the
