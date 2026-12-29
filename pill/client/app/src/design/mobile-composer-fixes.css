@@ -33,7 +33,7 @@
    pointer and 44px for a finger, and the hidden file input is placed within it. */
 .bd form.comp .comp-t>.tools>.atf{display:inline-flex;align-items:center;flex:none;position:relative}
 
-/* ---------- Attach, opened from an ask's note (attach/Chips.tsx `RefPicker`, asks/NoteAttach.tsx)
+/* ---------- Attach, opened from an ask's note (attach/RefPicker.tsx, asks/NoteAttach.tsx)
    Its window is placed on the window itself, never where the composer happens to be: a centred window, on a phone a
    sheet at the foot, above the keyboard when it is up (`--kb`). One size while it is open (`height`, not only a
    most): results coming in or a narrower search never move its edges, they scroll inside it. */

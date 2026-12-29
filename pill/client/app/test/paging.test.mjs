@@ -958,7 +958,7 @@ test("every surface of #23664 pages its list while the copy is a working set, wi
   assert.match(source("search/Search.tsx"), /titlePageQuery\(titleAsked\(\), choice\(\), searchKind\(\)\)/);
   // A tablet draws the desktop's Inbox: its Show N more and Load more take 44px to a finger.
   assert.match(source("shell/sync.css"), /@media \(pointer:coarse\)\{\.akn \.lk\.sa\{min-height:44px\}\}/);
-  assert.match(source("attach/Chips.tsx"), /usePage\("items", \(\) => \(props\.open \? \{\} : null\)\)/);
+  assert.match(source("attach/RefPicker.tsx"), /usePage\("items", \(\) => \(props\.open \? \{\} : null\)\)/);
   const runs = source("runs/Runs.tsx");
   assert.match(runs, /usePage\("items", \(\) => \(project\(\) \? \{ project: project\(\)! \} : null\)\)/);
   assert.match(runs, /\{ project, bucket: "agent" as const \} : \{ homeOnly: true, bucket: "agent" as const \}/, "a routine's threads");

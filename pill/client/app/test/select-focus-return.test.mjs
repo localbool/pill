@@ -89,7 +89,7 @@ test("what held the focus goes from an open window: its box, which ui-sdk gives 
 
 test("both ways a closed sheet gives the focus back ask focusNow first, then go on from the next frame", () => {
   assert.match(source("kit/Sheet.tsx"), /queueMicrotask\(\(\) => \{\s*if \(!theirs && focusNow\(to\)\) to\.focus\(\{ preventScroll: true \}\);\s*requestAnimationFrame\(\(\) => step\(frames\)\);\s*\}\);/);
-  assert.match(source("settings/Overlay.tsx"), /queueMicrotask\(\(\) => \{\s*if \(focusNow\(to\)\) to\.focus\(\);\s*requestAnimationFrame\(\(\) => tryIt\(frames\)\);\s*\}\);/);
+  assert.match(source("shell/refocus.ts"), /queueMicrotask\(\(\) => \{\s*if \(focusNow\(to\)\) to\.focus\(\);\s*requestAnimationFrame\(\(\) => tryIt\(frames\)\);\s*\}\);/);
 });
 
 const HUB = resolve(here, "../../../target/release/pill-hub");

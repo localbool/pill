@@ -20,8 +20,8 @@ import { Show, createEffect, createMemo, onCleanup, onSettled, untrack } from "s
 import type { JSX } from "@solidjs/web";
 import { AlertDialog, AlertDialogBackdrop, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@ui-sdk/solid/alert-dialog";
 import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from "@ui-sdk/solid/dialog";
-import { refocus } from "../settings/Overlay";
 import { focusLost, focusNow, holdUndo, raisesKeyboard } from "../shell/focusBack";
+import { refocus } from "../shell/refocus";
 import { Ic } from "../ui";
 import { t } from "../i18n/t";
 import { Btn } from "./Button";
@@ -67,7 +67,7 @@ function openerNow(): HTMLElement | null {
  * names it anew where it is drawn anew meanwhile (what the sheet changed answers as it closes).
  *
  * Tried first as soon as what closed the sheet has run, before any key can come (`focusNow`), as `refocus` does
- * (settings/Overlay.tsx).
+ * (shell/refocus.ts).
  */
 function handTo(to: HTMLElement, again?: () => HTMLElement | null, frames = 90): void {
   let theirs = false;

@@ -428,7 +428,7 @@ test("source: Notes stays free of the hub's line, the router and the recorder; t
   assert.ok(mic > attach && host > mic && host - mic < 60, "the composer's parts right beside the mic");
   // The registry is the one that holds the hub's parts.
   const reg = "deliverables/notes/noteAttachRegistry.tsx";
-  for (const part of ["uploadFile(", "<RefPicker", "openEntity(kind, id)", "useKeptPicture(id, mime, size)", "readKept(null, id, {})", "registerNoteAttach(makeNoteAttachHost());"]) has(reg, part);
+  for (const part of ["uploadFile(", "<NoteRefPicker", 'later(() => import("../../attach/RefPicker"), "RefPicker", nothing)', "openEntity(kind, id)", "useKeptPicture(id, mime, size)", "readKept(null, id, {})", "registerNoteAttach(makeNoteAttachHost());"]) has(reg, part);
   // Only a deliverable the hub keeps: a bridged file (an ask's answer, a thread's draft) has no Attach.
   has("deliverables/DeliverableView.tsx", "attachmentsEnabled={isDeliverable()}");
   has("deliverables/DeliverableView.tsx", "sendCommand={isDeliverable() ? sendNoting : bridgedSend()}");

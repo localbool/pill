@@ -1,6 +1,6 @@
 // Attach, the composer's one + (thread/Composer.tsx, a `FileInput`), and the files a message carries:
 // - Attach is the system file chooser itself: one press opens it for many files, in the member's click, with no Attach
-//   window (attach/Chips.tsx `RefPicker` is the ask notes' alone, ask-comment-attachments-browser.test.mjs);
+//   window (attach/RefPicker.tsx is the ask notes' alone, ask-comment-attachments-browser.test.mjs);
 // - files chosen there, dropped on the words or dropped anywhere on the composer go up to the hub, each a chip in the
 //   words, and the file input is left empty for the next pick; a file over 25 MB goes up as any other;
 // - a sent message's file opens from the hub (`attachment.file`): a PDF in Review, words in the sheet, anything else

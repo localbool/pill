@@ -171,7 +171,7 @@ export function FileUpload(props: {
       }}
       onPaste={(e) => {
         if (props.disabled) return;
-        // As the composer takes them (`attach/Chips.tsx`): a screenshot's name read back, a spreadsheet's cells left as words.
+        // As the composer takes them (`attach/RefPicker.tsx`): a screenshot's name read back, a spreadsheet's cells left as words.
         const list = pastedFiles(e.clipboardData);
         if (list.length) {
           // Taken here, never also by a composer on screen (`thread/strayPaste.ts`).

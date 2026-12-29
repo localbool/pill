@@ -1,6 +1,6 @@
 // The parts Places and Devices draw over the settings window: a drawer from the
 // right edge (a full screen on a phone), a confirmation that asks before a
-// node or the hub is paused or turned off, a command block to copy, a
+// node or the hub is paused or turned off, a command block to copy (Cmd.tsx), a
 // token's countdown, and the pager of a long list. Each is a ui-sdk dialog or
 // control underneath: focus moves in and comes back, Escape and the scrim
 // back out, and Tab stays inside while it is open.
@@ -13,17 +13,15 @@ import { Dialog, DialogBackdrop, DialogContent } from "@ui-sdk/solid/dialog";
 import { Pagination, PaginationEllipsis, PaginationItem, PaginationLink, PaginationList, PaginationNext, PaginationPrevious } from "@ui-sdk/solid/pagination";
 import { isImeComposing } from "../kit/ime";
 import { Ic } from "../ui";
-import { AFTER_MS } from "../kit/say";
 import { useLeaving } from "../kit/leaving";
-import { focusNow, holdUndo } from "../shell/focusBack";
+import { OVER, refocus } from "../shell/refocus";
 import { since } from "./since";
 import "../i18n/catalogs/en/fleet";
 import { t } from "../i18n/t";
 import { Within, asPart } from "./Within";
 import { colon, nameComma } from "./commas";
 
-// An id for a part's title, unique in the page (its own count: no import of Form.tsx, which kit/Sheet's import of
-// `refocus` here would make a cycle of).
+// An id for a part's title, unique in the page (its own count: no import of Form.tsx).
 let ids = 0;
 const uid = (base: string) => `${base}-o${(++ids).toString(36)}`;
 
@@ -31,7 +29,6 @@ const uid = (base: string) => `${base}-o${(++ids).toString(36)}`;
 // pressed (Safari, and a click made by a script, leave focus on the page itself).
 let pressed: HTMLElement | null = null;
 let pressedAt = 0;
-const OVER = ".pdr, .pcf";
 if (typeof document !== "undefined") {
   document.addEventListener(
     "click",
@@ -51,85 +48,6 @@ function openerNow(): HTMLElement | null {
   const at = document.activeElement;
   if (at instanceof HTMLElement && at !== document.body && !at.closest(OVER)) return at;
   return pressed?.isConnected ? pressed : null;
-}
-
-/** The same control drawn again (what it said, where it was): the opener, when what the drawer did redrew it. */
-function again(was: { section: string; words: string; label: string | null; tag: string }): HTMLElement | null {
-  const within = was.section ? document.getElementById(was.section) : document.body;
-  if (!within) return null;
-  return (
-    [...within.querySelectorAll<HTMLElement>(was.tag)].find((e) => !e.closest(OVER) && e.textContent?.trim() === was.words && e.getAttribute("aria-label") === was.label) ?? null
-  );
-}
-
-/**
- * The cells, rows and cards around a control, nearest first: each as it is, and, when it names itself (an id, or a
- * data attribute such as `data-node="nod_…"`), how to find it again once it is drawn anew.
- */
-function holdersOf(el: HTMLElement): Array<{ el: HTMLElement; sel: string | null }> {
-  const out: Array<{ el: HTMLElement; sel: string | null }> = [];
-  for (let at = el.parentElement; at; at = at.parentElement) {
-    const name = at.getAttributeNames().find((n) => n.startsWith("data-") && n !== "data-mode" && n !== "data-slot" && n !== "data-state");
-    out.push({ el: at, sel: name ? `[${name}="${CSS.escape(at.getAttribute(name) ?? "")}"]` : at.id ? `#${CSS.escape(at.id)}` : null });
-    // No further than the section it is in.
-    if (at.tagName === "SECTION") break;
-  }
-  return out;
-}
-
-/** A control to land on in the nearest cell, row or card still drawn: what a confirmed action redrew had its opener go. */
-function near(holders: Array<{ el: HTMLElement; sel: string | null }>): HTMLElement | null {
-  for (const h of holders) {
-    const box = h.el.isConnected ? h.el : h.sel ? document.querySelector<HTMLElement>(h.sel) : null;
-    if (!box || box.closest(OVER)) continue;
-    const c = [...box.querySelectorAll<HTMLElement>("button:not([disabled]), a[href], [role=button]")].find((e) => !e.closest(OVER) && !e.closest("[hidden]") && e.getClientRects().length > 0);
-    if (c) return c;
-  }
-  return null;
-}
-
-// Focus back on the opener once the page lets it: a modal keeps the page inert until its exit has played. An opener
-// the action took away (Pause, once paused, is Resume) gives its place to the nearest control in its row or card.
-// Tried first as soon as what closed it has run, before any key can come, so none falls on the page's body between; not
-// where a focus given within the press would raise the software keyboard or open a select's menu (`focusNow`).
-export function refocus(opener: HTMLElement | null, frames = 90): void {
-  if (!opener) return;
-  let to: HTMLElement = opener;
-  const was = { section: opener.closest<HTMLElement>("[id]")?.id ?? "", words: opener.textContent?.trim() ?? "", label: opener.getAttribute("aria-label"), tag: opener.tagName.toLowerCase() };
-  const holders = holdersOf(opener);
-  const letGo = holdUndo(() => to);
-  const tryIt = (left: number) => {
-    const at = document.activeElement;
-    // Redrawn while the drawer was open (a move started, then called off): the control as it is drawn now.
-    if (!to.isConnected) {
-      const now = again(was) ?? (frames - left > 6 || left === 0 ? near(holders) : null);
-      if (now) to = now;
-      else if (left > 0) return void requestAnimationFrame(() => tryIt(left - 1));
-      else return letGo();
-    }
-    // Done, or the person has moved on to something else.
-    if (at === to) return letGo(), void requestAnimationFrame(() => keep(120));
-    if (at instanceof HTMLElement && at !== document.body && !at.closest(OVER)) return letGo();
-    if (!to.closest("[inert]")) to.focus();
-    if (document.activeElement !== to && left > 0) return void requestAnimationFrame(() => tryIt(left - 1));
-    letGo();
-    if (document.activeElement === to) requestAnimationFrame(() => keep(120));
-  };
-  // Landed before the action's answer redrew the row: when that takes the control away, focus moves on with it.
-  const keep = (left: number) => {
-    const at = document.activeElement;
-    if (at && at !== document.body && at !== to) return;
-    if (!to.isConnected) {
-      const now = again(was) ?? near(holders);
-      if (now) now.focus();
-      return;
-    }
-    if (left > 0) requestAnimationFrame(() => keep(left - 1));
-  };
-  queueMicrotask(() => {
-    if (focusNow(to)) to.focus();
-    requestAnimationFrame(() => tryIt(frames));
-  });
 }
 
 /** A drawer: its title, its body, and its foot. Closed by Escape, the scrim, Close or `onClose`. */
@@ -383,46 +301,6 @@ export function Confirm(props: { open: boolean; title: string; lead: string; ok:
   );
 }
 
-/** Lines to run, in one block, and the button that copies them (joined by a newline). Copy answers in place (ruling 31):
- *  its mark is a check and "Copied" is said politely for the kit's two seconds, at the same size. */
-export function Cmd(props: { lines: string[]; label: string; mark?: string }): JSX.Element {
-  const [copied, setCopied] = createSignal(false);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const copy = () => {
-    void navigator.clipboard?.writeText(props.lines.join("\n")).then(
-      () => {
-        setCopied(true);
-        clearTimeout(timer);
-        timer = setTimeout(() => setCopied(false), AFTER_MS);
-      },
-      () => {},
-    );
-  };
-  return (
-    <div class="pcm">
-      <code>
-        <For each={props.lines}>
-          {(l) => (
-            <span>
-              <Show when={props.mark && l.includes(props.mark)} fallback={l}>
-                {l.slice(0, l.indexOf(props.mark!))}
-                <b class="tok">{props.mark}</b>
-                {l.slice(l.indexOf(props.mark!) + props.mark!.length)}
-              </Show>
-            </span>
-          )}
-        </For>
-      </code>
-      <button type="button" class="ib" data-tip={props.label} aria-label={props.label} onClick={copy}>
-        <Ic i={copied() ? "i-check" : "i-copy"} />
-      </button>
-      <span class="sr" role="status">
-        {copied() ? t("fleet.overlay.copied") : ""}
-      </span>
-    </div>
-  );
-}
-
 /** The time, every second, while the part that asks for it is on screen. */
 export function useSecond(): Accessor<number> {
   const [now, setNow] = createSignal(Date.now(), { ownedWrite: true });
@@ -440,6 +318,9 @@ export function clock(s: number): string {
   return v >= 3600 ? `${Math.floor(v / 3600)}:${pad(Math.floor((v % 3600) / 60))}:${pad(v % 60)}` : `${Math.floor(v / 60)}:${pad(v % 60)}`;
 }
 
+// Parts the first screen has too, each in a file of its own: a launch takes them, and none of this.
+export { Cmd } from "./Cmd";
+export { refocus };
 export { since };
 
 

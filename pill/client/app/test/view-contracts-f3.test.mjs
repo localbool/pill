@@ -855,7 +855,7 @@ test("P1-1: Sheet: an address change says `onAway` where given, else `onClose`; 
     "solid-js": `import { Show, createEffect, createMemo, onCleanup, onSettled, untrack } from ${JSON.stringify(SOLID)};`,
     "@ui-sdk/solid/alert-dialog": 'const AlertDialog = "AlertDialog", AlertDialogBackdrop = "AlertDialogBackdrop", AlertDialogContent = "AlertDialogContent", AlertDialogDescription = "AlertDialogDescription", AlertDialogTitle = "AlertDialogTitle";',
     "@ui-sdk/solid/dialog": 'const Dialog = "Dialog", DialogBackdrop = "DialogBackdrop", DialogClose = "DialogClose", DialogContent = "DialogContent", DialogTitle = "DialogTitle";',
-    "../settings/Overlay": "const refocus = () => {};",
+    "../shell/refocus": "const refocus = () => {};",
     "../shell/focusBack": "const focusLost = () => true, focusNow = () => true, holdUndo = () => () => {}, raisesKeyboard = () => false;",
     "../ui": 'const Ic = "Ic";',
     "./Button": 'const Btn = "Btn";',

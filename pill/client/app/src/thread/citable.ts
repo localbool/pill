@@ -1,5 +1,5 @@
 // What the composer's @ list can cite beside a tag (`feat:composer_ux_v2`): a thread, an outcome, a task or a View, put in the
-// words as the chip a drag makes. Offered as Attach reference offers them (`attach/Chips.tsx`): only what the hub lets the
+// words as the chip a drag makes. Offered as Attach reference offers them (`attach/RefPicker.tsx`): only what the hub lets the
 // thread written to carry (`refScope`), never itself, an archived thread, a hidden check-in, or what is settled.
 
 import type { Row } from "@pill/sync";

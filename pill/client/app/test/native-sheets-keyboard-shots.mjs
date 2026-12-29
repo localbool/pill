@@ -5,7 +5,7 @@
 //   composer's box (`form.comp`), both its bottom corners and its model row (`.comp-r`) inside the thread (`.th`) and
 //   above the keys; the words scroll inside their box; Attach and Send stand on the row's foot (`align-items: flex-end`);
 // - on an iPad, the keys' jump slides the composer (WAAPI `pill-kb`), as on a phone;
-// - the Attach window (attach/Chips.tsx `RefPicker`), opened from an ask comment's paperclip (asks/NoteAttach.tsx, its
+// - the Attach window (attach/RefPicker.tsx), opened from an ask comment's paperclip (asks/NoteAttach.tsx, its
 //   one opener: the composer's Attach is the system file chooser itself): on a phone its sheet (`.rfw .srp.rfs`), clear
 //   of the top (`--_sheet-gap`), its grab (36x4), one steady height while a search narrows it, on the keys with them
 //   up; pulled down past its threshold it closes, a short pull springs back (kit/sheetDrag.ts, a finger over CDP);

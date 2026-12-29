@@ -1490,7 +1490,7 @@ export function Composer(props: {
   const uxV2 = createMemo(() => hasFeature("composer_ux_v2"));
   // What the @ list can put in the words beside a tag: a thread, an outcome, a task or a View, as the chip a drag makes. Read
   // only while the list is up, and offered only where the hub lets this thread carry it (`refScope`), as
-  // Attach reference is (`attach/Chips.tsx`).
+  // the Attach window is (asks/NoteAttach.tsx).
   // For the @ list alone: a `/` list cites nothing. Which list it is, the menu says (read again as words are typed: one
   // may take the other's place without closing).
   const citing = createMemo(() => (text(), uxV2() && listing() && menu.getMatch()?.trigger === "@" && !editing()));

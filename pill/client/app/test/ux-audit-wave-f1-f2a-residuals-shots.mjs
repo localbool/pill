@@ -292,7 +292,7 @@ export async function overlays(app, d, mode, thread, shot = null, project = null
     await app.run(`(document.querySelector('.dlw.prw [aria-label=Close]')?.click(), true)`);
     await app.until(`!document.querySelector('.dlw.prw')`, 5_000).catch(async () => (await escape(app), app.until(`!document.querySelector('.dlw.prw')`, 5_000).catch(() => {})));
 
-    // The Attach sheet (attach/Chips.tsx RefPicker), opened from an ask comment's paperclip: its one opener.
+    // The Attach sheet (attach/RefPicker.tsx), opened from an ask comment's paperclip: its one opener.
     if (attach) {
       await app.run(`(location.hash = ${J(`#/p/${attach.project}/inbox/${attach.ask}`)}, true)`);
       const view = `document.querySelector(${J(`.main.akv[data-ask="${attach.ask}"]`)})`;

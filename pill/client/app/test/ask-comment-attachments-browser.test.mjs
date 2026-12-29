@@ -5,7 +5,7 @@
 // all away. Answered, the comment reads back with its files (they download) and its references (they open). At 1440,
 // 834 and 390 (a finger at the two smaller), in Dark and Light, with layout-lint's own checks; PILL_SHOTS keeps the
 // six cells of each state.
-// The Attach window itself (attach/Chips.tsx `RefPicker`), whose one opener is now the comment's paperclip
+// The Attach window itself (attach/RefPicker.tsx), whose one opener is now the comment's paperclip
 // (asks/NoteAttach.tsx; the composer's Attach is the system file chooser, attach-picker.test.mjs):
 // - it is steady while it is open: one size from the first frame on (results coming in, a narrower search, a search that
 //   finds nothing), every group drawn at once, each row the same element from one keystroke to the next, and no border

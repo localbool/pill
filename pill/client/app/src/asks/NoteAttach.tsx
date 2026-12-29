@@ -12,7 +12,7 @@ import type { Row } from "@pill/sync";
 import { the, useRow } from "../sync";
 import { useModel } from "../model";
 import { Ic, str } from "../ui";
-import { RefPicker } from "../attach/Chips";
+import { RefPicker } from "../attach/RefPicker";
 import { carriesOurs, carriesRef, clearOwnDrag, readRef } from "../attach/drag";
 import { RefMark } from "../attach/RefMark";
 import { viewRefOffered } from "../attach/viewRef";
@@ -137,7 +137,7 @@ export function noteZone(o: { ask: () => string; part: () => string; disabled?: 
     },
     onPaste: (e: ClipboardEvent) => {
       if (off()) return;
-      // As the composer takes them (`attach/Chips.tsx`): a screenshot's name read back, a spreadsheet's cells left as words.
+      // As the composer takes them (`attach/RefPicker.tsx`): a screenshot's name read back, a spreadsheet's cells left as words.
       const list = pastedFiles(e.clipboardData);
       if (list.length) {
         // Taken here, never also by a composer on screen (`thread/strayPaste.ts`).

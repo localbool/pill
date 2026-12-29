@@ -62,7 +62,7 @@ test("CSS: the `.atf` wrapper adds no room, the tools' comment says one Attach, 
 
 test("Ask notes keep the Attach window", () => {
   assert.match(read("asks/NoteAttach.tsx"), /RefPicker/);
-  assert.match(read("attach/Chips.tsx"), /export function RefPicker\b/);
+  assert.match(read("attach/RefPicker.tsx"), /export function RefPicker\b/);
 });
 
 test("Onboarding preview: one decorative Attach (+), no link or clip", () => {

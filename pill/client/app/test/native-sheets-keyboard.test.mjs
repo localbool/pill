@@ -29,7 +29,7 @@ const picker = bare(read("kit/model-picker.css"));
 const mentions = bare(read("design/mentions.css"));
 const viewport = read("shell/viewport.ts");
 const sheet = read("kit/Sheet.tsx");
-const chips = read("attach/Chips.tsx");
+const chips = read("attach/RefPicker.tsx");
 
 test("the phone sheet's measures: radius, top clearance, edge, grab and rise; the shape tokens unchanged", () => {
   assert.match(unified, /--u-r-panel: 12px;/);

@@ -196,7 +196,7 @@ test("Settings 2: a confirm lists what stops, checks it before it lets the answe
   assert.equal(stopLine({ name: "Routines", items: ["Daily", "Weekly"] }), "Daily and Weekly");
   assert.equal(stopLine({ name: "Asks", items: ["One"], note: "Withdrawn" }), "Withdrawn: One");
   // Copy answers in place for the kit's two seconds (ruling 31).
-  assert.match(overlay, /timer = setTimeout\(\(\) => setCopied\(false\), AFTER_MS\);/);
+  assert.match(read("settings/Cmd.tsx"), /timer = setTimeout\(\(\) => setCopied\(false\), AFTER_MS\);/);
 });
 
 test("Settings 4: General and Agents keep every row and command of the System tab, plus Merge drafts and Days begin in", () => {
