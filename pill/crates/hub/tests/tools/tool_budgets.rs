@@ -701,7 +701,7 @@ mod budget {
         // Was under 2 KB, and is without them.
         // V5's card kit (`kit`, and what a page is for beside `blocks`) is said
         // in the same room: one of the three examples made way for it.
-        ("card_create", 3648), // 3642
+        ("card_create", 3648), // 3643
     ];
 }
 
