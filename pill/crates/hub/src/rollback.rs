@@ -62,7 +62,8 @@ const REISSUED_MOST: usize = 10;
 const NAME_CHARS: usize = 80;
 
 /// How far past the record's revision it goes on where what the failed run
-/// gave out is not known, for good: past any revision it can have reached by
+/// gave out is not known, for good or still not a day on
+/// ([`Undone::revs_unread`]): past any revision it can have reached by
 /// what it wrote. It may have gone on so far itself, for a rollback before
 /// it: so it is so far for each rollback the watchdog still names
 /// ([`dead_revs`]).
@@ -267,7 +268,9 @@ struct Undone {
     posted: HashSet<(ProjectId, u64)>,
     /// The revisions undone; none where no kept record wrote any.
     revs: Option<LostRevs>,
-    /// A kept record's revisions are not known, and never will be.
+    /// A kept record's revisions are not known, and are waited for no more:
+    /// they never will be, or are not yet though the rollback is long ago
+    /// ([`inspect_failed_records`]).
     revs_unread: bool,
     /// A kept record's revisions are not known yet: they may be at the next
     /// start.
@@ -419,6 +422,13 @@ fn swept_jobs(data: &Path, restore: &HubRestored, last: &HubRestored, now: Milli
 /// revisions alone unless `writes_at` says what time it is now, which what is
 /// left to the sweep goes by. `last`: the last restore, which may be this one
 /// ([`swept_jobs`]).
+///
+/// `writes_at` is none for a restore too long ago for anybody to be told of
+/// it ([`HubRestored::recent_at`]: a day). From then on revisions that may
+/// yet be read are waited for no more ([`Undone::revs_unread`]): while they
+/// are, the record gives the lost ones out again, and a read may fail so for
+/// good (a folder this hub may not look in). They are read again at the next
+/// start all the same, as the boards' seqs are.
 fn inspect_failed_records(data: &Path, live: &Path, restore: &HubRestored, last: &HubRestored, writes_at: Option<Millis>) -> Undone {
     let rollback_id = &restore.id;
     let record = open_failed_sqlite(live);
@@ -493,6 +503,7 @@ fn inspect_failed_records(data: &Path, live: &Path, restore: &HubRestored, last:
         undone.revs_unread = true;
         undone.unread(Unread::lasting(format!("no {} was kept of rollback {rollback_id}", name.to_string_lossy())));
     }
+    undone.revs_unread |= undone.revs_waiting && writes_at.is_none();
     // Asked only where no kept record says what they share.
     if undone.revs_unread && undone.revs.is_none() {
         undone.copied = record.ok().and_then(|record| rev_copied(&record, restore.copy_at));
@@ -970,8 +981,9 @@ async fn go_past<'a>(record: &Record, restore: &'a HubRestored, among: &Among<'_
 
 /// Moves the record past the revisions the rollback `id` lost, and notes
 /// them as dead; then those the failed run alone had noted ([`carry_over`]),
-/// left for the next start while nothing can be said of its own. False where
-/// any is left so, or could not be noted.
+/// left for the next start while nothing can be said of its own, which is a
+/// day at most where a read is in the way ([`inspect_failed_records`]).
+/// False where any is left so, or could not be noted.
 async fn past_revs(record: &Record, id: &str, among: &Among<'_>, undone: &mut Undone) -> bool {
     // What could be read is noted though the rest may yet be, as with the
     // boards: the hub writes from here on.
@@ -1826,6 +1838,76 @@ mod tests {
         w.reconcile().await;
         assert!(w.put_right("r1").await);
         assert_eq!((w.rev(), w.gaps().await), (lost + 1, vec![(restored, lost + 1)]));
+    }
+
+    /// A kept record that still cannot be read a day on is waited for no
+    /// more: the record goes far past what it may have given, once, however
+    /// many starts there are. What it holds is put right all the same if it
+    /// can be read later.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_kept_record_that_stays_unreadable_is_waited_for_a_day_at_most() {
+        let mut w = World::new("unseen-for-long").await;
+        let a = w.thread("A").await;
+        let copy = w.copied();
+        let restored = w.rev();
+        let lost = w.post(&a, "lost").await;
+        let aside = w.rolled_back("r1", &copy);
+        let (kept, away) = (aside.join("record.db"), aside.join("away.db"));
+        std::fs::rename(&kept, &away).unwrap();
+        std::os::unix::fs::symlink(&kept, &kept).unwrap();
+        for wait in [0, pill_proto::wire::HUB_RESTORE_RECENT_MS - 60_000] {
+            w.clock.advance(wait);
+            w.restart();
+            w.reconcile().await;
+            assert!(!w.put_right("r1").await);
+            assert_eq!((w.rev(), w.gaps().await), (restored, Vec::new()), "{wait} ms on");
+        }
+        w.thread("Since").await;
+
+        w.clock.advance(60_000);
+        let floor = w.rev() + UNREAD_REV_FLOOR_JUMP;
+        for start in 0..3 {
+            w.restart();
+            w.reconcile().await;
+            assert!(!w.put_right("r1").await, "it may yet be read");
+            assert_eq!((w.rev(), w.gaps().await), (floor, vec![(restored, floor)]), "start {start}");
+        }
+        assert_eq!(w.head().await, 0, "the premise: the boards' seqs are not known");
+
+        std::fs::remove_file(&kept).unwrap();
+        std::fs::rename(&away, &kept).unwrap();
+        w.restart();
+        w.reconcile().await;
+        assert!(w.put_right("r1").await);
+        assert_eq!((w.rev(), w.gaps().await), (floor, vec![(restored, floor)]));
+        assert_eq!((w.head().await, w.told(&a).await), (lost, Vec::new()));
+    }
+
+    /// Nor do the dead revisions another kept record had noted wait for it
+    /// any longer: the folder they are in may be deleted before it is read.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dead_revisions_wait_a_day_at_most_for_a_record_that_stays_unreadable() {
+        let mut w = World::new("forgotten-for-long").await;
+        w.thread("Kept").await;
+        let copy = w.copied();
+        let at = w.rev();
+        let aside = w.rolled_back("r2", &copy);
+        w.raw(&aside.join("record.db"), "INSERT INTO rollback_rev_gaps (rollback_id, restored_rev, floor_rev, at) VALUES ('r1', 1, ?1, 7)", [at as i64]);
+        let second = w.dir.join("backups/second");
+        std::fs::create_dir_all(&second).unwrap();
+        std::os::unix::fs::symlink(second.join("record.db"), second.join("record.db")).unwrap();
+        std::fs::write(w.last(), json!({ "result": "rolled_back", "rollback_id": "r2", "kept_folders": [aside, second] }).to_string()).unwrap();
+        w.reconcile().await;
+        assert_eq!((w.rev(), w.gaps().await), (at, Vec::new()));
+
+        w.clock.advance(pill_proto::wire::HUB_RESTORE_RECENT_MS);
+        w.restart();
+        w.reconcile().await;
+        let floor = at + UNREAD_REV_FLOOR_JUMP;
+        assert_eq!((w.rev(), w.gaps().await), (floor, vec![(1, at), (at, floor)]));
+        assert!(!w.put_right("r2").await, "it may yet be read");
     }
 
     /// Two kept records, one with more than [`UNREAD_REV_FLOOR_JUMP`]
