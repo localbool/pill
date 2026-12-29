@@ -466,27 +466,38 @@ fn is_usable_worktree(at: &Path, common: &Path) -> bool {
     // git names worktree folders again once they are free (every thread's
     // is `tree`, `tree1`, …): a `.git` left from a worktree that went may
     // name another's. Only a git folder that names `at` back is its own.
-    let Some(back) = std::fs::read_to_string(admin.join("gitdir")).ok().map(|named| named.trim().to_owned()).filter(|named| !named.is_empty()) else { return false };
+    let Some(back) = said_in(&admin.join("gitdir")).map(|named| named.trim().to_owned()).filter(|named| !named.is_empty()) else { return false };
     let back = if Path::new(&back).is_absolute() { PathBuf::from(back) } else { admin.join(back) };
     if resolved(&back) != resolved(&dot_git) {
         return false;
     }
-    if std::fs::read_to_string(admin.join("locked")).is_ok_and(|reason| reason.trim() == "initializing") {
+    if said_in(&admin.join("locked")).is_some_and(|reason| reason.trim() == "initializing") {
         return false;
     }
     if !["HEAD", "commondir", "index"].iter().all(|name| admin.join(name).is_file()) {
         return false;
     }
-    let Ok(named) = std::fs::read_to_string(admin.join("commondir")) else { return false };
+    let Some(named) = said_in(&admin.join("commondir")) else { return false };
     let named = named.trim();
     let named = if Path::new(named).is_absolute() { PathBuf::from(named) } else { admin.join(named) };
     matches!((named.canonicalize(), common.canonicalize()), (Ok(named), Ok(common)) if named == common)
 }
 
+/// The most of one of git's own small files that is read, and of a config.
+const SAID_MOST: u64 = 64 << 10;
+const CONFIG_MOST: u64 = 1 << 20;
+
+/// What one of git's own small files says (`gitdir`, `HEAD`): `None` when it
+/// is unreadable, or no such file. What runs in a worktree may write it: a
+/// link there is not followed, a pipe not waited on, a huge one not read.
+fn said_in(file: &Path) -> Option<String> {
+    String::from_utf8(pill_git_confine::small_file(file, SAID_MOST).ok()?).ok()
+}
+
 /// The git folder a worktree's `.git` file names, relative to `at` when
 /// it is not absolute; `None` when the file is unreadable or names none.
 fn gitdir_of(dot_git: &Path, at: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(dot_git).ok()?;
+    let text = said_in(dot_git)?;
     let named = text.lines().find_map(|line| line.strip_prefix("gitdir:")).map(str::trim).filter(|named| !named.is_empty())?;
     Some(if Path::new(named).is_absolute() { PathBuf::from(named) } else { at.join(named) })
 }
@@ -503,7 +514,7 @@ fn registered_worktree_paths(common: &Path, at: &Path) -> Option<Vec<PathBuf>> {
     let wanted = resolved(&at.join(".git"));
     let mut found = Vec::new();
     for entry in entries.flatten() {
-        let Ok(named) = std::fs::read_to_string(entry.path().join("gitdir")) else { continue };
+        let Some(named) = said_in(&entry.path().join("gitdir")) else { continue };
         let named = named.trim();
         if named.is_empty() {
             continue;
@@ -793,7 +804,7 @@ fn drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> std::sync::mpsc:
 /// A path a git file in `admin` names (`gitdir`, `commondir`), relative to
 /// `admin` when it is not absolute; `None` when it is unreadable or blank.
 fn named_in(admin: &Path, file: &str) -> Option<PathBuf> {
-    let named = std::fs::read_to_string(admin.join(file)).ok()?;
+    let named = said_in(&admin.join(file))?;
     let named = named.trim();
     if named.is_empty() {
         return None;
@@ -930,7 +941,7 @@ pub(crate) fn worktree_dir_state(at: &Path) -> WorktreeDirState {
     if !named_in(&admin, "gitdir").is_some_and(|back| resolved(&back) == resolved(&dot_git)) {
         return WorktreeDirState::PresentOther;
     }
-    let initializing = std::fs::read_to_string(admin.join("locked")).is_ok_and(|reason| reason.trim() == "initializing");
+    let initializing = said_in(&admin.join("locked")).is_some_and(|reason| reason.trim() == "initializing");
     let whole = ["HEAD", "commondir", "index"].iter().all(|name| admin.join(name).symlink_metadata().is_ok_and(|meta| meta.is_file()));
     if initializing || !whole { WorktreeDirState::HalfMade } else { WorktreeDirState::Ready }
 }
@@ -1038,7 +1049,7 @@ fn linked_worktree(tree: &Path, expected_branch: &str) -> Result<Linked, &'stati
     if !pill_git_confine::refs_in_files(&admin, &common) {
         return Err("its refs are not in files");
     }
-    let head = std::fs::read_to_string(admin.join("HEAD")).unwrap_or_default();
+    let head = said_in(&admin.join("HEAD")).unwrap_or_default();
     let head = head_of_file(&head, expected_branch).ok_or("its HEAD cannot be read")?;
     Ok(Linked { admin, common, repo_root, recorded, head })
 }
@@ -1393,23 +1404,21 @@ fn walk(dir: &Path, depth: usize, found: &mut Vec<RepoFound>) {
 /// naming its git folder.
 fn repo_at(dir: &Path, dot_git: &Path) -> RepoFound {
     let git_dir = if dot_git.is_file() {
-        std::fs::read_to_string(dot_git)
-            .ok()
+        said_in(dot_git)
             .and_then(|text| text.lines().find_map(|line| line.strip_prefix("gitdir:").map(|rest| rest.trim().to_owned())))
             .map(|named| if Path::new(&named).is_absolute() { PathBuf::from(named) } else { dir.join(named) })
             .unwrap_or_else(|| dot_git.to_path_buf())
     } else {
         dot_git.to_path_buf()
     };
-    let branch = std::fs::read_to_string(git_dir.join("HEAD"))
-        .ok()
+    let branch = said_in(&git_dir.join("HEAD"))
         .and_then(|head| head.trim().strip_prefix("ref: refs/heads/").map(str::to_owned));
     // A worktree's config is its main repository's.
-    let common = std::fs::read_to_string(git_dir.join("commondir"))
-        .ok()
+    let common = said_in(&git_dir.join("commondir"))
         .map(|named| { let named = named.trim(); if Path::new(named).is_absolute() { PathBuf::from(named) } else { git_dir.join(named) } })
         .unwrap_or_else(|| git_dir.clone());
-    let remote = std::fs::read_to_string(common.join("config")).ok().and_then(|config| origin_of(&config));
+    let config = pill_git_confine::small_file(&common.join("config"), CONFIG_MOST).ok().and_then(|config| String::from_utf8(config).ok());
+    let remote = config.and_then(|config| origin_of(&config));
     let host = remote.as_deref().and_then(host_of);
     RepoFound { path: dir.to_string_lossy().into_owned(), branch, remote, host }
 }
@@ -2641,6 +2650,64 @@ exit $status
             assert_eq!(reap_precheck(&tree, "pill/thr_o", &claim).is_none(), before_git, "{name}");
             assert_eq!(reap_managed_worktree(&tree, "pill/thr_o", &claim, |_, _| Err("asked".into())), Ok(ReapOutcome::Kept), "{name}");
             assert!(tree.join(".git").is_file(), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// One of git's own files in a worktree that is a pipe, a link or too
+    /// large is not read, nor waited on: the worktree is kept, and no look at
+    /// it says what a link there leads to.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_whose_files_do_not_end_is_kept() {
+        if find("git", &[]).is_none() {
+            return;
+        }
+        let root = resolved(&std::env::temp_dir()).join(format!("pill-worktree-endless-{}", uuid::Uuid::new_v4()));
+        let claim = ReapClaim { known_thread: true, folder_under_tree: true, has_stored_worktree: true, reopen_source: None };
+        type Change<'a> = &'a dyn Fn(&Path);
+        let pipe = |at: &Path| {
+            std::fs::remove_file(at).unwrap();
+            assert!(std::process::Command::new("mkfifo").arg(at).status().unwrap().success());
+        };
+        let link = |at: &Path| {
+            let to = at.with_extension("real");
+            std::fs::rename(at, &to).unwrap();
+            std::os::unix::fs::symlink(&to, at).unwrap();
+        };
+        // What it says, and more spaces after it than are read.
+        let large = |at: &Path| {
+            let said = std::fs::read_to_string(at).unwrap();
+            std::fs::write(at, said + &" ".repeat(SAID_MOST as usize)).unwrap();
+        };
+        let changes: [(&str, Change); 3] = [("pipe", &pipe), ("link", &link), ("large", &large)];
+        for (how, change) in changes {
+            for file in ["gitdir", "commondir", "HEAD"] {
+                let name = format!("{how}-{file}");
+                let (repo, tree) = (root.join(&name).join("repo"), root.join(&name).join("threads/thr_o/tree"));
+                std::fs::create_dir_all(&repo).unwrap();
+                assert!(git_in(&repo, &["init", "-q", "-b", "main"]).0);
+                assert!(git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]).0);
+                assert!(git_in(&repo, &["worktree", "add", "-q", "-b", "pill/thr_o", tree.to_str().unwrap()]).0);
+                assert!(reap_precheck(&tree, "pill/thr_o", &claim).is_some() && is_usable_worktree(&tree, &repo.join(".git")));
+                change(&repo.join(".git/worktrees/tree").join(file));
+                let (tx, rx) = std::sync::mpsc::channel();
+                let (at, common, asked) = (tree.clone(), repo.join(".git"), claim.clone());
+                std::thread::spawn(move || {
+                    let reaped = (reap_precheck(&at, "pill/thr_o", &asked), reap_managed_worktree(&at, "pill/thr_o", &asked, |_, _| Err("asked".into())));
+                    let usable = is_usable_worktree(&at, &common);
+                    let recorded = registered_worktree_paths(&common, &at);
+                    let _ = tx.send((reaped, usable, recorded, worktree_dir_state(&at), repo_root_of_worktree(&at), repo_at(&at, &at.join(".git"))));
+                });
+                let (reaped, usable, recorded, state, repo_root, found) = rx.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| panic!("{name}: waited on"));
+                assert_eq!(reaped, (None, Ok(ReapOutcome::Kept)), "{name}");
+                assert!(tree.join(".git").is_file(), "{name}");
+                assert_eq!(recorded.unwrap().is_empty(), file == "gitdir", "{name}");
+                assert_eq!(state == WorktreeDirState::PresentOther, file == "gitdir", "{name}: {state:?}");
+                assert_eq!(repo_root.is_none(), file == "commondir", "{name}");
+                assert_eq!(found.branch.is_none(), file == "HEAD", "{name}");
+                assert!(usable == (file == "HEAD" && how != "pipe"), "{name}: {usable}");
+            }
         }
         let _ = std::fs::remove_dir_all(&root);
     }

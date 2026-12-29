@@ -128,6 +128,38 @@ fn what_would_undo_the_guard_is_refused() {
         &["worktree", "remove", "--", "-f"],
         &["worktree", "remove", "--", "--force"],
         &["worktree", "remove", "--force", "--no-force", "/x"],
+        &["commit", "-m", "x"],
+        &["commit", "--allow-empty"],
+        &["-c", "user.name=x", "commit", "--dry-run"],
+        &["stash"],
+        &["cherry-pick", "x"],
+        &["rm", "-f", "x"],
+        &["submodule", "update"],
+        &["describe", "--dirty"],
+        &["describe", "--always", "--di=x"],
+        &["describe", "--broken"],
+        &["checkout", "--no-quiet", "x"],
+        &["checkout", "--no-q", "x"],
+        &["checkout", "-m", "x"],
+        &["checkout", "--merge", "x"],
+        &["checkout", "--conflict=merge", "x"],
+        &["checkout", "-p"],
+        &["checkout", "-qm", "x"],
+        &["checkout", "-bx"],
+        &["checkout", "--recurse-submodules", "x"],
+        &["checkout", "-"],
+        &["checkout", "@"],
+        &["checkout", "@{-1}"],
+        &["checkout", "main...x"],
+        &["checkout", "x@{upstream}"],
+        &["switch", "-m", "x"],
+        &["switch", "--recurse-submodules", "x"],
+        &["switch", "-"],
+        &["reset", "--hard", "--recurse-submodules"],
+        &["reset", "--hard", "--r", "x"],
+        &["read-tree", "-u", "-m", "--recurse-sub", "x"],
+        &["restore", "--recurse-submodules=yes", "x"],
+        &["fetch", "--recurse-submodules=on-demand", "u"],
     ] {
         assert!(guard(args).is_err(), "{args:?}");
     }
@@ -136,6 +168,16 @@ fn what_would_undo_the_guard_is_refused() {
     }
     assert!(guard(&["status", "--ignore-submodules=all", "--", "--ext-diff"]).is_ok() && guard(&["diff", "--submodule=short"]).is_ok());
     assert!(guard(&["worktree", "remove", "--force", "/x"]).is_ok() && guard(&["worktree", "remove", "/x", "-f", "-f", "--", "-x"]).is_ok() && guard(&["-c", "advice.aliases=x", "log", "alias.x"]).is_ok());
+    for command in ["checkout", "switch"] {
+        assert_eq!(guard(&["-c", "core.quotePath=false", command, "--track", "origin/x"]).unwrap(), ["-c", "core.quotePath=false", command, "--quiet", "--track", "origin/x"]);
+        assert!(guard(&[command, "-f", "HEAD~1", "--", "-", "a..b"]).is_ok() && guard(&[command, "-b", "new", "x"]).is_ok());
+    }
+    assert!(guard(&["reset", "--hard", "--no-recurse-submodules"]).is_ok() && guard(&["fetch", "--recurse-submodules=no", "u"]).is_ok() && guard(&["rev-parse", "--remotes"]).is_ok() && guard(&["describe", "--always"]).is_ok());
+    #[cfg(unix)]
+    for command in ["checkout", "reset"] {
+        let odd = <OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"\xff");
+        assert!(guarded(&[OsStr::new(command), odd], 0).is_err() && guarded(&[OsStr::new(command), OsStr::new("--"), odd], 0).is_err());
+    }
     // The command alone, not a word given to another.
     assert!(guard(&["log", "multi-pack-index"]).is_ok() && guard(&["-c", "user.name=multi-pack-index", "status"]).is_ok());
     assert!(guard(&["rev-list", "--filter=blob:none", "HEAD"]).is_ok() && guard(&["diff", "--ignore-space-change"]).is_ok());
@@ -354,11 +396,15 @@ fn a_command_is_found_after_gits_own_options() {
 #[test]
 fn a_command_not_known_to_look_at_no_other_repository_is_taken_to() {
     let all = Looks::Everywhere { ignored: true };
+    let moves = |words: &[&str], branches| Looks::Moves { words: words.iter().map(|word| (*word).to_owned()).collect(), branches };
     for (args, looks) in [
         (&["status", "--porcelain"][..], Looks::Tracked),
         (&["diff", "HEAD"], Looks::Tracked),
         (&["diff-files"], Looks::Tracked),
-        (&["restore", "--staged", "a"], Looks::Tracked),
+        (&["restore", "a"], Looks::Tracked),
+        (&["restore", "--worktree", "--", "--staged"], Looks::Tracked),
+        (&["restore", "--staged", "a"], Looks::Source("HEAD".into())),
+        (&["restore", "--staged", "--worktree", "a"], Looks::Source("HEAD".into())),
         (&["restore", "--source=1a2b", "--staged", "--worktree", "--", "-a"], Looks::Source("1a2b".into())),
         (&["restore", "--source=--x"], all.clone()),
         (&["restore", "--source=", "a"], all.clone()),
@@ -370,11 +416,18 @@ fn a_command_not_known_to_look_at_no_other_repository_is_taken_to() {
         (&["ls-files", "--mod"], Looks::Tracked),
         (&["update-index", "--force-remove", "-z", "--stdin"], Looks::Nowhere),
         (&["update-index", "--force-remove", "--", "--refresh"], Looks::Nowhere),
+        (&["update-index", "-z", "--force-remove", "a"], Looks::Nowhere),
+        (&["update-index", "a", "--force-remove", "b"], all.clone()),
+        (&["update-index", "-z", "a", "--force-remove"], all.clone()),
+        (&["update-index", "--stdin", "-z"], all.clone()),
+        (&["update-index", "--", "--force-remove"], all.clone()),
         (&["update-index", "--force-remove", "--refresh"], all.clone()),
         (&["update-index", "--force-remove", "--really-refresh", "-z"], all.clone()),
         (&["update-index", "--add", "a"], all.clone()),
         (&["read-tree", "HEAD"], Looks::Nowhere),
-        (&["read-tree", "-u", "-m", "HEAD"], all.clone()),
+        (&["read-tree", "-u", "-m", "HEAD", "x"], moves(&["HEAD", "x"], false)),
+        (&["reset", "--hard"], moves(&[], false)),
+        (&["reset", "-q", "x", "--", "f"], moves(&["x"], false)),
         (&["add", "-u"], Looks::Tracked),
         (&["add", "--update", "--", "."], Looks::Tracked),
         (&["add", "-u", "--renormalize"], all.clone()),
@@ -384,7 +437,10 @@ fn a_command_not_known_to_look_at_no_other_repository_is_taken_to() {
         (&["add", "-f", "a"], all.clone()),
         (&["add", "-Af"], all.clone()),
         (&["add", "--forc", "a"], all.clone()),
-        (&["checkout", "main"], all.clone()),
+        (&["checkout", "main"], moves(&["main"], true)),
+        (&["checkout", "--quiet", "-b", "new", "x", "--", "f"], moves(&["new", "x"], true)),
+        (&["switch", "--track", "origin/x"], moves(&["origin/x"], true)),
+        (&["checkout-index", "-a"], all.clone()),
         (&["one-of-a-later-git"], all.clone()),
         (&["rev-parse", "HEAD"], Looks::Nowhere),
     ] {
@@ -399,6 +455,25 @@ fn a_command_not_known_to_look_at_no_other_repository_is_taken_to() {
         assert!(!matches!(Looks::of("add", &[&named[..], &[more]].concat(), Some(paths)), Looks::Named(_)), "{more}");
     }
     assert_eq!(Looks::of("add", &named[..2], Some(paths)), all);
+}
+
+/// Where a `fetch` of a remote's says its branch is kept, as git has it.
+#[test]
+fn a_remotes_branch_is_kept_where_its_fetch_says() {
+    for (spec, at) in [
+        ("+refs/heads/*:refs/remotes/o/*", Some("refs/remotes/o/a/b")),
+        ("refs/heads/*:refs/x-*-y", Some("refs/x-a/b-y")),
+        ("refs/heads/a*:refs/remotes/o/z*", Some("refs/remotes/o/z/b")),
+        ("refs/heads/*b:refs/remotes/o/*", Some("refs/remotes/o/a/")),
+        ("refs/heads/a/b:refs/remotes/o/c", Some("refs/remotes/o/c")),
+        ("refs/heads/a:refs/remotes/o/c", None),
+        ("refs/heads/c*:refs/remotes/o/*", None),
+        ("refs/heads/a/b*b:refs/remotes/o/*", None),
+        ("refs/heads/*", None),
+        ("^refs/heads/a/b", None),
+    ] {
+        assert_eq!(kept_at(spec, "refs/heads/a/b").as_deref(), at, "{spec}");
+    }
 }
 
 /// `C:\a&b` as the system takes a junction to it: no shell reads it.
@@ -515,12 +590,20 @@ mod real_git {
             (&["add", "-A"], &["nested-fsmonitor"]),
             (&["restore", "--source=HEAD", "--staged", "--worktree", "a.txt"], &["smudge", "hook"]),
             (&["checkout", "-q", "-f", "other"], &["smudge", "hook"]),
+            // (Each ends by saying what is changed.)
+            (&["checkout", "other"], &["clean", "hook", "nested-clean", "nested-fsmonitor"]),
+            (&["checkout", "--detach"], &["clean", "hook", "nested-clean", "nested-fsmonitor"]),
+            (&["switch", "other"], &["clean", "hook", "nested-clean", "nested-fsmonitor"]),
             (&["update-ref", "refs/heads/more", "HEAD"], &["hook"]),
             (&["log", "-1"], &["gpg"]),
             (&["log", "-1", "-p", "--ext-diff", "HEAD~1"], &["external"]),
             (&["diff-index", "-p", "HEAD"], &["nested-fsmonitor"]),
             (&["diff-files", "-p"], &["nested-fsmonitor"]),
-            (&["commit", "--allow-empty"], &["editor", "hook"]),
+            (&["commit", "--allow-empty"], &["editor", "hook", "nested-clean", "nested-fsmonitor"]),
+            (&["commit", "-m", "none"], &["hook", "nested-clean", "nested-fsmonitor"]),
+            (&["stash"], &["clean", "nested-clean", "nested-fsmonitor"]),
+            (&["cherry-pick", "HEAD"], &["nested-clean", "nested-fsmonitor"]),
+            (&["rm", "nested"], &["nested-clean", "nested-fsmonitor"]),
             (&["fetch", "ssh://127.0.0.1:1/x"], &["ssh"]),
             (&["fetch", "git://127.0.0.1:1/x"], &["proxy"]),
             (&["st"], &["alias"]),
@@ -547,9 +630,13 @@ mod real_git {
                     hostile.change_process();
                 }
                 // By an identity of the test's, whatever this machine has:
-                // `commit` stops early for want of one.
+                // a command that makes a commit stops early for want of one.
                 let global = confined.0.join("global");
                 std::fs::write(&global, "[user]\n\tname = Ada\n\temail = ada@example.com\n").unwrap();
+                if IN_SUBMODULES.contains(&args[0]) {
+                    assert!(refused(&hostile.root, args).contains(args[0]), "{args:?}");
+                    continue;
+                }
                 let held = held(&hostile.root, args).unwrap();
                 let mut command = command(&held, &hostile.root);
                 command.env("GIT_CONFIG_GLOBAL", &global).env("GIT_CONFIG_NOSYSTEM", "1").env("LC_ALL", "C");
@@ -557,18 +644,11 @@ mod real_git {
                     command.env_remove(var);
                 }
                 let out = command.output().unwrap();
-                let said = held.finish(&String::from_utf8_lossy(&out.stderr)).unwrap();
-                let mut ran = hostile.ran();
-                if args[0] == "commit" {
-                    // Past its hooks and its editor (`true`, which says
-                    // nothing). It looks into submodules and runs what their
-                    // config names, a known gap: nothing in Pill runs `commit`
-                    // through `hold` (checkpoints use `commit-tree`). See "Not
-                    // covered" in the wiki's
-                    // `architecture/microvm/host-git-confinement`.
-                    assert!(said.contains("empty commit message"), "{said}");
-                    ran.retain(|name| !["nested-clean", "nested-fsmonitor"].contains(&name.as_str()));
+                held.finish(&String::from_utf8_lossy(&out.stderr)).unwrap();
+                if ["checkout", "switch"].contains(&args[0]) {
+                    assert!(out.status.success(), "{args:?}: {out:?}");
                 }
+                let ran = hostile.ran();
                 assert_eq!(ran, Default::default(), "git {args:?}, own hooks: {own_hooks}");
             }
         }
@@ -2021,7 +2101,10 @@ mod real_git {
         std::fs::write(own.join(".git/info/exclude"), "new\n").unwrap();
         std::fs::create_dir(own.join("folder")).unwrap();
         let pattern = [(OsString::from("GIT_LITERAL_PATHSPECS"), OsString::from("0"))];
-        for (env, stdin) in [(&literal[..], None), (&pattern, Some(&b"named\0"[..])), (&[], Some(b"named\0")), (&literal, Some(b"named\0new\0")), (&literal, Some(b"new/")), (&literal, Some(b"folder\0")), (&literal, Some(b"../own/named\0"))] {
+        // Of two the last holds, as for the git it is given to.
+        let twice = [literal.clone(), pattern.clone()].concat();
+        assert!(hold(&[pattern.clone(), literal.clone()].concat(), Some(b"named\0")).is_ok());
+        for (env, stdin) in [(&literal[..], None), (&pattern, Some(&b"named\0"[..])), (&[], Some(b"named\0")), (&twice, Some(b"named\0")), (&literal, Some(b"named\0new\0")), (&literal, Some(b"new/")), (&literal, Some(b"folder\0")), (&literal, Some(b"../own/named\0"))] {
             assert!(hold(env, stdin).is_err_and(|why| why.contains(REFUSED)), "{env:?}, {stdin:?}");
         }
         assert!(refused(&own, &["add", "-f", "named"]).contains(REFUSED) && run(&own, &["add", "named"]).0);
@@ -2040,8 +2123,144 @@ mod real_git {
         assert!(run(&own, &restore).0);
         symlink("/", own.join("sub/.git/refs/out")).unwrap();
         assert!(refused(&own, &restore).contains(REFUSED));
-        assert!(run(&own, &["restore", "--staged", "--worktree", "--", "f"]).0);
+        // `HEAD` is the source of the index where none is named.
+        assert!(refused(&own, &["restore", "--staged", "--worktree", "--", "f"]).contains(REFUSED));
+        assert!(run(&own, &["restore", "--worktree", "--", "f"]).0);
         assert!(refused(&own, &["restore", "--source=nowhere", "--", "f"]).contains("could not be listed"));
+    }
+
+    /// Has the branch `name` of `own` track `sub/inner`, and no `sub`.
+    fn track_an_inner_one(own: &Path, name: &str) {
+        let some = good(own, &["rev-parse", "HEAD"]);
+        good(own, &["checkout", "-q", "-b", name]);
+        good(own, &["rm", "-q", "--cached", "sub"]);
+        good(own, &["update-index", "--add", "--cacheinfo", &format!("160000,{},sub/inner", some.trim())]);
+        good(own, &["commit", "-q", "-m", name]);
+        good(own, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        good(own, &["read-tree", "HEAD"]);
+    }
+
+    /// A checkout opens what the commit it goes to tracks, in a submodule of
+    /// the index's too: no listing of what is there now goes into one.
+    #[test]
+    fn a_nested_repository_only_the_commit_gone_to_tracks_is_looked_at() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        track_a_submodule(&own);
+        track_an_inner_one(&own, "inner");
+        // The same commit by other names: a branch goes before a tag, and one
+        // that only a remote has is found by where that one's are kept.
+        for (at, from) in [("refs/heads/tagged", "inner"), ("refs/tags/tagged", "main"), ("refs/heads/plain", "main"), ("refs/remotes/o/theirs", "inner"), ("refs/odd/moved/there", "inner")] {
+            good(&own, &["update-ref", at, from]);
+        }
+        for (key, value) in [("remote.o.url", "https://example.invalid/x"), ("remote.o.fetch", "+refs/heads/*:refs/remotes/o/*"), ("remote.p.url", "https://example.invalid/y"), ("remote.p.fetch", "refs/heads/m*:refs/odd/m*/there")] {
+            good(&own, &["config", key, value]);
+        }
+        let sub = own.join("sub");
+        good(&own, &["init", "-q", "-b", "main", "sub"]);
+        good(&own, &["init", "-q", "-b", "main", "sub/inner"]);
+        good(&sub.join("inner"), &["commit", "-q", "--allow-empty", "-m", "inner"]);
+        let to: [&[&str]; 12] = [
+            &["checkout", "inner"],
+            &["checkout", "-q", "-f", "inner"],
+            &["checkout", "--detach", "inner~0"],
+            &["checkout", "-b", "new", "inner"],
+            &["checkout", "tagged"],
+            &["checkout", "theirs"],
+            &["checkout", "--track", "o/theirs"],
+            &["checkout", "moved"],
+            &["checkout", "inner", "--", "sub"],
+            &["switch", "inner"],
+            &["reset", "--hard", "inner"],
+            &["read-tree", "-u", "-m", "HEAD", "inner"],
+        ];
+        for args in to {
+            assert!(held(&own, args).is_ok(), "{args:?}: whole in itself");
+        }
+        symlink("/", sub.join("inner/.git/refs/out")).unwrap();
+        for args in to {
+            assert!(refused(&own, args).contains("sub/inner/.git/refs/out"), "{args:?}");
+        }
+        // It is no matter to one that goes elsewhere, nor to what names nothing.
+        for args in [&["checkout", "plain"][..], &["checkout", "main"], &["checkout", "f"], &["reset", "--hard"], &["diff", "HEAD"]] {
+            assert!(run(&own, args).0, "{args:?}");
+        }
+        let (ok, _, said) = run(&own, &["checkout", "nowhere"]);
+        assert!(!ok && said.contains("nowhere"), "git says so itself: {said}");
+
+        // `HEAD` tracks it, and the index does not.
+        good(&own, &["symbolic-ref", "HEAD", "refs/heads/inner"]);
+        for args in [&["checkout", "-f"][..], &["reset", "--hard"], &["restore", "--staged", "--worktree", "f"]] {
+            assert!(refused(&own, args).contains("sub/inner/.git/refs/out"), "{args:?}");
+        }
+        assert!(held(&own, &["restore", "f"]).is_ok());
+
+        // Nor is one a link is the way to, though no listing goes there.
+        let own = repo(&dir.0, "through");
+        track_a_submodule(&own);
+        track_an_inner_one(&own, "inner");
+        repo(&dir.0, "inner");
+        symlink(&dir.0, own.join("sub")).unwrap();
+        assert!(run(&own, &["status"]).0 && refused(&own, &["checkout", "inner"]).contains("a link in the working tree leads to"));
+    }
+
+    /// Before a repository has a commit, there is none to look at.
+    #[test]
+    fn a_checkout_in_a_repository_with_no_commit_is_gits_to_refuse() {
+        let dir = Dir::new();
+        good(&dir.0, &["init", "-q", "-b", "main", "own"]);
+        let own = dir.0.join("own");
+        let (ok, _, said) = run(&own, &["checkout", "nowhere"]);
+        assert!(!ok && said.contains("nowhere"), "{said}");
+        assert!(run(&own, &["checkout", "-b", "first"]).0);
+        assert_eq!(good(&own, &["symbolic-ref", "HEAD"]).trim(), "refs/heads/first");
+    }
+
+    /// The refs of the repository git is run in lead into none of its folders
+    /// that are not looked through either.
+    #[test]
+    fn a_repository_whose_head_leads_out_of_its_refs_is_refused() {
+        let dir = Dir::new();
+        let private = repo(&dir.0, "private");
+        let own = repo(&dir.0, "own");
+        let git_dir = own.join(".git");
+        assert!(run(&own, &["log", "-1"]).0);
+        good(&own, &["symbolic-ref", "HEAD", "refs/heads/none"]);
+        assert!(held(&own, &["status"]).is_ok(), "on a branch with no commit");
+        good(&own, &["checkout", "-q", "--detach", "main"]);
+        good(&own, &["pack-refs", "--all"]);
+        assert!(run(&own, &["log", "-1"]).0, "on none, and packed");
+        good(&own, &["checkout", "-q", "main"]);
+        let hooks = git_dir.join("hooks");
+        let _ = std::fs::remove_dir_all(&hooks);
+        symlink(private.join(".git/refs/heads"), &hooks).unwrap();
+        std::fs::write(git_dir.join("refs/heads/main"), "ref: hooks/main\n").unwrap();
+        assert_eq!(good(&own, &["rev-parse", "HEAD"]), good(&private, &["rev-parse", "HEAD"]), "plain git follows it");
+        let why = refused(&own, &["log", "-1"]);
+        assert!(why.contains("not in `refs`") && why.contains(REFUSED), "{why}");
+    }
+
+    /// Whether there are any modules that cannot be told is no word that there
+    /// are none.
+    #[test]
+    fn modules_that_cannot_be_told_are_taken_to_be_there() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        track_a_submodule(&own);
+        good(&own, &["init", "-q", "sub"]);
+        std::fs::write(own.join("sub/.git/config"), "[core]\n\trepositoryformatversion = 7\n").unwrap();
+        let confined = Confined::open(&resolved(Path::new("git")), &own, Asks::Nothing, None, None, "diff").unwrap().unwrap();
+        assert!(confined.nested(&Looks::Tracked, &[]).is_ok(), "there are none");
+        let git_dir = own.join(".git");
+        std::fs::set_permissions(&git_dir, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let untold = git_dir.join("modules").symlink_metadata().is_err_and(|e| !is_gone(&e));
+        let looked = confined.nested_at(confined.work_tree.as_ref().unwrap(), b"sub");
+        std::fs::set_permissions(&git_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if !untold {
+            eprintln!("skipped: this user may enter any folder");
+            return;
+        }
+        assert!(looked.is_err_and(|why| why.contains("format")));
     }
 
     /// git waits on a pipe for ever: it is not waited for so long.
@@ -2059,12 +2278,34 @@ mod real_git {
         // It is gone, and what it wrote is read whole where it does end.
         let pid = dir.0.join("pid");
         let mut stuck = Command::new("sh");
-        let ended = ended_within(stuck.args(["-c", "echo $$ > \"$1\"; exec sleep 100", "sh"]).arg(&pid), Duration::from_millis(500));
+        let ended = ended_within(stuck.args(["-c", "echo $$ > \"$1\"; exec sleep 100", "sh"]).arg(&pid), Duration::from_millis(500), LISTED_MOST);
         assert_eq!(ended.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
         let pid = std::fs::read_to_string(pid).unwrap();
         assert!(!Command::new("sh").args(["-c", "kill -0 \"$1\" 2>/dev/null", "sh", pid.trim()]).status().unwrap().success(), "killed and waited on");
-        let ended = ended_within(Command::new("sh").args(["-c", "head -c 300000 /dev/zero; head -c 300000 /dev/zero >&2; exit 3"]), Duration::from_secs(60)).unwrap();
+        let ended = ended_within(Command::new("sh").args(["-c", "head -c 300000 /dev/zero; head -c 300000 /dev/zero >&2; exit 3"]), Duration::from_secs(60), 300_000).unwrap();
         assert_eq!((ended.status.code(), ended.stdout.len(), ended.stderr.len()), (Some(3), 300_000, 300_000));
+    }
+
+    /// Nor is all it writes read, nor what it started left behind.
+    #[test]
+    fn a_listing_without_end_is_ended_with_all_it_started() {
+        let dir = Dir::new();
+        for pipe in ["", " >&2"] {
+            let began = Instant::now();
+            let ended = ended_within(Command::new("sh").args(["-c", &format!("exec cat /dev/zero{pipe}")]), Duration::from_secs(60), 1 << 20);
+            assert!(ended.unwrap_err().to_string().contains("too large") && began.elapsed() < Duration::from_secs(30));
+        }
+        let pid = dir.0.join("pid");
+        let began = Instant::now();
+        let ended = ended_within(Command::new("sh").args(["-c", "sleep 100 & echo $! > \"$1\"; wait", "sh"]).arg(&pid), Duration::from_millis(500), 1 << 20);
+        assert_eq!(ended.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        let pid = std::fs::read_to_string(pid).unwrap();
+        // (Ended, it may be there still until the system takes note of it.)
+        let runs = || String::from_utf8(Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap().stdout).unwrap().trim().starts_with(|state| state != 'Z');
+        while runs() {
+            assert!(began.elapsed() < Duration::from_secs(20), "what it started runs on");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Those git itself makes are shown as plain git shows them.
@@ -2834,10 +3075,10 @@ mod real_git {
         assert!(told(&git, &["status"]).is_empty());
         let git = as_a_member_with(tmp, "[includeIf \"hasconfig:remote.*.url:https://127.0.0.1:1/work/**\"]\n\tpath = work\n");
         // (One with a line break is left out: Git LFS would read a setting in it.)
-        for args in [&["status"][..], &["add", "-A"], &["diff"], &["checkout", "main"], &["commit", "-m", "x"], &["config", "--get", "user.name"]] {
+        for args in [&["status"][..], &["add", "-A"], &["diff"], &["checkout", "main"], &["config", "--get", "user.name"]] {
             assert_eq!(told(&git, args), ["https://127.0.0.1:1/work/a"], "{args:?}");
         }
-        for args in [&["fetch"][..], &["remote"], &["ls-remote"], &["push"], &["pull"], &["maintenance", "run"], &["rev-parse", "HEAD"]] {
+        for args in [&["fetch"][..], &["remote"], &["ls-remote"], &["push"], &["maintenance", "run"], &["rev-parse", "HEAD"]] {
             assert!(told(&git, args).is_empty(), "{args:?}");
         }
         assert_eq!(run_by(&git, &own, &["config", "--get", "user.name"]).1, "Worker\n");
