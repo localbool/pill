@@ -1257,7 +1257,9 @@ impl HubOps {
         let question = id.strip_prefix(PEER_PREFIX).filter(|q| !q.is_empty()).ok_or_else(|| no_such(id))?.to_owned();
         let watch = self.peer_waits.watch_op(thread, &question);
         let live = |watch: PeerOpWatch, peer: Option<ThreadId>, asked_at: Option<pill_proto::Millis>| -> Result<Handle, String> { Ok(Handle::Peer(Box::new(PeerOp { question: question.clone(), watch, peer, asked_at, trouble: None }))) };
-        if watch.settled() {
+        // One held for a blocking call settles in a moment, delivered or not:
+        // its asker's entry says it answered already, before anybody has it.
+        if watch.settled() || watch.held() {
             return live(watch, None, None);
         }
         if let Some(way) = &self.way {
@@ -1267,8 +1269,8 @@ impl HubOps {
                 return live(watch, Some(peer), Some(asked.at));
             }
         }
-        // Settled while the record was read: the runner had it first.
-        if watch.settled() {
+        // Settled (or held) while the record was read: the runner had it first.
+        if watch.settled() || watch.held() {
             return live(watch, None, None);
         }
         let asked_here = watch.asked();
@@ -1288,7 +1290,7 @@ impl HubOps {
         // Settled while the transcript was read, or asked through this hub
         // and still on its way (a busy runner, a turn being prepared): its
         // watch has it, or will.
-        if watch.settled() || (asked_here && !matches!(earlier, Some(Earlier::Answered { .. } | Earlier::Unanswered { .. }))) {
+        if watch.settled() || watch.held() || (asked_here && !matches!(earlier, Some(Earlier::Answered { .. } | Earlier::Unanswered { .. }))) {
             return live(watch, None, None);
         }
         let said = |status: &str, by: &ThreadId, more: Value| {
@@ -2294,6 +2296,42 @@ mod tests {
             settles.await.unwrap();
         }
         assert_eq!((ops.peer_waits.asked_kept(), ops.peer_waits.ops_watched()), (0, (0, 2)), "let go as they settled; nothing left watching");
+    }
+
+    /// #90476 F4: a wait for any of several, begun while one's answer is held for
+    /// a blocking call: not back for it once that call has it, as delivered;
+    /// but back at once, with it as news, when the call lets it go.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_for_any_is_back_for_a_held_answer_only_as_news() {
+        let thread = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
+        for claimed in [true, false] {
+            let ops = HubOps::new(Arc::default());
+            let steered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count = steered.clone();
+            ops.peer_waits.set_fallback(move |_| {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            });
+            ops.peer_waits.note_asked(&thread, "q2");
+            let mut call = ops.peer_waits.watch(&thread, "ask");
+            let back = crate::peer_waits::PeerFallback { asker: thread.clone(), question: "q1".into(), by: "thr_peer".into(), answered: true, text: "yes".into(), seq: 1, at: 5, turn: None, routine: None };
+            assert_eq!(ops.peer_waits.settle_or_hold(&thread, "q1", yes(), back), crate::peer_waits::SettledFor::Held);
+            let resolves = tokio::spawn(async move {
+                // Past the moment `pa_q2` is given as it is attached.
+                tokio::time::sleep(SETTLE_GRACE * 2).await;
+                call.asked(if claimed { "q1" } else { "other" });
+                call
+            });
+            let began = tokio::time::Instant::now();
+            let (said, error) = ops.call(&thread, "c1", WAIT, &AssistantCaller::Work, &json!({ "ids": ["pa_q1", "pa_q2"], "mode": "any", "wait_ms": 60_000 })).await;
+            assert_eq!(error, None);
+            let said: Value = serde_json::from_str(&said).unwrap();
+            let one = &said["ops"][0];
+            assert_eq!((one["status"].as_str(), one["answer"].as_str(), one["already_delivered"].as_bool()), (Some("answered"), Some("yes"), Some(claimed)), "claimed {claimed}: {said}");
+            assert_eq!(said["ops"][1]["status"], "still_running", "{said}");
+            assert_eq!(began.elapsed() >= Duration::from_secs(60), claimed, "back early only for news");
+            assert_eq!(steered.load(std::sync::atomic::Ordering::SeqCst), 0, "claimed {claimed}: never steered too");
+            resolves.await.unwrap();
+        }
     }
 
     /// The same, its runner behind for longer than that moment: the wait

@@ -919,7 +919,7 @@ impl Runner {
     /// (`op_cancel`, `self_cancelled`) settles in place and is told to
     /// nobody.
     pub(super) async fn peer_came_back(&mut self, thread: ThreadId, answered: bool, seq: u64, at: Millis, detail: &serde_json::Value) {
-        use crate::peer_waits::PeerOutcome;
+        use crate::peer_waits::{PeerOutcome, SettledFor};
         let question = detail["question"].as_str().unwrap_or_default().to_owned();
         let by = detail["by"].as_str().unwrap_or_default().to_owned();
         let text = detail["text"].as_str().unwrap_or_default().to_owned();
@@ -942,24 +942,31 @@ impl Runner {
         // was told so, and an outcome after it is never that call's. One
         // that is never steered (queued, or withdrawn by its asker) is not
         // held: nothing of it is handed back.
-        let blocking = waited
-            && match queued || self_cancelled {
-                true => self.tools.peer_waits().settle(&thread, &question, outcome.clone()),
-                false => self.tools.peer_waits().settle_or_hold(&thread, &question, outcome.clone(), came.clone()),
-            };
+        let takes = match (waited, queued || self_cancelled) {
+            (false, _) => SettledFor::Nobody,
+            (true, false) => self.tools.peer_waits().settle_or_hold(&thread, &question, outcome.clone(), came.clone()),
+            (true, true) => match self.tools.peer_waits().settle(&thread, &question, outcome.clone()) {
+                true => SettledFor::Call,
+                false => SettledFor::Nobody,
+            },
+        };
+        let blocking = takes != SettledFor::Nobody;
         // What the runner would steer, were nobody to take it: an `op_wait`
         // watching the question takes it instead.
         let steers = !queued && !blocking && !self_cancelled;
         let fallback = steers.then(|| came.clone());
         // One the record queued for the asker is kept marked so: the
         // `op_wait` that takes it lets that message go. With the turn that
-        // asked where that still runs, to which it is news.
-        let op = match queued && !blocking {
-            true => {
+        // asked where that still runs, to which it is news. One held is
+        // settled for `op_wait` once it is known whose it is, by the call
+        // that claims it or lets it go: maybe by now, on another task.
+        let op = match takes {
+            SettledFor::Held => false,
+            SettledFor::Nobody if queued => {
                 self.tools.peer_waits().settle_op_queued(&thread, &question, outcome, detail["asking_turn"].as_str());
                 false
             }
-            false => self.tools.peer_waits().settle_op(&thread, &question, outcome, fallback),
+            SettledFor::Call | SettledFor::Nobody => self.tools.peer_waits().settle_op(&thread, &question, outcome, fallback),
         };
         let delivered = blocking || op;
         // Both transcripts show what came back: in place where the call

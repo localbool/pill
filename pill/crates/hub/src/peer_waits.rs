@@ -24,9 +24,10 @@
 //! ([`PeerWatch::asked`]), and the peer may answer before that: a call sent
 //! again after a hub restart, its question out all along, most of all. An
 //! outcome settled in between is held for the call
-//! ([`PeerWaits::settle_or_hold`]): it takes it once its question proves to
-//! be that one; named another, or gone unnamed, the call hands it back to
-//! the runner ([`PeerWaits::set_fallback`]).
+//! ([`PeerWaits::settle_or_hold`]), told to nobody: the call whose question
+//! proves to be that one takes it; once every call it is held for is named
+//! another, given up or gone unnamed, it is let go, to an `op_wait` that
+//! watches it, else to the runner ([`PeerWaits::set_fallback`]).
 //!
 //! The same goes for an `op_wait` on a question's handle (`pa_<id>`,
 //! [`PeerWaits::watch_op`]), whatever the question was asked as: every
@@ -89,7 +90,11 @@ struct Open {
 }
 
 struct Slot {
-    told: watch::Sender<Vec<Told>>,
+    /// What it was told, each with its number: a watch reads only what was
+    /// told since it began.
+    told: watch::Sender<Vec<(u64, Told)>>,
+    /// The number of what it is told next.
+    next_told: u64,
     /// Every watch of the thread, by its number: those still waiting.
     open: HashMap<u64, Open>,
     /// How many watches of the thread are alive, waiting or not.
@@ -100,14 +105,30 @@ struct Slot {
 }
 
 /// An outcome held for the calls whose question may yet prove to be its own
-/// ([`PeerWaits::settle_or_hold`]).
+/// ([`PeerWaits::settle_or_hold`]). No watch is told of it, nor is it settled
+/// for an `op_wait`, until one of them claims it or the last lets it go
+/// ([`Inner::named`]).
 struct Held {
     question: String,
-    /// The watches still unnamed that it was settled before, none given up
-    /// by then.
+    outcome: PeerOutcome,
+    /// The watches it is held for: each unnamed yet, and not given up. Never
+    /// empty.
     by: Vec<u64>,
     /// What the runner delivers when it is none of theirs.
     back: PeerFallback,
+}
+
+/// Who has an outcome, as [`PeerWaits::settle_or_hold`] says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettledFor {
+    /// A call waits on that very question, and takes it.
+    Call,
+    /// A call may yet prove to wait on it. Whoever has it in the end, it is
+    /// settled here then (for an `op_wait` too): nothing is left to the
+    /// caller.
+    Held,
+    /// No call: it is the caller's to deliver.
+    Nobody,
 }
 
 impl Slot {
@@ -116,30 +137,21 @@ impl Slot {
         self.open.values().any(|open| !open.given_up && open.question.as_deref() == Some(question))
     }
 
-    /// Watch `id` is unnamed no more: its question is `question`, or it goes
-    /// (`None`). What was held for it of that question is its own to take.
-    /// Anything else is held for the others alone; what is held for nobody
-    /// any more is untold, so no later watch takes it too, and given back
-    /// for the runner to deliver.
-    fn named(&mut self, id: u64, question: Option<&str>) -> Vec<PeerFallback> {
-        let mut back = Vec::new();
-        self.held.retain_mut(|held| {
-            if !held.by.contains(&id) {
-                return true;
-            }
-            if question == Some(held.question.as_str()) {
-                return false;
-            }
-            held.by.retain(|by| *by != id);
-            if held.by.is_empty() {
-                back.push(held.back.clone());
-            }
-            !held.by.is_empty()
-        });
-        if !back.is_empty() {
-            self.told.send_modify(|all| all.retain(|told| !matches!(told, Told::Question(of, _) if back.iter().any(|back| back.question == *of))));
+    fn tell(&mut self, told: Told) {
+        let at = self.next_told;
+        self.next_told += 1;
+        self.told.send_modify(|all| all.push((at, told)));
+    }
+
+    /// Tells `question`'s outcome to a call that takes it. That its time ran
+    /// out, told before, is told no more: the outcome came while the call
+    /// still waited (asked again, its wait set anew), and the call would
+    /// read the first alone.
+    fn tell_outcome(&mut self, question: &str, outcome: PeerOutcome) {
+        if !matches!(outcome, PeerOutcome::Waited { .. }) {
+            self.told.send_modify(|all| all.retain(|(_, told)| !matches!(told, Told::Question(of, PeerOutcome::Waited { .. }) if of == question)));
         }
-        back
+        self.tell(Told::Question(question.to_owned(), outcome));
     }
 }
 
@@ -239,20 +251,22 @@ impl PeerWaits {
 
     /// Starts watching `thread` for its call `call`, before the question is
     /// sent: everything settled for it from now on is kept for the watch
-    /// until it is dropped. A call its node gave up already starts given up.
+    /// until it is dropped, and nothing told before is its own. A call its
+    /// node gave up already starts given up.
     pub fn watch(self: &Arc<Self>, thread: &ThreadId, call: &str) -> PeerWatch {
         let mut inner = self.inner();
         inner.next += 1;
         let id = inner.next;
         let given_up = inner.given_up.contains(&(thread.clone(), call.to_owned()));
-        let slot = inner.slots.entry(thread.clone()).or_insert_with(|| Slot { told: watch::channel(Vec::new()).0, open: HashMap::new(), watchers: 0, held: Vec::new() });
+        let slot = inner.slots.entry(thread.clone()).or_insert_with(|| Slot { told: watch::channel(Vec::new()).0, next_told: 0, open: HashMap::new(), watchers: 0, held: Vec::new() });
         slot.watchers += 1;
         slot.open.insert(id, Open { call: call.to_owned(), question: None, given_up });
+        let since = slot.next_told;
         if given_up {
-            slot.told.send_modify(|all| all.push(Told::Cancelled(call.to_owned())));
+            slot.tell(Told::Cancelled(call.to_owned()));
         }
         let told = slot.told.subscribe();
-        PeerWatch { waits: self.clone(), thread: thread.clone(), id, told }
+        PeerWatch { waits: self.clone(), thread: thread.clone(), id, since, told }
     }
 
     /// A question of `thread`'s that its turn waited on has its outcome.
@@ -262,34 +276,40 @@ impl PeerWaits {
     /// steer: a wait's time run out, one the record queued, or one the asker
     /// withdrew. Any other goes through [`PeerWaits::settle_or_hold`].
     pub fn settle(&self, thread: &ThreadId, question: &str, outcome: PeerOutcome) -> bool {
-        let inner = self.inner();
-        let Some(slot) = inner.slots.get(thread) else { return false };
+        let mut inner = self.inner();
+        let Some(slot) = inner.slots.get_mut(thread) else { return false };
         let waits = slot.waits_on(question);
-        // Told to a watch that has not had its question named yet too: it
-        // may be this one's.
-        slot.told.send_modify(|all| all.push(Told::Question(question.to_owned(), outcome)));
+        match waits {
+            true => slot.tell_outcome(question, outcome),
+            // Told to a watch that has not had its question named yet too:
+            // it may be this one's.
+            false => slot.tell(Told::Question(question.to_owned(), outcome)),
+        }
         waits
     }
 
     /// [`PeerWaits::settle`] for an outcome the runner steers (`back`) when
-    /// no call takes it. True when one does, or may yet: a call whose
-    /// question the record has not named here is held it, and hands `back`
-    /// to the runner ([`PeerWaits::set_fallback`]) unless that question
-    /// proves to be this one. False when neither, and no call takes it from
-    /// then on: it is the caller's to deliver. So it is delivered once,
-    /// whichever of the call's naming and this comes first.
-    pub fn settle_or_hold(&self, thread: &ThreadId, question: &str, outcome: PeerOutcome, back: PeerFallback) -> bool {
+    /// no call takes it. A call whose question the record has not named here
+    /// may yet prove to wait on it: it is held for such calls, and nobody is
+    /// told of it meanwhile, no `op_wait` either. The call whose question
+    /// proves to be this one takes it, even one begun since. Named another,
+    /// given up or gone, the last of those it is held for lets it go: to an
+    /// `op_wait` watching it, else to the runner
+    /// ([`PeerWaits::set_fallback`]). So it is delivered once, whichever of
+    /// the call's naming and this comes first.
+    pub fn settle_or_hold(&self, thread: &ThreadId, question: &str, outcome: PeerOutcome, back: PeerFallback) -> SettledFor {
         let mut inner = self.inner();
-        let Some(slot) = inner.slots.get_mut(thread) else { return false };
-        if !slot.waits_on(question) {
-            let by: Vec<u64> = slot.open.iter().filter(|(_, open)| !open.given_up && open.question.is_none()).map(|(id, _)| *id).collect();
-            if by.is_empty() {
-                return false;
-            }
-            slot.held.push(Held { question: question.to_owned(), by, back });
+        let Some(slot) = inner.slots.get_mut(thread) else { return SettledFor::Nobody };
+        if slot.waits_on(question) {
+            slot.tell_outcome(question, outcome);
+            return SettledFor::Call;
         }
-        slot.told.send_modify(|all| all.push(Told::Question(question.to_owned(), outcome)));
-        true
+        let by: Vec<u64> = slot.open.iter().filter(|(_, open)| !open.given_up && open.question.is_none()).map(|(id, _)| *id).collect();
+        if by.is_empty() {
+            return SettledFor::Nobody;
+        }
+        slot.held.push(Held { question: question.to_owned(), outcome, by, back });
+        SettledFor::Held
     }
 
     /// A turn of `thread`'s ended (`None`: whichever turn it runs): a call
@@ -303,29 +323,38 @@ impl PeerWaits {
                 settled.asking_turn = None;
             }
         }
-        if let Some(slot) = inner.slots.get(thread) {
-            slot.told.send_modify(|all| all.push(Told::TurnEnded(turn.map(str::to_owned))));
+        if let Some(slot) = inner.slots.get_mut(thread) {
+            slot.tell(Told::TurnEnded(turn.map(str::to_owned)));
         }
     }
 
     /// The node gave up `thread`'s call `call`: a watch of it takes no
     /// outcome from now on and stops waiting as soon as its task wakes; one
-    /// not begun yet starts given up.
+    /// not begun yet starts given up. What was settled for it once its
+    /// question had a name stays its own (nobody else has it); what is only
+    /// held for it, its question unnamed, is let go.
     pub fn give_up(&self, thread: &ThreadId, call: &str) {
         let mut inner = self.inner();
         let mut watching = false;
+        let mut unnamed = Vec::new();
         if let Some(slot) = inner.slots.get_mut(thread) {
-            for open in slot.open.values_mut().filter(|open| open.call == call) {
+            for (id, open) in slot.open.iter_mut().filter(|(_, open)| open.call == call) {
                 open.given_up = true;
                 watching = true;
+                if open.question.is_none() {
+                    unnamed.push(*id);
+                }
             }
             if watching {
-                slot.told.send_modify(|all| all.push(Told::Cancelled(call.to_owned())));
+                slot.tell(Told::Cancelled(call.to_owned()));
             }
         }
         if !watching {
             inner.given_up.insert((thread.clone(), call.to_owned()));
         }
+        let back = unnamed.into_iter().flat_map(|id| inner.named(thread, id, None)).collect();
+        drop(inner);
+        self.fall_back(back);
     }
 
     /// `thread`'s call `call` is done: what was kept of its being given up
@@ -417,24 +446,7 @@ impl PeerWaits {
     }
 
     fn settle_op_as(&self, thread: &ThreadId, question: &str, outcome: PeerOutcome, fallback: Option<PeerFallback>, queued: Option<Option<String>>) -> bool {
-        let key = (thread.clone(), question.to_owned());
-        let mut inner = self.inner();
-        inner.asked.retain(|asked| *asked != key);
-        let watched = inner.ops.get(&key).is_some_and(|slot| slot.waiters > 0);
-        // Each question settles once: one settled already keeps its first
-        // outcome, and the runner delivers this one as it would have.
-        let already_settled = inner.settled.contains_key(&key);
-        let taken = watched && fallback.is_some() && !already_settled;
-        let gone = if already_settled {
-            Vec::new()
-        } else {
-            let settled = SettledPeer { outcome, delivered_to_thread: !taken, fallback: fallback.filter(|_| taken), queued: queued.is_some(), asking_turn: queued.flatten() };
-            inner.keep(key.clone(), settled)
-        };
-        if let Some(slot) = inner.ops.get(&key) {
-            slot.tx.send_replace(true);
-        }
-        drop(inner);
+        let (taken, gone) = self.inner().settle_op((thread.clone(), question.to_owned()), outcome, fallback, queued);
         self.fall_back(gone);
         taken
     }
@@ -444,6 +456,13 @@ impl PeerWaits {
     pub fn ops_watched(&self) -> (usize, usize) {
         let inner = self.inner();
         (inner.ops.values().map(|slot| slot.waiters).sum(), inner.settled.len())
+    }
+
+    /// How many outcomes are held for calls whose question has no name yet
+    /// ([`PeerWaits::settle_or_hold`]): tests alone.
+    #[doc(hidden)]
+    pub fn held(&self) -> usize {
+        self.inner().slots.values().map(|slot| slot.held.len()).sum()
     }
 
     /// How many questions are kept as asked and not settled yet: tests alone.
@@ -476,7 +495,10 @@ pub struct PeerWatch {
     waits: Arc<PeerWaits>,
     thread: ThreadId,
     id: u64,
-    told: watch::Receiver<Vec<Told>>,
+    /// The number of the first it was told: what the thread's other watches
+    /// were told before is not its own.
+    since: u64,
+    told: watch::Receiver<Vec<(u64, Told)>>,
 }
 
 /// How a wait ended, as [`PeerWatch::until`] says it.
@@ -498,6 +520,61 @@ pub enum WaitOver {
 }
 
 impl Inner {
+    /// Watch `id` of `thread` is unnamed no more: its question is `question`,
+    /// or it takes none (`None`: given up, or gone). What is held of that
+    /// question is its own from now on, whoever it was held for, and told to
+    /// it. Anything else is held for the others alone; what is held for
+    /// nobody any more goes to an `op_wait` watching it, else it is given
+    /// back for the runner to deliver (with the lock let go). Either way it
+    /// is settled for `op_wait` only here, as what it proved to be:
+    /// delivered by the call, or not yet.
+    fn named(&mut self, thread: &ThreadId, id: u64, question: Option<&str>) -> Vec<PeerFallback> {
+        let Some(slot) = self.slots.get_mut(thread) else { return Vec::new() };
+        let mut over = Vec::new();
+        for mut held in std::mem::take(&mut slot.held) {
+            if question == Some(held.question.as_str()) {
+                slot.tell_outcome(&held.question, held.outcome.clone());
+                over.push((held, true));
+                continue;
+            }
+            held.by.retain(|by| *by != id);
+            match held.by.is_empty() {
+                true => over.push((held, false)),
+                false => slot.held.push(held),
+            }
+        }
+        let mut back = Vec::new();
+        for (Held { question, outcome, back: steer, .. }, claimed) in over {
+            let (taken, gone) = self.settle_op((thread.clone(), question), outcome, (!claimed).then(|| steer.clone()), None);
+            back.extend(gone);
+            if !claimed && !taken {
+                back.push(steer);
+            }
+        }
+        back
+    }
+
+    /// [`PeerWaits::settle_op`], under the lock: whether an `op_wait` took
+    /// it, and what goes back to the runner once the lock is let go.
+    fn settle_op(&mut self, key: OpKey, outcome: PeerOutcome, fallback: Option<PeerFallback>, queued: Option<Option<String>>) -> (bool, Vec<PeerFallback>) {
+        self.asked.retain(|asked| *asked != key);
+        let watched = self.ops.get(&key).is_some_and(|slot| slot.waiters > 0);
+        // Each question settles once: one settled already keeps its first
+        // outcome, and the runner delivers this one as it would have.
+        let already_settled = self.settled.contains_key(&key);
+        let taken = watched && fallback.is_some() && !already_settled;
+        let gone = if already_settled {
+            Vec::new()
+        } else {
+            let settled = SettledPeer { outcome, delivered_to_thread: !taken, fallback: fallback.filter(|_| taken), queued: queued.is_some(), asking_turn: queued.flatten() };
+            self.keep(key.clone(), settled)
+        };
+        if let Some(slot) = self.ops.get(&key) {
+            slot.tx.send_replace(true);
+        }
+        (taken, gone)
+    }
+
     /// Keeps an outcome, the oldest let go past [`SETTLED_KEPT`]: one let
     /// go that its thread never had is handed back to the runner (what the
     /// caller does with what this gives back).
@@ -546,6 +623,13 @@ impl PeerOpWatch {
     /// Whether it settled (since it was watched, or lately before).
     pub fn settled(&self) -> bool {
         self.waits.inner().settled.contains_key(&self.key)
+    }
+
+    /// Whether what came back is held for a blocking call that may yet
+    /// prove to wait on it ([`PeerWaits::settle_or_hold`]): it settles here
+    /// in a moment, as that call has it or not.
+    pub fn held(&self) -> bool {
+        self.waits.inner().slots.get(&self.key.0).is_some_and(|slot| slot.held.iter().any(|held| held.question == self.key.1))
     }
 
     /// Whether its thread asked it through this hub and it has not settled
@@ -645,16 +729,16 @@ impl Drop for PeerOpWatch {
 
 impl PeerWatch {
     /// The record named the question this watch is for: from now on an
-    /// outcome of it is this watch's to take, and so is one held for it
-    /// since it began; one of another question held for it alone goes back
-    /// to the runner. A call already given up stays given up.
+    /// outcome of it is this watch's to take, and so is one held for a call
+    /// unnamed; one of another question held for it alone is let go. A call
+    /// already given up stays given up, and takes nothing.
     pub fn asked(&mut self, question: &str) {
         let mut inner = self.waits.inner();
         let Some(slot) = inner.slots.get_mut(&self.thread) else { return };
-        if let Some(open) = slot.open.get_mut(&self.id) {
-            open.question = Some(question.to_owned());
-        }
-        let back = slot.named(self.id, Some(question));
+        let Some(open) = slot.open.get_mut(&self.id) else { return };
+        open.question = Some(question.to_owned());
+        let takes = (!open.given_up).then_some(question);
+        let back = inner.named(&self.thread, self.id, takes);
         drop(inner);
         self.waits.fall_back(back);
     }
@@ -668,8 +752,9 @@ impl PeerWatch {
     /// up, is not this watch's: the runner delivers it.
     pub async fn until(&mut self, question: &str, turn: Option<&str>, within: Duration) -> WaitOver {
         let call = self.call();
-        let ends = |all: &Vec<Told>| {
-            all.iter().find_map(|told| match told {
+        let since = self.since;
+        let ends = |all: &Vec<(u64, Told)>| {
+            all.iter().filter(|(at, _)| *at >= since).find_map(|(_, told)| match told {
                 Told::Question(id, outcome) if id == question => Some(WaitOver::Settled(outcome.clone())),
                 Told::TurnEnded(ended) if ended.is_none() || turn.is_none() || ended.as_deref() == turn => Some(WaitOver::TurnEnded),
                 Told::Cancelled(of) if Some(of) == call.as_ref() => Some(WaitOver::GivenUp),
@@ -689,7 +774,7 @@ impl PeerWatch {
         let mut inner = self.waits.inner();
         let Some(slot) = inner.slots.get_mut(&self.thread) else { return waited };
         slot.open.remove(&self.id);
-        let settled = slot.told.borrow().iter().find_map(|told| match told {
+        let settled = slot.told.borrow().iter().filter(|(at, _)| *at >= since).find_map(|(_, told)| match told {
             Told::Question(id, outcome) if id == question => Some(Some(WaitOver::Settled(outcome.clone()))),
             Told::Cancelled(of) if Some(of) == call.as_ref() => Some(None),
             _ => None,
@@ -707,11 +792,12 @@ impl Drop for PeerWatch {
         let mut inner = self.waits.inner();
         let Some(slot) = inner.slots.get_mut(&self.thread) else { return };
         slot.open.remove(&self.id);
-        // Gone before its question had a name (its command refused): what
-        // was held for it alone is the runner's.
-        let back = slot.named(self.id, None);
         slot.watchers = slot.watchers.saturating_sub(1);
-        if slot.watchers == 0 {
+        let last = slot.watchers == 0;
+        // Gone before its question had a name (its command refused): what
+        // was held for it alone is let go.
+        let back = inner.named(&self.thread, self.id, None);
+        if last {
             inner.slots.remove(&self.thread);
         }
         drop(inner);
@@ -931,7 +1017,7 @@ mod tests {
         let waits = Arc::new(PeerWaits::default());
         let handed = handed(&waits);
         let mut watch = waits.watch(&thread(1), "c1");
-        assert!(waits.settle_or_hold(&thread(1), "q1", answered("yes"), fallback("q1")), "held for the call: the runner delivers nothing");
+        assert_eq!(waits.settle_or_hold(&thread(1), "q1", answered("yes"), fallback("q1")), SettledFor::Held, "held for the call: the runner delivers nothing");
         watch.asked("q1");
         assert_eq!(watch.until("q1", Some("turn-1"), Duration::from_secs(5)).await, WaitOver::Settled(answered("yes")));
         drop(watch);
@@ -941,7 +1027,7 @@ mod tests {
         // Named first: taken as ever, and nothing is held.
         let mut watch = waits.watch(&thread(1), "c2");
         watch.asked("q2");
-        assert!(waits.settle_or_hold(&thread(1), "q2", answered("two"), fallback("q2")));
+        assert_eq!(waits.settle_or_hold(&thread(1), "q2", answered("two"), fallback("q2")), SettledFor::Call);
         assert_eq!(watch.until("q2", None, Duration::from_secs(5)).await, WaitOver::Settled(answered("two")));
         drop(watch);
         assert!(handed.lock().unwrap().is_empty());
@@ -955,7 +1041,7 @@ mod tests {
         let waits = Arc::new(PeerWaits::default());
         let handed = handed(&waits);
         let mut other = waits.watch(&thread(1), "c1");
-        assert!(waits.settle_or_hold(&thread(1), "q1", answered("yes"), fallback("q1")));
+        assert_eq!(waits.settle_or_hold(&thread(1), "q1", answered("yes"), fallback("q1")), SettledFor::Held);
         other.asked("q2");
         assert_eq!(*handed.lock().unwrap(), vec![fallback("q1")], "another question's: the runner's");
         let mut later = waits.watch(&thread(1), "c2");
@@ -965,7 +1051,7 @@ mod tests {
         assert_eq!(handed.lock().unwrap().len(), 1);
 
         let refused = waits.watch(&thread(1), "c3");
-        assert!(waits.settle_or_hold(&thread(1), "q3", answered("yes"), fallback("q3")));
+        assert_eq!(waits.settle_or_hold(&thread(1), "q3", answered("yes"), fallback("q3")), SettledFor::Held);
         drop(refused);
         assert_eq!(handed.lock().unwrap().last(), Some(&fallback("q3")), "gone unnamed: handed back");
         assert_eq!((handed.lock().unwrap().len(), waits.watched()), (2, (0, 0)));
@@ -979,7 +1065,7 @@ mod tests {
         let handed = handed(&waits);
         let mut first = waits.watch(&thread(1), "c1");
         let mut second = waits.watch(&thread(1), "c2");
-        assert!(waits.settle_or_hold(&thread(1), "q1", answered("yes"), fallback("q1")));
+        assert_eq!(waits.settle_or_hold(&thread(1), "q1", answered("yes"), fallback("q1")), SettledFor::Held);
         first.asked("q2");
         assert!(handed.lock().unwrap().is_empty(), "the second may be its own yet");
         second.asked("q1");
@@ -988,29 +1074,191 @@ mod tests {
         assert!(handed.lock().unwrap().is_empty());
     }
 
-    /// A call its node gave up before the answer settled is held nothing:
-    /// the runner delivers it. One given up after keeps what it was held, as
-    /// a named one does.
+    /// #90476 F3: a call its node gave up takes nothing it is only held: given up before
+    /// the answer settled, it is held nothing; given up after, still unnamed,
+    /// it hands the answer back, once. Held for another call too, it stays
+    /// that one's.
     #[tokio::test]
-    async fn an_answer_is_held_for_no_call_given_up_before_it() {
+    async fn an_answer_is_held_for_no_call_given_up() {
         let waits = Arc::new(PeerWaits::default());
         let handed = handed(&waits);
         let mut watch = waits.watch(&thread(1), "c1");
         waits.give_up(&thread(1), "c1");
-        assert!(!waits.settle_or_hold(&thread(1), "q1", answered("after"), fallback("q1")), "the runner's to deliver");
+        assert_eq!(waits.settle_or_hold(&thread(1), "q1", answered("after"), fallback("q1")), SettledFor::Nobody, "the runner's to deliver");
         watch.asked("q1");
         assert_eq!(watch.until("q1", None, Duration::from_secs(5)).await, WaitOver::GivenUp, "never both");
         drop(watch);
+        assert_eq!(waits.settle_or_hold(&thread(1), "q3", answered("unwatched"), fallback("q3")), SettledFor::Nobody, "nobody watches");
+        assert!(handed.lock().unwrap().is_empty());
 
         let mut watch = waits.watch(&thread(1), "c2");
-        assert!(waits.settle_or_hold(&thread(1), "q2", answered("before"), fallback("q2")));
+        assert_eq!(waits.settle_or_hold(&thread(1), "q2", answered("before"), fallback("q2")), SettledFor::Held);
         waits.give_up(&thread(1), "c2");
+        assert_eq!(*handed.lock().unwrap(), vec![fallback("q2")], "handed back as it is given up");
         watch.asked("q2");
-        assert_eq!(watch.until("q2", None, Duration::from_secs(5)).await, WaitOver::Settled(answered("before")));
+        assert_eq!(watch.until("q2", None, Duration::from_secs(5)).await, WaitOver::GivenUp, "never both");
         drop(watch);
-        assert!(!waits.settle_or_hold(&thread(1), "q3", answered("unwatched"), fallback("q3")), "nobody watches");
+        assert_eq!(handed.lock().unwrap().len(), 1, "once");
+
+        let (dead, mut live) = (waits.watch(&thread(1), "c3"), waits.watch(&thread(1), "c4"));
+        assert_eq!(waits.settle_or_hold(&thread(1), "q4", answered("four"), fallback("q4")), SettledFor::Held);
+        waits.give_up(&thread(1), "c3");
+        live.asked("q4");
+        assert_eq!(live.until("q4", None, Duration::from_secs(5)).await, WaitOver::Settled(answered("four")));
+        drop((dead, live));
+        assert_eq!((handed.lock().unwrap().len(), waits.held(), waits.watched()), (1, 0, (0, 0)));
+    }
+
+    /// #90476 F1: a call begun after an answer was held for another takes it if its
+    /// question proves to be that one, and then the other hands nothing
+    /// back, however it ends. Let go before that, the answer is the runner's
+    /// alone, and the later call reads nothing of it.
+    #[tokio::test]
+    async fn an_answer_held_for_another_call_is_told_once_to_one_begun_after() {
+        let waits = Arc::new(PeerWaits::default());
+        let handed = handed(&waits);
+        for first_named in [true, false] {
+            let mut first = waits.watch(&thread(1), "c1");
+            assert_eq!(waits.settle_or_hold(&thread(1), "q1", answered("yes"), fallback("q1")), SettledFor::Held);
+            let mut second = waits.watch(&thread(1), "c2");
+            second.asked("q1");
+            assert_eq!(second.until("q1", None, Duration::from_secs(5)).await, WaitOver::Settled(answered("yes")));
+            if first_named {
+                first.asked("q2");
+            }
+            drop((first, second));
+            assert!(handed.lock().unwrap().is_empty(), "taken: never handed back too (first named: {first_named})");
+        }
+
+        let first = waits.watch(&thread(1), "c1");
+        assert_eq!(waits.settle_or_hold(&thread(1), "q3", answered("yes"), fallback("q3")), SettledFor::Held);
+        let mut second = waits.watch(&thread(1), "c2");
+        drop(first);
+        assert_eq!(*handed.lock().unwrap(), vec![fallback("q3")]);
+        second.asked("q3");
+        assert_eq!(second.until("q3", None, Duration::from_millis(20)).await, WaitOver::TimedOut, "the runner has it: never both");
+        drop(second);
+        assert_eq!((handed.lock().unwrap().len(), waits.held(), waits.watched()), (1, 0, (0, 0)));
+    }
+
+    /// #90476 F1: a call given up before it began to watch takes no answer held, or
+    /// taken by another call, before it: it is given up, and the answer goes
+    /// where it would have without it.
+    #[tokio::test]
+    async fn a_call_given_up_before_it_watched_takes_no_earlier_answer() {
+        let waits = Arc::new(PeerWaits::default());
+        let handed = handed(&waits);
+        let first = waits.watch(&thread(1), "c1");
+        assert_eq!(waits.settle_or_hold(&thread(1), "q1", answered("yes"), fallback("q1")), SettledFor::Held);
+        waits.give_up(&thread(1), "c2");
+        let mut dead = waits.watch(&thread(1), "c2");
+        dead.asked("q1");
+        assert_eq!(dead.until("q1", None, Duration::from_secs(5)).await, WaitOver::GivenUp);
+        assert!(handed.lock().unwrap().is_empty(), "the first may be its own yet");
+        drop(first);
+        assert_eq!(*handed.lock().unwrap(), vec![fallback("q1")], "handed back once");
+        drop(dead);
+
+        let mut first = waits.watch(&thread(1), "c3");
+        first.asked("q3");
+        assert_eq!(waits.settle_or_hold(&thread(1), "q3", answered("three"), fallback("q3")), SettledFor::Call);
+        let mut dead = waits.watch(&thread(1), "c2");
+        dead.asked("q3");
+        assert_eq!(dead.until("q3", None, Duration::from_secs(5)).await, WaitOver::GivenUp, "told before it began: not its own");
+        assert_eq!(first.until("q3", None, Duration::from_secs(5)).await, WaitOver::Settled(answered("three")));
+        drop((first, dead));
+        assert_eq!(handed.lock().unwrap().len(), 1);
+    }
+
+    /// #90476 F2: asked again as its time runs out, a call told so and then
+    /// answered takes the answer, held for it or not, a queued one too: never
+    /// "no answer yet", with the answer told to nobody.
+    #[tokio::test]
+    async fn an_answer_after_the_time_ran_out_is_not_lost_behind_it() {
+        let waits = Arc::new(PeerWaits::default());
+        let handed = handed(&waits);
+        let ran_out = || PeerOutcome::Waited { why: "no answer yet".into() };
+
+        let mut watch = waits.watch(&thread(1), "c1");
+        assert!(!waits.settle(&thread(1), "q1", ran_out()));
+        assert_eq!(waits.settle_or_hold(&thread(1), "q1", answered("held"), fallback("q1")), SettledFor::Held);
+        watch.asked("q1");
+        assert_eq!(watch.until("q1", None, Duration::from_secs(5)).await, WaitOver::Settled(answered("held")));
+
+        let mut watch = waits.watch(&thread(1), "c2");
+        watch.asked("q2");
+        assert!(waits.settle(&thread(1), "q2", ran_out()));
+        assert_eq!(waits.settle_or_hold(&thread(1), "q2", answered("named"), fallback("q2")), SettledFor::Call);
+        assert_eq!(watch.until("q2", None, Duration::from_secs(5)).await, WaitOver::Settled(answered("named")));
+
+        let mut watch = waits.watch(&thread(1), "c3");
+        watch.asked("q3");
+        assert!(waits.settle(&thread(1), "q3", ran_out()) && waits.settle(&thread(1), "q3", answered("queued")));
+        assert_eq!(watch.until("q3", None, Duration::from_secs(5)).await, WaitOver::Settled(answered("queued")));
+
+        // Nothing after it: its time ran out, as ever.
+        let mut watch = waits.watch(&thread(1), "c4");
+        assert!(!waits.settle(&thread(1), "q4", ran_out()));
+        watch.asked("q4");
+        assert_eq!(watch.until("q4", None, Duration::from_secs(5)).await, WaitOver::Settled(ran_out()));
+        drop(watch);
         assert!(handed.lock().unwrap().is_empty());
-        assert_eq!(waits.watched(), (0, 0));
+    }
+
+    /// #90476 F4: an `op_wait` is told nothing of an answer held for a call. The
+    /// call claims it: it settles as delivered. The last call lets it go,
+    /// however it does: the `op_wait` takes it as news, and the runner is
+    /// handed nothing, unless that wait goes unanswered, or none watches.
+    #[tokio::test]
+    async fn an_op_wait_beside_a_held_answer_has_it_as_it_proves_to_be() {
+        let waits = Arc::new(PeerWaits::default());
+        let handed = handed(&waits);
+        waits.note_asked(&thread(1), "q1");
+        let op = waits.watch_op(&thread(1), "q1");
+        let mut call = waits.watch(&thread(1), "c1");
+        assert_eq!(waits.settle_or_hold(&thread(1), "q1", answered("yes"), fallback("q1")), SettledFor::Held);
+        assert!(op.held() && op.asked() && !op.settled() && !op.undelivered() && op.take().is_none(), "not settled yet");
+        assert!(!*op.receiver().borrow(), "nor woken");
+        call.asked("q1");
+        assert!(!op.held() && !op.asked() && op.settled() && !op.undelivered(), "the call has it");
+        assert_eq!(op.take().map(TakenPeer::delivered), Some((answered("yes"), true)));
+        assert_eq!(call.until("q1", None, Duration::from_secs(5)).await, WaitOver::Settled(answered("yes")));
+        drop((op, call));
+        assert!(handed.lock().unwrap().is_empty());
+
+        for (question, how) in [("q2", "named another"), ("q3", "given up"), ("q4", "gone")] {
+            let op = waits.watch_op(&thread(1), question);
+            let mut call = waits.watch(&thread(1), how);
+            assert_eq!(waits.settle_or_hold(&thread(1), question, answered("yes"), fallback(question)), SettledFor::Held);
+            let mut woken = op.receiver();
+            match how {
+                "named another" => call.asked("other"),
+                "given up" => waits.give_up(&thread(1), how),
+                _ => drop(call),
+            }
+            assert!(*woken.borrow_and_update() && op.undelivered(), "{how}: news to the op_wait");
+            assert_eq!(op.take().map(TakenPeer::delivered), Some((answered("yes"), false)), "{how}");
+            drop(op);
+            assert!(handed.lock().unwrap().is_empty(), "{how}: the op_wait answered it, the runner steers nothing");
+        }
+
+        // The wait goes before it answers: handed back then, once.
+        let (op, call) = (waits.watch_op(&thread(1), "q5"), waits.watch(&thread(1), "c5"));
+        assert_eq!(waits.settle_or_hold(&thread(1), "q5", answered("yes"), fallback("q5")), SettledFor::Held);
+        drop(call);
+        assert!(handed.lock().unwrap().is_empty());
+        drop(op);
+        assert_eq!(*handed.lock().unwrap(), vec![fallback("q5")]);
+
+        // The wait goes while it is held: handed back as it is let go.
+        let (op, call) = (waits.watch_op(&thread(1), "q6"), waits.watch(&thread(1), "c6"));
+        assert_eq!(waits.settle_or_hold(&thread(1), "q6", answered("yes"), fallback("q6")), SettledFor::Held);
+        drop(op);
+        assert_eq!(handed.lock().unwrap().len(), 1, "held yet");
+        drop(call);
+        assert_eq!(*handed.lock().unwrap(), vec![fallback("q5"), fallback("q6")]);
+        let later = waits.watch_op(&thread(1), "q6");
+        assert!(later.settled() && !later.undelivered(), "steered: kept as delivered");
     }
 
     /// itm_01MAMYXYKMW19SANMJBV07116A: a question asked is kept, once, for
