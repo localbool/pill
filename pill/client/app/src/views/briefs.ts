@@ -20,15 +20,21 @@ import { titleOf, type ViewRow } from "./model";
 import "../i18n/catalogs/en/views";
 import { t } from "../i18n/t";
 import { inEnglish } from "../deliverables/inEnglish";
+import { kit3Offered } from "./kit3Offered";
 
-const GUIDE = "Read `sidebar_page_guide` first and keep to the kit (`kit: 2`).";
+const READ_GUIDE = "Read `sidebar_page_guide` first";
+const KIT_2 = `${READ_GUIDE} and keep to the kit (\`kit: 2\`).`;
+/** What an agent is told of the guide for a new View: made with the newest kit the hub offers. */
+const guideForNew = () => (kit3Offered() ? `${READ_GUIDE} and keep to the kit (\`kit: 3\`). Start from its Compose section and its skeleton.` : KIT_2);
+/** And for an edit or a fix. A View made with kit 3 opens in no older app, so neither is told `kit: 3`, nor moves one to it by accident. */
+const guideForKept = () => (kit3Offered() ? `${READ_GUIDE} and follow it. Keep the kit it was made with unless what I ask for needs kit 3.` : KIT_2);
 const ASK = "If what I want is unclear, ask me before you publish.";
 
 /** A sidebar's name in a brief's facts and words: its project's, or Home. */
 const sidebarName = (projectName: string | null) => projectName?.trim() || "Home";
 
 /** A shape a new View may start from: its name, its icon (the kit's), what it holds, and what the member is asked. */
-export type StarterId = "tracker" | "dashboard" | "board" | "calendar" | "table" | "timeline";
+export type StarterId = "workbench" | "tracker" | "dashboard" | "board" | "calendar" | "table" | "timeline";
 export interface Starter {
   id: StarterId;
   title: string;
@@ -37,7 +43,10 @@ export interface Starter {
   prompt: string;
 }
 
-/** The shapes New view offers. Each only words the brief: the member still says what goes in it, and presses Start. */
+/** Drawn with kit 3, so offered only where the hub offers it. */
+const WORKBENCH: Starter = { id: "workbench", get title() { return t("views.start.workbench"); }, icon: "layers", get holds() { return t("views.start.workbenchHolds"); }, get prompt() { return t("views.start.workbenchAsk"); } };
+
+/** The shapes any hub's New view offers. Each only words the brief: the member still says what goes in it, and presses Start. */
 export const STARTERS: readonly Starter[] = [
   { id: "tracker", get title() { return t("views.start.tracker"); }, icon: "check-square", get holds() { return t("views.start.trackerHolds"); }, get prompt() { return t("views.start.trackerAsk"); } },
   { id: "dashboard", get title() { return t("views.start.dashboard"); }, icon: "bar-chart", get holds() { return t("views.start.dashboardHolds"); }, get prompt() { return t("views.start.dashboardAsk"); } },
@@ -46,6 +55,10 @@ export const STARTERS: readonly Starter[] = [
   { id: "table", get title() { return t("views.start.table"); }, icon: "table", get holds() { return t("views.start.tableHolds"); }, get prompt() { return t("views.start.tableAsk"); } },
   { id: "timeline", get title() { return t("views.start.timeline"); }, icon: "activity", get holds() { return t("views.start.timelineHolds"); }, get prompt() { return t("views.start.timelineAsk"); } },
 ];
+
+/** The shapes New view offers here. Where the hub offers kit 3 the workbench leads and the timeline goes (it is a table by
+ *  date): six either way, so none stands alone in the grid. */
+export const startersOffered = (): readonly Starter[] => (kit3Offered() ? [WORKBENCH, ...STARTERS.filter((x) => x.id !== "timeline")] : STARTERS);
 
 export function newViewBrief(project: string | null, projectName: string | null, starter?: Starter | null): Brief {
   // The shape as the agent reads it: its name and what it holds, in English.
@@ -57,7 +70,7 @@ export function newViewBrief(project: string | null, projectName: string | null,
     facts: [["Sidebar", sidebarName(projectName)], ...(shape ? ([["Start from", shape.name], ["Holds", shape.holds]] as Array<[string, string]>) : [])],
     instruction: `Make a new View for the ${sidebarName(projectName)} sidebar from what I describe${shape ? `, as a ${shape.name.toLowerCase()}` : ""}, and publish it. ${ASK}`,
     prompt: starter?.prompt ?? t("views.brief.newAsk"),
-    context: [`Publish it with \`sidebar_page_upsert\`${project ? ` on this project's sidebar (\`${project}\`)` : " (`home: true`)"}.`, GUIDE].join("\n"),
+    context: [`Publish it with \`sidebar_page_upsert\`${project ? ` on this project's sidebar (\`${project}\`)` : " (`home: true`)"}.`, guideForNew()].join("\n"),
     contextNote: null,
   };
 }
@@ -148,7 +161,7 @@ export function editViewBrief(v: ViewRow, projectName: string | null, picked: Pi
     `View: ${v.id} (version ${ver}, slug \`${safeSlug(v.slug)}\`).`,
     sel ? `Picked element locator: \`${sel}\`.` : "",
     `Read it with \`sidebar_page_read\` (\`page\`: ${v.id}, \`html\`: true), then publish the new version over it with \`sidebar_page_upsert\` (\`page\`: ${v.id}).`,
-    GUIDE,
+    guideForKept(),
   ]
     .filter(Boolean)
     .join("\n");
@@ -187,7 +200,7 @@ export function fixViewBrief(v: ViewRow, projectName: string | null, kind: Fault
     `View: ${v.id} (version ${ver}, slug \`${safeSlug(v.slug)}\`).`,
     `Fault: ${safeKind}${errCount ? ` (${errCount} ${errCount === 1 ? "error" : "errors"} reported)` : ""}.`,
     `Read what it reported with \`sidebar_page_diagnostics\` (\`page\`: ${v.id}), then read its source with \`sidebar_page_read\` (\`page\`: ${v.id}, \`html\`: true) and publish the fixed version with \`sidebar_page_upsert\` (\`page\`: ${v.id}).`,
-    GUIDE,
+    guideForKept(),
   ].join("\n");
   return {
     project: v.project,

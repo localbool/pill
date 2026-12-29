@@ -1,4 +1,4 @@
-// New view (Sidebar Pages S4, Surface 2): what a new View may start from, as six shapes, or nothing at all. Each opens
+// New view (Sidebar Pages S4, Surface 2): what a new View may start from, as a few shapes or nothing at all. Each opens
 // the same unsent brief (`newViewBrief`), worded for its shape: nothing is made here and nothing is ever sent.
 
 import { For } from "solid-js";
@@ -7,7 +7,7 @@ import { Sheet } from "../kit/Sheet";
 import { Btn } from "../kit/Button";
 import { discussBrief } from "../route";
 import { ViewIcon } from "./ViewIcon";
-import { STARTERS, newViewBrief, type Starter } from "./briefs";
+import { newViewBrief, startersOffered, type Starter } from "./briefs";
 import "../i18n/catalogs/en/views";
 import { t } from "../i18n/t";
 
@@ -15,7 +15,7 @@ import { t } from "../i18n/t";
 export function Starters(props: { onPick: (s: Starter) => void }): JSX.Element {
   return (
     <ul class="vw-starts" aria-label={t("views.create.startFrom")}>
-      <For each={STARTERS as Starter[]}>
+      <For each={startersOffered() as Starter[]}>
         {(s) => (
           <li>
             <button type="button" class="vw-start" onClick={() => props.onPick(s)}>

@@ -194,6 +194,9 @@ export const views = english("views", {
   "list.pin": "Pin",
   "list.actionsFor": "Actions for {title}",
 
+  "start.workbench": "Workbench",
+  "start.workbenchHolds": "List and details",
+  "start.workbenchAsk": "What is in the list, and what do you do with each one?",
   "start.tracker": "Tracker",
   "start.trackerHolds": "Items and owners",
   "start.trackerAsk": "What should it track, and what do you need to see about each item?",

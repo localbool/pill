@@ -15,6 +15,7 @@ import { chineseOfferedBy } from "./i18n/offered";
 import { REMOTE_THREADS_FEATURE, remoteThreadsSaidBy } from "./settings/remoteCommands";
 import { status } from "./sync";
 import { terminalOfferedBy } from "./terminal/offered";
+import { kit3OfferedBy } from "./views/kit3Offered";
 
 /** What a part is said with in the welcome's `features`, before its id. */
 export const FEATURE_PREFIX = "feat:";
@@ -126,6 +127,8 @@ chineseOfferedBy(() => (status()?.features ? hasFeature("i18n_chinese") : null))
 remoteThreadsSaidBy(() => status()?.features?.includes(REMOTE_THREADS_FEATURE) === true);
 // And those that tell the Terminal's screen from a thread's Terminal drawer.
 terminalOfferedBy(() => hasFeature("terminal"));
+// And what words a View's briefs: the kit an agent makes it with, and the shapes it may start from.
+kit3OfferedBy(() => hasFeature("views_kit_3"));
 // And whether a message may name a notice: a feature of the frames, not a part of the app (`@pill/sync` `NOTICE_REF`).
 export const NOTICE_REF_FEATURE = "notice_ref";
 noticeRefOfferedBy(() => status()?.features?.includes(NOTICE_REF_FEATURE) === true);

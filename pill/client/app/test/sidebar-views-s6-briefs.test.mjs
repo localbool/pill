@@ -4,12 +4,28 @@
 // element's structural locator) is `context`, sent after `CONTEXT_MARK` on Start and never drawn, with no line claiming a
 // spec. Since `context` is never seen, it carries no View-authored text: no picked markup, quote or route, no `#id` or
 // custom tag in the locator, and no error the View threw or logged (the agent reads those with its tools).
+//
+// Where the hub offers kit 3 (`views_kit_3`), New view offers the Workbench too and each brief says that kit; where it
+// does not, every word is as it was.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { loadMany } from "./ts.mjs";
 
-const [B, T] = await loadMany(["views/briefs", "thread/brief"]);
+const SYNC = "const status = () => globalThis.__s6 ?? null;";
+const [B, T, , L, I] = await loadMany(["views/briefs", "thread/brief", "features", "sidebar-pages/lint", "sidebar-pages/icons"], { "./sync": SYNC });
+
+/** What `fn` gives on a hub whose welcome says `features` (null: before the first welcome). */
+const on = (features, fn) => {
+  globalThis.__s6 = features && { features };
+  try {
+    return fn();
+  } finally {
+    globalThis.__s6 = undefined;
+  }
+};
+const KIT3 = ["feat:views_ux_v2", "feat:views_kit_3"];
 
 const VIEW = { id: "spg_01MA2QYBKRFHES9GPM17PZPBF6", project: "prj_01M9MXN61ADZCGM8NT2D55VV1E", slug: "habits", title: "Habits", deliverable: null, version: 3 };
 const PICKED = { selector: "main > table tr:nth-child(2)", quote: "Walk 30 min", route: { tab: "week" }, html: "<tr><td>Walk 30 min</td></tr>" };
@@ -21,14 +37,14 @@ const briefs = () => [
   ["edit", B.editViewBrief(VIEW, "Cobalt", null)],
   ["edit, picked", B.editViewBrief(VIEW, "Cobalt", PICKED)],
   ["fix", B.fixViewBrief(VIEW, null, "crash", ERRORS)],
-  ...B.STARTERS.map((x) => [`new, from ${x.id}`, B.newViewBrief(VIEW.project, "Cobalt", x)]),
+  ...B.startersOffered().map((x) => [`new, from ${x.id}`, B.newViewBrief(VIEW.project, "Cobalt", x)]),
 ];
 
 /** What no member-facing word of a brief may hold: tools, ids, the kit, Home's flag, raw "page" jargon. */
-const JARGON = [/sidebar_page/, /`/, /kit: ?1/, /home: ?true/, /\bpages?\b/i, /\b(spg|prj|del|thr|itm)_[0-9A-Z]/, /\bslug\b/, /selector/];
+const JARGON = [/sidebar_page/, /`/, /\bkit\b/i, /home: ?true/, /\bpages?\b/i, /\b(spg|prj|del|thr|itm)_[0-9A-Z]/, /\bslug\b/, /selector/];
 
 test("every View brief's drawn words are the member's own: no tool, id, kit or page jargon", () => {
-  for (const [name, b] of briefs()) {
+  for (const [name, b] of [...briefs(), ...on(KIT3, briefs)]) {
     for (const [field, text] of [["instruction", b.instruction], ["title", b.title], ["prompt", b.prompt ?? ""], ...b.facts.map(([k, v]) => [`fact ${k}`, `${k} ${v}`])]) {
       for (const bad of JARGON) assert.doesNotMatch(text, bad, `${name}: ${field} says ${bad}: ${text}`);
     }
@@ -65,14 +81,64 @@ test("what only the agent needs travels in context: the tool, the guide and kit,
 });
 
 test("as sent on Start, the context follows CONTEXT_MARK and the drawn brief stops before it", () => {
-  for (const [name, b] of briefs()) {
+  for (const [name, b] of [...briefs(), ...on(KIT3, briefs)]) {
     const sent = T.withBrief("A weekly habit tracker", b);
     const at = sent.indexOf(T.CONTEXT_MARK);
     assert.ok(at > 0, `${name}: the mark is sent`);
     assert.ok(sent.indexOf(b.instruction) < at && sent.indexOf("sidebar_page_upsert") > at, `${name}: ${sent}`);
     const { shown } = T.stripBriefContext(sent);
-    assert.doesNotMatch(shown, /sidebar_page|kit: ?1|home: ?true|spg_/, `${name}: drawn: ${shown}`);
+    assert.doesNotMatch(shown, /sidebar_page|\bkit\b|home: ?true|spg_/, `${name}: drawn: ${shown}`);
   }
+});
+
+// --- Kit 3 (`views_kit_3`) ---
+
+const SHAPES = ["tracker", "dashboard", "board", "calendar", "table", "timeline"];
+
+test("New view offers the Workbench first where the hub offers kit 3, and not a word of it anywhere else", () => {
+  assert.deepEqual(on(KIT3, () => B.startersOffered().map((x) => x.id)), ["workbench", "tracker", "dashboard", "board", "calendar", "table"], "six, as without it: none alone in a row of two or three");
+  // Before the first welcome, on a hub that says nothing, on one that says only other parts, and for a near miss.
+  for (const features of [null, [], ["feat:views_ux_v2"], ["views_kit_3"], ["feat:views_kit_30"]]) {
+    assert.deepEqual(on(features, () => B.startersOffered().map((x) => x.id)), SHAPES, JSON.stringify(features));
+    const said = JSON.stringify(on(features, () => briefs().map(([, b]) => b)));
+    assert.doesNotMatch(said, /workbench|Compose|skeleton|kit: 3|kit 3/i, JSON.stringify(features));
+  }
+  assert.deepEqual(B.STARTERS.map((x) => x.id), SHAPES, "what any hub offers names no kit 3 shape");
+});
+
+test("the Workbench's own words: its name, what it holds, what the member is asked, and an icon every app draws", () => {
+  const w = on(KIT3, () => B.startersOffered()[0]);
+  assert.deepEqual([w.title, w.icon, w.holds, w.prompt], ["Workbench", "layers", "List and details", "What is in the list, and what do you do with each one?"]);
+  assert.ok(I.ICON_NAMES.includes(w.icon));
+  const b = on(KIT3, () => B.newViewBrief(VIEW.project, "Cobalt", w));
+  assert.equal(b.title, "Make a new workbench");
+  assert.deepEqual(b.facts, [["Sidebar", "Cobalt"], ["Start from", "Workbench"], ["Holds", "List and details"]]);
+  assert.match(b.instruction, /^Make a new View for the Cobalt sidebar from what I describe, as a workbench, and publish it\./);
+  assert.equal(b.prompt, w.prompt);
+});
+
+test("where the hub offers kit 3 a new View starts from the guide's skeleton, and an edit or a fix keeps the View's kit", () => {
+  const fresh = "Read `sidebar_page_guide` first and keep to the kit (`kit: 3`). Start from its Compose section and its skeleton.";
+  const kept = "Read `sidebar_page_guide` first and follow it. Keep the kit it was made with unless what I ask for needs kit 3.";
+  for (const [name, b] of on(KIT3, briefs)) {
+    const last = b.context.split("\n").at(-1);
+    assert.equal(last, name.startsWith("new") ? fresh : kept, name);
+    if (!name.startsWith("new")) assert.doesNotMatch(b.context, /kit: 3/, `${name}: never told to use kit 3 and to keep its own`);
+  }
+  // Nothing else a brief says turns on it: the same briefs but for that line.
+  const rest = ([name, b]) => [name, { ...b, context: b.context.split("\n").slice(0, -1) }];
+  const shared = on(KIT3, briefs).filter(([name]) => name !== "new, from workbench");
+  assert.deepEqual(shared.map(rest), briefs().filter(([name]) => name !== "new, from timeline").map(rest));
+});
+
+test("the skeleton a new View starts from passes the app's own lint under kit 3 alone, and is a kit 3 View", () => {
+  const hub = readFileSync(new URL("../../../crates/hub/src/sidebar_pages.rs", import.meta.url), "utf8");
+  const [, skeleton] = /\npub const GUIDE_SKELETON: &str = r#"([\s\S]*?)"#;\n/.exec(hub);
+  assert.match(skeleton, /^<main class="u-page u-wb">/);
+  assert.deepEqual(L.lintPage(skeleton, { kit: 3 }), []);
+  assert.equal(L.kitNeeded(skeleton, 3), 3);
+  assert.ok(L.lintPage(skeleton, { kit: 2 }).length > 0, "a hub that offers kit 2 turns it away");
+  for (const said of ["## Compose (kit 3)", "### A workbench to start from"]) assert.ok(hub.includes(`${said}\n`), `the brief's words lead there: ${said}`);
 });
 
 // --- Security: zero View-authored text in hidden `context` (#48684) ---

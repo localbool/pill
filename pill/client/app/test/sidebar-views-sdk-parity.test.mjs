@@ -180,38 +180,44 @@ test("parity: the smoke stub's window.pill has exactly the app frame's methods, 
   assert.deepEqual(sorted(smoke), sorted(app), "the stub offers what the frame offers, no more and no less");
   for (const must of ["store.subscribe", "auth.subscribe", "contract.call", "contract.subscribe", "clipboard.write", "export.csv", "menu", "confirm"]) assert.equal(app.get(must), "fn", must);
 
-  // The guide's `.d.ts`: the `pill` object's members, by name and nesting.
-  const guide = between(PAGES_RS, "pub const GUIDE: &str = r#\"", '"#;', "the guide");
-  const dts = between(guide, "```ts\n", "\n```", "the guide's contract");
-  const declared = new Map();
-  const stack = [];
-  let inside = false;
-  for (const line of dts.split("\n")) {
-    if (!inside) {
-      if (line === "declare const pill: {") inside = true;
-      continue;
+  // The guide's `.d.ts`: the `pill` object's members, by name and nesting, as a hub that offers `kit` gives it
+  // (`kit_said`: `{{2}}…{{/2}}` is kit 2's alone, `{{3}}…{{/3}}` kit 3's).
+  const whole = between(PAGES_RS, "pub const GUIDE: &str = r#\"", '"#;', "the guide");
+  const guideOf = (kit) => whole.replace(/\{\{([23])\}\}([\s\S]*?)\{\{\/\1\}\}/g, (_, own, said) => (own === String(kit) ? said : ""));
+  const contractOf = (kit) => between(guideOf(kit), "```ts\n", "\n```", `the guide's contract, kit ${kit}`);
+  const declaredIn = (dts) => {
+    const declared = new Map();
+    const stack = [];
+    let inside = false;
+    for (const line of dts.split("\n")) {
+      if (!inside) {
+        if (line === "declare const pill: {") inside = true;
+        continue;
+      }
+      const code = line.replace(/\s*\/\/.*$/, "");
+      if (/^\s*\};$/.test(code)) {
+        if (!stack.length) break;
+        stack.pop();
+        continue;
+      }
+      const ns = /^\s*(\w+): \{$/.exec(code);
+      if (ns) {
+        stack.push(ns[1]);
+        continue;
+      }
+      const method = /^\s*(\w+)\s*[<(]/.exec(code);
+      const value = /^\s*readonly (\w+):/.exec(code);
+      const name = method?.[1] ?? value?.[1];
+      assert.ok(name, `a member the check reads: ${line}`);
+      declared.set([...stack, name].join("."), method ? "fn" : "value");
     }
-    const code = line.replace(/\s*\/\/.*$/, "");
-    if (/^\s*\};$/.test(code)) {
-      if (!stack.length) break;
-      stack.pop();
-      continue;
-    }
-    const ns = /^\s*(\w+): \{$/.exec(code);
-    if (ns) {
-      stack.push(ns[1]);
-      continue;
-    }
-    const method = /^\s*(\w+)\s*[<(]/.exec(code);
-    const value = /^\s*readonly (\w+):/.exec(code);
-    const name = method?.[1] ?? value?.[1];
-    assert.ok(name, `a member the check reads: ${line}`);
-    declared.set([...stack, name].join("."), method ? "fn" : "value");
-  }
-  // The guide is kit 2's still, so it declares all but kit 3's helpers.
-  const kit2 = new Map([...app].filter(([path]) => !KIT3_HELPERS.includes(path.replace(/^ui\./, ""))));
-  assert.equal(kit2.size, app.size - KIT3_HELPERS.length);
-  assert.deepEqual(sorted(declared), sorted(kit2), "the guide declares every method of kit 2's window.pill and nothing it lacks");
+    return declared;
+  };
+  assert.deepEqual(sorted(declaredIn(contractOf(3))), sorted(app), "kit 3's guide declares every method of window.pill and nothing it lacks");
+  // Where the hub offers kit 2, the page it checks is given kit 2's helpers alone (`bootOf(2)`), and the guide says those.
+  assert.deepEqual(sorted(declaredIn(contractOf(2))), sorted(shape(smokePill(2).pill)), "kit 2's guide declares what a kit 2 page is given");
+  const guide = guideOf(2);
+  const dts = contractOf(2);
   // What the guide must say outright (the postmortem's gaps).
   for (const said of ['state: DatasetState', '"fresh" | "stale" | "refreshing" | "failed" | "never-ran"', "dataset?: string; bytes?: number; ms?: number; data?: Json", "entry_rev: number; rev: number", "expectedRev: entry_rev as read", "subscribe(key: string, cb:", "rows: Json[][] | Record<string, Json>[]", "confirmLabel?: string", "{ items: MenuItem[]; anchor?: Json }", "write(text: string): Promise<boolean>"])
     assert.ok(dts.includes(said), said);

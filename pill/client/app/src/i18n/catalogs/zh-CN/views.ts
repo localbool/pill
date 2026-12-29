@@ -195,6 +195,9 @@ export const views: Translated<typeof en> = {
   "list.pin": "固定",
   "list.actionsFor": "{title}的操作",
 
+  "start.workbench": "工作台",
+  "start.workbenchHolds": "列表和详情",
+  "start.workbenchAsk": "列表里有什么？每一项要怎么处理？",
   "start.tracker": "跟踪表",
   "start.trackerHolds": "事项和负责人",
   "start.trackerAsk": "要跟踪什么？每一项需要看到哪些信息？",
