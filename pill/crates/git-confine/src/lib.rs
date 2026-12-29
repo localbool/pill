@@ -874,7 +874,8 @@ fn carried(key: &str, value: Option<&str>) -> Option<(&'static str, &'static str
 
 /// What a repository's config says beside [`carried`], for the commands that
 /// ask it. Each is a name or an address git would use only to fetch or push
-/// with; none is given to a run that does not.
+/// with; none is given to a run that does not. (But for the addresses alone,
+/// where the member's own config asks for them: [`told_addresses`].)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Asks<'a> {
     Nothing,
@@ -1004,6 +1005,54 @@ const BY_NO_CONFIG: &[&str] = &["bundle", "cat-file", "for-each-ref", "merge-bas
 /// it reaches no network, and any of these may hold a password or a token.
 const NOT_TOLD: [&str; 5] = ["http.", "url.", "credential.", "sendemail.", "imap."];
 
+/// The commands that go to a remote, or say which there are. Those that are to
+/// know them have them in our config ([`Asks::Remotes`]); none is told of them
+/// otherwise ([`told_addresses`]): git takes the only remote there is for the
+/// one that is meant, and would go to it unasked.
+const TO_A_REMOTE: &[&str] = &["fetch", "fetch-pack", "ls-remote", "maintenance", "pull", "push", "remote", "send-pack", "submodule"];
+
+/// The most remotes whose addresses git is told, and how long those may be in
+/// all: a system starts no program with more than so much said to it.
+const ADDRESSES_MOST: usize = 500;
+const ADDRESSES_LONG: usize = 64 << 10;
+
+/// The variables a setting is told git by, for each of [`ADDRESSES_MOST`].
+static TOLD_BY: std::sync::LazyLock<Vec<(String, String)>> = std::sync::LazyLock::new(|| (0..ADDRESSES_MOST).map(|n| (format!("GIT_CONFIG_KEY_{n}"), format!("GIT_CONFIG_VALUE_{n}"))).collect());
+
+/// What the remotes are named that [`told_addresses`] tells of: not as the
+/// repository names them.
+const TOLD_REMOTE: &str = "remote.pill-told-";
+
+/// Where the remotes of a repository are, by all of its config: each once.
+/// One with a line break is left out: what git runs may take each line of a
+/// value for a setting ([`written`]).
+fn addresses(read: &Settings, of_worktree: &Settings) -> std::collections::BTreeSet<String> {
+    let of_remote = |key: &str| key.strip_prefix("remote.").is_some_and(|rest| rest.ends_with(".url"));
+    let all = read.iter().chain(of_worktree).filter(|(key, _)| of_remote(key)).filter_map(|(_, value)| value.clone());
+    all.filter(|at| !at.is_empty() && !at.contains(['\n', '\r'])).collect()
+}
+
+/// The variables that tell git `addresses`, for the member's own config to
+/// include a file by them (`includeIf "hasconfig:remote.*.url:…"`): what they
+/// have git ignore in the repositories of one remote may be named there alone.
+/// Never in a file, as an address may hold a login. No other setting is told
+/// so: this process's own are taken away ([`AMBIENT_VARS`]), and the count is
+/// of these. Refused where there are too many: what is to be ignored there
+/// could not be told.
+fn told_addresses(addresses: &std::collections::BTreeSet<String>, common_dir: &Path) -> Result<Vec<(&'static str, Option<OsString>)>, String> {
+    if addresses.len() > ADDRESSES_MOST || addresses.iter().map(String::len).sum::<usize>() > ADDRESSES_LONG {
+        return Err(unfit(common_dir, "has more remotes than git can be told of, by which your own git config includes a file"));
+    }
+    let mut env: Vec<(&'static str, Option<OsString>)> = Vec::new();
+    for (n, (address, (key, value))) in addresses.iter().zip(TOLD_BY.iter()).enumerate() {
+        env.extend([(key.as_str(), Some(format!("{TOLD_REMOTE}{n}.url").into())), (value.as_str(), Some(address.into()))]);
+    }
+    if !env.is_empty() {
+        env.push(("GIT_CONFIG_COUNT", Some(addresses.len().to_string().into())));
+    }
+    Ok(env)
+}
+
 /// The member's own config (the system's too) in one file's words, for a git
 /// that may not read where theirs is, nor what it includes: that may be
 /// anywhere. `outer` is ours, `own` the common folder in it, in which there is
@@ -1017,10 +1066,14 @@ const NOT_TOLD: [&str; 5] = ["http.", "url.", "credential.", "sendemail.", "imap
 /// the folder held open, and that answer is taken: `gitdir:` is of none then.
 /// So it is where the first ended badly: that may be of another repository's
 /// folder, and what git said of it is not told.
-fn member_config(git: &Path, git_dir: &Folder, outer: &Path, own: &Path) -> Result<String, String> {
+///
+/// Where one asks for a remote's address (`hasconfig:`), git is asked again
+/// with those the repository has, `addresses`: what it then includes is told,
+/// and not the addresses.
+fn member_config(git: &Path, git_dir: &Folder, outer: &Path, own: &Path, addresses: &std::collections::BTreeSet<String>, common_dir: &Path) -> Result<String, String> {
     let said = |e: &dyn std::fmt::Display| format!("your own git config could not be read: {e}");
     // (Within: what a git that ended badly said.)
-    let list = |git_dir: &Path, common: Option<&Path>| -> Result<Result<Settings, String>, String> {
+    let list_told = |git_dir: &Path, common: Option<&Path>, told: &[(&'static str, Option<OsString>)]| -> Result<Result<Settings, String>, String> {
         let mut command = Command::new(git);
         quiet(&mut command);
         give(&mut command, &scrubbed());
@@ -1028,12 +1081,17 @@ fn member_config(git: &Path, git_dir: &Folder, outer: &Path, own: &Path) -> Resu
         if let Some(common) = common {
             command.env("GIT_COMMON_DIR", plain(common));
         }
+        give(&mut command, told);
         // (`HEAD` may be a pipe by now, waited on for ever.)
         let out = ended_within(&mut command, LISTED_WAIT).map_err(|e| said(&e))?;
         if !out.status.success() {
             return Ok(Err(said(&String::from_utf8_lossy(&out.stderr).trim())));
         }
         Ok(Ok(listed_settings(&out.stdout)))
+    };
+    let list = |git_dir: &Path, common: Option<&Path>| match list_told(git_dir, common, &[])? {
+        Ok(listed) if !addresses.is_empty() && listed.iter().any(|(key, _)| key.starts_with("includeif.hasconfig:")) => list_told(git_dir, common, &told_addresses(addresses, common_dir)?),
+        listed => Ok(listed),
     };
     let head = match git_dir.read(OsStr::new("HEAD"), 64 << 10) {
         Ok(head) => head,
@@ -1053,7 +1111,7 @@ fn member_config(git: &Path, git_dir: &Folder, outer: &Path, own: &Path) -> Resu
         list(&ours, None)??
     };
     let attributes = member_attributes(git, &listed, outer, member_folder())?;
-    let told = |key: &str| !key.starts_with("include.") && !key.starts_with("includeif.") && key != "core.attributesfile" && !NOT_TOLD.iter().any(|section| key.starts_with(section));
+    let told = |key: &str| !key.starts_with("include.") && !key.starts_with("includeif.") && !key.starts_with(TOLD_REMOTE) && key != "core.attributesfile" && !NOT_TOLD.iter().any(|section| key.starts_with(section));
     let mut text: String = listed.iter().filter(|(key, _)| told(key)).filter_map(|(key, value)| written(key, value.as_deref().unwrap_or("true"))).collect();
     // (What is ignored is not asked for, by a run that only reads.)
     for (key, at) in [("core.attributesFile", attributes.to_string_lossy()), ("core.excludesFile", "/dev/null".into())] {
@@ -1412,6 +1470,9 @@ struct Confined {
     reading: bool,
     /// It is kept to a folder.
     kept: bool,
+    /// Where its remotes are, as git is told it ([`told_addresses`]): empty
+    /// where the member's own config does not ask.
+    told: Vec<(&'static str, Option<OsString>)>,
     /// The repository's common folder, held open since it was found: what is
     /// brought there once git has ended goes there, not where a link put in
     /// its place leads.
@@ -1450,17 +1511,19 @@ impl Confined {
         if let Some(kept) = setting(&read, "extensions.refstorage").filter(|kept| *kept != "files") {
             return Err(refs_elsewhere(&repo.common_dir, kept));
         }
+        let of_worktree = if is_true(setting(&read, "extensions.worktreeconfig")) { settings_in(git, &outer.0, &git_dir, "config.worktree")? } else { Vec::new() };
         // Its word on where its working tree is may be any folder of this
-        // machine. (A linked worktree's is never asked, by git either.)
+        // machine. (A linked worktree's is never asked, by git either.) As git
+        // reads them, its worktree's own config is over the common one: git
+        // moves it there once a submodule has a sparse checkout.
         if let (Some(work_tree), false) = (&repo.work_tree, linked) {
-            let said = setting(&read, "core.worktree").map(|said| repo.git_dir.join(said));
+            let said = setting(&of_worktree, "core.worktree").or_else(|| setting(&read, "core.worktree")).map(|said| repo.git_dir.join(said));
             let is_own = said.as_ref().map(|said| said.canonicalize().is_ok_and(|said| said == *work_tree));
             if is_own == Some(false) || (is_own.is_none() && !repo.git_dir.starts_with(work_tree)) {
                 let said = said.map_or_else(|| "nowhere".to_owned(), |said| said.display().to_string());
                 return Err(format!("{} says its working tree is elsewhere ({said})", work_tree.display()));
             }
         }
-        let of_worktree = if is_true(setting(&read, "extensions.worktreeconfig")) { settings_in(git, &outer.0, &git_dir, "config.worktree")? } else { Vec::new() };
         let failed = |name: &str, e: std::io::Error| format!("git's own folder could not be made ({name}): {e}");
         let bare = repo.work_tree.is_none() || (linked && is_true(setting(&read, "core.bare")));
         let mut config = own_config(&read, &of_worktree, bare, asks, &own);
@@ -1488,13 +1551,37 @@ impl Confined {
         for name in ["HEAD"].iter().chain(FILES) {
             link(&repo.common_dir.join(name), &own.join(name), false).map_err(|e| failed(name, e))?;
         }
+        let addresses = addresses(&read, &of_worktree);
         if reading {
-            let member = if BY_NO_CONFIG.contains(&command) { String::new() } else { member_config(git, &git_dir, &outer.0, &own)? };
+            let member = if BY_NO_CONFIG.contains(&command) { String::new() } else { member_config(git, &git_dir, &outer.0, &own, &addresses, &repo.common_dir)? };
             std::fs::write(outer.0.join(".gitconfig"), member).map_err(|e| failed(".gitconfig", e))?;
         }
         std::fs::write(own.join("config"), &config).map_err(|e| failed("config", e))?;
         let copied = if cfg!(windows) { FILES.iter().map(|name| (*name, std::fs::read(own.join(name)).ok())).collect() } else { Vec::new() };
-        Ok(Some(Confined { git: git.to_path_buf(), repo, outer, own, copied, config, adds, reading, kept: keep.is_some(), common, git_dir, work_tree }))
+        let mut confined = Confined { git: git.to_path_buf(), repo, outer, own, copied, config, adds, reading, kept: keep.is_some(), told: Vec::new(), common, git_dir, work_tree };
+        // (A run that only reads has it in the member's config it is given. A
+        // `worktree add` reads files by that config; the others that read
+        // objects and refs alone do not.)
+        let asks_none = reading || TO_A_REMOTE.contains(&command) || (BY_NO_CONFIG.contains(&command) && command != "worktree");
+        if !asks_none && !addresses.is_empty() && confined.includes_by_remote()? {
+            confined.told = told_addresses(&addresses, &confined.repo.common_dir)?;
+        }
+        Ok(Some(confined))
+    }
+
+    /// Whether the member's own config includes a file by where a repository's
+    /// remotes are, whether or not that holds. Asked of git, in this
+    /// repository: it may say so in a file that is itself included, by which
+    /// folder this is say. Yes as well where git cannot read that config: it
+    /// says so itself as it is run.
+    fn includes_by_remote(&self) -> Result<bool, String> {
+        let mut command = Command::new(&self.git);
+        quiet(&mut command);
+        give(&mut command, &self.env());
+        command.args(["config", "--name-only", "--get-regexp", r"^includeif\.hasconfig:"]).current_dir(&self.outer.0);
+        let out = ended_within(&mut command, LISTED_WAIT).map_err(|e| format!("your own git config could not be read: {e}"))?;
+        // (git ends so where it finds none.)
+        Ok(out.status.code() != Some(1))
     }
 
     /// Refuses a repository in this one's working tree whose refs git may open
@@ -1665,6 +1752,8 @@ impl Confined {
                 env.extend([("HOME", Some(plain(&self.outer.0).into())), ("XDG_CONFIG_HOME", Some(plain(&self.outer.0.join("none")).into()))]);
             }
         }
+        // (After `GIT_CONFIG_COUNT` is taken away: [`AMBIENT_VARS`].)
+        env.extend(self.told.iter().cloned());
         env
     }
 
@@ -2493,7 +2582,8 @@ pub struct Held {
     pub args: Vec<OsString>,
     /// Set over the caller's own; one with no value is taken away. A
     /// `GIT_INDEX_FILE` or `GIT_OBJECT_DIRECTORY` of the caller's own is set
-    /// after them.
+    /// after them, but no `GIT_CONFIG_COUNT`: it may be here, with what it
+    /// counts, and a caller gives git a setting by `-c`.
     pub env: Vec<(&'static str, Option<OsString>)>,
     confined: Option<Confined>,
     /// The repository an `init` makes.
