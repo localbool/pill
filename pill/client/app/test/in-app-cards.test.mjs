@@ -54,6 +54,8 @@ test("each kind's content is read whole: a template's data, a mini-app's page, a
   const s = readContent({ kind: "structured", template: "stat", title: "Weight", data: { value: 81.4 } });
   assert.deepEqual([s.template, s.data.value, s.subtitle], ["stat", 81.4, ""]);
   const m = readContent({ kind: "interactive_html", title: "Poll", page: "<p>hi</p>" });
+  assert.equal(m.kit, false);
+  assert.deepEqual([1, 2, "1", true].map((kit) => readContent({ kind: "interactive_html", title: "Loan", page: "<p>hi</p>", kit }).kit), [true, false, false, false]);
   assert.equal(m.page, "<p>hi</p>");
   const t = readContent({ kind: "preview", preview: "accounting", title: "Q3", table: { columns: ["Line", "AED"], rows: [["Revenue", 128400]], total: 1 } });
   assert.deepEqual(t.table, { columns: ["Line", "AED"], rows: [["Revenue", 128400]], total: 1 });

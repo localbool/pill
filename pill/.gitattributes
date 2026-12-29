@@ -10,3 +10,8 @@
 client/app/src/settings/integrations/roster.gen.ts merge=union linguist-generated=true
 client/app/src/settings/integrations/icons.gen.ts merge=union linguist-generated=true
 client/app/src/views/brandIcons.gen.ts merge=union linguist-generated=true
+
+# Written by client/app/tools/gen-card-kit.mjs, each in one piece: never
+# merged by lines; a conflict is settled by running it again.
+crates/hub/src/cards/kit/kit.js -merge -diff linguist-generated=true
+crates/hub/src/cards/kit/kit.css -merge linguist-generated=true

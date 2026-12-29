@@ -78,7 +78,7 @@ export interface CardTable {
 /** What `cards.get` says the card holds, by its kind. */
 export type CardContent =
   | { kind: "structured"; template: string; title: string; subtitle: string; summary: string; data: Record<string, unknown>; accent: string }
-  | { kind: "interactive_html"; title: string; caption: string; subcaption: string; summary: string; page: string }
+  | { kind: "interactive_html"; title: string; caption: string; subcaption: string; summary: string; page: string; kit: boolean }
   | {
       kind: "preview";
       preview: string;
@@ -98,7 +98,7 @@ export function readContent(raw: unknown): CardContent | null {
     return { kind: "structured", template: str(o.template), title: str(o.title), subtitle: str(o.subtitle), summary: str(o.summary), data: obj(o.data), accent: str(o.accent) };
   }
   if (o.kind === "interactive_html") {
-    return { kind: "interactive_html", title: str(o.title), caption: str(o.caption), subcaption: str(o.subcaption), summary: str(o.summary), page: str(o.page) };
+    return { kind: "interactive_html", title: str(o.title), caption: str(o.caption), subcaption: str(o.subcaption), summary: str(o.summary), page: str(o.page), kit: o.kit === 1 };
   }
   if (o.kind === "preview") {
     const t = obj(o.table);

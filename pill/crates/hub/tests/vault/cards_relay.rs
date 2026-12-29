@@ -203,6 +203,7 @@ async fn cards_answer_through_the_relay_locked_unlocked_and_revoked() {
             og_attachment: None,
             action_schema: None,
             actions: vec!["vote".into()],
+            kit: None,
         },
     );
     locked.password_hash = Some(secret::hash_password(PASSWORD.to_owned()).await.unwrap());

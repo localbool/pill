@@ -71,6 +71,7 @@ fn interactive() -> CardPayload {
         og_attachment: None,
         action_schema: Some(json!({ "type": "object", "required": ["choice"], "properties": { "action": { "type": "string" }, "choice": { "type": "string" } }, "additionalProperties": false })),
         actions: vec!["vote".into()],
+        kit: None,
     }
 }
 
@@ -404,7 +405,7 @@ async fn an_unlock_always_says_its_verdict_and_joined_cookies_are_read() {
 
 fn interactive_page(html: &str) -> CardPayload {
     let _ = html;
-    CardPayload::InteractiveHtml { title: "Team poll".into(), caption: Some("Vote now".into()), subcaption: None, summary: None, html: None, assets: Vec::new(), og_attachment: None, action_schema: None, actions: vec!["vote".into()] }
+    CardPayload::InteractiveHtml { title: "Team poll".into(), caption: Some("Vote now".into()), subcaption: None, summary: None, html: None, assets: Vec::new(), og_attachment: None, action_schema: None, actions: vec!["vote".into()], kit: None }
 }
 
 const AGENT_PAGE: &str = "<!doctype html><html><head><title>Agent secret</title><meta property=\"og:title\" content=\"Agent says\"><meta name=\"twitter:title\" content=\"Agent tw\"><meta name=\"referrer\" content=\"unsafe-url\"></head><body><header>Hi</header><img src=\"assets/logo.png\"><script src='./assets/app.js?x=1'></script></body></html>";
@@ -529,7 +530,7 @@ async fn site_and_picture_previews_carry_the_hubs_tags() {
 #[tokio::test]
 async fn an_agents_picture_keeps_its_type_and_claims_no_size() {
     let (cards, _, dir) = open();
-    let payload = CardPayload::InteractiveHtml { title: "Poll".into(), caption: None, subcaption: None, summary: None, html: None, assets: Vec::new(), og_attachment: Some(AttachmentId::parse("att_01JD0000000000000000000002").unwrap()), action_schema: None, actions: vec!["vote".into()] };
+    let payload = CardPayload::InteractiveHtml { title: "Poll".into(), caption: None, subcaption: None, summary: None, html: None, assets: Vec::new(), og_attachment: Some(AttachmentId::parse("att_01JD0000000000000000000002").unwrap()), action_schema: None, actions: vec!["vote".into()], kit: None };
     let c = card(1, payload);
     let index = cards.store.keep("index", b"<html><head></head></html>", "text/html").unwrap();
     let og = cards.store.keep("og", b"jpeg bytes", "image/jpeg").unwrap();
@@ -550,7 +551,7 @@ async fn actions_are_small_shallow_and_counted_by_the_day() {
     let long = format!("{{\"action\":\"vote\",\"choice\":\"{}\"}}", "x".repeat(http::ACTION_STRING_MOST + 1));
     assert_eq!(cards.serve(post(&c.token, "/action", "application/json", long.as_bytes())).await.status, 400);
     let deep = format!("{{\"action\":\"vote\",\"choice\":\"a\",\"n\":{}1{}}}", "[".repeat(9), "]".repeat(9));
-    let loose = card(2, CardPayload::InteractiveHtml { title: "Free".into(), caption: None, subcaption: None, summary: None, html: None, assets: Vec::new(), og_attachment: None, action_schema: None, actions: vec!["vote".into()] });
+    let loose = card(2, CardPayload::InteractiveHtml { title: "Free".into(), caption: None, subcaption: None, summary: None, html: None, assets: Vec::new(), og_attachment: None, action_schema: None, actions: vec!["vote".into()], kit: None });
     cards.store.put(&loose, Some(&[])).unwrap();
     assert_eq!(cards.serve(post(&loose.token, "/action", "application/json", deep.as_bytes())).await.status, 400);
     // A day's actions, a minute's worth at a time.
@@ -581,7 +582,7 @@ async fn actions_are_held_to_their_cards_schema_in_full() {
         "$defs": { "star": { "type": "integer", "minimum": 1, "maximum": 5 } },
         "additionalProperties": false
     });
-    let c = card(1, CardPayload::InteractiveHtml { title: "Poll".into(), caption: None, subcaption: None, summary: None, html: None, assets: Vec::new(), og_attachment: None, action_schema: Some(schema), actions: vec!["vote".into()] });
+    let c = card(1, CardPayload::InteractiveHtml { title: "Poll".into(), caption: None, subcaption: None, summary: None, html: None, assets: Vec::new(), og_attachment: None, action_schema: Some(schema), actions: vec!["vote".into()], kit: None });
     cards.store.put(&c, Some(&[])).unwrap();
     let ok = cards.serve(post(&c.token, "/action", "application/json", br#"{"action":"vote","choice":"yes","stars":4}"#)).await;
     assert_eq!(ok.status, 202, "{}", text(&ok));
@@ -593,7 +594,7 @@ async fn actions_are_held_to_their_cards_schema_in_full() {
     let why = text(&cards.serve(post(&c.token, "/action", "application/json", br#"{"action":"vote","choice":"yes","stars":9}"#)).await);
     assert!(why.contains("/stars"), "says where: {why}");
     // A card kept with a schema the hub cannot check takes no actions.
-    let unchecked = card(2, CardPayload::InteractiveHtml { title: "Old".into(), caption: None, subcaption: None, summary: None, html: None, assets: Vec::new(), og_attachment: None, action_schema: Some(json!({ "$ref": "https://example.com/s.json" })), actions: vec!["vote".into()] });
+    let unchecked = card(2, CardPayload::InteractiveHtml { title: "Old".into(), caption: None, subcaption: None, summary: None, html: None, assets: Vec::new(), og_attachment: None, action_schema: Some(json!({ "$ref": "https://example.com/s.json" })), actions: vec!["vote".into()], kit: None });
     cards.store.put(&unchecked, Some(&[])).unwrap();
     assert_eq!(cards.serve(post(&unchecked.token, "/action", "application/json", br#"{"action":"vote"}"#)).await.status, 400);
     let _ = std::fs::remove_dir_all(dir);
@@ -610,7 +611,7 @@ fn key_in(page: &str) -> String {
 async fn a_public_card_wakes_its_thread_only_with_an_action_it_declares() {
     let (cards, _, dir) = open();
     let mut woken = cards.take_actions().unwrap();
-    let none = CardPayload::InteractiveHtml { title: "Page".into(), caption: None, subcaption: None, summary: None, html: None, assets: Vec::new(), og_attachment: None, action_schema: Some(json!({ "type": "object" })), actions: Vec::new() };
+    let none = CardPayload::InteractiveHtml { title: "Page".into(), caption: None, subcaption: None, summary: None, html: None, assets: Vec::new(), og_attachment: None, action_schema: Some(json!({ "type": "object" })), actions: Vec::new(), kit: None };
     let quiet = with_page(&cards, 1, none, "index", AGENT_PAGE).await;
     let page = text(&cards.serve(get(&quiet.token, "/")).await);
     assert!(page.contains("window.pillCard={assetUrl:") && !page.contains("action:function") && !page.contains("/action"), "it is given no way to send one, nor a key: {page}");
@@ -806,7 +807,7 @@ async fn an_action_past_the_rate_is_refused_before_it_is_checked() {
     assert_eq!(cards.serve(post(&c.token, "/action", "application/json", br#"{"action":"vote","wrong":1}"#)).await.status, 429, "never checked");
     // A card whose schema the hub cannot check is refused for its rate
     // first too.
-    let unchecked = card(2, CardPayload::InteractiveHtml { title: "Old".into(), caption: None, subcaption: None, summary: None, html: None, assets: Vec::new(), og_attachment: None, action_schema: Some(json!({ "$ref": "https://example.com/s.json" })), actions: vec!["vote".into()] });
+    let unchecked = card(2, CardPayload::InteractiveHtml { title: "Old".into(), caption: None, subcaption: None, summary: None, html: None, assets: Vec::new(), og_attachment: None, action_schema: Some(json!({ "$ref": "https://example.com/s.json" })), actions: vec!["vote".into()], kit: None });
     cards.store.put(&unchecked, Some(&[])).unwrap();
     for _ in 0..http::ACTIONS_PER_MINUTE {
         assert_eq!(cards.serve(post(&unchecked.token, "/action", "application/json", br#"{"action":"vote"}"#)).await.status, 400);
@@ -1469,7 +1470,7 @@ async fn an_action_from_the_chat_is_held_to_its_schema_and_reaches_its_thread() 
 async fn an_action_from_the_chat_is_held_to_the_pages_own_limits() {
     let (cards, _, dir) = open();
     let _actions = cards.take_actions().unwrap();
-    let loose = card(1, CardPayload::InteractiveHtml { title: "Free".into(), caption: None, subcaption: None, summary: None, html: None, assets: Vec::new(), og_attachment: None, action_schema: None, actions: vec!["vote".into()] });
+    let loose = card(1, CardPayload::InteractiveHtml { title: "Free".into(), caption: None, subcaption: None, summary: None, html: None, assets: Vec::new(), og_attachment: None, action_schema: None, actions: vec!["vote".into()], kit: None });
     cards.store.put(&loose, Some(&[])).unwrap();
     let words = |n: usize| (0..n).map(|i| (format!("k{i}"), json!("x".repeat(1000)))).collect::<serde_json::Map<_, _>>();
     let big = serde_json::Value::Object(words(http::ACTION_BODY_MOST / 1000 + 1));
@@ -1716,7 +1717,7 @@ fn a_page_is_assembled_for_the_sandbox_frames_policy() {
         app::PageAsset { path: "logo.png".into(), mime: "image/png".into(), bytes: vec![0x89, b'P'] },
     ];
     let html = r#"<!DOCTYPE html><html><head><link rel="stylesheet" href="./assets/site.css"><link rel="icon" href="assets/logo.png"></head><body><img src="assets/logo.png"><script type="module" src='assets/app.js'></script><script src="https://cdn.example/x.js"></script></body></html>"#;
-    let page = app::assemble_page(html, &files);
+    let page = app::assemble_page(html, &files, false);
     assert!(page.contains("<style>b{color:red}/* <\\/style> */</style>"), "{page}");
     assert!(page.contains("<script type=\"module\">document.body.append('<\\/script><b>x')</script>"), "{page}");
     assert!(page.contains(r#"<img src="data:image/png;base64,iVA=">"#), "{page}");
@@ -1742,7 +1743,7 @@ fn a_cards_page_carries_the_sandbox_frames_policy_itself() {
     }
     assert!(!content.contains("http") && !content.contains('*'), "nothing from anywhere: {content}");
     // Before anything that loads: at byte 0, behind our own doctype alone.
-    let page = app::assemble_page("<!doctype html><body><img src=\"https://x.example/a.png\"><script>fetch('https://x.example')</script></body>", &[]);
+    let page = app::assemble_page("<!doctype html><body><img src=\"https://x.example/a.png\"><script>fetch('https://x.example')</script></body>", &[], false);
     assert!(page.starts_with(&format!("{}{meta}{}", app::PAGE_HEAD, app::BRIDGE)), "{page}");
 }
 
@@ -1778,12 +1779,12 @@ fn the_policy_and_bridge_go_first_of_all_whatever_the_page_starts_with() {
         "",
     ];
     for page in pages {
-        assert_eq!(app::with_bridge(page), format!("{first}{page}"), "{page}");
+        assert_eq!(app::with_bridge(page, false), format!("{first}{page}"), "{page}");
     }
     // A leading byte order mark goes (the policy is at byte 0 still); one further in is the page's own.
-    assert_eq!(app::with_bridge("\u{feff}<!doctype html><p>x</p>"), format!("{first}<!doctype html><p>x</p>"));
-    assert_eq!(app::with_bridge("\u{feff}\u{feff}<p>x</p>"), format!("{first}<p>x</p>"));
-    assert_eq!(app::with_bridge("<p>\u{feff}x</p>"), format!("{first}<p>\u{feff}x</p>"));
+    assert_eq!(app::with_bridge("\u{feff}<!doctype html><p>x</p>", false), format!("{first}<!doctype html><p>x</p>"));
+    assert_eq!(app::with_bridge("\u{feff}\u{feff}<p>x</p>", false), format!("{first}<p>x</p>"));
+    assert_eq!(app::with_bridge("<p>\u{feff}x</p>", false), format!("{first}<p>\u{feff}x</p>"));
     // Our head is the doctype alone: no markup of ours a page could close or comment out before the policy.
     assert_eq!(app::PAGE_HEAD, "<!doctype html>");
 }
@@ -1860,6 +1861,132 @@ fn a_card_kept_before_has_the_digest_its_approval_was_given_for() {
         let [name, digest, body] = line.splitn(3, ' ').collect::<Vec<_>>()[..] else { panic!("{line}") };
         let payload: CardPayload = serde_json::from_str(body).unwrap();
         assert_eq!(content_digest(&payload, None).unwrap(), digest, "{name}");
+    }
+}
+
+// ---------------------------------------------------- the card kit (V5)
+
+fn page_with(kit: Option<u8>) -> CardPayload {
+    let mut page = interactive_page(AGENT_PAGE);
+    let CardPayload::InteractiveHtml { kit: of, .. } = &mut page else { unreachable!() };
+    *of = kit;
+    page
+}
+
+/// In the app's frame a page made with `kit: 1` has the kit after the policy
+/// and the bridge and before a byte of its own, whatever it starts with; and
+/// one made without it, or with a kit this hub has not, is the very page it
+/// was before there was one.
+#[tokio::test]
+async fn the_kit_goes_in_after_the_policy_and_the_bridge_and_into_no_other_page() {
+    let (cards, _, dir) = open();
+    let first = format!("{}{}{}", app::PAGE_HEAD, app::PAGE_POLICY, app::BRIDGE);
+    let pages = [AGENT_PAGE, r#"<!--><img src="https://x.example/b.png">--><!doctype html><p>x</p>"#, "<!-- never closed <p>x</p>", "<html dir=\"ltr\"><head></head></html>", ""];
+    for (n, html) in pages.into_iter().enumerate() {
+        let n = n as u8 * 3 + 1;
+        let own = app::with_bridge(&app::inline_assets(html, &[("logo.png".into(), "data:image/png;base64,cG5n".into())]), false);
+        let own = own.strip_prefix(&first).unwrap();
+        for (at, kit) in [None, Some(CARD_KIT), Some(2)].into_iter().enumerate() {
+            let c = with_page(&cards, n + at as u8, page_with(kit), "index", html).await;
+            let got = app::content(&cards, &c).unwrap();
+            let page = got["page"].as_str().unwrap();
+            if kit == Some(CARD_KIT) {
+                assert_eq!(page, format!("{first}{}{own}", app::KIT), "{html}");
+                assert_eq!(got["kit"], CARD_KIT);
+            } else {
+                assert_eq!(page, format!("{first}{own}"), "{kit:?}: {html}");
+                assert!(got.get("kit").is_none(), "nothing more is said of it: {got}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// At its link the page's policy is the relay's header, there before any of
+/// it: the kit goes in after the helper, in the head, once the card is
+/// unlocked; and without `kit: 1` the page is as it was, to the byte.
+#[tokio::test]
+async fn at_its_link_the_kit_goes_in_after_the_helper_and_into_no_other_page() {
+    let (cards, _, dir) = open();
+    let html = "<!doctype html><html><head><title>Loan</title></head><body><pill-tabs options=\"a,b\"></pill-tabs></body></html>";
+    let mut c = with_page(&cards, 1, page_with(None), "index", html).await;
+    let bare = text(&cards.serve(get(&c.token, "/")).await);
+    assert!(!bare.contains("customElements") && !bare.contains("name=\"viewport\""), "{bare}");
+    let put = |c: &mut Card, kit| {
+        c.payload = page_with(kit);
+        cards.store.put(c, None).unwrap();
+    };
+    put(&mut c, Some(2));
+    assert_eq!(text(&cards.serve(get(&c.token, "/")).await), bare, "a kit it has not");
+    put(&mut c, Some(CARD_KIT));
+    let page = text(&cards.serve(get(&c.token, "/")).await);
+    let (helper, kit) = (page.find("window.pillCard=").unwrap(), page.find(app::KIT).unwrap());
+    assert!(helper < kit && kit < page.find("<title>Loan").unwrap(), "the helper, the kit, then the page's own");
+    assert!(!page.contains("http-equiv"), "no second policy, which would stop the helper's post");
+    let viewport = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n";
+    assert_eq!(page.replacen(&format!("{viewport}{}", app::KIT), "", 1), bare, "and nothing else changed");
+    // Locked, its form is Pill's own page and has none.
+    c.password_hash = Some(secret::hash_password("hunter22".into()).await.unwrap());
+    c.password_epoch = 1;
+    cards.store.put(&c, None).unwrap();
+    let form = text(&cards.serve(get(&c.token, "/")).await);
+    assert!(form.contains(LOCKED_DESCRIPTION) && !form.contains("customElements"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The kit is one sheet and one script, whole: nothing in either ends its
+/// element or opens a comment in it, and nothing asks for anything outside
+/// the page or runs a string as code. (`gen-card-kit.mjs --check`, in the
+/// app's tests, holds it to its sources and its size.)
+#[test]
+fn the_kit_is_one_sheet_and_one_script_that_reach_nowhere() {
+    let (css, js) = app::KIT.strip_prefix("<style>").unwrap().strip_suffix("</script>").unwrap().split_once("</style><script>").unwrap();
+    for (name, part) in [("sheet", css), ("script", js)] {
+        let lower = part.to_ascii_lowercase();
+        for never in ["</style", "</script", "<script", "<style", "<!--", "-->", "eval(", "function(\"", "import(", "fetch(", "xmlhttprequest", "sendbeacon", "websocket", "eventsource", "@import", "url(", "localstorage", "document.cookie", "postmessage"] {
+            assert!(!lower.contains(never), "the {name} has `{never}`");
+        }
+        assert!(!lower.replace("http://www.w3.org/", "").contains("://"), "the {name} names an address");
+    }
+    assert!(!js.contains("new Function"));
+}
+
+/// `kit` is part of what an approval is given for, and a page without one
+/// has the digest it always had, however that is said.
+#[test]
+fn a_pages_kit_is_in_its_digest_and_none_leaves_it_as_it_was() {
+    let kept = include_str!("../../../proto/src/card_payloads_kept.txt").lines().find(|line| line.starts_with("page ")).unwrap();
+    let [_, digest, body] = kept.splitn(3, ' ').collect::<Vec<_>>()[..] else { panic!("{kept}") };
+    let read = |more: &str| serde_json::from_str::<CardPayload>(&format!("{}{more}}}", body.strip_suffix('}').unwrap())).unwrap();
+    for more in ["", r#","kit":null"#] {
+        let payload = read(more);
+        assert!(!payload.has_kit());
+        assert_eq!(content_digest(&payload, None).unwrap(), digest);
+        assert_eq!(serde_json::to_string(&payload).unwrap(), body);
+    }
+    assert_ne!(content_digest(&read(r#","kit":1"#), None).unwrap(), digest);
+}
+
+/// Only the kit there is, only where it is offered, only for a page.
+#[test]
+fn a_kit_is_taken_only_as_the_one_there_is_and_for_a_page() {
+    for offered in [true, false] {
+        kit_ok(None, offered).unwrap();
+        assert_eq!(kit_ok(Some(CARD_KIT), offered).err().as_deref(), (!offered).then_some(KIT_NOT_OFFERED));
+    }
+    for other in [0, 2, u8::MAX] {
+        assert_eq!(kit_ok(Some(other), true).unwrap_err(), format!("`kit` is 1, the one there is, not {other}"));
+        assert_eq!(kit_ok(Some(other), false).unwrap_err(), KIT_NOT_OFFERED);
+    }
+    let of = |more: serde_json::Value| {
+        let mut call = json!({ "title": "Loan", "kit": 1 });
+        call.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        payload_of(&serde_json::from_value(call).unwrap()).map(|(payload, _)| payload)
+    };
+    assert!(of(json!({ "html": "<p>x</p>" })).unwrap().has_kit());
+    assert!(of(json!({ "html_attachment": "att_01JD0000000000000000000001" })).unwrap().has_kit());
+    for other in [json!({ "template": "stat", "data": { "value": 1 } }), json!({ "preview": "data", "source": { "kind": "inline", "data": {} } })] {
+        assert_eq!(of(other).unwrap_err(), KIT_IS_A_PAGES);
     }
 }
 

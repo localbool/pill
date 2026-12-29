@@ -18,6 +18,11 @@ export const pts = (n, start, drift, wobble) => Array.from({ length: n }, (_, i)
 export const BRIDGE = /pub const BRIDGE: &str = r#"([\s\S]*?)"#;/.exec(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../../crates/hub/src/cards/app.rs"), "utf8"))[1];
 // And the policy it puts before the bridge (`cards::app::PAGE_POLICY`), so the shots draw the page exactly as handed.
 export const POLICY = /pub const PAGE_POLICY: &str = r#"([\s\S]*?)"#;/.exec(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../../crates/hub/src/cards/app.rs"), "utf8"))[1];
+// And what it puts after both in a page made with `kit: 1` (`cards::app::KIT`): the two files the hub is built with.
+const kit = (f) => readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../../crates/hub/src/cards/kit", f), "utf8");
+export const KIT = `<style>${kit("kit.css")}</style><script>${kit("kit.js")}</script>`;
+/** An agent's own page as the hub hands it to the app when it was made with `kit: 1` (`cards::app::with_bridge`). */
+export const withKit = (own, before = "") => `<!doctype html>${POLICY}${BRIDGE}${before}${KIT}${own}`;
 export const POLL = `<!doctype html><html><head>${POLICY}${BRIDGE}<meta name="color-scheme" content="light dark"><style>
 :root{color-scheme:light dark;--ink:#16160f;--soft:#5a5c54;--well:#efefea;--on:#16160f;--on-ink:#fff}
 @media (prefers-color-scheme:dark){:root{--ink:#f4f4f1;--soft:#9fa197;--well:#2a2b27;--on:#f4f4f1;--on-ink:#121311}}

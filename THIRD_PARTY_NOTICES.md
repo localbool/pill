@@ -1199,7 +1199,9 @@ Copyright Mozilla Foundation and licensed under the Apache License, Version
 
 The pill.dev web client (`pill/client/app`) bundles three small libraries, unmodified
 and pinned exactly in `pill/client/app/package-lock.json`, to draw structured cards
-(`pill/client/app/src/cards2`):
+(`pill/client/app/src/cards2`). The same ones, but for d3-shape's rings, are in the card kit
+built into `pill-hub` (`pill/crates/hub/src/cards/kit/kit.js`), which goes into a
+mini-app's page made with it:
 
 - [d3-shape](https://github.com/d3/d3-shape) (`d3-shape` 3.2.1, ISC) and the
   [d3-path](https://github.com/d3/d3-path) it needs (`d3-path` 3.1.1, ISC), for the

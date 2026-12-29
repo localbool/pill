@@ -364,7 +364,7 @@ function CardBody(props: { content: CardContent; thread: string | null; id: stri
               <Show when={props.inline && (m().caption || m().subcaption || m().summary)}>
                 <p class="iac-card-cap">{[m().subcaption, m().summary].filter(Boolean).join(" · ") || m().caption}</p>
               </Show>
-              <Frame page={m().page} title={m().title} card={props.id} inline={props.inline} actions drawnIn={props.drawnIn} onLoad={props.onLoad} onExpand={props.onExpand} />
+              <Frame page={m().page} title={m().title} card={props.id} inline={props.inline} actions kit={m().kit} drawnIn={props.drawnIn} onLoad={props.onLoad} onExpand={props.onExpand} />
             </>
           )}
         </Match>
@@ -408,7 +408,7 @@ function channel(): string {
  * page still running there could take the keyboard, act, play and count on. Come back to, it is loaded anew at the height
  * it had.
  */
-function Frame(props: { page: string; title: string; card: string; inline: boolean; actions: boolean; drawnIn?: string; onLoad?: () => void; onExpand?: () => void }): JSX.Element {
+function Frame(props: { page: string; title: string; card: string; inline: boolean; actions: boolean; kit?: boolean; drawnIn?: string; onLoad?: () => void; onExpand?: () => void }): JSX.Element {
   let frame: HTMLIFrameElement | undefined;
   let unhand: (() => void) | undefined;
   const [height, setHeight] = createSignal<number | null>(null, { ownedWrite: true });
@@ -419,6 +419,9 @@ function Frame(props: { page: string; title: string; card: string; inline: boole
   // Out of sight there is no frame; back, one is made. Its place keeps its height all the while (`h`).
   const made = createMemo(() => (parked() ? null : { page: page(), channel: channel() }));
   const tall = heldHeight(height, setHeight);
+  // A page dressed by Pill's card kit reads the way the app does; its frame's name is the one word it can be told
+  // before it draws (`cards2/kit/kit.ts`). Any other page is told nothing.
+  const name = () => (props.kit && getComputedStyle(document.documentElement).direction === "rtl" ? "pill-kit-rtl" : undefined);
   const hear = (e: MessageEvent) => {
     if (!frame || e.source !== frame.contentWindow) return;
     const m = readFrameMessage(e.data);
@@ -467,7 +470,7 @@ function Frame(props: { page: string; title: string; card: string; inline: boole
   return (
     <div class={{ "iac-frame": true, inline: props.inline }} style={{ height: `${h()}px` }}>
       <Show when={made()} keyed>
-        {(m) => <iframe ref={(el) => mount(el, m)} sandbox={FRAME_SANDBOX} src={frameSrc(m.channel)} title={props.title} referrerpolicy="no-referrer" loading="lazy" />}
+        {(m) => <iframe ref={(el) => mount(el, m)} name={name()} sandbox={FRAME_SANDBOX} src={frameSrc(m.channel)} title={props.title} referrerpolicy="no-referrer" loading="lazy" />}
       </Show>
       <Show when={props.inline && (height() ?? 0) > h()}>
         <button type="button" class="iac-frame-more" onClick={() => props.onExpand?.()} data-tip={t("assistant.expand")} aria-label={t("assistant.card.expandWhat", { title: props.title })}>

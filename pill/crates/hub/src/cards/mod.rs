@@ -80,7 +80,7 @@ use std::time::Duration;
 use pill_proto::ask::{AnswerValue, Ask, AskState, ChoiceOption, PartSpec};
 use pill_proto::cards::{
     Card, CardAsset, CardCreate, CardList, CardOgMode, CardPayload, CardRef, CardRevoke, CardSource, CardStatus, CardTemplate, CardUpdate, CardView, CardVisibility, PreviewKind,
-    CARD_ACCENT_MOST, CARD_ASSETS_MOST, CARD_ASSET_PATH_MOST, CARD_DATA_BYTES_MOST, CARD_EXPIRY_DAYS_DEFAULT, CARD_EXPIRY_DAYS_MOST, CARD_HTML_BYTES_MOST, CARD_LIST_DEFAULT, CARD_LIST_MOST,
+    CARD_ACCENT_MOST, CARD_ASSETS_MOST, CARD_ASSET_PATH_MOST, CARD_DATA_BYTES_MOST, CARD_EXPIRY_DAYS_DEFAULT, CARD_EXPIRY_DAYS_MOST, CARD_HTML_BYTES_MOST, CARD_KIT, CARD_LIST_DEFAULT, CARD_LIST_MOST,
     CARD_TEXT_MOST, CARD_TITLE_MOST,
 };
 use pill_proto::wire::ToolSpec;
@@ -155,7 +155,7 @@ fn inputs() -> (Value, Value, Value, Value) {
             "template": { "type": "string", "enum": CardTemplate::ALL.iter().filter(|t| **t != CardTemplate::Blocks).map(|t| t.as_str()).collect::<Vec<_>>() },
             "data": said("object", blocks::DATA_SAYS),
             "subtitle": s(), "summary": s(), "accent": said("string", "#rrggbb"),
-            "html": said("string", "Interactive page; files at `assets/<path>`; `pillCard.action(obj)` sends you JSON."),
+            "html": said("string", blocks::HTML_SAYS),
             "html_attachment": s(), "assets": assets, "caption": s(), "subcaption": s(), "action_schema": { "type": "object" },
             "actions": { "type": "array", "items": { "type": "string" }, "description": "Names a public page may send as `obj.action`; none: nothing." },
             "preview": { "type": "string", "enum": ["website", "video", "image", "accounting", "deliverable", "data"] },
@@ -167,7 +167,7 @@ fn inputs() -> (Value, Value, Value, Value) {
         "required": ["title"],
     });
     blocks::offer(&mut create);
-    let update = json!({
+    let mut update = json!({
         "type": "object",
         "properties": {
             "card": s(), "title": s(), "data": { "type": "object" }, "subtitle": s(), "summary": s(), "accent": s(),
@@ -180,12 +180,13 @@ fn inputs() -> (Value, Value, Value, Value) {
         },
         "required": ["card"],
     });
+    blocks::offer_kit(&mut update);
     let revoke = json!({ "type": "object", "properties": { "card": s() }, "required": ["card"] });
     let list = json!({ "type": "object", "properties": { "status": { "type": "string", "enum": ["active", "expired", "revoked"] }, "limit": { "type": "integer", "minimum": 1, "maximum": CARD_LIST_MOST } } });
     (create, update, revoke, list)
 }
 
-/// The tools' specs, as a hub that offers cards of blocks says them
+/// The tools' specs, as a hub that offers cards of blocks and the card kit says them
 /// ([`blocks::unsaid`] takes those out).
 pub fn specs() -> Vec<ToolSpec> {
     let (create, update, revoke, list) = inputs();
@@ -1451,6 +1452,23 @@ fn stat_ok(payload: &CardPayload) -> Result<(), String> {
     }
 }
 
+/// What an agent is told of `kit` on a hub that does not offer it.
+pub const KIT_NOT_OFFERED: &str = "this hub has no card kit: leave `kit` out";
+/// What one is told of it on a card that has no page of its own.
+const KIT_IS_A_PAGES: &str = "`kit` is for an interactive card's page (`html`, `html_attachment`) alone: leave it out";
+
+/// Whether the `kit` a call gives is one a page can have. Of what is given
+/// now alone: a card kept with one is changed as any other, wherever it was
+/// made.
+fn kit_ok(kit: Option<u8>, offered: bool) -> Result<(), String> {
+    match kit {
+        None => Ok(()),
+        Some(_) if !offered => Err(KIT_NOT_OFFERED.into()),
+        Some(CARD_KIT) => Ok(()),
+        Some(other) => Err(format!("`kit` is {CARD_KIT}, the one there is, not {other}")),
+    }
+}
+
 /// The payload `card_create` describes, and the files it names.
 fn payload_of(a: &CardCreate) -> Result<(CardPayload, Given), String> {
     let html_given = a.html.is_some() || a.html_attachment.is_some();
@@ -1463,6 +1481,9 @@ fn payload_of(a: &CardCreate) -> Result<(CardPayload, Given), String> {
     }
     if a.html.is_some() && a.html_attachment.is_some() {
         return Err("give the page as `html` or `html_attachment`, not both".into());
+    }
+    if a.kit.is_some() && !html_given {
+        return Err(KIT_IS_A_PAGES.into());
     }
     let title = a.title.trim().to_owned();
     let payload = if let Some(template) = a.template {
@@ -1487,6 +1508,7 @@ fn payload_of(a: &CardCreate) -> Result<(CardPayload, Given), String> {
             og_attachment: a.og_attachment.clone(),
             action_schema: a.action_schema.clone(),
             actions: a.actions.clone(),
+            kit: a.kit,
         }
     } else {
         let preview = a.preview.ok_or("a preview needs its kind")?;
@@ -2751,6 +2773,7 @@ async fn create(way: &WayIn, cards: &Cards, caller: &Caller, actor: &Actor, a: C
     if a.template == Some(CardTemplate::Blocks) && !offers_blocks {
         return Err(blocks::NOT_OFFERED.into());
     }
+    kit_ok(a.kit, offers_blocks)?;
     let (payload, given) = payload_of(&a)?;
     // Before anyone is asked, and before an answer given is used up.
     if a.visibility == CardVisibility::PublicLink && blocks::stays(&payload) {
@@ -2924,6 +2947,10 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
     if a.clear_password && a.password.is_some() {
         return Err("set a `password` or `clear_password`, not both".into());
     }
+    kit_ok(a.kit, way.offers_feature(blocks::FEATURE))?;
+    if a.kit.is_some() && !matches!(card.payload, CardPayload::InteractiveHtml { .. }) {
+        return Err(KIT_IS_A_PAGES.into());
+    }
     let mut given = Given::default();
     let set = |field: &mut Option<String>, to: &Option<String>| {
         if let Some(to) = to {
@@ -2953,7 +2980,7 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
                 *action_schema = Some(new.clone());
             }
         }
-        CardPayload::InteractiveHtml { title, caption, subcaption, summary, html, assets, og_attachment, action_schema, actions } => {
+        CardPayload::InteractiveHtml { title, caption, subcaption, summary, html, assets, og_attachment, action_schema, actions, kit } => {
             if a.data.is_some() || a.source.is_some() {
                 return Err("an interactive card changes by its page (`html`, `html_attachment`), `assets`, `actions`, `action_schema` and words".into());
             }
@@ -2982,6 +3009,9 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
             }
             if a.og_attachment.is_some() {
                 *og_attachment = a.og_attachment.clone();
+            }
+            if a.kit.is_some() {
+                *kit = a.kit;
             }
             given.html = a.html.clone();
             given.html_attachment = a.html_attachment.clone();

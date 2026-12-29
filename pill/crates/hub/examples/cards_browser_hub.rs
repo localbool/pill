@@ -114,6 +114,7 @@ fn interactive(title: &str) -> CardPayload {
         og_attachment: None,
         action_schema: Some(json!({ "type": "object", "required": ["choice"], "properties": { "action": { "const": "choose" }, "choice": { "type": "string" } }, "additionalProperties": false })),
         actions: vec!["choose".into()],
+        kit: None,
     }
 }
 

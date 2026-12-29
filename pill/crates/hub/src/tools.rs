@@ -7451,7 +7451,8 @@ impl Catalog {
 
     /// The tools of a hub that does not offer cards of blocks
     /// ([`crate::cards::blocks::FEATURE`]): `card_create` says nothing of
-    /// them, and is as it was before there were any. What a call's arguments
+    /// them, nor it or `card_update` of the card kit, and both are as they
+    /// were before there were any. What a call's arguments
     /// are read against is as it was.
     pub fn without_card_blocks(mut self) -> Catalog {
         self.list.iter_mut().for_each(crate::cards::blocks::unsaid);
@@ -10387,8 +10388,8 @@ pub(crate) mod tests {
         assert_eq!(differ, ["sidebar_page_update_meta", "sidebar_page_upsert"]);
     }
 
-    /// Where cards of blocks are not offered, `card_create` says nothing of
-    /// them and every other tool is as it was, as is what a call's arguments
+    /// Where cards of blocks and the card kit are not offered, `card_create`
+    /// and `card_update` say nothing of them and every other tool is as it was, as is what a call's arguments
     /// are read against; where they are, a thread that looks the tool up is
     /// told it whole, its worked examples too.
     #[test]
@@ -10398,10 +10399,10 @@ pub(crate) mod tests {
         assert_ne!(on.digest, off.digest);
         assert_eq!(on.list.len(), off.list.len());
         let differ: Vec<&str> = on.list.iter().zip(&off.list).filter(|(with, without)| with != without).map(|(with, _)| with.name.as_str()).collect();
-        assert_eq!(differ, [crate::cards::CREATE]);
+        assert_eq!(differ, [crate::cards::CREATE, crate::cards::UPDATE], "`kit` is said in both");
         let said = |catalog: &Catalog| catalog.list.iter().find(|tool| tool.name == crate::cards::CREATE).cloned().unwrap();
         let without = serde_json::to_string(&said(&off)).unwrap();
-        for word in ["blocks", "metrics", "examples", "goal"] {
+        for word in ["blocks", "metrics", "examples", "goal", "kit", "pill-figure"] {
             assert!(!without.contains(word), "{word}: {without}");
         }
         // By name, as the cards rule has it named (`prompt::CARDS_RULE`).

@@ -463,7 +463,10 @@ fn rewrite_patterns() -> &'static Rewrite {
 /// top), every `assets/...` link made absolute under `base` (with the
 /// capability of a guarded page), and, for an interactive card, the
 /// `window.pillCard` helper, which posts with `key` (and has no `action` on
-/// a card that declares none).
+/// a card that declares none), and, where it was made with `kit: 1`, Pill's
+/// card kit ([`super::app::KIT`]) after that. The policy a page is held to
+/// here is the relay's own header, there before any of it (`PAGE_POLICY` is
+/// for the app's frame: it would stop the helper's own post).
 pub fn rewrite_html(html: &str, card: &Card, tags: &str, base: &str, cap: Option<&str>, key: Option<&str>) -> String {
     let p = rewrite_patterns();
     let generic = card.locked() || card.og_mode == CardOgMode::Minimal;
@@ -491,6 +494,12 @@ pub fn rewrite_html(html: &str, card: &Card, tags: &str, base: &str, cap: Option
     put.push_str(tags);
     if let CardPayload::InteractiveHtml { actions, .. } = &card.payload {
         put.push_str(&helper_script(base, cap, key, !actions.is_empty()));
+        if card.payload.has_kit() {
+            // At its link it is a page of its own, on a phone at the phone's
+            // width; one it gives itself comes later, and wins.
+            put.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
+            put.push_str(super::app::KIT);
+        }
     }
     if let Some(m) = p.head.find(&page) {
         page.insert_str(m.end(), &format!("\n{put}"));
