@@ -3692,6 +3692,149 @@ async fn a_broken_plugin_is_none_to_a_thread_that_may_not_see_its_machine() {
     assert!(said.error.is_none() && said.content.contains("\"ask\""), "{said:?}");
 }
 
+/// A plugin whose program is another's is refused to the thread that asks for
+/// it to be added, on the owner's direct word or his yes, without a word of
+/// which plugin has it: one in test is never named to a thread. The owner's
+/// own add names it, and so does the thread's once it is approved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_add_a_thread_asked_for_never_names_the_plugin_its_program_is_taken_by() {
+    const SECOND: &str = "com.example.seconddesk";
+    const TAKEN: &str = "example is a program another of the owner's plugins looks for";
+    let mut w = World::open("integrations-own-plugins-clash", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_CUSTOM_PLUGINS_FEATURE], Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    let mut second = own_plugin(SECOND);
+    second["name"] = json!("Seconddesk");
+    let add = json!({ "file": PLUGIN_FILE, "node": studio });
+    let cmd = |w: &World, name: &'static str, args: Value| {
+        let mut client = w.hub.client();
+        tokio::task::spawn_blocking(move || client.cmd(name, args))
+    };
+    let ids = |w: &World| -> Vec<String> {
+        let listed = w.hub.client().get("read", json!({ "name": "integration.catalog", "args": {} }))["plugins"].clone();
+        listed.as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect()
+    };
+    let unnamed = |why: &str| {
+        assert!(why.contains(TAKEN), "{why}");
+        assert!(!why.contains("Weatherdesk") && !why.contains(WEATHERDESK), "the plugin in test is named: {why}");
+    };
+    let added = cmd(&w, "integration.plugin_add", add.clone());
+    w.studio_answers(read_as(&own_plugin(WEATHERDESK))).await;
+    added.await.unwrap().unwrap();
+
+    // On his direct word: read as it is asked for, and again as it runs.
+    let call = w.call("integration_plugin_add", add.clone()).await;
+    w.studio_answers(read_as(&second)).await;
+    w.studio_answers(read_as(&second)).await;
+    unnamed(&w.result(&call).await.error.expect("its program is taken"));
+    assert_eq!(w.client.get("rows", json!({ "kind": "ask" })), json!([]), "run on his word, never asked");
+    assert_eq!(ids(&w), [WEATHERDESK]);
+
+    // On his yes.
+    w.client.done("workspace.set_asks_first", json!({ "asks_first": "everything" }));
+    let call = w.call("integration_plugin_add", add.clone()).await;
+    w.studio_answers(read_as(&second)).await;
+    let said = w.result(&call).await;
+    assert_eq!(said.error, None, "{}", said.content);
+    let answer: Value = serde_json::from_str(&said.content).unwrap();
+    let ask = &answer["output"]["ask"];
+    assert!(ask["id"].is_string() && !answer.to_string().contains("Weatherdesk") && !answer.to_string().contains(WEATHERDESK), "{answer}");
+    let answered = cmd(&w, "ask.answer", json!({ "ask": ask["id"], "part": ask["parts"][0]["id"], "value": { "kind": "yes" } }));
+    w.studio_answers(read_as(&second)).await;
+    unnamed(&refusal(answered.await.unwrap().unwrap_err()));
+    assert_eq!(ids(&w), [WEATHERDESK]);
+
+    // The owner's own add says which.
+    let added = cmd(&w, "integration.plugin_add", add.clone());
+    w.studio_answers(read_as(&second)).await;
+    let why = refusal(added.await.unwrap().unwrap_err());
+    assert!(why.contains("example is a program Weatherdesk looks for"), "{why}");
+
+    // Approved, it is one agents see: said by name as the thread asks.
+    w.client.done("integration.plugin_approve", json!({ "plugin": WEATHERDESK }));
+    let call = w.call("integration_plugin_add", add).await;
+    w.studio_answers(read_as(&second)).await;
+    let why = w.result(&call).await.error.expect("its program is taken");
+    assert!(why.contains("example is a program Weatherdesk looks for"), "{why}");
+}
+
+/// A built-in that has the id of a plugin the owner kept from before it: that
+/// plugin no longer passes its checks. A thread that connects the built-in is
+/// told of the plugin only where it may see its machine; elsewhere it is
+/// answered word for word as where none is kept. The owner is always told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_built_in_with_a_broken_plugins_id_tells_a_thread_nothing_of_a_machine_it_may_not_see() {
+    const BROKEN: &str = "no longer passes its checks";
+    // On the studio, and on a machine that no longer reads as one.
+    let (on_studio, unplaced) = ("aws", "docker");
+    let broken = |hub: &mut HubProcess, _: &Path, studio: &str| {
+        hub.stop();
+        let one = |id: &str, node: &str| json!({ "id": id, "node": node, "file": PLUGIN_FILE, "state": "test", "from": "file", "manifest_sha256": "sha256:00", "manifest_json": own_plugin(id).to_string(), "added_at": 1 });
+        let folder = hub.data.join("integrations");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("custom_plugins.json"), json!({ "version": 1, "plugins": [one(on_studio, studio), one(unplaced, "not a machine")] }).to_string()).unwrap();
+        hub.start_again();
+    };
+    let mut w = World::open_with("integrations-own-plugins-shadowed", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_CUSTOM_PLUGINS_FEATURE], Runs::Laptop, broken).await;
+    let studio = w.studio_id.clone();
+    let listed = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }))["plugins"].clone();
+    assert!(listed.as_array().is_some_and(|rows| rows.len() == 2 && rows.iter().all(|row| row["state"] == "error")), "both are broken: {listed}");
+    let connect = |id: &str| json!({ "integration_id": id });
+    let connected = |w: &mut World| -> Vec<String> {
+        let rows = w.client.get("rows", json!({ "kind": "integration_connection" }));
+        rows.as_array().unwrap().iter().map(|row| row["row"]["integration_id"].as_str().unwrap().to_owned()).collect()
+    };
+
+    // Its machine seen: said to be broken, so it can be put right.
+    let why = w.refused("integration_connect", connect(on_studio)).await;
+    assert!(why.contains(BROKEN), "{why}");
+    assert_eq!(connected(&mut w), Vec::<String>::new());
+    // Its machine not known: the built-in is connected on the owner's direct
+    // word, as one no plugin was ever kept under is.
+    let mut answers = Vec::new();
+    for id in [unplaced, "github"] {
+        let call = w.call("integration_connect", connect(id)).await;
+        let said = w.result(&call).await;
+        assert_eq!(said.error, None, "{id}: {}", said.content);
+        assert!(!said.content.contains(BROKEN), "{id}: {}", said.content);
+        let answer: Value = serde_json::from_str(&said.content).unwrap();
+        assert!(answer["output"].get("ask").is_none(), "{id}: run on his word: {answer}");
+        answers.push(answer["output"]["kind"].clone());
+        assert!(connected(&mut w).iter().any(|one| one == id), "{id}");
+    }
+    assert_eq!(answers[0], answers[1], "told apart from one with no plugin kept");
+
+    // Its machine kept for sealed work: asked of the owner as any is.
+    let places = w.client.get("rows", json!({ "kind": "place" }));
+    let place = places.as_array().unwrap().iter().find(|row| row["row"]["node"] == studio.as_str()).unwrap_or_else(|| panic!("the studio's place: {places}"))["row"]["id"].clone();
+    let sealed = w.client.created("compartment.create", json!({ "name": "Client A", "sealed": true }));
+    let target = json!({ "kind": "place", "place": place });
+    w.client.done("reach.set", json!({ "target": target, "reach": { "projects": { "kind": "compartments", "compartments": [sealed] }, "threads": { "kind": "none" } } }));
+    w.client.done("workspace.set_asks_first", json!({ "asks_first": "everything" }));
+    let mut asked = Vec::new();
+    for kept in [true, false] {
+        let call = w.call("integration_connect", connect(on_studio)).await;
+        let said = w.result(&call).await;
+        assert_eq!(said.error, None, "{}", said.content);
+        let answer: Value = serde_json::from_str(&said.content).unwrap();
+        let id = answer["output"]["ask"]["id"].as_str().unwrap_or_else(|| panic!("asked of the owner: {answer}")).to_owned();
+        let ask = w.client.ask_row(&id);
+        asked.push((id.clone(), ask["title"].clone(), ask["parts"].clone()));
+        let part = ask["parts"][0]["id"].clone();
+        if kept {
+            // His yes is refused in words that say what to put right; then
+            // the plugin is gone, and the thread asks once more.
+            let why = refusal(w.client.cmd("ask.answer", json!({ "ask": id, "part": part, "value": { "kind": "yes" } })).unwrap_err());
+            assert!(why.contains(BROKEN), "{why}");
+            w.client.done("integration.plugin_remove", json!({ "plugin": on_studio }));
+        } else {
+            w.client.done("ask.answer", json!({ "ask": id, "part": part, "value": { "kind": "yes" } }));
+        }
+        assert_eq!(connected(&mut w).iter().any(|one| one == on_studio), !kept);
+    }
+    assert_ne!(asked[0].0, asked[1].0, "asked twice");
+    assert_eq!((&asked[0].1, &asked[0].2), (&asked[1].1, &asked[1].2), "told apart from one with no plugin kept");
+}
+
 /// A plugin still in test is the owner's alone: a setup tool or ask of a
 /// thread's that names it by its id as an integration is answered word for
 /// word as for an id nothing has, and asks nothing of any machine. Approved,

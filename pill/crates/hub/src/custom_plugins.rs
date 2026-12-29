@@ -630,6 +630,32 @@ impl std::ops::Deref for Known {
     }
 }
 
+/// Who is told that a plugin's program is another kept plugin's
+/// ([`CustomPlugins::program_taken`]), and so what of that other one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClashTold {
+    /// The owner, on his own screen: any of them, by name.
+    Owner,
+    /// A thread, as it checks a file or asks for it to be added: an approved
+    /// one alone, by name. One in test is never said to be there.
+    Thread,
+    /// Whoever reads what became of an add a thread asked for, run as the
+    /// owner on his yes or his direct word: any of them, for the add is
+    /// refused, but none by name.
+    ThreadsAdd,
+}
+
+impl ClashTold {
+    /// Of an add run as the owner: a thread's (`by_thread`), or his own.
+    pub fn of_add(by_thread: bool) -> ClashTold {
+        if by_thread {
+            ClashTold::ThreadsAdd
+        } else {
+            ClashTold::Owner
+        }
+    }
+}
+
 /// What the hub keeps of the owner's plugins, and the catalogs read from
 /// them.
 pub struct CustomPlugins {
@@ -665,6 +691,19 @@ struct Kept {
     /// as it was written, written back unchanged, used by nothing but the
     /// owner's list (to remove it).
     broken: Vec<Broken>,
+}
+
+impl Kept {
+    /// [`CustomPlugins::program_taken`].
+    fn program_taken(&self, manifest: &IntegrationManifest, told: ClashTold) -> Option<String> {
+        use crate::integrations::{bin_collision, bin_collision_unnamed};
+        let approved = |id: &str| self.stored.get(id).is_some_and(|plugin| plugin.state == CustomPluginState::Ok);
+        match told {
+            ClashTold::Owner => bin_collision(manifest, self.entries.values()),
+            ClashTold::Thread => bin_collision(manifest, self.entries.iter().filter(|(id, _)| approved(id)).map(|(_, entry)| entry)),
+            ClashTold::ThreadsAdd => bin_collision_unnamed(manifest, self.entries.values()),
+        }
+    }
 }
 
 /// One kept plugin that does not read or no longer passes its checks.
@@ -857,19 +896,23 @@ impl CustomPlugins {
     /// Why `manifest`'s install may not link its program into Pill's
     /// installs beside the owner's kept plugins (one of them links or looks
     /// for that name there), if it may not; never itself
-    /// ([`crate::integrations::bin_collision`]). Said to a thread
-    /// (`to_agents`) of the approved ones alone, as [`Self::for_agents`]
-    /// has it: one in test is never named to it, and the owner's add of the
-    /// file still refuses it.
-    pub fn program_taken(&self, manifest: &IntegrationManifest, to_agents: bool) -> Option<String> {
-        let inner = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let said = |id: &str| !to_agents || inner.kept.stored.get(id).is_some_and(|plugin| plugin.state == CustomPluginState::Ok);
-        crate::integrations::bin_collision(manifest, inner.kept.entries.iter().filter(|(id, _)| said(id)).map(|(_, entry)| entry))
+    /// ([`crate::integrations::bin_collision`]). Said as `told` may know
+    /// it: to a thread of the approved ones alone, as [`Self::for_agents`]
+    /// has it, and the add it asks for still refuses one in test, unnamed.
+    pub fn program_taken(&self, manifest: &IntegrationManifest, told: ClashTold) -> Option<String> {
+        self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner).kept.program_taken(manifest, told)
+    }
+
+    /// Keeps a new plugin of the owner's own adding
+    /// ([`Self::add_telling`]).
+    pub fn add(&self, plugin: StoredCustomPlugin) -> Result<(), String> {
+        self.add_telling(plugin, ClashTold::Owner)
     }
 
     /// Keeps a new plugin, checked again first; refused when one of that
-    /// id is kept already.
-    pub fn add(&self, plugin: StoredCustomPlugin) -> Result<(), String> {
+    /// id is kept already, or when its program is another's, said as `told`
+    /// may know it.
+    pub fn add_telling(&self, plugin: StoredCustomPlugin, told: ClashTold) -> Result<(), String> {
         let id = {
             let _turn = self.changing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let entry = plugin.new_entry(catalog())?;
@@ -883,7 +926,7 @@ impl CustomPlugins {
             }
             // Nor another of the owner's plugins' program (N1, #33296): the
             // second install would re-point the first's runs at its file.
-            if let Some(why) = crate::integrations::bin_collision(&entry.manifest, kept.entries.values()) {
+            if let Some(why) = kept.program_taken(&entry.manifest, told) {
                 return Err(why);
             }
             kept.entries.insert(id.clone(), entry);
@@ -2470,16 +2513,26 @@ mod tests {
         // M2 (#41958): said before it is added, and told from a hub that
         // failed to keep it by its end.
         let shadow = custom_entry(&second.to_string(), catalog()).unwrap();
-        assert!(plugins.program_taken(&shadow.manifest, false).is_some_and(|why| why.contains("Weatherdesk")));
+        assert!(plugins.program_taken(&shadow.manifest, ClashTold::Owner).is_some_and(|why| why.contains("Weatherdesk")));
         // To a thread, one in test is not there; approved, it is.
-        assert_eq!(plugins.program_taken(&shadow.manifest, true), None, "one in test is never named to a thread");
+        assert_eq!(plugins.program_taken(&shadow.manifest, ClashTold::Thread), None, "one in test is never named to a thread");
         plugins.update("com.example.ghost", |plugin| plugin.state = CustomPluginState::Ok).unwrap().expect("kept");
-        assert!(plugins.program_taken(&shadow.manifest, true).is_some_and(|why| why.contains("Weatherdesk")));
+        assert!(plugins.program_taken(&shadow.manifest, ClashTold::Thread).is_some_and(|why| why.contains("Weatherdesk")));
         plugins.update("com.example.ghost", |plugin| plugin.state = CustomPluginState::Test).unwrap().expect("kept");
         let ghost = plugins.kept_as("com.example.ghost").unwrap().unwrap().entry(catalog()).unwrap();
-        assert!(plugins.program_taken(&ghost.manifest, false).is_none(), "never itself");
+        assert!(plugins.program_taken(&ghost.manifest, ClashTold::Owner).is_none(), "never itself");
         let why = plugins.add(stored("com.example.shadow", &second.to_string())).unwrap_err();
         assert!(why.contains("Weatherdesk") && why.ends_with(crate::integrations::BIN_COLLISION_FIX), "{why}");
+        // Added for a thread: refused all the same, in test or approved,
+        // before it is added and as it is, with neither its name nor its id.
+        for state in [CustomPluginState::Test, CustomPluginState::Ok] {
+            plugins.update("com.example.ghost", |plugin| plugin.state = state).unwrap().expect("kept");
+            let checked = plugins.program_taken(&shadow.manifest, ClashTold::ThreadsAdd).expect("refused");
+            let added = plugins.add_telling(stored("com.example.shadow", &second.to_string()), ClashTold::ThreadsAdd).unwrap_err();
+            assert_eq!(checked, added);
+            assert!(added.starts_with("GHOST is a program another of the owner's plugins") && added.ends_with(crate::integrations::BIN_COLLISION_FIX), "{added}");
+            assert!(!added.contains("Weatherdesk") && !added.contains("com.example"), "{added}");
+        }
         assert!(plugins.get("com.example.shadow").is_none());
         second["binary_name"] = json!("shadow");
         plugins.add(stored("com.example.shadow", &second.to_string())).unwrap();

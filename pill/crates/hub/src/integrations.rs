@@ -6641,13 +6641,23 @@ pub async fn check_member_command(way: &WayIn, actor: &Actor, command: &mut Comm
             }
             // One of the owner's plugins is connected once it is approved
             // (`integration.plugin_approve`), never while it is in test, and
-            // never once it no longer passes its checks.
+            // never once it no longer passes its checks. A thread that names
+            // a built-in of the same id is told of that one only where it may
+            // see its machine; elsewhere it connects the built-in, as where
+            // no such plugin is kept, since any refusal would tell of it.
             match way.custom_plugins.kept_as(&connect.integration_id) {
                 Some(Ok(plugin)) if plugin.state == crate::custom_plugins::CustomPluginState::Test => {
                     return Err(Rejected::invalid(format!("{} is in test: approve it first", plugin.id)));
                 }
                 Some(Err(why)) => {
-                    return Err(Rejected::invalid(format!("{} no longer passes its checks ({why}): remove it, then add it again", connect.integration_id.trim().to_lowercase())));
+                    let id = connect.integration_id.trim().to_lowercase();
+                    let told = match actor.thread() {
+                        Some(thread) => broken_seen(way, thread, &id).await?,
+                        None => true,
+                    };
+                    if told {
+                        return Err(Rejected::invalid(format!("{id} no longer passes its checks ({why}): remove it, then add it again")));
+                    }
                 }
                 _ => {}
             }
@@ -7820,6 +7830,20 @@ fn bin_names(manifest: &IntegrationManifest) -> BTreeSet<String> {
 /// owner's other plugins; one of the same id is the plugin itself. None:
 /// it links nothing, or nothing another runs.
 pub fn bin_collision<'a>(manifest: &IntegrationManifest, others: impl IntoIterator<Item = &'a Entry>) -> Option<String> {
+    let (program, other) = bin_taken_by(manifest, others)?;
+    Some(format!("{program} is a program {} looks for in Pill's installs: {BIN_COLLISION_FIX}", other.name()))
+}
+
+/// [`bin_collision`] among the owner's own plugins, where what is said may
+/// reach a thread: that another of them has the name, never which.
+pub fn bin_collision_unnamed<'a>(manifest: &IntegrationManifest, others: impl IntoIterator<Item = &'a Entry>) -> Option<String> {
+    let (program, _) = bin_taken_by(manifest, others)?;
+    Some(format!("{program} is a program another of the owner's plugins looks for in Pill's installs: {BIN_COLLISION_FIX}"))
+}
+
+/// The program `manifest`'s install links that one of `others` runs, and
+/// that one ([`bin_collision`]).
+fn bin_taken_by<'a>(manifest: &IntegrationManifest, others: impl IntoIterator<Item = &'a Entry>) -> Option<(String, &'a Entry)> {
     if !links_into_bin(manifest) {
         return None;
     }
@@ -7830,7 +7854,7 @@ pub fn bin_collision<'a>(manifest: &IntegrationManifest, others: impl IntoIterat
         .into_iter()
         .filter(|other| other.manifest.id.trim().to_ascii_lowercase() != own && other.id.trim().to_ascii_lowercase() != own)
         .find(|other| bin_names(&other.manifest).contains(&mine))
-        .map(|other| format!("{program} is a program {} looks for in Pill's installs: {BIN_COLLISION_FIX}", other.name()))
+        .map(|other| (program, other))
 }
 
 /// Where `entry`'s pinned install goes on a machine, as
@@ -8162,8 +8186,10 @@ fn orphaned(way: &WayIn, connection: &IntegrationConnectionRow) -> bool {
 /// as `files_read_from_node` is ([`crate::files::Files::file_held`]); none
 /// for the owner's own. `shown`: where the file led as a thread asked for it
 /// to be added, read again on the owner's yes or his direct word, whose
-/// answer that thread may be given: led elsewhere now, nothing is said of it.
+/// answer that thread may be given: led elsewhere now, nothing is said of it,
+/// nor which other plugin has its program's name.
 async fn plugin_read(way: &WayIn, args: &Value, of: Option<&str>, by: Option<&ThreadId>, shown: Option<&str>) -> Result<PluginRead, pill_proto::Rejected> {
+    use crate::custom_plugins::ClashTold;
     use pill_proto::integrations_exec::plugin_path_check;
     use pill_proto::Rejected;
     let file = opt_text(args, "file")?.ok_or_else(|| Rejected::invalid("name the plugin's `file`"))?;
@@ -8220,8 +8246,12 @@ async fn plugin_read(way: &WayIn, args: &Value, of: Option<&str>, by: Option<&Th
     }
     // Nor another kept plugin's program in Pill's installs (N1): said at
     // the check already, never first when it is added (M2 #41958); to a
-    // thread, of an approved one alone.
-    if let Some(why) = way.custom_plugins.program_taken(&entry.manifest, by.is_some()) {
+    // thread, of an approved one alone, and as its add runs, of none by name.
+    let told = match by {
+        Some(_) => ClashTold::Thread,
+        None => ClashTold::of_add(shown.is_some()),
+    };
+    if let Some(why) = way.custom_plugins.program_taken(&entry.manifest, told) {
         return Err(Rejected::invalid(why));
     }
     // Its icon, only when its manifest names one, held to the hub's own
@@ -8326,7 +8356,7 @@ async fn plugin_checked(way: &WayIn, args: &Value, by: Option<&ThreadId>) -> Res
 }
 
 async fn plugin_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Result<pill_proto::Applied, pill_proto::Rejected> {
-    use crate::custom_plugins::{pin_matches, sha256_of, CustomPluginState, StoredCustomPlugin};
+    use crate::custom_plugins::{pin_matches, sha256_of, ClashTold, CustomPluginState, StoredCustomPlugin};
     use pill_proto::{Applied, Output, Rejected};
     owner_only(way, actor, name).await?;
     let output = match name {
@@ -8366,7 +8396,7 @@ async fn plugin_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Re
             // A refusal of the plugin's own (its program another kept plugin's,
             // M2 #41958) is the owner's to fix, never the hub failing.
             way.custom_plugins
-                .add(plugin)
+                .add_telling(plugin, ClashTold::of_add(shown.is_some()))
                 .map_err(|why| if why.contains("already added") { Rejected::conflict(why) } else if why.ends_with(BIN_COLLISION_FIX) { Rejected::invalid(why) } else { Rejected::Failed { error: why } })?;
             Output::IntegrationPluginAdded { id: read.entry.id, state: CustomPluginState::Test.as_str().to_owned() }
         }
