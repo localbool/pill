@@ -436,6 +436,14 @@ async function walk(app, tag, w) {
     // Its face, never its Dismiss: a phone's row has that one first.
     await app.run(`(${row}?.querySelector('button[data-notice]')?.click(), true)`);
     await shot(app, "6-notice-open", `[...document.querySelectorAll('.akn-actions a.btn.pri, .mbi-sheet a.u-btn.pri')].some((a) => a.getClientRects().length && a.textContent.includes('Open in Link'))`, tag);
+    // A hub that offers the reply line (`asks_notices_ux_v2`): while one is written, Send is the one filled button.
+    const line = `document.querySelector('.akn-bar .nc-line textarea, .mbi-sheet .nc-line textarea')`;
+    if (await app.run(`!!${line}`)) {
+      await app.run(`(${line}.focus(), true)`);
+      await app.send("Input.insertText", { text: "Ask the caterer for a refund." });
+      await shot(app, "6-notice-reply", `!!document.querySelector('.nc-line .nc-go') && !document.querySelector('.akn-actions .pri, .mbi-sheet .u-sheet-f > .pri')`, tag);
+      await app.run(`(() => { const f = ${line}; f.value = ''; f.dispatchEvent(new InputEvent('input', { bubbles: true })); f.blur(); return true; })()`);
+    }
     await closeSheets(app);
   } else missed.push(`6-inbox-notice-${tag}: no notice was posted`);
   if (w.thread) {

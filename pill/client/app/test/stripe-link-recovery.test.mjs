@@ -200,3 +200,73 @@ test("a denied spend's open page says what Link did as the hub hears it, and the
     await app.close();
   }
 });
+
+// A hub that offers the notice's reply line (`asks_notices_ux_v2`): the same notice, on its page and in its sheet.
+for (const d of [
+  { name: "a desktop's page", width: 1440, height: 900 },
+  { name: "a phone's sheet", width: 390, height: 844, phone: true },
+]) {
+  test(`the notice of one not cancelled, with a reply line, on ${d.name}: Link is its one filled button till a reply is written`, { timeout: 180_000 }, async (t) => {
+    const had = process.env.PILL_DEMO_HUB_ENV;
+    process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "asks_notices_ux_v2" });
+    const app = await openApp({ width: d.width, height: d.height, plugins: true, signal: t.signal }).finally(() => {
+      if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+      else process.env.PILL_DEMO_HUB_ENV = had;
+    });
+    try {
+      const hub = app.hub;
+      if (d.phone) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      const project = app.world.projects[0];
+      const seat = (name, args) => execFileSync(HUB, ["cmd", name, J(args), "--as-hub", "--data", hub], { stdio: ["ignore", "pipe", "pipe"], timeout: 20_000 });
+      cmd(hub, "thread.create", { project, title: "Order the lunch" });
+      const thread = rows(hub, "thread").find((t) => t.title === "Order the lunch").id;
+      const request = "lsrq_9ReplyExample";
+      const url = `https://app.link.com/spend-requests/${request}`;
+      const title = "Pay 140.00 USD to Corner Catering";
+      seat("ask.raise", { thread, title, context: "This thread asked to pay with Stripe Link.", parts: [{ id: "spend", kind: "spend", vendor: "Corner Catering", item: "Lunch for ten", amount: 14000, currency: "usd", how_often: "once", integration_id: "stripe-link", approval_url: url, spend_request_id: request, approval_status: "pending_approval" }], blocking: false });
+      const ask = rows(hub, "ask").find((a) => a.title === title).id;
+      cmd(hub, "ask.answer", { ask, part: "spend", value: { kind: "no" }, through: "the app" });
+      seat("hub.ask_spend_status", { ask, spend_request_id: request, approval_status: "requires_action", next_action: { kind: "not_cancelled", display_message: "Check the payment in Link." } });
+      const notice = rows(hub, "notice").find((n) => n.key === `spend-not-cancelled:${ask}`).id;
+
+      await app.run(`__pill.go({ project: null, screen: { kind: "needs" } })`);
+      if (d.phone) {
+        const tab = `[...document.querySelectorAll('.main.akn [role="tab"]')].find((b) => b.textContent.includes('Notices'))`;
+        await app.until(`!!${tab}`, 30_000);
+        await app.run(`(${tab}.click(), true)`);
+      }
+      const row = `document.querySelector('.main.akn [data-notice-id="${notice}"] button[data-notice]')`;
+      await app.until(`!!${row}`, 30_000);
+      await app.run(`(${row}.click(), true)`);
+      const foot = d.phone ? `document.querySelector('.u-sheet.mbi-sheet .u-sheet-f')` : `document.querySelector('.akn-focus[data-notice="${notice}"] .akn-bar')`;
+      const line = `${foot}?.querySelector('.nc-line textarea')`;
+      await app.until(`!!${line} && !!${foot}.querySelector('a[href="${url}"]') && ${foot}.closest('.u-sheet, .akn-focus').getAnimations({ subtree: true }).every((a) => a.playState !== 'running')`, 20_000);
+      // As they are read, start to end: every one whole, on one row, inside the foot, none over another.
+      const buttons = () => app.run(`(() => {
+        const f = ${foot}, box = f.getBoundingClientRect();
+        const all = [...f.querySelectorAll('.u-btn, .akn-actions > .btn')].filter((b) => b.getClientRects().length).map((b) => ({ b, r: b.getBoundingClientRect() })).sort((x, y) => x.r.left - y.r.left);
+        return {
+          words: all.map(({ b }) => b.textContent.trim() + (b.classList.contains('pri') ? '*' : '')),
+          whole: all.every(({ b, r }, i) => b.scrollWidth <= b.clientWidth + 1 && r.left >= box.left && r.right <= box.right + 0.5 && Math.abs(r.top - all[0].r.top) < 1 && (!i || r.left >= all[i - 1].r.right)),
+          plain: getComputedStyle(f.querySelector('a')).textDecorationLine,
+        };
+      })()`);
+      const words = (link) => [...(d.phone ? ["Open thread"] : []), "Dismiss", link];
+      assert.deepEqual(await buttons(), { words: words("Open in Link*"), whole: true, plain: "none" });
+      assert.equal(await app.run(`document.querySelectorAll('.akn-focus .rbk-link, .mbi-sheet .rbk-link').length`), 0, "its link is said once");
+
+      // A reply written: Send is the one filled, and both step back; emptied, Link leads again.
+      await app.run(`(${line}.focus(), true)`);
+      await app.send("Input.insertText", { text: "Ask for a refund." });
+      await app.until(`!!${foot}.querySelector('.nc-go')`, 5_000);
+      assert.deepEqual(await buttons(), { words: words("Open in Link"), whole: true, plain: "none" });
+      await app.run(`(${line}.select(), true)`);
+      await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8, nativeVirtualKeyCode: 8 });
+      await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8, nativeVirtualKeyCode: 8 });
+      await app.until(`!${foot}.querySelector('.nc-go')`, 5_000);
+      assert.deepEqual((await buttons()).words, words("Open in Link*"));
+    } finally {
+      await app.close();
+    }
+  });
+}

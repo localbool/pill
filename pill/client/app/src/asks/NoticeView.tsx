@@ -677,7 +677,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
       <div class="akn-actions" role="group" aria-label={t("asks.notice")}>
         <Show when={primary()}>
           {(l) => (
-            <a class="btn pri" href={safeWeb(l().url)!} target="_blank" rel="noopener noreferrer">
+            <a class={line && comment.draft().trim() ? "btn" : "btn pri"} href={safeWeb(l().url)!} target="_blank" rel="noopener noreferrer">
               <Ic i="i-open" class="ic s" />
               {linkName(l())}
             </a>

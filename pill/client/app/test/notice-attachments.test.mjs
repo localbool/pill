@@ -42,12 +42,12 @@ describe("the one link a notice is for", () => {
   test("the sheet and Notice Focus draw it once, as the one filled button; any other notice keeps its card and a filled Dismiss", () => {
     assert.match(sheet, /const links = createMemo\(\(\) => \(primary\(\) \? \[\] : noticeLinks\(n\(\)\)\)\);/);
     assert.match(view, /const links = createMemo\(\(\) => \(primary\(\) \? \[\] : noticeLinks\(notice\(\)\)\)\);/);
-    assert.match(sheet, /<Btn kind=\{primary\(\) \? undefined : "pri"\} onClick=\{\(\) => n\(\) && dismiss\(\)/);
-    assert.match(view, /class=\{sendsBack\(\) \|\| primary\(\) \? "btn" : "btn pri"\} onClick=\{dismiss\}/);
+    assert.match(sheet, /<Btn kind=\{primary\(\) \|\| \(replies\(\) && comment\.draft\(\)\.trim\(\)\) \? undefined : "pri"\} onClick=\{\(\) => n\(\) && dismiss\(\)/);
+    assert.match(view, /class=\{sendsBack\(\) \|\| primary\(\) \|\| \(line && !!comment\.draft\(\)\.trim\(\)\) \? "btn" : "btn pri"\} onClick=\{dismiss\}/);
     // After Dismiss in the sheet's foot (a phone draws it from its end), before it on the page.
     const at = (src, a, b) => assert.ok(src.indexOf(a) > 0 && src.indexOf(a) < src.indexOf(b), `${a} before ${b}`);
-    at(sheet, 'kind={primary() ? undefined : "pri"}', '<a class="u-btn pri" href={safeWeb(l().url)!} target="_blank" rel="noopener noreferrer">');
-    at(view, '<a class="btn pri" href={safeWeb(l().url)!} target="_blank" rel="noopener noreferrer">', "onClick={dismiss}");
+    at(sheet, 'kind={primary() || (replies() && comment.draft().trim()) ? undefined : "pri"}', '<a class={replies() && comment.draft().trim() ? "u-btn" : "u-btn pri"} href={safeWeb(l().url)!} target="_blank" rel="noopener noreferrer">');
+    at(view, '<a class={line && comment.draft().trim() ? "btn" : "btn pri"} href={safeWeb(l().url)!} target="_blank" rel="noopener noreferrer">', "onClick={dismiss}");
   });
 });
 
@@ -192,7 +192,7 @@ describe("every surface reads every file and the links (source)", () => {
 
   test("the one link in a notice's foot is a button, never underlined, on its page and in its sheet", () => {
     assert.match(read("asks/ask-view.css"), /\.akn-actions>a\.btn\{[^}]*text-decoration:none[^}]*\}/);
-    assert.match(read("asks/notice-sheet.css"), /\.u-sheet\.mbi-sheet a\.u-btn\.pri \{\s*text-decoration: none;\s*\}/);
+    assert.match(read("asks/notice-sheet.css"), /\.u-sheet\.mbi-sheet a\.u-btn \{\s*text-decoration: none;\s*\}/);
   });
 
   test("the desktop's, the tablet's and the phone's rows say files and links in one line; links alone open the sheet", () => {

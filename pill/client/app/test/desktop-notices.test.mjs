@@ -108,7 +108,7 @@ test("one notice sheet for every Inbox: wide on the desktop and the tablet, its 
   // The main button, except beside the one link a notice of Pill's is for (`noticePrimaryLink`), which then is, and while
   // a reply is written in the foot's own line: Send is the one filled then.
   assert.match(sheet, /const primary = createMemo\(\(\) => noticePrimaryLink\(n\(\)\)\);/);
-  assert.match(sheet, /<a class="u-btn pri" href=\{safeWeb\(l\(\)\.url\)!\} target="_blank" rel="noopener noreferrer">/);
+  assert.match(sheet, /<a class=\{replies\(\) && comment\.draft\(\)\.trim\(\) \? "u-btn" : "u-btn pri"\} href=\{safeWeb\(l\(\)\.url\)!\} target="_blank" rel="noopener noreferrer">/);
   assert.match(sheet, /<Btn kind=\{primary\(\) \|\| \(replies\(\) && comment\.draft\(\)\.trim\(\)\) \? undefined : "pri"\} onClick=\{\(\) => n\(\) && dismiss\(\)\(str\(n\(\)!\.id\)\)\}>\s*Dismiss\s*</);
   assert.match(sheet, /import "\.\/notice-sheet\.css";/, "its rules load with it, wherever it is drawn");
   assert.match(sheet, /<time class="mbi-at num" datetime=\{isoTime\(at\(\)\)\} title=\{fullTime\(at\(\)\) \|\| undefined\}>\s*<bdi>\{\(finger\(\) \? dayClock : ago\)\(at\(\)\)\}<\/bdi>\s*<\/time>/, "a mouse's time in its list's words, the moment in its tooltip; a finger's (a phone, an iPad) the moment itself");
