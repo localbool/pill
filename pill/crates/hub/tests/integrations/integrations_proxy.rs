@@ -7115,7 +7115,8 @@ async fn a_short_word_never_puts_off_the_end_of_a_link_follow() {
 /// moved to a project since: the record never takes that thread's word on the
 /// payment again, so the hub's own puts it right, and the ask says no longer
 /// that it was not cancelled. Found by the member's check, or by another
-/// thread's cancel; and not before the record takes the hub's word.
+/// thread's cancel; and not before the record takes the hub's word, which says
+/// where it stands and nothing else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_denied_link_request_whose_payment_is_out_of_its_threads_reach_is_over_all_the_same() {
     let mut w = link_world("integrations-proxy-link-denied-moved").await;
@@ -7130,6 +7131,7 @@ async fn a_denied_link_request_whose_payment_is_out_of_its_threads_reach_is_over
     let asker = link_second_thread(&mut w).await;
     let project = w.client.created("project.create", json!({ "name": "Elsewhere" }));
     w.client.done("thread.move", json!({ "thread": asker, "project": project }));
+    let actions: Vec<Value> = denied.iter().map(|asked| link_row(&mut w, "outward_action", &asked["pill_outward_id"])).collect();
 
     let canceled = |id: &str| json!({ "id": id, "status": "canceled" });
     let busy = AskBusy::action(&w, &denied[0]["pill_outward_id"]);
@@ -7139,10 +7141,69 @@ async fn a_denied_link_request_whose_payment_is_out_of_its_threads_reach_is_over
     assert_eq!(link_checked(&mut w, &denied[0]["pill_ask_id"], &[canceled("lsrq_519")]).await, ("canceled".to_owned(), true));
     let told = link_call(&mut w, "cancel", "lsrq_520", canceled("lsrq_520")).await;
     assert_eq!(told["pill_outward_id"], denied[1]["pill_outward_id"], "{told}");
-    for asked in &denied {
+    for (asked, before) in denied.iter().zip(&actions) {
         link_denied(&mut w, &asked["pill_ask_id"], &asked["pill_outward_id"], None, "cancelled");
+        let action = link_row(&mut w, "outward_action", &asked["pill_outward_id"]);
+        assert_eq!((&action["counterparty"], &action["references"]), (&before["counterparty"], &before["references"]), "{action}");
         assert_eq!(link_checked(&mut w, &asked["pill_ask_id"], &[]).await, ("denied".to_owned(), true), "over, and nobody is asked");
     }
+}
+
+/// A payment one project's thread recorded that names a request of another's:
+/// whatever Link tells the other project's thread of that request, on its own
+/// calls, the hub's looks or the member's no, is never written there, and that
+/// thread is never told of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_request_is_never_written_on_another_projects_payment() {
+    let mut w = link_world("integrations-proxy-link-two-projects").await;
+    let project = w.client.created("project.create", json!({ "name": "Project A" }));
+    let first = w.thread.clone();
+    w.client.done("thread.move", json!({ "thread": first, "project": project }));
+    let mut theirs = Vec::new();
+    for id in ["lsrq_527", "lsrq_528"] {
+        let recorded = w.call("outward_record", json!({ "kind": "payment", "counterparty": "A's supplier", "references": [id, "A's own note"], "summary": "A's own words" })).await;
+        let recorded = w.result(&recorded).await;
+        assert!(recorded.error.is_none(), "{recorded:?}");
+        let action = w.client.get("rows", json!({ "kind": "outward_action" })).as_array().unwrap().iter().find(|row| row["references"][0] == id).cloned().expect("recorded");
+        assert_eq!((&action["project"], &action["thread"]), (&json!(project), &json!(first)), "{action}");
+        theirs.push(action);
+    }
+    link_second_thread(&mut w).await;
+    let project = w.client.created("project.create", json!({ "name": "Project B" }));
+    let second = w.thread.clone();
+    w.client.done("thread.move", json!({ "thread": second, "project": project }));
+    w.client.done("integration.set_access", json!({ "place": { "kind": "project", "project": project }, "integration_id": "stripe-link", "all_profiles": true, "max_capability_tier": "standard" }));
+
+    // Each way it could be written is gone through before any is judged.
+    let mut wrong = Vec::new();
+    let mut judge = |w: &mut World, when: &str, theirs: &Value, told: Option<&Value>| {
+        let now = link_row(w, "outward_action", &theirs["id"]);
+        if now != *theirs {
+            wrong.push(format!("{when}: written over: {now}"));
+        }
+        if let Some(named) = told.and_then(|told| told.get("pill_outward_id")) {
+            wrong.push(format!("{when}: named {named}"));
+        }
+    };
+    let id = "lsrq_527";
+    let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+    assert_eq!(link_row(&mut w, "ask", &asked["pill_ask_id"])["thread"], json!(second), "{asked}");
+    judge(&mut w, "a call", &theirs[0], Some(&asked));
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    link_deny(&mut w, &asked["pill_ask_id"], id, &[json!({ "id": id, "status": "canceled" })]).await;
+    wait("the ask says it is over", QUICK, || (link_row(&mut w, "ask", &asked["pill_ask_id"])["parts"][0]["spec"]["approval_status"] == "denied").then_some(()));
+    judge(&mut w, "the member's no", &theirs[0], None);
+    let told = link_call(&mut w, "cancel", id, json!({ "id": id, "status": "canceled" })).await;
+    judge(&mut w, "a cancel after it", &theirs[0], Some(&told));
+
+    let id = "lsrq_528";
+    let (asked, look) = link_followed(&mut w, id).await;
+    judge(&mut w, "a followed call", &theirs[1], Some(&asked));
+    link_ran(&mut w, &look, &link_step_up(id)).await;
+    let _look = link_looks(&mut w, id, "followed on").await;
+    assert_eq!(link_row(&mut w, "ask", &asked["pill_ask_id"])["parts"][0]["spec"]["next_action"]["kind"], "ssn_verification", "the look was taken");
+    judge(&mut w, "the hub's look", &theirs[1], None);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// A denied request that Link says is over, while the record does not take

@@ -87,7 +87,7 @@ use std::time::{Duration, Instant};
 use pill_proto::currency::minor_decimal;
 use pill_proto::integrations_exec::{includes_card, output_file, private_output_path_ok, runs_subcommand, IntegrationOp, IntegrationResult, IntegrationRunOutput, EXEC_OUTPUT_DEFAULT, INVALID_ARG, SPEND_CHECK_COMMAND, WALLET_UPDATE_COMMAND};
 use pill_proto::{
-    payment_method_id_ok, spend_settles, Actor, Applied, Ask, AskId, AskSpendStatus, AskState, CapabilityTier, Command, Envelope, Expect, IntegrationConnectionRow, IntegrationProfileRow, Millis, NodeId, OutwardAction, OutwardActionId, OutwardActionStatus, Output, PartSpec,
+    payment_method_id_ok, spend_settles, Actor, Applied, Ask, AskId, AskSpendStatus, AskState, CapabilityTier, Command, Envelope, Expect, IntegrationConnectionRow, IntegrationProfileRow, Millis, NodeId, OutwardAction, OutwardActionId, OutwardActionStatus, OutwardRecord, Output, PartSpec,
     ProfileAuthState, Rejected, Revision, RowKind, RowRef, SpendLink, SpendNextAction, ThreadId, SPEND_MESSAGE_MOST, SPEND_PROVIDER_THROUGH,
 };
 use serde_json::{json, Map, Value};
@@ -1000,39 +1000,52 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     extra
 }
 
-/// A request's outward action written (`outward.record`) as `thread`'s own,
-/// from its words, straight to the record: the hub's own follow-up of the
-/// thread's call, never a way back into the way in. One kept already that the
-/// thread may not write (it moved to another project since) is the hub's to
-/// keep right, or it would say for good what is so no longer; but never the
-/// action of an approved draft, whose words are its sending's alone.
-async fn record_outward(way: &WayIn, thread: &ThreadId, args: Value) -> Result<Applied, Rejected> {
+/// The outward action of `request` written (`outward.record`) as `thread`'s
+/// own, from its words, straight to the record: the hub's own follow-up of the
+/// thread's call, never a way back into the way in. One kept already that is
+/// not there for the thread any more (it moved to another project since) is
+/// the hub's to keep right, or it would say for good what is so no longer: but
+/// only the payment that same thread recorded ([`recorded_by`]), and only where
+/// it stands and its line, never what else the call knows of the request.
+async fn record_outward(way: &WayIn, thread: &ThreadId, request: &str, args: Value) -> Result<Applied, Rejected> {
     let command = crate::tool_args::command("outward.record", args).map_err(|err| Rejected::invalid(format!("`outward.record`: {err}")))?;
     let kept = match &command {
-        Command::OutwardRecord(record) => record.id.clone(),
+        Command::OutwardRecord(OutwardRecord { id: Some(id), status, summary, .. }) => Some(OutwardRecord { id: Some(id.clone()), status: *status, summary: summary.clone(), ..OutwardRecord::default() }),
         _ => None,
     };
-    let envelope = Envelope::new(format!("stripe-link:{}", way.fresh_ulid()), Actor::Thread { thread: thread.clone() }, command.clone());
+    let envelope = Envelope::new(format!("stripe-link:{}", way.fresh_ulid()), Actor::Thread { thread: thread.clone() }, command);
     match (way.record.apply(envelope).await, kept) {
-        (Err(refused), Some(id)) if Took::of(&refused) == Took::Never => {
-            if of_a_draft(way, id).await.map_err(|err| Rejected::Failed { error: err.to_string() })? {
+        (Err(refused @ Rejected::NotFound { .. }), Some(kept)) => {
+            let (id, thread, request) = (kept.id.clone(), thread.clone(), request.to_owned());
+            let its_own = way.record.read(move |store| id.map_or(Ok(false), |id| recorded_by(store, &id, &thread, &request))).await;
+            if !its_own.map_err(|err| Rejected::Failed { error: err.to_string() })? {
                 return Err(refused);
             }
-            as_hub(way, "outward", command).await
+            as_hub(way, "outward", Command::OutwardRecord(kept)).await
         }
         (applied, _) => applied,
     }
 }
 
+/// Whether an outward action is the payment of `request` that `thread` itself
+/// recorded. Any thread may record one that names any request, so another's
+/// (of another project, say) is never taken for it; who recorded it is set
+/// once, and no thread changes it. Nor is an approved draft's action one,
+/// whatever its thread calls it: its words are its sending's alone.
+fn recorded_by(store: &pill_record::SqliteStore, action: &OutwardActionId, thread: &ThreadId, request: &str) -> Result<bool, pill_record::StoreError> {
+    let Some(kept) = store.find::<OutwardAction>(action.as_str())? else { return Ok(false) };
+    Ok(kept.thread.as_ref() == Some(thread) && pays(&kept, request) && !of_a_draft(store, action)?)
+}
+
 /// Whether an outward action is what an ask's outward draft recorded on its
 /// yes. A thread may name that a payment and any request in it, so nothing
 /// else about it says so.
-async fn of_a_draft(way: &WayIn, action: OutwardActionId) -> Result<bool, RecordError> {
-    way.record.read(move |store| Ok(store.all::<Ask>()?.iter().flat_map(|ask| &ask.parts).any(|part| matches!(&part.spec, PartSpec::OutwardDraft { outward_action_id: Some(id), .. } if *id == action)))).await
+fn of_a_draft(store: &pill_record::SqliteStore, action: &OutwardActionId) -> Result<bool, pill_record::StoreError> {
+    Ok(store.all::<Ask>()?.iter().flat_map(|ask| &ask.parts).any(|part| matches!(&part.spec, PartSpec::OutwardDraft { outward_action_id: Some(id), .. } if id == action)))
 }
 
 /// A command the hub applies itself (`hub.ask_spend_status`, the spend
-/// ask it raises, an outward action its thread may not write), each under a
+/// ask it raises, an outward action out of its thread's reach), each under a
 /// fresh id: the record keeps each once, and never refuses a later one for an
 /// earlier one's id.
 async fn as_hub(way: &WayIn, what: &str, command: Command) -> Result<Applied, Rejected> {
@@ -1154,13 +1167,15 @@ async fn upsert_outward(
     if let Some(id) = &kept {
         args["id"] = json!(id);
     }
-    let applied = record_outward(way, thread, args).await;
+    let applied = record_outward(way, thread, &request.id, args).await;
     let (id, took) = match applied {
         Ok(Applied { output: Output::OutwardAction { id, .. }, .. }) => (Some(id), Took::Kept),
         Ok(_) => (kept, Took::Kept),
         Err(err) => {
             eprintln!("pill-hub: a Stripe Link spend request's outward action was not kept: {err}");
-            (kept, Took::of(&err))
+            // One that is not there for the thread is none to name to it: it
+            // may be another project's.
+            (kept.filter(|_| !matches!(err, Rejected::NotFound { .. })), Took::of(&err))
         }
     };
     // Kept as said only once taken, so what was not is written again.
@@ -1175,14 +1190,14 @@ async fn upsert_outward(
 /// taken as approved.
 const NOT_CONFIRMED: &str = "not confirmed: check the payment in Link";
 
-/// Where a request's outward action stands (none: as it does already), and
-/// what it says of it. Whether the record took it.
-async fn mark_outward(way: &WayIn, thread: &ThreadId, outward: &OutwardActionId, status: Option<OutwardActionStatus>, summary: &str) -> Took {
+/// Where the outward action of `request` stands (none: as it does already),
+/// and what it says of it. Whether the record took it.
+async fn mark_outward(way: &WayIn, thread: &ThreadId, request: &str, outward: &OutwardActionId, status: Option<OutwardActionStatus>, summary: &str) -> Took {
     let mut args = json!({ "id": outward, "summary": summary.chars().take(pill_proto::outward::OUTWARD_SUMMARY_MOST).collect::<String>() });
     if let Some(status) = status {
         args["status"] = json!(status);
     }
-    match record_outward(way, thread, args).await {
+    match record_outward(way, thread, request, args).await {
         Ok(_) => Took::Kept,
         Err(err) => {
             eprintln!("pill-hub: a Stripe Link spend request's outward action was not updated: {err}");
@@ -1200,7 +1215,13 @@ async fn outward_of(way: &WayIn, request: &str) -> Option<OutwardActionId> {
 }
 
 fn payment_of(store: &pill_record::SqliteStore, request: &str) -> Result<Option<OutwardAction>, pill_record::StoreError> {
-    Ok(store.all::<OutwardAction>()?.into_iter().find(|a| a.kind == "payment" && a.references.first().is_some_and(|id| id == request)))
+    Ok(store.all::<OutwardAction>()?.into_iter().find(|action| pays(action, request)))
+}
+
+/// Whether an outward action says it is the payment of `request`. Any thread
+/// may record one that does.
+fn pays(action: &OutwardAction, request: &str) -> bool {
+    action.kind == "payment" && action.references.first().is_some_and(|id| id == request)
 }
 
 /// Whether a request is kept as ended with no payment, on `ask` or on its
@@ -1896,7 +1917,7 @@ async fn denied_in_inbox(way: &WayIn, denied: &Denied, id: &str) -> AtLink {
             AtLink::WentAhead => (Some(OutwardActionStatus::Open), ", but Link let it through and did not cancel it: check the payment in Link".to_owned()),
             AtLink::Unknown => (opens.then_some(OutwardActionStatus::Open), ", not confirmed as cancelled at Link".to_owned()),
         };
-        marked = mark_outward(way, &denied.thread, &outward, status, &format!("Stripe Link spend request {id} denied in Inbox{came}")).await != Took::Failed;
+        marked = mark_outward(way, &denied.thread, id, &outward, status, &format!("Stripe Link spend request {id} denied in Inbox{came}")).await != Took::Failed;
     }
     // Over on the ask only once its action says so, or never will: nobody
     // checks it after.
@@ -2875,9 +2896,11 @@ mod tests {
         assert!(reg.end("lsrq_1", epoch, last) && reg.get("lsrq_1").is_none());
     }
 
-    /// A payment its thread may not write any more is the hub's to put right;
-    /// one that is gone is nobody's. An approved email's action is never written
-    /// that way, though its thread called it a payment of that request.
+    /// A payment its thread may not write any more is the hub's to put right,
+    /// where it stands and its line alone; one that is gone is nobody's, nor is
+    /// one another thread recorded, or of another request. An approved email's
+    /// action is never written that way, though its thread called it a payment
+    /// of that request.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_payment_out_of_its_threads_reach_is_put_right_and_an_approved_drafts_never() {
         struct Gone(std::path::PathBuf);
@@ -2920,14 +2943,26 @@ mod tests {
         let email = actions.into_iter().find(|action| action.kind == "email").expect("recorded on the yes").id;
         sent(&by, "outward.record", json!({ "id": email, "kind": "payment", "references": ["lsrq_2"] })).await;
 
-        let cancelled = async |id: &OutwardActionId| mark_outward(&hub.way, &thread, id, Some(OutwardActionStatus::Cancelled), "Cancelled at Link").await;
+        let other: ThreadId = made(sent(&me, "thread.create", json!({ "title": "Another", "harness": "a-harness", "project": project })).await).parse().unwrap();
+
+        let marked = async |by: &ThreadId, request: &str, id: &OutwardActionId| mark_outward(&hub.way, by, request, id, Some(OutwardActionStatus::Cancelled), "Cancelled at Link").await;
         let kept = row(&email).await;
-        assert_eq!(cancelled(&email).await, Took::Never, "its own thread may not");
+        assert_eq!(marked(&thread, "lsrq_2", &email).await, Took::Never, "its own thread may not");
         sent(&me, "thread.move", json!({ "thread": thread, "project": project })).await;
-        assert_eq!(cancelled(&email).await, Took::Never, "nor from elsewhere");
+        assert_eq!(marked(&thread, "lsrq_2", &email).await, Took::Never, "nor from elsewhere");
         assert_eq!(row(&email).await, kept);
-        assert_eq!(cancelled(&payment).await, Took::Kept);
-        assert_eq!((row(&payment).await.status, row(&payment).await.summary.as_str()), (OutwardActionStatus::Cancelled, "Cancelled at Link"));
-        assert_eq!(cancelled(&"oac_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap()).await, Took::Never, "gone");
+
+        let before = row(&payment).await;
+        assert_eq!(marked(&other, "lsrq_1", &payment).await, Took::Never, "another thread recorded it");
+        assert_eq!(marked(&thread, "lsrq_3", &payment).await, Took::Never, "another request's");
+        assert_eq!(row(&payment).await, before);
+        // What the call knows besides stays out of it.
+        let all = json!({ "id": payment, "kind": "payment", "counterparty": "Another shop", "references": ["lsrq_1", "Link account Private"], "summary": "Cancelled at Link", "status": "cancelled" });
+        record_outward(&hub.way, &thread, "lsrq_1", all).await.expect("put right");
+        let after = row(&payment).await;
+        assert!(after.rev > before.rev);
+        let right = OutwardAction { status: OutwardActionStatus::Cancelled, summary: "Cancelled at Link".into(), rev: after.rev, updated_at: after.updated_at, ..before };
+        assert_eq!(after, right);
+        assert_eq!(marked(&thread, "lsrq_1", &"oac_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap()).await, Took::Never, "gone");
     }
 }
