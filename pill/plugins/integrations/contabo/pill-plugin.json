@@ -9,6 +9,7 @@
   "built_in": true,
   "icon": "icon.svg",
   "summary": "Cloud servers, firewalls, snapshots and object storage",
+  "about": "Orders, reinstalls and snapshots servers billed by the month; a cancelled one runs until its paid term ends.",
   "tags": ["cloud", "servers", "contabo", "vps", "vds", "firewalls", "snapshots"],
   "setup_url": "https://my.contabo.com/api/details",
   "category": "software_cloud",
