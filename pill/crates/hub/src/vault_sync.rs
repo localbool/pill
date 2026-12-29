@@ -2679,6 +2679,15 @@ impl WayIn {
     /// owner's to settle, and so does an edit of one gone upstream: there is
     /// no version there to take, and the next pull would let it go. Under the source's run, which the caller holds.
     /// Refused, with nothing let go, only as the hub moves.
+    ///
+    /// So goes what was left behind, of an item that is as upstream has it, gone
+    /// there, kept no more, or another source's by now.
+    ///
+    /// What is owed but cannot be read goes the same way: nothing would send it
+    /// once it is, and no change or delete, which this source takes no more,
+    /// would ever replace it. Not that of an item in conflict, which goes as
+    /// the owner settles it, nor of one not read itself, whose state is not
+    /// known.
     async fn let_stale_writebacks_go(&self, source: &VaultSource) -> Result<(), Rejected> {
         // As it is kept now: set up anew since it was read, what it owes may
         // be written back after all.
@@ -2688,15 +2697,21 @@ impl WayIn {
         }
         // Refused as the hub moves: let go at its next run, wherever that is.
         let writing = self.vault_writing().await?;
+        // The store not read at all says nothing of what is owed: let go once
+        // it is.
+        let Ok(owed) = self.keys.writebacks_owed(&source.id) else { return Ok(()) };
         let told = told_by_writebacks(&self.keys, &source.id);
         let mut let_go = false;
         for (name, mut prov) in self.keys.synced_items(&source.id) {
             if !matches!(prov.sync_state, SyncState::Pending | SyncState::Failed) {
                 continue;
             }
-            // Not read, what it owes is let go once it is.
-            let Ok(queued) = self.keys.try_writeback_of(&source.id, &name) else { continue };
-            let deletes = queued.is_some_and(|queued| queued.op == "delete");
+            // Not read, its item says which it was: one deleted here is marked
+            // so until a pull finds it upstream, which notes its version there.
+            let deletes = match owed.items.iter().find(|queued| queued.name == name) {
+                Some(queued) => queued.op == "delete",
+                None => prov.tombstoned_at.is_some(),
+            };
             prov.read_only = true;
             prov.tombstoned_at = None;
             if prov.external_hash.is_none() && !deletes {
@@ -2712,14 +2727,37 @@ impl WayIn {
                 let_go = true;
             }
         }
+        // What is left behind, read or not: no push comes to let it go, and
+        // the schedule would run the source for it every minute.
+        for name in owed.items.iter().map(|queued| &queued.name).chain(&owed.unread) {
+            let gone = match self.keys.try_provenance(name) {
+                Ok(Some(prov)) if prov.source_id == source.id => match prov.sync_state {
+                    // Nothing is owed of it any more. By its state alone, as
+                    // `ready_writeback` has it.
+                    SyncState::Synced | SyncState::Tombstoned => self.keys.writeback_done(&source.id, name),
+                    _ => continue,
+                },
+                Ok(_) => self.keys.writeback_astray(&source.id, Some(name)),
+                Err(_) => continue,
+            };
+            let_go |= gone.is_ok();
+        }
+        if !owed.unread.is_empty() {
+            let _ = self.keys.writeback_astray(&source.id, None);
+            let_go = true;
+        }
         drop(writing);
         if let_go {
             failed_runs().remove(&source.id);
             let now = self.clock.now();
             let unread = keeps_unread(&self.keys, &source);
             self.note_status(&source, |status| {
-                if writeback_told(status, &told, unread) {
-                    told_or_cleared(status, None, now);
+                // Told of what was not read, which is let go now with nothing
+                // else unread; a pull that failed so says it still.
+                let mended = !owed.unread.is_empty() && !unread && status.consecutive_failures == 0 && status.last_error_code.as_deref() == Some(STORE_FAILED);
+                if mended || writeback_told(status, &told, unread) {
+                    // What still cannot be read is told in its place.
+                    told_or_cleared(status, unread.then(|| STORE_FAILED.into()), now);
                 }
             })
             .await;
@@ -2738,13 +2776,19 @@ impl WayIn {
             let _ = self.keys.writeback_done(&source.id, &queued.name);
             return Ok(None);
         };
+        // Another source's by now: this one is owed nothing of it.
+        if prov.source_id != source.id {
+            let _ = self.keys.writeback_astray(&source.id, Some(&queued.name));
+            return Ok(None);
+        }
         if prov.sync_state == SyncState::Conflict {
             return Ok(None);
         }
-        // As upstream has it: what is owed is of one kept under the name
-        // before it. A delete found again upstream is none such: it failed, and
-        // is owed until the owner's own sync.
-        if prov.sync_state == SyncState::Synced {
+        // As upstream has it, or gone there: what is owed is of one kept under
+        // the name before it. By its state alone, never `tombstoned()`: a delete
+        // the owner made is so too, pending or failed, and is owed still, as is
+        // one found again upstream until the owner's own sync.
+        if matches!(prov.sync_state, SyncState::Synced | SyncState::Tombstoned) {
             let _ = self.keys.writeback_done(&source.id, &queued.name);
             return Ok(None);
         }

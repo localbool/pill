@@ -413,6 +413,9 @@ impl Hub {
         let mut config = crate::Config::at(dir);
         config.master_key = Some(crate::keys::Kek::from_hex(&"02".repeat(32)).unwrap());
         config.features_override = features.map(str::to_owned);
+        // Each test runs its syncs itself: slow to a minute, it would meet the
+        // hub's own (`already_running`).
+        config.vault_sync_tick_ms = None;
         config
     }
 
@@ -1866,6 +1869,302 @@ async fn a_change_owed_unread_is_told_unasked_and_owed_anew() {
     keys.set_provenance(name, &Provenance { sync_state: SyncState::Conflict, ..keys.provenance(name).unwrap() }).unwrap();
     h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "keep_upstream" })).await.unwrap();
     assert_eq!((owed_for(&h, name), status(&h, &id).await.last_error_code), (0, None));
+}
+
+/// Made to write nothing back past the hub's own check, as a source kept from
+/// before its manager stopped.
+async fn writes_back_no_more(h: &Hub, id: &str) {
+    use pill_vault_sync::memory::MEMORY_MODE;
+    let before = v::VaultSourceUpdate { id: id.to_owned(), settings: Some([(MEMORY_MODE.to_owned(), "read_only".to_owned())].into()), ..Default::default() };
+    h.hub.way.apply_now(Envelope::new(format!("no-more {id}"), h.member.clone(), Command::VaultSourceUpdate(before))).await.unwrap();
+}
+
+/// SEC-7A #88042 Minor 2: what a source whose manager writes nothing back owes
+/// and cannot be read is let go with the rest, by a run or by a change of it,
+/// and the error it told with it: no change or delete is taken that would
+/// replace it. An edit with nothing upstream is the owner's to settle still, a
+/// delete is none such, and what an item in conflict owes goes as he settles it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_owed_unread_is_let_go_where_nothing_is_written_back() {
+    use pill_vault_sync::memory::MEMORY_MODE;
+    let h = Hub::start("unread-no-more").await;
+    let keys = &h.hub.way.keys;
+    for (by, column) in [("a run", "op"), ("a run", "source_id"), ("a change", "op"), ("a change", "source_id")] {
+        let case = format!("{by}, {column}");
+        let vault = format!("UnreadNoMore {case}");
+        let (id, names) = synced_vault(&h, &vault, &["Edited", "Deleted", "MadeAgain", "GoneDeleted", "Settled", "Conflict"]).await;
+        for n in [0, 2, 4, 5] {
+            edit(&h, &names[n], "local-edit").await.unwrap();
+        }
+        for n in [1, 3] {
+            h.owner("secret.delete", json!({ "name": names[n] })).await.unwrap();
+        }
+        let put = |n: usize, change: &dyn Fn(&mut Provenance)| {
+            let mut prov = keys.provenance(&names[n]).unwrap();
+            change(&mut prov);
+            assert!(keys.set_provenance(&names[n], &prov).unwrap());
+        };
+        put(2, &|prov| prov.external_hash = None);
+        put(3, &|prov| prov.external_hash = None);
+        put(4, &|prov| prov.sync_state = SyncState::Synced);
+        put(5, &|prov| prov.sync_state = SyncState::Conflict);
+        for name in &names {
+            queue_reads(&h, name, column, None);
+        }
+        // Of no item kept, and one whose name is not read.
+        keys.queue_writeback(&id, "1p/none such", "upsert", None, 1).unwrap();
+        queue_reads(&h, "1p/none such", "op", None);
+        keys.queue_writeback(&id, "1p/unnamed", "upsert", None, 1).unwrap();
+        queue_reads(&h, "1p/unnamed", "name", None);
+        h.hub.way.vault_sync_tick().await;
+        let now = status(&h, &id).await;
+        assert_eq!((now.last_error_code.as_deref(), now.pending_writebacks), (Some(STORE_FAILED), 8), "{case}: the premise");
+        let sent = batches_of(&id);
+        writes_back_no_more(&h, &id).await;
+
+        if by == "a run" {
+            sync(&h, &id, "push").await;
+        } else {
+            set(&h, &id, json!({ MEMORY_MODE: "read_only", "note": "changed" })).await;
+        }
+        let left = keys.writebacks_owed(&id).unwrap();
+        assert_eq!((left.items.len(), left.unread), (0, vec![names[5].clone()]), "{case}: the conflict's alone is left");
+        let now = status(&h, &id).await;
+        assert_eq!((now.last_error_code.as_deref(), now.pending_writebacks), (Some(STORE_FAILED), 1), "{case}: and is told");
+        let states: Vec<_> = names.iter().map(|name| keys.provenance(name).unwrap()).map(|prov| (prov.sync_state, prov.tombstoned())).collect();
+        let (synced, conflict) = ((SyncState::Synced, false), (SyncState::Conflict, false));
+        assert_eq!(states, [synced, synced, conflict, synced, synced, conflict], "{case}");
+
+        // Settled, and nothing is told any more.
+        h.owner("vault.conflict_resolve", json!({ "name": names[5], "resolution": "keep_upstream" })).await.unwrap();
+        let now = status(&h, &id).await;
+        assert_eq!((now.last_error_code, now.pending_writebacks), (None, 0), "{case}");
+        for n in [0, 1, 3, 5] {
+            assert!(keys.try_secret_raw(&names[n]).unwrap().unwrap().0.contains("upstream"), "{case}: {} is upstream's", names[n]);
+        }
+        assert_eq!(batches_of(&id), sent, "{case}: nothing is sent");
+    }
+}
+
+/// SEC-7A #89057 P2-1: what was left behind, and reads, is let go too where
+/// nothing is written back, by a run or by a change of the source, and its error
+/// with it: of an item as upstream has it, gone there, kept no more, or another
+/// source's, which is owed what it was. An item's in conflict, or not read
+/// itself, stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_was_left_behind_is_let_go_where_nothing_is_written_back() {
+    use pill_vault_sync::memory::MEMORY_MODE;
+    let h = Hub::start("left-no-more").await;
+    let keys = &h.hub.way.keys;
+    for by in ["push", "pull", "a change"] {
+        let vault = format!("LeftNoMore {by}");
+        let (id, names) = synced_vault(&h, &vault, &["Synced", "Gone", "Conflict", "Unread"]).await;
+        let [synced, gone, conflict, unread] = &names[..] else { panic!("{names:?}") };
+        let (other, others) = synced_vault(&h, &format!("LeftNoMoreOther {by}"), &["Bank"]).await;
+        let bank = &others[0];
+        adapters().onepassword.remove_upstream(&format!("{vault}-Gone"));
+        sync(&h, &id, "pull").await;
+        assert_eq!(keys.provenance(gone).unwrap().sync_state, SyncState::Tombstoned, "{by}: the premise");
+        // Another source's own, given up on: what is left behind here under its
+        // name is counted, and told, as failed.
+        edit(&h, bank, "local-edit").await.unwrap();
+        let failed = Provenance { sync_state: SyncState::Failed, ..keys.provenance(bank).unwrap() };
+        keys.set_provenance(bank, &failed).unwrap();
+        let missing = format!("1p/none such {by}");
+        let left = [synced, gone, &missing, bank];
+        for name in left {
+            keys.queue_writeback(&id, name, "upsert", None, 1).unwrap();
+            keys.writeback_gave_up(&id, name, "memory_refused", WRITEBACK_TRIES_MOST).unwrap();
+        }
+        sync(&h, &id, "pull").await;
+        let now = status(&h, &id).await;
+        assert_eq!((now.pending_writebacks, now.failed_writebacks, now.last_error_code.as_deref()), (4, 1, Some("memory_refused")), "{by}: the premise");
+        let states = || names.iter().map(|name| keys.provenance(name).unwrap().sync_state).collect::<Vec<_>>();
+        assert_eq!(states(), [SyncState::Synced, SyncState::Tombstoned, SyncState::Synced, SyncState::Synced], "{by}: the premise");
+        // Changed there as well, so a pull leaves it in conflict.
+        let opened = open_source(keys, &id).unwrap();
+        adapters().onepassword.put_upstream(&opened.salt, login(&format!("{vault}-Conflict"), "Conflict", "upstream too").with(|i| i.vault = Some(vault.clone())));
+        edit(&h, conflict, "local-edit").await.unwrap();
+        keys.set_provenance(conflict, &Provenance { sync_state: SyncState::Conflict, ..keys.provenance(conflict).unwrap() }).unwrap();
+        keys.queue_writeback(&id, unread, "upsert", None, 1).unwrap();
+        provenance_reads(&h, unread, false);
+        let sent = batches_of(&id);
+        writes_back_no_more(&h, &id).await;
+
+        match by {
+            "a change" => set(&h, &id, json!({ MEMORY_MODE: "read_only", "note": "changed" })).await,
+            mode => drop(sync(&h, &id, mode).await),
+        }
+        let mut kept = vec![conflict.clone(), unread.clone()];
+        kept.sort();
+        let mut owes: Vec<_> = owed(&h, &id).into_iter().map(|(name, _)| name).collect();
+        owes.sort();
+        assert_eq!(owes, kept, "{by}: neither the conflict's nor the one's not read");
+        let now = status(&h, &id).await;
+        assert_eq!((now.pending_writebacks, now.failed_writebacks, now.last_error_code.as_deref()), (2, 0, Some(STORE_FAILED)), "{by}: what is not read is told");
+
+        // Read again, it goes as well, and the error with a pull that reads it.
+        provenance_reads(&h, unread, true);
+        sync(&h, &id, "pull").await;
+        assert_eq!(owed(&h, &id), [(conflict.clone(), 0)], "{by}");
+        let now = status(&h, &id).await;
+        assert_eq!((now.pending_writebacks, now.failed_writebacks, now.last_error_code), (1, 0, None), "{by}: nor told by a pull again");
+        assert_eq!(states(), [SyncState::Synced, SyncState::Tombstoned, SyncState::Conflict, SyncState::Synced], "{by}");
+
+        assert_eq!((owed(&h, &other), keys.provenance(bank)), (vec![(bank.clone(), 0)], Some(failed)), "{by}: the other source is owed what it was");
+        assert_eq!(batches_of(&id), sent, "{by}: nothing is sent");
+    }
+}
+
+/// SEC-7A #89057 P2-1: with nothing else left, the error of what was left behind
+/// goes with it by a push alone; and a write-back whose item was let go, but not
+/// itself, as the store failed between, goes at the schedule's next run. A
+/// delete whose item was not let go is owed still.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_last_left_behind_goes_with_its_error_and_at_the_next_run() {
+    let h = Hub::start("left-last").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "LeftLast", &["Mail"]).await;
+    keys.queue_writeback(&id, &names[0], "delete", None, 1).unwrap();
+    keys.writeback_gave_up(&id, &names[0], "memory_refused", WRITEBACK_TRIES_MOST).unwrap();
+    seed(&h, &id, |status| {
+        status.pending_writebacks = 1;
+        status.last_error_code = Some("memory_refused".into());
+    })
+    .await;
+    writes_back_no_more(&h, &id).await;
+    let now = status(&h, &id).await;
+    assert_eq!((now.pending_writebacks, now.last_error_code.as_deref()), (1, Some("memory_refused")), "the premise");
+    sync(&h, &id, "push").await;
+    let now = status(&h, &id).await;
+    assert_eq!((now.pending_writebacks, now.failed_writebacks, now.last_error_code), (0, 0, None));
+
+    let (id, names) = synced_vault(&h, "LeftBetween", &["Mail"]).await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    writes_back_no_more(&h, &id).await;
+    keys.test_conn().execute_batch("CREATE TRIGGER kept BEFORE DELETE ON vault_sync_queue BEGIN SELECT RAISE(ABORT, 'kept'); END").unwrap();
+    sync(&h, &id, "push").await;
+    keys.test_conn().execute_batch("DROP TRIGGER kept").unwrap();
+    assert_eq!((keys.provenance(&names[0]).unwrap().sync_state, owed(&h, &id)), (SyncState::Synced, vec![(names[0].clone(), 0)]), "the premise");
+    assert_eq!(status(&h, &id).await.pending_writebacks, 1, "and is counted");
+    h.hub.way.vault_sync_tick().await;
+    assert_eq!((owed(&h, &id), status(&h, &id).await.pending_writebacks), (vec![], 0));
+
+    // The other way round: its item not let go, a delete the owner made is owed
+    // still, and is never taken for one left behind.
+    let (id, names) = synced_vault(&h, "LeftOwed", &["Mail"]).await;
+    h.owner("secret.delete", json!({ "name": names[0] })).await.unwrap();
+    writes_back_no_more(&h, &id).await;
+    keys.test_conn().execute_batch("CREATE TRIGGER kept BEFORE UPDATE ON secret_meta BEGIN SELECT RAISE(ABORT, 'kept'); END").unwrap();
+    sync(&h, &id, "push").await;
+    keys.test_conn().execute_batch("DROP TRIGGER kept").unwrap();
+    let prov = keys.provenance(&names[0]).unwrap();
+    assert_eq!((prov.sync_state, prov.tombstoned(), owed(&h, &id)), (SyncState::Pending, true, vec![(names[0].clone(), 0)]));
+    sync(&h, &id, "push").await;
+    let prov = keys.provenance(&names[0]).unwrap();
+    assert_eq!((prov.sync_state, prov.tombstoned(), owed(&h, &id)), (SyncState::Synced, false, vec![]));
+}
+
+/// SEC-7A #88042 Minor 2, #87936 note 2: as a source's write-backs are let go by
+/// a push alone, its error goes with the last of what cannot be read, is
+/// `store_failed` while any is left, and is a failed pull's while it is one's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_left_unread_is_told_as_write_backs_are_let_go() {
+    use pill_vault_sync::memory::MEMORY_PUSH_FAILS;
+    let h = Hub::start("unread-let-go").await;
+    let told = |id: String| { let h = &h; async move { status(h, &id).await.last_error_code } };
+
+    // The last of it goes.
+    let (id, names) = synced_vault(&h, "LetGoAll", &["One"]).await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    queue_reads(&h, &names[0], "op", None);
+    sync(&h, &id, "push").await;
+    assert_eq!(told(id.clone()).await.as_deref(), Some(STORE_FAILED), "the premise");
+    writes_back_no_more(&h, &id).await;
+    let ran = sync(&h, &id, "push").await;
+    assert_eq!((ran["error"].as_str(), told(id.clone()).await, owed_for(&h, &names[0])), (None, None, 0), "{ran}");
+
+    // A write-back's error, let go with it, while another item is not read.
+    let (id, names) = synced_vault(&h, "LetGoLeft", &["Refused", "Unread"]).await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    set(&h, &id, json!({ MEMORY_PUSH_FAILS: "invalid:memory_refused" })).await;
+    sync(&h, &id, "push").await;
+    assert_eq!(told(id.clone()).await.as_deref(), Some("memory_refused"), "the premise");
+    edit(&h, &names[1], "local-edit").await.unwrap();
+    queue_reads(&h, &names[1], "op", None);
+    provenance_reads(&h, &names[1], false);
+    writes_back_no_more(&h, &id).await;
+    sync(&h, &id, "push").await;
+    assert_eq!((told(id.clone()).await.as_deref(), owed_for(&h, &names[1])), (Some(STORE_FAILED), 1), "never none, for the next tick to tell");
+    provenance_reads(&h, &names[1], true);
+    sync(&h, &id, "push").await;
+    assert_eq!((told(id.clone()).await, owed_for(&h, &names[1])), (None, 0), "let go once its item is read");
+
+    // Its last pull failed so: that is no write-back's to clear.
+    let (id, names) = synced_vault(&h, "LetGoPull", &["One"]).await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    queue_reads(&h, &names[0], "op", None);
+    // After the change of it, which forgets the pulls that failed before.
+    writes_back_no_more(&h, &id).await;
+    pull_failed(&h, &id).await;
+    seed(&h, &id, |status| status.last_error_code = Some(STORE_FAILED.into())).await;
+    sync(&h, &id, "push").await;
+    assert_eq!((told(id.clone()).await.as_deref(), owed_for(&h, &names[0])), (Some(STORE_FAILED), 0));
+}
+
+/// SEC-7A #87936 note 1: a delete left behind under the name of a login gone
+/// upstream, or of another source's, is sent for neither, and costs that other
+/// source nothing it is owed, read or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delete_left_behind_is_sent_for_none_gone_nor_anothers() {
+    let h = Hub::start("left-astray").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "LeftGone", &["Mail"]).await;
+    let gone = Provenance { sync_state: SyncState::Tombstoned, tombstoned_at: Some(h.hub.way.clock.now()), ..keys.provenance(&names[0]).unwrap() };
+    keys.set_provenance(&names[0], &gone).unwrap();
+    keys.queue_writeback(&id, &names[0], "delete", None, 1).unwrap();
+    assert_eq!(sync(&h, &id, "push").await["pushed"], 0);
+    assert_eq!((upstream_has("LeftGone-Mail"), owed_for(&h, &names[0])), (true, 0));
+
+    let (other, others) = synced_vault(&h, "LeftOther", &["Bank"]).await;
+    let name = &others[0];
+    for state in [SyncState::Pending, SyncState::Conflict] {
+        edit(&h, name, "local-edit").await.unwrap();
+        keys.set_provenance(name, &Provenance { sync_state: state, ..keys.provenance(name).unwrap() }).unwrap();
+        keys.queue_writeback(&id, name, "delete", None, 1).unwrap();
+        assert_eq!(keys.test_conn().execute("UPDATE vault_sync_queue SET source_id = x'ff' WHERE name = ?1 AND source_id = ?2", [name, &other]).unwrap(), 1);
+        assert_eq!(sync(&h, &id, "push").await["pushed"], 0, "{state:?}");
+        assert!(upstream_has("LeftOther-Bank"), "{state:?}");
+        assert_eq!((owed(&h, &id), keys.writebacks_owed(&other).unwrap().unread), (vec![], vec![name.clone()]), "{state:?}");
+    }
+}
+
+/// #87918: the hub looks for a source due by itself as often as it is told, a
+/// minute unless told, and never where it is told not to, as these tests' own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hub_syncs_by_itself_only_where_told_to() {
+    assert_eq!(crate::Config::at("/nowhere").vault_sync_tick_ms, Some(60_000));
+    let h = Hub::start("own-tick").await;
+    let (id, names) = synced_vault(&h, "OwnTick", &["One"]).await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    super::kick();
+    later(1_500).await;
+    assert_eq!(owed(&h, &id), [(names[0].clone(), 0)], "left to the test");
+
+    let Hub { hub, clock, member, _dir } = h;
+    hub.stop().await;
+    let mut config = Hub::config(&_dir, None);
+    config.vault_sync_tick_ms = Some(50);
+    let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+    let h = Hub { hub, clock, member, _dir };
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while !owed(&h, &id).is_empty() {
+            later(50).await;
+        }
+    })
+    .await
+    .expect("sent by the hub itself");
+    assert_eq!(upstream_password("OwnTick", "One"), "local-edit");
 }
 
 /// SEC-7A #87487 P2 #2: a synced login whose provenance cannot be read may be

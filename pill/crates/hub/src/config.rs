@@ -32,6 +32,11 @@ pub struct Config {
     /// How often the Assistant's waiting notices (bundled, quiet hours)
     /// are let out once their window ends.
     pub assistant_flush_ms: u64,
+    /// How often the hub looks for a password manager's source due, and does the
+    /// vault's upkeep, beside at once as a machine that syncs comes back. None:
+    /// never by itself, for a test that syncs by hand and would else meet a run
+    /// of the hub's own.
+    pub vault_sync_tick_ms: Option<u64>,
     /// The least time between two writes of the transcript store. Pieces
     /// that arrive in between are written together.
     pub group_ms: u64,
@@ -678,6 +683,7 @@ impl Config {
             nodes: "127.0.0.1:0".into(),
             tick_ms: 1_000,
             assistant_flush_ms: 60_000,
+            vault_sync_tick_ms: Some(crate::vault_sync::VAULT_SYNC_TICK_EVERY.as_millis() as u64),
             group_ms: 50,
             group_max: 8_192,
             backlog: 65_536,

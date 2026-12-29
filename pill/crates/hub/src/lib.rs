@@ -2251,6 +2251,7 @@ impl Hub {
             // from start. First, what an earlier run's calls left on disk.
             pill_vault_sync::providers::sweep_left_behind();
             let syncing = way.clone();
+            let sync_every = config.vault_sync_tick_ms.map(|ms| Duration::from_millis(ms.max(1)));
             let vault_sync = tokio::spawn(async move {
                 // What the owner is owed of the Vault password, from a hub
                 // that stopped before it told him.
@@ -2260,7 +2261,7 @@ impl Hub {
                 syncing.vault_orphans_swept().await;
                 #[cfg(test)]
                 syncing.start_swept.send_replace(true);
-                let every = vault_sync::VAULT_SYNC_TICK_EVERY;
+                let Some(every) = sync_every else { return };
                 let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {

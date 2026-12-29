@@ -47,6 +47,8 @@ async fn start_hub_with(name: &str, features: Option<&str>) -> Hubbed {
     let clock = Arc::new(ManualClock::at(T0));
     let mut config = Config::at(&data);
     config.master_key = Some(pill_hub::keys::Kek::from_hex(MASTER).unwrap());
+    // Each test runs its syncs itself, never beside the hub's own.
+    config.vault_sync_tick_ms = None;
     config.features_override = features.map(str::to_owned);
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = Hub::start(config, clock.clone()).await.unwrap();
@@ -62,6 +64,7 @@ async fn start_hub_with_bea(name: &str) -> (Hubbed, MemberId) {
     let clock = Arc::new(ManualClock::at(T0));
     let mut config = Config::at(&data);
     config.master_key = Some(pill_hub::keys::Kek::from_hex(MASTER).unwrap());
+    config.vault_sync_tick_ms = None;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let bea: MemberId = IdGen::new().id(2);
     {
@@ -439,6 +442,7 @@ async fn a_login_signed_in_with_stays_so_when_the_hub_restarts() {
         hub.stop().await;
         let mut config = Config::at(_scratch.dir.join("hub"));
         config.master_key = Some(pill_hub::keys::Kek::from_hex(MASTER).unwrap());
+        config.vault_sync_tick_ms = None;
         let hub = Hub::start(config, clock.clone()).await.unwrap();
         Hubbed { hub, owner, clock, _scratch }
     }

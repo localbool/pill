@@ -583,6 +583,19 @@ impl Keys {
         self.conn_to_write()?.execute(&format!("DELETE FROM vault_sync_queue WHERE {WRITEBACK_OF}"), params![source_id, name]).map(|_| ()).map_err(|err| err.to_string())
     }
 
+    /// A write-back owed to a source for no item of its own (`None`: each whose
+    /// name is not read) let go: by the source it notes alone, never what
+    /// another source is owed for an item of that name.
+    pub(crate) fn writeback_astray(&self, source_id: &str, name: Option<&str>) -> Result<(), String> {
+        let conn = self.conn_to_write()?;
+        match name {
+            Some(name) => conn.execute("DELETE FROM vault_sync_queue WHERE source_id = ?1 AND name = ?2", params![source_id, name]),
+            None => conn.execute("DELETE FROM vault_sync_queue WHERE source_id = ?1 AND typeof(name) <> 'text'", [source_id]),
+        }
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+    }
+
     /// A write-back done only while the one owed is still the one queued at
     /// `queued_at`: a newer edit queued meanwhile stays owed. Whether it
     /// was let go.
