@@ -364,21 +364,21 @@ test("focus and a press warm at once, cancelling a pending intent; a thread warm
   assert.deepEqual(opened, ["thr_a"], "one watch");
 });
 
-test("at most six are held, the oldest let go first; each is let go 20s after it was last warmed", () => {
+test("at most sixteen are held, the oldest let go first; each is let go a minute after it was last warmed", () => {
   const { c, w, opened, stopped } = rig();
-  for (let i = 1; i <= 6; i++) w.warm(`t${i}`);
+  assert.equal(W.WARM_CAP, 16);
+  for (let i = 1; i <= 16; i++) w.warm(`t${i}`);
   w.warm("t1");
-  w.warm("t7");
-  assert.equal(W.WARM_CAP, 6);
+  w.warm("t17");
   assert.deepEqual(stopped, ["t2"], "the least recently warmed goes");
-  assert.deepEqual(w.held(), ["t3", "t4", "t5", "t6", "t1", "t7"]);
+  assert.deepEqual(w.held(), [...Array.from({ length: 14 }, (_, i) => `t${i + 3}`), "t1", "t17"]);
   c.tick(W.WARM_TTL_MS - 1);
   assert.deepEqual(stopped, ["t2"]);
   c.tick(1);
   assert.equal(w.held().length, 0);
-  assert.equal(W.WARM_TTL_MS, 20_000);
+  assert.equal(W.WARM_TTL_MS, 60_000);
   w.clear();
-  assert.equal(opened.length, 7);
+  assert.equal(opened.length, 17);
 });
 
 test("no hub yet is nothing to warm; the app's warm goes through the bounded warmer and rows rest before warming", () => {

@@ -106,7 +106,7 @@ test("every screen reads its own part of the address from the screen shown, neve
   assert.match(body("settings/Settings.tsx", "export function SettingsSide()"), /settingsPath\(place\(\)\.screen\)/);
   assert.match(settings, /createEffect\(adding, \(add\) => \{\s*(?:\/\/[^\n]*\s*)*if \(!add \|\| untrack\(place\)\.screen\.kind !== "settings-page"\) return;\s*replacePlace\(settingsAt\(\)\);/);
   // A header's trail: from the frame shown, with what that was opened under.
-  assert.match(source("shell/useTrail.ts"), /const at = createMemo\(\(\) => screenOf\(other\(\) \?\? shownPlace\(\)\)/);
+  assert.match(source("shell/useTrail.ts"), /const at = createMemo<Place>\(\(was\) => \(was && parked\(\) \? was : screenOf\(other\(\) \?\? shownPlace\(\)\)\)/);
   assert.match(source("shell/useTrail.ts"), /const under = \(\) => \(other\(\) \? null : shownUnder\(\)\);/);
 });
 
@@ -136,7 +136,7 @@ test("a thread's run and lineage are read from the screen shown; what its pane w
   assert.match(th, /const addressed = \(\) => \{\s*const s = place\(\)\.screen;\s*return s\.kind === "thread" && s\.id === props\.id;\s*\};/);
   // Its two writes over the address (the panel closed by hand, a run the thread does not hold): never over a move.
   assert.match(th, /onVisitClosed: \(\) => void \(addressed\(\) && replacePlace\(withoutLineage\(\)\)\),/);
-  assert.match(th, /if \(!runParam\(\) \|\| !addressed\(\) \|\| runNow\(\) \|\| !w \|\| w\.loading\) return "";/);
+  assert.match(th, /if \(!runParam\(\) \|\| !addressed\(\) \|\| runNow\(\) \|\| !w \|\| w\.loading \|\| w\.hydrating\) return "";/);
   assert.equal(th.split("replacePlace(").length - 1, 2, "no other write over the address");
 });
 
@@ -477,8 +477,13 @@ test("Back to a thread no longer held asks for it once, and never draws it witho
     const back = async (ms) => {
       await app.run(`__pill.go(${J({ project: pid, screen: { kind: "board" } })})`);
       await app.until(`!!document.querySelector('.main.s10m')`, 15_000);
-      // Its warmth gone, as 20 seconds after it was opened: six others warmed since push it out.
-      for (const other of Array.from({ length: 6 }, unheld)) await app.run(`(__pill.warm(${J(other)}), true)`);
+      // Its pane, kept out of sight for coming back to (shell/keptPanes.ts), let go of, as once six others were opened since.
+      await app.run(`__pill.line.hubSwitched().then(() => true)`);
+      await app.until(`!document.querySelector('[data-parked]')`, 5_000);
+      // Its warmth gone, as a minute after it was opened: sixteen others warmed since push it out. Then what the page keeps
+      // of a thread let go of (client.ts, THREAD_GRACE_MS), as a minute after that.
+      for (const other of Array.from({ length: 16 }, unheld)) await app.run(`(__pill.warm(${J(other)}), true)`);
+      await app.run(`(__pill.the().kept.threads.flush(), true)`);
       await app.until(`__pill.the().thread(${J(id)}) === undefined`, 10_000);
       await app.run(watchBack(id, ms));
       await app.run(`(history.back(), true)`);

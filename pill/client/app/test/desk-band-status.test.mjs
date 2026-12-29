@@ -836,7 +836,7 @@ test(`the open mini pill while the thread waits on its background group, scrolle
     await app.until(`!!document.querySelector('.map')`, 10_000);
     // Held for 25s on its sub-agent (demo/seed.mjs `backgroundWait`): the group's line stands all through what follows.
     await send(app, thread, "show me a background wait");
-    await app.until(`(document.querySelector('.th-foot .tray .tray-h .tray-n')?.textContent ?? '').trim() === 'Waiting on 2 in the background'`, 30_000);
+    await app.until(`(document.querySelector('.th .th-foot .tray .tray-h .tray-n')?.textContent ?? '').trim() === 'Waiting on 2 in the background'`, 30_000);
     await scrollUp(app);
     await sleep(700);
     const g = await app.run(`(() => {
@@ -1072,9 +1072,9 @@ async function railAt(t, f) {
       await both(`rail-${f.name}`);
       // The background group open on a desktop and a phone: its rows' hover fill (.tray-r, 4px 8px) inside the rail.
       if (f.name === "desktop" || f.name === "phone") {
-        await app.run(`(document.querySelector('.th-foot .tray .tray-h')?.click(), true)`);
-        await app.until(`!!document.querySelector('.th-foot .tray .tray-l .tray-r')`, 5_000);
-        const rows = await app.run(`[...document.querySelectorAll('.th-foot .tray .tray-r')].map((r) => { const b = r.getBoundingClientRect(); const i = r.firstElementChild?.getBoundingClientRect(); return { l: Math.round(b.left * 10) / 10, r: Math.round(b.right * 10) / 10, icon: i ? Math.round(i.left * 10) / 10 : null }; })`);
+        await app.run(`(document.querySelector('.th .th-foot .tray .tray-h')?.click(), true)`);
+        await app.until(`!!document.querySelector('.th .th-foot .tray .tray-l .tray-r')`, 5_000);
+        const rows = await app.run(`[...document.querySelectorAll('.th .th-foot .tray .tray-r')].map((r) => { const b = r.getBoundingClientRect(); const i = r.firstElementChild?.getBoundingClientRect(); return { l: Math.round(b.left * 10) / 10, r: Math.round(b.right * 10) / 10, icon: i ? Math.round(i.left * 10) / 10 : null }; })`);
         const open = await app.run(RAIL);
         console.log(`measured: ${where} tray open: rows ${J(rows)} rail ${open.rail} comp ${J(open.comp)}`);
         // On the rail, never past the composer's end (a list that scrolls may keep its scrollbar's width at that end).

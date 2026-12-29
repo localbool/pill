@@ -429,7 +429,7 @@ test("on a hub that does not offer it: @ lists tags alone, no @ button under a f
     step("a phone: at rest one line, open once written in, its place list held open, at rest again; no @ button");
     await finger(app, 390, 844);
     await app.run(`(document.activeElement?.blur?.(), true)`);
-    const rest = `!!document.querySelector('form.comp.comp-rest')`;
+    const rest = `!!document.querySelector('form.comp.comp-rest:not([data-parked] *)')`;
     await app.until(rest, 5_000);
     const line = await app.run(`(() => { const c = document.querySelector('.cmp').getBoundingClientRect(), s = getComputedStyle(document.querySelector('.cmp')); const q = document.querySelector('.cmp > .qs')?.getBoundingClientRect().height ?? 0; return { h: c.height - q, chips: document.querySelector('.cmp .comp-r').getClientRects().length }; })()`);
     assert.ok(Math.abs(line.h - 72) <= 1 && line.chips === 0, `one 72px line: ${J(line)}`);
@@ -645,7 +645,7 @@ test("on a hub that offers it: @ cites a thread, an outcome or a task as a chip,
     await words(app, "");
     await finger(app, 390, 844);
     await app.run(`(document.activeElement?.blur?.(), true)`);
-    await app.until(`!!document.querySelector('form.comp.comp-rest')`, 5_000);
+    await app.until(`!!document.querySelector('form.comp.comp-rest:not([data-parked] *)')`, 5_000);
     assert.equal(await app.run(`document.querySelector('.comp-at').getClientRects().length`), 0);
     await tap(app, ".cmp #msg");
     await app.until(`!!document.querySelector('.comp-at')?.getClientRects().length`, 5_000);
@@ -870,13 +870,13 @@ test("on a phone the composer stays open under the snippets and the vault's pick
     await app.run(`(__pill.go(${J({ project, screen: { kind: "thread", id } })}), true)`);
     await finger(app, 390, 844);
     await app.run(`(document.activeElement?.blur?.(), true)`);
-    await app.until(`!!document.querySelector('form.comp.comp-rest')`, 15_000);
+    await app.until(`!!document.querySelector('form.comp.comp-rest:not([data-parked] *)')`, 15_000);
     await tap(app, ".cmp #msg");
-    await app.until(`!document.querySelector('form.comp.comp-rest') && document.activeElement === ${M}`, 5_000);
+    await app.until(`!document.querySelector('form.comp.comp-rest:not([data-parked] *)') && document.activeElement === ${M}`, 5_000);
     await app.send("Input.insertText", { text: "@" });
     await app.until(`${listOpen} && (${groups}).includes('Threads')`, 15_000).catch(say(app, groups));
     await key(app, "Escape");
-    const rest = `!!document.querySelector('form.comp.comp-rest')`;
+    const rest = `!!document.querySelector('form.comp.comp-rest:not([data-parked] *)')`;
     for (const [what, slash, title, over] of [
       ["the snippets", "/snippet", "Manage snippets", ".snp-sheet"],
       ["the vault's picker", "/vault", null, ".vpk"],

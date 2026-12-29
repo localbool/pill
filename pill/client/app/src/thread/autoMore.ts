@@ -52,6 +52,8 @@ export interface Earlier {
   pieces: readonly unknown[];
   more: boolean;
   loading: boolean;
+  /** Its newest turns alone, as it is put on screen: older ones are held already, and follow in a moment. */
+  hydrating?: boolean;
   failed?: string;
 }
 
@@ -83,11 +85,12 @@ export function nearTop(start: number, top: number, ahead?: Ahead): boolean {
 }
 
 /**
- * Whether to ask for older pieces now: the window has older pieces, none are on the way, it did not fail, and the screen
- * is near its top (`nearTop`). Says yes once per window and at most `max` times; a yes is counted on the pager.
+ * Whether to ask for older pieces now: the window has older pieces, none are on the way (asked for, or held and about to
+ * follow: `hydrating`), it did not fail, and the screen is near its top (`nearTop`). Says yes once per window and at most
+ * `max` times; a yes is counted on the pager.
  */
 export function autoMore(p: AutoPager, start: number, w: Earlier | undefined, top: number, max = MAX_AUTO_PAGES, ahead?: Ahead): boolean {
-  if (!w || !w.more || w.loading || w.failed || !nearTop(start, top, ahead)) return false;
+  if (!w || !w.more || w.loading || w.hydrating || w.failed || !nearTop(start, top, ahead)) return false;
   const cursor = cursorOf(w);
   if (cursor === p.cursor || p.pages >= max) return false;
   p.cursor = cursor;

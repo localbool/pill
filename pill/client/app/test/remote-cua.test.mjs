@@ -104,7 +104,7 @@ test("A thread's steps and hold name the machine they ran on, when it drove anot
 test("The thread follows the machine it drives: its preview, hold, stop, permissions, machine name and Offline", () => {
   const th = source("thread/Thread.tsx");
   // Found by the lease that holds or queues it on any machine, else by its entries, else where it runs.
-  assert.match(th, /const machines = useRows\("node", \(\) => \(\{ kind: "node" \}\)\);/);
+  assert.match(th, /const machines = useSharedRows\("node"\)\.rows;/);
   assert.match(th, /str\(l\.holder\) === props\.id \|\| \(Array\.isArray\(l\.queued\) && \(l\.queued as unknown\[\]\)\.map\(str\)\.includes\(props\.id\)\)/);
   assert.match(th, /return str\(leased\?\.id\) \|\| cuaRead\(\)\.node \|\| str\(row\(\)\?\.node\) \|\| null;/);
   assert.match(th, /const node = useRow\("node", \(\) => cuaNodeId\(\)\);/, "the machine computer use is drawn from");

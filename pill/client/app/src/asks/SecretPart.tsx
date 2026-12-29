@@ -29,6 +29,7 @@ import type { BeforeSend, EnsureActive } from "./AskCard";
 import type { Value } from "./when";
 import { GIVEN } from "./planOwn";
 import { REWRITTEN, isRewrittenRefusal, secretRefusal } from "./refusal";
+import { onPark, useParked } from "../thread/parked";
 import { looksSecret } from "./secretGuard";
 import { NONE_REFUSED, askReach, askerChain, heldFor, offeredSaved, partKeyOf, partSecretsNow, reachAtOf, reconcileMissing, refreshPartSecrets, savedHas, watchPartSecrets } from "./secretNames";
 import type { AskReach, HeldPartSecrets, PartSecrets, Refused } from "./secretNames";
@@ -320,6 +321,15 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
   onCleanup(() => {
     gone = true;
     if (words) words.value = "";
+  });
+  // Its thread out of sight, the card is kept with it: a value typed here never is (none is left in a field that is not
+  // on the screen).
+  onPark(useParked(), () => {
+    field?.clear(false);
+    typedFields?.wipe();
+    if (words) words.value = "";
+    lastWords = "";
+    wordsBack = "";
   });
 
   const setMode = (m: Mode) => {

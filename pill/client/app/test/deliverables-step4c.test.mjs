@@ -1129,7 +1129,7 @@ const standInLine = {
       out = out.replace(from, to);
     };
     swap("return the().read<T>(name, args as never);", "return (globalThis as any).__standIn.read(name, args) as Promise<T>;");
-    swap("createSignal<Status | null>(null, { ownedWrite: true })", "createSignal<Status | null>((globalThis as any).__standIn.status, { ownedWrite: true })");
+    swap("const [status, setStatus] = createStatus();", "const [status, setStatus] = createSignal<Status | null>((globalThis as any).__standIn.status, { ownedWrite: true });");
     return `import ${JSON.stringify(join(standInRoot, "standin.ts"))};\n${out}\n(globalThis as any).__standIn.bumpLink = () => setLink((n) => n + 1);\n`;
   },
 };

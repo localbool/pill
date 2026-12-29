@@ -191,8 +191,18 @@ const FLOORS = `(() => {
   return out;
 })()`;
 
-const card = (sel) => `document.querySelector(${J(sel)})`;
-const rowNames = (sel) => `[...document.querySelectorAll(${J(sel)})].map((b) => b.querySelector('.hb-w b')?.textContent)`;
+/** What `sel` finds on screen: a thread kept out of sight for coming back to (`data-parked`) keeps its cards. */
+const shownAll = (sel) => `[...document.querySelectorAll(${J(sel)})].filter((e) => !e.closest('[data-parked]'))`;
+const card = (sel) => `(${shownAll(sel)}[0] ?? null)`;
+/**
+ * What these tests lay over the hub's rows and pieces (`__over`, `__inject`) is read as a thread's pane is made: the ones
+ * kept out of sight for coming back to (shell/keptPanes.ts) are let go of first, so the thread gone back to is made again.
+ */
+const anew = async (app) => {
+  await app.run(`__pill.line.hubSwitched().then(() => true)`);
+  await app.until(`!document.querySelector('[data-parked]')`, 5_000);
+};
+const rowNames = (sel) => `${shownAll(sel)}.map((b) => b.querySelector('.hb-w b')?.textContent)`;
 
 /**
  * A point on `target` (an expression) where the page's own hit test lands: on the target itself (`self`, a card's face,
@@ -493,6 +503,7 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
         await app.run(`(window.__over[${J(D)}] = { state: "running", running_since: Date.now() - 60_000, turn: "trn_d" }, true)`);
         await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(W)} } })`);
         await app.until(`document.querySelector('#th-title')?.textContent?.includes('Workhorse')`, 15_000);
+        await anew(app);
         await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(D)} } })`);
         const trayDiag = async (e) => {
           throw new Error(`${e.message}\nthe tray: ${J(await app.run(`({ tray: document.querySelector('.tray')?.outerHTML?.slice(0, 1500) ?? null, active: document.activeElement?.outerHTML?.slice(0, 300) ?? null })`))}`);
@@ -739,6 +750,7 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
       await app.until(`document.querySelector('#th-title')?.textContent?.includes('Reviewer')`, 15_000);
 
       const backToCards = async () => {
+        await anew(app);
         await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(D)} } })`);
         await app.until(`document.querySelector('#th-title')?.textContent?.includes('Slice 3 cards') && !!${card(".crw-hit")}`, 15_000);
       };
@@ -803,6 +815,7 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
       const URL_LINE = "Fetch https://docs.rs/tokio/latest/tokio/sync/struct.Notify.html";
       const longPieces = pieces.map((p) => (p.seq === 900005 ? { ...p, entry: { ...p.entry, subagent: { ...HARNESS_RUN, last: URL_LINE } } } : p));
       await app.run(`(window.__over[${J(W)}] = { ...window.__over[${J(W)}], title: ${J(LONG)} }, window.__over[${J(F)}] = { ...window.__over[${J(F)}], last_line: ${J(URL_LINE)} }, window.__over[${J(Q)}] = { ...window.__over[${J(Q)}], title: ${J(NESTED)}, last_line: ${J(URL_LINE)} }, window.__inject[${J(D)}] = ${J(longPieces)}, true)`);
+      await anew(app);
       await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(D)} } })`);
       await app.until(`!!${top(LONG)} && ${card(".hb.sab")}?.querySelector(':scope > .hb-bd > .hb-l')?.textContent === ${J(URL_LINE)} && !!${top("Failing helper")}`, 15_000).catch(async (e) => {
         throw new Error(`${e.message}\nthe cards show: ${J(await app.run(`[...document.querySelectorAll('.th :is(.hb, .crw-r)')].map((c) => c.textContent.slice(0, 120))`))}`);

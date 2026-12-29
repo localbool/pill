@@ -1,5 +1,6 @@
 // A watch's `stop` lets go once: a stale `stop` called again, after the same key was let go and watched anew, is a
-// no-op and never takes the newer watch (its entry, its subscription, its listeners) with it.
+// no-op and never takes the newer watch (its entry, its subscription, its listeners) with it. On a page that keeps
+// nothing it let go of; what one that does keeps is `switching.test.ts`'s.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -7,6 +8,7 @@ import assert from "node:assert/strict";
 import { Pill } from "../src/client.js";
 import type { Port } from "../src/client.js";
 import type { ToPage, ToWorker } from "../src/protocol.js";
+import { KEEP_NOTHING } from "./util.js";
 
 /** A page face over a port that records what it is posted and can be handed what the worker sends. */
 function recorded(): { pill: Pill; sent: ToWorker[]; deliver(m: ToPage): void } {
@@ -16,7 +18,7 @@ function recorded(): { pill: Pill; sent: ToWorker[]; deliver(m: ToPage): void } 
     postMessage: (m) => sent.push(m as ToWorker),
     addEventListener: (_t, fn) => (listener = fn),
   };
-  const pill = new Pill(port);
+  const pill = new Pill(port, KEEP_NOTHING);
   return { pill, sent, deliver: (m) => listener?.({ data: m } as MessageEvent) };
 }
 

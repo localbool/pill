@@ -17,6 +17,7 @@ import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { openThread } from "../route";
 import { announce } from "../shell/Announcer";
+import { useParked } from "./parked";
 import { Ic } from "../ui";
 import { KIND, MODE, STATE, trayHeaderWords, traySayer } from "./blocks";
 import type { TrayItem } from "./blocks";
@@ -88,8 +89,10 @@ export function Tray(props: {
   // and what comes in before that is part of opening it. A burst (five sub-agents started at once) is said once, a
   // moment after its last change (`TRAY_SAY_MS`), as the count it settled on (`traySayer`).
   const sayer = traySayer((words) => announce(words));
+  const parked = useParked();
   createEffect(
-    () => [props.thread, props.ready !== false, !!props.waiting, props.items.length] as const,
+    // Out of sight nothing of it is said, and back on screen it starts from what it then holds, as on opening.
+    () => [parked() ? "" : props.thread, !parked() && props.ready !== false, !!props.waiting, props.items.length] as const,
     ([thread, ready, waiting, count]) => sayer.see({ thread, ready, waiting, count }),
   );
   onCleanup(() => sayer.stop());

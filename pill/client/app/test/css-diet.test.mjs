@@ -254,6 +254,17 @@ function parted(c) {
   return { own, names, lists };
 }
 
+test("no sheet has the whole page styled again as a screen reader's line is put on its body", () => {
+  // Every composer puts its own there (`TriggerMenuStatus`, thread/Composer.tsx), so each thread opened does. A rule that
+  // styles anything at all beside an `.sr`, however deep in an `:is()` or a `:not()` it says so, has Chrome style the whole
+  // of what the line is put in: 1,800 elements, 30 ms of a switch (measured with bench/switch.mjs's threads). What stands
+  // beside it is named instead.
+  const wide = (sel) => /\.(?:u-)?sr(?![\w-])[^,{}]*[+~]\s*(?:\*|:(?!(?:is|where)\(\s*[.#[]))/.test(sel);
+  for (const s of [".x>:is(.sr,.u-sr):first-child+*", ".x>.y:is(:first-child, :is(.sr, .u-sr):first-child + *)", ".x>:not(:first-child):where(:not(:is(.sr,.u-sr):first-child + *))", ".sr~:not(.y)"]) assert.ok(wide(s), s);
+  for (const s of [".x>.sr:first-child+.y", ".x>:is(.sr,.u-sr):first-child + :is(.y,.z)", ".x>*+.sr", ".x:not(.sr)>.y+.z"]) assert.ok(!wide(s), s);
+  assert.deepEqual(sheets().flatMap(([file, css]) => [...css.matchAll(/([^{};]+)\{/g)].filter(([, sel]) => !sel.trim().startsWith("@") && wide(sel)).map(([, sel]) => `${file}: ${sel.trim().slice(0, 140)}`)), []);
+});
+
 test("no sheet has every turn on the page styled again as one is drawn or let go of", () => {
   // Five ways a rule, wherever it is meant for, does that to every list on the page (what each costs was measured with the
   // thread's own rules and turns, one turn put in and taken out: waves/active #55513):

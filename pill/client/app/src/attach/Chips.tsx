@@ -2,12 +2,13 @@
 // chip taken off in place, a comment's words changed in place. The Attach
 // window is RefPicker.tsx's: no part of the first screen, which these are.
 
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createSignal, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useModel } from "../model";
 import { go } from "../route";
 import { Ic, str } from "../ui";
-import { NoteEditCard, flushNoteEdits } from "../thread/NoteEditCard";
+import { NoteEditCard, flushNoteEdits, persistNoteEdits } from "../thread/NoteEditCard";
+import { onPark, useParked } from "../thread/parked";
 import { addRef, changeNote, dropNote, dropRef, notesFor, refsFor } from "./batch";
 import { notePlace } from "./format";
 import type { PendingNote, PendingRef } from "./format";
@@ -30,6 +31,12 @@ export function startWith(project: string | null, ref: PendingRef): void {
  */
 function NoteChip(props: { draft: string; note: PendingNote }): JSX.Element {
   const [editing, setEditing] = createSignal(false);
+  // Its thread out of sight: what is typed is kept, and it is a chip again.
+  onPark(useParked(), () => {
+    if (!untrack(editing)) return;
+    persistNoteEdits(props.draft);
+    setEditing(false);
+  });
   let chip: HTMLLIElement | undefined;
   const where = () => notePlace(props.note.anchor, props.note.title);
   // Once the chip is drawn again: its own button takes the focus back.

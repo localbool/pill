@@ -123,7 +123,7 @@ test("wired: a reply and the member's message draw a card as the In-app chat doe
   // R2 Minor-2: a press goes to the thread only when it takes messages (`canMessageThread`), else to the card's own.
   assert.match(card, /drawnIn=\{props\.messageable === false \? undefined : props\.thread\} read=\{read\}/);
   // R2 P2: the thread view opened anew forgets its cards' passes.
-  assert.match(source("thread/Thread.tsx"), /\(id\) => void \(id && forgetThread\(id\)\)/);
+  assert.match(source("thread/Thread.tsx"), /\(\[id, away\]\) => void \(id && !away && forgetThread\(id\)\)/);
   assert.match(source("chat/InAppCard.tsx"), /\(props\.read \?\? getCard\)\(id, Number\(version\) \|\| 0\)/);
   assert.match(source("chat/InAppCard.tsx"), /cardAction\(props\.card, m\.payload, props\.drawnIn\)/);
   // R1 Minor-1: a refusal takes the card away; offline it stays.

@@ -218,6 +218,17 @@ export type ToWorker =
    * `null` back at the live end. The engine's front cut never lets go of pieces from there on (`Engine.window`).
    */
   | { op: "reading"; sub: number; seq: number | null }
+  /**
+   * Nothing on the page shows this thread for now, though it is still watched: its window is sent once in a while alone
+   * (`REST_EVERY`), until `wake`. `gen`: its view was moved, so it goes back to that of a watch just made (the live tail,
+   * its own limit, no reader) and is sent so at once; every window from then on says it (`Value.gen`).
+   */
+  | { op: "rest"; sub: number; gen?: number }
+  /**
+   * The page shows the thread again: its window goes now, if it moved since it was last sent, and then as it moves. Each
+   * is answered (`woken`), after that window.
+   */
+  | { op: "wake"; sub: number }
   /** Puts piece `seq` of a thread on screen (`Engine.jumpTo`). */
   | { op: "jump"; thread: string; seq: number; limit?: number }
   /** Of a window jumped to: newer pieces after it (`Engine.moreNewer`). */
@@ -293,6 +304,11 @@ export interface Window {
   live: boolean;
   /** Older pieces were asked for and have not come. */
   loading: boolean;
+  /**
+   * The newest turns alone, of a thread just put on screen: the rest of the window is held, and follows in a moment
+   * (`Engine.firstPaint`). Nothing was asked of the hub for it, so it is not `loading`.
+   */
+  hydrating?: boolean;
   /** When the last piece that came live reached the device (milliseconds since 1970, `clock()`). */
   heard?: number;
   /** The thread could not be opened, and why. */
@@ -322,6 +338,8 @@ export interface Value {
    * (`SLIM_THREAD`), its whole row on its way. Left out once it is whole, and to every other subscription.
    */
   cut?: true;
+  /** Of a thread: the last `rest` that moved its view (`ToWorker` `rest`'s `gen`), which this window comes after. */
+  gen?: number;
 }
 
 /**
@@ -488,6 +506,8 @@ export type ToPage =
    * the page watches is in this message or came before. With no values, a revision a status said that changed none.
    */
   | { op: "values"; values: Value[]; rev: number }
+  /** A thread shown again (`wake`): the page has its window as it is held now, not as last sent while it was at rest. */
+  | { op: "woken"; sub: number }
   | { op: "answer"; answer: Answer }
   | { op: "status"; status: Status }
   /** The copy caught up again after the line moved to another way, `Status.caughtUp` true all along: told as any catch-up's end. */
@@ -529,6 +549,8 @@ export type ToPage =
   | { op: "verification_required"; frame: Omit<VerificationRequiredFrame, "t"> }
   /** An open thread's verification is over (`verification_cleared`). */
   | { op: "verification_cleared"; thread: string }
+  /** A thread is closed on the hub, which says nothing more of it: what it said of it once alone may be untrue from here. */
+  | { op: "thread_closed"; thread: string }
   /** How a sign-in's catchers stand (`oauth_capture`): passed on as it came, kept nowhere. */
   | { op: "oauth_capture"; said: OauthCaptureSaid }
   /** One key of a View's store changed (`sidebar_page_store_changed`): passed on as it came, kept nowhere. */

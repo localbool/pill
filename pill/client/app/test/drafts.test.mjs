@@ -171,7 +171,7 @@ test("drafts are kept on the device and marked where they wait", async (t) => {
     step("sent, the draft is gone and its mark with it");
     await app.run(openThread(null, A));
     await app.until(`${titled("Draft keeper A")} && ${msg} === ${J("Hold this thought\nand the next line")}`);
-    await app.run(`document.querySelector('.comp .snd').click()`);
+    await app.run(`document.querySelector('.comp:not([data-parked] *) .snd').click()`);
     await app.until(`${msg} === ''`);
     assert.equal(await app.run(`localStorage.getItem('pill:draft:${A}')`), null, "a sent draft is not kept");
     await app.run(openThread(null, C));
@@ -251,7 +251,7 @@ test("drafts are kept on the device and marked where they wait", async (t) => {
     await app.run(`document.querySelector('.col li.ndr .row').click()`);
     await app.until(`${msg} === "What ships first"`);
     await app.until(`(${row("Discussions", discussion.id)})?.draft === true`);
-    await app.run(`document.querySelector('.comp .snd').click()`);
+    await app.run(`document.querySelector('.comp:not([data-parked] *) .snd').click()`);
     await app.until(`document.querySelector('#th-title') !== null && document.querySelector('#nt-t') === null`, 20_000);
     assert.equal(await app.run(`localStorage.getItem(${J(`pill:draft:new:${project}`)})`), null);
     await app.until(`!document.querySelector('.col li.ndr')`);
@@ -1082,7 +1082,7 @@ test("a new draft's row shows only where its composer is not on screen: Home, a 
         const go = async (screen) => {
           await app.run(`__pill.go({ project: ${J(where)}, screen: ${J(screen)} })`);
           await sleep(400);
-          return app.run(`({ row: !!document.querySelector('.col li.ndr'), composer: !!document.querySelector('.cmp #msg'), column: !!document.querySelector('.col') })`);
+          return app.run(`({ row: !!document.querySelector('.col li.ndr'), composer: !!document.querySelector('.cmp:not([data-parked] *) #msg'), column: !!document.querySelector('.col') })`);
         };
         await go({ kind: "new" });
         await app.until(`!!document.querySelector('#msg')`);

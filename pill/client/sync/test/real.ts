@@ -116,10 +116,10 @@ export class StandInNode {
   private n = 0;
   private constructor(private child: ChildProcessWithoutNullStreams) {}
 
-  static start(hub: RealHub, name = "A machine"): Promise<StandInNode> {
+  static start(hub: RealHub, name = "A machine", env: Record<string, string> = {}): Promise<StandInNode> {
     const paired = hub.cli(["pair", name]);
     assert.equal(paired.ok, true, JSON.stringify(paired));
-    const child = spawn(NODE, ["--hub", hub.nodes, "--node", paired.node, "--key", paired.key], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(NODE, ["--hub", hub.nodes, "--node", paired.node, "--key", paired.key], { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] });
     child.stderr.on("data", (d) => process.stderr.write(`[node] ${d}`));
     const lines = createInterface({ input: child.stdout });
     return new Promise((resolveStart, rejectStart) => {

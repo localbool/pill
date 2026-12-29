@@ -43,6 +43,7 @@ import { heldNow, heldOf, hold } from "./held";
 import { commentHeld } from "./commentFold";
 import { forgetRequest, recallRequest, rememberRequest, shouldPromptForChanges, type RequestComposerProps } from "./requestChanges";
 import { PinsFailed, PinsWait } from "./PinsWait";
+import { useParked, whileShown } from "../thread/parked";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
 
@@ -248,11 +249,13 @@ export function AskPin(props: {
       refreshedAt = Date.now();
       setAgain((n) => n + 1);
     };
-    document.addEventListener("visibilitychange", refresh);
-    window.addEventListener("focus", refresh);
-    onCleanup(() => {
-      document.removeEventListener("visibilitychange", refresh);
-      window.removeEventListener("focus", refresh);
+    whileShown(useParked(), () => {
+      document.addEventListener("visibilitychange", refresh);
+      window.addEventListener("focus", refresh);
+      return () => {
+        document.removeEventListener("visibilitychange", refresh);
+        window.removeEventListener("focus", refresh);
+      };
     });
   }
   // A pinned file changed anywhere in the app (a note, a reply, a commit, a proposal answered): the pins are read again,

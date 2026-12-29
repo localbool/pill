@@ -218,9 +218,15 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
       assert.equal(other.ok, true, J(other));
       await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(other.output.row.id)} } })`);
       await app.until(`document.querySelectorAll('.tfail').length === 0`, 20_000);
+      // One that fails while its thread is kept out of sight: never said there, nor as the thread comes back.
+      await push([msg(900018, "Once again"), start(900019), end(900020, { outcome: "failed", error: "The model went away." })]);
+      await new Promise((r) => setTimeout(r, 1_000));
+      assert.equal(await app.run(`window.__told.length`), 2, "nothing said of a thread out of sight");
       await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(id)} } })`);
-      await app.until(`document.querySelectorAll('.tfail').length === 5`, 20_000);
-      assert.deepEqual(await app.run(roles), [null, null, null, null, null]);
+      await app.until(`document.querySelectorAll('.tfail').length === 6`, 20_000);
+      // The notices are those already drawn, marked as they were told then; the new one is history.
+      assert.deepEqual(await app.run(roles), [null, null, null, "told", "told", null]);
+      await new Promise((r) => setTimeout(r, 500));
       assert.equal(await app.run(`window.__told.length`), 2, "nothing said opened again");
 
       const errors = app.said.filter((s) => s.level === "error");

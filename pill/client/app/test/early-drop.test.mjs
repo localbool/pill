@@ -102,7 +102,7 @@ const PLACES = [
     name: "HtmlView's frame",
     path: "viz/HtmlView.tsx",
     from: "const mount = (el: HTMLIFrameElement",
-    to: "wheels.cancel();\n  });",
+    to: "onCleanup(unlink);",
     // Its page's link and the hand-over each listen on the window until stopped, and a page that never says it is ready is timed.
     given: ({ window }) => {
       const listens = () => {
@@ -113,6 +113,7 @@ const PLACES = [
       return {
         ...{ link: undefined, unhand: undefined, late: undefined, frame: undefined, closed: false },
         ...{ full: () => false, untrack: (f) => f(), wheels: { cancel: () => {} }, startMostMs: () => 1000 },
+        ...{ rested: "", docBasis: () => "", tall: { hold: never, stop: () => {} } },
         ...{ heard: never, close: never, setStalled: never },
         linkView: () => ({ stop: listens() }),
         handDoc: listens,

@@ -642,7 +642,7 @@ test("a window drawn from the hub alone does not turn empty when the line drops 
   }
 });
 
-test("a thread whose run is slow to come from the device says that it loads, whatever the hub sent, and asks for nothing until it is in", async () => {
+test("a thread whose run is slow to come from the device says that it loads, with what the hub sent since if it did, and asks for nothing until it is in", async () => {
   const thread = "thr_03100000000000000000000000";
   for (const since of [[threadPiece(6)], []]) {
     const at = `${since.length} new from the hub`;
@@ -656,7 +656,9 @@ test("a thread whose run is slow to come from the device says that it loads, wha
       it.engine.handle({ op: "sub", sub: 2, what: { thread } });
       assert.equal(it.windows(2).length, 1, at);
       for (const w of [...it.windows(1), ...it.windows(2)]) {
-        assert.deepEqual([w.loading, w.pieces.length, w.more, w.live], [true, 0, false, false], `${at}: loading, with no older pieces said to come, and not live`);
+        // Nothing sent: no older pieces said to come, and not live. A piece sent: drawn, more before it on its way.
+        const some = since.length > 0;
+        assert.deepEqual([w.loading, w.pieces.length, w.more, w.live], [true, since.length, some, some], at);
       }
       assert.equal(it.pages().length, 0, `${at}: nothing asked for while the device is read`);
       release([{ thread, after: 0, last: 5, pieces: [1, 2, 3, 4, 5].map(threadPiece), bytes: 300, live: false, touched: 1 }]);

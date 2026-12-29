@@ -241,7 +241,7 @@ test("roles not read yet: neither the header nor the composer says where its pro
   const locSrc = readFileSync(resolve(here, "../src/thread/execLocation.ts"), "utf8");
   assert.match(locSrc, /if \(i\.rolesLoaded === false && !i\.role && placeWaitsOnRole\(i\.thread, i\.nodes, i\.item\)\) return null;\n\s+return resolveExecLocation\(i\);/);
   // The composer: the place chip waits the same way, for a just-sent discussion only.
-  assert.match(composer, /const rolesRead = useRowsLoaded\("role", /);
+  assert.match(composer, /const rolesRead = useSharedRows\("role"\);/);
   // Review 2 P1-1: a role already in the list keeps the chip while the roles read again (`loaded()` false on a
   // reconnect, a phone resumed, an offline launch): only a role not read yet holds it back.
   assert.match(composer, /const runsAsKnown = \(\) => !props\.thread \|\| !props\.row \|\| !!runsAs\(\) \|\| rolesRead\.loaded\(\) \|\| !placeWaitsOnRole\(props\.row, boundRow\(\) \? \[boundRow\(\)!\] : undefined\);/);
@@ -451,7 +451,7 @@ test("Composer: both new-thread waits are watched, cleaned up, and still sending
   assert.match(composer, /onCleanup\(\(\) => \{\n\s+mounted = false;\n\s+slowSend\?\.stop\(\);/);
   assert.match(composer, /\(\) => status\(\)\?\.line === "open",\n\s+\(open\) => slowSend\?\.line\(open\)/);
   // Minor 6: the roles are declared before anything reads them (no temporal dead zone for hiveRole, runsAsKnown, runsAs).
-  const rolesAt = composer.indexOf('const rolesRead = useRowsLoaded("role", ');
+  const rolesAt = composer.indexOf('const rolesRead = useSharedRows("role");');
   assert.ok(rolesAt > 0 && composer.indexOf("const roles = rolesRead.rows;") > rolesAt);
   for (const reader of ["const hiveRole = ", "const runsAsKnown = ", "const runsAs = "]) assert.ok(composer.indexOf(reader) > composer.indexOf("const roles = rolesRead.rows;"), reader);
   assert.equal(composer.match(/const rolesRead = /g)?.length, 1);

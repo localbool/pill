@@ -92,9 +92,9 @@ test("the s10h panes are Queue and Roles, as it was and redesigned: no other `.m
 
 test("the thread's composer is the pane's own child: no split wrapper stands between `.app` and `.th`", () => {
   const thread = source("thread/Thread.tsx");
-  assert.match(thread, /<section\s+class="th pane"/);
+  assert.match(thread, /<section\s+(?:\/\/[^\n]*\s+)*class="th pane"/);
   // The Composer, the Desk that measures it and the lineage panel are all drawn inside the section.
-  const sec = thread.slice(thread.indexOf('class="th pane"'));
+  const sec = thread.slice(thread.indexOf('"th pane"'));
   assert.ok(sec.indexOf("<Composer") > 0 && sec.indexOf("<LineageFrame") > sec.indexOf("<Composer"));
   assert.match(source("thread/Composer.tsx"), /<div class=\{\["cmp cmp-one", editing\(\) \? "cmp-editing" : "", [^\n]* data-more=/);
   // The Desk reads the composer where it is drawn, so the composer's new floor moves the owner with it.
@@ -103,8 +103,10 @@ test("the thread's composer is the pane's own child: no split wrapper stands bet
   assert.match(app, /<section class="th pane fresh"/);
   // A split's second pane (shell/SplitWorkspace.tsx) is the first's sibling under `.app`, not a wrapper: the first pane is
   // told only its split's context.
-  assert.match(app, /<Show when=\{\(shown\(\) as \{ id: string \}\)\.id\} keyed>\s*\{\(id\) => <ThreadPane id=\{id\}(?: split=\{splitShown\(\) \? primarySplit : undefined\})? \/>\}/);
+  assert.match(app, /<Show when=\{threadsOpened\(\)\}>\s*<ThreadPane id=\{shownThread\(\)\} \/>\s*<\/Show>/);
   const split = source("shell/SplitWorkspace.tsx");
+  // ... and the threads kept out of sight beside it are its siblings there too: nothing wraps them.
+  assert.match(split, /return <For each=\{kept\(\)\.order\}>\{\(id\) => <ThreadPane id=\{id\} parked=\{\(\) => active\(\) !== id\} split=\{active\(\) === id && splitShown\(\) \? primarySplit : undefined\} \/>\}<\/For>;/);
   assert.match(split, /<Show when=\{shownSecondary\(\)\?\.id\} keyed fallback=\{<PickSlot \/>\}>\s*\{\(id\) => <ThreadPane id=\{id\} split=\{secondarySplit\} \/>\}/);
   // ... and SplitWorkspace returns a bare fragment around it: wrapping it in an element would stand between `.app` and `.th`.
   assert.match(split, /export function SplitWorkspace\([^)]*\)[^{]*\{[\s\S]*?\n  return \(\n    <>\n[\s\S]*?<Show when=\{splitShown\(\)\}>\s*<SplitDivider \/>\s*<Show when=\{shownSecondary\(\)\?\.id\}[\s\S]*?\n    <\/>\n  \);\n\}/);

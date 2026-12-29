@@ -854,6 +854,7 @@ struct ThreadPieces {
     all: Vec<Arc<EntryFrame>>,
     arrived: Vec<Instant>,
     listeners: Vec<mpsc::Sender<Arc<EntryFrame>>>,
+    rewrites: pill_sync::Rewrites,
 }
 
 struct StoreInner {
@@ -992,6 +993,20 @@ impl Store {
         thread.listeners.retain(|listener| listener.try_send(piece.clone()).is_ok());
     }
 
+    /// Writes the text of every piece of a thread over with `words`, as the
+    /// hub does when it redacts, and says so.
+    pub fn write_over(&self, thread: &ThreadId, words: &str) {
+        let mut threads = self.inner.threads.lock().unwrap();
+        let thread = threads.entry(thread.clone()).or_default();
+        for piece in &mut thread.all {
+            if let Some(EntryBody::Text { text }) = &mut Arc::make_mut(piece).entry {
+                *text = words.into();
+            }
+        }
+        thread.rewrites.add();
+        thread.listeners.clear();
+    }
+
     /// The next piece of a thread: a few words of the block it is in.
     pub fn say(&self, thread: &ThreadId, block: u64, open: bool, words: &str) -> u64 {
         let seq = self.last(thread) + 1;
@@ -1119,7 +1134,7 @@ impl Pieces for Store {
         let mut threads = self.inner.threads.lock().unwrap();
         let thread = threads.entry(thread.clone()).or_default();
         thread.listeners.push(tx);
-        Listening { last: thread.all.len() as u64, pieces: rx }
+        Listening { last: thread.all.len() as u64, pieces: rx, rewrites: thread.rewrites.now() }
     }
 }
 

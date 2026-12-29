@@ -2748,7 +2748,7 @@ test("the Assistant's Channels: channels, a channel added in a wizard drawn from
     assert.deepEqual(created.facts, [["Service", "Signal, for my family group."]]);
     assert.match(created.instruction, /^The service: Signal, for my family group\.\n\n/);
     assert.ok(await steady(() => madeSince(app.hub, had).length === 0), `a thread made before Start: ${madeJ(app.hub, had)}`);
-    await app.run(`(() => { const t = document.querySelector('#msg'); (t instanceof HTMLTextAreaElement ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, 'Keep it to text messages.') : (t.value = 'Keep it to text messages.')); t.dispatchEvent(new Event('input', { bubbles: true })); (document.querySelector('.comp .snd-start') ?? document.querySelector('.comp .snd')).click(); return true; })()`);
+    await app.run(`(() => { const t = document.querySelector('#msg'); (t instanceof HTMLTextAreaElement ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, 'Keep it to text messages.') : (t.value = 'Keep it to text messages.')); t.dispatchEvent(new Event('input', { bubbles: true })); (document.querySelector('.comp:not([data-parked] *) .snd-start') ?? document.querySelector('.comp:not([data-parked] *) .snd')).click(); return true; })()`);
     assert.ok(await until(() => hubRows(app.hub, "thread").some((t) => t.title === "Build a channel plugin")), "made on Start");
     const built = hubRows(app.hub, "thread").find((t) => t.title === "Build a channel plugin");
     assert.ok(built && !built.project, J(built));

@@ -222,7 +222,7 @@ impl Bench {
         soon("the command is under way", || self.commands.begun.load(Ordering::SeqCst) == 1).await;
         let stats = self.feed.stats();
         assert_eq!((stats.connected, stats.lagged), (1, 1));
-        assert!(stats.tails >= 1, "the premise: a tail is held");
+        assert!(stats.tails > stats.tails_idle, "the premise: a tail is held");
         assert_eq!(self.door.tokens.notices().len(), 1, "the premise: in use");
         (client, serving, thread)
     }
@@ -233,7 +233,9 @@ impl Bench {
         let line = self.door.tokens.notices()[0].2;
         assert_eq!(self.feed.stats().connected, 0);
         assert_eq!(self.feed.revoke(&Tokens::device("phone"), REASON), 0, "no longer among the open lines");
-        assert_eq!(self.feed.stats().tails, 0, "its tails are let go");
+        // A tail let go of is kept idle a while for whoever comes back: none is held any more.
+        let left = self.feed.stats();
+        assert_eq!(left.tails, left.tails_idle, "its tails are let go");
         assert_eq!(self.closed(), vec![line]);
         assert_eq!(self.feed.stats().lagged, 1, "counted once, as when it was open");
         soon("the hub is told the device is in use no more", || self.door.unfocused().len() == unfocused).await;

@@ -119,7 +119,7 @@ const decoded = (u: string): Promise<void> =>
 /** How long a mounted avatar is given to be placed (a popover laid out a few frames late) before it is looked at again. */
 const SETTLE_MS = 1000;
 
-const theme = (): "dark" | "light" => (document.documentElement.dataset.mode === "paper" ? "light" : "dark");
+const themeNow = (): "dark" | "light" => (document.documentElement.dataset.mode === "paper" ? "light" : "dark");
 
 type StillProps = { role: string; hue?: number | null; handle?: string; size?: number; harness?: string | null; seed?: string | null; glow?: boolean; label?: string; class?: string; facing?: Facing; yaw?: number; edge?: boolean };
 export function StaticAvatar(props: StillProps): JSX.Element {
@@ -141,7 +141,16 @@ function StillPal(props: { role: string; hue?: number | null; handle?: string; s
   const [seen, setSeen] = createSignal(false, { ownedWrite: true });
   const [url, setUrl] = createSignal<string | null>(null, { ownedWrite: true });
   const [shown, setShown] = createSignal(false, { ownedWrite: true });
+  // Followed as it changes, as the live stage does: a still may outlive a change of theme (on screen, or in a thread kept out of sight).
+  const [theme, setTheme] = createSignal(themeNow(), { ownedWrite: true });
   let box: HTMLSpanElement | undefined;
+
+  onSettled(() => {
+    if (typeof MutationObserver === "undefined") return;
+    const mo = new MutationObserver(() => setTheme(themeNow()));
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-mode"] });
+    return () => mo.disconnect();
+  });
 
   onSettled(() => {
     trace(box ? "settled" : "settled without a box");

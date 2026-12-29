@@ -2,7 +2,7 @@
 // drag does. Drawn by later screens alone (asks/NoteAttach.tsx; a deliverable's notes, noteAttachRegistry.tsx), so it has
 // a file of its own: beside the composer's chips (Chips.tsx) it came with the first screen, ui-sdk's Command with it.
 
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from "@ui-sdk/solid/dialog";
@@ -13,6 +13,8 @@ import { phone } from "../route";
 import { usePage, useRowsLoaded } from "../sync";
 import { Ic, str } from "../ui";
 import { hubCheckIn } from "../thread/messageable";
+import { onPark, useParked } from "../thread/parked";
+import { onAddressChange } from "../kit/frame";
 import { addRef } from "./batch";
 import { UNTITLED, shownTitle } from "./Chips";
 import type { PendingRef } from "./format";
@@ -142,6 +144,11 @@ export function RefPicker(props: {
     return [list, projects, goals, tasks, boards];
   });
   const close = () => (props.onOpenChange(false), setQuery(""));
+  // Its thread out of sight, or another screen under it: closed. Left open it would stand over the next thread, and the
+  // library would keep that one inert under it.
+  const isOpen = createMemo(() => !!props.open);
+  onPark(useParked(), () => untrack(isOpen) && close());
+  onAddressChange(() => untrack(isOpen) && close());
   const pick = (value: string) => {
     const found = hits()
       .flat()

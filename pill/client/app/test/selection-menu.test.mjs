@@ -33,7 +33,7 @@ const menu = `document.querySelector('.slm')`;
 const status = `(document.querySelector('.slm [role=status]')?.textContent ?? '')`;
 /** Selects the first `text` in the agent's paragraphs of the thread. */
 const select = (text) => `(() => {
-  for (const p of document.querySelectorAll('.msgs .ag p')) {
+  for (const p of document.querySelectorAll('.th .msgs .ag p')) {
     const walk = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
     for (let n; (n = walk.nextNode()); ) {
       const at = n.textContent.indexOf(${JSON.stringify(text)});
@@ -71,10 +71,10 @@ test("an added term's menu goes by itself, whatever reads the selection meanwhil
     const thread = app.world.threads[0];
     await app.run(`__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "thread", id: ${JSON.stringify(thread)} } })`);
     // The seeded reply streams in: wait for its last words, so nothing redraws under a selection.
-    const told = `[...document.querySelectorAll('.msgs .ag p')].some((p) => p.textContent.includes('once its gateway restarts'))`;
+    const told = `[...document.querySelectorAll('.th .msgs .ag p')].some((p) => p.textContent.includes('once its gateway restarts'))`;
     await app.until(told, 30_000);
     await app.run(HOLD);
-    const words = await app.run(`[...new Set([...document.querySelectorAll('.msgs .ag p')].flatMap((p) => p.textContent.match(/[A-Za-z]{6,}/g) ?? []))]`);
+    const words = await app.run(`[...new Set([...document.querySelectorAll('.th .msgs .ag p')].flatMap((p) => p.textContent.match(/[A-Za-z]{6,}/g) ?? []))]`);
     assert.ok(words.length >= 5, `five words to select: ${words}`);
     const [first, second, third, fourth, fifth] = words;
 
@@ -172,11 +172,12 @@ test("an added term's menu goes by itself, whatever reads the selection meanwhil
     await app.until(`window.__adds.at(-1) === ${JSON.stringify(fifth)}`, 5_000);
     const other = app.world.threads.find((t) => t !== thread);
     assert.ok(other, "another thread to open");
-    await app.run(`document.querySelector('.msgs').dataset.old = '1'`);
+    await app.run(`document.querySelector('.th .msgs').dataset.old = '1'`);
     await app.run(`__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "thread", id: ${JSON.stringify(other)} } })`);
-    await app.until(`!document.querySelector('.msgs[data-old]')`, 10_000);
+    // Kept out of sight for coming back to (shell/keptPanes.ts): off the screen, its menu gone all the same.
+    await app.until(`!!document.querySelector('.th .msgs') && !document.querySelector('.th .msgs[data-old]')`, 10_000);
     await app.run(`__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "thread", id: ${JSON.stringify(thread)} } })`);
-    await app.until(`!document.querySelector('.msgs[data-old]') && ${told}`, 30_000);
+    await app.until(`!!document.querySelector('.th .msgs[data-old]') && ${told}`, 30_000);
     await app.run(`window.__answer()`);
     assert.ok(await app.run(select(fifth)));
     await app.until(`!!${menu} && ${status} === ''`, 5_000);

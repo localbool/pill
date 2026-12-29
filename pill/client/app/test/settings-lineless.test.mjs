@@ -148,7 +148,9 @@ test("the phone's room under a name and between sections, and a refusal in the f
   assert.equal(named.length, 1, "one rule sets a name's room: a second would take it back");
   assert.match(named[0], /padding: 0 0 8px;/);
   // 32 over every part but the first, whatever the first is: Transcription's switch is no section.
-  assert.ok(rules.some(([sel, body]) => sel.includes('html[data-u-at="phone"] .us-page .u-set-col > :not(:first-child):where(:not(:is(.sr, .u-sr):first-child + *))') && body === "margin-top: 32px;"));
+  assert.ok(rules.some(([sel, body]) => sel.includes('html[data-u-at="phone"] .us-page .u-set-col > :not(:first-child)') && body === "margin-top: 32px;"));
+  // None over the first, nor over the first after an empty line kept for a screen reader.
+  assert.ok(rules.some(([sel, body]) => sel.includes('html[data-u-at="phone"] .us-page .u-set-col > .u-set-sec.u-set-sec:first-child') && sel.includes('html[data-u-at="phone"] .us-page .u-set-col > :is(.sr, .u-sr):first-child + :is(.u-set-sec, .u-set-lead, .u-set-mode)') && body === "margin-top: 0;"));
   // An alert alone turns red: a status or a hint that shares its class keeps its own colour.
   const red = rules.filter(([sel, body]) => /--u-fault/.test(body) && sel.some((x) => /\.why/.test(x)));
   assert.deepEqual(red.map(([sel]) => sel), [[':is(.us-page, .pjp, .us-sheet) .why[role="alert"]']]);

@@ -155,7 +155,8 @@ test("every picker on a screen shares one catalogue (usePickerData): built only 
   const D = await load("thread/pickerData", {
     "solid-js": solidImports,
     // The page's reads, stood in: the rows a screen has, and each harness's sign-in.
-    "../sync": "const hubSaidFeatures = () => true, useRows = () => () => [], useRowsIn = (kind) => ({ rows: () => (kind === 'account' ? globalThis.__pd.accounts : globalThis.__pd.harnesses), loaded: () => true });",
+    "../sync": "const hubSaidFeatures = () => true, useRows = () => () => [];",
+    "./sharedRows": "const SHARED_GRACE_MS = 1, useSharedRows = (kind) => ({ rows: () => (kind === 'account' ? globalThis.__pd.accounts : globalThis.__pd.harnesses), loaded: () => true, whole: () => true });",
     "../settings/accountsRead": "const useAuthOf = () => ({ authOf: (h) => globalThis.__pd.authOf(h) });",
     "../kit/ModelPicker": "const useMemberFavs = () => ({ has: () => false, toggle() {} });",
     "../settings/sourcesOn": "const routingRead = (r) => r ?? null;",
@@ -195,9 +196,10 @@ test("every picker on a screen shares one catalogue (usePickerData): built only 
 });
 
 test("the shared catalogue is ready once the accounts, the harnesses, the models and the workspace are all in, whichever comes last", async () => {
+  // The shared lists themselves (`./sharedRows`), over a copy that has not caught up: every row in is enough.
   const D = await load("thread/pickerData", {
     "solid-js": `import { createMemo, createRoot, createSignal, onCleanup, runWithOwner } from ${JSON.stringify(solidUrl)};`,
-    "../sync": "const hubSaidFeatures = () => true, useRows = () => () => [], useRowsIn = (kind) => ({ rows: () => [], loaded: () => globalThis.__pd.in[kind]() });",
+    "../sync": "const hubSaidFeatures = () => true, useRows = () => () => [], engine = () => 1, status = () => null, useRowsIn = (kind) => ({ rows: () => [], loaded: () => globalThis.__pd.in[kind]() });",
     "../settings/accountsRead": "const useAuthOf = () => ({ authOf: () => null });",
     "../kit/ModelPicker": "const useMemberFavs = () => ({ has: () => false, toggle() {} });",
     "../settings/sourcesOn": "const routingRead = (r) => r ?? null;",
@@ -227,7 +229,7 @@ test("a picker opened before the hub's first welcome shows the rows this device 
   assert.ok(real, "hubSaidFeatures in sync.ts");
   const D = await load("thread/pickerData", {
     "solid-js": `import { createMemo, createRoot, createSignal, onCleanup, runWithOwner } from ${JSON.stringify(solidUrl)};`,
-    "../sync": `const status = () => globalThis.__pd.status(); ${real}\nconst useRows = () => () => [], useRowsIn = (kind) => ({ rows: () => globalThis.__pd[kind](), loaded: () => true });`,
+    "../sync": `const status = () => globalThis.__pd.status(); ${real}\nconst useRows = () => () => [], engine = () => 1, useRowsIn = (kind) => ({ rows: () => globalThis.__pd[kind](), loaded: () => true });`,
     "../features": "const hasFeature = (id) => globalThis.__pd.status()?.features?.includes('feat:' + id) === true;",
     "../settings/accountsRead": "const useAuthOf = () => ({ authOf: globalThis.__pd.authOf });",
     "../kit/ModelPicker": "const useMemberFavs = () => ({ has: () => false, toggle() {} });",

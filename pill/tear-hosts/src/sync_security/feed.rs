@@ -337,7 +337,7 @@ impl Pieces for Store {
         let mut talk = self.talk();
         let t = talk.entry(thread.clone()).or_default();
         t.listeners.push(tx);
-        Listening { last: t.all.len() as u64, pieces: rx }
+        Listening { last: t.all.len() as u64, pieces: rx, rewrites: Default::default() }
     }
 }
 

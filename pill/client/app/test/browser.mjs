@@ -232,6 +232,39 @@ const releaseThrown = (send, sessionId, r) => {
   for (const objectId of ids) if (objectId) send("Runtime.releaseObject", { objectId }, sessionId).catch(() => {});
 };
 
+/**
+ * What a test looks for is what a person can see: a thread kept out of sight for coming back to (`[data-parked]`,
+ * src/thread/parked.ts) is still in the page with the classes it has on screen, so a look through the page made by the
+ * test's own expression, as it is evaluated, leaves it out. A selector that names `data-parked`, and a look from inside such
+ * a pane, see it. What the expression leaves behind to look later (a frame's sampler, an observer) leaves it out too: its
+ * code is of no file, where the app's has an address. Never the app's code after it. (What the app itself looks for is held
+ * to the same by test/kept-panes.test.mjs, from its source.)
+ */
+const SEEN_ONLY = `(() => {
+  let on = false;
+  globalThis.__seenOnly = () => { on = true; queueMicrotask(() => (on = false)); };
+  const away = (e) => !!e.closest("[data-parked]");
+  for (const P of [Document.prototype, Element.prototype]) {
+    const one = P.querySelector, all = P.querySelectorAll;
+    // Asked only once a look found a part out of sight: what called it, the third line of the stack (this, the look, it).
+    const mine = () => on || /<anonymous>:\\d+:\\d+\\)?$/.test(new Error().stack.split("\\n")[3] ?? "");
+    const free = (at, sel) => String(sel).includes("data-parked") || (at instanceof Element && away(at));
+    P.querySelector = function (sel) {
+      const e = one.call(this, sel);
+      if (!e || !away(e) || free(this, sel) || !mine()) return e;
+      return [...all.call(this, sel)].find((x) => !away(x)) ?? null;
+    };
+    P.querySelectorAll = function (sel) {
+      const list = all.call(this, sel);
+      if (free(this, sel)) return list;
+      const seen = [...list].filter((x) => !away(x));
+      return on || (seen.length < list.length && mine()) ? seen : list;
+    };
+  }
+})();`;
+const TEST_PAGE = `globalThis.__PILL_TEST__ = true; ${SEEN_ONLY}`;
+const seenOnly = (expression) => `globalThis.__seenOnly?.();${expression}`;
+
 const aborted = (signal) => signal.reason ?? Object.assign(new Error("evalInSession: aborted"), { name: "AbortError" });
 const pause = (ms, signal) =>
   new Promise((res, rej) => {
@@ -584,7 +617,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
   let targetId;
   let sessionId;
   /** The expression's value in the page, a promise's once settled (evalInSession); `signal` stops a wait. */
-  const run = (expression, opts) => evalInSession(send, sessionId, expression, { signal: opts?.signal });
+  const run = (expression, opts) => evalInSession(send, sessionId, seenOnly(expression), { signal: opts?.signal });
   /** Waits until the expression is truthy in the page; its value. */
   const until = async (expression, ms = 10_000) => {
     const end = Date.now() + ms;
@@ -695,7 +728,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
     await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: width <= PHONE_MAX }, sessionId);
     // The app's debug hooks (`window.__pill`) are only there for a test harness.
     await send("Page.enable", {}, sessionId);
-    await send("Page.addScriptToEvaluateOnNewDocument", { source: "globalThis.__PILL_TEST__ = true;" }, sessionId);
+    await send("Page.addScriptToEvaluateOnNewDocument", { source: TEST_PAGE }, sessionId);
     if (diag) await send("Debugger.enable", {}, sessionId);
     if (listen) {
       await send("Runtime.enable", {}, sessionId);
@@ -750,7 +783,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
       ({ targetId } = await send("Target.createTarget", { url: "about:blank" }));
       ({ sessionId } = await send("Target.attachToTarget", { targetId, flatten: true }));
       await send("Page.enable", {}, sessionId);
-      await send("Page.addScriptToEvaluateOnNewDocument", { source: "globalThis.__PILL_TEST__ = true;" }, sessionId);
+      await send("Page.addScriptToEvaluateOnNewDocument", { source: TEST_PAGE }, sessionId);
       if (listen) {
         await send("Runtime.enable", {}, sessionId);
         await send("Log.enable", {}, sessionId);
@@ -797,6 +830,8 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
       const { sessionId: s } = await send("Target.attachToTarget", { targetId: t, flatten: true });
       await send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 0, mobile: w <= PHONE_MAX }, s);
       await send("Page.enable", {}, s);
+      // Looked through as the app's own page is. (`__PILL_TEST__` is left to `script`: only a page that asks is a test's.)
+      await send("Page.addScriptToEvaluateOnNewDocument", { source: SEEN_ONLY }, s);
       // `script`: run in every document of the page before its own, such as a stand-in for the network.
       if (script) await send("Page.addScriptToEvaluateOnNewDocument", { source: script }, s);
       // Heard as the app's own page is, from its start (`said`).
@@ -805,7 +840,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
         await send("Log.enable", {}, s);
       }
       await send("Page.navigate", { url }, s);
-      const runOn = (expression, opts) => evalInSession(send, s, expression, { signal: opts?.signal });
+      const runOn = (expression, opts) => evalInSession(send, s, seenOnly(expression), { signal: opts?.signal });
       const untilOn = async (expression, ms = 10_000) => {
         const end = Date.now() + ms;
         for (;;) {
@@ -835,7 +870,8 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
 export async function openComposer(app) {
   await app.until(`!!document.querySelector('.cmp > form.comp #msg')`, 15_000);
   await app.run(`(document.querySelector('.app.phn .cmp > form.comp #msg')?.focus(), true)`);
-  await app.until(`!document.querySelector('form.comp.comp-rest')`, 5_000);
+  // On screen alone: a thread kept out of sight for coming back to (`data-parked`) keeps its composer at rest.
+  await app.until(`!document.querySelector('form.comp.comp-rest:not([data-parked] *)')`, 5_000);
 }
 
 /** The `room` for a test or a screenshot script that wakes turns: the lean seed's first turns and its own, at once. */

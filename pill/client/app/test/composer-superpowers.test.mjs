@@ -669,24 +669,24 @@ test("in the app: / commands, snippets and Smart Paste in a project's discussion
     step("a paste of 84 lines is a chip in the words where it was pasted; two read as Log A and Log B");
     await typed(app, "This is Log A: ");
     await app.run(paste(LOG));
-    await app.until(`document.querySelectorAll('.rte .ich[data-type="paste"]').length === 1`).catch((e) => fail(e, "the first chip"));
+    await app.until(`document.querySelectorAll('.rte:not([data-parked] *) .ich[data-type="paste"]').length === 1`).catch((e) => fail(e, "the first chip"));
     // A chip put in is spaced as a dropped one is: the words typed next follow its space.
     await app.send("Input.insertText", { text: "and this is Log B: " });
     await app.run(paste(JSONP));
-    await app.until(`document.querySelectorAll('.rte .ich[data-type="paste"]').length === 2`).catch((e) => fail(e, "the second chip"));
-    const chips = await app.run(`[...document.querySelectorAll('.rte .ich[data-type="paste"]')].map((c) => c.querySelector('.icht').textContent)`);
+    await app.until(`document.querySelectorAll('.rte:not([data-parked] *) .ich[data-type="paste"]').length === 2`).catch((e) => fail(e, "the second chip"));
+    const chips = await app.run(`[...document.querySelectorAll('.rte:not([data-parked] *) .ich[data-type="paste"]')].map((c) => c.querySelector('.icht').textContent)`);
     assert.deepEqual(chips, ["Log 84 lines", `JSON ${JSONP.split("\n").length} lines`]);
     const words = await app.run(value);
     assert.match(words, /^This is Log A: \[\[pill:paste:sp_[a-z0-9]+\]\] and this is Log B: \[\[pill:paste:sp_[a-z0-9]+\]\] ?$/, J(words));
     assert.equal((await app.run(`JSON.parse(localStorage.getItem(${J(`pill:pastes:new:${project}`)}) ?? '[]')`)).length, 2, "kept with the draft");
-    assert.ok(!(await app.run(`document.querySelector('.cmp').textContent`)).includes("[[pill:"), "never a raw token on the screen");
+    assert.ok(!(await app.run(`document.querySelector('.cmp:not([data-parked] *)').textContent`)).includes("[[pill:"), "never a raw token on the screen");
 
     step("a reload keeps the chips where they stood");
     await app.send("Page.reload", {});
     await app.until("typeof __pill !== 'undefined' && !!document.querySelector('.col')", 30_000);
     await app.run(spy);
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "new" } })`);
-    await app.until(`document.querySelectorAll('.rte .ich[data-type="paste"]').length === 2`, 15_000).catch((e) => fail(e, "the chips after a reload"));
+    await app.until(`document.querySelectorAll('.rte:not([data-parked] *) .ich[data-type="paste"]').length === 2`, 15_000).catch((e) => fail(e, "the chips after a reload"));
     assert.equal(await app.run(value), words);
 
     step("Save draft as snippet takes each paste's words in place, never its token");
@@ -699,16 +699,16 @@ test("in the app: / commands, snippets and Smart Paste in a project's discussion
     assert.ok(snippetBody.startsWith(`This is Log A:\n\n${LOG.split("\n")[0]}`) && !snippetBody.includes("[[pill:paste:"), J(snippetBody.slice(0, 200)));
     await key(app, "Escape");
     await app.until(`!document.querySelector('.snp-sheet')`);
-    await app.until(`document.querySelectorAll('.rte .ich[data-type="paste"]').length === 2`);
+    await app.until(`document.querySelectorAll('.rte:not([data-parked] *) .ich[data-type="paste"]').length === 2`);
 
     step("opened from its chip, changed and saved: its chip says so");
-    await app.run(`document.querySelector('.rte .ich[data-type="paste"]').click()`);
+    await app.run(`document.querySelector('.rte:not([data-parked] *) .ich[data-type="paste"]').click()`);
     await app.until(`!!document.querySelector('.pm-sheet .pm-t')`).catch((e) => fail(e, "the paste's editor"));
     assert.equal(await app.run(`document.querySelector('.pm-sheet .pm-t').value`), LOG);
     assert.match(await app.run(`document.querySelector('.pm-sheet .pm-m').textContent`), /^84 lines, \d+\.\d KB$/);
     await app.run(`(() => { const t = document.querySelector('.pm-sheet .pm-t'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(t, t.value + '\\nEDITED LAST LINE'); t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
     await app.run(`document.querySelector('.pm-sheet .pm-save').click()`);
-    await app.until(`!document.querySelector('.pm-sheet') && document.querySelector('.rte .ich[data-type="paste"] .icht').textContent === 'Log 85 lines'`).catch((e) => fail(e, "saved"));
+    await app.until(`!document.querySelector('.pm-sheet') && document.querySelector('.rte:not([data-parked] *) .ich[data-type="paste"] .icht').textContent === 'Log 85 lines'`).catch((e) => fail(e, "saved"));
 
     step("sent with each paste in place of its chip, a blank line apart; the pastes go with the send");
     // The editor's close gives the focus back to the words (`closePaste`): Enter waits for it there.
@@ -737,10 +737,10 @@ test("in the app: / commands, snippets and Smart Paste in a project's discussion
     await app.run(gate);
     await typed(app, "Trace: ");
     await app.run(paste(PASTE3));
-    await app.until(`document.querySelectorAll('.rte .ich[data-type="paste"]').length === 1`).catch((e) => fail(e, "the chip before the upload"));
+    await app.until(`document.querySelectorAll('.rte:not([data-parked] *) .ich[data-type="paste"]').length === 1`).catch((e) => fail(e, "the chip before the upload"));
     await app.run(pasteFile("shot.png"));
     await app.until(`!!document.querySelector('#msg .ich[data-pending]') && window.__ups.length === 1`, 10_000).catch((e) => fail(e, "the upload held"));
-    await app.run(`(document.querySelector('form.comp').requestSubmit(), true)`);
+    await app.run(`(document.querySelector('form.comp:not([data-parked] *)').requestSubmit(), true)`);
     // Drawn as a bubble in the thread (sent) or in the composer's strip (queued behind a turn), as the thread stands.
     const waitingSel = `document.querySelector('.th .msgs .me-up, .cmp-up-i')`;
     await app.until(`!!${waitingSel}`, 5_000).catch((e) => fail(e, "the waiting message"));
@@ -754,7 +754,7 @@ test("in the app: / commands, snippets and Smart Paste in a project's discussion
 
     step("Expand inline puts its words where its chip stood, Undo the chip back; Remove takes the chip out, Undo back");
     const PASTE2 = Array.from({ length: 45 }, (_, i) => `row ${i}: the scheduler kept the lease`).join("\n");
-    const chip1 = `document.querySelector('.rte .ich[data-type="paste"]')`;
+    const chip1 = `document.querySelector('.rte:not([data-parked] *) .ich[data-type="paste"]')`;
     const undo = `([...document.querySelectorAll('button')].filter((b) => b.textContent.trim() === 'Undo').pop()?.click(), true)`;
     await typed(app, "See ");
     await app.run(paste(PASTE2));
@@ -785,7 +785,7 @@ test("in the app: / commands, snippets and Smart Paste in a project's discussion
     const SECRET_PASTE = Array.from({ length: 44 }, (_, i) => (i === 20 ? `export GITHUB_TOKEN=${TOKEN}` : `step ${i}: build the release`)).join("\n");
     await app.send("Input.insertText", { text: " Deploy with this: " });
     await app.run(paste(SECRET_PASTE));
-    await app.until(`document.querySelectorAll('.rte .ich[data-type="paste"]').length === 2`).catch((e) => fail(e, "the secret chip"));
+    await app.until(`document.querySelectorAll('.rte:not([data-parked] *) .ich[data-type="paste"]').length === 2`).catch((e) => fail(e, "the secret chip"));
     const raised = hubCmd(app.hub, "ask.raise", { thread, title: "Add the release token", context: "The composer test needs a token.", parts: [{ id: "s", kind: "secret", name: "n14-release-token", what: "A token for the test" }] });
     assert.ok(raised.ok !== false, J(raised).slice(0, 400));
     const ask = await (async () => {
@@ -802,7 +802,7 @@ test("in the app: / commands, snippets and Smart Paste in a project's discussion
     await app.until(`!!document.querySelector('.um-secret-cg')`, 5_000).catch((e) => fail(e, "the secret guard"));
     await pause(400);
     assert.equal(await app.run(`window.__sent.filter(([n, a]) => JSON.stringify(a ?? {}).includes(${J(TOKEN)})).length`), 0, "held, not sent");
-    assert.equal(await app.run(`document.querySelectorAll('.rte .ich[data-type="paste"]').length`), 2, "the chips stay");
+    assert.equal(await app.run(`document.querySelectorAll('.rte:not([data-parked] *) .ich[data-type="paste"]').length`), 2, "the chips stay");
 
     step("/model outside a project opens the model picker");
     await app.run(`__pill.go({ project: null, screen: { kind: "new" } })`);
@@ -1083,7 +1083,7 @@ test("in the app: Enter in the snippets: the one that opened them, held or press
   }
 });
 
-const chipCount = `document.querySelectorAll('.rte .ich[data-type="paste"]').length`;
+const chipCount = `document.querySelectorAll('.rte:not([data-parked] *) .ich[data-type="paste"]').length`;
 /** The words inserted at the caret, as typed after what is there. */
 const more = (app, text) => app.send("Input.insertText", { text });
 /** Still no list a while after the words were typed (it opens in the same task they come in). */
@@ -1155,13 +1155,13 @@ test("on a hub that does not offer it: / is a character, a long paste is words, 
     await app.until(`${chipCount} === 1`, 15_000).catch((e) => fail(e, "the draft's chip"));
     await app.until("__pill.the().status.caughtUp === true && Array.isArray(__pill.the().status.features)", 30_000);
     assert.equal(await app.run(offeredNow), false);
-    assert.equal(await app.run(`document.querySelector('.rte .ich[data-type="paste"] .icht').textContent`), "Log 84 lines");
-    assert.ok(!(await app.run(`document.querySelector('.cmp').textContent`)).includes("[[pill:"), "never a raw token on the screen");
-    await app.run(`document.querySelector('.rte .ich[data-type="paste"]').click()`);
+    assert.equal(await app.run(`document.querySelector('.rte:not([data-parked] *) .ich[data-type="paste"] .icht').textContent`), "Log 84 lines");
+    assert.ok(!(await app.run(`document.querySelector('.cmp:not([data-parked] *)').textContent`)).includes("[[pill:"), "never a raw token on the screen");
+    await app.run(`document.querySelector('.rte:not([data-parked] *) .ich[data-type="paste"]').click()`);
     await app.until(`document.querySelector('.pm-sheet .pm-t')?.value === ${J(LOG)}`).catch((e) => fail(e, "the paste's editor"));
     await app.run(`(() => { const t = document.querySelector('.pm-sheet .pm-t'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(t, t.value + '\\nONE MORE LINE'); t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
     await app.run(`document.querySelector('.pm-sheet .pm-save').click()`);
-    await app.until(`!document.querySelector('.pm-sheet') && document.querySelector('.rte .ich[data-type="paste"] .icht')?.textContent === 'Log 85 lines'`).catch((e) => fail(e, "saved"));
+    await app.until(`!document.querySelector('.pm-sheet') && document.querySelector('.rte:not([data-parked] *) .ich[data-type="paste"] .icht')?.textContent === 'Log 85 lines'`).catch((e) => fail(e, "saved"));
     await app.until(`document.activeElement === document.querySelector('#msg')`, 5_000).catch((e) => fail(e, "the focus back in the words"));
     await key(app, "Enter");
     await app.until(`window.__sent.some(([n, a]) => n === 'thread.send' && a.text?.includes('ONE MORE LINE'))`, 15_000).catch((e) => fail(e, "the send"));
@@ -1276,14 +1276,14 @@ test("a composer left open follows the hub's word: / and Smart Paste come with a
     await typed(app, "Here: ");
     await app.run(paste(LOG));
     await app.until(`${chipCount} === 1`).catch((e) => fail(e, "the chip once offered"));
-    await app.run(`document.querySelector('.rte .ich[data-type="paste"]').click()`);
+    await app.run(`document.querySelector('.rte:not([data-parked] *) .ich[data-type="paste"]').click()`);
     await app.until(`document.querySelector('.pm-sheet .pm-t')?.value === ${J(LOG)}`).catch((e) => fail(e, "the paste's editor"));
     await offer(false);
     await pause(400);
     assert.equal(await app.run(`document.querySelector('.pm-sheet .pm-t')?.value === ${J(LOG)}`), true, "the editor still open");
     await app.run(`(() => { const t = document.querySelector('.pm-sheet .pm-t'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(t, t.value + '\\nSAVED WHILE OFF'); t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
     await app.run(`document.querySelector('.pm-sheet .pm-save').click()`);
-    await app.until(`!document.querySelector('.pm-sheet') && document.querySelector('.rte .ich[data-type="paste"] .icht')?.textContent === 'Log 85 lines'`).catch((e) => fail(e, "saved"));
+    await app.until(`!document.querySelector('.pm-sheet') && document.querySelector('.rte:not([data-parked] *) .ich[data-type="paste"] .icht')?.textContent === 'Log 85 lines'`).catch((e) => fail(e, "saved"));
     await app.until(`document.activeElement === document.querySelector('#msg')`, 5_000).catch((e) => fail(e, "the focus back in the words"));
     // A second long paste, now that it is not offered: words, beside the chip.
     const SECOND = Array.from({ length: 41 }, (_, i) => `second ${i}: words in the field`).join("\n");
@@ -1338,7 +1338,7 @@ test("on a hub that does not say it reads a sent paste's marks, a paste goes as 
     await app.until(`${chipCount} === 1`).catch((e) => fail(e, "the chip before the upload"));
     await app.run(pasteFile("shot.png"));
     await app.until(`!!document.querySelector('#msg .ich[data-pending]') && window.__ups.length === 1`, 10_000).catch((e) => fail(e, "the upload held"));
-    await app.run(`(document.querySelector('form.comp').requestSubmit(), true)`);
+    await app.run(`(document.querySelector('form.comp:not([data-parked] *)').requestSubmit(), true)`);
     await app.until(`!!document.querySelector('.th .msgs .me-up, .cmp-up-i')`, 5_000).catch((e) => fail(e, "the waiting message"));
     await app.run(ungate);
     // Given to the turn the edit started while it runs; that turn ended meanwhile, once more as a message (`steerAttached`).
@@ -1416,7 +1416,7 @@ test("a long paste keeps its chip once sent: after a reload, opened to read, cop
     await key(app, "ArrowUp");
     await app.until(`${chipCount} === 2`, 15_000).catch((e) => fail(e, "the chips back in the composer"));
     assert.match(await app.run(value), /^This is Log A: \[\[pill:paste:sp_[a-z0-9]+\]\] and this is Log B: \[\[pill:paste:sp_[a-z0-9]+\]\]$/i);
-    await app.run(`document.querySelector('.rte .ich[data-type="paste"]').click()`);
+    await app.run(`document.querySelector('.rte:not([data-parked] *) .ich[data-type="paste"]').click()`);
     await app.until(`document.querySelector('.pm-sheet textarea.pm-t')?.value === ${J(LOG)}`).catch((e) => fail(e, "its editor"));
     await key(app, "Escape");
     await app.until(`!document.querySelector('.pm-sheet')`);
@@ -1448,7 +1448,7 @@ test("a long paste keeps its chip once sent: after a reload, opened to read, cop
 /** What the tests of a secret in a long paste do by hand: a thread opened, a secret asked for in it, a paste's words written
  *  over in its editor, and the device looked through for the secret. */
 function secretHands(app, SECRET, fail) {
-  const chip = `document.querySelector('.rte .ich[data-type="paste"]')`;
+  const chip = `document.querySelector('.th .rte .ich[data-type="paste"]')`;
   const label = `${chip}?.querySelector('.icht')?.textContent`;
   const editor = `document.querySelector('.pm-sheet .pm-t')`;
   const press = (sel) => app.run(`(document.querySelector(${J(sel)}).click(), true)`);
@@ -1467,7 +1467,7 @@ function secretHands(app, SECRET, fail) {
     const id = made.output.row.id;
     await app.until(`!!__pill.the().row('thread', ${J(id)})`);
     await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(id)} } })`);
-    await app.until(`__pillRoute.place().screen?.id === ${J(id)} && !!document.querySelector('form.comp [data-mic]')`, 20_000);
+    await app.until(`__pillRoute.place().screen?.id === ${J(id)} && !!document.querySelector('form.comp:not([data-parked] *) [data-mic]')`, 20_000);
     return id;
   };
   const askSecret = async (thread, name) => {
@@ -1498,7 +1498,7 @@ test("a long paste with a secret in it, while a secret is asked for in its threa
   // Made here, so no scanner takes it for a real one.
   const SECRET = ["ghp", "PASTE", "not", "a", "real", "token", "42"].join("_");
   const WITH = `${LOG}\n2026-12-21T10:01:24Z INFO hub: token ${SECRET}`;
-  const chip = `document.querySelector('.rte .ich[data-type="paste"]')`;
+  const chip = `document.querySelector('.th .rte .ich[data-type="paste"]')`;
   const label = `${chip}?.querySelector('.icht')?.textContent`;
   const editor = `document.querySelector('.pm-sheet .pm-t')`;
   const bubble = `document.querySelector('.th .msgs article.me-up.me-up-dic')`;
@@ -1519,11 +1519,11 @@ test("a long paste with a secret in it, while a secret is asked for in its threa
     await app.until(`${label} === 'Log 85 lines'`).catch((e) => fail(e, "the chip"));
     assert.ok((await app.run(pastesOf(T)))?.includes(SECRET), "kept with the draft while no secret is asked for");
     await app.run(`__pill.dictation.stage("recording")`);
-    await app.until(`!!document.querySelector('form.comp.comp-rec .vcb')`);
+    await app.until(`!!document.querySelector('form.comp:not([data-parked] *).comp-rec .vcb')`);
     await app.run(`__pill.dictation.stage("working")`);
     await app.until(`!!document.querySelector('.vcb .vcb-send:not(:disabled)')`);
     await press(".vcb .vcb-send");
-    await app.until(`!document.querySelector('form.comp.comp-rec') && !!${bubble}`).catch((e) => fail(e, "the bubble"));
+    await app.until(`!document.querySelector('form.comp:not([data-parked] *).comp-rec') && !!${bubble}`).catch((e) => fail(e, "the bubble"));
     assert.equal(await app.run(chipCount), 0);
     const waiting = await app.run(`${bubble}.innerText`);
     assert.ok(waiting.includes("Deploy log:") && waiting.includes("Log 85 lines") && !waiting.includes("[[pill:"), J(waiting));
@@ -1640,7 +1640,7 @@ const journaled = `new Promise((done, fail) => {
 
 test("a paste's chip follows its draft: changed or thrown away in another tab, and put right after an older copy of the store", async (t) => {
   const app = await appOn(t, OFFERED);
-  const chip = `document.querySelector('.rte .ich[data-type="paste"]')`;
+  const chip = `document.querySelector('.th .rte .ich[data-type="paste"]')`;
   const label = `${chip}?.querySelector('.icht')?.textContent`;
   const editor = `document.querySelector('.pm-sheet .pm-t')`;
   const fail = async (e, what) => {
@@ -1751,7 +1751,7 @@ test("a paste's chip follows its draft: changed or thrown away in another tab, a
 function secretPaste(app) {
   const SECRET = ["ghp", "HELD", "not", "a", "real", "token", "42"].join("_");
   const WITH = `${LOG}\n2026-12-21T10:01:24Z INFO hub: token ${SECRET}`;
-  const chip = `document.querySelector('.rte .ich[data-type="paste"]')`;
+  const chip = `document.querySelector('.th .rte .ich[data-type="paste"]')`;
   const label = `${chip}?.querySelector('.icht')?.textContent`;
   const editor = `document.querySelector('.pm-sheet .pm-t')`;
   const guard = `document.querySelector('.um-secret-cg')`;
@@ -1762,7 +1762,7 @@ function secretPaste(app) {
   const undo = `([...document.querySelectorAll('button')].filter((b) => b.textContent.trim() === 'Undo').pop()?.click(), true)`;
   const goTo = async (id) => {
     await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(id)} } })`);
-    await app.until(`__pillRoute.place().screen?.id === ${J(id)} && !!document.querySelector('form.comp [data-mic]')`, 20_000).catch((e) => fail(e, "the thread's composer"));
+    await app.until(`__pillRoute.place().screen?.id === ${J(id)} && !!document.querySelector('form.comp:not([data-parked] *) [data-mic]')`, 20_000).catch((e) => fail(e, "the thread's composer"));
     await pause(300);
   };
   /** A paste with the secret, in words of its own, kept with `id`'s draft as no secret is asked for yet. */
@@ -1973,7 +1973,7 @@ test("a refused send gives its paste's chip back, whole: kept with the draft, or
     const [sentAs, args] = await app.run(`${messages}[${n - 1}]`);
     assert.equal(sentAs, name);
     assert.ok(args.text.includes(SECRET) && !args.text.includes("[[pill:paste:"), "every word of the paste went");
-    await app.until(`/refused for the test/i.test(document.querySelector('.cmp .cmpw[data-refused]')?.textContent ?? '')`, 10_000).catch((e) => fail(e, "why it was refused"));
+    await app.until(`/refused for the test/i.test(document.querySelector('.cmp:not([data-parked] *) .cmpw[data-refused]')?.textContent ?? '')`, 10_000).catch((e) => fail(e, "why it was refused"));
     await app.until(`${label} === 'Log 85 lines' && ${value}.startsWith('See') && ${value}.includes('[[pill:paste:')`, 5_000).catch((e) => fail(e, "the words and the chip back"));
   };
   const whole = async () => {
@@ -2023,7 +2023,7 @@ test("a held draft's dictated mark: with it across threads and a refused send, n
   const app = await appOn(t, OFFERED);
   const { SECRET, label, guard, messages, fail, goTo, kept, hands } = secretPaste(app);
   const { press, open, askSecret, clean, watchWrites } = hands;
-  const pill = `!!document.querySelector('form.comp .vcd-pill')`;
+  const pill = `!!document.querySelector('form.comp:not([data-parked] *) .vcd-pill')`;
   const marked = async (id, what) => {
     await app.until(`${label} === 'Log 85 lines' && ${value}.includes('spoken here') && ${pill}`, 10_000).catch((e) => fail(e, what));
     await clean(id, what);
@@ -2062,7 +2062,7 @@ test("a held draft's dictated mark: with it across threads and a refused send, n
       await app.until(`!!${guard}`, 5_000).catch((e) => fail(e, "the guard"));
       await app.run(refuseNext);
       await press(".um-secret-cg .um-secret-acts .u-btn:not(.pri)");
-      await app.until(`${messages}.length === ${++n} && /refused for the test/i.test(document.querySelector('.cmp .cmpw[data-refused]')?.textContent ?? '')`, 15_000).catch((e) => fail(e, "refused"));
+      await app.until(`${messages}.length === ${++n} && /refused for the test/i.test(document.querySelector('.cmp:not([data-parked] *) .cmpw[data-refused]')?.textContent ?? '')`, 15_000).catch((e) => fail(e, "refused"));
       const [sentAs, args] = await app.run(`${messages}[${n - 1}]`);
       assert.equal(sentAs, name);
       assert.ok(args.text.includes(SECRET) && args.text.includes("[Sent with dictation"), J(args.text.slice(-300)));
@@ -2233,7 +2233,7 @@ test("on a phone, a draft's one paste taken out in its editor: the words given t
   const app = await appOn(t, OFFERED, { width: 390, height: 844, hover: true });
   const chip = `document.querySelector('.th .rte .ich[data-type="paste"]')`;
   const M = `document.querySelector('#msg')`;
-  const rest = `!!document.querySelector('form.comp.comp-rest')`;
+  const rest = `!!document.querySelector('form.comp:not([data-parked] *).comp-rest')`;
   const focused = `document.activeElement === ${M}`;
   const PASTED = Array.from({ length: 45 }, (_, i) => `row ${i}: the scheduler kept the lease`).join("\n");
   const state = `({ rest: ${rest}, focused: ${focused}, chip: !!${chip}, value: ${value}.slice(0, 60), frames: window.__frames })`;

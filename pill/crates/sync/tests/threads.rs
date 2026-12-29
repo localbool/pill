@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use common::*;
 use pill_proto::client::{ClientFrame, DetailRequest, FeedFrame, Hello, PageRequest, Pieces, View};
+use pill_proto::command::OnThread;
 use pill_proto::wire::ActionDetail;
 use pill_proto::*;
 use pill_sync::{Config, Warmth};
@@ -16,6 +17,11 @@ use tokio_tungstenite::tungstenite::Message;
 /// on screen.
 fn cold() -> Config {
     Config { warmth: Warmth { most: 0, ..Warmth::default() }, ..quick() }
+}
+
+/// [`cold`], and nothing is kept of a thread no client holds.
+fn forgetful() -> Config {
+    Config { idle_tails: 0, ..cold() }
 }
 
 fn page(client: &Client, req: u64) -> Pieces {
@@ -50,7 +56,7 @@ fn assert_run(client: &Client, hub: &Hub, thread: &ThreadId) -> Tail {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_thread_opened_in_the_middle_of_a_turn_has_no_gap_and_nothing_twice_and_closed_gets_nothing_more() {
-    let hub = Hub::start(cold()).await;
+    let hub = Hub::start(forgetful()).await;
     let thread = hub.record.thread(None, "Writing");
     // The hub's store can be read only a little after a piece arrived, as
     // one that writes in groups has it.
@@ -109,7 +115,7 @@ async fn a_thread_opened_in_the_middle_of_a_turn_has_no_gap_and_nothing_twice_an
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pieces_the_hub_did_not_pass_on_are_read_and_put_in_their_place() {
-    let hub = Hub::start(cold()).await;
+    let hub = Hub::start(forgetful()).await;
     let thread = hub.record.thread(None, "Writing");
     hub.store.fill(&thread, 40, 8);
     let mut client = Client::dial(hub.addr, hello("owner")).await;
@@ -249,6 +255,114 @@ async fn a_page_of_large_pieces_holds_the_nearest_that_fit() {
     let third = page(&client, 3);
     assert_eq!((third.after, third.pieces.len(), third.pieces[0].seq), (50, 1, 51));
     assert!(client.broken.is_empty(), "{:?}", client.broken);
+    hub.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_gone_back_to_opens_with_no_read_and_one_archived_is_not_kept() {
+    let hub = Hub::start(cold()).await;
+    let threads: Vec<ThreadId> = (0..3).map(|n| hub.record.thread(None, &format!("Thread {n}"))).collect();
+    for thread in &threads {
+        hub.store.fill(thread, 40, 10);
+    }
+    let mut client = Client::dial(hub.addr, hello("owner")).await;
+    client.catch_up().await;
+    client.reach(hub.record.rev()).await;
+    for thread in &threads {
+        client.open(thread, 0).await;
+        client.reach_piece(thread, 40).await;
+        client.close(thread).await;
+    }
+    client.settle().await;
+    let kept = |hub: &Hub| (hub.feed.stats().tails, hub.feed.stats().tails_idle);
+    assert_eq!(kept(&hub), (3, 3));
+
+    // What comes meanwhile is there on the way back, for another client
+    // too, and nothing is read.
+    hub.store.fill(&threads[0], 25, 10);
+    let reads = hub.store.reads();
+    client.open(&threads[0], 40).await;
+    client.reach_piece(&threads[0], 65).await;
+    assert_run(&client, &hub, &threads[0]);
+    let mut other = Client::dial(hub.addr, hello("owner")).await;
+    other.catch_up().await;
+    other.open(&threads[1], 0).await;
+    other.reach_piece(&threads[1], 40).await;
+    assert_run(&other, &hub, &threads[1]);
+    assert_eq!(hub.store.reads(), reads, "going back to a thread read the hub's store");
+    assert_eq!(kept(&hub), (3, 1));
+
+    // Archived: one no client holds goes at once, one on screen once it is
+    // closed.
+    for thread in [&threads[2], &threads[0]] {
+        hub.record.ok(hub.record.owner(), Command::ThreadArchive(OnThread { thread: thread.clone() }));
+    }
+    client.reach(hub.record.rev()).await;
+    for _ in 0..500 {
+        if kept(&hub) == (2, 0) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(kept(&hub), (2, 0));
+    client.close(&threads[0]).await;
+    client.settle().await;
+    assert_eq!(kept(&hub), (1, 0));
+    hub.stop();
+}
+
+/// Pieces written over in the hub's store reach no client as they were from
+/// the moment that is done, whether another client has the thread on screen,
+/// it is warm, or it is kept for whoever comes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pieces_written_over_are_sent_to_no_one_as_they_were() {
+    // One warm thread, the project's Hive: the others are held only while on
+    // screen.
+    let hub = Hub::start(Config { warmth: Warmth { most: 1, ..Warmth::default() }, ..quick() }).await;
+    let project = hub.record.project("A launch");
+    let (warm, open, left) = (hub.record.hive(&project, "Warm"), hub.record.thread(None, "On screen"), hub.record.thread(None, "Gone back to"));
+    for thread in [&warm, &open, &left] {
+        hub.store.fill(thread, 40, 10);
+    }
+    hub.level().await;
+    let mut client = Client::dial(hub.addr, hello("owner")).await;
+    client.catch_up().await;
+    client.reach_piece(&warm, 40).await;
+    for thread in [&open, &left] {
+        client.open(thread, 0).await;
+        client.reach_piece(thread, 40).await;
+    }
+    client.close(&left).await;
+    client.settle().await;
+    assert_eq!((client.warm.clone(), hub.feed.stats().tails_idle), (vec![warm.clone()], 1));
+
+    for round in 0..10 {
+        let words = format!("[redacted {round}] ");
+        hub.store.write_over(&warm, &words);
+        let mut other = Client::dial(hub.addr, hello("owner")).await;
+        other.catch_up().await;
+        for thread in [&open, &left] {
+            hub.store.write_over(thread, &words);
+            other.open(thread, 0).await;
+        }
+        for thread in [&warm, &open, &left] {
+            other.reach_piece(thread, 40).await;
+            assert_eq!(other.tail(thread).text(), words.repeat(40), "{thread} came as it was");
+            assert_run(&other, &hub, thread);
+        }
+    }
+
+    // The client that had them all along goes on with what comes next, and
+    // is sent nothing twice.
+    client.open(&left, 40).await;
+    for thread in [&warm, &open, &left] {
+        hub.store.fill(thread, 5, 10);
+        client.reach_piece(thread, 45).await;
+        let tail = client.tail(thread);
+        assert!(client.broken.is_empty() && tail.whole(), "{:?}", client.broken);
+        assert_eq!((tail.last, tail.holes, tail.repeats), (45, 0, 0));
+        assert!(tail.text().ends_with("w41 w42 w43 w44 w45 "));
+    }
     hub.stop();
 }
 
@@ -419,12 +533,12 @@ async fn threads_likely_to_be_opened_are_kept_warm_without_asking_and_within_the
     assert!(!tail.live);
     assert_eq!(client.by_kind["piece"].0, 5);
 
-    // With no project on screen the busiest threads are let go. What they
-    // do next no longer comes.
+    // On Home the project's busiest threads are let go for Home's own.
+    // What they do next no longer comes.
     let before = client.warm.clone();
     client.send(ClientFrame::View(View { project: None })).await;
-    assert!(client.until(Duration::from_secs(5), |c| c.warm.len() == 2).await, "warm: {:?}", client.warm);
-    assert_eq!(client.warm, vec![asked.clone(), hive.clone()]);
+    assert!(client.until(Duration::from_secs(5), |c| c.warm.len() == 3 && c.last_of(&elsewhere) == 30).await, "warm: {:?}", client.warm);
+    assert_eq!(client.warm, vec![asked.clone(), hive.clone(), elsewhere.clone()]);
     client.settle().await;
     let let_go: Vec<ThreadId> = before.into_iter().filter(|thread| !client.warm.contains(thread)).collect();
     assert_eq!(let_go.len(), 4);
@@ -437,12 +551,14 @@ async fn threads_likely_to_be_opened_are_kept_warm_without_asking_and_within_the
     for thread in &let_go {
         assert_eq!(client.last_of(thread), 30, "pieces came for a thread no longer warm");
     }
-    assert_eq!(hub.feed.stats().tails, 2);
+    // The feed keeps them, for whoever comes back to one.
+    let stats = hub.feed.stats();
+    assert_eq!((stats.tails, stats.tails_idle), (7, 4));
 
     // A thread that asks is kept warm wherever it is, the latest ask first.
     hub.record.ask(&elsewhere, None, "Which venue?");
     assert!(
-        client.until(Duration::from_secs(5), |c| c.warm.first() == Some(&elsewhere) && c.last_of(&elsewhere) == 30).await,
+        client.until(Duration::from_secs(5), |c| c.warm.first() == Some(&elsewhere)).await,
         "warm: {:?}",
         client.warm
     );

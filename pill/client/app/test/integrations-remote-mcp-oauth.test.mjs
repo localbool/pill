@@ -2728,6 +2728,7 @@ async function againSheet(setup, fields, provider) {
     "./types": { AUTH_KINDS: ["remote_mcp_oauth", "api_key_guided"] },
     "./profileWrites": writes,
     "./SetupKinds": { KindBody },
+    "../../thread/parked": { useParked: () => () => false, whileShown: (_, start) => void start() },
   }, h);
   S.SetupHost();
   const close = () => ends.forEach((end) => end());
@@ -2883,6 +2884,7 @@ async function raiseSheet({ levels = ["standard"], tier, level, isNew = false, p
     "./madeRows": rowsMade,
     "./inFlight": creates,
     "./SetupKinds": { KindBody: "kind" },
+    "../../thread/parked": { useParked: () => () => false, whileShown: (_, start) => void start() },
   }, h, (text) => {
     const at = "\n  return (\n    <SheetShell\n      open={props.open()}\n";
     assert.equal(text.split(at).length, 2, "the Frame's return is where the rig reads the sheet");

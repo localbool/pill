@@ -331,8 +331,8 @@ for (const [width, height, name] of [
 
       step("a call that runs: the live strip says when it started; once it returns, its line says start, finish and length");
       await thread(app, "Timestamps live", "Show me live work");
-      await app.until(`!!document.querySelector('.live .arun time.aruns')`, 45_000);
-      const running = await app.run(`(() => { const t = document.querySelector('.live .arun time.aruns'); return { text: t.textContent.trim(), title: t.title, opacity: getComputedStyle(t).opacity, font: getComputedStyle(t).fontSize + '/' + getComputedStyle(t).lineHeight }; })()`);
+      await app.until(`!!document.querySelector('.th .live .arun time.aruns')`, 45_000);
+      const running = await app.run(`(() => { const t = document.querySelector('.th .live .arun time.aruns'); return { text: t.textContent.trim(), title: t.title, opacity: getComputedStyle(t).opacity, font: getComputedStyle(t).fontSize + '/' + getComputedStyle(t).lineHeight }; })()`);
       assert.match(running.text, CLOCK, J(running));
       assert.match(running.title, /^Started /, J(running));
       assert.deepEqual([running.opacity, running.font], ["1", "12px/16px"], J(running));

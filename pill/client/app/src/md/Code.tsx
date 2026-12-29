@@ -9,12 +9,12 @@
 import { Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import { render } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
-import { codeOptions, diffs, noShadowRing, themeType } from "./pierre";
+import { codeOptions, diffs, followMode, noShadowRing, themeType } from "./pierre";
 import { withFileHeaders } from "./patch";
 import { paletteKey } from "../appearance/active";
 import { prefsInForce } from "../appearance/store";
 
-type Drawn = { cleanUp(): void };
+type Drawn = { cleanUp(): void; setThemeType(t: "dark" | "light"): void };
 
 /**
  * Draws into a host with the library once it is here; `draw` again when what it shows changes, and made afresh when
@@ -37,6 +37,7 @@ function useDrawn<T extends Drawn>(
   // would skip it and leave the plain text drawn under the lines.
   const posted = () => setDrawn(true);
   diffs.load();
+  followMode(() => view);
   onSettled(() => () => {
     view?.cleanUp();
     view = undefined;

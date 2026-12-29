@@ -14,7 +14,7 @@ let kept: { file: string; still: Still } | null = null;
 const finger = (): boolean => typeof matchMedia === "function" && matchMedia("(any-pointer: coarse)").matches;
 
 /** The frame's own parts: its list, its rail, its panes, its dock. */
-const PARTS = ":scope > :is(.sh, .rail, .col, .sft, .main, .th, .u-dock)";
+const PARTS = ":scope > :is(.sh, .rail, .col, .sft, .main, .th:not([data-parked]), .u-dock)";
 
 /** The screen on show now, kept for the file about to open over it: all of the frame, an iPad's sidebar with it. */
 export function keepBehind(file: string): void {
@@ -42,7 +42,7 @@ export function dropBehind(file: string): void {
   if (kept?.file === file) kept = null;
 }
 /** Where `file` stands in a picture of the screen it was opened from: beside its thread if it was, else its card. */
-export const cardIn = (el: Element | null | undefined, file: string): Element | null => el?.querySelector("section.dlv[data-placement=panel]") ?? [...(el?.querySelectorAll(`[data-deliverable="${CSS.escape(file)}"]`) ?? [])].at(-1) ?? null;
+export const cardIn = (el: Element | null | undefined, file: string): Element | null => el?.querySelector("section.dlv[data-placement=panel]") ?? [...(el?.querySelectorAll(`[data-deliverable="${CSS.escape(file)}"]`) ?? [])].filter((c) => !c.closest("[data-parked]")).at(-1) ?? null;
 
 /** What a card still shows while its file is read. */
 const WAITING = ".dlv-skel, .dla-media-wait";

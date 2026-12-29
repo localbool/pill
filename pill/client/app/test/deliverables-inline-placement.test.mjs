@@ -457,9 +457,9 @@ describe("the wiring", () => {
   });
 
   test("read again when a turn settles or a call that writes a file returns, not only every 20s", () => {
-    assert.match(thread, /useThreadDeliverables\(\s*tid,\s*\(\) => `\$\{running\(\)\}\|\$\{fileCalls\(\)\}`,?\s*\)/);
-    assert.match(card, /createEffect\(settle, \(_, was\) => \{\s*if \(was !== undefined\) void read\(\);/);
-    assert.match(card, /setList\(\(was\) => keepRecords\(was, fresh\)\)/);
+    assert.match(thread, /useThreadDeliverables\(\s*tid,\s*\(\) => `\$\{running\(\)\}\|\$\{fileCalls\(\)\}`,\s*undefined,\s*parked,?\s*\)/);
+    assert.match(card, /createEffect\(settle, \(_, was\) => \{\s*if \(was !== undefined && !untrack\(parked\)\) void read\(\);/);
+    assert.match(card, /const now = keepRecords\(untrack\(list\), fresh\);\s*setList\(\(\) => now\);/);
     // The end of the thread is kept through a card that arrives in the live turn.
     // `placed()` is one of the bottom-follow deps; more may follow it (the live line, computer use, ...).
     assert.match(thread, /\(\) => \[turns\(\), sentAhead\(\), inlineQueued\(\), looseAsks\(\), perchOn\(\), desk\(\), placed\(\)(?:, [\w.]+\(\))*\]/);

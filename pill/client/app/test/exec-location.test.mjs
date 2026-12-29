@@ -589,13 +589,13 @@ test("against a real hub: indicators with a choice of where, none with one node,
     step("a place picker where there is a choice: the Home composer's Where it runs chip, Places' Where new runs start");
     // Where it runs is its own chip beside the model's (spec 5.4), never inside the model picker.
     await app.run(`__pill.go({ project: null, screen: { kind: "new" } })`);
-    await app.until(`!!document.querySelector('.comp .u-mp-chip') && !!document.querySelector('.comp .pkc.plc')`, 20_000);
-    await app.run(`document.querySelector('.comp .pkc.plc').click()`);
+    await app.until(`!!document.querySelector('.comp:not([data-parked] *) .u-mp-chip') && !!document.querySelector('.comp:not([data-parked] *) .pkc.plc')`, 20_000);
+    await app.run(`document.querySelector('.comp:not([data-parked] *) .pkc.plc').click()`);
     await app.until(`[...document.querySelectorAll('.pkp.plp .pkpl .pkh')].some((h) => h.textContent === 'Where it runs')`, 15_000);
-    await app.run(`document.querySelector('.comp .pkc.plc').click()`);
+    await app.run(`document.querySelector('.comp:not([data-parked] *) .pkc.plc').click()`);
     await app.until(`!document.querySelector('.pkp.plp')`);
     await openThread(app, discussion);
-    await app.until(`!!document.querySelector('.comp .pkc.plc')`, 15_000);
+    await app.until(`!!document.querySelector('.comp:not([data-parked] *) .pkc.plc')`, 15_000);
 
     step("the header at 1440, 834 and 390, Dark and Light: within its width, one line, cut short, never orange");
     for (const mode of ["ink", "paper"])
@@ -636,7 +636,7 @@ test("against a real hub: indicators with a choice of where, none with one node,
     await pause(1500);
     assert.deepEqual(await app.run(EXL(HEADER)), []);
     step("one node: the discussion's composer has no place chip");
-    assert.equal(await app.run(`!!document.querySelector('.comp .pkc.plc')`), false);
+    assert.equal(await app.run(`!!document.querySelector('.comp:not([data-parked] *) .pkc.plc')`), false);
     await app.run(`__pill.go({ project: ${J(item.project)}, screen: { kind: "outcome", id: ${J(item.outcome)}, item: ${J(item.id)} } })`);
     await app.until(`!!document.querySelector('.pn.it .tkd')`, 20_000);
     await pause(1000);
@@ -647,7 +647,7 @@ test("against a real hub: indicators with a choice of where, none with one node,
     const chip = chipOf(".comp");
     await app.until(`!!${chip}`, 20_000);
     await pause(1500);
-    assert.equal(await app.run(`!!document.querySelector('.comp .pkc.plc')`), false, "no place chip");
+    assert.equal(await app.run(`!!document.querySelector('.comp:not([data-parked] *) .pkc.plc')`), false, "no place chip");
     // Every name a place or a target goes by: none of them on the chip.
     const names = [...rows(app.hub, "node").map((n) => n.name), ...rows(app.hub, "place").map((p) => p.name), "Home Offbox", "Isolated VM", "Anywhere with room", "Any place"].filter(Boolean);
     const words = await app.run(`${chip}.textContent.trim()`);
@@ -685,8 +685,8 @@ test("against a real hub: indicators with a choice of where, none with one node,
     assert.equal(seen[0].icon, "#i-cloud");
     assert.equal(seen[0].title, "Runs in Home Offbox cloud sandbox");
     assert.deepEqual(leaks(seen), []);
-    await app.until(`!!document.querySelector('.comp-r .pkc.plc')`, 20_000);
-    await app.run(`document.querySelector('.comp-r .pkc.plc').click()`);
+    await app.until(`!!document.querySelector('.comp-r:not([data-parked] *) .pkc.plc')`, 20_000);
+    await app.run(`document.querySelector('.comp-r:not([data-parked] *) .pkc.plc').click()`);
     await app.until(`[...document.querySelectorAll('.pkp .pkpl .pkh')].some((h) => h.textContent === 'Where it runs')`, 15_000);
     assert.deepEqual(await app.run(STRAYS), []);
   } finally {

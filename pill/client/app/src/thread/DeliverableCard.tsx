@@ -27,6 +27,8 @@ import { prCardHidden } from "../deliverables/pullRequest/prFeature";
 import { providerNameOf } from "../deliverables/providerUrl";
 import { glyphFor, previewable } from "../deliverables/library";
 import { keepRecords } from "./deliverablePlacement";
+import { threadCache } from "./threadCache";
+import { afterPaint } from "../kit/afterPaint";
 import { canOpenNewWindow, capturePopoutClicks, deliverablePopoutTarget, openInNewWindow, takePopoutClick } from "../shell/popout";
 import type { PlacedDeliverable } from "./deliverablePlacement";
 import { captureOrigin } from "../shell/spatialTransition";
@@ -160,17 +162,24 @@ export interface ThreadFiles {
   of: string;
 }
 
+/** Each thread's files as this page last read them: a thread opened again draws its cards at once. */
+const threadFiles = threadCache<ThreadFiles>();
+
 /**
  * A thread's files, read as it opens, as the link comes back, every REREAD_MS while the page is seen (no timer runs
  * while it is hidden; shown again, they are read at once), and whenever `settle` moves (a turn ends, a call that writes
  * a file returns): kept as the same list while nothing in it changed. With no thread nothing is read, and no timer or
  * listener is kept. `seed`: the list as another page of the same thread last read it, drawn until this one's own read
- * lands. `of`: the thread the list is of, null until it has one.
+ * lands; else the list this page last read of the thread (`threadFiles`). `of`: the thread the list is of, null until it
+ * has one. `parked`: the thread's pane is kept out of sight: nothing is read and no timer runs, and back on screen the
+ * list is read again. What a pane reads as it comes on screen waits for its first frame (`afterPaint`).
  */
-export function useThreadDeliverables(thread: () => string | null, settle: () => unknown, seed?: ThreadFiles): { list: Accessor<readonly DeliverableRecord[]>; more: Accessor<boolean>; of: Accessor<string | null> } {
-  const [list, setList] = createSignal<readonly DeliverableRecord[]>(seed?.list ?? [], { ownedWrite: true });
-  const [more, setMore] = createSignal(seed?.more ?? false, { ownedWrite: true });
-  const [of, setOf] = createSignal<string | null>(seed?.of ?? null, { ownedWrite: true });
+export function useThreadDeliverables(thread: () => string | null, settle: () => unknown, seed?: ThreadFiles, parked: () => boolean = () => false): { list: Accessor<readonly DeliverableRecord[]>; more: Accessor<boolean>; of: Accessor<string | null> } {
+  const kept = (id: string | null) => (id ? threadFiles.get(id) : undefined);
+  const first = seed ?? untrack(() => kept(thread()));
+  const [list, setList] = createSignal<readonly DeliverableRecord[]>(first?.list ?? [], { ownedWrite: true });
+  const [more, setMore] = createSignal(first?.more ?? false, { ownedWrite: true });
+  const [of, setOf] = createSignal<string | null>(first?.of ?? null, { ownedWrite: true });
   let asked = 0;
   const read = async () => {
     const id = untrack(thread);
@@ -185,36 +194,45 @@ export function useThreadDeliverables(thread: () => string | null, settle: () =>
       // A file this thread changed (its V2 committed or proposed) is read again on every surface showing it: the
       // Deliverables view, an ask's pin, a notice, Files, the pinned sidebar, never only this thread's cards.
       for (const moved of movedDeliverables(untrack(list), fresh)) notifyDeliverableChanged(moved);
-      setList((was) => keepRecords(was, fresh));
+      const now = keepRecords(untrack(list), fresh);
+      setList(() => now);
       setMore(!!got.more);
       setOf(id);
+      threadFiles.set(id, { list: now, more: !!got.more, of: id });
     } catch {
       // A hub with no deliverables yet, or none to see: no cards.
     }
   };
   // A memo: an effect never compares, and one thread turned into another keeps the timer it has.
-  const reads = createMemo(() => thread() !== null);
+  const reads = createMemo(() => thread() !== null && !parked());
   let timer: ReturnType<typeof setInterval> | undefined;
   /** Keeps the one reread timer: running while the page is seen, none while it is hidden. Safe to call at any time. */
   const follow = () => {
     if (typeof document !== "undefined" && document.visibilityState === "hidden") {
       clearInterval(timer);
       timer = undefined;
-    } else if (timer === undefined) timer = setInterval(() => void read(), REREAD_MS);
+    } else if (timer === undefined && untrack(reads)) timer = setInterval(() => void read(), REREAD_MS);
   };
   createEffect(
     () => [thread(), link()] as const,
     ([id], was) => {
-      if (was && was[0] !== id) (setList([]), setMore(false), setOf(null));
-      void read();
+      if (was && was[0] !== id) {
+        const held = kept(id);
+        (setList(held?.list ?? []), setMore(held?.more ?? false), setOf(held?.of ?? null));
+      }
+      // Out of sight: read as it comes back.
+      if (untrack(parked)) return;
       // A web view may say `visibilitychange` late or never (sync client `resumed`): a line that opens also starts the
       // reread, where there is a thread to read.
       if (id) follow();
+      if (was) return void read();
+      return afterPaint(() => void read());
     },
   );
   createEffect(settle, (_, was) => {
-    if (was !== undefined) void read();
+    if (was !== undefined && !untrack(parked)) void read();
   });
+  createEffect(createMemo(parked), (away, was) => (was === true && !away ? afterPaint(() => void read()) : undefined));
   const seen = () => {
     if (timer === undefined && document.visibilityState !== "hidden") void read();
     follow();
@@ -507,7 +525,7 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
           <div class="dlc-crop-in" inert={!release()}>
             <Show
               when={near()}
-              fallback={<CropWait />}
+              fallback={<CropWait far />}
             >
               <DeliverableView
                 target={{ kind: "deliverable", id: props.deliverable.id }}
@@ -536,11 +554,12 @@ export function releaseCardWord(d: { source?: { kind?: string; provider?: string
 
 /**
  * A crop's stand-in until its file opens, here and on a Notice's card in the Inbox: the bars the file shows while it
- * opens, so the card never moves.
+ * opens, so the card never moves. `far`: it stands only until its crop comes near the screen, so its bars keep still: a
+ * card above where its thread opens would pulse unseen for as long as the thread is open, a frame's work every frame.
  */
-export function CropWait(): JSX.Element {
+export function CropWait(props: { far?: boolean }): JSX.Element {
   return (
-    <div class="dlv-state" role="status" aria-label={t("thread.deliverable.opening")}>
+    <div class="dlv-state" data-far={props.far ? "" : undefined} role="status" aria-label={t("thread.deliverable.opening")}>
       <span class="dlv-skel" />
       <span class="dlv-skel" />
       <span class="dlv-skel" />

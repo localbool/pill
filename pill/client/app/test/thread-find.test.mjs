@@ -332,7 +332,7 @@ describe("a hidden check-in the hub opened with Hive is never searched (Step 4d)
     const chat = code(read("chat/ChannelChat.tsx"));
     assert.match(chat, /threads\(\)\.filter\(searchableThread\)/, "a chat's stitched threads");
     assert.match(chat, /origin: \(\) => ids\(\)\[ids\(\)\.length - 1\] \?\? null/, "a chat's origin is the newest searchable");
-    assert.match(code(read("thread/Thread.tsx")), /origin: \(\) => \(searchableThread\(row\(\)\) \? props\.id : null\)/, "a thread asks nothing of a hidden check-in");
+    assert.match(code(read("thread/Thread.tsx")), /origin: \(\) => \(!parked\(\) && searchableThread\(row\(\)\) \? props\.id : null\)/, "a thread asks nothing of a hidden check-in");
   });
 });
 
@@ -638,7 +638,7 @@ describe("the wiring, read from source", () => {
 const SOLID = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
 const solid = await import(SOLID);
 const HOOK_STUBS = {
-  "solid-js": `import { createEffect, createMemo, createSignal, onCleanup, untrack } from ${JSON.stringify(SOLID)};`,
+  "solid-js": `import { createContext, createEffect, createMemo, createSignal, onCleanup, untrack, useContext } from ${JSON.stringify(SOLID)};`,
   "../../sync": "const read = (method, args) => globalThis.__findRead(method, args);",
   "./highlight": "const paint = () => {}, rangesIn = () => [], revealRange = () => {}, unpaint = () => {};",
   "../../shell/Announcer": "const announce = (text) => void globalThis.__announced.push(text);",

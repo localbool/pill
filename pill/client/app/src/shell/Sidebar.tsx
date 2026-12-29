@@ -18,6 +18,7 @@ import type { PointerReorder } from "../attach/drag";
 import type { PendingRef } from "../attach/format";
 import { rankAt } from "./rank";
 import { startWith } from "../attach/Chips";
+import { useWarmTop } from "../hive/warmTop";
 import { cancelWarmIntent, hubConfig, send, status, the, useHealth, useList, useOtherItemCount, usePage, usePicks, useRow, useRows, warm, warmIntent } from "../sync";
 import type { PageHandle } from "../sync";
 import { terminalOffered } from "../terminal/offered";
@@ -1749,6 +1750,8 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
   // The row being renamed stays in the list too, however many come in above it (the list keeps it drawn while its field
   // holds the focus, `Windowed`).
   const shown = createMemo(() => visibleThreadKeys(keys(), pinned(), SHOWN, keptRow(), new Set([...drafted().split("\u0001"), editingId() ?? ""].filter(Boolean)), all()));
+  // The first few rows are the likeliest to be opened next: warmed before a finger or a quick click could (`warmTop.ts`).
+  useWarmTop(shown, current);
   const unpinnedCount = () => keys().length - splitPinned(keys(), pinned()).pinned.length;
   // Rows the last page read may land in Working, Waiting or Snoozed rather than this list: there, they are come too.
   const listedMore = useMoreKept(() => listedPage, { scope: () => props.project, has: (id) => id in groups().picked });

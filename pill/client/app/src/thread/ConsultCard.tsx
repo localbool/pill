@@ -7,7 +7,7 @@
 // follow-up a card of its own with its earlier turns behind one disclosure. Its Pause and Stop are the shell's
 // (`ConsultControls`, in the MindCard's foot), never buttons inside the card. Tokens only, never a sentence of status.
 
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Ic, Pg, cap } from "../ui";
 import { formatDuration, formatElapsed, formatWait, modelLabel, isPauseStillSettling, pausedPartial, pauseRefusal, plainError, settledBase, warmLeft } from "./peerConsultBlocks";
@@ -15,6 +15,7 @@ import type { ConsultBlock, ConsultTurn } from "./peerConsultBlocks";
 import { RETRY_MS } from "./stopping";
 import type { SendFn } from "./stopping";
 import { useClamp } from "./useClamp";
+import { useParked, whileShown } from "./parked";
 import { t as say } from "../i18n/t";
 import "../i18n/catalogs/en/thread";
 import "../i18n/catalogs/en/threadBoot";
@@ -24,8 +25,12 @@ let made = 0;
 /** The time a consult has run, moved on every second while it runs and never after. */
 function Running(props: { from: number; now?: () => number }): JSX.Element {
   const [tick, setTick] = createSignal(Date.now(), { ownedWrite: true });
-  const timer = setInterval(() => setTick(Date.now()), 1000);
-  onCleanup(() => clearInterval(timer));
+  // Not in a thread kept out of sight: said afresh as it comes back.
+  whileShown(useParked(), () => {
+    setTick(Date.now());
+    const timer = setInterval(() => setTick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  });
   const now = () => (props.now ? (tick(), props.now()) : tick());
   return (
     <span class="num" role="timer" aria-live="off">
@@ -45,14 +50,17 @@ function Warm(props: { base: number; now?: () => number }): JSX.Element {
     if (timer !== undefined) clearInterval(timer);
     timer = undefined;
   };
-  // Expired by the clock: nothing more to say, so nothing ticks (a test's own clock, `now`, keeps it ticking).
-  if (props.now || !warmLeft(props.base, Date.now()).expired) {
+  // Expired by the clock: nothing more to say, so nothing ticks (a test's own clock, `now`, keeps it ticking). Nor does
+  // it while its thread is kept out of sight: said afresh as it comes back.
+  whileShown(useParked(), () => {
+    setTick(Date.now());
+    if (!untrack(() => props.now) && warmLeft(untrack(() => props.base), Date.now()).expired) return;
     timer = setInterval(() => {
       setTick(Date.now());
       if (!props.now && warmLeft(props.base, Date.now()).expired) stopTicking();
     }, WARM_TICK_MS);
-  }
-  onCleanup(stopTicking);
+    return stopTicking;
+  });
   // The tick wakes it every 15 s; the time is read fresh, so a base that moves between ticks is never said from an old clock.
   const left = () => warmLeft(props.base, props.now ? (tick(), props.now()) : (tick(), Date.now()));
   // Expired, by the clock or by a base that moved: it says so at once and ticks no more.

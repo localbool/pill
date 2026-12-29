@@ -38,13 +38,16 @@ const SIZES = [
 /** The same, with an iPad on its side. */
 const SIZES_AND_SIDE = [SIZES[0], ["landscape", 1180, 820, true], SIZES[1], SIZES[2]];
 
-/** The page's script ran in one of the view's frames (each a process of its own): what `expression` says there. */
+/**
+ * The page's script ran in one of the view's frames (each a process of its own): what `expression` says there. A frame
+ * nothing is drawn in is passed over: Expanded, the thread behind is kept out of sight, its card's own preview with it.
+ */
 async function inPage(app, expression) {
   const { targetInfos } = await app.cdp("Target.getTargets", {});
   for (const t of targetInfos.filter((x) => x.type === "iframe" && x.url.includes("/sandbox/frame"))) {
     try {
       const { sessionId } = await app.cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true });
-      const r = await app.cdp("Runtime.evaluate", { expression: `document.getElementById('feed') ? (${expression}) : undefined`, returnByValue: true, awaitPromise: true }, sessionId);
+      const r = await app.cdp("Runtime.evaluate", { expression: `document.getElementById('feed')?.getClientRects().length ? (${expression}) : undefined`, returnByValue: true, awaitPromise: true }, sessionId);
       await app.cdp("Target.detachFromTarget", { sessionId }).catch(() => {});
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
       if (r.result?.value !== undefined) return r.result.value;

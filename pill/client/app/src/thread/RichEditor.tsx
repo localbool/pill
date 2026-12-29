@@ -19,7 +19,7 @@ import { TokenInput, TokenInputEditor, TokenInputToken, TokenInputTokenRemove, c
 import type { TextRange, Token, TokenCodec, TokenInputValue } from "@ui-sdk/solid/token-input";
 import { formatFileSize } from "@ui-sdk/solid/file-input";
 import { Popover, PopoverContent } from "@ui-sdk/solid/popover";
-import { NoteEditCard, flushNoteEdits } from "./NoteEditCard";
+import { NoteEditCard, flushNoteEdits, persistNoteEdits } from "./NoteEditCard";
 import type { CloseHow } from "./NoteEditCard";
 import { dictatingIn } from "../dictation/voiceHost";
 import { Ic } from "../ui";
@@ -52,6 +52,7 @@ import { holdReload } from "../shell/unsaved";
 import { asJump, go, phone, place, settingsAt } from "../route";
 import { appendedWords, consumeSharedFiles, onShareHandoff, takeSharedWordsHere } from "../platform/shareHandoff";
 import type { HandoffPlace } from "../platform/shareHandoff";
+import { onPark, useParked, whileShown } from "./parked";
 import "../design/inline-composer.css";
 import { t as say } from "../i18n/t";
 import "../i18n/catalogs/en/composer";
@@ -589,7 +590,7 @@ function QuoteEdit(props: {
  * list is open (its keys are the list's).
  */
 export function RichEditor(props: {
-  id: string;
+  id?: string;
   label: string;
   /** The thread the words go to; none for a new discussion. What a chip opens is shown for it. */
   thread?: string | null;
@@ -720,8 +721,17 @@ export function RichEditor(props: {
     clearTimeout(selTimer);
     selTimer = window.setTimeout(keepSel, 0);
   };
-  document.addEventListener("selectionchange", onSelection);
-  onCleanup(() => (clearTimeout(selTimer), document.removeEventListener("selectionchange", onSelection)));
+  // A quote open on these words stands on the screen, not in the pane: kept with its draft and closed as the pane goes out
+  // of sight, as it is with the field.
+  onPark(useParked(), () => {
+    if (!untrack(quoteOpen)) return;
+    if (props.draft) persistNoteEdits(props.draft);
+    setQuoteOpen(null);
+  });
+  whileShown(useParked(), () => {
+    document.addEventListener("selectionchange", onSelection);
+    return () => (clearTimeout(selTimer), document.removeEventListener("selectionchange", onSelection));
+  });
   // And as the field loses the focus (a button, the picker's window): seen in the capture, before the editor lets go
   // of its caret.
   const onBlurCapture = () => keepSel();

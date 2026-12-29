@@ -18,6 +18,7 @@ import { learnKeys, migrate, racesWays, routesFor } from "./hubConfig";
 import type { HubConfig } from "./hubConfig";
 import { sentByHand } from "./asks/byHand";
 import { HUB_KEY, holdHub, keepHub, unsealed } from "./shell/link";
+import { createStatus } from "./statusSignal";
 import { t } from "./i18n/t";
 
 let pill: Pill | null = null;
@@ -51,7 +52,10 @@ export function the(): Pill {
 /** As `the`, null before `start`. */
 export const started = (): Pill | null => pill;
 
-const [status, setStatus] = createSignal<Status | null>(null, { ownedWrite: true });
+/** The engine running now, or null before the first starts: to tell a watch of one from a watch of the one after it. */
+export const engine = started;
+
+const [status, setStatus] = createStatus();
 export { status };
 
 /** Counts the hub's lines: one more each time a line opens, to this hub or another. What was asked of the last one is asked again. */
@@ -465,7 +469,7 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
   pill.onCaughtUp(() => setCaughtUps((n) => n + 1));
   pill.onStatus((s) => {
     if (fresh(s)) resetWriteLanes();
-    setStatus(() => s);
+    setStatus(s);
     if (s.hubKeyChanged) {
       // Said late, after another tab trusted that very key (or this device kept it before): trusted here too, once.
       const changed = s.hubKeyChanged;
@@ -1225,11 +1229,21 @@ export interface ThreadWindow {
    * end. Pieces from there on are never let go of as live pieces come (the window's front cut keeps them).
    */
   reading(seq: number | null): void;
+  /**
+   * The window is as fresh as the worker's. One kept from a rest may lack what came just before the thread was shown
+   * again: false until the worker has sent that, a moment later.
+   */
+  fresh: Accessor<boolean>;
 }
 
-/** A thread's window: its last pieces, then each as it comes. */
-export function useThread(id: () => string | null | undefined, limit = 200): ThreadWindow {
+/**
+ * A thread's window: its last pieces, then each as it comes. `resting`: the screen only keeps the thread for now (a pane
+ * out of sight, `thread/parked.ts`), so the hub is not left to take it as watched; the same watch all along, where it
+ * reads with it.
+ */
+export function useThread(id: () => string | null | undefined, limit = 200, resting: Accessor<boolean> = () => false): ThreadWindow {
   const [value, setValue] = createSignal<Window | undefined>(undefined, { ownedWrite: true });
+  const [fresh, setFresh] = createSignal(true, { ownedWrite: true });
   let watch: ReturnType<Pill["watchThread"]> | null = null;
   // The watch this pane last told it is read up (`reading` with a piece): told the reader is gone again as the pane
   // lets go of it, since the watch may live on for another screen (shared by its key), which never says where it reads.
@@ -1245,7 +1259,7 @@ export function useThread(id: () => string | null | undefined, limit = 200): Thr
       }
       const p = the();
       setValue(() => p.thread(t));
-      const w = p.watchThread(t, (win) => setValue(() => win), limit);
+      const w = p.watchThread(t, (win) => setValue(() => win), limit, { resting: untrack(resting), fresh: setFresh });
       watch = w;
       return () => {
         if (up === w) {
@@ -1257,6 +1271,8 @@ export function useThread(id: () => string | null | undefined, limit = 200): Thr
       };
     },
   );
+  // A watch begins as the screen stands then: told only as that changes.
+  createEffect(resting, (rests, was) => void (was !== undefined && rests !== was && watch?.rest(rests)));
   return {
     window: value,
     more: () => watch?.more(200),
@@ -1269,6 +1285,7 @@ export function useThread(id: () => string | null | undefined, limit = 200): Thr
       w.reading(seq);
       up = seq === null ? null : w;
     },
+    fresh,
   };
 }
 
@@ -1278,14 +1295,15 @@ export function useHealth(): Accessor<Row | null | undefined> {
 
 /**
  * Threads the pointer rests on or the keyboard reaches are put on the worker's screen a moment early, so opening one
- * draws what is already here (`hive/warm.ts`): at most six held, each for 20 seconds after it was last warmed. A
+ * draws what is already here (`hive/warm.ts`): at most sixteen held, each for a minute after it was last warmed. A
  * pointer passing over waits 65ms (`warmIntent`) before it warms, so a sweep across the list opens nothing; focus and a
- * press warm at once (`warm`).
+ * press warm at once (`warm`). None of them shows the thread, so each rests: read ahead whole, but never taken by the hub
+ * as watched.
  */
 const warmer = createWarmer({
   watch: (thread) => {
     const p = pill;
-    return p ? p.watchThread(thread, () => {}, 200) : null;
+    return p ? p.watchThread(thread, () => {}, 200, { resting: true }) : null;
   },
 });
 export function warm(thread: string): void {

@@ -28,7 +28,7 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-use crate::codec::{decode_wiped, encode, encode_binary, encode_wiped, holds_secrets, pack, read_client, CodecError, Packing, Unread};
+use crate::codec::{decode_wiped, encode, encode_binary, encode_wiped, holds_secrets, json_len, pack, read_client, CodecError, Packing, Unread};
 use crate::conn::{BoardSub, Conn, Counts, Cursor, DeliverablesSub, Entry, Kind, Limits, Released, ScreenPicture, ScreenWords, Slow};
 use crate::gate::{Gate, Metered};
 use crate::mirror::{
@@ -142,6 +142,11 @@ pub struct Config {
     pub choose_every: Duration,
     /// How many of the tails a client names in its hello are read.
     pub tails_named: usize,
+    /// The last pieces of a thread every client let go of are kept for
+    /// whoever comes back to it: of at most this many threads, and at most
+    /// this many bytes. No threads: they go with the last client.
+    pub idle_tails: usize,
+    pub idle_bytes: usize,
     /// How many reads one client may have going at once.
     pub reads_at_once: usize,
     /// Keep how long each live piece took to leave, for [`Feed::delays`].
@@ -206,6 +211,8 @@ impl Default for Config {
             warm_every: Duration::from_secs(1),
             choose_every: Duration::from_secs(5),
             tails_named: 256,
+            idle_tails: 128,
+            idle_bytes: 16 << 20,
             reads_at_once: 8,
             measure: false,
             app_version: None,
@@ -272,8 +279,10 @@ pub struct Stats {
     /// Rows in the feed's copy, by collection, and the bytes of their JSON.
     pub rows: [usize; 3],
     pub rows_json: usize,
-    /// Thread tails kept, and the bytes of their pieces.
+    /// Thread tails kept, how many of them no client holds, and the bytes
+    /// of the pieces of all.
     pub tails: usize,
+    pub tails_idle: usize,
     pub tails_bytes: usize,
 }
 
@@ -616,7 +625,7 @@ impl ConnGuard {
             if let Some(tail) = inner.tails.get(&thread) {
                 tail.detach(conn);
             }
-            inner.tails.release(&thread);
+            inner.release(&thread);
         }
         conn.close();
     }
@@ -731,6 +740,8 @@ impl Feed {
             fill_tries: config.fill_tries,
             fill_wait: config.fill_wait,
             packing: config.packing,
+            idle_tails: config.idle_tails,
+            idle_bytes: config.idle_bytes,
         };
         let now = Instant::now();
         let mut times = Times::new(whole.rev, now);
@@ -1132,7 +1143,7 @@ impl Feed {
             let mirror = locked(&inner.mirror);
             (mirror.rev, mirror.sizes(), mirror.bytes(), [mirror.tombs(0).0, mirror.tombs(1).0, mirror.tombs(2).0])
         };
-        let (tails, tails_bytes) = inner.tails.size();
+        let (tails, tails_idle, tails_bytes) = inner.tails.size();
         Stats {
             rev,
             connected: Counts::get(&counts.connected),
@@ -1164,6 +1175,7 @@ impl Feed {
             rows,
             rows_json,
             tails,
+            tails_idle,
             tails_bytes,
         }
     }
@@ -1179,6 +1191,16 @@ impl Feed {
 impl Inner {
     fn stopped(&self) -> bool {
         *self.stopping.borrow()
+    }
+
+    /// A client's interest in a thread ended. The tail of one that is gone
+    /// or archived is not kept for whoever comes back. Looked at after the
+    /// release: a thread archived from then on is seen to by [`pump`].
+    fn release(&self, thread: &ThreadId) {
+        self.tails.release(thread);
+        if !locked(&self.mirror).lives(thread) {
+            self.tails.evict_idle(thread);
+        }
     }
 
     fn frame(&self, frame: &FeedFrame) -> Bytes {
@@ -1248,6 +1270,7 @@ async fn pump(inner: Arc<Inner>) {
         match inner.needs.rows.since(SyncCollection::ALL.to_vec(), at).await {
             Ok(Since::Changes { rev, changes }) => {
                 if rev > at {
+                    let ended: Vec<ThreadId> = changes.iter().filter_map(ended_thread).collect();
                     let mut mirror = locked(&inner.mirror);
                     let batch = Arc::new(mirror.apply(changes, rev));
                     // Offered with the copy still locked: a client whose
@@ -1258,6 +1281,9 @@ async fn pump(inner: Arc<Inner>) {
                         conn.offer_rows(&batch);
                     }
                     drop(mirror);
+                    for thread in &ended {
+                        inner.tails.evict_idle(thread);
+                    }
                     Counts::add(&inner.counts.batches, 1);
                     inner.mirror_rev.send_replace(rev);
                     locked(&inner.times).note(rev, Instant::now(), inner.config.warmth.lately);
@@ -1275,7 +1301,11 @@ async fn pump(inner: Arc<Inner>) {
                     for conn in locked(&inner.conns).values() {
                         conn.fall_behind();
                     }
+                    let ended: Vec<ThreadId> = inner.tails.idle().into_iter().filter(|thread| !mirror.lives(thread)).collect();
                     drop(mirror);
+                    for thread in &ended {
+                        inner.tails.evict_idle(thread);
+                    }
                     inner.mirror_rev.send_replace(whole.rev);
                     // What changed is not known one by one any more.
                     tell_deliverables_any(&inner);
@@ -1296,6 +1326,15 @@ async fn pump(inner: Arc<Inner>) {
             tell_deliverables(&inner, at, &mut unread).await;
         }
         last = Instant::now();
+    }
+}
+
+/// The thread a change archives or takes away.
+fn ended_thread(change: &Change) -> Option<ThreadId> {
+    match change {
+        Change::Put { row: AnyRow::Thread(thread) } if thread.state == pill_proto::ThreadState::Archived => Some(thread.id.clone()),
+        Change::Gone { row, .. } if row.kind == pill_proto::RowKind::Thread => ThreadId::parse(&row.id).ok(),
+        _ => None,
     }
 }
 
@@ -3124,48 +3163,54 @@ async fn handle(
             locked(&inner.opened).note(&conn.member, &open.thread, Instant::now());
             let (inner, conn) = (inner.clone(), conn.clone());
             tasks.spawn(async move {
-                match tail.ready(READ_WITHIN).await {
+                let put_on = loop {
+                    if let Err(reason) = tail.ready(READ_WITHIN).await {
+                        break Err(reason);
+                    }
                     // The tail the client's interest is in now: one let go
-                    // and taken up again meanwhile is another.
-                    Ok(()) => {
-                        if inner.tails.get(&open.thread).is_some_and(|now| Arc::ptr_eq(&now, &tail)) {
-                            tail.attach(&conn, open.have, opening);
-                            let released = resume_screens(&inner, &conn, &open.thread);
-                            send_released(&inner, &conn, released).await;
-                            // After its pieces, which name the turn it is of.
-                            for frame in inner.needs.devices.opened(conn.member.clone(), open.thread.clone()).await {
-                                conn.push_open(&open.thread, inner.frame(&frame));
+                    // and taken up again meanwhile is another. One written
+                    // over since it was ready is waited for again.
+                    let mine = inner.tails.get(&open.thread).is_some_and(|now| Arc::ptr_eq(&now, &tail));
+                    if !mine {
+                        break Ok(());
+                    }
+                    if tail.attach(&conn, open.have, opening) {
+                        let released = resume_screens(&inner, &conn, &open.thread);
+                        send_released(&inner, &conn, released).await;
+                        // After its pieces, which name the turn it is of.
+                        for frame in inner.needs.devices.opened(conn.member.clone(), open.thread.clone()).await {
+                            conn.push_open(&open.thread, inner.frame(&frame));
+                        }
+                        break Ok(());
+                    }
+                };
+                if let Err(reason) = put_on {
+                    // It could not be put on screen, and is no longer
+                    // wanted there: the client asks again when it
+                    // likes.
+                    let let_go = {
+                        let mut state = conn.lock();
+                        let mine = state.threads.get(&open.thread).is_some_and(|cursor| cursor.opening == opening);
+                        let mut let_go = false;
+                        if mine {
+                            if let Some(cursor) = state.threads.get_mut(&open.thread) {
+                                cursor.wanted = false;
+                                let_go = !cursor.warm;
+                            }
+                            if let_go {
+                                state.leave(&open.thread);
                             }
                         }
+                        let_go
+                    };
+                    if let_go {
+                        inner.release(&open.thread);
                     }
-                    Err(reason) => {
-                        // It could not be put on screen, and is no longer
-                        // wanted there: the client asks again when it
-                        // likes.
-                        let let_go = {
-                            let mut state = conn.lock();
-                            let mine = state.threads.get(&open.thread).is_some_and(|cursor| cursor.opening == opening);
-                            let mut let_go = false;
-                            if mine {
-                                if let Some(cursor) = state.threads.get_mut(&open.thread) {
-                                    cursor.wanted = false;
-                                    let_go = !cursor.warm;
-                                }
-                                if let_go {
-                                    state.leave(&open.thread);
-                                }
-                            }
-                            let_go
-                        };
-                        if let_go {
-                            inner.tails.release(&open.thread);
-                        }
-                        conn.push_kept(inner.frame(&FeedFrame::Failed(Failed {
-                            req: 0,
-                            thread: Some(open.thread),
-                            reason,
-                        })));
-                    }
+                    conn.push_kept(inner.frame(&FeedFrame::Failed(Failed {
+                        req: 0,
+                        thread: Some(open.thread),
+                        reason,
+                    })));
                 }
             });
         }
@@ -3191,7 +3236,7 @@ async fn handle(
                     tail.detach(conn);
                 }
                 if let_go {
-                    inner.tails.release(&close.thread);
+                    inner.release(&close.thread);
                 }
                 if inner.open_conns(&close.thread).is_empty() {
                     inner.screens.forget(&close.thread);
@@ -3415,7 +3460,7 @@ fn choose_warm(inner: &Arc<Inner>, conn: &Arc<Conn>, session: &mut Session, now:
         });
     }
     for thread in &let_go {
-        inner.tails.release(thread);
+        inner.release(thread);
     }
 }
 
@@ -3469,10 +3514,6 @@ struct Paged {
     has_newer: bool,
 }
 
-fn piece_size(piece: &Piece) -> usize {
-    serde_json::to_vec(piece).map_or(0, |json| json.len())
-}
-
 /// The pieces below `before` nearest to it that fit `limit` and the bound in
 /// bytes, one at least. The page then starts later than was asked, which
 /// its `after` says. One more than `limit` is read, to know whether older
@@ -3484,7 +3525,7 @@ async fn read_older(inner: &Inner, thread: &ThreadId, before: u64, limit: usize)
     let mut cut = false;
     for stored in read.iter().rev() {
         let piece = Piece::of(stored);
-        size += piece_size(&piece);
+        size += json_len(&piece);
         if pieces.len() == limit || (!pieces.is_empty() && size > inner.config.page_bytes) {
             cut = true;
             break;
@@ -3512,7 +3553,7 @@ async fn read_newer(inner: &Inner, thread: &ThreadId, after: u64, limit: usize) 
     let mut cut = false;
     for stored in &read {
         let piece = Piece::of(stored);
-        size += piece_size(&piece);
+        size += json_len(&piece);
         if pieces.len() == limit || (!pieces.is_empty() && size > inner.config.page_bytes) {
             cut = true;
             break;
@@ -3544,7 +3585,7 @@ async fn read_window(inner: &Inner, thread: &ThreadId, seq: u64, limit: usize) -
     let (mut older_open, mut newer_open) = (true, true);
     let mut size = 0usize;
     let mut fits = |piece: &Piece, taken: usize| {
-        let more = piece_size(piece);
+        let more = json_len(piece);
         if taken > 0 && size + more > inner.config.page_bytes {
             return false;
         }
@@ -4674,7 +4715,7 @@ mod picture_tests {
             Box::pin(async { Ok(None) })
         }
         fn live(&self, _: &ThreadId) -> crate::needs::Listening {
-            crate::needs::Listening { last: 0, pieces: mpsc::channel(1).1 }
+            crate::needs::Listening { last: 0, pieces: mpsc::channel(1).1, rewrites: Default::default() }
         }
     }
     impl crate::needs::Devices for Nothing {

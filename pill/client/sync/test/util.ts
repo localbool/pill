@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 
+import type { Retention } from "../src/client.js";
 import { collectionOf, cut, keyOf } from "../src/frames.js";
 import type { Row } from "../src/frames.js";
 import type { Engine } from "../src/engine.js";
@@ -44,6 +45,10 @@ export async function assertEqualsRecord(hub: StandIn, engine: Engine, ms = 20_0
   }
   return expected.size;
 }
+
+/** What is let go of goes at once (`Grace`), as the tests of the letting go itself need: the engine's, and the page's. */
+export const AT_ONCE = { ms: 0, most: 0 };
+export const KEEP_NOTHING: Retention = { threads: AT_ONCE, lists: AT_ONCE, rows: AT_ONCE };
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

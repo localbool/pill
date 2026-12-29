@@ -235,6 +235,8 @@ export function useVirtual<T>(o: {
   overscan?: number;
   /** The reader's hand is on it (a finger down, a button held): what the spacer took up is not given back meanwhile. */
   hand?: () => boolean;
+  /** Its thread is kept out of sight (`parked.ts`): nothing of it is read or written until it is back. */
+  away?: () => boolean;
   /** How long the scroll is still before what the spacer took up is given back (ms; `IDLE_MS` unless said). */
   idleMs?: number;
   /**
@@ -1087,9 +1089,9 @@ export function useVirtual<T>(o: {
     const items = o.items();
     return offsets(items)[Math.min(start, items.length)]!;
   };
-  // A thread not laid out (its pane hidden) has nothing to hold or measure: the list leaves it alone until it is shown
-  // again.
-  const shown = (el: HTMLElement) => el.clientHeight > 0 && el.clientWidth > 0;
+  // A thread not laid out (its pane hidden), or kept out of sight (`away`: its box is there, and reading it would lay out
+  // what no one sees), has nothing to hold or measure: the list leaves it alone until it is shown again.
+  const shown = (el: HTMLElement) => !o.away?.() && el.clientHeight > 0 && el.clientWidth > 0;
   // Part of the screen past the turns drawn, with turns there to draw: a spacer on screen.
   const bare = (el: HTMLElement, nodes: NodeListOf<HTMLElement>) => {
     const s = span();

@@ -12,7 +12,7 @@
 // word when its link ends within a day or has ended (`linkNote`).
 // Zero orange (the logo's alone), zero status dots: words and marks only.
 
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
 import { Btn } from "../kit/Button";
@@ -20,7 +20,8 @@ import { Confirm, Sheet } from "../kit/Sheet";
 import { Field, Seg, Toggle } from "../kit/Field";
 import { toast } from "../kit/Toast";
 import { copyText } from "../clipboard";
-import { emptyFrame, frameSrc, handDoc } from "../shell/sandboxFrame";
+import { emptyFrame, frameSrc, handDoc, heldHeight } from "../shell/sandboxFrame";
+import { onPark, useParked, whileShown } from "../thread/parked";
 import { lineDown } from "../sync";
 import { Menu } from "../kit/Menu";
 import type { MenuLine } from "../kit/Menu";
@@ -288,7 +289,8 @@ export function ShareSheet(props: { open: boolean; view: CardView; onClose: () =
   createEffect(
     () => props.open,
     (open) => {
-      if (!open) return;
+      // Shut, the password goes: its card may be kept long after (a thread out of sight).
+      if (!open) return void setPassword("");
       setDays("7");
       setPassword("");
       setHide(props.view.og_mode === "minimal");
@@ -401,6 +403,10 @@ function channel(): string {
  * carries that policy itself too, `cards::app::PAGE_POLICY`, for the mobile apps' header-less host page) on a channel
  * of its own and is handed the page once it says it is ready (`handDoc`). Its origin stays opaque; its height is its
  * page's, within a bubble's. A new page (the card changed) is a new frame on a new channel.
+ *
+ * Its thread kept out of sight (`thread/parked.ts`), the page is let go of, as it was when the thread was taken down: a
+ * page still running there could take the keyboard, act, play and count on. Come back to, it is loaded anew at the height
+ * it had.
  */
 function Frame(props: { page: string; title: string; card: string; inline: boolean; actions: boolean; drawnIn?: string; onLoad?: () => void; onExpand?: () => void }): JSX.Element {
   let frame: HTMLIFrameElement | undefined;
@@ -409,30 +415,52 @@ function Frame(props: { page: string; title: string; card: string; inline: boole
   // A new frame only for a new page: a re-read that brings the same page (a Share, a revoke, another version of the
   // card) keeps the running one and its state. The page is held by its text, not by the read it came in.
   const page = createMemo(() => props.page, { equals: (a, b) => a === b });
-  const made = createMemo(() => ({ page: page(), channel: channel() }));
+  const parked = useParked();
+  // Out of sight there is no frame; back, one is made. Its place keeps its height all the while (`h`).
+  const made = createMemo(() => (parked() ? null : { page: page(), channel: channel() }));
+  const tall = heldHeight(height, setHeight);
   const hear = (e: MessageEvent) => {
     if (!frame || e.source !== frame.contentWindow) return;
     const m = readFrameMessage(e.data);
     if (!m) return;
-    if (m.kind === "size") return void setHeight(m.height);
+    if (m.kind === "size") return tall.say(m.height);
     if (!props.actions) return;
     cardAction(props.card, m.payload, props.drawnIn).then(
       () => toast(t("assistant.card.sent")),
       (err: unknown) => toast(lineDown(err) ? t("assistant.card.offlineSent") : String((err as Error)?.message || t("assistant.card.notSent"))),
     );
   };
-  window.addEventListener("message", hear);
+  whileShown(parked, () => {
+    window.addEventListener("message", hear);
+    return () => window.removeEventListener("message", hear);
+  });
+  /** The page last drawn: the same one loaded again keeps its height until it says another. */
+  let drawn: string | null = null;
   const mount = (el: HTMLIFrameElement, m: { page: string; channel: string }) => {
     unhand?.();
     frame = el;
-    setHeight(null);
-    unhand = handDoc(el, m.channel, m.page, window, () => props.onLoad?.());
+    const again = drawn === m.page && untrack(height) !== null;
+    if (!again) {
+      tall.stop();
+      setHeight(null);
+    }
+    drawn = m.page;
+    // Held from when its page starts, not from when its frame is made: one out of view (`loading="lazy"`) starts only once
+    // it is scrolled to.
+    unhand = handDoc(el, m.channel, m.page, window, () => {
+      if (again) tall.hold();
+      props.onLoad?.();
+    });
   };
-  onCleanup(() => {
-    window.removeEventListener("message", hear);
+  const letGo = () => {
     unhand?.();
+    unhand = undefined;
+    tall.stop();
     if (frame) emptyFrame(frame);
-  });
+    frame = undefined;
+  };
+  onPark(parked, letGo);
+  onCleanup(letGo);
   // Expanded: the page's own height once it says it (180 to 2000), 560 until then.
   // The second design gives a mini-app its own height in the chat, to 560: its controls are the point of it.
   const h = () => (props.inline ? (cards2() ? Math.max(120, Math.min(height() ?? 220, 560)) : inlineHeight(height())) : height() !== null ? Math.max(180, Math.min(height()!, 2000)) : 560);

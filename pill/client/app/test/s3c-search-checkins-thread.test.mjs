@@ -98,7 +98,7 @@ test("a thread that opened a discussion reads the threads it started from the hu
   assert.equal(blocks.hasDiscussionAction([{ kind: "me", text: "Opened a discussion" }]), false);
   const t = source("thread/Thread.tsx");
   assert.match(t, /const opensDiscussions = createMemo\(\(\) => workingSetActive\(\) && status\(\)\?\.threadsPageFilters === true && hasDiscussionAction\(readTurns\(\)\)\);/);
-  assert.match(t, /usePage\("threads", \(\) => \(opensDiscussions\(\) && tid\(\) \? \{ bucket: "all" as const, originThread: props\.id \} : null\), \{ pages: 4 \}\)/);
+  assert.match(t, /usePage\("threads", \(\) => \(opensDiscussions\(\) && hubTid\(\) \? \{ bucket: "all" as const, originThread: props\.id \} : null\), \{ pages: 4 \}\)/);
   assert.match(t, /s\.started && !s\.loading && !s\.stale && s\.error === null && !s\.hasMore && openedRows\(\)\.length >= s\.loaded/);
   assert.match(t, /withDiscussions\(withBackground\(readTurns\(\), jobs\(\)\), started\(\), \{ whole: !workingSetActive\(\) \|\| originComplete\(\) \}\)/);
 });

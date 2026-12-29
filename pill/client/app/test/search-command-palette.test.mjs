@@ -954,7 +954,7 @@ test("a row short of room cuts the project's name, never the screen's; Home's sc
 test("Search.tsx wiring: Recent and Go to name a screen through screenDisplayName, on one line", () => {
   assert.match(search, /const projectName = e\.project \? str\(projects\(\)\.get\(e\.project\)\?\.name\) : "";\s*return \{ \.\.\.base, name: screenDisplayName\(t\(baseName\), projectName\), lead: projectName\.trim\(\) \|\| undefined, second: undefined, project: e\.project, screen: true, go: openScreen\(screen, e\.project\) \};/, "read live, so a rename shows");
   assert.match(search, /const goTo = createMemo<Hit\[\]>\(\(\) => \{\s*if \(!q\(\)\) return \[\];\s*return goToMatches\(q\(\), \{[\s\S]*?here: place\(\)\.project,[\s\S]*?archived: p\.state === "archived"[\s\S]*?within,\s*offered,\s*\}\)\.map\(\(\{ id, name, lead, project, screen \}\) => \(\{ kind: "screen", id, name, lead, second: undefined, project, screen: true, go: openScreen\(screen, project\) \}\)\)/);
-  assert.match(search, /<CommandItem [^>]*label=\{h\(\)\.name\}>/, "the row's label is the name shown");
+  assert.match(search, /<CommandItem\s[^>]*label=\{h\(\)\.name\}\n/, "the row's label is the name shown");
   assert.match(search, /<Show when=\{h\(\)\.project && !h\(\)\.screen && h\(\)\.kind !== "start"\}>/, "a reader never hears the project twice");
 });
 

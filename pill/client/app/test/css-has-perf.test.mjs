@@ -598,7 +598,9 @@ test("a thread's pane starts with the marks the last one in its place had, and w
   assert.match(thread, /const born = untrack\(\(\) => \(\{ split: props\.split\?\.role, dl: sideFile\(\), lin: linBeside\(\) \? "beside" : null \}\)\);/);
   assert.match(thread, /seedPane\(el, born\);\s*layout\.bind\(el\);/);
   assert.equal((src("App.tsx").match(/ref=\{\(el: HTMLElement\) => seedPane\(el\)\}/g) ?? []).length, 2, "New and Home's threads too");
-  assert.match(vp, /for \(const p of now\) if \(!panes\.has\(p\) \|\| turned\) mark\(p, contentBox\(p\)\);/, "a new pane is measured before it is drawn, seeded or not");
+  // All but one put back from out of sight, whose marks are its own, measured already: never a new one's seeds.
+  assert.match(vp, /const back = new Set\(now\.filter\(\(p\) => !turned && !panes\.has\(p\) && measured\.has\(p\)\)\);\s*for \(const p of now\) if \(\(!panes\.has\(p\) \|\| turned\) && !back\.has\(p\)\) mark\(p, contentBox\(p\)\);/, "a new pane is measured before it is drawn, seeded or not");
+  assert.equal((vp.match(/measured\.add\(/g) ?? []).length, 1, "measured where a pane is marked with its size, nowhere else");
 });
 
 /** What stands before the first `:has()` in a compound names something: a class, an id, an attribute, a `:where()`, or a
@@ -705,7 +707,7 @@ test("each attribute a thread's rule reads is set by the condition that draws th
   assert.match(composer, /<AttachedChips draft=\{draftKey\(\)\} \/>/);
   assert.match(src("attach/Chips.tsx"), /<Show when=\{carriesChips\(props\.draft\)\}>\s*<ul class="acs" aria-label="Attached">/);
   // The Terminal and the Desk stand before the composer in the pane, so `~` reads them.
-  const pane = thread.slice(thread.indexOf('class="th pane"'));
+  const pane = thread.slice(thread.indexOf('"th pane"'));
   const at = (t) => (assert.ok(pane.includes(t), t), pane.indexOf(t));
   assert.ok(at("<Terminal thread=") < at("<Desk\n") && at("<Desk\n") < at("<Composer\n"));
   // `.th[data-desked]`: the Desk is drawn once the thread's row is there, always with the foot after it.

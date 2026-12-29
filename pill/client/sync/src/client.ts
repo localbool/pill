@@ -14,6 +14,8 @@ import type { HubConnection, RelayPairLink, RelayTarget, TunnelOptions } from ".
 import { HEALTH_KEY, MIN_VERSION, TERMINAL_CLIPBOARD, VERSION } from "./frames.js";
 import type { ChangesGot, ChannelSentGot, Expect, HarnessSignInAction, HarnessUpdatesAction, PageAuthBundle, PageAuthScope, PageAuthStatus, Json, NodeHarnessSignIn, NodeHarnessUpdate, Provider, Row, UsageChange, UsageTickFrame, WeekDay, CuaPipFrame, LiveScreenHeld, IntegrationPipFrameEvent, IntegrationSessionLiveUrlEvent, NotifyFrame, NotifyDismissFrame, RegisterPushFrame } from "./frames.js";
 import type { OauthCaptureSaid, TerminalEventFrame, TerminalEventKind, TerminalNodeNote, TerminalSessionInfo, VerificationRequiredFrame } from "./frames.js";
+import { Grace } from "./grace.js";
+import type { GraceBounds } from "./grace.js";
 import { rowId, ulid } from "./ids.js";
 import { decode, encode } from "./wire.js";
 import { specKey } from "./lists.js";
@@ -110,7 +112,57 @@ interface Watched {
   /** A thread row watched whole that the copy still holds cut (`Value.cut`). */
   cut: boolean;
   listeners: Set<Listener<never>>;
+  /** Of a thread: how many pieces its subscription asked for. */
+  limit?: number;
+  /** The worker was sent the subscription: only then is it told to let go of it. */
+  sent: boolean;
+  /** Of a thread: its view was moved (older pages, a jump) or its reader is up, so it is not as one just opened is. */
+  moved?: boolean;
+  /** Of a thread: how often its view was put back as it was left (`rest`). A window from before the last is not taken. */
+  gen?: number;
+  /** Of a thread: the watches that show it, each by a token of its own. With none, those left only keep it: it rests. */
+  shows?: Set<object>;
+  /**
+   * Of a thread: the watches whose view it is, shown now or only out of sight, each by its token: those that showed it or
+   * moved it, until they are let go of. One that only reads it ahead is none: with no other left, its view is put back.
+   */
+  views?: Set<object>;
+  /** Of a thread: the worker was last told that it rests (`rest`), not that it is shown (`wake`). */
+  resting?: boolean;
+  /** Of a thread: how many `wake`s the worker has not answered (`woken`): until it has, `value` may be one from its rest. */
+  waking?: number;
+  /** Of a thread: told whether `value` is as fresh as the worker's (`isFresh`), as that changes. */
+  fresh?: Set<(fresh: boolean) => void>;
 }
+
+/** Whether a thread's window is what the worker holds now, not one sent once in a while as it rested. */
+const isFresh = (w: Watched): boolean => !w.resting && !w.waking;
+
+/**
+ * What is kept of a watch nothing listens to any more, by kind. Its subscription goes on meanwhile, so what is kept is
+ * as fresh as when it was on screen, and watched again (a thread switched back to) it is drawn at once.
+ */
+export interface Retention {
+  /** Threads' windows. */
+  threads: GraceBounds;
+  /** Lists and their snapshots. */
+  lists: GraceBounds;
+  /** Rows: held apart, so the hundreds a screen lets go of at once never push out its few lists. */
+  rows: GraceBounds;
+}
+
+export const THREAD_GRACE_MS = 60_000;
+export const THREAD_CACHE_MAX = 32;
+export const LIST_GRACE_MS = 15_000;
+export const LIST_CACHE_MAX = 64;
+/** How many threads' windows are kept once the line drops: each is opened again on the next, before it is caught up. */
+export const THREAD_CACHE_OFFLINE = 8;
+
+export const RETENTION: Retention = {
+  threads: { ms: THREAD_GRACE_MS, most: THREAD_CACHE_MAX },
+  lists: { ms: LIST_GRACE_MS, most: LIST_CACHE_MAX },
+  rows: { ms: LIST_GRACE_MS, most: LIST_CACHE_MAX },
+};
 
 export interface ThreadWatch {
   /** The window as it is now. */
@@ -131,8 +183,19 @@ export interface ThreadWatch {
   moreNewer(): void;
   /** Back to the live tail, with every piece that came meanwhile. */
   jumpToLatest(): void;
+  /**
+   * Whether this watch only keeps the thread for now (a pane out of sight), or shows it. While every watch of a thread
+   * only keeps it, it rests: its window comes once in a while, and the hub is not left to take it as watched (its screen
+   * captured and sent). The view stays where it is, its reader's place with it, and is as it was once shown.
+   */
+  rest(resting: boolean): void;
   stop(): void;
 }
+
+/** The longest a verification nothing listens for yet is held, whatever a hub's clock says: as long as the hub holds one. */
+const VERIFICATION_HELD_MS = 15 * 60_000;
+/** Of how many threads at most, the last said kept: as many as the page keeps of threads and reads ahead, and more. */
+const VERIFICATIONS_HELD_MOST = 64;
 
 /** What the hub says of an account an open thread's person must verify. Its address is a one-time sign-in: kept in memory alone. */
 export type VerificationRequiredGiven = Omit<VerificationRequiredFrame, "t">;
@@ -354,6 +417,11 @@ function quietable(s: Status): boolean {
   return s.ready && !s.resent && s.signedOut === undefined && !s.hubKeyChanged && !s.updating && s.line !== "stopped";
 }
 
+/** A thread's window the hub refused to open. */
+function refused(w: Watched): boolean {
+  return w.key.startsWith("t:") && (w.value as Window | undefined)?.failed !== undefined;
+}
+
 export class Pill {
   private port: Port;
   /** The last `dictationWarm` sent: where from, and when. */
@@ -362,6 +430,9 @@ export class Pill {
   private nextReq = 1;
   private watched = new Map<string, Watched>();
   private bySub = new Map<number, Watched>();
+  /** Watches nothing listens to, kept a while (`Retention`), by key. Each is in `watched` still, and live. */
+  private readonly kept: { threads: Grace; lists: Grace; rows: Grace };
+  private stopped = false;
   private answers = new Map<string, (answer: Answer) => void>();
   private replies = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   private statusListeners = new Set<(status: Status) => void>();
@@ -378,6 +449,8 @@ export class Pill {
   private captureListeners = new Set<(said: OauthCaptureSaid) => void>();
   private verificationListeners = new Set<(required: VerificationRequiredGiven) => void>();
   private verificationClearedListeners = new Set<(thread: string) => void>();
+  /** Those said before anything listened, each thread's last, until it runs out (`holdUnheard`). */
+  private unheard = new Map<string, { frame: VerificationRequiredGiven; until: number; timer: ReturnType<typeof setTimeout> }>();
   private storeListeners = new Set<(change: SidebarPageStoreChange) => void>();
   private authListeners = new Set<(change: PageAuthChange) => void>();
   private contractListeners = new Set<(change: ViewContractChange) => void>();
@@ -412,7 +485,7 @@ export class Pill {
   /** Values the page was sent, and messages that carried them; messages the page posted, and subscriptions in them. */
   readonly counts = { values: 0, messages: 0, woken: 0, busy: 0, posted: 0, subs: 0 };
   /** Subscriptions made and let go since the last post: they go together, in one message. */
-  private subsOwed: Array<{ sub: number; what: Want }> = [];
+  private subsOwed = new Map<number, Want>();
   private unsubsOwed: number[] = [];
   private owedSoon = false;
   /** What `watchPage` listens to, let go on `stop`. */
@@ -443,8 +516,10 @@ export class Pill {
   /** While `start` waits: the worker said its engine could not start (`boot_error`). */
   private bootError: ((message: string) => void) | null = null;
 
-  constructor(port: Port) {
+  constructor(port: Port, retention: Partial<Retention> = {}) {
     this.port = port;
+    const grace = (kind: keyof Retention) => new Grace(retention[kind] ?? RETENTION[kind], (key) => this.release(key));
+    this.kept = { threads: grace("threads"), lists: grace("lists"), rows: grace("rows") };
     port.addEventListener("message", this.onMessage);
     port.start?.();
   }
@@ -523,6 +598,7 @@ export class Pill {
     for (const unwatch of this.unwatchPage.splice(0)) unwatch();
     if (this.quietTimer) clearTimeout(this.quietTimer);
     this.quietTimer = null;
+    this.forgetKept();
     this.port.removeEventListener?.("message", this.onMessage);
     try {
       this.port.terminate?.();
@@ -541,28 +617,32 @@ export class Pill {
   /** Subscriptions owed to the worker, sent as one message. */
   private flushSubs() {
     this.owedSoon = false;
-    if (this.subsOwed.length === 0 && this.unsubsOwed.length === 0) return;
-    const subs = this.subsOwed;
+    if (this.subsOwed.size === 0 && this.unsubsOwed.length === 0) return;
+    const subs = Array.from(this.subsOwed, ([sub, what]) => ({ sub, what }));
     const unsubs = this.unsubsOwed;
-    this.subsOwed = [];
+    this.subsOwed.clear();
     this.unsubsOwed = [];
     this.counts.posted++;
     this.counts.subs += subs.length;
+    for (const { sub } of subs) {
+      const w = this.bySub.get(sub);
+      if (w) w.sent = true;
+    }
     if (subs.length === 1 && unsubs.length === 0) this.port.postMessage({ op: "sub", sub: subs[0]!.sub, what: subs[0]!.what } satisfies ToWorker);
     else if (subs.length === 0 && unsubs.length === 1) this.port.postMessage({ op: "unsub", sub: unsubs[0]! } satisfies ToWorker);
     else this.port.postMessage({ op: "subs", subs, unsubs } satisfies ToWorker);
   }
 
+  /** Owed once a subscription, however often it is asked again before it goes: as it was last asked. */
   private subLater(sub: number, what: Want) {
-    this.subsOwed.push({ sub, what });
+    this.subsOwed.set(sub, what);
     this.soon();
   }
 
-  private unsubLater(sub: number) {
-    // Made and let go before it was sent: neither goes.
-    const at = this.subsOwed.findIndex((s) => s.sub === sub);
-    if (at >= 0) this.subsOwed.splice(at, 1);
-    else this.unsubsOwed.push(sub);
+  private unsubLater(w: Watched) {
+    // What is owed of it never goes. The worker is told only of one it was sent: made and let go before, neither goes.
+    this.subsOwed.delete(w.sub);
+    if (w.sent) this.unsubsOwed.push(w.sub);
     this.soon();
   }
 
@@ -726,6 +806,13 @@ export class Pill {
         // A test's stand-in for the worker may say none: nothing is known of how far the rows are.
         if (typeof message.rev === "number") for (const fn of [...this.rowsListeners]) fn(message.rev);
         break;
+      case "woken": {
+        const w = this.bySub.get(message.sub);
+        if (!w?.waking) break;
+        w.waking--;
+        this.tellFresh(w);
+        break;
+      }
       case "answer": {
         const answer = message.answer;
         this.answers.get(answer.id)?.(answer);
@@ -745,6 +832,14 @@ export class Pill {
           if (this.terminalsWatched.size > 0) this.resubscribeTerminals();
         }
         if (message.status.caughtUp && !was.caughtUp) this.sayCaughtUp();
+        // The windows kept stay subscribed, so the next line catches them up as it does those on screen; only the last
+        // few, so a phone coming back does not open every thread it went through before the one it shows.
+        if (message.status.line !== "open" && was.line === "open") this.kept.threads.trim(THREAD_CACHE_OFFLINE);
+        // Signed out: nothing of what was held is kept.
+        if (message.status.signedOut !== undefined && was.signedOut === undefined) {
+          for (const kept of Object.values(this.kept)) kept.flush();
+          for (const thread of [...this.unheard.keys()]) this.dropUnheard(thread);
+        }
         this.tellStatus();
         break;
       }
@@ -803,10 +898,16 @@ export class Pill {
         for (const fn of this.signInListeners) fn({ account: message.account, link: message.link, ...(message.code ? { code: message.code } : {}) });
         break;
       case "verification_required":
+        if (!this.verificationListeners.size && this.status.signedOut === undefined) this.holdUnheard(message.frame);
         for (const fn of this.verificationListeners) fn({ ...message.frame });
         break;
       case "verification_cleared":
+        this.dropUnheard(message.thread);
         for (const fn of this.verificationClearedListeners) fn(message.thread);
+        break;
+      case "thread_closed":
+        // The hub says no more of the thread's verification, that it is over either, and says it again if it is opened.
+        this.dropUnheard(message.thread);
         break;
       case "oauth_capture":
         for (const fn of this.captureListeners) fn({ ...message.said });
@@ -838,42 +939,149 @@ export class Pill {
     this.counts.values++;
     const w = this.bySub.get(v.sub);
     if (!w) return;
+    // Sent before the worker heard its view was put back (`leave`): where the thread was left, not where it is.
+    if (w.gen !== undefined && v.gen !== w.gen) return;
     // A snapshot sent again as what changed: folded into the one held.
     w.value = isPicksDelta(v.value) ? foldPicks(w.value as Picks | undefined, v.value) : v.value;
     w.has = true;
     w.pending = v.pending ?? false;
     w.cut = v.cut === true;
+    // A thread kept that the hub no longer has open: let go of, so opened again it is asked for afresh.
+    if (w.listeners.size === 0 && this.poolOf(w.key)?.has(w.key) && refused(w)) {
+      this.poolOf(w.key)!.take(w.key);
+      this.release(w.key);
+      return;
+    }
     for (const fn of w.listeners) {
       this.counts.woken++;
       (fn as Listener<unknown>)(w.value, w.pending, w.cut);
     }
   }
 
-  private watch<T>(key: string, what: Want, fn: Listener<T>): () => void {
-    let w = this.watched.get(key);
-    if (!w) {
-      w = { sub: this.nextSub++, key, value: undefined, has: false, pending: false, cut: false, listeners: new Set() };
-      this.watched.set(key, w);
-      this.bySub.set(w.sub, w);
-      this.subLater(w.sub, what);
-    } else if (w.has) {
-      fn(w.value as T, w.pending, w.cut);
+  /** `shows`: of a thread, this watch's token where it shows the thread rather than only keeps it (`Watched.shows`). */
+  private watch<T>(key: string, what: Want, fn: Listener<T>, shows?: object): () => void {
+    const was = this.watched.get(key);
+    const held: Watched = was ?? { sub: this.nextSub++, key, value: undefined, has: false, pending: false, cut: false, sent: false, listeners: new Set() };
+    if (!was) {
+      this.watched.set(key, held);
+      this.bySub.set(held.sub, held);
+      if ("thread" in what) held.limit = what.limit ?? 200;
+      this.subLater(held.sub, what);
+    } else {
+      this.poolOf(key)?.take(key);
+      // Held for fewer pieces than are asked for now, kept or read ahead: the same subscription, asked again for as many.
+      if ("thread" in what && (what.limit ?? 200) > (held.limit ?? 200)) {
+        held.limit = what.limit ?? 200;
+        this.subLater(held.sub, what);
+      }
     }
-    w.listeners.add(fn as Listener<never>);
-    const held = w;
+    held.listeners.add(fn as Listener<never>);
+    if ("thread" in what) this.showing(held, shows);
     // Each stop lets go once: a stale one called again, after the key was let go and watched anew, must not take
     // the newer watch (`watched` holds the new entry under the same key) with it.
     let stopped = false;
-    return () => {
+    const stop = () => {
       if (stopped) return;
       stopped = true;
       held.listeners.delete(fn as Listener<never>);
-      if (held.listeners.size === 0 && this.watched.get(held.key) === held) {
-        this.watched.delete(held.key);
-        this.bySub.delete(held.sub);
-        this.unsubLater(held.sub);
-      }
+      if (shows) held.shows?.delete(shows), held.views?.delete(shows);
+      if (this.watched.get(held.key) !== held) return;
+      if (held.listeners.size === 0) this.leave(held);
+      // A thread those left may only keep. A pane's among them, it rests with its view as it is; read ahead alone, it is
+      // no one's view any more, and is put back as if nothing were left.
+      else if (held.moved && !held.views?.size) this.putBack(held);
+      else if (held.shows) this.showing(held);
     };
+    if (held.has) {
+      try {
+        fn(held.value as T, held.pending, held.cut);
+      } catch (e) {
+        // The caller gets nothing to stop it with: nothing of it stays.
+        stop();
+        throw e;
+      }
+    }
+    return stop;
+  }
+
+  /**
+   * Tells the worker a thread is shown (`wake`) or at rest (`rest`), once, as the first watch that shows it comes or the
+   * last goes. Never with `gen`: a watch at rest still holds its view, which stays where its reader left it.
+   */
+  private showing(w: Watched, shows?: object) {
+    if (shows) (w.shows ??= new Set()).add(shows), (w.views ??= new Set()).add(shows);
+    const resting = !w.shows?.size;
+    if (resting === (w.resting ?? false)) return;
+    w.resting = resting;
+    if (!resting) w.waking = (w.waking ?? 0) + 1;
+    this.post({ op: resting ? "rest" : "wake", sub: w.sub });
+    this.tellFresh(w);
+  }
+
+  private tellFresh(w: Watched) {
+    for (const fn of w.fresh ?? []) fn(isFresh(w));
+  }
+
+  /** Where a watch nothing listens to is kept, by its key; nowhere for one that asks more of the hub (`keepThreadWhole`). */
+  private poolOf(key: string): Grace | null {
+    if (key.startsWith("t:")) return this.kept.threads;
+    if (key.startsWith("l:") || key.startsWith("p:")) return this.kept.lists;
+    if (key.startsWith("r:")) return this.kept.rows;
+    return null;
+  }
+
+  /**
+   * Nothing listens to a watch any more: kept a while (`Retention`), or let go of at once where there is nothing to keep
+   * (no value came yet, or the hub refused the thread, to be asked again when it is next opened).
+   */
+  private leave(w: Watched) {
+    const pool = this.poolOf(w.key);
+    if (!pool || this.stopped || !w.has || refused(w)) {
+      this.release(w.key);
+      return;
+    }
+    if (w.moved) this.putBack(w);
+    else if (pool === this.kept.threads) this.showing(w);
+    pool.hold(w.key);
+  }
+
+  /**
+   * No one's view of a thread is left (`Watched.views`), and the last one moved it. Opened again, a thread is at its live
+   * tail with the pieces a watch asks for, never where it was left: the worker puts its view back so. A window away from
+   * the tail, or one saying where it jumped, is not shown again meanwhile, nor is one still on its way from before (`gen`).
+   */
+  private putBack(w: Watched) {
+    w.moved = false;
+    w.gen = (w.gen ?? 0) + 1;
+    w.resting = true;
+    this.post({ op: "rest", sub: w.sub, gen: w.gen });
+    const value = w.value as Window | undefined;
+    if (value && (value.detached || value.jumping !== undefined || value.jumped !== undefined || value.jumpFailed !== undefined)) {
+      w.has = false;
+      w.value = undefined;
+    }
+    this.tellFresh(w);
+  }
+
+  /** A watch is let go of, in the worker too. */
+  private release(key: string) {
+    const w = this.watched.get(key);
+    if (!w || w.listeners.size > 0) return;
+    this.watched.delete(key);
+    this.bySub.delete(w.sub);
+    this.unsubLater(w);
+  }
+
+  /** The engine is stopping: what is kept goes with it, and the worker need not be told. */
+  private forgetKept() {
+    this.stopped = true;
+    for (const kept of Object.values(this.kept)) {
+      for (const key of kept.clear()) {
+        const w = this.watched.get(key);
+        this.watched.delete(key);
+        if (w) this.bySub.delete(w.sub);
+      }
+    }
   }
 
   // ------------------------------------------------------------------ reads
@@ -956,7 +1164,7 @@ export class Pill {
     return this.watch(`l:${specKey(spec)}`, { list: spec }, fn);
   }
 
-  /** A thread's window, if it is on screen. */
+  /** A thread's window, if it is on screen, or was a moment ago (`Retention`): as fresh as if it still were. */
   thread(thread: string): Window | undefined {
     return this.watched.get(`t:${thread}`)?.value as Window | undefined;
   }
@@ -968,33 +1176,76 @@ export class Pill {
    * sub's one `readSeq`, the last told winning. The engine tells readers apart only across subs (`reading`'s
    * `othersUp`), and `splitPane.ts` never shows one thread in both panes today; two panes on the same thread would
    * need a `readSeq` kept per pane here and in `useThread` (or a sub each) rather than one overwriting the other's.
+   * `resting`: it only keeps the thread, ahead of being opened or while its pane is out of sight (`ThreadWatch.rest`).
    */
-  watchThread(thread: string, fn: Listener<Window>, limit = 200): ThreadWatch {
+  watchThread(
+    thread: string,
+    fn: Listener<Window>,
+    limit = 200,
+    { resting = false, fresh }: { resting?: boolean; fresh?: (fresh: boolean) => void } = {},
+  ): ThreadWatch {
     const key = `t:${thread}`;
-    const stop = this.watch(key, { thread, limit }, fn);
+    const token = {};
+    const letGo = this.watch(key, { thread, limit }, fn, resting ? undefined : token);
+    const held = this.watched.get(key);
+    if (held && fresh) {
+      (held.fresh ??= new Set()).add(fresh);
+      fresh(isFresh(held));
+    }
+    let stopped = false;
     const self = this;
+    // Only until it is let go of: it never moves the view kept of the thread then, nor one another watch has since.
+    const shown = () => {
+      const w = self.watched.get(key);
+      return w && !stopped && w === held ? w : undefined;
+    };
+    /** The view is moved, so it is this watch's to hold, whether or not it showed the thread before. */
+    const moves = (w: Watched) => {
+      w.moved = true;
+      (w.views ??= new Set()).add(token);
+    };
     return {
       get value() {
         return self.thread(thread);
       },
       more(count = 200) {
-        const w = self.watched.get(key);
-        if (w) self.post({ op: "more", sub: w.sub, count });
+        const w = shown();
+        if (!w) return;
+        moves(w);
+        self.post({ op: "more", sub: w.sub, count });
       },
       reading(seq: number | null) {
-        const w = self.watched.get(key);
-        if (w) self.post({ op: "reading", sub: w.sub, seq });
+        // The reader gone is said even of a thread only kept: its view must not be held for nobody.
+        const w = seq === null ? self.watched.get(key) : shown();
+        if (!w) return;
+        if (seq !== null) moves(w);
+        self.post({ op: "reading", sub: w.sub, seq });
       },
       jumpTo(seq: number, limit?: number) {
-        if (self.watched.has(key)) self.post(limit !== undefined ? { op: "jump", thread, seq, limit } : { op: "jump", thread, seq });
+        const w = shown();
+        if (!w) return;
+        moves(w);
+        self.post(limit !== undefined ? { op: "jump", thread, seq, limit } : { op: "jump", thread, seq });
       },
       moreNewer() {
-        if (self.watched.has(key)) self.post({ op: "newer", thread });
+        if (shown()) self.post({ op: "newer", thread });
       },
       jumpToLatest() {
-        if (self.watched.has(key)) self.post({ op: "latest", thread });
+        if (shown()) self.post({ op: "latest", thread });
       },
-      stop,
+      rest(resting: boolean) {
+        // One let go of says nothing more, of the thread watched anew either.
+        if (stopped || !held || self.watched.get(key) !== held) return;
+        if (resting) held.shows?.delete(token);
+        self.showing(held, resting ? undefined : token);
+      },
+      stop() {
+        stopped = true;
+        held?.shows?.delete(token);
+        held?.views?.delete(token);
+        if (fresh) held?.fresh?.delete(fresh);
+        letGo();
+      },
     };
   }
 
@@ -1516,11 +1767,34 @@ export class Pill {
 
   /**
    * Each account an open thread's person must verify, as the hub says it: when its turn fails, and again as the thread
-   * is opened while it stands. Never kept here.
+   * is opened while it stands. Not kept here once heard: a thread read ahead of being opened is open to the hub before
+   * the screen that listens is there, and the hub says it once, so the first to listen is told what came before it.
    */
   onVerificationRequired(fn: (required: VerificationRequiredGiven) => void): () => void {
     this.verificationListeners.add(fn);
+    for (const [thread, { frame, until }] of [...this.unheard]) {
+      this.dropUnheard(thread);
+      // By the clock: a timer of a page put away runs late.
+      if (Date.now() < until) fn({ ...frame });
+    }
     return () => this.verificationListeners.delete(fn);
+  }
+
+  /** Holds a verification nothing listens for yet, in memory alone, and no longer than its address is good for. */
+  private holdUnheard(frame: VerificationRequiredGiven): void {
+    this.dropUnheard(frame.thread);
+    const left = Math.min(frame.expires_at - Date.now(), VERIFICATION_HELD_MS);
+    if (!(left > 0)) return;
+    this.unheard.set(frame.thread, { frame, until: Date.now() + left, timer: setTimeout(() => this.unheard.delete(frame.thread), left) });
+    for (const oldest of this.unheard.keys()) {
+      if (this.unheard.size <= VERIFICATIONS_HELD_MOST) break;
+      this.dropUnheard(oldest);
+    }
+  }
+
+  private dropUnheard(thread: string): void {
+    clearTimeout(this.unheard.get(thread)?.timer);
+    this.unheard.delete(thread);
   }
 
   /** Each open thread whose verification is over. */
@@ -2153,6 +2427,8 @@ export class Pill {
     for (const unwatch of this.unwatchPage.splice(0)) unwatch();
     if (this.quietTimer) clearTimeout(this.quietTimer);
     this.quietTimer = null;
+    this.forgetKept();
+    for (const thread of [...this.unheard.keys()]) this.dropUnheard(thread);
     if (!opts.forget) {
       this.post({ op: "stop" });
       return Promise.resolve();

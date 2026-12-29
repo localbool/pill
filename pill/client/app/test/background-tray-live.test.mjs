@@ -81,10 +81,10 @@ test("one line for the background group: waiting on 2, then 1 beside the turn, t
     assert.equal(f.said, 1, `the wait is said once: ${J(f)}`);
     assert.equal(f.stop, null, "a thread with a composer has its Stop there");
     // No live region in the group (ui-sdk keeps one live behind a modal): the app's one announcer says the wait.
-    assert.equal(await app.run(`document.querySelectorAll('.th-foot [role], .th-foot [aria-live]').length`), 0);
+    assert.equal(await app.run(`document.querySelectorAll('.th .th-foot [role], .th .th-foot [aria-live]').length`), 0);
     // Said once the count has rested a moment (`TRAY_SAY_MS`): the two sub-agents started together are said as one.
     await app.until(`document.querySelector('[data-announcer=polite]')?.textContent.trim() === 'Waiting on 2 in the background'`, 5_000);
-    await app.run(`document.querySelector('.tray .tray-h').click()`);
+    await app.run(`document.querySelector('.th .tray .tray-h').click()`);
     await app.until(`(${FOOT}).rows.length === 2`, 5_000);
     f = await app.run(FOOT);
     assert.deepEqual(f.rows.map((r) => r.slice(0, 2)), [["Map the module", "Waiting on it"], ["Audit the tests", "Running"]], J(f));
@@ -106,7 +106,7 @@ test("one line for the background group: waiting on 2, then 1 beside the turn, t
     assert.deepEqual(f.le, [], `no at-rest line in the flow: ${J(f)}`);
     assert.deepEqual(f.live, [], J(f));
     assert.equal(f.said, 1, J(f));
-    assert.equal(await app.run(`document.querySelector('.th-foot .tray-n')?.hasAttribute('role')`), false);
+    assert.equal(await app.run(`document.querySelector('.th .th-foot .tray-n')?.hasAttribute('role')`), false);
   } finally {
     await app.close();
   }

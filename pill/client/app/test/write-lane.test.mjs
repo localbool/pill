@@ -330,7 +330,7 @@ test("sync.ts starts the lanes' session with each line, and watches each status 
   const shown = start.indexOf("setStatus(pill.status);");
   const each = start.indexOf("pill.onStatus(");
   assert.ok(first > begun && shown > first && each > shown, "the first status watched, then shown, then every one after");
-  assert.match(start, /pill\.onStatus\(\(s\) => \{\s*if \(fresh\(s\)\) resetWriteLanes\(\);\s*setStatus\(\(\) => s\);/);
+  assert.match(start, /pill\.onStatus\(\(s\) => \{\s*if \(fresh\(s\)\) resetWriteLanes\(\);\s*setStatus\(s\);/);
   // Watched before any early return in the handler (a changed hub key returns early), so no status goes unwatched.
   const handler = start.slice(each);
   const seen = handler.indexOf("if (fresh(s)) resetWriteLanes();");

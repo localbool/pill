@@ -150,9 +150,9 @@ const FOOT = [
   // The composer and what stands on it (the Desk, the background group): slid as one, none passing through another. On
   // the phone and on a tablet's frame alike (an iPad's on-screen keys, waves/active #26622): a desktop's keys never
   // move the shell, so nothing is slid there.
-  ".app.r27 > .th > .desk",
-  ".app.r27 > .th > .th-foot",
-  ".app.r27 > .th > .cmp",
+  ".app.r27 > .th:not([data-parked]) > .desk",
+  ".app.r27 > .th:not([data-parked]) > .th-foot",
+  ".app.r27 > .th:not([data-parked]) > .cmp",
   ".u-sheet.u-sheet-in",
   // A kit menu presented as a sheet with no driver of the library's yet (drawn inline): it stands on the keys (`--kb`,
   // unified.css). Under the pointer driver it stands in its host and the host is slid (`PICKER`); under the scroll-snap
@@ -204,7 +204,7 @@ const NOT_FOOT = ".msgs *, .fx-r.phone > .u-phone-foot";
  */
 const PICKER = ".u-mp.u-mp-sheet, .u-mp[data-presentation=sheet], .u-menu.u-menu-sheet[data-driver=pointer]";
 /** The thread's transcript: kept at its end as the shell shrinks, and slid with the composer (phone and tablet). */
-const MSGS = ".app.r27 > .th > .msgs";
+const MSGS = ".app.r27 > .th:not([data-parked]) > .msgs";
 /** The thread read to its end stays there: within this of its foot is at its end. */
 const AT_END_PX = 64;
 /** Fields never scrolled for here: the composer stands at the shell's foot already, and the model picker's sheet brings
@@ -1384,6 +1384,8 @@ export function watchPane(app: HTMLElement): () => void {
   // same width would still restyle the frame and wake every reader of `paneWidth`.
   let prevW = -1;
   let wide = !app.classList.contains("phn");
+  // The thread panes whose marks are their own, measured once at least: never those a new one is seeded with (`seedPane`).
+  const measured = new WeakSet<Element>();
   const mark = (el: Element, box: { width: number; height: number }) => {
     if (!(el instanceof HTMLElement)) return;
     // A thread pane is marked on a phone too (it is no query container there either, app.css); the head and Inbox's
@@ -1400,6 +1402,7 @@ export function watchPane(app: HTMLElement): () => void {
     const tokens = paneTokens(box.width);
     if (el.getAttribute("data-pw") !== tokens) el.setAttribute("data-pw", tokens);
     if (el.classList.contains("th")) {
+      measured.add(el);
       const h = `${Math.round(box.height * 100) / 100}px`;
       if (el.style.getPropertyValue("--th-h") !== h) el.style.setProperty("--th-h", h);
       lastMarks.set(placeKey({ split: el.getAttribute("data-split-role"), dl: el.getAttribute("data-dl"), lin: el.getAttribute("data-lin") }), { pw: tokens, h });
@@ -1445,11 +1448,14 @@ export function watchPane(app: HTMLElement): () => void {
     const turned = wide === phoneNow;
     wide = !phoneNow;
     // Never the Inbox's list kept out of sight (App.tsx `inboxKept`): it has no width to tell, and keeps the tokens it had.
-    const now = [...app.querySelectorAll(":scope > .main:not([hidden]), :scope > .th")];
+    const now = [...app.querySelectorAll(":scope > .main:not([hidden]), :scope > .th:not([data-parked])")];
     const sh = app.querySelector(":scope > .sh");
     const akn = app.querySelector(":scope > .main.akn:not([hidden]) > .akn-l");
-    // Marked at once, before the frame is drawn: a pane or a head drawn anew never shows a frame without its tokens.
-    for (const p of now) if (!panes.has(p) || turned) mark(p, contentBox(p));
+    // Marked at once, before the frame is drawn: a pane or a head drawn anew never shows a frame without its tokens. A
+    // thread's put back from out of sight (Thread.tsx `parked`) has its own still: read here, all of it would be laid out
+    // now, and once more for the frame. Its observer tells its size once the frame's own layout is done, before it is painted.
+    const back = new Set(now.filter((p) => !turned && !panes.has(p) && measured.has(p)));
+    for (const p of now) if ((!panes.has(p) || turned) && !back.has(p)) mark(p, contentBox(p));
     if (sh && (sh !== head || turned)) mark(sh, contentBox(sh));
     if (akn && (akn !== list || turned)) mark(akn, contentBox(akn));
     for (const p of panes) {
@@ -1468,7 +1474,7 @@ export function watchPane(app: HTMLElement): () => void {
     const lead = now[0] ?? null;
     if (lead !== first) {
       first = lead;
-      if (lead) width(contentBox(lead).width);
+      if (lead && !back.has(lead)) width(contentBox(lead).width);
     }
     if (sh !== head) {
       if (head) ro.unobserve(head);
@@ -1481,10 +1487,11 @@ export function watchPane(app: HTMLElement): () => void {
       if (akn) ro.observe(akn);
     }
   };
-  // The pane is drawn anew as the screen changes: the one shown is found again. A turn to a phone or from one (the
+  // The pane is drawn anew as the screen changes, or a thread's kept one is put back (`data-screen`, written with each
+  // screen: no part of the frame comes or goes then): the one shown is found again. A turn to a phone or from one (the
   // frame's `phn`) takes the head's and Inbox's tokens off or puts them back; a thread pane keeps its own.
   const mo = new MutationObserver(find);
-  mo.observe(app, { childList: true, attributes: true, attributeFilter: ["class"] });
+  mo.observe(app, { childList: true, attributes: true, attributeFilter: ["class", "data-screen"] });
   find();
   return () => {
     mo.disconnect();

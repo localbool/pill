@@ -15,6 +15,7 @@ import { endLinked, linked, sessionMoves, setLinked, tookOwnMove, updateLinked }
 import { announce } from "../../shell/Announcer";
 import { onLeave } from "../../route";
 import { ownsFindKey } from "../../kit/findInDoc";
+import { onPark, whileShown } from "../parked";
 import { t } from "../../i18n/t";
 import "../../i18n/catalogs/en/thread";
 
@@ -63,6 +64,8 @@ export interface FindHost {
   root: () => HTMLElement | undefined;
   /** Whether this screen takes Cmd+F now (a screen pushed over it takes it instead). */
   active?: Accessor<boolean>;
+  /** The screen is kept mounted out of sight (`parked.ts`): it hears no key at all. */
+  parked?: Accessor<boolean>;
   /** Finds in what the screen drew, not the hub: a sub-agent's run. */
   local?: boolean;
   /** Puts a hit on screen and gives the element it is drawn in (null: it cannot be shown here). */
@@ -786,6 +789,12 @@ export function useThreadSearch(host: FindHost): ThreadSearch {
     tookFor = null;
     close();
   });
+  // Put out of sight (`parked`), it is closed as when its screen was unmade: its thread is none of a search's then, so a
+  // search across threads that goes on from here is not ended by it.
+  onPark(host.parked ?? (() => false), () => {
+    tookFor = null;
+    close();
+  });
 
   // ------------------------------------------------------------------------------------------ Cmd+F
 
@@ -803,10 +812,11 @@ export function useThreadSearch(host: FindHost): ThreadSearch {
     e.preventDefault();
     show(true);
   };
-  if (typeof document !== "undefined") {
+  whileShown(host.parked ?? (() => false), () => {
+    if (typeof document === "undefined") return;
     document.addEventListener("keydown", onKey);
-    onCleanup(() => document.removeEventListener("keydown", onKey));
-  }
+    return () => document.removeEventListener("keydown", onKey);
+  });
 
   return {
     open,

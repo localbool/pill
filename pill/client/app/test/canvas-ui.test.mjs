@@ -132,6 +132,9 @@ const pageNow = `(() => ({ at: location.pathname + location.search, th: document
 
 const noOverflow = `document.scrollingElement.scrollWidth <= document.scrollingElement.clientWidth + 1 && [...document.querySelectorAll('.th .viz, .th .cbk')].every((e) => e.getBoundingClientRect().right <= innerWidth + 1)`;
 
+/** The page's words, but for a thread's kept out of sight for coming back to (shell/keptPanes.ts). */
+const ON_SCREEN = `(() => { const b = document.body.cloneNode(true); b.querySelectorAll('[data-parked]').forEach((p) => p.remove()); return b.textContent; })()`;
+
 test("Dark at 1440: a reply's blocks, a view's event, Pick, Play, the terminal, references, Review and read aloud", async (t) => {
   const app = await openApp({ width: 1440, height: 900, signal: t.signal });
   try {
@@ -429,7 +432,7 @@ test("Dark at 1440: a reply's blocks, a view's event, Pick, Play, the terminal, 
     await app.until(`__pill.the().send('workspace.set_read_aloud', { voice: null, rate: 1.25, listen_after: true }).answer.then((a) => a.ok && a.output.kind === 'skipped')`, 10_000);
 
     // ---------------------------------------------------------- no mid-dot, nothing too wide
-    assert.ok(!(await app.run(`document.body.textContent`)).includes("·"), "a mid-dot on screen");
+    assert.ok(!(await app.run(ON_SCREEN)).includes("·"), "a mid-dot on screen");
     const errors = app.said.filter((s) => s.level === "error" && !/favicon|ResizeObserver/.test(s.text));
     assert.deepEqual(errors, [], JSON.stringify(errors).slice(0, 1500));
   } finally {
@@ -471,7 +474,7 @@ test("Light at 390: the blocks fit, the terminal opens from the menu, Review fil
     assert.deepEqual(fit, { w: 390, i: true, rvx: false });
     await app.run(`document.querySelector('.dlo .dlo-done').click()`);
     await app.until(`!document.querySelector('.dlo')`);
-    assert.ok(!(await app.run(`document.body.textContent`)).includes("·"), "a mid-dot on screen");
+    assert.ok(!(await app.run(ON_SCREEN)).includes("·"), "a mid-dot on screen");
   } finally {
     await app.close();
   }

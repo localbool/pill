@@ -13,7 +13,8 @@ import { EditableMessage, MeDictated } from "./Versions";
 import { ForkConfirm, ForkedFrom, ReplyActions, forking, requestFork } from "./MessageActions";
 import type { ForkAt } from "./MessageActions";
 import { forkable, forkedFrom, messageWords, replyForkPoint, replyWords } from "./copyAndFork";
-import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuItemIndicator, MenuTrigger } from "@ui-sdk/solid/menu";
+import { MenuCheckboxItem, MenuContent, MenuItem, MenuItemIndicator, MenuTrigger } from "@ui-sdk/solid/menu";
+import { PaneMenu as Menu } from "./PaneMenu";
 import { AskCard, mayAnswerLate } from "../asks/AskCard";
 import { isDismissingAsk } from "../asks/DismissAsk";
 import { ShownOnce } from "../asks/ShownOnce";
@@ -38,6 +39,10 @@ import { dayClock, known as knownAt } from "../times";
 import { PromptCacheItems } from "./PromptCacheItems";
 import { CACHE_HARNESS, pickOf, runsOnHarness, setPromptCacheSaid } from "./promptCache";
 import { usePickerData } from "./pickerData";
+import { useSharedRows } from "./sharedRows";
+import { ParkedContext, whileShown } from "./parked";
+import { threadCache } from "./threadCache";
+import { afterPaint } from "../kit/afterPaint";
 import { SETUP_WAITING, isSetupOpening, setupUnbegun, setupWaits } from "./setupWaits";
 import { useStartModel } from "./startModel";
 import { hasFeature } from "../features";
@@ -175,7 +180,7 @@ import {
   ownMessage,
   isSeam,
   peerMode,
-  read,
+  readKept as read,
   readTrace,
   runningAbove,
   shownOutput,
@@ -228,7 +233,7 @@ import "../design/thread-unified.css";
 import "./discussions.css";
 import { turnEstimator } from "./turnHeight";
 import { BETWEEN, useVirtual } from "./virtual";
-import { OPEN_MS, createThreadFollow } from "./follow";
+import { OPEN_MS, OPEN_WHOLE_MS, createThreadFollow } from "./follow";
 import { leaveOver, watchOver } from "./turnOver";
 import { BREATH, IDLE, approach as anchorApproach, awaits as anchorAwaits, holds, live as anchorLive, measure as anchorMeasure, pendingN, pickPrompt, release as anchorRelease, send as anchorSend, unanswered as anchorUnanswered, unheldAt } from "./promptAnchor";
 import type { PromptAnchor, SentUnheld } from "./promptAnchor";
@@ -274,7 +279,7 @@ const VerificationCard = lazy(() => import("./VerificationCard"));
 
 /** The way to verify an account from a failed turn's own notice, where no composer has the card: none for a pool's. */
 function VerifyHere(props: { thread: string }): JSX.Element {
-  const accounts = useRows("account", () => ({ kind: "account" }));
+  const accounts = useSharedRows("account").rows;
   const workspace = useRows("workspace", () => ({ kind: "workspace" }));
   return (
     <Show when={workspace().length > 0 && !antigravityPooled(accounts(), routingRead(workspace()[0]?.routing))}>
@@ -2641,6 +2646,9 @@ interface RemoteHistory {
   failedLine: number | null;
 }
 
+/** What the hub gave of each thread's past messages, by thread and version: one opened again asks only for what came since. */
+const remotes = threadCache<RemoteHistory>();
+
 const blankRemote = (key: string): RemoteHistory => ({ key, messages: new Map(), loaded: false, ok: false, hasMore: false, nextBefore: null, firstMessageSeq: null, coveredTo: 0, inFlight: null, firstInFlight: false, failedLine: null });
 
 /** The last ask of the hub failed on the line open now: until another opens, there is no hub to page from. */
@@ -2679,13 +2687,33 @@ const READING_SETTLE_MS = 2_500;
 /** How many frames in a row it must stay put before it is let be. */
 const READING_STILL_FRAMES = 12;
 
-export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX.Element {
+/**
+ * A thread's pane. `parked`: it is kept mounted out of sight (shell/keptPanes.ts), its rows and its window still coming in,
+ * so going back to it draws what is there. While it is parked nothing of it acts on the page (`parked.ts`), and what was
+ * open for that visit alone (a sheet, a panel, Find) is closed, as it was when a pane left was unmade; where the reader
+ * stood and what they unfolded stay as they were.
+ */
+export function ThreadPane(props: { id: string; split?: SplitPaneContext; parked?: () => boolean }): JSX.Element {
+  const parked = createMemo(() => !!props.parked?.());
+  return (
+    <ParkedContext value={parked}>
+      <Pane id={props.id} split={props.split} parked={parked} />
+    </ParkedContext>
+  );
+}
+
+function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boolean }): JSX.Element {
+  const parked = props.parked;
   const m = useModel();
   // One of two panes side by side (Wave N12, shell/SplitWorkspace.tsx): the second pane has its own title's id and no
   // Back or sync words of its own (the first pane's say them), and only the pane with the keyboard takes ⌘F.
   const secondPane = () => props.split?.role === "secondary";
   const paneIdle = () => !!props.split && !props.split.active();
-  const titleId = () => (secondPane() ? "th-title-split" : "th-title");
+  const titleId = () => (parked() ? `th-title-${props.id}` : secondPane() ? "th-title-split" : "th-title");
+  // Read from the hub only once the pane's first frame is on screen: what it draws at once is the device's own copy.
+  const [painted, setPainted] = createSignal(false, { ownedWrite: true });
+  onSettled(() => afterPaint(() => setPainted(true)));
+  const hubTid = () => (painted() ? tid() : null);
   // The project an address made from this pane names: the route's own for the first pane, the thread's own for the second
   // (a split across two projects: Expanded and a run opened from the second pane belong to its thread's project).
   const routeProject = () => (secondPane() ? str(the().row("thread", props.id)?.project) || null : place().project);
@@ -2697,8 +2725,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // A thread opened anew reads its pill.link cards again (PC-3b, §4.2: a card another thread changed shows its change on
   // reopening); scrolled back to within this view, they are still drawn from what it already read.
   createEffect(
-    () => tid(),
-    (id) => void (id && forgetThread(id)),
+    () => [tid(), parked()] as const,
+    ([id, away]) => void (id && !away && forgetThread(id)),
   );
   // In an Isolated VM, no command runs on its machine: no terminal.
   const isolated = useIsolated(tid);
@@ -2715,7 +2743,11 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // Before the thread is opened: what the hub has to say of its account to verify comes with its pieces.
   createEffect(link, () => listenForVerifications(the()));
   untrack(() => listenForVerifications(the()));
-  const { window, more, jumpTo, moreNewer, jumpToLatest, reading } = useThread(tid);
+  const { window: windowNow, more, jumpTo, moreNewer, jumpToLatest, reading, fresh: windowFresh } = useThread(tid, 200, parked);
+  // Out of sight the pane keeps the transcript it was left with: a reply streaming there is read and drawn for no one, and
+  // several at once would be the page's time taken from the thread on screen. The window itself comes in once in a while
+  // (its watch rests, `useThread`), so back on screen nearly all that came is drawn in the same step, the rest just after.
+  const window = createMemo<Window | undefined>((was) => (parked() && was !== undefined ? was : windowNow()));
   const outcome = useRow("outcome", () => str((row()?.outcomes as string[] | undefined)?.[0]) || null);
   // A thread run again from an edited message shows one version at a time:
   // the newest, until the member picks another at a switcher.
@@ -2866,7 +2898,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const started = createMemo(() => startedLines(children.childById().values(), children.roleOf, props.id), { equals: sameStarted });
   // On a working set the discussions it opened that the copy does not hold, settled ones too, are asked for by id
   // (`useHydrateChildren`); until every one is known, no discussion line is paired (`withDiscussions` with `whole`).
-  useHydrateChildren(tid, () => new Set(started().map((t) => t.thread)), { archived: true });
+  useHydrateChildren(hubTid, () => new Set(started().map((t) => t.thread)), { archived: true });
   // Computer use (C1, C2): its steps, its lease and its notes, read from the version on screen and laid into the turns
   // by time (the turn reader leaves their entries out).
   const cuaRead = createMemo(
@@ -2898,7 +2930,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // names. Once those pages are read cleanly and their rows are in the copy (the rows land a moment after the page is
   // read: never paired while one is still missing), every discussion it opened is known and its lines are paired.
   const opensDiscussions = createMemo(() => workingSetActive() && status()?.threadsPageFilters === true && hasDiscussionAction(readTurns()));
-  const originPage = usePage("threads", () => (opensDiscussions() && tid() ? { bucket: "all" as const, originThread: props.id } : null), { pages: 4 });
+  const originPage = usePage("threads", () => (opensDiscussions() && hubTid() ? { bucket: "all" as const, originThread: props.id } : null), { pages: 4 });
   const originComplete = createMemo(() => {
     const s = originPage.state();
     return s.started && !s.loading && !s.stale && s.error === null && !s.hasMore && openedRows().length >= s.loaded;
@@ -2911,6 +2943,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const marksIn = useHubMarks();
   const [seam, setSeam] = createSignal<Seam | null>(null, { ownedWrite: true });
   let seamTaken: string | null = null;
+  // Drawn from a window kept from the thread's rest (`windowFresh`), and taken again once what came since is in.
+  let seamEarly: string | null = null;
   /** The thread has older pieces than the window holds. */
   const hasOlder = () => (window() as Window | undefined)?.more === true;
   // The window left open: read up to what stood in it as it went out of sight, or further on another device since. A
@@ -2925,8 +2959,14 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   };
   createEffect(
     // `live`: the hub has said what came since. A transcript kept from before is drawn first, and holds nothing new.
-    () => [props.id, laidTurns(), marksIn(), (window() as Window | undefined)?.live === true, (window() as Window | undefined)?.thread, hasOlder(), (window() as Window | undefined)?.detached === true] as const,
-    ([id, ts, known, live, of, older, jumped]) => {
+    () => [props.id, laidTurns(), marksIn(), (window() as Window | undefined)?.live === true, (window() as Window | undefined)?.thread, hasOlder(), (window() as Window | undefined)?.detached === true, parked(), windowFresh()] as const,
+    ([id, ts, known, live, of, older, jumped, away, whole]) => {
+      // Out of sight nothing is read: where they had read to is taken again as the thread comes back on screen.
+      if (away) {
+        seamTaken = seamEarly = null;
+        owed = left = null;
+        return;
+      }
       if (seamTaken === id) {
         const s = untrack(seam);
         if (s && wroteSince(ts, s, untrack(me))) setSeam(null);
@@ -2945,9 +2985,10 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
         }
         return;
       }
-      setSeam(null);
+      if (seamEarly !== id) setSeam(null);
       if (!known || !live || ts.length === 0 || (of && of !== id)) return;
-      seamTaken = id;
+      if (whole) seamTaken = id;
+      seamEarly = whole ? null : id;
       setSeam(seamOf(ts, readBefore(id), untrack(me), older));
     },
   );
@@ -2960,8 +3001,10 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     left = null;
     if (was?.thread === thread && was.at && !takeReturned(was, ts)) owed = { ...was, until: Date.now() + WAKES_MS, dropped: false };
   };
-  document.addEventListener("visibilitychange", onSight);
-  onCleanup(() => document.removeEventListener("visibilitychange", onSight));
+  whileShown(parked, () => {
+    document.addEventListener("visibilitychange", onSight);
+    return () => document.removeEventListener("visibilitychange", onSight);
+  });
   // Kept again with the seam in: made anew with each piece that streams in, it would be drawn again as often.
   const turns = createMemo<Turn[]>((was) => keepTurns(was, withSeam(laidTurns(), seam())));
   // The pieces of the version that runs (`current`), whichever the reader looks at: whether a turn is open is that
@@ -2976,11 +3019,13 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // on the window that brought it.
   const news = failureNews();
   createEffect(
-    () => [props.id, window() as Window | undefined] as const,
+    // Out of sight it is not open: what fails meanwhile is history once it is back, so also what is still on its way
+    // from the worker as it comes back (`windowFresh`).
+    () => [parked() ? null : props.id, windowFresh() ? (window() as Window | undefined) : undefined] as const,
     ([id, w]) => news.see(id, w),
   );
   const tellFailure = (ended: number | null) => {
-    news.see(props.id, window() as Window | undefined);
+    news.see(props.id, windowFresh() ? (window() as Window | undefined) : undefined);
     return news.tell(ended);
   };
   const seqOf = (key: string) => Number(key.slice(1));
@@ -3053,6 +3098,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const threadFiles = useThreadDeliverables(
     tid,
     () => `${running()}|${fileCalls()}`,
+    undefined,
+    parked,
   );
   // The thread's renders (NI-W7), read again as a turn settles and as a call that starts, moves or stops one returns.
   const renderCalls = createMemo(() => {
@@ -3069,6 +3116,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const renders = useThreadRenders(
     () => props.id,
     () => `${running()}|${renderCalls()}`,
+    parked,
   );
   let lastPlaced: FilesPlaced | undefined;
   const placed = createMemo(() => {
@@ -3147,6 +3195,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   });
   const palMotion = (): PalClip => {
     const s = palState();
+    // Out of sight it celebrates nothing: how the thread is as it comes back is how it opened.
+    if (parked()) return (openedAs = undefined), s;
     openedAs = openedClip(openedAs, s, palReady());
     // Not known yet: whatever it shows now counts as how it opened, so nothing celebrates before it is known.
     return calmClip(s, openedAs === undefined ? s : openedAs, entered());
@@ -3155,6 +3205,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // entrance had played, so the owner walks to where it works at once and plays its entrance there.
   const deskClip = (): PalClip => {
     const s = palState();
+    if (parked()) return (openedAs = undefined), s;
     openedAs = openedClip(openedAs, s, palReady());
     return calmClip(s, openedAs === undefined ? s : openedAs, true);
   };
@@ -3187,7 +3238,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // (`window` here is the thread's window of pieces: the browser's is `globalThis`.)
   const [finger, setFinger] = createSignal(COARSE_MQL?.matches ?? false, { ownedWrite: true });
   const [screenAt, setScreenAt] = createSignal(screenSize(), { ownedWrite: true });
-  onSettled(() => {
+  whileShown(parked, () => {
     const on = () => {
       setFinger(COARSE_MQL?.matches ?? false);
       const was = screenAt();
@@ -3251,8 +3302,9 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     if (input) focusRename(input);
   };
   const endNaming = (id: string, how: RenameEnd) => {
-    // Ended for a thread no longer on screen: nothing more to draw for it here.
-    if (id !== untrack(() => props.id)) return;
+    // Ended for a thread no longer on screen: nothing more to draw for it here. One going out of sight loses the focus as
+    // it goes, which would save: its edit is dropped too, as with any thread left (`putAway` closes the field).
+    if (id !== untrack(() => props.id) || untrack(parked)) return;
     setNaming(false);
     holdRestHeight(titleH, false);
     if (how.title)
@@ -3341,7 +3393,10 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // Another thread or version: what was asked for the last one is let go of, and its late answers with it.
   const remoteNow = () => {
     const key = remoteKey();
-    if (remote.key !== key) remote = blankRemote(key);
+    if (remote.key !== key) {
+      remote = remotes.get(key) ?? blankRemote(key);
+      remotes.set(key, remote);
+    }
     return remote;
   };
   /**
@@ -3426,19 +3481,19 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   };
   // As the window moves (it opens at its tail, a long turn pushes it on, a line starts it over, a jump takes it away) the
   // first page is asked for when it is due. A short thread whose start is on the device asks nothing.
-  createEffect(
-    () => {
-      const w = window() as Window | undefined;
-      const wanted = messageable() && startUnloaded(w) && status()?.line !== "offline";
-      // Never the thread's tail: a window jumped away asks nothing as pieces come (Up does, once, if it fell behind).
-      return wanted ? `${remoteKey()}|${w!.after}|${w!.detached ? 1 : 0}|${link()}` : "";
-    },
-    (wanted) => {
-      if (!wanted) return;
-      const r = remoteNow();
-      if (!r.inFlight && firstPageDue(r, untrack(window) as Window | undefined)) void askRemote(null);
-    },
-  );
+  // Never before the thread's first frame, nor while it is out of sight. On a memo: a piece streaming in moves nothing here.
+  const firstPageWanted = createMemo(() => {
+    const w = window() as Window | undefined;
+    // Nor while the rest of the window is a moment behind (`hydrating`): it may hold the thread's start.
+    const wanted = painted() && !parked() && messageable() && startUnloaded(w) && !w!.hydrating && status()?.line !== "offline";
+    // Never the thread's tail: a window jumped away asks nothing as pieces come (Up does, once, if it fell behind).
+    return wanted ? `${remoteKey()}|${w!.after}|${w!.detached ? 1 : 0}|${link()}` : "";
+  });
+  createEffect(firstPageWanted, (wanted) => {
+    if (!wanted) return;
+    const r = remoteNow();
+    if (!r.inFlight && firstPageDue(r, untrack(window) as Window | undefined)) void askRemote(null);
+  });
   /**
    * Before Up reads what is held: what is on its way waited for, then the first page asked for once more if it is still
    * due or the window jumped away fell behind. Never more than one ask per keypress.
@@ -3794,7 +3849,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     return !!h && !!sib && h.thread === sib && h.thread !== props.id;
   };
   const surfaceElsewhere = () => !!props.split && heldBySibling(surfaceHolder());
-  const beside = () => (surfaceElsewhere() ? null : besideKept());
+  // Nor out of sight: the one surface is let go of, as when the thread closes, and taken again as it comes back.
+  const beside = () => (parked() || surfaceElsewhere() ? null : besideKept());
   const paneToken = {};
   createEffect(
     () => !!beside(),
@@ -3805,13 +3861,14 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // save, a question), and only once they say go on does this one show; they say stay, and this open is taken back,
   // never drawn. A pane that mounts beside one holding the surface (the split opened, a thread moved across) lets its own
   // kept file go instead of taking the other's.
+  // A pane come back on screen is one that mounts (`null`: out of sight, neither with a file nor without).
   createEffect(
-    () => !!besideKept(),
+    () => (parked() ? null : !!besideKept()),
     (on, was) => {
       if (!on || !props.split) return;
       const h = untrack(surfaceHolder);
       if (!h || !untrack(() => heldBySibling(h))) return;
-      if (was === undefined) return void leaveBeside(props.id);
+      if (was === undefined || was === null) return void leaveBeside(props.id);
       void Promise.resolve(leaveBeside(h.thread)).then((ok) => void (!ok && besideOf(props.id) && closeBeside(props.id)));
     },
   );
@@ -3838,6 +3895,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     onVisitClosed: () => void (addressed() && replacePlace(withoutLineage())),
     fileOpen: () => !!beside(),
     closeFile: () => leaveBeside(props.id),
+    parked,
   });
   /**
    * Opens what a sent Deliverable brief's chip names, as its card would: beside the thread where there is room, else
@@ -3880,7 +3938,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const runLook = createMemo(() => {
     const w = window() as Window | undefined;
     // Not while a move away waits: its fallback writes the address.
-    if (!runParam() || !addressed() || runNow() || !w || w.loading) return "";
+    if (!runParam() || !addressed() || runNow() || !w || w.loading || w.hydrating) return "";
     return w.more ? `more:${w.after}` : "none";
   });
   createEffect(runLook, (look) => {
@@ -3957,7 +4015,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // The machine whose screen this thread drives: the one whose lease holds or queues it (a thread in a cloud sandbox,
   // or on another machine, drives a machine through the hub), else the machine its newest step or lease names, else
   // the one it runs on.
-  const machines = useRows("node", () => ({ kind: "node" }));
+  const machines = useSharedRows("node").rows;
   // A machine that went away keeps its last lease on its row: an online one that holds or queues the thread is taken first.
   const upNow = (id: string) => ((health()?.places as Row[] | undefined) ?? []).some((x) => x.kind === "node" && str(x.id) === id && x.up === true);
   const cuaNodeId = createMemo(() => {
@@ -4089,7 +4147,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const triedAgain = (step: string) => {
     const inCard = !!document.activeElement?.closest?.(".cua-rc");
     setTriedAfter(step);
-    if (inCard) requestAnimationFrame(() => (sectionEl?.querySelector<HTMLElement>("#msg") ?? document.getElementById("msg"))?.focus({ preventScroll: true }));
+    if (inCard) requestAnimationFrame(() => (sectionEl?.querySelector<HTMLElement>("#msg") ?? document.querySelector<HTMLElement>(".th:not([data-parked]) #msg"))?.focus({ preventScroll: true }));
   };
   // The pane's measures for the preview's form and the short-pane rule: its width (the panel beside it left out), the
   // room between the header and the foot, and the end gutter beside the reading column.
@@ -4097,8 +4155,11 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const [msgsBox, setMsgsBox] = createSignal({ top: 0, height: 0 }, { ownedWrite: true });
   let slotEl: HTMLDivElement | undefined;
   let sectionEl: HTMLElement | undefined;
+  let unmeasured = false;
   const measurePane = () => {
+    // Out of sight it has no measures: the ones it had stand until it is back.
     if (!sectionEl || !scroller) return;
+    if (untrack(parked)) return void (unmeasured = true);
     const width = Math.max(0, sectionEl.clientWidth - sideWidth());
     const room = scroller.clientHeight + (slotEl?.offsetHeight ?? 0);
     // Laid out now for these reads: a turn shorter for this moment clamped the scroll here, kept for `onScroll`.
@@ -4172,7 +4233,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     // prompt held at the top is let go of with it, its room left to ebb, so nothing streaming in puts the screen back.
     onLetGo: () => anchorLetGo(),
     streaming: () => untrack(live),
-    still: lessMotion,
+    still: () => untrack(parked) || lessMotion(),
     onStuckChange: (stuck) => {
       // The reader scrolled away from a prompt held at the top: let go of, the room below left to ebb as they read up.
       // Back down to the end of a reply parked below the fold: followed again, once past any room drawn again under it.
@@ -4200,10 +4261,15 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     },
   });
   const { own, follows, tall, endNow, toEnd } = follow;
+  // It opens in OPEN_MS from its first turns, however long the rest of its window is behind them: counted from the whole of
+  // it, a scroll no hand made (find in the page, a screen reader) was put back at the end for that much longer.
+  let turnsIn: number | undefined;
   createEffect(
-    () => !!window() && !window()?.loading,
-    (ready) => {
-      if (ready) follow.opened(OPEN_MS);
+    () => (!window() || window()?.loading ? "none" : window()?.hydrating ? "newest" : "whole"),
+    (has) => {
+      if (has === "none") return void (turnsIn = undefined);
+      turnsIn ??= performance.now();
+      if (has === "whole") follow.opened(Math.max(OPEN_WHOLE_MS, OPEN_MS - (performance.now() - turnsIn)));
     },
   );
   // Only the turns near the screen are drawn (a thread can hold thousands).
@@ -4229,6 +4295,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     hand: follow.hand,
     // Older history still to read in, as a share of what the window holds: the spacer above makes room for it, so older
     // pieces read in while turns are above those drawn are taken up there (autoMore.ts asks for them ahead).
+    away: () => untrack(parked),
     older: () => {
       const w = untrack(window) as Window | undefined;
       const held = w ? w.last - w.after : 0;
@@ -4360,7 +4427,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const glideToEnd = (o: { now?: boolean; done?: () => void } = {}) => follow.glide({ to: endOf, ready: () => nearEnd(endOf), ...o });
   const anchorLook = () => {
     const el = scroller;
-    if (!el?.isConnected) return;
+    if (!el?.isConnected || untrack(parked)) return;
     if (!holds(anchor) && anchor.phase !== "parked") return;
     // Let go of the end by a writer that did not say so (`onLetGo` covers those that do): never put back from here.
     if (anchor.phase === "anchored" && !follow.stuck) return anchorLetGo();
@@ -4508,7 +4575,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     () => resetPager(pager),
   );
   const earlier = () => {
-    if (!scroller) return;
+    // Out of sight its scroll reads as the top: nothing older is asked for until it is back.
+    if (!scroller || untrack(parked)) return;
     const s = list.span();
     // Scrolled up, asked for ahead of the window's top while turns are still above those drawn (never while it follows
     // its end: a thread opening, a reply streaming in).
@@ -4526,7 +4594,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     filling = requestAnimationFrame(() => {
       filling = 0;
       // On its way to the end: older pieces are looked for from where it gets to (`onScrolled`), never from where it was.
-      if (!scroller || follow.gliding()) return;
+      if (!scroller || untrack(parked) || follow.gliding()) return;
       if (follows()) endNow();
       if (follow.opening()) {
         const w = window() as Window | undefined;
@@ -4671,6 +4739,13 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   };
   // Sent while its files upload (`<UploadBubbles>`): drawn at the end as a message, so it grows the end too.
   const uploading = () => outgoingBubbles(props.id).length;
+  /** The switch to this thread is over with the next frame, once its window is in (`marks`, for the bench). */
+  const markShown = () => {
+    if (untrack(parked) || marks.thread !== props.id || marks.shown !== 0 || !untrack(window)) return;
+    requestAnimationFrame(() => {
+      if (marks.thread === props.id && marks.shown === 0) marks.shown = performance.now();
+    });
+  };
   // Opened at its end, and kept there while it streams unless the reader scrolled up.
   createEffectAfter(
     // Everything drawn at the end of the thread grows it: the turns, what was sent and queued, the Desk's perch on an
@@ -4693,6 +4768,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       // the screen, its reply unfolding below it (promptAnchor.ts). Given to a turn that runs (a steer, or sent while
       // one streams): the end as before, the turn's live words above it and the message under them both in sight, and
       // any prompt held before let go of. What was drawn as sent as the thread opened is only gone to, as before.
+      // Never for one kept out of sight: what was sent there from elsewhere is only gone to, as when a thread opens.
       if (sent && primedFor === props.id) {
         // They have caught up as they write, before the hub has it: New goes with the bubble, never with its copy.
         setSeam(null);
@@ -4704,7 +4780,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
           glideToEnd();
         }
       }
-      primedFor = props.id;
+      primedFor = untrack(parked) ? null : props.id;
       // Sent from here: the reader's own Send takes them to the end, whatever their hand was doing.
       if (follow.stuck) follow.upAt = -Infinity;
       // Held at the end again: Jump to latest goes, even when the end is already where the screen is (no scroll to say so).
@@ -4716,13 +4792,10 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       // Held at the top: looked at once the frame is laid out, for the reply filling the screen.
       if (!sent && holds(anchor)) anchorSoon();
       follow.watchEnd();
-      if (marks.thread === props.id && marks.shown === 0 && window()) {
-        requestAnimationFrame(() => {
-          if (marks.thread === props.id) marks.shown = performance.now();
-        });
-      }
+      markShown();
     },
   );
+  let unfollow: (() => void) | undefined;
   onSettled(() => {
     // Back from its file Expanded (`#31183`): where the reader was, never the end. The end is let go of now, before the
     // first frame (Jump to latest offered), and the follow mounts without its forced end; the turn read is walked to
@@ -4734,13 +4807,98 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       if (!away()) setAway(true);
       follow.watchEnd();
     }
-    const unmount = follow.mount({ end: !back });
+    unfollow = follow.mount({ end: !back });
     if (back) queueMicrotask(() => void toReading(back));
-    return unmount;
+    return () => unfollow?.();
   });
+  // ── Kept out of sight, and back (shell/keptPanes.ts) ──────────────────────────────────────────────────────────────
+  // Where the scroll stands is read before the pane goes (an effect's first half runs before the page is written): a box
+  // not laid out has none to read, and not every engine gives a box laid out again the scroll it had. Held at its end it
+  // is put there again whatever it was, so nothing is read: a read here has the page styled and laid out in mid-switch.
+  let stoodAt: number | null = null;
+  createEffect(
+    () => {
+      const away = parked();
+      if (away) stoodAt = !follow.stuck && scroller && scroller.clientHeight > 0 ? scroller.scrollTop : null;
+      return away;
+    },
+    (away, was) => {
+      if (was === undefined || away === was) return;
+      if (away) return putAway();
+      return comeBack();
+    },
+  );
+  const putAway = () => {
+    // Nothing out of sight keeps the focus. The browser styles the whole page as it is let go of, so that is once, after
+    // everything this switch writes and after the thread opened in its place took it if it does (`pageFocus`, parked.ts,
+    // says it is free until then); still before the next key.
+    queueMicrotask(() =>
+      queueMicrotask(() => {
+        const at = document.activeElement;
+        if (untrack(parked) && at instanceof HTMLElement && sectionEl?.contains(at)) at.blur();
+      }),
+    );
+    unfollow?.();
+    unfollow = undefined;
+    endJump();
+    anchorDrop();
+    unheld = null;
+    primedFor = null;
+    // What was open for this visit alone. A sheet left open would stand over the thread that takes its place.
+    setMoving(false);
+    setNaming(false);
+    setNameWhy(null);
+    holdRestHeight(titleH, false);
+    setJobOpen(null);
+    setShotsOf(null);
+    setFindLinked(false);
+    for (const p of sectionEl?.querySelectorAll<HTMLElement>("[popover]") ?? []) if (p.matches(":popover-open")) p.hidePopover();
+    // Nothing plays on out of sight, as nothing did once the thread was taken down.
+    for (const m of sectionEl?.querySelectorAll<HTMLMediaElement>("audio, video") ?? []) if (!m.paused) m.pause();
+  };
+  const comeBack = () => {
+    // Its place is the one it was left at, by whatever way it is come back to: one kept for Back is that same place.
+    takeReading(props.id);
+    // Nothing of the pane is read here, nor in the frame's own callbacks: it is laid out once, by the frame itself, and
+    // every watch on its size (the pane's measures, the dock, the list, the follow, which puts a thread held at its end
+    // there) is told after that, before the frame is painted. The first of them, made first, puts the scroll back.
+    let first: ResizeObserver | undefined;
+    if (scroller && !follow.stuck && stoodAt !== null && typeof ResizeObserver !== "undefined") {
+      const el = scroller;
+      const top = stoodAt;
+      first = new ResizeObserver(() => {
+        first?.disconnect();
+        if (follow.stuck || own()) return;
+        if (Math.abs(el.scrollTop - top) > 1) el.scrollTop = top;
+        follow.noteTop(el.scrollTop);
+      });
+      first.observe(el);
+    }
+    unfollow = follow.mount({ end: false });
+    markShown();
+    // Sized while it was away (its box is laid out all the while, thread-lineage.css): measured once it is on screen.
+    if (unmeasured) scheduleMeasurePane();
+    unmeasured = false;
+    // The dock and the Outline's mark are read last (made last), the scroll where it stays: never drawn as they were left.
+    let last: ResizeObserver | undefined;
+    if (scroller && typeof ResizeObserver !== "undefined") {
+      last = new ResizeObserver(() => {
+        last?.disconnect();
+        readDock();
+        if (untrack(railOn) || untrack(outlineOpen)) readActive();
+      });
+      last.observe(scroller);
+    }
+    return () => {
+      first?.disconnect();
+      last?.disconnect();
+    };
+  };
   // A pushed screen over the thread (a run opened as a thread, the phone's "Lineage"): the thread's own parts stay
   // mounted under it, hidden, so its place in the flow and what it watches are kept for Back.
   const covered = () => !!runNow() || (phone() && lineageAddr());
+  /** Not to be seen: covered by a screen of its own, or kept out of sight (`parked`). What only shows there is unmade in both. */
+  const hidden = () => covered() || parked();
   // ── Find (wiki engineering/in-thread-search, Wave F) ──────────────────────────────────────────────────────────────
   const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
   /** Waits a frame at a time until `done` holds, the step is let go of, or `ms` pass. */
@@ -4799,7 +4957,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // place is kept as it is for one Expanded from beside the thread, which says so itself. So does an ask of the thread
   // read in full, by any way in (Read it all, what it shows, +N, a page it brings). The first pane's alone: the address,
   // and so Back, is that pane's thread.
-  onSettled(() =>
+  whileShown(parked, () =>
     onLeave((next) => {
       const sc = next.screen;
       if (secondPane()) return;
@@ -4816,7 +4974,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     const live = () => !!scroller?.isConnected;
     await until(() => {
       const w = untrack(window) as Window | undefined;
-      return !!w && !w.loading && untrack(turns).length > 0;
+      // Whole: the turn read may be above the newest turns a window first comes with (`hydrating`).
+      return !!w && !w.loading && !w.hydrating && untrack(turns).length > 0;
     }, live, 4000);
     const el0 = scroller;
     // The reader's own scroll meanwhile stands.
@@ -4973,13 +5132,15 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   });
   const find = useThreadSearch({
     key: `th-${props.id}`,
-    thread: () => props.id,
+    // None while the pane is out of sight: a search across threads never takes it up there.
+    thread: () => (parked() ? null : props.id),
+    parked,
     // A hidden check-in the hub opened with Hive is not the member's to search (the hub refuses it): nothing is asked.
-    origin: () => (searchableThread(row()) ? props.id : null),
+    origin: () => (!parked() && searchableThread(row()) ? props.id : null),
     title: () => str(row()?.title) || t("thread.pane.newThread"),
     scroller: () => scroller,
     root: () => sectionEl,
-    active: () => !covered() && !paneIdle(),
+    active: () => !hidden() && !paneIdle(),
     locate,
     isLoaded: (hit) => piecesHold(hit) && (hit.version == null || !untrack(versions).length || untrack(version) === hit.version),
     clear: () => ({ top: findTop(), bottom: untrack(detached) ? 64 : 0 }),
@@ -5080,14 +5241,14 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     return () => el.removeEventListener("scroll", near);
   });
   // The preview coming or going moves the slot row onto the reading column or off it: measured again once it has.
-  const slotShown = createMemo(() => cuaActive() && pipOn() && !previewHidden() && !covered());
+  const slotShown = createMemo(() => cuaActive() && pipOn() && !previewHidden() && !hidden());
   createEffect(slotShown, () => void queueMicrotask(measurePane));
   // A metered session's preview coming or going moves the slot row too.
-  const liveShown = createMemo(() => screens().length > 0 && !covered());
+  const liveShown = createMemo(() => screens().length > 0 && !hidden());
   createEffect(liveShown, () => void queueMicrotask(measurePane));
-  const stripPanel = () => !!shotsSession() && !beside() && !findPanel() && !covered();
+  const stripPanel = () => !!shotsSession() && !beside() && !findPanel() && !hidden();
   // The thread's Deliverables and files in the one side region (Wave N13): never over a file beside, nor while covered.
-  const assetsPanel = () => assetsOpen() && !beside() && !covered();
+  const assetsPanel = () => assetsOpen() && !beside() && !hidden();
   // The one side region beside the pane, read alike by the pane's measures, its drawing (`data-lin`, `--dl-w`) and the
   // Turn Scrubber's rail: the lineage panel, Find's linked results, Screenshots or Deliverables and files (PANEL_WIDTH;
   // the drawer stands where Find's results do, `assetsMode` being `searchMode`), or a file at its own width. Left out of
@@ -5325,6 +5486,9 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   /** How far under the pane's top the dock reaches: a turn is read from there down. */
   const DOCK = 48;
   const readDock = () => {
+    // Kept out of sight, nothing of it is read (a frame asked for before it went, too) and what it last said stands: read
+    // again as it comes back.
+    if (untrack(parked)) return;
     // The room the pane keeps for its scroll bar: the dock ends where the bubbles do, short of it.
     const gutter = scroller ? scroller.offsetWidth - scroller.clientWidth : 0;
     const none = { question: null, gutter };
@@ -5351,6 +5515,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const dockedQuestion = createMemo(() => landmarks().find((l) => l.id === docked().question) ?? null);
   let dockFrame = 0;
   const scheduleDock = () => {
+    if (untrack(parked)) return;
     dockFrame ||= requestAnimationFrame(() => {
       dockFrame = 0;
       readDock();
@@ -5379,7 +5544,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   let markWait: ReturnType<typeof setTimeout> | undefined;
   let markedAt = -Infinity;
   const scheduleActive = () => {
-    if (markFrame || markWait !== undefined || !(untrack(railOn) || untrack(outlineOpen))) return;
+    if (untrack(parked) || markFrame || markWait !== undefined || !(untrack(railOn) || untrack(outlineOpen))) return;
     const wait = list.flinging() ? markedAt + MARK_FLING_MS - performance.now() : 0;
     if (wait > 0) {
       markWait = setTimeout(() => {
@@ -5432,7 +5597,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     },
   );
   createEffect(
-    () => !!covered(),
+    () => hidden(),
     (on) => {
       if (!on) return;
       setAssetsOpen(false);
@@ -5591,7 +5756,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // an empty composer; never in a field, a list, a menu or a sheet that is open, never past either end.
   const onHopKey = (e: KeyboardEvent) => {
     const dir = scrubberHopDirection(e, onMac());
-    if (!dir || covered() || untrack(paneIdle) || !scroller?.isConnected || untrack(landmarks).length === 0) return;
+    if (!dir || untrack(hidden) || untrack(paneIdle) || !scroller?.isConnected || untrack(landmarks).length === 0) return;
     // The Outline open over the pane or as a sheet (behind its scrim) has the keys; beside the rail (pop) it leaves them.
     if (untrack(outlineOpen) && untrack(olMode) !== "pop") return;
     // So does the side region over the pane or as a sheet (a file Expanded, in Compare or over it, Find's linked results,
@@ -5621,10 +5786,10 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     const next = hopTarget(untrack(landmarks), untrack(outlineFilter), active, dir, r?.aligned ?? false);
     if (next) jumpToLandmark(next);
   };
-  if (typeof document !== "undefined") {
+  whileShown(parked, () => {
     document.addEventListener("keydown", onHopKey);
-    onCleanup(() => document.removeEventListener("keydown", onHopKey));
-  }
+    return () => document.removeEventListener("keydown", onHopKey);
+  });
   // Whether the band covers the thread's foot (`deskOverAt`), worked out once an update: the thread's class reads it twice,
   // and a reply streaming in moves what it is worked out from (the Desk's line) on every piece. Made here, after
   // everything it reads (a memo is worked out as it is made).
@@ -5635,7 +5800,12 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const born = untrack(() => ({ split: props.split?.role, dl: sideFile(), lin: linBeside() ? "beside" : null }));
   return (
     <section
+      // The same classes out of sight as on screen: a class that came and went would have every turn styled again, both
+      // ways. What looks for the thread on screen leaves out `[data-parked]` (`parked.ts`).
       class="th pane"
+      data-parked={parked() ? "" : undefined}
+      aria-hidden={parked() ? "true" : undefined}
+      inert={parked() ? true : undefined}
       aria-labelledby={phone() && lineageAddr() ? "lns-t" : runNow() ? "th-run-title" : titleId()}
       data-covered={covered() ? "" : undefined}
       ref={(el: HTMLElement) => {
@@ -5646,7 +5816,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       data-lin={linBeside() ? "beside" : undefined}
       data-desked={row() ? "" : undefined}
       data-find-host=""
-      data-find-active={covered() || paneIdle() ? "false" : undefined}
+      data-find-active={hidden() || paneIdle() ? "false" : undefined}
       data-split-role={props.split?.role}
       data-split-thread={props.split ? props.id : undefined}
       data-split-active={props.split?.active() ? "" : undefined}
@@ -5721,7 +5891,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             Settle or Restore are in More on both frames. */}
         {/* The sync's calm words, before the tools, when no health mark says them (waves/active #19262): once, in the
             first pane, and not here while the line under a message just sent says them (`sentSays`). */}
-        <Show when={!secondPane() && !sentSays()?.line}>
+        <Show when={!secondPane() && !parked() && !sentSays()?.line}>
           <SyncChromeStatus />
         </Show>
         {/* Find (Wave F): ⌘F or Ctrl+F on a keyboard; a finger has the head's Find control. */}
@@ -5914,8 +6084,10 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
         </Menu>
       </header>
       {/* The phone: the metered sessions of the other threads, an in-flow strip under the head (NI-P4). */}
-      <SessionChromeSlot at="thread" thread={props.id} />
-      <Show when={!secondPane()}>
+      <Show when={!parked()}>
+        <SessionChromeSlot at="thread" thread={props.id} />
+      </Show>
+      <Show when={!secondPane() && !parked()}>
         <SyncOfflineBar />
       </Show>
       {/* Find (Wave F): a linked thread looked at says its origin in the pane's flow, under the head; the bar floats
@@ -5946,7 +6118,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       </Show>
       {/* The slot row (7.3): the live preview of the screen this thread has, placed by the pane's width. */}
       <div class="th-slot" ref={(el) => (slotEl = el)}>
-        <Show when={cuaActive() && pipOn() && !previewHidden() && !covered()}>
+        <Show when={slotShown()}>
           <CuaPreview
             thread={props.id}
             active={cuaActive()}
@@ -6300,7 +6472,9 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
         <For each={requests().loose}>{(id) => <AccessRequestCard id={id} />}</For>
         {/* The sign-in sheet a suggestion's Connect opens over the thread (Integrations 8.1). */}
         <SetupHost />
-        <ShownOnce />
+        <Show when={!parked()}>
+          <ShownOnce />
+        </Show>
         {/* Computer use at the end of the flow, in this order, directly above the live line: the recovery card, the
             wait line and the screen line (7.3; C3, C4). */}
         <Show when={access() || waiting() || (cuaActive() && (previewHidden() || !pipOn()))}>
@@ -6476,7 +6650,9 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       </div>
       <JobSheet job={jobOpen()} onClose={() => setJobOpen(null)} />
       {/* "Fork thread?": the one confirm every Fork here asks through (requestFork), mounted once, open for this thread's. */}
-      <ForkConfirm thread={props.id} />
+      <Show when={!parked()}>
+        <ForkConfirm thread={props.id} />
+      </Show>
       <MoveTo
         open={moving()}
         thread={props.id}
@@ -6495,7 +6671,9 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       />
       {/* A project's task, a helper or a routine's run is read here, not messaged: no composer, nothing to cite into. */}
       <Show when={messageable()}>
-        <SelectionMenu onCite={(excerpt, comment) => addCite(props.id, excerpt, comment)} within={() => scroller} />
+        <Show when={!parked()}>
+          <SelectionMenu onCite={(excerpt, comment) => addCite(props.id, excerpt, comment)} within={() => scroller} />
+        </Show>
         <Composer
           thread={props.id}
           row={row()}

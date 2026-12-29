@@ -289,6 +289,52 @@ test("a list handed on from another page of the thread stands until this one's o
   }
 });
 
+test("a thread opened again draws the files this page last read of it, then reads them again", async () => {
+  mock.timers.enable({ apis: ["setInterval"] });
+  try {
+    const id = "thr_01ARZ3NDEKTSV4RRFFQ69G5FB1";
+    const first = mount(id);
+    assert.deepEqual([first.files.list(), first.files.of()], [[], null], "never read: nothing yet");
+    await settle();
+    first.dispose();
+    calls.length = 0;
+    const again = mount(id);
+    assert.deepEqual([again.files.list().map((d) => d.id), again.files.of()], [[`dlv-${id}`], id], "at once, before anything is asked");
+    await settle();
+    assert.equal(calls.length, 1, "and read again all the same");
+    again.setRaw("no thread");
+    await settle();
+    assert.deepEqual([again.files.list(), again.files.of()], [[], null], "never another's");
+    again.dispose();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a pane kept out of sight reads no files and keeps no timer; back on screen it reads them once", () =>
+  onPage("visible", async ({ timers, see }) => {
+    const [away, setAway] = solid.createSignal(false, { ownedWrite: true });
+    const [moved, setMoved] = solid.createSignal(0, { ownedWrite: true });
+    const dispose = solid.createRoot((d) => (useThreadDeliverables(() => GOOD, () => moved(), undefined, away), d));
+    await settle();
+    assert.deepEqual([calls.length, timers()], [1, 1], "on screen: read, and its reread waits");
+    setAway(true);
+    await settle();
+    assert.equal(timers(), 0, "no timer out of sight");
+    setMoved(1);
+    lineOpens();
+    see("hidden");
+    see("visible");
+    mock.timers.tick(3 * REREAD_MS);
+    await settle();
+    assert.deepEqual([calls.length, timers()], [1, 0], "whatever moves meanwhile");
+    setAway(false);
+    await settle();
+    assert.deepEqual([calls.length, timers()], [2, 1], "read once as it is back, its reread waiting again");
+    dispose();
+    assert.equal(timers(), 0);
+  }));
+
 test("Thread.tsx reads its files by the parsed id, as it reads its children", () => {
   const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src/thread/Thread.tsx"), "utf8");
   assert.match(src, /const tid = \(\) => \(isThreadId\(props\.id\) \? props\.id : null\);/);

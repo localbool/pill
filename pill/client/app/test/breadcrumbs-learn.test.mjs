@@ -14,7 +14,7 @@ globalThis.history = { state: null, length: 1, pushState() {}, replaceState() {}
 globalThis.window = { matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener() {} };
 // Solid's browser build: the server's runs no effect.
 const SOLID = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "../node_modules/solid-js/dist/solid.js")).href;
-const { createRoot, flush } = await import(SOLID);
+const { createRoot, createSignal, flush } = await import(SOLID);
 
 /** The device's copy (`rows`), the hub's threads by id (`hub`), and what was asked of it. */
 const w = (globalThis.__w = { rows: {}, hub: {}, asked: [], byId: [], answers: new Map() });
@@ -35,6 +35,7 @@ const STUBS = {
   "./sync": "const the = () => globalThis.__w.the, warm = () => {};",
   "../sync": "const the = () => globalThis.__w.the, link = () => 'on', threadsAbove = (id) => globalThis.__w.above(id), useRows = () => () => [];",
   "./popoutDesktop": "const isPopoutWindow = () => false;",
+  "../thread/parked": "const useParked = () => () => !!globalThis.__w.parked?.();",
   "./SidebarResize": "const sidebarOff = () => true;",
 };
 const X = "prj_x";
@@ -91,6 +92,30 @@ test("the raising thread itself not here: read by its own id, those above it wit
   await settle();
   assert.deepEqual(t.says(), ["Pill", "T0", "C", "Ask A"]);
   t.dispose();
+});
+
+test("a thread's pane kept out of sight: its trail stays as it was and asks the hub nothing, until it is back", async () => {
+  const [parked, setParked] = createSignal(false);
+  w.parked = parked;
+  try {
+    const rows = { ...TWO(), "thread e": row("e", "gone1"), "thread f": row("f", "t0") };
+    const t = await drawn(thr("c"), null, rows);
+    assert.deepEqual(t.says(), ["Pill", "T0"]);
+    // Another thread takes the screen, and this pane goes out of sight in the same step.
+    t.R.go(thr("e"));
+    setParked(true);
+    assert.deepEqual(t.says(), ["Pill", "T0"]);
+    assert.deepEqual(w.asked, [], "what the other thread is missing is its own pane's to ask");
+    // Shown again, at the thread it is by then.
+    t.R.go(thr("f"));
+    assert.deepEqual(t.says(), ["Pill", "T0"]);
+    t.R.go(thr("d"), { under: UNDER });
+    setParked(false);
+    assert.deepEqual(t.says(), ["Pill", "T0", "C", "Ask A"]);
+    t.dispose();
+  } finally {
+    delete w.parked;
+  }
 });
 
 test("a thread missing in each lineage: one read for each, neither's answer said of the other, none asked twice", async () => {

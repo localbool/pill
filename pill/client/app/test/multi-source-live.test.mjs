@@ -79,7 +79,7 @@ async function thread({ app, rows, eventually }) {
   assert.ok(made.ok, J(made));
   const id = made.output.row.id;
   await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(id)} } })`);
-  await app.until(`!!document.querySelector('.cmp .u-mp-chip')`, 20_000);
+  await app.until(`!!document.querySelector('.cmp:not([data-parked] *) .u-mp-chip')`, 20_000);
   const row = () => rows("thread").find((r) => r.id === id);
   await eventually(() => row()?.source === PIN, "the thread on its source");
   return { id, row };
@@ -104,7 +104,7 @@ test("a thread on another source than the first says it, and keeps it through an
     assert.equal(await app.run(chipSource(".cmp")), "OpenRouter");
 
     step("/model opens the same picker, on the same row; another source picked there is the thread's");
-    await app.run(`document.querySelector('.comp #msg').focus()`);
+    await app.run(`document.querySelector('.comp:not([data-parked] *) #msg').focus()`);
     await app.send("Input.insertText", { text: "/model" });
     await app.until(`!!document.querySelector('[data-slot=trigger-menu-content]')`, 10_000);
     for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
@@ -148,7 +148,7 @@ test("a source picked while a turn runs waits, an effort after it keeps it, and 
     const { id, row } = await thread(at);
     await app.run(`__pill.the().send("thread.send", { thread: ${J(id)}, text: "show me live work" }).answer`);
     await app.until(`__pill.the().row('thread', ${J(id)})?.state === 'running'`, 20_000);
-    const note = `(document.querySelector('.cmp')?.innerText ?? '').includes('Source changes after this turn')`;
+    const note = `(document.querySelector('.cmp:not([data-parked] *)')?.innerText ?? '').includes('Source changes after this turn')`;
     await openPicker(app, chipOf(".cmp"));
     await pickSource(app, "pill-router");
     await app.until(note, 5_000);

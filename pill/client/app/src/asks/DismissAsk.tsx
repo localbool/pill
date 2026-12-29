@@ -21,7 +21,8 @@
 import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu";
+import { MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu";
+import { PaneMenu as Menu } from "../thread/PaneMenu";
 import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle } from "@ui-sdk/solid/dialog";
 import { phone } from "../route";
 import { status, the, useRow } from "../sync";

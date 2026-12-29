@@ -27,6 +27,7 @@ import type { PanelMode } from "./lineage";
 import { composing } from "../shell/inlineRename";
 import { typingIn } from "../shell/typing";
 import { paneOwnsKey } from "./paneScope";
+import { onPark, whileShown } from "./parked";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/thread";
 import "./thread-lineage.css";
@@ -66,6 +67,8 @@ export interface ThreadLayout {
   bind: (section: HTMLElement) => void;
   /** The Lineage control: the thread's head's, or a run's (`run`), each its own; the focus goes back to the one shown. */
   control: (el: HTMLElement, run?: boolean) => void;
+  /** The pane is kept out of sight (`parked.ts`): its frames hear no key. */
+  parked: Accessor<boolean>;
 }
 
 /**
@@ -87,13 +90,17 @@ export function useThreadLayout(i: {
    * Resolves false when they said stay, and the lineage is not opened.
    */
   closeFile?: () => boolean | Promise<boolean>;
+  /** The pane is kept out of sight: it has no width to tell, and what was open for this visit alone goes with the visit. */
+  parked?: Accessor<boolean>;
 }): ThreadLayout {
+  const parked = i.parked ?? (() => false);
   const [host, setHost] = createSignal(0, { ownedWrite: true });
   const [visit, setVisit] = createSignal(untrack(i.visitOpen), { ownedWrite: true });
   const [held, setHeld] = createSignal(false, { ownedWrite: true });
   let section: HTMLElement | undefined;
   const controls: { head?: HTMLElement; run?: HTMLElement } = {};
   createEffect(i.visitOpen, (on) => void (on && setVisit(true)));
+  onPark(parked, () => (setVisit(false), setHeld(false)));
   const rawMode = () => panelMode({ phone: i.phone(), host: host(), saved: saved(), visit: visit(), held: held() });
   // One side region (DELIVERABLES_UNIFIED_SPEC 11.2): while a file is beside the thread, the lineage steps aside; it
   // comes back when the file closes, as it was.
@@ -102,6 +109,9 @@ export function useThreadLayout(i: {
   // The room going while the panel is beside the pane: it stays, over the pane, with the focus in it. Read where the
   // width is measured, before it is written (P2-2): once written, the panel beside the pane is gone and the focus with it.
   const measured = (width: number) => {
+    // Out of sight it may have none (thread-lineage.css): the width it had stands, so it is laid out as it was the
+    // moment it is back.
+    if (width <= 0 && untrack(parked)) return;
     if (width < BESIDE && untrack(mode) === "beside" && focusIn()) setHeld(true);
     setHost(width);
   };
@@ -159,7 +169,7 @@ export function useThreadLayout(i: {
     setVisit(false);
     closed();
   };
-  return { mode, under: rawMode, host, press, dismiss, bind, control: (el, run) => void (run ? (controls.run = el) : (controls.head = el)) };
+  return { mode, under: rawMode, host, press, dismiss, bind, control: (el, run) => void (run ? (controls.run = el) : (controls.head = el)), parked };
 }
 
 /**
@@ -195,10 +205,11 @@ export function LineageFrame(props: { layout: ThreadLayout; children: JSX.Elemen
     e.preventDefault();
     props.layout.dismiss();
   };
-  if (typeof document !== "undefined") {
+  whileShown(props.layout.parked, () => {
+    if (typeof document === "undefined") return;
     document.addEventListener("keydown", onKey);
-    onCleanup(() => document.removeEventListener("keydown", onKey));
-  }
+    return () => document.removeEventListener("keydown", onKey);
+  });
   return (
     <Show when={props.layout.mode() !== "closed"}>
       <Show when={props.layout.mode() === "over"}>

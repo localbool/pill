@@ -788,7 +788,7 @@ describe("the wiring, read from its source", () => {
     // A session's screenshot enlarged covers the pane though its strip stands beside it (`aria-modal="false"`).
     assert.match(hop, /if \(untrack\(stripPanel\) && sectionEl\?\.querySelector\("\.ssp-big"\)\) return;/);
     // Follow-up 3 N2: of two panes side by side, only the active one hops, the focus on the page too.
-    assert.match(hop, /if \(!dir \|\| covered\(\) \|\| untrack\(paneIdle\) \|\| !scroller\?\.isConnected \|\| untrack\(landmarks\)\.length === 0\) return;/);
+    assert.match(hop, /if \(!dir \|\| untrack\(hidden\) \|\| untrack\(paneIdle\) \|\| !scroller\?\.isConnected \|\| untrack\(landmarks\)\.length === 0\) return;/);
     // Ahead of the focus checks, so a focus on <body> (a tap on iPad that focuses nothing) never reaches the hop.
     const at = hop.indexOf("const at = ");
     const keys = hop.indexOf("e.preventDefault();");
@@ -1205,7 +1205,9 @@ describe("the wiring, read from its source", () => {
     const src = code(thread);
     const set = src.slice(src.indexOf("const setOutlineOpen = "), src.indexOf("\n  };", src.indexOf("const setOutlineOpen = ")));
     assert.match(set, /setOutlineShown\(on\);\s*setOutlinePinned\(on && pinned\);\s*if \(!on\) return void setOutlineFilter\("all"\);/);
-    assert.match(src, /\(\) => !!covered\(\),\s*\(on\) => \{\s*if \(!on\) return;\s*setAssetsOpen\(false\);\s*setOutlineOpen\(false\);\s*\},/);
+    // Covered, or its pane kept out of sight (shell/keptPanes.ts).
+    assert.match(src, /const hidden = \(\) => covered\(\) \|\| parked\(\);/);
+    assert.match(src, /\(\) => hidden\(\),\s*\(on\) => \{\s*if \(!on\) return;\s*setAssetsOpen\(false\);\s*setOutlineOpen\(false\);\s*\},/);
   });
 
   // itm_01MATJXN: two calls within two frames each had a pair of their own, and the first's took the second's hold away.
@@ -1388,8 +1390,10 @@ describe("the wiring, read from its source", () => {
 
   test("P2-1: the capsule gone mid-drag ends the drag, the hover and a peek; at the thread's end the last landmark is the reader's", () => {
     const src = code(scrub);
-    const off = src.slice(src.indexOf("(drawn) => {"), src.indexOf("const [here, setHere]"));
-    assert.match(off, /if \(drawn\) return;\s*drag = null;\s*dropped = false;\s*setScrubbed\(null\);\s*setToward\(0\);\s*clearPeek\(\);\s*if \(props\.open\(\) && !props\.pinned\(\)\) props\.setOpen\(false\);/);
+    const off = src.slice(src.indexOf("const gone = () => {"), src.indexOf("const [here, setHere]"));
+    assert.match(off, /drag = null;\s*dropped = false;\s*setScrubbed\(null\);\s*setToward\(0\);\s*clearPeek\(\);\s*if \(untrack\(\(\) => props\.open\(\) && !props\.pinned\(\)\)\) props\.setOpen\(false\);/);
+    assert.match(off, /\(\) => props\.rail\(\),\s*\(drawn\) => void \(drawn \|\| gone\(\)\),/, "the capsule gone");
+    assert.match(off, /onPark\(useParked\(\), gone\);/, "and its thread out of sight");
     const active = thread.slice(thread.indexOf("const readActive = "), thread.indexOf("const scheduleActive = "));
     assert.match(active, /const atEnd = !untrack\(detached\) && scroller\.scrollHeight - scroller\.clientHeight - scroller\.scrollTop < 8;/);
     assert.ok(active.indexOf("markHold = null;") < active.indexOf("const atEnd = "), "a landmark jumped to is held to first");

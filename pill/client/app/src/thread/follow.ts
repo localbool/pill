@@ -17,6 +17,8 @@ const COVER = 72;
 const CLEAR = 48;
 /** How long after its turns are first in a thread is still opening (held at its end whatever the layout does). */
 export const OPEN_MS = 1000;
+/** The least of that left once the whole of its window is in, where its newest turns came a moment before the rest (`Window.hydrating`). */
+export const OPEN_WHOLE_MS = 500;
 /** The longest a thread is opening, its turns in or not (a window that never comes). */
 export const OPEN_MAX_MS = 8000;
 /** How many frames a fling's scroll down stays the reader's after the last one, however long those frames take. */
@@ -654,6 +656,8 @@ export function createThreadFollow(o: {
     });
   };
   const mount = (opts: { end?: boolean } = {}) => {
+    // Mounted again (a pane come back on screen): laid out again, as far as is known, until its watch says otherwise.
+    paneShown = true;
     if (opts.end !== false) toEnd(true);
     // Every part of the thread is watched, not only its box: a reply's words as they stream and as their markdown and
     // code are drawn, a status row coming and going, the Desk and the composer growing. A resize is seen after layout
@@ -970,6 +974,12 @@ export function createThreadFollow(o: {
     el.addEventListener("focusin", focused, { passive: true });
     return () => {
       reads.delete(el);
+      // No longer heard: a finger or a button down now is lifted unheard, and holds nothing once it is mounted again; nor
+      // is the thread put at its end meanwhile.
+      paneShown = false;
+      pressed = false;
+      touching = 0;
+      touch = undefined;
       watchEnd = undefined;
       rehold = undefined;
       ro.disconnect();

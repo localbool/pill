@@ -739,6 +739,53 @@ test("what a held screen shows stands until its picture comes, each screen's its
   assert.deepEqual(screens(ONE)?.held, []);
 });
 
+test("a thread nobody sees any more, its screen held back or asked for, is closed on the hub at once: the same words are never said twice", async (t) => {
+  const { engine, made, hear, screens, said, hides, show } = await screensOn(t);
+  const [one, two] = [1, 2]; // the views of ONE and TWO
+  const since = (from: number) => made.at(-1)!.sent.slice(from).map((f) => [f.t, f.thread].filter(Boolean).join(" "));
+  const now = () => made.at(-1)!.sent.length;
+  engine.setDeferLiveScreens(true);
+
+  // Held back, then at rest: closed with no frame to tell, and what was held of it goes. Late words stand for nothing.
+  await hear(held(ONE, 1));
+  let at = now();
+  engine.handle({ op: "rest", sub: one });
+  assert.deepEqual(since(at), [`close ${ONE}`]);
+  assert.deepEqual(screens(ONE)?.held, []);
+  await hear(held(ONE, 2));
+  assert.deepEqual([since(at), screens(ONE)?.held], [[`close ${ONE}`], []]);
+  // Shown again it is opened, so the hub says the words anew.
+  engine.handle({ op: "wake", sub: one });
+  assert.deepEqual(since(at), [`close ${ONE}`, `open ${ONE}`]);
+  await hear(held(ONE, 2));
+  assert.deepEqual(screens(ONE)?.held.map((h) => h.seq), [2]);
+
+  // One with no screen rests with the hub untold, until the first words of one.
+  at = now();
+  engine.handle({ op: "rest", sub: two });
+  assert.deepEqual(since(at), []);
+  await hear(held(TWO, 1));
+  assert.deepEqual([since(at), screens(TWO)], [[`close ${TWO}`], undefined]);
+  // So does one let go of; a screen that ended is no reason to close it.
+  engine.handle({ op: "wake", sub: two });
+  hides[TWO]!();
+  await hear({ t: "live_screen_held", thread_id: TWO, seq: 0, timestamp_ms: 0, ended: true });
+  assert.deepEqual(since(at), [`close ${TWO}`, `open ${TWO}`]);
+  await hear(held(TWO, 1));
+  assert.deepEqual(since(at), [`close ${TWO}`, `open ${TWO}`, `close ${TWO}`]);
+
+  // Asked for: the asking ends as nobody sees it, on both sides. A view at rest beside the one that goes sees nothing.
+  engine.allowLiveScreen(ONE, true);
+  show(ONE);
+  engine.handle({ op: "rest", sub: 3 });
+  at = now();
+  hides[ONE]!();
+  assert.deepEqual(since(at), [`close ${ONE}`, "pace"]);
+  assert.equal(said().at(-1)!.live_screen_threads, undefined);
+  engine.handle({ op: "wake", sub: 3 });
+  assert.deepEqual([screens(ONE)?.allowed, since(at).at(-1)], [false, `open ${ONE}`]);
+});
+
 test("nothing stands as held back that a hub may not send: no line, a new one, or one whose pictures all come", async (t) => {
   const { engine, made, redial, hear, screens, last } = await screensOn(t);
   engine.setDeferLiveScreens(true);

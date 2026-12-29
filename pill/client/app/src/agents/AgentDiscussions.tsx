@@ -17,7 +17,8 @@ import { nameDir } from "../hive/provenance";
 import { useModel } from "../model";
 import { openThread, phone } from "../route";
 import { ScreenTrail } from "../shell/ScreenTrail";
-import { send, status, useListLoaded, usePage, usePicks, useRow, useRowsLoaded } from "../sync";
+import { cancelWarmIntent, send, status, useListLoaded, usePage, usePicks, useRow, useRowsLoaded, warm, warmIntent } from "../sync";
+import { useWarmTop } from "../hive/warmTop";
 import { Ic, cap, now, str } from "../ui";
 import { shortAgo, lastTurnTitle } from "../shell/threadOrder";
 import { Page } from "../kit/Page";
@@ -127,6 +128,13 @@ function AgentRow(props: { id: string; picked: Row; project: string; needs: Read
     openThread(props.id, props.project);
   };
   const href = () => `#/p/${encodeURIComponent(props.project)}/t/${encodeURIComponent(props.id)}`;
+  // As the sidebar's rows: a pointer resting on it, a press or the keyboard reaching it warms its thread (`warm.ts`).
+  const near = {
+    onPointerEnter: () => warmIntent(props.id),
+    onPointerLeave: () => cancelWarmIntent(props.id),
+    onPointerDown: () => warm(props.id),
+    onFocusIn: () => warm(props.id),
+  };
   return (
     <Show
       when={props.table}
@@ -138,6 +146,7 @@ function AgentRow(props: { id: string; picked: Row; project: string; needs: Read
         <li
           class="ags-r ags-r2 swr"
           data-id={props.id}
+          {...near}
           ref={(li: HTMLLIElement) => {
             swiped = li;
             swipeable(li, {
@@ -171,7 +180,7 @@ function AgentRow(props: { id: string; picked: Row; project: string; needs: Read
         </li>
       }
     >
-      <tr class="ags-r" data-id={props.id}>
+      <tr class="ags-r" data-id={props.id} {...near}>
         <td class="ags-c ags-c1" dir={nameDir(title())}>
           <a class="ags-a ags-t" href={href()} onClick={open}>
             {title()}
@@ -232,6 +241,10 @@ export function AgentDiscussions(props: { project: string }): JSX.Element {
     () => void setPages(1),
   );
   const visible = createMemo(() => shown().slice(0, pages() * AGENTS_PAGE));
+  useWarmTop(
+    () => visible().map((r) => str(r.id)),
+    () => null,
+  );
   const more = () => moreWords(shown().length - visible().length);
   // Loaded: the copy has caught up and the list is in, or the project is known to have no Hive role.
   const loaded = () => status()?.caughtUp === true && ((hiveRoles.loaded() && !hive()) || listed() !== undefined);

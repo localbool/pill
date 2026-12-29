@@ -180,7 +180,7 @@ function showDrag(off: boolean, collapsing: boolean, width: number): void {
  * drag's cost (itm_01MAC668J6VGQGAVWWRTXESM39). Where the column is at its 768 nothing shows: it holds what it has.
  */
 function holdTurns(on: boolean): void {
-  for (const el of document.querySelectorAll<HTMLElement>(".app.r27:not(.phn) > .th > .msgs")) {
+  for (const el of document.querySelectorAll<HTMLElement>(".app.r27:not(.phn) > .th:not([data-parked]) > .msgs")) {
     if (!on) {
       el.style.removeProperty("--th-hold");
       continue;
@@ -250,7 +250,7 @@ function resetWidth(): void {
 
 /** An Expanded file's own sidebar toggle, when it is drawn (a narrow surface hides it, deliverables.css; an ask read
  * in full over the pane, `.rd`, hides the pane and so the toggle with it). */
-const DLV_TOGGLE = ".app.r27 > :is(.main, .th) .dlv-sb-toggle";
+const DLV_TOGGLE = ".app.r27 > :is(.main, .th:not([data-parked])) .dlv-sb-toggle";
 
 /**
  * Where a focus that went with the column lands: an Expanded file's own sidebar toggle while it is drawn (the strip is

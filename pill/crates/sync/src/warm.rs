@@ -7,8 +7,9 @@
 //!    ask is theirs);
 //! 2. every project's Hive, the thread its member talks to first there;
 //! 3. the threads the member opened in the last day, on any device;
-//! 4. the busiest threads of the project on screen: those running, then
-//!    those that last did something most recently.
+//! 4. the busiest threads a list shows of the project on screen: those at
+//!    work, then those that last did something most recently. On Home, where
+//!    no project is on screen, those of no project.
 //!
 //! The set is bounded. Each of the four has a share, taken in that order;
 //! what a share leaves unused goes to the others, in the same order.
@@ -20,6 +21,7 @@
 //! its revision pass; one from before the feed started counts as within the
 //! day for the feed's first day and not after.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -38,7 +40,8 @@ pub struct Warmth {
     pub hives: usize,
     /// The share of threads the member opened lately.
     pub opened: usize,
-    /// The share of the busiest threads of the project on screen.
+    /// The share of the busiest threads of the project on screen, or of
+    /// Home.
     pub busiest: usize,
     /// How long ago "lately" reaches.
     pub lately: Duration,
@@ -46,7 +49,7 @@ pub struct Warmth {
 
 impl Default for Warmth {
     fn default() -> Warmth {
-        Warmth { most: 64, asks: 24, hives: 16, opened: 16, busiest: 8, lately: Duration::from_secs(24 * 60 * 60) }
+        Warmth { most: 96, asks: 24, hives: 24, opened: 24, busiest: 24, lately: Duration::from_secs(24 * 60 * 60) }
     }
 }
 
@@ -182,20 +185,19 @@ pub(crate) fn choose(
         lately.extend(seen.into_iter().map(|(_, _, thread)| thread.clone()));
     }
 
-    // 4. The busiest threads of the project on screen.
-    let mut busiest = Vec::new();
-    if let Some(project) = on_screen {
-        let mut there: Vec<(bool, std::cmp::Reverse<i64>, &ThreadId)> = mirror
-            .threads
-            .iter()
-            .filter(|(_, thread)| thread.project.as_ref() == Some(project) && thread.state != ThreadState::Archived)
-            .map(|(id, thread)| {
-                (thread.state != ThreadState::Running, std::cmp::Reverse(thread.last_at.unwrap_or(i64::MIN)), id)
-            })
-            .collect();
-        there.sort();
-        busiest = there.into_iter().map(|(_, _, id)| id.clone()).collect();
-    }
+    // 4. The busiest threads of the project on screen, or of no project on
+    // Home: those a list shows, which the member can go to.
+    let mut there: Vec<(bool, Reverse<Millis>, &ThreadId)> = mirror
+        .threads
+        .iter()
+        .filter(|(_, thread)| thread.project.as_ref() == on_screen && thread.listed && thread.state != ThreadState::Archived)
+        .map(|(id, thread)| {
+            let at_work = thread.state == ThreadState::Running || thread.holds_work;
+            (!at_work, Reverse(thread.last_at.unwrap_or(Millis::MIN)), id)
+        })
+        .collect();
+    there.sort();
+    let busiest: Vec<ThreadId> = there.into_iter().map(|(_, _, id)| id.clone()).collect();
 
     let mut chosen = Vec::new();
     let mut taken: HashSet<ThreadId> = HashSet::new();
@@ -209,8 +211,7 @@ pub(crate) fn choose(
                     break;
                 }
                 // A thread that is gone, or archived, is not kept warm.
-                let there = mirror.threads.get(thread).is_some_and(|facts| facts.state != ThreadState::Archived);
-                if there && taken.insert(thread.clone()) {
+                if mirror.lives(thread) && taken.insert(thread.clone()) {
                     chosen.push(thread.clone());
                     left -= 1;
                 }
@@ -223,6 +224,7 @@ pub(crate) fn choose(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pill_proto::TypedId;
 
     #[test]
     fn a_revision_is_dated_by_when_the_feed_saw_it_pass() {
@@ -259,5 +261,82 @@ mod tests {
         assert_eq!(opened.of(&member).into_iter().map(|(t, _)| t).collect::<Vec<_>>(), vec![b.clone(), a]);
         opened.trim(start + day + Duration::from_secs(60), day);
         assert_eq!(opened.of(&member).into_iter().map(|(t, _)| t).collect::<Vec<_>>(), vec![b]);
+    }
+
+    fn nth(n: u64) -> ThreadId {
+        ThreadId::from_ulid(ulid::Ulid::from_parts(n, 1))
+    }
+
+    /// A thread: its number, its project, its state, when it last did
+    /// something, and whether it is another thread's helper, which no list
+    /// shows.
+    type Made<'a> = (u64, Option<&'a ProjectId>, &'a str, Option<i64>, bool);
+
+    fn copy_of(threads: &[Made<'_>]) -> Mirror {
+        let origin = serde_json::json!({ "kind": "member", "member": "mem_01ARZ3NDEKTSV4RRFFQ69G5FAV" });
+        let rows = threads
+            .iter()
+            .map(|(n, project, state, last_at, helper)| {
+                let parent = helper.then(|| serde_json::json!({ "thread": nth(999), "as": "helper" }));
+                let row = serde_json::json!({ "id": nth(*n), "project": project, "state": state, "origin": origin, "parent": parent, "last_at": last_at, "rev": n, "created_rev": n });
+                pill_proto::AnyRow::from_json(pill_proto::RowKind::Thread, &row.to_string()).unwrap()
+            })
+            .collect();
+        let mut mirror = Mirror::new(crate::Packing::default(), 100);
+        mirror.load(rows, Revision(1_000));
+        mirror
+    }
+
+    fn chosen(mirror: &Mirror, on_screen: Option<&ProjectId>, warmth: &Warmth) -> Vec<ThreadId> {
+        let now = Instant::now();
+        let member = MemberId::parse("mem_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        choose(mirror, &member, on_screen, &Opened::default(), &Times::new(Revision(1_000), now), now, warmth)
+    }
+
+    #[test]
+    fn on_home_the_busiest_threads_of_no_project_are_warm() {
+        let project = ProjectId::parse("prj_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let mirror = copy_of(&[
+            (1, None, "asleep", Some(50), false),
+            (2, None, "running", Some(10), false),
+            (3, None, "asleep", None, false),
+            (4, None, "archived", Some(90), false),
+            (5, None, "warm", Some(70), false),
+            (6, None, "running", Some(20), false),
+            (7, None, "asleep", Some(50), false),
+            (8, Some(&project), "running", Some(99), false),
+            (9, None, "running", Some(95), true),
+        ]);
+        // Those running, then the latest, then by id; none archived, none
+        // no list shows, and none of a project.
+        assert_eq!(chosen(&mirror, None, &Warmth::default()), [6, 2, 5, 1, 7, 3].map(nth));
+        let few = Warmth { most: 2, ..Warmth::default() };
+        assert_eq!(chosen(&mirror, None, &few), [6, 2].map(nth));
+    }
+
+    #[test]
+    fn in_a_project_the_threads_at_work_come_first_then_the_latest() {
+        let [project, other] = ["prj_01ARZ3NDEKTSV4RRFFQ69G5FAV", "prj_01BX5ZZKBKACTAV9WEVGEMMVRZ"].map(|id| ProjectId::parse(id).unwrap());
+        let mirror = copy_of(&[
+            (1, Some(&project), "asleep", Some(80), false),
+            (2, Some(&project), "asleep", Some(30), false),
+            (3, Some(&project), "running", Some(40), false),
+            (4, Some(&project), "asleep", Some(90), true),
+            (5, Some(&project), "asleep", Some(85), false),
+            (6, Some(&project), "archived", Some(99), false),
+            (7, Some(&other), "running", Some(99), false),
+            (8, None, "running", Some(99), false),
+        ]);
+        assert_eq!(chosen(&mirror, Some(&project), &Warmth::default()), [3, 5, 1, 2].map(nth));
+    }
+
+    #[test]
+    fn as_it_comes_the_warm_set_leaves_every_kind_its_share() {
+        let warmth = Warmth::default();
+        assert_eq!((warmth.most, warmth.asks, warmth.hives, warmth.opened, warmth.busiest), (96, 24, 24, 24, 24));
+        // Past the shares, what the others leave unused goes to the busiest.
+        let threads: Vec<_> = (1..=200).map(|n| (n, None, "asleep", Some(n as i64), false)).collect();
+        let warm = chosen(&copy_of(&threads), None, &warmth);
+        assert_eq!(warm, (105..=200).rev().map(nth).collect::<Vec<_>>());
     }
 }

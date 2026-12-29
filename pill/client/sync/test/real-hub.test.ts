@@ -16,7 +16,7 @@ import type { Row } from "../src/frames.js";
 import type { Window } from "../src/protocol.js";
 import { until } from "./hub.js";
 import { RealHub, StandInNode } from "./real.js";
-import { sleep } from "./util.js";
+import { AT_ONCE, KEEP_NOTHING, sleep } from "./util.js";
 
 const quick = { waitFirst: 20, waitMost: 200, dialMost: 1_000 };
 
@@ -175,7 +175,7 @@ test("pieces through the real hub: a thread opened in the middle of a node's tur
     const thread = hub.rows("thread")[0]!.id as string;
     node = await StandInNode.start(hub);
     const { token } = hub.device("A test device");
-    const { pill, engine, close } = await startLocal({ url: hub.url, token, ...quick });
+    const { pill, engine, close } = await startLocal({ url: hub.url, token, ...quick, closeGrace: AT_ONCE }, KEEP_NOTHING);
     try {
       await pill.until((s) => s.caughtUp);
       // A message starts a turn on the node, and the node streams it: its
@@ -238,6 +238,63 @@ test("pieces through the real hub: a thread opened in the middle of a node's tur
       w = pill.thread(thread)!;
       assertWhole(w);
       again.stop();
+    } finally {
+      await close();
+    }
+  } finally {
+    await node?.stop();
+    await hub.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a thread only kept is read ahead whole through the real hub, and is never left there as watched: its screen's pictures stop, come as it is shown, and stop again", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pill-real-rest-"));
+  const hub = await RealHub.start(dir);
+  let node: StandInNode | null = null;
+  try {
+    hub.cmd("harness.add", { name: "a-harness", version: "1" });
+    hub.cmd("thread.create", { title: "On a screen", harness: "a-harness" });
+    const thread = hub.rows("thread")[0]!.id as string;
+    node = await StandInNode.start(hub, "A machine", { PILL_STAND_IN_CUA: "1" });
+    const { token } = hub.device("A test device");
+    const { pill, engine, close } = await startLocal({ url: hub.url, token, ...quick });
+    try {
+      await pill.until((s) => s.caughtUp);
+      hub.cmd("thread.send", { thread, text: "Go on" });
+      await node.ask("turn", { thread });
+      await node.ask("stream", { thread, count: 20, every_ms: 2, block: 7 });
+      const last = (await node.ask("streamed", { thread })).last as number;
+      let shown = 0;
+      pill.onCuaPip((frame) => void (frame.thread_id === thread && shown++));
+      // Every picture the hub sent this device, seen or not.
+      const sent = () => engine.counts.types.cua_pip ?? 0;
+      await node.ask("cua_hold", { thread, jpeg_base64: "/9j/2Q==", every_ms: 25 });
+
+      const warm = pill.watchThread(thread, () => {}, 200, { resting: true });
+      await until(() => pill.thread(thread)?.last === last && pill.thread(thread)!.live, 5_000, "read ahead whole");
+      // The hub finds out at its first picture: closed there, and no more come.
+      await until(() => sent() > 0, 5_000, "a first picture");
+      await sleep(150);
+      let n = sent();
+      await sleep(400);
+      assert.equal(sent(), n, "none is sent while nobody sees it");
+      assert.equal(shown, 0, "nor was one handed on");
+
+      const pane = pill.watchThread(thread, () => {});
+      await until(() => shown > 3, 5_000, "shown: they come");
+      const held = pill.thread(thread)!;
+      pane.rest(true);
+      await sleep(150);
+      n = sent();
+      const seen = shown;
+      await sleep(400);
+      assert.deepEqual([sent(), shown], [n, seen], "out of sight, kept by its pane and the reading ahead: none again");
+      assert.deepEqual([pill.thread(thread)!.after, pill.thread(thread)!.last], [held.after, held.last], "its view as it was");
+      pane.rest(false);
+      await until(() => shown > seen + 3, 5_000, "back on screen: they come");
+      pane.stop();
+      warm.stop();
     } finally {
       await close();
     }

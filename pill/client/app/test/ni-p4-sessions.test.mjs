@@ -411,7 +411,7 @@ test("one chrome pill a viewport: the sidebar's foot, the drawer, a phone's thre
   const side = source("shell/Sidebar.tsx");
   assert.match(side, /<div class="sft">\s*\{\/\*[^]*?\*\/\}\s*<SessionChromeSlot at="side" \/>/, "right above the member and the health mark");
   assert.match(side, /<SessionChromeSlot at="drawer" \/>\s*<SyncOfflineBar at="side" \/>\s*<\/header>/);
-  assert.match(source("thread/Thread.tsx"), /<\/header>\s*\{\/\*[^]*?\*\/\}\s*<SessionChromeSlot at="thread" thread=\{props\.id\} \/>/);
+  assert.match(source("thread/Thread.tsx"), /<\/header>\s*\{\/\*[^]*?\*\/\}\s*<Show when=\{!parked\(\)\}>\s*<SessionChromeSlot at="thread" thread=\{props\.id\} \/>/);
   assert.match(source("App.tsx"), /<SessionChromeHost \/>/);
   // In flow, never fixed over the dock, the composer or the keyboard's bar.
   const css = source("shell/session-chrome-pill.css");
@@ -427,7 +427,7 @@ test("one chrome pill a viewport: the sidebar's foot, the drawer, a phone's thre
 test("the offline bar sits under each thread head: after the phone's session strip, between a run's head and its dock (#37246 M-1)", () => {
   const thread = code(source("thread/Thread.tsx"));
   // A thread's pane: the session strip under its head, then the offline bar (a second pane's left to the first).
-  assert.match(thread, /<SessionChromeSlot at="thread" thread=\{props\.id\} \/>\s*<Show when=\{!secondPane\(\)\}>\s*<SyncOfflineBar \/>\s*<\/Show>/);
+  assert.match(thread, /<SessionChromeSlot at="thread" thread=\{props\.id\} \/>\s*<\/Show>\s*<Show when=\{!secondPane\(\) && !parked\(\)\}>\s*<SyncOfflineBar \/>\s*<\/Show>/);
   // A run opened as a thread: its head, the offline bar, then the Find dock.
   assert.match(thread, /<\/header>\s*<SyncOfflineBar \/>\s*<div class="tf-dock tf-run">/);
   // A run's head under a sheet still shows the bar it is followed by.

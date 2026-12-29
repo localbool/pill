@@ -5,13 +5,13 @@
 /** What the foot and the live end draw now. */
 export const FOOT = `(() => {
   const th = document.querySelector('section.th') ?? document.querySelector('.th');
-  const t = document.querySelector('.th-foot .tray');
+  const t = document.querySelector('.th .th-foot .tray');
   const shown = (e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
   const stop = t?.querySelector('.tray-stop');
   return {
     line: t?.querySelector('.tray-h .tray-n')?.textContent.trim() ?? null,
     waiting: !!t?.hasAttribute('data-waiting'),
-    groups: document.querySelectorAll('.th-foot .tray').length,
+    groups: document.querySelectorAll('.th .th-foot .tray').length,
     icons: t ? t.querySelectorAll('.tray-h svg, .tray-h .ic').length : 0,
     le: [...(th?.querySelectorAll('.msgs [data-le]') ?? [])].filter(shown).map((e) => e.getAttribute('data-le') + ': ' + e.textContent.replace(/\\s+/g, ' ').trim()),
     live: [...(th?.querySelectorAll('.msgs .live.in') ?? [])].filter(shown).map((e) => e.textContent.replace(/\\s+/g, ' ').trim()),

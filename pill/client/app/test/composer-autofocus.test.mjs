@@ -118,7 +118,7 @@ test("a touch screen (pointer: coarse): never, so no keyboard slides up over wha
 test("the composer asks the pointer and the focus each time before it takes the focus, tried at once once drawn", () => {
   const body = /const autoFocus = \(tries: number\) => \{[\s\S]*?\n  \};\n/.exec(composer)?.[0];
   assert.ok(body, "autoFocus in Composer.tsx");
-  assert.match(body, /if \(!mayAutoFocusPointer\(\) \|\| !mayTakeFocus\(document\.activeElement\)\) \{\s*settle\(\);\s*return;/, "never on a touch screen, never from a field");
+  assert.match(body, /if \(!mayAutoFocusPointer\(\) \|\| !mayTakeFocus\(pageFocus\(\)\)\) \{\s*settle\(\);\s*return;/, "never on a touch screen, never from a field");
   assert.match(body, /requestAnimationFrame\(\(\) => autoFocus\(tries \+ 1\)\)/, "tried again each frame while not drawn yet");
   // Done only once the focus is in it (M4): a page still inert, or an editor not attached yet, is tried again.
   assert.match(body, /field\.focus\(\);\s*if \(!box\.contains\(document\.activeElement\)\) return again\(\);\s*settle\(\);\s*markAutoFocused\(box\);/);
@@ -190,7 +190,7 @@ test("a field, a dialog or a menu the member went into since the composer was dr
   assert.equal(focusGivenBack(renamed), false, "an arrow on it");
   // The composer asks it before every try: before its field is there, and before the pointer and the focus.
   const body = /const autoFocus = \(tries: number\) => \{[\s\S]*?\n  \};\n/.exec(composer)?.[0];
-  assert.match(body, /if \(autoFocused\) return;\s*if \(keysTaken\?\.taken\(\) \|\| focusGivenBack\(document\.activeElement\)\) \{\s*settle\(\);\s*return;\s*\}\s*const again/);
+  assert.match(body, /if \(autoFocused \|\| untrack\(parked\)\) return;\s*if \(keysTaken\?\.taken\(\) \|\| focusGivenBack\(pageFocus\(\)\)\) \{\s*settle\(\);\s*return;\s*\}\s*const again/);
   // Settled (taken or given up), it watches no more; not yet asked, it watches on (a thread read in after it was drawn).
   assert.match(composer, /const settle = \(\) => \{\s*autoFocused = true;\s*keysTaken\?\.stop\(\);\s*\};/);
   assert.doesNotMatch(body, /autoFocused = true/, "every end of a try goes through settle");
@@ -198,7 +198,7 @@ test("a field, a dialog or a menu the member went into since the composer was dr
   const thread = readFileSync(resolve(SRC, "Thread.tsx"), "utf8");
   assert.match(sidebar, /giveFocusBack\(li\?\.querySelector<HTMLElement>\(":scope>\.row"\)\);/, "the sidebar's rename gives its row the focus back so");
   assert.match(thread, /giveFocusBack\(titleH\?\.querySelector<HTMLElement>\("\.th-title-btn"\)\);/, "and the header's its title");
-  assert.match(composer, /const keysTaken = typeof document === "undefined" \? undefined : watchKeysTaken\(document, TAKES_KEYS, \(el\) => !!box\?\.contains\(el\)\);\s*onCleanup\(\(\) => keysTaken\?\.stop\(\)\);/);
+  assert.match(composer, /const watchKeys = \(\) => \(typeof document === "undefined" \? undefined : watchKeysTaken\(document, TAKES_KEYS, \(el\) => !!box\?\.contains\(el\)\)\);\s*let keysTaken = watchKeys\(\);\s*onCleanup\(\(\) => keysTaken\?\.stop\(\)\);/);
 });
 
 test("the composers a page lands on (Home, a project) take the focus as they are drawn", () => {

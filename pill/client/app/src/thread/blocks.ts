@@ -582,6 +582,23 @@ export function isLegacyChannelThread(row: Row | null | undefined): boolean {
   return typeof asst?.contact_id === "string" && asst.contact_id.length > 0 && asst.contact_tier !== "owner";
 }
 
+/**
+ * Each transcript's turns as last read, by the very list of pieces they were read from: the engine hands the page a new
+ * list with every change and never writes into one it gave, so the same list is the same transcript. A thread opened
+ * again, or read by two parts of its pane, is read once. Gone with the list itself.
+ */
+const readOf = new WeakMap<Piece[], { thread: string | undefined; legacy: boolean; turns: Turn[] }>();
+
+/** `read`, kept for the list of pieces it was read from. What it gives is shared: laid over (`keepTurns`), never written into. */
+export function readKept(pieces: Piece[], threadId?: string, opts?: ReadOpts): Turn[] {
+  const legacy = opts?.legacyChannel ?? false;
+  const had = readOf.get(pieces);
+  if (had && had.thread === threadId && had.legacy === legacy) return had.turns;
+  const turns = read(pieces, threadId, opts);
+  readOf.set(pieces, { thread: threadId, legacy, turns });
+  return turns;
+}
+
 export function read(pieces: Piece[], threadId?: string, opts?: ReadOpts): Turn[] {
   const legacyChannel = opts?.legacyChannel ?? false;
   const out: Turn[] = [];
@@ -2117,10 +2134,11 @@ export function traySayer(say: (words: string) => void, timers: SayTimers = PAGE
 
 /**
  * Whether what the background group counts has come in: the thread's window live from the hub (never the device's
- * copy, read before the hub answers), its row, its tool calls and the threads it started.
+ * copy, read before the hub answers) and whole (never its newest turns alone, the rest a moment behind), its row, its
+ * tool calls and the threads it started.
  */
-export const trayReadyOf = (f: { window: { live?: boolean; loading?: boolean } | null | undefined; row: unknown; jobs: boolean; threads: boolean }): boolean =>
-  !!f.window && f.window.live === true && !f.window.loading && f.row !== undefined && f.jobs && f.threads;
+export const trayReadyOf = (f: { window: { live?: boolean; loading?: boolean; hydrating?: boolean } | null | undefined; row: unknown; jobs: boolean; threads: boolean }): boolean =>
+  !!f.window && f.window.live === true && !f.window.loading && !f.window.hydrating && f.row !== undefined && f.jobs && f.threads;
 
 /**
  * What holds the turn, counted by kind from the background group's own rows (`blocking`): the one source for the live

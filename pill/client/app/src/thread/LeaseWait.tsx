@@ -5,10 +5,11 @@
 // has no composer.
 // No border, shadow, fade or pulse.
 
-import { For, Show, createSignal, onCleanup } from "solid-js";
+import { For, Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
 import { type LeaseWaitInfo, leaseCountdown, leaseReasonShown, leaseWaitMeta, leaseWaitTitle } from "./leaseWait";
+import { useParked, whileShown } from "./parked";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/composer";
 
@@ -30,11 +31,13 @@ export function LeaseWait(props: { thread: string; wait: LeaseWaitInfo | null; s
     setAt(Date.now());
     if (timer === undefined) timer = setInterval(() => setAt(Date.now()), 1000);
   };
-  document.addEventListener("visibilitychange", follow);
-  follow();
-  onCleanup(() => {
-    document.removeEventListener("visibilitychange", follow);
-    halt();
+  whileShown(useParked(), () => {
+    document.addEventListener("visibilitychange", follow);
+    follow();
+    return () => {
+      document.removeEventListener("visibilitychange", follow);
+      halt();
+    };
   });
   const id = () => `lsw-${props.thread}`;
   const countdown = () => leaseCountdown(props.wait, at());

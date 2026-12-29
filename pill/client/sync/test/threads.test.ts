@@ -9,7 +9,7 @@ import { startLocal } from "../src/local.js";
 import type { Piece } from "../src/frames.js";
 import type { Window } from "../src/protocol.js";
 import { StandIn, until } from "./hub.js";
-import { sleep } from "./util.js";
+import { AT_ONCE, KEEP_NOTHING, sleep } from "./util.js";
 
 const quick = { waitFirst: 20, waitMost: 200, dialMost: 1_000 };
 
@@ -34,7 +34,7 @@ test("a thread opened in the middle of a turn has every piece once and in order;
     const project = (await hub.ask("project", { name: "A launch" })).id as string;
     const thread = (await hub.ask("thread", { project, title: "Writing the plan" })).id as string;
     await hub.ask("say", { thread, count: 300, per_block: 25 });
-    const { pill, engine, close } = await startLocal({ url: hub.url, token: hub.token, ...quick });
+    const { pill, engine, close } = await startLocal({ url: hub.url, token: hub.token, ...quick, closeGrace: AT_ONCE }, KEEP_NOTHING);
     try {
       await pill.until((s) => s.caughtUp);
       // The turn goes on: a piece every 2 ms, 600 of them, in one block.
@@ -134,6 +134,8 @@ test("an account a thread's person must verify reaches a screen that has the thr
       assert.equal((await hub.ask("verification_required", required)).sent, 0, "no screen has it open");
       pill.watchThread(thread, () => {}, 100_000);
       await until(() => pill.thread(thread)?.live === true, 10_000, "the thread open");
+      // The thread's own row comes apart from its pieces and may land after them: it belongs in the copy compared with.
+      await until(() => !!engine.copy.rows.get("thread")?.has(thread) && !engine.copy.slim.has(thread), 5_000, "the thread's whole row");
       const before = engine.digest().digest;
       assert.equal((await hub.ask("verification_required", required)).sent, 1);
       await until(() => got.length > 0, 5_000, "the address on the page");

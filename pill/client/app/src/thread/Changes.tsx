@@ -11,7 +11,7 @@ import type { JSX } from "@solidjs/web";
 import type { ChangedFile, DiffNote } from "@pill/sync";
 import { send, the } from "../sync";
 import { Ic } from "../ui";
-import { codeOptions, diffs, themeType } from "../md/pierre";
+import { codeOptions, diffs, followMode, themeType } from "../md/pierre";
 import { overflowFor, reachScroller } from "../md/Code";
 import { addNote, dropNote, notesFor } from "../attach/batch";
 import type { PendingNote } from "../attach/format";
@@ -95,9 +95,10 @@ function note(n: DiffNote): HTMLElement {
 /** One file's patch, stacked, with its notes under their lines; lines pick when commenting. */
 function Patch(props: { file: ChangedFile; notes: DiffNote[]; draft: string; commenting: boolean; onPick: (r: Range) => void }): JSX.Element {
   let host: HTMLDivElement | undefined;
-  let view: { cleanUp(): void; setLineAnnotations(a: unknown[]): void; rerender(): void; setSelectedLines(r: null): void } | undefined;
+  let view: { cleanUp(): void; setLineAnnotations(a: unknown[]): void; rerender(): void; setSelectedLines(r: null): void; setThemeType(t: "dark" | "light"): void } | undefined;
   diffs.load();
   onSettled(() => () => view?.cleanUp());
+  followMode(() => view);
   // The draft's comments alone: its words, typed in the composer, wake neither these nor the patch.
   const waiting = createMemo(() => notesFor(props.draft));
   // As a file is read (`Code`): a code file's lines stay whole and scroll under the gutter, a note under one stays in

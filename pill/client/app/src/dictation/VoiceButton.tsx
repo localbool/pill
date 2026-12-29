@@ -1,6 +1,6 @@
 // The mic: tap to speak, tap again to stop; the words land at the cursor.
 
-import { Show, createEffect, createMemo, createSignal, flush, onCleanup } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { place } from "../route";
 import { link, useRow } from "../sync";
@@ -15,6 +15,7 @@ import type { HandoffPlace } from "../platform/shareHandoff";
 import { spokenFromOf } from "./context";
 import type { SpokenFrom, SpokenFromArgs } from "./context";
 import { lessMotion } from "../appearance/motion";
+import { onPark, useParked } from "../thread/parked";
 
 let made = 0;
 /** A new mic's owner id: a composer makes its own, to know the recording it draws over its words is its mic's. */
@@ -157,6 +158,11 @@ export function VoiceButton(props: {
     props.onActive?.(false);
     if (mine()) cancel();
     // Its field gone (a reply or an edit closed): nothing it said stays behind it.
+    clearSaid(me);
+  });
+  // Its thread put out of sight (another opened over it) ends a recording as its going does: never a mic left on unseen.
+  onPark(useParked(), () => {
+    if (untrack(mine)) cancel();
     clearSaid(me);
   });
   // "Dictate to Pill" (a Shortcut, Siri, the Action Button; `platform/shareHandoff.ts`): the mic of the composer it

@@ -162,20 +162,20 @@ test("craft: 44px targets under a finger for every control N12 adds", () => {
 test("wiring: the frame keeps its one pane a direct child; the second pane's title has its own id; More and the CUA preview detach", () => {
   const app = read("App.tsx");
   assert.match(app, /const ThreadPane = later\(\(\) => import\("\.\/shell\/SplitWorkspace"\), "PrimaryThreadPane"\);/);
-  assert.match(app, /<ThreadPane id=\{id\} \/>/);
-  assert.match(read("shell/SplitWorkspace.tsx"), /<ThreadPane id=\{props\.id\} split=\{splitShown\(\) \? primarySplit : undefined\} \/>/);
+  assert.match(app, /<ThreadPane id=\{shownThread\(\)\} \/>/);
+  assert.match(read("shell/SplitWorkspace.tsx"), /<ThreadPane id=\{id\} parked=\{\(\) => active\(\) !== id\} split=\{active\(\) === id && splitShown\(\) \? primarySplit : undefined\} \/>/);
   assert.match(app, /<SplitWorkspace primary=\{/);
   assert.match(app, /<MiniActivityPill \/>/);
   assert.match(app, /"sp-on": splitShown\(\)/);
   const thread = read("thread/Thread.tsx");
-  assert.match(thread, /const titleId = \(\) => \(secondPane\(\) \? "th-title-split" : "th-title"\);/);
+  assert.match(thread, /const titleId = \(\) => \(parked\(\) \? `th-title-\$\{props\.id\}` : secondPane\(\) \? "th-title-split" : "th-title"\);/);
   assert.match(thread, /<h1 id=\{titleId\(\)\}/);
-  assert.match(thread, /active: \(\) => !covered\(\) && !paneIdle\(\),/, "⌘F only in the pane with the keyboard");
-  assert.match(thread, /data-find-active=\{covered\(\) \|\| paneIdle\(\) \? "false" : undefined\}/);
+  assert.match(thread, /active: \(\) => !hidden\(\) && !paneIdle\(\),/, "⌘F only in the pane with the keyboard");
+  assert.match(thread, /data-find-active=\{hidden\(\) \|\| paneIdle\(\) \? "false" : undefined\}/);
   assert.match(thread, /value="mini"/);
-  assert.match(thread, /const beside = \(\) => \(surfaceElsewhere\(\) \? null : besideKept\(\)\);/, "a pane draws its file only while no other pane holds the surface");
+  assert.match(thread, /const beside = \(\) => \(parked\(\) \|\| surfaceElsewhere\(\) \? null : besideKept\(\)\);/, "a pane draws its file only while no other pane holds the surface");
   assert.match(thread, /void Promise\.resolve\(leaveBeside\(h\.thread\)\)\.then\(\(ok\) => void \(!ok && besideOf\(props\.id\) && closeBeside\(props\.id\)\)\);/, "the other file's close steps first, never a raw close of a live surface");
-  assert.match(thread, /if \(was === undefined\) return void leaveBeside\(props\.id\);/, "a mounting pane yields its own kept file");
+  assert.match(thread, /if \(was === undefined \|\| was === null\) return void leaveBeside\(props\.id\);/, "a mounting pane yields its own kept file");
   assert.doesNotMatch(thread, /closeBeside\(other\)/);
   const head = thread.slice(thread.indexOf('<header class="thh u-trail-h">'), thread.indexOf("<Menu", thread.indexOf('<header class="thh u-trail-h">')));
   assert.equal((head.match(/<button/g) ?? []).length, 1, "the head draws the title's rename: nothing else before More");

@@ -13,6 +13,7 @@ import { firstPlace, hashOf, phone, type Place, type Under } from "../route";
 import { link, the, threadsAbove, useRows } from "../sync";
 import { threadOrFetched } from "../paging";
 import { indexThread, lineageUp } from "../thread/lineage";
+import { useParked } from "../thread/parked";
 import { aboveOf, crumbAt, hubNow, isCrumbOf, learnAbove, liveRows, nameCrumb, pinnedPage, stepsHere, trailDrawn, trailIn, trailOf, trailThrough, type Above, type Crumb, type Frame, type Rows } from "./breadcrumbs";
 import { docked } from "./dock";
 import { inboxBeside } from "./inboxSplit";
@@ -136,8 +137,11 @@ function readOnce(m: MissingAbove): void {
 
 export function useTrail(opts: TrailOptions = {}): Trail {
   const samePlace = (a: Place | null, b: Place | null) => JSON.stringify(a) === JSON.stringify(b);
+  // In a thread's pane kept out of sight the screen shown is another's: the trail stays as it was, and nothing is read
+  // for it, until the pane is back.
+  const parked = useParked();
   const other = createMemo(() => opts.at?.() ?? null, { equals: samePlace });
-  const at = createMemo(() => screenOf(other() ?? shownPlace()), { equals: samePlace });
+  const at = createMemo<Place>((was) => (was && parked() ? was : screenOf(other() ?? shownPlace())), { equals: samePlace });
   const under = () => (other() ? null : shownUnder());
   // Watched while a View is shown: whether it stands in the sidebar says where it lives.
   const pages = useRows("sidebar_page", () => (at().screen.kind === "view" ? { kind: "sidebar_page" } : null));
@@ -166,8 +170,9 @@ export function useTrail(opts: TrailOptions = {}): Trail {
     const first = isPopoutWindow() ? firstPlace() : null;
     return (!!first && hashOf(first) === hashOf(at())) || (phone() && !isPopoutWindow() && !at().project && docked(at()));
   };
-  const all = createMemo(
-    () => {
+  const all = createMemo<Crumb[]>(
+    (was) => {
+      if (was && parked()) return was;
       if (top() && !opts.here?.().length) return [];
       const steps = opts.here?.() ?? [];
       const above = opts.over ? trailThrough(at(), under(), rows, opts.over()) : trailOf(at(), under(), rows);
@@ -177,11 +182,11 @@ export function useTrail(opts: TrailOptions = {}): Trail {
   );
   // A file open in place covers what stands beside the screen under it, so its trail is always there: a way out of one
   // still opening, or that failed.
-  const drawn = createMemo(() => (opts.over || trailDrawn(all(), frame()) ? all() : []), { equals: sameTrail });
+  const drawn = createMemo<Crumb[]>((was) => (was && parked() ? was : opts.over || trailDrawn(all(), frame()) ? all() : []), { equals: sameTrail });
   // One read for each lineage, again only on a new line to the hub: one that failed is asked for then.
   const wanted = createMemo(
     () => {
-      const all = threadsMissing(at(), under(), rows);
+      const all = parked() ? [] : threadsMissing(at(), under(), rows);
       return { all, key: all.length ? JSON.stringify([hubNow(), link(), all]) : "" };
     },
     { equals: (a, b) => a.key === b.key },

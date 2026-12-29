@@ -825,8 +825,6 @@ test("the app: a long thread opened at its tail, none of the member's messages o
     assert.match(home.id ?? "", /^thr_/);
     await app.run(`__pill.go({ project: null, screen: { kind: "new" } })`);
     await app.until(`!location.hash.includes(${J(home.id)}) && !!document.querySelector('.comp #msg')`, 15_000);
-    // Every read the page makes of the hub, counted from here.
-    await app.run(`(() => { const p = __pill.the(); if (p.__rspy) return true; const o = p.read.bind(p); p.__rspy = true; window.__reads = []; p.read = (n, a) => { window.__reads.push([n, a]); return o(n, a); }; return true; })()`);
     const pastReads = `window.__reads.filter(([n]) => n === 'thread.member_messages')`;
     const idle = (t) => t.state !== "archived" && t.state !== "running" && t.state !== "queued" && !(t.queued ?? []).length;
 
@@ -844,6 +842,12 @@ test("the app: a long thread opened at its tail, none of the member's messages o
       await pause(250);
     }
 
+    // Read all along, as it was told, by the pane kept for coming back to and as one of the list's first (shell/keptPanes.ts,
+    // hive/warmTop.ts): a page begun after it reads its tail.
+    await app.send("Page.reload", {});
+    await app.until(`typeof __pill !== 'undefined' && __pill.the().status.caughtUp && !document.querySelector('[data-parked]')`, 30_000);
+    // Every read the page makes of the hub, counted from here.
+    await app.run(`(() => { const p = __pill.the(); if (p.__rspy) return true; const o = p.read.bind(p); p.__rspy = true; window.__reads = []; p.read = (n, a) => { window.__reads.push([n, a]); return o(n, a); }; return true; })()`);
     step("opened at its tail: the window holds none of them, and the hub's first page is asked for once, before any key");
     await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(home.id)} } })`);
     const win = `__pill.the().thread(${J(home.id)})`;
@@ -892,7 +896,14 @@ test("the app: a long thread opened at its tail, none of the member's messages o
       await pause(250);
     }
     await app.until(`${win}.pieces.some((p) => p.entry?.kind === 'text' && p.entry?.text === ${J(last)})`, 20_000);
-    const gone = await app.run(`(() => { const w = ${win}; return { after: w.after, fresh: w.pieces.some((p) => p.entry?.kind === 'message' && p.entry?.text === 'fresh one') }; })()`);
+    // Held at the top as its reply came in below, it is being read, and no cut takes what is read (`reading`): the reader
+    // goes back to the end, by the button that says so. A scroll a script makes is no reader's (`thread/follow.ts`).
+    const NOW = `(() => { const w = ${win}; return { after: w.after, fresh: w.pieces.some((p) => p.entry?.kind === 'message' && p.entry?.text === 'fresh one') }; })()`;
+    for (let i = 0; i < 40 && (await app.run(NOW)).fresh; i++) {
+      await app.run(`(document.querySelector('.th .desk-dn')?.click(), true)`);
+      await pause(250);
+    }
+    const gone = await app.run(NOW);
     assert.equal(gone.fresh, false, `pushed out of the window: ${J(gone)}`);
     await app.until(`${pastReads}.length > ${asked}`, 15_000).catch(() => {
       throw new Error(`the hub's first page was never asked for again as the window moved on: ${J(gone)}`);

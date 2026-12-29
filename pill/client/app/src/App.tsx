@@ -563,6 +563,10 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   const inboxKept = createMemo<string | null>((was) => (shown().kind === "needs" && !inboxHistoryActive(shown()) && !!inboxOpen() && !pop && !phone() && underInbox() && !isReviewQueueActive() && (inboxSplit() || was === inboxOf()) ? inboxOf() : null));
   /** Whose list the Inbox draws, in sight or kept; none with something open alone. One key, so no list is made on the way to none. */
   const inboxList = createMemo<string | null>(() => (!inboxOpen() || inboxKept() === inboxOf() ? inboxOf() : null));
+  /** The thread on screen, or none where the screen is no thread's. */
+  const shownThread = createMemo<string | null>(() => (shown().kind === "thread" ? (shown() as { id: string }).id : null));
+  /** From the first one opened on; its chunk still on its way, only while a thread is what is on screen. */
+  const threadsOpened = createMemo<boolean>((was) => shownThread() !== null || (was === true && ThreadPane.here()));
   // Which header says the sync follows the frame's own `side` and the phone's Search laid over it. The sidebar's health
   // mark is icon-only (its words in its title), so the active screen's header always says the sync, once.
   bindSyncChrome({ side, overlay: searching, footSays: () => false });
@@ -795,11 +799,8 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
             <Match when={(shown().kind === "overview" || (pop && (shown().kind === "none" || shown().kind === "onboarding"))) && !shownProject() && phone()}>
               <HomeOverview />
             </Match>
-            <Match when={shown().kind === "thread"}>
-              <Show when={(shown() as { id: string }).id} keyed>
-                {(id) => <ThreadPane id={id} />}
-              </Show>
-            </Match>
+            {/* A thread's pane is drawn after this, where it stays mounted under every other screen. */}
+            <Match when={shown().kind === "thread"}>{null}</Match>
             <Match when={shown().kind === "deliverable"}>
               <Show when={shown().kind === "deliverable" ? `${(shown() as { id: string }).id}\u0001${(shown() as { page?: boolean }).page ? 1 : 0}` : null} keyed>
                 {(k) => {
@@ -922,6 +923,11 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
               </Show>
             </Match>
           </Switch>
+          {/* The thread on screen, and the last few opened, kept out of sight for coming back to (shell/keptPanes.ts): from
+              the first thread opened on. */}
+          <Show when={threadsOpened()}>
+            <ThreadPane id={shownThread()} />
+          </Show>
           {/* A pop-out (Wave N3) shows its one target alone: no split, Dock or mini pill. */}
           <Show when={!pop}>
             {/* A second thread beside the first (Wave N12): drawn only while the split is up, its panes the frame's own. */}

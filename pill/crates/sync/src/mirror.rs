@@ -732,6 +732,11 @@ impl Mirror {
         self.rev = rev;
     }
 
+    /// Whether a thread is there and not archived.
+    pub(crate) fn lives(&self, thread: &ThreadId) -> bool {
+        self.threads.get(thread).is_some_and(|facts| facts.state != ThreadState::Archived)
+    }
+
     /// Notes that collection `n` moved.
     fn touch(&mut self, n: usize) {
         self.stamped += 1;

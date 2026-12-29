@@ -177,9 +177,9 @@ describe("the wiring, read from the source", () => {
   test("#31183: the reading is kept as the thread goes for Expanded, and put back as it mounts", () => {
     assert.match(thread, /keepForBack\(props\.id, readingNow\(\), [^\n]*\);\s*if \(t\.kind === "deliverable"\) go\(/);
     // The end let go of before the first frame, and the follow mounted without its forced end (Review 1 P1-1).
-    assert.match(thread, /const back = takeReading\(props\.id\);\s*if \(back\) \{\s*follow\.stuck = false;\s*follow\.upAt = performance\.now\(\);\s*if \(!away\(\)\) setAway\(true\);\s*follow\.watchEnd\(\);\s*\}\s*const unmount = follow\.mount\(\{ end: !back \}\);\s*if \(back\) queueMicrotask\(\(\) => void toReading\(back\)\);\s*return unmount;/);
+    assert.match(thread, /const back = takeReading\(props\.id\);\s*if \(back\) \{\s*follow\.stuck = false;\s*follow\.upAt = performance\.now\(\);\s*if \(!away\(\)\) setAway\(true\);\s*follow\.watchEnd\(\);\s*\}\s*unfollow = follow\.mount\(\{ end: !back \}\);\s*if \(back\) queueMicrotask\(\(\) => void toReading\(back\)\);\s*return \(\) => unfollow\?\.\(\);/);
     const follow = read("thread/follow.ts");
-    assert.match(follow, /const mount = \(opts: \{ end\?: boolean \} = \{\}\) => \{\s*if \(opts\.end !== false\) toEnd\(true\);/);
+    assert.match(follow, /const mount = \(opts: \{ end\?: boolean \} = \{\}\) => \{\s*(?:\/\/[^\n]*\s*)?paneShown = true;\s*if \(opts\.end !== false\) toEnd\(true\);/);
     // Files (its own reader) keeps the reading only once its close steps said go on.
     assert.match(thread, /if \(!\(await mayLeaveBeside\(props\.id\)\)\) return;\s*keepForBack\(props\.id, readingNow\(\),/);
     // At its end, nothing is kept: Back opens it at its end, as before.
@@ -677,7 +677,9 @@ for (const d of [
       // The thread laid out at its new size first: turned to an iPad's width, the long list measures every turn again
       // (its height swinging by tens of thousands of pixels for a second or two, far longer on a busy machine), and the
       // thread, held at its end, follows the end through it (follow.ts).
-      await untilAtRest(app);
+      // At rest for longer than a thread is held at its end once its turns are in (`OPEN_MS`, 1 s): the scroll below is one
+      // no hand made, so made sooner it is put back at the end by design, and this would test how fast the box is.
+      await untilAtRest(app, { quiet: 1_200 });
 
       // Scrolled up a few screens, and let come to rest. Beside the file on an iPad no finger reaches the thread (the file
       // lies over its pane): this is a scroll no hand made (the keys, Find, a screen reader), which the thread lets go of

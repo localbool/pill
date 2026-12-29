@@ -3,7 +3,8 @@
 // watch, so the watch a warmer keeps alive never stays held for a reader no longer there; one that never said it was
 // up (or said it is back at the end) says nothing more. A pane drawn, or switched to another thread, tells its watch
 // once that it is at the live end (no jump on its way), so a `readSeq` an earlier screen left on the shared watch is
-// cleared and a view held past its cap is cut back; never again while it stays there.
+// cleared and a view held past its cap is cut back; never again while it stays there. A pane out of sight, and a thread
+// read ahead of being opened, only keep the thread (`rest`): the same watch, its reader's place with it.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -38,9 +39,10 @@ function fakePill() {
       return new Promise(() => {});
     },
     thread: (t) => subs.get(`t:${t}`)?.value,
-    watchThread(t, fn) {
+    watchThread(t, fn, _limit, { resting = false, fresh } = {}) {
       const key = `t:${t}`;
       log.push(["thread", key]);
+      if (resting) log.push(["rest", key, true]);
       let sub = subs.get(key);
       if (!sub) {
         sub = { n: 0, readSeq: null, value: undefined, fns: new Set() };
@@ -55,6 +57,8 @@ function fakePill() {
       }
       sub.n++;
       sub.fns.add(fn);
+      sub.fresh = fresh;
+      fresh?.(!resting);
       let stopped = false;
       return {
         get value() {
@@ -68,6 +72,12 @@ function fakePill() {
           if (stopped) throw new Error(`reading on ${key} after its stop`);
           log.push(["reading", key, seq]);
           sub.readSeq = seq;
+        },
+        rest(on) {
+          if (stopped) throw new Error(`rest on ${key} after its stop`);
+          log.push(["rest", key, on]);
+          // As the page says it: at rest, and shown again until the worker has answered.
+          fresh?.(false);
         },
         stop() {
           if (stopped) return;
@@ -201,6 +211,66 @@ test("useThread's last screen on a thread: told the reader is gone even with no 
   pane.dispose();
   assert.ok(at(p, ["reading", "t:thr_1", null]) < at(p, ["unthread", "t:thr_1"]));
   assert.equal(p.subs.size, 0);
+});
+
+// ------------------------------------------------------------------------------------------ out of sight, and read ahead
+
+test("useThread of a pane out of sight: the same watch rests and is shown again, where its reader is said no differently", async () => {
+  const p = await fresh();
+  const [away, setAway] = createSignal(false);
+  const [id, setId] = createSignal("thr_1");
+  let view, dispose;
+  createRoot((d) => ((dispose = d), (view = sync.useThread(id, 200, away))));
+  await settle();
+  view.reading(120);
+  assert.deepEqual(p.log, [["thread", "t:thr_1"], ["reading", "t:thr_1", 120]], "on screen it says nothing of resting");
+  const window = view.window();
+  assert.ok(window);
+  p.log.length = 0;
+  setAway(true);
+  await settle();
+  setAway(false);
+  await settle();
+  assert.deepEqual(p.log, [["rest", "t:thr_1", true], ["rest", "t:thr_1", false]], "never let go of, nor watched again");
+  assert.equal(view.window(), window);
+  assert.equal(view.fresh(), false, "what came just before it was shown again is still on its way");
+  p.subs.get("t:thr_1").fresh(true);
+  flush();
+  assert.equal(view.fresh(), true);
+  assert.equal(p.subs.get("t:thr_1").readSeq, 120, "its reader's place stands");
+  // Made out of sight, or turned to another thread there: at rest from the first, said once.
+  setAway(true);
+  await settle();
+  p.log.length = 0;
+  setId("thr_2");
+  await settle();
+  assert.deepEqual(p.log, [["reading", "t:thr_1", null], ["unthread", "t:thr_1"], ["thread", "t:thr_2"], ["rest", "t:thr_2", true]]);
+  // Both at once: the thread it turns to is shown, never the one it left.
+  p.log.length = 0;
+  setAway(false);
+  setId("thr_3");
+  await settle();
+  assert.deepEqual(p.log.filter(([w, k]) => w === "rest" && k === "t:thr_3"), []);
+  assert.deepEqual(p.log.filter(([w]) => w === "thread"), [["thread", "t:thr_3"]]);
+  dispose();
+  assert.equal(p.subs.size, 0);
+});
+
+test("a thread read ahead of being opened, by a press or a pointer resting on it, rests: never taken as watched", async () => {
+  const p = await fresh();
+  sync.warm("thr_7");
+  sync.warmIntent("thr_8", 1);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(p.log, [["thread", "t:thr_7"], ["rest", "t:thr_7", true], ["thread", "t:thr_8"], ["rest", "t:thr_8", true]]);
+  // Opened meanwhile, the pane's own watch shows it.
+  const pane = hook("thr_7");
+  await settle();
+  assert.deepEqual(p.log.slice(4), [["thread", "t:thr_7"]]);
+  pane.dispose();
+});
+
+test("a thread's pane says whether it is out of sight to its watch", () => {
+  assert.match(readFileSync(new URL("../src/thread/Thread.tsx", import.meta.url), "utf8"), /= useThread\(tid, 200, parked\);/);
 });
 
 // ------------------------------------------------------------------------------------------ the pane's `reading` (R1)

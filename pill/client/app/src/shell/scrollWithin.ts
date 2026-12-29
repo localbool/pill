@@ -166,7 +166,7 @@ export function ensureFieldVisible(el: Element, opts: FieldVisibleOptions = {}):
   // A foot pinned over the lower half of what can be seen (not one the field is in) takes its height off it.
   const half = (top + bottom) / 2;
   for (const f of document.querySelectorAll(PINNED_FOOT)) {
-    if (f.contains(el) || (bar && f === bar)) continue;
+    if (f.contains(el) || (bar && f === bar) || f.closest?.("[data-parked]")) continue;
     const r = f.getBoundingClientRect();
     if (r.height > 0 && r.top > half && r.top < bottom && r.bottom > top) bottom = r.top;
   }

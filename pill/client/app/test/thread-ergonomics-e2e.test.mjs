@@ -421,7 +421,7 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     assert.equal((await place()).at, lit.lit, "and still once it lands");
     assert.equal(await app.run(`!!document.querySelector('.th > .te-ol')`), false, "the peek closes on a step");
     // Off the live end now, Jump to latest's band come in: the capsule stands where it stood, back still under the pointer.
-    assert.equal(await app.run(`!!document.querySelector('.desk-dn')`), true, "Jump to latest offered");
+    assert.equal(await app.run(`!!document.querySelector('.th .desk-dn')`), true, "Jump to latest offered");
     assert.deepEqual(await part('.te-step[data-dir="back"]'), back, "the capsule never moves from under the pointer");
     await sleep(500);
     assert.equal(await app.run(`!!document.querySelector('.th > .te-ol')`), false, "and stays closed under the resting pointer");
@@ -495,8 +495,8 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     await stayed(app, stay, "the thread stayed");
     await app.until(`!document.querySelector('.th > .te-ol')`, 3_000);
     // Back at the live end, as it opened.
-    await app.run(`(() => { const d = document.querySelector('.desk-dn'); if (d) d.click(); return true; })()`);
-    await app.until(`!document.querySelector('.desk-dn')`, 8_000);
+    await app.run(`(() => { const d = document.querySelector('.th .desk-dn'); if (d) d.click(); return true; })()`);
+    await app.until(`!document.querySelector('.th .desk-dn')`, 8_000);
     await sleep(900);
 
     step("Step 4 P2-1: the capsule gone mid-drag (a narrower window) leaves no drag behind: back, it says where the reader is");
@@ -527,7 +527,7 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     await app.until(`!document.querySelector('.th > .te-ol')`, 3_000);
 
     step("P2-2: held at the live end, a jump to the last ask already in sight lets go of nothing (no Jump to latest)");
-    assert.equal(await app.run(`!!document.querySelector('.desk-dn')`), false, "held at the end as it opens");
+    assert.equal(await app.run(`!!document.querySelector('.th .desk-dn')`), false, "held at the end as it opens");
     await app.run(`document.querySelector('.th > .te-rail .te-trg').click()`);
     await app.until(`!!document.querySelector('.th > .te-ol')`, 5_000);
     await app.run(`[...document.querySelectorAll('.th > .te-ol .te-pill')].find((p) => p.textContent.startsWith('Asks')).click()`);
@@ -536,7 +536,7 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     const atEnd = await app.until(LANDED, 6_000);
     assert.ok(atEnd.ask?.startsWith("ask:") && atEnd.atEnd, `the last ask, at the end: ${J(atEnd)}`);
     await sleep(400);
-    assert.equal(await app.run(`!!document.querySelector('.desk-dn')`), false, "still held at the live end");
+    assert.equal(await app.run(`!!document.querySelector('.th .desk-dn')`), false, "still held at the live end");
     await app.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     await app.until(`!document.querySelector('.th > .te-ol')`, 3_000);
@@ -1765,8 +1765,8 @@ test("Windows High Contrast: the capsule and the Outline have an edge; one row a
       await app.run(`document.querySelector('.thh .te-ab').click()`);
       await app.until(`!document.querySelector('.th > .te-assets')`, 5_000);
       // At the live end again, as it opened.
-      await app.run(`(document.querySelector('.desk-dn')?.click(), true)`);
-      await app.until(`!document.querySelector('.desk-dn')`, 8_000);
+      await app.run(`(document.querySelector('.th .desk-dn')?.click(), true)`);
+      await app.until(`!document.querySelector('.th .desk-dn')`, 8_000);
       await sleep(900);
     }
 
@@ -2202,6 +2202,34 @@ test("a filter that leaves the reader's row out of a long list: the row nearest 
     assert.ok(next && next.ask === null && next.text.includes(AFTER_ASKED), `the prompt after it, not the next ask: ${J(next)}`);
     await openedAt(app, "sheet");
     assert.equal(await app.run(`document.querySelector('.th > .te-ol .te-pill[aria-pressed=true]').textContent.startsWith('All')`), true, "opened on every kind");
+  } finally {
+    await app.close();
+  }
+});
+
+test("a file's card far from the screen keeps its waiting bars still, and opens once it comes near", SHORT, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    await app.listen();
+    const w = await seeded(app);
+    // A card's crop is said to be near only once `__near()` is called, so it is caught waiting however fast the page is.
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+      const IO = window.IntersectionObserver, held = [];
+      let near = false;
+      window.__near = () => { near = true; for (const f of held.splice(0)) f(); return true; };
+      window.IntersectionObserver = class extends IO {
+        observe(el) { if (near || !el.matches?.('.dlc-crop')) super.observe(el); else held.push(() => super.observe(el)); }
+      };
+    })()` });
+    await reload(app);
+    await openThread(app, w.project, w.thread);
+    const CROP = ".th:not([data-parked]) .msgs .dlc-crop";
+    await app.until(`!!document.querySelector('${CROP} .dlv-skel')`, 10_000);
+    await sleep(500);
+    const moving = () => app.run(`document.getAnimations().filter((a) => a.playState === 'running' && a.effect?.target?.closest?.('.dlc-crop')).length`);
+    assert.equal(await moving(), 0, "none of them pulses out of sight");
+    await app.run(`(document.querySelector('${CROP}').scrollIntoView({ block: 'center' }), __near())`);
+    await app.until(`!!document.querySelector('${CROP}') && !document.querySelector('${CROP} .dlv-skel')`, 10_000);
   } finally {
     await app.close();
   }

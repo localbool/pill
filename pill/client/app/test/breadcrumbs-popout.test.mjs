@@ -25,6 +25,7 @@ const STUBS = (popout) => ({
   "./popoutDesktop": `const isPopoutWindow = () => ${popout};`,
   "./shell/popoutDesktop": `const isPopoutWindow = () => ${popout};`,
   "./SidebarResize": "const sidebarOff = () => true;",
+  "../thread/parked": "const useParked = () => () => false;",
 });
 const P = (project, screen) => ({ project, screen });
 const thr = (id) => P(X, { kind: "thread", id });

@@ -64,7 +64,7 @@ export function SlotWait(props: { thread: string; project: string | null; queued
       if (left.length) giveBack(left.length === taken.length ? back : takeBackOf(props.thread, left).back);
     }
     queueMicrotask(() => {
-      const to = document.querySelector<HTMLElement>(".th #msg") ?? document.querySelector<HTMLElement>("#th-title");
+      const to = document.querySelector<HTMLElement>(".th:not([data-parked]) #msg") ?? document.querySelector<HTMLElement>("#th-title");
       if (to && !to.hasAttribute("tabindex") && to.id === "th-title") to.setAttribute("tabindex", "-1");
       to?.focus();
     });
