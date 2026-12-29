@@ -359,7 +359,8 @@ export function wholeCustom(c: CustomThemePalette, shade: Shade, base: Palette =
     control,
     control_g: panel,
     float,
-    float_step: tone === "dark" ? panel : ground,
+    // The menu's cursor: over a dark panel on a light page it is still the panel, as the page would glare in the menu.
+    float_step: tone === "dark" || toneOf(float, shade) === "dark" ? panel : ground,
     line: up(c.line) ?? (tone === "dark" ? float : stepFrom(panel, shade, 1.17)),
     text,
     text_muted: muted,
@@ -447,26 +448,28 @@ export function contrastRows(p: PaletteMode, need = 4.5): ContrastRow[] {
  * A theme's mode with every pair readable (Fix all, and an import's adjusted colors): its surfaces held to where text can
  * read, then the changed lines' grounds, then every color that is written on them, each moved in lightness alone. Never
  * fails: text on a held surface always has a color that reads. A theme that reads as it is comes back as it is, so what
- * was fixed once is never moved again. `base` is the theme's own (`baseOf`), as the page works out from it what the theme
- * does not say.
+ * was fixed once is never moved again. It goes by the ground's own tone, as `wholeCustom` does: a dark ground in Light is
+ * held dark, never turned over. `base` is the theme's own (`baseOf`), as the page works out from it what the theme does
+ * not say.
  */
 export function autoFixContrast(c: CustomThemePalette, shade: Shade, base: Palette): CustomThemePalette {
   const need = 4.5;
   const whole = (x: CustomThemePalette): PaletteMode => wholeCustom(x, shade, base);
   const from = whole(c);
   if (contrastRows({ ...from, text: up(c.text) ?? from.text }).every((r) => r.least >= need)) return c;
-  const ground = clampSurface(from.ground, shade);
-  const panel = clampSurface(from.panel, shade);
-  const control = clampSurface(from.control, shade);
-  const float = clampSurface(from.float, shade);
+  const tone = toneOf(from.ground, shade);
+  const ground = clampSurface(from.ground, tone);
+  const panel = clampSurface(from.panel, tone);
+  const control = clampSurface(from.control, tone);
+  const float = clampSurface(from.float, tone);
   const surfaces = [ground, panel, control, float];
-  const end = shade === "dark" ? "#FFFFFF" : "#000000";
-  const to = (color: Hex, on: readonly Hex[]): Hex => autoFix(color, shade, on.map((bg) => [bg, need] as const)) ?? end;
+  const end = tone === "dark" ? "#FFFFFF" : "#000000";
+  const to = (color: Hex, on: readonly Hex[]): Hex => autoFix(color, tone, on.map((bg) => [bg, need] as const)) ?? end;
   const s = c.syntax ?? {};
   const change = (own: Hex | undefined, worked: Hex): Hex => to(up(own) ?? worked, [panel, ground]);
   const added = change(s.added, from.added);
   const deleted = change(s.deleted, from.deleted);
-  const tints = [lineTint(panel, added, shade), lineTint(panel, deleted, shade)];
+  const tints = [lineTint(panel, added, tone), lineTint(panel, deleted, tone)];
   const words = [...surfaces, ...tints];
   const code = (own: Hex | undefined, worked: Hex): Hex => to(up(own) ?? worked, [panel, ...tints]);
   const text = to(up(c.text) ?? from.text, words);

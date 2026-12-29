@@ -1,7 +1,7 @@
 // A member's own theme whose ground is the other tone than its mode's name: a dark ground for Light, a light one for Dark
 // (src/appearance/palettes.ts `wholeCustom`, sheet.ts `paletteVars`, color.ts `toneOf` and `fixEither`). What the theme
 // does not say goes by the ground, never by the mode's name: the shade dims, shadows are dark, a fault is red, code and
-// names keep their hues, an accent is drawn.
+// names keep their hues, an accent is drawn. And no fix (Fix all, Fix and save, a row's Fix, an import) turns its page over.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,6 +10,8 @@ import { load, random, randomHex } from "./appearance-lib.mjs";
 const C = await load("appearance/color.ts");
 const P = await load("appearance/palettes.ts");
 const S = await load("appearance/sheet.ts");
+const R = await load("appearance/themeRows.ts");
+const I = await load("appearance/importExport.ts");
 const { ansiFor } = await load("appearance/terminalColors.ts");
 const { contrast, luminance, oklch } = C;
 
@@ -87,6 +89,92 @@ test("the surfaces it leaves out step the way its own do", () => {
     const flat = P.wholeCustom({ ...(tone === "dark" ? NIGHT : DAY), control: m.panel }, shade);
     assert.ok(contrast(flat.float, m.panel) >= 1.08 && luminance(flat.float) > luminance(m.panel) === (tone === "dark"), `${at}: float ${flat.float}`);
   });
+});
+
+test("a menu's cursor is a quiet step in it where the page and the panel are of two tones", () => {
+  // A light page with dark panels, in either mode: the page's own tone in the menu would glare (13:1).
+  const split = { ...DAY, panel: NIGHT.panel, control: NIGHT.control };
+  for (const shade of ["dark", "light"]) {
+    const m = P.wholeCustom(split, shade);
+    assert.equal(m.float_step, m.panel, shade);
+    assert.ok(contrast(m.float_step, m.float) < 1.5, `${shade}: ${contrast(m.float_step, m.float)}`);
+  }
+  for (const p of P.PALETTES) for (const shade of ["dark", "light"]) assert.equal(P.wholeCustom(I.presetAsCustom(p.id, shade), shade, p).float_step, p[shade].float_step, `${p.id} ${shade}`);
+});
+
+/** The two themes as they are, and each with colors that do not read: said ones, and a menu's button. */
+const LOW = { text_muted: "#7A7A7A", fault: "#8A6A6A", button: "#808080", on_button: "#8A8A8A", syntax: { key: "#6E6A80", string: "#7A7A7A", deleted: "#806A6A", modified: "#6A7080" } };
+const eachToFix = (f) => {
+  for (const [what, c, shade, tone] of INVERTED)
+    for (const base of BASES) for (const [how, half] of [["as it is", c], ["with low colors", { ...c, ...LOW }]]) f({ name: "Mine", ...(base ? { base } : {}), dark: half, light: half }, shade, tone, `${what}, from ${base ?? "none"}, ${how}`);
+};
+const CORE = ["ground", "panel", "control"];
+
+test("Fix all, and so Fix and save, leaves the page its tone, nothing Low, and nothing to do again", () => {
+  let low = 0;
+  eachToFix((t, shade, tone, at) => {
+    low += R.lowIn(t, shade) > 0;
+    const all = R.fixAll(t);
+    assert.equal(R.lowIn(all, shade), 0, at);
+    // Both themes' surfaces are ones text can read on: none of them moves at all.
+    for (const k of CORE) assert.equal(all[shade][k], t[shade][k], `${at}: ${k}`);
+    assert.deepEqual(all[shade], R.fixAll({ ...t, [tone]: t[shade] })[tone], `${at}: as the mode of its tone is fixed`);
+    assert.equal(R.fixAll(all)[shade], all[shade], `${at}: again`);
+  });
+  assert.ok(low >= INVERTED.length * BASES.length, `${low} had something to fix`);
+});
+
+test("a row's Fix moves that row alone", () => {
+  let moved = 0;
+  eachToFix((t, shade, _tone, at) => {
+    for (const [token, row] of R.rowsOf(t, shade)) {
+      if (row.chip?.level !== "Low") continue;
+      moved++;
+      const one = R.fixRow(t, shade, token);
+      const color = R.saidIn(one[shade], token);
+      assert.ok(color && color !== row.color, `${at}: ${token} ${color}`);
+      assert.deepEqual(one[shade], R.withColor(t[shade], token, color), `${at}: ${token} alone`);
+      assert.notEqual(R.rowsOf(one, shade).get(token).chip.level, "Low", `${at}: ${token} ${color}`);
+      assert.equal(R.fixRow(one, shade, token), one, `${at}: ${token} again`);
+    }
+  });
+  assert.ok(moved >= 100, `${moved} rows`);
+});
+
+test("an import, Adjusted, leaves the page its tone: Pill's own file, and VS Code's", () => {
+  eachToFix((t, shade, _tone, at) => {
+    const got = I.importTheme(JSON.stringify({ format: "pill-theme", version: 1, ...t }));
+    assert.ok(got.ok, at);
+    assert.equal(R.lowIn(got.fixed, shade), 0, at);
+    for (const k of CORE) assert.equal(got.fixed[shade][k], t[shade][k], `${at}: ${k}`);
+  });
+  for (const [what, c, shade, tone] of INVERTED) {
+    const got = I.importTheme(JSON.stringify({ type: shade, colors: { "editor.background": c.ground, "editor.foreground": c.text, descriptionForeground: "#7A7A7A" } }));
+    assert.ok(got.ok && R.lowIn(got.original, shade) > 0, `${what}: something to fix`);
+    assert.equal(R.lowIn(got.fixed, shade), 0, what);
+    assert.equal(got.fixed[shade].ground, c.ground, what);
+    assert.equal(C.toneOf(got.fixed[shade].panel, shade), tone, what);
+  }
+});
+
+test("any theme at all: Fix all keeps its page's tone, and holds an ordinary one's surfaces as its mode always did", () => {
+  const rnd = random(20261230);
+  let turned = 0;
+  for (let i = 0; i < 1200; i++) {
+    const shade = i % 2 ? "dark" : "light";
+    const base = P.PALETTES[i % 12];
+    const c = { ground: randomHex(rnd), text: randomHex(rnd), text_muted: randomHex(rnd) };
+    c.panel = C.mix(c.ground, randomHex(rnd), 0.08);
+    c.control = C.mix(c.ground, randomHex(rnd), 0.14);
+    const tone = C.toneOf(c.ground, shade);
+    const fixed = P.autoFixContrast(c, shade, base);
+    assert.equal(C.toneOf(fixed.ground, shade), tone, `${i}: ${c.ground} to ${fixed.ground}`);
+    assert.ok(P.contrastRows(P.wholeCustom(fixed, shade, base)).every((r) => r.least >= 4.5), `${i}: ${JSON.stringify(c)}`);
+    assert.equal(P.autoFixContrast(fixed, shade, base), fixed, `${i}: again`);
+    if (tone !== shade) turned++;
+    else if (fixed !== c) for (const k of CORE) assert.equal(fixed[k], C.clampSurface(c[k], shade), `${i}: ${k}`);
+  }
+  assert.ok(turned >= 200, `${turned} of the other tone`);
 });
 
 test("any theme at all: its shade is never lighter than its page, and a fault that can be red is", () => {
