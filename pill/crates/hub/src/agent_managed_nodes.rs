@@ -100,7 +100,8 @@ pub const LOST: &str = "the hub stopped before it reached the server, and the at
 pub const UPKEEP_EVERY: Duration = Duration::from_secs(30);
 /// How long a round, or an attach, waits for the hub's gateway to say it
 /// listens, where it is starting: a tunnel opened before it does leads to
-/// no gateway, and is opened anew a round later. One still not up by then
+/// no gateway, and is opened anew once it does ([`AgentNodes::gateway_ready`]).
+/// One still not up by then
 /// is led to no more ([`AgentNodes::plan`]).
 const GATEWAY_WITHIN: Duration = Duration::from_secs(10);
 
@@ -634,6 +635,9 @@ pub struct AgentNodes {
     /// Told when the hub's gateway is moved to another port
     /// ([`AgentNodes::gateway_moved`]).
     moved: tokio::sync::Notify,
+    /// Told when the hub's gateway says it listens on loopback
+    /// ([`AgentNodes::gateway_ready`]).
+    ready: tokio::sync::Notify,
     /// Told when a round is wanted before the next is due.
     wanted: tokio::sync::Notify,
 }
@@ -658,6 +662,7 @@ impl AgentNodes {
             suspect: Mutex::new(HashSet::new()),
             dialled: Mutex::new(HashMap::new()),
             moved: tokio::sync::Notify::new(),
+            ready: tokio::sync::Notify::new(),
             wanted: tokio::sync::Notify::new(),
         })
     }
@@ -860,6 +865,11 @@ impl AgentNodes {
         if leads_to.is_some() && self.kept_gateway_at().is_some_and(|now| leads_to != now) {
             self.gateway_moved();
         }
+        // So too where it was opened without the gateway, and the gateway
+        // came up meanwhile.
+        if gateway.is_none() && self.places.upgrade().is_some_and(|places| Self::gateway_of(&places).is_some()) {
+            self.gateway_ready();
+        }
         Ok(())
     }
 
@@ -926,6 +936,23 @@ impl AgentNodes {
         self.moved.notify_one();
     }
 
+    /// The hub's gateway says it listens on loopback: a kept tunnel opened
+    /// while it did not is opened anew with its forward at once, not a round
+    /// later ([`AgentNodes::looked_after`]). Only tells: called with the
+    /// gateway's keeper telling its observers, so it takes no lock and waits
+    /// for nothing.
+    pub fn gateway_ready(&self) {
+        self.ready.notify_one();
+    }
+
+    /// Whether a kept tunnel is open that leads to no gateway. Looked at
+    /// between rounds: one a round is opening is there to be seen.
+    async fn leads_nowhere(&self) -> bool {
+        let _round = self.round.lock().await;
+        let kept = self.kept();
+        self.open.lock().await.iter().any(|(id, tunnel)| tunnel.gateway.is_none() && kept.contains_key(id))
+    }
+
     /// Ends every tunnel that leads to a gateway elsewhere than at `now`,
     /// where the hub's is or is to be. Another program has the port each
     /// still leads to, and would be sent its server's model requests.
@@ -949,7 +976,9 @@ impl AgentNodes {
     /// Looks after the Agent-Managed nodes until it is dropped: a round
     /// ([`AgentNodes::tick`]) every [`UPKEEP_EVERY`], and one at once where
     /// the hub's gateway moved and a tunnel led to where it was. Those
-    /// tunnels are ended first, whatever a round is waiting for.
+    /// tunnels are ended first, whatever a round is waiting for. One at once
+    /// too where the gateway came up and a tunnel leads to none; never for
+    /// its coming up alone, since rounds are counted ([`AWAY_ROUNDS`]).
     pub async fn looked_after(self: Arc<Self>) {
         let rounds = async {
             let mut ticker = tokio::time::interval(UPKEEP_EVERY);
@@ -972,7 +1001,15 @@ impl AgentNodes {
                 }
             }
         };
-        tokio::join!(rounds, moves);
+        let comes_up = async {
+            loop {
+                self.ready.notified().await;
+                if self.leads_nowhere().await {
+                    self.wanted.notify_one();
+                }
+            }
+        };
+        tokio::join!(rounds, moves, comes_up);
     }
 
     /// Ends the tunnel of `enrollment`, if one is open, and forgets it, its
@@ -2026,6 +2063,114 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A joined server's tunnel opened while the hub's gateway was not up is
+    /// opened anew with a forward to it as soon as the gateway says it
+    /// listens, with no round due; so is one opened without it just as it
+    /// came up. A gateway that says so again, every tunnel leading to it,
+    /// starts no round: a node away would be started again the sooner.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_tunnel_opened_without_the_gateway_is_opened_anew_as_soon_as_the_gateway_is_ready() {
+        use pill_gateway::link::{GatewayLink, LinkSettings};
+        use pill_proto::{Envelope, Output};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pill-agent-ready-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["ssh", "pill-gateway"] {
+            std::fs::write(dir.join(name), "#!/bin/sh\nexec sleep 60\n").unwrap();
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let _named = SSH_NAMED.lock().await;
+        std::env::set_var("PILL_HUB_SSH", dir.join("ssh"));
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let mut config = crate::Config::at(dir.join("hub"));
+        config.gateway = Some(dir.join("pill-gateway"));
+        config.models_listen = "127.0.0.1:0".into();
+        std::fs::create_dir_all(&config.data).unwrap();
+        let socket = config.data.join(crate::gateway::LINK_SOCKET);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let began = std::time::Instant::now();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let (nodes, record) = (&hub.places.agent_nodes, &hub.record);
+        let gateway = hub.gateway.as_ref().unwrap().address();
+        let leads_to = gateway.to_string();
+
+        // A server attached over SSH whose node joined, in the record alone.
+        let member = Actor::Member { member: owner };
+        let run = |name: &'static str, args: Value| {
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            let sent = record.apply(Envelope::new(name, member.clone(), command));
+            async move { sent.await.unwrap().output }
+        };
+        let row = |output: Output| match output {
+            Output::Created { row } => row.id.to_string(),
+            other => panic!("{other:?}"),
+        };
+        let project = row(run("project.create", json!({ "name": "Shop" })).await);
+        let thread = row(run("thread.create", json!({ "title": "Ops", "project": project })).await);
+        run("integration.connect", json!({ "integration_id": "hetzner-cloud", "tier": "open_source_cli" })).await;
+        run("integration.profile_add", json!({ "integration_id": "hetzner-cloud", "name": "Work", "account_label": "ops", "capability_tier": "admin" })).await;
+        let digest = crate::keys::digest("a join token of its own");
+        let attach = json!({
+            "integration_id": "hetzner-cloud", "profile": "work", "label": "Build box", "ssh": { "host": "203.0.113.8" },
+            "thread": thread, "integration_name": "Hetzner Cloud", "digest": digest,
+        });
+        let Output::Enrollment { enrollment, .. } = run("agent_node.attach", attach).await else { panic!("no enrollment") };
+        let joined = pill_proto::command::NodeJoined { digest, id: None, name: "ubuntu-4gb".into(), os: "Ubuntu 24.04".into(), public_key: crate::keys::digest("the server's own key, long enough") };
+        let node: NodeId = row(record.hub("joined", Command::HubNodeJoined(joined)).await.unwrap().output).parse().unwrap();
+
+        // Its tunnel, as an attach opens it while no gateway is up.
+        let server = TunnelSpec { enrollment, project: project.parse().unwrap(), gateway_port: None, ..spec() };
+        nodes.open_tunnel(&server, "127.0.0.1:7801", None).await.unwrap();
+        nodes.change_kept(|all| {
+            all.insert(server.enrollment.clone(), server.clone());
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(nodes.tunnel_leads_to(&server.enrollment, None).await && nodes.tunnel_open(&server.enrollment).await, "no gateway is up");
+        let led = |what: &'static str| {
+            let (id, to) = (&server.enrollment, &leads_to);
+            async move {
+                let by = std::time::Instant::now() + Duration::from_secs(8);
+                while !(nodes.tunnel_leads_to(id, Some(to)).await && nodes.tunnel_open(id).await) {
+                    assert!(std::time::Instant::now() < by, "{what}");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        };
+
+        // The gateway says on its link that it listens.
+        let settings = LinkSettings { path: socket, ask_ms: 2_000, ping_ms: 200, silent_ms: 1_000, start_ms: 5_000, ..LinkSettings::default() };
+        let link = tokio::task::spawn_blocking(move || GatewayLink::connect(settings)).await.unwrap().expect("the link is made");
+        link.set_listeners(vec![gateway], Vec::new());
+        led("the tunnel was not opened anew once the gateway was ready").await;
+        let kept = nodes.kept().remove(&server.enrollment).expect("its tunnel is kept");
+        assert!(kept.gateway_port.is_some() && kept.node.as_ref() == Some(&node), "{kept:?}");
+
+        // Said again, with nothing to open anew: no round, which would
+        // count the node, whose line is not up, as away.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        drop(nodes.round.lock().await);
+        let away = || AgentNodes::lock(&nodes.away).clone();
+        let before = away();
+        for _ in 0..3 {
+            nodes.gateway_ready();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert_eq!(away(), before, "a round with nothing to open anew");
+
+        // Opened without it, as by whoever looked just before it came up.
+        nodes.open_tunnel(&kept, "127.0.0.1:7801", None).await.unwrap();
+        led("a tunnel opened without the gateway as it came up was left so").await;
+        assert!(began.elapsed() < UPKEEP_EVERY, "a round was due by then: this showed nothing");
+
+        nodes.close(&server.enrollment).await;
+        tokio::task::spawn_blocking(move || link.stop()).await.unwrap();
+        hub.stop().await;
+        std::env::remove_var("PILL_HUB_SSH");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A node let go before a round noted it on its tunnel (the tunnel's
     /// spec has no node yet) is found by the token it joined with
     /// ([`AgentNodes::enrollment_of`]): its tunnel is forgotten and its
@@ -2278,6 +2423,15 @@ mod tests {
                 }
             };
             started(1).await;
+            let warning = || {
+                let access = hub.sandbox_links.model_access();
+                assert_eq!(access["ready"], false, "{access}");
+                let warning = access["warning"].as_str().unwrap().to_owned();
+                assert!(warning.starts_with(crate::sandbox_links::NO_MODEL_ACCESS), "{warning}");
+                warning
+            };
+            let on_demand = "restored automatically when a cloud sandbox or Agent-Managed server starts";
+            assert!(!warning().contains(on_demand), "one only starting: {}", warning());
 
             // None could be had; looked at again, with nothing to need one.
             kept.moved_for_tests(kept.address(), None);
@@ -2287,6 +2441,7 @@ mod tests {
             hub.sandbox_links.gateway_may_be_needed();
             tokio::time::sleep(Duration::from_millis(1_000)).await;
             assert_eq!((kept.view().starts, kept.tunnel_address()), (1, None), "started again for nobody");
+            assert!(warning().contains("no loopback address") && warning().contains(on_demand), "{}", warning());
 
             if by_server {
                 nodes.attach_ssh_noted(&under_way);
@@ -2311,6 +2466,7 @@ mod tests {
                 hub.sandbox_links.put_binding_for_tests(&made).unwrap();
                 assert!(hub.sandbox_links.need_gateway());
             }
+            assert!(!warning().contains(on_demand), "needed already: {}", warning());
             started(2).await;
             assert!(kept.tunnel_address().is_some_and(|at| at.ip().is_loopback()), "started again with no loopback port");
             hub.stop().await;

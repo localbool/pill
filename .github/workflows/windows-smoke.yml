@@ -19,9 +19,8 @@ name: windows-smoke
 # with a junction, symbolic links and read-only files in it, none of what the
 # links lead to touched.
 #
-# And, in one more, that an address the gateway listens on is its alone, which
-# only Windows' own sockets can say (SO_EXCLUSIVEADDRUSE): pill-gateway's
-# tests alone, as pill-hub's would build the whole hub for a single one.
+# The gateway's listener has a workflow of its own, windows-gateway-smoke.yml:
+# paths are a whole workflow's, and neither's changes need the other's jobs.
 #
 # GitHub's hosted runner alone, so only while the repository is public (Boat
 # has no Windows): private, the job is skipped. It holds no secret and only
@@ -41,8 +40,6 @@ on:
       - "pill/desktop/src/update.rs"
       - "pill/desktop/src/win_swap.rs"
       - "pill/crates/platform/src/process/windows.rs"
-      - "pill/crates/gateway/src/server.rs"
-      - "pill/crates/gateway/Cargo.toml"
       - "pill/desktop/windows/installer-hooks.nsh"
       - "pill/scripts/tests/build-windows-desktop.sh"
       - "pill/desktop/Cargo.toml"
@@ -60,8 +57,6 @@ on:
       - "pill/desktop/src/update.rs"
       - "pill/desktop/src/win_swap.rs"
       - "pill/crates/platform/src/process/windows.rs"
-      - "pill/crates/gateway/src/server.rs"
-      - "pill/crates/gateway/Cargo.toml"
       - "pill/desktop/windows/installer-hooks.nsh"
       - "pill/scripts/tests/build-windows-desktop.sh"
       - "pill/desktop/Cargo.toml"
@@ -162,30 +157,3 @@ jobs:
         env:
           PILL_REQUIRE_NSIS_LINKS: "1"
         run: bash pill/scripts/tests/build-windows-desktop.sh --hooks-only
-
-  gateway:
-    name: Gateway's listener (real Windows)
-    if: ${{ !github.event.repository.private }}
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      # As above: what is compiled is what is committed.
-      - name: Keep line endings as committed
-        run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The runner's own rustup, as above.
-      - name: Toolchain
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: pill -> target
-          key: windows-smoke-gateway
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: An address of its own (server)
-        run: |
-          set -euo pipefail
-          t=on_windows_an_address_the_gateway_listens_on_is_its_alone
-          cargo test --locked --manifest-path pill/Cargo.toml -p pill-gateway --lib "$t" | tee "$RUNNER_TEMP/gateway.txt"
-          grep -Eq "^test server::tests::$t \.\.\. ok"$'\r?$' "$RUNNER_TEMP/gateway.txt" || { echo "::error::$t did not run and pass"; exit 1; }

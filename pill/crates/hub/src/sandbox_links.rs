@@ -1407,6 +1407,10 @@ pub(crate) fn last_status_said(glitch: Option<&str>) -> String {
 
 /// What the hub says where cloud sandboxes' threads have no model access.
 pub const NO_MODEL_ACCESS: &str = "threads in cloud sandboxes have no model access";
+/// Said after why there is none, where that is only because nothing needs it
+/// ([`crate::gateway::Kept::loopback_deferred_until_needed`]): no reason not
+/// to start what does.
+const RESTORED_ON_DEMAND: &str = "Nothing needs it now: loopback access is restored automatically when a cloud sandbox or Agent-Managed server starts";
 
 /// The shell run in a fresh or woken sandbox, with the secret on its stdin:
 /// the secret is put where only its user reads it, and the sandbox server is
@@ -1969,12 +1973,17 @@ impl SandboxLinks {
     }
 
     /// Whether cloud sandboxes' threads can reach the hub's gateway: what
-    /// the hub's status and `places.targets` say.
+    /// the hub's status and `places.targets` say. Where they cannot only
+    /// until one of them needs it, the warning says that too.
     pub fn model_access(&self) -> serde_json::Value {
-        match &*self.tunnel.read().unwrap_or_else(std::sync::PoisonError::into_inner) {
-            Ok(base) => serde_json::json!({ "ready": true, "gateway": base }),
-            Err(why) => serde_json::json!({ "ready": false, "warning": format!("{NO_MODEL_ACCESS}: {why}") }),
-        }
+        // Let go of before the keeper is asked.
+        let why = match self.gateway_base() {
+            Ok(base) => return serde_json::json!({ "ready": true, "gateway": base }),
+            Err(why) => why,
+        };
+        let deferred = self.kept_gateway.get().and_then(std::sync::Weak::upgrade).is_some_and(|kept| kept.loopback_deferred_until_needed());
+        let warning = if deferred { format!("{NO_MODEL_ACCESS}: {why}. {RESTORED_ON_DEMAND}") } else { format!("{NO_MODEL_ACCESS}: {why}") };
+        serde_json::json!({ "ready": false, "warning": warning })
     }
 
     /// The hub's gateway on this machine's loopback (`http://<loopback>:<port>`),

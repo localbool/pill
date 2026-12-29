@@ -1,0 +1,84 @@
+name: windows-gateway-smoke
+
+# That an address the gateway listens on is its alone, on a real Windows: only
+# Windows' own sockets can say so (SO_EXCLUSIVEADDRUSE), and windows-msvc.yml
+# only compiles the test. pill-gateway's tests alone, as pill-hub's would build
+# the whole hub for a single one. The step checks that the test ran and
+# passed, so one renamed or left out is a red run too.
+#
+# Apart from windows-smoke.yml (the desktop shell's and the installer's), so
+# neither's changes run the other's jobs.
+#
+# GitHub's hosted runner alone, so only while the repository is public (Boat
+# has no Windows): private, the job is skipped. It holds no secret and only
+# reads, so a fork's pull request and a bot's run it too.
+#
+# Never make it a required check: a pull request its paths leave out gets no
+# run, and would wait for one forever.
+
+on:
+  pull_request:
+    paths:
+      - "pill/crates/gateway/src/server.rs"
+      - "pill/crates/gateway/Cargo.toml"
+      - ".github/workflows/windows-gateway-smoke.yml"
+  push:
+    branches: [main]
+    # As above.
+    paths:
+      - "pill/crates/gateway/src/server.rs"
+      - "pill/crates/gateway/Cargo.toml"
+      - ".github/workflows/windows-gateway-smoke.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# As windows-msvc.yml: the latest run wins, on a pull request and on main alike.
+concurrency:
+  group: windows-gateway-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTUP_TOOLCHAIN: "1.101.0"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: "4"
+  # Nothing here is debugged: no debug info, for the disk.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+defaults:
+  run:
+    # Git for Windows' bash.
+    shell: bash
+
+jobs:
+  gateway:
+    name: Gateway's listener (real Windows)
+    if: ${{ !github.event.repository.private }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      # The runner's Git checks files out with CRLF: what is compiled is what
+      # is committed.
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The runner's own rustup, not setup-rust.sh: that hands bash's paths
+      # (/c/Users/…) on as CARGO_HOME, which the cache step cannot read.
+      - name: Toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: pill -> target
+          key: windows-smoke-gateway
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: An address of its own (server)
+        run: |
+          set -euo pipefail
+          t=on_windows_an_address_the_gateway_listens_on_is_its_alone
+          cargo test --locked --manifest-path pill/Cargo.toml -p pill-gateway --lib "$t" | tee "$RUNNER_TEMP/gateway.txt"
+          grep -Eq "^test server::tests::$t \.\.\. ok"$'\r?$' "$RUNNER_TEMP/gateway.txt" || { echo "::error::$t did not run and pass"; exit 1; }

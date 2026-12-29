@@ -1169,10 +1169,16 @@ impl Hub {
         // link.
         if let Some(kept) = &gateway {
             sandbox_links.set_kept_gateway(kept);
-            let links = Arc::downgrade(&sandbox_links);
+            let (links, agent_nodes) = (Arc::downgrade(&sandbox_links), places.agent_nodes.clone());
             kept.on_tunnel_status(move |status| {
                 if let Some(links) = links.upgrade() {
+                    let ready = status.is_ok();
                     links.set_tunnel(status);
+                    // Once the links say where it is: an Agent-Managed
+                    // server's tunnel opened without it is opened anew.
+                    if ready {
+                        agent_nodes.gateway_ready();
+                    }
                 }
             });
             // Moved to another port on loopback, or to none (another

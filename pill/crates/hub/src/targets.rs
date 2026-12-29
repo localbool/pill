@@ -807,7 +807,8 @@ fn sandbox_node(answer: &mut Value, versions: Value) {
 /// [`crate::sandbox_links::SandboxLinks::model_access`] says), beside the
 /// targets; where they cannot, each sandbox target that takes threads says
 /// so too (`model_access_warning`), available or not: a thread sent there
-/// would run with no model.
+/// would run with no model, or, where the warning says access is restored
+/// on demand, brings it back by starting.
 fn model_access(answer: &mut Value, targets: &pill_proto::targets::PlaceTargets, providers: &[SandboxProvider], access: Value) {
     if let Some(warning) = access["warning"].as_str().filter(|_| access["ready"] == false).map(str::to_owned) {
         let threads_there: std::collections::HashSet<String> = targets
