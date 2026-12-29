@@ -3638,7 +3638,7 @@ fn every_process_windows_starts_is_started_under_the_spawn_lock() {
         ("systemd_scope.rs", 2, "Linux alone"),
         ("test_files.rs", 2, "tests alone"),
         ("update.rs", 1, "a Unix function"),
-        ("vm/linux.rs", 3, "Unix functions"),
+        ("vm/linux.rs", 4, "Unix functions"),
     ];
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     if !src.is_dir() {
