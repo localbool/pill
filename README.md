@@ -90,12 +90,15 @@ curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash -s -- -
 `--desktop`, `--hub-only`, `--node`, `--cli-only` and upgrades: [Install a release](#install-a-release). Building it
 yourself: [Build from source](#build-from-source).
 
-### Android
+### iPhone, iPad and Android
+
+**[Get Pill on the App Store](https://pill.dev/dl/ios)** for iPhone and iPad.
 
 **[Get Pill for Android](https://fdroid.pill.dev/)** from Pill's own F-Droid repository, or download
-the APK from the same page. It is a companion app: it pairs with your hub on a Mac or Linux machine.
-The F-Droid build has no push notifications. The Apple App Store and Google Play versions are in
-review.
+the APK from the same page. The F-Droid build has no push notifications. The Google Play version is
+in review.
+
+Both are companion apps: they pair with your hub on a Mac or Linux machine.
 
 ---
 
@@ -546,7 +549,8 @@ the same `--data` if you set one: a bare `--hub` keeps the `User=` it was set up
 Each release also carries the desktop app: a `.dmg` for macOS (or
 `brew install --cask pill-tech/tap/pill`), and a `.deb`, `.rpm` and `.AppImage` for Linux. The
 iPhone, iPad and Android app in [`pill/mobile`](pill/mobile) only connects to a hub. It runs no
-node or agents of its own. The Android build is on
+node or agents of its own. The iPhone and iPad build is on the
+[App Store](https://pill.dev/dl/ios), and the Android build is on
 [Pill's F-Droid repository](https://fdroid.pill.dev/).
 
 ### Build from source
