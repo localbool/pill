@@ -894,6 +894,7 @@ test("a session from the Inbox: the bar, 1 to 9 pick, N focuses, Enter answers p
     step("Enter: the ask's own filled button, past the guard: answered, the next opens by itself");
     await settled(app, d);
     await blur(app);
+    const pressed = await app.run(`performance.now()`);
     await press(app, "Enter");
     await app.until(`${SHOWN} === ${J(c)}`, 15_000);
     for (let i = 0; i < 40 && askState(app, d) === "open"; i++) await sleep(250);
@@ -901,8 +902,19 @@ test("a session from the Inbox: the bar, 1 to 9 pick, N focuses, Enter answers p
     assert.equal(await app.run(POS), "2 / 4", "monotonic: one done, the second of four");
 
     step("Enter at once on the ask that came by itself: the 400ms guard holds it");
+    assert.equal(await app.run(`(__pillFocus.placed.get(${J(`ask:${c}`)}) ?? 0) >= ${pressed}`), true, "the advance itself had the incoming ask wait");
+    // A key of a session, once its hints say so. How long after the advance a slow machine presses is its own affair, so
+    // the time is set here: the guard's clock reads the very press as begun 399ms after the ask came.
+    await app.until(`!!${view(c)}?.querySelector(':scope > .rq-kh')?.textContent.includes('Enter')`, 10_000);
+    await app.run(`(() => {
+      window.__held = null;
+      addEventListener('keydown', (e) => { if (e.key === 'Enter') __pillFocus.placed.set(${J(`ask:${c}`)}, e.timeStamp - 399); }, { capture: true, once: true });
+      addEventListener('keydown', (e) => { window.__held = [e.key, e.isTrusted, e.defaultPrevented]; }, { once: true });
+      return true;
+    })()`);
     await press(app, "Enter");
     await sleep(700);
+    assert.deepEqual(await app.run(`window.__held`), ["Enter", true, true], "the press reached the queue, which took it");
     assert.equal(askState(app, c), "open", "a press right after the advance never answers the incoming ask");
     assert.equal(await app.run(SHOWN), c);
 
