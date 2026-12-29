@@ -26,7 +26,10 @@ use zeron_proto::{
 };
 use zeron_rpc::RpcError;
 
-use crate::fs_watch::{Rewatch, WATCHES_END, watch_ended};
+use crate::fs_watch::{
+    DirId, ROOT_CHECK_EVERY, Rewatch, WATCHES_END, dir_to_watch, probe_dir_id, root_changed,
+    watch_ended,
+};
 use crate::workspace_search::{IndexState, NameKinds, normalize_name_query};
 use crate::{Repos, WorkspaceHost, WorkspaceSearch};
 
@@ -85,6 +88,9 @@ struct CheckoutWatch {
     changes_tx: broadcast::Sender<WorkspaceFileChanges>,
     cancel: CancellationToken,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    /// The folder the root named when it was last watched, where a watch can
+    /// end ([`WATCHES_END`]).
+    watched_id: Mutex<Option<DirId>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -702,23 +708,30 @@ impl CheckoutWatch {
         over_budget: bool,
         cancel: CancellationToken,
     ) -> Arc<Self> {
-        Self::start_with(checkout_id, root, over_budget, cancel, WATCHES_END)
+        let root_checks = WATCHES_END.then_some(ROOT_CHECK_EVERY);
+        Self::start_with(checkout_id, root, over_budget, cancel, root_checks)
     }
 
-    /// As [`CheckoutWatch::start`]. With `watches_end` ([`WATCHES_END`]), a
-    /// watch the system ended is put back.
+    /// As [`CheckoutWatch::start`]. With `root_checks` (where [`WATCHES_END`]),
+    /// a watch the system ended is put back, and the root is looked at this
+    /// often for whether it still names the folder watched.
     fn start_with(
         checkout_id: String,
         root: PathBuf,
         over_budget: bool,
         cancel: CancellationToken,
-        watches_end: bool,
+        root_checks: Option<Duration>,
     ) -> Arc<Self> {
+        let watches_end = root_checks.is_some();
         let (changes_tx, _) = broadcast::channel(WATCH_BROADCAST_BUFFER);
         let (event_tx, event_rx) = mpsc::channel(WATCH_EVENT_BUFFER);
         let overflow = Arc::new(AtomicBool::new(false));
         let overflow_notify = Arc::new(Notify::new());
         let ended = Arc::new(AtomicBool::new(false));
+        // Before it is watched ([`probe_dir_id`]).
+        let watched_id = (watches_end && !over_budget)
+            .then(|| probe_dir_id(&root))
+            .flatten();
         let watcher = if over_budget {
             None
         } else {
@@ -768,6 +781,7 @@ impl CheckoutWatch {
             changes_tx,
             cancel,
             watcher: Mutex::new(watcher),
+            watched_id: Mutex::new(watched_id),
             task: Mutex::new(None),
         });
         let task = tokio::spawn(watch_task(
@@ -777,6 +791,7 @@ impl CheckoutWatch {
             overflow_notify,
             ended,
             repair_only,
+            root_checks,
         ));
         *lock(&watch.task) = Some(task);
         watch
@@ -791,13 +806,17 @@ impl CheckoutWatch {
         };
         // An error: the watcher let go of it already.
         let _ = watcher.unwatch(&self.root);
-        let again = watcher.watch(&self.root, notify::RecursiveMode::Recursive);
-        if let Err(error) = &again {
-            tracing::debug!(
+        let again = dir_to_watch(&self.root).and_then(|id| {
+            watcher.watch(&self.root, notify::RecursiveMode::Recursive)?;
+            Ok(id)
+        });
+        match &again {
+            Ok(id) => *lock(&self.watched_id) = *id,
+            Err(error) => tracing::debug!(
                 checkout_id = %self.checkout_id,
                 %error,
                 "workspace file watch could not be put back yet"
-            );
+            ),
         }
         let mut slot = lock(&self.watcher);
         if self.cancel.is_cancelled() {
@@ -805,6 +824,28 @@ impl CheckoutWatch {
         }
         *slot = Some(watcher);
         again.is_ok()
+    }
+
+    /// Whether the root names another folder than the one watched, or none.
+    /// Blocking.
+    fn root_changed(&self) -> bool {
+        let watched = *lock(&self.watched_id);
+        root_changed(&self.root, watched)
+    }
+
+    /// Let go of the root's watch, the folder watched having been moved, until
+    /// [`CheckoutWatch::rewatch`]. Blocking; the slot is empty meanwhile, as
+    /// there.
+    fn unwatch_root(&self) {
+        use notify::Watcher as _;
+        let Some(mut watcher) = lock(&self.watcher).take() else {
+            return;
+        };
+        let _ = watcher.unwatch(&self.root);
+        let mut slot = lock(&self.watcher);
+        if !self.cancel.is_cancelled() {
+            *slot = Some(watcher);
+        }
     }
 
     fn subscribe(self: &Arc<Self>, owner: Weak<WorkspaceFilesInner>) -> WorkspaceFileSubscription {
@@ -915,6 +956,7 @@ async fn watch_task(
     overflow_notify: Arc<Notify>,
     ended: Arc<AtomicBool>,
     repair_only: bool,
+    root_checks: Option<Duration>,
 ) {
     let Some(initial) = watch.upgrade() else {
         return;
@@ -926,20 +968,28 @@ async fn watch_task(
     repair.tick().await;
     let now = || tokio::time::Instant::now().into_std();
     let mut rewatch = Rewatch::default();
+    let root_checks = root_checks.filter(|_| !repair_only);
+    let next_check = || root_checks.map(|every| tokio::time::Instant::now() + every);
+    let mut root_check = next_check();
     loop {
         enum Wake {
             Event(TimedWatchEvent),
             Overflow,
             Repair,
             Rewatch,
+            RootCheck,
         }
         let rewatch_due = rewatch.due();
+        // While the watch is not back there is none to look after.
+        let check_due = root_check.filter(|_| rewatch_due.is_none());
         let wake = tokio::select! {
             _ = cancel.cancelled() => return,
             _ = overflow_notify.notified() => Wake::Overflow,
             _ = repair.tick() => Wake::Repair,
             _ = tokio::time::sleep_until(rewatch_due.unwrap_or_else(now).into()),
                 if rewatch_due.is_some() => Wake::Rewatch,
+            _ = tokio::time::sleep_until(check_due.unwrap_or_else(tokio::time::Instant::now)),
+                if check_due.is_some() => Wake::RootCheck,
             event = event_rx.recv(), if !repair_only => match event {
                 Some(event) => Wake::Event(event),
                 None => return,
@@ -968,15 +1018,48 @@ async fn watch_task(
             }
             Wake::Rewatch => {
                 let target = watch.clone();
-                let back = tokio::task::spawn_blocking(move || target.rewatch())
-                    .await
-                    .unwrap_or(false);
+                // Not waited for once cancelled: a share that doesn't answer
+                // holds it up, and it lets go of the watcher by itself.
+                let back = tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    back = tokio::task::spawn_blocking(move || target.rewatch()) => {
+                        back.unwrap_or(false)
+                    }
+                };
+                root_check = next_check();
                 if back {
                     rewatch.back(now());
                     // What changed while it was gone was not seen.
                     watch.publish(true, Vec::new());
                 } else {
                     rewatch.failed(now());
+                }
+            }
+            Wake::RootCheck => {
+                let target = watch.clone();
+                let changed = tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    changed = tokio::task::spawn_blocking(move || target.root_changed()) => {
+                        changed.unwrap_or(false)
+                    }
+                };
+                root_check = next_check();
+                if changed {
+                    tracing::debug!(
+                        checkout_id = %watch.checkout_id,
+                        "workspace folder was moved or replaced; watching again"
+                    );
+                    watch.publish(true, Vec::new());
+                    rewatch.ended(now());
+                    // Tried again at once, the try lets go of the moved folder;
+                    // else it is let go now, not to be heard until then.
+                    if rewatch.due().is_some_and(|due| due > now()) {
+                        let target = watch.clone();
+                        tokio::select! {
+                            _ = cancel.cancelled() => return,
+                            _ = tokio::task::spawn_blocking(move || target.unwatch_root()) => {}
+                        }
+                    }
                 }
             }
             Wake::Event(first) => {
@@ -3770,6 +3853,220 @@ mod tests {
         .expect("the file is reported");
     }
 
+    /// A watch that can end, its root looked at so rarely that only what the
+    /// watch is told ends it.
+    const RARELY: Option<Duration> = Some(Duration::from_secs(3600));
+    /// One whose root is looked at all the time.
+    const OFTEN: Option<Duration> = Some(Duration::from_millis(50));
+
+    /// A checkout's folder `app` in a folder of its own, watched.
+    async fn watched(
+        root_checks: Option<Duration>,
+    ) -> (
+        tempfile::TempDir,
+        PathBuf,
+        Arc<CheckoutWatch>,
+        WorkspaceFileSubscription,
+    ) {
+        let parent = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(parent.path()).unwrap().join("app");
+        std::fs::create_dir(&root).unwrap();
+        let cancel = CancellationToken::new();
+        let watch =
+            CheckoutWatch::start_with("checkout".into(), root.clone(), false, cancel, root_checks);
+        let mut subscription = watch.subscribe(Weak::<WorkspaceFilesInner>::new());
+        subscription.recv().await.unwrap();
+        (parent, root, watch, subscription)
+    }
+
+    /// What the watcher itself holds watched, once it is in its slot.
+    async fn watched_paths(watch: &CheckoutWatch) -> usize {
+        use notify::Watcher as _;
+        loop {
+            if let Some(watcher) = lock(&watch.watcher).as_ref() {
+                return watcher.watched_paths().unwrap().len();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Waits until the watcher holds nothing watched.
+    async fn let_go(watch: &CheckoutWatch) {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while watched_paths(watch).await > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the moved folder is let go");
+    }
+
+    /// No file is reported for a while.
+    async fn hears_no_file(subscription: &mut WorkspaceFileSubscription) {
+        let quiet = tokio::time::Instant::now() + Duration::from_millis(600);
+        while let Ok(batch) = tokio::time::timeout_at(quiet, subscription.recv()).await {
+            let batch = batch.expect("watch open");
+            assert!(batch.changes.is_empty(), "{:?}", batch.changes);
+        }
+    }
+
+    /// Everything reported so far, and until nothing is for a moment.
+    async fn quiet(subscription: &mut WorkspaceFileSubscription) {
+        while tokio::time::timeout(Duration::from_millis(400), subscription.recv())
+            .await
+            .is_ok()
+        {}
+    }
+
+    /// Neither Windows nor inotify says that a watched folder was moved: the
+    /// look at the root does, whether another is there by then or not.
+    #[tokio::test]
+    async fn watch_leaves_a_moved_root_for_the_one_in_its_place() {
+        for looked_between in [false, true] {
+            let (parent, root, watch, mut subscription) = watched(OFTEN).await;
+            let moved = parent.path().join("moved");
+            std::fs::rename(&root, &moved).unwrap();
+            if looked_between {
+                resync(&mut subscription).await;
+                let_go(&watch).await;
+                quiet(&mut subscription).await;
+                // Nothing in the moved folder is reported as the root's.
+                std::fs::write(moved.join("stale.txt"), b"x").unwrap();
+                hears_no_file(&mut subscription).await;
+            }
+            std::fs::create_dir(&root).unwrap();
+            if !looked_between {
+                // That it was moved; the next, that it is watched again.
+                resync(&mut subscription).await;
+            }
+            resync(&mut subscription).await;
+            hears(&mut subscription, &root, "after.txt").await;
+            quiet(&mut subscription).await;
+            std::fs::write(moved.join("stale.txt"), b"xx").unwrap();
+            hears_no_file(&mut subscription).await;
+            assert_eq!(watched_paths(&watch).await, 1);
+        }
+    }
+
+    /// Restored from where it was moved to, it is watched again.
+    #[tokio::test]
+    async fn watch_comes_back_with_a_root_moved_away_and_back() {
+        let (parent, root, watch, mut subscription) = watched(OFTEN).await;
+        let moved = parent.path().join("moved");
+        std::fs::rename(&root, &moved).unwrap();
+        let_go(&watch).await;
+        quiet(&mut subscription).await;
+        std::fs::rename(&moved, &root).unwrap();
+        resync(&mut subscription).await;
+        hears(&mut subscription, &root, "after.txt").await;
+    }
+
+    /// A file in the root's place could be watched, but holds no files.
+    #[tokio::test]
+    async fn watch_waits_for_a_folder_where_a_file_replaced_the_root() {
+        let (parent, root, watch, mut subscription) = watched(OFTEN).await;
+        std::fs::rename(&root, parent.path().join("moved")).unwrap();
+        std::fs::write(&root, b"a file").unwrap();
+        resync(&mut subscription).await;
+        let_go(&watch).await;
+        assert!(!watch.rewatch());
+        assert_eq!(watched_paths(&watch).await, 0);
+        std::fs::remove_file(&root).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        resync(&mut subscription).await;
+        hears(&mut subscription, &root, "after.txt").await;
+    }
+
+    /// Moved again right after it was put back, the wait before the next try is
+    /// not spent listening to the moved folder.
+    #[tokio::test]
+    async fn watch_lets_go_of_a_moved_root_before_it_waits() {
+        let (parent, root, watch, mut subscription) = watched(OFTEN).await;
+        for (nth, name) in ["one", "two", "three"].into_iter().enumerate() {
+            quiet(&mut subscription).await;
+            let moved = parent.path().join(name);
+            std::fs::rename(&root, &moved).unwrap();
+            std::fs::create_dir(&root).unwrap();
+            resync(&mut subscription).await;
+            if nth > 0 {
+                // The next try is a second away or more.
+                let_go(&watch).await;
+            }
+            resync(&mut subscription).await;
+            assert_eq!(watched_paths(&watch).await, 1);
+        }
+        hears(&mut subscription, &root, "after.txt").await;
+    }
+
+    /// Without recovery (everywhere but Windows) the root is not looked at.
+    #[tokio::test]
+    async fn watch_of_a_moved_root_is_left_alone_where_the_system_ends_none() {
+        let (parent, root, watch, mut subscription) = watched(None).await;
+        assert_eq!(*lock(&watch.watched_id), None);
+        std::fs::rename(&root, parent.path().join("moved")).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        let told = tokio::time::timeout(Duration::from_millis(1_000), resync(&mut subscription));
+        assert!(told.await.is_err(), "no resync, and so no watch put back");
+    }
+
+    /// Shutting down waits neither for a try to watch again nor for a look at
+    /// the root that is stuck, as on a share that no longer answers.
+    #[tokio::test]
+    async fn watch_task_ends_when_cancelled_while_the_folder_does_not_answer() {
+        for trying in [true, false] {
+            let root_checks = if trying { RARELY } else { OFTEN };
+            let (_parent, root, watch, _subscription) = watched(root_checks).await;
+            // Both need to know which folder is watched: they get as far as
+            // that, and no further until it is let go.
+            let (held_tx, held) = std::sync::mpsc::channel::<()>();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let holder = {
+                let watch = watch.clone();
+                std::thread::spawn(move || {
+                    let _id = lock(&watch.watched_id);
+                    held_tx.send(()).unwrap();
+                    let _ = released.recv();
+                })
+            };
+            held.recv().unwrap();
+            if trying {
+                std::fs::remove_dir(&root).unwrap();
+                std::fs::create_dir(&root).unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(30), async {
+                // The try has the watcher out of its slot. Of a look there is
+                // only its hold on the watch: beside this test's, its
+                // subscription's, the thread's above and the task's.
+                while if trying {
+                    lock(&watch.watcher).is_some()
+                } else {
+                    Arc::strong_count(&watch) < 5
+                } {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("the task waits for the folder");
+            // As `WorkspaceFiles::shutdown` does.
+            watch.cancel.cancel();
+            lock(&watch.watcher).take();
+            let task = lock(&watch.task).take().unwrap();
+            let ended = tokio::time::timeout(Duration::from_secs(5), task).await;
+            release.send(()).unwrap();
+            holder.join().unwrap();
+            ended.expect("the task ends at once").unwrap();
+            // Unstuck, the try puts no watcher back.
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while Arc::strong_count(&watch) > 2 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("nothing holds the watch any more");
+            assert!(lock(&watch.watcher).is_none());
+        }
+    }
+
     /// Windows drops the watch of a removed folder, and so does inotify: with
     /// recovery on, it comes back with the folder.
     #[tokio::test]
@@ -3778,7 +4075,8 @@ mod tests {
         let root = std::fs::canonicalize(parent.path()).unwrap().join("app");
         std::fs::create_dir(&root).unwrap();
         let cancel = CancellationToken::new();
-        let watch = CheckoutWatch::start_with("checkout".into(), root.clone(), false, cancel, true);
+        let watch =
+            CheckoutWatch::start_with("checkout".into(), root.clone(), false, cancel, RARELY);
         let mut subscription = watch.subscribe(Weak::<WorkspaceFilesInner>::new());
         subscription.recv().await.unwrap();
 
@@ -3803,7 +4101,7 @@ mod tests {
                 root.clone(),
                 false,
                 CancellationToken::new(),
-                true,
+                RARELY,
             );
             // The task under test, told by hand what the callback would say.
             lock(&watch.task).take().unwrap().abort();
@@ -3832,6 +4130,7 @@ mod tests {
                 overflowed,
                 ended.clone(),
                 false,
+                RARELY,
             ));
             // Told at once, then again when the watch is back.
             resync(&mut subscription).await;
@@ -3855,8 +4154,7 @@ mod tests {
         let root = std::fs::canonicalize(parent.path()).unwrap().join("app");
         std::fs::create_dir(&root).unwrap();
         let cancel = CancellationToken::new();
-        let watch =
-            CheckoutWatch::start_with("checkout".into(), root.clone(), false, cancel, false);
+        let watch = CheckoutWatch::start_with("checkout".into(), root.clone(), false, cancel, None);
         let mut subscription = watch.subscribe(Weak::<WorkspaceFilesInner>::new());
         subscription.recv().await.unwrap();
         std::fs::remove_dir(&root).unwrap();
