@@ -291,7 +291,7 @@ for (const f of FRAMES) {
           await shot("08c-choice-with-file", beside);
           await expanded(pick);
           await shot("08d-choice-with-file-expanded", beside);
-          cmd(app.hub, "notice.post", { project: pid, thread, text: "The launch note is ready", key: `qf-${mode}` }, thread);
+          cmd(app.hub, "notice.post", { project: pid, thread, text: "The launch note is ready\n\nIt says what changes and who it is for. It goes out on Friday at 10:00.", key: `qf-${mode}` }, thread);
           const told = rows(app.hub, "notice").find((n) => J(n).includes(`qf-${mode}`)).id;
           cmd(app.hub, "deliverable.pin", { notice: told, deliverables: [{ deliverable, revision: d?.head?.id ?? d?.deliverable?.head_revision }] });
           await load();
