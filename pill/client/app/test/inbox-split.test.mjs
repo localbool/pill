@@ -425,6 +425,62 @@ test("a notice stepped to on a slow line has the keyboard at once, and its files
   }
 });
 
+for (const kind of ["ask", "notice"]) test(`${kind === "ask" ? "an ask" : "a notice"} opened again before the list has drawn its next frame keeps the keyboard: the list never takes it back`, { skip: !live && "needs CHROME and a built pill-hub" }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    const project = madeId(cmd(app.hub, "project.create", { name: "Quick hands" }), "prj");
+    const thread = madeId(cmd(app.hub, "thread.create", { project, title: "Tell the news" }), "thr");
+    const notice = madeId(cmd(app.hub, "notice.post", { project, thread, text: "The news\n\nMore of the news.", key: "late-frame" }, thread), "ntc");
+    const ask = madeId(cmd(app.hub, "ask.raise", { title: "Run the errand", context: "It has to be settled before the van is booked.", parts: [{ kind: "approve", action: "Run the errand", does: "Runs it.", where: "Town", undo: "Turn back." }] }, thread), "ask");
+    await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs" } })`);
+    await app.until(`[${[ask, notice].map(ROW).join(", ")}].every(Boolean)`, 20_000);
+    // A busy machine's late frame, made here: what asks for one while `__late.on` waits for `__late.run()`.
+    await app.run(`(() => {
+      const raf = window.requestAnimationFrame.bind(window), cancel = window.cancelAnimationFrame.bind(window);
+      const late = (window.__late = { on: false, held: new Map(), run() { const all = [...late.held.values()]; late.held.clear(); for (const f of all) f(performance.now()); return all.length; } });
+      let n = -1;
+      window.requestAnimationFrame = (f) => (late.on ? (late.held.set(n, f), n--) : raf(f));
+      window.cancelAnimationFrame = (id) => (late.held.delete(id) ? undefined : cancel(id));
+      return true;
+    })()`);
+    const frames = () => app.run(`new Promise((r) => { let n = 4; const f = () => (n-- ? requestAnimationFrame(f) : r(true)); f(); })`);
+    const id = kind === "ask" ? ask : notice;
+    const open = async () => {
+      await app.run(`${FACE(id)}.click()`);
+      await app.until(`!!${VIEW(id)}?.querySelector('.akv-x')`, 15_000);
+    };
+    // An ask opened has the keyboard on its title. A notice clicked takes it nowhere, so the member's own press does: its
+    // comment's field.
+    const has = kind === "ask" ? `document.activeElement === ${VIEW(id)}?.querySelector('h1')` : `!!${VIEW(id)}?.contains(document.activeElement) && document.activeElement.matches('textarea, [contenteditable="true"]')`;
+    const take = async () => {
+      if (kind === "notice") {
+        const comment = `[...(${VIEW(id)}?.querySelectorAll('.akn-actions button') ?? [])].find((b) => b.textContent.trim() === 'Comment')`;
+        await app.until(`!!${comment}`, 10_000);
+        await app.run(`${comment}.click()`);
+      }
+      await app.until(has, 15_000);
+    };
+    await open();
+    await take();
+    await frames();
+    // Closed, its frame late, and opened again before it comes.
+    await app.run(`(__late.on = true)`);
+    await app.run(`${VIEW(id)}.querySelector('.akv-x').click()`);
+    await app.until(`!document.querySelector('.main.akv')`, 5_000);
+    await app.run(`!(__late.on = false)`);
+    await open();
+    await take();
+    assert.ok((await app.run(`__late.run()`)) > 0, "the list had asked for its frame");
+    await frames();
+    assert.equal(await app.run(has), true, `what was opened again keeps the keyboard: ${await app.run(`document.activeElement?.outerHTML.slice(0, 120)`)}`);
+    // Closed and left so, the keyboard goes back to its row, as ever.
+    await app.run(`${VIEW(id)}.querySelector('.akv-x').click()`);
+    await app.until(`!document.querySelector('.main.akv') && document.activeElement === ${FACE(id)}`, 5_000);
+  } finally {
+    await app.close();
+  }
+});
+
 test("the keys' hint on a notice beside the list is an ask's own, and comes and goes as notices do; the open row stands clear", { skip: !live && "needs CHROME and a built pill-hub" }, async (t) => {
   // The hint is a mouse's alone (ask-view.css).
   const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
@@ -507,7 +563,9 @@ test("Snooze beside the list opens the next ask of another thread, the list afte
       await app.until(`!!${VIEW(id)}?.querySelector('.akv-sz')`, 15_000);
       // The ask has taken the focus it takes as it opens, and a toast that stepped aside for the last menu is back: what
       // stands over Snooze now is what the press meets.
-      await app.until(`!!document.activeElement?.closest?.('.main.akv') && !document.querySelector('.u-toast-stack:is([data-back], [data-yield])')`, 10_000);
+      // It is back once drawn so: its fade runs on frames and `data-back` on a timer, so on a busy machine the mark can
+      // go while the deck is still unseen, and the press then meets a toast that was not there when looked for.
+      await app.until(`!!document.activeElement?.closest?.('.main.akv') && !document.querySelector('.u-toast-stack:is([data-back], [data-yield])') && !document.querySelector('.u-toast-stack')?.getAnimations().length`, 10_000);
       const at = await app.run(`(() => { const b = ${VIEW(id)}.querySelector('.akv-sz'), r = b.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, e = document.elementFromPoint(x, y); return { x, y, clear: b.contains(e), toast: !!e?.closest('.u-toast-item') }; })()`);
       if (at.clear) {
         for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 });
