@@ -6846,9 +6846,14 @@ fn name_taken(ctx: &Ctx, name: &str, reach: &Reach) -> R<bool> {
     Ok(false)
 }
 
-/// A node a connection would run on must be there and not revoked.
+/// A node a connection would run on must be there and not revoked. To a
+/// thread, one it is not told of (`plain::machine_seen`) is not there: said
+/// before anything else of it, as what is refused below names it.
 fn runs_on_ok(ctx: &Ctx, runs_on: &RunsOn) -> R<()> {
     if let RunsOn::Node { node } = runs_on {
+        if matches!(ctx.actor, Actor::Thread { .. }) && super::plain::machine_seen(ctx, node.as_str(), false, super::plain::sight_of(ctx)?.as_ref())?.is_none() {
+            return no(Rejected::not_found(RowRef::new(RowKind::Node, node.as_str())));
+        }
         let row: Node = ctx.need(node.as_str())?;
         if row.revoked {
             return conflict(format!("{node} is revoked"));

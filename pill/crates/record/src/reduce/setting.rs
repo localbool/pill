@@ -1452,6 +1452,9 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
 ///   refused the same way when it is not there or the thread may not see
 ///   it, by the same two-way rule as above, as it may read it
 ///   (`targets_seen`);
+/// - a machine it names (itself, or where runs, a connection or a sign-in
+///   would be on it) that the thread is not told of is refused as that
+///   machine not being there (`machines_seen`);
 /// - a compartment, thread or line a reach names is refused as that row
 ///   not being there when it is not there or kept from the thread
 ///   (`reach_rows_seen`).
@@ -1501,6 +1504,10 @@ pub(crate) fn guard(ctx: &Ctx, command: &Command) -> R<()> {
     // or sealed. Before `project.create` goes on, and before
     // `by_thread` asks the member or mints a job's id.
     chosen_id_refused(command)?;
+    // A machine it names is one the thread is told of, or is not there:
+    // before any other row is read, so whether one of those is there (a
+    // folder of past sessions on that machine) tells nothing of it either.
+    machines_seen(ctx, &row, command)?;
     // A new project names no row: it is asked of the member
     // (`routes_through`).
     if matches!(command, Command::ProjectCreate(_)) {
@@ -4155,17 +4162,11 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
             super::setup::role_create_checked(ctx, a)
         }
         Command::RoleRemove(a) => super::setup::role_remove_checked(ctx, a),
-        // Of a machine that is no Mac, or with a path his yes would refuse:
-        // only of one the thread is told of, as what is refused names it.
-        // Any other is refused as one not there.
-        Command::NodeSpotlightConfigure(a) => {
-            machine_there(ctx, row, &a.node)?;
-            super::spotlight::changes(ctx, a).map(drop)
-        }
-        Command::NodeSpotlightRefresh(a) => {
-            machine_there(ctx, row, &a.node)?;
-            super::spotlight::refresh_checked(ctx, a)
-        }
+        // Of a machine that is no Mac, or with a path his yes would refuse.
+        // What is refused names it: one the thread is told of, checked
+        // before (`machines_seen`).
+        Command::NodeSpotlightConfigure(a) => super::spotlight::changes(ctx, a).map(drop),
+        Command::NodeSpotlightRefresh(a) => super::spotlight::refresh_checked(ctx, a),
         // The ask keeps the command as sent: an address with a key in it is
         // refused now, never kept in one nor shown there.
         Command::ProjectSetRepos(a) => super::project::repos_ok(&a.repos),
@@ -4190,14 +4191,167 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
     }
 }
 
-/// Refuses `row` a machine it is not told of (`plain::machine_seen`) as one
-/// that is not there.
-fn machine_there(ctx: &Ctx, row: &Thread, node: &NodeId) -> R<()> {
-    let sight = super::plain::Sight::of_thread(ctx, row)?;
-    match super::plain::machine_seen(ctx, node.as_str(), false, Some(&sight))? {
-        Some(_) => Ok(()),
-        None => no(Rejected::NotFound { row: RowRef::new(RowKind::Node, node.as_str()) }),
+/// The machines a runtime scope names.
+fn runtime_nodes(runtime: &RuntimeScope) -> &[NodeId] {
+    match runtime {
+        RuntimeScope::Scoped { nodes: NodeScope::Specific { nodes }, .. } => nodes,
+        _ => &[],
     }
+}
+
+/// The machines a thread's setting names itself, each with whether it is
+/// named for its Isolated VM: the machine it changes, or where it would have
+/// runs start, a connection, a sign-in or a skill be, or folders be shared.
+/// Never what was set before it, which its ask says as the thread may be
+/// told it: a machine a skill, or a place's integration, is for already is
+/// no new word of the thread's though it sends it again, but only where the
+/// thread sees the skill or the place holding it.
+///
+/// Those that weigh the machine they name themselves, before they are asked
+/// and again on the yes, are not here (`MACHINES_WEIGHED_APART`, in the
+/// tests, says which and where); a test holds every setting a thread may send to one or
+/// the other.
+fn machines_named(ctx: &Ctx, row: &Thread, command: &Command) -> R<Vec<(NodeId, bool)>> {
+    use Command as C;
+    let host = |node: &NodeId| vec![(node.clone(), false)];
+    let maybe = |node: &Option<NodeId>| node.iter().map(|node| (node.clone(), false)).collect::<Vec<_>>();
+    let target = |target: &Option<pill_proto::targets::ExecTarget>| target.iter().filter_map(|t| Some((t.node()?.clone(), t.isolated()))).collect::<Vec<_>>();
+    let reader = |runs_on: &RunsOn| match runs_on {
+        RunsOn::Node { node } => vec![(node.clone(), false)],
+        _ => Vec::new(),
+    };
+    let sign_in = |sign_in: &GitSignIn| match sign_in {
+        GitSignIn::Cli { node, .. } => vec![(node.clone(), false)],
+        _ => Vec::new(),
+    };
+    let profile = |node: &Option<NodeId>, git: &Option<pill_proto::GitProfileConfig>| {
+        let cli = git.as_ref().and_then(|git| git.sign_in.as_ref()).map(sign_in).unwrap_or_default();
+        maybe(node).into_iter().chain(cli).collect::<Vec<_>>()
+    };
+    let added = |named: &[NodeId], held: &[NodeId]| named.iter().filter(|node| !held.contains(node)).map(|node| (node.clone(), false)).collect::<Vec<_>>();
+    Ok(match command {
+        C::NodeRename(a) => host(&a.node),
+        C::NodePause(a)
+        | C::NodeResume(a)
+        | C::NodeTurnOff(a)
+        | C::NodeRevoke(a)
+        | C::NodeCuaRestart(a)
+        | C::NodeCuaReleaseLease(a)
+        | C::NodeCuaRefresh(a)
+        | C::NodeStorageRefresh(a)
+        | C::NodeSpotlightRefresh(a) => host(&a.node),
+        C::NodeCuaPermissionOpen(a) | C::NodeCuaPermissionRequest(a) => host(&a.node),
+        C::NodeSetSkills(a) => maybe(&a.node),
+        C::NodeSetMcpServers(a) => maybe(&a.node),
+        C::NodeVmConfigure(a) => host(&a.node),
+        C::NodeVmStop(a) => host(&a.node),
+        C::NodeCuaConfigure(a) => host(&a.node),
+        C::NodeRetentionConfigure(a) => host(&a.node),
+        C::NodeSpotlightConfigure(a) => host(&a.node),
+        C::NodeGcRun(a) => host(&a.node),
+        C::ThreadCuaStop(a) => maybe(&a.node),
+        C::DeviceSetNode(a) => maybe(&a.node),
+        C::HarnessSignIn(a) => host(&a.node),
+        C::HarnessUpdate(a) => host(&a.node),
+        C::SourceAdd(a) => host(&a.node),
+        C::SourceRemove(a) => host(&a.node),
+        C::SourceRescan(a) => host(&a.node),
+        C::WorkspaceSetTarget(a) => target(&a.target),
+        C::ProjectSetTarget(a) => target(&a.target),
+        C::ProjectSetDiscussionTarget(a) => target(&a.target),
+        C::RoleCreate(a) => target(&a.target),
+        C::RoleUpdate(a) => target(&a.target),
+        C::ConnectionMake(a) => reader(&a.runs_on),
+        C::ConnectionUpdate(a) => a.runs_on.as_ref().map(reader).unwrap_or_default(),
+        C::GitAccountAdd(a) => sign_in(&a.sign_in),
+        C::GitAccountUpdate(a) => a.sign_in.as_ref().map(sign_in).unwrap_or_default(),
+        C::IntegrationConnect(a) => maybe(&a.default_node),
+        C::IntegrationUpdate(a) => maybe(&a.default_node),
+        C::IntegrationProfileAdd(a) => profile(&a.node, &a.git),
+        C::IntegrationProfileUpdate(a) => profile(&a.node, &a.git),
+        C::IntegrationInstall(a) => host(&a.node_id),
+        C::IntegrationPluginAdd(a) => host(&a.node),
+        C::AccountAdd(a) => match &a.serves {
+            Serves::OwnTurns { node, .. } => host(node),
+            Serves::Any => Vec::new(),
+        },
+        C::AccountSignIn(a) => match &a.helper {
+            Some(SignInHelper::Node { node }) => host(node),
+            _ => Vec::new(),
+        },
+        C::IntegrationSetAccess(a) => {
+            let viewer = Viewer::thread(ctx, row)?;
+            let sees = !row.contact_conversation()
+                && match &a.place {
+                    IntegrationPlace::Home => viewer.sees_unowned(ctx)?,
+                    IntegrationPlace::Project { project } => viewer.sees_project(ctx, project)?,
+                };
+            let kept = ctx.get::<IntegrationAccessPolicy>(&integration_access_key(&a.place, &a.integration_id))?.filter(|_| sees);
+            let held = kept.map(|kept| runtime_nodes(&kept.runtime).to_vec()).unwrap_or_default();
+            a.runtime.as_ref().map(|runtime| added(runtime_nodes(runtime), &held)).unwrap_or_default()
+        }
+        C::SkillCreate(a) => a.access.as_ref().map(|access| added(access.nodes(), &[])).unwrap_or_default(),
+        C::SkillUpdate(SkillUpdate { id, access: Some(access), .. }) | C::SkillSetAccess(SkillSetAccess { id, access, .. }) => {
+            let mine = super::reach::reaching(ctx, row)?;
+            let kept = ctx.get::<SkillRow>(id.as_str())?.filter(|kept| !row.contact_conversation() && kept.access.audience_allows(&mine));
+            added(access.nodes(), &kept.map(|kept| kept.access.nodes().to_vec()).unwrap_or_default())
+        }
+        _ => Vec::new(),
+    })
+}
+
+/// Refuses `row` a setting naming a machine it is not told of
+/// (`plain::machine_seen`; an Isolated VM's by the VM's own reach), as one
+/// that is not there, in the same words: the member is never asked for a
+/// change to a machine his ask could not name to him, and none is made on
+/// his direct word. The one check of it, made before a thread's command does
+/// anything ([`guard`]), before it is applied or asked ([`by_thread`],
+/// [`would_apply_directly`], [`bundle_checked`]) and, as that thread, on the
+/// member's yes ([`asked_rows_seen`]): sealed off or revoked since, nothing
+/// of it is done.
+///
+/// Two are refused in words of their own, the same for a machine that is not
+/// there: a folder of past sessions, which is known by its machine, is itself
+/// what is not there, so whether that machine has one tells nothing; and the
+/// folders a project shares are held to [`super::project::sent_folder_machines_ok`].
+fn machines_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
+    if let Command::ProjectSetSent(a) = command {
+        return sent_machines_seen(ctx, row, a);
+    }
+    let named = machines_named(ctx, row, command)?;
+    if named.is_empty() {
+        return Ok(());
+    }
+    let sight = super::plain::Sight::of_thread(ctx, row)?;
+    for (node, isolated) in named {
+        if super::plain::machine_seen(ctx, node.as_str(), isolated, Some(&sight))?.is_none() {
+            let missing = match command {
+                Command::SourceRemove(SourceRemove { node, path }) | Command::SourceRescan(SourceRescan { node, path, .. }) => {
+                    RowRef::new(RowKind::SessionSource, super::setup::source_key(node, path))
+                }
+                _ => RowRef::new(RowKind::Node, node.as_str()),
+            };
+            return no(Rejected::NotFound { row: missing });
+        }
+    }
+    Ok(())
+}
+
+/// [`machines_seen`], of the folders a `project.set_sent` binds to a machine:
+/// each it adds, on a machine the thread's work reaches. One the project
+/// holds already passes though its machine does not, but only where the
+/// thread sees the project: else whether it is held would show.
+fn sent_machines_seen(ctx: &Ctx, row: &Thread, a: &ProjectSetSent) -> R<()> {
+    let mine = super::reach::reaching(ctx, row)?;
+    let sees = (row.project.as_ref() == Some(&a.project) && !straddles(&mine)) || project_seen(ctx, &mine, &a.project)?;
+    let held = match ctx.get::<Project>(a.project.as_str())?.filter(|_| sees) {
+        Some(project) => project.settings.sent.folders,
+        None => Vec::new(),
+    };
+    // As the change itself reads them; one it would refuse is weighed as
+    // sent, and refused by it.
+    let wanted = super::project::sent_folders_given(&held, &a.sent.folders).unwrap_or_else(|_| a.sent.folders.clone());
+    super::project::sent_folder_machines_ok(ctx, &pill_proto::sent_folders_kept(&held), &wanted, Some(row))
 }
 
 /// The machine a setting is about, as its ask may show it to whoever raises
@@ -4461,6 +4615,9 @@ pub(crate) fn would_apply_directly(ctx: &Ctx, row: &Thread, command: &Command) -
         a.thread.get_or_insert_with(|| row.id.clone());
     }
     let command = &command;
+    if machines_seen(ctx, row, command).is_err() {
+        return Ok(None);
+    }
     let mine = super::reach::reaching(ctx, row)?;
     if let Some(target) = thread_of(command) {
         let seen = match ctx.get::<Thread>(target.as_str())? {
@@ -4943,6 +5100,10 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
             command: command.name().to_owned(),
         });
     };
+    // A machine it names that it is not told of is refused as one not there,
+    // ahead of all else: neither asked, nor done on the member's direct word
+    // below. Keep in step with `asked_rows_seen`.
+    machines_seen(ctx, &row, command)?;
     // A setting about a thread or a project the caller may not see (one
     // across a sealed compartment, either way) is refused as one about
     // nothing: it is neither done nor asked, and tells nothing of it.
@@ -7003,7 +7164,8 @@ fn asked_again(ctx: &mut Ctx, thread: ThreadId, command: &Command) -> R<()> {
 
 /// The wall checks `by_thread` (and `routine::make_reach`, for a new
 /// connection's reach) makes of a thread's setting before it asks the
-/// member that `guard` does not make itself: the thread the setting names,
+/// member: the machines the setting names (`machines_seen`, which `guard`
+/// makes too), and those `guard` does not make itself: the thread it names,
 /// the project it is about (read from the rows it names as well,
 /// `project_in`), the resource it names by its id (`reach_target_of`), the
 /// rows a role's change or a new role names (`role_rows_seen_in`), and a
@@ -7019,6 +7181,7 @@ fn asked_again(ctx: &mut Ctx, thread: ThreadId, command: &Command) -> R<()> {
 /// Isolated VM, a reader, reach, a machine off, paused or revoked) and on
 /// a sandbox, provider or pull that no longer holds.
 fn asked_rows_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
+    machines_seen(ctx, row, command)?;
     let mine = super::reach::reaching(ctx, row)?;
     if let Some(target) = thread_of(command) {
         let seen = match ctx.get::<Thread>(target.as_str())? {
@@ -7570,7 +7733,7 @@ fn header_why(blocks: &[ReviewBlock]) -> Option<String> {
 }
 
 /// A setting in a bundle checked as `by_thread` checks one it asks: a
-/// chosen id refused, every row it names seen (one not there and one
+/// chosen id refused, every machine and row it names seen (one not there and one
 /// across a sealed wall read alike), the project it is in seen, the asks a
 /// rule answers the thread's own to withdraw, a resource it names seen,
 /// and what the member's yes would refuse refused now. A role's change is
@@ -7579,6 +7742,7 @@ fn header_why(blocks: &[ReviewBlock]) -> Option<String> {
 #[allow(clippy::type_complexity)]
 fn bundle_checked(ctx: &mut Ctx, row: &Thread, mine: &Reaching, command: &Command) -> R<Option<(Role, Role, Command)>> {
     chosen_id_refused(command)?;
+    machines_seen(ctx, row, command)?;
     let named = named_row(ctx, command)?;
     if let Some(named) = &named {
         if !named.found {
@@ -9210,6 +9374,11 @@ mod tests {
         assert!(store.read_as(member, 1, |ctx| dictation_drifted(ctx, &spec)).unwrap());
     }
 
+    /// A machine refused as one not there, as [`asked_as`] says it.
+    fn machine_not_there(id: &str) -> String {
+        format!("refused: {:?}", Rejected::NotFound { row: RowRef::new(RowKind::Node, id) })
+    }
+
     /// What `row`'s thread would be told `command` is asked as (its title,
     /// words and blocks), or refused with, `id` put out of the refusal.
     fn asked_as(ctx: &mut Ctx, command: &Command, id: &str) -> R<String> {
@@ -9226,11 +9395,12 @@ mod tests {
         }
     }
 
-    /// Every setting whose ask names a machine says one the thread asking is
-    /// not told of as it says one that is not there: whether the thread names
-    /// it, or the member had set it before (where runs start, a project's
-    /// folders, a connection's place). Nothing set on it, nor what its VMs
-    /// run, is said either, and Spotlight's refusals never name it.
+    /// A setting naming a machine the thread asking is not told of is refused
+    /// as one naming a machine that is not there, never asked; and one the
+    /// member had set before (where runs start, a project's folders, a
+    /// connection's place) is asked about still, said as one that is not
+    /// there, though the thread sends it again. Nothing set on it, nor what
+    /// its VMs run, is said either way.
     #[test]
     fn an_ask_says_a_machine_out_of_reach_as_one_that_is_not_there() {
         use super::super::plain::fleet::{self, command, Fleet, MISSING};
@@ -9267,7 +9437,7 @@ mod tests {
                     for vm in [false, true] {
                         ctx.actor = asker.actor.clone();
                         let missing = naming(MISSING, vm, asker.project.as_ref()).iter().map(|c| asked_as(ctx, c, MISSING)).collect::<R<Vec<_>>>()?;
-                        assert!(!missing[0].starts_with("refused"), "{who}: the premise: asked, not refused: {missing:?}");
+                        assert!(missing.iter().all(|said| *said == machine_not_there("it")), "{who}: {missing:?}");
                         for machine in &machines {
                             let id = machine.id.as_str();
                             let said = naming(id, vm, asker.project.as_ref()).iter().map(|c| asked_as(ctx, c, id)).collect::<R<Vec<_>>>()?;
@@ -9310,6 +9480,7 @@ mod tests {
                             asked.iter().map(|c| asked_as(ctx, c, it)).collect()
                         };
                         let missing = held(ctx, MISSING)?;
+                        assert!(missing.iter().all(|said| !said.starts_with("refused")), "{who}: the premise: asked, not refused: {missing:?}");
                         for machine in &machines {
                             let said = held(ctx, machine.id.as_str())?;
                             if machine.told(vm, who) {
@@ -9339,34 +9510,382 @@ mod tests {
             .unwrap();
     }
 
-    /// The member's yes makes the change asked whatever the thread was told of
-    /// the machines in it: his answer never reads the words again, so one
-    /// said as "a machine", now or as it would be, lapses nothing.
+    /// Raised as an ask of the member, by `actor`.
+    fn raised(fleet: &mut super::super::plain::fleet::Fleet, actor: &Actor, name: &str, args: Value) -> Ask {
+        match fleet.send(actor, name, args) {
+            Ok(Output::Raised { ask }) => *ask,
+            other => panic!("{name}: not asked: {other:?}"),
+        }
+    }
+
+    /// `ask` once the member said yes to it.
+    fn said_yes_to(fleet: &mut super::super::plain::fleet::Fleet, ask: &Ask) -> Ask {
+        fleet.member_sends("ask.answer", json!({ "ask": ask.id, "part": ask.parts[0].id, "value": { "kind": "yes" }, "through": "web" }));
+        fleet.store.find::<Ask>(ask.id.as_str()).unwrap().unwrap()
+    }
+
+    /// What the member set before is his: a thread not told of the machine in
+    /// it may still ask for something else in its place, or beside it, and
+    /// his yes makes that. A machine the thread is not told of put there by
+    /// the thread is never asked about, and changes nothing.
     #[test]
     fn a_yes_holds_whether_or_not_the_asks_machines_were_named() {
-        use super::super::plain::fleet::Fleet;
+        use super::super::plain::fleet::{Fleet, MISSING};
         use pill_proto::targets::ExecTarget;
 
         let mut fleet = Fleet::new();
-        let launch = fleet.asker("Launch");
+        let (launch, project) = (fleet.asker("Launch"), fleet.project("Launch"));
         let (studio, tower, office) = (fleet.machine("Studio"), fleet.machine("Tower A"), fleet.machine("Office mac"));
-        for (from, to, before, after) in [
-            (&tower, &studio, "a machine, directly", "Studio, directly"),
-            (&studio, &tower, "Studio, directly", "a machine, directly"),
-            (&tower, &office, "a machine, directly", "a machine, directly"),
-        ] {
-            let target = |node: &NodeId| ExecTarget::Node { node: node.clone() };
+        let target = |node: &NodeId| ExecTarget::Node { node: node.clone() };
+        let starts = |fleet: &Fleet| fleet.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().default_target;
+        for (from, to, after) in [(&tower, Some(&studio), "Studio, directly"), (&office, Some(&studio), "Studio, directly"), (&tower, None, "Wherever the places send them")] {
             fleet.member_sends("workspace.set_target", json!({ "target": target(from) }));
-            let ask = match fleet.send(&launch, "workspace.set_target", json!({ "target": target(to) })) {
-                Ok(Output::Raised { ask }) => *ask,
-                other => panic!("not asked: {other:?}"),
-            };
+            let ask = raised(&mut fleet, &launch, "workspace.set_target", json!({ "target": to.map(target) }));
             let PartSpec::Change { before: was, after: will, .. } = &ask.parts[0].spec else { panic!("a change") };
-            assert_eq!((was.as_str(), will.as_str()), (before, after));
-            fleet.member_sends("ask.answer", json!({ "ask": ask.id, "part": ask.parts[0].id, "value": { "kind": "yes" }, "through": "web" }));
-            let ask = fleet.store.find::<Ask>(ask.id.as_str()).unwrap().unwrap();
-            assert_eq!(ask.state, AskState::Answered, "{ask:?}");
-            assert_eq!(fleet.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().default_target, Some(target(to)), "made on his yes");
+            assert_eq!((was.as_str(), will.as_str()), ("a machine, directly", after));
+            assert_eq!(said_yes_to(&mut fleet, &ask).state, AskState::Answered);
+            assert_eq!(starts(&fleet), to.map(target), "made on his yes");
         }
+        for from in [&studio, &tower] {
+            fleet.member_sends("workspace.set_target", json!({ "target": target(from) }));
+            for to in [&tower, &office] {
+                let refused = fleet.send(&launch, "workspace.set_target", json!({ "target": target(to) })).unwrap_err();
+                assert_eq!(refused, Rejected::NotFound { row: RowRef::new(RowKind::Node, to.as_str()) });
+                assert_eq!(starts(&fleet), Some(target(from)));
+            }
+        }
+
+        // Folders shared already on a machine it is not told of, sent again
+        // beside a new one; and a connection there, changed otherwise.
+        let had = json!({ "path": "/srv/books", "node": tower });
+        fleet.member_sends("project.set_sent", json!({ "project": project, "sent": { "folders": [had] } }));
+        let ask = raised(&mut fleet, &launch, "project.set_sent", json!({ "project": project, "sent": { "folders": [had, { "path": "/srv/films", "node": studio }] } }));
+        assert_eq!(said_yes_to(&mut fleet, &ask).state, AskState::Answered);
+        let folders = fleet.store.find::<Project>(project.as_str()).unwrap().unwrap().settings.sent.folders;
+        assert_eq!(folders, [SentFolder::on_node("/srv/books", tower.clone()), SentFolder::on_node("/srv/films", studio.clone())]);
+        // Another folder on it is new, and so is one another project shares.
+        for (who, path) in [("Launch", "/srv/ledgers"), ("Office", "/srv/books")] {
+            let [refused, not_there] = [tower.as_str(), MISSING].map(|node| fleet.send(&launch, "project.set_sent", json!({ "project": fleet.project(who), "sent": { "folders": [{ "path": path, "node": node }] } })).unwrap_err());
+            assert_eq!(refused, not_there, "{who} {path}");
+            assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("not one of the workspace's")), "{who} {path}: {refused:?}");
+        }
+
+        let probe = json!({ "type": "cli", "program": "probe", "health_cmd": ["probe", "--version"] });
+        let kept = fleet.made("connection.make", json!({ "name": "Kept", "runs_on": { "on": "node", "node": tower }, "backend": probe, "reach": Reach::everywhere() }));
+        let ask = raised(&mut fleet, &launch, "connection.update", json!({ "connection": kept, "backend": { "type": "cli", "program": "probe", "health_cmd": ["probe", "status"] } }));
+        assert_eq!(said_yes_to(&mut fleet, &ask).state, AskState::Answered);
+        let row = fleet.store.find::<Connection>(&kept).unwrap().unwrap();
+        assert_eq!((row.reader.runs_on, row.reader.versions.len()), (RunsOn::Node { node: tower }, 2), "changed where it was");
+    }
+
+    /// A skill for a machine the thread is not told of already may be sent
+    /// again so; one put on such a machine by the thread, or a skill it does
+    /// not see, is not.
+    #[test]
+    fn a_skills_machines_are_weighed_as_the_thread_adds_them() {
+        use super::super::plain::fleet::{command, Fleet};
+
+        let mut fleet = Fleet::new();
+        let (launch, studio, tower) = (fleet.asker("Launch"), fleet.machine("Studio"), fleet.machine("Tower A"));
+        let sealed = fleet.project("Client A");
+        let on = |nodes: &[&NodeId]| RuntimeScope::Scoped { nodes: NodeScope::Specific { nodes: nodes.iter().map(|n| (*n).clone()).collect() }, sandboxes: false, vms: false };
+        let open = |nodes: &[&NodeId]| AccessPolicy { audience: AudienceScope::All, runtime: on(nodes) };
+        fleet
+            .store
+            .in_test_ctx(launch.clone(), |ctx| {
+                let row: Thread = ctx.need(launch.thread().unwrap().as_str())?;
+                let skill: SkillId = format!("{}01JD0000000000000000000001", SkillId::PREFIX).parse().unwrap();
+                let mut kept: SkillRow = serde_json::from_value(json!({ "id": skill, "slug": "figures", "name": "Figures", "description": "", "on": true, "access": open(&[&tower]), "bundle_hash": "", "files": [], "total_bytes": 0, "version": 1, "rev": 0, "created_rev": 0 })).unwrap();
+                ctx.put(&mut kept)?;
+                let sent = |ctx: &Ctx, nodes: &[&NodeId]| -> Vec<bool> {
+                    [json!({ "id": skill, "access": open(nodes) }), json!({ "id": skill, "access": open(nodes), "on": true })]
+                        .into_iter()
+                        .zip(["skill.update", "skill.set_access"])
+                        .map(|(args, name)| machines_seen(ctx, &row, &command(name, args)).is_ok())
+                        .collect()
+                };
+                assert_eq!(sent(ctx, &[&tower, &studio]), [true, true], "held already, beside one it is told of");
+                kept.access = open(&[&studio]);
+                ctx.put(&mut kept)?;
+                assert_eq!(sent(ctx, &[&tower]), [false, false], "the thread's own word");
+                kept.access = AccessPolicy { audience: AudienceScope::Scoped { projects: vec![sealed.clone()], assistant: false }, runtime: on(&[&tower]) };
+                ctx.put(&mut kept)?;
+                assert_eq!(sent(ctx, &[&tower]), [false, false], "a skill it does not see says nothing of where it is");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// The settings a thread may send that name a machine and weigh it by
+    /// themselves, each before it is asked and again on the member's yes, or
+    /// that name none of the thread's choosing; each with where.
+    const MACHINES_WEIGHED_APART: &[(&str, &str)] = &[
+        ("job.start", "`job::checked`"),
+        ("thread.allow_paths", "`folder_access::seen`"),
+        ("node.set_folder_access", "`folder_access::seen`"),
+        ("project.set_folder_access", "`folder_access::seen`"),
+        ("node.remote_commands_configure", "`remote::configure_seen`"),
+        ("reach.set", "`reach_seen`, by the reach the VM has"),
+        ("routine.create", "`routine::precheck`"),
+        ("routine.update", "`routine::precheck`"),
+        ("node.pair", "a new row's id, refused (`names_chosen_id`)"),
+    ];
+
+    /// One of each setting [`machines_named`] weighs, naming the machine `it`.
+    fn each_naming(it: &str, project: &ProjectId) -> Vec<Command> {
+        use super::super::plain::fleet::command;
+        let id = |prefix: &str| format!("{prefix}01JD0000000000000000000001");
+        let target = format!("node:{it}");
+        let on = json!({ "on": "node", "node": it });
+        let probe = json!({ "type": "cli", "program": "probe", "health_cmd": ["probe", "--version"] });
+        let cli = json!({ "kind": "cli", "node": it });
+        let access = AccessPolicy::host_only(&it.parse().unwrap());
+        let node = ["pause", "resume", "turn_off", "revoke", "cua_restart", "cua_release_lease", "cua_refresh", "storage_refresh", "spotlight_refresh", "gc_run"]
+            .map(|does| command(&format!("node.{does}"), json!({ "node": it })));
+        let rest = [
+            ("node.rename", json!({ "node": it, "name": "Mine" })),
+            ("node.set_skills", json!({ "node": it, "skills": [] })),
+            ("node.set_mcp_servers", json!({ "node": it, "servers": [] })),
+            ("node.vm_configure", json!({ "node": it, "enabled": false })),
+            ("node.vm_stop", json!({ "node": it, "vm": "vm-1" })),
+            ("node.cua_configure", json!({ "node": it, "enabled": false })),
+            ("node.cua_permission_open", json!({ "node": it, "permission": "accessibility" })),
+            ("node.cua_permission_request", json!({ "node": it, "permission": "accessibility" })),
+            ("node.retention_configure", json!({ "node": it, "enabled": false })),
+            ("node.spotlight_configure", json!({ "node": it, "enabled": true })),
+            ("thread.cua_stop", json!({ "thread": id(ThreadId::PREFIX), "node": it })),
+            ("device.set_node", json!({ "device": id(DeviceId::PREFIX), "node": it })),
+            ("harness.sign_in", json!({ "harness": "muse", "node": it, "action": "logout" })),
+            ("harness.update", json!({ "harness": "codex", "node": it, "action": "apply" })),
+            ("source.add", json!({ "node": it, "path": "/srv/past", "name": "Past", "format": { "kind": "open" } })),
+            ("source.remove", json!({ "node": it, "path": "/srv/past" })),
+            ("source.rescan", json!({ "node": it, "path": "/srv/past" })),
+            ("workspace.set_target", json!({ "target": target })),
+            ("project.set_target", json!({ "project": project, "target": target })),
+            ("project.set_discussion_target", json!({ "project": project, "target": target })),
+            ("project.set_sent", json!({ "project": project, "sent": { "folders": [{ "path": "/srv/books", "node": it }] } })),
+            ("role.create", json!({ "scope": { "kind": "project", "project": project }, "name": "Builder", "target": target })),
+            ("role.update", json!({ "role": id(RoleId::PREFIX), "target": target })),
+            ("connection.make", json!({ "name": "Probe", "runs_on": on, "backend": probe })),
+            ("connection.update", json!({ "connection": id(ConnectionId::PREFIX), "runs_on": on })),
+            ("git_account.add", json!({ "forge": "github", "login": "ada", "sign_in": cli })),
+            ("git_account.update", json!({ "git_account": id(GitAccountId::PREFIX), "sign_in": cli })),
+            ("integration.connect", json!({ "integration_id": "github", "tier": "open_source_cli", "default_node": it })),
+            ("integration.update", json!({ "connection": id(IntegrationConnectionId::PREFIX), "default_node": it })),
+            ("integration.profile_add", json!({ "integration_id": "github", "name": "Work", "account_label": "ada", "node": it, "capability_tier": "standard" })),
+            ("integration.profile_update", json!({ "profile": id(IntegrationProfileId::PREFIX), "git": { "forge": "github", "sign_in": cli } })),
+            ("integration.install", json!({ "integration_id": "github", "node_id": it })),
+            ("integration.plugin_add", json!({ "file": "/srv/plugin.json", "node": it })),
+            ("account.add", json!({ "name": "Gemini", "provider": "gemini", "kind": "sign_in", "format": "acp", "address": "https://models.example", "serves": { "kind": "own_turns", "node": it, "harness": "codex" } })),
+            ("account.sign_in", json!({ "account": "Gemini", "shape": "local_return", "helper": { "kind": "node", "node": it } })),
+            ("integration.set_access", json!({ "place": { "kind": "project", "project": project }, "integration_id": "github", "runtime": access.runtime })),
+            ("skill.create", json!({ "slug": "figures", "name": "Figures", "access": access })),
+            ("skill.update", json!({ "id": id(SkillId::PREFIX), "access": access })),
+            ("skill.set_access", json!({ "id": id(SkillId::PREFIX), "access": access })),
+        ]
+        .map(|(name, args)| command(name, args));
+        node.into_iter().chain(rest).collect()
+    }
+
+    /// The drift guard of [`machines_named`]: every setting a thread may send
+    /// whose arguments can name a machine (by its id, or in a target) is one
+    /// it weighs, or one said to weigh it apart. Read from the commands' own
+    /// schemas, so a new one, or an old one given a machine, fails here; the
+    /// two whose schemas say a machine only in words are named.
+    #[test]
+    fn every_setting_that_can_name_a_machine_weighs_it() {
+        let can: std::collections::BTreeSet<&str> = pill_proto::command::registry()
+            .into_iter()
+            .filter(|spec| pill_proto::thread_may_send(spec.name))
+            .filter(|spec| {
+                let schema = spec.args.to_string();
+                schema.contains(&format!("\"^{}", NodeId::PREFIX)) || schema.contains("\"target\":") || ["job.start", "project.set_sent"].contains(&spec.name)
+            })
+            .map(|spec| spec.name)
+            .collect();
+        let project = ProjectId::parse("prj_01JD0000000000000000000001").unwrap();
+        let named = each_naming(super::super::plain::fleet::MISSING, &project);
+        let weighed: std::collections::BTreeSet<&str> = named.iter().map(Command::name).chain(MACHINES_WEIGHED_APART.iter().map(|(name, _)| *name)).collect();
+        assert_eq!(weighed.len(), named.len() + MACHINES_WEIGHED_APART.len(), "each once");
+        let (unweighed, gone): (Vec<_>, Vec<_>) = (can.difference(&weighed).collect(), weighed.difference(&can).collect());
+        assert!(unweighed.is_empty() && gone.is_empty(), "not weighed: {unweighed:?}; naming no machine: {gone:?}");
+    }
+
+    /// No thread changes a machine it is not told of, nor puts anything on
+    /// one, whatever it sends: each is refused as a machine that is not there
+    /// is, on the member's own direct word as on any turn, with nothing done
+    /// and nothing asked. So it is wherever a setting is weighed: before it is
+    /// applied or asked, before the hub acts on it, in a bundle, and on a yes.
+    #[test]
+    fn a_setting_naming_a_machine_the_thread_is_not_told_of_is_neither_made_nor_asked() {
+        use super::super::plain::fleet::{Fleet, MISSING};
+
+        for (who, hidden) in [("Launch", ["Tower A", "Office mac", "Attic", "Wide", "Retired"]), ("Client A", ["Studio", "Tower B", "Office mac", "Attic", "Retired"])] {
+            for on_his_word in [false, true] {
+                let mut fleet = Fleet::new();
+                fleet.member_sends("node.revoke", json!({ "node": fleet.machine("Retired") }));
+                let (asker, project) = (fleet.asker(who), fleet.project(who));
+                let thread = asker.thread().unwrap().clone();
+                if on_his_word {
+                    fleet.his_turn(&asker, "Sort the machines out");
+                }
+                let word = fleet.store.read_as(asker.clone(), 1_000, |ctx| super::super::direct::effective_direct_auth(ctx, &ctx.need(thread.as_str())?)).unwrap();
+                assert_eq!(word.is_some(), on_his_word, "{who}: the premise");
+
+                let rows = |fleet: &Fleet| {
+                    let store = &fleet.store;
+                    (store.all::<Node>().unwrap(), store.all::<Workspace>().unwrap(), store.all::<Project>().unwrap(), store.all::<Role>().unwrap(), store.all::<Connection>().unwrap(), store.all::<Ask>().unwrap())
+                };
+                let was = rows(&fleet);
+                let ids: Vec<String> = hidden.iter().map(|name| fleet.machine(name).to_string()).chain([MISSING.to_owned()]).collect();
+                for id in ids {
+                    for sent in each_naming(&id, &project) {
+                        let name = sent.name();
+                        let not_there = match name {
+                            "source.remove" | "source.rescan" => Rejected::NotFound { row: RowRef::new(RowKind::SessionSource, format!("{id}:/srv/past")) },
+                            "project.set_sent" => Rejected::Invalid { reason: "`/srv/books` is bound to a machine that is not one of the workspace's: pick another, or any machine".into() },
+                            _ => Rejected::NotFound { row: RowRef::new(RowKind::Node, id.as_str()) },
+                        };
+                        let args = serde_json::to_value(&sent).unwrap()["args"].clone();
+                        assert_eq!(fleet.send(&asker, name, args).expect_err(name), not_there, "{who}, on his word {on_his_word}: {name}");
+                        fleet
+                            .store
+                            .in_test_ctx(asker.clone(), |ctx| {
+                                let row: Thread = ctx.need(thread.as_str())?;
+                                let mine = crate::reduce::reach::reaching(ctx, &row)?;
+                                assert!(would_apply_directly(ctx, &row, &sent)?.is_none(), "{name}: the hub acts on it");
+                                let refused = |out: Option<Stop>, at: &str| match out {
+                                    Some(Stop::No(why)) => assert_eq!(why, not_there, "{who}: {name}, {at}"),
+                                    _ => panic!("{who}: {name}, {at}: not refused"),
+                                };
+                                refused(by_thread(ctx, &sent).err(), "applied or asked");
+                                refused(bundle_checked(ctx, &row, &mine, &sent).err(), "in a bundle");
+                                refused(asked_rows_seen(ctx, &row, &sent).err(), "on the yes");
+                                Ok(())
+                            })
+                            .unwrap();
+                    }
+                }
+                assert!(rows(&fleet) == was, "{who}, on his word {on_his_word}: something changed, or was asked");
+
+                // One it is told of is changed on his word, and asked
+                // without it.
+                let told = fleet.machine(if who == "Launch" { "Studio" } else { "Tower A" });
+                let out = fleet.send(&asker, "node.cua_configure", json!({ "node": told, "enabled": false })).unwrap();
+                let made = on_his_word && who == "Launch";
+                assert_eq!(matches!(out, Output::Raised { .. }), !made, "{who}, on his word {on_his_word}: {out:?}");
+                assert_eq!(fleet.store.find::<Node>(told.as_str()).unwrap().unwrap().cua.enabled, !made);
+            }
+        }
+    }
+
+    /// The member's yes is weighed as the thread that asked is told of the
+    /// machine then: one sealed off from it since, or kept for another
+    /// project, has nothing done to it nor put on it, the ask is withdrawn,
+    /// and what the thread is told never names it.
+    #[test]
+    fn a_yes_makes_nothing_on_a_machine_kept_from_the_thread_since_it_asked() {
+        use super::super::plain::fleet::Fleet;
+
+        for kept_for in [None, Some("Client B"), Some("Office")] {
+            let mut fleet = Fleet::new();
+            let (launch, project, studio) = (fleet.asker("Launch"), fleet.project("Launch"), fleet.machine("Studio"));
+            fleet.send(&Actor::Hub, "hub.node_reported", json!({ "node": studio, "os": "macOS 15.2" })).unwrap();
+            let target = format!("node:{studio}");
+            let asks: Vec<(&str, Ask)> = [
+                ("node.cua_configure", json!({ "node": studio, "enabled": false })),
+                ("node.vm_configure", json!({ "node": studio, "enabled": false })),
+                ("node.retention_configure", json!({ "node": studio, "enabled": false })),
+                ("node.spotlight_configure", json!({ "node": studio, "enabled": true })),
+                ("node.spotlight_refresh", json!({ "node": studio })),
+                ("node.rename", json!({ "node": studio, "name": "Mine" })),
+                ("project.set_sent", json!({ "project": project, "sent": { "folders": [{ "path": "/srv/books", "node": studio }] } })),
+                ("connection.make", json!({ "name": "Probe", "runs_on": { "on": "node", "node": studio }, "backend": { "type": "cli", "program": "probe", "health_cmd": ["probe", "--version"] } })),
+                ("project.set_target", json!({ "project": project, "target": target })),
+                ("workspace.set_target", json!({ "target": target })),
+            ]
+            .into_iter()
+            .map(|(name, args)| (name, raised(&mut fleet, &launch, name, args)))
+            .collect();
+            if let Some(other) = kept_for {
+                let reach = Reach { projects: ProjectReach::Only { projects: vec![fleet.project(other)] }, ..Reach::nowhere() };
+                fleet.keep(&studio, &reach);
+            }
+            let made = |fleet: &Fleet| {
+                let store = &fleet.store;
+                let node = store.find::<Node>(studio.as_str()).unwrap().unwrap();
+                let settings = (node.name, node.cua, node.vm, node.retention, node.spotlight);
+                let project = store.find::<Project>(project.as_str()).unwrap().unwrap();
+                (settings, project.settings.sent.folders, project.target, store.all::<Connection>().unwrap(), store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().default_target)
+            };
+            let was = made(&fleet);
+            for (name, ask) in &asks {
+                let ask = said_yes_to(&mut fleet, ask);
+                if kept_for.is_none() {
+                    assert_ne!(ask.state, AskState::Withdrawn, "{name}: still told of it: {ask:?}");
+                    continue;
+                }
+                assert_eq!(ask.state, AskState::Withdrawn, "{name}, kept for {kept_for:?}");
+                let note = ask.withdrawn.as_ref().map(|w| w.note.clone()).unwrap_or_default();
+                assert!(note.contains("can no longer be done as it was asked") && !note.contains("Studio"), "{name}: {note}");
+            }
+            let now = made(&fleet);
+            if kept_for.is_none() {
+                assert!(!now.0.1.enabled && !now.0.2.enabled && now.0.3.enabled == Some(false) && now.0.4.enabled, "{:?}", now.0);
+                assert!(now.1.len() == 1 && now.2.is_some() && now.3.len() == 1 && now.4.is_some(), "{:?}", (now.1, now.2, now.3, now.4));
+                continue;
+            }
+            assert!(now == was, "kept for {kept_for:?}: a yes changed it");
+            let told: Vec<String> = fleet.store.find::<Thread>(launch.thread().unwrap().as_str()).unwrap().unwrap().queued.into_iter().map(|m| m.text).collect();
+            assert!(!told.is_empty() && told.iter().all(|text| !text.contains("Studio")), "{told:?}");
+        }
+    }
+
+    /// A connection made, or moved, onto a machine the thread is not told of
+    /// is refused as onto one that is not there, by its own check too: never
+    /// as revoked, nor by an Agent-Managed server's name. One it is told of
+    /// says why.
+    #[test]
+    fn a_connections_machine_is_refused_by_name_only_to_a_thread_told_of_it() {
+        use super::super::plain::fleet::{self, Fleet, MISSING};
+
+        let mut fleet = Fleet::new();
+        let probe = json!({ "type": "cli", "program": "probe", "health_cmd": ["probe", "--version"] });
+        let kept = fleet.made("connection.make", json!({ "name": "Kept", "runs_on": { "on": "kind", "kind": "any" }, "backend": probe, "reach": Reach::everywhere() }));
+        let Fleet { mut store, askers, machines, blank, .. } = fleet;
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                fleet::dress(ctx, &askers, &machines, &blank)?;
+                for asker in askers.iter().filter(|a| matches!(a.name, "Launch" | "Office")) {
+                    ctx.actor = asker.actor.clone();
+                    let mut answers = |id: &str| -> R<Vec<String>> {
+                        let on: RunsOn = serde_json::from_value(json!({ "on": "node", "node": id })).unwrap();
+                        let make: ConnectionMake = serde_json::from_value(json!({ "name": "Probe", "runs_on": on, "backend": probe })).unwrap();
+                        let update: ConnectionUpdate = serde_json::from_value(json!({ "connection": kept, "runs_on": on, "backend": probe })).unwrap();
+                        [super::super::routine::connection_make(ctx, &make), super::super::routine::connection_update(ctx, &update)]
+                            .into_iter()
+                            .map(|out| match out {
+                                Ok(Output::Raised { .. }) => Ok("asked".to_owned()),
+                                Ok(other) => panic!("neither asked nor refused: {other:?}"),
+                                Err(Stop::No(why)) => Ok(format!("refused: {why:?}")),
+                                Err(other) => Err(other),
+                            })
+                            .collect()
+                    };
+                    for (name, id) in machines.iter().map(|m| (m.name, m.id.as_str())).chain([("one not there", MISSING)]) {
+                        let said = answers(id)?;
+                        let who = asker.name;
+                        if !machines.iter().any(|m| m.id.as_str() == id && m.told(false, who)) {
+                            assert_eq!(said, [machine_not_there(id), machine_not_there(id)], "{who}: {name}");
+                        } else if name == "Rented server" {
+                            assert!(said.iter().all(|said| said.contains("Rented server is an Agent-Managed server")), "{who}: {said:?}");
+                        } else {
+                            assert_eq!(said, ["asked", "asked"], "{who}: {name}");
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 }

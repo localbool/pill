@@ -182,6 +182,23 @@ impl Rig {
         assert!(events_of(&applied.events, EventKind::SettingChanged).is_empty(), "{what}: `{name}` changed something");
     }
 
+    /// The thread's `command` names the machine, which it is not told of: it
+    /// is refused as one that is not there, nothing is asked of the member,
+    /// and the hub's door says the same.
+    fn not_there(&mut self, what: &str, command: Command) {
+        let name = command.name();
+        assert!(!self.door(&command), "{what}: the door would act on `{name}`");
+        let asks = self.w.store.all::<Ask>().unwrap().len();
+        let refused = self.w.refused(World::agent(&self.talk), command);
+        assert_eq!(refused, Rejected::NotFound { row: RowRef::new(RowKind::Node, self.mac.as_str()) }, "{what}: `{name}`");
+        assert_eq!(self.w.store.all::<Ask>().unwrap().len(), asks, "{what}: `{name}` was asked");
+    }
+
+    /// Whether `command` names the machine itself, by its id.
+    fn names_the_machine(&self, command: &Command) -> bool {
+        serde_json::to_string(command).unwrap().contains(self.mac.as_str())
+    }
+
     /// From an Isolated VM a connection is never even asked of him: it is
     /// checked on a machine outside the VM, so the command is refused
     /// (`routine::maker`). Anything else is asked.
@@ -489,7 +506,9 @@ fn a_cloud_sandboxs_thread_applies_what_runs_on_a_machine_open_to_it() {
 
 /// With remote commands off on it, or where another project keeps the
 /// machine to itself, nothing of his word runs there or sets it up from a
-/// cloud sandbox; what touches no machine still applies.
+/// cloud sandbox; what touches no machine still applies. Kept to another
+/// project, the machine is one the thread is not told of: what names it is
+/// refused as naming one that is not there, never asked; the rest is asked.
 #[test]
 fn a_cloud_sandboxs_thread_asks_for_a_machine_it_may_not_act_on() {
     for (machine, remote) in [(Machine::Open, false), (Machine::Limited, true), (Machine::Limited, false)] {
@@ -513,9 +532,16 @@ fn a_cloud_sandboxs_thread_asks_for_a_machine_it_may_not_act_on() {
                 command("place.remove", json!({ "place": r.mac_place })),
                 command("place.add", json!({ "name": "Another", "where": "here", "at_once": 1, "when_full": { "then": "queue" } })),
             ]);
+            let mut untold = 0;
             for command in commands {
-                r.asks(&what, command);
+                if machine == Machine::Limited && r.names_the_machine(&command) {
+                    r.not_there(&what, command);
+                    untold += 1;
+                } else {
+                    r.asks(&what, command);
+                }
             }
+            assert_eq!(untold > 0, machine == Machine::Limited, "{what}: the premise");
             assert_eq!(r.w.store.all::<Routine>().unwrap().len(), 1, "{what}: none was made");
             for command in r.on_no_machine() {
                 r.applies(&what, command);
