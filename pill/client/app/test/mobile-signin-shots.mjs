@@ -176,7 +176,9 @@ async function still(app, flat) {
   await app.run(`document.fonts.ready.then(() => true)`);
   // The program that draws it is made in software too, which takes seconds: no flat one is taken for the picture.
   if (!flat) await app.until(`!['', 'flat'].includes(document.querySelector('.gcp')?.dataset.how)`, 30_000);
-  const look = () => app.run(`(() => { const c = document.querySelector('.gcp canvas'); return c && c.width > 1 ? c.toDataURL() : ''; })()`);
+  // Nor one still being drawn finer, on a canvas of its own (craft/stage.ts `sharpen`): what is on screen is the same
+  // meanwhile, and a frame is asked for each band. One that never stops asking is measured as it is. The drawn camera's page never stops.
+  const look = () => app.run(`(() => { const c = document.querySelector('.gcp canvas'); return (document.querySelector('.scn') ? '' : (window.__frames ?? 0) + ' ') + (c && c.width > 1 ? c.toDataURL() : ''); })()`);
   for (let was = null, same = 0, i = 0; same < 3 && i < 60; i++) {
     await wait(900);
     const now = await look();
