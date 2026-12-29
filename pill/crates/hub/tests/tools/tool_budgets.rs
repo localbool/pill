@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use pill_hub::tools::{
-    allowed, caller_in, compact_schema, listed_for_as, listed_for_with, Listing, cli_omitted, CHECK_IN_CLI_OMITTED, CHECK_IN_LISTED, CLI_INTEGRATIONS_LISTED, SANDBOX_FILES_LISTED, family_of, first_paragraph, flat_only, held_to, hub_tools, listed, listed_for, names_integrations, offered, read_tools, AssistantCaller, CHANGES_RAISED_ELSEWHERE, FIELD_DESCRIPTION_CHARS,
+    allowed, caller_in, compact_schema, listed_for_as, listed_for_with, Listing, cli_omitted, CHECK_IN_CLI_OMITTED, CHECK_IN_LISTED, CLI_INTEGRATIONS_LISTED, SANDBOX_FILES_LISTED, SANDBOX_PREVIEW, family_of, first_paragraph, flat_only, held_to, hub_tools, listed, listed_for, names_integrations, offered, read_tools, sandbox_read_tools, AssistantCaller, CHANGES_RAISED_ELSEWHERE, FIELD_DESCRIPTION_CHARS,
     CARDS_SET_OMITTED, find_index_bytes, HIVE_EXCLUDED, HIVE_ONLY_TOOLS, HIVE_TOOLS, HOME_BOARD_TOOLS, ITEM_FILE_OMITTED, ITEM_HOLD_OMITTED, SKILLS_OMITTED, META_TOOLS, OUTWARD_TOOLS, OWNER_ONLY_TOOLS, RETIRED_TOOLS, THREADS_INDEX_ADVERTISED, THREADS_INDEX_FLATTENED, THREADS_INDEX_SAYS, THREAD_CREATE_OMITTED, THREAD_REGISTER_OMITTED,
     TOOL_DESCRIPTION_CHARS, TOOL_FIND, TOOL_RUN, WIKI_REVIEW_CORE, WIKI_REVIEW_HELD, WORKER_TOOLS,
 };
@@ -23,6 +23,13 @@ use serde_json::{json, Value};
 /// (`consult_model`, written compact).
 fn every_tool() -> Vec<ToolSpec> {
     record_tools().into_iter().chain(hub_tools(None)).collect()
+}
+
+/// What a project's thread holds of [`every_tool`], with the sandboxes' own
+/// tools the hub offers it beside them, wherever it runs
+/// (`sandbox_read_tools`: `sandbox_preview` is one).
+fn held_with_sandboxes(caller: &AssistantCaller) -> Vec<ToolSpec> {
+    held_to(every_tool(), caller).into_iter().chain(sandbox_read_tools().into_iter().map(|(tool, _)| tool)).collect()
 }
 
 /// The tools made from the record's commands and reads, compacted as sent.
@@ -2876,7 +2883,7 @@ fn lazy_rank(name: &str, tier: Core) -> Option<(u8, usize)> {
 }
 
 /// `node::lazy_tools::TIERED_FILL_HEAD`, said again here.
-const TIERED_FILL_HEAD: [&str; 6] = ["wiki_write", "wiki_verify", "items_closed", "wiki_split", "wiki_archive", "wiki_asset_list"];
+const TIERED_FILL_HEAD: [&str; 7] = ["wiki_write", "wiki_verify", "items_closed", "wiki_split", "wiki_archive", "wiki_asset_list", "integration_exec"];
 
 /// How early `node::lazy_tools::note_rank` says it in an opening (said again
 /// here, as [`lazy_rank`] is): on a tiered list a Hive's check-in tools just
@@ -3059,7 +3066,8 @@ fn lazy_first_reached_fit_the_opening() {
 ///
 /// What room is left (428 B after 15,956 B) goes to its smallest unranked
 /// tools (`node::lazy_tools::note_rank`): `integration_catalog` where listed,
-/// and `hold_release`; `integration_exec` stays lazy. Growth in a schema said
+/// and `hold_release`; `integration_exec` and, in a cloud sandbox, its preview
+/// and file tools are too large for it and stay lazy. Growth in a schema said
 /// drops those first, then `item_file`, the last ranked one, and fails here:
 /// trim on purpose, never bump a constant.
 #[test]
@@ -3086,10 +3094,11 @@ fn a_check_ins_opening_says_its_ledger_state_and_hand_over_whole() {
     for (kind, promoted, runs_a_cli) in [
         ("check-in", CHECK_IN_LISTED.to_vec(), false),
         ("check-in with a CLI integration", [CHECK_IN_LISTED, CLI_INTEGRATIONS_LISTED].concat(), true),
-        ("check-in in a cloud sandbox", [CHECK_IN_LISTED, SANDBOX_FILES_LISTED, CLI_INTEGRATIONS_LISTED].concat(), true),
+        ("check-in in a cloud sandbox", [CHECK_IN_LISTED, CLI_INTEGRATIONS_LISTED, &[SANDBOX_PREVIEW], SANDBOX_FILES_LISTED].concat(), true),
     ] {
         let listing = Listing { promoted, omitted: if runs_a_cli { CHECK_IN_CLI_OMITTED } else { &[] }, ..Listing::default() };
-        let list = listed_for_as(held_to(every_tool(), &hive), &hive, ToolSurface::Tiered, &listing);
+        let list = listed_for_as(held_with_sandboxes(&hive), &hive, ToolSurface::Tiered, &listing);
+        assert!(listing.promoted.iter().all(|name| list.iter().any(|tool| tool.name == *name)), "{kind}: one promoted is not listed");
         assert_eq!(lazy_tier(true, &list), Core::Hive);
         for tool in list.iter().filter(|tool| CHECK_IN_LISTED.contains(&tool.name.as_str())) {
             eprintln!("LAZY-SIZE {kind}: {} {} said {} desc={}", tool.name, lazy_input(tool), lazy_said(tool, Core::Hive), described(tool));
@@ -3117,8 +3126,9 @@ fn a_check_ins_opening_says_its_ledger_state_and_hand_over_whole() {
 /// in the hub's own schemas: every ranked one is said first and as before, so
 /// none is ever evicted. A wiki review is told the wiki's writes it used to
 /// read schema files for; a Hive and a worker that may run a command-line
-/// integration, the two tools that run one. A Hive or a worker listed its
-/// core alone has nothing to fill with, and is told what it was.
+/// integration, the two tools that run one, `integration_exec` first, so in a
+/// cloud sandbox too. A Hive or a worker listed its core alone has nothing to
+/// fill with, and is told what it was.
 #[test]
 fn a_tiered_project_opening_fills_its_spare_room_and_evicts_nothing() {
     let hive = AssistantCaller::Hive;
@@ -3127,10 +3137,13 @@ fn a_tiered_project_opening_fills_its_spare_room_and_evicts_nothing() {
     let with = |caller: &AssistantCaller, promoted: &[&[&'static str]]| {
         let promoted = promoted.concat();
         let omitted = if promoted.contains(&CLI_INTEGRATIONS_LISTED[0]) { cli_omitted(caller, false) } else { &[] };
-        listed_for_as(held_to(every_tool(), caller), caller, ToolSurface::Tiered, &Listing { promoted, omitted, ..Listing::default() })
+        let listing = Listing { promoted, omitted, ..Listing::default() };
+        let list = listed_for_as(held_with_sandboxes(caller), caller, ToolSurface::Tiered, &listing);
+        assert!(listing.promoted.iter().all(|name| list.iter().any(|tool| tool.name == *name)), "one promoted is not listed: {:?}", listing.promoted);
+        list
     };
     let review = |in_sandbox: bool| {
-        let mut held = held_to(every_tool(), &hive);
+        let mut held = held_with_sandboxes(&hive);
         held.retain(|tool| !WIKI_REVIEW_HELD.contains(&tool.name.as_str()));
         listed_for_as(held, &hive, ToolSurface::Tiered, &Listing::wiki_review(in_sandbox))
     };
@@ -3138,17 +3151,22 @@ fn a_tiered_project_opening_fills_its_spare_room_and_evicts_nothing() {
     // evicts nothing, as which of the owner's file tools fit moves with
     // every schema).
     type Case = (&'static str, Core, Vec<ToolSpec>, Option<&'static [&'static str]>);
+    const RUNS_A_CLI: &[&str] = &["integration_exec", "integration_catalog"];
+    // What a thread in a cloud sandbox is listed besides, as the hub's
+    // `listing_for` promotes it.
+    let sandbox = [&[SANDBOX_PREVIEW][..], SANDBOX_FILES_LISTED].concat();
     let cases: Vec<Case> = vec![
         ("hive", Core::Hive, with(&hive, &[]), Some(&[])),
         ("worker", Core::Worker, with(&worker, &[]), Some(&[])),
         ("writer", Core::Worker, with(&writer, &[]), Some(&[])),
-        ("hive with a CLI integration", Core::Hive, with(&hive, &[CLI_INTEGRATIONS_LISTED]), Some(CLI_INTEGRATIONS_LISTED)),
-        ("worker with a CLI integration", Core::Worker, with(&worker, &[CLI_INTEGRATIONS_LISTED]), Some(CLI_INTEGRATIONS_LISTED)),
+        ("hive with a CLI integration", Core::Hive, with(&hive, &[CLI_INTEGRATIONS_LISTED]), Some(RUNS_A_CLI)),
+        ("worker with a CLI integration", Core::Worker, with(&worker, &[CLI_INTEGRATIONS_LISTED]), Some(RUNS_A_CLI)),
         // Its channel tools leave no room for `integration_exec`.
-        ("writer with a CLI integration", Core::Worker, with(&writer, &[CLI_INTEGRATIONS_LISTED]), Some(&CLI_INTEGRATIONS_LISTED[..1])),
-        ("hive in a cloud sandbox", Core::Hive, with(&hive, &[SANDBOX_FILES_LISTED]), None),
-        ("worker in a cloud sandbox", Core::Worker, with(&worker, &[SANDBOX_FILES_LISTED]), None),
-        ("worker in a cloud sandbox with a CLI integration", Core::Worker, with(&worker, &[SANDBOX_FILES_LISTED, CLI_INTEGRATIONS_LISTED]), None),
+        ("writer with a CLI integration", Core::Worker, with(&writer, &[CLI_INTEGRATIONS_LISTED]), Some(&RUNS_A_CLI[1..])),
+        ("hive in a cloud sandbox", Core::Hive, with(&hive, &[&sandbox]), None),
+        ("hive in a cloud sandbox with a CLI integration", Core::Hive, with(&hive, &[CLI_INTEGRATIONS_LISTED, &sandbox]), None),
+        ("worker in a cloud sandbox", Core::Worker, with(&worker, &[&sandbox]), None),
+        ("worker in a cloud sandbox with a CLI integration", Core::Worker, with(&worker, &[CLI_INTEGRATIONS_LISTED, &sandbox]), None),
         ("wiki review", Core::Worker, review(false), None),
         ("wiki review in a cloud sandbox", Core::Worker, review(true), None),
     ];
@@ -3162,10 +3180,16 @@ fn a_tiered_project_opening_fills_its_spare_room_and_evicts_nothing() {
         if let Some(wanted) = wanted {
             assert_eq!(fill, wanted, "{kind}: {used} B");
         }
+        if kind.ends_with("in a cloud sandbox with a CLI integration") {
+            assert!(fill.iter().any(|name| name == "integration_exec"), "{kind}: {fill:?}");
+        }
         if kind.starts_with("wiki review") {
-            // All of them, first and in their order; how many of the rest fit
+            // All it is listed of them (each but `integration_exec`, which it
+            // never is), first and in their order; how many of the rest fit
             // is left open, as few bytes are.
-            assert!(fill.starts_with(&TIERED_FILL_HEAD.map(str::to_owned)), "{kind}: {fill:?}");
+            let head: Vec<String> = TIERED_FILL_HEAD.iter().filter(|head| list.iter().any(|tool| tool.name == **head)).map(|head| (*head).to_owned()).collect();
+            assert_eq!(head, TIERED_FILL_HEAD[..6], "{kind}");
+            assert!(fill.starts_with(&head), "{kind}: {fill:?}");
         }
     }
 
