@@ -204,8 +204,9 @@ pub enum Note {
     /// record's turn `now` rather than `was` ([`Merge::turn_now`]).
     TurnNow { message: String, was: Option<TurnId>, now: TurnId },
     /// The record's turn `turn_id` that `message` was to begin was let go
-    /// unbegun ([`Merge::turn_gone`]).
-    TurnGone { message: String, turn_id: TurnId },
+    /// unbegun ([`Merge::turn_gone`]). None: that of a hub that names none
+    /// ([`Merge::unnamed_turn_gone`]).
+    TurnGone { message: String, turn_id: Option<TurnId> },
     /// Something may have changed: look again.
     Look,
     /// An entry the hub says into the transcript (`HubFrame::ThreadEntry`):
@@ -3347,7 +3348,10 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                             tracing::info!(%thread, %message, "a turn asked again for a message whose turn was just ending: nothing run again");
                         }
                     }
-                    Some(Note::TurnGone { message, turn_id }) => merge.turn_gone(&message, &turn_id),
+                    Some(Note::TurnGone { message, turn_id }) => match turn_id {
+                        Some(turn_id) => merge.turn_gone(&message, &turn_id),
+                        None => merge.unnamed_turn_gone(&message),
+                    },
                     Some(Note::Look) => {
                         if !merge.turn_open() {
                             token_check = Some(Instant::now() + TOKEN_KEPT);
