@@ -54,6 +54,13 @@
     "test_mcp_tool": {
       "name": "perplexity_search",
       "arguments": { "query": "Perplexity API", "max_results": 1, "max_tokens_per_page": 256 }
+    },
+    "permissions": {
+      "read_only": [
+        "Search the web and read pages",
+        "Answer questions with sources",
+        "Write in-depth research reports"
+      ]
     }
   },
   "triggers_policy": "none",

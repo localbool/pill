@@ -107,6 +107,19 @@
     ],
     "test_json_match": {
       "result.signedIn": true
+    },
+    "permissions": {
+      "read_only": [
+        "Compare fares, and follow a ride in progress",
+        "See your trips, receipts and saved places",
+        "See your balance, promotions and Eats orders"
+      ],
+      "standard": [
+        "Book and cancel rides, with the fare shown first",
+        "Compare fares, and follow a ride in progress",
+        "See your trips, receipts and saved places",
+        "See your balance, promotions and Eats orders"
+      ]
     }
   },
   "triggers_policy": "enabled",

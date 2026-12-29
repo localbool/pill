@@ -130,6 +130,14 @@
     "test_mcp_tool": {
       "name": "nc_webdav_list_directory",
       "arguments": {}
+    },
+    "permissions": {
+      "standard": [
+        "Read and search your files, and their earlier versions",
+        "Write, edit, move and copy files",
+        "Delete files, and restore them from the trash",
+        "Comment on and tag files"
+      ]
     }
   },
   "triggers_policy": "enabled",

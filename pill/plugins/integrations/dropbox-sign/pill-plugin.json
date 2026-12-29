@@ -71,7 +71,19 @@
         "create_note": "Under API, generate a key and copy it. Legally binding requests need a paid API plan; test requests are free."
       }
     ],
-    "test_args": ["check"]
+    "test_args": ["check"],
+    "permissions": {
+      "read_only": [
+        "See signature requests and who has signed",
+        "Download documents and templates",
+        "See your account and team"
+      ],
+      "standard": [
+        "See signature requests, and download documents and templates",
+        "Send documents to sign, which can be legally binding",
+        "Remind and change signers, and cancel requests"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

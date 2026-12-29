@@ -164,7 +164,13 @@
       }
     ],
     "login_args": ["store", "auth", "--scopes", "read_orders,read_products,read_customers,read_inventory"],
-    "test_args": ["store", "info", "--json", "--no-input"]
+    "test_args": ["store", "info", "--json", "--no-input"],
+    "permissions": {
+      "read_only": [
+        "Read orders and customers",
+        "Read products and inventory"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

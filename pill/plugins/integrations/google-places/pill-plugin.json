@@ -76,7 +76,14 @@
         "pattern": "^AIza[0-9A-Za-z_-]{35}$"
       }
     ],
-    "test_args": ["autocomplete", "coffee", "--limit=1", "--json"]
+    "test_args": ["autocomplete", "coffee", "--limit=1", "--json"],
+    "permissions": {
+      "read_only": [
+        "Find places near an address, with hours and ratings",
+        "Read reviews and see photos",
+        "Get routes and directions"
+      ]
+    }
   },
   "triggers_policy": "none",
   "triggers_none_reason": "reference_lookup",

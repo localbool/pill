@@ -55,6 +55,13 @@
     "test_mcp_tool": {
       "name": "web_search_exa",
       "arguments": { "query": "Exa search engine", "numResults": 1 }
+    },
+    "permissions": {
+      "read_only": [
+        "Search the web, code and companies",
+        "Read public web pages",
+        "Run longer research on a question"
+      ]
     }
   },
   "triggers_policy": "none",

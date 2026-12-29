@@ -121,7 +121,23 @@
       "account",
       "current",
       "--json"
-    ]
+    ],
+    "permissions": {
+      "read_only": [
+        "See models and what they take",
+        "See past runs with their results, trainings and deployments"
+      ],
+      "standard": [
+        "See models, runs, trainings and deployments",
+        "Run models, billed to your Replicate account"
+      ],
+      "admin": [
+        "See models, runs, trainings and deployments",
+        "Run and train models, billed to your Replicate account",
+        "Create models, public ones included",
+        "Create and change deployments, which can bill around the clock"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

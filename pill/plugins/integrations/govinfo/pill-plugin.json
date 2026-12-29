@@ -169,7 +169,14 @@
     "test_args": [
       "--protocol",
       "legacy"
-    ]
+    ],
+    "permissions": {
+      "read_only": [
+        "Search US federal laws, regulations and bills",
+        "Search the Federal Register",
+        "See a document's details and download links"
+      ]
+    }
   },
   "triggers_policy": "none",
   "triggers_none_reason": "reference_lookup",

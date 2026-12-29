@@ -215,7 +215,25 @@
           "logout",
           "--format",
           "json"
-        ]
+        ],
+        "permissions": {
+          "read_only": [
+            "See saved payment methods and shipping addresses",
+            "See purchase requests and their status",
+            "Search shops, and see checkouts"
+          ],
+          "standard": [
+            "See saved payment methods, shipping addresses and purchases",
+            "Ask to buy: you approve each purchase in the Link app",
+            "Get the one-time card for a purchase you approved"
+          ],
+          "admin": [
+            "See saved payment methods, shipping addresses and purchases",
+            "Ask to buy: you approve each purchase in the Link app",
+            "Get the one-time card for a purchase you approved",
+            "Rename payment methods, and choose the default one"
+          ]
+        }
       },
       {
         "id": "payments_insights",
@@ -248,7 +266,28 @@
           "logout",
           "--format",
           "json"
-        ]
+        ],
+        "permissions": {
+          "read_only": [
+            "See saved payment methods and shipping addresses",
+            "See purchase requests and their status",
+            "Search shops, and see checkouts",
+            "See balances, transactions and spending insights"
+          ],
+          "standard": [
+            "See saved payment methods, shipping addresses and purchases",
+            "Ask to buy: you approve each purchase in the Link app",
+            "Get the one-time card for a purchase you approved",
+            "See balances, transactions and spending insights"
+          ],
+          "admin": [
+            "See saved payment methods, shipping addresses and purchases",
+            "Ask to buy: you approve each purchase in the Link app",
+            "Get the one-time card for a purchase you approved",
+            "Rename payment methods, and choose the default one",
+            "See balances, transactions and spending insights"
+          ]
+        }
       },
       {
         "id": "insights",
@@ -282,7 +321,24 @@
           "logout",
           "--format",
           "json"
-        ]
+        ],
+        "permissions": {
+          "read_only": [
+            "See balances, transactions and spending insights",
+            "See the accounts they come from",
+            "Never pay: this sign-in can't buy anything"
+          ],
+          "standard": [
+            "See balances, transactions and spending insights",
+            "See the accounts they come from",
+            "Never pay: this sign-in can't buy anything"
+          ],
+          "admin": [
+            "See balances, transactions and spending insights",
+            "See the accounts they come from",
+            "Never pay: this sign-in can't buy anything"
+          ]
+        }
       }
     ]
   },

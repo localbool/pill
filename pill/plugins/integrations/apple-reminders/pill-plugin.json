@@ -185,7 +185,18 @@
     "test_args": [
       "list",
       "--json"
-    ]
+    ],
+    "permissions": {
+      "read_only": [
+        "See your lists and reminders",
+        "Search and export reminders"
+      ],
+      "standard": [
+        "See and search your reminders",
+        "Add, change, complete and delete reminders",
+        "Create, rename and delete lists"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

@@ -67,7 +67,13 @@
         "hint": "A Figma personal access token (figd_…). Files it can open are the ones this account can open.",
         "placeholder": "figd_…"
       }
-    ]
+    ],
+    "permissions": {
+      "read_only": [
+        "Read the files and frames its account can open",
+        "See their layout, styles, text and components"
+      ]
+    }
   },
   "triggers_policy": "none",
   "triggers_none_reason": "reference_lookup",

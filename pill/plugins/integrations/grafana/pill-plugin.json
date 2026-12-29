@@ -78,6 +78,20 @@
     "test_mcp_tool": {
       "name": "user_info",
       "arguments": {}
+    },
+    "permissions": {
+      "read_only": [
+        "See dashboards, alert rules, silences and incidents",
+        "Query metrics, logs, traces and profiles",
+        "See who is on call"
+      ],
+      "standard": [
+        "See dashboards, and query metrics, logs and traces",
+        "Change dashboards, folders and annotations",
+        "Change alert rules and silences, and so who is alerted",
+        "Create incidents, add data sources and install plugins",
+        "No more than its token allows"
+      ]
     }
   },
   "triggers_policy": "enabled",

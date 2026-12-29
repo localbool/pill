@@ -284,8 +284,6 @@ export interface InputsProps {
   onEnter?: () => void;
   /** The way's steps at the vendor, drawn before what they give. */
   guide?: () => JSX.Element;
-  /** The way's guide says its steps, drawn here or (its app made already) not: it, never an input, opens the app's page. */
-  guided?: boolean;
   /** The inputs drawn over `guide`, by name: the choices the pages it opens follow. */
   first?: readonly string[];
   ref: (h: InputsHandle) => void;

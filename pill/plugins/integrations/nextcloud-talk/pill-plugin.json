@@ -142,7 +142,15 @@
         "create_note": "Under Devices & sessions, choose Create new app password."
       }
     ],
-    "test_mcp_tool": { "name": "talk_list_conversations", "arguments": {} }
+    "test_mcp_tool": { "name": "talk_list_conversations", "arguments": {} },
+    "permissions": {
+      "standard": [
+        "Read your conversations, and see who is in them",
+        "Send and react as you, and agents are told to ask you first",
+        "Start conversations and add people",
+        "Mark messages as read"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

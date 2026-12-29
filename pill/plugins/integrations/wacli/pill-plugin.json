@@ -88,7 +88,19 @@
     "scan_hint": "In WhatsApp, open Linked Devices and tap Link a Device.",
     "login_args": ["auth", "--qr-format", "text", "--idle-exit", "5s"],
     "test_args": ["--json", "auth", "status"],
-    "test_json_match": { "data.authenticated": true }
+    "test_json_match": { "data.authenticated": true },
+    "permissions": {
+      "read_only": [
+        "Read and search your chats, groups and contacts",
+        "Download the photos and files in them"
+      ],
+      "standard": [
+        "Read and search your chats, groups and contacts",
+        "Send and reply as you, and agents are told to ask you first",
+        "Edit, forward and delete messages",
+        "Manage groups, channels, contacts and your profile"
+      ]
+    }
   },
   "agent_hints": {
     "summary_line": "WhatsApp (wacli): read and search chats and groups; send as the member after they approve each send.",

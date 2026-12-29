@@ -56,7 +56,7 @@ const SHOWN = `(() => {
     label: can?.querySelector('.um-int-k')?.textContent.trim() ?? null,
     chosen: (can?.querySelector('[role="radio"][aria-checked="true"]') ?? can?.querySelector('.um-int-v'))?.textContent.trim() ?? null,
     says: sheet.innerText.replace(/\\s+/g, ' '),
-    roles: can ? [...can.querySelectorAll('.um-int-scopes li')].map((c) => c.textContent.trim()) : [],
+    roles: can ? [...can.querySelectorAll('.um-int-scopes li')].filter((c) => !c.closest('[aria-hidden="true"]')).map((c) => c.textContent.trim()) : [],
     order,
     // Where the choice stands in the sheet's own column, however far that is scrolled.
     at: (() => {

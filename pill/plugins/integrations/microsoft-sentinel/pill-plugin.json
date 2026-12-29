@@ -198,6 +198,13 @@
     "test_mcp_tool": {
       "name": "monitor_workspace_list",
       "arguments": {}
+    },
+    "permissions": {
+      "read_only": [
+        "Read incidents, alerts and security logs",
+        "See workspaces, tables and metrics",
+        "Read the subscription's activity log"
+      ]
     }
   },
   "agent_hints": {

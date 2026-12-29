@@ -63,7 +63,20 @@
   "auth": {
     "flow": "local_permission",
     "os_permissions": ["automation"],
-    "test_mcp_tool": { "name": "dia_profiles", "arguments": {} }
+    "test_mcp_tool": { "name": "dia_profiles", "arguments": {} },
+    "permissions": {
+      "read_only": [
+        "See your profiles, windows and tabs",
+        "Read pages, and take screenshots"
+      ],
+      "standard": [
+        "Read pages, and take screenshots",
+        "Open and close windows and tabs, and fill in forms",
+        "Act as you on sites where you are signed in",
+        "Run scripts on pages, and upload files",
+        "Quit and reopen Dia to take control of pages"
+      ]
+    }
   },
   "triggers_policy": "none",
   "triggers_none_reason": "stateless_local_tool",

@@ -109,6 +109,21 @@
         "o11y_get_apm_profiling_data",
         "o11y_search_alerts_or_incidents"
       ]
+    },
+    "permissions": {
+      "read_only": [
+        "See indexes, data sources and saved searches",
+        "See alerts, and the results of searches already run",
+        "See users and their roles",
+        "Read app health in Splunk Observability Cloud"
+      ],
+      "standard": [
+        "Run and stop searches, saved ones included",
+        "Set off a saved search's alert actions",
+        "See indexes, alerts, users and app health",
+        "Use any tool an admin added to your Splunk",
+        "No more than its token allows"
+      ]
     }
   },
   "agent_hints": {

@@ -117,6 +117,19 @@
       "revoke_args": ["daemon", "revoke", "--all"],
       "revoke_one_args": ["daemon", "revoke", "{browser_id}"],
       "trust_disclosure": ["Agents work in your own {browser} on {machine}, signed in as you. On any site you are signed in to, they can do what you can.", "They work in a window of their own: watch it, or close it to stop them. They ask before they use one of your tabs."]
+    },
+    "permissions": {
+      "read_only": [
+        "See open tabs, and read the pages in them",
+        "Take screenshots",
+        "See a page's console and network activity"
+      ],
+      "standard": [
+        "Open pages, click, type and fill in forms",
+        "Act as you on sites where you are signed in",
+        "Run scripts on pages",
+        "Read pages, and take screenshots"
+      ]
     }
   },
   "triggers_policy": "none",

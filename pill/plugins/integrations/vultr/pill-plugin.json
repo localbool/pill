@@ -65,7 +65,15 @@
         "hint": "Vultr's API key reaches everything its user may; use a sub-user with only the permissions agents need."
       }
     ],
-    "test_args": ["account", "info", "-o", "json"]
+    "test_args": ["account", "info", "-o", "json"],
+    "permissions": {
+      "standard": [
+        "Create, resize, reinstall and delete servers",
+        "Change block storage, snapshots and Kubernetes clusters",
+        "Change firewalls, private networks and DNS",
+        "No more than its key's user may do"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

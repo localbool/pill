@@ -117,7 +117,16 @@
         "hint": "A separate API user with only the roles agents need keeps the rest of your account out of reach."
       }
     ],
-    "test_args": ["get", "instances", "-o", "json"]
+    "test_args": ["get", "instances", "-o", "json"],
+    "permissions": {
+      "standard": [
+        "Order, reinstall and cancel servers, billed monthly",
+        "Take, restore and delete snapshots",
+        "Change firewalls and stored secrets",
+        "Create and delete storage buckets, and delete their files",
+        "No more than its API user's roles allow"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

@@ -3219,10 +3219,13 @@ function heldTo({ way, runtime }, level) {
   const flags = (runtime.blocked_flags ?? []).filter((f) => !f.tier || LEVELS.indexOf(f.tier) >= LEVELS.indexOf(level)).map((f) => JSON.stringify([f.subcommand ?? null, f.flag]));
   return JSON.stringify([runtime.tier_subcommands?.[level] ?? null, runtime.tier_runtime?.[level] ?? null, flags, scopes(way.oauth?.scopes), scopes(way.remote_mcp_oauth?.scopes)]);
 }
+/** Ways whose own sign-in reaches the same few reads at every level, whatever commands a level adds. */
+const SIGN_IN_HOLDS = new Set(["stripe-link (insights)"]);
 /** What is wrong with a way's Standard and Admin lists beside what holds each: "" where they are honest. */
 function levelsWrong(w) {
   const { standard, admin } = w.way.permissions ?? {};
   if (!standard || !admin) return "";
+  if (SIGN_IN_HOLDS.has(w.at)) return standard.join() === admin.join() && standard.join() === w.way.permissions.read_only?.join() ? "" : "its sign-in reaches the same at every level, and a level says otherwise";
   const alike = heldTo(w, "standard") === heldTo(w, "admin");
   const kept = admin.filter((line) => !standard.includes(line));
   if (alike && kept.length) return `Standard is held to no less than Admin, and does not say: ${kept.join("; ")}`;
@@ -3271,7 +3274,7 @@ test("every way that asks for scopes says what each level lets it do, in a few w
       assert.ok(lines.length >= 2 && lines.length <= 5, `${at}: ${lines.length} lines at ${level}`);
       for (const line of lines) assert.ok(line.length <= 80 && !line.endsWith("."), `${at}: "${line}"`);
       // Admin beside Standard is `levelsWrong`'s, below: Read-only is held to less than either.
-      if (level !== "admin") assert.ok(!seen.has(lines.join()), `${at}: ${level} says what a lower level does`);
+      if (level !== "admin" && !SIGN_IN_HOLDS.has(at)) assert.ok(!seen.has(lines.join()), `${at}: ${level} says what a lower level does`);
       seen.add(lines.join());
     }
   }
@@ -3293,6 +3296,24 @@ test("Standard and Admin say the same exactly where they are held to the same", 
   assert.match(less(lists, { ...gh.runtime, tier_subcommands: { ...gh.runtime.tier_subcommands, standard: [["pr"]] } }), /says the same/);
   assert.match(less(lists, { ...gh.runtime, blocked_flags: [{ flag: "--admin", tier: "standard" }] }), /says the same/);
   assert.match(levelsWrong({ ...gh, way: { ...gh.way, oauth: { scopes: { standard: ["repo"], admin: ["repo", "delete_repo"] } }, permissions: lists } }), /says the same/);
+});
+
+test("every way a person signs in by says what each level lets it do, but a vendor's hosted server that asks for no scopes", () => {
+  // A program with nothing to sign in to is held by its commands and says the level's plain line. So does a hosted server
+  // whose sign-in asks for no scopes: its tools are the vendor's to change, and no list here would stay true of them.
+  const plain = ({ way }) => (way.flow ?? "none") === "none" || (way.flow === "remote_mcp_oauth" && !way.remote_mcp_oauth?.scopes);
+  const signed = WAYS.filter((w) => !plain(w));
+  assert.ok(signed.length >= 140, `${signed.length} ways`);
+  for (const { at, tiers, way } of signed) assert.deepEqual(LEVELS.filter((l) => way.permissions?.[l]?.length), LEVELS.filter((l) => tiers.includes(l)), `${at}: a list for each level it offers`);
+});
+
+test("a list says a send waits for approval only where Pill holds it", () => {
+  // Microsoft 365's mail and invitations, and Calendar's invitations, are refused without an approved draft; Link's
+  // purchases wait in the Link app; Bitwarden's items in Inbox. A chat's sends are not held: agents are told to ask.
+  const HELD = ["apple-calendar", "bitwarden", "microsoft-365", "stripe-link"];
+  const says = WAYS.filter(({ way }) => Object.values(way.permissions ?? {}).flat().some((l) => /you approve/.test(l))).map((w) => w.at.split(" ")[0]);
+  assert.deepEqual([...new Set(says)].filter((id) => !HELD.includes(id)), []);
+  for (const id of ["telegram", "wacli", "nextcloud-talk"]) for (const w of WAYS.filter((x) => x.at.split(" ")[0] === id)) assert.ok(w.way.permissions.standard.some((l) => /agents are told to ask you first$/.test(l)), w.at);
 });
 
 test("a way held the same at Standard and Admin says so in its own words, never the catalog's plain lines", () => {
@@ -3347,6 +3368,32 @@ test("a choice of level never swaps the control it is made on: one row or a list
   const inline = SHEET.match(/const inline = \(\) => ([^;]*);/)[1];
   assert.match(inline, /oneLineEach\(levels, linesAt\)/);
   assert.doesNotMatch(inline, /level\(\)|\blines\(\)/);
+});
+
+test("the choice of a level stays where it is: what stands under it takes the tallest level's room at every level", async () => {
+  const P = await loadTsx(`${DIR}/parts`, real, { draws: true });
+  const lines = { read_only: ["a", "b"], standard: ["a", "b", "c", "d"] };
+  const flat = (e) => (Array.isArray(e) ? e.flatMap(flat) : e?.__lazy ? flat(e.__lazy()) : e && typeof e === "object" ? [e] : []);
+  const cells = (levels) => {
+    const [box] = flat(P.LevelRoom({ levels, draw: (l) => lines[l].join(), children: "now" }));
+    assert.equal(box.p.class, "um-int-room");
+    const [now, rest] = box.kids.flatMap(flat);
+    return { now, when: rest.p.when, rest };
+  };
+  const two = cells(["read_only", "standard"]);
+  assert.equal(two.now.p["aria-hidden"], undefined, "the chosen level's is read");
+  assert.equal(two.when, true);
+  // One level, or one that is said and not chosen: nothing under it can change, so no room is held.
+  for (const levels of [["read_only"], []]) assert.equal(cells(levels).when, false);
+  // Laid out in the one place, unseen and unread.
+  assert.match(source(`${DIR}/parts.tsx`), /<div class="um-int-room-x" aria-hidden="true">\s*\{props\.draw\(l\)\}/);
+  const css = source("design/integrations.css");
+  assert.match(css, /\.um-int-room > div \{\s*grid-area: 1 \/ 1;/);
+  assert.match(css, /\.um-int-room > \.um-int-room-x \{\s*visibility: hidden;/, "it keeps its height: never `display: none`");
+  // Only where there is a choice, and Read-only's own note with it: a line that comes with one level moves it as a list does.
+  assert.match(SHEET, /const choices = levels\.length > 1 && !again && !p\.raise \? levels : \[\];/);
+  assert.equal(SHEET.match(/<LevelRoom\b/g).length, 2, "under a list, and under one plain line");
+  assert.doesNotMatch(KINDS, /x\.level\(\) === "read_only"/, "the note is the room's, never beside it");
 });
 
 test("a key with permissions by level always has its level to choose, whether or not its page is named", () => {

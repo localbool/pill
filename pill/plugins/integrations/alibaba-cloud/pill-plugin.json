@@ -441,6 +441,12 @@
     ],
     "test_args": ["sts", "GetCallerIdentity"],
     "permissions": {
+      "read_only": [
+        "See servers, databases, networks and load balancers",
+        "See domains, DNS records and metrics",
+        "See stored file and secret names, not what is in them",
+        "See users, roles and policies"
+      ],
       "standard": [
         "Create, resize, stop and delete servers",
         "Read, upload and delete files in storage buckets",

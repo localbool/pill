@@ -84,12 +84,15 @@ const MEASURED = `(() => {
   });
   const row = sheet.querySelector('.um-int-can-wrap > [data-k=can]');
   const seg = row?.querySelector('.u-seg');
-  const note = sheet.querySelector('.um-int-ro-note');
-  const gap = row?.querySelector(':scope > .um-int-scopes') ? 12 : 6;
+  // The chosen level's own: every other level's is laid out unseen in the same room (\`LevelRoom\`).
+  const seen = (s) => [...sheet.querySelectorAll(s)].find((e) => !e.closest('[aria-hidden="true"]'));
+  const note = seen('.um-int-ro-note');
+  const list = row && seen('.um-int-can-wrap .um-int-scopes');
+  const gap = list ? 12 : 6;
   return {
     words: sheet.innerText, codes,
     can: row ? { h: Math.round(box(row).h), segX: seg ? Math.round(box(seg).x) : null, segY: seg ? Math.round(box(seg).y - box(row).y) : null } : null,
-    note: note && !row ? { lines: lines(note), alone: true } : note ? { lines: lines(note), under: Math.round(box(note).y - box(row).y - box(row).h), gap, start: Math.round(box(note).x - box(row).x), type: getComputedStyle(note).fontSize + '/' + getComputedStyle(note).lineHeight } : null,
+    note: note && !row ? { lines: lines(note), alone: true } : note ? { lines: lines(note), under: Math.round(box(note).y - box(list ?? row).y - box(list ?? row).h), gap, start: Math.round(box(note).x - box(row).x), type: getComputedStyle(note).fontSize + '/' + getComputedStyle(note).lineHeight } : null,
     hollow: !row && !note && !!sheet.querySelector('.um-int-can-wrap')?.getClientRects().length,
     coarse: matchMedia('(pointer: coarse)').matches, sideways: document.documentElement.scrollWidth - innerWidth,
   };

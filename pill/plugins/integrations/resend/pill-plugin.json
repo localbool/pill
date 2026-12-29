@@ -199,6 +199,11 @@
       "--json"
     ],
     "permissions": {
+      "read_only": [
+        "Read sent and received emails",
+        "See domains, contacts, broadcasts and templates",
+        "See logs and API key names"
+      ],
       "standard": [
         "Send emails and broadcasts from your domains",
         "Read sent and received emails",

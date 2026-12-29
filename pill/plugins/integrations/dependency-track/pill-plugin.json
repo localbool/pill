@@ -128,6 +128,13 @@
     "test_mcp_tool": {
       "name": "get_portfolio_summary",
       "arguments": {}
+    },
+    "permissions": {
+      "read_only": [
+        "See projects and their vulnerabilities",
+        "See the policies each project breaks",
+        "Find every project a vulnerability affects"
+      ]
     }
   },
   "triggers_policy": "enabled",

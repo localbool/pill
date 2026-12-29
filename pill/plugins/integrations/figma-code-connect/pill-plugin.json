@@ -71,7 +71,17 @@
         "placeholder": "figd_..."
       }
     ],
-    "test_args": ["publish", "--dry-run"]
+    "test_args": ["publish", "--dry-run"],
+    "permissions": {
+      "read_only": [
+        "Read the components in your Figma files",
+        "Publish code links too, unless its token is read-only"
+      ],
+      "standard": [
+        "Read the components in your Figma files",
+        "Publish code links to Dev Mode, for the whole team"
+      ]
+    }
   },
   "triggers_policy": "none",
   "triggers_none_reason": "stateless_local_tool",

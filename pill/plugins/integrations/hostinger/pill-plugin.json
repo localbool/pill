@@ -75,7 +75,15 @@
         "hint": "A Hostinger API token reaches the whole account: VPS, hosting, domains and billing."
       }
     ],
-    "test_args": ["vps", "data-centers", "list", "--format", "json", "--no-input"]
+    "test_args": ["vps", "data-centers", "list", "--format", "json", "--no-input"],
+    "permissions": {
+      "standard": [
+        "Buy, reinstall, stop and restore virtual servers",
+        "Deploy, overwrite and manage websites and WordPress",
+        "Change domains, DNS records and firewalls",
+        "Change subscriptions, billed to your account"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

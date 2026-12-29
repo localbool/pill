@@ -17,8 +17,12 @@
 //   - Fly.io's browser sign-in, Better Stack's and Bitwarden's at each level, and OpenBao's and Docker's at Read-only and
 //     Standard: held the same at Standard and Admin, and at Read-only Docker has no words of its own.
 //   - Fly.io's API token, PlanetScale's service token and AWS's IAM Identity Center at Standard: one way of several.
-//   - GitHub's, Buildkite's, Docker's and Hetzner Cloud's profile page, "Can do": connected first through the hub's own
-//     commands.
+//   - Resend's and Stripe's at Read-only and Standard (Stripe's Read-only with its sign-in's own line under it), Microsoft
+//     365's, Stripe Link's, WhatsApp's and Replicate's: a key, a device code and a QR, each with words of its own.
+//   - GitHub's, Buildkite's, Docker's, Hetzner Cloud's, Forgejo's, Grafana's, Replicate's, Telegram's and Stripe Link's
+//     profile page, "Can do": connected first through the hub's own commands.
+//
+// The choice of a level never moves as it is made: one that did is said among what was missed.
 //
 // SHOTS_VIEWS=desktop,tablet,phone and SHOTS_IDS=flyctl,docker picture those alone.
 
@@ -112,10 +116,15 @@ async function connectSheet(app, id, name, levels, tag, way = "", key = id) {
     missed.push(`connect-${key}-${tag}: ${String(e.message ?? e).slice(0, 200)}`);
     return;
   }
+  let stood = null;
   for (const [level, word] of levels) {
     const part = `[...(${CAN}).querySelectorAll('button, [role="radio"], label')].find((b) => b.textContent.trim() === ${J(word)})`;
     const kept = await app.run(`(() => { const b = ${part}; if (!b) return null; b.focus(); const had = document.activeElement; b.click(); return new Promise((r) => setTimeout(() => r(had === b && b.isConnected && document.activeElement === b), 200)); })()`);
     if (kept === false) missed.push(`connect-${key}-${level}-${tag}: the level's control lost its focus`);
+    // Against the sheet's own body, which a picture may have scrolled.
+    const top = await app.run(`(() => { const seg = (${CAN}).querySelector('.u-seg')?.getBoundingClientRect().top; const s = ${SHEET}.getBoundingClientRect(); return seg === undefined ? null : [Math.round(s.top), Math.round(s.height)].join(); })()`);
+    if (top !== null && stood !== null && top !== stood) missed.push(`connect-${key}-${level}-${tag}: the sheet grew or shrank with the level: ${stood} then ${top}`);
+    stood ??= top;
     await shot(app, `connect-${key}-${level}-${tag}`, `!!(${CAN})?.querySelector('.um-int-scopes li')`, CAN);
   }
   await app.run(`document.querySelector('.um-int-sheet .u-sheet-x')?.click()`).catch(() => {});
@@ -146,6 +155,14 @@ const open = async (app, mode, wanted) => {
 // Fly.io and PlanetScale are drawn only where the hub says it offers them.
 process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "integration_dev_clis_native_login", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
 const MODES = [["ink", "dark"], ["paper", "light"]];
+/** Ways that once showed the level's plain line alone on their profile: the level each is kept at, and its way in. */
+const WORDED = [
+  ["forgejo", "read_only", {}],
+  ["grafana", "standard", {}],
+  ["replicate", "admin", {}],
+  ["telegram", "standard", { provider: "telegram_login" }],
+  ["stripe-link", "admin", { provider: "payments" }],
+].filter(([id]) => wants(id));
 const RO = ["read-only", "Read-only"];
 const ST = ["standard", "Standard"];
 const AD = ["admin", "Admin"];
@@ -176,6 +193,12 @@ for (const [view, width, height, finger] of VIEWS) {
       await connectSheet(app, "bitwarden", "Bitwarden", [RO, ST, AD], tag);
       await connectSheet(app, "openbao", "OpenBao", [RO, ST], tag);
       await connectSheet(app, "docker", "Docker", [RO, ST], tag);
+      await connectSheet(app, "resend", "Resend", [RO, ST], tag);
+      await connectSheet(app, "stripe", "Stripe", [RO, ST], tag);
+      await connectSheet(app, "microsoft-365", "Microsoft 365", [RO, ST], tag);
+      await connectSheet(app, "stripe-link", "Stripe Link", [RO, ST, AD], tag);
+      await connectSheet(app, "wacli", "WhatsApp", [RO, ST], tag);
+      await connectSheet(app, "replicate", "Replicate", [RO, ST, AD], tag);
     }
     const nodes = rows(app.hub, "node").filter((n) => !n.revoked && !n.sandbox);
     const studio = nodes.find((n) => /studio/i.test(String(n.name))) ?? nodes[0];
@@ -188,11 +211,15 @@ for (const [view, width, height, finger] of VIEWS) {
       ["docker Work", "integration.profile_add", { integration_id: "docker", name: "Work", capability_tier: "standard" }],
       ["connect hetzner", "integration.connect", { integration_id: "hetzner-cloud", default_node: studio?.id }],
       ["hetzner Work", "integration.profile_add", { integration_id: "hetzner-cloud", name: "Work", account_label: "northfield", capability_tier: "read_only" }],
+      ...WORDED.flatMap(([id, capability_tier, more]) => [
+        [`connect ${id}`, "integration.connect", { integration_id: id, default_node: studio?.id }],
+        [`${id} Work`, "integration.profile_add", { integration_id: id, name: "Work", capability_tier, ...more }],
+      ]),
     ]) {
       const o = cmd(app.hub, name, args);
       if (o?.ok === false || o?.result?.ok === false) missed.push(`${view} seed ${what}: ${J(o).slice(0, 300)}`);
     }
-    const { refused } = signInSeeded(HUB, app.hub, (p) => ["github", "buildkite", "docker", "hetzner-cloud"].includes(p.integration_id));
+    const { refused } = signInSeeded(HUB, app.hub, (p) => ["github", "buildkite", "docker", "hetzner-cloud", ...WORDED.map(([id]) => id)].includes(p.integration_id));
     if (refused.length) missed.push(`${view} sign in: ${refused.join("; ")}`);
     for (const [mode, theme] of MODES) {
       const tag = `${view}-${theme}`;
@@ -201,6 +228,7 @@ for (const [view, width, height, finger] of VIEWS) {
       await profile(app, "buildkite", "work", "Work", tag);
       await profile(app, "docker", "work", "Work", tag);
       await profile(app, "hetzner-cloud", "work", "Work", tag);
+      for (const [id] of WORDED) await profile(app, id, "work", "Work", tag);
     }
   } catch (e) {
     missed.push(`${view}: ${String(e.message ?? e).slice(0, 300)}`);
