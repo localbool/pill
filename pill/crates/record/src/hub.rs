@@ -13965,7 +13965,8 @@ fn waits_to_be_told_for(ctx: &Ctx, thread: &ThreadId, line: &str, mark: Option<&
 /// thread has since gone still counts); or a thread
 /// running or waiting for room, other than a Hive thread taking a member's
 /// turn (the member talking with Hive is no work of Hive's own, as
-/// [`running_in_role`] counts it). Work that waits on the member (an item
+/// [`running_in_role`] counts it), or one waiting for room that the member's
+/// answer holds back ([`held_by_member`]). Work that waits on the member (an item
 /// the member holds, an unclaimed one not stuck that an open blocking ask
 /// for the member is about, or gated, any open ask for the member, a board
 /// task blocked for a member, or waiting on one
@@ -14067,7 +14068,32 @@ pub(crate) fn has_open_work_beside(ctx: &Ctx, project: &ProjectId, beside: &dyn 
     }
     let hive = may::project_role(ctx, project, ProjectRole::Hive)?.map(|role| role.id);
     let hives = |t: &Thread| hive.as_ref().is_some_and(|h| t.role.as_ref() == Some(h));
-    Ok(busy.iter().any(|t| !(members_turn(t) && hives(t)) && !beside(t)))
+    for thread in busy.iter().filter(|t| !(members_turn(t) && hives(t)) && !beside(t)) {
+        // The queue passes over one blocked on an ask, room or not.
+        if thread.state != ThreadState::Queued || !held_by_member(ctx, project, thread, &mut work)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether a thread takes no turn until the member answers: an open ask of
+/// its own for the member (not `for_hive`) blocks it. Only a thread and an
+/// ask the project's work sees count: any other is as if it asked nothing.
+fn held_by_member(ctx: &Ctx, project: &ProjectId, thread: &Thread, work: &mut Option<Viewer>) -> R<bool> {
+    if work.is_none() {
+        *work = Some(Viewer::work(ctx, Some(project))?);
+    }
+    let viewer = work.as_ref().expect("made above");
+    if !viewer.sees_other(ctx, thread)? {
+        return Ok(false);
+    }
+    for ask in open_blocking_asks(ctx, &thread.id)? {
+        if ask.for_hive.is_none() && viewer.sees_ask(ctx, &ask)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a claimed open item waits on purpose with nothing for Hive to do
@@ -14075,8 +14101,10 @@ pub(crate) fn has_open_work_beside(ctx: &Ctx, project: &ProjectId, beside: &dyn 
 /// open or on the member ([`AskBlocked::waits_on_member`]), or its thread
 /// has an open ask for the member (not `for_hive`), blocking or not. When
 /// that resolves, the thread or Hive is woken then. Never while its thread
-/// is gone or archived, its last turn failed, or messages wait for it: Hive
-/// looks into those.
+/// is gone or archived, or its last turn failed: Hive looks into those. Nor
+/// while messages wait for it, unless the member's answer is what holds them
+/// (a blocking ask of its own): it takes no turn before that, whatever is
+/// sent to it, and takes them once it comes.
 ///
 /// Of a thread the project's work does not see (across a sealed wall, or
 /// one of the assistant's conversations) neither its state nor its asks
@@ -14096,14 +14124,15 @@ fn claim_waits_healthily(ctx: &Ctx, project: &ProjectId, item: &Item, blocked: &
     if !viewer.sees_other(ctx, &thread)? {
         return Ok(item_waits);
     }
-    if thread.state == ThreadState::Archived || crate::check_in_ops::failed_turn(&thread).is_some() || !thread.queued.is_empty() {
+    if thread.state == ThreadState::Archived || crate::check_in_ops::failed_turn(&thread).is_some() {
         return Ok(false);
     }
-    if item_waits {
+    let messages = !thread.queued.is_empty();
+    if item_waits && !messages {
         return Ok(true);
     }
     for ask in ctx.list::<Ask>("thread = ? AND state = 'open'", &[Sql::Text(thread.id.to_string())])? {
-        if ask.for_hive.is_none() && viewer.sees_ask(ctx, &ask)? {
+        if ask.for_hive.is_none() && (ask.blocking || !messages) && viewer.sees_ask(ctx, &ask)? {
             return Ok(true);
         }
     }
@@ -18708,7 +18737,7 @@ mod claim_waits_tests {
     }
 
     #[test]
-    fn a_waiting_claim_whose_thread_has_messages_or_is_gone_is_still_work() {
+    fn a_waiting_claim_whose_thread_is_gone_is_still_work() {
         let mut scene = Scene::new();
         scene.waits();
         let (project, thread) = (scene.project.clone(), scene.thread.clone());
@@ -18720,13 +18749,70 @@ mod claim_waits_tests {
             })
             .unwrap();
         assert!(gone, "its thread is gone");
+    }
 
-        let mut scene = Scene::new();
-        scene.waits();
-        scene.asks(true, true);
-        let member = scene.member.clone();
-        scene.send(&member, "thread.send", json!({ "thread": scene.thread, "text": "Any news?" }));
-        assert_eq!(scene.as_it_is(), WORK, "a message waits for it");
+    /// Messages waiting for a claim's thread are Hive's to look into, but
+    /// for those the member's answer to its blocking ask holds.
+    #[test]
+    fn messages_waiting_for_a_claim_are_work_unless_the_member_holds_them() {
+        for (blocking, waits, expected) in [
+            (Some(true), false, WAITS),
+            (Some(true), true, WAITS),
+            (Some(false), false, WORK),
+            (Some(false), true, WORK),
+            (None, true, WORK),
+        ] {
+            let mut scene = Scene::new();
+            if waits {
+                scene.waits();
+            }
+            let ask = blocking.map(|blocking| scene.asks(blocking, false));
+            let what = format!("its ask blocks: {blocking:?}, its item waits: {waits}");
+            assert_eq!(scene.as_it_is(), WAITS, "the premise: {what}");
+            let member = scene.member.clone();
+            scene.send(&member, "thread.send", json!({ "thread": scene.thread, "text": "Any news?" }));
+            assert_eq!(scene.as_it_is(), expected, "{what}");
+            if blocking != Some(true) {
+                continue;
+            }
+            let ask = ask.unwrap();
+            let failed = scene.after(|_, _, worker| {
+                (worker.state, worker.last_turn) = (ThreadState::Warm, ended(HowEnded::Failed));
+                Ok(())
+            });
+            assert_eq!(failed, WORK, "its last turn failed: {what}");
+            let hives = scene.after(|ctx, _, worker| {
+                let mut ask: Ask = ctx.need(ask.as_str())?;
+                ask.for_hive = Some(worker.id.clone());
+                ctx.put(&mut ask)
+            });
+            assert_eq!(hives, WORK, "for Hive: {what}");
+            let answered = scene.after(|ctx, _, _| {
+                let mut ask: Ask = ctx.need(ask.as_str())?;
+                ask.state = AskState::Answered;
+                ctx.put(&mut ask)
+            });
+            assert_eq!(answered, WORK, "answered: {what}");
+        }
+    }
+
+    /// A claim's thread waiting for room is work under way, but for one the
+    /// queue passes over until the member answers. One running always is.
+    #[test]
+    fn a_thread_waiting_for_room_is_work_unless_the_member_holds_it() {
+        for (blocking, state, open) in [
+            (true, ThreadState::Queued, false),
+            (false, ThreadState::Queued, true),
+            (true, ThreadState::Running, true),
+        ] {
+            let mut scene = Scene::new();
+            scene.asks(blocking, false);
+            let got = scene.after(|_, _, worker| {
+                worker.state = state;
+                Ok(())
+            });
+            assert_eq!(got, (true, open), "{state:?}, its ask blocks: {blocking}");
+        }
     }
 }
 

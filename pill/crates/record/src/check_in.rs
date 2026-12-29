@@ -296,10 +296,12 @@ pub struct StalledClaim {
     /// if it were not there. None for an ungoverned claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_by: Option<AskId>,
-    /// It waits on purpose ([`claim_waiting`]): its item on something still
-    /// open or on the member, or its thread on an ask for the member that
-    /// does not block it. Only what the digest sees counts. False for a
-    /// stuck item and an ungoverned claim.
+    /// It waits on purpose ([`claim_waiting`]): its item waits on something
+    /// still open, its thread has an open ask for the member, blocking
+    /// (`blocked_by` names it then too) or not, or an open ask for the
+    /// member holds its item (a blocking one, or any on a gated item). Only
+    /// what the digest sees counts. False for a stuck item and an
+    /// ungoverned claim.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub waiting: bool,
     /// With messages waiting, how long ago its thread's last turn was
@@ -312,9 +314,11 @@ pub struct StalledClaim {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupted_reason: Option<String>,
     /// The hub's idle sweep may take it back (`check_in_ops::idle`, and it
-    /// waits on nothing on purpose): a claim Hive holds, one blocked on an
-    /// ask, stuck or waiting is never said due for a reclaim. Not on the
-    /// wire.
+    /// waits on nothing the sweep goes by): a claim Hive holds, one whose
+    /// item is stuck or waits on something open, or whose own thread is
+    /// blocked or has an open ask for the member is never said due for a
+    /// reclaim. One that is `waiting` only for another thread's ask about
+    /// its item still may be. Not on the wire.
     #[serde(skip)]
     pub(crate) sweep_eligible: bool,
 }
@@ -4008,8 +4012,9 @@ fn stalled_through(s: &StalledClaim, digest: &CheckInDigest) -> String {
 /// (healthy), or past it. The nudge timer while nudges are on, else the
 /// idle timer a claim is stalled past. Nothing for one interrupted with
 /// messages waiting, which says that instead and is not healthy, nor for
-/// one blocked on an ask or waiting on purpose, which says that: no timer
-/// runs on it.
+/// one blocked on an ask or waiting on purpose, which says that instead.
+/// The sweep's own clock still runs on one that waits only for another
+/// thread's ask about its item (`sweep_eligible`).
 fn against_timer(s: &StalledClaim, digest: &CheckInDigest) -> String {
     if waits_healthily(s) {
         return String::new();

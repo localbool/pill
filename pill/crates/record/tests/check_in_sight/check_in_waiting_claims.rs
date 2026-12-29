@@ -1,10 +1,12 @@
 //! A claimed item that waits on purpose (on something still open, or on the
 //! member's answer) is no work of Hive's: a check-in skipped when inactive
 //! stays quiet while it waits, however often the hub renews its lease, and
-//! comes back once the wait is over. The digest says it is `waiting`, with
-//! no timer and no friction. One that failed, ran out its lease or waits on
-//! nothing is Hive's still, and an ask across a sealed wall never makes a
-//! claim wait, nor tells of itself.
+//! comes back once the wait is over. A message sent to a claim's thread
+//! meanwhile is Hive's to look into, unless the member's answer is what
+//! holds it. The digest says it is `waiting`, with no timer and no friction.
+//! One that failed, ran out its lease or waits on nothing is Hive's still,
+//! and an ask across a sealed wall never makes a claim wait, nor tells of
+//! itself.
 //!
 //! `itm_01MB0N0BV6QW3ZW37559YN6TET` (`bugs/triage #88503`).
 //!
@@ -119,6 +121,18 @@ impl Lab {
         assert!(row.open_waits().next().is_some() && row.claim.is_some(), "the premise: claimed and waiting: {row:?}");
     }
 
+    /// `item` waits on a time long past every read here, its claim kept.
+    fn waits_long(&mut self, item: &ItemId) {
+        self.w.ok(self.w.member(), command("item.wait", json!({ "item": item, "on": [{ "on": { "kind": "time", "at": self.w.now + 2 * DAY } }] })));
+        assert!(self.w.item(item).claim.is_some(), "the premise: its claim is kept");
+    }
+
+    /// The member writes to `thread`: the message waits in its queue.
+    fn message(&mut self, thread: &ThreadId) {
+        self.w.ok(self.w.member(), command("thread.send", json!({ "thread": thread, "text": "Any news?" })));
+        assert_eq!(self.row(thread).queued.len(), 1, "the premise: it waits");
+    }
+
     fn want_turn(&mut self, thread: &ThreadId) -> Output {
         self.w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap().output
     }
@@ -228,19 +242,41 @@ fn a_claim_waiting_on_hive_or_nothing_still_wakes_it() {
     assert!(asks.beat(), "waiting on Hive");
 }
 
-/// Said stuck, sent a message or failed while it waits: Hive's again. A
-/// failure opens a check-in at once, which the beat gives way to; once that
-/// one is over, the claim is Hive's at the next beat still.
+/// The same with a message sent to the blocked worker: it takes no turn
+/// until the member answers, so the message waits as long, and no beat of
+/// three hours is taken over it. Answered, the next one is.
+#[test]
+fn a_message_for_a_claim_blocked_on_the_member_opens_no_check_in_until_it_is_answered() {
+    let mut lab = lab();
+    let (item, worker) = lab.claimed("Print the flyers", LEASE);
+    let ask = lab.asks(&worker, Some(&item), true, true);
+    lab.settle();
+    lab.message(&worker);
+    assert_eq!(lab.want_turn(&worker), Output::Blocked { ask: ask.clone() }, "the premise: it takes no turn");
+    let before = lab.check_ins();
+    for n in 0..18 {
+        assert!(!lab.beat(), "beat {n}: taken as active");
+    }
+    assert_eq!(lab.check_ins(), before, "none opened");
+    assert_eq!(lab.row(&worker).queued.len(), 1, "the premise: it waits still");
+    assert_eq!(lab.w.item(&item).claim.map(|c| c.thread), Some(worker), "the premise: its claim is kept");
+
+    lab.answer(&ask);
+    assert!(lab.beat(), "answered: not taken as active");
+}
+
+/// Said stuck, sent a message it could take or failed while it waits: Hive's
+/// again. A failure opens a check-in at once, which the beat gives way to;
+/// once that one is over, the claim is Hive's at the next beat still.
 #[test]
 fn a_waiting_claim_gone_wrong_wakes_hive() {
     type Wrong = fn(&mut Lab, &ItemId, &ThreadId);
-    let cases: [(&str, Wrong); 3] = [
+    let cases: [(&str, Wrong); 4] = [
         ("stuck", |lab, item, _| {
             lab.w.ok(lab.w.member(), command("item.stuck", json!({ "item": item, "reason": "The press is down" })));
         }),
-        ("a message waits", |lab, _, worker| {
-            lab.w.ok(lab.w.member(), command("thread.send", json!({ "thread": worker, "text": "Any news?" })));
-        }),
+        ("a message, its ask not blocking", |lab, _, worker| lab.message(worker)),
+        ("a message, its item alone waiting", |lab, _, worker| lab.message(worker)),
         ("failed", |lab, item, worker| {
             // It takes no turn while it is blocked: this one is not.
             let ask = lab.asks(worker, Some(item), false, true);
@@ -252,7 +288,12 @@ fn a_waiting_claim_gone_wrong_wakes_hive() {
         let mut lab = lab();
         let (item, worker) = lab.claimed("Print the flyers", LONG);
         if what != "failed" {
-            lab.asks(&worker, Some(&item), true, true);
+            match what {
+                "a message, its item alone waiting" => lab.waits_long(&item),
+                _ => {
+                    lab.asks(&worker, Some(&item), what != "a message, its ask not blocking", true);
+                }
+            }
             lab.settle();
             assert!(!lab.beat(), "{what}: the premise: quiet");
         }
@@ -293,6 +334,28 @@ fn an_ask_across_a_sealed_wall_never_makes_a_claim_wait() {
     assert!(lab.beat(), "an unseen ask kept it quiet");
 }
 
+/// A message held by an ask the project does not see is as one held by
+/// none: Hive's, though the item waits on something else too.
+#[test]
+fn a_message_held_by_an_ask_across_a_sealed_wall_wakes_hive() {
+    for unseen in [false, true] {
+        let mut lab = lab();
+        let (_, vaults) = lab.vault();
+        let (item, worker) = lab.claimed("Print the flyers", LONG);
+        lab.waits_long(&item);
+        let secret = lab.file("Nightjar brief");
+        let ask = lab.asks(&worker, Some(&secret), true, true);
+        if unseen {
+            lab.w.ok(lab.w.member(), command("item.move", json!({ "item": secret, "outcome": vaults })));
+        }
+        lab.settle();
+        assert!(!lab.beat(), "unseen {unseen}: the premise: quiet with no message");
+        lab.message(&worker);
+        assert_eq!(lab.want_turn(&worker), Output::Blocked { ask }, "unseen {unseen}: the premise: it takes no turn");
+        assert_eq!(lab.beat(), unseen, "unseen {unseen}");
+    }
+}
+
 /// The claiming thread itself is across the wall: its own ask counts for
 /// nothing, only what the item says of itself.
 #[test]
@@ -308,7 +371,7 @@ fn a_claiming_thread_across_a_sealed_wall_counts_by_its_item_alone() {
         lab.claim(&worker, &item, LONG);
         lab.asks(&worker, None, true, true);
         if item_waits {
-            lab.w.ok(lab.w.member(), command("item.wait", json!({ "item": item, "on": [{ "on": { "kind": "time", "at": lab.w.now + 2 * DAY } }] })));
+            lab.waits_long(&item);
         }
         lab.w.ok(lab.w.member(), Command::ThreadMove(ThreadMove { thread: worker.clone(), project: Some(vault) }));
         assert_eq!(lab.w.item(&item).claim.map(|c| c.thread), Some(worker), "the premise: still its claim");
