@@ -707,11 +707,12 @@ fn chord(raw: &str) -> Result<Chord, Fail> {
     let raw = raw.trim();
     let bad = || Fail::invalid_input("`key` is a key (`enter`, `a`, `f5`) or a chord (`ctrl+l`)");
     // `+` is itself a key, alone or last: `ctrl++`.
-    let (held, key) = match raw.strip_suffix('+') {
-        Some(held) => (held.strip_suffix('+').unwrap_or(held), "+"),
-        None => raw.rsplit_once('+').unwrap_or(("", raw)),
+    let (held, key) = match raw.strip_suffix("++") {
+        Some(held) => (Some(held), "+"),
+        None if raw == "+" => (None, "+"),
+        None => raw.rsplit_once('+').map_or((None, raw), |(held, key)| (Some(held), key)),
     };
-    if key.is_empty() || key.len() > 40 || key.chars().any(|c| c.is_whitespace() || c.is_control()) || (key == "+" && raw != "+" && !raw.ends_with("++")) {
+    if key.is_empty() || key.len() > 40 || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(bad());
     }
     let holds = |word: &str| match word.trim().to_ascii_lowercase().as_str() {
@@ -721,7 +722,8 @@ fn chord(raw: &str) -> Result<Chord, Fail> {
         "super" | "cmd" | "command" | "meta" | "win" | "windows" => Some("super"),
         _ => None,
     };
-    let held = if held.is_empty() { Vec::new() } else { held.split('+').map(|w| holds(w).ok_or_else(bad)).collect::<Result<_, _>>()? };
+    // An empty word before a `+` holds nothing: `+a` is no chord.
+    let held = held.map_or_else(|| Ok(Vec::new()), |held| held.split('+').map(|w| holds(w).ok_or_else(bad)).collect())?;
     let lower = key.to_ascii_lowercase();
     let named = match lower.as_str() {
         "return" => "enter",
@@ -1065,7 +1067,7 @@ mod tests {
         for (raw, held, key) in [("Enter", "", "enter"), ("Return", "", "enter"), ("a", "", "a"), ("A", "", "A"), ("ctrl+l", "ctrl", "l"), ("Cmd+Shift+4", "super+shift", "4"), ("PageDown", "", "pagedown"), ("+", "", "+"), ("ctrl++", "ctrl", "+"), ("super", "", "super"), ("F5", "", "f5"), ("KEYCODE_BACK", "", "KEYCODE_BACK")] {
             assert_eq!(of(raw), is(held, key), "{raw}");
         }
-        for bad in ["", " ", "ctrl+", "hyper+a", "a b", "+a", "a\n"] {
+        for bad in ["", " ", "ctrl+", "hyper+a", "a b", "+a", "++", "ctrl+++", "a\n"] {
             assert!(of(bad).is_err(), "{bad:?}");
         }
         for (raw, keys) in [("ctrl+l", "ctrl+l"), ("Enter", "Return"), ("cmd+pageup", "super+Prior"), ("f12", "F12"), ("ctrl+/", "ctrl+U002F"), ("ctrl++", "ctrl+U002B"), ("A", "A"), ("f", "f")] {
