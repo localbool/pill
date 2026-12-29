@@ -12952,6 +12952,12 @@ impl AskBlocked {
     pub(crate) fn blocks(&self, item: &Item, include_gated_nonblocking: bool) -> bool {
         self.blocking.contains(&item.id) || (include_gated_nonblocking && !item.gate.is_empty() && self.any_open.contains(&item.id))
     }
+
+    /// Whether `item` waits on the member's answer: an open blocking ask
+    /// for the member is about it or, gated, any open one is.
+    fn waits_on_member(&self, item: &Item) -> bool {
+        self.member_blocking.contains(&item.id) || (!item.gate.is_empty() && self.member_open.contains(&item.id))
+    }
 }
 
 /// [`AskBlocked`] for a project, read by the asks' own project. An ask
@@ -13949,7 +13955,8 @@ fn waits_to_be_told_for(ctx: &Ctx, thread: &ThreadId, line: &str, mark: Option<&
 
 /// Whether a project has work Hive, as its manager, could act on: an open
 /// item its work sees ([`seen_by_project_work`]) that a thread has claimed
-/// (it may have stalled), or one nobody has claimed that waits on nothing
+/// (it may have stalled; not one whose claim waits on purpose,
+/// [`claim_waits_healthily`]), or one nobody has claimed that waits on nothing
 /// and is held for an agent or no one (Hive's to place, stuck or not); a
 /// board task ready or claimed (to place or chase), or one waiting on a
 /// task that failed, was canceled or is gone, which will never be ready on
@@ -13971,17 +13978,24 @@ fn waits_to_be_told_for(ctx: &Ctx, thread: &ThreadId, line: &str, mark: Option<&
 /// check-in, so neither keeps the other going.
 pub(crate) fn has_open_work_beside(ctx: &Ctx, project: &ProjectId, beside: &dyn Fn(&Thread) -> bool) -> R<bool> {
     let of = [Sql::Text(project.to_string())];
-    // A claimed item owed by no thread is always seen and always work:
-    // counted first, before any ask is read.
-    if ctx.count(RowKind::Item, "project = ? AND state = 'open' AND thread IS NULL AND claim_thread IS NOT NULL", &of)? > 0 {
+    // A claimed item owed by no thread is always seen, and one said to be
+    // stuck or whose lease ran out is always work: counted first, before
+    // any ask is read.
+    if ctx.count(
+        RowKind::Item,
+        "project = ? AND state = 'open' AND thread IS NULL AND claim_thread IS NOT NULL AND (IFNULL(said_stuck, 0) != 0 OR lease_until <= ?)",
+        &[Sql::Text(project.to_string()), Sql::Integer(ctx.now)],
+    )? > 0
+    {
         return Ok(true);
     }
     // An unclaimed item that is not stuck and that an open blocking ask
     // for the member is about waits on the member, not on Hive: no work of
     // Hive's. So does a gated one any open ask for the member is about,
     // blocking or not (its gate ask): [`ready_now`] holds it back on that
-    // ask too. One claimed or stuck still is work, and so is one whose
-    // ask is Hive's to answer (`for_hive`, counted below as an ask).
+    // ask too. One stuck still is work, and so is one whose ask is Hive's
+    // to answer (`for_hive`, counted below as an ask). One claimed is
+    // weighed with its claim, further down.
     let mut work: Option<Viewer> = None;
     let blocked = project_ask_blocked(ctx, project, &mut work)?;
     // Every item of `member_blocking` is in `member_open`: none open, none
@@ -14004,17 +14018,24 @@ pub(crate) fn has_open_work_beside(ctx: &Ctx, project: &ProjectId, beside: &dyn 
     // owed by no thread is always seen: counted in SQL, no row read.
     if ctx.count(
         RowKind::Item,
-        &format!("project = ? AND state = 'open' AND thread IS NULL AND (claim_thread IS NOT NULL OR {unclaimed})"),
+        &format!("project = ? AND state = 'open' AND thread IS NULL AND claim_thread IS NULL AND {unclaimed}"),
         &items,
     )? > 0
     {
         return Ok(true);
     }
     for item in ctx.list::<Item>(
-        &format!("project = ? AND state = 'open' AND thread IS NOT NULL AND (claim_thread IS NOT NULL OR {unclaimed})"),
+        &format!("project = ? AND state = 'open' AND thread IS NOT NULL AND claim_thread IS NULL AND {unclaimed}"),
         &items,
     )? {
         if seen_by_project_work(ctx, project, &item, &mut work)? {
+            return Ok(true);
+        }
+    }
+    // Claimed ones, only those read: work, but for one whose claim waits on
+    // purpose.
+    for item in ctx.list::<Item>("project = ? AND state = 'open' AND claim_thread IS NOT NULL", &of)? {
+        if seen_by_project_work(ctx, project, &item, &mut work)? && !claim_waits_healthily(ctx, project, &item, &blocked, &mut work)? {
             return Ok(true);
         }
     }
@@ -14047,6 +14068,46 @@ pub(crate) fn has_open_work_beside(ctx: &Ctx, project: &ProjectId, beside: &dyn 
     let hive = may::project_role(ctx, project, ProjectRole::Hive)?.map(|role| role.id);
     let hives = |t: &Thread| hive.as_ref().is_some_and(|h| t.role.as_ref() == Some(h));
     Ok(busy.iter().any(|t| !(members_turn(t) && hives(t)) && !beside(t)))
+}
+
+/// Whether a claimed open item waits on purpose with nothing for Hive to do
+/// about it: not stuck, its lease running, and it waits on something still
+/// open or on the member ([`AskBlocked::waits_on_member`]), or its thread
+/// has an open ask for the member (not `for_hive`), blocking or not. When
+/// that resolves, the thread or Hive is woken then. Never while its thread
+/// is gone or archived, its last turn failed, or messages wait for it: Hive
+/// looks into those.
+///
+/// Of a thread the project's work does not see (across a sealed wall, or
+/// one of the assistant's conversations) neither its state nor its asks
+/// count: only what the item itself says does. Only asks the project's work
+/// sees count at all.
+fn claim_waits_healthily(ctx: &Ctx, project: &ProjectId, item: &Item, blocked: &AskBlocked, work: &mut Option<Viewer>) -> R<bool> {
+    let Some(claim) = &item.claim else { return Ok(false) };
+    if item.stuck.is_some() || claim.lease_until <= ctx.now {
+        return Ok(false);
+    }
+    let item_waits = item.open_waits().next().is_some() || blocked.waits_on_member(item);
+    let Some(thread) = ctx.get::<Thread>(claim.thread.as_str())? else { return Ok(false) };
+    if work.is_none() {
+        *work = Some(Viewer::work(ctx, Some(project))?);
+    }
+    let viewer = work.as_ref().expect("made above");
+    if !viewer.sees_other(ctx, &thread)? {
+        return Ok(item_waits);
+    }
+    if thread.state == ThreadState::Archived || crate::check_in_ops::failed_turn(&thread).is_some() || !thread.queued.is_empty() {
+        return Ok(false);
+    }
+    if item_waits {
+        return Ok(true);
+    }
+    for ask in ctx.list::<Ask>("thread = ? AND state = 'open'", &[Sql::Text(thread.id.to_string())])? {
+        if ask.for_hive.is_none() && viewer.sees_ask(ctx, &ask)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// A Wiki review's discussion: one the hub opened for it, or the one the
@@ -18454,6 +18515,218 @@ mod ask_kept_claim_tests {
                 Ok(())
             })
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod claim_waits_tests {
+    //! When a claimed item is work of Hive's
+    //! ([`super::has_open_work_beside`]), one fact of the claim, its item or
+    //! its thread changed at a time on the rows themselves: some no command
+    //! leaves, and most would wake a check-in for another reason too.
+
+    use pill_proto::command::{Command, Envelope};
+    use pill_proto::*;
+    use serde_json::json;
+
+    use super::{claim_waits_healthily, has_open_work_beside, project_ask_blocked};
+    use crate::ctx::{Ctx, R};
+    use crate::{RecordStore, SqliteStore};
+
+    const NOW: Millis = 1_000_000;
+
+    struct Scene {
+        store: SqliteStore,
+        member: Actor,
+        sent: u32,
+        project: ProjectId,
+        thread: ThreadId,
+        item: ItemId,
+    }
+
+    impl Scene {
+        /// A project's thread holding its one open item for an hour.
+        fn new() -> Scene {
+            let mut store = SqliteStore::in_memory().unwrap();
+            let member = Actor::Member { member: store.init("A workspace", "The owner", NOW).unwrap() };
+            let mut scene = Scene {
+                store,
+                member: member.clone(),
+                sent: 0,
+                project: "prj_01JD0000000000000000000001".parse().unwrap(),
+                thread: "thr_01JD0000000000000000000001".parse().unwrap(),
+                item: "itm_01JD0000000000000000000001".parse().unwrap(),
+            };
+            scene.project = scene.send(&member, "project.create", json!({ "name": "Spring launch" })).parse().unwrap();
+            let outcome = scene.send(&member, "outcome.create", json!({ "project": scene.project, "title": "The launch" }));
+            scene.thread = scene.send(&member, "thread.create", json!({ "project": scene.project, "title": "Worker" })).parse().unwrap();
+            scene.item = scene.send(&member, "item.file", json!({ "outcome": outcome, "title": "Print the flyers", "closes_on": { "kind": "manual" }, "auto_dispatch": false })).parse().unwrap();
+            let worker = Actor::Thread { thread: scene.thread.clone() };
+            scene.send(&worker, "item.claim", json!({ "item": scene.item, "lease": 3_600_000 }));
+            scene
+        }
+
+        fn send(&mut self, actor: &Actor, name: &str, args: serde_json::Value) -> String {
+            self.sent += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|why| panic!("{name}: {why}"));
+            match self.store.apply(&Envelope::new(format!("c{}", self.sent), actor.clone(), command), NOW).unwrap_or_else(|why| panic!("{name}: {why:?}")).output {
+                Output::Created { row } => row.id,
+                Output::Filed { item, .. } => item.to_string(),
+                Output::Raised { ask } => ask.id.to_string(),
+                _ => String::new(),
+            }
+        }
+
+        /// The thread asks the member, about its item when `about`.
+        fn asks(&mut self, blocking: bool, about: bool) -> AskId {
+            let Actor::Member { member } = self.member.clone() else { unreachable!() };
+            let mut part = PartKind::Approve.example();
+            part["id"] = "p1".into();
+            let args = json!({ "title": "May we print?", "to": member, "item": about.then_some(&self.item), "blocking": blocking, "parts": [part], "context": "The printer waits on this before the kit goes out." });
+            let worker = Actor::Thread { thread: self.thread.clone() };
+            self.send(&worker, "ask.raise", args).parse().unwrap()
+        }
+
+        /// Its item waits until long after its lease.
+        fn waits(&mut self) {
+            let member = self.member.clone();
+            self.send(&member, "item.wait", json!({ "item": self.item, "on": [{ "on": { "kind": "time", "at": NOW + 86_400_000 } }] }));
+        }
+
+        /// Whether the claim waits on purpose, and whether the project has
+        /// open work, once `change` is made to its rows (never kept).
+        fn after(&mut self, change: impl FnOnce(&mut Ctx, &mut Item, &mut Thread) -> R<()>) -> (bool, bool) {
+            let (project, thread, item) = (self.project.clone(), self.thread.clone(), self.item.clone());
+            self.store
+                .with_ctx(self.member.clone(), NOW, |ctx| {
+                    let (mut row, mut worker): (Item, Thread) = (ctx.need(item.as_str())?, ctx.need(thread.as_str())?);
+                    change(ctx, &mut row, &mut worker)?;
+                    ctx.put_item(&mut row)?;
+                    ctx.put(&mut worker)?;
+                    let mut work = None;
+                    let blocked = project_ask_blocked(ctx, &project, &mut work)?;
+                    let waits = claim_waits_healthily(ctx, &project, &row, &blocked, &mut work)?;
+                    Ok((waits, has_open_work_beside(ctx, &project, &|_| false)?))
+                })
+                .unwrap()
+        }
+
+        fn as_it_is(&mut self) -> (bool, bool) {
+            self.after(|_, _, _| Ok(()))
+        }
+    }
+
+    const WAITS: (bool, bool) = (true, false);
+    const WORK: (bool, bool) = (false, true);
+
+    fn ended(how: HowEnded) -> Option<TurnOver> {
+        Some(TurnOver { turn: "trn_01JD0000000000000000000001".parse().unwrap(), how, reason: None, at: NOW })
+    }
+
+    #[test]
+    fn a_claim_that_waits_on_nothing_is_work() {
+        assert_eq!(Scene::new().as_it_is(), WORK);
+    }
+
+    #[test]
+    fn a_claim_that_waits_on_something_open_or_the_member_is_none() {
+        let mut waits = Scene::new();
+        waits.waits();
+        assert_eq!(waits.as_it_is(), WAITS, "its item waits");
+        for (blocking, about) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut asks = Scene::new();
+            asks.asks(blocking, about);
+            assert_eq!(asks.as_it_is(), WAITS, "its thread asked: blocking {blocking}, about the item {about}");
+        }
+    }
+
+    /// Another thread's ask about the item: a blocking one, or any on a
+    /// gated item.
+    #[test]
+    fn an_ask_of_another_threads_counts_as_it_holds_the_item() {
+        for (blocking, gated, expected) in [(true, false, WAITS), (false, true, WAITS), (false, false, WORK)] {
+            let mut scene = Scene::new();
+            let ask = scene.asks(blocking, true);
+            let got = scene.after(|ctx, item, _| {
+                let mut ask: Ask = ctx.need(ask.as_str())?;
+                ask.thread = None;
+                ctx.put(&mut ask)?;
+                item.gate = if gated { vec!["outside".into()] } else { Vec::new() };
+                Ok(())
+            });
+            assert_eq!(got, expected, "blocking {blocking}, gated {gated}");
+        }
+    }
+
+    #[test]
+    fn an_ask_for_hive_never_makes_a_claim_wait() {
+        let mut scene = Scene::new();
+        let ask = scene.asks(true, true);
+        let got = scene.after(|ctx, _, worker| {
+            let mut ask: Ask = ctx.need(ask.as_str())?;
+            ask.for_hive = Some(worker.id.clone());
+            ctx.put(&mut ask)
+        });
+        assert_eq!(got, WORK);
+    }
+
+    /// Waiting every way at once, each fact that makes a claim Hive's to
+    /// look into does so alone.
+    #[test]
+    fn a_waiting_claim_with_something_wrong_is_still_work() {
+        let mut scene = Scene::new();
+        scene.waits();
+        scene.asks(true, true);
+        assert_eq!(scene.as_it_is(), WAITS, "the premise");
+        let stuck = scene.after(|ctx, item, _| {
+            let said = json!({ "reason": "The press is down", "at": NOW, "by": ctx.actor });
+            item.stuck = Some(serde_json::from_value(said).unwrap());
+            Ok(())
+        });
+        assert_eq!(stuck, WORK, "stuck");
+        for left in [0, -1] {
+            let lapsed = scene.after(|_, item, _| {
+                item.claim.as_mut().unwrap().lease_until = NOW + left;
+                Ok(())
+            });
+            assert_eq!(lapsed, WORK, "its lease ran out: {left}");
+        }
+        for state in [ThreadState::Warm, ThreadState::Asleep] {
+            for (how, expected) in [(HowEnded::Failed, WORK), (HowEnded::Interrupted, WAITS), (HowEnded::Completed, WAITS)] {
+                let got = scene.after(|_, _, worker| {
+                    (worker.state, worker.last_turn) = (state, ended(how));
+                    Ok(())
+                });
+                assert_eq!(got, expected, "{state:?}, its last turn {how:?}");
+            }
+        }
+        let archived = scene.after(|_, _, worker| {
+            worker.state = ThreadState::Archived;
+            Ok(())
+        });
+        assert_eq!(archived, WORK, "archived");
+    }
+
+    #[test]
+    fn a_waiting_claim_whose_thread_has_messages_or_is_gone_is_still_work() {
+        let mut scene = Scene::new();
+        scene.waits();
+        let (project, thread) = (scene.project.clone(), scene.thread.clone());
+        let gone = scene
+            .store
+            .with_ctx(scene.member.clone(), NOW, |ctx| {
+                ctx.remove(RowKind::Thread, thread.as_str())?;
+                has_open_work_beside(ctx, &project, &|_| false)
+            })
+            .unwrap();
+        assert!(gone, "its thread is gone");
+
+        let mut scene = Scene::new();
+        scene.waits();
+        scene.asks(true, true);
+        let member = scene.member.clone();
+        scene.send(&member, "thread.send", json!({ "thread": scene.thread, "text": "Any news?" }));
+        assert_eq!(scene.as_it_is(), WORK, "a message waits for it");
     }
 }
 

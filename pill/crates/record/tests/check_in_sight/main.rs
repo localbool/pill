@@ -13,6 +13,7 @@ mod check_in_item_sight;
 mod check_in_move_isolation;
 mod check_in_stalled_sight;
 mod check_in_unseen_item_isolation;
+mod check_in_waiting_claims;
 mod chosen_id_oracle;
 mod expect_oracle;
 mod item_sight_unified;
