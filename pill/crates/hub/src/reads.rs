@@ -3462,31 +3462,47 @@ async fn usage_dashboard(record: &Record, way: &crate::way_in::WayIn, sight: &Si
 
 /// The most rows of each breakdown a thread's dashboard names.
 const BREAKDOWN_MOST: usize = 20;
-/// The fewest threads or outcomes it is cut to for its size.
-const BREAKDOWN_LEAST: usize = 5;
+/// The fewest rows a breakdown is cut to for the dashboard's size: the
+/// first, then, where every one is cut to it and that is not enough, the
+/// second.
+const BREAKDOWN_LEAST: [usize; 2] = [5, 3];
+/// The breakdowns cut for the dashboard's size, the longest first; of those
+/// as long, the last here.
+const CUT_FOR_SIZE: [&str; 5] = ["model", "project", "role", "thread", "outcome"];
 /// The size a thread's dashboard is cut to: under the 10,000 bytes past
 /// which a harness keeps a tool's answer in a file, with room around it.
 const DASHBOARD_BYTES: usize = 9_500;
 
-/// A thread's dashboard held short: of each breakdown the
-/// [`BREAKDOWN_MOST`] rows with the most value, then fewer threads and
-/// outcomes while it is over [`DASHBOARD_BYTES`] (what it is not grouped by
-/// first, each to [`BREAKDOWN_LEAST`] at the fewest), and only the dims of
-/// what is left. What was cut is told and summed ([`cut_breakdown`]).
+/// A thread's dashboard held short: without the plans there are to pick
+/// from (`usage_settings` tells them), and of each breakdown the
+/// [`BREAKDOWN_MOST`] rows with the most value. One cut, or still over
+/// [`DASHBOARD_BYTES`], tells of models and projects only those its rows
+/// name ([`keep_rows_shown`]); then, while it is over, [`CUT_FOR_SIZE`] are
+/// cut a row at a time to [`BREAKDOWN_LEAST`], what it is grouped by last.
+/// What was cut is told and summed ([`cut_breakdown`]). The days of a long
+/// range (90) can hold it over on their own: they are not cut.
 fn cap_breakdowns(view: &mut Value) {
+    if let Some(view) = view.as_object_mut() {
+        view.remove("planCatalog");
+    }
     let kinds: Vec<String> = view["breakdown"].as_object().into_iter().flatten().map(|(kind, _)| kind.clone()).collect();
+    let mut cut = false;
     for kind in &kinds {
-        cut_breakdown(view, kind, BREAKDOWN_MOST);
+        cut |= cut_breakdown(view, kind, BREAKDOWN_MOST);
     }
     keep_dims_shown(view);
-    let order = if view["groupBy"] == "outcome" { ["thread", "outcome"] } else { ["outcome", "thread"] };
-    for kind in order {
-        for most in (BREAKDOWN_LEAST..BREAKDOWN_MOST).rev() {
-            if crate::projection::json_bytes(view) <= DASHBOARD_BYTES {
-                return;
-            }
-            if cut_breakdown(view, kind, most) {
-                keep_dims_shown(view);
+    if !cut && crate::projection::json_bytes(view) <= DASHBOARD_BYTES {
+        return;
+    }
+    keep_rows_shown(view);
+    let (own, others): (Vec<&str>, Vec<&str>) = CUT_FOR_SIZE.iter().partition(|kind| view["groupBy"] == **kind);
+    for least in BREAKDOWN_LEAST {
+        for kinds in [&others, &own] {
+            while crate::projection::json_bytes(view) > DASHBOARD_BYTES {
+                let long = kinds.iter().map(|kind| (view["breakdown"][*kind].as_array().map_or(0, Vec::len), *kind)).max_by_key(|(rows, _)| *rows);
+                let Some((rows, kind)) = long.filter(|(rows, _)| *rows > least) else { break };
+                cut_breakdown(view, kind, rows - 1);
+                keep_rows_shown(view);
             }
         }
     }
@@ -3500,7 +3516,8 @@ fn cap_breakdowns(view: &mut Value) {
 /// grouped by it, is added to the series' own `other`, so no line is of a
 /// dim not named.
 fn cut_breakdown(view: &mut Value, kind: &str, most: usize) -> bool {
-    let Some(rows) = view["breakdown"][kind].as_array_mut().filter(|rows| rows.len() > most) else { return false };
+    // Got, not indexed: indexed, a split the view does not hold is made null.
+    let Some(rows) = view["breakdown"].get_mut(kind).and_then(Value::as_array_mut).filter(|rows| rows.len() > most) else { return false };
     let cut = rows.split_off(most);
     // Counts are whole; value is in cents.
     let add = |sum: &mut Value, more: &Value| {
@@ -3660,23 +3677,43 @@ fn usage_include(ids: &HashSet<String>, asked: &[String]) -> Vec<String> {
     }
 }
 
+/// The dims the rows at `pointer` are of: the first of each.
+fn dims_in(view: &Value, pointer: &str) -> HashSet<u64> {
+    view.pointer(pointer).and_then(Value::as_array).into_iter().flatten().filter_map(|row| row.get(0).and_then(Value::as_u64)).collect()
+}
+
+/// A dashboard being cut tells the rates, price sources and split of value
+/// only of the models its breakdown names (not of those the rhythm alone
+/// used), names only the projects it does, and of the rest what
+/// [`keep_dims_shown`] keeps.
+fn keep_rows_shown(view: &mut Value) {
+    let models = dims_in(view, "/breakdown/model");
+    let projects = dims_in(view, "/breakdown/project");
+    for (pointer, ids) in [("/prices", &models), ("/modelSplit", &models), ("/modelPricing", &models), ("/estimated", &models), ("/dims/projects", &projects)] {
+        if let Some(entries) = view.pointer_mut(pointer).and_then(Value::as_array_mut) {
+            // A row's dim is its first, an object's its `model`.
+            entries.retain(|entry| entry.get(0).or_else(|| entry.get("model")).and_then(Value::as_u64).is_some_and(|id| ids.contains(&id)));
+        }
+    }
+    keep_dims_shown(view);
+}
+
 /// A thread's dashboard names only the models, providers, harnesses,
 /// roles, threads and outcomes of the usage it may see: those its own
-/// breakdowns, and the rates of the models it used, name. Every other dim (one used only in a sealed
-/// compartment it does not see) is left out; a model's provider not among
-/// those shown is told as none.
+/// breakdowns, and the rates of the models it used, name. Every other dim
+/// (one used only in a sealed compartment it does not see) is left out; a
+/// model's provider not among those shown is told as none.
 fn keep_dims_shown(view: &mut Value) {
-    let shown = |view: &Value, pointer: &str| -> HashSet<u64> { view.pointer(pointer).and_then(Value::as_array).into_iter().flatten().filter_map(|row| row.get(0).and_then(Value::as_u64)).collect() };
-    let mut models = shown(view, "/breakdown/model");
-    models.extend(shown(view, "/prices"));
-    let providers = shown(view, "/breakdown/provider");
+    let mut models = dims_in(view, "/breakdown/model");
+    models.extend(dims_in(view, "/prices"));
+    let providers = dims_in(view, "/breakdown/provider");
     let kept = [
         ("models", models),
         ("providers", providers.clone()),
-        ("harnesses", shown(view, "/breakdown/harness")),
-        ("roles", shown(view, "/breakdown/role")),
-        ("threads", shown(view, "/breakdown/thread")),
-        ("outcomes", shown(view, "/breakdown/outcome")),
+        ("harnesses", dims_in(view, "/breakdown/harness")),
+        ("roles", dims_in(view, "/breakdown/role")),
+        ("threads", dims_in(view, "/breakdown/thread")),
+        ("outcomes", dims_in(view, "/breakdown/outcome")),
     ];
     let Some(dims) = view.get_mut("dims").and_then(Value::as_object_mut) else { return };
     for (kind, ids) in kept {
@@ -9798,6 +9835,77 @@ mod usage_sight {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A hub whose usage is read, with `projects` projects and `threads`
+    /// threads, each on an outcome of its own, the projects in turn.
+    struct Spending {
+        dir: std::path::PathBuf,
+        hub: crate::Hub,
+        me: Actor,
+        projects: Vec<String>,
+        threads: Vec<String>,
+    }
+
+    impl Spending {
+        async fn of(name: &str, projects: usize, threads: usize) -> Spending {
+            let dir = std::env::temp_dir().join(format!("pill-hub-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let clock = std::sync::Arc::new(crate::clock::ManualClock::at(AT));
+            let config = crate::Config::at(&dir);
+            let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let hub = crate::Hub::start(config, clock).await.unwrap();
+            let mut made = Spending { dir, hub, me: Actor::Member { member: owner }, projects: Vec::new(), threads: Vec::new() };
+            for n in 0..projects {
+                let project = made.make(format!("project-{n}"), "project.create", json!({ "name": format!("Project {n}") })).await;
+                made.projects.push(project);
+            }
+            for n in 0..threads {
+                let project = made.projects[n % projects].clone();
+                let outcome = made.make(format!("outcome-{n}"), "outcome.create", json!({ "project": project, "title": format!("Outcome {n}") })).await;
+                let thread = made.make(format!("thread-{n}"), "thread.create", json!({ "project": project, "title": format!("Thread {n}"), "outcomes": [outcome] })).await;
+                made.threads.push(thread);
+            }
+            made
+        }
+
+        async fn make(&self, id: String, name: &str, args: Value) -> String {
+            let command: pill_proto::Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            match self.hub.record.apply(pill_proto::Envelope::new(id.as_str(), self.me.clone(), command)).await.expect("applied").output {
+                pill_proto::Output::Created { row } => row.id,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        /// Keeps `events`, each thread's in its project and the role of its
+        /// number.
+        fn spend(&self, events: Vec<pill_proto::usage::ImportedUsage>, role: impl Fn(usize) -> String) {
+            let places = self.threads.iter().enumerate().map(|(n, thread)| (thread.clone(), crate::usage::Placed { role: role(n), project: self.projects[n % self.projects.len()].clone() })).collect();
+            let count = events.len() as u64;
+            let frame = pill_proto::wire::UsageFrame { epoch: "spending".into(), upto: count, events, progress: vec![] };
+            assert_eq!(self.hub.way.usage.import_placed("a-node", &frame, AT, &places).unwrap(), count);
+        }
+
+        async fn dashboard(&self, actor: &Actor, asked: Value) -> Value {
+            let with = ReadWith { now: AT, transcripts: None, past: None, places: None, way: Some(&self.hub.way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+            read(&self.hub.record, &with, actor, "usage.dashboard", asked).await.unwrap()
+        }
+
+        /// A thread's own reads.
+        fn worker(&self) -> Actor {
+            Actor::Thread { thread: self.threads[0].parse().unwrap() }
+        }
+
+        async fn stop(self) {
+            self.hub.stop().await;
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// The dims a list of the dashboard is of: of its rows, or its models.
+    fn ids_of(list: &Value) -> BTreeSet<u64> {
+        list.as_array().unwrap().iter().map(|row| row.get(0).unwrap_or(&row["model"]).as_u64().unwrap()).collect()
+    }
+
     /// Wave 27A: a dashboard over 130 threads, each on an outcome of its
     /// own, read through a real hub: a thread's names only those with the
     /// most value, in under 10,000 bytes, and what was cut sums with them to
@@ -9806,31 +9914,8 @@ mod usage_sight {
     async fn a_threads_dashboard_is_held_short_and_a_members_is_whole() {
         use pill_proto::usage::{Tokens, UsageGroup, UsageRange};
         const THREADS: usize = 130;
-        let dir = std::env::temp_dir().join(format!("pill-hub-usage-cap-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let clock = std::sync::Arc::new(crate::clock::ManualClock::at(AT));
-        let config = crate::Config::at(&dir);
-        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
-        let hub = crate::Hub::start(config, clock).await.unwrap();
-        let record = hub.record.clone();
-        let me = Actor::Member { member: owner };
-        let make = |id: String, name: &'static str, args: Value| {
-            let command: pill_proto::Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
-            let (record, actor) = (record.clone(), me.clone());
-            async move {
-                match record.apply(pill_proto::Envelope::new(id.as_str(), actor, command)).await.expect("applied").output {
-                    pill_proto::Output::Created { row } => row.id,
-                    other => panic!("{other:?}"),
-                }
-            }
-        };
-        let project = make("project".into(), "project.create", json!({ "name": "Spring launch" })).await;
-        let mut threads = Vec::new();
-        for n in 0..THREADS {
-            let outcome = make(format!("outcome-{n}"), "outcome.create", json!({ "project": project, "title": format!("Outcome {n}") })).await;
-            threads.push(make(format!("thread-{n}"), "thread.create", json!({ "project": project, "title": format!("Thread {n}"), "outcomes": [outcome] })).await);
-        }
+        let made = Spending::of("usage-cap", 1, THREADS).await;
+        let (record, me, worker, threads) = (&made.hub.record, &made.me, made.worker(), &made.threads);
         // The later the thread the more it cost, but for the first: the most
         // tokens of all, by a model with no price.
         let models = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
@@ -9849,33 +9934,27 @@ mod usage_sight {
                 });
             }
         }
-        let places = threads.iter().enumerate().map(|(n, thread)| (thread.clone(), crate::usage::Placed { role: format!("role-{}", n % 4), project: project.clone() })).collect();
-        let count = events.len() as u64;
-        let frame = pill_proto::wire::UsageFrame { epoch: "cap".into(), upto: count, events, progress: vec![] };
-        assert_eq!(hub.way.usage.import_placed("a-node", &frame, AT, &places).unwrap(), count);
+        made.spend(events, |n| format!("role-{}", n % 4));
 
-        let with = ReadWith { now: AT, transcripts: None, past: None, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
-        let worker = Actor::Thread { thread: threads[0].parse().unwrap() };
         for (group_by, group) in [("thread", UsageGroup::Thread), ("outcome", UsageGroup::Outcome)] {
             for (named, range) in [("7d", UsageRange::D7), ("30d", UsageRange::D30)] {
                 let asked = json!({ "range": named, "tz": "UTC", "group_by": group_by });
                 // The member's: every row, as usage itself says it.
-                let whole = read(&record, &with, &me, "usage.dashboard", asked.clone()).await.unwrap();
+                let whole = made.dashboard(me, asked.clone()).await;
                 let filter = pill_proto::usage::UsageFilter::default();
-                let scope = resolve_usage_event_scope(&record, None, &filter, group).await.unwrap();
-                let golden = hub.way.usage.dashboard(&crate::usage::read::Ask { range, tz: Some("UTC".into()), group_by: group, filter, now: AT, scope }).unwrap();
+                let scope = resolve_usage_event_scope(record, None, &filter, group).await.unwrap();
+                let golden = made.hub.way.usage.dashboard(&crate::usage::read::Ask { range, tz: Some("UTC".into()), group_by: group, filter, now: AT, scope }).unwrap();
                 assert_eq!(whole.to_string(), golden.to_string());
                 assert!(whole.get("truncated").is_none() && whole.get("breakdownTruncated").is_none());
                 assert_eq!((whole["breakdown"]["thread"].as_array().unwrap().len(), whole["dims"]["threads"].as_array().unwrap().len()), (THREADS, THREADS));
 
-                let held = read(&record, &with, &worker, "usage.dashboard", asked).await.unwrap();
+                let held = made.dashboard(&worker, asked).await;
                 let size = crate::projection::json_bytes(&held);
-                println!("{group_by} {named}: {size} B of {} B", crate::projection::json_bytes(&whole));
                 assert!(size < 10_000, "{group_by} {named}: {size} B: {held}");
                 assert_eq!((&held["truncated"], &held["totals"]), (&json!(true), &whole["totals"]));
                 for (kind, dims) in [("thread", "threads"), ("outcome", "outcomes")] {
                     let rows = held["breakdown"][kind].as_array().unwrap();
-                    assert!((BREAKDOWN_LEAST..=BREAKDOWN_MOST).contains(&rows.len()), "{kind}: {}", rows.len());
+                    assert!((BREAKDOWN_LEAST[0]..=BREAKDOWN_MOST).contains(&rows.len()), "{kind}: {}", rows.len());
                     let told = &held["breakdownTruncated"][kind];
                     assert_eq!(told["remaining"], THREADS - rows.len(), "{kind}");
                     // The rows with the most value, as they were.
@@ -9883,8 +9962,7 @@ mod usage_sight {
                     let usd: Vec<f64> = rows.iter().map(|row| row[6].as_f64().unwrap()).collect();
                     assert!(usd.windows(2).all(|two| two[0] >= two[1]) && usd[usd.len() - 1] >= 0.01, "{usd:?}");
                     // Each named, and nothing else.
-                    let ids = |of: &Value| -> BTreeSet<u64> { of.as_array().unwrap().iter().map(|row| row[0].as_u64().unwrap()).collect() };
-                    assert_eq!(ids(&held["dims"][dims]), ids(&held["breakdown"][kind]), "{kind}");
+                    assert_eq!(ids_of(&held["dims"][dims]), ids_of(&held["breakdown"][kind]), "{kind}");
                     // With `other`, the totals.
                     let other = told["other"].as_array().unwrap();
                     assert!(other.len() == 8 && other[0].is_null(), "{other:?}");
@@ -9908,15 +9986,123 @@ mod usage_sight {
             }
         }
         // By the rollups, nothing is long: nothing is cut, nor said to be.
-        let short = read(&record, &with, &worker, "usage.dashboard", json!({ "range": "7d", "tz": "UTC" })).await.unwrap();
+        let short = made.dashboard(&worker, json!({ "range": "7d", "tz": "UTC" })).await;
         assert!(short.get("truncated").is_none() && short.get("breakdownTruncated").is_none(), "{short}");
         assert_eq!(short["breakdown"]["model"].as_array().unwrap().len(), 4);
         // Nor of a few threads.
-        let few = read(&record, &with, &worker, "usage.dashboard", json!({ "range": "7d", "tz": "UTC", "group_by": "thread", "filter": { "include": { "threads": threads[1..4] } } })).await.unwrap();
+        let few = made.dashboard(&worker, json!({ "range": "7d", "tz": "UTC", "group_by": "thread", "filter": { "include": { "threads": threads[1..4] } } })).await;
         assert!(few.get("truncated").is_none() && few.get("breakdownTruncated").is_none(), "{few}");
         assert_eq!((few["breakdown"]["thread"].as_array().unwrap().len(), few["dims"]["threads"].as_array().unwrap().len()), (3, 3));
-        hub.stop().await;
-        let _ = std::fs::remove_dir_all(&dir);
+        made.stop().await;
+    }
+
+    /// Wave 27A: a workspace as wide as a busy one (25 models and projects,
+    /// 100 roles, 125 threads, thirteen weeks of days), split each way there
+    /// is: a thread's dashboard is under 10,000 bytes, holds no split the
+    /// member's does not, tells of models and projects only those its rows
+    /// name, and what was cut sums with what was kept to what there was.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_threads_dashboard_of_a_wide_workspace_is_held_short_however_it_is_split() {
+        use pill_proto::usage::Tokens;
+        const THREADS: usize = 125;
+        const PROJECTS: usize = 25;
+        const ROLES: usize = 100;
+        const MODELS: usize = 25;
+        let made = Spending::of("usage-wide", PROJECTS, THREADS).await;
+        // Every fourth model of the book: some of each provider.
+        let models: Vec<crate::usage::price::ModelInfo> = crate::usage::price::bundled().models.into_iter().step_by(4).take(MODELS).collect();
+        assert_eq!(models.len(), MODELS);
+        let mut events = Vec::new();
+        for day in 0..85 {
+            for (n, thread) in made.threads.iter().enumerate().filter(|(n, _)| (n + day) % 3 == 0) {
+                let model = &models[(n * 7 + day) % MODELS];
+                events.push(pill_proto::usage::ImportedUsage {
+                    key: format!("msg:wide:{n}-{day}"),
+                    at: AT - 3_600_000 - day as i64 * 86_400_000,
+                    harness: ["claude-code", "codex", "antigravity", "opencode"][n % 4].into(),
+                    provider: Some(model.provider.clone()),
+                    model: Some(model.id.clone()),
+                    // Much written, and no request long enough for a dearer tier.
+                    tokens: Tokens { input: 9_000 + n as u64, output: 1_000_000 * (n as u64 + 1), cache_read: 90_000, cache_write_short: 9_000, ..Tokens::default() },
+                    thread: Some(thread.clone()),
+                    ..Default::default()
+                });
+            }
+        }
+        made.spend(events, |n| format!("rol_{:026}", n % ROLES));
+
+        let (me, worker) = (&made.me, made.worker());
+        for group_by in ["model", "provider", "harness", "role", "project", "thread", "outcome"] {
+            for range in ["7d", "30d"] {
+                let at = format!("{group_by} {range}");
+                let asked = json!({ "range": range, "tz": "UTC", "group_by": group_by });
+                let whole = made.dashboard(me, asked.clone()).await;
+                assert!(whole.get("truncated").is_none() && whole["planCatalog"].is_array(), "{at}: the member's is whole");
+                assert_eq!(["model", "project", "role"].map(|kind| whole["breakdown"][kind].as_array().unwrap().len()), [MODELS, PROJECTS, ROLES], "{at}: the premise");
+                let held = made.dashboard(&worker, asked).await;
+                let size = crate::projection::json_bytes(&held);
+                assert!(size < 10_000, "{at}: {size} B: {held}");
+                assert_eq!((&held["truncated"], &held["totals"]), (&json!(true), &whole["totals"]), "{at}");
+                assert!(held.get("planCatalog").is_none(), "{at}");
+
+                // The same splits, none made up and none null.
+                let (rows_of, all_of) = (held["breakdown"].as_object().unwrap(), whole["breakdown"].as_object().unwrap());
+                assert_eq!(rows_of.keys().collect::<Vec<_>>(), all_of.keys().collect::<Vec<_>>(), "{at}");
+                assert_eq!(rows_of.contains_key("thread"), ["thread", "outcome"].contains(&group_by), "{at}");
+                assert!(["model", "project", "role"].iter().any(|kind| rows_of[*kind].as_array().unwrap().len() < BREAKDOWN_MOST), "{at}: cut for its size, not only its rows");
+                for (kind, rows) in rows_of {
+                    let (rows, all) = (rows.as_array().unwrap_or_else(|| panic!("{at}: {kind} is {rows}")), all_of[kind].as_array().unwrap());
+                    assert_eq!(rows[..], all[..rows.len()], "{at}: {kind}");
+                    let told = held["breakdownTruncated"].get(kind);
+                    assert_eq!(told.is_some(), rows.len() < all.len(), "{at}: {kind}");
+                    let Some(told) = told else { continue };
+                    assert!(rows.len() >= BREAKDOWN_LEAST[1], "{at}: {kind}");
+                    assert_eq!(told["remaining"], all.len() - rows.len(), "{at}: {kind}");
+                    for column in 1..8 {
+                        let sum = |of: &[Value]| of.iter().map(|row| row[column].as_f64().unwrap()).sum::<f64>();
+                        assert!((sum(rows) + told["other"][column].as_f64().unwrap() - sum(all)).abs() < 0.005, "{at}: {kind} {column}");
+                    }
+                }
+
+                // Only what the rows name is told of.
+                let models = ids_of(&held["breakdown"]["model"]);
+                assert_eq!((ids_of(&held["dims"]["models"]), ids_of(&held["modelPricing"]), ids_of(&held["prices"])), (models.clone(), models.clone(), models.clone()), "{at}");
+                assert!(ids_of(&held["modelSplit"]).is_subset(&models), "{at}");
+                for (dims, kind) in [("projects", "project"), ("roles", "role"), ("providers", "provider"), ("harnesses", "harness"), ("threads", "thread"), ("outcomes", "outcome")] {
+                    if rows_of.contains_key(kind) {
+                        assert_eq!(ids_of(&held["dims"][dims]), ids_of(&held["breakdown"][kind]), "{at}: {dims}");
+                    }
+                }
+                // The series: a line only of what is named, none lost.
+                let named = ids_of(&held["breakdown"][group_by]);
+                for measure in ["usd", "tokens"] {
+                    let (lines, before) = (held["series"][measure].as_object().unwrap(), whole["series"][measure].as_object().unwrap());
+                    assert!(lines.keys().all(|key| key == "other" || named.contains(&key.parse().unwrap())), "{at}: {measure}");
+                    let sum = |of: &serde_json::Map<String, Value>| of.values().flat_map(|line| line.as_array().unwrap()).map(|n| n.as_f64().unwrap()).sum::<f64>();
+                    assert!((sum(lines) - sum(before)).abs() < 0.005, "{at}: {measure}");
+                }
+            }
+        }
+        made.stop().await;
+    }
+
+    /// A dashboard over its size with no split by thread or outcome (one
+    /// read from the rollups) is given none, not even a null.
+    #[test]
+    fn a_dashboard_over_its_size_is_given_no_split_it_does_not_hold() {
+        let rows = |of: u64| (1..=of).map(|id| json!([id, 1, 10, 10, 10, 10, (100 - id) as f64, 0])).collect::<Vec<_>>();
+        let mut held = json!({
+            "groupBy": "model",
+            "dims": { "models": [], "roles": [] },
+            "series": { "usd": {}, "tokens": {} },
+            "breakdown": { "model": rows(2), "role": rows(40) },
+            "planCatalog": [{ "id": "a-plan" }],
+            "filler": "x".repeat(2 * DASHBOARD_BYTES),
+        });
+        cap_breakdowns(&mut held);
+        assert_eq!(held["breakdown"], json!({ "model": rows(2), "role": rows(3) }));
+        assert_eq!(held["breakdownTruncated"].as_object().unwrap().keys().collect::<Vec<_>>(), ["role"]);
+        assert!(held.get("planCatalog").is_none());
     }
 
     /// Cut to its size, a dashboard loses first the split it is not grouped
@@ -9936,7 +10122,7 @@ mod usage_sight {
             })
         };
         let lens = |view: &Value| (view["breakdown"]["thread"].as_array().unwrap().len(), view["breakdown"]["outcome"].as_array().unwrap().len());
-        for (group_by, extra, want) in [("thread", 0, (20, 20)), ("thread", 20_000, (5, 5)), ("outcome", 20_000, (5, 5))] {
+        for (group_by, extra, want) in [("thread", 0, (20, 20)), ("thread", 20_000, (3, 3)), ("outcome", 20_000, (3, 3))] {
             let mut held = view(group_by, extra);
             cap_breakdowns(&mut held);
             assert_eq!(lens(&held), want, "{group_by} {extra}");
