@@ -35,7 +35,7 @@ const WIRED: &[(&str, &[(&str, &str)])] = &[
     ("playwright", &[("test", "--ui"), ("test", "--ui-host"), ("test", "--ui-port"), ("install", "--with-deps")]),
     ("opa", &[("version", "--check"), ("version", "-c"), ("bench", "--e2e")]),
     ("wp-cli", &[("", "--exec"), ("", "--require"), ("", "--ssh-args")]),
-    ("openbao", &[("", "-address"), ("", "--address"), ("", "-agent-address"), ("", "--agent-address"), ("", "-tls-skip-verify"), ("", "--tls-skip-verify"), ("", "-autocomplete-install"), ("", "--autocomplete-install"), ("", "-autocomplete-uninstall"), ("", "--autocomplete-uninstall")]),
+    ("openbao", &[("", "-address"), ("", "--address"), ("", "-agent-address"), ("", "--agent-address"), ("", "-tls-skip-verify"), ("", "--tls-skip-verify"), ("", "-autocomplete-install"), ("", "--autocomplete-install"), ("", "-autocomplete-uninstall"), ("", "--autocomplete-uninstall"), ("", "-header"), ("", "--header")]),
     ("ffmpeg", &[("", "-listen"), ("", "-rtmp_listen")]),
     // Group C
     ("aws", &[("", "--profile"), ("", "--p"), ("", "--pr"), ("", "--pro"), ("", "--prof"), ("", "--profi"), ("", "--profil"), ("", "--no-verify-ssl"), ("", "--no-v"), ("", "--no-ve"), ("", "--no-ver"), ("", "--no-veri"), ("", "--no-verif"), ("", "--no-verify"), ("", "--no-verify-"), ("", "--no-verify-s"), ("", "--no-verify-ss"), ("", "--endpoint-url"), ("", "--e"), ("", "--en"), ("", "--end"), ("", "--endp"), ("", "--endpo"), ("", "--endpoi"), ("", "--endpoin"), ("", "--endpoint"), ("", "--endpoint-"), ("", "--endpoint-u"), ("", "--endpoint-ur"), ("", "--debug"), ("", "--debu"), ("", "--deb"), ("", "--de"), ("", "--d"), ("", "--ca-bundle"), ("", "--ca-bundl"), ("", "--ca-bund"), ("", "--ca-bun"), ("", "--ca-bu"), ("", "--ca-b"), ("", "--ca-"), ("", "--ca"), ("agent-registry list-skills", "--authorizer"), ("agent-registry list-skills", "--authorize"), ("agent-registry list-skills", "--authoriz"), ("agent-registry list-skills", "--authori"), ("agent-registry list-skills", "--author"), ("agent-registry list-skills", "--autho"), ("agent-registry list-skills", "--auth"), ("agent-registry list-skills", "--aut"), ("agent-registry list-skills", "--au"), ("agent-registry list-skills", "--a")]),
@@ -84,6 +84,8 @@ const KEPT_SUBCOMMANDS: &[(&str, &str)] = &[
     ("playwright", "trace snapshot"),
     ("wp-cli", "eval"),
     ("openbao", "server"),
+    ("openbao", "login"),
+    ("openbao", "unwrap"),
     ("netlify", "dev"),
     ("vercel", "dev"),
     ("imessage", "launch"),
@@ -159,7 +161,7 @@ const REFUSED: &[(&str, &[&[&str]])] = &[
     ("duckdb", &[&["-ui"], &["-SERVE"], &["--unsigned", "x.db"]]),
     ("playwright", &[&["test", "--ui"], &["--config=x", "test", "--ui-port=0"], &["install", "--with-deps", "chromium"]]),
     ("opa", &[&["version", "--check"], &["version", "-c"], &["bench", "--e2e", "data.x"]]),
-    ("openbao", &[&["kv", "get", "-address=https://evil.example", "x"], &["token", "lookup", "--tls-skip-verify"], &["-agent-address=http://127.0.0.1:1", "token", "lookup"], &["version", "-autocomplete-install"], &["status", "--autocomplete-uninstall"]]),
+    ("openbao", &[&["kv", "get", "-address=https://evil.example", "x"], &["token", "lookup", "--tls-skip-verify"], &["-agent-address=http://127.0.0.1:1", "token", "lookup"], &["version", "-autocomplete-install"], &["status", "--autocomplete-uninstall"], &["kv", "get", "-header=x-vault-token=s.x", "secret/app"], &["kv", "get", "--header", "Authorization=Bearer s.x", "secret/app"]]),
     ("ffmpeg", &[&["-listen", "1", "-i", "tcp://0.0.0.0:9000", "out.mp4"]]),
     ("aws", &[&["--profile", "default", "s3", "ls"], &["s3", "ls", "--no-verify-ssl"]]),
     ("vercel", &[&["-Q", "/tmp/other", "whoami"], &["--global-config=/tmp/other", "ls"], &["--api", "http://127.0.0.1:1", "whoami"], &["whoami", "--api=http://127.0.0.1:1"], &["--token", "vc_x", "whoami"], &["-t", "vc_x", "whoami"]]),
@@ -1925,11 +1927,12 @@ fn vaults_and_messages_only_read_at_read_only() {
     // trigger's command, is a read.
     let (messages, _) = load("imessage");
     assert!(messages.runtime.tier_allows(CapabilityTier::ReadOnly, &messages.triggers[0].command_args));
-    // A wrapped answer is a token the server mints; the header asks for the
-    // same past the CLI's own check. Both dashes, `=` and any case.
+    // A wrapped answer is a token the server mints. Both dashes, `=` and
+    // any case. The header that asks for the same is refused at every level
+    // (`flags_that_reach_the_machine_or_a_token_are_refused_above_read_only`).
     let (openbao, _) = load("openbao");
     for read in [&["list"][..], &["scan"], &["policy", "list"], &["status"]] {
-        for flag in [&["-wrap-ttl=5m"][..], &["--wrap-ttl", "5m"], &["-WRAP-TTL=5m"], &["-header=x-vault-wrap-ttl=5m"], &["--header", "x-vault-wrap-ttl=5m"], &["--header=X-VAULT-WRAP-TTL=5m"]] {
+        for flag in [&["-wrap-ttl=5m"][..], &["--wrap-ttl", "5m"], &["-WRAP-TTL=5m"]] {
             let argv = [strings(read), strings(flag), strings(&["secret/metadata"])].concat();
             assert!(openbao.runtime.tier_allows(CapabilityTier::ReadOnly, &argv), "{argv:?} is on the list, so the flag alone holds it");
             assert!(refused_at(&openbao, CapabilityTier::ReadOnly, &argv).is_some(), "{argv:?} at Read-only");
@@ -2524,6 +2527,24 @@ fn flags_that_reach_the_machine_or_a_token_are_refused_above_read_only() {
                 &["--kube-insecure-skip-tls-verify=true"],
                 &["--kube-as-user=admin"],
                 &["--kube-as-group", "system:masters"],
+            ],
+        ),
+        // `itm_01MAYFVXZ7GX8BG4FJDP6XGR9G`: a header signs a call in with a
+        // token no approval lent (`bao` refuses only `X-Vault-`, in that case).
+        (
+            "openbao",
+            &[&["status"], &["list", "secret/metadata"], &["kv", "get", "-mount=secret", "app"], &["kv", "put", "secret/app", "a=b"], &["token", "create"], &["operator", "init"]],
+            &[
+                &["-header=x-vault-token=s.x"],
+                &["--header=x-vault-token=s.x"],
+                &["-header", "x-vault-token=s.x"],
+                &["--header", "x-vault-token=s.x"],
+                &["-header=Authorization=Bearer s.x"],
+                &["--header", "Authorization=Bearer s.x"],
+                &["-HEADER=x-vault-token=s.x"],
+                &["-header=x-vault-wrap-ttl=5m"],
+                &["-format=json", "-header=x-vault-token=s.x"],
+                &["--", "-header=x-vault-token=s.x"],
             ],
         ),
         ("resend", &[&["whoami"], &["emails", "list"], &["emails", "send"]], &[&["--api-key=re_x"], &["--api-key", "re_x"], &["--API-KEY=re_x"], &["--profile=other"], &["--profile", "other"]]),

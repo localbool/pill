@@ -96,6 +96,11 @@ pub const BACKOFF_MOST: Duration = Duration::from_secs(60 * 60);
 pub const SCOPE_BACKOFF_MOST: Duration = Duration::from_secs(10 * 60);
 /// What a profile whose refresh was refused is told.
 pub const SIGNED_OUT_REASON: &str = "Sign-in ended, sign in again";
+/// What a profile broken another way already (its program not installed, a
+/// machine's permission taken back) is told once its refresh is refused for
+/// its scopes: never [`SIGNED_OUT_REASON`], which a renewal that works takes
+/// back ([`renewed_again`]) and so would find it good with that still broken.
+pub const SCOPES_REFUSED_REASON: &str = "Scopes no longer allowed, sign in again";
 /// What a profile moved to another machine is told: its sign-in never moves
 /// with it.
 pub const MOVED_REASON: &str = "Moved to another machine, sign in again";
@@ -273,13 +278,32 @@ pub struct CliFlows {
     /// Which machines hold what they were handed, kept ([`handed`]).
     ledger: Ledger,
     turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    /// Sign-ins whose refresh failed: how often in a row, and when the
-    /// refresher tries again ([`BACKOFF_MOST`], [`SCOPE_BACKOFF_MOST`]).
-    backoff: Mutex<HashMap<String, (u32, Instant)>>,
+    /// Sign-ins whose refresh failed: how, how often in a row that way, and
+    /// when the refresher tries again ([`Failed::most`]).
+    backoff: Mutex<HashMap<String, (Failed, u32, Instant)>>,
     /// The flows being finished, by flow id.
     finishes: Mutex<HashMap<String, Finish>>,
     /// The discovery documents read ([`oauth_broker::discover`]), and when.
     discovered: Mutex<HashMap<String, (Instant, Value)>>,
+}
+
+/// How a refresh failed, as the refresher waits after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Failed {
+    /// Refused for its scopes alone ([`scope_refused`]).
+    Scopes,
+    /// Any other way.
+    Otherwise,
+}
+
+impl Failed {
+    /// The longest wait after it.
+    fn most(self) -> Duration {
+        match self {
+            Failed::Scopes => SCOPE_BACKOFF_MOST,
+            Failed::Otherwise => BACKOFF_MOST,
+        }
+    }
 }
 
 impl std::fmt::Debug for CliFlows {
@@ -511,21 +535,23 @@ impl CliFlows {
 
     /// Whether the refresher waits on `key` still (a refresh that failed).
     fn backing_off(&self, key: &str, now: Instant) -> bool {
-        self.backoff.lock().unwrap_or_else(PoisonError::into_inner).get(key).is_some_and(|(_, next)| now < *next)
+        self.backoff.lock().unwrap_or_else(PoisonError::into_inner).get(key).is_some_and(|(_, _, next)| now < *next)
     }
 
     /// A refresh of `key` failed or worked (`failed: None`): the next try put
-    /// off, doubling from [`REFRESH_EVERY`] to the longest `failed` says, or
-    /// now.
-    fn refreshed(&self, key: &str, failed: Option<Duration>, now: Instant) {
+    /// off, doubling from [`REFRESH_EVERY`] to [`Failed::most`], or now. One
+    /// that failed another way than the last is the first of its own: many
+    /// refused for their scopes never put off the next after a passing outage
+    /// for an hour.
+    fn refreshed(&self, key: &str, failed: Option<Failed>, now: Instant) {
         let mut backoff = self.backoff.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(most) = failed else {
+        let Some(failed) = failed else {
             backoff.remove(key);
             return;
         };
-        let failures = backoff.get(key).map_or(0, |(failures, _)| *failures).saturating_add(1);
-        let wait = REFRESH_EVERY.saturating_mul(1u32 << failures.min(6)).min(most);
-        backoff.insert(key.to_owned(), (failures, now + wait));
+        let failures = backoff.get(key).filter(|(last, _, _)| *last == failed).map_or(0, |(_, failures, _)| *failures).saturating_add(1);
+        let wait = REFRESH_EVERY.saturating_mul(1u32 << failures.min(6)).min(failed.most());
+        backoff.insert(key.to_owned(), (failed, failures, now + wait));
     }
 
     /// How many flows wait: for tests.
@@ -2076,7 +2102,7 @@ pub(crate) async fn ensure_fresh(way: &WayIn, entry: &Entry, row: &IntegrationPr
         // Only the provider's own answer counts toward waiting longer: a
         // machine away below never holds the next renewal back.
         let brokered = oauth.broker_url.is_some();
-        let failed = renewed.as_ref().err().map(|why| if scope_refused(why, brokered) { SCOPE_BACKOFF_MOST } else { BACKOFF_MOST });
+        let failed = renewed.as_ref().err().map(|why| if scope_refused(why, brokered) { Failed::Scopes } else { Failed::Otherwise });
         flows.refreshed(&key, failed, Instant::now());
         match renewed {
             Ok(granted) => {
@@ -2249,7 +2275,10 @@ async fn sign_out(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, kept:
 /// kept or let go meanwhile is never spoken for, looked at and told in one
 /// turn of the profile's level. Told once, not again at each try, and never
 /// one expired already: another reason it was given (a check that failed)
-/// stays, so that a renewal never finds it good over that.
+/// stays, so that a renewal never finds it good over that. One broken another
+/// way ([`SCOPES_REFUSED_REASON`]) is told so in words of its own, and waits
+/// for a check to pass. A check kept since it was looked at stays too
+/// ([`mark`]): the next refusal looks again.
 async fn needs_sign_in(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, kept: (&RemoteMcpTokenStore, &str, u64), why: &str) -> String {
     let (store, key, version) = kept;
     let level_turn = way.remote_mcp_oauth.level_turn(key);
@@ -2258,17 +2287,29 @@ async fn needs_sign_in(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, 
         return format!("{} could not renew the earlier sign-in ({why}), and it was changed meanwhile: retry", entry.name());
     }
     // As it is now: a check may have failed while the provider was asked.
-    let state = match hosted(way, row.id.as_str()).await {
-        Ok(Some((now, _))) => now.auth_state,
-        _ => row.auth_state,
-    };
-    if state != ProfileAuthState::Expired {
-        let ended = Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(row.id.clone(), ProfileAuthState::Expired, Some(SIGNED_OUT_REASON.into())));
-        if let Err(err) = way.record.hub(way.command_id("oauth-pkce-scope-refused", row.id.as_str()), ended).await {
+    let now = hosted(way, row.id.as_str()).await.ok().flatten().map(|(now, _)| now);
+    let row = now.as_ref().unwrap_or(row);
+    if row.auth_state != ProfileAuthState::Expired {
+        let reason = match row.auth_state {
+            ProfileAuthState::MissingBinary | ProfileAuthState::PermissionRevoked => SCOPES_REFUSED_REASON,
+            _ => SIGNED_OUT_REASON,
+        };
+        if let Err(err) = mark(way, "oauth-pkce-scope-refused", row, ProfileAuthState::Expired, Some(reason)).await {
             eprintln!("pill-hub: profile {}'s refused renewal could not be kept: {err}", row.id);
         }
     }
     format!("{} could not renew its sign-in ({why}): the access it was given is no longer allowed. Allow its scopes again in the provider's app settings, then sign in again in Settings, Integrations", entry.name())
+}
+
+/// Marks a profile as its renewal found it, `row` being how it was just read:
+/// skipped where it was checked since. A check takes no turn of the profile's
+/// level, so one may be kept between that read and this write, and says more
+/// of the profile than a renewal does.
+async fn mark(way: &WayIn, what: &str, row: &IntegrationProfileRow, state: ProfileAuthState, reason: Option<&str>) -> Result<Applied, Rejected> {
+    #[cfg(test)]
+    crate::remote_mcp_oauth::tests::meanwhile(way, &crate::remote_mcp_oauth::tests::OWNER.parse().unwrap(), crate::remote_mcp_oauth::tests::Seam::Marking).await;
+    let found = pill_proto::IntegrationProfileChecked { last_tested: Some(row.last_tested_at.unwrap_or(0)), ..pill_proto::IntegrationProfileChecked::found(row.id.clone(), state, reason.map(str::to_owned)) };
+    way.record.hub(way.command_id(what, row.id.as_str()), Command::HubIntegrationProfileChecked(found)).await
 }
 
 /// Finds a profile told its sign-in ended ([`needs_sign_in`]) good again once
@@ -2279,7 +2320,8 @@ async fn needs_sign_in(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, 
 ///
 /// Only while the renewed sign-in (`kept`: the store, its key and the tokens)
 /// is the one kept, looked at and marked in one turn of the profile's level:
-/// one let go meanwhile (a lowered level) is never said to be good.
+/// one let go meanwhile (a lowered level) is never said to be good, nor one a
+/// check was kept of since ([`mark`]).
 async fn renewed_again(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, kept: (&RemoteMcpTokenStore, &str, &RemoteMcpTokens)) {
     let ended = |row: &IntegrationProfileRow| row.auth_state == ProfileAuthState::Expired && row.auth_reason.as_deref() == Some(SIGNED_OUT_REASON);
     if !ended(row) || !signed_in_on_token(&way.custom_plugins.for_owner(), &entry.id, row.provider.as_deref(), row.health_last_ok_at.is_none()) {
@@ -2291,14 +2333,14 @@ async fn renewed_again(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, 
         let _level = level_turn.lock().await;
         // As it is now: changed since it was read, it is not this one's to
         // mark.
-        let still = matches!(hosted(way, row.id.as_str()).await, Ok(Some((now, _))) if ended(&now));
-        if !still || version_of(store, key, tokens).is_none() {
+        let Ok(Some((now, _))) = hosted(way, row.id.as_str()).await else { return };
+        if !ended(&now) || version_of(store, key, tokens).is_none() {
             return;
         }
-        let good = Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(row.id.clone(), ProfileAuthState::Ok, None));
-        if let Err(err) = way.record.hub(way.command_id("oauth-pkce-renewed-again", row.id.as_str()), good).await {
-            eprintln!("pill-hub: profile {}'s renewed sign-in could not be marked: {err}", row.id);
-            return;
+        match mark(way, "oauth-pkce-renewed-again", &now, ProfileAuthState::Ok, None).await {
+            Ok(applied) if matches!(applied.output, Output::Skipped { .. }) => return,
+            Ok(_) => {}
+            Err(err) => return eprintln!("pill-hub: profile {}'s renewed sign-in could not be marked: {err}", row.id),
         }
     }
     // Its MCP server, where it is one, is its threads' to call again.
@@ -2465,8 +2507,10 @@ pub(crate) fn moving(command: &Command) -> Option<Moving> {
 /// The hub-signed profiles `moving` may move whose machines hold something
 /// of their sign-in, each noted where it is now ([`handed`]) before it
 /// moves: one signed in before the hub kept that list is taken back all the
-/// same. With each, whether it is on a machine of its own now.
-pub(crate) async fn may_move(way: &WayIn, moving: Moving) -> Vec<(IntegrationProfileId, bool)> {
+/// same. With each, whether it is on a machine of its own now. An error where
+/// the record does not read: never none, which would move them with their
+/// sign-ins left where they were.
+pub(crate) async fn may_move(way: &WayIn, moving: Moving) -> Result<Vec<(IntegrationProfileId, bool)>, Rejected> {
     let found = way
         .record
         .read(move |store| {
@@ -2487,7 +2531,7 @@ pub(crate) async fn may_move(way: &WayIn, moving: Moving) -> Vec<(IntegrationPro
                 .collect::<Vec<_>>())
         })
         .await
-        .unwrap_or_default();
+        .map_err(|err| Rejected::Failed { error: err.to_string() })?;
     let catalog = way.custom_plugins.for_owner();
     let store = RemoteMcpTokenStore::new(way.keys.clone());
     let flows = &way.remote_mcp_oauth.cli;
@@ -2512,23 +2556,40 @@ pub(crate) async fn may_move(way: &WayIn, moving: Moving) -> Vec<(IntegrationPro
         }
         moves.push((row.id, pinned));
     }
-    moves
+    Ok(moves)
 }
 
-/// An update that may move `profiles` ([`may_move`]), or that leaves `renaming`
-/// under an old slug ([`super::renaming`]), applied, then settled
-/// ([`settle_changed`]).
-pub(crate) async fn apply_move(way: &WayIn, envelope: Envelope, profiles: Vec<(IntegrationProfileId, bool)>, renaming: super::Renaming) -> Result<Applied, Rejected> {
-    let applied = way.apply_now(envelope).await?;
-    settle_changed(way, &applied, profiles, renaming).await;
-    Ok(applied)
+/// An update that may move `profiles` ([`may_move`]), that changes the values
+/// of `fields_moved`, or that leaves `renaming` under an old slug
+/// ([`super::renaming`]), applied, then settled ([`settle_changed`]).
+///
+/// In a task of its own: it runs to its end though its caller goes meanwhile
+/// (its line closed), so an update made is always settled.
+pub(crate) async fn apply_move(way: &WayIn, envelope: Envelope, fields_moved: Option<IntegrationProfileId>, profiles: Vec<(IntegrationProfileId, bool)>, renaming: super::Renaming) -> Result<Applied, Rejected> {
+    let Some(way) = way.me.get().and_then(Weak::upgrade) else { return Err(Rejected::Failed { error: "the hub is starting or stopping: try again in a moment".into() }) };
+    let moved = tokio::spawn(crate::reads::built_on_heap(|| async move {
+        let applied = way.apply_now(envelope).await?;
+        #[cfg(test)]
+        crate::remote_mcp_oauth::tests::made(&way).await;
+        settle_changed(&way, &applied, fields_moved, profiles, renaming).await;
+        Ok(applied)
+    }));
+    moved.await.unwrap_or_else(|err| Err(Rejected::Failed { error: format!("the change was cut short: {err}") }))
 }
 
-/// What an update `applied` left: each of `profiles` settled where it is now
-/// ([`settle_moves`]), and what is under an old slug wiped. That is known to be
-/// wiped still before anything is asked back from under it, so a machine is
-/// asked to wipe it, whole, and for nothing after.
-pub(crate) async fn settle_changed(way: &WayIn, applied: &Applied, profiles: Vec<(IntegrationProfileId, bool)>, renaming: super::Renaming) {
+/// What an update `applied` left: the profile whose values it changed
+/// (`fields_moved`) said to be signed out where they name another hosted
+/// server ([`crate::remote_mcp_oauth::signed_out_by_move`]), each of `profiles`
+/// settled where it is now ([`settle_moves`]), and what is under an old slug
+/// wiped. That is known to be wiped still before anything is asked back from
+/// under it, so a machine is asked to wipe it, whole, and for nothing after.
+///
+/// In no turn of a profile's level: settling takes a sign-in's own `turn`,
+/// which comes before it.
+pub(crate) async fn settle_changed(way: &WayIn, applied: &Applied, fields_moved: Option<IntegrationProfileId>, profiles: Vec<(IntegrationProfileId, bool)>, renaming: super::Renaming) {
+    if let Some(profile) = fields_moved.filter(|_| matches!(applied.output, Output::Done)) {
+        crate::remote_mcp_oauth::signed_out_by_move(way, profile).await;
+    }
     let renamed = super::renamed(way, applied, renaming).await;
     settle_moves(way, applied, profiles).await;
     super::spawn_renamed_wipes(way, renamed);
@@ -3169,16 +3230,24 @@ pub(crate) mod tests {
         let flows = CliFlows::default();
         let now = Instant::now();
         assert!(!flows.backing_off("k", now));
-        flows.refreshed("k", Some(BACKOFF_MOST), now);
+        flows.refreshed("k", Some(Failed::Otherwise), now);
         assert!(flows.backing_off("k", now + REFRESH_EVERY) && !flows.backing_off("k", now + REFRESH_EVERY * 2 + Duration::from_secs(1)));
-        flows.refreshed("k", Some(BACKOFF_MOST), now);
+        flows.refreshed("k", Some(Failed::Otherwise), now);
         assert!(flows.backing_off("k", now + REFRESH_EVERY * 3) && !flows.backing_off("k", now + REFRESH_EVERY * 4 + Duration::from_secs(1)));
         for _ in 0..20 {
-            flows.refreshed("k", Some(BACKOFF_MOST), now);
+            flows.refreshed("k", Some(Failed::Otherwise), now);
         }
         assert!(flows.backing_off("k", now + BACKOFF_MOST - Duration::from_secs(1)) && !flows.backing_off("k", now + BACKOFF_MOST + Duration::from_secs(1)), "never past an hour");
-        flows.refreshed("k", Some(SCOPE_BACKOFF_MOST), now);
+        for _ in 0..20 {
+            flows.refreshed("k", Some(Failed::Scopes), now);
+        }
         assert!(flows.backing_off("k", now + SCOPE_BACKOFF_MOST - Duration::from_secs(1)) && !flows.backing_off("k", now + SCOPE_BACKOFF_MOST + Duration::from_secs(1)), "sooner for its scopes alone");
+        // Failed another way than the last: counted from the first again, both
+        // ways round.
+        for failed in [Failed::Otherwise, Failed::Scopes] {
+            flows.refreshed("k", Some(failed), now);
+            assert!(flows.backing_off("k", now + REFRESH_EVERY) && !flows.backing_off("k", now + REFRESH_EVERY * 2 + Duration::from_secs(1)), "{failed:?}, the first of its own");
+        }
         flows.refreshed("k", None, now);
         assert!(!flows.backing_off("k", now));
     }
@@ -3263,7 +3332,7 @@ pub(crate) mod tests {
 
     // ------------------------------------- a level changed as it signs in
 
-    use crate::remote_mcp_oauth::tests::{another_profile, at, both, in_line, removed_alone, revocable, soon, told_in_line, update, Meanwhile, Revokes, Seam, AS_KEPT};
+    use crate::remote_mcp_oauth::tests::{another_profile, at, both, caller_gone, in_keys, in_line, removed_alone, revocable, soon, told_in_line, update, Meanwhile, Revokes, Seam, AS_KEPT};
 
     /// A hub with a Zoho Cliq profile, and a sign-in of it traded already:
     /// what is left is [`keep`]. Its machine is away, so one kept says so.
@@ -3272,11 +3341,15 @@ pub(crate) mod tests {
         flow: CliFlow,
         key: String,
         dir: std::path::PathBuf,
+        clock: Arc<crate::clock::ManualClock>,
+        /// How [`Renewing`] refuses, where it is what answers.
+        refused: Arc<Mutex<Option<&'static str>>>,
     }
 
     impl Keeping {
         async fn new(name: &str, started: CapabilityTier, tier: CapabilityTier) -> Keeping {
-            let (dir, hub, actor) = crate::remote_mcp_oauth::tests::a_hub(&format!("pkce-keep-{name}"), None).await;
+            let clock = Arc::new(crate::clock::ManualClock::at(1_900_000_000_000));
+            let (dir, hub, actor) = crate::remote_mcp_oauth::tests::a_hub_at(&format!("pkce-keep-{name}"), None, clock.clone()).await;
             let Actor::Member { member } = &actor else { unreachable!() };
             // Straight to the record: the hub refuses some levels today.
             let add = json!({ "name": "integration.profile_add", "args": { "integration_id": "zoho-cliq", "name": "Work", "slug": "work", "capability_tier": started.as_str(), "fields": { "region": "eu", "client_id": "c" } } });
@@ -3287,7 +3360,7 @@ pub(crate) mod tests {
             let flow = CliFlow { integration_id: "zoho-cliq".into(), profile_id: row.id.as_str().to_owned(), pinned: false, tier, started_tier: started, scopes: v(&["read", "write"]), ..flow(member) };
             hub.way.remote_mcp_oauth.cli.add("opk_keep", flow.clone()).unwrap();
             let key = crate::remote_mcp::token_key("zoho-cliq", Some(row.id.as_str()));
-            Keeping { hub, flow, key, dir }
+            Keeping { hub, flow, key, dir, clock, refused: Arc::default() }
         }
 
         fn at(&self, seam: Seam, args: Value) {
@@ -3836,12 +3909,13 @@ pub(crate) mod tests {
     // ------------------------------------- a profile marked as it renews
 
     /// Zoho's token endpoint: every renewal works, or is refused with this
-    /// `error`.
-    struct Renewing(Option<&'static str>);
+    /// `error`, which a test may change ([`Keeping::refused`]).
+    struct Renewing(Arc<Mutex<Option<&'static str>>>);
 
     impl Transport for Renewing {
         async fn send(&self, _: HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
-            let answer = match self.0 {
+            let refused = *self.0.lock().unwrap();
+            let answer = match refused {
                 Some(error) => json!({ "error": error }),
                 None => json!({ "access_token": "at-renewed", "refresh_token": "rt-renewed", "token_type": "Bearer", "expires_in": 3600 }),
             };
@@ -3854,7 +3928,8 @@ pub(crate) mod tests {
         /// that sign-in kept and due to be renewed.
         async fn due(name: &str, refused: Option<&'static str>) -> Keeping {
             let keeping = Keeping::new(name, CapabilityTier::Standard, CapabilityTier::Standard).await;
-            keeping.hub.way.remote_mcp_oauth.set_transport(Arc::new(Renewing(refused)));
+            *keeping.refused.lock().unwrap() = refused;
+            keeping.hub.way.remote_mcp_oauth.set_transport(Arc::new(Renewing(keeping.refused.clone())));
             let due = RemoteMcpTokens { expires_at_ms: Some(0), token_endpoint: "https://accounts.zoho.eu/oauth/v2/token".into(), client_id: "c".into(), ..keeping.token("at-spent", &["read", "write"]) };
             RemoteMcpTokenStore::new(keeping.hub.keys.clone()).save(&keeping.key, &due, 1).unwrap();
             found(&keeping.hub.way, &keeping.flow.profile_id, ProfileAuthState::Ok, None).await;
@@ -3922,6 +3997,57 @@ pub(crate) mod tests {
             let now = Instant::now();
             assert!(flows.backing_off(&keeping.key, now + most - Duration::from_secs(60)), "{error}");
             assert!(!flows.backing_off(&keeping.key, now + most + Duration::from_secs(1)), "{error}");
+            // Failed the other way next: no longer than after a first failure.
+            let other = if error == "invalid_scope" { "server_error" } else { "invalid_scope" };
+            *keeping.refused.lock().unwrap() = Some(other);
+            let why = keeping.renew().await;
+            assert!(why.contains(other), "{why}");
+            let now = Instant::now();
+            assert!(flows.backing_off(&keeping.key, now + REFRESH_EVERY) && !flows.backing_off(&keeping.key, now + REFRESH_EVERY * 2 + Duration::from_secs(1)), "{error}, then {other}");
+        }
+    }
+
+    /// A check kept between a renewal's last look at its profile and its mark
+    /// is never written over: neither found good by one that worked, nor told
+    /// anew by one refused for its scopes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_renewal_never_marks_over_a_check_kept_since_it_looked() {
+        const NO: &str = "its check said no";
+        use ProfileAuthState::{Expired, MissingBinary, Ok as Good};
+        for (n, (refused, check, expected)) in [
+            // With no check since: marked.
+            (None, None, (Good, None)),
+            (Some("invalid_scope"), None, (Expired, Some(SIGNED_OUT_REASON))),
+            (None, Some((Expired, Some(NO))), (Expired, Some(NO))),
+            // Found just as it was: its time alone tells.
+            (None, Some((Expired, Some(SIGNED_OUT_REASON))), (Expired, Some(SIGNED_OUT_REASON))),
+            (Some("invalid_scope"), Some((Expired, Some(NO))), (Expired, Some(NO))),
+            (Some("invalid_scope"), Some((MissingBinary, Some(NO))), (MissingBinary, Some(NO))),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let keeping = Keeping::due(&format!("marks-{n}"), refused).await;
+            let (way, clock, id) = (keeping.hub.way.clone(), keeping.clock.clone(), keeping.flow.profile_id.clone());
+            if refused.is_some() {
+                found(&way, &id, Good, None).await;
+            }
+            let looked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let marking = {
+                let (way, looked) = (way.clone(), looked.clone());
+                async move {
+                    looked.store(true, std::sync::atomic::Ordering::SeqCst);
+                    if let Some((state, reason)) = check {
+                        clock.advance(1);
+                        found(&way, &id, state, reason).await;
+                    }
+                }
+            };
+            at(&way, Seam::Marking, Meanwhile::Wait(Box::pin(marking)));
+            keeping.renew().await;
+            assert!(looked.load(std::sync::atomic::Ordering::SeqCst), "{n}: it came to its mark");
+            let row = keeping.row().await;
+            assert_eq!((row.auth_state, row.auth_reason.as_deref()), expected, "{n}");
         }
     }
 
@@ -4285,6 +4411,81 @@ pub(crate) mod tests {
         assert_eq!(vendor.revoked(1).await, ["rt of at-kept"]);
         let row = keeping.row().await;
         assert_eq!((keeping.access(), row.capability_tier, row.auth_state), (None, CapabilityTier::Standard, ProfileAuthState::Expired));
+    }
+
+    /// A profile taken off its machine, given another slug or removed, whose
+    /// caller goes (its line closed) once the record made it: seen to its end
+    /// all the same. What it left under its old slug is wiped off its machine,
+    /// and a sign-in that does not go with it is let go and revoked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_move_a_new_slug_and_a_removal_are_settled_though_their_caller_goes() {
+        for case in ["moved", "renamed", "removed"] {
+            let keeping = Keeping::new(&format!("caller-gone-{case}"), CapabilityTier::Standard, CapabilityTier::Standard).await;
+            let (way, vendor) = (keeping.hub.way.clone(), keeping.brokered(Broker::default()));
+            let mut machine = keeping.pinned().await;
+            keeping.store().save(&keeping.key, &keeping.of_company("at-kept", "1", false), 1).unwrap();
+            let profile = &keeping.flow.profile_id;
+            let command = match case {
+                "moved" => update(profile, json!({ "clear": ["node"] })),
+                "renamed" => update(profile, json!({ "slug": "operations" })),
+                _ => serde_json::from_value(json!({ "name": "integration.profile_remove", "args": { "profile": profile } })).unwrap(),
+            };
+            caller_gone(&way, &keeping.flow.member, Seam::Made, command).await;
+
+            if case != "moved" {
+                let wiped = async {
+                    loop {
+                        let order = order(&mut machine, 30_000).await.expect("a wipe");
+                        if let IntegrationOp::ProfileWipe { profile, .. } = order.op {
+                            return profile;
+                        }
+                    }
+                };
+                assert_eq!(soon(wiped, case).await, "work", "{case}");
+            }
+            let gone = case != "renamed";
+            let revoked: &[&str] = if gone { &["rt of at-kept"] } else { &[] };
+            assert_eq!(vendor.revoked(revoked.len()).await, revoked, "{case}");
+            assert_eq!(keeping.access().as_deref(), (!gone).then_some("at-kept"), "{case}");
+        }
+    }
+
+    /// A move or a new slug whose profile, or what it leaves, does not read just
+    /// before it is refused, with nothing changed: never made with the sign-in
+    /// left where it was, or what is under the old slug known to nobody. Made
+    /// once they read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_move_or_a_new_slug_is_refused_where_what_it_leaves_does_not_read() {
+        let keeping = Keeping::new("move-unread", CapabilityTier::Standard, CapabilityTier::Standard).await;
+        let (way, vendor) = (&keeping.hub.way, keeping.brokered(Broker::default()));
+        let _machine = keeping.pinned().await;
+        keeping.store().save(&keeping.key, &keeping.of_company("at-kept", "1", false), 1).unwrap();
+        let path = keeping.hub.config.record_path();
+        let change = |id: &str, args: Value| way.apply(Envelope::new(id, Actor::Member { member: keeping.flow.member.clone() }, update(&keeping.flow.profile_id, args)));
+        let (away, renamed) = (json!({ "clear": ["node"] }), json!({ "slug": "operations" }));
+        let connection = keeping.hub.record.read(|store| store.all::<IntegrationConnectionRow>()).await.unwrap().into_iter().find(|row| row.integration_id == "zoho-cliq").unwrap().id;
+
+        let before = keeping.row().await;
+        in_keys(&path, "UPDATE r_integration_connection SET body = '~' || body");
+        for moving in [Moving::Profile(before.id.clone()), Moving::Connection(connection.clone())] {
+            assert!(matches!(may_move(way, moving).await, Err(Rejected::Failed { .. })));
+        }
+        assert!(matches!(crate::integrations::renaming(way, &update(&keeping.flow.profile_id, renamed.clone())).await, Err(Rejected::Failed { .. })));
+        for (id, args) in [("away-unread", &away), ("renamed-unread", &renamed)] {
+            let said = change(id, args.clone()).await;
+            assert!(matches!(said, Err(Rejected::Failed { .. })), "{id}: {said:?}");
+        }
+        in_keys(&path, "UPDATE r_integration_connection SET body = substr(body, 2)");
+        let row = keeping.row().await;
+        assert_eq!((row.rev, row.slug.as_str(), row.node_id.as_ref(), keeping.access().as_deref()), (before.rev, "work", Some(&keeping.flow.node), Some("at-kept")));
+        assert_eq!(vendor.revoked(0).await, Vec::<String>::new());
+
+        // No update of a slug: nothing is read for one.
+        assert!(crate::integrations::renaming(way, &update(&keeping.flow.profile_id, away.clone())).await.is_ok_and(|left| left.is_empty()));
+        change("renamed", renamed).await.unwrap();
+        change("away", away).await.unwrap();
+        assert_eq!((keeping.row().await.slug.as_str(), keeping.access()), ("operations", None));
+        assert_eq!(vendor.revoked(1).await, ["rt of at-kept"]);
     }
 
     /// A sign-in let go under its `turn` whose caller goes as what else is kept

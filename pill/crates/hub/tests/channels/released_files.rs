@@ -344,7 +344,7 @@ impl Remote {
     async fn read(&mut self, thread: &ThreadId, attachment: &AttachmentId) -> AttachmentPiece {
         self.reads += 1;
         let id = format!("r{}", self.reads);
-        self.node.send(&NodeFrame::ReadAttachment(ReadAttachment { id: id.clone(), thread: thread.clone(), attachment: attachment.clone(), variant: None, offset: 0, length: None })).await;
+        self.node.send(&NodeFrame::ReadAttachment(ReadAttachment { id: id.clone(), thread: thread.clone(), attachment: attachment.clone(), variant: None, sha256: None, offset: 0, length: None })).await;
         let deadline = tokio::time::Instant::now() + QUICK;
         loop {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -553,7 +553,7 @@ async fn a_contact_run_in_a_vm_on_a_remote_hub_has_their_files_fetched_for_their
         r.refused(&work, &meta.id, "her file, for a thread of work on the same node").await;
         // Ownership itself, past any grant (`read_piece`, `may_send`):
         // hers alone.
-        let read = |sender: &Sender| read_piece(&stores, sender, &ReadAttachment { id: "x".into(), thread: talk.clone(), attachment: meta.id.clone(), variant: None, offset: 0, length: None });
+        let read = |sender: &Sender| read_piece(&stores, sender, &ReadAttachment { id: "x".into(), thread: talk.clone(), attachment: meta.id.clone(), variant: None, sha256: None, offset: 0, length: None });
         assert_eq!(read(&Sender::Contact(eve.clone())).error, None, "read as hers");
         assert_eq!(read(&Sender::Contact("ctc_01JD00000000000000000000B0".into())).error.as_deref(), Some(NOT_STAGED), "never as another contact's");
         assert_eq!(read(&Sender::Work(None)).error.as_deref(), Some(NOT_STAGED), "never as work's");

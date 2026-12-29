@@ -82,7 +82,7 @@ plan() { # [VAR=value...] -- version os
     -u CFLAGS_x86_64_unknown_linux_gnu -u CXXFLAGS_x86_64_unknown_linux_gnu -u CFLAGS_aarch64_unknown_linux_gnu -u CXXFLAGS_aarch64_unknown_linux_gnu \
     -u CFLAGS_x86_64_unknown_linux_musl -u CXXFLAGS_x86_64_unknown_linux_musl -u CFLAGS_aarch64_unknown_linux_musl -u CXXFLAGS_aarch64_unknown_linux_musl \
     -u CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS -u CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS -u PILL_EXTRA_RUSTFLAGS \
-    -u PILL_PREBUILT_APP_DIST -u PILL_LIBKRUN_CACHE_DIR \
+    -u PILL_PREBUILT_APP_DIST -u PILL_LIBKRUN_CACHE_DIR -u CL_FLAGS -u PILL_XWIN_CACHE \
     SOURCE_DATE_EPOCH=1700000000 PILL_RELEASE_PLAN_ONLY=1 PILL_MUSL_CACHE_DIR="$tmp/musl-cache" ${vars[@]+"${vars[@]}"} \
     bash "$script" "$1" "$2" "$tmp/app" "$tmp/out-dir"
 }
@@ -174,6 +174,9 @@ says "  ... libkrun's Windows build and net" "$tmp/out" "vm: x86_64=libkrun+net"
 says_text "  ... the C runtime linked in, no PDB named" "$tmp/out" "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=/DEBUG:NONE --remap-path-prefix="
 if grep -q '^RUSTFLAGS=' "$tmp/out"; then bad "  ... and no RUSTFLAGS, which would take their place"; else ok "  ... and no RUSTFLAGS, which would take their place"; fi
 says "  ... and the desktop app's installer" "$tmp/out" "desktop installer: pill-desktop-v0.1.1-windows-x86_64.exe"
+exits "windows, a version its programs would not say" 2 env -u PILL_BUILD_VERSION SOURCE_DATE_EPOCH=1700000000 TMPDIR=/nonexistent PILL_RELEASE_PLAN_ONLY=0 bash "$script" 9.8.7 windows "$tmp/app" "$tmp/out-dir"
+if [ "$(uname -s)" = Linux ]; then says_text "  ... said, before anything is built" "$tmp/err" "not 9.8.7: set PILL_BUILD_VERSION=9.8.7; nothing was built"; fi
+check "every program built for windows is held to the version packed" grep -qF -- '--check-versioninfo --expected-version "$version" "$out/bin/x86_64" || exit 1' "$script"
 # The Tauri CLI on Linux packs nothing, for Windows either, where pkg-config
 # finds no tray library: put there, and looked for before anything is built.
 tray="$(grep -n 'apt-install.sh" nsis .*pkg-config.* libayatana-appindicator3-dev' "$script" | cut -d: -f1)"
@@ -221,10 +224,25 @@ exits "C flags already set for the target" 0 plan CARGO_HOME=/ch RUSTUP_HOME=/rh
 says "  ... kept, the maps after them" "$tmp/out" "CFLAGS_aarch64_apple_darwin=-O2 -g0 $maps"
 says "  ... C++'s too" "$tmp/out" "CXXFLAGS_aarch64_apple_darwin=-Wall $maps"
 says "  ... the other target's untouched" "$tmp/out" "CFLAGS_x86_64_apple_darwin=$maps"
-exits "windows (MSVC)" 0 plan -- 0.1.1 windows
-if grep -q 'FLAGS_x86_64_pc_windows_msvc' "$tmp/out"; then bad "  ... no C prefix maps for cl.exe"; else ok "  ... no C prefix maps for cl.exe"; fi
-if grep -q '^host rustc:' "$tmp/out"; then bad "  ... and no rustc wrapper"; else ok "  ... and no rustc wrapper"; fi
-if grep -q 'pill-release-src' "$tmp/out"; then bad "  ... and no link"; else ok "  ... and no link"; fi
+# Windows: the same maps and link. cargo-xwin writes CFLAGS_<target> over any
+# that is set, and reads CL_FLAGS, clang-cl's.
+cl_maps="/clang:-ffile-prefix-map=$repo=/build /clang:-ffile-prefix-map=/tmp/pill-release-src=/build /clang:-ffile-prefix-map=/ch=/cargo /clang:-ffile-prefix-map=/rh=/rustup /clang:-ffile-prefix-map=/xw=/xwin"
+exits "windows (MSVC), the paths remapped" 0 plan CARGO_HOME=/ch RUSTUP_HOME=/rh PILL_XWIN_CACHE=/xw/ -- 0.1.1 windows
+says "  ... rustc's, in the target's own flags" "$tmp/out" "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=/DEBUG:NONE --remap-path-prefix=$repo=/build --remap-path-prefix=/tmp/pill-release-src=/build --remap-path-prefix=/ch=/cargo --remap-path-prefix=/rh=/rustup"
+says "  ... clang-cl's, and Microsoft's headers" "$tmp/out" "CL_FLAGS=$cl_maps"
+if grep -q '^C\(XX\)\{0,1\}FLAGS_' "$tmp/out"; then bad "  ... none where cargo-xwin would write over them"; else ok "  ... none where cargo-xwin would write over them"; fi
+says "  ... the host's rustc, through the wrapper" "$tmp/out" "host rustc: the same maps, through RUSTC_WRAPPER (then rustc itself)"
+says "  ... cargo through the link at one fixed path" "$tmp/out" "cargo runs through: /tmp/pill-release-src (a link to the checkout)"
+exits "CL_FLAGS already set" 0 plan CARGO_HOME=/ch RUSTUP_HOME=/rh PILL_XWIN_CACHE=/xw CL_FLAGS=/W0 -- 0.1.1 windows
+says "  ... kept, the maps after them" "$tmp/out" "CL_FLAGS=/W0 $cl_maps"
+# Both of Windows' cargo builds and the desktop app's go through the link, and
+# it is checked once more after the last.
+check "windows' cargo builds go through the link" test "$(grep -c 'cargo xwin build .*--manifest-path "$src/pill/' "$script")" = 2 -a "$(grep -c 'cargo xwin build' "$script")" = 2
+check "  ... and the desktop app's" grep -qF 'PILL_SRC_LINK="$src_link" bash "$here/build-windows-desktop.sh"' "$script"
+desktop="$(grep -nF 'PILL_SRC_LINK="$src_link" bash' "$script" | cut -d: -f1)"
+again="$(grep -nF 'check_src_link || { rm -f "$out/dist/$installer"; exit 1; }' "$script" | cut -d: -f1)"
+summed="$(grep -nF 'sha256sum "$installer"' "$script" | cut -d: -f1)"
+check "  ... the link checked after it, before its installer is summed" test "${desktop:-0}" -gt 0 -a "${desktop:-0}" -lt "${again:-0}" -a "${again:-0}" -lt "${summed:-0}"
 exits "the host's rustc (proc macros, build scripts)" 0 plan -- 0.1.1 linux
 says "  ... remapped through the wrapper" "$tmp/out" "host rustc: the same maps, through RUSTC_WRAPPER (then rustc itself)"
 exits "a RUSTC_WRAPPER already set" 0 plan RUSTC_WRAPPER=/opt/sccache -- 0.1.1 linux
@@ -255,10 +273,6 @@ says "  ... the link cargo runs through" "$tmp/out" "--remap-path-prefix=/tmp/pi
 says "  ... the Cargo home, a space and all" "$tmp/out" "--remap-path-prefix=/c h=/cargo"
 says "  ... the rustup home" "$tmp/out" "--remap-path-prefix=/u=/rustup"
 says "  ... after rustc's own arguments" <(tail -n 1 "$tmp/out") "--remap-path-prefix=/u=/rustup"
-exits "no link (windows' builds)" 0 wrap PILL_REMAP_SRC= "$tmp/rustc-remap" "$tmp/rustc" --crate-name t lib.rs
-if grep -q 'pill-release-src' "$tmp/out"; then bad "  ... no map for it"; else ok "  ... no map for it"; fi
-if grep -qx '' "$tmp/out"; then bad "  ... and no empty argument"; else ok "  ... and no empty argument"; fi
-says "  ... the checkout still" "$tmp/out" "--remap-path-prefix=/r/repo=/build"
 exits "rustc -vV through the wrapper" 0 wrap "$tmp/rustc-remap" "$tmp/rustc" -vV
 if grep -q remap-path-prefix "$tmp/out"; then bad "  ... as it is"; else ok "  ... as it is"; fi
 exits "an inner RUSTC_WRAPPER" 0 wrap PILL_REMAP_INNER_WRAPPER="$tmp/inner" "$tmp/rustc-remap" "$tmp/rustc" --crate-name t lib.rs

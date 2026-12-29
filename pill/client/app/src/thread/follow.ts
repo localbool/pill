@@ -189,6 +189,11 @@ export function createThreadFollow(o: {
    */
   held?: () => boolean;
   /**
+   * A reply parked just past the fold, no room below it: the end clamping its scroll (its turns shorter for a moment) is
+   * told (`onResize`) before the frame is drawn, as it is while a prompt is held, so it can be put back.
+   */
+  parked?: () => boolean;
+  /**
    * The end let go of by the page's own say (a write to `stuck`: Find revealing a match, a card or a reading walked to,
    * a row kept in place), not by the reader's scroll or input (those tell `onStuckChange`).
    */
@@ -198,6 +203,7 @@ export function createThreadFollow(o: {
 }): ThreadFollow {
   const detached = o.detached ?? (() => false);
   const held = o.held ?? (() => false);
+  const parked = o.parked ?? (() => false);
   const sync = (s: boolean) => o.onStuckChange?.(s);
   // Held at the end: the reader is at the end and has not scrolled away. Only the reader's own scroll (a wheel, a
   // touch, a key, the scrollbar) lets go of it; a scroll the page made (a status row gone, a spacer resized, the end
@@ -515,10 +521,10 @@ export function createThreadFollow(o: {
     if (follows() && gap > 1 && (resized || opening())) endNow();
     sync(stuck);
     watchEnd?.();
-    // The end clamping it as a prompt's room is still drawn (a parked reply's live row gone as its turn ends): looked at
-    // now, not in the frame. By then the reply may have grown back (Show less come under its code), and a scroll left
+    // The end clamping it as a prompt's room is still drawn (a parked reply's live row gone as its turn ends), or under a
+    // parked reply still running (a line of it gone): looked at now, not in the frame. By then the reply may have grown back (Show less come under its code), and a scroll left
     // short of where it stood is no longer told from one the reader left there.
-    if (fell && clamped && gap <= 1 && held()) o.onResize?.();
+    if (fell && clamped && gap <= 1 && (held() || parked())) o.onResize?.();
     list.scrolled();
     o.onScrolled?.();
   };
@@ -687,6 +693,8 @@ export function createThreadFollow(o: {
       laidOut = Math.max(laidOut, known);
       lowest = Math.min(lowest, known);
       if (el.clientHeight !== lastView) viewMoved = true;
+      // Read before the list writes its own: a parked reply's scroll gone up, no scroll of it heard yet.
+      const pulled = parked() && el.scrollTop < lastTop - 1;
       if (follows()) {
         endNow();
         // The pane's own box: another size, or its padding alone (Find opened over it), which the list keeps as last read.
@@ -699,8 +707,9 @@ export function createThreadFollow(o: {
         // next look.
         o.list().measure?.();
         // The room below a prompt is looked at all the same: a reply grown past it (Show less come under its code as it
-        // ends) is held by it no longer, or the thread would stand short of its end with no way there offered.
-        if (held()) o.onResize?.();
+        // ends) is held by it no longer, or the thread would stand short of its end with no way there offered. So is a
+        // parked one the end pulled up, put back before it is seen there.
+        if (held() || pulled) o.onResize?.();
         return;
       } else o.list().resized();
       // A taller pane, or turns that got shorter, can leave the top of the thread on screen.

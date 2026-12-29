@@ -597,8 +597,20 @@ impl Socket {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let mut lines = BufReader::new(read).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        let mut lines = Lines::new(read);
+        loop {
+            let line = match lines.next_line().await {
+                Ok(Some(line)) => line,
+                Ok(None) => return,
+                // What is left of it is not read to find where it ends: said,
+                // and the connection closed.
+                Err(why) => {
+                    if why.kind() == std::io::ErrorKind::InvalidData {
+                        let _ = send(&mut write, &no(why.to_string())).await;
+                    }
+                    return;
+                }
+            };
             if line.trim().is_empty() {
                 continue;
             }
@@ -947,11 +959,29 @@ impl Socket {
                     true => Err(format!("`{name}` is locked by the Vault password: change it in Settings \u{2192} Vault")),
                     false => Ok(()),
                 };
+                // One under a password manager's names is let go here only
+                // where no source has it (`keep_items`), as `secret.delete`
+                // lets it go: its manager's names held until its policy is
+                // gone too, so a pull that takes the name next is granted
+                // nothing of it. A source's own is refused: dropped here
+                // alone, its manager is owed no delete, and the next pull
+                // brings it back.
                 if request["drop"].as_bool() == Some(true) {
                     let gone = async {
-                        let _writing = self.way.vault_writing().await.map_err(|why| why.to_string())?;
-                        unsealed()?;
-                        self.keys.drop_secret(name)
+                        let provider = pill_proto::vault::VaultProvider::of_name(name);
+                        let _names = crate::vault_sync::names_held(&self.keys, provider.into_iter().collect()).await;
+                        if provider.is_some() && self.way.is_a_sources_item(name).await.map_err(|why| why.to_string())? {
+                            return Err(format!("`{name}` is synced from a password manager: delete it in Settings \u{2192} Vault"));
+                        }
+                        let was = {
+                            let _writing = self.way.vault_writing().await.map_err(|why| why.to_string())?;
+                            unsealed()?;
+                            self.keys.drop_secret(name)?
+                        };
+                        if provider.is_some() {
+                            self.way.clear_policies_as_owner(&[name.to_owned()]).await;
+                        }
+                        Ok(was)
                     };
                     return match self.way.one_secret(name, Box::pin(gone)).await {
                         Ok(was) => ok(json!({ "name": name, "dropped": was })),
@@ -1014,8 +1044,13 @@ impl Socket {
                 let Some(Ok(node)) = request["node"].as_str().map(NodeId::parse) else {
                     return no("name the node: `node`");
                 };
-                // What is on another machine is a paired device's to look at.
-                if let Err(why) = self.machines(&actor).await.and_then(|machines| machines.allow(&node)) {
+                // What is on another machine is a paired device's to look at,
+                // and on any, the owner's.
+                let machines = match self.machines(&actor).await {
+                    Ok(machines) => machines.owners(&self.record, &actor).await,
+                    Err(why) => Err(why),
+                };
+                if let Err(why) = machines.and_then(|machines| machines.allow(&node)) {
                     return no(self.with_the_way_back(why));
                 }
                 // The folders to look in for repositories: those the member
@@ -1080,8 +1115,13 @@ impl Socket {
                 };
                 let from = request["from"].as_u64().unwrap_or(0);
                 let limit = request["limit"].as_u64().map(|limit| limit.min(u32::MAX as u64) as u32);
-                // One another machine keeps is read there by a paired device.
-                if let Err(why) = self.machines(&actor).await.and_then(|machines| machines.allow(&node)) {
+                // One another machine keeps is read there by a paired device,
+                // and on any, by the owner.
+                let machines = match self.machines(&actor).await {
+                    Ok(machines) => machines.owners(&self.record, &actor).await,
+                    Err(why) => Err(why),
+                };
+                if let Err(why) = machines.and_then(|machines| machines.allow(&node)) {
                     return no(self.with_the_way_back(why));
                 }
                 match self.past.read(&self.outbox, &node, &source, &session, from, limit).await {
@@ -1619,7 +1659,7 @@ impl Socket {
     /// Changes and events run out at their own pace, so each keeps its own
     /// place. A line's `rev` is the revision everything up to has been sent:
     /// a caller that follows again from it misses nothing.
-    async fn follow<R, W>(&self, actor: &Actor, request: &Value, rev: Revision, limit: usize, lines: &mut tokio::io::Lines<BufReader<R>>, write: &mut W)
+    async fn follow<R, W>(&self, actor: &Actor, request: &Value, rev: Revision, limit: usize, lines: &mut Lines<R>, write: &mut W)
     where
         R: AsyncRead + Unpin + Send,
         W: AsyncWrite + Unpin + Send,
@@ -1672,6 +1712,132 @@ impl Socket {
                 }
             }
         }
+    }
+}
+
+/// The longest request read, its line's end not counted: as large as a
+/// client's frame may be (`pill_sync::Config::inbound_most`), so what the app
+/// may ask the command line may. The largest there is, a batch of past
+/// sessions brought into Memory, is 12 MiB before it is written as JSON
+/// (`pill_proto::session_format::IMPORT_BATCH_BYTES_MOST`).
+const REQUEST_MOST: usize = 36 << 20;
+
+/// The lines of a connection, each held to [`REQUEST_MOST`]: one that never
+/// ends is given up there, not kept in memory for as long as it comes.
+struct Lines<R> {
+    read: BufReader<R>,
+    /// What has come of the next line. Kept here, so a call dropped half way
+    /// (`Socket::follow` waits on this beside the feed) loses none of it.
+    line: Vec<u8>,
+    most: usize,
+}
+
+impl<R: AsyncRead + Unpin> Lines<R> {
+    fn new(read: R) -> Lines<R> {
+        Lines { read: BufReader::new(read), line: Vec::new(), most: REQUEST_MOST }
+    }
+
+    /// The next line, without its end; none once the connection ended. One too
+    /// long, or not UTF-8, is `InvalidData`, and nothing after it is read.
+    async fn next_line(&mut self) -> std::io::Result<Option<String>> {
+        let bad = |why: String| Err(std::io::Error::new(std::io::ErrorKind::InvalidData, why));
+        loop {
+            let chunk = self.read.fill_buf().await?;
+            let ended = chunk.is_empty();
+            let end = chunk.iter().position(|byte| *byte == b'\n');
+            let taken = &chunk[..end.unwrap_or(chunk.len())];
+            // Its end may be `\r\n`, the `\r` come before the `\n` has.
+            let ends = usize::from(taken.last().or(self.line.last()) == Some(&b'\r'));
+            if self.line.len() + taken.len() - ends > self.most {
+                self.line = Vec::new();
+                return bad(format!("a request is at most {} MiB", self.most >> 20));
+            }
+            self.line.extend_from_slice(taken);
+            let used = taken.len() + usize::from(end.is_some());
+            self.read.consume(used);
+            if end.is_none() && !ended {
+                continue;
+            }
+            if ended && self.line.is_empty() {
+                return Ok(None);
+            }
+            let mut line = std::mem::take(&mut self.line);
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            return match String::from_utf8(line) {
+                Ok(line) => Ok(Some(line)),
+                Err(_) => bad("a request is UTF-8".into()),
+            };
+        }
+    }
+}
+
+#[cfg(test)]
+mod lines_tests {
+    use super::*;
+
+    fn lines(read: tokio::io::DuplexStream, most: usize) -> Lines<tokio::io::DuplexStream> {
+        Lines { most, ..Lines::new(read) }
+    }
+
+    #[tokio::test]
+    async fn lines_are_read_as_they_end_and_the_last_without_one() {
+        let (mut far, near) = tokio::io::duplex(8);
+        let writing = tokio::spawn(async move {
+            far.write_all("one\r\n\ntwo is longer than the pipe\nl\u{e9}st".as_bytes()).await.unwrap();
+        });
+        let mut lines = lines(near, 64);
+        for said in ["one", "", "two is longer than the pipe", "l\u{e9}st"] {
+            assert_eq!(lines.next_line().await.unwrap().as_deref(), Some(said));
+        }
+        assert_eq!(lines.next_line().await.unwrap(), None);
+        writing.await.unwrap();
+    }
+
+    /// SEC-3A M-3: a line with no end was kept in memory as long as it came.
+    #[tokio::test]
+    async fn a_line_that_never_ends_is_given_up_at_its_bound() {
+        let (mut far, near) = tokio::io::duplex(1024);
+        let writing = tokio::spawn(async move {
+            let mut sent = 0usize;
+            while far.write_all(&[b'x'; 512]).await.is_ok() {
+                sent += 512;
+            }
+            sent
+        });
+        let mut at_most = lines(near, 4096);
+        let why = at_most.next_line().await.unwrap_err();
+        assert_eq!(why.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(at_most.line.capacity(), 0, "nothing of it is kept");
+        drop(at_most);
+        assert!(writing.await.unwrap() < 4096 + 16 * 1024, "nor is the rest of it read");
+        // One exactly as long as it may be is a request.
+        for end in [&b"\n"[..], b"\r\n"] {
+            let (mut far, near) = tokio::io::duplex(8192);
+            far.write_all(&[&[b'y'; 4096][..], end].concat()).await.unwrap();
+            assert_eq!(lines(near, 4096).next_line().await.unwrap().map(|line| line.len()), Some(4096), "{end:?}");
+        }
+        // Its `\r` come apart from its `\n`; and a `\r` that ends nothing is
+        // counted.
+        for (rest, held) in [(&b"\n"[..], Some(4096)), (b"z\n", None)] {
+            let (mut far, near) = tokio::io::duplex(8192);
+            let mut lines = lines(near, 4096);
+            far.write_all(&[&[b'y'; 4096][..], b"\r"].concat()).await.unwrap();
+            assert!(tokio::time::timeout(Duration::from_millis(50), lines.next_line()).await.is_err(), "it has not ended");
+            far.write_all(rest).await.unwrap();
+            assert_eq!(lines.next_line().await.ok().flatten().map(|line| line.len()), held, "{rest:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_dropped_half_way_loses_nothing_of_the_line() {
+        let (mut far, near) = tokio::io::duplex(64);
+        let mut lines = lines(near, 64);
+        far.write_all(b"half").await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(50), lines.next_line()).await.is_err());
+        far.write_all(b" a line\n").await.unwrap();
+        assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("half a line"));
     }
 }
 

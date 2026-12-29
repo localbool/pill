@@ -13,7 +13,8 @@
 //!   this user's, that no one else may write, by its mode or by an access
 //!   list ([`Alone`]), and no larger than its cap.
 //!   (A folder the person names in `XDG_CONFIG_HOME` and the like is taken
-//!   as named.) Off Tokio and bounded ([`crate::fs_probe`]), under no lock.
+//!   as named.) Off Tokio and bounded ([`crate::fs_probe`]), under no lock
+//!   but a sign-out's, which asks who gcloud is signed in as.
 //!   gcloud's database is copied from the files held open and read there
 //!   ([`Database`]), never opened again by its path.
 //! - Only the active account is taken, and only what signs it in: one AWS
@@ -36,7 +37,8 @@
 //!   and its sign-out ends the account's sign-ins at Google, that one with
 //!   them: a profile that has it is marked
 //!   ([`SHARED`]), and signed out by removing the copy alone
-//!   ([`sign_out_shared`]).
+//!   ([`sign_out_here`]). So is one signed in on its own as an account this
+//!   machine's gcloud has too ([`HereOnly`]).
 //! - What goes back is closed: found or not, whose, a fault by name. Never a
 //!   value, a path or what a program printed.
 //!
@@ -93,6 +95,11 @@ const OVER: &str = "over";
 const SHARED: &str = ".pill-adopted-local-signin";
 /// Said as a profile marked so is signed out.
 const SHARED_REMOVED: &str = "Pill's copy of this sign-in was removed. gcloud's own sign-in on this machine was not revoked, and still works there.\n";
+/// Said as one is that has a sign-in of its own, of an account this machine's
+/// gcloud has too.
+const SAME_ACCOUNT_REMOVED: &str = "Pill's copy of this sign-in was removed. gcloud on this machine is signed in to the same account, so nothing was revoked at Google, and it still works there.\n";
+/// Said where it could not be told whether that is so.
+const UNSURE_REMOVED: &str = "Pill's copy of this sign-in was removed. Whether gcloud on this machine is signed in to the same account could not be read, so nothing was revoked at Google.\n";
 /// What a database's copy goes in there starts with.
 const READING: &str = "read-";
 /// The most presses remembered as canceled or kept, past those under way.
@@ -1361,10 +1368,26 @@ impl Drop for Scratch {
     }
 }
 
-/// `account`'s credential in gcloud's database at `rel` under `base`: read
-/// from a copy of the very files that were checked, taken again where gcloud
-/// wrote to them meanwhile.
+/// `account`'s credential in gcloud's database at `rel` under `base`.
 fn gcloud_credential(base: &Path, rel: &str, alone: Alone, adopting: &Path, account: &str) -> Result<SqlValue, LocalSigninFault> {
+    from_copy(base, rel, alone, adopting, |database| credential_in(database, account))
+}
+
+/// Every account in gcloud's database at `rel` under `base`: names alone, and
+/// no credential is asked for.
+fn gcloud_accounts(base: &Path, rel: &str, alone: Alone, adopting: &Path) -> Result<Vec<String>, LocalSigninFault> {
+    from_copy(base, rel, alone, adopting, |database| {
+        let conn = read_only(database)?;
+        let mut accounts = conn.prepare("SELECT account_id FROM credentials").map_err(|_| LocalSigninFault::Unreadable)?;
+        let accounts = accounts.query_map([], |row| row.get(0)).and_then(Iterator::collect);
+        accounts.map_err(|_| LocalSigninFault::Unreadable)
+    })
+}
+
+/// What `read` makes of gcloud's database at `rel` under `base`: given a copy
+/// of the very files that were checked, taken again where gcloud wrote to them
+/// meanwhile.
+fn from_copy<T>(base: &Path, rel: &str, alone: Alone, adopting: &Path, read: impl Fn(&Path) -> Result<T, LocalSigninFault>) -> Result<T, LocalSigninFault> {
     for _ in 0..DATABASE_TRIES {
         let source = Database::open(base, rel, alone)?;
         let before = source.stamps();
@@ -1373,18 +1396,23 @@ fn gcloud_credential(base: &Path, rel: &str, alone: Alone, adopting: &Path, acco
         // The same files still, under the same names, none of them written
         // to: a copy of one moment.
         if before.is_some() && before == source.stamps() && before == Database::open(base, rel, alone)?.stamps() {
-            return credential_in(&scratch.0.join("credentials.db"), account);
+            return read(&scratch.0.join("credentials.db"));
         }
     }
     Err(LocalSigninFault::Unreadable)
 }
 
-/// One account's credential, never longer than a credential file may be. A
-/// write gcloud left half done is refused, not mended.
-fn credential_in(database: &Path, account: &str) -> Result<SqlValue, LocalSigninFault> {
+/// A copy opened to be read. A write gcloud left half done is refused, not
+/// mended.
+fn read_only(database: &Path) -> Result<rusqlite::Connection, LocalSigninFault> {
     use rusqlite::OpenFlags;
     let database = std::fs::canonicalize(database).map_err(|_| LocalSigninFault::Unreadable)?;
-    let conn = rusqlite::Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW).map_err(|_| LocalSigninFault::Unreadable)?;
+    rusqlite::Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW).map_err(|_| LocalSigninFault::Unreadable)
+}
+
+/// One account's credential, never longer than a credential file may be.
+fn credential_in(database: &Path, account: &str) -> Result<SqlValue, LocalSigninFault> {
+    let conn = read_only(database)?;
     let kept = conn.query_row("SELECT value FROM credentials WHERE account_id = ?1", [account], |row| {
         // Measured where SQLite holds it, before any of it is copied out.
         Ok(match row.get_ref(0)? {
@@ -1756,7 +1784,7 @@ fn shared_mark(dir: &Path) -> Result<Option<String>, String> {
 ///
 /// Under the profile's lock, taken by the caller, and once what an adoption
 /// left open is closed ([`close_open`]).
-pub(super) fn is_shared(runner: &Runner, integration: &str, profile: &str) -> Result<bool, String> {
+fn is_shared(runner: &Runner, integration: &str, profile: &str) -> Result<bool, String> {
     match std::fs::symlink_metadata(runner.profile_dir(integration, profile)?.join(SHARED)) {
         Ok(_) => Ok(true),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -1764,18 +1792,95 @@ pub(super) fn is_shared(runner: &Runner, integration: &str, profile: &str) -> Re
     }
 }
 
-/// Signs a profile out that shares this machine's own gcloud sign-in, by
-/// removing Pill's copy with the profile's folder and secrets: `gcloud auth
-/// revoke` would end the account's sign-ins at Google, and the person's own
-/// gcloud with them. None for any other, whose own sign-out is run. An error
-/// where it cannot be told which it is ([`is_shared`]), or the copy could not
-/// be removed: nothing is to be revoked then either.
+/// Why a profile is signed out on this machine alone, its own CLI's sign-out
+/// not run: `gcloud auth revoke` ends all the account gave gcloud at Google,
+/// and the person's own gcloud with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HereOnly {
+    /// It has a copy of this machine's own sign-in ([`SHARED`]).
+    Adopted,
+    /// It was signed in on its own, as an account this machine's gcloud is
+    /// signed in to as well.
+    SameAccount,
+    /// It could not be read whether that is so.
+    Unsure,
+}
+
+impl HereOnly {
+    /// What the owner is told once it is done.
+    pub(super) fn said(self) -> &'static str {
+        match self {
+            HereOnly::Adopted => SHARED_REMOVED,
+            HereOnly::SameAccount => SAME_ACCOUNT_REMOVED,
+            HereOnly::Unsure => UNSURE_REMOVED,
+        }
+    }
+}
+
+/// Whether a profile is to be signed out by [`sign_out_here`], and why. None
+/// where its own CLI's sign-out is run: any integration's but gcloud's, and a
+/// gcloud profile with no account this machine's own has. An error where its
+/// mark cannot be told ([`is_shared`]): nothing is to be done then.
 ///
 /// Under the profile's lock, as [`is_shared`].
-pub(super) fn sign_out_shared(runner: &Runner, integration: &str, profile: &str) -> Result<Option<&'static str>, String> {
-    if !is_shared(runner, integration, profile)? {
+pub(super) async fn signs_out_here(runner: &Runner, integration: &str, profile: &str) -> Result<Option<HereOnly>, String> {
+    if is_shared(runner, integration, profile)? {
+        return Ok(Some(HereOnly::Adopted));
+    }
+    let source = LocalSigninSource::GcpLocalConfig;
+    if source.integration_id() != Some(integration) {
         return Ok(None);
     }
+    let dir = runner.profile_dir(integration, profile)?;
+    let adopting = adopting(&runner.data);
+    match bounded_in(source, Places::here(None), move |places| Ok(same_account(places, &dir, &adopting))).await {
+        Ok(why) => Ok(why),
+        // No home is known, so no gcloud of this person's.
+        Err(LocalSigninFault::NotFound) => Ok(None),
+        Err(_) => Ok(Some(HereOnly::Unsure)),
+    }
+}
+
+/// Whether the profile in `dir`, not marked, has an account this machine's own
+/// gcloud has too, whatever its case and whichever of them is active: one is
+/// enough, for `--all` ends each. In doubt it is held to.
+fn same_account(places: &Places, dir: &Path, adopting: &Path) -> Option<HereOnly> {
+    // Names alone are compared, and nothing of this machine's is taken, so
+    // its access lists are not asked after and a linked folder is followed.
+    let accounts = |dir: &Path| gcloud_accounts(dir, "credentials.db", PILLS_OWN, adopting);
+    let own = accounts(dir);
+    // Nobody to sign out.
+    if matches!(&own, Err(LocalSigninFault::NotFound)) || own.as_ref().is_ok_and(Vec::is_empty) {
+        return None;
+    }
+    match (own, gcloud_folder(places).and_then(|dir| accounts(&dir))) {
+        (_, Err(LocalSigninFault::NotFound)) => None,
+        (_, Ok(machines)) if machines.is_empty() => None,
+        (Ok(own), Ok(machines)) => {
+            let machines: Vec<String> = machines.iter().map(|account| account.to_lowercase()).collect();
+            own.iter().any(|account| machines.contains(&account.to_lowercase())).then_some(HereOnly::SameAccount)
+        }
+        _ => Some(HereOnly::Unsure),
+    }
+}
+
+/// This machine's own gcloud folder, past any link. Not found only where
+/// there is none: a link to a folder that is away is unreadable, for the
+/// sign-in in it may be back.
+fn gcloud_folder(places: &Places) -> Result<PathBuf, LocalSigninFault> {
+    let at = places.gcloud.clone().unwrap_or_else(|| places.home.join(".config/gcloud"));
+    std::fs::canonicalize(&at).map_err(|err| {
+        let away = at.ancestors().any(|dir| dir.is_symlink() && !dir.exists());
+        if away { LocalSigninFault::Unreadable } else { fault_of_io(&err) }
+    })
+}
+
+/// Signs a profile out on this machine alone ([`signs_out_here`]), by removing
+/// Pill's copy with the profile's folder and secrets, every account in it. An
+/// error where it could not be removed: nothing is to be revoked then either.
+///
+/// Under the profile's lock, as [`is_shared`].
+pub(super) fn sign_out_here(runner: &Runner, integration: &str, profile: &str) -> Result<(), String> {
     let dir = runner.profile_dir(integration, profile)?;
     // Before the mark, which goes with the folder: one left behind without
     // its mark would be revoked by the next sign-out.
@@ -1785,8 +1890,7 @@ pub(super) fn sign_out_shared(runner: &Runner, integration: &str, profile: &str)
             _ => {}
         }
     }
-    runner.profile_wipe_whole(integration, profile)?;
-    Ok(Some(SHARED_REMOVED))
+    runner.profile_wipe_whole(integration, profile)
 }
 
 /// The mark of a sign-in shared with this machine ([`SHARED`]) as one of the

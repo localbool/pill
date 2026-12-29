@@ -8,6 +8,7 @@
 mod common;
 
 mod archive_preflight;
+mod ask_audience;
 mod board;
 mod board_schedule_wake_only;
 mod check_in_micro;

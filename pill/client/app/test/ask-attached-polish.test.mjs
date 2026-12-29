@@ -178,7 +178,14 @@ test("#47112 Note-G: a picture and a recording or clip each ask again whether it
 
 test("#47112 Minor-1: each focus the row moves itself is read from the page, and waits for its return while it is away", () => {
   const src = asEnglish(readFileSync(resolve(SRC, "asks/AskAttached.tsx"), "utf8"));
-  const helper = src.slice(src.indexOf("const moveTo = "), src.indexOf("const rowLeft = "));
+  /** What stands from `from` up to `to`, both there and in that order: never an empty slice that holds anything true. */
+  const between = (from, to) => {
+    const start = src.indexOf(from), end = src.indexOf(to);
+    assert.ok(start >= 0, `${JSON.stringify(from)} is in AskAttached.tsx`);
+    assert.ok(end > start, `${JSON.stringify(to)} is in AskAttached.tsx, after ${JSON.stringify(from)}`);
+    return src.slice(start, end);
+  };
+  const helper = between("const moveTo = ", "const rowLeft = ");
   assert.ok(helper.includes("el.focus({ preventScroll: true });"), "it moves the focus");
   assert.ok(helper.includes("if (document.activeElement !== el) return false;"), "it reads where the focus landed");
   assert.ok(helper.includes("if (!document.hasFocus()) switchedAway(el, left);"), "it waits for the page's return while away");
@@ -186,6 +193,6 @@ test("#47112 Minor-1: each focus the row moves itself is read from the page, and
   assert.ok(src.includes("openFocused = moveTo(to, openLeft);"), "its name's focus, taken, is known");
   assert.ok(src.includes("if (!moveTo(row, letRowGo)) letRowGo();"), "the bare row, taken while away, lets its tabindex go on return");
   // No bare `.focus()` left in the row's moves: each goes through the one reading.
-  const moves = src.slice(src.indexOf("// Whether a press waited is read with the fault"), src.indexOf("  return (\n    <li ref={row}"));
+  const moves = between("// Whether a press waited is read with the fault", "  return (\n    <li ref={row}");
   assert.equal([...moves.matchAll(/\.focus\(/g)].length, 0, "every move goes through moveTo");
 });

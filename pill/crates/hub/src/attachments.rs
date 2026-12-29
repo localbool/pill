@@ -109,9 +109,22 @@ pub fn harness_input(harness: &str) -> ModelInput {
         "opencode" => image_in(INLINE_IMAGE_MIMES, 20 << 20, 8_000, 20),
         "muse" => image_in(INLINE_IMAGE_MIMES, 5 << 20, 8_000, 20),
         "cursor" => image_in(INLINE_IMAGE_MIMES, 4 << 20, 8_000, 8),
+        #[cfg(test)]
+        HEARS_AND_WATCHES => ModelInput {
+            pdf: Some(DocIn { max_bytes: 22 << 20, max_pages: 100 }),
+            audio: Some(MediaIn { mimes: vec!["audio/mpeg".into(), "audio/wav".into()], max_bytes: 15 << 20 }),
+            video: Some(MediaIn { mimes: vec!["video/mp4".into()], max_bytes: 15 << 20 }),
+            max_inline_total: Some(22 << 20),
+            ..image_in(INLINE_IMAGE_MIMES, 5 << 20, 8_000, 20)
+        },
         _ => ModelInput::default(),
     }
 }
+
+/// Tests only: a harness that hears and watches, as none does yet, for what
+/// the runner does with a turn's recordings and clips.
+#[cfg(test)]
+pub(crate) const HEARS_AND_WATCHES: &str = "hears-and-watches";
 
 /// What a model that sees takes, by its maker's family:
 /// - Claude: PNG, JPEG, GIF, WebP; 5 MiB of base64 ([`CLAUDE_IMAGE_RAW_MOST`]
@@ -739,15 +752,26 @@ pub fn media_preview_later(root: &Path, meta: &AttachmentMeta) -> Option<tokio::
     }
     let runtime = tokio::runtime::Handle::try_current().ok()?;
     let (root, meta) = (root.to_path_buf(), meta.clone());
-    Some(runtime.spawn(async move {
-        let Ok(_turn) = MEDIA_PREVIEWS.acquire().await else { return };
-        let _ = tokio::task::spawn_blocking(move || media_preview_now(&root, &meta)).await;
-    }))
+    Some(runtime.spawn(in_its_turn(&MEDIA_PREVIEWS, MEDIA_PREVIEWS_END.clone(), move || media_preview_now(&root, &meta))))
+}
+
+/// Makes a smaller copy (`make`, blocking) once one of `turns` is free;
+/// never once `end` was asked, neither waiting for a turn nor with one that
+/// came since.
+async fn in_its_turn(turns: &tokio::sync::Semaphore, end: pill_files::ingest::Cancel, make: impl FnOnce() + Send + 'static) {
+    if end.cancelled() {
+        return;
+    }
+    let Ok(_turn) = turns.acquire().await else { return };
+    if end.cancelled() {
+        return;
+    }
+    let _ = tokio::task::spawn_blocking(make).await;
 }
 
 /// Makes a smaller copy of a clip or a recording kept under `root`, where
 /// it wants one ([`pill_files::ingest::wants_media_preview`]), with this
-/// machine's FFmpeg, else the hub's own, and keeps it on what the index
+/// machine's FFmpeg where it runs, else the hub's own, and keeps it on what the index
 /// holds of it now: its `preview`, else, where FFmpeg was there and made
 /// none, the mark that it tried ([`pill_proto::NO_MEDIA_PREVIEW`]), so no
 /// node is asked to try again. With no FFmpeg here that runs, or stopped
@@ -2501,8 +2525,9 @@ pub const NOT_STAGED: &str = "the hub keeps no such file for this thread";
 /// ([`pill_proto::wire::ReadAttachment`]), read for `sender` (the thread's:
 /// [`crate::way_in::WayIn::sender_of`]): only a file it may send
 /// ([`may_send`]), kept in `uploads`, the file itself or (`preview`) its
-/// preview (a picture's JPEG, a clip's or recording's smaller copy), a
-/// plain file reached through no link, inside the uploads
+/// preview (a picture's JPEG, a clip's or recording's smaller copy; the one
+/// of the digest asked for, which is the one the turn's route goes by, and
+/// the first only where none is said, by an older node), a plain file reached through no link, inside the uploads
 /// folder once resolved. At most [`pill_proto::wire::ATTACHMENT_PIECE_MOST`]
 /// bytes from `offset`; the last piece says the file's digest. A refusal
 /// names no path.
@@ -2515,8 +2540,9 @@ pub fn read_piece(stores: &Stores, sender: &Sender, req: &pill_proto::wire::Read
     let Some(meta) = recall(&stores.uploads, &req.attachment) else { return refused(NOT_STAGED) };
     let (path, sha) = match req.variant.as_deref() {
         None => (meta.path.clone(), meta.sha256.clone()),
-        Some(PREVIEW_VARIANT) => match meta.derivatives.iter().find(|d| d.purpose == PREVIEW_VARIANT) {
+        Some(PREVIEW_VARIANT) => match meta.derivatives.iter().find(|d| d.purpose == PREVIEW_VARIANT && req.sha256.as_ref().is_none_or(|sha| d.sha256.eq_ignore_ascii_case(sha))) {
             Some(preview) => (preview.path.clone(), preview.sha256.clone()),
+            None if req.sha256.is_some() => return refused("the hub keeps no such preview of this file"),
             None => return refused("the hub keeps no preview of this file"),
         },
         Some(_) => return refused("the hub keeps no such variant of a file"),
@@ -3065,6 +3091,33 @@ mod tests {
         keep_media_preview(&stores.uploads, &other, tried);
         assert!(recall(&stores.uploads, &other.id).is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A smaller copy waits for a turn, and once the hub is stopping none
+    /// begins: not one that waited (its turn come since), nor one asked for
+    /// after.
+    #[tokio::test]
+    async fn no_copy_waiting_for_its_turn_begins_once_the_hub_stops() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let turns = Arc::new(tokio::sync::Semaphore::new(1));
+        let made = Arc::new(AtomicUsize::new(0));
+        let ask = |end: &pill_files::ingest::Cancel| {
+            let (turns, end, made) = (turns.clone(), end.clone(), made.clone());
+            tokio::spawn(async move { in_its_turn(&turns, end, move || { made.fetch_add(1, Ordering::SeqCst); }).await })
+        };
+        let end = pill_files::ingest::Cancel::default();
+        ask(&end).await.unwrap();
+        assert_eq!(made.load(Ordering::SeqCst), 1, "the premise: made in its turn");
+        let busy = turns.acquire().await.unwrap();
+        let waits = ask(&end);
+        tokio::task::yield_now().await;
+        assert!(!waits.is_finished());
+        end.cancel();
+        // Asked for since: it does not even wait.
+        tokio::time::timeout(std::time::Duration::from_secs(5), ask(&end)).await.expect("ended at once").unwrap();
+        drop(busy);
+        waits.await.unwrap();
+        assert_eq!(made.load(Ordering::SeqCst), 1);
     }
 
     /// A member's upload (`attachment.upload`) is sniffed by its bytes,
@@ -3934,7 +3987,7 @@ mod tests {
     }
 
     fn read_of(id: &AttachmentId, variant: Option<&str>, offset: u64, length: Option<u64>) -> pill_proto::wire::ReadAttachment {
-        pill_proto::wire::ReadAttachment { id: "r1".into(), thread: IdGen::new().id(1), attachment: id.clone(), variant: variant.map(str::to_owned), offset, length }
+        pill_proto::wire::ReadAttachment { id: "r1".into(), thread: IdGen::new().id(1), attachment: id.clone(), variant: variant.map(str::to_owned), sha256: None, offset, length }
     }
 
     fn bytes_of(piece: &pill_proto::wire::AttachmentPiece) -> Vec<u8> {

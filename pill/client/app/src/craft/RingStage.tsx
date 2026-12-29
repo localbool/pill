@@ -1,6 +1,6 @@
 // The capsules to choose from: at the top of the New project sheet, and at the head of a project an agent proposes.
 
-import { createEffect, onCleanup, onSettled, untrack } from "solid-js";
+import { createEffect, createMemo, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { CapsuleId } from "./capsules";
 import { canDraw, reprint } from "./engine";
@@ -32,8 +32,6 @@ export interface RingProps {
   /** Told each one that comes to the front; `byHand`, whether the member brought it there. */
   onPick?: (f: Finish, byHand: boolean) => void;
 }
-/** Whether there is anything to draw them with: without it, a project's icon is chosen from its tile alone. */
-export { canDraw } from "./engine";
 export function RingStage(props: RingProps): JSX.Element {
   let cv: HTMLCanvasElement | undefined;
   let stage: Stage | null = null;
@@ -47,7 +45,7 @@ export function RingStage(props: RingProps): JSX.Element {
       const byHand = touched;
       queueMicrotask(() => props.onPick?.(f, byHand));
     };
-    stage = new Stage(cv, cv.clientWidth, cv.clientHeight, (dt) => ring.play(dt), { surface: () => props.surface ?? "--u-panel" });
+    stage = new Stage(cv, cv.clientWidth, cv.clientHeight, (dt) => ring.play(dt), { surface: () => props.surface ?? "--u-panel", rest: () => ring.rest() });
     void document.fonts?.ready.then(() => (reprint(), stage?.wake()));
     let tall = cv.clientHeight;
     const ro = new ResizeObserver(() => {
@@ -79,8 +77,10 @@ export function RingStage(props: RingProps): JSX.Element {
     return () => (ro.disconnect(), props.ref?.(null));
   });
   onCleanup(() => stage?.dispose());
+  // through a memo: a comment typed on the card, or a model picked, writes what the name is read from, and is no reason
+  // to draw the capsule again
   createEffect(
-    () => props.name.trim(),
+    createMemo(() => props.name.trim()),
     (n) => {
       ring.call(n);
       stage?.wake();

@@ -425,9 +425,43 @@ const TRANSIENT: &[&str] = &[
 ];
 
 /// Words of a rate limit or a passing block, in lower case: a 403 beside one
-/// (Google's `rateLimitExceeded`, "blocked, try again later") refuses the
-/// moment, never the sign-in.
-const RATE_LIMITED: &[&str] = &["rate limit", "ratelimit", "rate-limit", "rate_limit", "too many requests", "try again"];
+/// (Google's `rateLimitExceeded`, "temporarily blocked", "blocked, try again
+/// later") refuses the moment, never the sign-in. Never a bare "try again",
+/// which a refused key says too ("Check it and try again"); "try again in 5
+/// minutes" is read by [`says_wait`].
+const RATE_LIMITED: &[&str] = &["rate limit", "ratelimit", "rate-limit", "rate_limit", "too many requests", "try again later", "temporarily"];
+
+/// Whether `said` (in lower case) asks to try again after a time ("try again
+/// in 30s", "try again after 10 minutes", "try again shortly"): never "try
+/// again in Settings" or "try again in 1Password".
+fn says_wait(said: &str) -> bool {
+    said.split("try again ").skip(1).any(|after| {
+        ["shortly", "soon", "momentarily"].iter().any(|word| after.starts_with(word)) || ["in ", "after "].iter().any(|word| after.strip_prefix(word).is_some_and(starts_with_a_time))
+    })
+}
+
+/// Whether `text` (in lower case) starts with a length of time ("30s",
+/// "1m30s", "5 minute(s)", "a couple of minutes", "the next hour") or a time
+/// of day (`10:00`, `2026-12-28t10:00:00z`): an amount, then its unit, with
+/// no other word before it ("1password", "your secondary account").
+fn starts_with_a_time(text: &str) -> bool {
+    const AMOUNTS: &[&str] = &["a", "an", "one", "two", "three", "five", "ten", "few", "couple", "of", "some", "several", "another", "about", "around", "approximately", "at", "least"];
+    const UNITS: &[&str] = &[
+        "ms", "s", "sec", "secs", "second", "seconds", "m", "min", "mins", "minute", "minutes", "h", "hr", "hrs", "hour", "hours", "d", "day", "days", "moment", "moments", "while", "bit",
+    ];
+    for word in text.strip_prefix("the next ").unwrap_or(text).split_whitespace() {
+        if word.starts_with(|c: char| c.is_ascii_digit()) && word.trim_end_matches(':').contains(':') {
+            return true;
+        }
+        // `1m30s` is `m` and `s`; a number alone has no letters.
+        let mut letters = word.split(|c: char| !c.is_alphabetic()).filter(|part| !part.is_empty()).peekable();
+        if letters.peek().is_none() || AMOUNTS.contains(&word) {
+            continue;
+        }
+        return letters.all(|part| UNITS.contains(&part));
+    }
+    false
+}
 
 /// Words a server answers with after it took the sign-in: the account is
 /// signed in and only the connection behind it failed. Microsoft's IMAP
@@ -479,23 +513,82 @@ fn says_401(said: &str) -> bool {
 /// Whether `said` (in lower case) gives `status` as an HTTP answer outright,
 /// right beside `http`, `status`, `code` or `error`: `http 401`,
 /// `http/1.1 401`, `status_code=401`, `"code": 401`, `error 401`,
-/// `(401 status)`. Narrower than
-/// [`says_401`], which finds HTTP's words anywhere in the line: never "https://
-/// … timed out after 401 ms".
+/// `(401 status)`, `401 error`, `(401) error`, `401: error`, `401 client
+/// error`. Narrower than [`says_401`], which finds HTTP's words anywhere in
+/// the line: never "https://… timed out after 401 ms". The client reads the
+/// same (`AUTH_REFUSED`, setupEnd.ts).
 fn answered(said: &str, status: &str) -> bool {
+    said.match_indices(status).any(|(at, _)| answered_at(said, at, status))
+}
+
+/// [`answered`], of the `status` at `at` alone.
+fn answered_at(said: &str, at: usize, status: &str) -> bool {
     const MARKS: &[&str] = &["http", "status", "statuscode", "code", "error"];
     let bytes = said.as_bytes();
-    said.match_indices(status).any(|(at, _)| {
-        let end = at + status.len();
-        if in_word(at.checked_sub(1).and_then(|i| bytes.get(i))) || in_word(bytes.get(end)) {
+    let end = at + status.len();
+    if in_word(at.checked_sub(1).and_then(|i| bytes.get(i))) {
+        return false;
+    }
+    let before = said[..at].trim_end_matches([' ', '"', '\'', ':', '=', '(']);
+    // `http/1.1`'s version is no part of the word.
+    let unversioned = before.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').strip_suffix('/').unwrap_or(before);
+    let marked = |text: &str| MARKS.iter().any(|mark| text.strip_suffix(mark).is_some_and(|head| !head.ends_with(|c: char| c.is_ascii_alphanumeric())));
+    (!in_word(bytes.get(end)) && (marked(before) || marked(unversioned))) || (!is_numbered(&said[..at]) && a_mark_follows(&said[end..]))
+}
+
+/// Whether what follows a status is one of HTTP's words, one to three of
+/// `: ) -` or spaces between: ` error`, `) error`, `: error`, `-error`,
+/// `" error`. Never an address (`401: http://…`).
+fn a_mark_follows(after: &str) -> bool {
+    const MARKS: &[&str] = &["http", "status", "error", "client error"];
+    let after = after.strip_prefix(['"', '\'']).unwrap_or(after);
+    let word = after.trim_start_matches(|c: char| c.is_ascii_whitespace() || ":)-".contains(c));
+    (1..=3).contains(&(after.len() - word.len())) && MARKS.iter().any(|mark| word.strip_prefix(mark).is_some_and(|rest| !in_word(rest.as_bytes().first()) && !rest.starts_with("://")))
+}
+
+/// Whether the number after `before` counts or places something, so an
+/// "error" after it is no status: a port or a line right after a colon
+/// (`host:401 error connecting`), `#401`, `batch 401`, `line 401: error`.
+/// Never a word with a colon (`batch: 401 error`), which says what failed.
+fn is_numbered(before: &str) -> bool {
+    const NUMBERED: &[&str] = &["batch", "block", "chunk", "column", "entry", "index", "item", "line", "offset", "page", "part", "port", "record", "row", "shard", "step"];
+    let word = before.trim_end_matches([' ', '#', '"', '\'', '(']).rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next();
+    before.ends_with([':', '#']) || word.is_some_and(|word| NUMBERED.contains(&word))
+}
+
+/// Whether `said` (in lower case) gives `429` as an HTTP answer: as
+/// [`answered`] reads one, in brackets, after a word that gives an answer
+/// (`answered 429`, `failed: 429`, `apierror: 429`), opening a sentence of
+/// its own (`429: slow down`), or standing alone beside a rate limit's words
+/// (`429 Too Many Requests`). Never a number of something else (`project 429
+/// not found`, `failed: 429 items not found`).
+fn says_429(said: &str) -> bool {
+    const GIVES: &[&str] = &[
+        "answered", "answered with", "returned", "responded", "responded with", "got", "received", "failed", "failed with", "upstream", "status is", "status was", "code is", "code was", "error", "exception",
+    ];
+    const COUNTED: &[&str] = &[
+        "of", "items", "rows", "records", "results", "entries", "files", "lines", "bytes", "kb", "mb", "tests", "checks", "tools", "pages", "objects", "documents", "events", "messages", "users", "projects", "issues", "tasks",
+        "jobs", "times", "ms", "s", "seconds",
+    ];
+    let bytes = said.as_bytes();
+    let limited = says_wait(said) || RATE_LIMITED.iter().any(|word| said.contains(word));
+    said.match_indices("429").any(|(at, _)| {
+        let (before, after) = (&said[..at], &said[at + 3..]);
+        let counted = after.strip_prefix(' ').and_then(|rest| rest.split(|c: char| !c.is_alphanumeric()).next()).is_some_and(|word| COUNTED.contains(&word));
+        if counted {
             return false;
         }
-        let before = said[..at].trim_end_matches([' ', '"', '\'', ':', '=', '(']);
-        // `http/1.1`'s version is no part of the word.
-        let unversioned = before.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').strip_suffix('/').unwrap_or(before);
-        let marked = |text: &str| MARKS.iter().any(|mark| text.strip_suffix(mark).is_some_and(|head| !head.ends_with(|c: char| c.is_ascii_alphanumeric())));
-        let after = &said[end..];
-        marked(before) || marked(unversioned) || [" http", " status"].iter().any(|mark| after.strip_prefix(mark).is_some_and(|rest| !in_word(rest.as_bytes().first())))
+        if answered_at(said, at, "429") {
+            return true;
+        }
+        if in_word(at.checked_sub(1).and_then(|i| bytes.get(i))) || in_word(bytes.get(at + 3)) {
+            return false;
+        }
+        let opens = (before.is_empty() || before.ends_with(": ")) && after.starts_with(':');
+        let gives = before.trim_end_matches([' ', ':']);
+        // "got a 429".
+        let gives = gives.strip_suffix(" a").unwrap_or(gives);
+        limited || opens || (before.ends_with('(') && after.starts_with(')')) || GIVES.iter().any(|word| gives.ends_with(word))
     })
 }
 
@@ -617,9 +710,9 @@ pub fn classify_reason(entry: &Entry, provider: Option<&str>, reason: &str, back
     // 401"). A 403 only in the member's own test: a service answers one for
     // a rate limit or a firewall too, and no background check signs a
     // profile out on that. One that says so itself is a passing outage in
-    // any check.
+    // any check, as a 429 is.
     let forbidden = answered(&said, "403");
-    let rate_limited = forbidden && has(RATE_LIMITED);
+    let rate_limited = says_429(&said) || (forbidden && (has(RATE_LIMITED) || says_wait(&said)));
     if answered(&said, "401") || (!background && forbidden && !rate_limited) {
         return (ProfileAuthState::Expired, false);
     }
@@ -1451,13 +1544,14 @@ pub(crate) fn remote_test_row(store: &SqliteStore, integration: &str, named: &st
 /// server's profile found, run on the hub ([`remote_check`]: no machine
 /// keeps it) and kept as a background check is: none for any other
 /// runtime, which its machine checks. Asked by a thread's own
-/// `integration_profile_test` (`by`), a profile the thread does not see is
-/// told as one not there, before anything is checked.
+/// `integration_profile_test` (`by`), a profile the thread does not see, or
+/// one of a plugin still in test, is told as one not there, before anything
+/// is checked.
 pub async fn manual_remote_test(way: &WayIn, args: &Value, by: Option<&pill_proto::ThreadId>) -> Result<Option<pill_proto::Output>, pill_proto::Rejected> {
     use pill_proto::{Output, Rejected};
     let Some(integration) = super::opt_text(args, "integration_id")? else { return Ok(None) };
     let integration = integration.to_lowercase();
-    let Some(entry) = way.custom_plugins.for_owner().get(&integration).cloned() else { return Ok(None) };
+    let Some(entry) = crate::remote_mcp_oauth::known_to(way, by).get(&integration).cloned() else { return Ok(None) };
     if entry.manifest.runtime.mode != RuntimeMode::RemoteMcp {
         return Ok(None);
     }
@@ -2132,6 +2226,12 @@ mod tests {
             "unable to connect: {\"statusCode\": 401}",
             "failed to connect (401 status)",
             "failed to connect: error 401",
+            "failed to connect: 401 error",
+            "failed to connect: (401) error",
+            "failed to connect: 401: error",
+            "failed to connect: 401-error",
+            "failed to connect: \"401\" error",
+            "failed to connect: 401 Client Error for url: https://dojo.example.com/api/v2/",
             "Failed to connect to MCP server: Error: 401",
         ];
         let dojo = entry("defectdojo");
@@ -2145,7 +2245,16 @@ mod tests {
         }
         // A 403 with no other word, in the member's own test: not to use until one passes, a connection's words beside
         // it or not. In the background, and beside a rate limit's words, it signs nobody out.
-        for line in ["its test failed: DefectDojo answered HTTP 403", "Failed to connect to MCP server: HTTP 403"] {
+        for line in [
+            "its test failed: DefectDojo answered HTTP 403",
+            "Failed to connect to MCP server: HTTP 403",
+            "failed to connect: 403 error",
+            // "try again" of a refused key, not of a passing block.
+            "HTTP 403: Your key was rejected. Check it and try again.",
+            "HTTP 403: Your key was rejected. Paste it and try again in Settings.",
+            "HTTP 403: Your key was rejected. Copy it and try again in 1Password.",
+            "HTTP 403: Your key was rejected. Please try again in your secondary account.",
+        ] {
             assert_eq!(classify_reason(&dojo, None, line, false), (ProfileAuthState::Expired, false), "{line}");
             assert_eq!(classify_reason(&dojo, None, line, true), (ProfileAuthState::Unreachable, true), "{line}");
         }
@@ -2158,13 +2267,42 @@ mod tests {
                 "its test failed: HTTP 403: rate_limit_exceeded",
                 "its test failed: HTTP 403: Too Many Requests",
                 "its test failed: HTTP 403: blocked, try again later",
+                "its test failed: HTTP 403: blocked, try again in 30s",
+                "its test failed: HTTP 403: blocked. Please try again in a few minutes.",
+                "its test failed: HTTP 403: blocked, try again after 10 minutes",
+                "its test failed: HTTP 403: blocked, try again shortly",
+                "its test failed: HTTP 403: blocked, try again in a couple of minutes.",
+                "its test failed: HTTP 403: temporarily blocked. Please try again.",
+                // A 429 is a passing outage by itself.
+                "its test failed: HTTP 429",
+                "its test failed: 429",
+                "its test failed: 429 Too Many Requests",
+                "its test failed: Request failed with status code 429",
+                "its test failed: requests.exceptions.HTTPError: 429 Client Error for url: https://dojo.example.com/api/v2/",
+                "its test failed: DefectDojo refused the request (429)",
+                "https://dojo.example.com/mcp answered 429",
+                "its test tool get_projects failed: upstream 429",
+                "its test tool get_projects failed: the status is 429",
+                "https://dojo.example.com/mcp responded 429",
+                "https://dojo.example.com/mcp responded with a 429",
+                "429: slow down",
+                "its test tool get_projects failed: Error executing tool get_projects: 429: slow down",
+                "its test tool get_projects failed: APIError: 429 {\"detail\": \"slow down\"}",
+                // A batch's or a line's number beside "error" is no answer.
+                "batch 401 error: connection reset by peer",
+                "line 401 error: could not read the reply; connection reset",
+                "its test failed: sync.py, line 401: error: connection reset by peer",
             ] {
                 assert_eq!(classify_reason(&dojo, None, line, background), (ProfileAuthState::Unreachable, true), "{line}");
             }
             // A refused key stays one, a rate limit's words beside it or not.
-            for line in ["its test failed: HTTP 401: too many requests with a bad key", "its test failed: Invalid API key (HTTP 403), try again"] {
+            for line in ["its test failed: HTTP 401: too many requests with a bad key", "its test failed: Invalid API key (HTTP 403), try again", "its test failed: HTTP 429: invalid api key"] {
                 assert_eq!(classify_reason(&dojo, None, line, background), (ProfileAuthState::Expired, false), "{line}");
             }
+        }
+        // A number that is no status is no rate limit.
+        for line in ["its test failed: project 429 not found", "its test failed: https://dojo.example.com/projects/429 not found", "its test failed: request 4291 refused", "its test failed: 429 items not found", "Error: 429 items not found", "its test failed: line 429: unexpected token"] {
+            assert_eq!(classify_reason(&dojo, None, line, false), (ProfileAuthState::Expired, false), "{line}");
         }
     }
 
@@ -2179,11 +2317,24 @@ mod tests {
 
     #[test]
     fn a_status_is_an_answer_only_right_beside_https_words() {
-        for said in ["http 401", "(http 401)", "http/1.1 401 x", "http/2 401", "status=401", "status_code: 401", "\"statuscode\":401", "code (401)", "401 status", "401 http error", "error 401", "error: 401", "error (401)"] {
+        for said in ["http 401", "(http 401)", "http/1.1 401 x", "http/2 401", "status=401", "status_code: 401", "\"statuscode\":401", "code (401)", "401 status", "401 http error", "error 401", "error: 401", "error (401)", "401 error", "failed: 401 error: no", "401 client error", "(401) error", "401: error", "401-error", "\"401\" error", "batch: 401 error", "deadline 401 error"] {
             assert!(answered(said, "401"), "{said}");
         }
-        for said in ["timed out after 401 ms", "https://a.example.com timed out after 401 ms", "http://a.example.com:401/x", "http panicked at src/http.rs:401:5", "request id 4401:5ab3:401b", "barcode 401", "(401)", "http 4010", "http 403", "connecterror 401", "error after 401 ms", ""] {
+        for said in ["timed out after 401 ms", "https://a.example.com timed out after 401 ms", "http://a.example.com:401/x", "http panicked at src/http.rs:401:5", "request id 4401:5ab3:401b", "barcode 401", "(401)", "http 4010", "http 403", "connecterror 401", "error after 401 ms", "401 errors", "dial a.example.com:401 error connecting", "batch 401 error", "line 401: error", "row #401 error", "item (401) error", "req-401-error", "http 401-b", "401: http://a.example.com", "401 -- - error", ""] {
             assert!(!answered(said, "401"), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_wait_is_an_amount_of_time_only() {
+        for said in [
+            "in 30s", "in 30 seconds.", "in 1m30s", "in 5 minute(s)", "in 5-10 minutes", "in about 1.5 hours", "in a moment", "in a while", "in the next hour", "in a couple of minutes", "after 10 minutes", "after an hour",
+            "after 10:00 utc", "after 2026-12-28t10:00:00z", "shortly", "soon.",
+        ] {
+            assert!(says_wait(&format!("blocked, try again {said}")), "{said}");
+        }
+        for said in ["in 1password", "in 2 places", "in settings", "in settings in 5 minutes", "in your secondary account", "in the second account", "after the second step", "after signing in", "in 30", "with another key", "in ", ""] {
+            assert!(!says_wait(&format!("refused, try again {said}")), "{said}");
         }
     }
 

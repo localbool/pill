@@ -993,7 +993,7 @@ fn a_sessions_native_files_count_across_its_turns_and_an_older_node_takes_no_pdf
     let mut spent = pill_proto::InlineSpent::default();
     let (_, native, _) = with_attachments_spent(&message("m1", vec![pdf("a.pdf", 60, 1 << 20)]), &claude, &hub_share(), false, &mut spent);
     assert_eq!((native.len(), spent.pdf_pages), (1, 60));
-    let mut next = spent.next_turn();
+    let mut next = spent;
     let (notes, native, staged) = with_attachments_spent(&message("m2", vec![pdf("b.pdf", 60, 1 << 20)]), &claude, &hub_share(), false, &mut next);
     assert!(native.is_empty() && !staged[0].native, "{staged:?}");
     assert!(notes.unwrap_or_default().contains("together have more pages"));
@@ -1004,7 +1004,7 @@ fn a_sessions_native_files_count_across_its_turns_and_an_older_node_takes_no_pdf
     let mut spent = pill_proto::InlineSpent::default();
     let (_, native, _) = with_attachments_spent(&message("m3", vec![pdf("c.pdf", 1, 15 << 20)]), &claude, &hub_share(), false, &mut spent);
     assert_eq!((native.len(), spent.bytes), (1, 15 << 20));
-    let mut next = spent.next_turn();
+    let mut next = spent;
     let (notes, native, _) = with_attachments_spent(&message("m4", vec![pdf("d.pdf", 1, 15 << 20)]), &claude, &hub_share(), false, &mut next);
     assert!(native.is_empty());
     assert!(notes.unwrap_or_default().contains("together are larger"));
@@ -1179,7 +1179,7 @@ fn a_smaller_copy_counts_against_what_the_session_holds() {
     assert_eq!((native.len(), spent.bytes, spent.pdf_pages), (2, 18 << 20, 10), "{staged:?}");
     assert!(staged[0].original_by_path && staged[1].native, "{staged:?}");
     // The next turn: 4 MiB left, so the same clip goes by its path alone.
-    let mut next = spent.next_turn();
+    let mut next = spent;
     message.attachments = vec![clip];
     let (_, native, staged) = with_attachments_spent(&message, &input, &hub_share(), true, &mut next);
     assert!(native.is_empty() && staged.is_empty(), "{staged:?}");
@@ -1235,6 +1235,38 @@ fn the_copy_staged_is_the_one_that_goes_natively() {
     assert_eq!(native.iter().map(|n| n.path.as_str()).collect::<Vec<_>>(), ["/var/lib/pill-hub/uploads/cd/cdcd/second.mp4"]);
     assert!(staged[0].native_is_preview && staged[0].original_by_path, "{staged:?}");
     assert_eq!((staged[0].preview_hub_path.as_deref(), staged[0].preview_size), (Some("/var/lib/pill-hub/uploads/cd/cdcd/second.mp4"), Some(8 << 20)));
+}
+
+/// Of a file with several previews, the one the turn's route goes by is
+/// read: the one staged for it, by its digest. With none said (an older
+/// node) the first; one the hub does not keep, none in its place.
+#[test]
+fn the_preview_read_is_the_one_the_route_goes_by() {
+    use crate::attachments::{keep_bytes, read_piece, recall, remember, Sender, Stores, UPLOAD_MOST};
+    let dir = std::env::temp_dir().join(format!("pill-routed-preview-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let stores = Stores::under(&dir);
+    std::fs::create_dir_all(&stores.uploads).unwrap();
+    let keep = |bytes: &[u8], name: &str, at| keep_bytes(&stores, bytes, Some(name), &Sender::Owner, at, UPLOAD_MOST).unwrap();
+    let mut clip = keep(b"\0\0\0\x14ftypqt  \0\0\0\0qt   a clip", "IMG_2001.MOV", 1);
+    assert_eq!(clip.class, pill_proto::AttachmentClass::Video, "{clip:?}");
+    let (first, second) = (keep(b"\x1a\x45\xdf\xa3 the first copy", "first.mkv", 2), keep(b"\0\0\0\x18ftypisom\0\0\0\0isommp42 the second copy", "second.mp4", 3));
+    let copy = |of: &pill_proto::AttachmentMeta, mime: &str| pill_proto::Derivative { purpose: "preview".into(), mime: mime.into(), sha256: of.sha256.clone(), path: of.path.clone(), size: of.size };
+    clip.derivatives = vec![copy(&first, "video/x-matroska"), copy(&second, "video/mp4")];
+    remember(&stores.uploads, &clip).unwrap();
+
+    // As the runner stages it: the copy the model takes, the second.
+    let mut message = queued("clip", Actor::Hub, None);
+    message.attachments = vec![recall(&stores.uploads, &clip.id).unwrap()];
+    let (_, native, staged) = with_attachments(&message, &hears_and_watches(15 << 20), &hub_share(), true);
+    assert_eq!(native.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), [second.path.as_str()], "the premise: routed by the second");
+    let read = |sha256: Option<String>| read_piece(&stores, &Sender::Owner, &pill_proto::wire::ReadAttachment { id: "r1".into(), thread: pill_proto::IdGen::new().id(1), attachment: clip.id.clone(), variant: Some("preview".into()), sha256, offset: 0, length: None });
+    let routed = read(staged[0].preview_sha256.clone());
+    assert_eq!((pill_proto::sandbox_tunnel::b64_decode(routed.base64.as_deref().unwrap()).unwrap(), routed.size, routed.sha256.as_deref()), (std::fs::read(&second.path).unwrap(), staged[0].preview_size.unwrap(), Some(second.sha256.as_str())));
+    assert_eq!(read(Some(first.sha256.to_uppercase())).sha256.as_deref(), Some(first.sha256.as_str()));
+    assert_eq!(read(None).sha256.as_deref(), Some(first.sha256.as_str()));
+    assert!(read(Some("ef".repeat(32))).error.unwrap().contains("no such preview"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// MM-3: the smaller copy the hub made in the background after a message
@@ -3713,7 +3745,7 @@ impl Orphaned {
     /// The node says hello on connection `conn`: what that one is sent.
     fn connects(&self, conn: u64) -> Heard {
         let heard = self.opens(conn);
-        self.tell(Msg::NodeUp { node: self.node.clone(), conn, live: Some(Vec::new()), speaks: Self::speaks(), await_word_conn: None });
+        self.tell(Msg::NodeUp { node: self.node.clone(), conn, live: Some(Vec::new()), open: self.hub.transcripts.may_be_open_on(&self.node), speaks: Self::speaks(), await_word_conn: None });
         heard
     }
 
@@ -4257,15 +4289,19 @@ fn a_turn_handed_on_the_connection_a_node_came_back_on_is_never_settled_as_cut()
     let open = ThreadView { turn_open: true, started_seq: 4, last_seq: 6, ..ThreadView::default() };
     let handed = |to: &NodeId, on: u64| (to.clone(), on, "m1".to_owned(), Some("turn-1".to_owned()));
     // Handed on this connection: the node said what is live before it.
-    assert!(!cut_on_settle(&open, &thread, &[], Some(&handed(&node, 7)), &node, 7), "handed on (node, conn): never cut");
+    assert!(!cut_on_settle(&open, &thread, &[], Some(6), Some(&handed(&node, 7)), &node, 7), "handed on (node, conn): never cut");
     // Handed on the connection before: the node came back without it.
-    assert!(cut_on_settle(&open, &thread, &[], Some(&handed(&node, 6)), &node, 7), "handed on an older connection: cut");
-    assert!(cut_on_settle(&open, &thread, &[], Some(&handed(&other, 7)), &node, 7), "handed to another node: cut");
-    assert!(cut_on_settle(&open, &thread, &[], None, &node, 7), "its hand-off let go: cut");
+    assert!(cut_on_settle(&open, &thread, &[], Some(6), Some(&handed(&node, 6)), &node, 7), "handed on an older connection: cut");
+    assert!(cut_on_settle(&open, &thread, &[], Some(6), Some(&handed(&other, 7)), &node, 7), "handed to another node: cut");
+    assert!(cut_on_settle(&open, &thread, &[], Some(6), None, &node, 7), "its hand-off let go: cut");
     // Never cut whatever was handed: named live, not open, or cut already.
-    assert!(!cut_on_settle(&open, &thread, std::slice::from_ref(&thread), Some(&handed(&node, 6)), &node, 7), "named live");
-    assert!(!cut_on_settle(&ThreadView { turn_open: false, ..open.clone() }, &thread, &[], None, &node, 7), "no turn open");
-    assert!(!cut_on_settle(&ThreadView { cut_seq: 4, ..open.clone() }, &thread, &[], None, &node, 7), "cut already");
+    assert!(!cut_on_settle(&open, &thread, std::slice::from_ref(&thread), Some(6), Some(&handed(&node, 6)), &node, 7), "named live");
+    assert!(!cut_on_settle(&ThreadView { turn_open: false, ..open.clone() }, &thread, &[], Some(6), None, &node, 7), "no turn open");
+    assert!(!cut_on_settle(&ThreadView { cut_seq: 4, ..open.clone() }, &thread, &[], Some(6), None, &node, 7), "cut already");
+    // Begun since the node said what is live: it said nothing of it.
+    assert!(!cut_on_settle(&open, &thread, &[], None, Some(&handed(&node, 6)), &node, 7), "none was open then");
+    assert!(!cut_on_settle(&open, &thread, &[], Some(3), Some(&handed(&node, 6)), &node, 7), "another was, before it");
+    assert!(cut_on_settle(&open, &thread, &[], Some(4), Some(&handed(&node, 6)), &node, 7), "its start was the last heard");
 }
 
 /// A node's `NodeUp` for a connection a newer one replaced is passed over:

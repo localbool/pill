@@ -2221,12 +2221,14 @@ fn files_a_docs_unread_chat_named_go_with_the_retry() {
     let mut ids = IdGen::new();
     let row = fake.thread(&mut ids, "claude-code");
     let named = fake.names_files(&row.chat);
+    fake.say(&[&row.chat]);
     fake.db().execute_batch("ALTER TABLE thread_harness_sessions RENAME TO away").unwrap();
     assert!(fake.store.other_thread_uses_chat(&row.thread, &row.chat).is_err());
 
     let swept = taken(&fake, &row);
     assert_eq!((swept.images, swept.images_owed), (0, 1));
     assert!(fake.calls().contains(&format!("purge doc {}", row.chat)) && fake.doc_files.lock().unwrap().is_empty(), "the doc goes all the same");
+    assert!(fake.previews().is_empty(), "nor does its row quote it: the retry owes pictures alone");
     assert_eq!((fake.untagged().len(), fake.store.untagged_media(&row.chat).unwrap()), (2, named));
 
     fake.db().execute_batch("ALTER TABLE away RENAME TO thread_harness_sessions").unwrap();
@@ -2246,12 +2248,14 @@ fn files_a_busy_own_chats_doc_named_go_once_it_is_idle() {
     let mut ids = IdGen::new();
     let row = fake.thread(&mut ids, "claude-code");
     let named = fake.names_files(&row.chat);
+    fake.say(&[&row.chat]);
     fake.busy.insert(row.chat.clone());
 
     let swept = taken(&fake, &row);
     assert_eq!((swept.images, swept.images_owed, swept.errors), (0, 1, 0));
     assert!(fake.image_calls().is_empty(), "at work: none of its files are taken");
     assert!(fake.calls().contains(&format!("purge doc {}", row.chat)) && fake.doc_files.lock().unwrap().is_empty(), "the doc goes all the same");
+    assert!(fake.previews().is_empty(), "nor does its row quote it: the retry owes pictures alone");
     assert_eq!((fake.untagged().len(), fake.store.untagged_media(&row.chat).unwrap()), (2, named.clone()));
     assert_eq!(owed_of(&fake), [(row.chat.clone(), Store::OWED_IMAGES)]);
 
@@ -2546,9 +2550,9 @@ fn stuck_pictures_never_hold_a_doc_back_nor_take_it_twice() {
 }
 
 /// The row the engine keeps of a chat loses the start of its last message
-/// with the chat's doc: the thread's own, and a slot's once it is idle. Not
-/// one another thread runs in, nor one written since by a retry for its
-/// pictures alone.
+/// with the chat's doc: the thread's own, another's slot in it or not, and a
+/// slot's once it is idle. Not a slot's that another thread runs in, whose
+/// doc stays, nor one written since by a retry for its pictures alone.
 #[test]
 fn a_purge_blanks_the_last_message_on_the_rows_it_keeps() {
     let mut fake = Fake::new("blanked-rows");
@@ -2577,9 +2581,10 @@ fn a_purge_blanks_the_last_message_on_the_rows_it_keeps() {
     assert_eq!((swept.images_owed, swept.errors), (0, 0));
     assert_eq!(fake.previews(), sorted(vec![row.chat.clone(), other.chat.clone()]));
 
-    // Its own chat, a slot's of another thread: that one's to say.
+    // Its own chat, a slot's of another thread: its doc goes, so this too.
     assert_eq!(purge_sessions(&fake, &other.thread, &other), Purge::Done);
-    assert!(fake.previews().contains(&other.chat));
+    assert!(fake.calls().contains(&format!("purge doc {}", other.chat)));
+    assert_eq!(fake.previews(), std::slice::from_ref(&row.chat));
 }
 
 /// What is owed of a chat a follower reads again keeps its row as it is,
@@ -3135,6 +3140,28 @@ async fn the_engine_forgets_a_chat_left_then_purged_then_removed() {
     node.engine.shutdown().await;
 }
 
+/// A removed thread's chat is off the engine's disk as the removal ends, not
+/// at the engine's next save. No purge comes first: that saves every row
+/// once more, for the preview of the chat the thread runs in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removed_threads_chat_is_off_the_engines_disk_at_once() {
+    use crate::node::test_node::{Place, run_up};
+    let place = Place::new("removed-on-disk");
+    let node = place.node().await;
+    keep_threads_pictures(&node);
+    let row = place.thread(node.store(), "removed", None);
+    run_up(&node, &row).await;
+    node.engine.end_processes(&row.chat).await.unwrap();
+    node.engine.save_rows(&row.chat);
+    assert!(node.engine.saved_chat_row(&row.chat).is_some(), "on disk before");
+
+    let swept = remove_thread(&NodeHost(node.clone()), &row.thread, Some(&row), true);
+    assert_eq!((swept.images_owed, swept.errors), (0, 0));
+    assert!(node.engine.chat_access(&row.chat).is_none(), "the engine's no more");
+    assert!(node.engine.saved_chat_row(&row.chat).is_none(), "a crash now does not bring it back");
+    node.engine.shutdown().await;
+}
+
 /// The engine keeps the rows of the chats a purged thread runs in still, its
 /// own and a slot's, with their titles and when each last heard a message,
 /// and nothing of what it said: after the purge, and the fresh start that
@@ -3160,6 +3187,8 @@ async fn the_engines_rows_of_chats_in_use_say_nothing_of_a_message_after_a_purge
         // The start of its reply, as far as it got.
         assert!(kept.last_message_preview.as_deref().is_some_and(|said| !said.is_empty()));
         assert!(kept.last_message_at.is_some());
+        node.engine.save_rows(&row.chat);
+        assert_eq!(node.engine.saved_chat_row(&row.chat).unwrap().last_message_preview, kept.last_message_preview);
         before.push(kept);
     }
 
@@ -3169,6 +3198,8 @@ async fn the_engines_rows_of_chats_in_use_say_nothing_of_a_message_after_a_purge
         let after = node.engine.chat_row(&before.id).expect("its row stays");
         assert_eq!(after.last_message_preview, None);
         assert_eq!((after.title, after.last_message_at), (before.title, before.last_message_at));
+        let saved = node.engine.saved_chat_row(&before.id).expect("on disk too");
+        assert_eq!(saved.last_message_preview, None, "a crash now does not bring it back");
     }
     node.engine.shutdown().await;
 }

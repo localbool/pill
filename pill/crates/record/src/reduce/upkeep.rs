@@ -389,6 +389,7 @@ pub(crate) fn node_set_skills_checked(a: &NodeSetSkills) -> R<()> {
 }
 
 pub(crate) fn node_set_skills(ctx: &mut Ctx, a: &NodeSetSkills) -> R<Output> {
+    ctx.owner("node.set_skills", "sets a machine's skills")?;
     node_set_skills_checked(a)?;
     let t = target(ctx, &a.node, &a.place)?;
     let skills = a.skills.iter().map(|s| NodeSkill { name: s.name.trim().to_owned(), from: s.from.trim().to_owned(), on: s.on, projects: projects_of(&s.projects) }).collect();
@@ -832,6 +833,8 @@ pub(crate) fn node_set_mcp_servers_checked(a: &NodeSetMcpServers) -> R<()> {
 }
 
 pub(crate) fn node_set_mcp_servers(ctx: &mut Ctx, a: &NodeSetMcpServers) -> R<Output> {
+    // Each is a command a machine's harnesses start.
+    ctx.owner("node.set_mcp_servers", "sets a machine's MCP servers")?;
     node_set_mcp_servers_checked(a)?;
     for server in &a.servers {
         named(&server.target, "an MCP server's command or address")?;
@@ -912,6 +915,7 @@ fn projects_of(projects: &[pill_proto::ProjectId]) -> Vec<pill_proto::ProjectId>
 // ------------------------------------------------------------- the hub
 
 pub(crate) fn hub_move(ctx: &mut Ctx, a: &HubMoveTo) -> R<Output> {
+    ctx.owner("workspace.move_hub", "moves the hub")?;
     if let Some(dest) = &a.dest {
         return hub_move_to(ctx, dest, a);
     }

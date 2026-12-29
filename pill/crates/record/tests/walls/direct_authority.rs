@@ -456,6 +456,57 @@ fn his_no_or_an_answer_taken_back_carries_no_word_and_his_yes_does() {
     assert!(row(&w, &talk).directed_by.is_some(), "his yes steered in carries his word");
 }
 
+/// His yes to lending a secret is his word as any other yes is: on the turn
+/// it wakes, the job the lease is for starts unasked, one that keeps its
+/// sandbox with no end set too. That job is asked of him on a turn no word
+/// of his started, and on the very turn his yes wakes where approvals ask
+/// first.
+#[test]
+fn his_yes_to_a_lease_starts_the_job_that_keeps_its_sandbox_unless_approvals_ask_first() {
+    for asks_first in ["nothing", "commands"] {
+        let mut w = World::new();
+        let p = w.project("Launch");
+        let talk = w.discussion(&p, "Press kit");
+        let worker = w.thread(Some(&p), "Quotes");
+        w.ok(w.member(), command("sandbox_provider.add", serde_json::json!({ "kind": "integrated", "plugin": "boat.dev", "credential": "boat-api-key", "use_for_heavy_jobs": true })));
+        w.ok(w.member(), command("workspace.set_asks_first", serde_json::json!({ "asks_first": asks_first })));
+        let keeps = |secrets: serde_json::Value| command("job.start", serde_json::json!({ "thread": talk, "command": "make deploy", "sandbox": { "upload": false, "keep": true }, "secrets": secrets }));
+
+        // No word of his: asked.
+        w.ok(World::agent(&worker), send(&talk, "Can you deploy?"));
+        woken(&mut w, &talk);
+        assert_eq!(row(&w, &talk).directed_by, None, "the premise: no word of his");
+        assert!(asked(&w.ok(World::agent(&talk), keeps(serde_json::json!({})))), "{asks_first}: kept with no end set");
+        let part = serde_json::json!({ "kind": "secret_lease", "vault_integration": "bitwarden", "item_name": "Deploy key", "target_host": "api.example.com", "ttl_secs": 900, "why": "Deploy the press kit", "env": "DEPLOY_KEY" });
+        let lease = raised(&w.ok(World::agent(&talk), command("ask.raise", serde_json::json!({ "title": "Lend the deploy key?", "context": "Deploying the press kit needs the key for a few minutes; a yes lends it to this thread alone.", "parts": [part] }))));
+        ended(&mut w, &talk);
+
+        // Lent: the turn his yes wakes carries his word.
+        let until = w.now + 60_000;
+        w.hub(command("hub.ask_secret_lease_status", serde_json::json!({ "ask": lease, "part": "p1", "vault_state": "unlocked", "vault_unlocked_until": until }))).unwrap();
+        w.ok(w.member(), answer(&lease, AnswerValue::Yes));
+        let PartSpec::SecretLease { lease_id: Some(lent), .. } = &w.ask(&lease).parts[0].spec else { panic!("not lent") };
+        let secrets = serde_json::json!({ "DEPLOY_KEY": format!("lease:{lent}") });
+        woken(&mut w, &talk);
+        assert_eq!(row(&w, &talk).directed_by.map(|his| his.depth), Some(0), "his yes carries his word");
+        let sent = w.ok(World::agent(&talk), keeps(secrets));
+        if asks_first == "nothing" {
+            let job: JobId = made(&sent);
+            assert_eq!(w.store.find::<Job>(job.as_str()).unwrap().unwrap().by, Some(w.member()), "started as him");
+            assert_eq!(events_of(&sent.events, EventKind::SettingChanged)[0].detail["directed"], true);
+        } else {
+            assert!(asked(&sent), "approvals ask first: {:?}", sent.output);
+        }
+        ended(&mut w, &talk);
+
+        // His word was that turn's alone.
+        w.ok(World::agent(&worker), send(&talk, "And once more?"));
+        woken(&mut w, &talk);
+        assert_eq!(row(&w, &talk).directed_by, None, "the premise: his word is gone");
+        assert!(asked(&w.ok(World::agent(&talk), keeps(serde_json::json!({})))), "{asks_first}: asked again");
+    }
+}
+
 /// An ask of `talk`'s with one choice, `part`, of these options: the ask.
 fn choice_ask(w: &mut World, talk: &ThreadId, part: &str, title: &str, options: &[&str]) -> AskId {
     let options: Vec<_> = options.iter().map(|id| serde_json::json!({ "id": id, "label": format!("Answer {id}"), "consequence": "As it says." })).collect();

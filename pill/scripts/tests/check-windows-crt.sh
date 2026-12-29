@@ -3,7 +3,9 @@
 # here (fake-pe.py): a C runtime DLL in either import table fails, in a file, a
 # folder or a tarball, whatever its case; so does what cannot be read, what
 # names no DLL, a path with no program in it, and another reading by
-# llvm-readobj (stood in for; the real one where LLVM_READOBJ names it).
+# llvm-readobj (stood in for; the real one where LLVM_READOBJ names it). And
+# --check-versioninfo: a program of Pill's that does not say so fails, and with
+# --expected-version one that says another version than the release's.
 #
 #   bash pill/scripts/tests/check-windows-crt.sh
 set -uo pipefail
@@ -118,5 +120,95 @@ chmod +x "$tmp/readobj"
 exits "llvm-readobj reads the same" 0 --readobj "$tmp/readobj" "$tmp/good.exe"
 SAYS=other.dll exits "llvm-readobj reads another table" 1 --readobj "$tmp/readobj" "$tmp/good.exe"
 if [ -n "${LLVM_READOBJ:-}" ]; then exits "the real llvm-readobj" 0 --readobj "$LLVM_READOBJ" "$tmp/good.exe"; fi
+
+# What a program says of itself, asked for alone.
+made=(--says "CompanyName=Pill Technologies OÜ" --says ProductName=Pill)
+whole=("${made[@]}" --says FileVersion=1.2.3.0 --says "FileDescription=Pill Hub")
+v="$tmp/v"; mkdir -p "$v/cua" "$v/\$PLUGINSDIR"
+pe "$v/pill-hub.exe" "${whole[@]}" --says OriginalFilename=pill-hub.exe KERNEL32.dll
+exits "a program that says Pill made it" 0 --check-versioninfo "$v/pill-hub.exe"
+says "  ... counted" "1 programs say Pill made them"
+pe "$v/Pill.exe" "${whole[@]}" KERNEL32.dll
+for other in cua/cua-driver.exe uninstall.exe pill-desktop-v1.2.3-windows-x86_64.exe '$PLUGINSDIR/x.exe' krun.dll; do pe "$v/$other" KERNEL32.dll; done
+exits "a folder of them, with others' programs and a library" 0 --check-versioninfo "$v"
+says "  ... Pill's alone counted" "2 programs say Pill made them"
+tar -czf "$tmp/v.tar.gz" -C "$tmp" v
+exits "  ... and in a tarball" 0 --check-versioninfo "$tmp/v.tar.gz"
+pe "$tmp/both.exe" "${whole[@]}" KERNEL32.dll api-ms-win-core-synch-l1-2-0.dll --delay krun.dll
+exits "beside --readobj" 0 --check-versioninfo --readobj "$tmp/readobj" "$tmp/both.exe"
+exits "  ... either first" 0 --readobj "$tmp/readobj" --check-versioninfo "$tmp/both.exe"
+exits "another's program, named itself" 1 --check-versioninfo "$v/uninstall.exe"
+says "  ... said" "uninstall.exe: has no version resource"
+exits "a folder with no program of Pill's" 1 --check-versioninfo "$v/cua"
+says "  ... said" "holds no program of Pill's"
+lacks() { # name what-it-says args...
+  local name="$1" want="$2"
+  shift 2
+  pe "$v/pill-new.exe" "$@" KERNEL32.dll
+  exits "$name" 1 --check-versioninfo "$v"
+  says "  ... said" "pill-new.exe: $want"
+  exits "  ... and not asked for, passes" 0 "$v"
+}
+lacks "a program with no version resource" "has no version resource"
+lacks "one that says nothing" "says its CompanyName is None" --says ""
+lacks "one of another's" "says its CompanyName is 'pill', not 'Pill Technologies OÜ'" --says CompanyName=pill --says ProductName=Pill --says FileVersion=1 --says FileDescription=x
+lacks "one of another product" "says its ProductName is 'pill-new'" "${made[0]}" "${made[1]}" --says ProductName=pill-new --says FileVersion=1 --says FileDescription=x
+lacks "one with no version" "says no FileVersion" "${made[@]}" --says FileDescription=x
+lacks "one that does not say what it is" "says no FileDescription" "${made[@]}" --says FileVersion=1 --says FileDescription=
+lacks "one that says it is another" "says it is pill-hub.exe" "${whole[@]}" --says OriginalFilename=pill-hub.exe
+python3 -I - "$v/pill-hub.exe" "$v/pill-new.exe" <<'PY'
+import struct, sys
+b = bytearray(open(sys.argv[1], "rb").read())
+at = b.index("VS_VERSION_INFO".encode("utf-16-le")) - 6
+struct.pack_into("<H", b, at, 0xFFFF)
+open(sys.argv[2], "wb").write(b)
+PY
+exits "a version resource that goes on past its end" 1 --check-versioninfo "$v/pill-new.exe"
+says "  ... said" "a version resource cut short"
+
+# The version it was built for: as a sidecar says it (win_versioninfo.rs, and
+# pill-vm-net's winres), and as Tauri has Pill.exe say it.
+e="$tmp/e"; mkdir -p "$e"
+sidecar() { pe "$e/pill-hub.exe" "${made[@]}" --says "FileDescription=Pill Hub" --says OriginalFilename=pill-hub.exe --says "FileVersion=$1" --says "ProductVersion=$2" KERNEL32.dll; }
+shell() { pe "$e/Pill.exe" "${made[@]}" --says FileDescription=Pill --says "FileVersion=$1" --says "ProductVersion=$2" KERNEL32.dll; }
+for want in 1.2.3 1.2.3-redpill.1; do
+  sidecar 1.2.3.0 "$want"; shell "$want" "$want"
+  exits "programs of $want, held to it" 0 --check-versioninfo --expected-version "$want" "$e"
+  says "  ... said" "2 programs say Pill made them, what they are and their version, $want"
+  exits "  ... given with a v, and first" 0 --expected-version "v$want" --check-versioninfo "$e"
+  tar -czf "$tmp/e.tar.gz" -C "$tmp" e
+  exits "  ... and in a tarball" 0 --check-versioninfo --expected-version "$want" "$tmp/e.tar.gz"
+done
+of() { # name what-it-says version
+  exits "$1" 1 --check-versioninfo --expected-version "$3" "$e"
+  says "  ... said" "$2"
+}
+of "a prerelease's programs are not the release's" "pill-hub.exe: says its ProductVersion is '1.2.3-redpill.1', not '1.2.3'" 1.2.3
+says "  ... Pill.exe neither" "Pill.exe: says its FileVersion is '1.2.3-redpill.1', not '1.2.3.0'"
+of "nor another prerelease's" "pill-hub.exe: says its ProductVersion is '1.2.3-redpill.1', not '1.2.3-redpill.2'" 1.2.3-redpill.2
+says "  ... Pill.exe neither" "Pill.exe: says its ProductVersion is '1.2.3-redpill.1', not '1.2.3-redpill.2'"
+shell 1.2.3 1.2.3
+sidecar 0.0.1.0 1.2.3
+of "a FileVersion left from another build" "pill-hub.exe: says its FileVersion is '0.0.1.0', not '1.2.3.0'" 1.2.3
+exits "  ... and not asked for, passes" 0 --check-versioninfo "$e"
+sidecar 1.2.3.0 0.0.1
+of "a ProductVersion left from another build" "pill-hub.exe: says its ProductVersion is '0.0.1', not '1.2.3'" 1.2.3
+sidecar 1.2.3.1 1.2.3
+of "a FileVersion with a fourth number" "pill-hub.exe: says its FileVersion is '1.2.3.1'" 1.2.3
+pe "$e/pill-hub.exe" "${whole[@]}" KERNEL32.dll
+of "no ProductVersion" "pill-hub.exe: says its ProductVersion is None, not '1.2.3'" 1.2.3
+sidecar 1.2.3.0 1.2.3
+shell 0.0.1 0.0.1
+of "a Pill.exe left from another build" "Pill.exe: says its FileVersion is '0.0.1', not '1.2.3.0'" 1.2.3
+shell 1.2.3 1.2.3
+for no in "" v 1.2 1.2.3.0 1.2.3- 1.2.3+abc "1.2.3 " 01.2.3 1.2.70000 x --check-versioninfo; do
+  exits "--expected-version '$no' is no version" 1 --check-versioninfo --expected-version "$no" "$e"
+  says "  ... said" "--expected-version is MAJOR.MINOR.PATCH"
+done
+exits "--expected-version with none" 1 --check-versioninfo --expected-version
+says "  ... said" "--expected-version needs a version"
+exits "--expected-version alone is refused" 1 --expected-version 1.2.3 "$e"
+says "  ... said" "is read with --check-versioninfo alone"
+
 echo "$passed passed, $failed failed"
 [ "$failed" = 0 ]

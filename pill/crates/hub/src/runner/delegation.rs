@@ -25,9 +25,10 @@
 //!   `git` is simply none. The probe runs off the runner's loop, within a
 //!   hard deadline ([`PROBE_DEADLINE`]): that thread's marks wait behind
 //!   it, in order, and are always let go.
-//! - Blocked threads and timed-out waits: an ask raised by a thread a
-//!   parent waits on to be woken on a block, and a wait's `timeout_ms`
-//!   running out, are told to the record (`hub.delegation`).
+//! - Blocked threads and timed-out waits: an ask that holds up a thread a
+//!   parent waits on to be woken on a block (a blocking ask, or its
+//!   harness's own), and a wait's `timeout_ms` running out, are told to the
+//!   record (`hub.delegation`).
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -42,7 +43,7 @@ use pill_proto::transcript::{ActionState, EntryBody};
 use pill_proto::waited_parent_of;
 use pill_proto::wire::{EntryFrame, TurnMark};
 use pill_proto::{
-    Ask, AskState, Command, Event, EventKind, GitSettlementFacts, Item, Millis, NodeId, Output, Place, Project, ProjectRole, Role, RowKind, SettlementFacts, Thread, ThreadId, ThreadState, Where, Workspace,
+    Ask, AskFrom, AskState, Command, Event, EventKind, GitSettlementFacts, Item, Millis, NodeId, Output, Place, Project, ProjectRole, Role, RowKind, SettlementFacts, Thread, ThreadId, ThreadState, Where, Workspace,
     SETTLEMENT_FILES_MOST, WORKSPACE_KEY,
 };
 use pill_record::SqliteStore;
@@ -1912,8 +1913,11 @@ impl Runner {
     }
 
     /// The events bear on delegated work: a wait set with a time out is
-    /// armed; an ask raised by a thread a parent waits on to be woken on a
-    /// block is told to the record.
+    /// armed; an ask that holds up a thread a parent waits on to be woken on
+    /// a block is told to the record: a blocking one, or its harness's own
+    /// ([`AskFrom::Harness`]), never marked blocking though the turn that
+    /// asked stands still until it is answered. Any other is not told: the
+    /// thread works on, and its end is told as any is.
     pub(super) async fn delegation_events(&mut self, events: &[Event]) {
         for event in events {
             match event.kind {
@@ -1928,7 +1932,7 @@ impl Runner {
                     // raised ask never waits behind the shared queue's long
                     // reads before the runner takes its next batch.
                     let Ok(Some(ask)) = self.record.read_fast(move |store| store.find::<Ask>(&id)).await else { continue };
-                    if ask.state != AskState::Open {
+                    if ask.state != AskState::Open || !(ask.blocking || ask.from == AskFrom::Harness) {
                         continue;
                     }
                     let Some(child) = ask.thread.clone() else { continue };

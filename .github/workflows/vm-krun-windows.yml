@@ -25,6 +25,8 @@ on:
   pull_request:
     paths:
       - "pill/crates/node/vm/krun/**"
+      - "pill/crates/build_version.rs"
+      - "pill/crates/win_versioninfo.rs"
       - "pill/scripts/ci/apt-install.sh"
       - "pill/scripts/ci/setup-rust.sh"
       - "pill/scripts/ci/check-windows-msvc.sh"
@@ -83,12 +85,15 @@ jobs:
           target=x86_64-pc-windows-msvc
           # Build b: a checkout of its own (the krun folder copied out of the
           # repository; it and krunfw/ are workspaces of their own and need
-          # nothing outside it), homes of its own and cargo-xwin kept on PATH
+          # nothing outside it but the version it carries and how: Pill's
+          # Cargo.toml and two files of pill/crates), homes of its own and cargo-xwin kept on PATH
           # (setup-rust.sh's CARGO_HOME/bin).
           src_a="$GITHUB_WORKSPACE/pill/crates/node/vm/krun"
-          src_b="$RUNNER_TEMP/checkout-b/krun"
-          mkdir -p "$RUNNER_TEMP/checkout-b"
+          src_b="$RUNNER_TEMP/checkout-b/pill/crates/node/vm/krun"
+          mkdir -p "${src_b%/krun}"
           cp -a "$src_a" "$src_b"
+          cp -a "$GITHUB_WORKSPACE/pill/Cargo.toml" "$RUNNER_TEMP/checkout-b/pill/"
+          cp -a "$GITHUB_WORKSPACE/pill/crates/build_version.rs" "$GITHUB_WORKSPACE/pill/crates/win_versioninfo.rs" "$RUNNER_TEMP/checkout-b/pill/crates/"
           # Its RUSTUP_HOME holds the pinned toolchain alone (not every one
           # the runner's image ships) and rustup's settings.
           b_home="$RUNNER_TEMP/home-b"

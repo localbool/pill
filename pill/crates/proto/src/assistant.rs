@@ -2491,12 +2491,6 @@ impl InlineSpent {
             _ => {}
         }
     }
-
-    /// What the session holds as its next turn starts: its bytes and
-    /// pages, no images of this turn's.
-    pub fn next_turn(self) -> InlineSpent {
-        InlineSpent { images: 0, ..self }
-    }
 }
 
 /// How an attachment goes into a turn on a model with `input`, given what
@@ -2557,12 +2551,11 @@ pub fn route_attachment_within(att: &AttachmentMeta, input: &ModelInput, spent: 
         }
         AttachmentClass::Audio => media_route(att, input.audio.as_ref(), room, "audio", "recording"),
         AttachmentClass::Video => match media_route(att, input.video.as_ref(), room, "video", "clip") {
-            // One the model watches, past what is left of the bytes: said
-            // so, never given as its sound alone.
-            AttachmentRoute::Descriptor { reason } if reason == TOGETHER => no(TOGETHER),
             // A clip with no picture (a browser's voice note in a WebM):
-            // its recording's copy, to a model that hears.
-            AttachmentRoute::Descriptor { reason } => match (input.audio.as_ref(), att.derivatives.iter().find(|d| d.purpose == "preview" && d.mime.starts_with("audio/"))) {
+            // its recording's copy, to a model that hears, also where the
+            // clip itself is past what is left of the bytes. One with a
+            // picture is said to be, never given as its sound alone.
+            AttachmentRoute::Descriptor { reason } => match (input.audio.as_ref(), sound_of_pictureless(att)) {
                 (Some(audio), Some(copy)) if media_takes(audio, &copy.mime, copy.size) => match copy.size <= room {
                     true => AttachmentRoute::Native { path: copy.path.clone(), mime: copy.mime.clone() },
                     false => no(TOGETHER),
@@ -2575,6 +2568,16 @@ pub fn route_attachment_within(att: &AttachmentMeta, input: &ModelInput, spent: 
             no("this model has no input for this type")
         }
     }
+}
+
+/// The recording's copy of a clip that has no picture: the hub makes an
+/// audio copy of a clip only where it found no picture in it
+/// (`pill_files::ingest::make_media_preview`), so having one says so. Never
+/// where a copy with a picture is there too: that clip is one to watch, and
+/// its sound alone would leave out a picture nobody is told of.
+fn sound_of_pictureless(att: &AttachmentMeta) -> Option<&Derivative> {
+    let copy_of = |kind: &str| att.derivatives.iter().find(|d| d.purpose == "preview" && d.mime.starts_with(kind));
+    if copy_of("video/").is_some() { None } else { copy_of("audio/") }
 }
 
 /// Why a file the model would take alone goes as a descriptor: past what
@@ -3918,7 +3921,6 @@ mod tests {
         taken.took(&png, &AttachmentRoute::Native { path: png.path.clone(), mime: png.mime.clone() });
         taken.took(&png, &AttachmentRoute::Descriptor { reason: "no".into() });
         assert_eq!(taken, InlineSpent { images: 1, bytes: 15, pdf_pages: 7 });
-        assert_eq!(taken.next_turn(), InlineSpent { images: 0, bytes: 15, pdf_pages: 7 });
     }
 
     /// MM-2 P1-1: a PDF goes natively only unencrypted, its pages counted,
@@ -4005,12 +4007,48 @@ mod tests {
         note.derivatives.push(copy("audio/mpeg", 20));
         assert!(matches!(route_attachment_within(&note, &input, &spent(80)), AttachmentRoute::Native { ref path, .. } if path == "/p/copy"));
         assert!(together(&note, 81));
-        // A clip the model watches, with no room left for it, never goes as
-        // its sound alone: there may be a picture nobody would be told of.
+    }
+
+    /// A voice note in a clip's container (no picture: the hub made an audio
+    /// copy of it) goes as that copy where the clip itself, which the model
+    /// would take, is past what is left of the bytes. A clip with a picture
+    /// never goes as its sound alone, whatever copies there are of it: the
+    /// model would be told of no picture.
+    #[test]
+    fn a_clip_past_the_budget_goes_as_its_sound_only_where_it_has_no_picture() {
+        let input = ModelInput {
+            audio: Some(MediaIn { mimes: vec!["audio/mpeg".into()], max_bytes: 100 }),
+            video: Some(MediaIn { mimes: vec!["video/mp4".into(), "video/webm".into()], max_bytes: 100 }),
+            max_inline_total: Some(100),
+            ..Default::default()
+        };
+        let copy = |mime: &str, size: u64| Derivative { purpose: "preview".into(), mime: mime.into(), sha256: "cd".into(), path: format!("/p/copy-{size}"), size };
+        let route = |att: &AttachmentMeta, input: &ModelInput, held: u64| route_attachment_within(att, input, &InlineSpent { bytes: held, ..InlineSpent::default() });
+        let goes_as = |route: AttachmentRoute, at: &str| matches!(route, AttachmentRoute::Native { path, .. } if path == at);
+        let together = |route: AttachmentRoute| matches!(route, AttachmentRoute::Descriptor { reason } if reason.contains("together"));
+
+        let mut note = meta(AttachmentClass::Video, "video/webm", 80, None);
+        note.derivatives.push(copy("audio/mpeg", 20));
+        assert!(goes_as(route(&note, &input, 20), "/p/x"), "whole where it fits");
+        assert_eq!(route(&note, &input, 21), AttachmentRoute::Native { path: "/p/copy-20".into(), mime: "audio/mpeg".into() });
+        assert!(goes_as(route(&note, &input, 80), "/p/copy-20"), "exactly what is left");
+        assert!(together(route(&note, &input, 81)), "neither fits");
+        let deaf = ModelInput { audio: None, ..input.clone() };
+        assert!(together(route(&note, &deaf, 21)), "to a model that does not hear, still too large together");
+
+        // One with a picture: with no copy, with a smaller clip, and with its
+        // sound beside that, which alone would fit.
         let mut clip = meta(AttachmentClass::Video, "video/mp4", 80, None);
-        clip.derivatives.push(copy("audio/mpeg", 20));
-        assert!(matches!(route_attachment_within(&clip, &input, &spent(20)), AttachmentRoute::Native { ref path, .. } if path == "/p/x"));
-        assert!(together(&clip, 21), "its sound would fit");
+        assert!(together(route(&clip, &input, 21)));
+        clip.derivatives.push(copy("video/mp4", 50));
+        assert!(goes_as(route(&clip, &input, 21), "/p/copy-50"));
+        clip.derivatives.insert(0, copy("audio/mpeg", 20));
+        assert!(goes_as(route(&clip, &input, 21), "/p/copy-50"), "watched, never only heard");
+        assert!(together(route(&clip, &input, 51)), "its sound would fit");
+        // Nor where the model takes no clip at all.
+        let only_hears = ModelInput { video: None, ..input };
+        assert!(matches!(route(&clip, &only_hears, 0), AttachmentRoute::Descriptor { .. }));
+        assert!(goes_as(route(&note, &only_hears, 0), "/p/copy-20"));
     }
 
     #[test]

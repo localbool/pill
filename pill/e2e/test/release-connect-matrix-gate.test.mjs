@@ -13,7 +13,7 @@ import { SKIP_MESSAGE, TRIGGER_PATHS, changedPaths, decide, main, matchTrigger, 
 import { heldBack, trackOf, unifiedUnder } from "../lib/integration-matrix/catalog.mjs";
 import { builtInHelpers } from "../lib/integration-matrix/probes.mjs";
 import { UNWAIVABLE, checkDist, distDigest, expectedBuiltIns, gateReport, installersOf, isUnwaivable, judgeTier, newBreachLines, parseWaivers, readBinManifest, receiptProblems, releaseManifest, stageBins, tier1Coverage, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
-import { AT_REST, CELLS, CHALLENGE_MS, CUTS, DRAWN_MS, MEASURED, OPTIONS_LOST, OPTIONS_MS, OPTIONS_RETRY_MS, OPTIONS_TRIES, REST_FRAMES, STUB, UNANSWERED, WAITS, blockedSince, challengeShown, challengeTimes, childOffers, chooseChild, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, offerDrawn, openConnect, openingAt, optionsIn, optionsNeverCame, pairSteps, pairsAway, optionsWait, refusalChecks, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, sticksOut, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
+import { AT_REST, CELLS, CHALLENGE_MS, CUTS, DRAWN_MS, MEASURED, OPTIONS_LOST, OPTIONS_MS, OPTIONS_RETRY_MS, OPTIONS_TRIES, REST_FRAMES, INSPECT, STUB, UNANSWERED, WAITS, blockedSince, challengeShown, challengeTimes, childOffers, chooseChild, coverageOf, errorPass, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, offerDrawn, openConnect, openingAt, optionsIn, optionsNeverCame, pairSteps, pairsAway, optionsWait, refusalChecks, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, sticksOut, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const GATE = resolve(here, "../scripts/release-connect-matrix-gate.sh");
@@ -22,6 +22,13 @@ const VERDICT = resolve(here, "../lib/integration-matrix/gate-verdict.mjs");
 const TIER1 = resolve(here, "../integration-connect-matrix.mjs");
 const MACOS = resolve(here, "../scripts/integration-matrix-macos.sh");
 const PILL = resolve(here, "../..");
+
+/** Whether the app says `words` (its English catalog's, placeholders as `{name}`) where `code` in `file` asks for `key`. */
+const appSays = (file, code, key, words) => {
+  const src = (f) => readFileSync(resolve(PILL, "client/app/src", f), "utf8");
+  assert.ok(src(`settings/integrations/${file}`).includes(`${code}t("settingsInline.${key}"`), `${file}: ${code}${key}`);
+  assert.ok(src("i18n/catalogs/en/settingsInline.ts").includes(`\n  ${JSON.stringify(key)}: ${JSON.stringify(words)},\n`), `${key}: ${words}`);
+};
 
 /** Shell programs in `dir` that anyone may run: each only fails, or is `body`. */
 const putBins = (dir, names, body = "exit 1") => {
@@ -450,7 +457,7 @@ test("gate: every new Tier 1 breach is said with its reason, on one line; Tier 2
 });
 
 test("a check that did not run is never waived: the file is refused (exit 2) and judgeTier never subtracts it", () => {
-  assert.deepEqual([...UNWAIVABLE].sort(), ["browser-choice-missing", "harness", "harness_crash", "profile_row_unreadable", "rows-unreadable", "what-runs-missing"]);
+  assert.deepEqual([...UNWAIVABLE].sort(), ["browser-choice-missing", "harness", "harness_crash", "pairing-not-tried", "profile_row_unreadable", "rows-unreadable", "what-runs-missing"]);
   for (const k of UNWAIVABLE) {
     assert.equal(isUnwaivable(k), true);
     assert.throws(() => parseWaivers(`# known\nok:install_asset_404\nx:${k}\n`), new RegExp(`line 3: "${k}" says a check did not run`));
@@ -692,6 +699,46 @@ test("Tier 2 pairSteps: the store page, then the link, then the wait for it; els
   assert.match((await drive({ clock: false })).missing, /no wait for the browser/);
 });
 
+test("Tier 2: an extension's pairing never begun is `pairing-not-tried`, given as long as a sheet to draw, and never waived", async (t) => {
+  t.mock.method(globalThis, "setTimeout", (f) => queueMicrotask(f));
+  const CONTINUE = ".u-btn.pri:not(:disabled)";
+  const m = { id: "your-browser", name: "Your Browser", kind: "extension", flow: "extension_pair", os: ["linux", "macos"], linux: true, samples: [] };
+  /** One refusal check up to where its sheet is read for the refusal: `primary` is what the sheet offers, no pairing row ever. */
+  const refused = async (primary, raw) => {
+    const waits = [];
+    let looks = 0;
+    const app = {
+      until: async (x, ms) => {
+        waits.push([x, ms]);
+        if (x.includes(".um-int-pairrows") || (x.includes(CONTINUE) && !primary)) throw new Error("not in time");
+        return true;
+      },
+      run: async (x) => {
+        if (x !== INSPECT) return false;
+        // The page, the sheet as it opened, the sheet once Continue was waited for: the next look is for the refusal.
+        if (++looks > 3) throw new Error("stopped here");
+        return { open: true, words: "Your Browser", primary, buttons: [], widgets: { notes: ["Open Pill on Studio server to connect its Chrome."], fault: [], fieldErrors: [], wait: [] } };
+      },
+      send: async () => ({}),
+    };
+    const rec = { id: m.id, kind: m.kind, cell: CELLS[0], phase: "linux", checks: {}, findings: [], ux: [], errors: [], shots: [] };
+    const ctx = { app, cell: { viewport: "desktop" }, rows: () => [], opts: {}, shotsDir: "" };
+    await assert.rejects(errorPass(ctx, rec, m, { tag: "raw", reason: "no", leak: /no/, ...raw }), /stopped here/);
+    return { rec, begin: waits.filter(([x]) => x.includes(CONTINUE)).map(([, ms]) => ms) };
+  };
+  const none = await refused(null, {});
+  const store = await refused({ label: "Continue", disabled: false }, { at: "pair" });
+  assert.deepEqual([none.begin, store.begin], [[DRAWN_MS], [DRAWN_MS]], "a crowded machine draws Continue late");
+  assert.match(none.rec.findings[0].what, /no way to begin pairing: "Open Pill on Studio server/);
+  assert.match(store.rec.findings[0].what, /store page is never offered/);
+  for (const { rec } of [none, store]) {
+    assert.deepEqual(rec.findings.map((f) => `${f.sev} ${f.code}`), ["P1 pairing-not-tried"]);
+    // Whatever set of keys came in, the verdict keeps it, as a check that did not run.
+    const v = judgeTier("tier2", 1, { cells: [], records: [rec] }, new Set(["your-browser:pairing-not-tried", "your-browser:challenge-missing"]));
+    assert.deepEqual([v.pass, v.crashed, v.waived, v.new_breaches.map((b) => b.key)], [false, true, [], ["your-browser:pairing-not-tried"]]);
+  }
+});
+
 test("Tier 2 pairsAway: a phone says where to pair, and is a breach where it offers to, or says nothing", () => {
   const away = (o = {}) => pairsAway({ primary: o.primary ?? null, widgets: { pair: !!o.pair, notes: o.notes ?? ["Open Pill on Studio server to connect its Chrome."] } });
   assert.equal(away(), "");
@@ -699,7 +746,7 @@ test("Tier 2 pairsAway: a phone says where to pair, and is a breach where it off
   assert.match(away({ pair: true }), /offers to pair from here/);
   for (const notes of [[], ["Something else."]]) assert.match(away({ notes }), /does not say where/);
   // The words are the app's own: changed there alone, every phone would be a breach.
-  assert.match(readFileSync(join(PILL, "client/app/src/settings/integrations/ExtensionPairSetup.tsx"), "utf8"), /awaySays = [^\n]*`Open Pill on \$\{machine\} to connect its \$\{browser\}\.`/);
+  appSays("ExtensionPairSetup.tsx", "awaySays = (machine: string, browser: string): string => ", "extensionPairSetup.openPillConnect", "Open Pill on {machine} to connect its {browser}.");
 });
 
 test("Tier 2 markSent/machineBlocked: a failed or missing read counts as blocked, a failed mark reads from 0", async () => {
@@ -1311,8 +1358,7 @@ test("Tier 2: options the sheet says did not load are asked for again, before an
   const raced = { ...clockPage(t, () => true), run: async (x) => !x.includes("click()") && !looks++ };
   assert.deepEqual(await optionsIn(raced, { pause: 0 }), { ms: 0, settled: true, retries: 0, lost: false });
   // The words are the app's own: changed there alone, the fault would be read as a form again.
-  const app = readFileSync(resolve(PILL, "client/app/src/settings/integrations/SetupSheet.tsx"), "utf8");
-  assert.ok(app.includes(`const lost = ${JSON.stringify(OPTIONS_LOST)};`));
+  appSays("SetupSheet.tsx", "const lost = () => ", "setupSheet.signOptionsDidNotLoad", OPTIONS_LOST);
 });
 
 test("Tier 2: options refused at once while the line to the hub is down are tried for 30 s, however fast each is refused", async (t) => {

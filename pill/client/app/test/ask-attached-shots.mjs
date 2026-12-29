@@ -5,17 +5,18 @@
 // recordings (one with a two-line note), a clip this browser cannot play, a picture, a Deliverable, an untitled PDF, a
 // text file and a web link; it is read in full (Inbox), its rows played. Held, in every cell:
 //
-//   - the Attached label at most 16px above the first row (beside it, on its first name's line: a captioned name's or
-//     a picture's top, or a captionless name on its tile's centre line, read on a second ask whose first row has no
-//     caption);
+//   - the Attached label over its rows, never beside them, at most 16px above the first row, a captionless name on
+//     its tile's centre line (both read on a second ask whose first row has no caption);
 //   - a picture row reached by Tab tinted past its rest, never outlined; a picture the hub cannot give says so in two
-//     words (Preview unavailable), and a clip that cannot be played says Playback unavailable;
+//     words (Preview unavailable), and a clip that cannot be played says Playback unavailable; a recording that cannot
+//     be played, read again as another type in the same row, lets those words go and plays;
 //   - a picture still read keeps its 240x150 shape, never past a narrower (180px) row, its long name running to the
 //     row's width (never cut at 240px); one reached by the keyboard that cannot be read hands the focus to its bare row,
 //     tinted as a focused row is (never outlined), focusable (tabindex -1) only while it holds it (a window or app
 //     switch's blur keeps it; behind something inert it takes none, its tabindex gone at once); read again as the
 //     line opens again (`__pill.line.open`), the picture takes the focus back from its row or its name, never from
-//     another control;
+//     another control; the same while the page is away (`document.hasFocus()` false, no focus or blur said), from its
+//     row and from its name alike, each let go on the page's return once the focus has moved on;
 //   - a recording's name 6px at most above what it is; rows 6 to 14px apart; an unplayed recording at most 110px
 //     tall at a phone's 390;
 //   - every press 44px on a phone or with a finger (a name's own row is its tap area); a press on a row's caption, its
@@ -218,9 +219,9 @@ export const FOOT_CLEARANCE = 16;
 /** An iPad's home-indicator room (`--u-safe-b`), simulated in the `safe` state: a headless browser reports no safe area. */
 export const IPAD_SAFE_B = 20;
 
-/** With an iPad's safe area (#24394 P2-1): the bar's buttons stand its own 16px foot and the safe area clear of its foot. */
+/** With an iPad's safe area (#24394 P2-1): the bar's buttons stand clear of its foot by 12px or the safe area, whichever is more. */
 export function judgeSafe(end, safe = IPAD_SAFE_B) {
-  return [["the bar's buttons stand 16px + the safe area above its foot (±1px)", !!end && end.actsBottom !== null && end.actsBottom <= end.barBottom - 16 - safe + 1, J(end)]];
+  return [["the bar's buttons stand 12px or the safe area, whichever is more, above its foot (±1px)", !!end && end.actsBottom !== null && Math.abs(end.barBottom - end.actsBottom - Math.max(12, safe)) <= 1, J(end)]];
 }
 
 /** What the ask's foot must hold (FOOT's three readings); each a [name, ok, detail]. */
@@ -258,14 +259,22 @@ export function judge(g, { finger, phone390 }) {
 
 // --------------------------------------------------------------------------------------------------------- the seed
 
-/** The hub's `files` read stood in for (as ask-rich-attachments does): real, short recordings (WAV), a picture. */
+/**
+ * The hub's `files` read stood in for (as ask-rich-attachments does): real, short recordings (WAV), a picture. A file may
+ * be a promise of one: its read is held until that settles (`undefined`: no such file).
+ */
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+/**
+ * A fourth ask's one recording, its name with no ending, so the type its asker gave is what it is read as: another type
+ * for it is read again in the row already drawn (`attachmentKeys` goes by its kind and path; another path is another row).
+ */
+const RAW = { kind: "file", at: "vo/scene-2-me", title: "Scene 2 — Your Voice (Me)", note: "The raw take", media_type: "audio/mpeg" };
 const FAKE_FILES = `(() => {
   const W = (window.__ev = { calls: [], files: {} });
   const p = __pill.the();
   p.files = async (args) => {
     if (args.what === "file") W.calls.push({ thread: args.thread ?? null, path: args.path });
-    const f = W.files[args.path];
+    const f = await W.files[args.path];
     return f === undefined ? { piece: { error: "No such file" } } : { piece: f };
   };
   const bin = (b64) => ({ size: atob(b64).length, base64: b64 });
@@ -277,6 +286,9 @@ const FAKE_FILES = `(() => {
     return btoa(String.fromCharCode(...b));
   })();
   for (const f of ["vo/scene-1-me.wav", "vo/scene-5-me.wav", "vo/scene-1-daniel.wav", "vo/scene-3-me.wav"]) W.files[f] = bin(wav);
+  // What the raw take is once it is sent again whole (its reread phase); until then, nothing that plays.
+  W.take = bin(wav);
+  W.files[${J(RAW.at)}] = bin(btoa("not really a recording"));
   W.files["out/launch-cut.webm"] = bin(btoa("not really a clip"));
   W.files["out/storyboard.png"] = bin(${J(PNG)});
   W.files["docs/script-v3.pdf"] = bin(btoa("%PDF-1.4 not really a document %%EOF"));
@@ -297,12 +309,15 @@ const attached = (page) => [
   { kind: "link", at: "https://example.com/brand/voice", title: "Brand voice guide" },
 ];
 
+/** Frame 13 as it was kept (the picture, and bytes of its own after its end, so no other is kept by its hash). */
+const FRAME_BYTES = Buffer.concat([Buffer.from(PNG, "base64"), Buffer.from("frame 13")]);
 /**
- * A third ask: a file that is a picture by a hash the hub does not keep, so it cannot be read (askMedia's own words for
+ * A third ask: a file that is a picture by a hash the hub no longer keeps (`seed` lets it go once the ask is raised: the
+ * hub refuses an ask that names one it does not keep), so it cannot be read (askMedia's own words for
  * it), its name longer than its 240px shape; and a picture where its thread runs that is not there yet (so its name, a
  * button, takes its place). `file`s, not legacy `picture`s: those say only "A picture" whatever went wrong.
  */
-const FRAME = { kind: "file", at: `sha256:${"0f".repeat(32)}`, title: "Frame 13, the opening shot of the first cut before the grade", note: "The frame from the first cut" };
+const FRAME = { kind: "file", at: `sha256:${createHash("sha256").update(FRAME_BYTES).digest("hex")}`, title: "Frame 13, the opening shot of the first cut before the grade", note: "The frame from the first cut" };
 const LATER = { kind: "file", at: "out/frame-14.png", title: "Frame 14", note: "The frame after the cut" };
 const faults = () => [FRAME, LATER];
 
@@ -386,6 +401,8 @@ function seed(demo) {
   const bareAsk = rows(demo.hub, "ask").find((a) => a.title === bareTitle && a.state === "open");
   if (!bareAsk) throw new Error("the captionless ask was not raised");
   const faultTitle = "Which frame opens the cut";
+  const frameAt = cmd(demo.hub, "picture.upload", { data: FRAME_BYTES.toString("base64") })?.result?.output?.at;
+  if (frameAt !== FRAME.at) throw new Error(`Frame 13 was not kept by its hash: ${J(frameAt)}`);
   cmd(demo.hub, "ask.raise", {
     thread: discussion.id,
     title: faultTitle,
@@ -396,6 +413,19 @@ function seed(demo) {
   });
   const faultAsk = rows(demo.hub, "ask").find((a) => a.title === faultTitle && a.state === "open");
   if (!faultAsk) throw new Error("the faults ask was not raised");
+  // Gone from the hub now, as its ask says. Not there to remove: this throws, never a picture that could be read.
+  rmSync(join(demo.hub, "pictures", FRAME.at.slice("sha256:".length)));
+  const rawTitle = "Whether the raw take is good enough";
+  cmd(demo.hub, "ask.raise", {
+    thread: discussion.id,
+    title: rawTitle,
+    context: "The raw take of the second scene, for the cut.",
+    blocking: false,
+    attachments: [RAW],
+    parts: [{ kind: "approve", action: "Use the raw take", does: "Puts the raw take in the cut.", where: "the launch film", undo: "Swap the take before the mix" }],
+  });
+  const rawAsk = rows(demo.hub, "ask").find((a) => a.title === rawTitle && a.state === "open");
+  if (!rawAsk) throw new Error("the raw take's ask was not raised");
   return {
     project,
     discussion: discussion.id,
@@ -404,6 +434,7 @@ function seed(demo) {
     count: attached(page).length,
     bare: { ask: bareAsk.id, title: bareTitle, count: bare().length },
     faults: { ask: faultAsk.id, title: faultTitle, count: faults().length },
+    raw: { ask: rawAsk.id, title: rawTitle, count: 1 },
   };
 }
 
@@ -592,16 +623,53 @@ async function runCell(engine, browser, demo, s, cell, report, emit) {
       await shoot("played");
     });
 
+    await phase("reread", async () => {
+      // A recording that cannot be played, then read again: its asker's type for it put right, the take sent again whole.
+      // No command changes what an open ask brings, so its row is stood in for as the copy tells it (`watchRow`).
+      await run(`(() => {
+        const c = __pill.the(), watch = c.watchRow.bind(c), id = ${J(s.raw.ask)};
+        const k = (window.__raw = { as: null, told: new Map() });
+        const typed = (row) => (k.as && row ? { ...row, attachments: (row.attachments ?? []).map((a) => ({ ...a, media_type: k.as })) } : row);
+        c.watchRow = (kind, key, fn) => {
+          if (kind !== "ask" || key !== id) return watch(kind, key, fn);
+          const stop = watch(kind, key, (row, ...more) => (k.told.set(fn, [row, ...more]), fn(typed(row), ...more)));
+          return () => (k.told.delete(fn), stop());
+        };
+        k.say = (type) => { k.as = type; for (const [fn, [row, ...more]] of [...k.told]) fn(typed(row), ...more); return k.told.size; };
+        return true;
+      })()`);
+      await readInFull(s.raw);
+      const LI = ROW(RAW.title);
+      const STATE = `(() => { const li = ${LI}, q = li?.querySelector(':scope > .q'), au = li?.querySelector('audio.lge-au');
+        return { same: !!li && li === window.__rawRow, says: q?.textContent.trim() ?? null, fault: !!q?.classList.contains('lge-f'), go: li?.querySelector('button.lge-go')?.textContent.trim() ?? null,
+          player: !!au && !au.hidden, ready: au?.readyState ?? null, error: au?.error?.code ?? null }; })()`;
+      await run(`(window.__rawRow = ${LI}, window.__rawRow.querySelector('button.lge-go').click(), true)`);
+      await until(`!!${LI}?.querySelector(':scope > .q.lge-f') && !!${LI}?.querySelector('audio.lge-au')?.hidden`, 15_000).catch(() => {});
+      const broke = await run(STATE);
+      check("reread (precondition): a recording read but not played says Playback unavailable, its player put away", broke.same && broke.fault && broke.says === "Playback unavailable" && !broke.player && broke.error !== null, J(broke));
+      // Read again, held: the words go as soon as what they were said of does, in the very row that said them.
+      const told = await run(`(() => { window.__ev.files[${J(RAW.at)}] = new Promise((go) => (window.__raw.give = () => go(window.__ev.take))); return window.__raw.say("audio/wav"); })()`);
+      check("reread (precondition): the row as it now is reaches the ask", told > 0, J(told));
+      await until(`!${LI}?.querySelector(':scope > .q.lge-f')`, 10_000).catch(() => {});
+      const held = await run(STATE);
+      check("reread: read again as another type, the same row lets Playback unavailable go", held.same && !held.fault && held.says === RAW.note, J(held));
+      await run(`(window.__raw.give(), true)`);
+      await until(`(() => { const au = ${LI}?.querySelector('audio.lge-au'); return !!au && (au.readyState > 0 || !!au.error); })()`, 15_000).catch(() => {});
+      await sleep(100);
+      const plays = await run(STATE);
+      check("reread: read, its player is back and nothing says it cannot be played", plays.same && plays.player && !plays.fault && plays.ready > 0 && plays.error === null, J(plays));
+    });
+
     await phase("captionless", async () => {
-      // The first row with no caption: the label beside it stands on its name, on the tile's centre line (18px in).
+      // The first row with no caption: its name on the tile's centre line (18px in), the label over the rows.
       await readInFull(s.bare);
       await until(`!document.querySelector('.isgc, .gate')`, 30_000);
       const g = await run(GEOMETRY(`document.querySelector('.main.akv .lge.akl-at')`));
       rec.geometry.captionless = g;
       check("captionless: the first row has no caption", g?.first === "bare", J(g?.first));
       check("captionless: its name on the tile's centre line (±2px)", (g?.centred ?? []).length > 0 && g.centred.every((x) => Math.abs(x) <= 2), J(g?.centred));
-      if (!device.finger) check("captionless: on a desktop, the label beside the rows", g?.labelAxis !== null && g?.labelAxis !== undefined, J(g?.labelAxis));
-      if (g?.labelAxis !== null && g?.labelAxis !== undefined) check("captionless: the label on the first name's line (±2px)", Math.abs(g.labelAxis) <= 2, J(g.labelAxis));
+      // `labelAxis` is read only of a label beside the rows, and a gap under 0 is a label not over them.
+      check("captionless: the label over the rows, never beside them", g?.label === true && g.labelAxis === null && g.attachedGap >= 0, J({ label: g?.label, labelAxis: g?.labelAxis, attachedGap: g?.attachedGap }));
       check("captionless: the Attached label at most 16px above the first row", g?.attachedGap !== null && g?.attachedGap <= 16, J(g?.attachedGap));
       // A short ask: its last row (notes.md) at least 16px above the bar under it.
       await foot("captionless");
@@ -653,6 +721,32 @@ async function runCell(engine, browser, demo, s, cell, report, emit) {
       // refused or given as each step asks; the line opening again is said as the engine says it (sync.ts onLineOpen,
       // `link()` up by one), so what could not be read is read again.
       const F13 = ROW(FRAME.title), F14 = ROW(LATER.title);
+      const PIC13 = `${F13}?.querySelector(':scope > button.lge-pic')`, PIC14 = `${F14}?.querySelector(':scope > button.lge-pic')`;
+      // Another control, once it is found below (`window.__other`).
+      const OTHER = `window.__other`;
+      // Away (an app switch): `document.hasFocus()` false, and no focus or blur said for a `.focus()` among the rows or on
+      // the other control, as a browser says none. `goAway` leaves from `pic`, focused; `BACK` puts both right again.
+      const HUSHED = `['focus', 'blur', 'focusin', 'focusout']`;
+      const goAway = (pic) => run(`(() => {
+        const b = ${pic};
+        if (!b) return null;
+        b.focus({ preventScroll: true });
+        b.dispatchEvent(new FocusEvent('blur'));
+        const list = b.closest('ul');
+        window.__hush = (e) => { if (e.target instanceof Node && (list.contains(e.target) || e.target === ${OTHER})) e.stopImmediatePropagation(); };
+        for (const t of ${HUSHED}) window.addEventListener(t, window.__hush, true);
+        document.hasFocus = () => false;
+        return { pic: document.activeElement === b, away: !document.hasFocus() };
+      })()`);
+      const BACK = `(() => { if (window.__hush) for (const t of ${HUSHED}) window.removeEventListener(t, window.__hush, true); delete window.__hush; delete document.hasFocus; return true; })()`;
+      // Whatever happens in `fn`, the page is not left away: what runs after it is told of the focus as ever.
+      const whileAway = async (fn) => {
+        try {
+          await fn();
+        } finally {
+          await run(BACK).catch(() => {});
+        }
+      };
       const ready = await run(`(() => {
         const c = __pill.the(), read = c.picture.bind(c), at = ${J(FRAME.at)};
         if (typeof __pill.line?.open !== "function") return false;
@@ -737,7 +831,6 @@ async function runCell(engine, browser, demo, s, cell, report, emit) {
       check("refocus: a window or app switch keeps the row's tabindex, the focus still its own", switched.row && switched.tabindex === "-1", J(switched));
       // Another control, drawn and outside the Attached rows (the answer bar's, or any other the ask shows).
       await run(`(window.__other = [...document.querySelectorAll('.main.akv .akb button:not([disabled]), .main.akv button:not([disabled])')].find((b) => !b.closest('.lge') && b.getClientRects().length && getComputedStyle(b).visibility !== 'hidden' && !b.closest('[inert]')) ?? null, true)`);
-      const OTHER = `window.__other`;
       const left = await run(`(() => { const o = ${OTHER}; if (!o) return null; o.focus({ preventScroll: true }); return { other: document.activeElement === o, tabindex: ${F13}.getAttribute('tabindex') }; })()`);
       check("refocus: left for another control, the row lets its tabindex go", !!left && left.other && left.tabindex === null, J(left));
 
@@ -780,10 +873,60 @@ async function runCell(engine, browser, demo, s, cell, report, emit) {
       const kept = await run(`({ other: document.activeElement === ${OTHER}, tabindex: ${F13}.getAttribute('tabindex'), why: !!${F13}.querySelector('.q.lge-f') })`);
       check("refocus: read again with the focus elsewhere, the focus is never taken", kept.other && kept.tabindex === null && kept.why, J(kept));
 
+      // Away, Frame 14 held, refused, read again and refused: its name (a button) stands in for its picture, each taking
+      // the focus from the other with no focus event said, so the name's own is known from the page alone. Before its file
+      // is there: a picture once drawn is not read again. (Frame 13 is refused at once throughout, its focus elsewhere.)
+      const NAME14 = `${F14}?.querySelector(':scope > button.lge-open')`;
+      const HELD14 = `!!${F14}?.querySelector(':scope > button.lge-pic > .lge-sk')`;
+      const hold14 = () => run(`(window.__ev.files[${J(LATER.at)}] = new Promise((go) => (window.__pk.refuse14 = () => go(undefined))), window.__pk.bump())`);
+      const refuse14 = async () => {
+        await run(`(window.__pk.refuse14(), true)`);
+        await until(`!!${F14}?.querySelector('.q.lge-f')`, 10_000).catch(() => {});
+        await sleep(50);
+      };
+      const AT14 = `(() => { const li = ${F14}, a = document.activeElement; return { name: !!a && a === ${NAME14}, pic: !!a && a === ${PIC14}, other: !!a && a === ${OTHER}, body: a === document.body, held: ${HELD14}, why: li?.querySelector('.q.lge-f')?.textContent.trim() ?? null, tabindex: li?.getAttribute('tabindex') ?? null }; })()`;
+      await hold14();
+      await until(HELD14, 10_000);
+      await whileAway(async () => {
+        const gone = await goAway(PIC14);
+        check("refocus away, its name (precondition): the picture still read holds the focus, the page away", !!gone?.pic && gone.away, J(gone));
+        await refuse14();
+        const name1 = await run(AT14);
+        check("refocus away, its name: refused, the name that stands in for the picture takes the focus, never its row or the page's body", name1.name && name1.why === "Preview unavailable" && name1.tabindex === null, J(name1));
+        await hold14();
+        await until(`${HELD14} && document.activeElement === ${PIC14}`, 10_000).catch(() => {});
+        const name2 = await run(AT14);
+        check("refocus away, its name: read again, the name's focus (taken with no focus event) still known: the picture takes it back", name2.pic && name2.held, J(name2));
+        await refuse14();
+        const name3 = await run(AT14);
+        check("refocus away, its name: refused again, the name takes the focus again", name3.name && name3.why === "Preview unavailable" && name3.tabindex === null, J(name3));
+        const name4 = await run(`(() => {
+          const o = ${OTHER};
+          if (!o) return null;
+          const from = document.activeElement === ${NAME14};
+          o.focus({ preventScroll: true });
+          const away = { from, other: document.activeElement === o, away: !document.hasFocus() };
+          ${BACK};
+          window.dispatchEvent(new FocusEvent('focus'));
+          return { away, back: document.activeElement === o };
+        })()`);
+        check("refocus away, its name (precondition): the focus moved from it to another control while away, then the page's return", !!name4 && name4.away.from && name4.away.other && name4.away.away && name4.back, J(name4));
+      });
+      // Its focus was let go on that return: nothing focused since, the picture read again takes none for itself.
+      await run(`(document.activeElement?.blur?.(), true)`);
+      await hold14();
+      await until(HELD14, 10_000).catch(() => {});
+      await sleep(100);
+      const name5 = await run(AT14);
+      check("refocus away, its name: back with the focus moved on, the name's is let go: read again, the picture takes no focus", name5.held && name5.body && !name5.pic, J(name5));
+      await refuse14();
+      await run(`(delete window.__ev.files[${J(LATER.at)}], true)`);
+      const name6 = await run(AT14);
+      check("refocus away, its name: refused with the focus elsewhere, it takes none", !name6.held && name6.body && name6.why === "Preview unavailable", J(name6));
+
       // Frame 14's name, focused, and the file there now: read again, its picture takes the focus from its name.
       await run(`(${F14}.querySelector(':scope > button.lge-open').focus(), window.__ev.files[${J(LATER.at)}] = { size: atob(${J(PNG)}).length, base64: ${J(PNG)} }, true)`);
       await run(`window.__pk.bump()`);
-      const PIC14 = `${F14}?.querySelector(':scope > button.lge-pic')`;
       await until(`!!${PIC14} && document.activeElement === ${PIC14}`, 10_000).catch(() => {});
       const named = await run(`(() => { const a = document.activeElement, b = ${PIC14}; return { pic: !!b && a === b, body: a === document.body, what: a?.className ?? a?.tagName ?? null, open: !!${F14}.querySelector(':scope > button.lge-open') }; })()`);
       check("refocus: read again, the picture takes the focus from the name that stood in for it, never the page's body", named.pic && !named.open, J(named));
@@ -815,45 +958,35 @@ async function runCell(engine, browser, demo, s, cell, report, emit) {
       n = await asked();
       await run(`window.__pk.bump()`);
       await until(`window.__pk.asked > ${n} && !!${F13}?.querySelector(':scope > button.lge-pic > .lge-sk')`, 10_000).catch(() => {});
-      const PIC13 = `${F13}?.querySelector(':scope > button.lge-pic')`;
-      const goneAway = await run(`(() => {
-        const b = ${PIC13};
-        if (!b) return null;
-        b.focus({ preventScroll: true });
-        b.dispatchEvent(new FocusEvent('blur'));
-        document.hasFocus = () => false;
-        const list = ${F13}.parentElement;
-        window.__hush = (e) => { if (e.target instanceof Node && (list.contains(e.target) || e.target === ${OTHER})) e.stopImmediatePropagation(); };
-        for (const t of ['focus', 'blur', 'focusin', 'focusout']) window.addEventListener(t, window.__hush, true);
-        return { pic: document.activeElement === b, away: !document.hasFocus() };
-      })()`);
-      check("refocus away (precondition): the picture holds the focus, the page away", !!goneAway?.pic && goneAway.away, J(goneAway));
-      const AWAY = `(() => { const li = ${F13}, a = document.activeElement; return { row: a === li, pic: !!li && a === li.querySelector(':scope > button.lge-pic'), body: a === document.body, tabindex: li?.getAttribute('tabindex') ?? null, why: !!li?.querySelector('.q.lge-f') }; })()`;
-      await run(`(window.__pk.gate.no(new Error("no picture is kept there")), true)`);
-      await until(`!!${F13}?.querySelector('.q.lge-f')`, 10_000).catch(() => {});
-      const away1 = await run(AWAY);
-      check("refocus away: refused, its bare row takes the focus (tabindex -1)", away1.row && away1.tabindex === "-1" && away1.why, J(away1));
-      n = await asked();
-      await run(`window.__pk.bump()`);
-      await until(`window.__pk.asked > ${n} && document.activeElement === ${PIC13}`, 10_000).catch(() => {});
-      const away2 = await run(AWAY);
-      check("refocus away: read again, the picture takes the focus back, the row's tabindex gone", away2.pic && away2.tabindex === null, J(away2));
-      await run(`(window.__pk.gate.no(new Error("no picture is kept there")), true)`);
-      await until(`!!${F13}?.querySelector('.q.lge-f')`, 10_000).catch(() => {});
-      await sleep(50);
-      const away3 = await run(AWAY);
-      check("refocus away: refused again, the picture's focus (taken with no focus event) still known: its row takes it, never the page's body", away3.row && away3.tabindex === "-1" && !away3.body, J(away3));
-      const away4 = await run(`(() => {
-        const li = ${F13}, o = ${OTHER};
-        if (!o) return null;
-        o.focus({ preventScroll: true });
-        const away = { other: document.activeElement === o, tabindex: li.getAttribute('tabindex') };
-        for (const t of ['focus', 'blur', 'focusin', 'focusout']) window.removeEventListener(t, window.__hush, true);
-        delete document.hasFocus;
-        window.dispatchEvent(new FocusEvent('focus'));
-        return { away, back: { other: document.activeElement === o, tabindex: li.getAttribute('tabindex') } };
-      })()`);
-      check("refocus away: the focus moved on while away (no blur said), the row lets its tabindex go on the page's return", !!away4 && away4.away.other && away4.back.other && away4.back.tabindex === null, J(away4));
+      await whileAway(async () => {
+        const goneAway = await goAway(PIC13);
+        check("refocus away (precondition): the picture holds the focus, the page away", !!goneAway?.pic && goneAway.away, J(goneAway));
+        const AWAY = `(() => { const li = ${F13}, a = document.activeElement; return { row: a === li, pic: !!li && a === li.querySelector(':scope > button.lge-pic'), body: a === document.body, tabindex: li?.getAttribute('tabindex') ?? null, why: !!li?.querySelector('.q.lge-f') }; })()`;
+        await run(`(window.__pk.gate.no(new Error("no picture is kept there")), true)`);
+        await until(`!!${F13}?.querySelector('.q.lge-f')`, 10_000).catch(() => {});
+        const away1 = await run(AWAY);
+        check("refocus away: refused, its bare row takes the focus (tabindex -1)", away1.row && away1.tabindex === "-1" && away1.why, J(away1));
+        n = await asked();
+        await run(`window.__pk.bump()`);
+        await until(`window.__pk.asked > ${n} && document.activeElement === ${PIC13}`, 10_000).catch(() => {});
+        const away2 = await run(AWAY);
+        check("refocus away: read again, the picture takes the focus back, the row's tabindex gone", away2.pic && away2.tabindex === null, J(away2));
+        await run(`(window.__pk.gate.no(new Error("no picture is kept there")), true)`);
+        await until(`!!${F13}?.querySelector('.q.lge-f')`, 10_000).catch(() => {});
+        await sleep(50);
+        const away3 = await run(AWAY);
+        check("refocus away: refused again, the picture's focus (taken with no focus event) still known: its row takes it, never the page's body", away3.row && away3.tabindex === "-1" && !away3.body, J(away3));
+        const away4 = await run(`(() => {
+          const li = ${F13}, o = ${OTHER};
+          if (!o) return null;
+          o.focus({ preventScroll: true });
+          const away = { other: document.activeElement === o, tabindex: li.getAttribute('tabindex') };
+          ${BACK};
+          window.dispatchEvent(new FocusEvent('focus'));
+          return { away, back: { other: document.activeElement === o, tabindex: li.getAttribute('tabindex') } };
+        })()`);
+        check("refocus away: the focus moved on while away (no blur said), the row lets its tabindex go on the page's return", !!away4 && away4.away.other && away4.away.tabindex === "-1" && away4.back.other && away4.back.tabindex === null, J(away4));
+      });
     });
   } finally {
     await ctx.close().catch(() => {});

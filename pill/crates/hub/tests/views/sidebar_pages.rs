@@ -1802,6 +1802,53 @@ async fn a_views_items_roles_projects_routines_asks_and_rules_name_no_machine_f0
     assert_eq!(found(&rows, &remote)["gate"], json!(key_told), "{rows:?}");
 }
 
+/// A routine set off by an event that names a machine is given it with no
+/// machine's id, so none is in what its run writes where a View reads
+/// words as they were written (a thread's queued messages, a task's body).
+/// Whose word placed an item is told to no View either: the read takes it
+/// off, though its type's schema never says the row has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routine_set_off_by_a_machines_event_writes_no_machine_where_a_view_reads() {
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, owner } = start("sidebar-pages-event-machines", t0).await;
+    let launch = ProjectId::parse(&member.created("project.create", json!({ "name": "Spring launch" }))).unwrap();
+    let node = member.created("node.pair", json!({ "name": "Studio", "public_key": format!("sha256:{}", "c".repeat(64)) }));
+    let worker: ThreadId = made(&apply(&hub, "worker", Actor::Member { member: owner }, Command::ThreadCreate(thread_in(&launch, "Builds the board"))).await);
+    let mut client = as_thread(&hub, &worker, t0);
+    let published = command(&mut client, "sidebar_page.upsert", json!({ "slug": "moves", "title": "Moves", "icon": "kanban", "html": PAGE }));
+    let page = SidebarPageId::parse(&id_in(&published, "spg_")).unwrap();
+    let on = |name: &str, to: Value| {
+        json!({
+            "scope": { "kind": "project", "project": launch },
+            "name": name,
+            "when": { "kind": "on", "event": "project.target_set", "debounce_ms": 1000 },
+            "does": { "kind": "turn", "text": "Note the move.", "to": to },
+        })
+    };
+    let routines = [member.created("routine.create", on("Notes moves", json!({ "kind": "new_thread" }))), member.created("routine.create", on("Files moves", json!({ "kind": "new_task" })))];
+    command(&mut member, "project.set_target", json!({ "project": launch, "target": format!("node:{node}") }));
+    for routine in &routines {
+        let payload = wait("the routine to be set off", Duration::from_secs(10), || {
+            let answer = read(&mut member, "record.rows", json!({ "collection": "runs", "view": "full" }));
+            let rows = answer["rows"].as_array().cloned().unwrap_or_default();
+            rows.iter().find(|run| run["routine"] == json!(routine)).and_then(|run| run["trigger"]["payloads"][0].as_str().map(str::to_owned))
+        });
+        assert!(payload.contains("project.target_set") && !payload.contains("nod_"), "{payload}");
+    }
+    // A task the member files keeps his word for where it runs; the one the
+    // routine files is the hub's act, so it keeps no one's.
+    let own = id_in(&command(&mut member, "item.file", json!({ "project": launch, "title": "Print the proofs", "auto_dispatch": false })), "itm_");
+    let (items, said) = every_row(&mut member, Some(&page), &json!({ "collection": "items", "view": "full" }));
+    assert!(items.iter().any(|item| item["body"].as_str().is_some_and(|body| body.contains("project.target_set"))), "the task it filed: {said}");
+    assert!(!said.contains(&node), "{said}");
+    let told = found(&items, &own);
+    assert!(told.get("placed_by").is_none(), "{told}");
+    let placed = hub.record.read(move |store| Ok(store.find::<Item>(&own)?.unwrap().placed_by.is_some())).await.unwrap();
+    assert!(placed, "the premise: the record keeps whose word placed it");
+    let (threads, said) = every_row(&mut member, Some(&page), &json!({ "collection": "threads", "view": "full" }));
+    assert!(threads.len() > 1 && !said.contains(&node), "{said}");
+}
+
 /// Review 1 P2-2, through the way in: a View's publish that sends one half
 /// of it, its bundle or its slots, is held to the other half the record
 /// keeps; the whole View sent again passes as ever.

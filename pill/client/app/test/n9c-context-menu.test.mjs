@@ -6,7 +6,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hubEvents } from "./hub-events.mjs";
@@ -459,6 +460,7 @@ test("the craft rules: [dir=\"rtl\"] only, string booleans, no dots, no orange, 
   const float = src("design/unified.css").match(/--u-shadow-float:\s*([^;]+);/)[1];
   assert.ok(css.includes(`.cxm-touch[data-side="below"][data-overlap] .cxm{\n  box-shadow:${float.replace(/0 (\d+px)/g, "0 -$1").replace(/,\s+/g, ",")}}`), float);
   assert.match(css, /@media \(max-height:300px\)\{\.cxm-touch \.cxm-pv-n\{display:none\}\}/, "a window this short: the card's counts give way to the menu");
+  assert.match(css, /@media \(max-height:200px\)\{\.cxm-touch \.cxm-pv-h\{display:none\}\}/, "shorter still: its chips too, never its name");
   assert.match(css, /\.cxm-pv\{[^}]*transform-origin:var\(--cxm-ox,50%\) 50%/);
   assert.match(css, /@keyframes cxm-lift\{from\{transform:translate3d\(0,var\(--cxm-dy,0px\),0\) scale\(\.96\)\}to\{transform:translate3d\(0,0,0\) scale\(1\)\}\}/);
   for (const [, y1, y2] of css.matchAll(/cubic-bezier\([^,]+,([^,]+),[^,]+,([^)]+)\)/g)) assert.ok(+y1 <= 1 && +y2 <= 1, `no overshoot: ${y1} ${y2}`);
@@ -2158,7 +2160,7 @@ test("a tablet on its side: a sidebar row's card and menu from the row's own lea
   }
 });
 
-test("a phone on its side with its keyboard up: a project's card gives its counts up for the menu's room (667x220); shorter still (160), the menu over the card, every row of it seen and pressed; the counts back once there is room", { skip }, async (t) => {
+test("a phone on its side with its keyboard up: a project's card gives its counts up for the menu's room (667x220), then its chips (160), its name whole; shorter than both need (140), the menu over the card, every row of it seen and pressed; all of it back once there is room", { skip }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const app = await openApp({ width: 667, height: 375, signal: t.signal });
   const metrics = async (height) => {
@@ -2181,6 +2183,7 @@ test("a phone on its side with its keyboard up: a project's card gives its count
     pv.style.pointerEvents = '';
     const side = layer.dataset.side;
     return { side, overlap: layer.dataset.overlap ?? null, z: getComputedStyle(pv).zIndex, shadow: getComputedStyle(menu).boxShadow, gap: side === 'below' ? m.top - p.bottom : p.top - m.bottom,
+      chips: pv.querySelector('.cxm-pv-h').offsetHeight, name: (() => { const t = pv.querySelector('.cxm-pv-t'), r = t.getBoundingClientRect(); return { h: r.height, whole: t.scrollHeight <= t.clientHeight && r.top >= p.top && r.bottom <= p.bottom && (side === 'below' ? r.bottom <= m.top : r.top >= m.bottom) }; })(),
       counts: n ? { cells: n.children.length, h: n.offsetHeight } : null, menu: { top: m.top, bottom: m.bottom }, pv: { top: p.top, bottom: p.bottom }, vh: innerHeight, rows };
   })()`);
   const pressed = (l, at) => {
@@ -2204,10 +2207,17 @@ test("a phone on its side with its keyboard up: a project's card gives its count
       let at = J({ side, up });
       assert.deepEqual([up.side, up.overlap, up.z], [side, null, side === "above" ? "1" : "auto"], `220 high, room for both: ${at}`);
       assert.ok(Math.abs(up.gap - 10) <= 1, `10px clear: ${at}`);
-      assert.ok(up.counts.cells > 0 && up.counts.h === 0, `its counts given up: ${at}`);
+      assert.ok(up.counts.cells > 0 && up.counts.h === 0 && up.chips > 0, `its counts given up, not its chips: ${at}`);
       pressed(up, at);
-      // Shorter with the menu open: too little for 88px of menu beside even that card.
+      // Shorter with the menu open: its chips given up as well, so its name stands whole, clear of the menu's 88px.
       await metrics(160);
+      const named = await look();
+      at = J({ side, named });
+      assert.deepEqual([named.side, named.overlap, named.chips, named.counts.h], [side, null, 0, 0], at);
+      assert.ok(named.gap >= 5 && named.gap <= 11 && named.name.h >= 22 && named.name.whole, `its name whole, clear of the menu: ${at}`);
+      pressed(named, at);
+      // Shorter still: too little for 88px of menu beside even that card.
+      await metrics(140);
       const least = await look();
       at = J({ side, least });
       assert.ok(least.side === side && least.gap < -1, `the two overlap (else this is not the case under test): ${at}`);
@@ -2221,10 +2231,10 @@ test("a phone on its side with its keyboard up: a project's card gives its count
       const tall = await look();
       at = J({ side, tall });
       assert.deepEqual([tall.side, tall.overlap, tall.z], [side, null, side === "above" ? "1" : "auto"], at);
-      assert.ok(Math.abs(tall.gap - 10) <= 1 && tall.counts.h > 0, `10px clear, its counts back: ${at}`);
+      assert.ok(Math.abs(tall.gap - 10) <= 1 && tall.counts.h > 0 && tall.chips > 0, `10px clear, its counts and chips back: ${at}`);
       assert.match(tall.shadow, /0px 12px 28px -8px/, at);
       // And back up: marked again.
-      await metrics(160);
+      await metrics(140);
       assert.deepEqual([(await look()).overlap, (await look()).z], ["", "auto"]);
       await app.run(`__pillContextMenu.close()`);
       await app.until(`!document.querySelector('.cxm-layer')`, 3000);
@@ -2311,62 +2321,135 @@ test("a toast where the column comes to rest, clear of where it starts: measured
 
 // ── The demo's Home server ────────────────────────────────────────────────────────────────────────────────────────
 
-test("the demo on a folder it keeps: a Home server left paused or off is never touched; one running is paused while it comes and goes, resumed once the hub says it is gone", { skip }, async (t) => {
-  const run = readFileSync(resolve(here, "../demo/run.mjs"), "utf8");
-  assert.match(run, /let gone = offline\(\);\n\s*while \(!gone && Date\.now\(\) < end\) \{[\s\S]*?\n\s*cmd\("node\.resume", \{ node: home\.node \}\);/, "asked of the hub, then resumed");
+/**
+ * The demo on a folder of its own that it keeps from one start to the next. `script` and `node`: what is run, and
+ * Node's own options for it. It runs in a group of its own, with all it starts, so `kill` ends them all at once.
+ */
+async function keptDemo(t, { script = resolve(here, "../demo/run.mjs"), node = [] } = {}) {
   const { demoEnv, ephemeralTmpdir } = await import("./browser.mjs");
   const tmp = ephemeralTmpdir();
   const dir = mkdtempSync(join(tmp, "pill-demo-kept-"));
   const hub = join(dir, "hub");
   const get = (what, args = {}) => JSON.parse(execFileSync(HUB, ["get", what, J(args), "--data", hub], { maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "pipe"] }).toString()).result;
   let demo = null;
-  const stop = async () => {
+  let log = "";
+  /** Ended by `end`, and its hub with it: the folder is free once nothing answers there. */
+  const ended = async (end) => {
     const was = demo;
     demo = null;
     if (!was) return;
     if (was.exitCode === null && was.signalCode === null) {
       const gone = new Promise((r) => was.once("exit", r));
-      was.kill("SIGTERM");
+      end(was);
       await gone;
     }
-    // Its hub stops after it: the folder is free once nothing answers there.
-    for (const end = Date.now() + 15_000; ; await sleep(100)) {
+    for (const by = Date.now() + 15_000; ; await sleep(100)) {
       try {
         get("status");
       } catch {
         return;
       }
-      if (Date.now() > end) assert.fail("the demo's hub never stopped");
+      if (Date.now() > by) assert.fail("the demo's hub never stopped");
     }
   };
-  /** The demo started on the folder, up; what it said. */
-  const start = async () => {
-    let log = "";
-    const child = (demo = spawn(process.execPath, [resolve(here, "../demo/run.mjs"), "--port", "0", "--dir", dir, "--bare"], { env: demoEnv(tmp), stdio: ["ignore", "pipe", "pipe"] }));
-    for (const s of [child.stdout, child.stderr]) s.on("data", (d) => (log += d));
-    for (const end = Date.now() + 60_000; !/\bapp: http/.test(log); await sleep(50)) if (child.exitCode !== null || Date.now() > end) assert.fail(`the demo did not start (${child.exitCode}): ${log.slice(-2000)}`);
+  const stop = () => ended((d) => d.kill("SIGTERM"));
+  const kill = () => ended((d) => process.kill(-d.pid, "SIGKILL"));
+  /** Waits for `ok`, the demo running; fails with what it said. */
+  const until = async (ok, what, ms = 60_000) => {
+    for (const by = Date.now() + ms; !ok(); await sleep(50)) if (!demo || demo.exitCode !== null || Date.now() > by) assert.fail(`${what} (${demo?.exitCode}): ${log.slice(-2000)}`);
+  };
+  /** The demo started on the folder. */
+  const launch = () => {
+    log = "";
+    demo = spawn(process.execPath, [...node, script, "--port", "0", "--dir", dir, "--bare"], { env: demoEnv(tmp), stdio: ["ignore", "pipe", "pipe"], detached: true });
+    for (const out of [demo.stdout, demo.stderr]) out.on("data", (d) => (log += d));
+  };
+  /** That demo, up. */
+  const up = async () => {
+    await until(() => /\bapp: http/.test(log), "the demo did not start");
     assert.match(log, /node: Home server came and went/);
     assert.doesNotMatch(log, /Home server still connected/, "the hub said it was gone before anything else");
-    return log;
   };
   t.after(async () => {
-    demo?.kill("SIGTERM");
-    await stop().catch(() => {});
+    await kill().catch(() => {});
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
-  await start();
-  const home = JSON.parse(readFileSync(join(dir, "home-node.json"), "utf8")).node;
-  const homeRow = () => rows(hub, "node").find((r) => r.id === home);
-  /** Each state the hub set the Home server to since `rev`, in order. */
-  const setSince = (rev) => hubEvents(hub, rev).filter((e) => e.kind === "node.state_set" && e.row.id === home).map((e) => e.detail.state);
-  assert.deepEqual([homeRow().state ?? "running", setSince(0)], ["running", ["paused", "running"]], "a new folder's");
+  const home = () => JSON.parse(readFileSync(join(dir, "home-node.json"), "utf8")).node;
+  return {
+    hub, get, stop, kill, until, launch, up, home,
+    state: () => rows(hub, "node").find((r) => r.id === home()).state ?? "running",
+    connected: () => get("status").connected.includes(home()),
+    /** Each state the hub set the Home server to since `rev`, in order. */
+    setSince: (rev) => hubEvents(hub, rev).filter((e) => e.kind === "node.state_set" && e.row.id === home()).map((e) => e.detail.state),
+    /** The demo's own mark that the pause is its own. */
+    marked: () => existsSync(join(dir, "home-paused")),
+  };
+}
+
+test("the demo on a folder it keeps: a Home server left paused or off is never touched; one running is paused while it comes and goes, then resumed", { skip }, async (t) => {
+  const d = await keptDemo(t);
+  d.launch();
+  await d.up();
+  assert.deepEqual([d.state(), d.setSince(0), d.marked()], ["running", ["paused", "running"], false], "a new folder's");
   for (const [name, state, want] of [["node.pause", "paused", []], ["node.turn_off", "off", []], ["node.resume", "running", ["paused", "running"]]]) {
-    cmd(hub, name, { node: home });
-    assert.equal(homeRow().state ?? "running", state);
-    const { revision } = get("status");
-    await stop();
-    await start();
-    assert.deepEqual([homeRow().state ?? "running", setSince(revision)], [state, want], `kept ${state}`);
-    assert.ok(!get("status").connected.includes(home), `kept ${state}: offline`);
+    cmd(d.hub, name, { node: d.home() });
+    assert.equal(d.state(), state);
+    const { revision } = d.get("status");
+    await d.stop();
+    d.launch();
+    await d.up();
+    assert.deepEqual([d.state(), d.setSince(revision), d.marked()], [state, want, false], `kept ${state}`);
+    assert.ok(!d.connected(), `kept ${state}: offline`);
   }
+});
+
+test("the demo's Home server slow to go: resumed only after its line to the hub closes; the demo killed before that, resumed by the next start", { skip }, async (t) => {
+  // The demo run from a tree of links to this one, for a Home server of the test's own: told to stop, it says so
+  // (`asked`) and keeps its line to the hub until the test lets it go (`let-go`). Every other node is the real one.
+  // Its input stays open (`in`): the stand-in node goes by itself once that ends.
+  // Never in /dev/shm, often mounted noexec (browser.mjs, `demoEnv`): a program is run from it.
+  const tree = mkdtempSync(join(tmpdir(), "pill-demo-tree-"));
+  t.after(() => rmSync(tree, { recursive: true, force: true }));
+  const pill = resolve(here, "../../..");
+  mkdirSync(join(tree, "client"));
+  mkdirSync(join(tree, "target/release/examples"), { recursive: true });
+  for (const p of ["client/app", "client/sync", "crates", "plugins", "target/release/pill-hub"]) symlinkSync(join(pill, p), join(tree, p));
+  writeFileSync(
+    join(tree, "target/release/examples/stand_in_node"),
+    `#!/bin/sh
+real='${join(pill, "target/release/examples/stand_in_node")}'
+case "$*" in *"--os Ubuntu 24.04"*) ;; *) exec "$real" "$@" ;; esac
+rm -f "${tree}/in"; mkfifo "${tree}/in"; exec 3<>"${tree}/in"
+"$real" "$@" <&3 &
+line=$!
+trap ': > "${tree}/asked"; while [ ! -e "${tree}/let-go" ]; do sleep 0.05; done; kill $line; exit 0' TERM
+wait $line
+`,
+    { mode: 0o755 },
+  );
+  const asked = () => existsSync(join(tree, "asked"));
+  const d = await keptDemo(t, { script: join(tree, "client/app/demo/run.mjs"), node: ["--preserve-symlinks", "--preserve-symlinks-main"] });
+
+  d.launch();
+  await d.until(asked, "the Home server was never told to stop");
+  // Past the 2 s the demo gives it to exit, within the 5 s more it gives the hub to say it is gone.
+  await sleep(3000);
+  assert.deepEqual([d.connected(), d.state(), d.setSince(0), d.marked()], [true, "paused", ["paused"], true], "still connected, so not resumed");
+  writeFileSync(join(tree, "let-go"), "");
+  await d.up();
+  assert.deepEqual([d.connected(), d.state(), d.setSince(0), d.marked()], [false, "running", ["paused", "running"], false], "gone, then resumed");
+  await d.stop();
+
+  rmSync(join(tree, "asked"));
+  rmSync(join(tree, "let-go"));
+  d.launch();
+  await d.until(asked, "the Home server was never told to stop");
+  assert.equal(d.state(), "paused");
+  const { revision } = d.get("status");
+  await d.kill();
+  assert.equal(d.marked(), true, "killed while it held Home paused");
+  writeFileSync(join(tree, "let-go"), "");
+  d.launch();
+  await d.up();
+  assert.deepEqual([d.state(), d.setSince(revision), d.marked()], ["running", ["running"], false], "the next start resumes it");
 });

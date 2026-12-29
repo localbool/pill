@@ -247,6 +247,13 @@ pub struct Tokens {
     keys: Arc<Keys>,
     by_token: RwLock<HashMap<String, ThreadId>>,
     by_thread: RwLock<HashMap<ThreadId, String>>,
+    /// The threads whose token was taken away ([`Tokens::forget`]) and is in
+    /// `keys.db` still, which refused to drop it (a move copies the file):
+    /// left there, it would be the thread's again at the hub's next start.
+    /// Dropped as the record thaws ([`Tokens::drop_as_it_thaws`]), or
+    /// written over by a new one. Changed only with `by_thread` held to
+    /// write, so no drop takes a token made since.
+    undropped: Mutex<HashSet<ThreadId>>,
     seats: RwLock<Seats>,
     /// Told, once the lock is let go, when a change ends a wait some request
     /// may be in ([`Tokens::whose_asks_wait`]), and at no other: a thread
@@ -404,6 +411,7 @@ impl Tokens {
             keys,
             by_token: RwLock::new(by_token),
             by_thread: RwLock::new(by_thread),
+            undropped: Mutex::default(),
             seats: RwLock::new(Seats::default()),
             seats_changed: tokio::sync::Notify::new(),
             ephemeral: RwLock::new(HashMap::new()),
@@ -851,6 +859,8 @@ impl Tokens {
         }
         let token = random_hex(32)?;
         self.keys.put_token(thread, &token, now)?;
+        // Written over whatever row a refused drop left.
+        self.undropped().remove(thread);
         self.by_token.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(token.clone(), thread.clone());
         by_thread.insert(thread.clone(), token.clone());
         Ok(token)
@@ -868,15 +878,62 @@ impl Tokens {
 
     /// Takes a thread's token away, so that nobody has it: the node that
     /// held it was unpaired. The thread gets a new one when it next runs.
+    /// Refused by `keys.db`, it is taken no longer all the same, and dropped
+    /// from there later ([`Tokens::drop_as_it_thaws`]).
     pub fn forget(&self, thread: &ThreadId) -> Result<(), String> {
         self.revoke_thread_leases(thread);
-        let token = self.by_thread.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(thread);
-        if let Some(token) = token {
-            self.by_token.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&token);
-            self.stir(true);
-            self.keys.drop_token(thread)?;
+        let mut by_thread = self.by_thread.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(token) = by_thread.remove(thread) else { return Ok(()) };
+        self.by_token.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&token);
+        // Held until the row is dropped: a token made meanwhile would lose
+        // its own.
+        let dropped = self.keys.drop_token(thread);
+        if let Err(why) = &dropped {
+            eprintln!("pill-hub: the token taken from thread {thread} is not dropped from disk yet: {why}");
+            self.undropped().insert(thread.clone());
         }
-        Ok(())
+        drop(by_thread);
+        self.stir(true);
+        dropped
+    }
+
+    fn undropped(&self) -> std::sync::MutexGuard<'_, HashSet<ThreadId>> {
+        self.undropped.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Drops from `keys.db` each token [`Tokens::forget`] could not, every
+    /// time a move's copy is called off; it ends once this copy is demoted
+    /// or its record gone. `thaws` is taken as this is called, so none after
+    /// is missed.
+    pub(crate) async fn drop_as_it_thaws(self: Arc<Self>, mut thaws: crate::record::Thaws) {
+        while thaws.next().await {
+            self.drop_undropped();
+        }
+    }
+
+    /// One `keys.db` refuses again waits for the next thaw. The threads are
+    /// read with `by_thread` held, so one [`Tokens::forget`] was refused just
+    /// before the thaw is among them; then each is dropped in a turn of its
+    /// own, so whoever asks for a token waits for one write at most.
+    fn drop_undropped(&self) {
+        let by_thread = || self.by_thread.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let threads = {
+            let _by_thread = by_thread();
+            self.undropped().clone()
+        };
+        for thread in threads {
+            let _by_thread = by_thread();
+            // A token made for it since stands.
+            if !self.undropped().contains(&thread) {
+                continue;
+            }
+            match self.keys.drop_token(&thread) {
+                Ok(()) => {
+                    self.undropped().remove(&thread);
+                }
+                Err(why) => eprintln!("pill-hub: the token taken from thread {thread} is still not dropped from disk: {why}"),
+            }
+        }
     }
 
     /// The thread's row changed, or what reaches it: keep what the gateway
@@ -2308,6 +2365,135 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
         (Arc::new(Tokens::load(keys).unwrap()), dir)
+    }
+
+    /// The tokens as a hub started again on `dir` would have them.
+    fn reloaded(dir: &std::path::Path) -> Tokens {
+        Tokens::load(Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap())).unwrap()
+    }
+
+    /// `keys.db` closed for a move's copy, as `mobility::export` closes it.
+    async fn copying(record: &crate::record::Record, keys: &Keys) {
+        record.freeze(true).await;
+        keys.closed_for_copy().await;
+    }
+
+    async fn called_off(record: &crate::record::Record, keys: &Keys) {
+        keys.opened_after_copy();
+        record.freeze(false).await;
+    }
+
+    /// A token taken away while a move copies `keys.db` is nobody's at once,
+    /// and gone from disk once the copy is called off: a hub started again
+    /// does not have it back.
+    #[tokio::test]
+    async fn a_token_taken_away_as_a_move_copies_the_hub_stays_gone_after_it_is_called_off() {
+        let (tokens, dir) = tokens("undropped");
+        let record = crate::record::Record::stopped();
+        tokens.keys.moves_with(&record);
+        let (thread, token) = seated(&tokens, ThreadState::Warm);
+        let dropping = tokio::spawn(tokens.clone().drop_as_it_thaws(record.each_thaw()));
+
+        copying(&record, &tokens.keys).await;
+        tokens.forget(&thread).expect_err("the premise: refused as it is copied");
+        assert!(!tokens.has(&thread) && tokens.thread_of(&token).is_none(), "nobody's at once");
+        assert!(tokens.for_thread(&thread, 2).is_err(), "nor is one made meanwhile");
+        assert_eq!(reloaded(&dir).thread_of(&token), Some(thread.clone()), "the premise: on disk still");
+
+        called_off(&record, &tokens.keys).await;
+        for _ in 0..500 {
+            if tokens.undropped().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(tokens.keys.tokens().unwrap().is_empty(), "dropped from disk");
+        let again = reloaded(&dir);
+        assert!(!again.has(&thread) && again.thread_of(&token).is_none(), "and not back after a restart");
+
+        // The hub gone with a later copy: nothing here waits for a thaw.
+        record.found_demoted();
+        tokio::time::timeout(Duration::from_secs(5), dropping).await.expect("it ends").unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The drop still owed takes no token made for the thread since, and one
+    /// a second copy refuses waits for the next thaw.
+    #[tokio::test]
+    async fn a_drop_owed_never_takes_a_token_made_since() {
+        let (tokens, dir) = tokens("undropped-remade");
+        let record = crate::record::Record::stopped();
+        tokens.keys.moves_with(&record);
+        let (remade, old) = seated(&tokens, ThreadState::Warm);
+        let gone = ThreadId::parse("thr_01JD0000000000000000000077").unwrap();
+        tokens.for_thread(&gone, 1).unwrap();
+        copying(&record, &tokens.keys).await;
+        for thread in [&remade, &gone] {
+            tokens.forget(thread).expect_err("the premise: refused as it is copied");
+        }
+        // Tried while a copy still refuses it.
+        tokens.drop_undropped();
+        assert_eq!(tokens.undropped().len(), 2, "refused again, owed still");
+        called_off(&record, &tokens.keys).await;
+
+        let new = tokens.for_thread(&remade, 2).unwrap();
+        assert_ne!(new, old);
+        tokens.drop_undropped();
+        assert!(tokens.undropped().is_empty());
+        assert_eq!(tokens.for_thread(&remade, 3).unwrap(), new);
+        let again = reloaded(&dir);
+        assert_eq!((again.thread_of(&new), again.thread_of(&old)), (Some(remade), None), "the new one is kept");
+        assert!(!again.has(&gone));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A token taken away as the copy is called off is owed only once
+    /// [`Tokens::forget`] lets the tokens go: the retry waits for it.
+    #[test]
+    fn a_drop_refused_just_before_the_thaw_is_not_missed() {
+        let (tokens, dir) = tokens("undropped-late");
+        let (thread, token) = seated(&tokens, ThreadState::Warm);
+        // As `forget` stands, refused and yet to say so.
+        let mut by_thread = tokens.by_thread.write().unwrap();
+        by_thread.remove(&thread);
+        tokens.by_token.write().unwrap().remove(&token);
+        std::thread::scope(|scope| {
+            let retry = scope.spawn(|| tokens.drop_undropped());
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!retry.is_finished(), "it waits its turn");
+            tokens.undropped().insert(thread.clone());
+            drop(by_thread);
+        });
+        assert!(tokens.undropped().is_empty());
+        assert!(tokens.keys.tokens().unwrap().is_empty(), "dropped from disk");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The hub itself drops it: the task that waits for the thaw is run from
+    /// its start.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_running_hub_drops_what_a_called_off_copy_refused() {
+        let dir = std::env::temp_dir().join(format!("pill-tokens-hub-undropped-{}-{}", std::process::id(), random_hex(4).unwrap()));
+        let config = crate::Config::at(dir.join("hub"));
+        std::fs::create_dir_all(dir.join("hub")).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let thread = ThreadId::parse("thr_01JD0000000000000000000077").unwrap();
+        hub.way.tokens.for_thread(&thread, 1).unwrap();
+        let on_disk = || hub.keys.tokens().unwrap().iter().any(|(kept, _)| *kept == thread);
+        copying(&hub.record, &hub.keys).await;
+        hub.way.tokens.forget(&thread).expect_err("the premise: refused as it is copied");
+        called_off(&hub.record, &hub.keys).await;
+        for _ in 0..500 {
+            if !on_disk() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!on_disk(), "dropped once the copy was called off");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Asks as a model request about to be refused does, waiting up to

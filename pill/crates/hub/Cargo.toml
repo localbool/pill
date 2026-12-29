@@ -150,6 +150,10 @@ mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
 # and stops, and a file's identity (src/win_os.rs).
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    # The interface an address of this machine's is on (src/tailnet.rs).
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Credentials",

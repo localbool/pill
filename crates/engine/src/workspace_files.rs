@@ -3948,6 +3948,47 @@ mod tests {
         }
     }
 
+    /// Explorer's Delete on a watched root: the watch the service starts finds it
+    /// gone, reports nothing of it in the bin, and hears the one made in its
+    /// place.
+    #[cfg(windows)]
+    #[ignore = "sends a folder to the Recycle Bin: needs a signed-in desktop session"]
+    #[tokio::test]
+    async fn win_recycle_bin_workspace_files() {
+        // Before the watch, so that is let go before the bin is cleared.
+        let mut bin = crate::fs_watch::recycle_bin::RecycleBin::new("workspace-files");
+        let root = std::fs::canonicalize(bin.base()).unwrap().join("app");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("seed.txt"), b"x").unwrap();
+        let cancel = CancellationToken::new();
+        let watch = CheckoutWatch::start("checkout".into(), root.clone(), false, cancel);
+        let mut subscription = watch.subscribe(Weak::<WorkspaceFilesInner>::new());
+        subscription.recv().await.unwrap();
+        assert_eq!(watched_paths(&watch).await, 1);
+        hears(&mut subscription, &root, "before.txt").await;
+        quiet(&mut subscription).await;
+
+        let recycled = bin.recycle(&root);
+        resync(&mut subscription).await;
+        let_go(&watch).await;
+        quiet(&mut subscription).await;
+        std::fs::write(recycled.join("stale.txt"), b"x").unwrap();
+        hears_no_file(&mut subscription).await;
+
+        std::fs::create_dir(&root).unwrap();
+        resync(&mut subscription).await;
+        hears(&mut subscription, &root, "after.txt").await;
+        quiet(&mut subscription).await;
+        std::fs::write(recycled.join("stale.txt"), b"xx").unwrap();
+        hears_no_file(&mut subscription).await;
+        assert_eq!(watched_paths(&watch).await, 1);
+
+        // The last subscription ends the watch.
+        drop(subscription);
+        drop(watch);
+        bin.clear();
+    }
+
     /// Restored from where it was moved to, it is watched again.
     #[tokio::test]
     async fn watch_comes_back_with_a_root_moved_away_and_back() {

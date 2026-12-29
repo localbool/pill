@@ -437,6 +437,28 @@ fn small_or_kind(value: &Value, most: usize) -> Value {
     }
 }
 
+/// Whether an ask's row is the member's to answer, never Hive's: the gate of
+/// `ask.answer` in the record (`reduce::ask::answer_part`), which refuses a
+/// Hive thread any ask not raised to Hive (`for_hive`). The owner's own
+/// assistant thread still answers it for the owner
+/// (`owners_assistant_member`). Held to that gate by
+/// `hub/tests/hive/ask_audience.rs`.
+fn members_ask(row: &Map<String, Value>) -> bool {
+    row.get("for_hive").is_none_or(Value::is_null)
+}
+
+/// Says on an ask's whole row, as a thread is told it, that it is the
+/// member's to answer (or the owner's assistant's for the owner), not
+/// Hive's: `audience: member`, never kept in the record. One raised to Hive
+/// is left as it is.
+pub fn tell_ask_audience(row: &mut Value) {
+    if let Value::Object(row) = row {
+        if members_ask(row) {
+            row.insert("audience".into(), json!("member"));
+        }
+    }
+}
+
 /// One row of the record as an agent's brief list gives it: the keys that
 /// tell rows apart, long text cut short. Collections without their own
 /// shape lose their empty values and strings over 200 characters.
@@ -501,6 +523,11 @@ pub fn brief_row(collection: RowCollection, row: Value) -> Value {
             // Without them an agent reads every open ask as the member's.
             for key in ["project", "thread", "item", "for_hive", "held", "to", "via"] {
                 take(&row, &mut out, key);
+            }
+            // And said outright where Hive is refused it (`ask_answer`), not
+            // only by leaving `for_hive` out.
+            if members_ask(&row) {
+                out.insert("audience".into(), json!("member"));
             }
             if row.get("blocking") == Some(&json!(true)) {
                 out.insert("blocking".into(), json!(true));
@@ -623,7 +650,7 @@ pub fn brief_row(collection: RowCollection, row: Value) -> Value {
 pub fn brief_row_keys(collection: RowCollection) -> Option<&'static [&'static str]> {
     Some(match collection {
         RowCollection::Items => &["id", "project", "outcome", "thread", "title", "state", "holder", "rank", "claim", "stuck", "stuck_reason", "stuck_reason_truncated", "waits", "body_preview", "body_preview_truncated", "auto_dispatch", "held_note", "held_note_truncated"],
-        RowCollection::Asks => &["id", "state", "kind", "title", "title_truncated", "project", "thread", "item", "for_hive", "held", "to", "via", "blocking", "created_at", "answered_at", "parts"],
+        RowCollection::Asks => &["id", "state", "kind", "title", "title_truncated", "project", "thread", "item", "for_hive", "held", "to", "via", "audience", "blocking", "created_at", "answered_at", "parts"],
         RowCollection::Threads => &["id", "handle", "title", "state", "role", "project", "parent", "updated_at"],
         RowCollection::Roles => &["id", "name", "project_role", "model", "harness", "effort", "reads_only", "text", "text_truncated"],
         RowCollection::Outcomes => &["id", "title", "state", "rank", "project", "parent", "statement", "statement_truncated"],
@@ -640,11 +667,15 @@ pub fn brief_row_keys(collection: RowCollection) -> Option<&'static [&'static st
 /// its type's own ([`RowCollection::row_keys`]) when full; brief, those of
 /// its brief shape ([`brief_row_keys`]), else its own. A node's row may be
 /// told with its `update` under way beside its type's own
-/// (`crate::nodes::update_told`): a key of it whether one is or not.
+/// (`crate::nodes::update_told`): a key of it whether one is or not. So is
+/// an ask's `audience` ([`tell_ask_audience`]).
 pub fn row_entry_keys(collection: RowCollection) -> EntryKeys {
     let (mut full, open) = collection.row_keys();
     if collection == RowCollection::Nodes {
         full.push("update".to_owned());
+    }
+    if collection == RowCollection::Asks {
+        full.push("audience".to_owned());
     }
     let brief = match brief_row_keys(collection) {
         Some(keys) => keys.iter().map(|key| (*key).to_owned()).collect(),
@@ -1226,9 +1257,18 @@ mod tests {
             RowCollection::Pages,
         ] {
             let (full, _) = collection.row_keys();
-            let row: Map<String, Value> = full.iter().map(|key| (key.clone(), shaped(key))).collect();
-            let brief = brief_row(collection, Value::Object(row));
+            let mut row: Map<String, Value> = full.iter().map(|key| (key.clone(), shaped(key))).collect();
+            let brief = brief_row(collection, Value::Object(row.clone()));
             let mut got: Vec<&str> = brief.as_object().unwrap().keys().map(String::as_str).collect();
+            // An ask raised to Hive says `for_hive`, any other `audience`:
+            // never both.
+            if collection == RowCollection::Asks {
+                assert!(!got.contains(&"audience"), "{brief}");
+                row.remove("for_hive");
+                let members = brief_row(collection, Value::Object(row));
+                assert!(members["audience"] == "member" && members.get("for_hive").is_none(), "{members}");
+                got.push("audience");
+            }
             got.sort_unstable();
             let mut said: Vec<&str> = brief_row_keys(collection).unwrap().to_vec();
             said.sort_unstable();
@@ -1449,6 +1489,40 @@ mod tests {
         full["updates"] = json!([{ "note": "u".repeat(2_000) }]);
         let brief = brief_row(RowCollection::Asks, full);
         assert!(json_bytes(&brief) <= json_bytes(&plain) + 160, "{} vs {}: {brief}", json_bytes(&brief), json_bytes(&plain));
+    }
+
+    /// Hill-Climb 13B: an ask that is not Hive's says `audience: member`,
+    /// brief and whole; one raised to Hive is not a byte different, and no
+    /// other collection's row gains the key.
+    #[test]
+    fn a_members_ask_says_its_audience_and_hives_is_left_as_it_is() {
+        let base = json!({ "id": "ask_1", "state": "open", "title": "Ship it?", "raised": { "by": {}, "at": 10 }, "parts": [{ "spec": { "kind": "choice" } }], "project": "prj_1" });
+        let with = |key: &str, value: Value| {
+            let mut ask = base.clone();
+            ask[key] = value;
+            ask
+        };
+        for ask in [base.clone(), with("for_hive", Value::Null), with("to", json!("mem_1")), with("via", json!("thr_hive")), with("held", json!(5)), with("state", json!("answered"))] {
+            assert_eq!(brief_row(RowCollection::Asks, ask.clone())["audience"], "member", "{ask}");
+            let mut full = ask.clone();
+            tell_ask_audience(&mut full);
+            assert_eq!(full["audience"], "member", "{full}");
+            full.as_object_mut().unwrap().remove("audience");
+            assert_eq!(full, ask, "nothing else changed");
+        }
+        let hives = with("for_hive", json!("thr_hive"));
+        assert_eq!(brief_row(RowCollection::Asks, hives.clone()), json!({ "id": "ask_1", "state": "open", "kind": "choice", "title": "Ship it?", "project": "prj_1", "for_hive": "thr_hive", "created_at": 10, "parts": 1 }));
+        let mut full = hives.clone();
+        tell_ask_audience(&mut full);
+        assert_eq!(full.to_string(), hives.to_string());
+        // A key `fields` may name on an ask, in either view, and on no
+        // other collection's row.
+        let named = ["audience".to_owned()];
+        for view in [ReadView::Brief, ReadView::Full] {
+            assert_eq!(check_fields(&named, &row_entry_keys(RowCollection::Asks), view), Ok(FieldsCheck::default()));
+            assert!(check_fields(&named, &row_entry_keys(RowCollection::Items), view).is_err());
+        }
+        assert!(brief_row(RowCollection::Items, base.clone()).get("audience").is_none());
     }
 
     #[test]

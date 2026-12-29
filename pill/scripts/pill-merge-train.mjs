@@ -254,6 +254,20 @@ export const CLIENT_LICENSES = "pill/scripts/client-licenses.mjs";
 /** The brand icon gate every release runs, and the list of drawings that may stay outside the sprite, file by file. */
 export const BRAND_ICONS = "pill/scripts/check-brand-icons.mjs";
 export const BRAND_ICONS_OUTSIDE = "assets/brand/icon-system/inventory/outside-sprite.json";
+/**
+ * The Windows desktop installer's test (offline, with stand-ins for Tauri), and what it reads that is no script of its
+ * own name: the installer's hooks and configurations, the offer of source, and the scripts the build runs.
+ */
+export const WINDOWS_DESKTOP_TEST = "pill/scripts/tests/build-windows-desktop.sh";
+export const WINDOWS_DESKTOP_SURFACE = Object.freeze([
+  "pill/desktop/windows/",
+  "pill/desktop/tauri.windows.conf.json",
+  "pill/desktop/chinese/tauri.windows.json",
+  "pill/packaging/WRITTEN_OFFER.txt",
+  "pill/scripts/check-windows-crt.py",
+  "pill/scripts/windows-files-list.py",
+  "pill/scripts/tests/fake-pe.py",
+]);
 const PRIORITY_RANK = { p0: 0, p1: 1, p2: 2 }; // unlabelled ranks 3, p3 and lower after it
 /** Labels a coordinator puts on a root to keep it out of a batch for now. */
 export const HOLD_LABELS = Object.freeze(["hold", "release_hold", "release_gate", "merge_after"]);
@@ -1516,6 +1530,11 @@ export function planVerification(files, fs, plan = {}) {
     if (fs.exists(test)) add({ name: `pill/scripts: ${m[1]}.sh`, cwd: ".", cmd: `bash ${sh(test)}`, keys: [`scripts:${m[1]}`] });
   }
 
+  // Beside a change to the build script or the test itself, planned above by its name.
+  if (files.some((f) => WINDOWS_DESKTOP_SURFACE.some((s) => (s.endsWith("/") ? f.startsWith(s) : f === s))) && fs.exists(WINDOWS_DESKTOP_TEST)) {
+    add({ name: "pill/scripts: build-windows-desktop.sh", cwd: ".", cmd: `bash ${sh(WINDOWS_DESKTOP_TEST)}`, keys: ["scripts:build-windows-desktop"] });
+  }
+
   // COMPILED_IN_ELSEWHERE's drift guard, on its own: a Rust change can add an include (or #[path]) from
   // outside its crate that the table misses, and that branch, not the next scripts batch, must go red.
   // Already in "pill/scripts: node tests" when that runs.
@@ -1769,6 +1788,15 @@ export function planVerification(files, fs, plan = {}) {
   return steps;
 }
 
+/** The crates of the programs Pill ships for Windows: their build scripts share pill/crates/win_versioninfo.rs. */
+const WINDOWS_PROGRAM_CRATES = Object.freeze([
+  "pill/crates/gateway", "pill/crates/hub", "pill/crates/node", "pill/crates/node/vm/krun", "pill/crates/plugin",
+  "pill/crates/sandbox-blaxel", "pill/crates/sandbox-boat", "pill/crates/sandbox-boxd",
+  "pill/crates/sandbox-daytona", "pill/crates/sandbox-e2b", "pill/crates/sandbox-instabox",
+  "pill/crates/sandbox-modal", "pill/crates/sandbox-morph", "pill/crates/sandbox-sprites", "pill/crates/shim",
+  "pill/crates/watchdog",
+]);
+
 /**
  * Files a crate compiles in from outside its own folder (include_str!,
  * include_bytes!, include!, `#[path]` modules, its build.rs: the aws manifest
@@ -1819,7 +1847,10 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/changelog/", ["pill/crates/release"]],
   ["pill/scripts/install.sh", ["pill/crates/release"]],
   ["pill/scripts/install.ps1", ["pill/crates/release"]],
-  ["pill/crates/build_version.rs", ["pill/crates/hub", "pill/crates/node", "pill/crates/plugin"]],
+  // Every program shipped for Windows carries its version (win_versioninfo.rs), by its crate's build.rs.
+  ["pill/crates/build_version.rs", WINDOWS_PROGRAM_CRATES],
+  ["pill/crates/win_versioninfo.rs", WINDOWS_PROGRAM_CRATES],
+  ["pill/desktop/tauri.windows.conf.json", ["pill/crates/shim"]],
   ["pill/vendor/pill-link/web/test/vectors.json", ["pill/vendor/pill-link/crates/crypto"]],
   ["pill/vendor/pill-link/web/test/vectors-v2.json", ["pill/vendor/pill-link/crates/crypto"]],
   // In another crate.

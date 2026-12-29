@@ -560,6 +560,23 @@ async fn a_kit_2_page_is_given_no_icon_or_helper_of_kit_3s() {
     }
 }
 
+/// The workbench the guide gives to start from is published as it is: ready
+/// and clean under kit 3, and stopped by its first kit 3 helper under kit 2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_sidebar_page_guides_skeleton_passes_the_smoke_check() {
+    let _one = one_at_a_time().await;
+    let html = pill_hub::sidebar_pages::GUIDE_SKELETON;
+    let Some((views, _)) = run_at(local(), html, 3, SMOKE_WIDTHS.to_vec()).await else { return };
+    for width in SMOKE_WIDTHS {
+        let view = at(&views, width);
+        assert!(view.ready && view.errors.is_empty(), "{views:?}");
+    }
+    let Some((views, _)) = run_at(local(), html, 2, SMOKE_WIDTHS.to_vec()).await else { return };
+    for width in SMOKE_WIDTHS {
+        assert!(at(&views, width).errors.iter().any(|e| e.contains("groupedList is not a function")), "{views:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_page_that_leaves_for_another_document_is_refused_before_its_load_or_after() {
     let _one = one_at_a_time().await;

@@ -208,9 +208,9 @@ export function assemble(o: AssembleOpts): string {
   for (const [what, css] of [["kit", o.kitCss], ["fonts", o.fontCss ?? ""]] as const) if (/<\/style/i.test(css)) throw new Error(`the ${what} css cannot hold </style`);
   const theme = o.theme;
   const vars = tokensFor(theme);
-  const boot = frameScript({ token: o.token, kit: KIT_VERSION, mode: theme.mode, frame: theme.frame, pointer: theme.pointer, scrollY: Math.max(0, Math.round(o.scrollY ?? 0)), ls: lsSnapshot(o.localStorage), words: frameWords() });
   // `pill.kit` is what this app has; the attribute, what the Page was made with.
   const kit = o.kit !== undefined && Number.isInteger(o.kit) && o.kit > 0 ? o.kit : KIT_LEAST;
+  const boot = frameScript({ token: o.token, kit: KIT_VERSION, view: kit, mode: theme.mode, frame: theme.frame, pointer: theme.pointer, scrollY: Math.max(0, Math.round(o.scrollY ?? 0)), ls: lsSnapshot(o.localStorage), words: frameWords() });
   const page = stampScripts(o.html.replace(/^\uFEFF?\s*<!doctype[^>]*>/i, ""), o.nonce);
   const title = (o.title ?? t("views.fallbackTitle")).replace(/[<>&"]/g, "");
   return (

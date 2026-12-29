@@ -7307,7 +7307,7 @@ fn gate_project(ctx: &Ctx, item: Option<&Item>, thread: Option<&ThreadId>, in_pr
 
 /// Whether the caller sees this thread's work: another thread by its reach
 /// (`sees_thread`); the thread itself, the member and the hub always.
-fn caller_sees(ctx: &Ctx, row: &Thread) -> R<bool> {
+pub(crate) fn caller_sees(ctx: &Ctx, row: &Thread) -> R<bool> {
     let Actor::Thread { thread: caller } = &ctx.actor else {
         return Ok(true);
     };

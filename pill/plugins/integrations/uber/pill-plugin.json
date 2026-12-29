@@ -286,6 +286,9 @@
       "uber.com",
       "*.uber.com",
       "*.ubereats.com"
+    ],
+    "files": [
+      "~/Library/Application Support/uber"
     ]
   }
 }

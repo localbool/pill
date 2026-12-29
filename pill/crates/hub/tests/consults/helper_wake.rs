@@ -9,6 +9,10 @@
 //! and its parent waits on it no more; with a second task, only the first
 //! goes, the second runs once there is room, and its end wakes the parent.
 //!
+//! An ask a helper raises wakes a parent waiting under `wake_on_blocked`
+//! only when it holds the helper up: one that blocks it, or its harness's
+//! own mid-turn (`itm_01MAZTME6EE1HXPD197DFJADJ4`).
+//!
 //! Run with `cargo test -p pill-hub --test consults helper_wake::`.
 
 use crate::common;
@@ -18,8 +22,9 @@ use std::time::Duration;
 
 use common::*;
 use pill_hub::{Config, Hub, SystemClock};
-use pill_proto::wire::{HelperFrame, HelperGrant, HubFrame, LiveState, NodeFrame, StartTurn, StateFrame, TurnEnd, TurnMark, TurnOutcome, HOLDS_BACKGROUND_FEATURE};
-use pill_proto::{IdGen, NodeId, ThreadId};
+use pill_proto::transcript::EntryBody;
+use pill_proto::wire::{AskDetail, AskKind, AskQuestion, AskState, EntryFrame, HelperFrame, HelperGrant, HubFrame, LiveState, NodeFrame, StartTurn, StateFrame, TurnEnd, TurnMark, TurnOutcome, HOLDS_BACKGROUND_FEATURE};
+use pill_proto::{AskId, IdGen, NodeId, ThreadId};
 use serde_json::json;
 
 const QUICK: Duration = Duration::from_secs(10);
@@ -1056,6 +1061,106 @@ async fn a_stopped_helpers_kept_words_let_its_parent_go() {
         row["waits_on_helpers"].as_array().is_none_or(|waits| waits.is_empty()).then_some(row)
     });
     assert_ne!(row["state"], "running", "its going wakes nothing: {row}");
+
+    drop(client);
+    node.close().await;
+    drop(hub);
+}
+
+// ------------- `wake_on_blocked`: only an ask that holds the helper up
+
+/// A helper at work raises an ask that does not block it, then one that
+/// does. The runner takes the two in that order, so the first word its
+/// parent hears would be of the first, were it told: it is of the blocking
+/// one alone, and the other is never kept as a block told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delegation_only_a_blocking_ask_wakes_a_parent_waiting_on_blocks() {
+    let scratch = Scratch::new("helper-wake-ask");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (id, key) = hub.pair("the machine");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
+    let (parent, helper, _) = helper_working(&mut client, &mut node).await;
+    let pid: ThreadId = parent.parse().unwrap();
+    client.done("thread.wait_helpers", json!({ "thread": parent, "wake_on_blocked": true }));
+
+    let mut raise = |title: &str, blocking: bool| {
+        let part = json!({ "id": "p", "kind": "text", "question": "Which?" });
+        let raised = client.done("ask.raise", json!({ "thread": helper, "title": title, "blocking": blocking, "parts": [part] }));
+        raised["output"]["ask"]["id"].as_str().expect("the ask's id").to_owned()
+    };
+    let open = raise("Which name for later", false);
+    let blocks = raise("Which branch to build", true);
+
+    let woken = node.until("the parent's turn", |frame| turn_of(frame).filter(|turn| turn.thread == pid)).await;
+    let text = &woken.message.text;
+    assert!(text.contains("is blocked") && text.contains(&blocks), "{text}");
+    assert!(!text.contains(&open), "told of an ask that blocks nothing: {text}");
+    node.applied(&woken.id).await;
+    let row = client.thread(&parent).0;
+    assert_eq!(row["helper_blocks_told"], json!([format!("ask:{blocks}")]), "{row}");
+    assert_eq!(row["waits_on_helpers"], json!([helper]), "still waited on: {row}");
+    assert_eq!(events_of(&client.events(), "thread.resume_queued", &parent).len(), 1, "woken once");
+
+    drop(client);
+    node.close().await;
+    drop(hub);
+}
+
+/// A helper's harness asks leave mid-turn, as its node tells it: an ask the
+/// hub never marks blocking, though the turn stands still until a person
+/// answers. Its parent is woken by it as blocked, once: told of the same
+/// ask no more when it waits again. An ask raised for the helper just
+/// before, not its harness's and not blocking, is never told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delegation_a_harnesss_ask_wakes_a_parent_waiting_on_blocks_once() {
+    let scratch = Scratch::new("helper-wake-harness-ask");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (id, key) = hub.pair("the machine");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
+    let (parent, helper, hid) = helper_working(&mut client, &mut node).await;
+    let pid: ThreadId = parent.parse().unwrap();
+    let waits = json!({ "thread": parent, "helpers": [helper], "wake_on_blocked": true });
+    client.done("thread.wait_helpers", waits.clone());
+
+    let part = json!({ "id": "p", "kind": "text", "question": "Which?" });
+    let raised = client.done("ask.raise", json!({ "thread": helper, "title": "Which name for later", "blocking": false, "parts": [part] }));
+    let open = raised["output"]["ask"]["id"].as_str().expect("the ask's id").to_owned();
+    assert_ne!(client.ask_row(&open)["from"], "harness", "the premise: not its harness's");
+
+    let asked: AskId = IdGen::new().id(now_ms());
+    let question = AskQuestion {
+        id: "the-engines-own-id".into(),
+        header: "Approve command".into(),
+        text: "It wants to run `make clean`. Allow it?".into(),
+        options: vec!["Yes".into(), "No".into()],
+        ..AskQuestion::default()
+    };
+    let detail = AskDetail { kind: AskKind::Approve, state: AskState::Open, questions: vec![question], answers: Vec::new() };
+    let entry = Some(EntryBody::Ask { ask: asked.clone() });
+    piece(&mut node, EntryFrame { open: true, entry, ask: Some(detail), ..text_piece(&hid, 2, 1, false, "") }).await;
+
+    let woken = node.until("the parent's turn", |frame| turn_of(frame).filter(|turn| turn.thread == pid)).await;
+    let text = &woken.message.text;
+    assert!(text.contains("is blocked") && text.contains(asked.as_str()), "{text}");
+    assert!(!text.contains(&open), "told of an ask that blocks nothing: {text}");
+    node.applied(&woken.id).await;
+    let ask = client.ask_row(asked.as_str());
+    assert_eq!((&ask["from"], &ask["state"]), (&json!("harness"), &json!("open")), "{ask}");
+    assert_ne!(ask["blocking"], true, "the premise: never marked blocking: {ask}");
+
+    // Its turn has the word. It waits again while the ask is still open:
+    // told nothing more.
+    wait("the word, taken by its turn", QUICK, || queued_texts(&client.thread(&parent).0).is_empty().then_some(()));
+    client.done("thread.wait_helpers", waits);
+    let row = client.thread(&parent).0;
+    assert_eq!(row["helper_blocks_told"], json!([format!("ask:{asked}")]), "{row}");
+    assert_eq!(row["waits_on_helpers"], json!([helper]), "still waited on: {row}");
+    assert!(queued_texts(&row).is_empty(), "told once: {row}");
+    assert_eq!(events_of(&client.events(), "thread.resume_queued", &parent).len(), 1, "woken once");
 
     drop(client);
     node.close().await;

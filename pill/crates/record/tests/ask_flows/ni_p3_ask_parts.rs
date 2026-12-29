@@ -275,6 +275,55 @@ fn no_outward_draft_is_raised_for_a_thread_that_only_reads() {
     raises(&mut w, &parent, &child_reads, question).expect("anything else is asked for it");
 }
 
+/// A Home thread's outward draft for a helper of its own in a sealed
+/// project, whose work it does not see, is refused with neither the
+/// helper's role nor why it only reads: its own role does, or it helps one
+/// that does, in the same words. The helper itself is told its role.
+#[test]
+fn an_outward_draft_for_a_sealed_reader_never_names_its_role() {
+    let mut w = World::new();
+    let sealed = w.project("Vault project");
+    let vault: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Vault".into(), sealed: true })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: sealed.clone(), compartment: Some(vault) }));
+    let role = |w: &mut World, name: &str, reads_only: bool| {
+        w.role(name, |r| {
+            r.scope = Scope::Project { project: sealed.clone() };
+            r.reads_only = reads_only;
+        })
+    };
+    let (reader, writer) = (role(&mut w, "merger diligence reader", true), role(&mut w, "merger scribe", false));
+    let home = w.thread(None, "Errands");
+    let helps = |w: &mut World, of: &ThreadId, role: &RoleId| -> ThreadId {
+        let mut create = new_thread(Some(&sealed), "Look up the terms");
+        create.role = Some(role.clone());
+        create.parent = Some(ThreadParent { thread: of.clone(), parent_as: ParentAs::Helper });
+        create.origin = Some(ThreadOrigin::Thread { thread: of.clone() });
+        // The hub starts it: a member names no role, and Home sees none of the sealed project's.
+        made(&w.hub(Command::ThreadCreate(create)).expect("the hub starts a helper in a role"))
+    };
+    let reads = helps(&mut w, &home, &reader);
+    let below = helps(&mut w, &reads, &writer);
+    let writes = helps(&mut w, &home, &writer);
+    let before = w.store.all::<Ask>().unwrap().len();
+    for (on, role) in [(&reads, &reader), (&below, &writer)] {
+        for parts in [outward(json!([])), invite()] {
+            let refused = w.refused(World::agent(&home), Command::AskRaise(raise_of(on, parts.clone())));
+            let said = format!("{refused} | {refused:?}");
+            for kept in ["merger", reader.as_str(), writer.as_str(), sealed.as_str(), reads.as_str(), below.as_str()] {
+                assert!(!said.contains(kept), "it tells `{kept}`: {said}");
+            }
+            let (named, why) = role_may_not(refused);
+            assert_eq!((named, why.as_str()), (None, "the thread this ask is for only reads, so it raises and sends no outward draft"));
+
+            let (named, why) = role_may_not(w.refused(World::agent(on), Command::AskRaise(raise_of(on, parts))));
+            assert_eq!(named.as_ref(), Some(role), "its own refusal names its role: {why}");
+        }
+    }
+    assert_eq!(w.store.all::<Ask>().unwrap().len(), before, "a refused draft leaves no ask");
+    w.ok(World::agent(&home), Command::AskRaise(raise_of(&writes, outward(json!([])))));
+    w.ok(World::agent(&home), Command::AskRaise(raise_of(&reads, json!([{ "kind": "text", "question": "Which terms?" }]))));
+}
+
 /// The owner's assistant thread never says yes to an outward draft for him,
 /// whoever raised it: itself, its helper, or a project's thread (one it may
 /// have started). Nothing is recorded to send, and the draft waits for his

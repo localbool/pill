@@ -4245,3 +4245,254 @@ async fn a_sweep_that_lets_no_item_go_writes_nothing_in_the_record() {
     assert!(names.iter().all(|name| keys.provenance(name).is_none()));
     all_granted(&h, &names).await;
 }
+
+/// Item `name` of source `id`, deleted here, its delete given up on and the
+/// item found again by a pull since: its write-back alone says so.
+async fn deleted_and_found_again(h: &Hub, id: &str, name: &str) {
+    let keys = &h.hub.way.keys;
+    h.owner("secret.delete", json!({ "name": name })).await.unwrap();
+    let found = Provenance { sync_state: SyncState::Failed, tombstoned_at: None, ..keys.provenance(name).unwrap() };
+    keys.set_provenance(name, &found).unwrap();
+    assert_eq!(keys.writeback_of(id, name).map(|queued| queued.op).as_deref(), Some("delete"), "the premise");
+}
+
+/// `keys.db`, beside the hub's own connection to it.
+fn beside_the_hub(h: &Hub) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    db
+}
+
+/// #86032 M2, #86034 M1: a sweep that could not let one item go leaves the
+/// write-backs too: the next still knows the owner deleted it, and does not
+/// make it his own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sweep_cut_short_forgets_no_delete_still_owed() {
+    let h = Hub::start("sweep-partly").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "SweepPartly", &["Deleted", "Live"]).await;
+    deleted_and_found_again(&h, &id, &names[0]).await;
+    cut_short_unsaid(&h, &id).await;
+    let db = beside_the_hub(&h);
+    db.execute_batch(&format!("CREATE TRIGGER stuck BEFORE DELETE ON secret WHEN old.name = '{}' BEGIN SELECT RAISE(ABORT, 'stuck'); END;", names[0])).unwrap();
+
+    h.hub.way.vault_orphans_swept().await;
+    assert_eq!(keys.synced_names(&id).unwrap(), names[..1], "the premise: it alone is left");
+    assert_eq!(keys.writeback_of(&id, &names[0]).map(|queued| queued.op).as_deref(), Some("delete"));
+
+    db.execute_batch("DROP TRIGGER stuck;").unwrap();
+    h.hub.way.vault_orphans_swept().await;
+    nothing_left(&h, &id);
+    assert!(!keys.secret_kept(&names[0]), "it came back");
+    assert!(keys.secret_kept(&names[1]) && keys.provenance(&names[1]).is_none(), "the owner's own");
+}
+
+/// #86032 M1, #86034 M2: a write-back that cannot be read may be a delete: a
+/// disconnect that keeps the items is refused, and the sweep leaves them,
+/// until it is read again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_writeback_that_cannot_be_read_makes_no_item_the_owners_own() {
+    let h = Hub::start("unread-delete").await;
+    let keys = &h.hub.way.keys;
+    let db = beside_the_hub(&h);
+    let reads = |id: &str, reads: bool| {
+        let tries = if reads { rusqlite::types::Value::Integer(0) } else { rusqlite::types::Value::Blob(vec![0xff]) };
+        assert_eq!(db.execute("UPDATE vault_sync_queue SET attempts = ?2 WHERE source_id = ?1", rusqlite::params![id, tries]).unwrap(), 1);
+    };
+    for (vault, swept) in [("UnreadAsked", false), ("UnreadSwept", true)] {
+        let (id, names) = synced_vault(&h, vault, &["Deleted", "Live"]).await;
+        for name in &names {
+            granted(&h, name).await;
+        }
+        deleted_and_found_again(&h, &id, &names[0]).await;
+        if swept {
+            cut_short_unsaid(&h, &id).await;
+        }
+        reads(&id, false);
+        let was = vault_now(&h);
+        if swept {
+            h.hub.way.vault_orphans_swept().await;
+        } else {
+            h.owner("vault.source_delete", json!({ "id": id, "keep_items": true })).await.expect_err("it is not told whether one was deleted");
+            h.hub.way.vault_source(&id).await.expect("still connected");
+        }
+        assert_eq!(vault_now(&h), was, "{vault}");
+        assert_eq!(keys.disposition(&id).unwrap(), None, "{vault}");
+        all_granted(&h, &names).await;
+
+        reads(&id, true);
+        if swept {
+            h.hub.way.vault_orphans_swept().await;
+        } else {
+            h.owner("vault.source_delete", json!({ "id": id, "keep_items": true })).await.unwrap();
+        }
+        nothing_left(&h, &id);
+        assert!(!keys.secret_kept(&names[0]) && !has_policy(&h, &names[0]).await, "{vault}");
+        assert!(keys.secret_kept(&names[1]) && keys.provenance(&names[1]).is_none(), "{vault}: the owner's own");
+        policy_of(&h, &names[1]).await;
+    }
+}
+
+/// #86034 M3: one deleted already is not opened to be told it is fetched live
+/// as well: it is named once, as deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_item_deleted_already_is_not_opened_by_the_sweep() {
+    let h = Hub::start("deleted-unopened").await;
+    let keys = &h.hub.way.keys;
+    let names: Vec<String> = ["deleted", "live", "real"].map(|label| format!("1p/unopened/{label}")).into();
+    for (name, value) in names.iter().zip([JIT_SEALED, JIT_SEALED, "a-value"]) {
+        let prov = Provenance { source_id: "vs_unopened".into(), external_id: name.clone(), tombstoned_at: name.ends_with("deleted").then_some(1), ..Default::default() };
+        keys.put_synced_secret(name, value, 1, &Typed { kind: SecretKind::Password, ..Default::default() }, &prov).unwrap();
+    }
+    let Disposition::Keep { mut valueless } = h.hub.way.orphans_disposition("vs_unopened", &names).unwrap() else { panic!("kept, as nobody said") };
+    valueless.sort();
+    assert_eq!(valueless, names[..2]);
+}
+
+/// #86032 M3: an item deleted here whose delete met a change upstream is the
+/// owner's again once he keeps Pill's copy: a push that fails, and a
+/// disconnect that keeps the items after it, do not lose it. Where that could
+/// not be owed, it stays the conflict it was, never there with its delete
+/// still to be sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deleted_item_whose_copy_here_is_kept_is_deleted_no_more() {
+    use pill_vault_sync::memory::MEMORY_PUSH_FAILS;
+    let h = Hub::start("keep-local").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "KeepLocal", &["Deleted"]).await;
+    let name = &names[0];
+    granted(&h, name).await;
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    h.owner("secret.delete", json!({ "name": name })).await.unwrap();
+    adapters().onepassword.put_upstream(&salt, in_vault("KeepLocal", "KeepLocal-Deleted", "Deleted", "upstream-two"));
+    sync(&h, &id, "push").await;
+    let stands = || (keys.provenance(name).unwrap().sync_state, keys.provenance(name).unwrap().tombstoned(), keys.writeback_of(&id, name).map(|queued| queued.op));
+    let conflict = (SyncState::Conflict, true, Some("delete".to_owned()));
+    assert_eq!(stands(), conflict, "the premise");
+    set(&h, &id, json!({ MEMORY_PUSH_FAILS: "server_unreachable" })).await;
+    let push_local = json!({ "name": name, "resolution": "push_local" });
+
+    let db = beside_the_hub(&h);
+    db.execute_batch("CREATE TRIGGER stuck BEFORE UPDATE ON vault_sync_queue BEGIN SELECT RAISE(ABORT, 'stuck'); END;").unwrap();
+    h.owner("vault.conflict_resolve", push_local.clone()).await.expect_err("it could not be owed");
+    assert_eq!(stands(), conflict, "to be settled still");
+    db.execute_batch("DROP TRIGGER stuck;").unwrap();
+
+    h.owner("vault.conflict_resolve", push_local).await.unwrap();
+    let (state, tombstoned, op) = stands();
+    assert_eq!((tombstoned, op.as_deref()), (false, Some("upsert")), "{state:?}");
+    assert!(matches!(state, SyncState::Pending | SyncState::Failed), "the premise: its push failed: {state:?}");
+    assert_eq!(upstream_password("KeepLocal", "Deleted"), "upstream-two", "the premise");
+
+    let done = h.owner("vault.source_delete", json!({ "id": id, "keep_items": true })).await.unwrap();
+    assert!(matches!(done.output, Output::VaultSourceDeleted { items_dropped: 0, .. }), "{:?}", done.output);
+    nothing_left(&h, &id);
+    assert!(keys.provenance(name).is_none(), "the owner's own");
+    let value = keys.try_secret_raw(name).unwrap().expect("kept").0;
+    assert!(value.contains("upstream") && !value.contains("upstream-two"), "Pill's copy");
+    policy_of(&h, name).await;
+}
+
+/// `name` dropped by the socket's own `secret` verb (`pill-hub secret
+/// --drop`), as the owner: whether one was kept, or why it is refused.
+fn dropped_on_the_socket(h: &Hub, name: &str) -> tokio::task::JoinHandle<Result<bool, String>> {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+    let Actor::Member { member } = &h.member else { panic!() };
+    let request = json!({ "do": "secret", "name": name, "drop": true, "as": { "kind": "member", "member": member, "key": h.hub.keys.local_key() } });
+    let path = h.hub.config.socket.clone();
+    tokio::spawn(async move {
+        let mut line = tokio::io::BufReader::new(tokio::net::UnixStream::connect(path).await.unwrap());
+        line.get_mut().write_all(format!("{request}\n").as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        line.read_line(&mut answer).await.unwrap();
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        answer["result"]["dropped"].as_bool().ok_or_else(|| answer.to_string())
+    })
+}
+
+/// #86032 M4: the socket drops no item a source has, two-way or pull only: it
+/// is as it was, nothing owed. One its source let go of goes with its policy,
+/// unless the Vault password locks it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_socket_drops_no_item_a_source_has() {
+    let h = Hub::start("socket-synced").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "SocketSynced", &["Free", "Locked"]).await;
+    for name in &names {
+        granted(&h, name).await;
+    }
+    for direction in ["two_way", "pull_only"] {
+        h.owner("vault.source_update", json!({ "id": id, "direction": direction })).await.unwrap();
+        let was = vault_now(&h);
+        let refused = dropped_on_the_socket(&h, &names[0]).await.unwrap().expect_err("its source has it");
+        assert!(refused.contains("synced from a password manager"), "{direction}: {refused}");
+        assert_eq!(vault_now(&h), was, "{direction}");
+        all_granted(&h, &names).await;
+    }
+
+    h.owner("vault.source_delete", json!({ "id": id, "keep_items": true })).await.unwrap();
+    all_granted(&h, &names).await;
+    assert_eq!(dropped_on_the_socket(&h, &names[0]).await.unwrap(), Ok(true));
+    assert!(!keys.secret_kept(&names[0]) && !has_policy(&h, &names[0]).await);
+    let (lock, _, _) = crate::keys::vault_lock::LockRow::make("a vault password", 1).unwrap();
+    keys.vault_lock_enable(&lock, &Default::default(), crate::vault_unlock::TypedIn::App).unwrap();
+    let refused = dropped_on_the_socket(&h, &names[1]).await.unwrap().expect_err("locked");
+    assert!(refused.contains("locked by the Vault password"), "{refused}");
+    all_granted(&h, &names[1..]).await;
+}
+
+/// #86032 M4: as `secret.delete` does, the socket's drop frees a name only
+/// once its policy is gone too, a pull that would take it waiting; and a name
+/// a pull takes as the drop waits is its source's by then, and refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pull_and_the_sockets_drop_of_a_name_wait_for_each_other() {
+    let h = Hub::start("socket-pulled").await;
+    let keys = &h.hub.way.keys;
+    let (gone, names) = synced_vault(&h, "SocketPulled", &["One"]).await;
+    let name = &names[0];
+    granted(&h, name).await;
+    h.owner("vault.source_delete", json!({ "id": gone, "keep_items": true })).await.unwrap();
+    let new = beside(&h, "SocketPulled").await;
+
+    let go = writer_held(&h).await;
+    let dropping = dropped_on_the_socket(&h, name);
+    at_the_names(&h, 1).await;
+    let pulling = sent(&h, None, "vault.source_sync", json!({ "id": new, "mode": "pull" }));
+    at_the_names(&h, 2).await;
+    // The drop has the names before it drops the item.
+    for _ in 0..500 {
+        if !keys.secret_kept(name) {
+            break;
+        }
+        later(20).await;
+    }
+    assert!(!dropping.is_finished() && !pulling.is_finished(), "the premise");
+    assert!(!keys.secret_kept(name) && has_policy(&h, name).await, "the premise: between the two");
+    assert!(keys.synced_items(&new).is_empty(), "it waits");
+    drop(go);
+    assert_eq!(dropping.await.unwrap(), Ok(true));
+    pulling.await.unwrap().unwrap();
+    assert_eq!(keys.provenance(name).unwrap().source_id, new, "the premise: it took the name");
+    assert!(!has_policy(&h, name).await);
+
+    // The other way round: the pull has the names, held up at a policy left
+    // behind, as the drop comes.
+    let (gone, names) = synced_vault(&h, "SocketTaken", &["One"]).await;
+    let name = &names[0];
+    granted(&h, name).await;
+    cut_short(&h, &gone, false).await;
+    source_let_go(keys, &gone, &names, &Disposition::Drop);
+    let new = beside(&h, "SocketTaken").await;
+    let go = writer_held(&h).await;
+    let pulling = sent(&h, None, "vault.source_sync", json!({ "id": new, "mode": "pull" }));
+    at_the_names(&h, 1).await;
+    let dropping = dropped_on_the_socket(&h, name);
+    at_the_names(&h, 2).await;
+    assert!(!dropping.is_finished() && !pulling.is_finished() && !keys.secret_kept(name), "the premise");
+    drop(go);
+    pulling.await.unwrap().unwrap();
+    let refused = dropping.await.unwrap().expect_err("a source has it by then");
+    assert!(refused.contains("synced from a password manager"), "{refused}");
+    let prov = keys.provenance(name).expect("kept");
+    assert_eq!((prov.source_id.as_str(), prov.sync_state, prov.tombstoned()), (new.as_str(), SyncState::Synced, false));
+}

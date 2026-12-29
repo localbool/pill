@@ -1503,6 +1503,58 @@ async fn shares_gcloud(name: &str) -> (PathBuf, Runner, PathBuf) {
     (dir, runner, live)
 }
 
+/// This machine's person's home, for what this test's thread asks: let go of
+/// with the test.
+struct ThisMachine;
+
+impl ThisMachine {
+    fn at(home: &Path) -> ThisMachine {
+        crate::harness_tools::TEST_REAL_HOME.with(|at| *at.borrow_mut() = Some(home.to_path_buf()));
+        ThisMachine
+    }
+}
+
+impl Drop for ThisMachine {
+    fn drop(&mut self) {
+        crate::harness_tools::TEST_REAL_HOME.with(|at| *at.borrow_mut() = None);
+    }
+}
+
+/// `gcp/work` signed in on its own as `signed_in`, never adopted; its gcloud
+/// says `revoked` whatever it is run for.
+fn own_gcloud(name: &str, signed_in: &[&str]) -> (PathBuf, Runner, PathBuf) {
+    let dir = scratch(name);
+    let runner = runner(&dir);
+    gcloud_program(&dir, "echo revoked");
+    let live = runner.profile_dir("gcp", "work").unwrap();
+    std::fs::create_dir_all(&live).unwrap();
+    for account in signed_in {
+        gcloud_signs_in(&live, account, "1//her-own");
+    }
+    std::fs::set_permissions(live.join("credentials.db"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    (dir, runner, live)
+}
+
+/// Signs `gcp/work` out, as one step or as a live session: what it said.
+async fn signs_out(runner: &Runner, live: bool) -> String {
+    if live {
+        let session = format!("out_{}", uuid::Uuid::new_v4().simple());
+        let started = runner.answer(IntegrationOp::OwnerStepStart { session_id: session.clone(), run: gcloud_run(&["auth", "revoke", "--all"]), step: OwnerStep::Logout, timeout_ms: 20_000, stdin_pipe: false }).await;
+        assert!(matches!(started, IntegrationResult::OwnerStepStarted { .. }), "{started:?}");
+        let (state, code, said) = ended(runner, &session).await;
+        assert_eq!((state, code), (pill_proto::integrations_exec::OwnerStepSessionState::Done, Some(0)));
+        said.trim().to_owned()
+    } else {
+        match runner.answer(gcloud_step(OwnerStep::Logout)).await {
+            IntegrationResult::Ran(out) => {
+                assert_eq!(out.exit_code, Some(0));
+                out.stdout.trim().to_owned()
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
 /// What gcloud's own sign-in leaves in a profile: `account` signed in.
 fn gcloud_signs_in(live: &Path, account: &str, token: &str) {
     let conn = credentials(live, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE).unwrap();
@@ -1563,19 +1615,127 @@ async fn a_profile_sharing_this_machines_gcloud_is_signed_out_without_revoking_i
     assert_eq!((state, code, said.trim()), (pill_proto::integrations_exec::OwnerStepSessionState::Done, Some(0), SHARED_REMOVED.trim()));
     assert!(gcloud_ran(&dir).is_empty() && !live.exists());
 
-    // Never adopted.
-    let dir = scratch("own-out");
-    let runner = self::runner(&dir);
-    gcloud_program(&dir, "echo revoked");
-    let live = runner.profile_dir("gcp", "work").unwrap();
-    std::fs::create_dir_all(&live).unwrap();
-    gcloud_signs_in(&live, "jane@example.com", "1//her-own");
-    match runner.answer(gcloud_step(OwnerStep::Logout)).await {
-        IntegrationResult::Ran(out) => assert_eq!((out.exit_code, out.stdout.trim()), (Some(0), "revoked")),
-        other => panic!("{other:?}"),
-    }
+    // Never adopted, on a machine with no gcloud sign-in of its own.
+    let _machine = ThisMachine::at(&scratch("own-out-home"));
+    let (dir, runner, live) = own_gcloud("own-out", &["jane@example.com"]);
+    assert_eq!(signs_out(&runner, false).await, "revoked");
     assert_eq!(gcloud_ran(&dir), ["auth revoke --all"]);
     assert!(live.exists());
+}
+
+/// Signed in on its own, never adopted, as an account this machine's gcloud
+/// has too: `--all` would end that one as well, so Pill's copy goes and
+/// nothing is run. However the account is written, whichever of this machine's
+/// it is, and whoever else is signed in to the profile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profile_signed_in_on_its_own_as_this_machines_account_is_never_revoked() {
+    let home = gcloud_home("same-home", GCLOUD, "authorized_user");
+    let _machine = ThisMachine::at(&home);
+    let database = home.join(".config/gcloud/credentials.db");
+    let before = std::fs::read(&database).unwrap();
+    for live_one in [false, true] {
+        for signed_in in [&["jane@example.com"][..], &["Jane@Example.com"], &["other@example.com"], &["new@example.com", "JANE@example.com"]] {
+            let (dir, runner, live) = own_gcloud("same", signed_in);
+            runner.secrets_set("gcp", "work", &SecretMap([("A_KEPT_SECRET".to_owned(), "a-kept-secret-0001".to_owned())].into())).unwrap();
+            assert_eq!(signs_out(&runner, live_one).await, SAME_ACCOUNT_REMOVED.trim(), "{signed_in:?}, {live_one}");
+            assert_eq!(gcloud_ran(&dir), Vec::<String>::new(), "{signed_in:?}, {live_one}: no program is run");
+            assert!(!live.exists() && !runner.secrets_file("gcp", "work").unwrap().exists(), "{signed_in:?}, {live_one}");
+            no_copies(&runner);
+        }
+    }
+    assert_eq!(std::fs::read(&database).unwrap(), before, "this machine's own is as it was");
+}
+
+/// None of its accounts are this machine's: signed out by gcloud, as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profile_with_no_account_of_this_machines_is_revoked() {
+    let empty = gcloud_home("none-home", GCLOUD, "authorized_user");
+    rusqlite::Connection::open(empty.join(".config/gcloud/credentials.db")).unwrap().execute("DELETE FROM credentials", []).unwrap();
+    // A config folder kept elsewhere, with no gcloud in it.
+    let linked = scratch("linked-home");
+    std::fs::create_dir(linked.join("dotfiles")).unwrap();
+    symlink("dotfiles", linked.join(".config")).unwrap();
+    for home in [gcloud_home("differs-home", GCLOUD, "authorized_user"), empty, linked, scratch("no-gcloud-home")] {
+        let _machine = ThisMachine::at(&home);
+        for live_one in [false, true] {
+            let (dir, runner, live) = own_gcloud("differs", &["new@example.com", "jane@example.org"]);
+            assert_eq!(signs_out(&runner, live_one).await, "revoked", "{home:?}, {live_one}");
+            assert_eq!(gcloud_ran(&dir), ["auth revoke --all"], "{home:?}, {live_one}");
+            assert!(live.exists());
+            no_copies(&runner);
+        }
+    }
+}
+
+/// Which accounts this machine's gcloud has, or the profile, cannot be read:
+/// nothing is revoked, and what is said does not claim they are the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn where_this_machines_accounts_cannot_be_read_nothing_is_revoked() {
+    let garbled = gcloud_home("garbled-home", GCLOUD, "authorized_user");
+    std::fs::write(garbled.join(".config/gcloud/credentials.db"), "not a database at all, however long this text of it is").unwrap();
+    let open = gcloud_home("open-home", GCLOUD, "authorized_user");
+    std::fs::set_permissions(open.join(".config/gcloud/credentials.db"), std::fs::Permissions::from_mode(0o666)).unwrap();
+    // On a disk that is away, and may be back.
+    let away = scratch("away-home");
+    symlink("/nowhere/at/all", away.join(".config")).unwrap();
+    for home in [garbled, open, away] {
+        let _machine = ThisMachine::at(&home);
+        let (dir, runner, live) = own_gcloud("unsure", &["new@example.com"]);
+        assert_eq!(signs_out(&runner, false).await, UNSURE_REMOVED.trim(), "{home:?}");
+        assert!(gcloud_ran(&dir).is_empty() && !live.exists(), "{home:?}");
+    }
+    // The profile's own: only where this machine has an account to lose.
+    for (home, said) in [(gcloud_home("whose-home", GCLOUD, "authorized_user"), UNSURE_REMOVED.trim()), (scratch("nobody-home"), "revoked")] {
+        let _machine = ThisMachine::at(&home);
+        let (dir, runner, live) = own_gcloud("unsure-own", &["new@example.com"]);
+        std::fs::write(live.join("credentials.db"), "not a database at all, however long this text of it is").unwrap();
+        assert_eq!(signs_out(&runner, false).await, said);
+        assert_eq!(gcloud_ran(&dir).is_empty(), said != "revoked");
+    }
+}
+
+/// A linked gcloud folder is this machine's own still, and one its own
+/// variable names is read in place of the home's.
+#[test]
+fn this_machines_accounts_are_read_where_its_gcloud_keeps_them() {
+    let (dir, _runner, live) = own_gcloud("where", &["jane@example.com"]);
+    let read_in = dir.join("data").join(DIR).join(SECRETS).join(ADOPTING);
+    let kept = gcloud_home("where-kept", GCLOUD, "authorized_user").join(".config/gcloud");
+    let home = scratch("where-home");
+    assert_eq!(same_account(&places(&home, false), &live, &read_in), None);
+    let named = Places { gcloud: Some(kept.clone()), ..places(&home, false) };
+    assert_eq!(same_account(&named, &live, &read_in), Some(HereOnly::SameAccount));
+    std::fs::create_dir(home.join(".config")).unwrap();
+    symlink(&kept, home.join(".config/gcloud")).unwrap();
+    assert_eq!(same_account(&places(&home, false), &live, &read_in), Some(HereOnly::SameAccount));
+}
+
+/// Nobody signed in to the profile: its own gcloud is run, as before. Nor is
+/// any other integration asked about.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_gcloud_profile_somebody_is_signed_in_to_is_asked_about() {
+    let _machine = ThisMachine::at(&gcloud_home("asked-home", GCLOUD, "authorized_user"));
+    let (_dir, runner, live) = own_gcloud("asked", &["jane@example.com"]);
+    assert_eq!(signs_out_here(&runner, "gcp", "work").await, Ok(Some(HereOnly::SameAccount)));
+    std::fs::remove_file(live.join("credentials.db")).unwrap();
+    assert_eq!(signs_out_here(&runner, "gcp", "work").await, Ok(None));
+    let other = runner.profile_dir("vercel", "work").unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    gcloud_signs_in(&other, "jane@example.com", "1//her-own");
+    assert_eq!(signs_out_here(&runner, "vercel", "work").await, Ok(None));
+}
+
+/// Pill's copy of an account this machine has too cannot be removed: refused,
+/// and nothing is run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_same_account_that_cannot_be_removed_is_not_revoked_either() {
+    let _machine = ThisMachine::at(&gcloud_home("same-stuck-home", GCLOUD, "authorized_user"));
+    let (dir, runner, live) = own_gcloud("same-stuck", &["jane@example.com"]);
+    std::fs::remove_file(live.join("credentials.db")).unwrap();
+    std::fs::create_dir(live.join("credentials.db")).unwrap();
+    let said = runner.answer(gcloud_step(OwnerStep::Logout)).await;
+    assert!(matches!(&said, IntegrationResult::Refused { reason } if reason.contains("could not be removed")), "{said:?}");
+    assert!(gcloud_ran(&dir).is_empty() && live.exists());
 }
 
 /// Where the mark cannot be told, or the copy not removed, nothing is run.
@@ -1656,6 +1816,7 @@ async fn a_profile_signed_in_again_as_the_shared_account_is_never_revoked() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sign_in_of_another_account_ends_what_a_profile_shares_with_this_machine() {
     let new = ("new@example.com", "1//a-new-one");
+    let _machine = ThisMachine::at(&gcloud_home("anew-machine", GCLOUD, "authorized_user"));
     for live_one in [false, true] {
         for signed_in in [&[new][..], &[new, ("jane@example.com", "1//renewed")], &[new, ("Jane@Example.com", "1//renewed")]] {
             let (dir, runner, live) = shares_gcloud("anew").await;

@@ -6,12 +6,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pill_plugin::integration::{AuthFlow, AuthWay, CapabilityTier, FieldPort, IntegrationManifest, SecretKind};
+use pill_plugin::integration::{AuthFlow, AuthWay, CapabilityTier, ExecutionLocality, FieldPort, IntegrationManifest, RuntimeMode, SecretKind};
 use pill_proto::{IntegrationConnectionRow, IntegrationProfileRow, PluginChange, PluginExecution};
 use serde_json::Value;
 
-use super::execution_of;
-use crate::integrations::Entry;
+use super::{execution_of, word};
+use crate::integrations::{trigger_confined, Entry};
 
 /// Why `new` may not take the place of `old` over what is kept under it,
 /// each part that changed named; none where everything kept still reads as
@@ -77,7 +77,7 @@ fn profile_changes(old: &Entry, new: &Entry, profile: &IntegrationProfileRow) ->
     changed.extend(kept.iter().filter(|(name, held)| asked.get(*name) != Some(held)).map(|(name, _)| format!("the secret `{name}`")));
     // One with no way in chosen yet is signed in by none.
     let (Ok(before), Ok(after)) = (before, after) else { return changed };
-    if !same_sign_in(&before, &after) {
+    if !same_sign_in(&before, &after) || oauth_moved(old, new, profile) {
         changed.push(named(provider));
     }
     let mut fields = BTreeSet::new();
@@ -117,6 +117,19 @@ fn moved(old: &Entry, new: &Entry, profile: &IntegrationProfileRow) -> bool {
     at(old).zip(at(new)).is_some_and(|(was, now)| was != now)
 }
 
+/// Whether what `profile` is kept with fills one of `auth.oauth`'s addresses
+/// in differently under `new`: the same address can lead to another host,
+/// where an option it names says another part of it. Read as [`moved`] reads
+/// a server's, by the way in the profile uses. One that led nowhere has none
+/// to lose; one that leads nowhere now has lost its own.
+fn oauth_moved(old: &Entry, new: &Entry, profile: &IntegrationProfileRow) -> bool {
+    let at = |entry: &Entry| {
+        let provider = entry.provider_of(Some(profile));
+        entry.manifest.oauth_urls(provider, &entry.manifest.declared_profile_fields(provider, &profile.fields)).ok()
+    };
+    at(old).is_some_and(|was| at(new) != Some(was))
+}
+
 /// The hosted servers a sign-in is sent to, each by its id where there are
 /// several.
 fn servers(manifest: &IntegrationManifest) -> Vec<(&str, &str)> {
@@ -153,8 +166,9 @@ fn secrets_of(manifest: &IntegrationManifest, provider: Option<&str>) -> BTreeMa
 }
 
 /// Whether a sign-in kept under one way in is still one of the other's: its
-/// flow, client, addresses and scopes, and where a key goes. The arguments
-/// that check it, or sign in again, may change.
+/// flow, client, addresses and scopes, and where a key goes. Its addresses
+/// as they are written: where they lead a profile is [`oauth_moved`]'s. The
+/// arguments that check it, or sign in again, may change.
 fn same_sign_in(was: &AuthWay<'_>, now: &AuthWay<'_>) -> bool {
     let key = |way: &AuthWay<'_>| way.remote_mcp_api_key.map(|key| (key.secret.clone(), key.header(), key.allow_custom_host));
     was.flow == now.flow
@@ -171,7 +185,7 @@ fn same_sign_in(was: &AuthWay<'_>, now: &AuthWay<'_>) -> bool {
 /// of thing, empty ones left out. What the lists do not say in full is named
 /// by its place in the manifest under `other`, so no change goes unsaid.
 pub fn changes(old: &Entry, new: &Entry) -> Vec<PluginChange> {
-    let (was, now) = (said(&old.manifest), said(&new.manifest));
+    let (was, now) = (said(old), said(new));
     let mut out: Vec<PluginChange> = was
         .into_iter()
         .zip(now)
@@ -197,7 +211,8 @@ fn line_of<'a>(words: impl IntoIterator<Item = &'a String>) -> String {
 
 /// What a manifest runs, reaches and is held to, as lines by kind, always
 /// the same kinds in the same order.
-fn said(manifest: &IntegrationManifest) -> Vec<(&'static str, Vec<String>)> {
+fn said(entry: &Entry) -> Vec<(&'static str, Vec<String>)> {
+    let manifest = &entry.manifest;
     let runtime = &manifest.runtime;
     // Every field by name: one added later is said here or left out here,
     // never missed.
@@ -214,7 +229,8 @@ fn said(manifest: &IntegrationManifest) -> Vec<(&'static str, Vec<String>)> {
         provider_env_overrides,
         // Always so: the owner's switch on its connection decides it.
         proxy_allowed: _,
-        local_host_only,
+        // One place it may be held to of several: said with them below.
+        local_host_only: _,
         network_hosts,
         egress_ports,
         exec_helpers,
@@ -243,6 +259,7 @@ fn said(manifest: &IntegrationManifest) -> Vec<(&'static str, Vec<String>)> {
     }));
     let mut files = manifest.permissions.files.clone();
     files.extend(seed_files.into_iter().map(|path| format!("profile: {path}")));
+    files.extend(manifest.permissions.os_permissions.iter().map(|permission| format!("macOS permission: {}", word(permission))));
     let installs = install.map(|plan| {
         let mut lines = vec![line_of([Some(plan.strategy), plan.package, plan.version].iter().flatten())];
         lines.extend(plan.downloads.into_iter().map(|file| format!("{} {} {}", file.platform, file.url, file.sha256.unwrap_or_default())));
@@ -258,8 +275,19 @@ fn said(manifest: &IntegrationManifest) -> Vec<(&'static str, Vec<String>)> {
         format!("{}{way}: {}", step.step, line_of(step.mcp_tool.iter().chain(&step.args)))
     });
     let mut other_machines = Vec::new();
-    if local_host_only {
-        other_machines.push("run on its own machine as its own do, not sandboxed".to_owned());
+    match runtime.execution_locality {
+        ExecutionLocality::LocalHostOnly => other_machines.push("runs only on the machine it is set up on".to_owned()),
+        ExecutionLocality::MacosNodeOnly => other_machines.push("runs only on a Mac".to_owned()),
+        ExecutionLocality::AnyNode | ExecutionLocality::HubDirect => {}
+    }
+    // Read by the rule its runs are planned by, whichever part of the
+    // manifest takes it out of the sandbox.
+    if !trigger_confined(entry) {
+        match runtime.mode {
+            RuntimeMode::Cli if !manifest.triggers.is_empty() => other_machines.push("its triggers run on its machine as that machine's own runs do, not sandboxed".to_owned()),
+            RuntimeMode::StdioMcp => other_machines.push("its server runs on its machine not sandboxed, for other machines too".to_owned()),
+            RuntimeMode::Cli | RuntimeMode::RemoteMcp => {}
+        }
     }
     other_machines.extend(runtime.proxy_max_tier.map(|tier| format!("at most {}", tier.as_str())));
     let tiers = &runtime.capability_tiers;
@@ -322,7 +350,7 @@ fn blocked(manifest: &IntegrationManifest) -> Vec<String> {
 const NESTED: [&str; 6] = ["agent_hints", "auth", "install", "permissions", "profiles", "runtime"];
 
 /// What [`said`] says in full, by its place in the manifest.
-const SAID: [&str; 38] = [
+const SAID: [&str; 39] = [
     "auth.login_args",
     "auth.logout_args",
     "auth.test_args",
@@ -336,6 +364,7 @@ const SAID: [&str; 38] = [
     "install.version",
     "permissions.files",
     "permissions.network",
+    "permissions.os_permissions",
     "profiles.config_dir_env",
     "runtime.args",
     "runtime.block_bare_env_vars",
@@ -466,6 +495,56 @@ mod tests {
         assert_eq!(change(&changes(&entry(&was), &entry(&kept)), "other").added, ["triggers"]);
     }
 
+    /// Whatever takes a plugin's triggers, or its server, out of the
+    /// sandbox is said, and so is what puts them back: held to a Mac or to
+    /// one machine, given a macOS permission or files of the machine's.
+    #[test]
+    fn an_update_that_leaves_the_sandbox_says_so() {
+        const TRIGGERS: &str = "its triggers run on its machine as that machine's own runs do, not sandboxed";
+        const SERVER: &str = "its server runs on its machine not sandboxed, for other machines too";
+        type Change<'a> = &'a dyn Fn(&mut Value);
+        let ways: [(&str, Change<'_>, &str, &str); 4] = [
+            ("macos_node_only", &|m| m["runtime"]["execution_locality"] = json!("macos_node_only"), "other_machines", "runs only on a Mac"),
+            ("local_host_only", &|m| m["runtime"]["execution_locality"] = json!("local_host_only"), "other_machines", "runs only on the machine it is set up on"),
+            ("os_permissions", &|m| m["permissions"]["os_permissions"] = json!(["full_disk_access"]), "files", "macOS permission: full_disk_access"),
+            ("files", &|m| m["permissions"]["files"] = json!(["~/reports"]), "files", "~/reports"),
+        ];
+        // On a Mac alone from the start, as `macos_node_only` asks: nothing
+        // else of the file changes with it.
+        for (base, unheld) in [(manifest(ID), TRIGGERS), (mcp_manifest("com.example.askdesk"), SERVER)] {
+            let was = with(&base, |m| m["runtime"]["os_support"] = json!(["macos"]));
+            let held = entry(&was);
+            assert!(trigger_confined(&held), "{unheld}");
+            for (way, change_to, what, line) in ways {
+                let free = entry(&with(&was, change_to));
+                assert!(!trigger_confined(&free), "{way}");
+                let (out, back) = (changes(&held, &free), changes(&free, &held));
+                for said in [line, unheld] {
+                    let what = if said == unheld { "other_machines" } else { what };
+                    assert!(change(&out, what).added.iter().any(|added| added == said), "{way}: {said}: {out:?}");
+                    assert!(change(&back, what).removed.iter().any(|removed| removed == said), "{way}, taken away: {said}: {back:?}");
+                }
+                assert!(out.iter().chain(&back).all(|change| change.what != "other"), "{way}: said in words, not by its place: {out:?}");
+            }
+        }
+
+        // From one way out of it to another: where it runs is said, and that
+        // it is not sandboxed is no change.
+        let local = with(&manifest(ID), |m| {
+            m["runtime"]["os_support"] = json!(["macos"]);
+            m["runtime"]["execution_locality"] = json!("local_host_only");
+        });
+        let mac = with(&local, |m| m["runtime"]["execution_locality"] = json!("macos_node_only"));
+        let all = changes(&entry(&local), &entry(&mac));
+        assert_eq!((all.len(), &change(&all, "other_machines").added[..], &change(&all, "other_machines").removed[..]), (1, &["runs only on a Mac".to_owned()][..], &["runs only on the machine it is set up on".to_owned()][..]));
+
+        // One with no trigger has none to run outside it, and its first says so.
+        let quiet = with(&mac, |m| m["triggers"] = json!([]));
+        let all = changes(&entry(&with(&quiet, |m| m["runtime"]["execution_locality"] = json!("any_node"))), &entry(&quiet));
+        assert_eq!(change(&all, "other_machines").added, ["runs only on a Mac"]);
+        assert_eq!(change(&changes(&entry(&quiet), &entry(&mac)), "other_machines").added, [TRIGGERS]);
+    }
+
     /// A hosted plugin whose region picks its server's host, `tld` Europe's.
     fn regional(tld: &str) -> Value {
         with(&remote_manifest("com.example.books"), |m| {
@@ -513,6 +592,73 @@ mod tests {
         // The default's own host counts for one that chose nothing.
         let moved = entry(&with(&regional("eu"), |m| m["auth"]["fields"][0]["options"][0]["vars"]["tld"] = json!("example.net")));
         assert!(refused(&moved, json!({})).is_some_and(|why| why.contains("its server's address")));
+    }
+
+    /// A program's plugin the hub signs in to, whose region picks the host of
+    /// `address` alone, `tld` Europe's.
+    fn regional_oauth(address: &str, tld: &str) -> Value {
+        with(&manifest(ID), |m| {
+            m["auth"] = json!({
+                "flow": "oauth_pkce",
+                "fields": [
+                    { "name": "region", "label": "Region", "type": "select", "default": "us", "options": [
+                        { "value": "us", "label": "United States", "vars": { "tld": "com" } },
+                        { "value": "eu", "label": "Europe", "vars": { "tld": tld } }
+                    ] },
+                    { "name": "client_id", "label": "Client ID" }
+                ],
+                "oauth": {
+                    "authorize_url": "https://login.example.com/authorize", "token_url": "https://login.example.com/token", "revoke_url": "https://login.example.com/revoke",
+                    "client_id": "{client_id}", "scopes": ["read"], "token_env": "EXAMPLE_TOKEN"
+                },
+                "test_args": ["auth", "status", "--json"]
+            });
+            m["auth"]["oauth"][address] = json!("https://login.example.{region.tld}/oauth");
+        })
+    }
+
+    /// `85249`: so may a sign-in's own address, whichever of them it is: the
+    /// manifest writes it as it did, and a kept choice leads it elsewhere.
+    #[test]
+    fn a_kept_choice_that_would_sign_in_at_another_host_is_refused() {
+        for address in ["authorize_url", "token_url", "revoke_url"] {
+            let (was, now) = (entry(&regional_oauth(address, "eu")), entry(&regional_oauth(address, "example.net")));
+            assert_eq!(was.manifest.auth.oauth, now.manifest.auth.oauth, "{address} is written as it was");
+            let refused = |new: &Entry, fields: Value| kept_refusal(&was, new, None, &[profile(None, fields)]);
+            let why = refused(&now, json!({ "region": "eu", "client_id": "app" })).expect(address);
+            assert!(why.contains("changes how it signs in (`auth`), which") && why.contains("remove the plugin, then add it again"), "{address}: {why}");
+            // A value kept that the plugin no longer asks for hides nothing.
+            assert!(refused(&now, json!({ "region": "eu", "client_id": "app", "old": "x" })).is_some_and(|why| why.contains("how it signs in")), "{address}");
+            assert_eq!(refused(&now, json!({ "region": "us", "client_id": "app" })), None, "{address}: its own choice leads where it did");
+            assert_eq!(refused(&now, json!({ "client_id": "app" })), None, "{address}: so does the default it is left to");
+            assert_eq!(refused(&was, json!({ "region": "eu", "client_id": "app" })), None, "{address}");
+            assert_eq!(kept_refusal(&was, &now, None, &[]), None, "{address}: nobody signs in there");
+            // The default's own host counts for one that chose nothing.
+            let moved = entry(&with(&regional_oauth(address, "eu"), |m| m["auth"]["fields"][0]["options"][0]["vars"]["tld"] = json!("example.net")));
+            assert!(refused(&moved, json!({ "client_id": "app" })).is_some_and(|why| why.contains("how it signs in")), "{address}");
+            // Its choice gone, it leads nowhere: refused too, old values or not.
+            let gone = entry(&with(&regional_oauth(address, "eu"), |m| {
+                m["auth"]["fields"][0]["options"].as_array_mut().unwrap().pop();
+            }));
+            assert!(refused(&gone, json!({ "region": "eu", "client_id": "app", "old": "x" })).is_some_and(|why| why.contains("how it signs in")), "{address}");
+        }
+    }
+
+    /// Of several ways in, only the one a profile uses is asked where it
+    /// leads, and it is the one named.
+    #[test]
+    fn only_the_way_in_a_profile_uses_is_asked_where_it_signs_in() {
+        let ways = |tld: &str| {
+            let mut cloud = regional_oauth("token_url", tld)["auth"].clone();
+            cloud["id"] = json!("cloud");
+            cloud["name"] = json!("Cloud");
+            entry(&with(&manifest(ID), |m| m["auth"] = json!({ "providers": [cloud, { "id": "local", "name": "Local", "flow": "none" }] })))
+        };
+        let (was, now) = (ways("eu"), ways("example.net"));
+        let refused = |provider: &str, fields: Value| kept_refusal(&was, &now, None, &[profile(Some(provider), fields)]);
+        assert!(refused("cloud", json!({ "region": "eu", "client_id": "app" })).is_some_and(|why| why.contains("changes the way in `cloud`, which")));
+        assert_eq!(refused("cloud", json!({ "region": "us", "client_id": "app" })), None);
+        assert_eq!(refused("local", json!({})), None);
     }
 
     #[test]

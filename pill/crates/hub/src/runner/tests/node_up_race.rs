@@ -11,7 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use pill_proto::transcript::EntryBody;
 use pill_proto::vm::{Isolation, VmDriverKind, VmNetwork, VmReport, VmSettings};
 use pill_proto::wire::{
-    Applied, EntryFrame, NodeFrame, PreviewMade, PreviewsMade, Steer, TurnMark, TurnOutcome, ATTACHMENT_NOTES_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE, HUB_COMPACT_FEATURE, NATIVE_PDF_FEATURE, PREVIEWS_MADE_FEATURE, PROJECT_MENTIONS_FEATURE, DRAINING_SLOTS_FEATURE, SESSION_ROTATION_FEATURE, STEER_ONLY_RUNNING_FEATURE, THREAD_ENTRY_FEATURE, WIRE_VERSION,
+    Applied, EntryFrame, NodeFrame, PreviewMade, PreviewsMade, Steer, TurnMark, TurnOutcome, ATTACHMENT_NOTES_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE, HUB_COMPACT_FEATURE, NATIVE_PDF_FEATURE, PREVIEWS_MADE_FEATURE, STAGED_BY_PATH_FEATURE, PROJECT_MENTIONS_FEATURE, DRAINING_SLOTS_FEATURE, SESSION_ROTATION_FEATURE, STEER_ONLY_RUNNING_FEATURE, THREAD_ENTRY_FEATURE, WIRE_VERSION,
 };
 use pill_proto::{Envelope, Output, TurnMention};
 use serde_json::json;
@@ -690,6 +690,136 @@ async fn a_stop_kept_for_a_turn_begun_as_its_node_up_waits_is_never_dropped() {
     world.end().await;
 }
 
+/// A turn its node took on the line before, and ran while it was away: its
+/// hello names none live, and the turn's start, said right behind it, is
+/// written before the runner takes the `NodeUp`. That hello says nothing of
+/// it: it is never cut, stopped nor handed again, and ends as it did. One
+/// that was open as the node came back without it is cut as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_run_while_its_node_was_away_is_not_cut_for_a_hello_from_before_its_start() {
+    for (name, open_before) in [("ran-away", false), ("lost-away", true)] {
+        let world = World::start(name).await;
+        let (mut old, go) = world.dial_into_the_window(READS).await;
+        world.up(&go).await;
+        world.send().await;
+        let turn = old.made_and_handed().await;
+        old.applied(&turn.id).await;
+        if open_before {
+            old.begin(&turn, 1).await;
+            world.shows_open(true).await;
+        }
+        world.hub.settle().await;
+        let (mut line, go) = world.dial_into_the_window(READS).await;
+        // Its frames are read once its `NodeUp` is said to the runner, which
+        // takes it only after the turn shows open.
+        let held = world.hub.pause_runner().await;
+        go.notify_one();
+        if !open_before {
+            line.piece(1, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None })).await;
+            world.shows_open(true).await;
+        }
+        // Said to the runner by now, whichever it is.
+        tokio::time::sleep(A_WHILE).await;
+        drop(held);
+        if open_before {
+            assert!(matches!(line.next(SOON).await, Some(HubFrame::Interrupt(_))), "{name}: stopped there");
+            assert_ne!(world.hub.transcripts.view(&world.thread).unwrap().cut_seq, 0, "{name}");
+        } else {
+            line.hears_no_more().await;
+            assert_eq!(world.hub.transcripts.view(&world.thread).unwrap().cut_seq, 0, "{name}");
+            line.piece(2, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None })).await;
+            world.row_is("its turn over", |row| row.last_turn.is_some() && row.turn.is_none()).await;
+            let last = world.row().await.last_turn.unwrap();
+            assert_eq!(last.how, HowEnded::Completed, "{name}: {last:?}");
+            line.hears_no_more().await;
+        }
+        world.end().await;
+    }
+}
+
+/// The same turn, stopped by the member while its node was away: what that
+/// hello did not name runs there all the same, so the stop kept for it goes
+/// to it, whether or not its node had answered its start yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_kept_while_a_node_was_away_reaches_a_turn_begun_since_its_hello() {
+    for answered in [false, true] {
+        let world = World::start(&format!("stop-away-{answered}")).await;
+        let (mut old, go) = world.dial_into_the_window(READS).await;
+        world.up(&go).await;
+        world.send().await;
+        let turn = old.made_and_handed().await;
+        if answered {
+            old.applied(&turn.id).await;
+        }
+        world.hub.settle().await;
+        let (mut line, go) = world.dial_into_the_window(READS).await;
+        world.command("stop", "thread.interrupt", json!({ "thread": world.thread })).await;
+        world.hub.settle().await;
+        line.hears_nothing("the premise: kept until its `NodeUp` is taken").await;
+        let held = world.hub.pause_runner().await;
+        go.notify_one();
+        if answered {
+            line.piece(1, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None })).await;
+        } else {
+            line.begin(&turn, 1).await;
+        }
+        world.shows_open(true).await;
+        // Said to the runner by now.
+        tokio::time::sleep(A_WHILE).await;
+        drop(held);
+        let heard = line.next(SOON).await;
+        assert!(matches!(heard, Some(HubFrame::Interrupt(_))), "answered {answered}: the stop goes to the turn that runs: {heard:?}");
+        world.end().await;
+    }
+}
+
+/// A compaction its node took on the line before, begun while it was away:
+/// its start is written before the runner takes the `NodeUp` of a hello that
+/// names nothing live. It is not lost: never cut nor stopped, and the message
+/// behind it runs once it ends. One open before that hello is lost as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_compaction_begun_since_its_nodes_hello_is_not_lost() {
+    for open_before in [false, true] {
+        let world = World::start_on(&format!("compaction-away-{open_before}"), "claude-code").await;
+        let compacts: Vec<&str> = READS.iter().copied().chain([HUB_COMPACT_FEATURE]).collect();
+        let (mut old, go) = world.dial_into_the_window(&compacts).await;
+        world.up(&go).await;
+        world.ran(&mut old).await;
+        world.command("compact", "thread.compact", json!({ "thread": world.thread, "handoff": "Keep the list." })).await;
+        world.command("next", "thread.send", world.tagged("And now?")).await;
+        let compaction = old.turn().await;
+        assert!(compaction.compact.is_some(), "compacted first: {compaction:?}");
+        old.applied(&compaction.id).await;
+        if open_before {
+            old.piece(4, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None })).await;
+            world.shows_open(true).await;
+        }
+        world.hub.settle().await;
+        let (mut line, go) = world.dial_into_the_window(&compacts).await;
+        let held = world.hub.pause_runner().await;
+        go.notify_one();
+        if !open_before {
+            line.piece(4, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None })).await;
+            world.shows_open(true).await;
+        }
+        tokio::time::sleep(A_WHILE).await;
+        drop(held);
+        if open_before {
+            assert!(matches!(line.next(SOON).await, Some(HubFrame::Interrupt(_))), "stopped there");
+        } else {
+            line.hears_no_more().await;
+            assert_eq!(world.hub.transcripts.view(&world.thread).unwrap().cut_seq, 0);
+            line.piece(5, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None })).await;
+        }
+        // The stop of the one lost may be said again ahead of it.
+        let heard = line.until_its_turn().await;
+        assert!(open_before || !heard.iter().any(|frame| matches!(frame, HubFrame::Interrupt(_))), "never stopped: {heard:?}");
+        let turn = turn_in(&heard);
+        assert!(turn.compact.is_none() && turn.message.text == "And now?", "its message runs: {turn:?}");
+        world.end().await;
+    }
+}
+
 /// A steer answered on the line before once the new one is put, its `NodeUp`
 /// still to come, and another kept behind it: that answer never lets the
 /// second out on the new line ahead of its `NodeUp`. The turn live there, it
@@ -816,8 +946,14 @@ impl World {
     /// Claude Code sends: images, and 100 pages and 22 MiB of PDFs in all.
     /// Up, though no account serves it: Claude Code runs it on its own sign-in.
     async fn with_files(name: &str) -> World {
-        let world = World::start_with(name, "claude-code", Some("m-files")).await;
-        let input = serde_json::to_string(&crate::attachments::harness_input("claude-code")).unwrap();
+        World::with_files_on(name, "claude-code").await
+    }
+
+    /// [`World::with_files`], in `harness`, on a model that takes all that
+    /// one sends.
+    async fn with_files_on(name: &str, harness: &str) -> World {
+        let world = World::start_with(name, harness, Some("m-files")).await;
+        let input = serde_json::to_string(&crate::attachments::harness_input(harness)).unwrap();
         let record = rusqlite::Connection::open(world.hub.config.record_path()).unwrap();
         record.busy_timeout(SOON).unwrap();
         let changed = record.execute("UPDATE r_model SET body = json_set(body, '$.input', json(?1), '$.state', json('{\"state\":\"up\"}')) WHERE json_extract(body, '$.name') = 'm-files'", [&input]).unwrap();
@@ -930,6 +1066,160 @@ async fn what_a_node_made_of_a_file_is_all_it_counts() {
         world.send_file("scan", "And this", &pdf("scan.pdf", 3, 19 << 20), true).await;
         let steer = line.steer().await;
         assert_eq!(native(&steer.message).0 == 1, fits, "{name}: {:?}", steer.message);
+        world.end().await;
+    }
+}
+
+/// A steer's file stays counted when a machine that does not run the thread
+/// (the one it left, say) refuses that steer late: the same frame is the
+/// thread's own machine's to answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_from_a_machine_the_thread_left_takes_nothing_off_its_count() {
+    for own in [false, true] {
+        let world = World::with_files(&format!("refused-by-own-{own}")).await;
+        let (mut line, go) = world.dial_into_the_window(TAKES_FILES).await;
+        world.up(&go).await;
+        world.running(&mut line).await;
+        world.send_file("deck", "Read this", &pdf("deck.pdf", 60, 1 << 20), true).await;
+        let steer = line.steer().await;
+        assert_eq!(native(&steer.message).0, 1, "{:?}", steer.message);
+        let node = if own { world.node.clone() } else { pill_proto::IdGen::new().id(7) };
+        world.tell(Msg::Applied { node, applied: Applied { id: steer.id, ok: false, error: Some("no turn runs".into()), stopped: false, rotated: false } }).await;
+        world.send_file("rest", "And this", &pdf("rest.pdf", 50, 1 << 20), true).await;
+        let next = line.steer().await;
+        let (count, notes) = native(&next.message);
+        assert_eq!(count == 1, own, "its own machine alone gives the pages back (own {own}): {notes}");
+        world.end().await;
+    }
+}
+
+/// The start of a turn over long since, come again as a new turn's frame is
+/// on its way, says nothing of that frame: its file, still to come into the
+/// session, stays counted through a compaction before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_already_over_takes_no_frame_on_its_way() {
+    let world = World::with_files("start-over").await;
+    let (mut line, go) = world.dial_into_the_window(TAKES_FILES).await;
+    world.up(&go).await;
+    world.ran(&mut line).await;
+    world.send_file("deck", "Read this", &pdf("deck.pdf", 60, 1 << 20), false).await;
+    let turn = line.turn().await;
+    assert_eq!(native(&turn.message).0, 1, "{:?}", turn.message);
+    world.tell(Msg::Mark { thread: world.thread.clone(), seq: 1, mark: TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None } }).await;
+    world.tell(Msg::Compacted { thread: world.thread.clone(), seq: 3, before_tokens: None, after_tokens: None, trigger: None, at: 1_900_000_000_000 }).await;
+    line.begin(&turn, 4).await;
+    world.shows_open(true).await;
+    world.hub.settle().await;
+    world.send_file("rest", "And this", &pdf("rest.pdf", 50, 1 << 20), true).await;
+    let (count, notes) = native(&line.steer().await.message);
+    assert!(count == 0 && notes.contains("together"), "the 60 pages are held: {notes}");
+    world.end().await;
+}
+
+/// A turn stopped before its node said a word of it, which had taken it all
+/// the same: once it says so, the turn after it by then, its file counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_ended_unheard_counts_its_file_once_its_node_says_it_took_it() {
+    for took in [true, false] {
+        let world = World::with_files(&format!("unheard-{took}")).await;
+        let (mut line, go) = world.dial_into_the_window(TAKES_FILES).await;
+        world.up(&go).await;
+        world.ran(&mut line).await;
+        world.send_file("deck", "Read this", &pdf("deck.pdf", 60, 1 << 20), false).await;
+        let unheard = line.turn().await;
+        assert_eq!(native(&unheard.message).0, 1, "{:?}", unheard.message);
+        world.command("stop", "thread.interrupt", json!({ "thread": world.thread })).await;
+        let Some(HubFrame::Interrupt(stop)) = line.next(SOON).await else { panic!("not stopped") };
+        line.applied(&stop.id).await;
+        world.row_is("its turn ended, unheard", |row| row.turn.is_none()).await;
+        world.hub.settle().await;
+        world.command("next", "thread.send", json!({ "thread": world.thread, "text": "Something else" })).await;
+        let next = line.turn().await;
+        assert_ne!(next.id, unheard.id);
+        assert_eq!(native(&next.message).0, 0, "the premise: its file goes with it no more: {:?}", next.message);
+        if took {
+            line.applied(&unheard.id).await;
+        }
+        line.begin(&next, 4).await;
+        world.shows_open(true).await;
+        world.hub.settle().await;
+        world.send_file("rest", "And this", &pdf("rest.pdf", 50, 1 << 20), true).await;
+        let (count, notes) = native(&line.steer().await.message);
+        assert_eq!(count == 0, took, "took {took}: {notes}");
+        world.end().await;
+    }
+}
+
+/// A clip too large to copy whose smaller copy the model takes, in a turn
+/// and in a steer: a line that copies that copy alone is sent it, the clip
+/// by its path, and the copy's bytes count once however often the frame is
+/// made; one that does not is told the path alone, and nothing counts, also
+/// where the frame was made for the other kind of line first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clip_kept_by_its_path_is_made_for_its_line_and_its_copy_counted_once() {
+    let copies: Vec<&str> = TAKES_FILES.iter().copied().chain([STAGED_BY_PATH_FEATURE]).collect();
+    for (steers, still_copies) in [(false, true), (false, false), (true, true), (true, false)] {
+        let name = format!("by-path-{steers}-{still_copies}");
+        let world = World::with_files_on(&name, crate::attachments::HEARS_AND_WATCHES).await;
+        let (mut old, go) = world.dial_into_the_window(&copies).await;
+        world.up(&go).await;
+        if steers {
+            world.running(&mut old).await;
+        } else {
+            world.ran(&mut old).await;
+        }
+        let copy = pill_proto::Derivative { purpose: "preview".into(), mime: "video/mp4".into(), sha256: "cd".repeat(32), path: "/var/lib/pill-hub/uploads/cd/cdcd/IMG_2001-preview.mp4".into(), size: 8 << 20 };
+        let clip = pill_proto::AttachmentMeta { class: pill_proto::AttachmentClass::Video, derivatives: vec![copy.clone()], ..kept("IMG_2001.MOV", "video/quicktime", 140 << 20, None) };
+        world.send_file("clip", "Watch this", &clip, steers).await;
+        let by_copy = |message: &pill_proto::wire::TurnMessage| {
+            let (count, notes) = native(message);
+            assert_eq!((count, message.attachments[0].path.as_str()), (1, copy.path.as_str()), "{name}: {message:?}");
+            assert!(message.staged.len() == 1 && message.staged[0].original_by_path && message.staged[0].native_is_preview, "{name}: {:?}", message.staged);
+            assert_eq!(message.staged[0].preview_sha256.as_deref(), Some(copy.sha256.as_str()), "{name}");
+            assert!(notes.contains(&clip.path), "{name}: the clip by its path: {notes}");
+        };
+        let handed = |heard: HubFrame| match heard {
+            HubFrame::StartTurn(turn) => (turn.id, turn.message),
+            HubFrame::Steer(steer) => (steer.id, steer.message),
+            other => panic!("neither a turn nor a steer: {other:?}"),
+        };
+        let first = if steers { HubFrame::Steer(old.steer().await) } else { HubFrame::StartTurn(old.turn().await) };
+        let (id, message) = handed(first);
+        by_copy(&message);
+
+        // The line replaced before its node answered: the frame made again.
+        let live: &[ThreadId] = if steers { std::slice::from_ref(&world.thread) } else { &[] };
+        let (mut line, go) = world.dial_running_into_the_window(if still_copies { &copies } else { TAKES_FILES }, live).await;
+        world.up(&go).await;
+        let again = if steers { HubFrame::Steer(line.steer().await) } else { HubFrame::StartTurn(line.turn().await) };
+        if let HubFrame::StartTurn(turn) = &again {
+            line.begin(turn, 4).await;
+        } else {
+            line.applied(&id).await;
+        }
+        let (again, message) = handed(again);
+        assert_eq!(again, id, "{name}: the same frame");
+        if still_copies {
+            by_copy(&message);
+        } else {
+            let (count, notes) = native(&message);
+            assert!(count == 0 && message.staged.is_empty() && notes.contains("shared by path") && notes.contains(&clip.path), "{name}: its path alone: {message:?}");
+        }
+        world.shows_open(true).await;
+        world.hub.settle().await;
+
+        // 22 MiB in all: all of it left where only the path was told, and
+        // exactly 14 beside the 8 of the copy.
+        world.send_file("whole", "And this", &pdf("whole.pdf", 3, 22 << 20), true).await;
+        let steer = line.steer().await;
+        assert_eq!(native(&steer.message).0 == 1, !still_copies, "{name}: {:?}", steer.message);
+        line.applied(&steer.id).await;
+        world.hub.settle().await;
+        if still_copies {
+            world.send_file("rest", "And this", &pdf("rest.pdf", 3, 14 << 20), true).await;
+            let steer = line.steer().await;
+            assert_eq!(native(&steer.message).0, 1, "{name}: the copy counted once: {:?}", steer.message);
+        }
         world.end().await;
     }
 }
@@ -1217,7 +1507,26 @@ impl World {
         self.hub.settle().await;
     }
 
+    /// Waits until the turn of `thread` is held rather than started.
+    async fn held(&self, thread: &ThreadId) {
+        let until = tokio::time::Instant::now() + SOON;
+        loop {
+            let (answer, held) = tokio::sync::oneshot::channel();
+            self.tell(Msg::HeldProbe { thread: thread.clone(), answer }).await;
+            if held.await.expect("the runner answers") > 0 {
+                return;
+            }
+            assert!(tokio::time::Instant::now() < until, "never held: {:?}", self.row().await);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     /// Codex Security on an API provider at `address`, and a thread of it.
+    /// What the provider is to have said ([`remember_probe`]) is kept before
+    /// a node dials: from then on any thread's turn asks one not asked yet,
+    /// and its answer, coming late, would take the place of the test's.
+    ///
+    /// [`remember_probe`]: crate::codex_security::remember_probe
     async fn on_provider(name: &str, address: &str, set: impl FnOnce(&mut crate::Config)) -> World {
         let mut world = World::start_as(name, "codex-security", None, set).await;
         let provider = json!({ "name": "Custom", "preset": "custom", "label": "Custom", "base_url": address, "wire": "openai_compatible", "models": { "gpt-6-sol": "" }, "harnesses": ["codex-security"], "credential": "api:Custom", "verify": false });
@@ -1282,8 +1591,8 @@ async fn a_turn_whose_provider_gives_no_answer_waits_and_runs_once_it_does() {
     use crate::codex_security::{remember_probe, RouterProbe};
     let address = "http://127.0.0.1:19/v1";
     let world = World::on_provider("provider-silent", address, |_| {}).await;
-    let mut line = world.dialled().await;
     remember_probe(address, None, RouterProbe::Unverified);
+    let mut line = world.dialled().await;
     let thread = world.thread.clone();
     world.ask(&thread, "Scan it").await;
     line.hears_no_more().await;
@@ -1312,8 +1621,8 @@ async fn a_turn_whose_provider_gave_no_answer_is_tried_again_by_its_own_timer() 
     use crate::codex_security::{remember_probe, RouterProbe};
     let address = "http://127.0.0.1:39/v1";
     let world = World::on_provider("provider-timer", address, |_| {}).await;
-    let mut line = world.dialled().await;
     remember_probe(address, None, RouterProbe::Unverified);
+    let mut line = world.dialled().await;
     let thread = world.thread.clone();
     let asked = tokio::time::Instant::now();
     world.ask(&thread, "Scan it").await;
@@ -1337,10 +1646,13 @@ async fn a_long_wait_for_a_provider_is_told_of_once() {
     use crate::codex_security::{remember_probe, RouterProbe};
     let address = "http://127.0.0.1:49/v1";
     let world = World::on_provider("provider-told", address, |config| config.provider_notice_after_ms = 120_000).await;
+    remember_probe(address, None, RouterProbe::Unverified);
     let mut line = world.dialled().await;
     let thread = world.thread.clone();
-    remember_probe(address, None, RouterProbe::Unverified);
     world.ask(&thread, "Scan it").await;
+    // Its wait is counted from when it is first held, which may be after the
+    // hub settled: the clock is moved only from there.
+    world.held(&thread).await;
     let message = world.head().await;
     let again = || async {
         remember_probe(address, None, RouterProbe::Unverified);
@@ -1496,8 +1808,8 @@ async fn a_turn_refused_as_it_runs_again_is_held_by_the_id_its_message_is_put_ba
     use crate::codex_security::{remember_probe, RouterProbe};
     let address = "http://127.0.0.1:29/v1";
     let world = World::on_provider("refused-again", address, |config| (config.retry_ms, config.retry_least_ms) = (1_500, 1_000)).await;
-    let mut line = world.dialled().await;
     remember_probe(address, None, RouterProbe::NotPillRouter);
+    let mut line = world.dialled().await;
     let thread = world.thread.clone();
     world.ask(&thread, "Scan it").await;
     let turn = line.made_and_handed().await;

@@ -628,30 +628,64 @@ impl MediaPreview {
 /// ([`wants_media_preview`]), made by FFmpeg (an MP3, else a WAV; an MP4,
 /// or an MP3 of a clip with no picture), within [`MEDIA_PREVIEW_MOST`]
 /// and the whole of it, stored as its `preview` ([`MediaPreview`]). Slow
-/// (up to [`MEDIA_TOTAL`]): never on a path anything waits on.
+/// (up to [`MEDIA_TOTAL`] in all, asking FFmpeg whether it runs included):
+/// never on a path anything waits on.
 pub fn make_media_preview(meta: &AttachmentMeta, uploads: &Path) -> MediaPreview {
     make_media_preview_using(meta, uploads, &|_| None, &Cancel::default())
 }
 
 /// [`make_media_preview`], an FFmpeg or FFprobe this machine does not have
-/// where they are looked for found by `also`: the ones a hub installed.
-/// Ended early by `cancel`.
+/// where they are looked for found by `also`: the ones a hub installed,
+/// which are used too where this machine's do not run. Ended early by
+/// `cancel`.
 pub fn make_media_preview_using(meta: &AttachmentMeta, uploads: &Path, also: &dyn Fn(&str) -> Option<PathBuf>, cancel: &Cancel) -> MediaPreview {
-    make_media_preview_with(meta, uploads, &|name: &str| installed(name).or_else(|| also(name)), cancel)
+    let own = |name: &str| installed(name).or_else(|| also(name));
+    make_media_preview_of(meta, uploads, &[&own, also], MEDIA_TOTAL, cancel)
 }
 
 /// [`make_media_preview_using`], FFmpeg and FFprobe found by `find` alone.
 pub fn make_media_preview_with(meta: &AttachmentMeta, uploads: &Path, find: &dyn Fn(&str) -> Option<PathBuf>, cancel: &Cancel) -> MediaPreview {
+    make_media_preview_of(meta, uploads, &[find], MEDIA_TOTAL, cancel)
+}
+
+/// Where a program is, by its name, if it is anywhere this looks.
+type Find<'a> = &'a dyn Fn(&str) -> Option<PathBuf>;
+
+/// [`make_media_preview_with`], by the first pair of an FFmpeg and an
+/// FFprobe that both run ([`media::answers`]) of those `finds` find, in
+/// order; all of it, finding one included, within `total`.
+fn make_media_preview_of(meta: &AttachmentMeta, uploads: &Path, finds: &[Find<'_>], total: Duration, cancel: &Cancel) -> MediaPreview {
     if !wants_media_preview(meta) {
         return MediaPreview::NotMade;
     }
-    let runs = ["ffmpeg", "ffprobe"].iter().all(|name| find(name).is_some_and(|program| media::answers(&program, cancel)));
-    let made = if runs { media::make(meta, uploads, find, MEDIA_TOTAL, cancel) } else { None };
+    if cancel.cancelled() {
+        return MediaPreview::Cancelled;
+    }
+    let by = Instant::now() + total;
+    // Each program asked once, however many pairs it is in.
+    let mut asked: Vec<(PathBuf, bool)> = Vec::new();
+    let mut runs = |program: &Path| match asked.iter().find(|(known, _)| known == program) {
+        Some((_, runs)) => *runs,
+        None => {
+            let runs = media::answers(program, by, cancel);
+            asked.push((program.to_owned(), runs));
+            runs
+        }
+    };
+    let pair = finds.iter().filter_map(|find| Some((find("ffmpeg")?, find("ffprobe")?))).find(|(ffmpeg, ffprobe)| runs(ffmpeg) && runs(ffprobe));
+    let made = pair.as_ref().and_then(|(ffmpeg, ffprobe)| {
+        let find = |name: &str| match name {
+            "ffmpeg" => Some(ffmpeg.clone()),
+            "ffprobe" => Some(ffprobe.clone()),
+            _ => None,
+        };
+        media::make(meta, uploads, &find, by.saturating_duration_since(Instant::now()), cancel)
+    });
     match made {
         Some(made) => MediaPreview::Made(made),
         // Asked first: one cut short says nothing of the file or of FFmpeg.
         None if cancel.cancelled() => MediaPreview::Cancelled,
-        None if runs => MediaPreview::NotMade,
+        None if pair.is_some() => MediaPreview::NotMade,
         None => MediaPreview::NoConverter,
     }
 }
@@ -663,7 +697,7 @@ fn make_preview_with(meta: &AttachmentMeta, uploads: &Path, find: &dyn Fn(&str) 
     real_dir(&incoming).ok()?;
     let work = private_dir(&incoming)?;
     let out = work.join("preview.jpg");
-    let made = convert_with(Path::new(&meta.path), &meta.mime, &out, longest, dims, find);
+    let made = convert_with(Path::new(&meta.path), &meta.mime, &out, longest, dims, find, &Cancel::default());
     let result = made.and_then(|()| store_preview(&out, meta, &root));
     // (What is in it may be a guest's: however deep, and by no link.)
     let _ = pill_platform::sealed_root::at::remove_tree(&work);
@@ -679,29 +713,33 @@ pub fn preview_into(meta: &AttachmentMeta, dir: &Path) -> Option<(PathBuf, u64)>
     preview_into_within(meta, dir, MEDIA_TOTAL, &Cancel::default())
 }
 
-/// [`preview_into`], of a recording or a clip a smaller copy as
-/// [`make_media_preview`] makes one, within `within` (at most
-/// [`MEDIA_TOTAL`]) and ended early by `cancel`.
+/// [`preview_into`], ended early by `cancel`; of a recording or a clip a
+/// smaller copy as [`make_media_preview`] makes one, within `within` (at
+/// most [`MEDIA_TOTAL`]).
 pub fn preview_into_within(meta: &AttachmentMeta, dir: &Path, within: Duration, cancel: &Cancel) -> Option<(PathBuf, u64)> {
     match media::kind_of(meta) {
         Some(_) => media::into(meta, dir, &installed, within.min(MEDIA_TOTAL), cancel),
-        None => preview_into_with(meta, dir, &installed),
+        None => preview_into_with(meta, dir, &installed, cancel),
     }
 }
 
-fn preview_into_with(meta: &AttachmentMeta, dir: &Path, find: &dyn Fn(&str) -> Option<PathBuf>) -> Option<(PathBuf, u64)> {
+fn preview_into_with(meta: &AttachmentMeta, dir: &Path, find: &dyn Fn(&str) -> Option<PathBuf>, cancel: &Cancel) -> Option<(PathBuf, u64)> {
+    if cancel.cancelled() {
+        return None;
+    }
     let (longest, dims) = preview_wanted(meta)?;
     real_dir(dir).ok()?;
     let work = private_dir(dir)?;
     let out = work.join("preview.jpg");
-    let made = convert_with(Path::new(&meta.path), &meta.mime, &out, longest, dims, find).and_then(|()| checked_jpeg(&out));
+    let made = convert_with(Path::new(&meta.path), &meta.mime, &out, longest, dims, find, cancel).and_then(|()| checked_jpeg(&out));
     let stem = meta.name.rsplit_once('.').map_or(meta.name.as_str(), |(stem, _)| stem);
     let named = crate::sniff::safe_name(Some(&format!("{stem}-preview.jpg")), "image/jpeg");
     // Never the original's own name (one cut to its most, ending `.jpg`).
     let original = Path::new(&meta.path).file_name().and_then(|name| name.to_str()).unwrap_or_default().to_owned();
     let named = if named == original { crate::sniff::safe_name(Some(&format!("preview-{named}")), "image/jpeg") } else { named };
     let kept = dir.join(&named);
-    let result = made.filter(|_| named != original).and_then(|_| {
+    // Never put in place once whoever asked has stopped waiting.
+    let result = made.filter(|_| named != original && !cancel.cancelled()).and_then(|_| {
         let size = std::fs::metadata(&out).ok()?.len();
         (size <= PREVIEW_MAX_BYTES).then_some(())?;
         // A link or folder planted where it goes is never written through.
@@ -902,9 +940,9 @@ fn picture_demuxer(mime: &str) -> Option<&'static str> {
 /// writes must be a JPEG no larger than a preview on either side; what
 /// FFmpeg makes of a HEIC/HEIF/AVIF must also be the whole picture
 /// ([`whole_picture`]), so of one whose size (`dims`) is unknown it makes
-/// none.
-fn convert_with(source: &Path, mime: &str, out: &Path, longest: u32, dims: Option<(u32, u32)>, find: &dyn Fn(&str) -> Option<PathBuf>) -> Option<()> {
-    convert_within(source, mime, out, longest, dims, find, CONVERT_TOTAL)
+/// none. Ended early by `cancel`, none tried after it.
+fn convert_with(source: &Path, mime: &str, out: &Path, longest: u32, dims: Option<(u32, u32)>, find: &dyn Fn(&str) -> Option<PathBuf>, cancel: &Cancel) -> Option<()> {
+    convert_within(source, mime, out, longest, dims, find, CONVERT_TOTAL, cancel)
 }
 
 /// Whether a preview `got` pixels in size is the whole of a picture `want`
@@ -925,13 +963,14 @@ fn whole_picture(got: (u32, u32), want: (u32, u32)) -> bool {
 
 /// [`convert_with`], every converter it tries running within `total`
 /// together: each for at most [`CONVERT_FOR`] and what is left of it.
-fn convert_within(source: &Path, mime: &str, out: &Path, longest: u32, dims: Option<(u32, u32)>, find: &dyn Fn(&str) -> Option<PathBuf>, total: Duration) -> Option<()> {
+#[allow(clippy::too_many_arguments)]
+fn convert_within(source: &Path, mime: &str, out: &Path, longest: u32, dims: Option<(u32, u32)>, find: &dyn Fn(&str) -> Option<PathBuf>, total: Duration, cancel: &Cancel) -> Option<()> {
     let heif = is_heif(mime);
     let by = Instant::now() + total;
     let left = || by.saturating_duration_since(Instant::now()).min(CONVERT_FOR);
     let run_left = |c: &mut Command| {
         let limit = left();
-        !limit.is_zero() && run(c, limit)
+        !limit.is_zero() && run_held(c, limit, CONVERT_CPU_SECONDS, cancel)
     };
     let tried = |mut c: Command| {
         let _ = std::fs::remove_file(out);
@@ -1003,15 +1042,14 @@ fn convert_within(source: &Path, mime: &str, out: &Path, longest: u32, dims: Opt
     None
 }
 
-/// Runs `cmd` (never through a shell) with no input or output, and kills it
-/// past `limit`. Whether it finished well.
-fn run(cmd: &mut Command, limit: Duration) -> bool {
-    run_held(cmd, limit, CONVERT_CPU_SECONDS, &Cancel::default())
-}
-
-/// [`run`], its CPU time held to `cpu_seconds` (over all its threads), and
-/// killed too once it is cancelled.
+/// Runs `cmd` (never through a shell) with no input or output, its CPU time
+/// held to `cpu_seconds` (over all its threads), and kills it past `limit`
+/// or once cancelled; cancelled already, it is never started. Whether it
+/// finished well.
 fn run_held(cmd: &mut Command, limit: Duration, cpu_seconds: u64, cancel: &Cancel) -> bool {
+    if cancel.cancelled() {
+        return false;
+    }
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     hold(cmd, cpu_seconds);
     let Ok(mut child) = cmd.spawn() else { return false };
@@ -1187,7 +1225,7 @@ mod tests {
         let said = dir.join("limits.txt");
         let mut c = Command::new("/bin/sh");
         c.arg("-c").arg(format!("echo \"$(ulimit -c) $(ulimit -t)\" > '{}'", said.display()));
-        assert!(run(&mut c, Duration::from_secs(10)));
+        assert!(run_held(&mut c, Duration::from_secs(10), CONVERT_CPU_SECONDS, &Cancel::default()));
         assert_eq!(std::fs::read_to_string(&said).unwrap().trim(), format!("0 {CONVERT_CPU_SECONDS}"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1200,7 +1238,7 @@ mod tests {
         let start = Instant::now();
         let mut c = Command::new("/bin/sleep");
         c.arg("10");
-        assert!(!run(&mut c, Duration::from_millis(200)));
+        assert!(!run_held(&mut c, Duration::from_millis(200), CONVERT_CPU_SECONDS, &Cancel::default()));
         assert!(start.elapsed() < Duration::from_secs(5));
     }
 
@@ -1294,7 +1332,7 @@ mod tests {
             assert_eq!(preview_wanted(&meta), Some((PREVIEW_SIDE + 1, None)), "a HEIC of unknown size is always scaled down");
 
             let out = dir.join("staged");
-            let (path, size) = again(|| preview_into_with(&meta, &out, &find)).expect("a preview of a 4032x3024 HEIC");
+            let (path, size) = again(|| preview_into_with(&meta, &out, &find, &Cancel::default())).expect("a preview of a 4032x3024 HEIC");
             assert_eq!(path, out.join("IMG_0454-preview.jpg"));
             assert_eq!(size, jpeg(2000, 1500).len() as u64);
             assert_eq!(dims_of(&path), Some((2000, 1500)));
@@ -1318,12 +1356,12 @@ mod tests {
             let small = writer(&dir, "heif-convert-small", &dir.join("small.src"), "", None);
             let full = writer(&dir, "heif-convert-full", &dir.join("full.src"), "", None);
             let meta = heic(&photo, Some((1200, 900)));
-            let made = again(|| preview_into_with(&meta, &dir.join("a"), &|name| (name == "heif-convert").then(|| small.clone())));
+            let made = again(|| preview_into_with(&meta, &dir.join("a"), &|name| (name == "heif-convert").then(|| small.clone()), &Cancel::default()));
             assert_eq!(made.map(|(path, _)| dims_of(&path)), Some(Some((1200, 900))));
             // Nothing can scale the full size down: no preview, rather than
             // one larger than a preview may be.
             let meta = heic(&photo, None);
-            assert_eq!(preview_into_with(&meta, &dir.join("b"), &|name| (name == "heif-convert").then(|| full.clone())), None);
+            assert_eq!(preview_into_with(&meta, &dir.join("b"), &|name| (name == "heif-convert").then(|| full.clone()), &Cancel::default()), None);
             assert!(std::fs::read_dir(dir.join("b")).unwrap().next().is_none(), "nothing is left behind");
         }
 
@@ -1348,9 +1386,9 @@ mod tests {
                 "convert" => Some(text.clone()),
                 _ => None,
             };
-            let made = again(|| preview_into_with(&meta, &dir.join("out"), &find)).expect("ffmpeg's preview");
+            let made = again(|| preview_into_with(&meta, &dir.join("out"), &find, &Cancel::default())).expect("ffmpeg's preview");
             assert_eq!(dims_of(&made.0), Some((2000, 2000)));
-            assert_eq!(preview_into_with(&meta, &dir.join("none"), &|_| None), None, "no converter: no preview");
+            assert_eq!(preview_into_with(&meta, &dir.join("none"), &|_| None, &Cancel::default()), None, "no converter: no preview");
         }
 
         /// FFmpeg before 7.1 reads an iPhone HEIC (a grid of 512 px tiles)
@@ -1377,7 +1415,7 @@ mod tests {
                 let ffmpeg = writer(&bin, &format!("ffmpeg-{name}"), &src, "file:", None);
                 let find = |n: &str| (n == "ffmpeg").then(|| ffmpeg.clone());
                 let out = dir.join(format!("out-{name}"));
-                let made = if kept { again(|| preview_into_with(&meta, &out, &find)) } else { preview_into_with(&meta, &out, &find) };
+                let made = if kept { again(|| preview_into_with(&meta, &out, &find, &Cancel::default())) } else { preview_into_with(&meta, &out, &find, &Cancel::default()) };
                 assert_eq!(made.is_some(), kept, "{name}");
                 if kept {
                     assert_eq!(dims_of(&made.unwrap().0), image_dims(&bytes, "image/jpeg"), "{name}");
@@ -1391,7 +1429,7 @@ mod tests {
             std::fs::write(&marker, format!("#!/bin/sh\ntouch '{}'\n", asked.display())).unwrap();
             std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o755)).unwrap();
             let meta = heic(&photo, None);
-            assert_eq!(preview_into_with(&meta, &dir.join("out-unknown"), &|n| (n == "ffmpeg").then(|| marker.clone())), None);
+            assert_eq!(preview_into_with(&meta, &dir.join("out-unknown"), &|n| (n == "ffmpeg").then(|| marker.clone()), &Cancel::default()), None);
             assert!(!asked.exists(), "ffmpeg was never run");
         }
 
@@ -1444,7 +1482,7 @@ mod tests {
             let heif_convert = writer(&bin, "heif-convert", &dir.join("small.src"), "", None);
             let mut meta = heic(&photo, Some((1200, 900)));
             meta.name = name.clone();
-            let (path, _) = again(|| preview_into_with(&meta, &dir, &|n| (n == "heif-convert").then(|| heif_convert.clone()))).expect("a preview");
+            let (path, _) = again(|| preview_into_with(&meta, &dir, &|n| (n == "heif-convert").then(|| heif_convert.clone()), &Cancel::default())).expect("a preview");
             assert_ne!(path, photo);
             assert!(path.file_name().unwrap().to_string_lossy().starts_with("preview-"), "{}", path.display());
             assert_eq!(std::fs::read(&photo).unwrap(), b"the original", "the original is never written over");
@@ -1461,9 +1499,44 @@ mod tests {
             // Every converter there is, each of which would take 5 s.
             let find = |_: &str| Some(slow.clone());
             let began = Instant::now();
-            let made = convert_within(&photo, "image/heic", &dir.join("out.jpg"), PREVIEW_SIDE + 1, None, &find, Duration::from_millis(400));
+            let made = convert_within(&photo, "image/heic", &dir.join("out.jpg"), PREVIEW_SIDE + 1, None, &find, Duration::from_millis(400), &Cancel::default());
             assert_eq!(made, None);
             assert!(began.elapsed() < Duration::from_secs(3), "the chain stopped at its budget, not 5 s a converter: {:?}", began.elapsed());
+        }
+
+        /// Cancelled as a converter runs: it is killed, none after it is
+        /// tried, and nothing is put in place or left behind. Cancelled
+        /// before, none runs at all.
+        #[test]
+        fn a_pictures_preview_cancelled_ends_at_once_and_tries_no_other_converter() {
+            let dir = scratch("cancelled");
+            let photo = dir.join("IMG_0454.heic");
+            std::fs::write(&photo, b"heic").unwrap();
+            let ran = dir.join("ran");
+            let slow = dir.join("slow.sh");
+            std::fs::write(&slow, format!("#!/bin/sh\necho ran >> '{}'\nexec sleep 30\n", ran.display())).unwrap();
+            std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let find = |_: &str| Some(slow.clone());
+            let runs = || std::fs::read_to_string(&ran).map(|said| said.lines().count()).unwrap_or(0);
+            let meta = heic(&photo, Some((4032, 3024)));
+            let out = dir.join("out");
+            let cancel = Cancel::default();
+            let began = Instant::now();
+            std::thread::scope(|scope| {
+                let making = scope.spawn(|| preview_into_with(&meta, &out, &|name: &str| find(name), &cancel));
+                while runs() == 0 {
+                    assert!(began.elapsed() < Duration::from_secs(20), "no converter ever ran");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                cancel.cancel();
+                assert_eq!(making.join().unwrap(), None);
+            });
+            assert!(began.elapsed() < Duration::from_secs(25), "{:?}", began.elapsed());
+            let ran_once = runs();
+            assert!(std::fs::read_dir(&out).unwrap().next().is_none(), "nothing is left behind");
+            assert_eq!(preview_into_with(&meta, &out, &find, &cancel), None);
+            assert_eq!(preview_into_within(&meta, &out, MEDIA_TOTAL, &cancel), None);
+            assert_eq!((ran_once, runs()), (1, 1), "the one, and no other");
         }
 
         #[test]

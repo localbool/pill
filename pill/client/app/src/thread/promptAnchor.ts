@@ -20,6 +20,10 @@
 // Taking the room away under a screen standing on it would clamp the scroll (a jump the reader sees), so once let go of
 // it ebbs only as the screen leaves it: idle with room left, it never reaches further than the screen's foot, and it
 // goes once the turns reach past it or the screen is back at the top.
+//
+// Parked, the room is gone and the turns hold the screen up themselves, by as little as a line. Shorter by more than that
+// (a code block's closing fence drawn as a line of code until it is whole, a live row gone), they would clamp the scroll:
+// the room is drawn again to where the screen stood, for as long as they are short of it, and the reply stays parked.
 
 export type AnchorPhase = "idle" | "anchored" | "parked";
 
@@ -111,7 +115,7 @@ export const roomFor = (hold: number, view: number, contentEnd: number): number 
   return reach === null ? 0 : Math.max(0, Math.ceil(reach - contentEnd));
 };
 
-/** The follow (follow.ts) is not to put the thread at its end: a prompt is held, or its room is still drawn. */
+/** The follow (follow.ts) is not to put the thread at its end: a prompt is held, or its room is still (or again) drawn. */
 export const holds = (s: PromptAnchor): boolean => s.phase === "anchored" || s.reach !== null;
 
 /**
@@ -171,8 +175,9 @@ export function live(s: PromptAnchor, on: boolean): PromptAnchor {
   if (!s.live) return s;
   // Parked, the turns hold the screen up themselves: an empty room (reach 0), so the first look after the turn's end
   // can still put back a scroll the screen growing clamped (the Desk's running row laid over the thread as the turn
-  // ends: a reply ending less than that past the fold would drop), and lets it go otherwise (`measure`).
-  if (s.phase === "parked") return { phase: "idle", key: null, reach: 0, live: false };
+  // ends: a reply ending less than that past the fold would drop), and lets it go otherwise (`measure`). The room drawn
+  // again under it (its turns shorter for a moment) stays, to ebb.
+  if (s.phase === "parked") return { phase: "idle", key: null, reach: s.reach ?? 0, live: false };
   // Held still: the room left to ebb (an empty one at the very top, where there was none), so the follow is held off
   // until the first look has said whether the reply runs past the screen.
   return { phase: "idle", key: null, reach: s.reach ?? 0, live: false, ended: true };
@@ -194,13 +199,16 @@ export function approach(s: PromptAnchor, m: Pick<AnchorMeasure, "view" | "promp
 /** One look: the room and the scroll for what the page says now. */
 export function measure(s: PromptAnchor, m: AnchorMeasure): AnchorStep {
   const view = Math.max(0, m.view);
-  if (s.phase === "parked") return still(s.reach === null ? s : { ...s, reach: null });
-  if (s.phase === "idle") {
-    if (s.reach === null) return still(s);
+  if (s.phase !== "anchored") {
+    const parked = s.phase === "parked";
+    // Its room let go of: a parked reply stays parked, held up by its turns alone.
+    const bare = !parked ? IDLE : s.reach === null ? s : { ...s, reach: null };
+    if (s.reach === null && !parked) return still(s);
+    const room = s.reach ?? 0;
     // The first look since its turn ended, and the reply runs past the screen: parked where it is, as it would have been
     // a frame before. Let go of with the end still followed, the screen would be flung down to it.
     if (s.ended) {
-      if (m.height > Math.max(s.reach, m.scrollTop + view) + SLOP) return { next: IDLE, scrollTo: null, parked: true };
+      if (m.height > Math.max(room, m.scrollTop + view) + SLOP) return { next: IDLE, scrollTo: null, parked: true };
       return measure({ phase: s.phase, key: s.key, reach: s.reach, live: s.live }, m);
     }
     // The scroller grew taller since the last look (a phone's composer closed to one line as the turn ends, a keyboard put
@@ -210,23 +218,24 @@ export function measure(s: PromptAnchor, m: AnchorMeasure): AnchorStep {
     // of the reader's or a move of the list's own, however small, which leave the end further down.
     // The same with the screen as tall as it was, the turns' end alone shrunk (a reply parked just past the fold, its live
     // row gone): only where the scroll cannot stand any more where it stood, which no scroll of the reader's makes so.
+    // Parked, its turn still running, all the same: a line gone from under it for a frame clamps the scroll for good.
     if (!m.hand && m.prevTop != null && m.prevView != null) {
       const grew = view - m.prevView;
       const fell = m.prevTop - m.scrollTop;
-      const end = Math.max(m.height, s.reach);
+      const end = Math.max(m.height, room);
       const clamped = m.scrollTop + view >= end - 2 * SLOP;
       const shrank = Math.abs(grew) <= SLOP && m.prevTop + view > end + SLOP;
       if ((grew > SLOP || shrank) && fell > SLOP && clamped) {
-        const reach = Math.max(s.reach, Math.ceil(m.prevTop + view));
+        const reach = Math.max(room, Math.ceil(m.prevTop + view));
         return { next: reach === s.reach ? s : { ...s, reach }, scrollTo: m.prevTop, parked: false };
       }
     }
     // The turns reach past the room: it holds nothing up any more.
-    if (m.height > s.reach + SLOP) return still(IDLE);
+    if (m.height > room + SLOP) return still(bare);
     // Back at the top (within the slack): none.
-    if (m.scrollTop <= EBB_SLACK) return still(IDLE);
+    if (m.scrollTop <= EBB_SLACK) return still(bare);
     // Ebbing: never further down than a step past the screen's foot, so taking it away clamps nothing.
-    const reach = ebbReach(s.reach, m.scrollTop, view);
+    const reach = ebbReach(room, m.scrollTop, view);
     return still(reach === s.reach ? s : { ...s, reach });
   }
   // Anchored, its prompt not drawn yet: held as it is until it is.

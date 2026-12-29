@@ -963,11 +963,11 @@ async fn answer(way: &WayIn, member: &MemberId, name: &str, args: &Value) -> Res
     Ok(Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false })
 }
 
-/// The integrations a sign-in may be started for: the owner's own, a
-/// plugin still in test too; for a thread, what agents see
+/// The integrations a sign-in may be started for, or a setup step run on:
+/// the owner's own, a plugin still in test too; for a thread, what agents see
 /// ([`crate::custom_plugins::CustomPlugins::for_agents`]), so one in test is
 /// neither reached nor told from one that is not there.
-fn known_to(way: &WayIn, thread: Option<&ThreadId>) -> crate::custom_plugins::Known {
+pub(crate) fn known_to(way: &WayIn, thread: Option<&ThreadId>) -> crate::custom_plugins::Known {
     match thread {
         Some(_) => way.custom_plugins.for_agents(),
         None => way.custom_plugins.for_owner(),
@@ -2413,9 +2413,16 @@ pub(crate) fn let_go_removed(way: &WayIn, keys: &[String]) {
 /// Revokes those of `gone` that need it, past `past` and whatever removed
 /// profiles still have kept ([`removed_profiles_past`]), for a caller that
 /// waits for nothing: in the task given back, over once what else is kept was
-/// read. That is a moment later, and in no turn: another by the same client at
-/// the same server kept meanwhile only holds a hosted server's back. None, and
-/// nothing read, where none needs it.
+/// read. None, and nothing read, where none needs it.
+///
+/// That is a moment later, once the record was read, and in no turn: a sign-in
+/// kept in that moment is told as having been there all along
+/// ([`oauth_broker::kept_to`](crate::integrations::oauth_broker::kept_to)). By
+/// the same client at the same server, it only holds a hosted server's back. A
+/// brokered one's is revoked all the same, and one to the same company that
+/// came in that moment does not call off its later tries, as one that comes
+/// after it does ([`crate::integrations::oauth_broker::revoke`]): only where
+/// the first try failed is it tried again beside the new one.
 pub(crate) fn revoke_past_removed(way: &WayIn, mut gone: Vec<RemoteMcpTokens>, mut past: crate::integrations::oauth_broker::PassedOver) -> Option<tokio::task::JoinHandle<()>> {
     use crate::integrations::oauth_broker;
     gone.retain(oauth_broker::is_revoked);
@@ -2458,27 +2465,48 @@ fn profile_keys(way: &WayIn) -> Result<Vec<String>, String> {
 /// removed that is not.
 pub(crate) async fn removed_profiles_past(way: &WayIn) -> crate::integrations::oauth_broker::PassedOver {
     let mut past = crate::integrations::oauth_broker::PassedOver::default();
-    let removed = match profile_keys(way) {
-        Ok(keys) => way.record.read(move |store| {
-            let mut removed = Vec::new();
-            for key in keys {
-                let Some((_, profile)) = crate::integrations::oauth_pkce::of_key(&key) else { continue };
-                if store.id_taken(pill_proto::RowKind::IntegrationProfile, profile.as_str())? && store.find::<IntegrationProfileRow>(profile.as_str())?.is_none() {
-                    removed.push(key);
-                }
-            }
-            Ok(removed)
-        }),
-        Err(why) => {
-            eprintln!("pill-hub: the sign-ins of removed profiles could not be told: {why}");
-            return past;
-        }
-    };
-    match removed.await {
+    match removed_profile_keys(way).await {
         Ok(removed) => past.removed(&removed),
         Err(why) => eprintln!("pill-hub: the sign-ins of removed profiles could not be told: {why}"),
     }
     past
+}
+
+/// The keys something is kept under of profiles the record had and has no more
+/// ([`removed_profiles_past`]), each once and in order. An error where the key
+/// store or the record does not read: never some of them.
+async fn removed_profile_keys(way: &WayIn) -> Result<Vec<String>, String> {
+    let mut keys = profile_keys(way)?;
+    keys.sort();
+    keys.dedup();
+    let removed = way.record.read(move |store| {
+        let mut removed = Vec::new();
+        for key in keys {
+            let Some((_, profile)) = crate::integrations::oauth_pkce::of_key(&key) else { continue };
+            if store.id_taken(pill_proto::RowKind::IntegrationProfile, profile.as_str())? && store.find::<IntegrationProfileRow>(profile.as_str())?.is_none() {
+                removed.push(key);
+            }
+        }
+        Ok(removed)
+    });
+    removed.await.map_err(|err| err.to_string())
+}
+
+/// What removed profiles left signed in, let go and revoked as their removal
+/// would have ([`let_go_removed`]): a hub that stopped between the two, or a key
+/// store that did not let go of it then, left it kept with nothing to look for
+/// it again. At every start of the hub; nothing is let go where what is kept,
+/// or whose it is, does not read. Over once it is let go here: its vendor is
+/// told in a task of its own.
+pub(crate) async fn sweep_removed_profiles(way: &WayIn) {
+    match removed_profile_keys(way).await {
+        Ok(keys) if keys.is_empty() => {}
+        Ok(keys) => {
+            eprintln!("pill-hub: {} sign-in(s) kept under removed profiles are let go", keys.len());
+            let_go_removed(way, &keys);
+        }
+        Err(why) => eprintln!("pill-hub: whether removed profiles left sign-ins could not be told, so none is let go: {why}"),
+    }
 }
 
 /// What [`let_go`] let go.
@@ -2783,9 +2811,9 @@ async fn put_back(way: &WayIn, store: &RemoteMcpTokenStore, profile: &pill_proto
 /// made as it is sent ([`made_as_sent`]): a thread's that is only asked of
 /// the member, or one told again after the level was raised since.
 ///
-/// The same update may move or rename the profile as well (`moving`,
-/// `renaming`): whatever sign-in it still has then (its level raised, or as it
-/// was) is settled as any other moved
+/// The same update may change its values, move or rename the profile as well
+/// (`fields_moved`, `moving`, `renaming`): whatever sign-in it still has then
+/// (its level raised, or as it was) is settled as any other moved
 /// ([`crate::integrations::oauth_pkce::settle_changed`]), once this turn is
 /// over, as settling takes the sign-in's own `turn`, which comes before it.
 ///
@@ -2793,7 +2821,7 @@ async fn put_back(way: &WayIn, store: &RemoteMcpTokenStore, profile: &pill_proto
 /// caller goes meanwhile (its line closed), so a sign-in let go is always
 /// kept again or revoked, and one moved always settled. A caller gone before
 /// its turn has changed nothing.
-pub(crate) async fn narrow(way: &WayIn, envelope: pill_proto::Envelope, profile: pill_proto::IntegrationProfileId, key: String, moving: Vec<(pill_proto::IntegrationProfileId, bool)>, renaming: crate::integrations::Renaming) -> Result<Applied, Rejected> {
+pub(crate) async fn narrow(way: &WayIn, envelope: pill_proto::Envelope, profile: pill_proto::IntegrationProfileId, key: String, fields_moved: Option<pill_proto::IntegrationProfileId>, moving: Vec<(pill_proto::IntegrationProfileId, bool)>, renaming: crate::integrations::Renaming) -> Result<Applied, Rejected> {
     let Some(way) = way.me.get().and_then(std::sync::Weak::upgrade) else { return Err(Rejected::Failed { error: "the hub is starting or stopping: try again in a moment".into() }) };
     let turn = way.remote_mcp_oauth.level_turn(&key).lock_owned();
     #[cfg(test)]
@@ -2802,7 +2830,7 @@ pub(crate) async fn narrow(way: &WayIn, envelope: pill_proto::Envelope, profile:
     let narrowed = tokio::spawn(crate::reads::built_on_heap(|| async move {
         // Its turn is over as this returns, however it does: it is given it.
         let applied = crate::reads::built_on_heap(|| narrow_in_turn(way.clone(), envelope, profile, key, level)).await?;
-        crate::integrations::oauth_pkce::settle_changed(&way, &applied, moving, renaming).await;
+        crate::integrations::oauth_pkce::settle_changed(&way, &applied, fields_moved, moving, renaming).await;
         Ok(applied)
     }));
     narrowed.await.unwrap_or_else(|err| Err(Rejected::Failed { error: format!("the profile's change was cut short: {err}") }))
@@ -3379,8 +3407,12 @@ pub(crate) mod tests {
 
     /// A hub of its own, its gateway's settings (where any) `settings`.
     pub(crate) async fn a_hub(name: &str, settings: Option<Value>) -> (PathBuf, crate::Hub, Actor) {
+        a_hub_at(name, settings, Arc::new(crate::ManualClock::at(1_900_000_000_000))).await
+    }
+
+    /// [`a_hub`] on a clock its test moves.
+    pub(crate) async fn a_hub_at(name: &str, settings: Option<Value>, clock: Arc<crate::ManualClock>) -> (PathBuf, crate::Hub, Actor) {
         let dir = crate::nodes::door_tests::scratch(name);
-        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
         let mut config = crate::Config::at(&dir);
         if let Some(settings) = settings {
             let path = dir.join("gateway-settings.json");
@@ -4444,6 +4476,9 @@ pub(crate) mod tests {
         Told,
         /// Between a program's renewed sign-in kept and its profile marked.
         Renewed,
+        /// Between a program's profile looked at once its renewal worked, or
+        /// was refused for its scopes, and its mark.
+        Marking,
         /// Between a program's sign-in found out for a moment and it read
         /// again.
         Again,
@@ -4451,6 +4486,35 @@ pub(crate) mod tests {
         /// that is another's, and the turn come: in line for it by then
         /// ([`in_line`]).
         InLine,
+        /// Just before what a removal leaves is read, and just after: never
+        /// waited in ([`at_once`]).
+        Removing,
+        /// Between a removal or a move the record made and what is done of it
+        /// after.
+        Made,
+    }
+
+    /// [`Seam::Made`] passed.
+    pub(crate) async fn made(way: &WayIn) {
+        meanwhile(way, &OWNER.parse().unwrap(), Seam::Made).await;
+    }
+
+    /// `command` as `member`, its caller gone (its line closed) at `seam`: under
+    /// way still then, and let go on after.
+    pub(crate) async fn caller_gone(way: &Arc<WayIn>, member: &MemberId, seam: Seam, command: Command) {
+        let ((reached, under_way), (go_on, may_go)) = (tokio::sync::oneshot::channel(), tokio::sync::oneshot::channel::<()>());
+        at(way, seam, Meanwhile::Wait(Box::pin(async move {
+            reached.send(()).unwrap();
+            may_go.await.unwrap();
+        })));
+        let asked = tokio::spawn({
+            let (way, envelope) = (way.clone(), pill_proto::Envelope::new("caller-gone", Actor::Member { member: member.clone() }, command));
+            async move { way.apply(envelope).await }
+        });
+        soon(under_way, "under way").await.unwrap();
+        asked.abort();
+        assert!(asked.await.unwrap_err().is_cancelled());
+        assert!(go_on.send(()).is_ok(), "under way still, its caller gone");
     }
 
     /// `turn`, waited for; where it is another's still, `waiting` happens once
@@ -5604,7 +5668,7 @@ pub(crate) mod tests {
     }
 
     /// `sql`, straight to the key store at `path`.
-    fn in_keys(path: &std::path::Path, sql: &str) {
+    pub(crate) fn in_keys(path: &std::path::Path, sql: &str) {
         let raw = rusqlite::Connection::open(path).unwrap();
         raw.busy_timeout(Duration::from_secs(10)).unwrap();
         raw.execute_batch(sql).unwrap();
@@ -5978,7 +6042,8 @@ pub(crate) mod tests {
     /// A hosted server's sign-in kept again under a profile just removed, and
     /// the key store then failing whole: whether it is there cannot be told,
     /// nor what else is, so it stays kept and is not revoked, which could end
-    /// another. Let go of once the store is able to.
+    /// another. A start of the hub ([`sweep_removed_profiles`]) lets go of it
+    /// once the store is able to, and of nothing before.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_hosted_sign_in_put_back_is_left_be_where_the_key_store_does_not_read() {
         let keeping = Keeping::new("put-back-untold", CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
@@ -5997,12 +6062,213 @@ pub(crate) mod tests {
         })));
         put_back(way, &store, &keeping.profile().parse().unwrap(), &keeping.key, revocable("kept", AS_KEPT), None).await;
         assert!(way.keys.try_secret_version(&keeping.key).is_err() && store.load(&keeping.key).is_none(), "nothing is told of it");
+        sweep_removed_profiles(way).await;
         assert!(vendor.sent(0).await.is_empty(), "never revoked");
         in_keys(&path, mend);
         assert_eq!(keeping.access().as_deref(), Some("at-kept"), "kept still");
 
-        let_go_removed(way, std::slice::from_ref(&keeping.key));
+        sweep_removed_profiles(way).await;
         assert_eq!((keeping.access(), vendor.sent(2).await), (None, both("kept")));
+    }
+
+    /// What removed profiles left signed in is let go as the hub starts, and
+    /// revoked: none held back by another of them, not even by one the key store
+    /// will not let go. A live profile's by the same client holds them back, and
+    /// is left as it is, as is every other. Nothing is let go while a profile
+    /// does not read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_removed_profiles_left_signed_in_is_let_go_at_a_start() {
+        for live in [false, true] {
+            let keeping = Keeping::new(&format!("swept-{live}"), CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
+            let (way, member) = (&keeping.hub.way, &keeping.flow.member);
+            let vendor = Arc::new(Revokes::default());
+            way.remote_mcp_oauth.set_transport(vendor.clone());
+            let store = RemoteMcpTokenStore::new(keeping.hub.keys.clone());
+            keeping.save(&revocable("kept", AS_KEPT));
+            let earlier = another_profile(way, member, "better-stack").await;
+            store.save(&earlier, &revocable("earlier", AS_KEPT), 1).unwrap();
+            let stays = another_profile(way, member, "intercom").await;
+            store.save(&stays, &revocable("stays", if live { AS_KEPT } else { ("other-client", AS_KEPT.1) }), 1).unwrap();
+            for gone in [&earlier, &keeping.key] {
+                removed_alone(way, member, gone).await;
+            }
+            in_keys(&keeping.hub.config.keys_path(), &never_let_go(&earlier));
+            let held = || [&keeping.key, &earlier, &stays].map(|key| store.holds(key));
+
+            let (path, (_, id)) = (keeping.hub.config.record_path(), oauth_pkce::of_key(&stays).unwrap());
+            in_keys(&path, &format!("UPDATE r_integration_profile SET body = '~' || body WHERE id = '{id}'"));
+            sweep_removed_profiles(way).await;
+            assert_eq!((held(), vendor.sent(0).await), ([true; 3], vec![]), "not read, one live: {live}");
+            in_keys(&path, &format!("UPDATE r_integration_profile SET body = substr(body, 2) WHERE id = '{id}'"));
+
+            sweep_removed_profiles(way).await;
+            let expected = if live { vec![] } else { sorted([both("earlier"), both("kept")].concat()) };
+            assert_eq!(sorted(vendor.sent(expected.len()).await), expected, "one live: {live}");
+            assert_eq!(held(), [false, true, true], "one live: {live}");
+        }
+    }
+
+    /// A hub that stopped between a profile removed and its sign-in let go: the
+    /// next start lets it go, before it is settled, and leaves a live profile's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hub_started_again_lets_go_of_what_a_removed_profile_left() {
+        let (dir, hub, actor) = a_hub("removed-swept-at-start", None).await;
+        let Actor::Member { member } = &actor else { unreachable!() };
+        let (removed, live) = (another_profile(&hub.way, member, "better-stack").await, another_profile(&hub.way, member, "intercom").await);
+        let held = |hub: &crate::Hub| [&removed, &live].map(|key| RemoteMcpTokenStore::new(hub.keys.clone()).holds(key));
+        for key in [&removed, &live] {
+            // Its server names nowhere to revoke it: nothing is called.
+            RemoteMcpTokenStore::new(hub.keys.clone()).save(key, &registered_before(TAIL), 1).unwrap();
+        }
+        removed_alone(&hub.way, member, &removed).await;
+        hub.settle().await;
+        assert_eq!(held(&hub), [true, true], "left by its removal");
+        hub.stop().await;
+
+        let hub = crate::Hub::start(crate::Config::at(&dir), Arc::new(crate::ManualClock::at(1_900_000_000_000))).await.unwrap();
+        hub.settle().await;
+        assert_eq!(held(&hub), [false, true]);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A removal whose sign-ins do not read just before it is refused, its
+    /// profile and its sign-in left as they were: never made with the sign-in
+    /// left in the key store. Made once they read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removal_is_refused_where_the_sign_ins_it_leaves_do_not_read() {
+        for how in ["removed", "disconnected"] {
+            let keeping = Keeping::new(&format!("unread-{how}"), CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
+            let way = &keeping.hub.way;
+            let vendor = Arc::new(Revokes::default());
+            way.remote_mcp_oauth.set_transport(vendor.clone());
+            keeping.save(&revocable("kept", AS_KEPT));
+            let rev = keeping.row().await.rev;
+            let command = if how == "removed" { keeping.removal() } else { keeping.disconnection().await };
+            let remove = |id: &str| way.apply(pill_proto::Envelope::new(id, Actor::Member { member: keeping.flow.member.clone() }, command.clone()));
+            // For that one read alone: the record could make the removal after it.
+            for body in ["'~' || body", "substr(body, 2)"] {
+                let (path, sql) = (keeping.hub.config.record_path(), format!("UPDATE r_integration_profile SET body = {body} WHERE id = '{}'", keeping.profile()));
+                at(way, Seam::Removing, Meanwhile::Do(Box::new(move |_| in_keys(&path, &sql))));
+            }
+            let said = remove("unread").await;
+            assert!(matches!(said, Err(Rejected::Failed { .. })), "{how}: {said:?}");
+            assert!(way.remote_mcp_oauth.meanwhile.lock().unwrap().is_empty(), "{how}: read, and reads again");
+            assert_eq!((keeping.row().await.rev, keeping.access().as_deref()), (rev, Some("at-kept")), "{how}");
+            assert!(vendor.sent(0).await.is_empty(), "{how}: never revoked");
+
+            remove("again").await.unwrap();
+            assert_eq!((keeping.access(), vendor.sent(2).await), (None, both("kept")), "{how}");
+            let id = keeping.profile().to_owned();
+            assert!(way.record.read(move |store| store.find::<IntegrationProfileRow>(&id)).await.unwrap().is_none(), "{how}");
+        }
+    }
+
+    /// A removal whose caller goes (its line closed) once the record made it:
+    /// its sign-in is let go and revoked all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_removal_whose_caller_goes_lets_its_sign_in_go() {
+        for how in ["removed", "disconnected"] {
+            let keeping = Keeping::new(&format!("caller-gone-{how}"), CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
+            let vendor = Arc::new(Revokes::default());
+            keeping.hub.way.remote_mcp_oauth.set_transport(vendor.clone());
+            keeping.save(&revocable("kept", AS_KEPT));
+            let command = if how == "removed" { keeping.removal() } else { keeping.disconnection().await };
+            caller_gone(&keeping.hub.way, &keeping.flow.member, Seam::Made, command).await;
+            assert_eq!((vendor.sent(2).await, keeping.access()), (both("kept"), None), "{how}");
+        }
+    }
+
+    /// A hosted server that takes a message and never answers.
+    struct Hangs;
+
+    impl crate::remote_mcp::Transport for Hangs {
+        async fn send(&self, _: crate::remote_mcp::HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
+            std::future::pending().await
+        }
+    }
+
+    /// `profile`'s sign-in kept as one made at the server it names now, and a
+    /// session of the hub's own open under it.
+    async fn in_session(way: &Arc<WayIn>, integration: &'static str, profile: &str) -> tokio::task::JoinHandle<Result<Value, String>> {
+        let id = profile.to_owned();
+        let row = way.record.read(move |store| store.find::<IntegrationProfileRow>(&id)).await.unwrap().unwrap();
+        let resource = server_of(way, &row, None).unwrap();
+        RemoteMcpTokenStore::new(way.keys.clone()).save(&crate::remote_mcp::token_key(integration, Some(profile)), &RemoteMcpTokens { resource, ..revocable("kept", AS_KEPT) }, 1).unwrap();
+        let mcp = way.mcp.get().unwrap().clone();
+        mcp.set_remote_transport(Arc::new(Hangs));
+        let calling = tokio::spawn({
+            let (mcp, profile) = (mcp.clone(), row.id);
+            async move { mcp.session_tool_call(&THREAD.parse().unwrap(), integration, Some(&profile), None, "search", json!({})).await }
+        });
+        soon(async { while mcp.remote_sessions() == 0 { tokio::time::sleep(Duration::from_millis(5)).await } }, "its session").await;
+        calling
+    }
+
+    /// Values that name another server, given with a level (raised, or as it
+    /// was) or a new slug: the profile is said to be signed out at once, as by
+    /// the values alone, and its sessions end. Its sign-in stays kept, for its
+    /// own server. Values that name the same one end nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_server_moved_with_anything_else_is_said_to_be_signed_out() {
+        use CapabilityTier::{ReadOnly, Standard};
+        let us = json!({ "region": "us" });
+        for (case, started, change, moved) in [
+            ("alone", Standard, json!({ "fields": us }), true),
+            ("raised", ReadOnly, json!({ "fields": us, "capability_tier": "standard" }), true),
+            ("level-kept", Standard, json!({ "fields": us, "capability_tier": "standard" }), true),
+            ("cleared", Standard, json!({ "clear": ["fields"], "capability_tier": "standard" }), true),
+            ("renamed", Standard, json!({ "fields": us, "slug": "operations" }), true),
+            ("same-server", ReadOnly, json!({ "fields": { "region": "eu" }, "capability_tier": "standard" }), false),
+        ] {
+            let keeping = Keeping::new(&format!("server-moved-{case}"), started, Standard, &[("region", "eu")]).await;
+            let way = &keeping.hub.way;
+            let vendor = Arc::new(Revokes::default());
+            way.remote_mcp_oauth.set_transport(vendor.clone());
+            let calling = in_session(way, "intercom", keeping.profile()).await;
+            let before = keeping.row().await;
+            keeping.change("move", change, None).await.unwrap();
+            let row = keeping.row().await;
+            assert_eq!(row.capability_tier, Standard, "{case}");
+            let told = if moved { (ProfileAuthState::Expired, Some(MOVED_REASON)) } else { (before.auth_state, before.auth_reason.as_deref()) };
+            assert_eq!((row.auth_state, row.auth_reason.as_deref()), told, "{case}");
+            assert_eq!(way.mcp.get().unwrap().remote_sessions(), usize::from(!moved), "{case}");
+            assert_eq!((keeping.access().as_deref(), vendor.sent(0).await), (Some("at-kept"), vec![]), "{case}");
+            calling.abort();
+        }
+    }
+
+    /// The same of a profile that signs in with an API key, lowered as its
+    /// server moves: a key holds no level, so it is kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_api_keys_server_moved_with_a_level_named_is_said_to_be_signed_out() {
+        let (dir, hub, actor) = a_hub("key-server-moved", None).await;
+        let Actor::Member { member } = &actor else { unreachable!() };
+        let key = another_profile(&hub.way, member, "splunk").await;
+        let (_, id) = oauth_pkce::of_key(&key).unwrap();
+        let at = |host: &str| json!({ "endpoint": format!("https://{host}.splunkcloud.com/services/mcp") });
+        hub.record.apply(pill_proto::Envelope::new("acme", actor.clone(), update(id.as_str(), json!({ "fields": at("acme") })))).await.unwrap();
+        let calling = in_session(&hub.way, "splunk", id.as_str()).await;
+        hub.way.apply(pill_proto::Envelope::new("move", actor.clone(), update(id.as_str(), json!({ "fields": at("other"), "capability_tier": "read_only" })))).await.unwrap();
+        let row = hub.record.read(move |store| store.find::<IntegrationProfileRow>(id.as_str())).await.unwrap().unwrap();
+        assert_eq!((row.capability_tier, row.auth_state, row.auth_reason.as_deref()), (CapabilityTier::ReadOnly, ProfileAuthState::Expired, Some(MOVED_REASON)));
+        assert_eq!((hub.way.mcp.get().unwrap().remote_sessions(), RemoteMcpTokenStore::new(hub.keys.clone()).holds(&key)), (0, true));
+        calling.abort();
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Values that name another server, their caller gone once the record made
+    /// the change, or in its level's turn: said to be signed out all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_server_moved_whose_caller_goes_is_said_to_be_signed_out() {
+        for (case, seam, change) in [("alone", Seam::Made, json!({ "fields": { "region": "us" } })), ("level", Seam::Narrow, json!({ "fields": { "region": "us" }, "capability_tier": "standard" }))] {
+            let keeping = Keeping::new(&format!("server-moved-caller-gone-{case}"), CapabilityTier::Standard, CapabilityTier::Standard, &[("region", "eu")]).await;
+            keeping.save(&RemoteMcpTokens { resource: keeping.flow.mcp_url.clone(), ..revocable("kept", AS_KEPT) });
+            caller_gone(&keeping.hub.way, &keeping.flow.member, seam, update(keeping.profile(), change)).await;
+            soon(async { while keeping.row().await.auth_state != ProfileAuthState::Expired { tokio::time::sleep(Duration::from_millis(5)).await } }, case).await;
+            assert_eq!((keeping.row().await.auth_reason.as_deref(), keeping.access().as_deref()), (Some(MOVED_REASON), Some("at-kept")), "{case}");
+        }
     }
 
     /// A lowering whose caller goes (its line closed) once its sign-in is out:

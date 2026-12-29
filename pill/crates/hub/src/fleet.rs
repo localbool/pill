@@ -444,8 +444,18 @@ pub struct HubEntry {
     /// Why it was rolled back, in the watchdog's own fixed words
     /// ([`pill_watchdog::rollback_detail`]): never a path or an OS error.
     /// None when it was not, or the reason given is only fit for the log.
+    /// With it, what the rollback did not put back and the snapshot kept for
+    /// that, if any ([`pill_watchdog::RollbackLeft::detail`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+}
+
+/// [`HubEntry::detail`] of an update `last` (a `last.json`) says was rolled
+/// back: why, and what was not put back, each where there is one to show.
+fn rolled_back_detail(last: &Value) -> Option<String> {
+    let left = pill_watchdog::rollback_left(last).map(|left| left.detail());
+    let said: Vec<String> = pill_watchdog::rollback_detail(last).into_iter().chain(left).collect();
+    (!said.is_empty()).then(|| said.join("; "))
 }
 
 /// The release a rollout is of, pinned when the rollout first had it: its
@@ -2992,7 +3002,7 @@ impl Fleet {
         } else {
             match result {
                 "done" => HubEntry { state: NodeUpdateState::Done, code: None, at: now, halted: false, progress: None, detail: None },
-                "rolled_back" => HubEntry { state: NodeUpdateState::RolledBack, code: Some(FailureCode::StartFailed), at: now, halted: false, progress: None, detail: pill_watchdog::rollback_detail(&last) },
+                "rolled_back" => HubEntry { state: NodeUpdateState::RolledBack, code: Some(FailureCode::StartFailed), at: now, halted: false, progress: None, detail: rolled_back_detail(&last) },
                 _ => HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::SwapFailed), at: now, halted: false, progress: None, detail: None },
             }
         };
@@ -3336,7 +3346,9 @@ impl Fleet {
     /// even while the nodes held say it is live, and one that could not be
     /// checked just now is told to try again (503), never that it is not
     /// paired. `record`: none only in tests, where what is held is all.
-    pub async fn relay(&self, mut stream: tokio::net::TcpStream, keys: &crate::keys::Keys, record: Option<&Record>) {
+    /// `let_in` is asked once its key is good, before a byte is sent: false,
+    /// and it is sent nothing.
+    pub async fn relay(&self, mut stream: tokio::net::TcpStream, keys: &crate::keys::Keys, record: Option<&Record>, let_in: impl FnOnce() -> bool) {
         use crate::front::{respond, take_head};
         let Some(head) = take_head(&mut stream).await else { return };
         let Some(name) = head.path.strip_prefix("/fleet/artifact/").map(|n| n.split('?').next().unwrap_or(n).to_owned()) else {
@@ -3353,7 +3365,12 @@ impl Fleet {
             (Some((id, key)), None) => Ok(Some(keys.admits(&id, &key))),
         };
         match admitted {
-            Ok(Some(crate::keys::Admit::Yes { .. })) => {}
+            // Its place given to another meanwhile, it asks again.
+            Ok(Some(crate::keys::Admit::Yes { .. })) => {
+                if !let_in() {
+                    return;
+                }
+            }
             Ok(_) => return respond(&mut stream, 401, "text/plain", &[], b"a paired node's key is needed", false).await,
             Err(why) => {
                 eprintln!("pill-hub: a node's fetch of a release file could not be checked: {why}");
@@ -4524,24 +4541,47 @@ pub(crate) mod tests {
 
     /// The relay's answer to one fetch: its status and body.
     async fn fetched(fleet: &Arc<Fleet>, keys: &Arc<crate::keys::Keys>, record: &Record, auth: Option<(&NodeId, &str)>) -> (u16, String) {
-        fetched_file("pill-9.9.9-linux-x86_64.tar.gz", fleet, keys, record, auth).await
+        fetched_held(fleet, keys, record, auth, true).await.0
+    }
+
+    /// [`fetched`], of a connection still let in or not (`free`), and whether
+    /// it was asked to be.
+    async fn fetched_held(fleet: &Arc<Fleet>, keys: &Arc<crate::keys::Keys>, record: &Record, auth: Option<(&NodeId, &str)>, free: bool) -> ((u16, String), bool) {
+        let (all, asked) = answered_held("pill-9.9.9-linux-x86_64.tar.gz", fleet, keys, record, auth, free).await;
+        (status_and_body(&all), asked)
     }
 
     async fn fetched_file(name: &str, fleet: &Arc<Fleet>, keys: &Arc<crate::keys::Keys>, record: &Record, auth: Option<(&NodeId, &str)>) -> (u16, String) {
-        let all = answered(name, fleet, keys, record, auth).await;
+        status_and_body(&answered(name, fleet, keys, record, auth).await)
+    }
+
+    fn status_and_body(all: &str) -> (u16, String) {
         let status = all.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
         (status, all.split("\r\n\r\n").nth(1).unwrap_or_default().to_owned())
     }
 
     /// The relay's whole answer, its head and all.
     async fn answered(name: &str, fleet: &Arc<Fleet>, keys: &Arc<crate::keys::Keys>, record: &Record, auth: Option<(&NodeId, &str)>) -> String {
+        answered_held(name, fleet, keys, record, auth, true).await.0
+    }
+
+    /// [`answered`], of a connection still let in or not (`free`), and
+    /// whether it was asked to be.
+    async fn answered_held(name: &str, fleet: &Arc<Fleet>, keys: &Arc<crate::keys::Keys>, record: &Record, auth: Option<(&NodeId, &str)>, free: bool) -> (String, bool) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap();
         let (fleet, keys, record) = (fleet.clone(), keys.clone(), record.clone());
         let serving = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            fleet.relay(stream, &keys, Some(&record)).await;
+            let mut asked = false;
+            fleet
+                .relay(stream, &keys, Some(&record), || {
+                    asked = true;
+                    free
+                })
+                .await;
+            asked
         });
         let mut stream = tokio::net::TcpStream::connect(at).await.unwrap();
         let auth = auth.map(|(id, key)| format!("authorization: Pill-Node {id} {key}\r\n")).unwrap_or_default();
@@ -4549,8 +4589,8 @@ pub(crate) mod tests {
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut all = Vec::new();
         stream.read_to_end(&mut all).await.unwrap();
-        serving.await.unwrap();
-        String::from_utf8_lossy(&all).into_owned()
+        let asked = serving.await.unwrap();
+        (String::from_utf8_lossy(&all).into_owned(), asked)
     }
 
     #[tokio::test]
@@ -4570,6 +4610,13 @@ pub(crate) mod tests {
         assert_eq!(fetched(&fleet, &keys, &record, Some((&node, "not its key"))).await.0, 401);
         assert_eq!(fetched(&fleet, &keys, &record, Some((&stranger(), KEY))).await.0, 401);
         assert_eq!(fetched(&fleet, &keys, &record, None).await.0, 401);
+        // It keeps its place among the strangers until its key is checked:
+        // let in with a good one alone, and sent nothing where that came too
+        // late.
+        assert!(fetched_held(&fleet, &keys, &record, Some((&node, KEY)), true).await.1);
+        assert!(!fetched_held(&fleet, &keys, &record, Some((&node, "not its key")), true).await.1);
+        assert!(!fetched_held(&fleet, &keys, &record, None, true).await.1);
+        assert_eq!(fetched_held(&fleet, &keys, &record, Some((&node, KEY)), false).await, ((0, String::new()), true));
         // What proves where a release it holds was built, for a paired node alone.
         let held = kept_release(&fleet.data, "9.9.9");
         // As it was signed: `kept_release` names files in it after.
@@ -4724,6 +4771,29 @@ pub(crate) mod tests {
             let why = detail.unwrap_or("its new version did not start, or did not stay healthy");
             assert_eq!(progress.halted, Some(format!("The hub's update was rolled back: {why}")));
             assert_eq!(book.hub.detail.as_deref(), detail, "still said once the rollout has halted");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A rollback that did not put every database back says so where the
+    /// rollout halts, with the snapshot kept, whether or not its reason can
+    /// be shown; never the OS error.
+    #[test]
+    fn a_hub_rolled_back_in_part_says_so_and_names_the_snapshot_kept() {
+        let left = "not every database was put back; the databases from before the update are kept in backups/pre-0.2.0";
+        for (reason, detail) in [("/healthz said nothing", format!("/healthz said nothing; {left}")), ("the swap: /home/ada/x: denied", left.to_owned())] {
+            let dir = scratch("rolled-back-in-part");
+            let fleet = Fleet::new(&dir, FROM);
+            swapping(&fleet, TO);
+            let last = json!({ "from": FROM, "to": TO, "result": "rolled_back", "reason": reason, "problems": ["the databases: No space left on device (os error 28)"], "snapshots": [dir.join("backups/pre-0.2.0")] });
+            std::fs::write(dir.join("upgrade/last.json"), last.to_string()).unwrap();
+            fleet.settle_hub();
+            let hub = fleet.lock().hub.clone();
+            assert_eq!((hub.state, hub.detail.as_deref()), (NodeUpdateState::RolledBack, Some(detail.as_str())));
+            let (rollout, mut book) = hub_turn();
+            book.hub = hub;
+            let (_, progress) = hub_step(&mut book, &rollout, crate::now_ms());
+            assert_eq!(progress.halted, Some(format!("The hub's update was rolled back: {detail}")));
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

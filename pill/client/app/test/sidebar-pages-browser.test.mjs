@@ -364,7 +364,7 @@ test("0. the shipped module exports the v2 contract as data", async () => {
   const c = await page.evaluate(() => ({ keys: Object.keys(window.sp).sort(), tokens: window.sp.TOKEN_NAMES.length, calls: [...window.sp.CALLS], feeds: [...window.sp.FEEDS], rules: [...window.sp.RULE_IDS], ruleText: Object.keys(window.sp.RULES).length, icons: window.sp.ICON_NAMES.length, kit: window.sp.KIT_VERSION }));
   console.log(`  ${JSON.stringify({ ...c, keys: c.keys.length })}`);
   for (const k of ["TOKEN_NAMES", "CALLS", "FEEDS", "RULES", "RULE_IDS", "ICON_NAMES", "toCsv", "safeCsvFilename", "mountPage", "kitCss"]) assert.ok(c.keys.includes(k), k);
-  assert.equal(c.tokens, 22);
+  assert.equal(c.tokens, 35, "22, and kit 3's 13 inks and tints");
   assert.equal(c.rules.length, 25, "19 and F4-A's six Kit 2 parity rules");
   assert.equal(c.ruleText, 25);
   assert.equal(c.icons, 27, "24, the wiki pin's book-open, and Built-In Views' shield and message");

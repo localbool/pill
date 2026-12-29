@@ -30,7 +30,8 @@ import type { CapsuleId } from "../craft/capsules";
 import { sendCapsule } from "../craft/flight";
 import { crafted } from "../craft/which";
 import { homePlace, leaving } from "../craft/rail";
-import { RingStage, canDraw } from "../craft/RingStage";
+import { RingStage } from "../craft/RingStage";
+import { drawnWhile } from "../craft/drawnWhile";
 import type { RingHandle } from "../craft/RingStage";
 import { setupPlace } from "../craft/SetupHead";
 import type { PalClip } from "../board/pillPal/Stage";
@@ -329,7 +330,7 @@ export function NewProjectSheet(): JSX.Element {
   let ring: RingHandle | null = null;
   /** A capsule is its icon until another kind is chosen, and the ring is what it is chosen from. */
   const capsuled = () => crafted() && !icon() && !lettered();
-  const ringed = () => capsuled() && canDraw();
+  const ringed = drawnWhile(() => isOpen() && capsuled());
   const face = () => (capsuled() ? capsuleIcon(taken()) : icon());
   const chosen = (v: Row | null) => {
     const c = capsuleOf(v);
@@ -448,7 +449,7 @@ export function NewProjectSheet(): JSX.Element {
           void create();
         }}
       >
-        <Show when={ringed() && isOpen()}>
+        <Show when={ringed()}>
           <RingStage shortens name={name()} start={picked() ? taken() : null} disabled={busy()} ref={(h) => (ring = h)} onPick={(f) => setTaken(f.id as CapsuleId)} />
         </Show>
         <div class="np-id">

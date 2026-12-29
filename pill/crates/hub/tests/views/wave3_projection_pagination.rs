@@ -206,6 +206,16 @@ async fn record_rows_pages_brief_rows_with_open_asks_by_default() {
     assert_capped(&full, "full asks");
     assert!(full["rows"][0]["parts"].is_array(), "{full}");
     assert_eq!(full["truncated"], true, "{full}");
+    // The member's to answer, said in both views and by itself.
+    let audience = json!({ "audience": "member" });
+    for page in [&first, &full] {
+        assert!(page["rows"].as_array().unwrap().iter().all(|row| row["audience"] == "member"), "{page}");
+    }
+    for view in [json!(null), json!("brief"), json!("full")] {
+        let picked = read(&hub, now, &me, "record.rows", json!({ "collection": "asks", "view": view, "fields": ["audience"] })).await;
+        assert!(picked.get("unknown_fields").is_none(), "{picked}");
+        assert!(!picked["rows"].as_array().unwrap().is_empty() && picked["rows"].as_array().unwrap().iter().all(|row| *row == audience), "{picked}");
+    }
     // One by its id: whole, whatever its state.
     let withdrawn = read(&hub, now, &me, "record.rows", json!({ "collection": "asks", "id": asks[0] })).await;
     assert_eq!((withdrawn["total"].clone(), withdrawn["rows"][0]["state"].clone()), (json!(1), json!("withdrawn")), "{withdrawn}");

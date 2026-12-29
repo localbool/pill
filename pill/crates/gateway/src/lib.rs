@@ -34,6 +34,7 @@ mod connect;
 pub mod credentials;
 pub mod error;
 pub mod format;
+pub mod guard;
 pub mod heap;
 pub mod hub;
 mod ledger;

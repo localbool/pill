@@ -1971,8 +1971,17 @@ account, it is marked still, for a new token is revoked with the old. Once it
 has signed in as another account, the shared one is taken out of the profile,
 the log SQLite keeps beside its database emptied, then the mark goes, and its
 sign-out revokes as any does. While another program reads that database its log
-cannot be emptied: the mark stays until the next sign-in. No other built-in's
-sign-out is held back this way.
+cannot be emptied: the mark stays until the next sign-in.
+
+A Google Cloud profile that was signed in on its own is held to the same as it
+is signed out. Where any account in it is also one the machine's own `gcloud`
+is signed in to, whatever its case, `gcloud` is not run: Pill's copy goes, every
+account in the profile with it, and nothing is revoked at Google. Another
+account that was in the profile stays valid there until it is revoked at Google.
+Where the accounts of either cannot be read, nothing is revoked either, and the
+sign-out says so. With no account in both, or no `gcloud` sign-in on the
+machine, `gcloud auth revoke --all` runs. No other built-in's sign-out is held
+back this way.
 
 Where the machine is gone or silent before it says how an adoption went, the
 profile may have either sign-in: it is kept as not checked yet, under no
@@ -2668,6 +2677,19 @@ cursor, timestamp, payload}` and hands it to routines. Routines bring
 debounce, caps, quiet hours and loop prevention with them. A trigger runs on
 the node that hosts the integration (a remote MCP's in the hub, which holds
 its sign-in); the agent it wakes runs wherever its project runs.
+
+On a node, a trigger runs in the OS's own sandbox, as
+[a call from elsewhere](#where-it-runs-nodes-sandboxes-and-the-hub) does:
+it reads no file of the person's own, no OS keychain answers it, and it
+reaches only `permissions.network`. A tool that needs more of its machine has
+to say so, or its trigger fails at every poll: it is `local_host_only` or
+`macos_node_only`, or declares `permissions.files` or
+`permissions.os_permissions`. Its triggers then run as the machine's own runs
+do, still with the manifest's words alone and every check of them kept.
+Declare a folder of the person's own that a CLI has to read (iMessage's
+`~/Library/Messages`). A state folder that a variable can move into the
+profile's own need not be declared, unless the CLI also needs something else
+the sandbox denies.
 
 **Scheduled polls and filter scripts.** A routine can also call any
 integration on a schedule and run a filter script over what comes back
@@ -3955,17 +3977,20 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
     `secret_variables`, `setup` and `sign_ins`; anything else is named by
     its place alone, under `other` (`agent_hints.safety_notes`). What a
     setup field gives a hosted server's address is said under `server`, as
-    the address is.
+    the address is; a macOS permission (`permissions.os_permissions`) under
+    `files`; and under `other_machines`, that it runs only on a Mac or on
+    the machine it is set up on, and that its triggers, or its MCP server,
+    run outside the sandbox.
   - **Held to a new plugin's checks**, and refused where what is kept would
     no longer mean what it did: how it runs (`runtime.mode`); and for the
     profiles it has, the way in each uses (its flow, OAuth client,
     addresses and scopes), a secret's name, variable or kind, a field's
-    type, variable or the value it is left to, a hosted server's address
-    (the same one too, where a profile's choice now leads to another host),
+    type, variable or the value it is left to, a hosted server's address,
     and how profiles are kept apart (`isolation`, their folders' variables
-    and paths). The refusal names each. Remove the plugin, then add it
-    again. One in test, or that no longer passes its checks, is not
-    updated either.
+    and paths). A server's or a sign-in's address written as it was counts
+    as changed too, where a profile's choice now leads to another host. The
+    refusal names each. Remove the plugin, then add it again. One in test,
+    or that no longer passes its checks, is not updated either.
   - **Levels are never raised.** One no longer offered holds every
     profile, access and grant above it down to the most offered below it,
     as a built-in's new release does, and offering it again gives it back

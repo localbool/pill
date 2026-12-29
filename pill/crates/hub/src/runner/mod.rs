@@ -288,7 +288,10 @@ pub enum Msg {
     /// `conn`: the connection it was welcomed on, what it says is live is
     /// kept against ([`Runner::back_live`]), never whichever it has by the
     /// time this is read.
-    NodeUp { node: NodeId, conn: u64, live: Option<Vec<ThreadId>>, speaks: Speaks, await_word_conn: Option<u64> },
+    /// `open`: the turns the hub had open there as it was welcomed
+    /// ([`Transcripts::may_be_open_on`]), before any frame of `conn` was read:
+    /// what it says is live says nothing of one begun since.
+    NodeUp { node: NodeId, conn: u64, live: Option<Vec<ThreadId>>, open: HashMap<ThreadId, u64>, speaks: Speaks, await_word_conn: Option<u64> },
     NodeDown { node: NodeId, at: Millis },
     /// A thread's draining slot on `node` is done, lost, or kept as the
     /// foreground after a handoff it refused (NH-3).
@@ -497,6 +500,11 @@ pub enum Msg {
     #[cfg(test)]
     #[doc(hidden)]
     PrepProbe(oneshot::Sender<(u64, Vec<ThreadId>)>),
+    /// For tests alone: how many times `thread`'s turn was held rather than
+    /// started ([`Runner::hold_start`]), 0 when it is not held.
+    #[cfg(test)]
+    #[doc(hidden)]
+    HeldProbe { thread: ThreadId, answer: oneshot::Sender<u32> },
     /// For tests alone: `threads` wait on a lease asked for `node`, as
     /// [`Runner::ask_lease`] keeps them, for a [`Msg::Leased`] to answer.
     #[cfg(test)]
@@ -593,6 +601,8 @@ impl Msg {
             Msg::PutBackBeforeDispatch { .. } => "msg:put_back_before_dispatch",
             #[cfg(test)]
             Msg::PrepProbe(_) => "msg:prep_probe",
+            #[cfg(test)]
+            Msg::HeldProbe { .. } => "msg:held_probe",
             #[cfg(test)]
             Msg::LeaseWaits { .. } => "msg:lease_waits",
         }
@@ -1939,7 +1949,7 @@ impl Runner {
                 Msg::NodeUp { node, conn, .. } if superseded_node_up(self.outbox.connection(&node), conn) => {
                     eprintln!("pill-hub: node {node}'s connection {conn} was replaced before it was taken up: its NodeUp is passed over");
                 }
-                Msg::NodeUp { node, conn, live, speaks, await_word_conn } => {
+                Msg::NodeUp { node, conn, live, open, speaks, await_word_conn } => {
                     self.up_on.insert(node.clone(), conn);
                     // What an earlier connection's sweep still reads is
                     // this one's to look at, once its threads are.
@@ -2046,10 +2056,11 @@ impl Runner {
                     // is live: one it no longer has was cut. One handed on
                     // this very connection (after it was put in the outbox,
                     // before this was taken) is not among what it said, and
-                    // is never cut for it.
+                    // is never cut for it; nor is one it ran while it was
+                    // away and has said the start of since.
                     let mut sub = health.enter("msg:node_up:settle", None);
                     if let Some(live) = &live {
-                        built_on_heap(|| self.settle(&node, conn, live)).await;
+                        built_on_heap(|| self.settle(&node, conn, live, &open)).await;
                     } else {
                         built_on_heap(|| self.recover_pending(&node, 0)).await;
                     }
@@ -2063,7 +2074,7 @@ impl Runner {
                     // away, in order, before anything new. A node that does
                     // not say what is live is taken to have no live turn.
                     sub.switch("msg:node_up:send_kept");
-                    Box::pin(self.send_kept(&node, conn, live.as_deref().unwrap_or_default())).await;
+                    Box::pin(self.send_kept(&node, conn, live.as_deref().unwrap_or_default(), &open)).await;
                     // What its threads' slots drained when it went for good
                     // is said lost there (Review 2 P2-8b): once it has said
                     // which it still has, where it keeps slots draining.
@@ -2195,7 +2206,7 @@ impl Runner {
                 Msg::WordDue { node, connection } => self.on_word_due(&node, connection),
                 Msg::NoNodeCheck { thread, since } => built_on_heap(|| self.on_no_node(thread, since)).await,
                 Msg::PlaceAgain { thread } => Box::pin(self.place_again(vec![thread])).await,
-                Msg::Applied { node: _, applied } => Box::pin(self.on_applied(applied)).await,
+                Msg::Applied { node, applied } => Box::pin(self.on_applied(&node, applied)).await,
                 Msg::State { node, frame } => {
                     let known = self.transcripts.view(&frame.thread);
                     let holder = known.as_ref().is_some_and(|view| view.held_by(&node));
@@ -2392,6 +2403,10 @@ impl Runner {
                 #[cfg(test)]
                 Msg::PrepProbe(answer) => {
                     let _ = answer.send(self.chunked.preps.probe());
+                }
+                #[cfg(test)]
+                Msg::HeldProbe { thread, answer } => {
+                    let _ = answer.send(self.signin_held.get(&thread).map_or(0, |held| held.attempts));
                 }
                 #[cfg(test)]
                 Msg::LeaseWaits { node, threads } => {

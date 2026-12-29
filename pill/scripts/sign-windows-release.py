@@ -252,10 +252,11 @@ class Release:
     def verify(self, path):
         self.by_one(path, signer.verify(path, self.backend))
 
-    def sign(self, path):
-        """Its SHA-256, as it was checked once signed: never what it was before."""
-        before = sha256(path)
-        by, after = signer.sign(path, self.backend, self.url)
+    def sign(self, path, was=None):
+        """Its SHA-256, as it was checked once signed: never what it was before, which
+        is `was` where that is written down already."""
+        before = sha256(path) if was is None else was
+        by, after = signer.sign(path, self.backend, self.url, before)
         self.by_one(path, by)
         if after == before:
             raise Refused(f"{os.path.basename(path)} is as it was before it was signed")
@@ -326,7 +327,8 @@ class Release:
     def sign_programs(self):
         step(f"{len(self.programs)} programs and libraries, signed")
         for rel, at in self.programs.items():
-            self.signed[rel] = self.sign(at)
+            # The very bytes unsigned.sha256 names, or none.
+            self.signed[rel] = self.sign(at, self.unsigned[rel])
         self.done = os.path.join(self.work, "signed.txt")
         write(self.done, "".join(f"{d}\n" for d in sorted(self.signed.values())).encode())
 

@@ -2686,14 +2686,21 @@ async fn answer_lifecycle_preflight(record: &Record, sight: Box<Sight>, actor: &
     serde_json::to_value(stops).map_err(|err| err.to_string())
 }
 
+/// Why another member is refused a check of a plugin.
+pub const PLUGIN_VALIDATE_OWNER_ONLY: &str = "only the workspace's owner checks a plugin";
+
 /// `plugin.validate`, for [`read_seen_here`].
 async fn answer_plugin_validate(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     let asked: pill_proto::reads::PluginValidateArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
     if sight.thread.is_some() {
         return Err("checking a plugin to attach is the member's".into());
     }
-    // It runs the program the caller names, with a kept secret it names: as
-    // `plugin.attach` is, a paired device's once there is one.
+    // It runs the program the caller names, with a kept secret it names: the
+    // owner's, as `plugin.attach` is.
+    if crate::registry::is_other_member(record, actor).await? {
+        return Err(PLUGIN_VALIDATE_OWNER_ONLY.into());
+    }
+    // And a paired device's once there is one.
     if with.machines(record, actor).await? != crate::registry::Machines::Any {
         return Err(pill_record::DEVICE_ONLY.into());
     }
@@ -7979,6 +7986,11 @@ async fn record_rows_from(record: &Record, sight: Sight, asked: RecordRowsArgs, 
     }).collect();
     if agent {
         page.iter_mut().for_each(strip_nulls);
+        // Said on what a thread is told alone: the member's rows are the
+        // record's own.
+        if collection == RowCollection::Asks {
+            page.iter_mut().for_each(projection::tell_ask_audience);
+        }
     }
     page.iter_mut().for_each(|row| live.lay_over(row));
     // `fields` held to a row's keys: its type's, and those the page's rows

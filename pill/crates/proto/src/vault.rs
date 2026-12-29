@@ -2072,8 +2072,10 @@ pub struct VaultSourceUpdate {
     pub settings_token: Option<crate::dictation::PastedKey>,
 }
 
-/// `vault.source_delete`: the source, its credential and (unless
-/// `keep_items`) every item it synced go.
+/// `vault.source_delete`: the source, its credential and every item it synced
+/// go. With `keep_items` its items stay, as the owner's own, but for those
+/// with no value here (fetched live) and those deleted already, here or
+/// upstream, which go all the same.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct VaultSourceDelete {
     pub id: String,

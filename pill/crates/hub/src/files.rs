@@ -2155,6 +2155,16 @@ impl Files {
         read
     }
 
+    /// [`Files::read`] as `member` may: an owner reads any path on any
+    /// machine. Another member reads only what the hub keeps for a thread
+    /// (a file sent in it, by the path the thread names it by:
+    /// [`Files::kept_piece`]), and no machine is asked for anything else.
+    pub async fn read_as(&self, record: &Record, member: &pill_proto::MemberId, wanted: Wanted) -> Result<Read, String> {
+        let actor = Actor::Member { member: member.clone() };
+        let machines = Machines::Any.owners(record, &actor).await?;
+        self.read_on_any_of(record, wanted, &machines).await
+    }
+
     async fn read_any(&self, record: &Record, wanted: Wanted, machines: &Machines) -> Result<Read, String> {
         if let Wanted::File { thread: Some(thread), path, offset, length, .. } = &wanted {
             if let Some(read) = self.kept_piece(thread, path, *offset, *length).await {
@@ -2227,8 +2237,11 @@ impl Files {
             }
             // Only a machine away or a file gone, however it was said (a
             // refusal, a machine with one connected whose file is gone);
-            // never a read refused for where it is or who asks.
+            // never a read refused for where it is or who asks, but a member's
+            // who is no owner: the thread is theirs to read, and so is what
+            // was kept of its replies, though its machine is not.
             let gone = match &read {
+                Err(_) if *machines == Machines::OwnersAlone => true,
                 Err(why) => fallback_eligible_error(why),
                 Ok(Read::Piece(piece)) => piece.error.as_deref().is_some_and(fallback_eligible_error),
                 Ok(Read::Page(_)) => false,
@@ -2371,6 +2384,7 @@ impl Files {
             (Route::One(node), _) => machines.allow(node)?,
             // Looked for on several: never on the hub's own alone.
             (Route::AskAll(_) | Route::PlaceThenAll(..), Machines::HubsOwn(_)) => return Err(pill_record::DEVICE_ONLY.into()),
+            (_, Machines::OwnersAlone) => return Err(crate::registry::MACHINES_OWNER_ONLY.into()),
         }
         // The folders a restricted read is held to: only a machine from
         // before `unrestricted` reads inside them (`files_v2` is newer), so
@@ -3522,6 +3536,46 @@ impl Files {
                 // Where a link in its folders leads is not said.
                 (None, Some(path)) => Ok(json!({ "node": node, "path": if held.is_some_and(|held| !held.in_folders(&path)) { named } else { path } })),
                 (None, None) => Err("the machine said nothing of what it showed".into()),
+            },
+            _ => Err("the machine answered something else".into()),
+        }
+    }
+
+    /// Holds `thread` to what it may read on `node`, for `file`, which an
+    /// order that carries no folders and no walls is to read there (a
+    /// plugin's file, checked by its machine): to the folders it may use
+    /// there, where it is held to any ([`crate::folder_access`]), and always
+    /// to the walls of sealed compartments ([`Files::walls_for`]). Refused as
+    /// a read of it is, at once where the path alone says so, else by the
+    /// machine, which opens it by where it truly leads. `led_to`: the file
+    /// that order read in the end, looked at in its place, and never named
+    /// where it may not be read. Whether the thread is held to folders there.
+    ///
+    /// A thread held to none, on a machine from before agent reads, which
+    /// would not look past a link for a wall: by both paths' shape alone.
+    pub(crate) async fn file_held(&self, record: &Record, thread: &ThreadId, node: &NodeId, file: &str, led_to: Option<&str>) -> Result<bool, String> {
+        let actor = Actor::Thread { thread: thread.clone() };
+        let held = Box::pin(self.held_to(record, &actor, node, &[file])).await?;
+        let path = led_to.map_or_else(|| file.to_owned(), plain_path);
+        let refused = |why: String| match (&held, led_to) {
+            (Some(held), Some(_)) => held.refusal(file),
+            (Some(held), None) => held.said(file, why),
+            (None, Some(_)) => thread_dir_missing(file),
+            (None, None) => why,
+        };
+        // The walls ride along, as on every read of a thread's: without them
+        // the machine takes the folder it works in for one it was given.
+        let allowed = Box::pin(self.walls_for(record, &actor, thread, &path, false)).await.map_err(refused)?;
+        if held.is_none() && !self.takes_agent_reads(node) {
+            return Ok(false);
+        }
+        let id = self.order_id("files");
+        let mut order = read_order(id.clone(), path, 0, 1, None, Some(allowed));
+        hold_read(&mut order, held.as_ref());
+        match self.ask(node, id, HubFrame::ReadFile(order)).await? {
+            NodeFrame::FilePiece(piece) => match &piece.error {
+                Some(why) => Err(refused(with_hint(why, piece.failure.hint.as_deref()))),
+                None => Ok(held.is_some()),
             },
             _ => Err("the machine answered something else".into()),
         }
@@ -5980,6 +6034,15 @@ fn hold_read(order: &mut ReadFile, held: Option<&crate::folder_access::Held>) {
     order.unrestricted = false;
     order.within = held.roots.clone();
     order.thread = Some(held.thread.clone());
+}
+
+/// A path as a machine says where one truly leads, as its folders are
+/// written: Windows gives it as `\\?\C:\…`, or `\\?\UNC\server\…`.
+fn plain_path(path: &str) -> String {
+    match path.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => path.strip_prefix(r"\\?\").unwrap_or(path).to_owned(),
+    }
 }
 
 /// Whether a page listed for a thread held to folders names folders alone,
@@ -10545,6 +10608,15 @@ mod pill_data_shape_tests {
         let homeless = super::HubDataWalls::of_in(&home.join(".local/share/pill-hub/uploads"), None);
         assert!(!homeless.matches("~/.local/share/pill-hub/record.db"));
         assert!(homeless.matches("/home/ana/.local/share/pill-hub/record.db"));
+    }
+
+    /// Where a Windows machine says a path leads is weighed as its folders
+    /// are written.
+    #[test]
+    fn a_path_a_windows_machine_resolved_reads_as_its_folders_do() {
+        for (said, plain) in [(r"\\?\C:\work\weather", r"C:\work\weather"), (r"\\?\UNC\server\share\w", r"\\server\share\w"), (r"C:\work", r"C:\work"), ("/home/sam/w", "/home/sam/w")] {
+            assert_eq!(super::plain_path(said), plain);
+        }
     }
 
     /// Backlog M2/M3 (`#34035`): a Windows `\\?\` (or `\\?\UNC\`) path is

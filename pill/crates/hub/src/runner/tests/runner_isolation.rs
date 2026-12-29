@@ -458,12 +458,14 @@ async fn the_stale_sweep_is_chunked_and_single_flight() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A node said hello on `conn`, saying no turn of its is live.
-fn node_up(node: &NodeId, conn: u64) -> Msg {
+/// A node said hello on `conn`, saying no turn of its is live, with the turns
+/// `hub` has open there as it does.
+fn node_up(hub: &crate::Hub, node: &NodeId, conn: u64) -> Msg {
     Msg::NodeUp {
         node: node.clone(),
         conn,
         live: Some(Vec::new()),
+        open: hub.transcripts.may_be_open_on(node),
         speaks: Default::default(),
         await_word_conn: None,
     }
@@ -491,11 +493,11 @@ async fn nodes_back_at_once_are_looked_at_a_slice_at_a_time_and_their_tails_run_
     let before = probe(&hub).await;
 
     let release = hub.pause_runner().await;
-    tell(&hub, node_up(&a, 1));
+    tell(&hub, node_up(&hub, &a, 1));
     let pa = ask_probe(&hub);
-    tell(&hub, node_up(&a, 2));
+    tell(&hub, node_up(&hub, &a, 2));
     let pb = ask_probe(&hub);
-    tell(&hub, node_up(&b, 3));
+    tell(&hub, node_up(&hub, &b, 3));
     let pc = ask_probe(&hub);
     let _ = release.send(());
     let (pa, pb, pc) = (answered(pa).await, answered(pb).await, answered(pc).await);
@@ -549,7 +551,7 @@ async fn a_stale_sweep_leaves_the_threads_a_reconcile_under_way_holds_to_it() {
     let before = probe(&hub).await;
 
     let release = hub.pause_runner().await;
-    tell(&hub, node_up(&a, 1));
+    tell(&hub, node_up(&hub, &a, 1));
     let pa = ask_probe(&hub);
     tell(&hub, Msg::StaleSweep);
     let pb = ask_probe(&hub);
@@ -826,7 +828,7 @@ impl StandIn {
 
     /// Its hello on `conn`: back, or no longer closing.
     fn says_hello(&self, hub: &crate::Hub, conn: u64) {
-        let mut hello = node_up(&self.node, conn);
+        let mut hello = node_up(hub, &self.node, conn);
         if let Msg::NodeUp { speaks, .. } = &mut hello {
             *speaks = hub.nodes.outbox().speaks(&self.node);
         }

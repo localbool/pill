@@ -35,7 +35,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use pill_proto::wire::{CancelToolCall, HubFrame, ToolCallFrame, ToolResult, ToolResultImage, ToolSpec, ToolsOrder, TOOL_RESULT_IMAGES_FEATURE};
+use pill_proto::wire::{Applied, CancelToolCall, HubFrame, ToolCallFrame, ToolResult, ToolResultImage, ToolSpec, ToolsOrder, TOOL_RESULT_IMAGES_FEATURE};
 use pill_proto::command::{AskWithdraw, IntegrationChoose};
 use pill_proto::{registry, Actor, Ask, AskState, Command, CommandSpec, ConnectionId, GitAccountId, NodeId, Rejected, ThreadId};
 use serde_json::{json, Value};
@@ -6432,8 +6432,10 @@ pub fn long_poll(tool: &str, arguments: &Value) -> bool {
         crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL => true,
         // A file carried into the thread's folder may take minutes.
         _ if SAVES_TO_FOLDER.contains(&tool) => true,
-        // A sign-in the hub runs, finished on its poll, waits for its trade.
-        crate::integrations::REMOTE_MCP_OAUTH_POLL_TOOL => true,
+        // A sign-in the hub runs waits on its vendor as it starts (where to
+        // sign in read, a client registered) and as its poll ends it (its
+        // trade).
+        crate::integrations::REMOTE_MCP_OAUTH_START_TOOL | crate::integrations::REMOTE_MCP_OAUTH_POLL_TOOL => true,
         // A branch bundled, carried and fetched (a bridge built first, a
         // first fetch of origin into the hub's cache) may take minutes.
         crate::git_handoff::PUBLISH | crate::git_handoff::FETCH | crate::git_handoff::PUSH | crate::git_handoff::DELETE | crate::git_handoff::REMOTE_REFS | crate::git_handoff::GIT_FETCH | crate::git_handoff::GIT_TAG => true,
@@ -7625,6 +7627,7 @@ impl Tools {
         // today's, which reads every shape).
         let (frame, via) = unwrapped(frame, &|name: &str| self.known_tool(name), &|name: &str| name != TOOL_FIND && self.stoppable(name), NodeReads::EveryShape);
         let Ran { content, error, .. } = Box::pin(self.timed_run(&frame, &via, Arc::new(crate::record::CallTiming::new()), &CallStart::default())).await;
+        self.answered_here(thread, &frame.call, error.is_none());
         (content, error)
     }
 
@@ -8350,9 +8353,9 @@ impl Tools {
     /// names ([`unwrapped`]), so cancelling one that runs a read stops it as
     /// a direct call of the read would be, and one that runs a command lets
     /// it finish. The hub's own reads that change nothing
-    /// ([`stoppable_hub_tool`]) may be stopped too. `op_wait` is no such read: as it answers it writes
-    /// (`hub.job_observed`, `hub.peer_observed`), so once begun it is given
-    /// up ([`crate::ops::HubOps::give_up`]), never stopped midway, as
+    /// ([`stoppable_hub_tool`]) may be stopped too. `op_wait` is no such
+    /// read: it takes what it answers with, so once begun it is given up
+    /// ([`crate::ops::HubOps::give_up`]), never stopped midway, as
     /// `op_cancel` and a `job_start` that waits are.
     fn stoppable(&self, tool: &str) -> bool {
         stoppable_hub_tool(tool) || self.catalog().reads.get(tool).is_some_and(|read| !pill_proto::reads::READS_THAT_WRITE.contains(read))
@@ -8365,8 +8368,11 @@ impl Tools {
     /// any call that has not started its work ([`CallStart`]): a command
     /// still waiting for its turn or being checked is never sent. A command
     /// that started (an `op_wait` too) is let finish as it would have, its
-    /// answer kept (and sent, for nobody to read). A cancel from a node that does not hold the
-    /// thread, or for a call answered already or never had, changes nothing.
+    /// answer kept (and sent, for nobody to read). Of a call answered
+    /// already, whose answer is still on its way, nothing is let go
+    /// ([`crate::ops::HubOps::answer_dropped`]): its node stopped waiting
+    /// for it. A cancel from a node that does not hold the thread, or for a
+    /// call never had, changes nothing.
     pub fn cancel(&self, node: &NodeId, cancel: &CancelToolCall) {
         if !self.holds(node, &cancel.thread) {
             return;
@@ -8408,16 +8414,56 @@ impl Tools {
                 // A blocking consult stops, and is said as cancelled.
                 self.consults.give_up(&cancel.thread, &cancel.call);
                 // An `op_wait`, an `op_cancel` or a `job_start` waiting on
-                // its job stops waiting and commits nothing more: a job's
-                // end or a peer's answer it would have answered is told to
-                // the thread as it would have been, and a write of it still
-                // in the record's queue is skipped (`Record::hub_while`).
+                // its job stops waiting, and its answer lets nothing go: a
+                // job's end or a peer's answer it would have answered is
+                // told to the thread as it would have been. A write of it
+                // still in the record's queue is skipped
+                // (`Record::hub_while`).
                 self.ops.give_up(&cancel.thread, &cancel.call);
                 drop(kept);
                 self.log_call(format!("pill-hub: thread {}'s call {} is no longer waited for by its node: a command, it is let finish ({stood})", cancel.thread, cancel.call));
             }
-            None => {}
+            None => drop(kept),
         }
+        // After the give-up, so an answer made meanwhile is either not held
+        // for the node's word at all or let go of here.
+        self.ops.answer_dropped(&cancel.thread, &cancel.call);
+    }
+
+    /// `node` says what became of a frame it was sent. Of a call's answer
+    /// ([`result_id`]): whether the call still waited for it as it came, so
+    /// what an `op_wait` answered is let go only where its thread has it
+    /// ([`crate::ops`]). A call whose harness stopped waiting in the moment
+    /// its answer was handed over is said to have it all the same. Any other
+    /// frame is not these tools'.
+    pub fn applied(&self, node: &NodeId, applied: &Applied) {
+        let Some((thread, call)) = answered_by(&applied.id) else { return };
+        if !self.holds(node, &thread) {
+            return;
+        }
+        if applied.ok {
+            self.ops.answer_taken(&thread, call);
+        } else {
+            self.ops.answer_dropped(&thread, call);
+        }
+    }
+
+    /// `thread`'s call `call` is answered by this hub itself, with no node
+    /// to say it has the answer: its thread has what it answered, unless it
+    /// was refused.
+    fn answered_here(&self, thread: &ThreadId, call: &str, answered: bool) {
+        if answered {
+            self.ops.answer_taken(thread, call);
+        } else {
+            self.ops.answer_dropped(thread, call);
+        }
+    }
+
+    /// The id of an answer to `frame` that says nothing of its call: one of
+    /// its own each time, so the node's word of it is never taken for its
+    /// word of the call's answer ([`answered_by`]).
+    pub(crate) fn transient_id(&self, frame: &ToolCallFrame) -> String {
+        format!("{}{TRANSIENT}{}", result_id(frame), self.way.fresh_ulid())
     }
 
     /// Whether `thread` lives on `node`.
@@ -8509,8 +8555,13 @@ impl Tools {
         // itm_01MAG1TKSCJ538VP4VX1DKNATX) would pass over the real answer to
         // the same call sent again. The thread stays the id's second part,
         // where a sandbox's link reads whose it is (`nodes::link_scope`).
-        let id = if transient { format!("{}:transient:{}", result_id(&frame), self.way.fresh_ulid()) } else { result_id(&frame) };
+        let id = if transient { self.transient_id(&frame) } else { result_id(&frame) };
         let (text, content, error, images) = bounded_result_with_id(&frame, id, content, error, images);
+        if error.is_some() {
+            // The node is sent an error (its answer was too large, say), not
+            // what the call answered: nothing of it is let go.
+            self.ops.answer_dropped(&frame.thread, &frame.call);
+        }
         {
             let mut kept = self.kept();
             if kept.in_flight.get(&key).is_some_and(|call| call.serial == serial) {
@@ -8524,6 +8575,9 @@ impl Tools {
                 kept.order.push_back(key);
                 while kept.order.len() > KEEP {
                     if let Some(oldest) = kept.order.pop_front() {
+                        // Never sent again: what it was to let go stays to
+                        // be told, and what it took goes back to the runner.
+                        self.ops.answer_dropped(&oldest.0, &oldest.1);
                         kept.answers.remove(&oldest);
                     }
                 }
@@ -9346,6 +9400,7 @@ impl Tools {
         self.kept().socket.insert(serial, SocketFlight { thread: thread.clone(), turn, since: std::time::Instant::now() });
         let _held = SocketCall { tools: self, serial };
         let Ran { content, error, .. } = Box::pin(self.timed_run(&frame, &Via::Direct, Arc::new(crate::record::CallTiming::new()), &CallStart::default())).await;
+        self.answered_here(thread, &frame.call, error.is_none());
         (content, error)
     }
 
@@ -9795,10 +9850,28 @@ pub const MAX_TOOL_RESULT_FRAME_BYTES: usize = 8 << 20;
 /// The most characters of a tool's name a replacement error says.
 const GUARD_TOOL_CHARS: usize = 64;
 
+/// How the id of a frame answering a call begins ([`result_id`]).
+const RESULT_ID: &str = "tool-result:";
+
+/// What follows the call's own id in that of an answer that says nothing of
+/// the call and is not kept ([`Ran::transient`]), before an id of its own.
+const TRANSIENT: &str = ":transient:";
+
 /// The id the answer to `frame` goes under: the call's own, the same
 /// however often it is sent.
 fn result_id(frame: &ToolCallFrame) -> String {
-    format!("tool-result:{}:{}", frame.thread, frame.call)
+    format!("{RESULT_ID}{}:{}", frame.thread, frame.call)
+}
+
+/// The thread and call a frame of id `id` answered, if it is one of
+/// [`result_id`]'s: none for an answer that says nothing of its call
+/// ([`TRANSIENT`]).
+fn answered_by(id: &str) -> Option<(ThreadId, &str)> {
+    let (thread, call) = id.strip_prefix(RESULT_ID)?.split_once(':')?;
+    if call.contains(TRANSIENT) {
+        return None;
+    }
+    Some((ThreadId::parse(thread).ok()?, call))
 }
 
 /// [`bounded_result_with_id`], under the call's own id ([`result_id`]).
@@ -10465,6 +10538,21 @@ pub(crate) mod tests {
         assert_eq!(failed.as_deref(), Some("no such item"), "a small error is sent as it is");
     }
 
+    /// The id of a call's answer names its call, whatever its harness named
+    /// it; that of an answer that says nothing of the call (the hub busy)
+    /// names no call's answer, so a node's word of it is of none.
+    #[test]
+    fn an_answer_that_says_nothing_of_its_call_is_never_taken_for_the_calls_answer() {
+        let mut call = result_call("op_wait");
+        assert_eq!(answered_by(&result_id(&call)), Some((call.thread.clone(), "c7")));
+        assert_eq!(answered_by(&format!("{}{TRANSIENT}01JD0000000000000000000099", result_id(&call))), None);
+        call.call = "toolu:01:x".into();
+        assert_eq!(answered_by(&result_id(&call)), Some((call.thread, "toolu:01:x")), "whatever its harness named it");
+        for other in ["", "tool-result:", "tool-result:c7", "tool-result:not-a-thread:c7", "tools:thr_01JD0000000000000000000012:d"] {
+            assert_eq!(answered_by(other), None, "{other}");
+        }
+    }
+
     /// An answer over [`MAX_TOOL_RESULT_FRAME_BYTES`] (content or error) is
     /// never sent: a small error frame (under 1 KiB) says its size and how
     /// to read less, and what is kept for a reconnect's replay is that
@@ -11039,6 +11127,12 @@ pub(crate) mod tests {
             assert!(WORKER_TOOLS.contains(&tool) && crate::integrations::TOOLS.contains(&tool), "{tool}");
         }
         assert!(!READS_ONLY_HELD.contains(&crate::integrations::appdrop::DROPS_TOOL) && !READS_ONLY_HELD.contains(&crate::integrations::appdrop::CRASHES_TOOL));
+        // A sign-in the hub runs: a slow vendor holds no short call's turn as
+        // it starts, nor as its poll ends it. Calling one off asks no vendor.
+        for tool in [crate::integrations::REMOTE_MCP_OAUTH_START_TOOL, crate::integrations::REMOTE_MCP_OAUTH_POLL_TOOL] {
+            assert_eq!(Held::of(tool, &json!({})), Held::Waits, "{tool}");
+        }
+        assert!(!long_poll(crate::integrations::REMOTE_MCP_OAUTH_CANCEL_TOOL, &json!({ "flow_id": "rmo_1" })));
         // A pull request's card (NI-W2): offered to workers, deferred, held
         // from a thread that only reads (each commits a revision).
         for tool in crate::integrations::git_forge::TOOLS {
@@ -17171,6 +17265,79 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A hub with a thread at rest in it, and, for each question of
+    /// `questions`, what came back for it taken from the runner for the
+    /// next `op_wait` on it.
+    async fn hub_with_answers(name: &str, questions: &[(&str, &str)]) -> (crate::Hub, ThreadId, std::path::PathBuf) {
+        use crate::peer_waits::{PeerFallback, PeerOutcome};
+        use pill_proto::{Command, Envelope, Output};
+        let dir = std::env::temp_dir().join(format!("pill-hub-tools-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let create = Command::ThreadCreate(serde_json::from_value(json!({ "title": "Asker" })).unwrap());
+        let thread = match hub.record.apply(Envelope::new("the-asker", Actor::Member { member: owner }, create)).await.unwrap().output {
+            Output::Created { row } => ThreadId::parse(&row.id).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        for (question, text) in questions {
+            let by = "thr_01JD0000000000000000000042".to_owned();
+            let fallback = PeerFallback { asker: thread.clone(), question: (*question).into(), by: by.clone(), answered: true, text: (*text).into(), seq: 1, at: 5, turn: None, routine: None };
+            let waits = hub.tools.peer_waits();
+            // Kept for the wait to come: this watch never goes.
+            std::mem::forget(waits.watch_op(&thread, question));
+            assert!(waits.settle_op(&thread, question, PeerOutcome::Answered { by, text: (*text).into() }, Some(fallback)), "taken from the runner");
+        }
+        (hub, thread, dir)
+    }
+
+    /// Runs `call` of `tool` and answers it, as a node's frame is.
+    async fn answered_call(hub: &crate::Hub, thread: &ThreadId, call: &str, tool: &str, arguments: Value) {
+        let node = NodeId::parse("nod_01JD0000000000000000000001").unwrap();
+        let frame = ToolCallFrame { call: call.into(), thread: thread.clone(), tool: tool.into(), arguments, at: 1 };
+        Box::pin(hub.tools.answer(node, frame, Via::Direct, false, Arc::new(crate::record::CallTiming::new()), Arc::new(CallStart::default()), 1)).await;
+    }
+
+    /// An `op_wait`'s answer too large to send is replaced by an error: the
+    /// node has that, never what the call answered, so nothing of it is held
+    /// for the node's word, which is of the error.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_answer_replaced_by_an_error_is_not_its_threads() {
+        let large = "z".repeat(MAX_TOOL_RESULT_FRAME_BYTES);
+        let (hub, thread, dir) = hub_with_answers("answer-replaced", &[("q1", "8443"), ("q2", &large)]).await;
+        answered_call(&hub, &thread, "small", crate::ops::WAIT, json!({ "id": "pa_q1" })).await;
+        assert_eq!(hub.tools.ops.answers_on_their_way(), 1, "the premise: one that is sent is held until the node has it");
+        answered_call(&hub, &thread, "large", crate::ops::WAIT, json!({ "id": "pa_q2" })).await;
+        let said = hub.tools.kept().answers.get(&(thread.clone(), "large".to_owned())).and_then(|(_, error, _)| error.clone());
+        assert!(said.is_some_and(|said| said.contains("transport limit")), "the premise: replaced");
+        assert_eq!(hub.tools.ops.answers_on_their_way(), 1, "the small one's alone");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An answer let go past the most kept is never sent again: what it held
+    /// for its node's word is held no longer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_answer_no_longer_kept_is_waited_on_no_longer() {
+        let (hub, thread, dir) = hub_with_answers("answer-evicted", &[("q1", "8443")]).await;
+        answered_call(&hub, &thread, "oldest", crate::ops::WAIT, json!({ "id": "pa_q1" })).await;
+        {
+            let mut kept = hub.tools.kept();
+            assert_eq!(kept.order.len(), 1);
+            kept.order.extend((2..KEEP).map(|n| (thread.clone(), format!("filler-{n}"))));
+        }
+        answered_call(&hub, &thread, "last-kept", "reply_formats", json!({})).await;
+        assert_eq!((hub.tools.kept().order.len(), hub.tools.ops.answers_on_their_way()), (KEEP, 1), "kept still");
+        answered_call(&hub, &thread, "one-more", "reply_formats", json!({})).await;
+        assert!(!hub.tools.kept().answers.contains_key(&(thread.clone(), "oldest".to_owned())));
+        assert_eq!(hub.tools.ops.answers_on_their_way(), 0);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Invariant 9: a routine's answer the record will not let go (its asker
     /// at rest, nothing of it running to carry the run's mark) is never
     /// answered to a wait or a cancel: each says the question as it stands,
@@ -17221,7 +17388,9 @@ pub(crate) mod tests {
             let (said, error) = hub.tools.ops.call(&asker, tool, tool, &AssistantCaller::Work, &json!({ "id": asked["op"] })).await;
             assert_eq!(error, None, "{tool}");
             assert!(!said.contains("8443"), "{tool}: {said}");
-            assert_eq!(serde_json::from_str::<Value>(&said).unwrap()["status"], status, "{tool}: {said}");
+            let said: Value = serde_json::from_str(&said).unwrap();
+            assert_eq!(said["status"], status, "{tool}: {said}");
+            assert!(said["note"].as_str().is_some_and(|note| note.contains("by itself")), "{tool}: it says it comes, and not to wait on it: {said}");
         }
         let of = asker.clone();
         let row = hub.record.read(move |store| store.find::<pill_proto::Thread>(of.as_str())).await.unwrap().unwrap();

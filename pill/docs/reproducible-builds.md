@@ -254,7 +254,8 @@ What makes that hold:
   compiles and links the static musl `pill-node`, `pill-shim` and `pill-printenv` binaries is pinned by `ZIG_VERSION` and a
   per-host SHA-256 in [`pill/scripts/ci/setup-musl.sh`](../scripts/ci/setup-musl.sh). Cargo runs with
   `--locked` and npm with `npm ci --ignore-scripts`.
-- **Fixed time and paths.** `SOURCE_DATE_EPOCH` is the commit's time. The checkout, `CARGO_HOME` and
+- **Fixed time and paths.** `SOURCE_DATE_EPOCH` is the commit's time. Cargo builds through a link at one path,
+  `/tmp/pill-release-src`, whatever folder the checkout is in. The checkout, `CARGO_HOME` and
   `RUSTUP_HOME` are remapped out of the binaries (to `/build`, `/cargo` and `/rustup`), for Rust and for the
   C and C++ that build scripts compile; on Linux, the Zig musl toolchain's folder is remapped to `/musl` as
   well (`rebuild` installs Zig into a separate folder to prove the map). One codegen unit, no incremental
@@ -340,6 +341,13 @@ The desktop installers (`.dmg`, `.AppImage`, `.deb`, `.rpm`) and the desktop app
 timestamps their bundlers stamp, and the macOS ones carry Apple's signature and notarization ticket. They
 are not in the byte-for-byte check, but they are listed in `SHA256SUMS` and the signed manifest, and their
 provenance is attested like every other file.
+
+The Windows desktop installer (`pill-desktop-v<ver>-windows-x86_64.exe`, Tauri's `Pill_<ver>_x64-setup.exe`),
+built for private pre-releases alone. Every program Pill builds that it installs, `Pill.exe` among them, is byte for
+byte the same from any checkout path and any Cargo home, and so is the CLI tarball beside it
+(`pill-v<ver>-windows-x86_64.tar.gz`). The installer around them is not, not even twice on one machine: Tauri's
+NSIS bundler writes the folders to create in the order of an unsorted `HashSet`, and each file with the time it was
+last written. To compare two, unpack both (`7z x`) and compare the files.
 
 ## Reporting a problem
 

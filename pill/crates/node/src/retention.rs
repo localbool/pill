@@ -4911,11 +4911,9 @@ fn take_sessions(host: &impl Host, thread: &ThreadId, row: &ThreadRow) -> (Swept
         swept.errors += 1;
     }
     host.purge_chat_doc(&row.chat);
-    // Its row stays: what it says of the last message goes too, unless that
-    // may be another thread's.
-    if taken.contains(&row.chat) {
-        host.forget_message_preview(&row.chat);
-    }
+    // Its row stays, but quotes the doc just dropped: that goes with it,
+    // whoever else runs there. No later try would: only pictures are owed.
+    host.forget_message_preview(&row.chat);
     // Owed since an earlier purge, when a slot was at work in it: done now,
     // so no later try takes what a fresh session says in it.
     if let Err(err) = store.clear_owed_doc(thread, &row.chat) {

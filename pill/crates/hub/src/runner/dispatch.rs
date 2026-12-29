@@ -4883,10 +4883,11 @@ impl Runner {
         // Counted by this turn's frame: one made again (its line replaced
         // before its node took it) takes the place of what it counted before.
         let frame_id = turn_frame_id(thread, turn_key.as_deref(), &message.id);
-        let held = self.inline_spent.entry(thread.clone()).or_default();
-        let kept = self.kept.get(thread);
-        held.next_turn(&frame_id, |steer| kept.is_some_and(|kept| kept.iter().any(|kept| kept.sent && crate::orders::frame_id(&kept.order) == steer)));
-        let beside = held.beside(&frame_id);
+        if let Some(held) = self.inline_spent.get_mut(thread) {
+            let kept = self.kept.get(thread);
+            held.next_turn(&frame_id, |steer| kept.is_some_and(|kept| kept.iter().any(|kept| kept.sent && crate::orders::frame_id(&kept.order) == steer)));
+        }
+        let beside = inline::beside(&self.inline_spent, thread, &frame_id);
         let mut spent = beside;
         // In a block of its own: a frame this large kept in scope across the
         // awaits below would sit in `dispatch`'s future (`future_sizes`).
@@ -4902,7 +4903,7 @@ impl Runner {
                 // the background since it was kept is read now.
                 let uploads = crate::attachments::Stores::under(&self.config.data).uploads;
                 let (notes, attachments, staged) = with_attachments_now(&message, &uploads, &input, &share, speaks.staged_by_path, &mut spent);
-                self.inline_spent.entry(thread.clone()).or_default().sent(&frame_id, beside, spent, &staged);
+                inline::sent(&mut self.inline_spent, thread, &frame_id, beside, spent, &staged);
                 // The node it goes to may copy them onto its machine.
                 self.staged_grants.grant(&node, thread, staged.iter().map(|file| file.id.clone()));
                 // The words as the queue held them, a carry-on's with its
@@ -7071,7 +7072,8 @@ impl Runner {
         self.thread(thread).await.filter(|row| row.state == ThreadState::Running).and_then(|row| row.turn).is_some_and(|running| running.as_str() != answered)
     }
 
-    pub(super) async fn on_applied(&mut self, applied: wire::Applied) {
+    /// `node`'s answer to an order the hub sent it.
+    pub(super) async fn on_applied(&mut self, node: &NodeId, applied: wire::Applied) {
         let mut parts = applied.id.splitn(3, ':');
         let (Some(kind), Some(thread)) = (parts.next(), parts.next()) else { return };
         let rest = parts.next().unwrap_or_default();
@@ -7088,7 +7090,11 @@ impl Runner {
             }
         }
         // The files it brought are the session's now, or never came into it.
-        if kind == "turn" || kind == "steer" {
+        // A refusal counts from the machine that runs the thread alone: the
+        // frame goes under the same id to the next one, whose session may
+        // hold them though the machine it left refuses it late.
+        let holds = self.transcripts.view(&thread).is_some_and(|view| view.held_by(node));
+        if (kind == "turn" || kind == "steer") && (applied.ok || holds) {
             if let Some(held) = self.inline_spent.get_mut(&thread) {
                 held.answered(&applied.id, applied.ok);
             }

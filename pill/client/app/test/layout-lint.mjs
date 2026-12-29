@@ -5389,7 +5389,8 @@ async function main() {
         const form = `document.querySelector('.us-page form[aria-label="Finish signing in to Antigravity"]')`;
         await app.until(`!!${form}`, 10_000).catch(() => {});
         await sleep(300);
-        const oauth = await app.run(`(() => { const f = ${form}; return f ? { open: !!f.querySelector('.acx-open .btn'), field: !!f.querySelector('input:is([inputmode="url"], [inputmode="text"]):not([type="password"])'), file: !!f.querySelector('details.psx > summary') } : null; })()`);
+        // Its opener by its own class: in .oac-go where the return is caught (oauth_loopback_capture), else in .acx-open.
+        const oauth = await app.run(`(() => { const f = ${form}; return f ? { open: !!f.querySelector(':is(.acx-open, .oac-go) .btn.acx-go'), field: !!f.querySelector('input:is([inputmode="url"], [inputmode="text"]):not([type="password"])'), file: !!f.querySelector('details.psx > summary') } : null; })()`);
         // Not drawn at all is the landing's missing view; drawn but not whole, this one.
         if (oauth && (!oauth.open || !oauth.field || !oauth.file)) findings.push({ view, rule: "missing-view", detail: `the Google sign-in sheet is not whole: ${JSON.stringify(oauth)}` });
         const SIGNING_IN = { hash: /^#\/settings\/models/, el: '.us-page form[aria-label="Finish signing in to Antigravity"]' };

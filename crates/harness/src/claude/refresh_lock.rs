@@ -233,8 +233,9 @@ pub fn is_unwritable(err: &std::io::Error) -> bool {
     matches!(err.kind(), PermissionDenied | ReadOnlyFilesystem)
 }
 
-/// Whether two real paths lead to one dir: a bind mount gives it a second.
-fn same_dir(one: &Path, other: &Path) -> bool {
+/// Whether two paths lead to one dir, by a link or as a bind mount gives it a
+/// second real path. One that is not there is only itself.
+pub fn same_dir(one: &Path, other: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -261,14 +262,17 @@ fn same_lock(one: &Path, other: &Path) -> bool {
 
 /// The locks of the dirs whose real paths are `reals`, each once, and whether
 /// it is a legacy one. A dir with two real paths ([`same_dir`]) has one
-/// current lock, inside it, but a legacy one beside each.
+/// current lock, inside it, but a legacy one beside each. The current ones go
+/// first: one that is another dir's legacy lock too (`<dir>/.oauth_refresh`'s,
+/// beside `<dir>`'s own) may not be left out.
 fn locks_of(reals: impl IntoIterator<Item = PathBuf>) -> Vec<(PathBuf, bool)> {
+    let reals: Vec<PathBuf> = reals.into_iter().collect();
+    let current = reals.iter().map(|real| (real.join(LOCK_NAME), false));
+    let legacy = reals.iter().map(|real| (legacy_lock(real.clone()), true));
     let mut locks: Vec<(PathBuf, bool)> = Vec::new();
-    for real in reals {
-        for lock in [(real.join(LOCK_NAME), false), (legacy_lock(real), true)] {
-            if !locks.iter().any(|(held, _)| same_lock(held, &lock.0)) {
-                locks.push(lock);
-            }
+    for lock in current.chain(legacy) {
+        if !locks.iter().any(|(held, _)| same_lock(held, &lock.0)) {
+            locks.push(lock);
         }
     }
     locks
@@ -512,6 +516,25 @@ mod tests {
         let beside = [one.to_vec(), vec![(at("mounted.lock"), true)]].concat();
         assert_eq!(locks(&["home/claude", "mounted"]), beside);
         assert_eq!(locks(&["home/claude", "other"]).len(), 4);
+    }
+
+    /// A lock that is one dir's current one and another's legacy one is never
+    /// taken for the legacy, which may be left out, whichever is named first.
+    #[test]
+    fn a_current_lock_is_not_hidden_by_a_legacy_one_of_its_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("claude");
+        let inside = dir.join(".oauth_refresh");
+        std::fs::create_dir_all(&inside).unwrap();
+        for dirs in [[&inside, &dir], [&dir, &inside]] {
+            let locks: BTreeMap<_, _> = locks_of(dirs.map(PathBuf::clone)).into_iter().collect();
+            let want = [
+                (dir.join(LOCK_NAME), false),
+                (inside.join(LOCK_NAME), false),
+                (tmp.path().join("claude.lock"), true),
+            ];
+            assert_eq!(locks, want.into(), "{dirs:?}");
+        }
     }
 
     /// Where the legacy lock can't be made, the current one is held alone, as

@@ -1177,7 +1177,8 @@ pub const DRAIN_MOST: Duration = Duration::from_secs(120);
 /// How long a hub waits for an earlier gateway to say hello on its link, to
 /// learn whether it drains. Its link is tried again every second at most.
 const HELLO_WAIT: Duration = Duration::from_secs(5);
-/// How long a gateway told to stop is given before it is killed.
+/// How long a gateway told to stop is given to be gone. What comes after is
+/// the caller's: [`recycle`] kills it then, [`stop_pid`] leaves it be.
 const STOP_WAIT: Duration = Duration::from_secs(10);
 /// How long one that was killed is waited for.
 const KILL_WAIT: Duration = Duration::from_secs(2);
@@ -2622,7 +2623,7 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                     now.replacing
                 };
                 if replacing {
-                    tokio::spawn(watch_replacement(keeping.data.clone(), pid, link.clone(), process.clone(), stopping.clone()));
+                    tokio::spawn(watch_replacement(keeping.data.clone(), pid, link.clone(), process.clone(), stopping.clone(), REPLACEMENT_HELLO));
                 }
                 // Not this process's child, so it cannot be waited for: it
                 // is looked at. A look may fail of one that is there (this
@@ -2768,7 +2769,7 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                     return;
                 }
                 if let (true, Some(pid)) = (replacing, pid) {
-                    tokio::spawn(watch_replacement(keeping.data.clone(), pid, link.clone(), process.clone(), stopping.clone()));
+                    tokio::spawn(watch_replacement(keeping.data.clone(), pid, link.clone(), process.clone(), stopping.clone(), REPLACEMENT_HELLO));
                 }
                 match child.wait().await {
                     Ok(status) => format!("{status}"),
@@ -2855,14 +2856,14 @@ async fn leave_taken_port(keeping: &Keeping, setup: &Path, listens: &Listens, li
 }
 
 /// Watches the gateway started in place of one on another program file
-/// until it runs well: it says hello on the link within
-/// [`REPLACEMENT_HELLO`] and keeps running for [`RAN_WELL`]. One that does
+/// until it runs well: it says hello on the link within `hello_within`
+/// ([`REPLACEMENT_HELLO`]) and keeps running for [`RAN_WELL`]. One that does
 /// not say hello is said to be in trouble; one that then runs well is
 /// trouble no more, and where only starts that failed were the trouble, one
 /// that says hello is none already ([`Process::heard_hello`]). Its exits are
 /// counted where they are seen, in [`keep`].
 /// Its hello is written down ([`said_hello`]), for a hub that starts next.
-async fn watch_replacement(data: PathBuf, pid: u32, link: Arc<HubLink>, process: Arc<Mutex<Process>>, stopping: Arc<AtomicBool>) {
+async fn watch_replacement(data: PathBuf, pid: u32, link: Arc<HubLink>, process: Arc<Mutex<Process>>, stopping: Arc<AtomicBool>, hello_within: Duration) {
     let started = Instant::now();
     let still = || process.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pid == Some(pid);
     let mut said = false;
@@ -2883,9 +2884,9 @@ async fn watch_replacement(data: PathBuf, pid: u32, link: Arc<HubLink>, process:
             }
             break;
         }
-        if !said && started.elapsed() >= REPLACEMENT_HELLO {
+        if !said && started.elapsed() >= hello_within {
             said = true;
-            let why = format!("the gateway started from the new program file (process {pid}) has not said hello on the link in {} s", REPLACEMENT_HELLO.as_secs());
+            let why = format!("the gateway started from the new program file (process {pid}) has not said hello on the link in {} s", hello_within.as_secs());
             eprintln!("pill-hub: ERROR: {why}; model requests may be failing");
             let mut now = process.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             now.recycle_degraded = Some(why);
@@ -5594,7 +5595,7 @@ mod tests {
         let view = kept.view();
         assert_eq!(view.recycled, 1);
         assert!(view.starts >= REPLACEMENT_EXITS as u64, "{view:?}");
-        assert!(view.recycle_degraded.as_deref().is_some_and(|why| why.contains("3 times")), "{:?}", view.recycle_degraded);
+        assert!(view.recycle_degraded.as_deref().is_some_and(|why| why.contains("times in a row before it ran well")), "{:?}", view.recycle_degraded);
         // What `/healthz` says, for the watchdog to roll the update back.
         assert_eq!(view.upgrade, Upgrade::Degraded, "{view:?}");
         kept.stop().await;
@@ -6188,7 +6189,8 @@ mod tests {
             let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
             until("a gateway that keeps exiting was not said to be in trouble", || kept.view().upgrade == Upgrade::Degraded).await;
             let why = kept.view().recycle_degraded.unwrap_or_default();
-            assert!(why.contains(if starts_fail { "could not be started" } else { "exited 3 times" }), "{why}");
+            // Not how many times: it may have exited again since.
+            assert!(why.contains(if starts_fail { "could not be started" } else { "times in a row before it ran well" }), "{why}");
             if starts_fail {
                 assert_eq!(kept.view().starts, 1, "{:?}", kept.view());
             }
@@ -6206,6 +6208,43 @@ mod tests {
             let _ = std::fs::remove_dir_all(&root);
         }
         tokio::join!(exited(false), exited(true));
+    }
+
+    #[cfg(unix)]
+    /// A gateway that has not said hello in time is in trouble, and the
+    /// hello it says after that does not end it: it ran badly.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_that_said_hello_too_late_is_still_in_trouble() {
+        let root = scratch("late-hello");
+        let program = root.join("pill-gateway");
+        std::fs::write(&program, "v2").unwrap();
+        // No process is started: the watch asks only the link and `process`.
+        let pid = 41;
+        write_program_record(&root, pid, ProgramId::read(&program).unwrap(), Some(7)).unwrap();
+        let feed = empty_feed(&root);
+        let six = Six { threads: feed.clone(), accounts: feed.clone(), credentials: feed.clone(), secrets: feed.clone(), reports: feed.clone(), usage: feed };
+        let link = Arc::new(HubLink::serve(root.join(LINK_SOCKET), six).unwrap());
+        let process = Arc::new(Mutex::new(Process { pid: Some(pid), replacing: true, upgrade: Upgrade::Starting, ..Process::default() }));
+        let said = || {
+            let now = process.lock().unwrap();
+            (now.upgrade(), now.ran_badly, now.recycle_degraded.clone().unwrap_or_default())
+        };
+
+        // Out of time at its first look.
+        let watching = tokio::spawn(watch_replacement(root.clone(), pid, link.clone(), process.clone(), Arc::default(), Duration::ZERO));
+        until("a gateway that said no hello was not said to be in trouble", || said().0 == Upgrade::Degraded).await;
+        let before = said();
+        assert!(before.1 && before.2.contains("has not said hello"), "{before:?}");
+
+        let hello = Hello::say(&root, pid);
+        // Its hello was heard: it is written down under the same lock.
+        until("its hello was not heard", || read_program_record(&root.join(PROGRAM_FILE)).is_some_and(|record| record.awaiting_hello.is_none())).await;
+        assert_eq!(said(), before, "a late hello ended the trouble");
+
+        watching.abort();
+        drop(hello);
+        tokio::task::spawn_blocking(move || link.stop()).await.unwrap();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A hello ends the trouble of starts that failed, and of nothing else:
@@ -6253,7 +6292,7 @@ mod tests {
                 answer
             });
             let (served, _) = listener.accept().await.unwrap();
-            front.serve(served).await;
+            front.serve(served, None).await;
             let answer = asking.await.unwrap();
             serde_json::from_str(answer.split_once("\r\n\r\n").map(|(_, body)| body).unwrap_or_default()).unwrap_or_else(|err| panic!("{err}: {answer}"))
         }

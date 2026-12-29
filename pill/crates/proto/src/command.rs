@@ -4385,7 +4385,7 @@ pub struct ThreadWaitHelpers {
     /// `mode` is given); running helpers are not stopped.
     #[serde(default, deserialize_with = "null_as_default")]
     pub clear: bool,
-    /// Also wake at once when one raises an ask, is stuck or fails.
+    /// Also wake at once when an ask holds one up, or one is stuck or fails.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
     pub wake_on_blocked: bool,
     /// Wake after this many ms with where each stands, if not all settled.
@@ -5507,7 +5507,9 @@ pub struct JobStateSet {
     /// most [`crate::JOB_ENDED_TAIL_BYTES`] bytes on a character boundary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_tail: Option<String>,
-    /// The sandbox a job made and keeps (`sandbox.keep`), once made.
+    /// The sandbox a job made and keeps (`sandbox.keep`), once made. Said of
+    /// an ended job too, with where it is (`placement`), where its row names
+    /// none: it ended before the record was told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_id: Option<String>,
     /// The sandbox it kept is destroyed. Said of an ended job too, in its
@@ -8515,7 +8517,7 @@ commands! {
     // tool, which says its first paragraph alone, spends its 4 KB on the
     // parts and restraint (AB-3A); the refusal itself says what is missing.
     "ask.raise" => AskRaise(AskRaise), Anyone, None, "Ask in parts, one per question: `choice` for forks, `approve`/`spend` before gated acts. Not if settled, delegated or asked. Bundle setting/rule/project/role: `settings_propose`; goal: `outcome_propose`.\n\nOne lacking something is refused with what is missing and an example.";
-    "ask.answer" => AskAnswer(AskAnswer), Anyone, None, "Answer one part of an ask: the member, or the Hive thread an ask was raised to by a thread under it or another Hive thread of its project (never a draft, a spend or a standing approval).\n\nOf settings a thread asked to change, Hive answers only a sandbox `job_start` raised to it: its yes starts the job.";
+    "ask.answer" => AskAnswer(AskAnswer), Anyone, None, "Answer one part of an ask: the member (or owner's assistant), or the project's Hive if raised to it (never `audience: member`, a draft, spend or standing approval).\n\nOf settings a thread asked to change, Hive answers only a sandbox `job_start` raised to it: its yes starts the job.";
     "ask.answer_many" => AskAnswerMany(AskAnswerMany), Anyone, None, "Answer several parts of asks at once.";
     "ask.take_back" => AskTakeBack(AskTakeBack), Anyone, None, "Take an answer back. Refused once it has been used. The member, or the owner's own assistant thread.";
     "ask.update" => AskUpdate(AskUpdate), Anyone, None, "Change your open ask while it waits, saying why in `reason`: title, brief, blocks, or unanswered parts added, replaced or removed. Answered parts stay as they are; an ask for a gate is never changed.";
@@ -8601,7 +8603,7 @@ commands! {
     "thread.set_prompt_cache_ttl" => ThreadSetPromptCacheTtl(ThreadSetPromptCacheTtl), Anyone, None, "Set a thread's own Claude prompt cache lifetime, over its role's: `5m` or `1h` (cache writes cost more for `1h`, so only the member sets it; reads after a long pause stay warm). Null goes back to its role's, else the CLI's own choice. Other harnesses ignore it.";
     "thread.reorder" => ThreadReorder(ThreadReorder), Member, None, "Put discussions of one project, or with no project the Home threads, in a new order, first first: the member's own order. Ones left out keep their places among them; ones never placed show above, newest first.";
     "thread.snooze" => ThreadSnooze(ThreadSnooze), Anyone, None, "Snooze a thread until a time, or end the snooze.";
-    "thread.wait_helpers" => ThreadWaitHelpers(ThreadWaitHelpers), Anyone, None, "Wait on your helpers or threads you started (left out: you), never your own commands: `mode` `each` (default), `all` or `any`; `helpers` names them, one already done is reported at once; `wake_on_blocked` wakes on an ask, stuck item or failure; `timeout_ms` wakes with their status; `indefinite` parks until `clear`. Reports list verified files, items, deliverables and Git state.";
+    "thread.wait_helpers" => ThreadWaitHelpers(ThreadWaitHelpers), Anyone, None, "Wait on your helpers or threads you started (left out: you), never your own commands: `mode` `each` (default), `all` or `any`; `helpers` names them, one already done is reported at once; `wake_on_blocked` wakes on an ask holding one up, stuck item or failure; `timeout_ms` wakes with their status; `indefinite` parks until `clear`. Reports list verified files, items, deliverables and Git state.";
     "thread.fork" => ThreadFork(ThreadFork), Member, None, "Fork a thread into a new one of its own (same project, role, model and place) that begins with a copy of its conversation: whole, or up to a transcript piece (`upto`, inclusive) of the version shown (`version`). A settled thread may be forked; the fork starts active. Nothing the source holds or waits on comes with it. A contact's conversation is never forked.";
     "thread.rewind" => ThreadRewind(ThreadRewind), Anyone, None, "Rewind a thread to a member's message: the conversation from it on is set aside as an earlier version and it goes on from just before, its harness started afresh; with `restore_files`, files its turns touched since are put back from its git checkpoints, refused where changed outside the thread unless `confirm_conflicts`. The member, the thread itself, one that started it or its project's Hive.\n\nRewind a thread to a member's message: the conversation from it on is set aside as an earlier version and the thread goes on from just before it, its harness started afresh; with `restore_files`, the files its turns touched since are put back from its git checkpoints, refused where changed outside the thread unless `confirm_conflicts`. The member, the thread itself, a thread that started it or its project's Hive.";
     "thread.edit" => ThreadEdit(ThreadEdit), Member, None, "Edit a message the member sent and run the thread again from it, as a new version in the same thread: the turn running is stopped (its transcript stays under the old version), the old version's open asks are withdrawn, and its tasks and outcomes are left for Hive to keep or close.";
@@ -8848,7 +8850,7 @@ commands! {
     "vault.source_probe" => VaultSourceProbe(crate::vault::VaultSourceProbe), Member, None, "Find which password managers the hub and the owner's machines online have, and whether each is ready to sync. The owner's alone.";
     "vault.source_add" => VaultSourceAdd(crate::vault::VaultSourceAdd), Member, None, "Connect a password manager as a vault source: its provider, label, sync mode, direction, schedule, where it syncs (the hub, or a pool of the owner's machines), scope and default access (`ask_each_time`). Its credential goes to the hub's key store alone. The owner's alone.";
     "vault.source_update" => VaultSourceUpdate(crate::vault::VaultSourceUpdate), Member, None, "Change a vault source: each field given replaces the one kept, a new credential written over the one kept. The owner's alone.";
-    "vault.source_delete" => VaultSourceDelete(crate::vault::VaultSourceDelete), Member, None, "Disconnect a vault source: its credential goes, and every item it synced unless `keep_items`. The owner's alone.";
+    "vault.source_delete" => VaultSourceDelete(crate::vault::VaultSourceDelete), Member, None, "Disconnect a vault source: its credential goes, and every item it synced. With `keep_items` they stay as the owner's own, except those deleted already (here or upstream) or fetched live. The owner's alone.";
     "vault.source_sync" => VaultSourceSync(crate::vault::VaultSourceSync), Member, None, "Sync a vault source now: pull, push its pending write-backs, or both. The owner's alone.";
     "vault.conflict_resolve" => VaultConflictResolve(crate::vault::VaultConflictResolve), Member, None, "Settle a synced item changed both here and upstream: keep upstream's version, or push this one over it. The owner's alone.";
     "vault.lock_status" => VaultLockStatus(crate::vault::VaultLockStatus), Member, None, "Whether a Vault password locks the vault, whether a channel link may unlock it, and whether Settings is unlocked now. The owner's alone.";

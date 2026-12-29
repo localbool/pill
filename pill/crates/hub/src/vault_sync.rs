@@ -1015,11 +1015,12 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
 /// manager is still owed, or upstream. No use of them is allowed, and the
 /// owner let them go: never made his own with the rest, whose names and
 /// values they would come back under. Told by what is noted of each, never by
-/// its value, so a Vault password that locks one is no matter.
+/// its value, so a Vault password that locks one is no matter. Refused where
+/// any of it is not read: "not read" is never "not deleted".
 fn deleted_already(keys: &Keys, id: &str, names: &[String]) -> Result<HashSet<String>, String> {
     // Owed still, though a pull may have found the item again since its
     // delete was given up on, and marked it deleted no more.
-    let owed: HashSet<String> = keys.writebacks(id).into_iter().filter(|queued| queued.op == "delete").map(|queued| queued.name).collect();
+    let owed: HashSet<String> = keys.try_writebacks(id)?.into_iter().filter(|queued| queued.op == "delete").map(|queued| queued.name).collect();
     let mut deleted = HashSet::new();
     for name in names {
         if owed.contains(name) || keys.try_provenance(name)?.is_some_and(|prov| prov.tombstoned()) {
@@ -1038,10 +1039,11 @@ struct LetGo {
 }
 
 /// Lets go of all that is kept here of source `id`, which the record has no
-/// more: its items `names`, its write-backs, and its key. Those its
-/// `disposition` keeps are the owner's own from now on: no source, never
-/// synced, read only no more. Under its run, [`names_held`] and
-/// [`WayIn::vault_writing`], which the caller holds. No value is opened.
+/// more: its items `names`, its write-backs (once none of its items is left),
+/// and its key. Those its `disposition` keeps are the owner's own from now
+/// on: no source, never synced, read only no more. Under its run,
+/// [`names_held`] and [`WayIn::vault_writing`], which the caller holds. No
+/// value is opened.
 fn source_let_go(keys: &Keys, id: &str, names: &[String], disposition: &Disposition) -> LetGo {
     let mut done = LetGo { dropped: Vec::new(), left: 0 };
     let going = disposition.going(names);
@@ -1057,13 +1059,15 @@ fn source_let_go(keys: &Keys, id: &str, names: &[String], disposition: &Disposit
             }
         }
     }
-    if let Err(why) = keys.drop_writebacks(id) {
-        eprintln!("pill-hub: the write-backs owed to source `{id}` were not let go with it: {why}");
-    }
     failed_runs().remove(id);
-    // What becomes of them stays noted while one is still the source's: the
-    // next start's sweep does with it as the owner said.
+    // What becomes of them stays noted while one is still the source's, and
+    // so do the write-backs, which alone may say one was deleted here
+    // ([`deleted_already`]): the next start's sweep does with it as the owner
+    // said.
     if done.left == 0 {
+        if let Err(why) = keys.drop_writebacks(id) {
+            eprintln!("pill-hub: the write-backs owed to source `{id}` were not let go with it: {why}");
+        }
         if let Err(why) = keys.note_disposition(id, None) {
             eprintln!("pill-hub: source `{id}` was let go, and is still noted as being: {why}");
         }
@@ -1804,17 +1808,19 @@ impl WayIn {
     /// What becomes of the items `names` of source `id`, which the record has
     /// no more ([`WayIn::vault_orphans_swept`]): what was noted, or, nobody
     /// having said, all kept but those seen to be fetched live, with no value
-    /// here. One that does not open is not known to be: it is kept.
+    /// here. One that does not open is not known to be: it is kept. One
+    /// deleted already goes, and is not opened.
     fn orphans_disposition(&self, id: &str, names: &[String]) -> Result<Disposition, String> {
         let noted = self.keys.disposition(id)?;
         let unsaid = noted.is_none();
         let mut disposition = noted.unwrap_or(Disposition::Keep { valueless: Vec::new() });
         if let Disposition::Keep { valueless } = &mut disposition {
-            valueless.extend(deleted_already(&self.keys, id, names)?);
+            let deleted = deleted_already(&self.keys, id, names)?;
             if unsaid {
-                let fetched_live = |name: &&String| self.keys.try_secret_raw(name).is_ok_and(|found| found.is_some_and(|(text, _)| crate::vault::is_jit(&Zeroizing::new(text))));
+                let fetched_live = |name: &&String| !deleted.contains(*name) && self.keys.try_secret_raw(name).is_ok_and(|found| found.is_some_and(|(text, _)| crate::vault::is_jit(&Zeroizing::new(text))));
                 valueless.extend(names.iter().filter(fetched_live).cloned());
             }
+            valueless.extend(deleted);
         }
         Ok(disposition)
     }
@@ -1914,11 +1920,17 @@ impl WayIn {
                     // made again.
                     let mut kept = prov.clone();
                     kept.sync_state = SyncState::Pending;
+                    // Deleted here, its delete met by a change upstream: the
+                    // owner has it again, whether or not the push goes
+                    // through.
+                    kept.tombstoned_at = None;
                     if gone_upstream {
                         kept.field_hashes = None;
                     }
-                    self.keys.set_provenance(&name, &kept).map_err(|error| Rejected::Failed { error })?;
+                    // Owed first, in place of that delete: one there again is
+                    // never left with its delete still to be sent.
                     self.keys.queue_writeback(&source.id, &name, "upsert", None, self.clock.now()).map_err(|error| Rejected::Failed { error })?;
+                    self.keys.set_provenance(&name, &kept).map_err(|error| Rejected::Failed { error })?;
                     Some(v::SyncRunMode::Push)
                 }
             }
@@ -2881,9 +2893,9 @@ impl WayIn {
         .await;
     }
 
-    /// [`WayIn::clear_policies_of`] items let go in the background, as the
-    /// workspace's owner.
-    async fn clear_policies_as_owner(&self, names: &[String]) {
+    /// [`WayIn::clear_policies_of`] items let go in the background, or by a
+    /// member who may be no owner, as the workspace's owner.
+    pub(crate) async fn clear_policies_as_owner(&self, names: &[String]) {
         if names.is_empty() {
             return;
         }

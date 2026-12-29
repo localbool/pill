@@ -1666,8 +1666,26 @@ pub(crate) fn start(ctx: &mut Ctx, a: &JobStart) -> R<Output> {
         }
         _ => None,
     };
+    // Sent by the member himself, that is: a job a thread asked for and he said
+    // yes to, or one a thread starts on his word, is the thread's own, held to
+    // its walls (`remote::exec_walls`).
+    if approved.is_none() && ctx.directed.is_none() && ctx.in_turn.is_none() {
+        owners_machine(ctx, a)?;
+    }
     let from_routine = super::routine::routine_mark(ctx, &ctx.actor.clone())?.or(approved.as_ref().and_then(|(_, routine)| routine.clone()));
     start_with(ctx, a, None, approved.map(|(ask, _)| ask), from_routine)
+}
+
+/// Refuses a job a member who is no owner starts himself, where it runs on a
+/// machine, or sends a folder from one or brings files back to one: a shell
+/// there is the owner's alone, as a terminal and the machine's files are.
+/// Weighed by what the job asks for, never by where its thread is now: it may
+/// wait for its turn while the thread moves.
+fn owners_machine(ctx: &Ctx, a: &JobStart) -> R<()> {
+    if matches!(ctx.actor, Actor::Member { .. }) && a.sandbox.as_ref().is_none_or(JobSandbox::on_machine) {
+        ctx.owner("job.start", "runs a command on a machine, sends its files to a cloud sandbox or brings files back to it")?;
+    }
+    Ok(())
 }
 
 /// [`start`], under `minted` when the record minted the job's id and
@@ -2102,12 +2120,26 @@ fn ended_detail(ctx: &Ctx, job: &Job) -> R<serde_json::Value> {
 pub(crate) fn state(ctx: &mut Ctx, a: &JobStateSet) -> R<Output> {
     let mut job: Job = ctx.need(a.job.as_str())?;
     if job.state.ended() {
-        // The sandbox it kept, destroyed after it ended (or as it ended,
-        // the hub having read it running): marked so, and nothing else of
-        // an ended job changes, whatever state the word says.
-        if a.sandbox_destroyed && job.sandbox_id.is_some() && !job.sandbox_destroyed {
+        // Nothing of an ended job changes, whatever state the word says, but
+        // for the sandbox it made and keeps. Which one, where its row names
+        // none: it was stopped before the record was told (queued again by a
+        // rollback of the databases, say), and nothing else would lead whoever
+        // it is for back to it. Never another than the one it names.
+        let named = a.sandbox_id.is_some() && job.sandbox_id.is_none() && job.sandbox.as_ref().is_some_and(|s| s.keep && s.sandbox.is_none());
+        if named {
+            job.sandbox_id = a.sandbox_id.clone();
+            if a.placement.is_some() {
+                job.placement = a.placement.clone();
+            }
+        }
+        // And that it was destroyed, after it ended or as it did (the hub
+        // having read it running).
+        let destroyed = a.sandbox_destroyed && job.sandbox_id.is_some() && !job.sandbox_destroyed;
+        if destroyed {
             job.sandbox_destroyed = true;
             job.sandbox_destroying = None;
+        }
+        if named || destroyed {
             ctx.put(&mut job)?;
             return Ok(Output::Done);
         }
@@ -2968,6 +3000,62 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    /// itm_01MAXRZF0G4VNK5XTCHMQ4M6E9: a job stopped before the record was
+    /// told which sandbox it made and keeps is told so after, and where that
+    /// is; nothing else of it changes, no other is ever named in its stead,
+    /// and one that keeps none is given none.
+    #[test]
+    fn an_ended_job_that_names_no_sandbox_is_told_the_one_it_keeps() {
+        use pill_proto::command::{JobStart, JobStateSet, OnJob, SandboxProviderAdd};
+        use pill_proto::sandbox_jobs::{JobPlacement, PlacementReason};
+        let (mut store, thread, owner) = owned_store_with_thread("/srv/work/app", &[]);
+        let member = Actor::Member { member: owner };
+        let mut n = 0;
+        let mut apply = |store: &mut SqliteStore, actor: Actor, command: Command| {
+            n += 1;
+            store.apply(&Envelope::new(format!("w{n}"), actor, command), 1_000 + n).unwrap().output
+        };
+        apply(&mut store, member.clone(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None }));
+        let provider = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.remove(0).id;
+        for keep in [true, false] {
+            let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: Some(JobSandbox { keep, ttl_s: keep.then_some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None };
+            let Output::Created { row } = apply(&mut store, member.clone(), Command::JobStart(start)) else { panic!("no job was made") };
+            let job = JobId::parse(&row.id).unwrap();
+            apply(&mut store, member.clone(), Command::JobStop(OnJob { job: job.clone() }));
+            let find = |store: &SqliteStore| store.find::<Job>(job.as_str()).unwrap().unwrap();
+            let stopped = find(&store);
+            assert_eq!((stopped.state, &stopped.sandbox_id, &stopped.placement), (JobState::Stopped, &None, &None), "the premise");
+            let said = |sandbox: Option<&str>, destroyed: bool| {
+                Command::HubJobState(JobStateSet {
+                    job: job.clone(),
+                    state: JobState::Running,
+                    exit_code: Some(3),
+                    reason: Some("another".into()),
+                    placement: Some(JobPlacement { provider: provider.clone(), reason: PlacementReason::Primary }),
+                    output_bytes: 9,
+                    output_tail: None,
+                    sandbox_id: sandbox.map(str::to_owned),
+                    sandbox_destroyed: destroyed,
+                })
+            };
+            let ended = Output::Skipped { reason: "the job has ended".into() };
+            assert_eq!(apply(&mut store, Actor::Hub, said(None, false)), ended, "keep {keep}: where alone says nothing");
+            if !keep {
+                assert_eq!(apply(&mut store, Actor::Hub, said(Some("sb-1"), false)), ended);
+                assert_eq!(find(&store), stopped);
+                continue;
+            }
+            assert_eq!(apply(&mut store, Actor::Hub, said(Some("sb-1"), false)), Output::Done);
+            let row = find(&store);
+            assert!(row.keeps_sandbox(&provider, "sb-1"), "{row:?}");
+            assert_eq!(Job { sandbox_id: None, placement: None, rev: stopped.rev, ..row.clone() }, stopped, "nothing else of it");
+            assert_eq!(apply(&mut store, Actor::Hub, said(Some("sb-2"), false)), ended, "never another");
+            assert_eq!(find(&store), row);
+            assert_eq!(apply(&mut store, Actor::Hub, said(None, true)), Output::Done);
+            assert!(find(&store).kept_sandbox(&provider, "sb-1") && find(&store).sandbox_destroyed);
+        }
     }
 
     /// A record with an open project (`web`) and a sealed one (`client`),

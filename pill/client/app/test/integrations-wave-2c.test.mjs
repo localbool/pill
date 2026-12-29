@@ -96,9 +96,17 @@ test("Last error says a server not reached or a certificate not verified, never 
     ["Something went wrong. Please check your setup. Could not reach Acme (SSL_ERROR_SYSCALL).", "Could not reach the server"],
     ["Something went wrong. ACME_URL gave certificate verify failed.", "Could not verify the server's TLS certificate"],
     ["Something went wrong (ConnectError).", "Could not reach the server"],
+    // Only the JSON it came with said it.
+    ['Something went wrong. Check ACME_URL. {"error":"connection refused"}', "Could not reach the server"],
+    // A certificate's, beside one that says only that it was not reached.
+    ["Could not reach Acme. ACME_URL gave certificate verify failed.", "Could not verify the server's TLS certificate"],
   ]) assert.deepEqual(row(`its test failed: ${said}`), { line, details: said }, said);
+  // Advice on a certificate it may have, left out: what it said of the address stays.
+  assert.equal(row("its test failed: Could not reach Acme at https://acme.local (connection refused). If it uses a self-signed certificate, set ACME_VERIFY=false.").line, "Could not reach Acme at https://acme.local (connection refused)");
   // One left that still says it stays, whatever was left out beside it.
   assert.equal(row("its test failed: Something went wrong. Could not reach Acme. Check ACME_URL.").line, "Something went wrong. Could not reach Acme.");
+  // Nothing left out: its own words stay, whatever its JSON adds.
+  assert.equal(row('its test failed: Something went wrong. {"error":"connection refused"}').line, "Something went wrong");
   // Any other failure keeps its words, a variable's name and all.
   for (const said of ["Check ACME_TOKEN (HTTP 401)", "Bad reply (ValueError)", "Check timed out after 30s"]) assert.equal(row(said).line, said);
   // A traceback or code alone: what kept it from its server, the whole under Details.

@@ -1122,6 +1122,152 @@ fn a_programs_ask_blocks_show_each_program_word_for_word() {
     assert!(after.contains("Wakes a day at most: no limit → 3"), "{after}");
 }
 
+/// Where a routine's threads run is said by the machine's name in the ask
+/// a thread's change raises, never by its id: not in what it is, what it
+/// would be, nor its blocks. So is a proposal's, with a program or none.
+/// The member's yes, checked against those words, applies.
+#[test]
+fn an_ask_about_a_routine_names_the_machine_its_threads_run_on_and_never_its_id() {
+    let mut w = World::new();
+    let ops = w.project("Ops");
+    let hive = w.hive(&ops);
+    let (studio, tower) = (pair(&mut w, "Studio", "a1"), pair(&mut w, "Tower", "b2"));
+    for node in [&studio, &tower] {
+        let place = w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(node)).expect("a paired machine has a place").id;
+        w.ok(w.member(), Command::ReachSet(ReachSet { target: ReachTarget::Place { place }, reach: Some(Reach::everywhere()), force: true, inherit: false }));
+    }
+    let on = |target: ExecTarget| RoutineSettings { target: Some(target), ..RoutineSettings::default() };
+    let said = |ask: &Ask| -> (String, String, String) {
+        let PartSpec::Change { before, after, .. } = &ask.parts[0].spec else { panic!("a change: {ask:?}") };
+        let blocks = serde_json::to_string(&ask.parts[0].blocks).unwrap();
+        for words in [&ask.title, before, after, &blocks] {
+            assert!(!words.contains(NodeId::PREFIX), "a machine's id: {words}");
+        }
+        (before.clone(), after.clone(), blocks)
+    };
+
+    let mut backups = create(in_project(&ops), "Backups", hourly(), script("restic backup /srv", None), None);
+    backups.settings = on(ExecTarget::Node { node: studio.clone() });
+    let id: RoutineId = made(&w.ok(w.member(), Command::RoutineCreate(backups)));
+    let moved = on(ExecTarget::Vm { node: tower.clone() });
+    let ask = raised(&w.ok(World::agent(&hive), Command::RoutineUpdate(RoutineUpdate { gate: Some(Some(gate())), settings: Some(moved.clone()), ..update(&id) })));
+    let (before, after, blocks) = said(&ask);
+    assert!(before.contains("Its threads run: on Studio"), "{before}");
+    assert!(after.contains("Its threads run: on Studio → in the Isolated VM on Tower"), "{after}");
+    assert!(blocks.contains("Its threads run: on Studio") && blocks.contains("Its threads run: in the Isolated VM on Tower"), "{blocks}");
+    w.ok(w.member(), yes(&ask));
+    assert_eq!(routine(&w, &id).settings.target, moved.target, "applied on his yes");
+
+    // Proposed, with a program and with none.
+    let mut sweep = create(in_project(&ops), "Sweep", hourly(), script("sweep", None), None);
+    sweep.settings = on(ExecTarget::Node { node: tower });
+    let (_, after, blocks) = said(&raised(&w.ok(World::agent(&hive), Command::RoutinePropose(sweep))));
+    assert!(after.contains("Its threads run: on Tower") && blocks.contains("Its threads run: on Tower"), "{after}\n{blocks}");
+    let mut notes = create(in_project(&ops), "Notes", hourly(), turn("Write the notes."), None);
+    notes.settings = on(ExecTarget::Vm { node: studio });
+    let (_, _, blocks) = said(&raised(&w.ok(World::agent(&hive), Command::RoutinePropose(notes))));
+    assert!(blocks.contains("target in the Isolated VM on Studio"), "{blocks}");
+}
+
+/// A thread's own `routine.create` or `routine.update` that touches no
+/// program is asked in plain words: where its threads run is said there by
+/// the machine's name, never by its id. A machine kept for a sealed
+/// compartment, or not there at all, is only "a node": the thread that
+/// raised the ask reads it, and may send any id it likes.
+#[test]
+fn an_ask_to_make_or_change_a_routine_with_no_program_names_its_machine_and_never_its_id() {
+    let mut w = World::new();
+    let ops = w.project("Ops");
+    let hive = w.hive(&ops);
+    let vault = w.project("Vault");
+    let sealed: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Client A".into(), sealed: true })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(sealed) }));
+    let (studio, cellar) = (pair(&mut w, "Studio", "a1"), pair(&mut w, "Vault cellar", "b2"));
+    let kept = Reach { projects: ProjectReach::Only { projects: vec![vault] }, threads: ThreadReach::None, ..Reach::default() };
+    for (node, reach) in [(&studio, Reach::everywhere()), (&cellar, kept)] {
+        let place = w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(node)).expect("a paired machine has a place").id;
+        w.ok(w.member(), Command::ReachSet(ReachSet { target: ReachTarget::Place { place }, reach: Some(reach), force: true, inherit: false }));
+    }
+    let gone = NodeId::parse("nod_01M9TXHAKJR5DPYQXQCJC9REB1").unwrap();
+    let id: RoutineId = made(&w.ok(w.member(), Command::RoutineCreate(create(in_project(&ops), "Notes", hourly(), turn("Write the notes."), None))));
+    // Not on his word, so each is asked.
+    on_the_hubs_turn(&mut w, &hive);
+
+    for (n, (target, want)) in [
+        (ExecTarget::Node { node: studio.clone() }, "target on Studio"),
+        (ExecTarget::Vm { node: studio }, "target in the Isolated VM on Studio"),
+        (ExecTarget::Node { node: cellar.clone() }, "target on a node"),
+        (ExecTarget::Vm { node: cellar }, "target in the Isolated VM on a node"),
+        (ExecTarget::Node { node: gone }, "target on a node"),
+        (ExecTarget::SandboxAuto, "target in a sandbox, at each provider that runs threads in turn"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let settings = RoutineSettings { target: Some(target), ..RoutineSettings::default() };
+        let mut fresh = create(in_project(&ops), &format!("Digest {n}"), hourly(), turn("Write the digest."), None);
+        fresh.settings = settings.clone();
+        for command in [Command::RoutineUpdate(RoutineUpdate { settings: Some(settings), ..update(&id) }), Command::RoutineCreate(fresh)] {
+            let ask = raised(&w.ok(World::agent(&hive), command));
+            let PartSpec::Change { before, after, .. } = &ask.parts[0].spec else { panic!("a change: {ask:?}") };
+            let blocks = serde_json::to_string(&ask.parts[0].blocks).unwrap();
+            assert!(after.contains(want) && blocks.contains(want), "{want}: {after}\n{blocks}");
+            for words in [&ask.title, before, after, &blocks] {
+                assert!(!words.contains(NodeId::PREFIX) && !words.contains("Vault cellar"), "{words}");
+            }
+        }
+    }
+}
+
+/// A sandbox provider is named in a routine's ask only to a thread its
+/// reach covers. One out of its reach is "a provider", as one that is not
+/// there is, alone or in a chain, with a program or none: neither its name
+/// nor any provider's id is in the ask.
+#[test]
+fn an_ask_about_a_routine_names_a_provider_only_where_its_reach_covers_the_thread() {
+    let mut w = World::new();
+    let ops = w.project("Ops");
+    let hive = w.hive(&ops);
+    let vault = w.project("Vault");
+    for (plugin, name) in [("/opt/open", "Open cloud"), ("/opt/kept", "Vault cloud")] {
+        let add = serde_json::json!({ "name": "sandbox_provider.add", "args": { "kind": "custom", "plugin": plugin, "name": name, "fields": {} } });
+        w.ok(w.member(), serde_json::from_value(add).unwrap());
+    }
+    let providers = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers;
+    let of = |name: &str| providers.iter().find(|p| p.name == name).unwrap().id.clone();
+    let (open, kept) = (of("Open cloud"), of("Vault cloud"));
+    for (provider, project) in [(&open, &ops), (&kept, &vault)] {
+        let reach = Reach { projects: ProjectReach::Only { projects: vec![project.clone()] }, ..Reach::nowhere() };
+        w.ok(w.member(), Command::ReachSet(ReachSet { target: ReachTarget::SandboxProvider { provider: provider.clone() }, reach: Some(reach), force: true, inherit: false }));
+    }
+    let gone = SandboxProviderId::parse("sbx_01M9TXHAKJR5DPYQXQCJC9REB1").unwrap();
+    let id: RoutineId = made(&w.ok(w.member(), Command::RoutineCreate(create(in_project(&ops), "Notes", hourly(), turn("Write the notes."), None))));
+    // Not on his word, so each is asked.
+    on_the_hubs_turn(&mut w, &hive);
+
+    for (target, want) in [
+        (ExecTarget::Sandbox { provider: open.clone() }, "in a sandbox at Open cloud"),
+        (ExecTarget::Sandbox { provider: kept.clone() }, "in a sandbox at a provider"),
+        (ExecTarget::Sandbox { provider: gone }, "in a sandbox at a provider"),
+        (ExecTarget::SandboxChain { providers: vec![open, kept] }, "in a sandbox at Open cloud, else at a provider"),
+    ] {
+        let settings = Some(RoutineSettings { target: Some(target), ..RoutineSettings::default() });
+        // With no program, in plain words; with one, by the routine's own.
+        for (change, label) in [
+            (RoutineUpdate { settings: settings.clone(), ..update(&id) }, "target"),
+            (RoutineUpdate { settings, gate: Some(Some(gate())), ..update(&id) }, "Its threads run:"),
+        ] {
+            let ask = raised(&w.ok(World::agent(&hive), Command::RoutineUpdate(change)));
+            let PartSpec::Change { before, after, .. } = &ask.parts[0].spec else { panic!("a change: {ask:?}") };
+            let blocks = serde_json::to_string(&ask.parts[0].blocks).unwrap();
+            assert!(after.contains(want) && blocks.contains(&format!("{label} {want}")), "{label} {want}: {after}\n{blocks}");
+            for words in [&ask.title, before, after, &blocks] {
+                assert!(!words.contains(SandboxProviderId::PREFIX) && !words.contains("Vault cloud"), "{words}");
+            }
+        }
+    }
+}
+
 #[test]
 fn programs_too_long_for_an_asks_blocks_say_so_and_are_never_cut() {
     let mut w = World::new();

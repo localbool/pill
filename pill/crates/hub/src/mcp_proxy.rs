@@ -782,11 +782,40 @@ struct Bound {
 
 type SessionKey = (ThreadId, McpServerId, Option<String>);
 
+/// One opening of a thread's session with a hosted server, never used
+/// again: a caller opens a session anew under the same [`SessionKey`], and
+/// its server may give no id to tell the two by ([`RemoteBound::mcp_session`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RemoteInstance(u64);
+
+impl RemoteInstance {
+    fn next() -> RemoteInstance {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        RemoteInstance(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// An `initialize` under way in a session: the opening it becomes once
+/// answered, told apart until then from the one the session's other messages
+/// still go in ([`RemoteBound::instance`]).
+#[derive(Clone, Debug)]
+struct Opening {
+    instance: RemoteInstance,
+    /// Held by that message alone: gone as it ends, however it ends
+    /// (answered, refused, timed out, stopped).
+    under_way: Weak<()>,
+}
+
 /// A thread's session with a hosted (`remote_mcp`) server, called by the
 /// hub itself: the server's own session id and protocol version once it
 /// said them, and the tools it listed.
 #[derive(Clone, Debug)]
 struct RemoteBound {
+    /// Which opening of the session it is: what comes back late for an
+    /// earlier one under the same key never touches this one.
+    instance: RemoteInstance,
+    /// The newest `initialize` sent in it, until it is answered.
+    opening: Option<Opening>,
     caller: NodeId,
     last: Instant,
     plan: RemotePlan,
@@ -812,6 +841,19 @@ struct RemoteBound {
     client: Option<Value>,
 }
 
+impl RemoteBound {
+    /// Whether `instance` is the session held, or the `initialize` that
+    /// opens the next.
+    fn is_of(&self, instance: RemoteInstance) -> bool {
+        self.instance == instance || self.opening.as_ref().is_some_and(|opening| opening.instance == instance)
+    }
+
+    /// Whether an `initialize` is under way in it.
+    fn being_opened(&self) -> bool {
+        self.opening.as_ref().is_some_and(|opening| opening.under_way.strong_count() > 0)
+    }
+}
+
 /// One message to a hosted server under way (a request, a notification or
 /// a response alike), by the hub's own id: its task's abort registered
 /// before the task is made.
@@ -834,9 +876,10 @@ struct RemoteCall {
     if_revoked: Option<Value>,
 }
 
-/// Tests only: where the hosts' catalogs stop once read from the record,
-/// and where what turns were given does once checked against it
-/// ([`Outbox::pause_at`]).
+/// Tests only: where a host's catalog stops once read from the record as it
+/// links up ([`McpHub::link_up`]; never a push of every host's, which the
+/// hub makes by itself every [`CATALOG_EVERY`]), and where what turns were
+/// given does once checked against it ([`Outbox::pause_at`]).
 #[cfg(test)]
 const CATALOGS_READ: &str = "mcp catalogs read";
 #[cfg(test)]
@@ -856,6 +899,10 @@ const OUTWARD_GATED: &str = "outward gated";
 /// sent.
 #[cfg(test)]
 const OUTWARD_CLAIMED: &str = "outward claimed";
+/// Tests only: where such a call's machine was found gone, and its approval
+/// not yet told so.
+#[cfg(test)]
+const OUTWARD_AWAY: &str = "outward away";
 
 /// A link that takes the hub's MCP servers.
 #[derive(Clone, Copy, Debug)]
@@ -1124,6 +1171,12 @@ impl State {
     /// and kind: host calls and hosted servers' messages together.
     fn under_way(&self, thread: &ThreadId) -> usize {
         self.pending.values().filter(|p| &p.thread == thread).count() + self.remote_calls.values().filter(|call| &call.thread == thread).count() + self.listing.values().filter(|waiting| &waiting.thread == thread).count() + self.host_waits().filter(|waiting| &waiting.thread == thread).count()
+    }
+
+    /// `key`'s session with a hosted server, where it is still the opening
+    /// `instance` names, or `instance` is its `initialize` under way.
+    fn remote_of(&mut self, key: &SessionKey, instance: RemoteInstance) -> Option<&mut RemoteBound> {
+        self.remote.get_mut(key).filter(|bound| bound.is_of(instance))
     }
 
     /// The messages waiting for their host, or that did and are not under way
@@ -1444,7 +1497,8 @@ pub fn expects_reply(message: &serde_json::Value) -> bool {
 
 /// A session the hub opened with a hosted server for one call of its own
 /// ([`McpHub::session_tool_call`]): its binding let go and the session
-/// ended on the server however the call ends, an abort included.
+/// ended on the server however the call ends, an abort included. Its key is
+/// its own, so what is held under it is never another's.
 struct OwnSession<'a> {
     hub: &'a McpHub,
     key: SessionKey,
@@ -1836,8 +1890,7 @@ impl McpHub {
     /// [`McpHub::hosts_on`], under the hub's lock already held. The outbox's
     /// own is only ever taken inside it, never the other way round.
     fn hosts_in(&self, state: &State, node: &NodeId) -> Option<LinkSpeaks> {
-        let speaks = state.speaks.get(node).copied().filter(|speaks| !speaks.sandbox && speaks.ready)?;
-        (self.outbox.connection(node) == Some(speaks.conn)).then_some(speaks)
+        self.said_in(state, node).filter(|speaks| !speaks.sandbox && speaks.ready)
     }
 
     /// Sends a host a message for one of its servers (`integration`'s, or
@@ -2025,7 +2078,13 @@ impl McpHub {
     /// or back and not welcomed yet ([`McpHub::link_up`]), when what is kept
     /// is still what it said on the one before.
     fn said_now(&self, node: &NodeId) -> Option<LinkSpeaks> {
-        let speaks = self.state().speaks.get(node).copied()?;
+        self.said_in(&self.state(), node)
+    }
+
+    /// [`McpHub::said_now`], under the hub's lock already held
+    /// ([`McpHub::hosts_in`]).
+    fn said_in(&self, state: &State, node: &NodeId) -> Option<LinkSpeaks> {
+        let speaks = state.speaks.get(node).copied()?;
         (self.outbox.connection(node) == Some(speaks.conn)).then_some(speaks)
     }
 
@@ -2690,7 +2749,8 @@ impl McpHub {
             // cancel, a sweep, a link's drop, its answer): one ended before
             // is never sent, and one ended after was, and is told so. A
             // host back on a newer connection that cannot hold it is found
-            // there too, so its approval and its caller are told the same.
+            // there too, its catalog queued yet or not, so its approval and
+            // its caller are told the same.
             enum Unsent {
                 Stopped,
                 Refused(&'static str),
@@ -2698,8 +2758,10 @@ impl McpHub {
             }
             let unsent = {
                 let mut state = self.state();
-                let on = self.hosts_in(&state, host);
-                let refused = on.and_then(|on| needs.refused_by(on));
+                let said = self.said_in(&state, host);
+                // Sent to only once its catalog is queued.
+                let on = said.filter(|speaks| !speaks.sandbox && speaks.ready);
+                let refused = said.and_then(|said| needs.refused_by(said));
                 if !state.pending.contains_key(&hub_id) {
                     Some((settle, Unsent::Stopped))
                 } else if refused.is_none() && on.is_some_and(|on| self.outbox.send_text_on(host, on.conn, text)) {
@@ -2724,8 +2786,11 @@ impl McpHub {
                     Err((MCP_ACCESS_DENIED, why))
                 }
                 Unsent::Away => {
+                    #[cfg(test)]
+                    self.outbox.paused(OUTWARD_AWAY).await;
                     not_sent(Some(settle), "its machine went away before it was sent").await;
-                    Err(self.why_unsent(host, integration))
+                    // As found above, whatever its host has said since.
+                    Err((MCP_HOST_OFFLINE, HOST_AWAY))
                 }
             };
         }
@@ -3693,7 +3758,9 @@ impl McpHub {
             }
         };
         #[cfg(test)]
-        self.outbox.paused(CATALOGS_READ).await;
+        if on.is_some() {
+            self.outbox.paused(CATALOGS_READ).await;
+        }
         let files = self.way.get().and_then(Weak::upgrade).and_then(|way| way.files().cloned());
         for (host, said) in hosts {
             let conn = said.conn;
@@ -3860,7 +3927,7 @@ impl McpHub {
                     if state.remote.iter().filter(|((thread, server, _), bound)| !bound.hub_owned && *thread == key.0 && *server == key.1).count() >= SESSIONS_PER_THREAD_MOST {
                         return Err((MCP_BUSY, TOO_MANY_SESSIONS));
                     }
-                    state.remote.insert(key.clone(), RemoteBound { caller: caller.clone(), last: now, plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+                    state.remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: caller.clone(), last: now, plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
                 }
                 None => {
                     drop(state);
@@ -4126,11 +4193,31 @@ impl McpHub {
         if !matches!(message.get("method").and_then(Value::as_str), Some("initialize" | "notifications/initialized")) {
             self.wait_initialized(key, deadline).await;
         }
-        let held = self.state().remote.get(key).map(|bound| (bound.mcp_session.clone(), bound.protocol.clone(), bound.tools.clone()));
+        // From here on, the message is this opening's of the session alone:
+        // what comes back for it never touches one opened since under the
+        // same key. An `initialize`, whether or not the session is held
+        // already, is one of its own ([`RemoteBound::opening`]), the
+        // session's once its answer is kept, below. Until then what is sent
+        // beside it still goes in the server's session from before it, under
+        // another: that one lost ends neither the `initialize` nor what it
+        // opens. A later `initialize` takes an earlier one's place. One
+        // opened to be spoken to another way since `era` was read is not this
+        // message's to go in.
+        let under_way = Arc::new(());
+        let held = self.state().remote.get_mut(key).filter(|bound| opening || bound.era == era).map(|bound| {
+            let mut instance = bound.instance;
+            if opening {
+                bound.instance = RemoteInstance::next();
+                instance = RemoteInstance::next();
+                bound.opening = Some(Opening { instance, under_way: Arc::downgrade(&under_way) });
+            }
+            (instance, (bound.mcp_session.clone(), bound.protocol.clone(), bound.tools.clone()))
+        });
+        let Some((instance, held)) = held else { return Exchanged::Gone };
         let (session, protocol, mut tools) = match held {
             // A harness's `initialize` again opens a new session with the
             // server: the one held ends there.
-            Some((Some(old), _, _)) if opening => {
+            (Some(old), _, _) if opening => {
                 let bearer = tokens.as_ref().map(|tokens| tokens.access_token.clone());
                 let (url, headers, transport) = (plan.url.clone(), plan.headers.clone(), transport.clone());
                 let auth = plan.auth.clone();
@@ -4139,15 +4226,14 @@ impl McpHub {
             }
             // Opened with the version the harness asks for, whatever the
             // one before it settled on.
-            Some(_) if opening => (None, None, None),
-            Some(held) => held,
-            None => return Exchanged::Gone,
+            _ if opening => (None, None, None),
+            held => held,
         };
         let mut bearer = tokens.as_ref().map(|tokens| tokens.access_token.clone());
         let mut unaliased: Option<Value> = None;
         if let Some(Shape { method: Shaped::Call, .. }) = &shape {
             if tools.is_none() {
-                let spoken = Spoken { session: session.as_deref(), protocol: protocol.as_deref(), era, client: &client, forms };
+                let spoken = Spoken { instance, session: session.as_deref(), protocol: protocol.as_deref(), era, client: &client, forms };
                 match self.hydrate_remote(key, plan, &transport, spoken, bearer.as_deref()).await {
                     Ok((listed, renewed)) => {
                         tools = Some(listed);
@@ -4321,7 +4407,7 @@ impl McpHub {
                     // A `400` too: how MCP's own SDK servers answer a session
                     // they no longer know.
                     Ok(pinged) if pinged.session_gone() || pinged.status == 400 => {
-                        self.state().remote.remove(key);
+                        self.remove_remote_if_instance(key, instance);
                         return Exchanged::Gone;
                     }
                     // Any answer at all, an error (`ping` unknown) too.
@@ -4379,7 +4465,7 @@ impl McpHub {
         // A server opened its own way below has not failed: its refusal is
         // taken at once, never sent again.
         let error_of = |sent: &(Result<crate::remote_mcp::McpPosted, String>, Vec<String>)| sent.0.as_ref().err().filter(|why| !opening || !other_era(why)).cloned();
-        let may_send_again = || !elicited.load(Ordering::SeqCst) && self.holds_remote(key);
+        let may_send_again = || !elicited.load(Ordering::SeqCst) && self.holds_remote(key, instance);
         let to_open = || Hedge::to_open(attempt_time, if opening { deadline } else { list_deadline });
         // What it came to, and how many times it was sent.
         let ((mut posted, seen), mut sends) = if listing || opening || discovering {
@@ -4453,12 +4539,12 @@ impl McpHub {
         if let (true, Err(why)) = (opening, &posted) {
             if other_era(why) {
                 // Disconnected meanwhile: not asked under its old sign-in.
-                if !self.holds_remote(key) {
+                if !self.holds_remote(key, instance) {
                     return Exchanged::Gone;
                 }
                 let named = crate::remote_mcp::failure::versions_named(why) == Some(crate::remote_mcp::VersionsNamed::Stateless);
                 let bearer = tokens.as_ref().map(|tokens| tokens.access_token.clone());
-                match Box::pin(self.discover_remote(key, plan, &transport, &client, forms, bearer, named, deadline)).await {
+                match Box::pin(self.discover_remote(key, instance, plan, &transport, &client, forms, bearer, named, deadline)).await {
                     Ok((discovered, fresh)) => {
                         secrets.extend(fresh.iter().flat_map(RemoteMcpTokens::secrets));
                         opened_as = McpEra::Stateless2026;
@@ -4492,7 +4578,7 @@ impl McpHub {
                 ours
             });
             let used = tokens.as_ref().map(|tokens| tokens.access_token.clone());
-            let spoken = Spoken { session: session.as_deref(), protocol: protocol.as_deref(), era, client: &client, forms };
+            let spoken = Spoken { instance, session: session.as_deref(), protocol: protocol.as_deref(), era, client: &client, forms };
             if let Ok((listed, renewed)) = Box::pin(self.hydrate_remote(key, plan, &transport, spoken, used.as_deref())).await {
                 relisted = let_go;
                 if let Some(fresh) = renewed {
@@ -4642,7 +4728,7 @@ impl McpHub {
             Err(why) if !era.stateless() && !opening && mcp_request_id(message).is_some() && other_era(&why) => {
                 mark(&mut preflight, Ended::SessionGone);
                 not_sent(outward_settle.take(), "its session with the server had ended").await;
-                self.state().remote.remove(key);
+                self.remove_remote_if_instance(key, instance);
                 return Exchanged::Gone;
             }
             // A list or a `server/discover` whose session was let go meanwhile
@@ -4650,7 +4736,7 @@ impl McpHub {
             // it): said gone, so its caller opens the session again and sends
             // it again, which is safe of these alone; never once the server
             // asked its owner something in it, who would be asked again.
-            Err(_) if (listing || discovering) && !elicited.load(Ordering::SeqCst) && !self.holds_remote(key) => return Exchanged::Gone,
+            Err(_) if (listing || discovering) && !elicited.load(Ordering::SeqCst) && !self.holds_remote(key, instance) => return Exchanged::Gone,
             // It may have left: the guard keeps its outcome unknown.
             Err(_) => {
                 // It may have reached the server: said unconfirmed.
@@ -4671,7 +4757,7 @@ impl McpHub {
             if posted.unauthorized() {
                 return Exchanged::Refused((MCP_ACCESS_DENIED, SIGNED_OUT));
             }
-            self.state().remote.remove(key);
+            self.remove_remote_if_instance(key, instance);
             return Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY));
         }
         if posted.unauthorized() {
@@ -4688,7 +4774,7 @@ impl McpHub {
                 // The server never took it; the harness opens a new session
                 // and calls again, which needs a new yes.
                 mark(&mut preflight, Ended::SessionGone);
-                self.state().remote.remove(key);
+                self.remove_remote_if_instance(key, instance);
                 return Exchanged::Gone;
             }
             mark(&mut preflight, Ended::NotSent);
@@ -4736,16 +4822,20 @@ impl McpHub {
                 if wrong > 0 {
                     eprintln!("pill-hub: remote_mcp left out tools whose x-mcp-header is malformed: integration={} tools={wrong}", plan.integration);
                 }
-                let held = if *paged { self.state().remote.get(key).and_then(|bound| bound.tools.clone()) } else { None };
+                let held = if *paged { self.state().remote_of(key, instance).and_then(|bound| bound.tools.clone()) } else { None };
                 Some(kept_tools(held.as_deref().map(Vec::as_slice), given.clone()))
             }
             _ => None,
         };
         {
             let mut state = self.state();
-            if let Some(bound) = state.remote.get_mut(key) {
+            if let Some(bound) = state.remote_of(key, instance) {
                 bound.last = Instant::now();
                 if opening {
+                    // What was sent while it was under way went in the
+                    // session before it, and says nothing of this one.
+                    bound.instance = instance;
+                    bound.opening = None;
                     bound.era = opened_as;
                     bound.mcp_session = posted.session_id.clone();
                     bound.protocol = if opened_as.stateless() { Some(crate::remote_mcp::STATELESS_PROTOCOL_VERSION.to_owned()) } else { None }.or_else(|| shaped_answer.as_ref().and_then(|(answer, _)| answer.pointer("/result/protocolVersion")).and_then(Value::as_str).filter(|version| version.len() <= 32 && version.bytes().all(|b| b.is_ascii_graphic())).map(str::to_owned));
@@ -4834,7 +4924,7 @@ impl McpHub {
     /// where it does not answer that but `named` that revision already. One
     /// that does not speak it, or cannot be reached, is refused.
     #[allow(clippy::too_many_arguments)]
-    async fn discover_remote(&self, key: &SessionKey, plan: &RemotePlan, transport: &SharedTransport, client: &Value, forms: bool, bearer: Option<String>, named: bool, deadline: Instant) -> Result<(Option<Value>, Option<RemoteMcpTokens>), Refusal> {
+    async fn discover_remote(&self, key: &SessionKey, instance: RemoteInstance, plan: &RemotePlan, transport: &SharedTransport, client: &Value, forms: bool, bearer: Option<String>, named: bool, deadline: Instant) -> Result<(Option<Value>, Option<RemoteMcpTokens>), Refusal> {
         type Asked = (Result<crate::remote_mcp::McpPosted, String>, String);
         let started = Instant::now();
         // Only its method is logged ([`logged_method`]), never its id.
@@ -4848,7 +4938,7 @@ impl McpHub {
             };
             let failed = |attempt: u32, retrying: bool, why: &str| log_remote_failure(&plan.integration, &logged, Some(before + attempt), retrying, started.elapsed(), &crate::remote_mcp::failure::logged(why));
             let error = |sent: &Asked| sent.0.as_ref().err().cloned();
-            hedged(Hedge::to_open(self.remote_list_attempt_timeout(), deadline), send, error, || (Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), String::new()), failed, || self.holds_remote(key)).await
+            hedged(Hedge::to_open(self.remote_list_attempt_timeout(), deadline), send, error, || (Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), String::new()), failed, || self.holds_remote(key, instance)).await
         };
         let ((mut posted, mut id), sends) = ask(bearer.as_deref(), 0).await;
         let mut renewed = None;
@@ -5073,7 +5163,7 @@ impl McpHub {
     async fn open_own_session(&self, thread: &ThreadId, server: McpServerId, plan: &RemotePlan) -> Result<(OwnSession<'_>, NodeId), String> {
         let caller: NodeId = "nod_00000000000000000000000000".parse().map_err(|_| "no caller")?;
         let key: SessionKey = (thread.clone(), server, Some(format!("pill-hub-{}", self.id("session-call"))));
-        self.state().remote.insert(key.clone(), RemoteBound { caller: caller.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: true, era: McpEra::Legacy, client: None });
+        self.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: caller.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: true, era: McpEra::Legacy, client: None });
         // Let go however this ends: answered, failed or aborted.
         let own = OwnSession { hub: self, key };
         let open = serde_json::json!({ "jsonrpc": "2.0", "id": format!("pill-hub-{}", self.id("open")), "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "pill-hub", "version": env!("CARGO_PKG_VERSION") } } });
@@ -5600,15 +5690,15 @@ impl McpHub {
         let mut renewed: Option<RemoteMcpTokens> = None;
         let (lock, _forget) = self.one_listing(key);
         let _one = lock.lock().await;
-        if let Some(tools) = self.state().remote.get(key).and_then(|bound| bound.tools.clone()) {
+        if let Some(tools) = self.state().remote_of(key, spoken.instance).and_then(|bound| bound.tools.clone()) {
             return Ok((tools, None));
         }
         let mut given: Vec<Value> = Vec::new();
         let mut bytes = 0usize;
         let mut cursor: Option<Value> = None;
         for page in 0..HYDRATE_PAGES_MOST {
-            // Disconnected since the page before.
-            if !self.holds_remote(key) {
+            // Disconnected, or opened anew, since the page before.
+            if !self.holds_remote(key, spoken.instance) {
                 return Err(Hydrate::Gone);
             }
             let params = cursor.as_ref().map_or_else(|| serde_json::json!({}), |cursor| serde_json::json!({ "cursor": cursor }));
@@ -5624,18 +5714,18 @@ impl McpHub {
                 Ok(posted) => posted,
                 // Come to speak 2026-07-28 alone since it was opened.
                 Err(why) if !spoken.era.stateless() && other_era(&why) => {
-                    self.state().remote.remove(key);
+                    self.remove_remote_if_instance(key, spoken.instance);
                     return Err(Hydrate::Gone);
                 }
                 // Let go meanwhile: the call it is listed for was never sent.
-                Err(_) if !self.holds_remote(key) => return Err(Hydrate::Gone),
+                Err(_) if !self.holds_remote(key, spoken.instance) => return Err(Hydrate::Gone),
                 Err(_) => return Err(Hydrate::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY))),
             };
             if posted.unauthorized() {
                 return Err(Hydrate::Refused((MCP_ACCESS_DENIED, SIGNED_OUT)));
             }
             if posted.session_gone() || (spoken.era.stateless() && posted.refused_code() == Some(crate::remote_mcp::UNSUPPORTED_VERSION)) {
-                self.state().remote.remove(key);
+                self.remove_remote_if_instance(key, spoken.instance);
                 return Err(Hydrate::Gone);
             }
             // The answer to the very attempt taken, by its own id.
@@ -5648,8 +5738,9 @@ impl McpHub {
             }
         }
         let kept = kept_tools(None, given);
-        // Disconnected as it was listed: the call it was listed for never goes.
-        match self.state().remote.get_mut(key) {
+        // Disconnected, or opened anew, as it was listed: the call it was
+        // listed for never goes.
+        match self.state().remote_of(key, spoken.instance) {
             Some(bound) => bound.tools = Some(kept.clone()),
             None => return Err(Hydrate::Gone),
         }
@@ -5678,7 +5769,7 @@ impl McpHub {
         let logged = serde_json::json!({ "method": "tools/list" });
         let failed = |attempt: u32, retrying: bool, why: &str| log_remote_failure(&plan.integration, &logged, Some(attempt), retrying, started.elapsed(), &crate::remote_mcp::failure::logged(why));
         let error = |sent: &(Result<crate::remote_mcp::McpPosted, String>, String)| sent.0.as_ref().err().cloned();
-        let (posted, _sends) = hedged(hedge, send, error, || (Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), String::new()), failed, || self.holds_remote(key)).await;
+        let (posted, _sends) = hedged(hedge, send, error, || (Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), String::new()), failed, || self.holds_remote(key, spoken.instance)).await;
         posted
     }
 
@@ -6111,9 +6202,23 @@ impl McpHub {
     /// ([`McpHub::forget_remote_sign_in`]), after which nothing more is sent
     /// under the sign-in it was begun with. A harness's message is aborted
     /// then; one in a session of the hub's own ([`McpHub::open_own_session`])
-    /// is stopped by this alone.
-    fn holds_remote(&self, key: &SessionKey) -> bool {
-        self.state().remote.contains_key(key)
+    /// is stopped by this alone. Nor is `instance` held once the session was
+    /// opened anew under the same key.
+    fn holds_remote(&self, key: &SessionKey, instance: RemoteInstance) -> bool {
+        self.state().remote_of(key, instance).is_some()
+    }
+
+    /// Lets go of `key`'s session with a hosted server as its server said it
+    /// is gone, or is to be spoken to another way, in answer to a message of
+    /// `instance`'s: never one opened since under the same key, which that
+    /// late answer says nothing of, nor one an `initialize` is under way in,
+    /// whose answer is kept there. Should that fail, the session's next
+    /// message is told the same and lets go of it.
+    fn remove_remote_if_instance(&self, key: &SessionKey, instance: RemoteInstance) {
+        let mut state = self.state();
+        if state.remote_of(key, instance).is_some_and(|bound| !bound.being_opened()) {
+            state.remote.remove(key);
+        }
     }
 
     /// How long a hosted server's call is given ([`MCP_PROXY_CALL_TIMEOUT_MS`];
@@ -6796,6 +6901,8 @@ enum Exchanged {
 /// some tools only to a client that can answer a form).
 #[derive(Clone, Copy)]
 struct Spoken<'a> {
+    /// The opening of the session it is listed for.
+    instance: RemoteInstance,
     session: Option<&'a str>,
     protocol: Option<&'a str>,
     era: McpEra,
@@ -9313,7 +9420,9 @@ mod tests {
         /// How long each answer takes, where set.
         delay: Mutex<Option<Duration>>,
         /// Where set, the next request is held once it arrives: `reached`
-        /// told of it, its answer given only once `release` is.
+        /// told of it, its answer given only once `release` is. Never a
+        /// `DELETE`: the hub ends a session beside its other messages, so
+        /// one could arrive first and be held in their place.
         hold: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     }
 
@@ -9339,7 +9448,7 @@ mod tests {
             if let Some(delay) = delay {
                 tokio::time::sleep(delay).await;
             }
-            let hold = self.hold.lock().unwrap().take();
+            let hold = if request.method == "DELETE" { None } else { self.hold.lock().unwrap().take() };
             if let Some((reached, release)) = hold {
                 reached.notify_one();
                 release.notified().await;
@@ -9421,7 +9530,7 @@ mod tests {
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
         let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: split(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         let key: SessionKey = (thread.clone(), integration_server_id("better-stack", "con_1"), Some("s-1".into()));
-        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
 
         let init = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "protocolVersion": "2025-11-25", "capabilities": {}, "serverInfo": { "name": "mail" } } });
         script.on("POST", REMOTE, 200, &[("content-type", "application/json"), ("mcp-session-id", "srv-1")], init.to_string());
@@ -9547,7 +9656,7 @@ mod tests {
         let plan = RemotePlan { integration: "docusign".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("docusign", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         let key: SessionKey = (thread.clone(), integration_server_id("docusign", "con_1"), Some("s-1".into()));
         let tools = vec![serde_json::json!({ "name": "createEnvelope" }), serde_json::json!({ "name": "getEnvelope" })];
-        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         let call = |id: u64, tool: &str, args: serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": args } });
         let posts = || script.seen().iter().filter(|r| r.method == "POST").count();
         let send = serde_json::json!({ "status": "sent", "emailSubject": "Please sign", "recipients": { "signers": [{ "email": "dana@example.com", "name": "Dana", "recipientId": "1", "routingOrder": "1" }] } });
@@ -9679,7 +9788,7 @@ mod tests {
         let plan = RemotePlan { integration: "docusign".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("docusign", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         let key: SessionKey = (thread.clone(), integration_server_id("docusign", "con_1"), Some("s-1".into()));
         let tools = ["createEnvelope", "updateEnvelope", "getEnvelope"].map(|t| serde_json::json!({ "name": t })).to_vec();
-        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         let call = |id: u64, tool: &str, args: serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": args } });
         let sent_as = |tool: &str| script.seen().iter().filter(|r| r.method == "POST" && String::from_utf8_lossy(&r.body).contains(&format!("\"{tool}\""))).count();
         let n = std::sync::atomic::AtomicU32::new(0);
@@ -9828,7 +9937,7 @@ mod tests {
             let key: SessionKey = (thread.clone(), integration_server_id(integration, "con_1"), Some("s-1".into()));
             // The change is marked read-only by its server: no word of its own lets it through.
             let tools = vec![serde_json::json!({ "name": read }), serde_json::json!({ "name": tool, "annotations": { "readOnlyHint": true } }), serde_json::json!({ "name": "documents_details_get" }), serde_json::json!({ "name": "documents_content_get" }), serde_json::json!({ "name": "stripe_api_read" }), serde_json::json!({ "name": "ramp_get_bill_details" })];
-            hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+            hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
             let call = |id: u64, tool: &str, args: &serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": args } });
             let before = script.seen().iter().filter(|r| r.method == "POST").count();
             let sent = |tool: &str| script.seen().iter().filter(|r| r.method == "POST").skip(before).filter(|r| String::from_utf8_lossy(&r.body).contains(&format!("\"{tool}\""))).count();
@@ -10256,7 +10365,7 @@ mod tests {
         let (dir, record, _owner, hub, me, plan, script, node) = eliciting("mcp-proxy-elicit-harness").await;
         let thread: ThreadId = made(&record, "t-1", me, pill_proto::Command::ThreadCreate(serde_json::from_value(serde_json::json!({ "title": "mail" })).unwrap())).await.parse().unwrap();
         let key: SessionKey = (thread, integration_server_id("better-stack", "con_1"), Some("s-1".into()));
-        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         let refused = hub.remote_exchange(&key, &plan, &says, &node).await;
         assert!(matches!(refused, Exchanged::Refused((MCP_ACCESS_DENIED, ELICITATION_HUBS_OWN))), "{refused:?}");
         let answering = Answering::new(&hub, (key.clone(), serde_json::json!("e1").to_string()));
@@ -10464,7 +10573,7 @@ mod tests {
         let server = "google-workspace_work_sheets";
         let plan = RemotePlan { integration: "google-workspace".into(), server_name: Some("Sheets".into()), url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("google-workspace", None), tier: CapabilityTier::Standard, auth, tool_most: tool_name_most(server) };
         let key: SessionKey = (id("thr_", 1), integration_server_id("google-workspace", &bundle_member_key("prf_1", "sheets")), Some("s-1".into()));
-        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         let long = "copy_sheet_to_another_spreadsheet";
         let listed = serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": { "tools": [{ "name": long }, { "name": "create_spreadsheet" }] } });
         script.on("POST", REMOTE, 200, &[("content-type", "application/json")], listed.to_string());
@@ -10810,7 +10919,7 @@ mod tests {
         // Its harness stops it by the alias it was listed under.
         let key: SessionKey = (thread.clone(), integration_server_id("run-cloud", "con_1"), Some("s-1".into()));
         let tools = Arc::new(vec![serde_json::json!({ "name": "start_simulator" }), serde_json::json!({ "name": "shutdown_simulator" })]);
-        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: None, tools: Some(tools), initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: None, tools: Some(tools), initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         script.on("POST", REMOTE, 200, &[("content-type", "application/json")], serde_json::json!({ "jsonrpc": "2.0", "id": 9, "result": { "content": [{ "type": "text", "text": "stopped" }] } }).to_string());
         let (reached, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
         *script.hold.lock().unwrap() = Some((reached.clone(), release.clone()));
@@ -10878,7 +10987,7 @@ mod tests {
         let plan = RemotePlan { integration: "run-cloud".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("run-cloud", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         let key: SessionKey = (thread.clone(), integration_server_id("run-cloud", "con_1"), Some("s-1".into()));
         let tools = Arc::new(vec![serde_json::json!({ "name": "start_simulator" }), serde_json::json!({ "name": "get_simulator" })]);
-        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: None, tools: Some(tools), initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: None, tools: Some(tools), initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         let started = serde_json::json!({ "jsonrpc": "2.0", "id": 3, "result": {
             "content": [{ "type": "text", "text": serde_json::json!({ "simulatorId": "sim-live", "deviceName": "iPhone 16 Pro", "status": "running" }).to_string(), "_meta": { "runcloud/viewerUrl": SIGNED } }],
             "_meta": { "runcloud/viewerUrl": SIGNED, "ui": { "resourceUri": "ui://run-cloud/simulator" } }
@@ -10935,7 +11044,7 @@ mod tests {
 
         // Never opened: its caller opens it with `initialize`.
         assert!(matches!(hub.remote_exchange(&key, &plan, &message(1, "tools/list", serde_json::json!({})), &node).await, Exchanged::Gone));
-        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         let init = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "bs" } } });
         script.on("POST", REMOTE, 200, &[("content-type", "application/json"), ("mcp-session-id", "srv-1")], init.to_string());
         let Exchanged::Answer(opened) = hub.remote_exchange(&key, &plan, &message(1, "initialize", serde_json::json!({})), &node).await else { panic!("not opened") };
@@ -10987,7 +11096,7 @@ mod tests {
         assert_eq!(hub.remote_sessions(), 0);
 
         // Closed by its caller: ended on the server, with its token.
-        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-2".into()), protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-2".into()), protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         hub.take_close(&node, McpProxyClose { thread: key.0.clone(), server: server.clone(), session_id: key.2.clone() });
         let deleted = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -11004,7 +11113,7 @@ mod tests {
 
         // A profile signed out is refused, nothing sent.
         let signed_out = RemotePlan { token_key: crate::remote_mcp::token_key("better-stack", Some("prf_01ARZ3NDEKTSV4RRFFQ69G5F09")), ..plan.clone() };
-        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: signed_out.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: signed_out.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         let before = script.seen().len();
         assert!(matches!(hub.remote_exchange(&key, &signed_out, &message(1, "initialize", serde_json::json!({})), &node).await, Exchanged::Refused((MCP_ACCESS_DENIED, SIGNED_OUT))));
         assert_eq!(script.seen().len(), before);
@@ -11884,7 +11993,7 @@ mod tests {
     }
 
     fn open_remote(hub: &McpHub, key: &SessionKey, caller: &NodeId, plan: &RemotePlan) {
-        hub.state().remote.insert(key.clone(), RemoteBound { caller: caller.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: caller.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
     }
 
     /// A manifest's fixed headers, as a plan carries them.
@@ -11915,7 +12024,7 @@ mod tests {
         let opened = serde_json::json!({ "protocolVersion": "2025-06-18", "capabilities": {} });
 
         let key: SessionKey = (id("thr_", 1), integration_server_id("better-stack", "con_1"), Some("s-1".into()));
-        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         script.on("POST", REMOTE, 200, &[("content-type", "application/json"), ("mcp-session-id", "srv-1")], answer(1.into(), &opened));
         let open = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
         assert!(matches!(hub.remote_exchange(&key, &plan, &open, &node).await, Exchanged::Answer(_)));
@@ -11957,7 +12066,7 @@ mod tests {
 
         // Without it: the one tool, which Read-only may not even see.
         let plain = RemotePlan { headers: BTreeMap::new(), ..plan };
-        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plain.clone(), mcp_session: Some("srv-2".into()), protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plain.clone(), mcp_session: Some("srv-2".into()), protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         script.on("POST", REMOTE, 200, &json_type, answer(2.into(), &whole));
         let Exchanged::Answer(listed) = hub.remote_exchange(&key, &plain, &list, &node).await else { panic!("not listed") };
         assert!(names(&listed).is_empty(), "{listed}");
@@ -12094,7 +12203,7 @@ mod tests {
         let tools = Arc::new(["start_simulator", "stop_simulator", "create_app_upload", "take_screenshot"].iter().map(|name| serde_json::json!({ "name": name })).collect::<Vec<_>>());
         let bind = |thread: &ThreadId, server: &str, plan: &RemotePlan| {
             let key: SessionKey = (thread.clone(), integration_server_id(&plan.integration, server), Some(format!("s-{server}")));
-            hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: None, tools: Some(tools.clone()), initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+            hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: None, tools: Some(tools.clone()), initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
             key
         };
         let run_cloud = plan("run-cloud");
@@ -12281,6 +12390,21 @@ mod tests {
         let (used, status, ..) = settled(ask.clone()).await;
         assert!(!used && status == "open" && sends().len() == before && !mail.state().remote.contains_key(&key));
         open();
+        // Said gone only once the session was opened again: that one stands.
+        let (reached, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+        for gone in [404, 400] {
+            *script.hold.lock().unwrap() = Some((reached.clone(), release.clone()));
+            script.on("POST", REMOTE, gone, &[], String::new());
+            let call = send_of(5, &ask, json!({}));
+            let (got, ()) = tokio::join!(mail.remote_exchange(&key, &plan, &call, &node), async {
+                reached.notified().await;
+                open();
+                release.notify_one();
+            });
+            assert!(matches!(got, Exchanged::Gone), "{gone}: {got:?}");
+            let (used, status, ..) = settled(ask.clone()).await;
+            assert!(!used && status == "open" && sends().len() == before && mail.state().remote.contains_key(&key), "{gone}: {status}");
+        }
         // Not answered, turned away or its sign-in refused for good: nothing
         // spent either.
         for status in [403, 500, 503] {
@@ -12947,7 +13071,7 @@ mod tests {
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
         let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         let key: SessionKey = (thread, integration_server_id("better-stack", "con_1"), Some("s-1".into()));
-        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-11-25".into()), tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-11-25".into()), tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         (dir, hub, server, plan, key, node, sent, owner)
     }
 
@@ -13760,7 +13884,7 @@ mod tests {
                 within(method, reached.notified()).await;
                 // A harness's, of a node that does not run the thread.
                 let other = RemotePlan { integration: "other".into(), ..plan.clone() };
-                hub.state().remote.insert(key.clone(), RemoteBound { caller: id("nod_", 9), last: Instant::now(), plan: other, mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+                hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: id("nod_", 9), last: Instant::now(), plan: other, mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
                 hub.sweep();
                 {
                     let state = hub.state();
@@ -13897,7 +14021,7 @@ mod tests {
     async fn the_hubs_own_sessions_take_none_of_the_harnesss_room() {
         let (dir, hub, server, plan, key, node, _sent) = flaky("mcp-proxy-own-room").await;
         let at = |name: String| -> SessionKey { (key.0.clone(), key.1.clone(), Some(name)) };
-        let held = |hub_owned: bool| RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned, era: McpEra::Legacy, client: None };
+        let held = |hub_owned: bool| RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned, era: McpEra::Legacy, client: None };
         // One short of the most, `key`'s among them; as many of the hub's.
         for n in 0..SESSIONS_PER_THREAD_MOST - 2 {
             hub.state().remote.insert(at(format!("harness-{n}")), held(false));
@@ -14032,6 +14156,403 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A hub with a session open with a server scripted by [`Script`], whose
+    /// next request is held as it arrives: where it says so, and where it is
+    /// let go on.
+    #[allow(clippy::type_complexity)]
+    async fn holding(name: &str) -> (std::path::PathBuf, Arc<McpHub>, Arc<Script>, RemotePlan, SessionKey, NodeId, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+        let (hub, node, _sent, dir) = a_hub(name).await;
+        let script = Arc::new(Script::default());
+        hub.set_remote_transport(script.clone());
+        let plan = remote_plan(CapabilityTier::Standard, ReadOnlyEnforcement::ToolAnnotations, crate::remote_mcp::token_key("better-stack", None));
+        RemoteMcpTokenStore::new(hub.keys.clone()).save(&plan.token_key, &signed_in("at-1"), now_ms()).unwrap();
+        let key: SessionKey = (id("thr_", 1), integration_server_id("better-stack", "con_1"), Some("s-1".into()));
+        open_remote(&hub, &key, &node, &plan);
+        let (reached, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+        *script.hold.lock().unwrap() = Some((reached.clone(), release.clone()));
+        (dir, hub, script, plan, key, node, reached, release)
+    }
+
+    /// `key`'s session opened again by its harness, its server's id for it
+    /// `session`: over the one held (`in_place`), or once that was let go.
+    async fn reopened(hub: &McpHub, script: &Script, plan: &RemotePlan, key: &SessionKey, node: &NodeId, session: &str, in_place: bool) -> RemoteInstance {
+        if !in_place {
+            hub.state().remote.remove(key).expect("held until now");
+            fresh_session(hub, key, plan, node);
+        }
+        let opened = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": served("initialize") });
+        script.on("POST", REMOTE, 200, &[("content-type", "application/json"), ("mcp-session-id", session)], opened.to_string());
+        let got = hub.remote_exchange(key, plan, &open_with("2025-06-18"), node).await;
+        assert!(matches!(got, Exchanged::Answer(_)), "{got:?}");
+        assert_eq!(kept_session(hub, key), a_session(session));
+        hub.state().remote[key].instance
+    }
+
+    /// itm_01MAZD2ZB52YGWMFE0GQYNNMGZ: a message still with its server as
+    /// its session is opened again under the same key, answered only then
+    /// that the session is gone (a `404`) or is to be spoken to another way,
+    /// is said so and ends nothing: the session opened since stands, though
+    /// its server gave it the very same id. The same answer to a message of
+    /// that one ends it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_late_404_never_ends_the_session_opened_since() {
+        let refused = |supported: &str| (400, serde_json::json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32022, "message": "no", "data": { "supported": [supported] } } }).to_string());
+        let lost = || (404, String::new());
+        let other = || serde_json::json!({ "jsonrpc": "2.0", "id": 7, "method": "resources/list" });
+        let asks = || serde_json::json!({ "jsonrpc": "2.0", "id": 7, "result": { "resultType": "input_required", "requestState": "s" } }).to_string();
+        // What is sent, whether in a 2026-07-28 session, whether its tools
+        // are listed, whether its server first asks for more, and how it is
+        // turned away.
+        let cases = [
+            ("a message", other(), false, true, false, lost()),
+            ("a message, another way", other(), false, true, false, refused("2026-07-28")),
+            ("a stateless call, another way", call(7, "search"), true, true, false, refused("2025-11-25")),
+            ("a call asked for more", call(7, "search"), true, true, true, lost()),
+            ("the hub's own list", call(7, "search"), false, false, false, lost()),
+            ("the hub's own list, another way", call(7, "search"), false, false, false, refused("2026-07-28")),
+            ("the hub's own stateless list, another way", call(7, "search"), true, false, false, refused("2025-11-25")),
+        ];
+        for (n, (what, message, stateless, listed, asked, (status, body))) in cases.into_iter().enumerate() {
+            for in_place in [false, true] {
+                let what = format!("{what}, in place {in_place}");
+                let (dir, hub, script, plan, key, node, reached, release) = holding(&format!("mcp-proxy-late-404-{n}-{in_place}")).await;
+                {
+                    let mut state = hub.state();
+                    let bound = state.remote.get_mut(&key).unwrap();
+                    if stateless {
+                        (bound.era, bound.mcp_session, bound.protocol) = (McpEra::Stateless2026, None, Some(crate::remote_mcp::STATELESS_PROTOCOL_VERSION.into()));
+                    }
+                    bound.tools = listed.then(|| Arc::new(tools()["tools"].as_array().unwrap().clone()));
+                }
+                let as_json = [("content-type", "application/json")];
+                let since = async {
+                    within("sent", reached.notified()).await;
+                    if asked {
+                        // Taken, and sent again as its server asked: that
+                        // one is held.
+                        script.on("POST", REMOTE, 200, &as_json, asks());
+                        *script.hold.lock().unwrap() = Some((reached.clone(), release.clone()));
+                        release.notify_one();
+                        within("sent again", reached.notified()).await;
+                    }
+                    let since = reopened(&hub, &script, &plan, &key, &node, "srv-1", in_place).await;
+                    script.on("POST", REMOTE, status, &as_json, body.clone());
+                    release.notify_one();
+                    since
+                };
+                let (got, since) = tokio::join!(within("answered", hub.remote_exchange(&key, &plan, &message, &node)), since);
+                // One its server may have begun on is never said gone.
+                assert!(if asked { matches!(got, Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY))) } else { matches!(got, Exchanged::Gone) }, "{what}: {got:?}");
+                assert!(hub.holds_remote(&key, since), "{what}: the one opened since stands");
+                assert_eq!(kept_session(&hub, &key), a_session("srv-1"), "{what}");
+
+                // Its own is another matter.
+                script.on("POST", REMOTE, 404, &[], String::new());
+                let got = hub.remote_exchange(&key, &plan, &other(), &node).await;
+                assert!(matches!(got, Exchanged::Gone), "{what}: {got:?}");
+                assert_eq!(hub.remote_sessions(), 0, "{what}: let go");
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
+
+    /// Nor does what an earlier opening's message is answered late change the
+    /// session opened since: neither its server's id for it nor its tools
+    /// are put in its place, a call listed for goes nowhere, and a list that
+    /// failed is not sent again but said gone, for its caller to send in the
+    /// new one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_late_answer_never_changes_the_session_opened_since() {
+        let old = |id: serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": tools() }).to_string();
+        let opened = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": served("initialize") }).to_string();
+        let cases = [
+            ("a list", list_of(7), 200, old(7.into()), true),
+            ("the hub's own list", call(7, "search"), 200, old("pill-hub-list-0-1".into()), false),
+            ("a list that failed", list_of(7), 503, String::new(), false),
+            ("an opening", open_with("2025-06-18"), 200, opened, true),
+        ];
+        for (n, (what, message, status, body, answers)) in cases.into_iter().enumerate() {
+            for in_place in [false, true] {
+                let what = format!("{what}, in place {in_place}");
+                let (dir, hub, script, plan, key, node, reached, release) = holding(&format!("mcp-proxy-late-answer-{n}-{in_place}")).await;
+                // One attempt of a list, never a second beside it.
+                hub.set_remote_list_attempt_timeout(Duration::from_secs(10));
+                let since = async {
+                    within("sent", reached.notified()).await;
+                    let since = reopened(&hub, &script, &plan, &key, &node, "srv-2", in_place).await;
+                    script.on("POST", REMOTE, status, &[("content-type", "application/json"), ("mcp-session-id", "srv-late")], body.clone());
+                    release.notify_one();
+                    since
+                };
+                let (got, since) = tokio::join!(within("answered", hub.remote_exchange(&key, &plan, &message, &node)), since);
+                assert!(if answers { matches!(got, Exchanged::Answer(_)) } else { matches!(got, Exchanged::Gone) }, "{what}: {got:?}");
+                assert!(hub.holds_remote(&key, since), "{what}");
+                assert_eq!(kept_session(&hub, &key), a_session("srv-2"), "{what}");
+                assert!(hub.state().remote[&key].tools.is_none(), "{what}: listed for the one before");
+                assert_eq!(script.seen().iter().filter(|request| request.method == "POST").count(), 2, "{what}: it and the opening, nothing more");
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
+
+    /// Nor does what is answered late to a message sent while its session was
+    /// being opened again in place, which still went in the server's session
+    /// from before: a `404` ends nothing, and the old id said again (with the
+    /// old tools) is not put in the new one's place. The opened session's own
+    /// `404` ends it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_sent_as_its_session_is_opened_again_never_changes_the_one_opened() {
+        let other = || serde_json::json!({ "jsonrpc": "2.0", "id": 7, "method": "resources/list" });
+        let listed = serde_json::json!({ "jsonrpc": "2.0", "id": 7, "result": tools() }).to_string();
+        let cases = [("lost", other(), 404, String::new(), false), ("the old id again", list_of(7), 200, listed, true)];
+        for (n, (what, message, status, body, answers)) in cases.into_iter().enumerate() {
+            let (dir, hub, script, plan, key, node, opening, open) = holding(&format!("mcp-proxy-mid-opening-{n}")).await;
+            // One attempt of each, never a second beside it.
+            hub.set_remote_list_attempt_timeout(Duration::from_secs(10));
+            let send = |message: serde_json::Value| {
+                let (hub, key, plan, node) = (hub.clone(), key.clone(), plan.clone(), node.clone());
+                tokio::spawn(async move { hub.remote_exchange(&key, &plan, &message, &node).await })
+            };
+            let initialize = send(open_with("2025-06-18"));
+            within("the opening sent", opening.notified()).await;
+            let (reached, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+            *script.hold.lock().unwrap() = Some((reached.clone(), release.clone()));
+            let late = send(message);
+            within("sent as it opens", reached.notified()).await;
+
+            let opened = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": served("initialize") });
+            script.on("POST", REMOTE, 200, &[("content-type", "application/json"), ("mcp-session-id", "srv-2")], opened.to_string());
+            open.notify_one();
+            let got = within("opened", initialize).await.unwrap();
+            assert!(matches!(got, Exchanged::Answer(_)), "{what}: {got:?}");
+            assert_eq!(kept_session(&hub, &key), a_session("srv-2"), "{what}");
+            let since = hub.state().remote[&key].instance;
+
+            script.on("POST", REMOTE, status, &[("content-type", "application/json"), ("mcp-session-id", "srv-1")], body);
+            release.notify_one();
+            let got = within("answered", late).await.unwrap();
+            assert!(if answers { matches!(got, Exchanged::Answer(_)) } else { matches!(got, Exchanged::Gone) }, "{what}: {got:?}");
+            let posts: Vec<_> = script.seen().into_iter().filter(|request| request.method == "POST").collect();
+            assert_eq!(posts.iter().map(|request| request.header("mcp-session-id")).collect::<Vec<_>>(), [None, Some("srv-1")], "{what}: it went in the one before");
+            assert!(hub.holds_remote(&key, since), "{what}: the one opened stands");
+            assert_eq!(kept_session(&hub, &key), a_session("srv-2"), "{what}");
+            assert!(hub.state().remote[&key].tools.is_none(), "{what}: listed for the one before");
+
+            // Its own is another matter.
+            script.on("POST", REMOTE, 404, &[], String::new());
+            let got = hub.remote_exchange(&key, &plan, &other(), &node).await;
+            assert!(matches!(got, Exchanged::Gone), "{what}: {got:?}");
+            assert_eq!(hub.remote_sessions(), 0, "{what}: let go");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Nor does one answered before the opening is: told the session it went
+    /// in is gone, or is to be spoken to another way, it is said gone and
+    /// the `initialize` goes on, sent again where it fails in passing and
+    /// kept once answered. One that fails or is stopped leaves the session
+    /// before it, which its next message's `404` ends; one whose session was
+    /// let go meanwhile is not sent again and keeps nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_answered_before_its_session_is_opened_again_never_ends_the_opening() {
+        let other = || serde_json::json!({ "jsonrpc": "2.0", "id": 7, "method": "resources/list" });
+        let lost = || (404, String::new());
+        let modern = || (400, serde_json::json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32022, "message": "no", "data": { "supported": ["2026-07-28"] } } }).to_string());
+        let listed = || (200, serde_json::json!({ "jsonrpc": "2.0", "id": 7, "result": tools() }).to_string());
+        // What is sent as it opens, how that is answered, and how the
+        // opening then ends.
+        let cases = [
+            ("a message", other(), lost(), "opened"),
+            ("a message, another way", other(), modern(), "opened"),
+            ("the hub's own list", call(7, "search"), lost(), "opened"),
+            ("the hub's own list, another way", call(7, "search"), modern(), "opened"),
+            ("the old id again", list_of(7), listed(), "opened"),
+            ("a message", other(), lost(), "sent again"),
+            ("a message", other(), lost(), "refused"),
+            ("a message", other(), lost(), "stopped"),
+            ("a message", other(), lost(), "let go"),
+            ("a message", other(), lost(), "let go, failing"),
+        ];
+        for (n, (what, message, (status, body), ends)) in cases.into_iter().enumerate() {
+            let what = format!("{what}, {ends}");
+            let (dir, hub, script, plan, key, node, opening, open) = holding(&format!("mcp-proxy-before-opened-{n}")).await;
+            // One attempt of each at a time, never a second beside it.
+            hub.set_remote_list_attempt_timeout(Duration::from_secs(10));
+            let send = |message: serde_json::Value| {
+                let (hub, key, plan, node) = (hub.clone(), key.clone(), plan.clone(), node.clone());
+                tokio::spawn(async move { hub.remote_exchange(&key, &plan, &message, &node).await })
+            };
+            let as_json = |session: &'static str| [("content-type", "application/json"), ("mcp-session-id", session)];
+            let initialize = send(open_with("2025-06-18"));
+            within("the opening sent", opening.notified()).await;
+            let (reached, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+            *script.hold.lock().unwrap() = Some((reached.clone(), release.clone()));
+            let late = send(message);
+            within("sent as it opens", reached.notified()).await;
+
+            script.on("POST", REMOTE, status, &as_json("srv-1"), body);
+            release.notify_one();
+            let got = within("answered", late).await.unwrap();
+            assert!(if status == 200 { matches!(got, Exchanged::Answer(_)) } else { matches!(got, Exchanged::Gone) }, "{what}: {got:?}");
+            assert!(!initialize.is_finished(), "{what}: still opening");
+            assert_eq!(kept_session(&hub, &key), a_session("srv-1"), "{what}: held for it");
+
+            let opened = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": served("initialize") }).to_string();
+            if ends.starts_with("let go") {
+                hub.forget_remote_sign_in(&plan.token_key);
+                assert_eq!(hub.remote_sessions(), 0, "{what}");
+            }
+            match ends {
+                "refused" => script.on("POST", REMOTE, 404, &[], String::new()),
+                "sent again" | "let go, failing" => script.on("POST", REMOTE, 503, &[], String::new()),
+                _ => {}
+            }
+            if matches!(ends, "opened" | "sent again" | "let go") {
+                script.on("POST", REMOTE, 200, &as_json("srv-2"), opened);
+            }
+            if ends == "stopped" {
+                initialize.abort();
+                assert!(within("stopped", initialize).await.unwrap_err().is_cancelled(), "{what}");
+            } else {
+                open.notify_one();
+                let got = within("opened", initialize).await.unwrap();
+                let answers = matches!(ends, "opened" | "sent again" | "let go");
+                assert!(if answers { matches!(got, Exchanged::Answer(_)) } else { matches!(got, Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY))) }, "{what}: {got:?}");
+            }
+            let posts: Vec<_> = script.seen().into_iter().filter(|request| request.method == "POST").collect();
+            let sent: &[Option<&str>] = match ends {
+                "sent again" => &[Some("srv-1"), None, None],
+                "stopped" => &[Some("srv-1")],
+                _ => &[Some("srv-1"), None],
+            };
+            assert_eq!(posts.iter().map(|request| request.header("mcp-session-id")).collect::<Vec<_>>(), sent, "{what}");
+            if ends.starts_with("let go") {
+                assert_eq!(hub.remote_sessions(), 0, "{what}: nothing put back");
+                let _ = std::fs::remove_dir_all(&dir);
+                continue;
+            }
+            let opens = matches!(ends, "opened" | "sent again");
+            assert_eq!(kept_session(&hub, &key), a_session(if opens { "srv-2" } else { "srv-1" }), "{what}");
+            assert!(hub.state().remote[&key].tools.is_none(), "{what}: listed for the one before");
+            let since = hub.state().remote[&key].instance;
+            assert!(hub.holds_remote(&key, since), "{what}: it stands");
+
+            // Its own is another matter.
+            script.on("POST", REMOTE, 404, &[], String::new());
+            let got = hub.remote_exchange(&key, &plan, &other(), &node).await;
+            assert!(matches!(got, Exchanged::Gone), "{what}: {got:?}");
+            assert_eq!(hub.remote_sessions(), 0, "{what}: let go");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Of two `initialize`s under way in one session the later alone opens
+    /// it: the earlier, answered first, keeps nothing and is not sent again
+    /// where it failed, and a message told meanwhile that the session before
+    /// them is gone ends neither.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_later_opening_takes_the_place_of_one_still_under_way() {
+        let opened = || serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": served("initialize") }).to_string();
+        for (n, status) in [200, 503].into_iter().enumerate() {
+            let what = format!("the earlier answered {status}");
+            let (dir, hub, script, plan, key, node, reached, first) = holding(&format!("mcp-proxy-two-openings-{n}")).await;
+            hub.set_remote_list_attempt_timeout(Duration::from_secs(10));
+            let send = |message: serde_json::Value| {
+                let (hub, key, plan, node) = (hub.clone(), key.clone(), plan.clone(), node.clone());
+                tokio::spawn(async move { hub.remote_exchange(&key, &plan, &message, &node).await })
+            };
+            let earlier = send(open_with("2025-06-18"));
+            within("the earlier sent", reached.notified()).await;
+            let second = Arc::new(tokio::sync::Notify::new());
+            *script.hold.lock().unwrap() = Some((reached.clone(), second.clone()));
+            let later = send(open_with("2025-06-18"));
+            within("the later sent", reached.notified()).await;
+
+            script.on("POST", REMOTE, 404, &[], String::new());
+            let other = serde_json::json!({ "jsonrpc": "2.0", "id": 7, "method": "resources/list" });
+            let got = hub.remote_exchange(&key, &plan, &other, &node).await;
+            assert!(matches!(got, Exchanged::Gone), "{what}: {got:?}");
+
+            script.on("POST", REMOTE, status, &[("content-type", "application/json"), ("mcp-session-id", "srv-late")], if status == 200 { opened() } else { String::new() });
+            first.notify_one();
+            let got = within("the earlier answered", earlier).await.unwrap();
+            assert!(if status == 200 { matches!(got, Exchanged::Answer(_)) } else { matches!(got, Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY))) }, "{what}: {got:?}");
+            assert_eq!(kept_session(&hub, &key), a_session("srv-1"), "{what}: not the earlier's");
+            assert!(!later.is_finished() && hub.state().remote[&key].being_opened(), "{what}: the later still opens it");
+
+            script.on("POST", REMOTE, 200, &[("content-type", "application/json"), ("mcp-session-id", "srv-2")], opened());
+            second.notify_one();
+            let got = within("the later answered", later).await.unwrap();
+            assert!(matches!(got, Exchanged::Answer(_)), "{what}: {got:?}");
+            assert_eq!(kept_session(&hub, &key), a_session("srv-2"), "{what}");
+            assert_eq!(script.seen().iter().filter(|request| request.method == "POST").count(), 3, "{what}: each sent once");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A message still waiting to be sent as its session is opened again, to
+    /// be spoken to another way, is said gone and never sent, for its caller
+    /// to send in the new one, which stands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_whose_session_is_opened_another_way_as_it_waits_is_never_sent() {
+        let other = || serde_json::json!({ "jsonrpc": "2.0", "id": 7, "method": "resources/list" });
+        let modern = || (None, Some(crate::remote_mcp::STATELESS_PROTOCOL_VERSION.to_owned()));
+        for to_stateless in [true, false] {
+            let what = format!("to 2026-07-28: {to_stateless}");
+            let (dir, hub, script, plan, key, node, ..) = holding(&format!("mcp-proxy-era-waits-{to_stateless}")).await;
+            *script.hold.lock().unwrap() = None;
+            // It waits until told, never on for want of time.
+            hub.set_remote_initialized_wait(Duration::from_secs(60));
+            let (initialized, waited_on) = tokio::sync::watch::channel(());
+            {
+                let mut state = hub.state();
+                let bound = state.remote.get_mut(&key).unwrap();
+                bound.initialized = Some(waited_on);
+                if !to_stateless {
+                    bound.era = McpEra::Stateless2026;
+                    (bound.mcp_session, bound.protocol) = modern();
+                }
+            }
+            let waiting = {
+                let (hub, key, plan, node, message) = (hub.clone(), key.clone(), plan.clone(), node.clone(), other());
+                tokio::spawn(async move { hub.remote_exchange(&key, &plan, &message, &node).await })
+            };
+            within("it waits on the session's opening", async {
+                while initialized.receiver_count() < 2 {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            })
+            .await;
+
+            let since = if to_stateless {
+                // Its server speaks 2026-07-28 alone by now, and answers no
+                // `server/discover` (a `404`, unscripted).
+                let refused = serde_json::json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32022, "message": "no", "data": { "supported": ["2026-07-28"] } } });
+                script.on("POST", REMOTE, 400, &[("content-type", "application/json")], refused.to_string());
+                let got = hub.remote_exchange(&key, &plan, &open_with("2025-06-18"), &node).await;
+                assert!(matches!(got, Exchanged::Answer(_)), "{what}: {got:?}");
+                hub.state().remote[&key].instance
+            } else {
+                reopened(&hub, &script, &plan, &key, &node, "srv-2", true).await
+            };
+            let kept = if to_stateless { modern() } else { a_session("srv-2") };
+            assert_eq!(hub.state().remote[&key].era.stateless(), to_stateless, "{what}");
+            assert_eq!(kept_session(&hub, &key), kept, "{what}");
+            assert!(!waiting.is_finished(), "{what}: it still waits");
+
+            let posts = || script.seen().iter().filter(|request| request.method == "POST").count();
+            let before = posts();
+            drop(initialized);
+            let got = within("gone", waiting).await.unwrap();
+            assert!(matches!(got, Exchanged::Gone), "{what}: {got:?}");
+            assert_eq!(posts(), before, "{what}: never sent");
+            assert!(script.seen().iter().all(|request| !String::from_utf8_lossy(&request.body).contains("resources/list")), "{what}: never sent");
+            assert!(hub.holds_remote(&key, since), "{what}: the one opened since stands");
+            assert_eq!(kept_session(&hub, &key), kept, "{what}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     /// One whose server asked its owner something is never said gone, though
     /// its session is: its caller would send it again, and the owner be
     /// asked again.
@@ -14079,7 +14600,7 @@ mod tests {
         let own = hub.state().remote.keys().next().cloned().expect("its own");
         // A harness's session with the very same server.
         let harness: SessionKey = (own.0.clone(), own.1.clone(), Some("s-2".into()));
-        hub.state().remote.insert(harness.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-2".into()), protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(harness.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-2".into()), protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         // Given to its turn, and not (or no longer) its thread's to use.
         hub.state().note_given((node.clone(), own.0.clone()), Given { runtime: EffectiveRuntime::Node { node: node.clone() }, servers: vec![GivenServer { id: own.1.clone(), name: "docs".into() }], turn: None });
         hub.revoke(None).await;
@@ -14477,7 +14998,7 @@ mod tests {
     }
 
     fn fresh_session(hub: &McpHub, key: &SessionKey, plan: &RemotePlan, node: &NodeId) {
-        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
     }
 
     fn reads(name: &str) -> serde_json::Value {
@@ -16902,6 +17423,25 @@ mod tests {
         }
     }
 
+    /// `itm_01MAZS5CNDZCB32TDZ774EAFKK`: the pause the test above holds a
+    /// link-up at is that link-up's: a push of every host's catalog, as the
+    /// hub makes by itself, goes by it and leaves it set.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_push_of_every_catalog_never_takes_a_link_ups_pause() {
+        let at = AwayHost::new("catalogs-pause").await;
+        assert!(at.hub.hosts_now(&at.host));
+        let (reached, go) = at.hub.outbox.pause_at(CATALOGS_READ);
+        tokio::time::timeout(Duration::from_secs(10), at.hub.push_catalogs(None, true)).await.expect("not held");
+        let _at_host = at.put_host(2);
+        let linking = {
+            let (hub, host) = (at.hub.clone(), at.host.clone());
+            tokio::spawn(async move { hub.link_up(&host, 2, &[HUB_MCP_PROXY_FEATURE.to_owned()], false).await })
+        };
+        tokio::time::timeout(Duration::from_secs(10), reached.notified()).await.expect("the link-up is");
+        go.notify_one();
+        linking.await.unwrap();
+    }
+
     /// `itm_01MAPK56G839V7J40NDVBG4SVV`: a host away for longer than one on
     /// its way back is, one that runs a Pill from before the hub's MCP
     /// servers, and a sandbox are refused at once; one that never comes back,
@@ -17880,6 +18420,126 @@ mod tests {
             // Opened before the call, never by it: its thread's still.
             assert_eq!(state.sessions.keys().collect::<Vec<_>>(), [&at.key()], "{how}");
         }
+    }
+
+    /// `itm_01MAZCZDWX1DJ7XHZT263TKZSC`: a machine back on a newer connection
+    /// as the yes was spent, its catalog not queued there yet, is sent nothing.
+    /// One that says it cannot hold the server is why the call was not sent;
+    /// one that can is said to have gone away. The approval and the caller are
+    /// told the same either way.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_outward_call_is_told_the_same_way_of_a_host_back_but_not_ready_as_its_yes_is_spent() {
+        use pill_proto::integrations_exec::{
+            INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_SANDBOX_FEATURE,
+        };
+        use serde_json::json;
+        let shipped = HostNeeds { sandbox: true, ..HostNeeds::default() };
+        let every = HostNeeds { sandbox: true, egress_cidrs: true, isolate_home: true };
+        let all = [INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE];
+        let cases = [
+            ("home", HostNeeds { isolate_home: true, ..shipped }, vec![INTEGRATION_EGRESS_CIDRS_FEATURE], Some(HOST_NEEDS_ISOLATE_HOME)),
+            ("cidrs", HostNeeds { egress_cidrs: true, ..shipped }, vec![INTEGRATION_ISOLATE_HOME_FEATURE], Some(HOST_NEEDS_CIDRS)),
+            ("windows", shipped, vec![INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE], Some(HOST_CANNOT_HOLD)),
+            ("capable", every, all.to_vec(), None),
+        ];
+        let saying = |more: &[&str]| -> Vec<String> { [HUB_MCP_PROXY_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE].iter().chain(more).map(|&said| said.to_owned()).collect() };
+        for (how, needs, back_saying, refused) in cases {
+            let mut at = Outlook::new(&format!("m365-unready-{how}")).await;
+            if how != "windows" {
+                at.mail.needs_instead.lock().unwrap().insert("microsoft-365".into(), needs);
+            }
+            at.mail.link_up(&at.host, 1, &saying(&all), false).await;
+            assert!(at.mail.reaches(&at.host, Some("microsoft-365")), "{how}");
+            let ask = at.approve(json!({})).await;
+            let (claimed, send) = at.mail.outbox.pause_at(OUTWARD_CLAIMED);
+            at.send("c-1", &ask);
+            let ping = at.asked("ping").await;
+            at.answer(&ping, json!({}));
+            tokio::time::timeout(Duration::from_secs(10), claimed.notified()).await.expect("its yes spent");
+            assert!(at.stands(&ask).await.0, "{how}");
+
+            // Back on a newer connection, held as its catalog is read: what it
+            // can hold is said, and it hosts nothing yet.
+            let (line, mut back) = at.mail.outbox.line();
+            assert!(at.mail.outbox.put(&at.host, 2, line).installed());
+            let (read, queue) = at.mail.outbox.pause_at(CATALOGS_READ);
+            let linking = {
+                let (mail, host, features) = (at.mail.clone(), at.host.clone(), saying(&back_saying));
+                tokio::spawn(async move { mail.link_up(&host, 2, &features, false).await })
+            };
+            tokio::time::timeout(Duration::from_secs(10), read.notified()).await.expect("its catalog is read");
+            assert!(at.mail.hosts_on(&at.host).is_none(), "{how}: not ready");
+            let said = at.mail.said_now(&at.host).expect("said on the connection it has");
+            assert_eq!((said.conn, said.ready, at.mail.host_needs("microsoft-365").refused_by(said)), (2, false, refused), "{how}");
+            assert_eq!(at.mail.state().pending.len(), 1, "{how}: still under way");
+            send.notify_one();
+
+            let (code, why, settled) = match refused {
+                Some(why) => (MCP_ACCESS_DENIED, why, why),
+                None => (MCP_HOST_OFFLINE, HOST_AWAY, "its machine went away before it was sent"),
+            };
+            let told = reply_to(&mut at.at_caller, "c-1").await;
+            assert_eq!(told.error.as_deref(), Some(why), "{how}");
+            assert_eq!(told.message.unwrap()["error"]["code"], json!(code), "{how}");
+            let (used, status, summary) = at.settled(&ask).await;
+            assert!(used && status == "cancelled", "{how}: {status}");
+            assert_eq!(summary, format!("Not sent: {settled}"), "{how}");
+            assert!(!linking.is_finished() && at.mail.hosts_on(&at.host).is_none(), "{how}: not ready all along");
+            let early = frames(&mut back);
+            assert!(early.is_empty(), "{how}: nothing ahead of its catalog: {early:?}");
+
+            // Ready, it is sent its catalog, and never the call.
+            queue.notify_one();
+            tokio::time::timeout(Duration::from_secs(10), linking).await.expect("welcomed").unwrap();
+            assert_eq!(at.mail.hosts_on(&at.host).map(|on| on.conn), Some(2), "{how}");
+            let sent = frames(&mut back);
+            assert!(!sent.iter().any(|frame| matches!(frame, HubFrame::McpProxyReq(_))), "{how}: {sent:?}");
+            at.never_asked();
+            let state = at.mail.state();
+            assert_eq!((state.pending.len(), state.internal.len(), state.waiting_host.len()), (0, 0, 0), "{how}: nothing left behind");
+            // Opened before the call, never by it: its thread's still.
+            assert_eq!(state.sessions.keys().collect::<Vec<_>>(), [&at.key()], "{how}");
+        }
+    }
+
+    /// `itm_01MAZS5CNDZCB32TDZ774EAFKK`: a machine found gone as the yes was
+    /// spent, and back unable to hold the server while the approval is told
+    /// so, went away all the same: the caller is told what the approval is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_outward_call_whose_host_went_is_told_so_though_it_is_back_unable_to_hold_it() {
+        use pill_proto::integrations_exec::{INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_SANDBOX_FEATURE};
+        use serde_json::json;
+        let mut at = Outlook::new("m365-away-back").await;
+        let ask = at.approve(json!({})).await;
+        let (claimed, send) = at.mail.outbox.pause_at(OUTWARD_CLAIMED);
+        let (away, tell) = at.mail.outbox.pause_at(OUTWARD_AWAY);
+        at.send("c-1", &ask);
+        let ping = at.asked("ping").await;
+        at.answer(&ping, json!({}));
+        tokio::time::timeout(Duration::from_secs(10), claimed.notified()).await.expect("its yes spent");
+        at.mail.outbox.drop_node(&at.host, "gone");
+        send.notify_one();
+        tokio::time::timeout(Duration::from_secs(10), away.notified()).await.expect("found gone");
+
+        // Back, ready, and one that cannot hold it.
+        let (line, mut back) = at.mail.outbox.line();
+        assert!(at.mail.outbox.put(&at.host, 2, line).installed());
+        let saying = [HUB_MCP_PROXY_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE].map(str::to_owned);
+        at.mail.link_up(&at.host, 2, &saying, false).await;
+        assert_eq!(at.mail.hosts_on(&at.host).map(|on| on.conn), Some(2));
+        assert_eq!(at.mail.why_unsent(&at.host, Some("microsoft-365")), (MCP_ACCESS_DENIED, HOST_CANNOT_HOLD), "what it would be told by now");
+        tell.notify_one();
+
+        let told = reply_to(&mut at.at_caller, "c-1").await;
+        assert_eq!(told.error.as_deref(), Some(HOST_AWAY));
+        assert_eq!(told.message.unwrap()["error"]["code"], json!(MCP_HOST_OFFLINE));
+        let (used, status, summary) = at.settled(&ask).await;
+        assert!(used && status == "cancelled", "{status}");
+        assert_eq!(summary, "Not sent: its machine went away before it was sent");
+        let sent = frames(&mut back);
+        assert!(!sent.iter().any(|frame| matches!(frame, HubFrame::McpProxyReq(_))), "{sent:?}");
+        at.never_asked();
+        assert!(at.mail.state().pending.is_empty() && at.mail.state().waiting_host.is_empty(), "nothing left behind");
     }
 
     /// `itm_01MAWH7VD5X99X6KPTV7EAY7QA` 3: a call let go as it is held to an

@@ -66,6 +66,9 @@
       ],
       [
         "login"
+      ],
+      [
+        "unwrap"
       ]
     ],
     "blocked_flags": [
@@ -79,10 +82,10 @@
       { "flag": "--autocomplete-install" },
       { "flag": "-autocomplete-uninstall" },
       { "flag": "--autocomplete-uninstall" },
+      { "flag": "-header" },
+      { "flag": "--header" },
       { "flag": "-wrap-ttl", "tier": "read_only" },
-      { "flag": "--wrap-ttl", "tier": "read_only" },
-      { "flag": "-header", "tier": "read_only" },
-      { "flag": "--header", "tier": "read_only" }
+      { "flag": "--wrap-ttl", "tier": "read_only" }
     ],
     "os_support": [
       "macos",
@@ -233,7 +236,7 @@
       "Never print a secret's value into a chat: pass it straight to where it is needed.",
       "Read-only lists names and settings and never reads a secret or a token. `kv list` is refused there: use `list secret/metadata/` (KV v2) or `list secret/` (KV v1).",
       "Writing or deleting secrets, changing policies, `operator` commands and revoking leases change shared infrastructure: confirm first.",
-      "TLS verification always stays on. Blocked: `server`, `agent` and `proxy` (long-running listeners) and `login` (keeps a token on disk, past the one-secret approval)."
+      "TLS verification always stays on. Blocked: `server`, `agent`, `proxy` (long-running listeners), `login` (keeps a token on disk), `unwrap` (opens a wrapped secret with no approval), `-header` (sends a token with no approval)."
     ]
   },
   "subcategory": "vaults_network"

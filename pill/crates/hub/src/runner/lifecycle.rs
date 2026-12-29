@@ -1019,12 +1019,6 @@ impl Runner {
         // of another, sent again after a rollback, say, says nothing of it.
         let of = self.marked_turn(&thread, &mark);
         let stands = Box::pin(self.mark_stands(&thread, seq, &mark, of.as_ref())).await;
-        // Its node took the turn it was handed, whatever comes of its answer.
-        if matches!(stands, MarkStands::Running | MarkStands::Late) && matches!(mark, TurnMark::Started { .. }) {
-            if let Some(held) = self.inline_spent.get_mut(&thread) {
-                held.begun();
-            }
-        }
         // A mark held behind a probe, of a compaction turn of the hub's own
         // (one a restart or a lost connection forgot, held again first).
         if Box::pin(self.lost_compaction_mark(&thread, seq, &mark)).await {
@@ -1085,6 +1079,12 @@ impl Runner {
                 }
                 if over {
                     return;
+                }
+                // Its node took the turn it was handed, whatever comes of
+                // its answer: the files it brought are the session's. Never
+                // said by a compaction's start (above), which brought none.
+                if let Some(held) = self.inline_spent.get_mut(&thread) {
+                    held.begun(of.as_ref());
                 }
                 // Begun on a server as its thread left it: let go of there,
                 // so no machine runs it now.

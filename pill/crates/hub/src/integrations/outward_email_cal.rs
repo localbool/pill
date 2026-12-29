@@ -1419,7 +1419,7 @@ pub struct McpGated {
 /// are built from the draft and `schema`, the tool's own `inputSchema`
 /// ([`rewrite_args`]; Microsoft 365's, [`rewrite_m365_args`]). `token_key` tells the session's profile
 /// (`remote_mcp::token_key`). Refused: any outward send by a thread that
-/// only reads, approved or not ([`only_reads`]); one with no such draft, a server-side draft sent by id (its
+/// only reads, approved or not ([`writes_now`]); one with no such draft, a server-side draft sent by id (its
 /// text is the server's, never the approved one), and any change to an
 /// event already there that may tell its guests.
 pub async fn mcp_gate(way: Option<&WayIn>, thread: &ThreadId, integration: &str, token_key: &str, schema: &Value, message: &Value) -> Result<McpGate, String> {
@@ -1449,9 +1449,7 @@ pub async fn mcp_gate(way: Option<&WayIn>, thread: &ThreadId, integration: &str,
     let Some(way) = way else { return Err(mcp_refusal(integration, "the hub cannot check it against an approved draft yet: retry")) };
     // As `integration_outward_send` is held from it, and in the same words:
     // its role may have been made one that only reads since the yes.
-    if only_reads(way, thread).await {
-        return Err(crate::tools::OUTWARD_SEND_READS_ONLY_REFUSED.to_owned());
-    }
+    writes_now(&way.record, thread).await?;
     if kind == McpOutward::Email && words.iter().any(|w| w == "draft") && !words.iter().any(|w| w == "create" || w == "save") {
         return Err(mcp_refusal(integration, "a draft kept on the server is sent as the server holds it, never as approved: call the server's send tool itself"));
     }
@@ -1481,18 +1479,29 @@ pub async fn mcp_gate(way: Option<&WayIn>, thread: &ThreadId, integration: &str,
     Ok(McpGate::Outward(Box::new(McpGated { approved, message: rewritten })))
 }
 
-/// Whether a thread only reads, as the record has it now
-/// (`runner::reads_only_of`: its role does, or it helps a thread that does).
-/// Unread, or no longer there: it does.
-async fn only_reads(way: &WayIn, thread: &ThreadId) -> bool {
+/// Why a hosted send is refused when the record could not be read to tell
+/// whether its thread only reads. Never said as if it does
+/// (`tools::OUTWARD_SEND_READS_ONLY_REFUSED`): a thread that writes would
+/// give up a send the member approved.
+const SEND_UNCHECKED: &str = "the hub could not check whether this thread may send, so nothing was sent and no approval was used: retry this same call in a moment";
+
+/// Refuses a thread that only reads, as the record has it now
+/// (`runner::reads_only_of`: its role does, or it helps a thread that does),
+/// or one no longer there. A record that could not be read refuses too, to
+/// be tried again ([`SEND_UNCHECKED`]).
+async fn writes_now(record: &crate::record::Record, thread: &ThreadId) -> Result<(), String> {
     let id = thread.clone();
-    way.record
+    let only_reads = record
         .read(move |store| match store.find::<pill_proto::Thread>(id.as_str())? {
             Some(row) => crate::runner::reads_only_of(store, &row),
             None => Ok(true),
         })
-        .await
-        .unwrap_or(true)
+        .await;
+    match only_reads {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(crate::tools::OUTWARD_SEND_READS_ONLY_REFUSED.to_owned()),
+        Err(_) => Err(SEND_UNCHECKED.to_owned()),
+    }
 }
 
 fn mcp_refusal(integration: &str, why: &str) -> String {
@@ -3016,6 +3025,17 @@ mod tests {
             assert!(graph("create-calendar-event", json!({}), &shown(own), &[], OPS).is_ok(), "{own}");
         }
         assert!(graph("create-calendar-event", json!({}), &shown("Team"), &[], OPS).unwrap_err().contains("create-specific-calendar-event"));
+    }
+
+    /// A record that cannot be read refuses a hosted send, to be tried
+    /// again: never as a thread that only reads is refused.
+    #[tokio::test]
+    async fn a_send_the_record_could_not_check_is_refused_to_be_tried_again() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let refused = writes_now(&crate::record::Record::stopped(), &thread).await.unwrap_err();
+        assert_eq!(refused, SEND_UNCHECKED);
+        assert!(refused.contains("could not check") && refused.contains("retry"), "{refused}");
+        assert!(!refused.contains("only reads") && !refused.contains("read_only"), "{refused}");
     }
 
     /// No call waits on both a pre-flight yes and an approved draft.

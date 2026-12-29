@@ -34,10 +34,11 @@ pub const MEDIA_PREVIEW_MOST: u64 = 9 << 20;
 /// The bytes a copy is aimed at: below [`MEDIA_PREVIEW_MOST`] by what an
 /// encoder may overshoot its rate by.
 const AIM: u64 = MEDIA_PREVIEW_MOST * 85 / 100;
-/// How long making one may take, every probe and encoder (and the wait for
-/// a turn to run, [`AT_ONCE`]) together.
+/// How long making one may take from first to last: finding an FFmpeg that
+/// runs ([`answers`]), the wait for a turn to run ([`AT_ONCE`]), and every
+/// probe and encoder, together.
 pub const MEDIA_TOTAL: Duration = Duration::from_secs(60);
-/// How long one probe of a file may take.
+/// How long one probe of a file, or of FFmpeg itself, may take.
 const PROBE_FOR: Duration = Duration::from_secs(10);
 /// The CPU time an encoder may use, over all its threads ([`THREADS`]).
 const MEDIA_CPU_SECONDS: u64 = 150;
@@ -322,10 +323,11 @@ pub(super) fn progress_seconds(said: &str) -> Option<f64> {
 }
 
 /// Whether an FFmpeg or FFprobe that was found runs at all: it says its
-/// version. One whose libraries went in an upgrade is found and never
-/// starts, which is nothing about the file it would have read.
-pub(super) fn answers(program: &Path, cancel: &Cancel) -> bool {
-    said_by(Command::new(program).arg("-version"), PROBE_FOR, VERSION_SAID_MOST, cancel).is_some()
+/// version, by `by`. One whose libraries went in an upgrade is found and
+/// never starts, which is nothing about the file it would have read.
+pub(super) fn answers(program: &Path, by: Instant, cancel: &Cancel) -> bool {
+    let limit = by.saturating_duration_since(Instant::now()).min(PROBE_FOR);
+    !limit.is_zero() && said_by(Command::new(program).arg("-version"), limit, VERSION_SAID_MOST, cancel).is_some()
 }
 
 /// Whether this FFmpeg has encoder `name`: it says `Encoder <name>` of it
@@ -338,9 +340,13 @@ fn has_encoder(program: &Path, name: &str, limit: Duration, cancel: &Cancel) -> 
 
 /// Runs `cmd` (never through a shell) held as a probe is, reading what it
 /// writes as it goes (so it never stalls on a full pipe), and kills it
-/// past `limit` or once cancelled: what it wrote, when it finished well within `most` bytes.
-/// One that says more is not trusted.
+/// past `limit` or once cancelled (cancelled already, it is never started):
+/// what it wrote, when it finished well within `most` bytes. One that says
+/// more is not trusted.
 fn said_by(cmd: &mut Command, limit: Duration, most: u64, cancel: &Cancel) -> Option<String> {
+    if cancel.cancelled() {
+        return None;
+    }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     hold(cmd, PROBE_CPU_SECONDS);
     let mut child = cmd.spawn().ok()?;
@@ -380,13 +386,19 @@ impl Drop for Slot {
 /// How often a wait for a turn looks whether it was cancelled.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 
-/// A turn to convert, waiting for one until `by`; none once it is past, or
-/// cancelled.
+/// A turn to convert, waiting for one until `by`; none once it is past, nor
+/// once cancelled, though one is free.
 pub(super) fn slot(by: Instant, cancel: &Cancel) -> Option<Slot> {
     let mut running = RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    while *running >= AT_ONCE {
+    loop {
+        if cancel.cancelled() {
+            return None;
+        }
+        if *running < AT_ONCE {
+            break;
+        }
         let left = by.saturating_duration_since(Instant::now());
-        if left.is_zero() || cancel.cancelled() {
+        if left.is_zero() {
             return None;
         }
         running = FREED.wait_timeout(running, left.min(LOOK_EVERY)).unwrap_or_else(std::sync::PoisonError::into_inner).0;
@@ -396,9 +408,11 @@ pub(super) fn slot(by: Instant, cancel: &Cancel) -> Option<Slot> {
 }
 
 /// Converts `source` into its copy ([`recipe`]) in `work`, every wait,
-/// probe and encoder within `total` together, and none once cancelled: the copy of a clip with no
-/// picture is its soundtrack's. One is kept only when it is of its type,
-/// within [`MEDIA_PREVIEW_MOST`], and the whole recording
+/// probe and encoder within `total` together, and none once cancelled: the
+/// copy of a clip with no picture is its soundtrack's, and of a clip with
+/// one never is, whatever comes of it (a turn takes a clip's audio copy as
+/// the whole of it, [`pill_proto::route_attachment_within`]). One is kept
+/// only when it is of its type, within [`MEDIA_PREVIEW_MOST`], and the whole recording
 /// ([`whole_recording`]). Its path and type.
 pub(super) fn convert_within(source: &Path, mime: &str, kind: Kind, work: &Path, find: &dyn Fn(&str) -> Option<PathBuf>, total: Duration, cancel: &Cancel) -> Option<(PathBuf, &'static str)> {
     let format = demuxer(mime)?;
@@ -702,6 +716,8 @@ mod tests {
         assert!(slot(start + MEDIA_TOTAL, &cancel).is_none());
         assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
         held.pop();
+        // Nor is a free one taken.
+        assert!(slot(start + MEDIA_TOTAL, &cancel).is_none());
         // (Another may take it first: it is given back in its turn.)
         assert!(slot(Instant::now() + MEDIA_TOTAL, &Cancel::default()).is_some(), "one given back is taken");
     }
@@ -745,7 +761,7 @@ mod tests {
                 match n {
                     0 => assert_eq!(into(&voice, &into_dir, &find, MEDIA_TOTAL, &Cancel::default()), None),
                     1 => assert_eq!(make(&voice, &uploads, &find, MEDIA_TOTAL, &Cancel::default()), None),
-                    2 => assert_eq!(preview_into_with(&photo, &into_dir, &find), None),
+                    2 => assert_eq!(preview_into_with(&photo, &into_dir, &find, &Cancel::default()), None),
                     _ => assert_eq!(make_preview_with(&photo, &uploads, &find), None),
                 }
             };
@@ -884,6 +900,88 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Writes `body` as a program `name` in `dir`.
+    #[cfg(unix)]
+    fn program(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// An FFmpeg of this machine's that cannot start, or its FFprobe, gives
+    /// way to the pair the hub installed; one that starts is the one used,
+    /// the hub's never asked; and with neither running there is none.
+    #[cfg(unix)]
+    #[test]
+    fn a_broken_ffmpeg_on_path_gives_way_to_the_hubs_own() {
+        use super::super::{make_media_preview_of, MediaPreview};
+        let dir = scratch("second");
+        let uploads = dir.join("uploads");
+        std::fs::create_dir_all(&uploads).unwrap();
+        let voice = file(&dir, "voice.ogg", b"OggS", 64 << 10);
+        let att = meta(&voice, "audio/ogg", AttachmentClass::Audio, "voice.ogg");
+        let asked = dir.join("asked");
+        let broken = program(&dir, "broken", &format!("#!/bin/sh\necho asked >> '{}'\nexit 134\n", asked.display()));
+        let own = stand_ins(&dir.join("own"), "libmp3lame", ID3, 0, A_MINUTE_OF_SOUND, "60.0");
+        let hubs = stand_ins(&dir.join("hubs"), "libmp3lame", ID3, 0, A_MINUTE_OF_SOUND, "60.0");
+        for (n, gone) in ["ffmpeg", "ffprobe"].into_iter().enumerate() {
+            let half = |name: &str| if name == gone { Some(broken.clone()) } else { own(name) };
+            assert!(matches!(make_media_preview_of(&att, &uploads, &[&half, &hubs], MEDIA_TOTAL, &Cancel::default()), MediaPreview::Made(_)), "{gone}");
+            assert_eq!((runs(&dir.join("own")), runs(&dir.join("hubs"))), (0, n + 1), "{gone}: made by the hub's");
+        }
+        assert!(matches!(make_media_preview_of(&att, &uploads, &[&own, &hubs], MEDIA_TOTAL, &Cancel::default()), MediaPreview::Made(_)));
+        assert_eq!((runs(&dir.join("own")), runs(&dir.join("hubs"))), (1, 2), "one that runs is used");
+        // The same broken pair found by both is asked once.
+        std::fs::remove_file(&asked).unwrap();
+        let neither = |_: &str| Some(broken.clone());
+        assert_eq!(make_media_preview_of(&att, &uploads, &[&neither, &neither], MEDIA_TOTAL, &Cancel::default()), MediaPreview::NoConverter);
+        assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Finding an FFmpeg that runs is within the time a copy has: ones that
+    /// hang as they say their version take it all, and nothing is said of
+    /// the file.
+    #[cfg(unix)]
+    #[test]
+    fn asking_ffmpeg_its_version_is_within_the_time_a_copy_has() {
+        use super::super::{make_media_preview_of, MediaPreview};
+        let dir = scratch("hangs");
+        let uploads = dir.join("uploads");
+        std::fs::create_dir_all(&uploads).unwrap();
+        let voice = file(&dir, "voice.ogg", b"OggS", 64 << 10);
+        let att = meta(&voice, "audio/ogg", AttachmentClass::Audio, "voice.ogg");
+        let (one, two) = (program(&dir, "one", "#!/bin/sh\nexec sleep 30\n"), program(&dir, "two", "#!/bin/sh\nexec sleep 30\n"));
+        let start = Instant::now();
+        let (first, second) = (|_: &str| Some(one.clone()), |_: &str| Some(two.clone()));
+        assert_eq!(make_media_preview_of(&att, &uploads, &[&first, &second], Duration::from_secs(1), &Cancel::default()), MediaPreview::NoConverter);
+        assert!(start.elapsed() < Duration::from_secs(8), "{:?}", start.elapsed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A clip with a picture is never made its sound alone, though that
+    /// would fit where the clip does not: its audio copy would be given to a
+    /// model as the whole of it.
+    #[cfg(unix)]
+    #[test]
+    fn a_clip_with_a_picture_is_never_made_a_recording() {
+        let dir = scratch("picture");
+        let uploads = dir.join("uploads");
+        std::fs::create_dir_all(&uploads).unwrap();
+        let clip = file(&dir, "clip.webm", b"\x1a\x45\xdf\xa3", 40 << 10);
+        let att = meta(&clip, "video/webm", AttachmentClass::Video, "clip.webm");
+        // 40 minutes: an MP3 of it fits, a picture at the least rate does not.
+        assert!(recipe(Kind::Audio, 2400.0, true, true).is_some() && recipe(Kind::Video, 2400.0, true, true).is_none());
+        let source = "codec_type=video\\nDISPOSITION:attached_pic=0\\ncodec_type=audio\\nduration=2400.0\\n";
+        let tools = stand_ins(&dir.join("t"), "libmp3lame libx264", ID3, 0, source, "2400.0");
+        assert_eq!(make(&att, &uploads, &tools, MEDIA_TOTAL, &Cancel::default()), None);
+        assert_eq!(runs(&dir.join("t")), 0, "nothing encoded");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Cancelled as it encodes: killed at once, long before its time is up,
     /// nothing kept or left behind, and said apart from a copy that could
     /// not be made. Cancelled before it began, nothing runs.
@@ -915,6 +1013,12 @@ mod tests {
         assert_eq!(make_media_preview_with(&att, &uploads, &tools, &cancel), MediaPreview::Cancelled);
         assert_eq!(into(&att, &dir.join("staged"), &tools, MEDIA_TOTAL, &cancel), None);
         assert_eq!(runs(&slow), 1, "nothing more was run");
+        // Not even asked its version, nor a turn waited for.
+        let asked = dir.join("asked");
+        let marks = program(&dir, "marks", &format!("#!/bin/sh\ntouch '{}'\n", asked.display()));
+        assert_eq!(make_media_preview_with(&att, &uploads, &|_| Some(marks.clone()), &cancel), MediaPreview::Cancelled);
+        assert!(!answers(&marks, Instant::now() + PROBE_FOR, &cancel) && !asked.exists());
+        assert!(answers(&marks, Instant::now() + PROBE_FOR, &Cancel::default()) && asked.exists(), "the premise: it runs");
         let dropped = Cancel::default();
         drop(dropped.on_drop());
         assert!(dropped.cancelled());

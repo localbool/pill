@@ -237,15 +237,16 @@ async function seed(app) {
     item_name: "Cloudflare API token",
     item_ref: "Infra/Cloudflare/pill.dev DNS",
     target_host: "api.cloudflare.com",
-    // Named, a lease is that integration's alone: a job is never given it (`SPENT` leaves it out).
+    // Named, a lease is that integration's alone: a job is never given it (`SPENT` leaves it out), and it is never given
+    // as the variable that integration signs in with (the hub refuses the ask).
     target_integration: "cloudflare",
-    env: "CLOUDFLARE_API_TOKEN",
+    env: "LEASED_VALUE",
     ttl_secs: 900,
     why: "Rotate the pill.dev DNS records for the new release host",
     ...over,
   });
   /** Bitwarden's, for a lease a job spends: lent to a host, to no one integration. */
-  const SPENT = (over = {}) => BW({ target_integration: undefined, ...over });
+  const SPENT = (over = {}) => BW({ target_integration: undefined, env: "CLOUDFLARE_API_TOKEN", ...over });
   const OB = (over = {}) => ({
     id: "p1",
     kind: "secret_lease",

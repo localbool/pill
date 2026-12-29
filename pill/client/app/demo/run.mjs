@@ -628,9 +628,16 @@ if (arg("also-node", "")) {
   // Paused while it is here: the seed's first turns are being handed out as it dials in, and one given to it would go
   // away with it, running for ever with nothing told (its discussion never gets its reply). One a kept folder holds
   // paused or off already takes no turn: it is left as it is, neither paused nor resumed.
+  // This script's own pause is marked in the folder from before it until it is resumed: stopped in between (Ctrl-C takes
+  // the hub too, so nothing can be undone as it goes), the next start finds Home paused with the mark, and resumes it.
+  const pauseMark = join(DIR, "home-paused");
   const homeState = rows("node").find((r) => r.id === home.node)?.state ?? "running";
-  const pausedHere = homeState === "running";
-  if (pausedHere) cmd("node.pause", { node: home.node });
+  const pausedHere = homeState === "running" || (homeState === "paused" && existsSync(pauseMark));
+  if (!pausedHere) rmSync(pauseMark, { force: true });
+  if (homeState === "running") {
+    writeFileSync(pauseMark, "");
+    cmd("node.pause", { node: home.node });
+  }
   const away = spawn(NODE, ["--hub", addr("nodes.addr"), "--node", home.node, "--key", home.key, "--carries", JSON.stringify({ harnesses: [{ name: "claude-code", installed: true, version: "1" }] }), "--os", "Ubuntu 24.04", "--microvm", JSON.stringify(NO_KVM)], { stdio: ["ignore", "pipe", "ignore"] });
   process.on("exit", () => away.kill("SIGTERM"));
   await new Promise((res) => {
@@ -655,7 +662,7 @@ if (arg("also-node", "")) {
       gone = offline();
     }
     if (!gone) console.error("node: Home server still connected 5 s after it was stopped; resuming it anyway");
-    cmd("node.resume", { node: home.node });
+    if (cmd("node.resume", { node: home.node }).ok) rmSync(pauseMark, { force: true });
   }
   console.log("node: Home server came and went");
   // Remote commands (RC-2's screens), once both machines are paired: kept in seeded.json (`remote`), made once.

@@ -599,6 +599,16 @@ export function refusalWords(reason: string | null | undefined): string {
 
 // ---------------------------------------------------------------------------------------------------- Compare
 
+/** The reviews of `of` that `other` does not hold too, each its reviewer with their verdict: whoever moved between them. The order they came in and when they were left say nothing. */
+export function reviewsMoved(of: readonly PrReviewSnapshot[], other: readonly PrReviewSnapshot[]): PrReviewSnapshot[] {
+  const rest = [...other];
+  return of.filter((r) => {
+    const i = rest.findIndex((o) => o.author === r.author && o.verdict === r.verdict);
+    if (i >= 0) rest.splice(i, 1);
+    return i < 0;
+  });
+}
+
 /** One field of Compare: what a field was, what it is (each as tokens), and whether it moved. */
 export interface PrDelta {
   key: "state" | "head" | "diff" | "checks" | "reviews" | "mergeable";
@@ -629,5 +639,8 @@ export function prDeltas(before: PullRequestSnapshotV1, after: PullRequestSnapsh
     { key: "mergeable", label: tr("files.pr.merge"), before: merges(before), after: merges(after), changed: false },
   ];
   for (const r of rows) r.changed = r.key === "head" ? before.head_sha !== after.head_sha : r.before.join("\n") !== r.after.join("\n");
+  // Two reviewers who swap verdicts, or one in another's place, leave every count as it was.
+  const reviewed = rows.find((r) => r.key === "reviews")!;
+  reviewed.changed = before.reviews.length !== after.reviews.length || reviewsMoved(before.reviews, after.reviews).length > 0;
   return rows;
 }

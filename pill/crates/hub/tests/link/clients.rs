@@ -1072,7 +1072,7 @@ async fn a_threads_kept_files_are_read_by_the_app_from_the_hub_only_where_it_may
 
     // The node the thread runs on, asking for an owner's file no turn of
     // the thread named: refused, naming no path.
-    laptop.send(&NodeFrame::ReadAttachment(ReadAttachment { id: "r1".into(), thread: id.clone(), attachment: owners.id.clone(), variant: None, offset: 0, length: None })).await;
+    laptop.send(&NodeFrame::ReadAttachment(ReadAttachment { id: "r1".into(), thread: id.clone(), attachment: owners.id.clone(), variant: None, sha256: None, offset: 0, length: None })).await;
     let refused = laptop.until("the refusal", |frame| match frame {
         HubFrame::AttachmentPiece(piece) if piece.id == "r1" => Some(piece.clone()),
         _ => None,

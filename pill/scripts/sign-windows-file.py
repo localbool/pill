@@ -343,8 +343,11 @@ def esigner(file, url, folder):
     # A .bat's arguments are read again by cmd.exe, which would run part of one.
     if program.lower().endswith((".bat", ".cmd")) and any(re.search(r'[%"&|<>^!\r\n]', arg) for arg in argv[1:]):
         raise Refused('CodeSignTool.bat cannot be given a value with any of % " & | < > ^ ! in it: name its .exe or a wrapper in PILL_WIN_CODESIGNTOOL')
-    # CODE_SIGN_TOOL_PATH is where it looks for that configuration: the one read here.
-    code, said = run(argv, env={**without_secrets(), "CODE_SIGN_TOOL_PATH": home}, cwd=home, may_hold=held)
+    # Run in its own folder, it finds the configuration read here. Never by
+    # CODE_SIGN_TOOL_PATH: its launchers do not quote that, and a space would cut it.
+    env = without_secrets()
+    env.pop("CODE_SIGN_TOOL_PATH", None)
+    code, said = run(argv, env=env, cwd=home, may_hold=held)
     made = os.path.join(signed, os.path.basename(file))
     # It has said 0 of a file it did not sign: then there is none here.
     if code == 0 and os.path.isfile(made):
@@ -448,9 +451,10 @@ def done():
         return {line.strip() for line in f}
 
 
-def sign(file, backend, url):
+def sign(file, backend, url, was=None):
     """Signs `file` in place, whole or not at all: its signer's name, and the SHA-256
-    of the very bytes whose signature was checked."""
+    of the very bytes whose signature was checked. `was` is the SHA-256 it must have
+    until then, where one was written down."""
     file = os.path.abspath(file)
     name = os.path.basename(file)
     if os.path.islink(file) or not os.path.isfile(file):
@@ -465,6 +469,8 @@ def sign(file, backend, url):
             raise Refused(f"{name} is nothing that can be signed: it is no program, and not one of {' '.join(SIGNABLE)}")
         ending = ".exe"
     before = sha256(file)
+    if was is not None and before != was:
+        raise Refused(f"{name} has changed since its SHA-256 was taken")
     if before in done():
         signer = verify(file, backend)
         say(f"{NAME}: {name} is signed already, and left as it is")
@@ -479,9 +485,9 @@ def sign(file, backend, url):
             shutil.copyfile(file, copy)
             code, said = SIGN[backend](copy, url, folder)
             # Not taken from the tool: one that signed nothing may say 0, and
-            # what was signed by another before would then pass for ours.
-            after = sha256(copy)
-            if code == 0 and after != before:
+            # what was signed by another before would then pass for ours. One that
+            # failed may have left no copy to read.
+            if code == 0 and (after := sha256(copy)) != before:
                 signer = verify(copy, backend)
                 if sha256(copy) != after or sha256(file) != before:
                     raise Refused(f"{name} was changed while it was signed")

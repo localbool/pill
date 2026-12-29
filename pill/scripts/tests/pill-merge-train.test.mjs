@@ -35,6 +35,8 @@ import {
   PDF_WASM_SOURCES,
   PDF_WASM_SOURCES_TEST,
   touchesPdfWasm,
+  WINDOWS_DESKTOP_SURFACE,
+  WINDOWS_DESKTOP_TEST,
   CLIENT_LICENSES,
   PDF_FONT_PINS,
   touchesClientLicenses,
@@ -589,6 +591,31 @@ test("planVerification: a change to what the prebuilt Office WASM is built from 
   // A tree without the script (an older main) plans nothing for it.
   const bare = fakeFs({ "pill/Cargo.toml": "[workspace]\n", "pill/crates/office/Cargo.toml": '[package]\nname = "pill-office"\n' });
   assert.ok(!planVerification(["pill/crates/office/src/patch.rs"], bare).some((s) => s.name === want.name));
+});
+
+test("planVerification: what the Windows installer is made of runs its test, with no script touched", () => {
+  const fs = fakeFs({ [WINDOWS_DESKTOP_TEST]: "" });
+  const want = { name: "pill/scripts: build-windows-desktop.sh", cwd: ".", cmd: `bash ${WINDOWS_DESKTOP_TEST}`, keys: ["scripts:build-windows-desktop"] };
+  const planned = (files, tree = fs) => planVerification(files, tree).filter((s) => s.name === want.name);
+  for (const file of [
+    "pill/desktop/windows/installer-hooks.nsh",
+    "pill/desktop/windows/SimpChinese.nsh",
+    "pill/desktop/tauri.windows.conf.json",
+    "pill/desktop/chinese/tauri.windows.json",
+    "pill/packaging/WRITTEN_OFFER.txt",
+    "pill/scripts/check-windows-crt.py",
+    "pill/scripts/windows-files-list.py",
+    "pill/scripts/tests/fake-pe.py",
+    "pill/scripts/build-windows-desktop.sh",
+    WINDOWS_DESKTOP_TEST,
+  ]) {
+    assert.deepEqual(planned([file]), [want], file);
+  }
+  // Each is there: a file moved away would plan nothing, and say nothing.
+  for (const path of WINDOWS_DESKTOP_SURFACE) assert.ok(existsSync(new URL(`../../../${path}`, import.meta.url)), path);
+  assert.deepEqual(planned(["pill/desktop/windows/installer-hooks.nsh", "pill/scripts/build-windows-desktop.sh"]), [want], "once");
+  for (const file of ["pill/desktop/tauri.conf.json", "pill/desktop/tauri.windows.conf.json.md", "pill/desktop/windowsill.nsh", "pill/desktop/src/main.rs"]) assert.deepEqual(planned([file]), [], file);
+  assert.deepEqual(planned(["pill/desktop/windows/installer-hooks.nsh"], fakeFs({})), [], "a tree without the test");
 });
 
 test("planVerification: a change to pill-pdf-wasm, its prebuilt files or the toolchain pin runs its client-wasm-sources.sh --check (no build)", () => {

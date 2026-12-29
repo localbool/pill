@@ -93,3 +93,8 @@ tar = "0.4"
 flate2 = "1"
 # In-process registry server for the two-engine workspace integration tests.
 zeron-sync = { workspace = true, features = ["mock-server"] }
+
+# The Recycle Bin tests (fs_watch::recycle_bin): a folder sent there through
+# the shell, and the user's own part of the bin.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_Shell"] }

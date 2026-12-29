@@ -1618,6 +1618,15 @@ impl WayIn {
                 _ => return Err(Rejected::MembersOnly { command: envelope.command.name().to_owned() }),
             }
         }
+        // A provider's or a plugin's key is kept, and its program run, before
+        // the record is told, and an MCP server's secrets kept: a member who is
+        // no owner is refused first, in the record's own words
+        // (`reduce::places`, `reduce::skills_mcp`).
+        if let Some(does) = runs_for_the_owner(&envelope.command) {
+            if built_on_heap(|| crate::registry::is_other_member(&self.record, &envelope.actor)).await.map_err(|error| Rejected::Failed { error })? {
+                return Err(Rejected::not_allowed(format!("only the workspace's owner {does}")));
+            }
+        }
         // The name a secret is kept under is the hub's to fill in an answer,
         // never a caller's; a secret pasted (or a saved one named) for a
         // `secret` part goes to the key store first, a member's alone, and
@@ -1645,7 +1654,7 @@ impl WayIn {
         // A profile's way in and values, checked against its integration's
         // manifest before they are kept (A3b-2 Review 2).
         if matches!(envelope.command, Command::IntegrationProfileAdd(_) | Command::IntegrationProfileUpdate(_)) {
-            built_on_heap(|| self.check_profile_values(&envelope.command)).await?;
+            built_on_heap(|| self.check_profile_values(&envelope.actor, &envelope.command)).await?;
         }
         // A new profile whose way in signs in to anything starts unchecked,
         // whoever sent it: never said to be signed in (or used) until a check
@@ -1653,7 +1662,12 @@ impl WayIn {
         if let Command::IntegrationProfileAdd(add) = &mut envelope.command {
             let integration = add.integration_id.trim().to_lowercase();
             let provider = add.provider.as_deref().map(str::trim).filter(|p| !p.is_empty());
-            add.start_unchecked |= crate::integrations::starts_unchecked(&self.custom_plugins.for_owner(), &integration, provider);
+            // By what a thread sees of the owner's plugins, for its own: the
+            // ask it raises keeps this and it may read that, so one in test
+            // is as an id nothing has. No such one takes a profile (it has no
+            // connection), and the member's yes works it out again as him.
+            let known = crate::remote_mcp_oauth::known_to(self, envelope.actor.thread());
+            add.start_unchecked |= crate::integrations::starts_unchecked(&known, &integration, provider);
         }
         // Who says how an approved email or invite went: the thread that sent
         // it, where this hub sends none itself, or not through the draft's
@@ -1675,17 +1689,24 @@ impl WayIn {
         }
         // A profile given another slug: what it leaves on its machines under
         // the old one is noted, and wiped once it is renamed, as a removed
-        // one's is.
+        // one's is. Refused where that does not read, as is the move below.
         let renaming = match &envelope.command {
-            Command::IntegrationProfileUpdate(update) if update.slug.is_some() => built_on_heap(|| crate::integrations::renaming(self, &envelope.command)).await,
+            Command::IntegrationProfileUpdate(update) if update.slug.is_some() => built_on_heap(|| crate::integrations::renaming(self, &envelope.command)).await?,
             _ => crate::integrations::Renaming::default(),
         };
         // A profile whose sign-in the hub hands its machine, moved to
         // another one, renamed or given another way in: where it is signed
         // in is noted before it moves.
         let moving = match crate::integrations::oauth_pkce::moving(&envelope.command) {
-            Some(moving) => built_on_heap(|| crate::integrations::oauth_pkce::may_move(self, moving)).await,
+            Some(moving) => built_on_heap(|| crate::integrations::oauth_pkce::may_move(self, moving)).await?,
             None => Vec::new(),
+        };
+        // A profile's values changed: where they name another hosted server
+        // than the one it is signed in at, it is said to be signed out as
+        // soon as they are kept, whatever else the same update changes.
+        let fields_moved = match &envelope.command {
+            Command::IntegrationProfileUpdate(update) if update.fields.is_some() || update.clear.contains(&pill_proto::IntegrationProfileField::Fields) => Some(update.profile.clone()),
+            _ => None,
         };
         // The level of a profile the hub signs in changed, one at a time and
         // never as a sign-in of it is being kept. Lowered to a narrower one,
@@ -1702,96 +1723,19 @@ impl WayIn {
             if update.capability_tier.is_some() {
                 let narrowed = built_on_heap(|| crate::remote_mcp_oauth::narrowing(self, update.profile.clone())).await?;
                 if let Some((profile, key)) = narrowed {
-                    return built_on_heap(|| crate::remote_mcp_oauth::narrow(self, envelope, profile, key, moving, renaming)).await.map(|done| Applying::Answered(Box::new(done)));
+                    return built_on_heap(|| crate::remote_mcp_oauth::narrow(self, envelope, profile, key, fields_moved, moving, renaming)).await.map(|done| Applying::Answered(Box::new(done)));
                 }
             }
         }
         // Moved, its sign-in is let go and taken back from the machine it
         // left, never copied to the next; renamed, it is taken back from
         // under its old name.
-        if !moving.is_empty() {
-            return built_on_heap(|| crate::integrations::oauth_pkce::apply_move(self, envelope, moving, renaming)).await.map(|done| Applying::Answered(Box::new(done)));
+        if !moving.is_empty() || fields_moved.is_some() || !renaming.is_empty() {
+            return built_on_heap(|| crate::integrations::oauth_pkce::apply_move(self, envelope, fields_moved, moving, renaming)).await.map(|done| Applying::Answered(Box::new(done)));
         }
-        // A profile's values changed: where they name another hosted server
-        // than the one it is signed in at, it is said to be signed out as
-        // soon as they are kept.
-        if let Command::IntegrationProfileUpdate(update) = &envelope.command {
-            if update.fields.is_some() || update.clear.contains(&pill_proto::IntegrationProfileField::Fields) {
-                let profile = update.profile.clone();
-                let applied = self.apply_now(envelope).await?;
-                if matches!(applied.output, pill_proto::Output::Done) {
-                    built_on_heap(|| crate::remote_mcp_oauth::signed_out_by_move(self, profile)).await;
-                }
-                built_on_heap(|| crate::integrations::oauth_pkce::settle_changed(self, &applied, Vec::new(), renaming)).await;
-                return Ok(Applying::Answered(Box::new(applied)));
-            }
-        }
-        if !renaming.is_empty() {
-            return built_on_heap(|| crate::integrations::oauth_pkce::apply_move(self, envelope, Vec::new(), renaming)).await.map(|done| Applying::Answered(Box::new(done)));
-        }
-        // A profile removed, or a connection with its profiles: once kept,
-        // each profile's secrets and folder are wiped off its machine (best
-        // effort), so a profile of the same slug added later starts clean.
+        // A profile removed, or a connection with its profiles.
         if matches!(envelope.command, Command::IntegrationProfileRemove(_) | Command::IntegrationDisconnect(_)) {
-            let command = envelope.command.clone();
-            let used = self.files().map(|files| files.used_places()).unwrap_or_default();
-            // On the heap: the read was `apply`'s largest await (`future_sizes`).
-            // Read both wipe targets and hosted MCP sign-ins (Bridge 2) in one
-            // snapshot so `apply` never holds a second `Command` across an await.
-            let (targets, sign_ins, scope) = built_on_heap(|| {
-                self.record.read(move |store| {
-                    Ok((
-                        crate::integrations::wipe_targets(store, &command, &used).unwrap_or_default(),
-                        crate::remote_mcp_oauth::sign_in_keys(store, &command).unwrap_or_default(),
-                        crate::retention::scope_of(store, &command).map(Box::new),
-                    ))
-                })
-            })
-            .await
-            .unwrap_or_default();
-            // Each wipe's turn taken before the record says it is gone: a
-            // profile added since under its slug waits for it on its machine.
-            // Let go of with nothing changed where the removal is not made.
-            let reserved = if targets.is_empty() { Vec::new() } else { built_on_heap(|| crate::integrations::reserve_wipes(self, targets)).await };
-            let applied = self.apply_now(envelope).await?;
-            if matches!(applied.output, pill_proto::Output::Done) && !sign_ins.is_empty() {
-                // Exactly what was let go here is revoked at its vendor: one a
-                // refused lowering keeps again meanwhile is let go by this, or
-                // by that lowering after it.
-                crate::remote_mcp_oauth::let_go_removed(self, &sign_ins);
-            }
-            // What Pill keeps of a retention-bound integration's data goes
-            // with it (its own task, including synced cloud document copies);
-            // a cloud provider integration not bound by retention still lets
-            // go of its synced copies once disconnected.
-            if !applied.replayed && matches!(applied.output, pill_proto::Output::Done) {
-                if let Some(scope) = scope {
-                    let retention_entry = crate::retention::bound_entry(self, &scope.integration_id).filter(|e| e.manifest.retention.as_ref().is_some_and(|p| p.purge_on_disconnect));
-                    if let Some(entry) = retention_entry {
-                        crate::retention::on_disconnect(self, *scope, entry);
-                    } else if crate::deliverable_providers::provider_of_integration(&scope.integration_id).is_some() {
-                        if let Some(way) = self.me.get().and_then(std::sync::Weak::upgrade) {
-                            let integration = scope.integration_id;
-                            let include_bare = scope.profile.is_none() || scope.include_bare;
-                            let profile = scope.profile.map(|p| p.id.to_string());
-                            tokio::spawn(async move {
-                                match way.deliverable_providers().purge_for_integration(&way, &integration, profile.as_deref(), include_bare).await {
-                                    Ok(report) if report.deliverables > 0 => eprintln!("pill-hub: let go of {} cloud document copies ({} kept files) synced with {integration}", report.deliverables, report.snapshots),
-                                    Ok(_) => {}
-                                    Err(err) => eprintln!("pill-hub: the copies synced with {integration} could not be let go: {err}"),
-                                }
-                            });
-                        }
-                    }
-                }
-            }
-            // Only what this command removed now (not a replay, nor one
-            // skipped as nothing to do), in a task of its own: a machine
-            // slow or away never holds up the device's ordered lane.
-            if !applied.replayed && matches!(applied.output, pill_proto::Output::Done) {
-                crate::integrations::spawn_reserved_wipes(self, reserved);
-            }
-            return Ok(Applying::Answered(Box::new(applied)));
+            return built_on_heap(|| self.remove_profiles(envelope)).await.map(|done| Applying::Answered(Box::new(done)));
         }
         // The skills the hub keeps: a thread's change is asked of the
         // member (a setting), but never from a thread held back from them,
@@ -1880,15 +1824,110 @@ impl WayIn {
         Ok(Applying::Onward(Box::new(envelope)))
     }
 
+    /// A profile removed, or a connection with its profiles: once kept, each
+    /// one's sign-in is let go and revoked, and its secrets and folder wiped
+    /// off its machine (best effort), so a profile of the same slug added
+    /// later starts clean. Refused, with nothing changed, where the sign-ins
+    /// it would leave do not read: they would be left in the key store with
+    /// nobody told of them.
+    ///
+    /// Made in a task of its own ([`WayIn::removed`]): it runs to its end
+    /// though its caller goes meanwhile (its line closed), so nothing a
+    /// removal leaves is forgotten. A caller gone before that has changed
+    /// nothing.
+    async fn remove_profiles(&self, envelope: Envelope) -> Result<Applied, Rejected> {
+        let Some(way) = self.me.get().and_then(std::sync::Weak::upgrade) else { return Err(Rejected::Failed { error: "the hub is starting or stopping: try again in a moment".into() }) };
+        let command = envelope.command.clone();
+        let used = self.files().map(|files| files.used_places()).unwrap_or_default();
+        #[cfg(test)]
+        crate::remote_mcp_oauth::tests::at_once(self, crate::remote_mcp_oauth::tests::Seam::Removing);
+        // All of it in one snapshot.
+        let read = self.record.read(move |store| {
+            let sign_ins = crate::remote_mcp_oauth::sign_in_keys(store, &command)?;
+            // Not read (another machine's row, say), each place is found to
+            // be wiped as it is next used: no reason to keep the profile.
+            let targets = crate::integrations::wipe_targets(store, &command, &used).unwrap_or_else(|err| {
+                eprintln!("pill-hub: what a removed profile leaves on machines could not be read: {err}");
+                Vec::new()
+            });
+            Ok((targets, sign_ins, crate::retention::scope_of(store, &command).map(Box::new)))
+        });
+        let read = read.await;
+        #[cfg(test)]
+        crate::remote_mcp_oauth::tests::at_once(self, crate::remote_mcp_oauth::tests::Seam::Removing);
+        let (targets, sign_ins, scope) = read.map_err(|err| Rejected::Failed { error: err.to_string() })?;
+        // Each wipe's turn taken before the record says it is gone: a
+        // profile added since under its slug waits for it on its machine.
+        // Let go of with nothing changed where the removal is not made.
+        let reserved = if targets.is_empty() { Vec::new() } else { crate::integrations::reserve_wipes(self, targets).await };
+        let removed = tokio::spawn(built_on_heap(|| way.removed(envelope, sign_ins, scope, reserved)));
+        removed.await.unwrap_or_else(|err| Err(Rejected::Failed { error: format!("the removal was cut short: {err}") }))
+    }
+
+    /// What [`WayIn::remove_profiles`] does once it read what the removal
+    /// leaves: the removal made, then `sign_ins` let go, what is kept of
+    /// `scope`'s data purged and `reserved` wiped. Run to its end, never
+    /// dropped on the way.
+    async fn removed(self: Arc<Self>, envelope: Envelope, sign_ins: Vec<String>, scope: Option<Box<crate::retention::Scope>>, reserved: Vec<crate::integrations::ReservedWipe>) -> Result<Applied, Rejected> {
+        let applied = self.apply_now(envelope).await?;
+        #[cfg(test)]
+        crate::remote_mcp_oauth::tests::made(&self).await;
+        if !matches!(applied.output, pill_proto::Output::Done) {
+            return Ok(applied);
+        }
+        if !sign_ins.is_empty() {
+            // Exactly what was let go here is revoked at its vendor: one a
+            // refused lowering keeps again meanwhile is let go by this, or
+            // by that lowering after it.
+            crate::remote_mcp_oauth::let_go_removed(&self, &sign_ins);
+        }
+        // Only what this command removed now (not a replay, nor one skipped
+        // as nothing to do) from here on.
+        if applied.replayed {
+            return Ok(applied);
+        }
+        // What Pill keeps of a retention-bound integration's data goes
+        // with it (its own task, including synced cloud document copies);
+        // a cloud provider integration not bound by retention still lets
+        // go of its synced copies once disconnected.
+        if let Some(scope) = scope {
+            let retention_entry = crate::retention::bound_entry(&self, &scope.integration_id).filter(|e| e.manifest.retention.as_ref().is_some_and(|p| p.purge_on_disconnect));
+            if let Some(entry) = retention_entry {
+                crate::retention::on_disconnect(&self, *scope, entry);
+            } else if crate::deliverable_providers::provider_of_integration(&scope.integration_id).is_some() {
+                let way = self.clone();
+                let integration = scope.integration_id;
+                let include_bare = scope.profile.is_none() || scope.include_bare;
+                let profile = scope.profile.map(|p| p.id.to_string());
+                tokio::spawn(async move {
+                    match way.deliverable_providers().purge_for_integration(&way, &integration, profile.as_deref(), include_bare).await {
+                        Ok(report) if report.deliverables > 0 => eprintln!("pill-hub: let go of {} cloud document copies ({} kept files) synced with {integration}", report.deliverables, report.snapshots),
+                        Ok(_) => {}
+                        Err(err) => eprintln!("pill-hub: the copies synced with {integration} could not be let go: {err}"),
+                    }
+                });
+            }
+        }
+        // In a task of its own: a machine slow or away never holds up the
+        // device's ordered lane.
+        crate::integrations::spawn_reserved_wipes(&self, reserved);
+        Ok(applied)
+    }
+
     /// The provider and values an `integration.profile_add` or
     /// `integration.profile_update` would keep, checked against the
     /// profile's manifest ([`crate::integrations::check_profile_values`]):
     /// an update's as they would be once applied, what it clears cleared
     /// and what it leaves kept, and never another account's over what a
     /// profile's folder holds ([`crate::integrations::seeded_profile_update_ok`]).
-    /// An update that touches neither is left to the record.
-    async fn check_profile_values(&self, command: &Command) -> Result<(), Rejected> {
+    /// An update that touches neither is left to the record. A thread's new
+    /// profile of a plugin still in test is left to it too, as one of an
+    /// integration that is not there is.
+    async fn check_profile_values(&self, actor: &Actor, command: &Command) -> Result<(), Rejected> {
         use pill_proto::IntegrationProfileField;
+        // The owner's own setup: the built-ins and every plugin of the
+        // owner's, in test or approved; for a thread, those approved alone.
+        let known = crate::remote_mcp_oauth::known_to(self, actor.thread());
         // The way in this command moves the profile to, where it names one.
         let (integration, provider, fields, chosen) = match command {
             Command::IntegrationProfileAdd(add) => (add.integration_id.trim().to_lowercase(), add.provider.clone(), add.fields.clone(), add.provider.is_some()),
@@ -1905,7 +1944,7 @@ impl WayIn {
                 let chosen = update.provider.is_some() && update.provider != row.provider;
                 let provider = if clears(IntegrationProfileField::Provider) { None } else { update.provider.clone().or_else(|| row.provider.clone()) };
                 let fields = if clears(IntegrationProfileField::Fields) { std::collections::BTreeMap::new() } else { update.fields.clone().unwrap_or_else(|| row.fields.clone()) };
-                if let Some(entry) = self.custom_plugins.for_owner().get(&row.integration_id) {
+                if let Some(entry) = known.get(&row.integration_id) {
                     crate::integrations::seeded_profile_update_ok(entry, &row, provider.as_deref(), &fields).map_err(Rejected::invalid)?;
                 }
                 (row.integration_id, provider, fields, chosen)
@@ -1913,9 +1952,6 @@ impl WayIn {
             _ => return Ok(()),
         };
         let provider = provider.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
-        // The owner's own setup: the built-ins and every plugin of the
-        // owner's, in test or approved.
-        let known = self.custom_plugins.for_owner();
         if let Some(entry) = known.get(&integration).filter(|_| chosen) {
             crate::integrations::way_offered(self.offers_feature(crate::integrations::IN_APP_LOGIN), entry, provider.as_deref()).map_err(Rejected::invalid)?;
         }
@@ -3455,7 +3491,7 @@ impl WayIn {
         // the owner's own assistant thread, the record's to refuse from any
         // other, with nothing of the catalog said.
         if matches!(envelope.actor, Actor::Member { .. }) || self.thread_checks_integration(&envelope).await {
-            built_on_heap(|| crate::integrations::check_member_command(self, &mut envelope.command)).await?;
+            built_on_heap(|| crate::integrations::check_member_command(self, &envelope.actor, &mut envelope.command)).await?;
         }
         // A routine's integration trigger or gate call is held to the
         // catalog's manifest, whoever sends it: a trigger of its own, a
@@ -10560,6 +10596,20 @@ fn event_may_drop_secrets(event: &pill_proto::Event) -> bool {
         EventKind::McpServerUpdated => changed("secrets"),
         EventKind::SandboxProviderUpdated => changed("credential"),
         _ => false,
+    }
+}
+
+/// The commands whose doing starts on the hub before the record is told (a
+/// pasted key kept, a program run), and are the owner's alone there: what a
+/// member who is no owner is told only the owner does.
+fn runs_for_the_owner(command: &Command) -> Option<&'static str> {
+    match command {
+        Command::SandboxProviderAdd(_) => Some("adds a sandbox provider"),
+        Command::SandboxProviderUpdate(_) => Some("changes a sandbox provider"),
+        Command::PluginAttach(_) => Some("attaches a plugin"),
+        Command::McpServerAdd(_) => Some("adds an MCP server"),
+        Command::McpServerUpdate(_) => Some("changes an MCP server"),
+        _ => None,
     }
 }
 

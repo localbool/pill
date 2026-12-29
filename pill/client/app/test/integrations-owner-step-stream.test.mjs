@@ -669,6 +669,12 @@ test("a first check that never reached its server says so, never that the key wa
     '{"code": 401, "detail": "x"}',
     "status_code=403 failed to connect",
     "401 Client Error for url: https://dojo.example.com: could not connect",
+    "failed to connect: 401 error",
+    "failed to connect: (401) error",
+    "failed to connect: 401: error",
+    "failed to connect: 401-error",
+    'failed to connect: "401" error',
+    "batch: 401 error: connection reset",
     "Unauthorized: could not reach the API",
     "invalid_grant",
     "Invalid API key",
@@ -690,6 +696,13 @@ test("a first check that never reached its server says so, never that the key wa
   // Docker Hub is a service, never Pill's hub; 401 as a duration is no refusal.
   assert.notEqual(said("could not reach Docker Hub"), "");
   assert.notEqual(said("Failed to connect to dojo.example.com port 443 after 401 ms"), "");
+  // Nor is a port, a line or a count beside "error", as the hub reads them.
+  for (const r of ["dial dojo.example.com:401 error connecting", "batch 401 error: connection reset by peer", "line 401: error: connection reset", "row #401 error: connection reset", "could not connect (401: http://dojo.example.com)"]) assert.match(said(r), /^Could not reach DefectDojo\./, r);
+  // Advice on a certificate it may have is no certificate that failed; one that failed is said beside the same advice.
+  const advice = "If it uses a self-signed certificate, set DEFECTDOJO_VERIFY=false.";
+  assert.equal(said(`Could not reach DefectDojo at https://dojo.example.com (connection refused). ${advice}`), "Could not reach DefectDojo. Check the address, network, and TLS certificate.");
+  assert.equal(said(`Connection refused. Set DEFECTDOJO_VERIFY=false if it uses a self-signed certificate.`), "Could not reach DefectDojo. Check the address, network, and TLS certificate.");
+  for (const r of [`Could not reach DefectDojo: certificate verify failed. ${advice}`, `${advice} The TLS handshake failed.`, "Could not check if it is up: certificate has expired"]) assert.equal(said(r), "Could not verify DefectDojo's TLS certificate.", r);
 });
 
 test("a way in asks for its server where a field is an address, typed as one or shown one (Review 1 P2-2)", async () => {

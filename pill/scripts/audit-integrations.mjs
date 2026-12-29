@@ -41,7 +41,12 @@
 // carry fixes OSV does not always map onto a package (OpenBao's /v2 module,
 // for one). A lookup that fails is never read as "no advisory": the
 // integration shows "unknown", the tracking issue stays open, and the run
-// exits 4. It reports; it never changes a manifest. A new upstream version
+// exits 4. The one exception is a repository PRIVATE_UPSTREAMS names, which
+// its AUDIT.md says is not public: its 404 is reported as such, and OSV
+// answers alone. An organization's IP allow list may refuse the workflow's
+// token on a public repository, which GitHub still answers without one: that
+// read is asked again anonymously (retryAnonymously).
+// It reports; it never changes a manifest. A new upstream version
 // is a reviewed pull request that re-pins the version and every SHA-256 by
 // hand.
 //
@@ -908,6 +913,12 @@ const POLICIES = {
     // sign-in, with no approval asked.
     if (m.profiles?.isolate_home !== true) err("OpenBao falls back to the person's own ~/.vault-token: profiles.isolate_home true, so no run finds it on macOS either");
     if (!has(m.runtime?.blocked_subcommands, ['login'])) err('OpenBao must block ["login"] (it keeps a token in ~/.vault-token, which every later run would use)');
+    // A response-wrapping token is its own sign-in: `bao unwrap <token>`
+    // reads the secret it holds with no `BAO_TOKEN` lent.
+    if (!has(m.runtime?.blocked_subcommands, ['unwrap'])) err('OpenBao must block ["unwrap"] (a wrapping token reads its secret past the one-secret approval)');
+    // `-header=x-vault-token=...` and `-header=Authorization=Bearer ...`
+    // sign a call in with a token no approval lent.
+    for (const flag of ['-header', '--header']) if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === flag && !(f.subcommand ?? []).length && !f.tier)) err(`OpenBao must block ${flag} on every call, at every level: it sends a token past the one-secret approval`);
   },
   // Heroku, Netlify and Railway keep a browser sign-in in a file under HOME
   // (`~/.netrc`, macOS's `~/Library/Preferences/netlify`, `~/.railway`), and
@@ -2788,6 +2799,7 @@ function checkPackage(dir, folder, manifest, schema, requireIcons) {
   checkAdapters(manifest, err);
   POLICIES[manifest.id]?.(manifest, err);
   for (const why of notAffectedProblems(manifest, audit)) err(why);
+  for (const why of privateUpstreamProblems(manifest, audit)) err(why);
   return { errors, warnings };
 }
 
@@ -3103,7 +3115,7 @@ if (process.env.GITHUB_TOKEN) GH_HEADERS.authorization = `Bearer ${process.env.G
 // an HTTP status, only when every attempt failed to connect or the body is
 // not JSON. With `most`, an ok answer has its bytes in `body` instead, or
 // null there when it is longer than that. `signal` ends it, retries and all.
-async function request(url, { most = 0, signal, ...init } = {}) {
+async function send(url, { most = 0, signal, ...init } = {}) {
   let last;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
@@ -3136,6 +3148,43 @@ async function request(url, { most = 0, signal, ...init } = {}) {
   throw new Error(`${url}: ${last?.message ?? last}`);
 }
 
+// GitHub applies an organization's IP allow list to any request that carries
+// a workflow's GITHUB_TOKEN, public repository or not, and exempts anonymous
+// ones: from a hosted runner heroku, hostinger, marimo-team, Shopify and
+// aquasecurity answer 403 with the token and 200 without. So a GET refused
+// in those words, and in no others, is asked again without the token, and so
+// is every later GET of that owner. Anonymous requests have a small limit of
+// their own (60 an hour for an address): they are never the first choice,
+// and what they have left (`remaining`) says nothing about the token's.
+// Whatever the anonymous answer is, an error included, is the answer.
+function retryAnonymously(ask) {
+  const refused = new Set();
+  const anonymously = async (url, init) => {
+    const { authorization, ...headers } = init.headers;
+    return { ...(await ask(url, { ...init, headers })), remaining: null, anonymous: true };
+  };
+  return async (url, init = {}) => {
+    if (!url.startsWith('https://api.github.com/') || !init.headers?.authorization || (init.method ?? 'GET') !== 'GET') return ask(url, init);
+    // A next page is addressed by the repository's number, not its owner.
+    const owner = /^https:\/\/api\.github\.com\/(repos\/[^/]+|repositories\/\d+)\//.exec(url)?.[1].toLowerCase();
+    if (refused.has(owner)) return anonymously(url, init);
+    const res = await ask(url, init);
+    if (res.status !== 403 || !/\bIP allow list\b/i.test(res.json?.message ?? '')) return res;
+    if (owner) refused.add(owner);
+    return anonymously(url, init);
+  };
+}
+
+const request = retryAnonymously(send);
+
+// Why an HTTP answer is an error, with what the server said: a 403 alone
+// does not tell a rate limit from a refusal. The reports are public, so
+// nothing in it is markup, a mention or the runner's address.
+function httpProblem(res) {
+  const said = String(res.json?.message ?? '').replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, 'this address').replace(/[`|\\<>@[\]\s]+/g, ' ').trim().slice(0, 200);
+  return `HTTP ${res.status}${res.anonymous ? " without the token, which the owner's IP allow list refuses" : ''}${said ? ` (${said})` : ''}`;
+}
+
 // An answer's bytes, or null past `most`: the rest is never downloaded.
 async function bytesOf(res, most) {
   const parts = [];
@@ -3151,7 +3200,7 @@ async function bytesOf(res, most) {
 async function getJson(url, init = {}, http = request) {
   const res = await http(url, init);
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`${url}: ${httpProblem(res)}`);
   return res.json;
 }
 
@@ -3465,9 +3514,33 @@ function packageMatches(e, pkg) {
   return names.has(name) || (goPrefix && (name === goPrefix || name.startsWith(`${goPrefix}/`)));
 }
 
+// Upstream repositories that are not public, by integration id: the package
+// names one as its source, and GitHub answers 404 to everyone outside. That
+// 404 is then no failed lookup, as long as OSV tracks the package; it is
+// still reported, as not read. The repository is asked every time all the
+// same, so its advisories count from the day it opens, and any other error
+// still fails. Only for one its AUDIT.md says is not public, never for one
+// that moved (fix `upstream_repo`).
+const PRIVATE_UPSTREAMS = {
+  // npm's `appdrop` names expo/appdrop, which is not public.
+  'dev.pill.appdrop': 'expo/appdrop',
+};
+
+// A PRIVATE_UPSTREAMS rule that no longer matches its package, checked
+// offline too.
+function privateUpstreamProblems(manifest, audit, table = PRIVATE_UPSTREAMS) {
+  const repo = table[manifest.id];
+  if (!repo) return [];
+  const out = [];
+  if (repoOf(manifest.upstream_repo) !== repo) out.push(`PRIVATE_UPSTREAMS names ${repo}, not the upstream repository ${manifest.upstream_repo ?? '(none)'}: drop the rule`);
+  if (!osvQuery({ manifest })) out.push(`PRIVATE_UPSTREAMS names ${repo}, but OSV does not track this install: nothing would answer for its advisories`);
+  if (!audit?.includes('repository is not public')) out.push(`PRIVATE_UPSTREAMS names ${repo}, and AUDIT.md does not say its "repository is not public"`);
+  return out;
+}
+
 // Every published, unwithdrawn advisory in the upstream repository that
 // affects the audited version. Follows pagination; any error fails closed.
-async function repoAdvisories(entries, http = request) {
+async function repoAdvisories(entries, http = request, table = PRIVATE_UPSTREAMS) {
   for (const e of entries) {
     const repo = repoOf(e.manifest.upstream_repo);
     const version = auditedVersion(e);
@@ -3479,7 +3552,12 @@ async function repoAdvisories(entries, http = request) {
       for (let page = 0; url; page++) {
         if (page >= 20) throw new Error('more than 20 pages');
         const res = await http(url, { headers: GH_HEADERS });
-        if (!res.ok || !Array.isArray(res.json)) throw new Error(res.ok ? 'the answer is not a list' : `HTTP ${res.status}`);
+        if (res.status === 404 && page === 0 && table[e.manifest.id] === repo && adv.sources.includes('OSV')) {
+          adv.sources = adv.sources.filter((x) => x !== 'GitHub');
+          adv.notRead = `${repo} is not public`;
+          break;
+        }
+        if (!res.ok || !Array.isArray(res.json)) throw new Error(res.ok ? 'the answer is not a list' : httpProblem(res));
         for (const a of res.json) {
           if (a.state && a.state !== 'published') continue;
           if (a.withdrawn_at) continue;
@@ -3539,9 +3617,9 @@ function applyNotAffected(e, table = NOT_AFFECTED) {
   a.hits = a.hits.filter((h) => !cleared(h));
 }
 
-async function advisories(entries, http = request, table = NOT_AFFECTED) {
+async function advisories(entries, http = request, table = NOT_AFFECTED, privateUpstreams = PRIVATE_UPSTREAMS) {
   await osvAdvisories(entries, http);
-  await repoAdvisories(entries, http);
+  await repoAdvisories(entries, http, privateUpstreams);
   for (const e of entries) {
     if (!e.advisory) continue;
     // One advisory listed by OSV and by the repository is one finding.
@@ -3635,13 +3713,14 @@ function unsnappy(b) {
 }
 
 // GitHub, stopping at the rate limit: every later lookup is then unknown
-// without being asked.
+// without being asked. The limit on anonymous requests is another one, and
+// stops only the lookup that met it.
 async function githubGet(ctx, url) {
   if (ctx.limited) throw new Error(ctx.limited);
   const res = await ctx.http(url, { headers: GH_HEADERS });
-  if (res.status === 429 || (!res.ok && /rate limit/i.test(res.json?.message ?? ''))) ctx.limited = 'GitHub rate limit reached';
+  if (!res.anonymous && (res.status === 429 || (!res.ok && /rate limit/i.test(res.json?.message ?? '')))) ctx.limited = 'GitHub rate limit reached';
   else if (typeof res.remaining === 'number' && res.remaining <= GH_RESERVE) ctx.limited = 'GitHub rate limit nearly reached';
-  if (!res.ok && res.status !== 404) throw new Error(`${url}: HTTP ${res.status}`);
+  if (!res.ok && res.status !== 404) throw new Error(`${url}: ${httpProblem(res)}`);
   return res;
 }
 
@@ -3987,9 +4066,9 @@ function codeCell(text) {
 }
 
 // A failed lookup in a few words: an address says nothing the row does not,
-// and is in the JSON report and the log.
+// and is in the JSON report and the log, as is what came with an HTTP status.
 function shortReason(text) {
-  return (/https?:\/\/\S+\s+(.+)$/s.exec(text)?.[1] ?? text).slice(0, 80);
+  return (/https?:\/\/\S+\s+(.+)$/s.exec(text)?.[1] ?? text).replace(/^(HTTP \d{3})\b.*$/s, '$1').slice(0, 80);
 }
 
 function provenanceCell(e, offline) {
@@ -4045,7 +4124,8 @@ function advisoryCell(e, offline) {
   const hits = a.hits.map((h) => `[${h.id}](${h.url})${h.cves.length ? ` (${h.cves.join(', ')})` : ''}${h.note ? ` (${h.note})` : ''}`);
   const cleared = (a.notAffected ?? []).map((h) => `not affected: [${h.id}](${h.url}) (${h.note})`);
   if (a.errors.length) return `**unknown**: ${a.errors.join('; ')}${hits.length ? `<br>${hits.join('<br>')}` : ''}`;
-  return [...(hits.length ? hits : [`none (${a.sources.join(' + ')})`]), ...cleared].join('<br>');
+  const notRead = a.notRead ? [`GitHub's not read: ${a.notRead}`] : [];
+  return [...(hits.length ? hits : [`none (${a.sources.join(' + ')})`]), ...cleared, ...notRead].join('<br>');
 }
 
 function markdown(entries, offline, { provenanceColumn = true } = {}) {
@@ -5062,6 +5142,85 @@ async function selfTest() {
   es = [entry('c')];
   await advisories(es, ghError);
   ok(es[0].advisory.errors.some((x) => x.includes('HTTP 403')), 'GitHub HTTP error fails closed');
+  ok(es[0].advisory.errors.some((x) => x.includes('(rate limited)')), 'a GitHub error says what GitHub said');
+  ok(httpProblem({ status: 403, json: { message: 'API rate limit exceeded for 192.0.2.7. | <b>@o `x`' } }) === 'HTTP 403 (API rate limit exceeded for this address. b o x)', 'an error carries no markup, mention or address into the public issue');
+  ok(httpProblem({ status: 500, json: null }) === 'HTTP 500', 'an error with no message is its status');
+  // An IP allow list refuses the token, not the request: only that refusal
+  // is asked again without it, and then so is the rest of that owner.
+  {
+    const refusal = { ok: false, status: 403, remaining: 4000, json: { message: 'Although you appear to have the correct authorization credentials, the `Listed` organization has an IP allow list enabled, and your IP address is not permitted to access this resource.' } };
+    const fine = (json, over = {}) => ({ ok: true, status: 200, json, next: null, remaining: 5, ...over });
+    const headers = { accept: 'x', authorization: 'Bearer t' };
+    const gh = 'https://api.github.com/repos';
+    const github = (asked, answer) => retryAnonymously(async (url, init = {}) => {
+      const token = Boolean(init.headers?.authorization);
+      asked.push(`${token ? 'token' : 'anonymous'} ${url.replace('https://api.github.com/', '')}`);
+      if (init.headers && init.headers.accept !== 'x') throw new Error('the other headers are kept');
+      return answer(url, token);
+    });
+    const listed = (url, token) => (token && /\/(Listed|repositories)\//i.test(url) ? refusal : fine([]));
+    let asked = [];
+    let ask = github(asked, listed);
+    let res = await ask(`${gh}/Listed/a/releases`, { headers });
+    ok(res.ok && res.anonymous && res.remaining === null, 'a read the IP allow list refuses is answered without the token, and leaves the token\'s limit alone');
+    await ask(`${gh}/listed/b/releases`, { headers });
+    res = await ask(`${gh}/open/c/releases`, { headers });
+    ok(asked.join() === 'token repos/Listed/a/releases,anonymous repos/Listed/a/releases,anonymous repos/listed/b/releases,token repos/open/c/releases' && !res.anonymous && res.remaining === 5, `only that owner is read without the token (${asked.join()})`);
+    asked = [];
+    ask = github(asked, listed);
+    res = await ask('https://api.github.com/repositories/7/releases?page=2', { headers });
+    ok(res.ok && asked.length === 2, 'a next page, addressed by number, is asked again too');
+    for (const [what, answer] of [['rate limit', { ...refusal, json: { message: 'API rate limit exceeded' } }], ['secondary rate limit', { ...refusal, json: { message: 'You have exceeded a secondary rate limit' } }], ['permission', { ...refusal, json: { message: 'Resource not accessible by integration' } }], ['bare 403', { ...refusal, json: null }], ['404', { ...refusal, status: 404 }]]) {
+      asked = [];
+      res = await github(asked, () => answer)(`${gh}/Listed/a/releases`, { headers });
+      ok(res === answer && asked.length === 1, `${what}: never asked again without the token`);
+    }
+    asked = [];
+    ask = github(asked, listed);
+    await ask(`${gh}/Listed/a/issues`, { method: 'POST', headers });
+    await ask(`${gh}/Listed/a/issues`, { headers: { accept: 'x' } });
+    await ask('https://example.com/repos/Listed/a', { headers });
+    ok(asked.length === 3, 'a write, a request without a token and another host are asked once');
+    // Refused both ways is unknown, and says why.
+    const osv = (http) => async (url, init) => (url.includes('osv.dev') ? { ok: true, status: 200, json: { results: [{}] } } : http(url, { ...init, headers }));
+    const spent = { ok: false, status: 403, remaining: 0, json: { message: 'API rate limit exceeded for 192.0.2.7.' } };
+    const locked = entry('a', { upstream_repo: 'https://github.com/Listed/a' });
+    await advisories([locked], osv(github([], (url, token) => (token ? refusal : spent))));
+    ok(exitCode(summarize([locked]), { offline: false, failOnAdvisory: true }) === 4 && /HTTP 403 without the token.*rate limit exceeded/.test(locked.advisory.errors.join()), `refused with and without the token fails closed (${locked.advisory.errors.join()})`);
+    // An advisory only the anonymous answer holds still counts.
+    const found = entry('a', { upstream_repo: 'https://github.com/Listed/a' });
+    await advisories([found], osv(github([], (url, token) => (token ? refusal : fine([{ ghsa_id: 'GHSA-1', state: 'published', vulnerabilities: [{ package: { name: 'a' }, vulnerable_version_range: '< 2.0.0' }] }])))));
+    ok(!found.advisory.errors.length && found.advisory.hits.map((h) => h.id).join() === 'GHSA-1', 'an advisory read without the token counts');
+    // The anonymous limit never stops the token's other lookups.
+    const ctx = { limited: null, http: async () => ({ ...spent, remaining: null, anonymous: true }) };
+    const why = await githubGet(ctx, `${gh}/Listed/a/releases`).then(() => '', (e) => e.message);
+    ok(why.includes('rate limit exceeded') && ctx.limited === null, 'the anonymous rate limit stops only its own lookup');
+  }
+  // A repository known not to be public: its 404 is said, and OSV answers.
+  {
+    const rule = { 'dev.pill.a': 'o/a' };
+    const answers = (status, { json = { message: 'Not Found' }, vulns } = {}) => async (url) => (url.includes('querybatch') ? { ok: true, status: 200, json: { results: [vulns ? { vulns } : {}] } } : url.includes('osv.dev') ? { ok: true, status: 200, json: { aliases: [] } } : { ok: status === 200, status, json, next: null });
+    const look = async (http, e = entry('a'), table = rule) => {
+      await advisories([e], http, {}, table);
+      return { a: e.advisory, code: exitCode(summarize([e]), { offline: false, failOnAdvisory: true }), cell: advisoryCell(e, false) };
+    };
+    let r = await look(answers(404));
+    ok(r.code === 0 && r.a.sources.join() === 'OSV' && r.cell === "none (OSV)<br>GitHub's not read: o/a is not public", `a private upstream is answered by OSV alone, and says so (${r.cell})`);
+    r = await look(answers(404, { vulns: [{ id: 'OSV-1' }] }));
+    ok(r.code === 2 && r.cell.includes('OSV-1') && r.cell.includes('not public'), 'an OSV advisory on a private upstream still counts');
+    ok((await look(answers(404), entry('a'), {})).code === 4 && (await look(answers(404), entry('b'))).code === 4, 'any other 404 is a failed lookup');
+    ok((await look(answers(404), entry('a', { upstream_repo: 'https://github.com/o/moved' }))).code === 4, 'a 404 from another repository than the rule names is a failed lookup');
+    ok((await look(answers(403))).code === 4 && (await look(answers(500))).code === 4 && (await look(down)).code === 4, 'another error on a private upstream is a failed lookup');
+    ok((await look(answers(404), entry('a', { install: { strategy: 'github_release', version: '1.0.0' } }))).code === 4, 'a private upstream OSV does not track is a failed lookup');
+    r = await look(answers(200, { json: [{ ghsa_id: 'GHSA-1', state: 'published', vulnerabilities: [{ package: { name: 'a' }, vulnerable_version_range: '< 2.0.0' }] }] }));
+    ok(r.code === 2 && !r.a.notRead && r.a.sources.includes('GitHub'), 'once public, its advisories count');
+    const says = 'The repository is not public.';
+    const m = entry('a').manifest;
+    ok(!privateUpstreamProblems(m, says, rule).length && !privateUpstreamProblems(entry('b').manifest, null, rule).length, 'a rule that matches its package and AUDIT.md passes');
+    ok(privateUpstreamProblems({ ...m, upstream_repo: 'https://github.com/o/moved' }, says, rule).some((x) => x.includes('drop the rule')), 'a rule left behind by a move fails');
+    ok(privateUpstreamProblems(m, 'nothing here', rule).some((x) => x.includes('AUDIT.md does not say')), 'a rule AUDIT.md does not explain fails');
+    ok(privateUpstreamProblems({ ...m, install: { strategy: 'github_release', version: '1.0.0' } }, says, rule).some((x) => x.includes('OSV does not track')), 'a rule OSV cannot answer for fails');
+  }
   // Paging: OSV next_page_token and GitHub Link rel="next" are followed.
   let osvCalls = 0;
   const paged = async (url, init) => {
@@ -5161,6 +5320,14 @@ async function selfTest() {
     ok(says(() => {}).length === 0, 'the shipped openbao manifest passes its policy');
     ok(says((m) => { delete m.profiles.isolate_home; }).some((x) => x.includes('profiles.isolate_home')), "openbao: a run in the person's own HOME is caught");
     ok(says((m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((w) => !deepEqual(w, ['login'])); }).some((x) => x.includes('["login"]')), 'openbao: an agent signing in is caught');
+    ok(says((m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((w) => !deepEqual(w, ['unwrap'])); }).some((x) => x.includes('must block ["unwrap"]')), 'openbao: an agent opening a wrapped secret is caught');
+    ok(says((m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.map((w) => (deepEqual(w, ['unwrap']) ? ['kv', 'unwrap'] : w)); }).some((x) => x.includes('must block ["unwrap"]')), 'openbao: unwrap blocked under another command alone is caught');
+    for (const flag of ['-header', '--header']) {
+      const caught = (change) => says((m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.flatMap((f) => (f.flag === flag ? change(f) : [f])); }).some((x) => x.includes(`must block ${flag} on every call`));
+      ok(caught(() => []), `openbao: ${flag} left open is caught`);
+      for (const tier of ['read_only', 'standard']) ok(caught((f) => [{ ...f, tier }]), `openbao: ${flag} blocked at ${tier} alone is caught`);
+      ok(caught((f) => [{ ...f, subcommand: ['kv', 'get'] }]), `openbao: ${flag} blocked under one command alone is caught`);
+    }
   }
   // The five hosting CLIs that sign in through the browser: each shipped
   // manifest passes its policy, and losing what keeps a profile's sign-in its
@@ -6845,6 +7012,7 @@ for (const e of entries) {
   for (const x of e.errors) console.log(`        - ${x}`);
   for (const x of e.warnings) console.log(`        ~ warning: ${x}`);
   for (const x of a?.errors ?? []) console.log(`        ! advisory lookup failed: ${x}`);
+  if (a?.notRead) console.log(`        ~ GitHub advisories not read: ${a.notRead}`);
   for (const x of e.provenance?.errors ?? []) console.log(`        ~ provenance not read: ${x}`);
 }
 if (!opts.offline) console.log(`\n${provenanceLine(entries)}`);

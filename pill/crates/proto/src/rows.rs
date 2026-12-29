@@ -6624,9 +6624,10 @@ pub struct Thread {
     /// none (fail closed). Cleared with the answers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub helper_answers_pending_directed: Vec<HelperDirected>,
-    /// Woken at once when a thread it waits on is blocked: raises an ask,
-    /// says its item is stuck, or fails (`thread.wait_helpers`
-    /// `wake_on_blocked`), even when it waits for all.
+    /// Woken at once when a thread it waits on is blocked: held up by an ask
+    /// (a blocking one, or its harness's own), says its item is stuck, or
+    /// fails (`thread.wait_helpers` `wake_on_blocked`), even when it waits
+    /// for all.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub helper_wake_on_blocked: bool,
     /// When its wait on threads times out (`thread.wait_helpers`

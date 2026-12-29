@@ -1,6 +1,7 @@
-// Capsules where the hub offers them (`feat:capsules`), in a real Chrome on a real hub, drawn in software: whatever
-// becomes of a capsule on its way, what it was on its way to is on screen. Each of these once left something hidden
-// until a reload (Review 1 and the audit, waves/active #55637).
+// Capsules where the hub offers them (`feat:capsules`), in a real Chrome on a real hub: whatever becomes of
+// a capsule on its way, what it was on its way to is on screen. Each of these once left something hidden until a reload
+// (Review 1 and the audit, waves/active #55637). This Chrome draws in software, at up to seconds a frame, which the app
+// takes for a device too slow for capsules: only what is about that has them drawn (`drawn`).
 //
 //   1. A yes to a proposed project: its place on the rail and the head of its Project setup discussion are both shown
 //      in the end; so too with less motion, and with the drawing taken away on the way.
@@ -11,6 +12,11 @@
 //      under its words, which stand at the top there.
 //   5. What drawing takes is measured once the page is idle: one busy moment meanwhile turns no capsule off, and a
 //      device as slow every time is shown pictures.
+//   6. Where every frame takes most of a second, the ring on screen is soon still, and clean; whatever the hub says next,
+//      it stays where it is, and all under it, until the sheet is shut. The next sheet has its icon alone. So too a proposal
+//      card's as its name is typed, and a setup discussion's head as its project is given another; neither is drawn
+//      again for anything else written there. And as this Chrome itself draws them, however long that takes it, the ring
+//      is soon still.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -32,6 +38,8 @@ const DRAWS = `(() => {
   globalThis.requestIdleCallback = () => 0;
   globalThis.__takeGl = () => { globalThis.__noGl = true; for (const gl of globalThis.__gls ?? []) gl.getExtension("WEBGL_lose_context")?.loseContext(); return (globalThis.__gls ?? []).length; };
 })()`;
+// Nothing is drawn, so each frame is in time whatever the machine.
+const UNDRAWN = `WebGL2RenderingContext.prototype.drawArrays = function () {}`;
 const NO_LINEAR = `(() => {
   const says = CSS.supports;
   CSS.supports = (...a) => (a.join(" ").includes("linear(") ? false : says.apply(CSS, a));
@@ -42,15 +50,15 @@ const NO_LINEAR = `(() => {
   };
 })()`;
 
-/** The app on a hub that offers capsules. */
-async function opened(t, { less = false, also = "", width = 1440, height = 900 } = {}) {
+/** The app on a hub that offers capsules. `drawn`: they are drawn, for as long as this Chrome takes over it. */
+async function opened(t, { less = false, drawn = false, also = "", width = 1440, height = 900 } = {}) {
   const had = process.env.PILL_DEMO_HUB_ENV;
   process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "none,capsules" });
   const app = await openApp({ width, height, webgl: true, signal: t.signal }).finally(() => {
     if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
     else process.env.PILL_DEMO_HUB_ENV = had;
   });
-  await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `${DRAWS};${also}` });
+  await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `${DRAWS};${drawn ? "" : UNDRAWN};${also}` });
   if (less) await app.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   await app.send("Page.reload");
   await sleep(500);
@@ -237,4 +245,200 @@ test("one busy moment turns no capsule off; a device slow every time is shown pi
       await app.close();
     }
   });
+});
+
+// Each drawing holds the page up as a software renderer does, by how much of it there is: `__heavy` ms for a million
+// looks, its pixels (a band's alone) times the looks at each. At its lightest New project's ring takes about 450 ms so.
+// How many whole pictures there were (one drawn in bands is one, as its last row is), and when anything was last drawn.
+const MS_A_MILLION = 2_000;
+const HEAVY = `(() => {
+  globalThis.__heavy = ${MS_A_MILLION};
+  globalThis.__draws = 0;
+  globalThis.__drew = 0;
+  const P = WebGL2RenderingContext.prototype;
+  const { drawArrays, scissor, getUniformLocation, uniform1i } = P;
+  const spps = new WeakSet();
+  let band = [0, 0, 0, 0];
+  let spp = 0;
+  P.getUniformLocation = function (program, name) {
+    const at = getUniformLocation.call(this, program, name);
+    if (at && name === "uSpp") spps.add(at);
+    return at;
+  };
+  P.uniform1i = function (at, v) {
+    if (at && spps.has(at)) spp = v;
+    return uniform1i.call(this, at, v);
+  };
+  P.scissor = function (...a) {
+    band = a;
+    return scissor.apply(this, a);
+  };
+  P.drawArrays = function (...a) {
+    const end = performance.now() + (globalThis.__heavy * band[2] * band[3] * spp) / 1e6;
+    drawArrays.apply(this, a);
+    while (performance.now() < end);
+    if (band[1] === 0) globalThis.__draws++;
+    globalThis.__drew = performance.now();
+  };
+})()`;
+const STILL = `globalThis.__draws > 0 && performance.now() - globalThis.__drew > 3_000`;
+const RING = `!!document.querySelector(".np-sh .cft-ring")`;
+/** Where each of these is on the page, to the pixel; null for one that is not there. */
+const boxesOf = (app, all) => app.run(`${J(all)}.map((s) => { const r = document.querySelector(s)?.getBoundingClientRect(); return r ? [r.left, r.top, r.width, r.height].map(Math.round) : null; })`);
+const typed = (app, field, words) => app.run(`(() => { const i = document.querySelector(${J(field)}); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(i), "value").set.call(i, ${J(words)}); i.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`);
+/** At rest it is drawn clean, at two pixels a point: as it moves on a device too slow for it, 1.2. */
+const isClean = async (app, canvas) => assert.deepEqual(await app.run(`(() => { const c = document.querySelector(${J(canvas)}); return [c.width, c.height]; })()`), await app.run(`(() => { const c = document.querySelector(${J(canvas)}); return [c.clientWidth * 2, c.clientHeight * 2]; })()`), "drawn clean");
+/** New project is opened, and its ring left to come to rest. How many pictures that took. */
+async function rested(app) {
+  // Whatever the page drew as it came up is over, and not counted.
+  await app.run(`(globalThis.__draws = 0, __pillNewProject.open(), true)`);
+  await app.until(RING, 20_000);
+  await app.until(STILL, 60_000);
+  return app.run(`globalThis.__draws`);
+}
+async function shut(app) {
+  await app.run(`document.querySelector(".np-sh .u-sheet-x").click()`);
+  await app.until(`!document.querySelector(".np-sh")`, 10_000);
+}
+/** The device has been found too slow: a sheet opened now has its icon alone. */
+async function foundSlow(app) {
+  await app.run(`__pillNewProject.open()`);
+  await app.until(`!!document.querySelector(".np-tile .pic.cap")`, 20_000);
+  assert.equal(await app.run(RING), false, "its icon alone");
+}
+
+test("where each frame takes most of a second, the open sheet's ring comes to rest and stays; the next has none", { timeout: 240_000 }, async (t) => {
+  const app = await opened(t, { also: HEAVY });
+  try {
+    const all = [".np-sh .cft-ring", ".np-name", ".np-team", ".np-create"];
+    // Left alone it goes round for 14 s of its own time: 280 frames, minutes of these.
+    const draws = await rested(app);
+    assert.ok(draws < 40, `still after ${draws} pictures`);
+    await isClean(app, ".np-sh .cft-ring");
+    const before = await boxesOf(app, all);
+    assert.ok(before[0]?.[3] > 0, J(before));
+    // The hub's next word, as the engine tells the page of it: what the sheet shows is worked out again.
+    assert.ok(await app.run(`(() => { const p = __pill.the(); for (const f of p.statusListeners) f({ ...p.status }); return p.statusListeners.size; })()`), "the page hears it");
+    await sleep(1_000);
+    assert.deepEqual(await boxesOf(app, all), before, "nothing moves");
+    // Named, the capsule lies in front with the name on, in a picture or two and a clean one.
+    await typed(app, ".np-name", "Harbour");
+    await app.until(`globalThis.__draws > ${draws}`, 10_000);
+    await app.until(STILL, 20_000);
+    assert.ok((await app.run(`globalThis.__draws`)) <= draws + 3, "it is not played");
+    await isClean(app, ".np-sh .cft-ring");
+    assert.deepEqual(await boxesOf(app, all), before, "nor does anything move as it is named");
+    await shut(app);
+    await foundSlow(app);
+  } finally {
+    await app.close();
+  }
+});
+
+test("as this Chrome itself draws it, the ring is soon still, and stays", { timeout: 240_000 }, async (t) => {
+  const app = await opened(t, { drawn: true, also: `${HEAVY};globalThis.__heavy = 0` });
+  try {
+    // At 0.2 to 3 s a frame it went on for more than five minutes. On a machine that keeps up it stops by itself, after 14 s.
+    await rested(app);
+    assert.equal(await app.run(RING), true);
+  } finally {
+    await app.close();
+  }
+});
+
+test("nor does a proposal card's ring go as its name is typed, once the device is found too slow", { timeout: 240_000 }, async (t) => {
+  const app = await opened(t, { also: HEAVY });
+  try {
+    const thread = madeId(cmd(app.hub, "thread.create", { title: "A home for the launch" }));
+    const ask = askOf(cmd(app.hub, "project.propose", { name: "Harbour", context: "Three threads on it and nowhere they meet." }, thread));
+    await app.run(`(globalThis.__draws = 0, __pill.go({ project: null, screen: { kind: "needs", ask: ${J(ask.id)} } }), true)`);
+    const card = `.main.akv[data-ask="${ask.id}"]`;
+    const name = `${card} .aki-ps-h input`;
+    const all = [`${card} .aki-ps .cft-ring`, name, `${card} .aki-roles`];
+    await app.until(`!!document.querySelector(${J(all[0])})`, 30_000);
+    await app.until(STILL, 60_000);
+    const before = await boxesOf(app, all);
+    assert.ok(before.every((b) => b?.[3] > 0), J(before));
+    for (const words of ["Harbour w", "Harbour wa", "Harbour wal", "Harbour wall"]) {
+      await typed(app, name, words);
+      await sleep(700);
+      assert.deepEqual(await boxesOf(app, all), before, words);
+    }
+    assert.equal(await app.run(`document.querySelector(${J(name)}).value`), "Harbour wall");
+    await app.until(STILL, 30_000);
+    await isClean(app, all[0]);
+    await foundSlow(app);
+  } finally {
+    await app.close();
+  }
+});
+
+test("nor is a proposal card's capsule, at rest, drawn again as a comment is typed on the card", { timeout: 240_000 }, async (t) => {
+  const app = await opened(t, { also: HEAVY });
+  try {
+    const thread = madeId(cmd(app.hub, "thread.create", { title: "A home for the launch" }));
+    const ask = askOf(cmd(app.hub, "project.propose", { name: "Harbour", context: "Three threads on it and nowhere they meet." }, thread));
+    await app.run(`(globalThis.__draws = 0, __pill.go({ project: null, screen: { kind: "needs", ask: ${J(ask.id)} } }), true)`);
+    const card = `.main.akv[data-ask="${ask.id}"]`;
+    const ring = `${card} .aki-ps .cft-ring`;
+    const note = `${card} .akb .akb-f textarea`;
+    await app.until(`!!document.querySelector(${J(ring)}) && !!document.querySelector(${J(note)})`, 30_000);
+    await app.until(STILL, 60_000);
+    await isClean(app, ring);
+    const draws = await app.run(`globalThis.__draws`);
+    const words = "Call it Harbour.";
+    for (let n = 1; n <= words.length; n++) {
+      await typed(app, note, words.slice(0, n));
+      await sleep(100);
+    }
+    await sleep(1_000);
+    assert.equal(await app.run(`document.querySelector(${J(note)}).value`), words);
+    assert.equal(await app.run(`globalThis.__draws`), draws, "not drawn for a comment");
+    await isClean(app, ring);
+    // Its name is what it is drawn for.
+    await typed(app, `${card} .aki-ps-h input`, "Harbour w");
+    await app.until(`globalThis.__draws > ${draws}`, 10_000);
+    await foundSlow(app);
+  } finally {
+    await app.close();
+  }
+});
+
+test("nor a setup discussion's capsule as its project is given another name", { timeout: 300_000 }, async (t) => {
+  // As fast as it draws until the discussion is open, its capsule at its head.
+  const app = await opened(t, { also: `${HEAVY};globalThis.__heavy = 0` });
+  try {
+    const thread = madeId(cmd(app.hub, "thread.create", { title: "A home for the launch" }));
+    const ask = askOf(cmd(app.hub, "project.propose", { name: "Harbour", context: "Three threads on it and nowhere they meet." }, thread));
+    await app.run(`__pill.go({ project: null, screen: { kind: "needs", ask: ${J(ask.id)} } })`);
+    await app.until(`!!${page(ask.id)}?.querySelector(".aki-ps .cft-ring")`, 30_000);
+    await app.run(`${page(ask.id)}.querySelector(".akb .btn.pri").click()`);
+    const made = await waitFor("Harbour made", () => rows(app.hub, "project").find((p) => p.name === "Harbour"));
+    await app.run(`__pill.go({ project: ${J(made.id)}, screen: { kind: "thread", id: ${J(made.setup_thread)} } })`);
+    const head = `.cft-setup[data-project="${made.id}"] > canvas`;
+    await app.until(`!!document.querySelector(${J(head)}) && ${AT_REST}`, 30_000);
+    // Over it, New project's ring is where the device is found too slow.
+    await app.run(`(globalThis.__heavy = ${MS_A_MILLION}, true)`);
+    await rested(app);
+    await shut(app);
+    const before = await boxesOf(app, [head]);
+    assert.ok(before[0]?.[3] > 0, J(before));
+    await app.run(`(globalThis.__draws = 0, true)`);
+    cmd(app.hub, "project.rename", { project: made.id, name: "Harbour wall" });
+    // It is drawn again with the new name on: the page has heard.
+    await app.until(`globalThis.__draws > 0`, 20_000);
+    await sleep(1_000);
+    await app.until(STILL, 30_000);
+    await isClean(app, head);
+    assert.deepEqual(await boxesOf(app, [head]), before, "it is where it was");
+    // Another word on the project, its name and icon as they were, is none of the capsule's.
+    const draws = await app.run(`globalThis.__draws`);
+    cmd(app.hub, "project.set_description", { project: made.id, description: "Where the launch is run from." });
+    await app.until(`__pill.the().row("project", ${J(made.id)})?.description === "Where the launch is run from."`, 20_000);
+    await sleep(1_000);
+    assert.equal(await app.run(`globalThis.__draws`), draws, "not drawn for it");
+    await foundSlow(app);
+  } finally {
+    await app.close();
+  }
 });

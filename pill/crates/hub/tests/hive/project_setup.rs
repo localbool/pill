@@ -305,9 +305,15 @@ async fn a_message_sent_to_a_waiting_setup_is_answered_not_held() {
     assert_eq!(row["last_turn"]["reason"], "there is no model to run it on. Connect a harness or pick a model", "{row}");
     let queued = row["queued"].as_array().expect("its queue");
     assert!(queued.iter().any(|message| message["text"] == "It is a client's website"), "the message is kept: {row}");
-    let notices = client.get("rows", json!({ "kind": "notice" }));
-    let said: Vec<&str> = notices.as_array().expect("notices").iter().filter_map(|notice| notice["row"]["text"].as_str()).collect();
-    assert_eq!(said.iter().filter(|text| text.contains("could not start: there is no model to run it on. Connect a harness or pick a model.")).count(), 1, "{notices}");
+    // Posted just after the turn is ended: not there yet, maybe, as the row
+    // first says it failed.
+    let refusals = wait("the refusal notice", QUICK_START, || {
+        let notices = client.get("rows", json!({ "kind": "notice" }));
+        let said = notices.as_array().expect("notices").iter().filter_map(|notice| notice["row"]["text"].as_str());
+        let refusals: Vec<String> = said.filter(|text| text.contains("could not start: there is no model to run it on. Connect a harness or pick a model.")).map(str::to_owned).collect();
+        (!refusals.is_empty()).then_some(refusals)
+    });
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
 
     let project = client.thread(&setup).0["project"].as_str().expect("its project").to_owned();
     let hive = hive_of(&mut client, &project);

@@ -17,7 +17,8 @@
 //!   yes is sent again as him, and the hub does it then
 //!   (`pill_proto::hub_finishes`, [`finish`]). A harness's update is done
 //!   only on the workspace's owner's yes
-//!   ([`crate::clients::HARNESS_UPDATES_OWNER_ONLY`]).
+//!   ([`crate::clients::HARNESS_UPDATES_OWNER_ONLY`]), and a sign-in never on
+//!   another member's ([`crate::clients::HARNESS_SIGN_IN_OWNER_ONLY`]).
 //! - **Never connected here.** A View's sign-in is connected by the member
 //!   alone, in the View: no tool takes a bundle or a secret's value.
 //! - **Walls.** The owner's assistant, Home's threads and, lazily since
@@ -428,8 +429,8 @@ pub(crate) fn ours(command: &Command) -> bool {
 /// [`caller`], and a harness's never taken from one in an Isolated VM; a
 /// harness's sign-in to one that signs in on a machine, while
 /// the hub holds none of its accounts; a machine to one still paired (and,
-/// for a thread, one it is told of); a
-/// harness's update, sent by a member, to the workspace's owner; a View's
+/// for a thread, one it is told of); a harness's sign-in or update, sent
+/// by a member, to the workspace's owner; a View's
 /// sign-in let go to a provider named as one is, and a thread's to a View
 /// it sees.
 pub(crate) async fn check(way: &WayIn, actor: &Actor, command: &Command) -> Result<(), Rejected> {
@@ -452,6 +453,9 @@ pub(crate) async fn check(way: &WayIn, actor: &Actor, command: &Command) -> Resu
                 return Err(Rejected::invalid(format!("{id} does not sign in on a machine from here")));
             }
             paired(way, actor, &a.node).await?;
+            if let Actor::Member { member } = actor {
+                owner_only(way, member, crate::clients::HARNESS_SIGN_IN_OWNER_ONLY).await?;
+            }
             if hub_holds(way, &a.harness).await.map_err(|error| Rejected::Failed { error })? {
                 return Err(Rejected::invalid(crate::files::HUB_HOLDS_MUSE));
             }
@@ -462,7 +466,7 @@ pub(crate) async fn check(way: &WayIn, actor: &Actor, command: &Command) -> Resu
             }
             paired(way, actor, &a.node).await?;
             if let Actor::Member { member } = actor {
-                owner_only(way, member).await?;
+                owner_only(way, member, crate::clients::HARNESS_UPDATES_OWNER_ONLY).await?;
             }
         }
         Command::SidebarPageAuthDisconnect(a) => {
@@ -481,10 +485,14 @@ pub(crate) async fn check(way: &WayIn, actor: &Actor, command: &Command) -> Resu
 /// the machine, or in what the hub keeps sealed. Sent as the member (his
 /// yes, or his own command), or as a thread on a turn that took his own
 /// message (a sign-in alone). A machine away, from before, or failing is a
-/// refusal, with why. A harness's update is the workspace owner's alone.
+/// refusal, with why. Of the members, a harness's sign-in and its update are
+/// the workspace owner's alone.
 pub(crate) async fn finish(way: &WayIn, actor: &Actor, command: &Command) -> Result<(), Rejected> {
     match command {
         Command::HarnessSignIn(a) => {
+            if let Actor::Member { member } = actor {
+                owner_only(way, member, crate::clients::HARNESS_SIGN_IN_OWNER_ONLY).await?;
+            }
             let files = way.files().ok_or_else(|| Rejected::conflict(NO_MACHINES))?;
             let hub_holds = hub_holds(way, &a.harness).await.map_err(|error| Rejected::Failed { error })?;
             let action = match a.action {
@@ -499,7 +507,7 @@ pub(crate) async fn finish(way: &WayIn, actor: &Actor, command: &Command) -> Res
             let Actor::Member { member } = actor else {
                 return Err(Rejected::not_allowed(crate::clients::HARNESS_UPDATES_OWNER_ONLY));
             };
-            owner_only(way, member).await?;
+            owner_only(way, member, crate::clients::HARNESS_UPDATES_OWNER_ONLY).await?;
             let files = way.files().ok_or_else(|| Rejected::conflict(NO_MACHINES))?;
             let action = match a.action {
                 HarnessUpdateStep::Apply => HarnessUpdatesAction::Apply,
@@ -533,14 +541,15 @@ async fn paired(way: &WayIn, actor: &Actor, node: &NodeId) -> Result<(), Rejecte
     Ok(())
 }
 
-/// The workspace's owner, not revoked: who updates a harness on a machine.
-async fn owner_only(way: &WayIn, member: &MemberId) -> Result<(), Rejected> {
+/// Refused with `why` unless `member` is the workspace's owner, not revoked:
+/// who signs a harness in on a machine, and who updates one.
+async fn owner_only(way: &WayIn, member: &MemberId, why: &str) -> Result<(), Rejected> {
     let id = member.clone();
     let row = way.record.read(move |store| store.find::<pill_proto::Member>(id.as_str())).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
     if row.is_some_and(|row| row.role == MemberRole::Owner && !row.revoked) {
         Ok(())
     } else {
-        Err(Rejected::not_allowed(crate::clients::HARNESS_UPDATES_OWNER_ONLY))
+        Err(Rejected::not_allowed(why))
     }
 }
 

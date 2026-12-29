@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use pill_hub::{Config, Hub, ManualClock};
-use pill_proto::integrations_exec::{IntegrationOp, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_SANDBOX_FEATURE};
+use pill_proto::integrations_exec::{IntegrationAnswer, IntegrationOp, IntegrationResult, IntegrationRunOutput, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_SANDBOX_FEATURE};
 use pill_proto::wire::{HubFrame, NodeFrame, RoutineWatchEventFrame, RoutineWatchSpec, RoutineWatchStateFrame, RoutineWatchSync, CAP_ROUTINE_SCRIPTS, INTEGRATION_TRIGGER_SHARED_FEATURE, WIRE_FEATURES};
 use pill_proto::{RoutineWatchReport, Thread, ThreadId};
 use serde_json::{json, Value};
@@ -466,12 +466,50 @@ async fn a_thread_waits_on_a_ride_no_routine_may_poll() {
     let spec = w.one_watch("the ride's poll", |_| true).await;
     let run = spec.integration.clone().unwrap();
     assert!(run.diff_fields.contains(&"state".to_owned()) && run.poll_interval_secs == 15, "{run:?}");
+    assert!(!run.run.proxied, "its session is under the person's home and its key in their Keychain, which the sandbox denies: {run:?}");
     let change = |state: &str| json!({ "change": "changed", "current": { "state": state }, "changed_fields": ["state"] });
     w.say(&spec, &[("r1", change("en_route"))]).await;
     w.say(&spec, &[("r2", change("arrived"))]).await;
     let told = w.told_of(&thread, 1).await;
     assert_eq!((read(&told[0]).1, read(&told[0]).0["status"].clone()), (vec!["r2".to_owned()], json!("completed")));
     w.no_watch("the poll stops once nobody waits on the ride").await;
+}
+
+/// Where the thread that waits is changes nothing of how a trigger runs: one
+/// on another machine wakes on the same poll, which runs on the Mac as its
+/// own runs do, its words the manifest's alone. What that thread runs itself,
+/// words of its own, is held in the Mac's sandbox.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_elsewhere_waits_on_an_unconfined_trigger_and_its_own_calls_stay_confined() {
+    let mut w = World::open("isb-uber-elsewhere").await;
+    w.connect("uber", "me").await;
+    let laptop_id = "nod_01JD0000000000000000000002";
+    w.member.done("node.pair", json!({ "id": laptop_id, "name": "laptop", "public_key": pill_hub::keys::digest("the-key-of-the-laptop") }));
+    let Greeted::Welcomed(_laptop, _) = StandIn::hello_full(&format!("ws://{}", w.hub.node_address()), laptop_id, "the-key-of-the-laptop", None, false, WIRE_FEATURES).await else { panic!("the laptop is not welcomed") };
+    let thread = w.thread("Meets the car from afar", json!({ "target": format!("node:{laptop_id}") }));
+
+    w.subscribe(&thread, json!({ "integration": "uber", "trigger": "rides.status_changed" })).await;
+    let trigger = w.one_watch("the ride's poll, on the studio", |_| true).await.integration.unwrap().run;
+    assert!(!trigger.proxied, "as the studio's own runs do: {trigger:?}");
+    assert!(trigger.argv.ends_with(&["rides", "status", "--json"].map(String::from)), "the manifest's words alone: {trigger:?}");
+
+    let asked = json!({ "integration": "uber", "args": ["rides", "status", "--json"] });
+    let call = Box::pin(w.hub.tools.call_as_thread(&thread, "call-from-the-laptop", "integration_exec", asked));
+    let studio = &mut w.studio;
+    let answered = async {
+        let order = studio.until("the call, on the studio", |frame| match frame {
+            HubFrame::Integration(order) if matches!(order.op, IntegrationOp::Exec { .. }) => Some(order.clone()),
+            _ => None,
+        })
+        .await;
+        let ran = IntegrationRunOutput { exit_code: Some(0), stdout: "{}".into(), ..IntegrationRunOutput::default() };
+        studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
+        order
+    };
+    let ((_, error), order) = tokio::join!(call, answered);
+    assert_eq!(error, None);
+    let IntegrationOp::Exec { run, .. } = &order.op else { panic!("{:?}", order.op) };
+    assert!(run.proxied, "the same words, called from another machine: {run:?}");
 }
 
 // ------------------------------------------------------- how each one ends

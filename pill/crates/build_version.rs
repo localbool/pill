@@ -1,5 +1,7 @@
 // The version a build reports, shared by the build scripts of `pill-hub`,
-// `pill-node` and `pill` (each `include!`s this file).
+// `pill-node` and `pill` (each `include!`s this file), and, for the version
+// its Windows program carries alone (`win_versioninfo.rs`), those of every
+// other program Pill ships.
 //
 // `PILL_BUILD_VERSION` (an optional leading `v` dropped) stamps a build with
 // a version of its own, e.g. a Redpill dogfood build `0.1.1-redpill.1`,
@@ -14,24 +16,31 @@
 // build: a binary never reports a version releases cannot read. Build
 // metadata (`+…`) is refused too; the hub adds its commit itself.
 
+#[allow(dead_code)] // for the crates that report it
 fn stamp_build_version() {
-    println!("cargo:rerun-if-env-changed=PILL_BUILD_VERSION");
     println!("cargo:rerun-if-changed=../build_version.rs");
+    let version = build_version();
+    let given = std::env::var("PILL_BUILD_VERSION").is_ok_and(|raw| !raw.is_empty());
+    println!("cargo:rustc-env=PILL_STAMPED_VERSION={version}");
+    println!("cargo:rustc-env=PILL_BUILD_VERSION_SET={}", if given { "1" } else { "" });
+}
+
+/// The version itself, and no more: built again when `PILL_BUILD_VERSION` changes.
+fn build_version() -> String {
+    println!("cargo:rerun-if-env-changed=PILL_BUILD_VERSION");
     let raw = std::env::var("PILL_BUILD_VERSION").unwrap_or_default();
     // Unset or empty: the crate's own. Anything else is the whole version,
     // as `build-release.sh` and `pill-deploy` take it: no space around it,
     // a leading `v` dropped (and `v` alone is no version).
     let given = raw.strip_prefix('v').unwrap_or(&raw);
-    let version = if raw.is_empty() {
+    if raw.is_empty() {
         std::env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION")
     } else {
         if !is_build_version(given) {
             panic!("PILL_BUILD_VERSION `{raw}` is not MAJOR.MINOR.PATCH with an optional -pre (no +build, no spaces, parts within u64)");
         }
         given.to_owned()
-    };
-    println!("cargo:rustc-env=PILL_STAMPED_VERSION={version}");
-    println!("cargo:rustc-env=PILL_BUILD_VERSION_SET={}", if raw.is_empty() { "" } else { "1" });
+    }
 }
 
 /// `MAJOR.MINOR.PATCH`, each part digits within u64 (as

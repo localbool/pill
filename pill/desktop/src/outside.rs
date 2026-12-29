@@ -6,10 +6,13 @@
 //! view, a document) open windows with no press at all. So the web views are left to open nothing without one
 //! (`downloads::hold`), and Pill's own links need none.
 //!
-//! A framed site cannot ask here. The script and Tauri's own run in the page's top frame alone, and Tauri takes no
-//! call without the key it gave that one; `capability` and `checked_caller` hold it to Pill's own windows on the hub's
-//! origin besides. What goes outside is `allow_new_window`'s to say, as for the web view's own asks, and how many at
-//! once `Opens`' (`main.rs`), counted apart from what the web views ask for: no framed site can use up the page's.
+//! A framed site cannot ask here. On macOS and Linux the script and Tauri's own run in the page's top frame alone, and
+//! Tauri takes no call without the key it gave that one. On Windows WebView2 runs both in every frame, the key with
+//! them: there Pill's script stops at once in a frame, and `capability` keeps the frame out, as Tauri holds the asking
+//! frame's origin to the hub's. `checked_caller` holds the call to Pill's own windows on the hub's page besides.
+//!
+//! What goes outside is `allow_new_window`'s to say, as for the web view's own asks, and how many at once `Opens`'
+//! (`main.rs`), counted apart from what the web views ask for: no framed site can use up the page's.
 
 use std::sync::Mutex;
 

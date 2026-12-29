@@ -1158,6 +1158,19 @@ impl Ctx<'_> {
         }
     }
 
+    /// The member who is acting, where they own the workspace, or a refusal
+    /// that says what is the owner's (`does`: "pauses a machine"). A
+    /// thread on the owner's word acts as the owner (`setting::by_thread`),
+    /// so what he asked of it is his; one on another member's is theirs,
+    /// and refused as they are.
+    pub fn owner(&self, what: &str, does: &str) -> R<MemberId> {
+        let member = self.member(what)?;
+        match self.get::<Member>(member.as_str())? {
+            Some(row) if row.role == MemberRole::Owner && !row.revoked => Ok(member),
+            _ => not_allowed(format!("only the workspace's owner {does}")),
+        }
+    }
+
     /// The member who is acting, or a refusal.
     pub fn member(&self, what: &str) -> R<MemberId> {
         match &self.actor {

@@ -64,11 +64,21 @@ test("a frame's own words: none in English, where the kit says them; in Chinese 
   delete english.mono;
   assert.equal(Object.keys(english).length, 13);
   for (const [key, value] of Object.entries(english)) assert.equal(words.en.views[`kit.${key}`], value, key);
+  // Those of kit 3's helpers, a set of their own (`line` is a chart in one and a line of a file in the other).
+  const kit3 = Object.fromEntries([...source("sidebar-pages/ui.ts").match(/const K: Kit3Words = \{([\s\S]*?)\.\.\.words,\n/)[1].matchAll(/(\w+): "([^"]*)"/g)].map((m) => [m[1], m[2]]));
+  const named = [...source("sidebar-pages/ui.ts").match(/export interface Kit3Words \{([\s\S]*?)\n\}/)[1].matchAll(/^ {2}(\w+): string;/gm)].map((m) => m[1]);
+  assert.deepEqual(Object.keys(kit3).sort(), named.sort());
+  assert.equal(named.length, 20);
+  for (const [key, value] of Object.entries(kit3)) assert.equal(words.en.views[`kit3.${key}`], value, key);
   for (const locale of ["zh-CN", "zh-TW"]) {
     speak(locale);
     const got = frameWords();
-    assert.deepEqual([...Object.keys(got.ui), ...Object.keys(got.charts)].sort(), [...Object.keys(english), "mono", "sans"].sort());
-    for (const key of Object.keys(english)) assert.match(got.ui[key] ?? got.charts[key], HAN, `${locale} ${key}`);
+    assert.deepEqual([...Object.keys(got.ui), ...Object.keys(got.charts)].sort(), [...Object.keys(english), ...named, "mono", "sans"].sort());
+    for (const key of Object.keys(english)) assert.match(got.charts[key] ?? got.ui[key], HAN, `${locale} ${key}`);
+    for (const key of named) {
+      assert.equal(got.ui[key], words[locale].views[`kit3.${key}`], `${locale} ${key}`);
+      assert.match(got.ui[key], HAN, `${locale} ${key}`);
+    }
     for (const key of ["searchIn", "resize"]) assert.ok(got.ui[key].includes("{label}"), `${locale} ${key}`);
   }
 });

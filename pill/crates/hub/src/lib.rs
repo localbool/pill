@@ -107,6 +107,7 @@ pub mod sign_in_tools;
 pub mod helper;
 pub mod integrations;
 pub mod keys;
+pub mod knocks;
 pub mod limit;
 #[cfg(test)]
 mod local_key;
@@ -126,6 +127,7 @@ pub mod oauth_capture;
 pub mod ops;
 pub mod phase;
 pub mod orders;
+pub mod origins;
 pub mod outbox;
 pub mod outward_draft;
 pub mod placement;
@@ -204,6 +206,7 @@ pub mod stale_work;
 pub mod stock_views;
 pub mod signed_in;
 mod socket;
+pub mod tailnet;
 pub mod targets;
 pub mod terminals;
 pub mod tokens;
@@ -536,10 +539,14 @@ impl Hub {
         let _ = std::fs::set_permissions(&config.data, std::fs::Permissions::from_mode(0o700));
         #[cfg(windows)]
         let _ = pill_platform::storage::PrivateStorage::make_dir_private(&pill_platform::storage::OsStorage, &config.data);
+        // First: a database a rollback did not put back may be the record,
+        // which the next look then takes for none ever made.
+        let left = rollback::say_left(&config.data);
         // Only a look, before anything is opened or made: the record is
         // opened, and brought up to this build, once, below.
         if !record::is_made(&config.record_path()).map_err(|err| err.to_string())? {
-            return Err(format!("{}: no workspace has been made here yet", config.data.display()));
+            let why = left.map(|left| format!(", or it was lost to a failed update: {}", left.detail())).unwrap_or_default();
+            return Err(format!("{}: no workspace has been made here yet{why}", config.data.display()));
         }
         let config = Arc::new(config);
         let (tx, rx) = mpsc::unbounded_channel::<Msg>();
@@ -648,11 +655,12 @@ impl Hub {
         // copy told. Before anything is served or given a turn, and
         // only once nothing refuses the start: a copy a move left is not
         // written. Its notices wait in queues, so before those are looked at.
-        rollback::reconcile(&record, &restores, &config.data, &config.record_path(), shadow).await;
-        // The record may be past the revisions lost with no event at the one
-        // it is at: nothing for the runner to take in, so no lag of its.
+        let past = rollback::reconcile(&record, &restores, &config.data, &config.record_path(), shadow).await;
+        // The record went on past the revisions lost with no event at the one
+        // it went on to: nothing for the runner to take in, so no lag of its.
+        // The notices written after are, until it has.
         if !shadow {
-            runner_health.set_seen(record.revision());
+            runner_health.set_seen(past);
         }
         stages.part("rollback");
         // The hub's tools, every schema made and compacted: pure, and the
@@ -704,6 +712,9 @@ impl Hub {
         let ids: Arc<Mutex<IdGen>> = Arc::new(Mutex::new(IdGen::new()));
         let tokens = Arc::new(Tokens::load_sharing(keys.clone(), ids.clone())?);
         let mut tasks = Vec::new();
+        // A token taken away as a move copied the hub goes from disk too,
+        // once the copy is called off.
+        tasks.push(tokio::spawn(tokens.clone().drop_as_it_thaws(record.each_thaw())));
         // What the gateway is told of every thread, before it can ask: a
         // token whose thread is not known here yet would be called ended.
         let seated = record.read(reach::seats).await.map_err(|err| err.to_string())?;
@@ -1746,7 +1757,7 @@ impl Hub {
                 // An app of another release than this hub's (an update that
                 // put the new app where this hub does not read it) is said.
                 front::warn_app_mismatch(front::app_dir().as_deref(), &config.app_version);
-                let serving = clients::Clients::start(listen, needs, way.lines.clone(), &config.app_version, offered.clone(), Some(fleet.clone()), ids, direct.clone(), Some(way.streams.clone()), Some(way.remote_mcp_oauth.clone())).await?;
+                let serving = clients::Clients::start(listen, needs, way.lines.clone(), &config.app_version, offered.clone(), Some(fleet.clone()), ids, direct.clone(), Some(way.streams.clone()), Some(way.remote_mcp_oauth.clone()), origins::Origins::new(Some(record.clone()))).await?;
                 let _ = std::fs::write(config.data.join(CLIENTS_ADDRESS_FILE), serving.address().to_string());
                 Some(Arc::new(serving))
             }
@@ -2402,6 +2413,7 @@ impl Hub {
         // takes its copy of the sweeps, so its copy waits for it.
         stages.enter(phase::Phase::Binding { part: "socket" });
         let left_finished = sweeps.add();
+        let removed_sign_ins_swept = sweeps.add();
         let socket = socket::Socket {
             clock: clock.clone(),
             record: record.clone(),
@@ -2458,8 +2470,18 @@ impl Hub {
                 let way = way.clone();
                 async move { way.finish_left(left).await }
             }));
+            // The sign-ins profiles removed before this start left behind (the
+            // hub stopped as it let go of them, or could not then): a sweep as
+            // the one above, for the same reasons. Over once they are let go
+            // here: their vendors, tried again for minutes, are told in tasks
+            // of their own.
+            tasks.push(sweeps.spawn(removed_sign_ins_swept, {
+                let way = way.clone();
+                async move { remote_mcp_oauth::sweep_removed_profiles(&way).await }
+            }));
         } else {
             let _ = left_finished.send(true);
+            let _ = removed_sign_ins_swept.send(true);
         }
 
         // Demoted by a move while it runs: every node is told the hub moved
@@ -2529,8 +2551,10 @@ impl Hub {
     /// Returns once the hub has dealt with everything it had heard of
     /// before this, and every piece it had taken is written: what its start
     /// puts right too (the runner's own start, the asks about
-    /// integrations, [`tools::Tools::settle_integration_asks`], and the
-    /// yeses it was stopped in the middle of, [`way_in::WayIn::finish_left`]).
+    /// integrations, [`tools::Tools::settle_integration_asks`], the yeses it
+    /// was stopped in the middle of, [`way_in::WayIn::finish_left`], and the
+    /// sign-ins removed profiles left,
+    /// [`remote_mcp_oauth::sweep_removed_profiles`]).
     pub async fn settle(&self) {
         self.sweeps.settled().await;
         self.transcripts.flush().await;

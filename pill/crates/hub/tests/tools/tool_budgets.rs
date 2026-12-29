@@ -735,6 +735,25 @@ fn every_tool_fits_its_budget() {
     eprintln!("{} tools; {over} over 2 KB ({} on the ratchet, {} named for 4 KB)", all.len(), budget::OVER_BUDGET.len(), budget::LARGE_TOOLS.len());
 }
 
+/// What `sidebar_page_guide` answers with is read whole by every agent that
+/// makes a View. What `pill.call` carries is written in from the bridge's
+/// own lists (about 4.5 KB), so it is held apart from the words written by
+/// hand: those stay under 40 KB, on either kit.
+#[test]
+fn the_view_guide_fits_its_budget_on_either_kit() {
+    const WRITTEN_MOST: usize = 40 * 1024;
+    const WHOLE_MOST: usize = 46 * 1024;
+    for kit in [2, 3] {
+        let whole = pill_hub::sidebar_pages::guide_text(kit);
+        let (before, rest) = whole.split_once("\n- `pill.call(tool, args)`: ").expect("what a View may call");
+        let (call, after) = rest.split_once("\n- `pill.data.list(").expect("what follows it");
+        let written = before.len() + after.len();
+        eprintln!("the View guide, kit {kit}: {} bytes ({written} written, {} from the bridge's lists)", whole.len(), call.len());
+        assert!(written <= WRITTEN_MOST, "kit {kit}'s guide is {written} bytes by hand, over {WRITTEN_MOST}: say it once, or cut");
+        assert!(whole.len() <= WHOLE_MOST, "kit {kit}'s guide is {} bytes whole, over {WHOLE_MOST}", whole.len());
+    }
+}
+
 #[test]
 fn a_worker_is_offered_its_tier_within_its_budget() {
     let all = every_tool();

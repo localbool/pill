@@ -2,7 +2,7 @@
 // md/Words.tsx `foldCode`), pressed from deep in it, its top is brought just under what covers the thread's own and the end let go
 // of; one whose top stays on screen moves nothing. And a box resized below the top of the screen as a prompt is still
 // held (Prompt-to-Top) has the room under it looked at again, where a reader scrolled up costs no such look; so has a
-// scroll the end clamped, at once. The follow
+// scroll the end clamped, at once, under a reply parked past the fold too. The follow
 // as Thread.tsx runs it, over a scroller with no page. In the real app: test/code-fold-show-less-browser.test.mjs.
 
 import { test } from "node:test";
@@ -53,13 +53,14 @@ function over({ tall = 5000, top = 2000, stuck = false }, run) {
     const el = Object.assign(new El(), { clientHeight: VIEW, clientTop: 0, scrollHeight: tall, isConnected: true, children: [], getBoundingClientRect: () => ({ top: 60 }), ...listen });
     const end = () => Math.max(0, el.scrollHeight - el.clientHeight);
     Object.defineProperty(el, "scrollTop", { get: () => Math.min(raw, end()), set: (v) => (raw = Math.max(0, Math.min(v, end()))) });
-    const t = { held: false, told, el };
+    const t = { held: false, parked: false, told, el };
     let f;
     dispose = createRoot((d) => {
       f = createThreadFollow({
         scroller: () => el,
         list: () => ({ capture: () => told.capture++, scrolled() {}, resized: () => told.resized++, measure: () => told.measure++ }),
         held: () => t.held,
+        parked: () => t.parked,
         onResize: () => told.onResize++,
         onStuckChange: (s) => told.stuck.push(s),
       });
@@ -169,6 +170,17 @@ test("a box resized below the top of the screen: the room under a held prompt is
   });
 });
 
+test("a box resized below the top of the screen, a reply parked: looked at only where the end pulled the scroll up, before its scroll is heard", () => {
+  over({ top: 4300 }, (t) => {
+    t.parked = true;
+    t.resize(4400);
+    assert.equal(t.told.onResize, 0, "streaming on below the fold: no look");
+    t.el.scrollHeight -= 5;
+    t.resize(4400);
+    assert.deepEqual([t.el.scrollTop, t.told.onResize], [4295, 1], "in the frame it is clamped in");
+  });
+});
+
 test("the end clamping the scroll under a held prompt: its room looked at as the scroll is heard, never for a scroll of the reader's", () => {
   over({ top: 4300 }, (t) => {
     t.held = true;
@@ -186,6 +198,16 @@ test("the end clamping the scroll under a held prompt: its room looked at as the
     t.el.scrollTop = 4200;
     t.f.onScroll();
     assert.equal(t.told.onResize, 0);
+  });
+  // A reply parked just past the fold, a line of it gone: as under a held prompt.
+  over({ top: 4300 }, (t) => {
+    t.parked = true;
+    t.el.scrollHeight -= 5;
+    t.f.onScroll();
+    assert.deepEqual([t.el.scrollTop, t.told.onResize], [4295, 1], "clamped under a parked reply");
+    t.el.scrollTop -= 9;
+    t.f.onScroll();
+    assert.equal(t.told.onResize, 1, "the end as it was: scrolled up");
   });
   // Nothing held: nothing to look at.
   over({ top: 4300 }, (t) => {
