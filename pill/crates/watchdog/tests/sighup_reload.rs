@@ -63,8 +63,10 @@ say(phase="booting")
 started = time.time()
 while time.time() - started < BOOT_S:
     say(phase="booting", kind="tick"); time.sleep(0.1)
-if MODE == "crash":
+if MODE in ("crash", "crashlost"):
     open(os.path.join(data, "record.db"), "w").write("half-migrated by " + VERSION)
+    if MODE == "crashlost":
+        os.remove(os.path.join(data, "backups", "pre-" + VERSION, "record.db"))
     sys.exit(3)
 if MODE == "exit75boot":
     sys.exit(75)
@@ -126,7 +128,8 @@ while True:
 #[derive(Clone, Copy)]
 struct Hub<'a> {
     version: &'a str,
-    /// `good`, `crash` (after its boot), `exit75boot`, `unhealthy`
+    /// `good`, `crash` (after its boot), `crashlost` (the same, the record's
+    /// snapshot gone with it), `exit75boot`, `unhealthy`
     /// (`/healthz` 503), `hang` (never finishes draining), `crashdrain`
     /// (exits 3 once it starts draining).
     mode: &'a str,
@@ -680,7 +683,7 @@ fn a_reload_into_a_broken_new_version_puts_the_databases_back_and_holds_until_th
     lane.signal(libc::SIGHUP);
     let last = lane.last("rolled_back");
     assert_eq!((last["from"].as_str(), last["to"].as_str()), (Some("0.1.0"), Some("0.2.0")), "{last}");
-    lane.wait_log("holding until SIGHUP or SIGTERM", Duration::from_secs(10));
+    lane.wait_log("0.2.0 did not come up; databases put back; holding until SIGHUP or SIGTERM", Duration::from_secs(10));
     assert_eq!(std::fs::read_to_string(lane.data.join("backups/pre-0.2.0/record.db")).unwrap(), "v1 record");
     assert_eq!(std::fs::read_to_string(lane.data.join("record.db")).unwrap(), "v1 record", "{}", lane.log());
     // It holds: no exit 4, no new hub, no second rollback; the address
@@ -701,6 +704,25 @@ fn a_reload_into_a_broken_new_version_puts_the_databases_back_and_holds_until_th
     assert_eq!(lane.versions(), ["0.1.0", "0.2.0", "0.1.0"], "{}", lane.log());
     assert!(!lane.data.join("upgrade/pending.json").exists(), "the last healthy build needs no probation");
     assert_eq!(std::fs::read_to_string(lane.data.join("record.db")).unwrap(), "v1 record");
+    lane.stop();
+}
+
+/// The databases could not be put back: it holds all the same, and its log
+/// never says they were.
+#[test]
+fn a_hold_whose_databases_did_not_go_back_says_so() {
+    let mut lane = Lane::new("broken-lost", Hub::good("0.1.0"));
+    lane.spawn(&[]);
+    lane.wait_for("the first hub", Duration::from_secs(20), |b| b == "hub 0.1.0");
+    assert_eq!(lane.healthy_version("0.1.0"), "0.1.0");
+    lane.put(Hub::good("0.2.0").mode("crashlost"));
+    lane.signal(libc::SIGHUP);
+    let last = lane.last("rolled_back");
+    assert!(last["problems"][0].as_str().is_some_and(|p| p.starts_with("the databases: ")), "the premise: {last}");
+    lane.wait_log("holding until SIGHUP or SIGTERM", Duration::from_secs(10));
+    assert!(lane.log().contains("0.2.0 did not come up; not every database was put back: the snapshot's record.db: "), "{}", lane.log());
+    assert!(!lane.log().contains("databases put back"), "{}", lane.log());
+    lane.assert_holding();
     lane.stop();
 }
 

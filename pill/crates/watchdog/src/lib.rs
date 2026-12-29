@@ -1058,11 +1058,34 @@ impl NotMade {
     }
 }
 
+impl From<SwapError> for NotMade {
+    fn from(err: SwapError) -> Self {
+        Self::undone(format!("the swap: {}", err.why), err.not_back.as_ref())
+    }
+}
+
+/// What a rollback answers ([`Watchdog::roll_back_on`]).
+struct RolledBack {
+    /// What went wrong, as `last.json` says it; none where all went back.
+    problems: Vec<String>,
+    /// The prune it leaves running, if any.
+    prune: Option<std::thread::JoinHandle<()>>,
+}
+
 /// The log's line of a swap to `to` cut short and undone at the next start,
 /// with the `problems` that had.
 fn swap_cut_short(to: &str, problems: &[String]) -> String {
     let left = if problems.is_empty() { "the old binaries are back".to_owned() } else { format!("the old binaries did not all go back: {}", problems.join("; ")) };
     format!("it stopped in the middle of the swap to {to}; {left}")
+}
+
+/// The log's line of a build `to` rolled back with none to start in its
+/// place: whether its databases went back, by the `problems` that had.
+fn did_not_come_up(to: &str, problems: &[String]) -> String {
+    match problems.iter().find_map(|problem| problem.strip_prefix(DATABASES_PROBLEM)) {
+        Some(err) => format!("{to} did not come up; {LEFT_DATABASES}: {err}"),
+        None => format!("{to} did not come up; databases put back"),
+    }
 }
 
 /// Where a restore of the databases is said to the hub
@@ -3181,6 +3204,17 @@ impl std::error::Error for SwapError {}
 /// undone after a stop half way. One that fails half way is undone here,
 /// and its error says whether all of it was.
 pub fn swap_planned(install: &Path, staged: &Path, planned: Vec<(String, String)>, before: impl FnOnce(&[String], &[String]) -> std::io::Result<()>) -> Result<(Vec<String>, Vec<String>), SwapError> {
+    swap_planned_with(install, staged, planned, before, unswap)
+}
+
+/// [`swap_planned`], one that fails half way undone by `undo` ([`unswap`]).
+fn swap_planned_with(
+    install: &Path,
+    staged: &Path,
+    planned: Vec<(String, String)>,
+    before: impl FnOnce(&[String], &[String]) -> std::io::Result<()>,
+    undo: impl FnOnce(&Path, &[String], &[String]) -> std::io::Result<()>,
+) -> Result<(Vec<String>, Vec<String>), SwapError> {
     // Old `.prev` from the swap before go first, so after a stop any
     // `.prev` there is one this swap made.
     // So is a `.incoming` a copy across disks left when it was stopped.
@@ -3215,17 +3249,18 @@ pub fn swap_planned(install: &Path, staged: &Path, planned: Vec<(String, String)
         })();
         if let Err(why) = moved {
             // Half-done: what was moved goes back before the error is said.
-            return Err(SwapError { why, not_back: unswap(install, &swapped, &added).err() });
+            return Err(SwapError { why, not_back: undo(install, &swapped, &added).err() });
         }
     }
     Ok((swapped, added))
 }
 
-/// Puts the `.prev` files back.
+/// Puts the `.prev` files back. One that fails does not stop the rest: all
+/// that can go back does (the old hub, whatever became of the app), and the
+/// error names each file or folder that did not.
 pub fn unswap(install: &Path, swapped: &[String], added: &[String]) -> std::io::Result<()> {
-    for name in added {
-        remove_any(&install.join(name))?;
-    }
+    let remove = |at: &Path| remove_any(at).map_err(|e| while_doing(e, format_args!("removing {}", at.display())));
+    let mut failed: Vec<std::io::Error> = added.iter().filter_map(|name| remove(&install.join(name)).err()).collect();
     for name in swapped {
         let prev = install.join(format!("{name}.prev"));
         // A link kept aside counts, whether or not what it names is there.
@@ -3233,10 +3268,14 @@ pub fn unswap(install: &Path, swapped: &[String], added: &[String]) -> std::io::
             continue;
         }
         let now = install.join(name);
-        remove_any(&now)?;
-        fs::rename(&prev, &now)?;
+        let back = remove(&now).and_then(|()| fs::rename(&prev, &now).map_err(|e| while_doing(e, format_args!("moving {} back to {}", prev.display(), now.display()))));
+        failed.extend(back.err());
     }
-    Ok(())
+    // One error that says them all, of the first one's kind.
+    match failed.first() {
+        Some(first) => Err(std::io::Error::new(first.kind(), failed.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))),
+        None => Ok(()),
+    }
 }
 
 /// What the clients' address says on `/healthz` while no hub answers it.
@@ -4194,9 +4233,9 @@ impl Watchdog {
         self.begin_swap_with(running, unswap)
     }
 
-    /// [`Watchdog::begin_swap`], a swap that is whole but cannot be written
-    /// down undone by `undo` ([`unswap`]).
-    fn begin_swap_with(&self, running: &str, undo: impl FnOnce(&Path, &[String], &[String]) -> std::io::Result<()>) -> Option<Pending> {
+    /// [`Watchdog::begin_swap`], a swap that fails half way, or is whole but
+    /// cannot be written down, undone by `undo` ([`unswap`]).
+    fn begin_swap_with(&self, running: &str, undo: impl Fn(&Path, &[String], &[String]) -> std::io::Result<()>) -> Option<Pending> {
         let path = upgrade_dir(&self.options.data).join("request.json");
         let read = fs::read(&path).map_err(|e| format!("{}: {e}", path.display())).and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| format!("{}: {e}", path.display())));
         let _ = fs::remove_file(&path);
@@ -4217,7 +4256,7 @@ impl Watchdog {
         }
     }
 
-    fn swap_to(&self, request: &Value, from: &str, to: &str, undo: impl FnOnce(&Path, &[String], &[String]) -> std::io::Result<()>) -> Result<Pending, NotMade> {
+    fn swap_to(&self, request: &Value, from: &str, to: &str, undo: impl Fn(&Path, &[String], &[String]) -> std::io::Result<()>) -> Result<Pending, NotMade> {
         let refused = NotMade::refused;
         if to.is_empty() {
             return Err(refused("no version".into()));
@@ -4242,12 +4281,10 @@ impl Watchdog {
         let snapshot_done = Instant::now();
         let snap = made.dir.clone();
         let intent = self.intent_path();
-        let (swapped, added) = swap_planned(&install, &real, planned, |swapped, added| {
-            write_json(&intent, &json!({ "from": from, "to": to, "swapped": swapped, "added": added, "snapshot": snap, "at": now_ms() }))
-        })
-        .map_err(|e| {
+        let before = |swapped: &[String], added: &[String]| write_json(&intent, &json!({ "from": from, "to": to, "swapped": swapped, "added": added, "snapshot": snap, "at": now_ms() }));
+        let (swapped, added) = swap_planned_with(&install, &real, planned, before, &undo).map_err(|e| {
             let _ = fs::remove_file(&intent);
-            NotMade::undone(format!("the swap: {}", e.why), e.not_back.as_ref())
+            NotMade::from(e)
         })?;
         let pending = Pending { from: from.to_owned(), to: to.to_owned(), swapped, added, snapshot: snap, at: now_ms(), bundled: false, reloaded: false, stage: Stage::Hub, gateway_entered: false, rolling_back: None, rollback_id: None, kept: Vec::new() };
         if let Err(err) = write_json(&self.pending_path(), &serde_json::to_value(&pending).unwrap()) {
@@ -4324,14 +4361,19 @@ impl Watchdog {
         Some(pending)
     }
 
-    fn roll_back(&self, pending: &Pending, why: &str) {
-        drop(self.roll_back_on(pending, why, reflink_allowed(), Arc::new(free_bytes)));
+    /// Puts back what `pending` replaced, and answers what went wrong, as
+    /// `last.json` says it (`problems`).
+    fn roll_back(&self, pending: &Pending, why: &str) -> Vec<String> {
+        let RolledBack { problems, prune } = self.roll_back_on(pending, why, reflink_allowed(), Arc::new(free_bytes));
+        // It runs on by itself.
+        drop(prune);
+        problems
     }
 
     /// [`Watchdog::roll_back`], room made for the databases it copies back
     /// unless clones are made of them (`allow_reflink`), on a disk with `free`
-    /// bytes free. Answers the prune it leaves running, if any.
-    fn roll_back_on(&self, pending: &Pending, why: &str, allow_reflink: bool, free: Free) -> Option<std::thread::JoinHandle<()>> {
+    /// bytes free.
+    fn roll_back_on(&self, pending: &Pending, why: &str, allow_reflink: bool, free: Free) -> RolledBack {
         eprintln!("pill-watchdog: {} did not come up ({why}); putting {} back", pending.to, pending.from);
         *self.swap_clock.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         // A rollback resumed keeps the name it was given, and adds the
@@ -4385,7 +4427,8 @@ impl Watchdog {
         // This one left a whole copy of the databases aside: the old ones go
         // now, not at the next swap, which may never have room to be made.
         // After one that went wrong, nothing is deleted: any may be needed.
-        problems.is_empty().then(|| prune_keeping(&self.options.data, kept, free))
+        let prune = problems.is_empty().then(|| prune_keeping(&self.options.data, kept, free));
+        RolledBack { problems, prune }
     }
 
     /// [`rollback_said`] of the `last.json` on disk.
@@ -4679,7 +4722,7 @@ impl Watchdog {
                     // The rollback's marker keeps `gateway_entered`, so a
                     // rollback a stop cuts short and the next start finishes
                     // stops that gateway too.
-                    self.roll_back(&p, &ended.why());
+                    let problems = self.roll_back(&p, &ended.why());
                     if p.gateway_entered {
                         // The gateway the failed hub started from the new
                         // program (one wedged, never ready, among them;
@@ -4698,10 +4741,9 @@ impl Watchdog {
                     if holds {
                         // A reload's build: exiting 4 would have a service
                         // manager start the same build again, on probation
-                        // again, in a loop. The databases are back; hold
-                        // until the next reload (a fix, or the old build
-                        // put back) or a stop.
-                        if !self.hold_until_reload(&format!("{} did not come up; databases put back", p.to)) {
+                        // again, in a loop. Hold until the next reload (a
+                        // fix, or the old build put back) or a stop.
+                        if !self.hold_until_reload(&did_not_come_up(&p.to, &problems)) {
                             return self.finish(0);
                         }
                         self.after_reload(&mut running, &mut running_file, &mut pending, &mut reload_origin);
@@ -4868,8 +4910,10 @@ mod tests {
         assert!(err.why.to_string().starts_with("moving "), "why it was not made comes first: {err}");
         let not_back = err.not_back.as_ref().expect("it did not go back");
         assert_eq!(err.to_string(), format!("{} (and what had moved did not all go back: {not_back})", err.why));
-        let made = NotMade::undone(format!("the swap: {}", err.why), Some(not_back));
-        assert_eq!((made.result, made.problems), ("rolled_back", vec![format!("the binaries: {not_back}")]));
+        assert!(not_back.to_string().starts_with("moving ") && not_back.to_string().contains(&format!(" back to {}: ", dir.join("app/").display())), "it names what did not: {not_back}");
+        let (why, problem) = (format!("the swap: {}", err.why), format!("the binaries: {not_back}"));
+        let made = NotMade::from(err);
+        assert_eq!((made.result, made.reason, made.problems), ("rolled_back", why, vec![problem]));
         // One stopped before anything moved has nothing to put back.
         let err = swap_planned(&dir, &staged, Vec::new(), |_, _| Err(invalid("swap.json".to_owned()))).unwrap_err();
         assert!(err.not_back.is_none() && err.to_string() == "swap.json", "{err}");
@@ -6556,7 +6600,7 @@ mod tests {
             }
             let watchdog = watchdog_on(&dir);
             let pending = on_probation(&dir, "5");
-            let prune = watchdog.roll_back_on(&pending, "it did not come up", false, until_marked(&dir, disk(&dir, 7 * DB + DB / 2)));
+            let prune = watchdog.roll_back_on(&pending, "it did not come up", false, until_marked(&dir, disk(&dir, 7 * DB + DB / 2))).prune;
             assert_eq!(prune.is_none(), fails, "one that went wrong deletes nothing after");
             let last = said_in(&dir, "last.json").unwrap();
             assert_eq!(last["problems"].as_array().unwrap().is_empty(), !fails, "{last}");
@@ -6593,7 +6637,7 @@ mod tests {
 
             let watchdog = watchdog_on(&dir);
             let pending = on_probation(&dir, "2");
-            let prune = watchdog.roll_back_on(&pending, "it did not come up", false, until_marked(&dir, disk(&dir, 3 * DB + DB / 2)));
+            let prune = watchdog.roll_back_on(&pending, "it did not come up", false, until_marked(&dir, disk(&dir, 3 * DB + DB / 2))).prune;
             prune.expect("a whole rollback prunes").join().unwrap();
             let own = PathBuf::from(said_in(&dir, "last.json").unwrap()["kept"].as_str().unwrap());
             assert!(!backups.join(failed_of(1)).exists() && backups.join("pre-2").exists(), "{result}: {:?}", names_in(&backups));
@@ -6611,7 +6655,7 @@ mod tests {
         let watchdog = watchdog_on(&dir);
         let pending = Pending { rolling_back: Some("it did not come up".into()), rollback_id: Some("r1".into()), kept: vec![backups.join(failed_of(4)), backups.join(failed_of(5))], ..on_probation(&dir, "3") };
         write_json(&watchdog.pending_path(), &serde_json::to_value(&pending).unwrap()).unwrap();
-        watchdog.roll_back_on(&pending, "", false, Arc::new(|_| Some(0))).expect("a whole rollback prunes").join().unwrap();
+        watchdog.roll_back_on(&pending, "", false, Arc::new(|_| Some(0))).prune.expect("a whole rollback prunes").join().unwrap();
         let last = said_in(&dir, "last.json").unwrap();
         let own = folders_in(&last["kept_folders"]).pop().unwrap().file_name().unwrap().to_string_lossy().into_owned();
         let mut left = vec![failed_of(4), failed_of(5), own, "pre-1".into(), "pre-3".into(), "pre-6".into()];
@@ -6631,7 +6675,7 @@ mod tests {
         fail_the_copy_back(&clean);
         let watchdog = watchdog_on(&dir);
         let had = names_in(&dir.join("backups"));
-        let prune = watchdog.roll_back_on(&on_probation(&dir, "0.2.0"), "it did not come up", false, Arc::new(|_| None));
+        let prune = watchdog.roll_back_on(&on_probation(&dir, "0.2.0"), "it did not come up", false, Arc::new(|_| None)).prune;
         assert!(prune.is_none(), "after a restore that failed, nothing is deleted");
         let last = said_in(&dir, "last.json").unwrap();
         assert!(last["problems"][0].as_str().unwrap().starts_with("the databases: "), "the premise: {last}");
@@ -6658,7 +6702,7 @@ mod tests {
         assert!(whole(), "{:?}", names_in(&backups));
         // Rolled back whole, the databases are as before that swap: still
         // without what the first restore failed to put back.
-        let prune = watchdog.roll_back_on(&on_probation(&dir, "0.3.0"), "it did not come up", false, Arc::new(|_| Some(0)));
+        let prune = watchdog.roll_back_on(&on_probation(&dir, "0.3.0"), "it did not come up", false, Arc::new(|_| Some(0))).prune;
         prune.expect("a whole rollback prunes").join().unwrap();
         assert_eq!(said_in(&dir, "last.json").unwrap()["snapshots"], json!([clean]));
         assert!(whole(), "{:?}", names_in(&backups));
@@ -6695,7 +6739,7 @@ mod tests {
             assert!(whole(), "{:?}", names_in(&backups));
         }
         // Put back from it whole after all, it is needed no more.
-        let prune = watchdog.roll_back_on(&on_probation(&dir, "0.2.0"), "it did not come up", false, Arc::new(|_| None));
+        let prune = watchdog.roll_back_on(&on_probation(&dir, "0.2.0"), "it did not come up", false, Arc::new(|_| None)).prune;
         prune.expect("a whole rollback prunes").join().unwrap();
         assert_eq!(said_in(&dir, "last.json").unwrap()["snapshots"], Value::Null);
         drop(watchdog);
@@ -6714,7 +6758,7 @@ mod tests {
         copy_file_with(&snap.join("record.db"), &dir.join("begun"), false).unwrap_err();
         assert!(dir.join("begun").exists(), "the premise: it fails with its file begun");
         let watchdog = watchdog_on(&dir);
-        let prune = watchdog.roll_back_on(&on_probation(&dir, "2"), "it did not come up", false, Arc::new(|_| None));
+        let prune = watchdog.roll_back_on(&on_probation(&dir, "2"), "it did not come up", false, Arc::new(|_| None)).prune;
         assert!(prune.is_none(), "the premise: it failed");
         assert!(!names_in(&dir).iter().any(|name| name.ends_with(RESTORING)), "{:?}", names_in(&dir));
         let last = said_in(&dir, "last.json").unwrap();
@@ -6777,7 +6821,7 @@ mod tests {
             assert_eq!(left().unwrap().detail(&dir), earlier);
         }
         // Nor does a later update put back whole mend it.
-        watchdog.roll_back_on(&on_probation(&dir, "2"), "it did not come up", false, Arc::new(|_| None)).expect("a whole rollback prunes").join().unwrap();
+        watchdog.roll_back_on(&on_probation(&dir, "2"), "it did not come up", false, Arc::new(|_| None)).prune.expect("a whole rollback prunes").join().unwrap();
         assert_eq!(last_said(&dir).unwrap()["problems"], json!([]), "the premise");
         assert_eq!(left().unwrap().detail(&dir), earlier);
         watchdog.last(json!({ "result": "done", "to": "0.3.0" }), None);
@@ -6835,6 +6879,109 @@ mod tests {
         assert_eq!(rollback_left(&last()).expect("still said").detail(&dir), "an earlier rollback did not finish cleanly");
         drop(watchdog);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// One the watchdog's own swap fails half way says the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_swap_that_fails_half_way_says_what_did_not_go_back_in_last_json() {
+        let dir = backups_of("half-way-unclean", &[1], &[]);
+        let watchdog = watchdog_on(&dir);
+        let install = watchdog.options.install.clone();
+        fs::write(install.join("pill-hub"), "old hub").unwrap();
+        // `cua/` goes in `../share/pill`, a link to nothing: no folder can
+        // be made there, by root either, so the swap stops at it.
+        fs::create_dir_all(dir.join("share")).unwrap();
+        std::os::unix::fs::symlink(dir.join("gone"), dir.join("share/pill")).unwrap();
+        let staged = install.join(".staging-3");
+        fs::create_dir_all(staged.join("cua")).unwrap();
+        fs::write(staged.join("pill-hub"), "new hub").unwrap();
+        for (undo_fails, problems) in [(false, json!([])), (true, json!(["the binaries: denied"]))] {
+            write_json(&upgrade_dir(&dir).join("request.json"), &json!({ "from": "0.1.0", "version": "0.3.0", "staged": staged })).unwrap();
+            let undo = |install: &Path, swapped: &[String], added: &[String]| if undo_fails { Err(std::io::Error::other("denied")) } else { unswap(install, swapped, added) };
+            assert!(watchdog.begin_swap_with("0.1.0", undo).is_none());
+            let said = last_said(&dir).unwrap();
+            assert!(said["result"] == "rolled_back" && said["reason"].as_str().unwrap().starts_with("the swap was not made: the swap: making "), "the premise: {said}");
+            assert_eq!(said["problems"], problems, "{said}");
+            assert_eq!(rollback_left(&said).is_some(), undo_fails, "{said}");
+        }
+        assert_eq!(fs::read_to_string(install.join("pill-hub")).unwrap(), "old hub");
+        drop(watchdog);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// An undo goes on past what cannot go back, so the old hub is there to
+    /// run, and `last.json` names each that did not.
+    #[test]
+    fn an_undo_that_fails_at_the_app_still_puts_the_programs_back() {
+        let dir = backups_of("undo-goes-on", &[1], &[]);
+        let watchdog = watchdog_on(&dir);
+        let install = watchdog.options.install.clone();
+        // What was kept aside goes with the folder it is to take the place
+        // of, so it cannot be put back: fails for any user, root too.
+        for folder in ["app/.prev", "plugins/.prev"] {
+            fs::create_dir_all(install.join(folder)).unwrap();
+        }
+        for name in ["pill-hub", "pill-node"] {
+            fs::write(install.join(name), "new").unwrap();
+            fs::write(install.join(format!("{name}.prev")), "old").unwrap();
+        }
+        fs::write(install.join("pill-shim"), "new").unwrap();
+        write_json(&watchdog.intent_path(), &json!({ "from": "0.1.0", "to": "0.2.0", "swapped": ["app/", "pill-hub", "pill-node", "plugins/"], "added": ["pill-shim"] })).unwrap();
+        watchdog.finish_interrupted_swap();
+        for name in ["pill-hub", "pill-node"] {
+            assert_eq!(fs::read_to_string(install.join(name)).unwrap(), "old", "{name}");
+            assert!(!install.join(format!("{name}.prev")).exists(), "{name}");
+        }
+        assert!(!install.join("pill-shim").exists(), "the new one goes");
+        let said = last_said(&dir).unwrap();
+        let problem = said["problems"][0].as_str().unwrap();
+        assert!(problem.starts_with("the binaries: moving "), "{said}");
+        for name in ["app/", "plugins/"] {
+            assert!(problem.contains(&format!(" back to {}: ", install.join(name).display())), "{name}: {said}");
+        }
+        assert_eq!(rollback_left(&said).unwrap().detail(&dir), "the rollback did not finish cleanly");
+        drop(watchdog);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// As a service user meets it: a new `app/` that cannot be deleted, in
+    /// place of an old one or of none.
+    #[cfg(unix)]
+    #[test]
+    fn an_undo_names_the_folder_it_cannot_delete_and_puts_the_hub_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |at: &Path, mode| fs::set_permissions(at, fs::Permissions::from_mode(mode)).unwrap();
+        let dir = scratch("undo-locked");
+        let (app, locked) = (dir.join("app"), dir.join("app/locked"));
+        fs::create_dir_all(&locked).unwrap();
+        fs::create_dir_all(dir.join("app.prev")).unwrap();
+        fs::write(locked.join("file"), "new").unwrap();
+        mode(&dir, 0o777);
+        mode(&app, 0o777);
+        mode(&locked, 0o555);
+        let names = |names: &[&str]| -> Vec<String> { names.iter().map(|name| (*name).to_owned()).collect() };
+        for (swapped, added) in [(names(&["app", "pill-hub"]), names(&[])), (names(&["pill-hub"]), names(&["app"]))] {
+            fs::write(dir.join("pill-hub"), "new").unwrap();
+            fs::write(dir.join("pill-hub.prev"), "old").unwrap();
+            let named = || unswap(&dir, &swapped, &added).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied && e.to_string().starts_with(&format!("removing {}: ", app.display())));
+            // SAFETY: reads the process's effective user id.
+            let root = unsafe { libc::geteuid() } == 0;
+            // Root deletes it all the same: undone as nobody.
+            assert!(if root { as_nobody(named) } else { named() }, "added {added:?}: the error names it");
+            assert_eq!(fs::read_to_string(dir.join("pill-hub")).unwrap(), "old", "added {added:?}");
+            assert!(locked.join("file").exists() && dir.join("app.prev").is_dir(), "the premise: the new app is still there, the old one kept aside");
+        }
+        mode(&locked, 0o755);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_build_that_did_not_come_up_says_the_databases_are_back_only_when_they_are() {
+        assert_eq!(did_not_come_up("0.2.0", &[]), "0.2.0 did not come up; databases put back");
+        let marker = "the rollback's marker (pending.json): denied".to_owned();
+        assert_eq!(did_not_come_up("0.2.0", std::slice::from_ref(&marker)), "0.2.0 did not come up; databases put back", "another problem is not theirs");
+        assert_eq!(did_not_come_up("0.2.0", &[marker, format!("{DATABASES_PROBLEM}denied")]), "0.2.0 did not come up; not every database was put back: denied");
     }
 
     #[test]
@@ -6963,7 +7110,7 @@ mod tests {
         // No room while it is there, and all there is once it is gone.
         let at = half.clone();
         let free = until_marked(&dir, move |_| Some(if at.exists() { 0 } else { 100 * DB }));
-        watchdog.roll_back_on(&on_probation(&dir, "2"), "it did not come up", false, free).expect("a whole rollback prunes").join().unwrap();
+        watchdog.roll_back_on(&on_probation(&dir, "2"), "it did not come up", false, free).prune.expect("a whole rollback prunes").join().unwrap();
         let left: Vec<String> = names_in(&dir.join("backups")).into_iter().filter(|name| name.starts_with("pre-")).collect();
         assert_eq!(left, ["pre-1", "pre-2", "pre-3"]);
         assert!(!half.exists());
