@@ -5801,6 +5801,120 @@ async fn a_stopped_turns_late_refusal_leaves_the_next_turn_running() {
     stopped(hub, dir).await;
 }
 
+/// A turn a member stopped before its node began it, its run refused late, as
+/// the thread rests: its start, told or found open by a reconcile, lets no
+/// turn in, and its end shows none that failed. A message sent between the
+/// two is held until that end, and runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_turns_late_refusal_begins_none_in_its_idle_thread() {
+    let (hub, owner, dir) = hub_that_runs("late-refusal-idle").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for (title, between) in [("Told", ""), ("Found open", "reconciled"), ("Sent to", "sent")] {
+        let thread = resting_thread(&hub, &owner, title).await;
+        say(&hub, &owner, &thread, "First").await;
+        let start = node.started(&thread, 1).await;
+        let made = node.frames.lock().unwrap().iter().find_map(|frame| match frame {
+            HubFrame::CreateThread(create) if create.thread == thread => Some(create.id.clone()),
+            _ => None,
+        });
+        node.answers(&hub, &made.expect("made on its node first"), None);
+        let first = row_of(&hub, &thread).await.turn.expect("it runs");
+        stop(&hub, &owner, &thread).await;
+        let order = node.stop_of(&thread).await;
+        let applied = wire::Applied { id: start, ok: false, error: Some(wire::STOPPED_BEFORE_BEGAN.into()), stopped: true, rotated: false };
+        tell(&hub, Msg::Applied { node: node.node.clone(), applied });
+        node.answers(&hub, &order, None);
+        over_with(&hub, &thread, first.as_str(), &[]).await;
+        node.caught_up(&hub).await;
+        let over = row_of(&hub, &thread).await;
+        let idle = |what: &'static str| {
+            let (hub, node, thread, over) = (&hub, &node, &thread, &over);
+            async move {
+                node.caught_up(hub).await;
+                let row = row_of(hub, thread).await;
+                assert_eq!((row.state, &row.turn, &row.last_turn, heads(&row)), (over.state, &None, &over.last_turn, vec![]), "{title}, {what}");
+                assert_eq!(node.starts(thread).len(), 1, "{title}, {what}: {:?}", node.told(thread));
+            }
+        };
+
+        marks(&hub, &node, &thread, 1, begun_of(&first)).await;
+        idle("begun").await;
+        assert!(hub.transcripts.view(&thread).unwrap().turn_open, "the premise: {title}");
+        if between == "reconciled" {
+            reconciled(&hub, || tell(&hub, Msg::Reconcile { node: None, conn: None })).await;
+            idle("reconciled").await;
+        }
+        if between == "sent" {
+            say(&hub, &owner, &thread, "Second").await;
+            within("the next turn is wanted", || async { row_of(&hub, &thread).await.turn }).await;
+            node.caught_up(&hub).await;
+            assert_eq!(node.starts(&thread).len(), 1, "held back while a turn shows open there");
+        }
+        marks(&hub, &node, &thread, 2, ended_of(Some(&first), Some("the engine did not start the turn (rejected): no reason given"))).await;
+        if between != "sent" {
+            idle("refused").await;
+            assert_eq!(hub.transcripts.view(&thread).unwrap().told_seq, 2, "{title}: accounted for");
+            assert!(!hub.tokens.is_refused_running(&thread), "{title}: nothing of it is refused still");
+            say(&hub, &owner, &thread, "Second").await;
+        }
+        let start = node.started(&thread, 2).await;
+        node.answers(&hub, &start, None);
+        node.caught_up(&hub).await;
+        let row = row_of(&hub, &thread).await;
+        let second = row.turn.expect("the next runs");
+        assert_eq!((row.state, row.last_turn), (ThreadState::Running, over.last_turn), "{title}");
+        marks(&hub, &node, &thread, 3, begun_of(&second)).await;
+        marks(&hub, &node, &thread, 4, ended_of(Some(&second), None)).await;
+        let last = within("its own end ends it", || async { row_of(&hub, &thread).await.last_turn.filter(|last| last.turn != first) }).await;
+        assert_eq!((last.turn, last.how), (second, HowEnded::Completed), "{title}");
+    }
+    stopped(hub, dir).await;
+}
+
+/// A turn the record ended that begins on its node after all: one cut, which
+/// nobody stopped, is let in again and ends as it ends there. One a member
+/// stopped is stopped there, and never let in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cut_turn_that_begins_late_is_let_in_again_and_a_stopped_one_is_stopped() {
+    let (hub, owner, dir) = hub_that_runs("late-start-cut").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for by_member in [false, true] {
+        let title = format!("Stopped by a member: {by_member}");
+        let (thread, _, handed) = taken_second(&hub, &owner, &node, &title).await;
+        if by_member {
+            stop(&hub, &owner, &thread).await;
+            node.stop_of(&thread).await;
+        }
+        end_turn(&hub, &thread, HowEnded::Interrupted).await;
+        node.caught_up(&hub).await;
+        let over = row_of(&hub, &thread).await;
+        assert_eq!(over.last_turn.as_ref().map(|last| (&last.turn, last.how)), Some((&handed, HowEnded::Interrupted)), "the premise: {title}");
+        let told = node.told(&thread);
+
+        marks(&hub, &node, &thread, 1, begun_of(&handed)).await;
+        if by_member {
+            node.caught_up(&hub).await;
+            assert_eq!(node.told(&thread), [told, vec!["stop".to_owned()]].concat(), "{title}");
+            let mut end = ended_of(Some(&handed), None);
+            if let TurnMark::Ended { outcome, how, .. } = &mut end {
+                (*outcome, *how) = (TurnOutcome::Interrupted, Some(wire::TurnEnd::Stopped));
+            }
+            marks(&hub, &node, &thread, 2, end).await;
+            node.caught_up(&hub).await;
+            let row = row_of(&hub, &thread).await;
+            assert_eq!((row.state, row.turn, row.last_turn), (over.state, None, over.last_turn), "{title}");
+            continue;
+        }
+        let runs = within("it is let in", || async { row_of(&hub, &thread).await.turn }).await;
+        node.caught_up(&hub).await;
+        assert_eq!(node.told(&thread), told, "{title}: not stopped");
+        marks(&hub, &node, &thread, 2, ended_of(Some(&handed), None)).await;
+        let last = within("its end ends it", || async { row_of(&hub, &thread).await.last_turn.filter(|last| last.turn != handed) }).await;
+        assert_eq!((last.turn, last.how), (runs, HowEnded::Completed), "{title}");
+    }
+    stopped(hub, dir).await;
+}
+
 /// The same marks where the thread runs nothing: no turn is begun for them,
 /// told as they come or found open by a reconcile. A turn asked for while
 /// one of them shows open is held back, and handed as that one's end comes.
