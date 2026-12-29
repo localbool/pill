@@ -1829,18 +1829,23 @@ fn what_a_routines_asker_leaves_unplaced_wakes_hive() {
 /// turn, however its turn ends: the project's own check-in is told of it, as
 /// nobody's run, and what that one leaves wakes nobody again. Never where Hive
 /// held it back on purpose meanwhile, nor for a routine that may not hand its
-/// placing on (invariant 9): one in test, or gone.
+/// placing on (invariant 9): one in test, or gone. A worker that something
+/// lasting shows as its turn ends (a board watch for good) is no exception.
 #[test]
 fn what_a_routines_hidden_worker_leaves_too_goes_to_the_projects_check_in_once() {
-    type Meanwhile = fn(&mut Launch, &RoutineId, &ItemId);
-    let cases: [(&str, HowEnded, bool, Meanwhile); 5] = [
-        ("looked at, and left", HowEnded::Completed, true, |_, _, _| {}),
-        ("failed", HowEnded::Failed, true, |_, _, _| {}),
-        ("held back on purpose", HowEnded::Completed, false, |l, _, item| l.hold(item, None)),
-        ("its routine put in test", HowEnded::Completed, false, |l, routine, _| {
+    const WATCHES: &str = "sets a lasting board watch";
+    type Meanwhile = fn(&mut Launch, &ThreadId, &RoutineId, &ItemId);
+    let cases: [(&str, HowEnded, bool, Meanwhile); 6] = [
+        ("looked at, and left", HowEnded::Completed, true, |_, _, _, _| {}),
+        ("failed", HowEnded::Failed, true, |_, _, _, _| {}),
+        (WATCHES, HowEnded::Completed, true, |l, own, _, _| {
+            l.w.ok(World::agent(own), command("board.watch", json!({ "scope": "dev/", "on": ["post"] })));
+        }),
+        ("held back on purpose", HowEnded::Completed, false, |l, _, _, item| l.hold(item, None)),
+        ("its routine put in test", HowEnded::Completed, false, |l, _, routine, _| {
             l.w.ok(l.w.member(), command("routine.test", json!({ "routine": routine })));
         }),
-        ("its routine removed", HowEnded::Completed, false, |l, routine, _| {
+        ("its routine removed", HowEnded::Completed, false, |l, _, routine, _| {
             l.w.ok(l.w.member(), command("routine.remove", json!({ "routine": routine })));
         }),
     ];
@@ -1863,11 +1868,14 @@ fn what_a_routines_hidden_worker_leaves_too_goes_to_the_projects_check_in_once()
             assert!(!project_row(&l.w, &project).dispatch_pending, "{case}: the premise");
 
             begin(&mut l.w, &own);
-            meanwhile(&mut l, &routine, &item);
+            meanwhile(&mut l, &own, &routine, &item);
             end(&mut l.w, &own, how);
+            assert_eq!(thread_row(&l.w, &own).origin.is_hidden_hub(), goes != WATCHES, "{case}: the premise");
+            // One shown is a check-in no more.
+            let hidden = check_ins(&l.w, &project).len();
             assert_eq!((l.w.item(&item).placing, project_row(&l.w, &project).dispatch_pending), (None, handed_on), "{case}: let go of");
             l.w.tick();
-            let opened = check_ins(&l.w, &project).split_off(before + 1);
+            let opened = check_ins(&l.w, &project).split_off(hidden);
             assert_eq!(opened.len(), usize::from(handed_on), "{case}: the project's own check-in");
             let Some(check_in) = opened.first() else { continue };
             assert_eq!(project_row(&l.w, &project).check_in.as_ref(), Some(&check_in.id), "{case}");
@@ -1880,7 +1888,7 @@ fn what_a_routines_hidden_worker_leaves_too_goes_to_the_projects_check_in_once()
                 l.slot_freed();
                 l.w.tick();
             }
-            assert_eq!((check_ins(&l.w, &project).len(), project_row(&l.w, &project).dispatch_pending), (before + 2, false), "{case}: once");
+            assert_eq!((check_ins(&l.w, &project).len(), project_row(&l.w, &project).dispatch_pending), (hidden + 1, false), "{case}: once");
         }
     }
 }

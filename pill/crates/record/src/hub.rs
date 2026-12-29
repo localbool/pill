@@ -11818,8 +11818,11 @@ type Readied = Vec<(Item, Vec<(String, bool)>)>;
 /// what was told is told as the run's. What was left to an asker falls back
 /// to that same check-in: at once where the asker goes without reading the
 /// answer ([`wake_released`]); where it read it and left the item, once the
-/// hidden worker told of it on the run's behalf ([`hive_turn_left_unplaced`])
-/// leaves it too ([`worker_left_unplaced`]).
+/// item's own hidden worker, told of it on the run's behalf
+/// ([`hive_turn_left_unplaced`]) and so given the reservation, leaves it too
+/// ([`worker_left_unplaced`]). Not so several items told together to an
+/// outcome's worker or a check-in: none is reserved for it, so its turn's end
+/// frees none and wakes nobody for them.
 fn flush_unblock_wakes(ctx: &mut Ctx) -> R<()> {
     let pending = std::mem::take(&mut ctx.pending_unblock_wakes);
     if pending.is_empty() {
@@ -15206,10 +15209,15 @@ fn slot_freed(ctx: &mut Ctx, event: &Event) -> R<()> {
     // A check-in's own end, one shown as its turn ended too (the event
     // says it was hidden then): never wakes another. One for a single item
     // or outcome is not the project's own, which has what it leaves of a
-    // routine's run's. Its scope is read off its origin, kept once shown.
+    // routine's run's. Shown by something lasting as its turn ended
+    // (`show_lasting_worker`), its origin says neither that it was hidden nor
+    // its scope any more: it is taken for one where the turn that ended was a
+    // routine's run's. So is the project's own shown after a turn of a run's
+    // apart; on nobody's turn, it still wakes none.
     if is_check_in(&thread) || event.detail["hidden"] == true {
         let scoped = matches!(thread.origin.hub_scope(), Some(ReactionScope::Item { .. } | ReactionScope::Outcome { .. }));
-        if scoped && event.kind == EventKind::TurnEnded {
+        let shown_on_a_run = !is_check_in(&thread) && thread.turn_routine.is_some();
+        if (scoped || shown_on_a_run) && event.kind == EventKind::TurnEnded {
             worker_left_unplaced(ctx, &project, &freed, &swept)?;
         }
         return Ok(());
