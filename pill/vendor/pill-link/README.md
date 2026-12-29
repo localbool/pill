@@ -242,23 +242,30 @@ its own (public routes that are not end-to-end encrypted, and a sign-in page),
 Pill's hub does not dial with `?mcp=1`, and the relay here runs in tests and
 development only. Take `f5a0363` and `79bf9f8` whole if the hub is to offer it.
 
-## Since then: a writer that lets go, and no empty `MORE` (pill-link `ff210e7`)
+## Since then: a writer that lets go, and no empty `MORE` (pill-link `d3f6922`)
 
-Only this change is copied from
-[`ff210e7`](https://github.com/pill-tech/pill-link/commit/ff210e7afd7cc181864b4c99e4351cebca7af846):
+Only this change is copied, from
+[`ff210e7`](https://github.com/pill-tech/pill-link/commit/ff210e7afd7cc181864b4c99e4351cebca7af846)
+and what followed its review, up to
+[`d3f6922`](https://github.com/pill-tech/pill-link/commit/d3f6922785ff2671a464975128ae5b00ab42a17c):
 
 - `crates/client`: once a stream on a WebSocket of its own is closed or
   dropped, its writer has 5 s in all (`CLOSE_DEADLINE`) to send what is
   queued and the close frame, then the socket goes. A peer that stopped
   reading (a flood of pings, its pongs never read) used to hold it for as
   long as it liked. `DeviceTx` in `transport.rs` tells the writer apart from
-  the queue, which a stuck send keeps it from reaching. Upstream took `pump`
-  from this copy with it, so `device.rs`, `transport.rs` and `stream.rs` are
-  the same in both; `direct.rs` is still only here, and its refusals go
-  through the same deadline.
+  the queue, which a stuck send keeps it from reaching. A writer still stuck
+  by then tells the reader too, so a receiver still held keeps no socket.
+  `SecureSender::close_at_once` waits on no peer that does not read, and
+  `SecureReceiver::let_go` ends once the socket is gone. The WebSocket holds
+  at most twice the largest frame of what waits to leave (`socket_config`).
+  Upstream took `pump` from this copy with it, so `device.rs`,
+  `transport.rs` and `stream.rs` are the same in both; `direct.rs` is still
+  only here: its refusals go through the same deadline, and `accept_direct`
+  answers with one only once the socket is gone.
 - `crates/crypto`: a `MORE` fragment with no data fails the stream
   (`docs/protocol.md`, "End-to-end encryption"): it never counted towards
-  the largest message.
+  the largest message. A message refused part way through is let go of.
 
 ## What changed in the copy
 
