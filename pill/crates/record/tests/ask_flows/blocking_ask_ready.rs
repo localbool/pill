@@ -1419,3 +1419,44 @@ fn a_reclaimed_item_a_blocking_ask_holds_is_not_offered_to_hive() {
     both.sort();
     assert_eq!(recover(&lab), both, "withdrawn: both need recovery");
 }
+
+/// A blocking ask for the member keeps no lease of another thread's claim on
+/// its item: that claim lapses as any does. The item is still held back,
+/// neither ready nor to recover, till the ask is settled.
+#[test]
+fn a_lapsed_item_a_members_blocking_ask_holds_is_not_offered_to_hive() {
+    let mut lab = lab();
+    let project = lab.project.clone();
+    let workhorse = lab.workhorse.clone();
+    let held = lab.file("Ship the build", false, &[]);
+    let free = lab.file("Write the notes", false, &[]);
+    for item in [&held, &free] {
+        let worker = lab.w.thread_in(&project, &workhorse, "Worker");
+        claim(&mut lab.w, &worker, item);
+    }
+    let ask = lab.hive_asks(&held, true, None);
+    settle(&mut lab.w, &project);
+    lab.w.pass(6 * HOUR + MINUTE);
+    let ticked = lab.w.tick();
+    let lapsed: Vec<&str> = events_of(&ticked, EventKind::ItemLeaseLapsed).iter().map(|e| e.row.id.as_str()).collect();
+    assert!(lapsed.contains(&held.as_str()) && lapsed.contains(&free.as_str()), "the premise: both lapsed: {lapsed:?}");
+    assert_eq!((lab.claimer(&held), lab.claimer(&free)), (None, None));
+
+    let recover = |lab: &Lab| {
+        let mut ids: Vec<ItemId> = lab.digest().0.needs_recovery.iter().map(|r| r.item.clone()).collect();
+        ids.sort();
+        ids
+    };
+    lab.w.pass(EVENT_COALESCE_MS);
+    let ready = lab.ready(&held);
+    assert!(!ready.0, "ready while the member's ask is open");
+    assert_eq!(recover(&lab), vec![free.clone()], "only the free item needs recovery");
+
+    let hive = lab.hive.clone();
+    withdraw(&mut lab.w, &hive, &ask);
+    lab.w.pass(EVENT_COALESCE_MS);
+    assert_eq!(lab.ready(&held).1, ready.1 + 1, "withdrawn: one more is ready");
+    let mut both = vec![held, free];
+    both.sort();
+    assert_eq!(recover(&lab), both, "withdrawn: both need recovery");
+}

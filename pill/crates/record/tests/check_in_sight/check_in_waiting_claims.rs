@@ -7,10 +7,12 @@
 //! One that failed, ran out its lease or waits on nothing is Hive's still,
 //! and an ask across a sealed wall never makes a claim wait, nor tells of
 //! itself. The hub's idle sweep goes by the same: a claim whose item the
-//! member's answer holds, whoever asked, is never nudged or taken back.
+//! member's answer holds, whoever asked, is never nudged or taken back
+//! while its thread is well, and is idle afresh from the answer.
 //!
 //! `itm_01MB0N0BV6QW3ZW37559YN6TET` (`bugs/triage #88503`),
-//! `itm_01MB0VMD2TQA3NPHYAAD464KMV` (`#88851`).
+//! `itm_01MB0VMD2TQA3NPHYAAD464KMV` (`#88851`),
+//! `itm_01MB14NJESCGXZFX48KGG2DKYK` (`#89251`).
 //!
 //! Run with `cargo nextest run -p pill-record --test check_in_sight check_in_waiting_claims::`.
 
@@ -127,6 +129,15 @@ impl Lab {
         };
         assert_eq!(self.w.ask(&ask).for_hive.is_none(), of_member, "the premise: whose it is");
         ask
+    }
+
+    fn withdraw(&mut self, ask: &AskId) {
+        self.w.ok(self.w.member(), command("ask.withdraw", json!({ "ask": ask, "note": "Not needed" })));
+        assert_eq!(self.w.ask(ask).state, AskState::Withdrawn, "the premise");
+    }
+
+    fn held_claim(&self, item: &ItemId) -> Claim {
+        self.w.item(item).claim.unwrap_or_else(|| panic!("{item} lost its claim"))
     }
 
     fn answer(&mut self, ask: &AskId) {
@@ -462,7 +473,8 @@ fn a_thread_waiting_for_room_on_an_ask_across_a_sealed_wall_wakes_hive() {
 /// thread, is neither nudged nor taken back nor counted stalled, and never
 /// said due: a blocking ask, or any on a gated item. One that holds
 /// nothing, one for Hive and one across a sealed wall keep no claim. The
-/// ask answered or withdrawn, the sweep takes its claim as any other.
+/// ask answered or withdrawn, its claim is idle from then: kept at the next
+/// sweep, however long the wait was, then nudged and taken back as any other.
 #[test]
 fn the_sweep_leaves_a_claim_the_members_answer_holds() {
     let (mut lab, dir) = lab_on_disk("sweep");
@@ -513,12 +525,217 @@ fn the_sweep_leaves_a_claim_the_members_answer_holds() {
     }
 
     lab.answer(&answered);
-    lab.w.ok(lab.w.member(), command("ask.withdraw", json!({ "ask": withdrawn, "note": "Not needed" })));
-    assert!(lab.due(&held, None) && lab.due(&gated, None), "their asks settled");
+    lab.withdraw(&withdrawn);
+    for item in [&held, &gated] {
+        assert_eq!(lab.held_claim(item).active_at, Some(lab.w.now), "idle from its ask's end");
+        assert!(!lab.due(item, None), "said due as its ask settled");
+    }
     lab.w.pass(MINUTE);
-    assert_eq!(lab.sweep(), (Vec::new(), ids(&[&held, &gated])), "taken back once settled");
+    assert_eq!(lab.sweep(), (Vec::new(), Vec::new()), "kept as its ask settled");
+    let both = ids(&[&held, &gated]);
+    lab.w.pass(4 * HOUR);
+    assert_eq!(lab.sweep(), (both.clone(), Vec::new()), "nudged as any other");
+    lab.w.pass(20 * HOUR);
+    assert!(lab.due(&held, None) && lab.due(&gated, None), "due as any other");
+    assert_eq!(lab.sweep(), (Vec::new(), both), "taken back as any other");
     drop(lab);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A claim whose thread's last turn failed is a dead one: taken back
+/// `failed_reclaim_mins` after the failure though an ask of another
+/// thread's holds its item. The ask stays open. With that reclaim off, the
+/// ask keeps the claim as it does a live one's. (That the digest agrees is
+/// read in `check_in::interrupted_claim_tests`: its text never says so of a
+/// failed claim.)
+#[test]
+fn the_sweep_takes_back_a_dead_claim_the_members_answer_holds() {
+    for off in [false, true] {
+        let mut lab = lab();
+        let hive = lab.hive.clone();
+        let failed_mins = if off { 0 } else { 30 };
+        lab.w.ok(lab.w.member(), command("project.set_check_in_policy", json!({ "project": lab.project, "failed_reclaim_mins": failed_mins })));
+        let (dead, worker) = lab.claimed("Print the flyers", LONGEST);
+        let (well, _) = lab.claimed("Book the van", LONGEST);
+        let ask = lab.asks(&hive, Some(&dead), true, true);
+        lab.asks(&hive, Some(&well), true, true);
+        lab.w.pass(DAY + HOUR);
+        assert_eq!(lab.sweep(), (Vec::new(), Vec::new()), "off {off}: the premise: both held");
+
+        lab.turn(&worker, HowEnded::Failed);
+        lab.w.pass(29 * MINUTE);
+        assert_eq!(lab.sweep(), (Vec::new(), Vec::new()), "off {off}: too soon");
+
+        lab.w.pass(MINUTE);
+        let taken = if off { Vec::new() } else { vec![dead.to_string()] };
+        assert_eq!(lab.sweep(), (Vec::new(), taken), "off {off}: taken back");
+        assert_eq!(lab.w.item(&dead).claim.is_some(), off, "off {off}");
+        assert_eq!(lab.w.ask(&ask).state, AskState::Open, "off {off}: the ask stays open");
+    }
+}
+
+/// The last ask holding a claim's item settled, the claim has a whole
+/// default lease again too, never shortened; not while another still holds
+/// it, and never one whose lease ran out meanwhile.
+#[test]
+fn a_settled_ask_leaves_the_claim_it_held_a_whole_lease() {
+    let mut lab = lab();
+    let hive = lab.hive.clone();
+    let (short, _) = lab.claimed("Print the flyers", LEASE);
+    let (long, _) = lab.claimed("Book the van", LONG);
+    let (over, _) = lab.claimed("Order the ink", 5 * MINUTE);
+    let first = lab.asks(&hive, Some(&short), true, true);
+    // Another thread's: the same one's would be the same ask again.
+    let other = lab.w.discussion(&lab.project.clone(), "The paper");
+    let last = lab.asks(&other, Some(&short), true, true);
+    assert_ne!(first, last, "the premise: two asks");
+    let on_long = lab.asks(&hive, Some(&long), true, true);
+    let on_over = lab.asks(&hive, Some(&over), true, true);
+    let before = [&short, &long, &over].map(|item| lab.held_claim(item));
+
+    // No tick between: the third's lease ran out, its claim still written.
+    lab.w.pass(20 * MINUTE);
+    lab.answer(&first);
+    assert_eq!(lab.held_claim(&short), before[0], "another ask holds it still");
+    lab.withdraw(&last);
+    lab.answer(&on_long);
+    lab.answer(&on_over);
+    let (short, long) = (lab.held_claim(&short), lab.held_claim(&long));
+    assert_eq!((short.active_at, short.lease_until), (Some(lab.w.now), lab.w.now + LEASE));
+    assert_eq!((long.active_at, long.lease_until), (Some(lab.w.now), before[1].lease_until), "never shortened");
+    assert_eq!(lab.held_claim(&over), before[2], "a lease run out is not brought back");
+}
+
+/// An ask that approves the very gate it held the item by lifts that gate
+/// as it is answered: it held the claim all the same.
+#[test]
+fn an_answer_that_lifts_the_gate_restarts_the_claims_clock() {
+    let (mut lab, dir) = lab_on_disk("gate-lift");
+    let hive = lab.hive.clone();
+    let (item, _) = lab.claimed("Post the kit", LONGEST);
+    gate(&lab, &dir, &item);
+    let mut part = PartKind::Approve.example();
+    part["id"] = "p1".into();
+    let Actor::Member { member } = lab.w.member() else { panic!("the member") };
+    let args = json!({
+        "title": "Post it?", "to": member, "item": item, "blocking": false, "gate": "outside", "parts": [part],
+        "context": "The kit goes out by post once this is approved: a test fixture.",
+    });
+    let ask: AskId = match lab.w.ok(World::agent(&hive), command("ask.raise", args)).output {
+        Output::Raised { ask } => ask.id.clone(),
+        other => panic!("nothing asked: {other:?}"),
+    };
+    lab.w.pass(DAY + HOUR);
+    assert_eq!(lab.sweep(), (Vec::new(), Vec::new()), "the premise: held");
+    lab.w.ok(lab.w.member(), command("ask.answer", json!({ "ask": ask, "part": "p1", "value": AnswerValue::Yes, "through": "the app" })));
+    assert!(lab.w.item(&item).gate.is_empty(), "the premise: its gate is lifted");
+    assert_eq!(lab.held_claim(&item).active_at, Some(lab.w.now));
+    lab.w.pass(MINUTE);
+    assert_eq!(lab.sweep(), (Vec::new(), Vec::new()), "kept");
+    drop(lab);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An ask that held no claim moves no clock as it settles, so none tells of
+/// one the project does not see: one for Hive, one that holds nothing, one
+/// raised across a sealed wall, answered or withdrawn as its thread is
+/// removed. Nor does one that held a dead claim: its answer wakes no turn.
+#[test]
+fn a_settled_ask_that_held_no_claim_leaves_its_clock() {
+    let mut lab = lab();
+    let (vault, _) = lab.vault();
+    let hive = lab.hive.clone();
+    let project = lab.project.clone();
+    let courier = lab.w.role("Courier", |_| {});
+    let asker = lab.w.thread_in(&project, &courier, "Asker");
+    let movers = ["Mover", "Leaver"].map(|title| lab.w.thread_in(&project, &courier, title));
+
+    let (hives, _) = lab.claimed("Fold the maps", LONGEST);
+    let for_hive = lab.asks(&asker, Some(&hives), true, false);
+    let (free, _) = lab.claimed("Order the ink", LONGEST);
+    let idle = lab.asks(&hive, Some(&free), false, true);
+    let (walled, _) = lab.claimed("Pack the boxes", LONGEST);
+    let secret = lab.asks(&movers[0], Some(&walled), true, true);
+    let (left, _) = lab.claimed("Seal the boxes", LONGEST);
+    let gone = lab.asks(&movers[1], Some(&left), true, true);
+    for mover in &movers {
+        lab.w.ok(lab.w.member(), Command::ThreadMove(ThreadMove { thread: mover.clone(), project: Some(vault.clone()) }));
+    }
+    let (dead, worker) = lab.claimed("Print the flyers", LONGEST);
+    let on_dead = lab.asks(&hive, Some(&dead), true, true);
+    lab.turn(&worker, HowEnded::Failed);
+    let items = [&hives, &free, &walled, &left, &dead];
+    let before = items.map(|item| lab.held_claim(item));
+
+    lab.w.pass(HOUR);
+    lab.w.ok(World::agent(&hive), command("ask.answer", json!({ "ask": for_hive, "part": "p1", "value": { "kind": "chosen", "options": ["matte"] } })));
+    assert_eq!(lab.w.ask(&for_hive).state, AskState::Answered, "the premise: Hive answered");
+    for ask in [&idle, &secret, &on_dead] {
+        lab.answer(ask);
+    }
+    lab.w.ok(lab.w.member(), Command::ThreadRemove(OnThread { thread: movers[1].clone() }.into()));
+    assert_eq!(lab.w.ask(&gone).state, AskState::Withdrawn, "the premise: withdrawn as its thread went");
+    assert_eq!(items.map(|item| lab.held_claim(item)), before);
+}
+
+/// An ask on a gated item with a draft merged into it from a thread since
+/// removed: whose that was cannot be told, so neither the digest nor the
+/// sweep counts it, and what the one says is due the other takes back.
+#[test]
+fn a_draft_merged_from_a_removed_thread_keeps_no_claim() {
+    let (mut lab, dir) = lab_on_disk("merged");
+    let hive = lab.hive.clone();
+    let second = lab.w.discussion(&lab.project.clone(), "The invoice");
+    let mut items = Vec::new();
+    for (title, to, from) in [("Print the flyers", "Robin", &second), ("Book the van", "Kai", &hive)] {
+        let (item, _) = lab.claimed(title, LONGEST);
+        gate(&lab, &dir, &item);
+        let mut asks = Vec::new();
+        for (thread, about) in [(&hive, Some(&item)), (from, None)] {
+            let args = json!({
+                "title": "To send", "thread": thread, "item": about, "context": "The kit is announced by letter: a test fixture.",
+                "parts": [{ "kind": "draft", "recipient": to, "text": "The kit is ready." }],
+            });
+            match lab.w.ok(lab.w.member(), command("ask.raise", args)).output {
+                Output::Raised { ask } => asks.push(ask.id.clone()),
+                other => panic!("nothing asked: {other:?}"),
+            }
+        }
+        assert_eq!(asks[0], asks[1], "the premise: the drafts are one ask");
+        let ask = lab.w.ask(&asks[0]);
+        assert!(ask.merged.len() == 2 && ask.item.as_ref() == Some(&item) && ask.for_hive.is_none(), "the premise: merged: {ask:?}");
+        items.push((item, asks.remove(0)));
+    }
+    let [(gone, ask), (there, _)] = &items[..] else { panic!("two") };
+    lab.w.pass(DAY + HOUR);
+    assert!(!lab.due(gone, None) && !lab.due(there, None), "the premise: held while both threads are there");
+
+    lab.w.ok(lab.w.member(), Command::ThreadRemove(OnThread { thread: second.clone() }.into()));
+    assert_eq!(lab.w.ask(ask).state, AskState::Open, "the premise: the ask stays open");
+    assert_eq!((lab.due(gone, None), lab.due(there, None)), (true, false));
+    assert_eq!(lab.sweep(), (Vec::new(), vec![gone.to_string()]), "the sweep and the digest agree");
+    drop(lab);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A claiming thread blocked on an ask of its own about an item across a
+/// sealed wall reads due as with no ask, so nothing said tells of it; the
+/// sweep still leaves the claim of a thread that can take no turn.
+#[test]
+fn a_threads_own_ask_across_a_sealed_wall_is_not_hinted_at() {
+    let mut lab = lab();
+    let (_, vaults) = lab.vault();
+    let (item, worker) = lab.claimed("Print the flyers", LONGEST);
+    let secret = lab.file("Nightjar brief");
+    let ask = lab.asks(&worker, Some(&secret), true, true);
+    lab.w.pass(DAY + HOUR);
+    assert!(!lab.due(&item, None), "the premise: not due while it is seen");
+
+    lab.w.ok(lab.w.member(), command("item.move", json!({ "item": secret, "outcome": vaults })));
+    assert_eq!(lab.w.ask(&ask).state, AskState::Open, "the premise: still open");
+    assert!(lab.due(&item, None), "hinted at by what is not said");
+    assert!(!lab.digest().1.contains(ask.as_str()), "named");
+    assert_eq!(lab.sweep(), (Vec::new(), Vec::new()), "blocked: left alone");
 }
 
 /// Every check-in opened while the member's answer holds an item's claim

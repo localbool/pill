@@ -1125,34 +1125,28 @@ fn active_work_within(ctx: &Ctx, thread: &Thread, seen: &mut std::collections::H
 /// on a peer), it is not blocked on an ask, waits on no open ask of the
 /// member's it raised, and is none of the project's own Hive threads.
 pub(crate) fn idle(ctx: &Ctx, thread: &Thread) -> R<bool> {
-    if thread_active_work(ctx, thread)?.is_some() {
+    if thread_active_work(ctx, thread)?.is_some() || hives_own(ctx, thread)? {
         return Ok(false);
     }
-    idle_but_for_work(ctx, thread)
+    let asks = ctx.list::<Ask>("thread = ? AND state = 'open'", &[Sql::Text(thread.id.to_string())])?;
+    Ok(!asks.iter().any(own_ask_holds))
 }
 
-/// [`idle`] for a thread already read to have no work under way
-/// ([`thread_active_work`]): the rest of its checks alone, so a caller that
-/// read that first never reads it twice.
-pub(crate) fn idle_but_for_work(ctx: &Ctx, thread: &Thread) -> R<bool> {
-    // A claim the project's own Hive holds (a check-in's, a discussion's)
-    // is Hive's to manage: never nudged or taken back by the hub.
-    if let Some(project) = &thread.project {
-        if let Some(hive) = may::project_role(ctx, project, ProjectRole::Hive)? {
-            if thread.role.as_ref() == Some(&hive.id) || hub::is_check_in(thread) {
-                return Ok(false);
-            }
-        }
-    }
-    if hub::blocked_by(ctx, &thread.id)?.is_some() {
-        return Ok(false);
-    }
-    let asked = ctx.count(
-        RowKind::Ask,
-        "state = 'open' AND json_extract(body, '$.thread') = ? AND json_extract(body, '$.for_hive') IS NULL",
-        &[Sql::Text(thread.id.to_string())],
-    )?;
-    Ok(asked == 0)
+/// Whether a thread is one of its project's own Hive threads (a check-in, a
+/// discussion): a claim it holds is Hive's to manage, never nudged or taken
+/// back by the hub.
+pub(crate) fn hives_own(ctx: &Ctx, thread: &Thread) -> R<bool> {
+    let Some(project) = &thread.project else { return Ok(false) };
+    let Some(hive) = may::project_role(ctx, project, ProjectRole::Hive)? else { return Ok(false) };
+    Ok(thread.role.as_ref() == Some(&hive.id) || hub::is_check_in(thread))
+}
+
+/// Whether an open ask keeps the thread that raised it from idling: it
+/// blocks it, whoever it is for, or is for the member (not `for_hive`).
+/// Read here alone for the sweep ([`idle`]) and for what the digest says
+/// the sweep will do, so they agree.
+pub(crate) fn own_ask_holds(ask: &Ask) -> bool {
+    ask.blocking || ask.for_hive.is_none()
 }
 
 /// The turn a thread's last turn failed in, while it runs nothing since
@@ -1172,9 +1166,10 @@ pub(crate) fn failed_turn(thread: &Thread) -> Option<&TurnOver> {
 /// activity frozen as it was nudged (else its claim's time), whatever its
 /// thread did since, so the nudge's own turn never restarts the clock;
 /// only the claim's own word on its item does ([`Claim::touched`]), or the
-/// ask that blocked its thread settling (`hub::top_up_unblocked_claims`). A
-/// thread whose last turn failed ([`failed_turn`]) did nothing for its
-/// claim in it: neither that turn's end nor its last progress counts.
+/// ask that blocked its thread or held its item settling
+/// (`hub::top_up_unblocked_claims`, `hub::top_up_held_claim`). A thread
+/// whose last turn failed ([`failed_turn`]) did nothing for its claim in
+/// it: neither that turn's end nor its last progress counts.
 pub(crate) fn last_active(ctx: &Ctx, claim: &Claim, thread: &Thread) -> R<Option<Millis>> {
     if claim.nudged_at.is_some() {
         return Ok(match claim.active_at {
@@ -1200,30 +1195,52 @@ pub(crate) fn waits_on_purpose(item: &Item) -> bool {
     item.stuck.is_some() || item.open_waits().next().is_some()
 }
 
-/// Whether an open ask for the member (not `for_hive`), whoever raised it,
-/// is about `item` and holds it: a blocking one, or any on a gated item.
-/// Only one that `sees` takes in counts. Read here alone for the idle sweep
-/// and for what the digest says the sweep will do, so they agree.
+/// The turn a thread's last turn failed in ([`failed_turn`]) once the claim
+/// it holds is due back as a dead one: `failed_reclaim_mins` after that
+/// failure, or after the claim when it was made since (a thread started on
+/// it that failed at once is given the same time). Not while its
+/// auto-settle window started afresh moments ago
+/// ([`FAILED_SETTLE_GRACE_MS`], at most the policy's own time): background
+/// work outliving the failure just ended, and the turn it ends in is about
+/// to start. Once that grace is over with no new turn, it is due. Read here
+/// alone for the idle sweep and for what the digest says the sweep will do,
+/// so they agree.
+pub(crate) fn failed_claim_due<'t>(ctx: &Ctx, policy: &CheckInPolicy, claim: &Claim, thread: &'t Thread) -> R<Option<&'t TurnOver>> {
+    let mins = policy.failed_reclaim_mins();
+    let Some(turn) = failed_turn(thread).filter(|_| mins > 0) else { return Ok(None) };
+    let since = turn.at.max(claimed_at(ctx, claim)?.unwrap_or(Millis::MIN));
+    let grace = FAILED_SETTLE_GRACE_MS.min(minutes(mins));
+    let handing_off = thread.settle_after_at.is_some_and(|at| ctx.now.saturating_sub(at) < grace);
+    Ok((ctx.now.saturating_sub(since) >= minutes(mins) && !handing_off).then_some(turn))
+}
+
+/// Whether an open `ask` about `item` holds it for the member's answer: one
+/// for the member (not `for_hive`), blocking, or any on a gated item.
+pub(crate) fn holds_for_member(ask: &Ask, item: &Item) -> bool {
+    ask.for_hive.is_none() && (ask.blocking || !item.gate.is_empty())
+}
+
+/// Whether an open ask for the member, whoever raised it, is about `item`
+/// and holds it ([`holds_for_member`]). Only one that `sees` takes in
+/// counts. Read here alone for the idle sweep and for what the digest says
+/// the sweep will do, so they agree.
 pub(crate) fn member_ask_holds(ctx: &Ctx, item: &Item, mut sees: impl FnMut(&Ask) -> R<bool>) -> R<bool> {
-    let gated = !item.gate.is_empty();
     for ask in ctx.list::<Ask>(crate::schema::OPEN_ASKS_OF_ITEM, &[Sql::Text(item.id.to_string())])? {
-        if ask.for_hive.is_none() && (ask.blocking || gated) && sees(&ask)? {
+        if holds_for_member(&ask, item) && sees(&ask)? {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// [`member_ask_holds`] as `project`'s own work sees asks: one across a
-/// sealed wall never keeps a claim, nor tells of itself by keeping it.
-fn waits_on_member(ctx: &Ctx, project: &ProjectId, item: &Item) -> R<bool> {
-    let mut work: Option<Viewer> = None;
-    member_ask_holds(ctx, item, |ask| {
-        if work.is_none() {
-            work = Some(Viewer::work(ctx, Some(project))?);
-        }
-        work.as_ref().expect("made above").sees_ask(ctx, ask)
-    })
+/// [`member_ask_holds`] as `project`'s digest sees asks ([`AskSight`], read
+/// for no caller): one across a sealed wall never keeps a claim, nor tells
+/// of itself by keeping it. Nor does one a draft of a thread since removed
+/// was merged into: whose that was cannot be told, so the sweep and the
+/// digest both take it as not there.
+pub(crate) fn waits_on_member(ctx: &Ctx, project: &ProjectId, item: &Item) -> R<bool> {
+    let mut sight = AskSight::new(project, None);
+    member_ask_holds(ctx, item, |ask| sight.sees(ctx, ask))
 }
 
 /// How long idle a claim is stalled, for `reclaim_after_check_ins`: the
@@ -1257,9 +1274,10 @@ fn nudge_line(item: &Item, idle_ms: Millis) -> String {
 /// or waits for room, holds background work, has a job queued or running,
 /// a helper at work or helpers it waits on, or waits on a peer's answer)
 /// or waits on an ask is never idle, and one whose item the member's answer
-/// holds ([`waits_on_member`]), whoever asked, is left alone. Each claim is
-/// swept in its own savepoint: one that cannot be swept is left as it was
-/// and never stops the tick.
+/// holds ([`waits_on_member`]), whoever asked, is left alone, but for a
+/// dead one: no answer brings its thread back. Each claim is swept in its
+/// own savepoint: one that cannot be swept is left as it was and never
+/// stops the tick.
 pub(crate) fn sweep_idle_claims(ctx: &mut Ctx) -> R<()> {
     if ctx.get::<Workspace>(WORKSPACE_KEY)?.is_some_and(|w| w.hub_state != HubState::Running) {
         return Ok(());
@@ -1316,42 +1334,37 @@ fn sweep_one(ctx: &mut Ctx, project: &Project, mut item: Item) -> R<()> {
     if !claim_governed_by_project(ctx, &project.id, &item, &thread)? {
         return Ok(());
     }
-    if !idle(ctx, &thread)? || waits_on_member(ctx, &project.id, &item)? {
+    if !idle(ctx, &thread)? {
         return Ok(());
     }
     let policy = &project.check_in_policy;
     // A thread whose last turn failed holds a dead claim: taken back soon
-    // after that failure, whatever the idle timers say, so an outage never
-    // pins its items for a day. Measured from the failure, or from the
-    // claim when it was made since (a thread started on it that failed at
-    // once is given the same time). Not while its auto-settle window started
-    // afresh moments ago ([`FAILED_SETTLE_GRACE_MS`], at most the policy's
-    // own time): background work outliving the failure just ended, and the
-    // turn it ends in is about to start. Once that grace is over with no
-    // new turn, it is taken back at the next sweep.
-    if let (Some(turn), mins) = (failed_turn(&thread), policy.failed_reclaim_mins()) {
-        let since = turn.at.max(claimed_at(ctx, &claim)?.unwrap_or(Millis::MIN));
-        let grace = FAILED_SETTLE_GRACE_MS.min(minutes(mins));
-        let handing_off = thread.settle_after_at.is_some_and(|at| ctx.now.saturating_sub(at) < grace);
-        if mins > 0 && ctx.now.saturating_sub(since) >= minutes(mins) && !handing_off {
-            let failed_ms = ctx.now.saturating_sub(turn.at).max(0);
-            let reason = turn.reason.as_deref().map(|r| cut(r, FAILURE_CHARS)).filter(|r| !r.is_empty());
-            let why = format!("its thread failed {} ago{}", span(failed_ms), reason.as_ref().map_or_else(String::new, |r| format!(": {r}")));
-            let title = item.title.clone();
-            reclaim_claim(
-                ctx,
-                item.clone(),
-                &format!("reclaimed by the hub: {why}"),
-                false,
-                ClaimEndReason::TimedOut,
-                json!({ "failed_ms": failed_ms, "failure_reason": reason, "failed_turn": turn.turn }),
-            )?;
-            // Told to the project's check-in, never a worker of its own per
-            // item: an outage takes back many at once, and they fold.
-            let about = RowRef::new(RowKind::Project, project.id.to_string());
-            hub::tell_hive(ctx, &project.id, about, &format!("A dead claim was taken back: {} (`{}`): {why}", cut(&title, TITLE_CHARS), item.id))?;
-            return Ok(());
-        }
+    // after that failure ([`failed_claim_due`]), whatever the idle timers
+    // say, so an outage never pins its items for a day. Nor does another
+    // thread's ask about the item keep it: the answer wakes the thread that
+    // asked, never this one, and the item stays held back without a claim
+    // (`hub::item_has_blocking_ask`).
+    if let Some(turn) = failed_claim_due(ctx, policy, &claim, &thread)? {
+        let failed_ms = ctx.now.saturating_sub(turn.at).max(0);
+        let reason = turn.reason.as_deref().map(|r| cut(r, FAILURE_CHARS)).filter(|r| !r.is_empty());
+        let why = format!("its thread failed {} ago{}", span(failed_ms), reason.as_ref().map_or_else(String::new, |r| format!(": {r}")));
+        let title = item.title.clone();
+        reclaim_claim(
+            ctx,
+            item.clone(),
+            &format!("reclaimed by the hub: {why}"),
+            false,
+            ClaimEndReason::TimedOut,
+            json!({ "failed_ms": failed_ms, "failure_reason": reason, "failed_turn": turn.turn }),
+        )?;
+        // Told to the project's check-in, never a worker of its own per
+        // item: an outage takes back many at once, and they fold.
+        let about = RowRef::new(RowKind::Project, project.id.to_string());
+        hub::tell_hive(ctx, &project.id, about, &format!("A dead claim was taken back: {} (`{}`): {why}", cut(&title, TITLE_CHARS), item.id))?;
+        return Ok(());
+    }
+    if waits_on_member(ctx, &project.id, &item)? {
+        return Ok(());
     }
     // The idle timers need no such grace: background work ending is
     // activity on each claim not nudged yet (`auto_settle::holds_work`), so

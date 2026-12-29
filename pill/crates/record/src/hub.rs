@@ -7982,15 +7982,19 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
             }
         }
         E::AskAnswered => {
+            // Read first: its answer may lift the gates it held the item by.
+            let held = held_by_settled(ctx, &event.row.id)?;
             // Declined first, so nothing this answer sets off starts it.
             declined_or_withdrawn(ctx, &event.row.id, false)?;
             answered(ctx, &event.row.id)?;
             crate::reduce::ask::for_hive_settled(ctx, &event.row.id)?;
             top_up_unblocked_claims(ctx, &event.row.id)?;
+            top_up_held_claim(ctx, &event.row.id, held)?;
             // The thread it blocked may take a turn again.
             ctx.room = true;
         }
         E::AskWithdrawn => {
+            let held = held_by_settled(ctx, &event.row.id)?;
             // One a turn cut short took back with its item held for the
             // carry-on (`run::turn_cut`, [`reserve_for_cut`]) is no "no":
             // that turn raises it again or places the item itself.
@@ -7999,6 +8003,7 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
             }
             crate::reduce::ask::for_hive_settled(ctx, &event.row.id)?;
             top_up_unblocked_claims(ctx, &event.row.id)?;
+            top_up_held_claim(ctx, &event.row.id, held)?;
             ctx.room = true;
             // The thread that raised it, left with nothing to wake it.
             if let Some(thread) = ctx.get::<Ask>(&event.row.id)?.and_then(|ask| ask.thread) {
@@ -8629,10 +8634,7 @@ fn top_up_unblocked_claims(ctx: &mut Ctx, ask: &str) -> R<()> {
         let Some(claim) = &mut item.claim else { continue };
         if seen {
             active = true;
-            claim.active_at = Some(now);
-            if claim.nudged_at.is_none() {
-                claim.idle_check_ins = 0;
-            }
+            idle_from(claim, now);
         }
         if claim.lease_until < whole {
             renew_for_ask(ctx, item)?;
@@ -8645,6 +8647,69 @@ fn top_up_unblocked_claims(ctx: &mut Ctx, ask: &str) -> R<()> {
         ctx.put(&mut row)?;
     }
     Ok(())
+}
+
+/// A claim's wait on an ask is over: it is idle from `now`. One nudged
+/// before stays nudged, its stalled count kept.
+fn idle_from(claim: &mut Claim, now: Millis) {
+    claim.active_at = Some(now);
+    if claim.nudged_at.is_none() {
+        claim.idle_check_ins = 0;
+    }
+}
+
+/// The item an ask just answered or withdrawn held for the member's answer
+/// (`check_in_ops::holds_for_member`), if any.
+fn held_by_settled(ctx: &Ctx, ask: &str) -> R<Option<ItemId>> {
+    let Some(ask) = ctx.get::<Ask>(ask)? else { return Ok(None) };
+    let Some(item) = &ask.item else { return Ok(None) };
+    Ok(ctx.get::<Item>(item.as_str())?.filter(|item| crate::check_in_ops::holds_for_member(&ask, item)).map(|item| item.id))
+}
+
+/// The last ask that held `item` for the member's answer
+/// ([`held_by_settled`]) was answered or withdrawn: the idle sweep left the
+/// item's claim alone while it was open (`check_in_ops::waits_on_member`),
+/// so the claim's idle clock starts again now, with a whole default lease,
+/// as [`top_up_unblocked_claims`] does for the claims of the thread that
+/// asked. Else a worker that waited a day would lose its claim at the next
+/// sweep.
+///
+/// Only a claim that sweep governs, and only for an ask the project's
+/// digest sees, as the sweep itself weighs it: one across a sealed wall, or
+/// of a thread that is gone (removed, which withdraws its asks), moves no
+/// clock, so none tells of it. A lease already run out is not brought back:
+/// unlike a blocked thread's, nothing kept it. Nor is anything done for the
+/// claim of a thread whose last turn failed, as in
+/// [`restart_unblocked_clock`]: the answer wakes no turn in it.
+fn top_up_held_claim(ctx: &mut Ctx, ask: &str, item: Option<ItemId>) -> R<()> {
+    let Some(mut item) = item.map(|id| ctx.get::<Item>(id.as_str())).transpose()?.flatten().filter(|item| item.state == ItemState::Open) else {
+        return Ok(());
+    };
+    let (Some(ask), Some(project), Some(claim)) = (ctx.get::<Ask>(ask)?, item.project.clone(), item.claim.clone()) else {
+        return Ok(());
+    };
+    // A blocking ask of the claiming thread's own is
+    // `top_up_unblocked_claims`'s.
+    if claim.lease_until <= ctx.now || (ask.blocking && ask.thread.as_ref() == Some(&claim.thread)) {
+        return Ok(());
+    }
+    let Some(thread) = ctx.get::<Thread>(claim.thread.as_str())? else { return Ok(()) };
+    if crate::check_in_ops::failed_turn(&thread).is_some()
+        || !keeps_claim_for_ask(ctx, &item, ask.raised.at)?
+        || !crate::check_in_ops::claim_governed_by_project(ctx, &project, &item, &thread)?
+        || !crate::check_in::AskSight::new(&project, None).sees(ctx, &ask)?
+        || crate::check_in_ops::waits_on_member(ctx, &project, &item)?
+    {
+        return Ok(());
+    }
+    if let Some(claim) = &mut item.claim {
+        idle_from(claim, ctx.now);
+    }
+    if claim.lease_until < ctx.now.saturating_add(pill_proto::command::DEFAULT_ITEM_LEASE_MS) {
+        renew_for_ask(ctx, item)
+    } else {
+        ctx.put_item(&mut item)
+    }
 }
 
 /// A lease lapses: the item reopens, `round` stays, and the project's Hive

@@ -317,10 +317,10 @@ pub struct StalledClaim {
     /// The hub's idle sweep may take it back (`check_in_ops::idle`, and it
     /// waits on nothing the sweep goes by): a claim Hive holds, one whose
     /// item is stuck, waits on something open or is held by an open ask for
-    /// the member the digest sees, whoever raised it
-    /// (`check_in_ops::member_ask_holds`), or whose own thread is blocked or
-    /// has an open ask for the member is never said due for a reclaim. Not
-    /// on the wire.
+    /// the member, whoever raised it (`check_in_ops::member_ask_holds`; but
+    /// for a dead one, `check_in_ops::failed_claim_due`), or whose own
+    /// thread is blocked or has an open ask for the member is never said due
+    /// for a reclaim. Only an ask the digest sees counts. Not on the wire.
     #[serde(skip)]
     pub(crate) sweep_eligible: bool,
 }
@@ -1484,6 +1484,18 @@ fn seen_blocking_ask(ctx: &Ctx, asks: &[Ask], seen: &mut AskSight<'_>) -> R<Opti
     Ok(None)
 }
 
+/// Whether one of a thread's open `asks` keeps it from idling
+/// (`check_in_ops::own_ask_holds`), of those the digest sees whole
+/// ([`AskSight::sees`]).
+fn asks_hold(ctx: &Ctx, asks: &[Ask], seen: &mut AskSight<'_>) -> R<bool> {
+    for ask in asks.iter().filter(|ask| crate::check_in_ops::own_ask_holds(ask)) {
+        if seen.sees(ctx, ask)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether a governed claim waits on purpose ([`StalledClaim::waiting`]):
 /// its item is not stuck, its thread not archived, and it waits on something
 /// still open, or on an open ask for the member (not `for_hive`) that the
@@ -1508,7 +1520,7 @@ fn claim_waiting(ctx: &Ctx, item: &Item, thread: &Thread, asks: &[Ask], held: bo
     Ok(false)
 }
 
-fn stalled(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<Vec<StalledClaim>> {
+fn stalled(ctx: &Ctx, project: &ProjectId, policy: &CheckInPolicy, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<Vec<StalledClaim>> {
     let mut out = Vec::new();
     // Each claiming thread's open asks, read once however many it holds.
     let mut asked: HashMap<ThreadId, Vec<Ask>> = HashMap::new();
@@ -1565,16 +1577,21 @@ fn stalled(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen:
             .then_some(thread.last_turn.as_ref())
             .flatten()
             .filter(|turn| turn.how == HowEnded::Interrupted);
-        // What the sweep skips is never said due: the same checks it makes.
-        // Its work was read above: none under way. An ask the digest does
-        // not see is as if it were not there: never hinted at by this.
-        let on_purpose = crate::check_in_ops::waits_on_purpose(&item);
-        let held = !on_purpose && crate::check_in_ops::member_ask_holds(ctx, &item, |ask| seen.sees(ctx, ask))?;
-        let sweep_eligible = !on_purpose && !held && crate::check_in_ops::idle_but_for_work(ctx, &thread)?;
         let asks: &[Ask] = match asked.entry(thread.id.clone()) {
             Entry::Occupied(read) => read.into_mut(),
             Entry::Vacant(unread) => unread.insert(open_asks_of(ctx, &thread.id)?),
         };
+        // What the sweep skips is never said due: the same checks it makes
+        // (`check_in_ops::sweep_one`). Its work was read above: none under
+        // way. An ask the digest does not see, its thread's own or another's
+        // about the item, is as if it were not there, so this never hints at
+        // one: the claim is said due though the sweep leaves it.
+        let on_purpose = crate::check_in_ops::waits_on_purpose(&item);
+        let held = !on_purpose && crate::check_in_ops::member_ask_holds(ctx, &item, |ask| seen.sees(ctx, ask))?;
+        let sweep_eligible = !on_purpose
+            && (!held || crate::check_in_ops::failed_claim_due(ctx, policy, claim, &thread)?.is_some())
+            && !crate::check_in_ops::hives_own(ctx, &thread)?
+            && !asks_hold(ctx, asks, seen)?;
         out.push(StalledClaim {
             sweep_eligible,
             failed: failed.is_some(),
@@ -3271,7 +3288,7 @@ fn digest_inner(
     let unasked_on_member = unasked_on_member(ctx, id, &ledger, &asked_items, &mut seen, &mut behind_seen)?;
     let unscheduled_outside = unscheduled_outside(ctx, id, &ledger, &open, &mut seen, &mut behind_seen)?;
     laps.end("asks");
-    let mut stalled = stalled(ctx, id, &mut seen, &mut behind_seen)?;
+    let mut stalled = stalled(ctx, id, &project.check_in_policy, &mut seen, &mut behind_seen)?;
     if let Some(counted) = counted {
         for claim in stalled.iter_mut().filter(|claim| !claim.ungoverned && counted.contains(&claim.item)) {
             claim.idle_check_ins = claim.idle_check_ins.saturating_add(1);
@@ -6565,6 +6582,64 @@ mod interrupted_claim_tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    /// Another thread's ask for the member holds a claim back from the idle
+    /// sweep, but a dead one only until `failed_reclaim_mins` after its
+    /// thread failed: the digest takes it as one the sweep may take back
+    /// just as the sweep does. One whose own thread has the open ask stays
+    /// held, dead or not. The text never says it of a failed claim, so the
+    /// field is read itself.
+    #[test]
+    fn a_check_in_and_the_sweep_agree_on_a_dead_claim_an_ask_holds() {
+        const MINUTE: Millis = 60_000;
+        for off in [false, true] {
+            let (mut store, project, _, claims) = scene(&["Dead", "Well", "Asker"]);
+            let asker = claims[2].1.clone();
+            let workhorse = store.all::<Role>().unwrap().into_iter().find(|r| r.project_role == Some(ProjectRole::Workhorse) && r.scope == Scope::Project { project: project.clone() }).expect("its workhorse").id;
+            let owner = store.all::<pill_proto::Member>().unwrap().remove(0).id;
+            for (at, (item, _)) in claims[..2].iter().enumerate() {
+                let mut part = pill_proto::PartKind::Approve.example();
+                part["id"] = "p1".into();
+                let args = json!({ "thread": asker, "to": owner, "title": "May we print?", "item": item, "blocking": true, "parts": [part], "context": "A thread asks so its work can go on: this ask is a test fixture." });
+                let command: Command = serde_json::from_value(json!({ "name": "ask.raise", "args": args })).unwrap();
+                store.apply(&Envelope::new(format!("ask{at}"), Actor::Thread { thread: asker.clone() }, command), CLAIMED).unwrap();
+            }
+            let asks = store.all::<pill_proto::Ask>().unwrap();
+            assert!(asks.len() == 2 && asks.iter().all(|a| a.blocking && a.for_hive.is_none()), "the premise: two for the member: {asks:?}");
+            store
+                .with_ctx(Actor::Hub, NOW, |ctx| {
+                    let mut row: Project = ctx.need(project.as_str())?;
+                    row.check_in_policy.failed_reclaim_mins = Some(if off { 0 } else { 30 });
+                    ctx.put(&mut row)?;
+                    // The asker's own claim is as dead as the first. Workers
+                    // all, set here as `with_ctx` keeps nothing it wrote: a
+                    // claim of Hive's own thread is never swept.
+                    for (at, (_, thread)) in claims.iter().enumerate() {
+                        let mut row: Thread = ctx.need(thread.as_str())?;
+                        (row.role, row.state) = (Some(workhorse.clone()), ThreadState::Warm);
+                        if at != 1 {
+                            row.last_turn = over(HowEnded::Failed, NOW);
+                        }
+                        ctx.put(&mut row)?;
+                        assert!(!crate::check_in_ops::hives_own(ctx, &row)?, "the premise: a worker");
+                    }
+                    for (mins, due) in [(29, false), (30, !off)] {
+                        ctx.now = NOW + mins * MINUTE;
+                        let row: Project = ctx.need(project.as_str())?;
+                        let digest = super::digest(ctx, &row, None, None, None, None, false)?;
+                        let said = |at: usize| digest.stalled.iter().find(|s| s.item == claims[at].0).map(|s| (s.failed, s.sweep_eligible)).expect("named");
+                        assert_eq!([said(0), said(1), said(2)], [(true, due), (false, false), (true, false)], "off {off}, {mins}m");
+                        crate::check_in_ops::sweep_idle_claims(ctx)?;
+                        for (at, taken) in [due, false, false].into_iter().enumerate() {
+                            let item: Item = ctx.need(claims[at].0.as_str())?;
+                            assert_eq!(item.claim.is_none(), taken, "off {off}, {mins}m: {}", item.title);
+                        }
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
     }
 
     /// A claim the project does not govern (its thread another project's)
