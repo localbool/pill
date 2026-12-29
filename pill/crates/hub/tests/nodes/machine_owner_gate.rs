@@ -194,7 +194,10 @@ async fn nothing_is_run_on_a_machine_for_another_member() {
         {
             let command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
             let refused = hub.way.apply(Envelope::new(format!("{member}-{n}"), Actor::Member { member: member.clone() }, command)).await.expect_err(name);
-            assert!(matches!(&refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("only the workspace's owner"), "{who} {name}: {refused}");
+            // Whose access was taken away may be told that first.
+            let said = refused.to_string();
+            let told = said.contains("only the workspace's owner") || (*who == "a removed owner" && said.contains("no longer has access"));
+            assert!(matches!(&refused, Rejected::NotAllowed { .. }) && told, "{who} {name}: {refused}");
         }
     }
     assert_eq!(hub.keys.secret_names(), before, "a pasted key was kept");
