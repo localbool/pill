@@ -817,11 +817,39 @@ fn shorten(value: &mut Value, text_most: usize, items_most: usize) {
 
 // ------------------------------------------------------------------- tools
 
+/// `integration_subscribe`'s fields as written, before they are compacted.
+fn subscribe_fields() -> Value {
+    let text = |d: &str| json!({ "type": "string", "description": d });
+    let int = |d: String| json!({ "type": "integer", "description": d });
+    // A clause as `TriggerMatchClause` reads it. How text is compared is said
+    // here: the filter's own description has no room left.
+    let clause = json!({
+        "type": "object",
+        "properties": {
+            "field": { "type": "string" },
+            "op": { "type": "string", "enum": ["eq", "not_eq", "in", "contains", "prefix"] },
+            "value": { "description": "For `in`, a list." },
+            "case_insensitive": { "type": "boolean", "description": "Text is matched case-sensitively; true ignores case." },
+        },
+        "required": ["field", "op", "value"],
+    });
+    json!({
+        "integration": text("Its id, e.g. `wacli`."),
+        "profile": text("A profile's slug or name; optional with one."),
+        "trigger": text("The trigger's id, e.g. `messages.new`."),
+        "params": { "type": "object", "description": "The trigger's own params, by name." },
+        "filter": { "type": "object", "description": "All must hold: `{\"clauses\":[{\"field\":\"chat_jid\",\"op\":\"eq\",\"value\":\"...\"},{\"field\":\"is_from_me\",\"op\":\"not_eq\",\"value\":true}]}`. `op` also: in, contains, prefix.", "properties": { "clauses": { "type": "array", "items": clause } }, "required": ["clauses"] },
+        "ttl_secs": int(format!("{SUBSCRIPTION_TTL_LEAST_SECS} to {SUBSCRIPTION_TTL_MOST_SECS}; default {SUBSCRIPTION_TTL_DEFAULT_SECS}.")),
+        "max_events": int(format!("Ends after this many; 1 waits for one. Your own messages count unless filtered out: where no field tells them apart, leave this out. Up to {SUBSCRIPTION_EVENTS_MOST}.")),
+        "debounce_ms": int(format!("Events this close go as one message: 0 to {SUBSCRIPTION_DEBOUNCE_MOST_MS}; default {SUBSCRIPTION_DEBOUNCE_DEFAULT_MS}.")),
+        "note": text("Said back with each event: what to do with it."),
+    })
+}
+
 /// The subscription tools, found with `tool_find` as the other integration
 /// tools are, where the hub offers them.
 pub fn specs() -> Vec<ToolSpec> {
     let text = |d: &str| json!({ "type": "string", "description": d });
-    let int = |d: String| json!({ "type": "integer", "description": d });
     let tool = |name: &str, description: &str, properties: Value, required: &[&str], label: &str, reads: bool| ToolSpec {
         name: name.to_owned(),
         description: description.to_owned(),
@@ -833,17 +861,7 @@ pub fn specs() -> Vec<ToolSpec> {
         tool(
             SUBSCRIBE_TOOL,
             "Wait for a reply or an event without polling: the answer in one WhatsApp chat about a delivery, an email about a booking, a pull request, a ride's status. Each wakes this thread within seconds. Subscribe before you send what it answers, your own messages filtered out: a chat's trigger passes those on too. It ends by itself, unsaid if nothing came; `integration_unsubscribe` once done. `integration_catalog` with a `query` lists each trigger's params and filter fields.",
-            json!({
-                "integration": text("Its id, e.g. `wacli`."),
-                "profile": text("A profile's slug or name; optional with one."),
-                "trigger": text("The trigger's id, e.g. `messages.new`."),
-                "params": { "type": "object", "description": "The trigger's own params, by name." },
-                "filter": { "type": "object", "description": "All must hold: `{\"clauses\":[{\"field\":\"chat_jid\",\"op\":\"eq\",\"value\":\"...\"},{\"field\":\"is_from_me\",\"op\":\"not_eq\",\"value\":true}]}`. `op` also: in, contains, prefix." },
-                "ttl_secs": int(format!("{SUBSCRIPTION_TTL_LEAST_SECS} to {SUBSCRIPTION_TTL_MOST_SECS}; default {SUBSCRIPTION_TTL_DEFAULT_SECS}.")),
-                "max_events": int(format!("Ends after this many; 1 waits for one. Your own messages count unless filtered out. Up to {SUBSCRIPTION_EVENTS_MOST}.")),
-                "debounce_ms": int(format!("Events this close go as one message: 0 to {SUBSCRIPTION_DEBOUNCE_MOST_MS}; default {SUBSCRIPTION_DEBOUNCE_DEFAULT_MS}.")),
-                "note": text("Said back with each event: what to do with it."),
-            }),
+            subscribe_fields(),
             &["integration", "trigger"],
             "Subscribed to an integration's events",
             false,
@@ -1131,6 +1149,60 @@ fn said(sub: &IntegrationSubscription) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every description in a schema, however deep, by its path.
+    fn descriptions(schema: &Value, at: &str, out: &mut BTreeMap<String, String>) {
+        match schema {
+            Value::Object(map) => map.iter().for_each(|(key, inner)| match (key.as_str(), inner) {
+                ("description", Value::String(text)) => {
+                    out.insert(at.to_owned(), text.clone());
+                }
+                _ => descriptions(inner, &format!("{at}/{key}"), out),
+            }),
+            Value::Array(items) => items.iter().enumerate().for_each(|(n, inner)| descriptions(inner, &format!("{at}/{n}"), out)),
+            _ => {}
+        }
+    }
+
+    /// A description past its cap is cut without a word, so what
+    /// `integration_subscribe` says of each field, a clause's too, is what it
+    /// was written as: that text is matched by its case and how not to, and
+    /// what to do where a trigger has no field for the member's own messages.
+    #[test]
+    fn every_field_of_a_subscription_is_said_whole() {
+        let raw = subscribe_fields();
+        let input = specs().into_iter().find(|tool| tool.name == SUBSCRIBE_TOOL).unwrap().input;
+        let (mut written, mut said) = (BTreeMap::new(), BTreeMap::new());
+        descriptions(&raw, "", &mut written);
+        descriptions(&input["properties"], "", &mut said);
+        assert_eq!(said, written, "as written, none cut or lost");
+        for (at, text) in &said {
+            assert!(text.chars().count() <= crate::tools::FIELD_DESCRIPTION_CHARS && !text.ends_with('…'), "{at}: {text}");
+        }
+        assert_eq!(crate::tools::compact_schema(input.clone()), input, "compact already");
+
+        let most = &said["/max_events"];
+        assert!(most.contains("Your own messages count unless filtered out: where no field tells them apart, leave this out."), "{most}");
+        let clause = &input["properties"]["filter"]["properties"]["clauses"]["items"];
+        let any_case = &clause["properties"]["case_insensitive"];
+        assert_eq!(any_case["type"], "boolean");
+        let text = any_case["description"].as_str().unwrap();
+        assert!(text.contains("case-sensitively") && text.contains("true ignores case"), "{text}");
+
+        // The clause shown is the clause read: its fields, those it must have,
+        // and every way to compare, no other.
+        use pill_proto::routine_script::{TriggerMatchClause, TriggerMatchOp};
+        let whole = json!(TriggerMatchClause { field: "text".into(), op: TriggerMatchOp::Contains, value: json!("roses"), case_insensitive: true });
+        let names = |fields: &Value| fields.as_object().unwrap().keys().cloned().collect::<HashSet<String>>();
+        assert_eq!(names(&clause["properties"]), names(&whole));
+        for field in names(&whole) {
+            let mut without = whole.clone();
+            without.as_object_mut().unwrap().remove(&field);
+            let needed = clause["required"].as_array().unwrap().contains(&json!(field));
+            assert_eq!(serde_json::from_value::<TriggerMatchClause>(without).is_err(), needed, "{field}");
+        }
+        assert_eq!(clause["properties"]["op"]["enum"], json!([TriggerMatchOp::Eq, TriggerMatchOp::NotEq, TriggerMatchOp::In, TriggerMatchOp::Contains, TriggerMatchOp::Prefix]));
+    }
 
     fn sub(n: u32, thread: u8, profile: &str) -> IntegrationSubscription {
         IntegrationSubscription {

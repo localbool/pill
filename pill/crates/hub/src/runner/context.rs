@@ -692,10 +692,11 @@ fn project_wiki_said(store: &SqliteStore, row: &Thread, tools: &Exposed, now: Mi
 
 /// [`INTEGRATIONS_RULE`] held to the thread's tools; the command-line
 /// integrations it may run now, where its turn runs
-/// (`integrations::usable_clis`), when it may call what runs them; and the
-/// connections it is offered as a reach sees it (`scope::work_out`: never
-/// one kept for work it does not cover, nor a sealed compartment's it is
-/// outside). The two lists share one budget (`prompt::integration_lists`).
+/// (`integrations::opening_integrations`, which reads whether one has an
+/// event besides), when it may call what runs them; and the connections it is
+/// offered as a reach sees it (`scope::work_out`: never one kept for work it
+/// does not cover, nor a sealed compartment's it is outside). The two lists
+/// share one budget (`prompt::integration_lists`).
 /// With neither, the rule is told without how one is chosen
 /// ([`INTEGRATIONS_NONE_RULE`]). Between the two, how it waits on an event of
 /// one that has any ([`prompt::INTEGRATION_EVENTS_RULE`]).
@@ -706,11 +707,12 @@ pub(super) fn integrations_said(store: &SqliteStore, row: &Thread, now: Millis, 
     let reaching = crate::reach::reaching(store, row)?;
     let offers = crate::scope::work_out(&all, &row.id, &reaching, &row.integration_choices);
     let offered: Vec<pill_proto::Connection> = store.all::<pill_proto::Connection>()?.into_iter().filter(|c| offers.offers(c.id.as_str())).collect();
-    let clis = if tools.reaches(crate::integrations::EXEC_TOOL) { crate::integrations::usable_clis(store, row, plugins, now)? } else { Vec::new() };
+    let (runs, waits) = (tools.reaches(crate::integrations::EXEC_TOOL), tools.reaches(crate::integrations::subscriptions::SUBSCRIBE_TOOL));
+    let crate::integrations::OpeningIntegrations { clis, has_events } = crate::integrations::opening_integrations(store, row, plugins, now, runs, waits)?;
     let mut said = prompt::fit_reachable(if clis.is_empty() && offered.is_empty() { prompt::INTEGRATIONS_NONE_RULE } else { INTEGRATIONS_RULE }, tools);
     // How it waits on a reply or an event there: only where the hub offers
     // live subscriptions, and it may use an integration that has one.
-    if tools.reaches(crate::integrations::subscriptions::SUBSCRIBE_TOOL) && crate::integrations::has_usable_events(store, row, plugins, now)? {
+    if has_events {
         if !said.is_empty() {
             said.push('\n');
         }

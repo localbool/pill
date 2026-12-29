@@ -4583,15 +4583,13 @@ pub struct UsableCli {
 /// alone ends goes as it ends: an Allow once past its day, a vault past the
 /// time it was opened until.
 pub fn usable_clis(store: &SqliteStore, row: &Thread, catalog: &dyn ToldOf, now: pill_proto::Millis) -> Result<Vec<UsableCli>, pill_record::StoreError> {
-    let mut found = usable_clis_up_to(store, row, catalog, now, usize::MAX)?;
-    found.sort_by_cached_key(|cli| (cli.name.to_lowercase(), cli.id.clone()));
-    Ok(found)
+    Ok(opening_integrations(store, row, catalog, now, true, false)?.clis)
 }
 
 /// Whether a thread may run any command-line integration ([`usable_clis`]),
 /// read no further than the first.
 pub fn has_usable_cli(store: &SqliteStore, row: &Thread, catalog: &dyn ToldOf, now: pill_proto::Millis) -> Result<bool, pill_record::StoreError> {
-    Ok(!usable_clis_up_to(store, row, catalog, now, 1)?.is_empty())
+    Ok(!usable_up_to(store, row, catalog, now, 1, is_cli, |_, _| Some(()))?.is_empty())
 }
 
 /// Whether a thread may use, where its turn runs, any integration with an
@@ -4602,29 +4600,66 @@ pub fn has_usable_cli(store: &SqliteStore, row: &Thread, catalog: &dyn ToldOf, n
 /// as [`usable_clis`] reads it. A hosted server's sign-in is read by its last
 /// check alone: the call itself is held to the key store's.
 pub fn has_usable_events(store: &SqliteStore, row: &Thread, catalog: &dyn ToldOf, now: pill_proto::Millis) -> Result<bool, pill_record::StoreError> {
-    let polls = catalog.polls_tools();
-    let tells = |entry: &Entry| subscriptions::keeps_no_events(entry).is_none() && subscriptions::offered_triggers(entry, polls).next().is_some();
-    let runs = |entry: &Entry, given: Vec<(Option<IntegrationProfileRow>, CapabilityTier)>| {
-        let one = |spec| given.iter().any(|(profile, tier)| subscribable_at(entry, spec, profile.as_ref(), *tier));
-        subscriptions::offered_triggers(entry, polls).any(one).then_some(())
-    };
-    Ok(!usable_up_to(store, row, catalog, now, 1, tells, runs)?.is_empty())
+    Ok(opening_integrations(store, row, catalog, now, false, true)?.has_events)
 }
 
-/// The first `most` of [`usable_clis`] found, in no order it promises.
-fn usable_clis_up_to(store: &SqliteStore, row: &Thread, catalog: &dyn ToldOf, now: pill_proto::Millis, most: usize) -> Result<Vec<UsableCli>, pill_record::StoreError> {
-    let is_cli = |entry: &Entry| entry.manifest.runtime.mode == RuntimeMode::Cli;
-    usable_up_to(store, row, catalog, now, most, is_cli, |entry, mut given| {
-        given.sort_by(|(a, _), (b, _)| a.as_ref().map(|p| (&p.slug, &p.id)).cmp(&b.as_ref().map(|p| (&p.slug, &p.id))));
-        let program = [entry.manifest.binary_name.as_deref(), entry.manifest.runtime.command.as_deref()].into_iter().flatten().map(str::trim).find(|p| !p.is_empty()).unwrap_or(&entry.id);
-        Some(UsableCli {
-            id: entry.id.clone(),
-            name: entry.name().to_owned(),
-            program: program.to_owned(),
-            summary: entry.summary().to_owned(),
-            profiles: given.into_iter().map(|(p, tier)| (p.map_or_else(|| DEFAULT_PROFILE.to_owned(), |p| p.slug), tier)).collect(),
-        })
-    })
+/// What a thread's opening says of the integrations it may use
+/// ([`opening_integrations`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpeningIntegrations {
+    /// [`usable_clis`]; none where they were not asked for.
+    pub clis: Vec<UsableCli>,
+    /// [`has_usable_events`]; false where it was not asked.
+    pub has_events: bool,
+}
+
+/// [`usable_clis`] (`want_clis`) and [`has_usable_events`] (`want_events`) in
+/// one read of the record: what an opening says of both. Neither asked for,
+/// nothing is read; events alone, no further than the first.
+pub fn opening_integrations(store: &SqliteStore, row: &Thread, catalog: &dyn ToldOf, now: pill_proto::Millis, want_clis: bool, want_events: bool) -> Result<OpeningIntegrations, pill_record::StoreError> {
+    if !want_clis && !want_events {
+        return Ok(OpeningIntegrations::default());
+    }
+    let polls = catalog.polls_tools();
+    let wanted = |entry: &Entry| (want_clis && is_cli(entry)) || (want_events && tells_events(entry, polls));
+    let most = if want_clis { usize::MAX } else { 1 };
+    let found = usable_up_to(store, row, catalog, now, most, wanted, |entry, given| {
+        let events = want_events && tells_events(entry, polls) && may_subscribe(entry, polls, &given);
+        let cli = (want_clis && is_cli(entry)).then(|| usable_cli(entry, given));
+        (events || cli.is_some()).then_some((cli, events))
+    })?;
+    let has_events = found.iter().any(|(_, events)| *events);
+    let mut clis: Vec<UsableCli> = found.into_iter().filter_map(|(cli, _)| cli).collect();
+    clis.sort_by_cached_key(|cli| (cli.name.to_lowercase(), cli.id.clone()));
+    Ok(OpeningIntegrations { clis, has_events })
+}
+
+fn is_cli(entry: &Entry) -> bool {
+    entry.manifest.runtime.mode == RuntimeMode::Cli
+}
+
+/// Whether an integration lets its events be kept and declares a trigger this
+/// hub runs (`polls`: [`ToldOf::polls_tools`]).
+fn tells_events(entry: &Entry, polls: bool) -> bool {
+    subscriptions::keeps_no_events(entry).is_none() && subscriptions::offered_triggers(entry, polls).next().is_some()
+}
+
+/// Whether any of those triggers may be subscribed to at a level `given`.
+fn may_subscribe(entry: &Entry, polls: bool, given: &[(Option<IntegrationProfileRow>, CapabilityTier)]) -> bool {
+    subscriptions::offered_triggers(entry, polls).any(|spec| given.iter().any(|(profile, tier)| subscribable_at(entry, spec, profile.as_ref(), *tier)))
+}
+
+/// A command-line integration as [`usable_clis`] says it, its profiles by slug.
+fn usable_cli(entry: &Entry, mut given: Vec<(Option<IntegrationProfileRow>, CapabilityTier)>) -> UsableCli {
+    given.sort_by(|(a, _), (b, _)| a.as_ref().map(|p| (&p.slug, &p.id)).cmp(&b.as_ref().map(|p| (&p.slug, &p.id))));
+    let program = [entry.manifest.binary_name.as_deref(), entry.manifest.runtime.command.as_deref()].into_iter().flatten().map(str::trim).find(|p| !p.is_empty()).unwrap_or(&entry.id);
+    UsableCli {
+        id: entry.id.clone(),
+        name: entry.name().to_owned(),
+        program: program.to_owned(),
+        summary: entry.summary().to_owned(),
+        profiles: given.into_iter().map(|(p, tier)| (p.map_or_else(|| DEFAULT_PROFILE.to_owned(), |p| p.slug), tier)).collect(),
+    }
 }
 
 /// The first `most` integrations `wanted` picks that a thread may use where

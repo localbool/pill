@@ -1916,7 +1916,7 @@ fn every_tool_the_opening_names_is_one_the_hub_offers() {
     // Every snake_case name in backticks is a tool, or one of the
     // arguments the rules name (`job_id` being a field of a job's receipt,
     // not an argument a tool takes).
-    let arguments = ["use_when", "watch_paths", "source_threads", "from_thread", "first_message", "reads_only", "claim_item", "job_id", "metadata", "setup_thread", "vault_locked", "vault_unlock", "ttl_secs"];
+    let arguments = ["use_when", "watch_paths", "source_threads", "from_thread", "first_message", "reads_only", "claim_item", "job_id", "metadata", "setup_thread", "vault_locked", "vault_unlock", "ttl_secs", "max_events"];
     for rule in every {
         for (at, piece) in rule.split('`').enumerate() {
             let looks_like_a_tool = piece.contains('_') && piece.chars().all(|c| c.is_ascii_lowercase() || c == '_');
@@ -3105,6 +3105,89 @@ fn an_mcp_servers_events_are_told_only_on_a_hub_that_polls_its_tools() {
         assert_eq!(has_usable_events(&w.store, &row, &plugins, w.now).unwrap(), polls);
         let rules = opening_held(&w.store, &row, None, w.now, &tools, &plugins, false).unwrap().rules;
         assert_eq!(rules.iter().any(|rule| rule.contains(prompt::INTEGRATION_EVENTS_RULE)), polls, "{rules:?}");
+    }
+}
+
+use crate::integrations::ToldOf;
+
+/// A catalog that counts the connections it is asked of: one read of the
+/// integrations asks once of each that is on.
+struct Counted {
+    plugins: crate::integrations::AgentsCatalog,
+    asked: std::cell::Cell<usize>,
+}
+
+impl ToldOf for Counted {
+    fn catalog(&self) -> &crate::integrations::Catalog {
+        self.plugins.catalog()
+    }
+    fn withholds(&self, id: &str) -> bool {
+        self.asked.set(self.asked.get() + 1);
+        self.plugins.withholds(id)
+    }
+    fn polls_tools(&self) -> bool {
+        self.plugins.polls_tools()
+    }
+}
+
+/// An opening's command-line integrations and whether it has an event to wait
+/// on are read once, and say what each says read alone: with one that has no
+/// event, an MCP server that has one, one that is both, and all of them; never
+/// what was not asked for; and a contact's conversation reads none.
+#[test]
+fn an_openings_integrations_are_read_once_and_as_each_alone() {
+    use crate::integrations::{has_usable_cli, has_usable_events, opening_integrations, usable_clis, AgentsCatalog, OpeningIntegrations};
+    let (mut w, studio, _laptop) = sandbox_world();
+    let project = w.project.clone();
+    let kinds = every_kind(&mut w);
+    let mut contact = kinds.into_iter().find(|(kind, _)| *kind == "contact").unwrap().1;
+    contact.node = Some(studio.clone());
+    let mut row = w.row(&w.task);
+    row.node = Some(studio.clone());
+    let mut on: Vec<&str> = Vec::new();
+    // Each given alone, then all three together.
+    for (ids, clis, has_events) in [
+        (&["docker"][..], &["docker"][..], false),
+        (&["telegram"], &[], true),
+        (&["wacli"], &["wacli"], true),
+        (&["docker", "telegram", "wacli"], &["docker", "wacli"], true),
+    ] {
+        for id in ids {
+            if on.contains(id) {
+                continue;
+            }
+            connect_cli(&mut w, id, Some(&studio));
+            if *id != "docker" {
+                cli_profile(&mut w, id, "Second", &studio, "standard");
+                cli_profile(&mut w, id, "First", &studio, "standard");
+            }
+            on.push(id);
+        }
+        for id in ["docker", "telegram", "wacli"].into_iter().filter(|id| on.contains(id)) {
+            let given = ids.contains(&id);
+            give_cli(&mut w, Some(&project), id, given.then_some("standard"), &[], None);
+        }
+        let plugins = Counted { plugins: AgentsCatalog::new(crate::custom_plugins::Known::BuiltIn, |feature| feature == pill_proto::wire::INTEGRATION_MCP_TRIGGERS_FEATURE), asked: std::cell::Cell::new(0) };
+        let (listed, waits) = (usable_clis(&w.store, &row, &plugins, w.now).unwrap(), has_usable_events(&w.store, &row, &plugins, w.now).unwrap());
+        assert_eq!((listed.iter().map(|cli| cli.id.as_str()).collect::<Vec<_>>(), waits), (clis.to_vec(), has_events), "{ids:?}");
+        assert_eq!(has_usable_cli(&w.store, &row, &plugins, w.now).unwrap(), !clis.is_empty(), "{ids:?}");
+        for (want_clis, want_events) in [(true, true), (true, false), (false, true), (false, false)] {
+            let what = format!("{ids:?}: {want_clis} {want_events}");
+            let read = |row: &Thread| {
+                plugins.asked.set(0);
+                let said = opening_integrations(&w.store, row, &plugins, w.now, want_clis, want_events).unwrap();
+                (said, plugins.asked.get())
+            };
+            let alone = OpeningIntegrations { clis: if want_clis { listed.clone() } else { Vec::new() }, has_events: want_events && waits };
+            assert_eq!(read(&row), (alone, if want_clis || want_events { on.len() } else { 0 }), "{what}");
+            assert_eq!(read(&contact), (OpeningIntegrations::default(), 0), "{what}: a contact's");
+        }
+        // The opening itself asks for both, in one read.
+        let tools = held_as_row(&w.store, catalog(), &row).unwrap();
+        plugins.asked.set(0);
+        let said = integrations_said(&w.store, &row, w.now, &tools, &plugins).unwrap();
+        assert_eq!(plugins.asked.get(), on.len(), "{ids:?}");
+        assert_eq!((said.contains(prompt::CLI_INTEGRATIONS_HEAD), said.contains(prompt::INTEGRATION_EVENTS_RULE)), (!clis.is_empty(), has_events), "{ids:?}: {said}");
     }
 }
 
