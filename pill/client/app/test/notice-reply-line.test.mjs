@@ -7,7 +7,9 @@
 //   - empty: one line, whole from top to foot, cut with an ellipsis where it is longer than its field, never under the mic,
 //     the field's own placeholder there for a screen reader and unseen; right to left (cut at the name's end, never at
 //     "Reply to") and at the largest text too;
-//   - written in: the words alone, the field growing to 160px and no more; emptied, the line as it was;
+//   - written in: the words alone, the field growing to 160px and no more; emptied, or sent, the line as it was;
+//   - pasted into while empty: the very words copied, their blank lines, indents and double spaces with them;
+//   - the mic and Send on the middle of its last line, and each action's words inside its button, at the largest text too;
 //   - spoken into: the bar alone; Escape leaves the line, its words kept.
 //
 //   CHROME=… PLAYWRIGHT_DIR=<folder with node_modules/playwright and its WebKit> node --test test/notice-reply-line.test.mjs
@@ -31,7 +33,11 @@ const shots = process.env.NOTICE_REPLY_SHOTS ? resolve(process.env.NOTICE_REPLY_
 
 const TO = "User Persona Simulations (5x gpt-6.3-astra Isolated Live E2E)";
 const WORDS = `Reply to ${TO}`;
-const LINES = "Run it again on Friday, before the sale prices load.\nKeep the same five personas.\nSend me the two that failed.";
+/** Three lines, each short enough for a phone: none wraps. */
+const LINES = "Run it again on Friday.\nKeep the same five personas.\nSend me the two that failed.";
+
+/** Copied and pasted into the empty field: what a field that folds its spaces would change. */
+const PASTES = ["Looks good.\n\nRun it again on Friday.", "Run:\n    cargo test  --all"];
 
 /** `plain` and `file`: where each notice's reply line stands there, Notice Focus or the sheet. */
 const VIEWS = [
@@ -54,7 +60,13 @@ const READ = `(() => {
   const words = (() => { if (!seen(ph)) return null; const g = document.createRange(); g.selectNodeContents(ph); return [...g.getClientRects()].filter((r) => r.width > 0).map((r) => ({ l: r.left, r: r.right, t: r.top, b: r.bottom })); })();
   // Its first and last letters: where it starts, and where it would end were it not cut.
   const letter = (i) => { const n = [...ph.childNodes].find((x) => x.nodeType === 3 && x.data.trim()), at = i < 0 ? n.data.trimEnd().length - 1 : n.data.search(/\\S/), g = document.createRange(); g.setStart(n, at); g.setEnd(n, at + 1); const r = g.getBoundingClientRect(); return { l: r.left, r: r.right }; };
+  const css = getComputedStyle(lt), host = Object.values(${J(HOST)}).map((sel) => line.closest(sel)).find(Boolean);
+  const label = (b) => { const g = document.createRange(); g.selectNodeContents(b); const r = g.getBoundingClientRect(); return { l: r.left, r: r.right }; };
   return {
+    // The middle of the field's last line as laid out, and how many lines its height holds.
+    last: { mid: lt.getBoundingClientRect().bottom - parseFloat(css.paddingBottom) - parseFloat(css.lineHeight) / 2, lines: (lt.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)) / parseFloat(css.lineHeight) },
+    mic: seen(line.querySelector('.nc-mic')) ? box(line.querySelector('.nc-mic')) : null, go: seen(line.querySelector('.nc-go')) ? box(line.querySelector('.nc-go')) : null,
+    acts: [...(host?.querySelectorAll('.btn, .u-btn') ?? [])].filter((b) => !line.contains(b) && seen(b)).map((b) => ({ said: b.textContent.trim(), ...box(b), label: label(b) })),
     host: Object.entries(${J(HOST)}).find(([, sel]) => line.closest(sel))?.[0] ?? null,
     finger: matchMedia('(pointer: coarse)').matches, rtl: getComputedStyle(line).direction === 'rtl', grows: CSS.supports('field-sizing', 'content'),
     line: box(line), field: { ...box(lt), scroll: lt.scrollHeight, client: lt.clientHeight, value: lt.value, shown: lt.placeholder, said: lt.getAttribute('aria-label') },
@@ -82,6 +94,20 @@ function faults(at, m, { most = null } = {}) {
   const [left, right] = m.rtl ? [4, 14] : [14, 4];
   if ([m.ph.l - m.field.l - left, m.field.r - m.ph.r - right, m.ph.t - m.field.t, m.ph.b - m.field.b].some((d) => Math.abs(d) > 0.5)) say(`its words are not over the field: ${J([m.ph, m.field])}`);
   if (!m.buttons.length || m.buttons.some((b) => b.l < m.ph.r - 0.5 && b.r > m.ph.l + 0.5)) say(`a button stands over it: ${J([m.ph, m.buttons])}`);
+  return bad;
+}
+
+/** What is off beside the words: the mic and Send within 1px of their last line's middle, each action's words inside its button. */
+function beside(at, m, lines) {
+  const bad = [];
+  const mid = m.ph ? (m.ph.top + m.ph.foot) / 2 : m.last.mid;
+  if (Math.abs(m.last.lines - lines) > 0.05) bad.push(`${at}: ${m.last.lines.toFixed(2)} lines tall, not ${lines}`);
+  if (!m.mic) bad.push(`${at}: no mic`);
+  if (!!m.go !== !m.ph) bad.push(`${at}: Send is ${m.go ? "" : "not "}there`);
+  for (const [name, b] of [["the mic", m.mic], ["Send", m.go]])
+    if (b && Math.abs((b.t + b.b) / 2 - mid) > 1) bad.push(`${at}: ${name} stands ${((b.t + b.b) / 2 - mid).toFixed(2)}px under the middle of its last line`);
+  if (!m.acts.length) bad.push(`${at}: no action in the foot`);
+  for (const b of m.acts) if (b.label.l < b.l || b.label.r > b.r) bad.push(`${at}: ${J(b.said)} (${(b.label.r - b.label.l).toFixed(1)}px) runs out of its button (${b.w.toFixed(1)}px)`);
   return bad;
 }
 
@@ -148,10 +174,10 @@ async function openNotice(page, id, mode) {
   await laid(page);
 }
 
-const root = (page, { dir = "ltr", scale = 1 }) =>
+const root = (page, { dir = "ltr", scale = 1, density = null }) =>
   page
     .evaluate(
-      `(() => { const h = document.documentElement; h.dir = ${J(dir)}; h.toggleAttribute('data-u-sized', ${scale !== 1}); for (const k of ['--u-scale', '--u-read-scale']) ${scale !== 1} ? h.style.setProperty(k, ${J(String(scale))}) : h.style.removeProperty(k); return true; })()`,
+      `(() => { const h = document.documentElement; h.dir = ${J(dir)}; ${density ? `h.dataset.uDensity = ${J(density)}` : "delete h.dataset.uDensity"}; h.toggleAttribute('data-u-sized', ${scale !== 1}); for (const k of ['--u-scale', '--u-read-scale']) ${scale !== 1} ? h.style.setProperty(k, ${J(String(scale))}) : h.style.removeProperty(k); return true; })()`,
     )
     .then(() => laid(page));
 
@@ -178,7 +204,7 @@ for (const engine of ["chrome", "webkit"]) {
             console.log(`${at}: ${rest.host}, line ${rest.line.h.toFixed(1)}px, field ${rest.field.w.toFixed(0)}px wide, ${rest.ph ? `${rest.ph.lines} line, ${rest.ph.cut ? "cut" : "whole"}` : "no words of its own"}, field-sizing ${rest.grows}`);
             if (rest.host !== view[kind]) bad.push(`${at}: drawn in ${rest.host}, not ${view[kind]}`);
             if (rest.finger !== !!view.finger) bad.push(`${at}: coarse pointer ${rest.finger}`);
-            bad.push(...faults(at, rest, { most: view.finger ? 46 : 36 }));
+            bad.push(...faults(at, rest, { most: view.finger ? 46 : 36 }), ...beside(at, rest, 1));
             if (view.name === "phone" && rest.ph && !rest.ph.cut) bad.push(`${at}: the name fits a phone, so nothing is shown cut`);
 
             // Written in: three lines, then more than it shows at once.
@@ -194,6 +220,7 @@ for (const engine of ["chrome", "webkit"]) {
             await laid(page);
             const three = await read();
             await shot("written");
+            bad.push(...beside(`${at}, three lines`, three, three.grows ? 3 : 1));
             if (three.ph) bad.push(`${at}: written in, the words to whom it goes still stand there`);
             if (three.field.value !== LINES) bad.push(`${at}: it holds ${J(three.field.value)}`);
             if (three.grows && three.field.h < 3 * 24) bad.push(`${at}: three lines in ${three.field.h}px`);
@@ -207,10 +234,29 @@ for (const engine of ["chrome", "webkit"]) {
             bad.push(...faults(`${at}, emptied`, again, { most: view.finger ? 46 : 36 }));
             if (Math.abs(again.line.h - rest.line.h) > 0.5) bad.push(`${at}: emptied, ${again.line.h}px, ${rest.line.h} before`);
 
+            // Pasted from the clipboard into the empty field, the words are the ones copied, to the space.
+            for (const text of PASTES) {
+              await page.evaluate(`(() => { const f = document.createElement('textarea'); f.id = 'copied'; f.style.cssText = 'position:fixed;top:0;left:0;width:200px;height:80px'; ${LINE}.parentElement.append(f); f.value = ${J(text)}; f.focus(); f.select(); return true; })()`);
+              await page.keyboard.press("ControlOrMeta+C");
+              await page.evaluate(`(document.getElementById('copied').remove(), true)`);
+              await focus();
+              if (!(await read()).ph) bad.push(`${at}: not empty before a paste`);
+              await page.keyboard.press("ControlOrMeta+V");
+              await laid(page);
+              const { field } = await read();
+              if (field.value !== text) bad.push(`${at}: pasted ${J(text)}, it holds ${J(field.value)}`);
+              await empty();
+            }
+
             // One letter, then a space alone: words of the member's, so none of the line's own.
             for (const text of ["a", " "]) {
               await page.keyboard.insertText(text);
-              if ((await read()).ph) bad.push(`${at}: ${J(text)} is written over the line's own words`);
+              await laid(page);
+              const m = await read();
+              if (m.ph) bad.push(`${at}: ${J(text)} is written over the line's own words`);
+              if (m.field.value !== text) bad.push(`${at}: ${J(text)} typed, it holds ${J(m.field.value)}`);
+              if (Math.abs(m.line.h - rest.line.h) > 0.5) bad.push(`${at}: ${J(text)} typed, the line is ${m.line.h}px, ${rest.line.h} before`);
+              if (text.trim()) bad.push(...beside(`${at}, one letter`, m, 1));
               await empty();
             }
             // Escape leaves the line, its words kept, and closes nothing.
@@ -236,9 +282,26 @@ for (const engine of ["chrome", "webkit"]) {
               const m = await read();
               const state = `${to.dir ?? "ltr"}-${to.scale ?? 1}`;
               if (m.rtl !== (to.dir === "rtl")) bad.push(`${at}: not ${state}`);
-              bad.push(...faults(`${at} ${state}`, m));
+              bad.push(...faults(`${at} ${state}`, m), ...beside(`${at} ${state}`, m, 1));
               await shot(state);
+              if (!to.scale) continue;
+              // Written in at that size: one line, then two.
+              for (const [n, text] of [[1, "Run it again"], [2, "\non Friday"]]) {
+                await focus();
+                await page.keyboard.insertText(text);
+                await laid(page);
+                const w = await read();
+                bad.push(...beside(`${at} ${state}, ${n} written`, w, w.grows ? n : 1));
+              }
+              await shot(`${state}-written`);
+              await empty();
+              await page.evaluate(`(document.activeElement.blur(), true)`);
             }
+            // Comfortable: a finger's line is as tall as the buttons it shares the foot with.
+            await root(page, { density: "comfortable" });
+            const roomy = await read();
+            bad.push(...faults(`${at} comfortable`, roomy), ...beside(`${at} comfortable`, roomy, 1));
+            if (Math.abs(roomy.line.h - (view.finger ? 48 : 36)) > 0.5) bad.push(`${at} comfortable: the line is ${roomy.line.h}px`);
             await root(page, {});
 
             // Spoken into, the bar has the line's place: none of its words under it. Its words, then, are the member's.
@@ -256,6 +319,16 @@ for (const engine of ["chrome", "webkit"]) {
             if ((await read()).ph) bad.push(`${at}: the words spoken stand over the line's own`);
             await empty();
             bad.push(...faults(`${at}, spoken and emptied`, await read(), { most: view.finger ? 46 : 36 }));
+
+            // Sent, the field is emptied by the page, not by a key: the line's own words are back.
+            await focus();
+            await page.keyboard.insertText("Run it again on Friday.");
+            await until(page, `!!${LINE}?.querySelector('.nc-go')`);
+            await page.evaluate(`(${LINE}.querySelector('.nc-go').click(), true)`);
+            await until(page, `${LINE}?.querySelector('.nc-lt')?.value === ''`);
+            await laid(page);
+            const sent = await read();
+            bad.push(...faults(`${at}, sent`, sent, { most: view.finger ? 46 : 36 }), ...beside(`${at}, sent`, sent, 1));
           }
         if (errors.length) bad.push(`errors on the page: ${J(errors)}`);
       } finally {
