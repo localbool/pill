@@ -134,6 +134,22 @@ test("Wrap on fills with the control step (a page's code is the panel, the root'
   assert.ok(above(spec(ph.sel), spec(co.sel)), "the phone's callout outranks the callout's");
 });
 
+test("a callout's keyboard cue on Wrap and Copy: the pointer's fill there, and on Wrap while it is on a step past it that outranks its own fill and every hover, colours alone", () => {
+  const H = "[data-markdown=code-header]";
+  const EITHER = ":is(button.u-wrap,button.u-copy)";
+  const PAST = `.wk .wk-co .wk-md.pz-w ${H} button.u-wrap[data-on][aria-pressed=true]:focus-visible`;
+  const TRACKPAD = '.wk:not(.wk-ph) .wk-co .wk-md [data-markdown="code-header"] :is(button.u-wrap, button.u-copy):hover:not(:disabled)';
+  const fill = (sel) => all.find((r) => r.sel === sel)?.decls;
+  assert.equal(fill(`.wk .wk-co .wk-md.pz-w ${H} ${EITHER}:focus-visible`), "background-color:var(--u-surf)");
+  assert.equal(fill(`.wk.wk-ph .wk-co .wk-md.pz-w ${H} ${EITHER}:focus-visible`), "background-color:var(--control)");
+  assert.equal(fill(PAST), "background-color:color-mix(in srgb,var(--text) 8%,var(--control))");
+  const own = `.wk.wk-ph .wk-co .wk-md.pz-w ${H} button.u-wrap[data-on]`, hover = `.wk.wk-ph .wk-co .wk-md.pz-w ${H} ${EITHER}:hover`;
+  // Each it is weighed against is a rule its sheet still has.
+  for (const sel of [own, hover]) assert.ok(fill(sel), sel);
+  assert.ok(rules(src("design/pointer-hover.css")).some((r) => r.sel === TRACKPAD), TRACKPAD);
+  for (const sel of [own, hover, TRACKPAD]) assert.ok(above(spec(PAST), spec(sel)), `the keyboard's fill outranks ${sel}`);
+});
+
 test("the specificity counter reads :is() as its most specific argument", () => {
   assert.deepEqual(spec(PHONE), [0, 6, 1]);
   assert.deepEqual(spec(".wk .wk-co .wk-md.pz-w [data-markdown=code-header] button.u-wrap[data-on]"), [0, 7, 1]);

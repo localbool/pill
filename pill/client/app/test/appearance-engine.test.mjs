@@ -257,6 +257,41 @@ test("Terminal: every color a program prints reads on its ground in all twelve, 
   assert.deepEqual([T.termColors("paper").black, T.termColors("paper").green, T.termColors("paper").brightWhite], ["#2A2B27", "#196236", "#33352F"]);
 });
 
+/** A sheet's rules, its comments out. */
+const sheetOf = (file) => readFileSync(join(SRC, file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+
+test("a command's output in Light: each of the sixteen 4.5:1 on ground and panel, none orange, each bright a quarter nearer the ink", () => {
+  const L = P.PILL.light;
+  const a = sheetOf("design/canvas.css").match(/:root\[data-mode=paper\]\{(--a0:[^}]*)\}/)[1].split(";").map((d, i) => {
+    const [name, value] = d.split(":");
+    assert.equal(name, `--a${i}`);
+    return value;
+  });
+  assert.equal(a.length, 16);
+  // As the Terminal's own colors are held (terminal-core.test.mjs).
+  const orange = (c) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16) / 255);
+    const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+    if (!d) return false;
+    const h = (((max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60) + 360) % 360;
+    return d / (1 - Math.abs(max + min - 1)) >= 0.35 && h >= 15 && h <= 40;
+  };
+  assert.ok(orange("#946200"), "the yellow it had was one");
+  for (const [i, c] of a.entries()) {
+    for (const on of ["ground", "panel"]) assert.ok(contrast(c, L[on]) >= 4.5, `--a${i} ${c} on ${on} is ${contrast(c, L[on]).toFixed(2)}:1`);
+    assert.ok(!orange(c), `--a${i} ${c} is orange`);
+  }
+  assert.deepEqual(a.slice(1, 4), [L.fault, L.added, L.renamed]);
+  for (let i = 1; i <= 6; i++) assert.equal(a[i + 8], C.mix(a[i], L.text, 0.25), `--a${i + 8}`);
+});
+
+test("a command's output in Light: words on any of the sixteen fills are the page's own tone, unless the program gave them a hue", () => {
+  const rule = sheetOf("design/canvas.css").match(/:root\[data-mode=paper\] \.jop :is\(([^)]*)\):not\(([^)]*)\)\{color:var\(--ground\)\}/);
+  assert.ok(rule, "the rule is there");
+  assert.deepEqual(rule[1].split(","), Array.from({ length: 16 }, (_, i) => `.b${i}`));
+  assert.deepEqual(rule[2].split(","), [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14].map((i) => `.f${i}`));
+});
+
 test("Terminal: a zoom of its own stays; without one it follows the code size", async () => {
   const T = await load("terminal/theme.ts");
   const store = new Map();
@@ -289,6 +324,14 @@ test("a View is told the palette, the accent's wash and the text size; at the de
   assert.deepEqual([t["--u-ground"], t["--u-ok"], t["--u-select"], t["--u-fs"], t["--u-fs-input"]], ["#282828", g.dark.added, "rgb(100 176 175 / 0.24)", "16.5px", "16.5px"]);
   for (const v of Object.values(t)) assert.ok(V.safeValue(v), v);
   assert.equal(V.tokensFor({ ...s, frame: "phone", pointer: "coarse", scale: 0.85 })["--u-fs-input"], "13px", "a field its frame's own size, with no 16px floor under a finger");
+});
+
+test("Views: Light's --u-ok is the palette's added, as told and in the first paint, 4.5:1 on ground, panel and step", async () => {
+  const { PALETTES } = await load("sidebar-pages/tokens.ts");
+  const light = PALETTES.light, ok = light["--u-ok"];
+  assert.equal(ok, P.PILL.light.added);
+  assert.equal(sheetOf("sidebar-pages/kit.css").match(/html\[data-mode="light"\] \{[^}]*--u-ok: (#[0-9A-F]{6});/)?.[1], ok);
+  for (const on of ["--u-ground", "--u-panel", "--u-step"]) assert.ok(contrast(ok, light[on]) >= 4.5, `on ${on} ${contrast(ok, light[on]).toFixed(2)}`);
 });
 
 test("code: Pill Default's theme object itself; a hued palette's keywords in its key, its properties in its name", async () => {

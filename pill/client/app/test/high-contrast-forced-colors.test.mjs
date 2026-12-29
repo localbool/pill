@@ -243,7 +243,10 @@ test("a finger's clear border on a code block's buttons, the composer's, a task'
   const [told] = blocksOf("design/structured-content.css", /u-wrap/).all;
   const read = [...wiki.matchAll(/([^{}]*button\.u-(?:wrap|copy)[^{}]*)\{([^{}]*)\}/g)].flatMap(([, , body]) => [...body.matchAll(/(?:^|;)(?:background-color|color):([^;]+)/g)].map((m) => m[1]));
   assert.ok(read.length > 6);
-  for (const v of read) assert.ok(told.includes(`${v.match(/^var\((--[\w-]+)\)$/)?.[1]}: transparent;`) || told.includes(`${v.match(/^var\((--[\w-]+)\)$/)?.[1]}: ButtonText;`), `${v} is told`);
+  for (const v of read) {
+    assert.match(v, /^(?:var\(--[\w-]+\)|color-mix\(in srgb,var\(--[\w-]+\) \d+%,var\(--[\w-]+\)\))$/, `${v}: a token, or one mix of two`);
+    for (const [, t] of v.matchAll(/var\((--[\w-]+)\)/g)) assert.ok(told.includes(`${t}: transparent;`) || told.includes(`${t}: ButtonText;`), `${v} is told`);
+  }
   // So does a command's block, whose head is another (jobs/Play.tsx): it is in every rule beside the other one.
   const canvas = readFileSync(resolve(SRC, "design/canvas.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const own = [...canvas.matchAll(/([^{}]*\.cbhd \.u-ib[^{}]*)\{([^{}]*)\}/g)].flatMap(([, , body]) => [...body.matchAll(/(?:^|;)(?:background-color|color):([^;]+)/g)].map((m) => m[1]));
