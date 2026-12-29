@@ -738,11 +738,14 @@ export function isContact(t: Row | null | undefined): boolean {
  * Why a thread's "Where it runs" cannot be changed, if it cannot (Thread Mobility): only an Isolated VM's thread (it
  * never leaves one, `vm_confined`) and a contact's conversation (it runs where its contact is set to). Any other
  * thread, on a machine or in a cloud sandbox, moves to any target that reaches it. `label`: where it runs, in short
- * words (never an id); `reason`: why it stays, short.
+ * words (never an id); `reason`: why it stays, short. `machine`: the Isolated VM's machine, only where `label` is it and
+ * its Isolated VM (`Studio server · Isolated VM`), so a chip can say that part as its badge; never read back out of the
+ * label, as a machine's own name may hold a ` · `.
  */
 export interface MobilityLock {
   kind: "vm" | "contact";
   label: string;
+  machine?: string;
   reason: string;
 }
 
@@ -755,13 +758,18 @@ export function mobilityLock(i: { thread?: Row | null; inherited?: string | null
   // Said from the rows at once ("Studio server · Isolated VM", a machine's or a provider's name), the hub's own label
   // once its answer is in: never a bare kind while the answer is on its way.
   const words = (target: string) => (TARGET.test(target) ? i.label?.(target) || targetWords(target, i.nodes, i.workspace)?.words || "" : "");
+  // An Isolated VM is said one way before and after that answer (the hub's label has a comma): by its machine, in parts.
+  const inVmOf = (target: string): Pick<MobilityLock, "label" | "machine"> | null => {
+    const machine = vmMachine(target, i.nodes, i.workspace);
+    return machine ? { label: say("composer.place.vmAt", { name: machine }), machine } : null;
+  };
   if (isContact(t)) {
     const pin = str(t.runs_at);
     const node = nodeIn(i.nodes, str(t.node));
     const local = str(i.workspace?.local_node);
     // The hub's own machine named by its container reads "Pill hub" here too, as a pin naming it does (`targetWords`).
     const on = machineLabel(str(node?.name), !!local && local === str(node?.id));
-    return { kind: "contact", label: words(pin) || on || say("composer.place.contact"), reason: CONTACT_LOCK_REASON };
+    return { kind: "contact", ...(inVmOf(pin) ?? { label: words(pin) || on || say("composer.place.contact") }), reason: CONTACT_LOCK_REASON };
   }
   const target = str(t.target) || str(i.inherited);
   const node = nodeIn(i.nodes, str(t.node));
@@ -770,11 +778,22 @@ export function mobilityLock(i: { thread?: Row | null; inherited?: string | null
   if (!target.startsWith("vm:") && !inVm) return null;
   // The machine it is (or will be) in: the node it lives on while a VM there runs it, else its target's.
   const vm = inVm ? `vm:${str(node!.id)}` : target;
-  const named = targetWords(vm, i.nodes, i.workspace)?.words;
-  return { kind: "vm", label: named || say("composer.place.vm"), reason: VM_LOCK_REASON };
+  return { kind: "vm", ...(inVmOf(vm) ?? { label: say("composer.place.vm") }), reason: VM_LOCK_REASON };
 }
 
 // ------------------------------------------------------------ a task's one-off target
+
+/** The machine whose Isolated VM a target is (`vm:` alone), by the name it is said by; empty for any other target, or one not known. */
+export const vmMachine = (target: string | null | undefined, nodes: ReadonlyMap<string, Row> | readonly Row[], workspace: Row | null | undefined): string => {
+  const t = str(target).trim();
+  return t.startsWith("vm:") ? machineNamed(t.slice(3).trim(), nodes, workspace) : "";
+};
+
+/** A machine's name by its id, the hub's own named by its container as "Pill hub" (#36979); empty while not known. */
+const machineNamed = (id: string, nodes: ReadonlyMap<string, Row> | readonly Row[], workspace: Row | null | undefined): string => {
+  const local = str(workspace?.local_node);
+  return machineLabel(str(nodeIn(nodes, id)?.name), !!local && local === id);
+};
 
 /**
  * A task's own target (`item.target`, set once for it: ahead of its role's, its project's and the workspace's), in the
@@ -800,8 +819,7 @@ export function targetWords(target: string | null | undefined, nodes: ReadonlyMa
     return { kind: "sandbox", icon: "i-cloud", words: chain?.full ?? names[0]!, ...(chain ? { chain } : {}) };
   }
   const local = str(workspace?.local_node);
-  // The hub's own machine named by its container reads "Pill hub", as Places says it (#36979).
-  const name = machineLabel(str(nodeIn(nodes, rest)?.name), !!local && local === rest);
+  const name = machineNamed(rest, nodes, workspace);
   if (m[1] === "vm") return { kind: "vm", icon: "i-shield", words: name ? say("composer.place.vmAt", { name }) : say("composer.place.vm") };
   return { kind: local && local === rest ? "local" : "node", icon: local && local === rest ? "i-laptop" : "i-server", words: name || say("composer.place.machine") };
 }

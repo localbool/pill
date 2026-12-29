@@ -886,7 +886,8 @@ html[data-u-at="phone"] .u-mp-stops {
 }
 /* How many cloud sandboxes stand behind the one named (thread/FailoverBadge.tsx): a flat step of the text over whatever
    it sits on, no line round it. Its words are a step firmer than the second colour, which that fill would take under
-   4.5:1 on a control and on what floats. */
+   4.5:1 on a control and on what floats. An Isolated VM's "VM" (`-v`) is the same badge; it never steps down. */
+.u-mp-place-v,
 .u-mp-place-b {
   display: inline-block;
   flex: none;
@@ -966,6 +967,10 @@ html[data-u-at="phone"] .u-mp-stops {
 .u-btn.u-mp-place.pkc-lock {
   padding-inline: 8px 10px;
 }
+/* An Isolated VM's ends in its badge: as far from the pill's end as from its top (7 of 32; a phone's 9 of 36, below). */
+.u-btn.u-mp-place.pkc-lock[data-vm] {
+  padding-inline-end: 7px;
+}
 /* Squeezed, the pill clips what it holds rather than painting past its own edge. */
 .u-btn:is(.u-mp-chip, .u-mp-place) {
   overflow: hidden;
@@ -986,5 +991,8 @@ html[data-u-at="phone"] .u-btn:is(.u-mp-chip, .u-mp-place) {
 /* Locked it ends in its name, not a chevron: its own even padding there too, the phone's 4px wider each side. */
 html[data-u-at="phone"] .u-btn.u-mp-place.pkc-lock {
   padding-inline: 12px 14px;
+}
+html[data-u-at="phone"] .u-btn.u-mp-place.pkc-lock[data-vm] {
+  padding-inline-end: 9px;
 }
 

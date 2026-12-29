@@ -29,7 +29,8 @@ import { onPark, onUnpark, useParked } from "./parked";
 import { usePickerData } from "./pickerData";
 import { rowsFor, withModel, withPlace } from "./pickRows";
 import { holdPage } from "./scrollHold";
-import { LOST_TARGET, agentManagedAt, agentManagedNodeOf, mobilityLock, placeBeforeTargets, placeChoiceBeforeTargets, sandboxRunsThreads, sandboxTargetName, showPlacePicker, startsStuck, targetWords, unlistedTarget } from "./execLocation";
+import { LOST_TARGET, agentManagedAt, agentManagedNodeOf, mobilityLock, placeBeforeTargets, placeChoiceBeforeTargets, sandboxRunsThreads, sandboxTargetName, showPlacePicker, startsStuck, targetWords, vmMachine, unlistedTarget } from "./execLocation";
+import type { MobilityLock } from "./execLocation";
 import { groupSaid, targetSaid } from "./targetSaid";
 import { offeredChain } from "./failover";
 import type { FailoverChain } from "./failover";
@@ -58,6 +59,15 @@ export interface Choice {
 
 /** The least room (px) a model's name, or a lone place's, is cut to on the choice line: some eight letters. With less, its mark says it. */
 const NAME_LEAST = 64;
+/** The least of a locked machine's name (px), beside an Isolated VM's badge. With less ("St…") the badge stands alone. */
+const MACHINE_LEAST = 40;
+
+/** An Isolated VM, after its machine's name. Never said to a screen reader: what holds it says "Isolated VM" whole. */
+const VmBadge = () => (
+  <span class="u-mp-place-v" aria-hidden="true">
+    VM
+  </span>
+);
 
 /**
  * The work the choice of where it runs is for, and the target it inherits when it names none. `home`: where it
@@ -339,6 +349,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
     return l && (l.kind === "vm" || showPlaceChoice()) ? l : null;
   };
   const placeShown = () => (props.modelless || !props.placeless) && !managed() && !lock() && showPlaceChoice();
+  const lockShown = () => (props.modelless || !props.placeless) && !!lock();
   createEffect(placeShown, (shown) => {
     if (!shown) setPopOpen(false);
   });
@@ -353,19 +364,26 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
     if (unlisted()) return unlistedChain();
     return chainOf(targetName() ? shown() : props.where?.inherited);
   });
+  // The machine, where the place said is its Isolated VM: drawn as its name and the badge, said whole.
+  const placeVm = createMemo(() => (!env || unlisted() || placeChain() ? "" : vmMachine(targetName() ? shown() : inheritedName() ? props.where?.inherited : null, env.nodes(), env.workspace())));
   const placeSaid = () => t("composer.place.said", { where: whereWord(), place: placeChain()?.full ?? placeName() });
+  // Whether part of the locked place's name is not drawn, as last fitted (below): its tooltip says it whole then.
+  const [lockCut, setLockCut] = createSignal(false);
   // The choice line never wraps (spec 7.2): where the chips do not fit, the effort's word leaves the model chip first
   // (and the failovers' word the place's, its count kept), then the place's name is cut to about five letters, and only
   // then the model's name. The row they stand in is stepped through those (`data-pk-fit`, picker-rows.css) until it
   // fits, whenever its width or their words change. Alone (no model to pick) the place's chip is never wider than its
   // row, so it is its name being cut short that says it does not fit, and the word is the one thing to give. A model's
   // name with no room to say it goes last, for its mark.
+  // Beside a locked place the model's chip steps in as ever, by its own name being cut (it is what shrinks, so the row
+  // never overflows). An Isolated VM's keeps its badge at any width and gives up its lock before a letter of either name
+  // (`data-pk-lock="name"`), then its machine's name: cut, and under `MACHINE_LEAST` gone whole ("badge").
   // Compared first (a memo: an effect runs again on any change it reads, equal or not): the rows behind these words are
   // told again and again as threads are switched, and each fitting is several layouts.
   const parked = useParked();
   let fitAgain: (() => void) | undefined;
   onUnpark(parked, () => fitAgain?.());
-  const chipWords = createMemo(() => (placeShown() ? [props.modelless ? "alone" : "", props.value.model, props.value.effort, props.allowSpeed === false ? null : props.value.speed, props.allowSource ? props.value.source : null, placeChain()?.full ?? placeName()].join("\u0001") : null));
+  const chipWords = createMemo(() => (placeShown() || lockShown() ? [props.modelless ? "alone" : "", props.value.model, props.value.effort, props.allowSpeed === false ? null : props.value.speed, props.allowSource ? props.value.source : null, lock()?.kind, lock() ? targetSaid(lock()!.label) : placeVm(), placeChain()?.full ?? placeName()].join("\u0001") : null));
   createEffect(
     chipWords,
     (words) => {
@@ -380,27 +398,64 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
       // The model's chip is never wider than its row either: with the place's not drawn beside it (a phone's row while
       // there are words to steer), its own name being cut is what says so.
       const over = () => (alone ? !!name && name.scrollWidth > name.clientWidth : row.scrollWidth > row.clientWidth + 1 || (!chip.getClientRects().length && cut(said())));
-      const most = alone ? 1 : 3;
+      const held = chip.dataset.locked !== undefined;
+      const inVm = held && chip.dataset.vm !== undefined;
+      // Beside a lock, to a fraction of a pixel: `scrollWidth` and `clientWidth` are whole ones, so a name half of one
+      // short would pass for whole, drawn with its ellipsis already.
+      const wide = (e: HTMLElement) => e.getBoundingClientRect().width;
+      const short = (e: HTMLElement | null) => {
+        if (!e) return false;
+        const r = document.createRange();
+        r.selectNodeContents(e);
+        return r.getBoundingClientRect().width > wide(e) + 0.05;
+      };
+      const nameCut = () => (held ? short(name) : !!name && name.scrollWidth > name.clientWidth);
+      const tight = () => (held ? short(said()) : over());
+      const most = alone ? (held ? 0 : 1) : 3;
       if (alone) row.dataset.pkAlone = "";
       // Cut to a stub ("Choos…"), the model's name says nothing: its mark stands for it (`data-pk-mark`), in a row that
       // draws it so (a composer's, composer-next.css). So does the place's for its own, alone in its row.
-      const stub = (e: HTMLElement | null) => cut(e) && e!.clientWidth < NAME_LEAST;
+      // Beside a lock the words for no model picked (`data-short`) are never cut at all: "Choose…" says nothing at any width.
+      const stub = (e: HTMLElement | null) => (held ? short(e) && (e!.dataset.short !== undefined || wide(e!) < NAME_LEAST) : cut(e) && e!.clientWidth < NAME_LEAST);
       // Out of sight (a thread kept for coming back to, shell/keptPanes.ts) it has no width to fit: what it had is kept, and
       // back at the same size nothing is tried again, each try being a layout. Asked meanwhile, it is fitted once back.
-      let away = false, asked = false, box = "";
+      let away = false, asked = false, box = "", drawn = false;
       const fit = () => {
         if (untrack(parked) || !row.getClientRects().length) {
           asked = true;
           return;
         }
         asked = false;
+        drawn = chip.getClientRects().length > 0;
         let n = 0;
         row.dataset.pkFit = "0";
         delete row.dataset.pkMark;
-        while (n < most && over()) row.dataset.pkFit = String(++n);
-        if (alone ? stub(name) : n === 3 && stub(said())) row.dataset.pkMark = "";
+        delete row.dataset.pkLock;
+        while (n < most && tight()) row.dataset.pkFit = String(++n);
+        // Its lock steps aside for the names, and is back if the model's mark alone makes the room.
+        const unlock = () => inVm && (nameCut() || tight()) && (row.dataset.pkLock = "name");
+        unlock();
+        if (alone ? !held && stub(name) : n === 3 && stub(said())) {
+          row.dataset.pkMark = "";
+          delete row.dataset.pkLock;
+          unlock();
+        }
+        if (inVm && nameCut() && wide(name!) < MACHINE_LEAST) row.dataset.pkLock = "badge";
+        if (held) setLockCut(nameCut());
       };
       fit();
+      // Beside a lock a spoken draft's pill comes and goes without the row changing size: what stands in it is watched.
+      // Never the chip itself, which each fitting resizes.
+      const beside = held && typeof MutationObserver !== "undefined" ? new MutationObserver(fit) : null;
+      beside?.observe(row, { childList: true });
+      // Nor does the row change size where a phone puts the lock away for words to steer, and back: its icon says so, or an
+      // Isolated VM's badge (fitting puts that lock away too), which no fitting resizes. It goes with its whole pane too,
+      // and then nothing is tried (the row has no box, or on the way back the lock is drawn as it was fitted).
+      const still = held && typeof ResizeObserver !== "undefined" ? chip.querySelector(inVm ? ":scope > .u-mp-place-v" : ":scope > .u-ic") : null;
+      const sight = still && new ResizeObserver(() => {
+        if (row.getClientRects().length && chip.getClientRects().length > 0 !== drawn) fit();
+      });
+      sight?.observe(still!);
       // A web font that comes after the first paint changes the chips' widths, not the row's: read again once the faces
       // are in, and as any face loads later (`ready` may have settled before the chips' own face started, #51924 m1).
       const faces = afterFonts(row, fit);
@@ -419,9 +474,12 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
         faces();
         ro?.disconnect();
         fitAgain = undefined;
+        beside?.disconnect();
+        sight?.disconnect();
         delete row.dataset.pkFit;
         delete row.dataset.pkAlone;
         delete row.dataset.pkMark;
+        delete row.dataset.pkLock;
       };
     },
   );
@@ -445,11 +503,16 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   // Read through `l`, never once: its words follow the rows as they come (the machine's name once its row is in).
   // Locked: the same chip, its mark a lock, that opens only to say where it runs and why it stays there. Always one
   // place, never an order of providers: a contact is pinned to one (crates/proto `RunsAt`), a VM is one machine's.
-  const lockedChip = (l: () => { label: string; reason: string; kind: string }) => (
+  // `title`: an Isolated VM's says its badge in full, any other's only while part of its name is not drawn; never on a
+  // phone, where a press opens the sheet that says it.
+  const lockedChip = (l: () => MobilityLock) => (
     <Popover open={lockOpen()} onOpenChange={(o: boolean) => (setLockOpen(o), !o && props.onClose?.())}>
-      <PopoverTrigger class="u-btn u-mp-place pkc plc pkc-lock" data-pkline={hold} data-locked={l().kind} aria-label={t("composer.place.locked", { place: targetSaid(l().label), why: whyLocked(l().kind) })}>
+      <PopoverTrigger class="u-btn u-mp-place pkc plc pkc-lock" data-pkline={hold} data-locked={l().kind} data-vm={l().machine ? "" : undefined} aria-label={t("composer.place.locked", { place: targetSaid(l().label), why: whyLocked(l().kind) })} title={(l().machine || lockCut()) && !phone() ? targetSaid(l().label) : undefined}>
         <Ic i="i-lock" class="u-ic" />
-        <span class="u-mp-place-n pkcm">{targetSaid(l().label)}</span>
+        <span class="u-mp-place-n pkcm">{l().machine ?? targetSaid(l().label)}</span>
+        <Show when={l().machine}>
+          <VmBadge />
+        </Show>
       </PopoverTrigger>
       <PopoverContent class={phone() ? "pkp upop pksh plp pkp-lock" : "pkp upop plp pkp-lock"} side={side()} align="start" sideOffset={8} collisionPadding={8} aria-label={t("composer.place.where")} data-pkhold={lockHold}>
         <div class="pkr">
@@ -477,10 +540,13 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
     <Show when={!managed() && showPlaceChoice()} fallback={<Show when={managed()?.agentManaged ? managed() : null}>{(l) => <AgentManagedPill at={l().agentManaged!} detail={l().detail} chip />}</Show>}>
       <Popover open={popOpen()} onOpenChange={(o: boolean) => (setPopOpen(o), !o && props.onClose?.())}>
         {/* The kit's chip (spec 7.2: named "Where it runs:" and the place), as tall and spaced as the model's beside it. */}
-        <PopoverTrigger class="u-btn u-mp-place pkc plc" data-pkline={hold} aria-label={props.modelless && typeof props.label === "string" && props.label ? props.label : placeSaid()} title={placeChain() ? placeSaid() : undefined}>
+        <PopoverTrigger class="u-btn u-mp-place pkc plc" data-pkline={hold} data-vm={placeVm() ? "" : undefined} aria-label={props.modelless && typeof props.label === "string" && props.label ? props.label : placeSaid()} title={placeChain() || (placeVm() && !phone()) ? placeSaid() : undefined}>
           {/* Its mark, for a composer's row too narrow for its name (composer-next.css). */}
           <Ic i="i-server" class="u-mp-place-i" />
-          <span class="u-mp-place-n pkcm">{placeChain()?.primary ?? placeName()}</span>
+          <span class="u-mp-place-n pkcm">{placeChain()?.primary ?? (placeVm() || placeName())}</span>
+          <Show when={placeVm()}>
+            <VmBadge />
+          </Show>
           <Show when={placeChain()}>{(c) => <FailoverBadge count={c().count} />}</Show>
           <Ic i="i-down" class="u-ic" />
         </PopoverTrigger>

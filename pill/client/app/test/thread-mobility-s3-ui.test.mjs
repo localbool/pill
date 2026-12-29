@@ -6,6 +6,8 @@
 // hub's own machine, named by its container, is "Pill hub" in a contact's conversation and page and on a task's row. Each
 // surface at Desktop 1440x900 (a mouse), Tablet 834x1194 and Phone 390x844 (a finger), in ink and in paper: nothing
 // wider than the screen, never "Node", never an id. @2x screenshots to PILL_S3_SHOTS (default /tmp/mobility-s3-shots).
+// And an Isolated VM's place chip where its row is tight, from 320 to 1440: its machine's name and a "VM" badge that never
+// goes, locked or on a new thread; what gives way beside it, and in what order.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -14,7 +16,8 @@ import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openApp, openComposer } from "./browser.mjs";
+import { openApp, openAppWithRoom, openComposer } from "./browser.mjs";
+import { M as MODEL, stageModels } from "./speed-seed.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(here, "../../../target/release/pill-hub");
@@ -105,9 +108,11 @@ const REST = `(() => {
     seen: c.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && r.width > 0,
     cut: n.scrollWidth > n.clientWidth,
     start: Math.round(c.querySelector('svg').getBoundingClientRect().left - r.left),
-    end: Math.round(r.right - n.getBoundingClientRect().right),
+    end: Math.round(r.right - [...c.children].filter((e) => e.getClientRects().length).at(-1).getBoundingClientRect().right),
   };
 })()`;
+/** An Isolated VM's ends in its badge, as far from the pill's end as from its top. */
+const EVEN_VM = (v) => (v.name === "phone" ? { start: 12, end: 9 } : { start: 8, end: 7 });
 /** Even: its lock (2px of air of its own) 8 from the edge and its name 10, a phone's 4 wider each side. */
 const EVEN = (v) => (v.name === "phone" ? { start: 12, end: 14 } : { start: 8, end: 10 });
 
@@ -382,7 +387,7 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
     await openThread(app, discussion);
     await app.until(`!!document.querySelector('.comp:not([data-parked] *) .pkc-lock[data-locked=vm]')`, 20_000);
     const lock = await app.run(`(() => { const c = document.querySelector('.comp:not([data-parked] *) .pkc-lock'); return { label: c.getAttribute('aria-label'), text: c.textContent.trim(), icon: c.querySelector('use')?.getAttribute('href') }; })()`);
-    assert.equal(lock.text, "Studio server · Isolated VM");
+    assert.equal(lock.text, "Studio serverVM", "its machine, then the badge");
     assert.equal(lock.icon, "#i-lock");
     assert.match(lock.label, /^Where it runs: Studio server · Isolated VM, locked\. Stays in its Isolated VM$/);
     await app.run(`document.querySelector('.comp:not([data-parked] *) .pkc-lock').click(); true`);
@@ -449,7 +454,7 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
         if (v.finger) assert.ok(fit.h >= 40, `${tag}: the locked chip takes a finger: ${fit.h}`);
         await pause(300);
         await app.shot(join(SHOTS, `06-composer-locked-vm-rest-${tag}.png`));
-        assert.deepEqual(await app.run(REST), { seen: true, cut: false, ...EVEN(v) }, `${tag}: the Isolated VM's chip at rest`);
+        assert.deepEqual(await app.run(REST), { seen: true, cut: false, ...EVEN_VM(v) }, `${tag}: the Isolated VM's chip at rest`);
         await app.run(`document.querySelector('.comp:not([data-parked] *) .pkc-lock').click(); true`);
         await app.until(`!!document.querySelector('.pkp-lock .pklk')`, 10_000);
         await pause(300);
@@ -481,7 +486,7 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
       await pause(300);
       await app.shot(join(SHOTS, `08-composer-locked-vm-beside-model-${tag}.png`));
       const { cut, ...rest } = await app.run(REST);
-      assert.deepEqual(rest, { seen: true, ...EVEN(v) }, `${tag}: the lock beside the model's chip`);
+      assert.deepEqual(rest, { seen: true, ...EVEN_VM(v) }, `${tag}: the lock beside the model's chip`);
       // A long name may end in an ellipsis here, never past the chip's edge: the chip's own name and its sheet say it whole.
       const row = await app.run(`(() => {
         const c = document.querySelector('.comp:not([data-parked] *) .pkc-lock'), n = c.querySelector('.u-mp-place-n'), m = document.querySelector('.comp:not([data-parked] *) .u-mp-chip'), a = m.getBoundingClientRect(), b = c.getBoundingClientRect();
@@ -603,6 +608,449 @@ test("a contact on the hub's own machine, named by its container: their conversa
       await app.until(`${CHOICE}?.value === ${J(target)} && ${CHOICE}.selectedOptions[0].textContent === ${J(says)}`, 15_000);
     }
   } finally {
+    await app.close();
+  }
+});
+
+/**
+ * The composer's choice row, as drawn: the locked place's name and how much of it is short of whole (what it needs, laid
+ * out free of the row, less what it has: to a fraction of a pixel, as the ellipsis is), and the same of the model's name
+ * beside it, or what stands for it. Null while no lock is there.
+ */
+const LOCK_ROW = `(() => {
+  const c = document.querySelector('.comp:not([data-parked] *) .pkc-lock');
+  if (!c) return null;
+  const n = c.querySelector('.u-mp-place-n'), vm = c.querySelector(':scope > .u-mp-place-v'), lk = c.querySelector(':scope > .u-ic'), row = c.parentElement, m = row.querySelector(':scope > .u-mp-chip'), mn = m?.querySelector('.u-mp-chip-n');
+  const on = (e) => !!e?.getClientRects().length, w = (e) => e.getBoundingClientRect().width;
+  // Measured in the chip itself, never in the row, whose children are watched.
+  const short = (e) => {
+    const k = e.cloneNode(true);
+    k.style.cssText = 'position:absolute;visibility:hidden;width:max-content;max-width:none;overflow:visible';
+    e.parentElement.append(k);
+    const need = w(k);
+    k.remove();
+    return Math.max(0, Math.round((need - w(e)) * 100) / 100);
+  };
+  const drawn = [...c.children].filter(on);
+  const r = c.getBoundingClientRect(), end = row.getBoundingClientRect().right;
+  return {
+    shown: on(c), kind: c.dataset.locked, said: on(n) ? n.textContent : '', badge: on(vm) ? vm.textContent.trim() : null, lock: on(lk), nameW: on(n) ? w(n) : 0, cut: on(n) ? short(n) : 0,
+    start: drawn.length ? Math.round(drawn[0].getBoundingClientRect().left - r.left) : 0, end: drawn.length ? Math.round(r.right - drawn.at(-1).getBoundingClientRect().right) : 0,
+    model: !on(m) ? null : !on(mn) ? 'mark' : parseFloat(getComputedStyle(mn).fontSize) ? mn.textContent : mn.dataset.short, modelW: on(mn) ? w(mn) : 0, modelCut: on(mn) && parseFloat(getComputedStyle(mn).fontSize) ? short(mn) : 0,
+    unpicked: mn?.dataset.short !== undefined,
+    extras: on(m) ? [...m.querySelectorAll('.u-mp-chip-e, .u-mp-chip-s > span')].filter(on).map((e) => e.textContent) : [],
+    pill: on(row.querySelector('.vcd-pill')), past: Math.max(...[...row.children].filter(on).map((e) => e.getBoundingClientRect().right)) - end,
+    label: c.getAttribute('aria-label'), title: c.getAttribute('title'), phone: !!document.querySelector('.app.phn'),
+  };
+})()`;
+/**
+ * A new thread's row, its place an Isolated VM and not locked yet: how far it is stepped in, the machine's name and how
+ * much of it is short of whole, the badge, each chip's arrow, the server's mark a plain machine has, and the model's name.
+ * Null while no such chip is there.
+ */
+const NEW_ROW = `(() => {
+  const c = document.querySelector('.comp:not([data-parked] *) .pkc.plc:not(.pkc-lock)');
+  if (!c) return null;
+  const n = c.querySelector('.u-mp-place-n'), vm = c.querySelector(':scope > .u-mp-place-v'), row = c.parentElement, m = row.querySelector(':scope > .u-mp-chip'), mn = m?.querySelector('.u-mp-chip-n');
+  const on = (e) => !!e?.getClientRects().length, box = (e) => e.getBoundingClientRect();
+  const short = (e) => { const r = document.createRange(); r.selectNodeContents(e); return Math.max(0, Math.round((box(r).width - box(e).width) * 100) / 100); };
+  const r = box(c), b = on(vm) ? box(vm) : null;
+  return {
+    fit: row.dataset.pkFit, mark: row.dataset.pkMark !== undefined, said: on(n) ? n.textContent : '', cut: on(n) ? short(n) : 0, badge: b ? vm.textContent.trim() : null, clipped: b ? vm.scrollWidth > vm.clientWidth || b.left < r.left || b.right > r.right : null,
+    arrow: on(c.querySelector(':scope > .u-ic:last-child')), server: on(c.querySelector(':scope > .u-mp-place-i')), width: Math.round(r.width), off: b ? Math.round(Math.abs(b.left - r.left - (r.right - b.right))) : null,
+    model: on(mn) ? mn.textContent : 'mark', modelW: on(mn) ? box(mn).width : 0, modelCut: on(mn) ? short(mn) : 0, modelArrow: on(m?.querySelector(':scope > .u-ic:last-child')),
+    past: Math.max(...[...row.children].filter(on).map((e) => box(e).right)) - box(row).right, label: c.getAttribute('aria-label'),
+  };
+})()`;
+/** What holds of it at any width, `finger`: a touch screen or a phone, whose pill is wider. */
+function steps(m, name, finger, what) {
+  const said = `${what}: ${J(m)}`;
+  assert.ok(m, said);
+  assert.deepEqual([m.badge, m.clipped, m.server], ["VM", false, false], `the badge is always there, and whole, in the place of the server's mark: ${said}`);
+  assert.equal(m.label, `Where it runs: ${name}, Isolated VM`, `read whole: ${said}`);
+  assert.ok(m.past <= 1, `nothing past the row's end: ${said}`);
+  // 0: all of it. 1: both arrows go, before a letter of the name. 2: the name goes whole, for the badge alone in its pill.
+  if (m.fit === "0" || m.fit === "1") assert.deepEqual([m.said, m.cut <= 1, m.arrow, m.modelArrow], [name, true, m.fit === "0", m.fit === "0"], `step ${m.fit}: ${said}`);
+  else assert.deepEqual([m.said, m.arrow, m.modelArrow, m.width, m.off <= 1], ["", false, false, finger ? 44 : 40, true], `step ${m.fit}: ${said}`);
+  // 3: only then the model's name, and never to a stub.
+  assert.ok(m.modelCut <= 1 || (m.fit === "3" && m.modelW >= 63), `the model's name goes last, and is never a stub: ${said}`);
+}
+/**
+ * From now on, while `window.__unnamed`, the page is told a machine's row with no name, as if it had not come yet: the hub's
+ * own words for a target it is asked for say the machine first. `NAMED` ends that, and the row comes.
+ */
+const UNNAMED = (id) => `(() => {
+  const p = __pill.the(), take = p.take.bind(p), of = (w) => !!w && w.key.endsWith(${J(`:node:${id}`)});
+  window.__unnamed = true;
+  p.take = (v) => take(window.__unnamed && v.value && of(p.bySub.get(v.sub)) ? { ...v, value: { ...v.value, name: '' } } : v);
+  window.__again = () => { let told = 0; for (const w of [...p.watched.values()]) if (of(w) && w.has) { window.__row_of ??= w.value; p.take({ sub: w.sub, value: { ...window.__row_of }, pending: w.pending }); told++; } return told; };
+  return window.__again();
+})()`;
+const NAMED = `((window.__unnamed = false), window.__again())`;
+/** The composer's words, as typed. */
+const TYPE = (text) => `(() => { const e = document.querySelector('.cmp:not([data-parked] *) #msg'); e.focus(); e.value = ${J(text)}; e.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`;
+/**
+ * From now on the page is told the thread waits in the queue, whatever the hub says of its state: with a turn of it open
+ * in the transcript, a turn its node runs ahead of the queue (`thread/ranAhead.ts`). The turn itself is a real one.
+ */
+const AHEAD = (id) => `(() => {
+  const p = __pill.the(), take = p.take.bind(p), of = (w) => !!w && w.key.endsWith(${J(`:thread:${id}`)});
+  p.take = (v) => take(v.value && of(p.bySub.get(v.sub)) ? { ...v, value: { ...v.value, state: 'queued' } } : v);
+  for (const w of [...p.watched.values()]) if (of(w) && w.has) p.take({ sub: w.sub, value: w.value, pending: w.pending, ...(w.cut ? { cut: true } : {}) });
+  return true;
+})()`;
+/** The things that hold at any width: `whole` is the place's full name, `why` why it stays. */
+function holds(m, { whole, why }, what) {
+  const said = `${what}: ${J(m)}`;
+  assert.ok(m?.shown, said);
+  assert.equal(m.badge, "VM", `the badge is always there, and whole: ${said}`);
+  assert.ok(m.said === whole.replace(" · Isolated VM", "") || (m.said === "" && !m.lock), `the machine's name, or the badge alone: ${said}`);
+  assert.ok(!m.cut || (!m.lock && m.nameW >= 40), `the lock goes before the name is cut, and the name is never a stub: ${said}`);
+  assert.ok(!m.modelCut || (!m.unpicked && m.modelW >= 64), `the model's name is never a stub, and the words for none picked never cut: ${said}`);
+  assert.ok(m.past <= 0.5, `nothing past the row's end: ${said}`);
+  assert.deepEqual({ start: m.start, end: m.end }, !m.said ? { start: 7, end: 7 } : m.lock ? EVEN_VM({ name: m.phone ? "phone" : "" }) : m.phone ? { start: 12, end: 9 } : { start: 10, end: 7 }, `padded evenly: ${said}`);
+  assert.equal(m.label, `Where it runs: ${whole}, locked. ${why}`, `read whole: ${said}`);
+  assert.equal(m.title, m.phone ? null : whole, `its tooltip says the badge in full, never on a phone: ${said}`);
+}
+
+test("a locked place in a tight row keeps its VM badge: the model beside it steps in, then its lock, and its machine's name last; from 360 to 1440, ink and paper", { skip: !live && "CHROME is not set", timeout: 1_200_000 }, async (t) => {
+  // With the redesigned composer, as on Redpill: its @ button takes a finger's width of a tablet's row.
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "composer_ux_v2" });
+  let app, router = null;
+  try {
+    app = await openAppWithRoom({ width: 1440, height: 900, hover: true, signal: t.signal });
+  } finally {
+    if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = had;
+  }
+  try {
+    const NAME = "Studio server", LONG = "Priya's MacBook Pro 16-inch", VM_WHY = "Stays in its Isolated VM", BY_CONTACT = "Set by the contact";
+    const sized = (width) => ({ name: width <= 600 ? "phone" : "", width, height: width <= 600 ? 844 : width < 1440 ? 1194 : 900, finger: width < 1440 });
+    const WIDTHS = [360, 375, 390, 393, 412, 415, 430, 744, 834, 1440].map(sized);
+    const wide = (w) => WIDTHS.find((v) => v.width === w);
+    const studio = rows(app.hub, "node").find((n) => n.name === NAME);
+    assert.ok(studio, "the demo's Studio server");
+    assert.ok(await settle(() => rows(app.hub, "node").find((n) => n.id === studio.id)?.microvm?.available === true, 30_000), "Studio server can run a VM");
+    const VM = `vm:${studio.id}`, ON = `node:${studio.id}`;
+    const made = (args) => {
+      const a = cmd(app.hub, "thread.create", { harness: "claude-code", ...args });
+      assert.equal(a.ok, true, J(a));
+      return rows(app.hub, "thread").find((x) => x.title === args.title);
+    };
+    const to = (thread, target) => {
+      const a = cmd(app.hub, "thread.set_target", { thread: thread.id, target });
+      assert.equal(a.ok, true, J(a));
+    };
+    const project = rows(app.hub, "project")[0].id;
+    const inProject = made({ title: "Locked in a project", project });
+    // The demo's own: made while the provider Codex runs on was on, which the seed's end switches off.
+    const atHome = rows(app.hub, "thread").find((x) => x.title === "Weekend plans");
+    assert.equal(atHome?.model, "GPT-6 Sol", J(atHome));
+    to(inProject, VM);
+    to(atHome, VM);
+    const noor = rows(app.hub, "contact").find((c) => c.name === "Noor");
+    const talk = () => rows(app.hub, "thread").find((x) => x.origin?.kind === "channel" && x.origin.contact === noor?.id);
+    assert.ok(await settle(() => !!talk()?.runs_at, 60_000), `Noor's conversation: ${J(talk())}`);
+    const set = cmd(app.hub, "assistant.contact.update", { contact: noor.id, runs_at: VM });
+    assert.equal(set.ok, true, `Noor set to the VM: ${J(set)}`);
+    assert.ok(await settle(() => talk()?.runs_at === VM), `and their conversation with them: ${J(talk())}`);
+
+    /** At a width, the composer open and its chips at rest: the row, once it reads the same twice. */
+    const look = async (v, read = LOCK_ROW) => {
+      if (v) await at(app, v, null);
+      await openComposer(app);
+      let last = null;
+      for (let i = 0; i < 20; i++) {
+        await pause(120);
+        const m = await app.run(read);
+        if (m && J(m) === J(last)) return m;
+        last = m;
+      }
+      return last;
+    };
+    /** Every width between two, its row read by `read` and held to `check`: every fault said, not the first alone. */
+    const sweep = async (what, from, until, read, check) => {
+      const faults = [];
+      for (let width = from; width <= until; width++) {
+        const { height } = sized(width);
+        await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: width <= 600 });
+        // Fitted in the frame it is laid out in: read two frames after the page has the width.
+        await app.until(`innerWidth === ${width}`, 5_000);
+        await app.run(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`);
+        const m = await app.run(read);
+        try {
+          check(m, width);
+        } catch (e) {
+          faults.push(e.message);
+        }
+      }
+      assert.equal(faults.length, 0, `${what}, ${from} to ${until}: ${faults.length} widths: ${faults.slice(0, 6).join("\n")}`);
+    };
+    const locked = (label) => app.until(`(document.querySelector('.comp:not([data-parked] *) .pkc-lock')?.getAttribute('aria-label') ?? '').includes(${J(`${label}, locked`)})`, 20_000);
+    const of = (name, why = VM_WHY) => ({ whole: `${name} · Isolated VM`, why });
+
+    for (const name of [NAME, LONG]) {
+      if (name !== NAME) assert.equal(cmd(app.hub, "node.rename", { node: studio.id, name }).ok, true);
+      for (const { name: theme, mode } of MODES) {
+        await at(app, WIDTHS[0], mode);
+        for (const [what, thread, why] of [["project", inProject, VM_WHY], ["home", atHome, VM_WHY], ["contact", talk(), BY_CONTACT]]) {
+          step(`${name}, ${theme}, ${what}`);
+          await openThread(app, thread);
+          await locked(`${name} · Isolated VM`);
+          const got = {};
+          for (const v of WIDTHS) {
+            const m = (got[v.width] = await look(v));
+            if (v.width === 834) assert.ok(await app.run(`!!document.querySelector('.comp:not([data-parked] *) .comp-at')?.getClientRects().length`), "the @ button stands in a tablet's row");
+            holds(m, of(name, why), `${name} ${theme} ${what} ${v.width}`);
+          }
+          assert.deepEqual([got[1440].lock, got[1440].cut, got[1440].modelCut], [true, 0, 0], `${theme} ${what}: whole on a desktop: ${J(got[1440])}`);
+          if (name !== NAME) continue;
+          // What the owner is shown: the short name is whole on every one of these, the badge with it.
+          if (what === "project") assert.deepEqual(WIDTHS.map((v) => [got[v.width].lock, got[v.width].cut]), WIDTHS.map(() => [true, 0]), `${theme}: ${J(got)}`);
+          else assert.deepEqual([375, 390, 393, 412, 415, 430, 744, 834].map((w) => got[w].cut), Array(8).fill(0), `${theme} ${what}: ${J(got)}`);
+          // The lock steps aside for the model's name, and is back once the model is down to its mark.
+          if (what === "home") assert.deepEqual([got[390].model, got[390].lock, got[834].model, got[834].modelCut], ["mark", true, "GPT-6 Sol", 0], `${theme}: ${J(got)}`);
+          if (what === "contact") assert.deepEqual([390, 393, 412, 744, 834].map((w) => got[w].model), ["Model", "Model", "Model", "Choose a model", "Choose a model"], `${theme}: ${J(got)}`);
+        }
+      }
+    }
+    assert.equal(cmd(app.hub, "node.rename", { node: studio.id, name: NAME }).ok, true);
+
+    step("at every width a phone and a tablet have: no name cut by a pixel, or by less than one");
+    for (const [what, thread, why, ranges] of [["project", inProject, VM_WHY, [[320, 480], [601, 900]]], ["home", atHome, VM_WHY, [[320, 480], [601, 900]]], ["contact", talk(), BY_CONTACT, [[320, 480], [601, 900]]]])
+      for (const [from, until] of ranges) {
+        await at(app, sized(from), null);
+        await openThread(app, thread);
+        await locked(`${NAME} · Isolated VM`);
+        await look();
+        await sweep(what, from, until, LOCK_ROW, (m, width) => holds(m, of(NAME, why), `${what} ${width}`));
+      }
+
+    step("a new thread set to start in an Isolated VM, not locked yet: both arrows go, then the machine's name for the badge alone, and the model's name last");
+    {
+      const was = rows(app.hub, "workspace")[0].default_target ?? null;
+      const starts = (target) => {
+        const a = cmd(app.hub, "workspace.set_target", { target });
+        assert.equal(a.ok, true, J(a));
+      };
+      starts(VM);
+      const open = async () => {
+        await app.run(`__pill.go({ project: null, screen: { kind: "new" } })`);
+        await app.until(`!!document.querySelector('.comp:not([data-parked] *) .pkc.plc:not(.pkc-lock) > .u-mp-place-v') && !!document.querySelector('.comp:not([data-parked] *) .u-mp-chip')`, 20_000);
+      };
+      for (const { name: theme, mode } of MODES) {
+        await at(app, wide(1440), mode);
+        await open();
+        const got = {};
+        for (const v of WIDTHS) steps((got[v.width] = await look(v, NEW_ROW)), NAME, v.finger, `new thread ${theme} ${v.width}`);
+        assert.deepEqual([390, 834, 1440].map((w) => [got[w].said, got[w].modelCut <= 1]), [["", true], [NAME, true], [NAME, true]], `${theme}: ${J(got)}`);
+        assert.equal(got[1440].fit, "0", `${theme}: with room for it, all of it: ${J(got[1440])}`);
+      }
+      const seen = new Set();
+      for (const [from, until] of [[320, 480], [601, 900]]) {
+        await at(app, sized(from), null);
+        await open();
+        await look(null, NEW_ROW);
+        await sweep("new thread", from, until, NEW_ROW, (m, width) => (seen.add(m?.fit), steps(m, NAME, true, `new thread ${width}`)));
+      }
+      assert.ok(["1", "2"].every((n) => seen.has(n)), `each step is come to: ${[...seen]}`);
+
+      step("its machine's row in after the hub's own words for the place: said by its badge from then on, and its chips fitted for that");
+      const LATE = [700, 744, 768, 810, 834, 900].map(sized), whole = {}, before = {};
+      for (const v of LATE) whole[v.width] = await look(v, NEW_ROW);
+      for (const v of LATE) {
+        await at(app, v, null);
+        assert.ok((await app.run(UNNAMED(studio.id))) > 0, "the machine's row is watched");
+        await app.until(`!document.querySelector('.comp:not([data-parked] *) .pkc.plc > .u-mp-place-v')`, 5_000);
+        before[v.width] = await look(null, NEW_ROW);
+        await app.run(NAMED);
+        await app.until(`!!document.querySelector('.comp:not([data-parked] *) .pkc.plc > .u-mp-place-v')`, 5_000);
+        assert.deepEqual(await look(null, NEW_ROW), whole[v.width], `${v.width}: as if its row had been there: before it, ${J(before[v.width])}`);
+      }
+      assert.ok(LATE.some((v) => before[v.width].fit !== whole[v.width].fit), `control: the longer words are fitted otherwise at one of these: ${J([before, whole])}`);
+      starts(was);
+    }
+
+    step("a spoken draft's pill comes and goes: the chips step in for it, and are as they were once it is gone");
+    for (const [what, thread] of [["project", inProject], ["home", atHome]])
+      for (const v of [wide(390), wide(430), wide(834)]) {
+        await at(app, v, null);
+        await openThread(app, thread);
+        await locked(`${NAME} · Isolated VM`);
+        const was = await look();
+        await app.run(`__pill.dictation.stage('recording', { levels: 'demo' }).then(() => true)`);
+        await app.until(`!!document.querySelector('form.comp.comp-rec')`, 5_000);
+        await app.run(`__pill.dictation.stage(null, { text: 'and then post the summary' }).then(() => true)`);
+        await app.until(`!!document.querySelector('.comp:not([data-parked] *) .vcd-pill')`, 5_000);
+        const spoken = await look();
+        assert.equal(spoken.pill, true);
+        assert.equal(await app.run(`!!document.querySelector('.comp-run:not([data-parked] *)')`), false, "no turn runs: with one, a phone puts where it runs away for Steer");
+        holds(spoken, of(NAME), `${what} ${v.width} with a spoken draft`);
+        await app.run(`(document.querySelector('.comp:not([data-parked] *) .vcd-x').click(), true)`);
+        await app.until(`!document.querySelector('.comp:not([data-parked] *) .vcd-pill')`, 5_000);
+        await app.run(TYPE(""));
+        assert.deepEqual(await look(), was, `${what} ${v.width}: as it was`);
+      }
+
+    step("left and come back to: the kept pane's chips stand as they were; what changed meanwhile is fitted on the way back");
+    await at(app, wide(390), null);
+    const other = made({ title: "Gone to meanwhile", project });
+    for (const thread of [inProject, atHome]) {
+      await openThread(app, thread);
+      await locked(`${NAME} · Isolated VM`);
+      const was = await look();
+      await app.run(`(window.__lock = document.querySelector('.comp:not([data-parked] *) .pkc-lock'), true)`);
+      await openThread(app, other);
+      await app.until(`!!window.__lock.closest('[data-parked]')`, 10_000);
+      await openThread(app, thread);
+      await app.until(`!window.__lock.closest('[data-parked]')`, 10_000);
+      assert.equal(await app.run(`window.__lock === document.querySelector('.comp:not([data-parked] *) .pkc-lock')`), true, "the very chip that was left");
+      assert.deepEqual(await look(), was, "as it was");
+      await openThread(app, other);
+      await app.until(`!!window.__lock.closest('[data-parked]')`, 10_000);
+      assert.equal(cmd(app.hub, "node.rename", { node: studio.id, name: LONG }).ok, true);
+      await app.until(`window.__lock.getAttribute('aria-label').includes(${J(LONG)})`, 15_000);
+      await openThread(app, thread);
+      holds(await look(), of(LONG), "renamed while it was out of sight");
+      assert.equal(cmd(app.hub, "node.rename", { node: studio.id, name: NAME }).ok, true);
+      await locked(`${NAME} · Isolated VM`);
+      assert.deepEqual(await look(), was, "and as it was again");
+    }
+
+    step("gone back to at the same size, a locked row is not fitted again: its lock comes back with its pane, and that is no change");
+    for (const v of [wide(1440), wide(390)]) {
+      await at(app, v, null);
+      await openThread(app, atHome);
+      await locked(`${NAME} · Isolated VM`);
+      const was = await look();
+      await app.run(`(() => { const row = document.querySelector('.comp:not([data-parked] *) .pkc-lock').parentElement; window.__row = row; window.__tried = 0; window.__fits = new MutationObserver((l) => (window.__tried += l.length)); window.__fits.observe(row, { attributes: true, attributeFilter: ['data-pk-fit'] }); return true; })()`);
+      await openThread(app, other);
+      await app.until(`!!window.__row.closest('[data-parked]')`, 10_000);
+      await pause(300);
+      await openThread(app, atHome);
+      await app.until(`!window.__row.closest('[data-parked]')`, 10_000);
+      await pause(300);
+      assert.equal(await app.run(`(window.__fits.disconnect(), window.__tried)`), 0, `${v.width}: nothing tried`);
+      assert.deepEqual(await look(), was, `${v.width}: as it was`);
+    }
+
+    // Only now: it lets the message the Home thread above has waiting go, and its turn runs from here on.
+    assert.equal(cmd(app.hub, "account.turn_on", { account: "OpenRouter" }).ok, true, "Codex has its provider again, for the threads made below");
+
+    step("moved into an Isolated VM while it is open: the place chip gives way to the lock, fitted at once");
+    const moving = made({ title: "Moved while open", harness: "codex", model: "GPT-6 Sol" });
+    to(moving, ON);
+    for (const v of [wide(390), wide(834)]) {
+      await at(app, v, null);
+      await openThread(app, moving);
+      await app.until(`!!document.querySelector('.comp:not([data-parked] *) .pkc.plc:not(.pkc-lock)')`, 20_000);
+      await openComposer(app);
+      to(moving, VM);
+      await locked(`${NAME} · Isolated VM`);
+      const m = await look();
+      holds(m, of(NAME), `moved at ${v.width}`);
+      assert.equal(m.cut, 0, `${v.width}: ${J(m)}`);
+      to(moving, ON);
+      await app.until(`!!document.querySelector('.comp:not([data-parked] *) .pkc.plc:not(.pkc-lock)')`, 20_000);
+      assert.equal(await app.run(`document.querySelectorAll('.comp:not([data-parked] *) [data-pk-lock]').length`), 0, "nothing of the lock's fitting is left on the row");
+    }
+
+    step("a phone while a turn runs: words to steer take the lock's room, and once they are cleared it is as it was");
+    await at(app, wide(390), null);
+    for (const [what, args] of [["project", { project }], ["home", { harness: "codex", model: "GPT-6 Sol" }]]) {
+      const running = made({ title: `Steered, ${what}`, ...args });
+      await openThread(app, running);
+      assert.equal(cmd(app.hub, "thread.send", { thread: running.id, text: "show me live work" }).ok, true);
+      await app.until(`!!document.querySelector('.comp-run:not([data-parked] *) .stp')`, 40_000);
+      to(running, VM);
+      await locked(`${NAME} · Isolated VM`);
+      const was = await look();
+      holds(was, of(NAME), `${what}, running`);
+      await app.run(TYPE("Leave out the excess"));
+      await app.until(`!!document.querySelector('.comp:not([data-parked] *) .snd-st')?.getClientRects().length`, 5_000);
+      const steering = await look();
+      assert.equal(steering.shown, false, `${what}: where it runs waits: ${J(steering)}`);
+      assert.ok(steering.model === null || steering.model === "mark" || !steering.modelCut || steering.modelW >= 64, `${what}: the model beside Steer is no stub: ${J(steering)}`);
+      await app.run(TYPE(""));
+      await app.until(`!!document.querySelector('.comp:not([data-parked] *) .pkc-lock')?.getClientRects().length`, 5_000);
+      assert.equal(await app.run(`!!document.querySelector('.comp-run:not([data-parked] *)')`), true, "the turn runs still");
+      assert.deepEqual(await look(), was, `${what}: as it was`);
+    }
+
+    step("a phone while a turn runs ahead of the queue: the lock goes for words and comes back with the row's width the same, and its chips are fitted both times");
+    {
+      const ahead = made({ title: "Run ahead", harness: "codex", model: "GPT-6 Sol" });
+      await at(app, wide(390), null);
+      await openThread(app, ahead);
+      // The stand-in's turn held open longest (demo/seed.mjs `INTEGRATION_ICONS_LIVE_ASK`).
+      assert.equal(cmd(app.hub, "thread.send", { thread: ahead.id, text: "show me an integration at work" }).ok, true);
+      await app.until(`!!document.querySelector('.comp-run:not([data-parked] *) .stp')`, 40_000);
+      to(ahead, VM);
+      await locked(`${NAME} · Isolated VM`);
+      await app.run(AHEAD(ahead.id));
+      await app.until(`!!document.querySelector('.comp-run:not([data-parked] *) .stp')`, 40_000);
+      const lockThere = `!!document.querySelector('.comp:not([data-parked] *) .pkc-lock')?.getClientRects().length`;
+      for (const width of [390, 430]) {
+        await at(app, wide(width), null);
+        const was = await look();
+        holds(was, of(NAME), `run ahead, ${width}`);
+        const rowW = `document.querySelector('.comp:not([data-parked] *) .pkc-lock').parentElement.getBoundingClientRect().width`;
+        const whole = async (what) => {
+          const m = await look();
+          assert.equal(await app.run(`!!document.querySelector('.comp-run:not([data-parked] *) .stp') && !document.querySelector('.comp:not([data-parked] *) :is(.snd-w, .snd-st)')`), true, "Stop, and no Queue or Steer: the turn runs ahead of the queue");
+          assert.deepEqual([m.shown, m.model, m.modelCut], [false, "GPT-6 Sol", 0], `${width}, ${what}: the lock away, the model says its whole name: ${J(m)}`);
+        };
+        const before = await app.run(rowW);
+        await app.run(TYPE("Leave out the excess"));
+        await app.until(`!(${lockThere})`, 5_000);
+        await whole("typed");
+        assert.equal(await app.run(rowW), before, `${width}: the row's width is as it was, so only the lock's going says to fit`);
+        await app.run(TYPE(""));
+        await app.until(lockThere, 5_000);
+        assert.deepEqual(await look(), was, `${width}, typed and cleared: as it was`);
+
+        await app.run(`__pill.dictation.stage('recording', { levels: 'demo' }).then(() => true)`);
+        await app.until(`!!document.querySelector('form.comp.comp-rec')`, 5_000);
+        await app.run(`__pill.dictation.stage(null, { text: 'and then post the summary' }).then(() => true)`);
+        await app.until(`!!document.querySelector('.comp:not([data-parked] *) .vcd-pill') && !(${lockThere})`, 5_000);
+        await look();
+        await app.run(`(document.querySelector('.comp:not([data-parked] *) .vcd-x').click(), true)`);
+        await app.until(`!document.querySelector('.comp:not([data-parked] *) .vcd-pill')`, 5_000);
+        await whole("spoken, its mark taken off");
+        await app.run(TYPE(""));
+        await app.until(lockThere, 5_000);
+        assert.deepEqual(await look(), was, `${width}, spoken and cleared: as it was`);
+
+        await app.run(TYPE("Leave out the excess"));
+        await app.until(`!(${lockThere})`, 5_000);
+        await at(app, wide(width === 390 ? 430 : 390), null);
+        await look();
+        await at(app, wide(width), null);
+        await whole("turned and turned back");
+        await app.run(TYPE(""));
+        await app.until(lockThere, 5_000);
+        assert.deepEqual(await look(), was, `${width}, turned and cleared: as it was`);
+      }
+    }
+
+    step("a model with an effort and a speed: their words go before its name does");
+    // Last: it puts Codex on pill-router, which does not serve the model above.
+    ({ router } = await stageModels(app.hub));
+    const quick = made({ title: "Quick and thorough", harness: "codex", model: MODEL.three, effort: "high", speed: "fast" });
+    to(quick, VM);
+    for (const { mode } of MODES) {
+      await at(app, wide(1440), mode);
+      await openThread(app, quick);
+      await locked(`${NAME} · Isolated VM`);
+      await app.until(`!!document.querySelector('.comp:not([data-parked] *) .u-mp-chip-e') && !!document.querySelector('.comp:not([data-parked] *) .u-mp-chip-s')`, 15_000);
+      const got = {};
+      for (const v of WIDTHS) holds((got[v.width] = await look(v)), of(NAME), `effort and speed, ${v.width}`);
+      assert.equal(got[1440].extras.length, 2, `both said where there is room: ${J(got[1440])}`);
+      for (const m of Object.values(got)) if (m.modelCut) assert.deepEqual(m.extras, [], `never beside a cut name: ${J(m)}`);
+    }
+  } finally {
+    router?.close();
     await app.close();
   }
 });

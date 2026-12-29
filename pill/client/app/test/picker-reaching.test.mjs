@@ -480,18 +480,19 @@ test("the picker offers what the device's reach serves while it is whole, and wh
 
 test("the place chip says where the work is set to run from its first draw, never where it last ran (#64000 m3)", async () => {
   const c = await chrome.run("window.__placeChip()");
-  for (const [what, word] of [
+  // An Isolated VM's chip is its machine and the badge, "VM"; its name, and the list below, say it in full.
+  for (const [what, word, full = word] of [
     ["none", "Any place"],
     ["inheritsMachine", "Studio"],
     ["inheritsSandbox", "Cloud sandbox"],
-    ["set", "Studio, Isolated VM"],
+    ["set", "StudioVM", "Studio, Isolated VM"],
     ["sweptSet", "Studio"],
     ["sweptInherits", "Studio"],
     ["offline", "Any place"],
   ]) {
     assert.equal(c[what].early, true, `${what}: watched from before the hub is asked`);
     assert.deepEqual(c[what].said, [word], `${what}: one word throughout`);
-    assert.deepEqual(c[what].named, [`Where it runs: ${word}`], `${what}: and one name`);
+    assert.deepEqual(c[what].named, [`Where it runs: ${full}`], `${what}: and one name`);
   }
   assert.deepEqual(c.chain.said, ["Lab+1 failover"], "providers in order: the first and its count throughout, never the whole order for a moment");
   assert.deepEqual(c.chain.named, ["Where it runs: Lab → Cloud pool"]);
@@ -503,8 +504,8 @@ test("the place chip says where the work is set to run from its first draw, neve
   const listed = ["Cloud pool", "Studio, Isolated VM", "Loft", "Studio"];
   for (const [what, chip, first, ticked] of [
     ["openNone", "Any place", "Anywhere with room, Where new runs start", "Anywhere with room, Where new runs start"],
-    ["openSet", "Studio, Isolated VM", "Loft, Where new runs start", "Studio, Isolated VM"],
-    ["openSwept", "Studio, Isolated VM", "Loft, Where new runs start", "Studio, Isolated VM"],
+    ["openSet", "StudioVM", "Loft, Where new runs start", "Studio, Isolated VM"],
+    ["openSwept", "StudioVM", "Loft, Where new runs start", "Studio, Isolated VM"],
     ["openDown", "Any place", "Anywhere with room, Where new runs start", "Anywhere with room, Where new runs start"],
   ]) {
     assert.equal(c[what].chip, chip, what);

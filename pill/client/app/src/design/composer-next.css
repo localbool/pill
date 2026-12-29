@@ -22,13 +22,30 @@
    in the row, a place's name goes for its mark only once it would be a stub of itself (`data-pk-mark`). */
 .bd form.comp>.comp-bar>[data-pk-fit]:is([data-pk-fit="2"],[data-pk-fit="3"],[data-pk-alone][data-pk-mark])>.u-mp-place:not([data-locked])>.u-mp-place-n,
 .bd form.comp>.comp-bar>[data-pk-fit]:is([data-pk-fit="2"],[data-pk-fit="3"],[data-pk-alone][data-pk-mark])>.u-mp-place:not([data-locked],:has(>.u-mp-place-b))>.u-ic{display:none}
-.bd form.comp>.comp-bar>[data-pk-fit]:is([data-pk-fit="2"],[data-pk-fit="3"],[data-pk-alone][data-pk-mark])>.u-mp-place>.u-mp-place-i{display:block;margin:0}
+.bd form.comp>.comp-bar>[data-pk-fit]:is([data-pk-fit="2"],[data-pk-fit="3"],[data-pk-alone][data-pk-mark])>.u-mp-place:not([data-vm])>.u-mp-place-i{display:block;margin:0}
 .bd form.comp>.comp-bar>[data-pk-fit]:is([data-pk-fit="2"],[data-pk-fit="3"],[data-pk-alone][data-pk-mark])>.u-btn.u-mp-place:not([data-locked],:has(>.u-mp-place-b)){flex:none;justify-content:center;width:40px;min-width:40px;padding-inline:0}
 @media (pointer:coarse){.bd form.comp>.comp-bar>[data-pk-fit]:is([data-pk-fit="2"],[data-pk-fit="3"],[data-pk-alone][data-pk-mark])>.u-btn.u-mp-place:not([data-locked],:has(>.u-mp-place-b)){width:44px;min-width:44px}}
 .bd .phn form.comp>.comp-bar>[data-pk-fit]:is([data-pk-fit="2"],[data-pk-fit="3"],[data-pk-alone][data-pk-mark])>.u-btn.u-mp-place:not([data-locked],:has(>.u-mp-place-b)){width:44px;min-width:44px}
-/* A place that is locked says which it is: the model beside it gives way first (no row with one is stepped). */
+/* An Isolated VM's mark is its badge, in the same pill. Not locked yet, its row gives up both arrows with the words (step
+   1), before the machine's name. */
+.bd form.comp>.comp-bar>[data-pk-fit]:is([data-pk-fit="1"],[data-pk-fit="2"]):has(>[data-vm]:not([data-locked]))>:is(.u-mp-chip,.u-mp-place)>.u-ic:last-child{display:none}
+.bd form.comp>.comp-bar>[data-pk-fit]:is([data-pk-fit="1"],[data-pk-fit="2"]):has(>[data-vm]:not([data-locked]))>.u-btn.u-mp-chip{padding-inline:8px}
+.bd .phn form.comp>.comp-bar>[data-pk-fit]:is([data-pk-fit="1"],[data-pk-fit="2"]):has(>[data-vm]:not([data-locked]))>.u-btn.u-mp-chip{padding-inline:12px}
+.bd form.comp>.comp-bar>[data-pk-fit="1"]:not([data-pk-mark])>.u-btn.u-mp-place[data-vm]:not([data-locked]){padding-inline-end:7px}
+.bd .phn form.comp>.comp-bar>[data-pk-fit="1"]:not([data-pk-mark])>.u-btn.u-mp-place[data-vm]:not([data-locked]){padding-inline-end:9px}
+/* A place that is locked says which machine it is, an Isolated VM's its badge too, at any width. Where the row does not fit
+   the model beside it steps in, then the lock goes (`data-pk-lock`), and once the model is down to its mark the place takes
+   the rest: its name cut, then gone ("badge"). */
 .bd form.comp>.comp-bar>.comp-r:has(>.u-mp-chip)>.u-mp-place[data-locked]{flex:none;max-width:70%}
 .bd form.comp>.comp-bar>.comp-r:has(>[data-locked])>.u-mp-chip{flex:0 1 auto}
+.bd form.comp>.comp-bar>.comp-r[data-pk-mark]>.u-mp-place[data-locked]{flex:0 1 auto;max-width:none}
+.bd form.comp>.comp-bar>[data-pk-lock]>.u-mp-place[data-vm]>.u-ic,
+.bd form.comp>.comp-bar>[data-pk-lock="badge"]>.u-mp-place[data-vm]>.u-mp-place-n{display:none}
+.bd form.comp>.comp-bar>[data-pk-lock="name"]>.u-btn.u-mp-place[data-vm]{padding-inline-start:10px}
+.bd .phn form.comp>.comp-bar>[data-pk-lock="name"]>.u-btn.u-mp-place[data-vm]{padding-inline-start:12px}
+.bd form.comp>.comp-bar>[data-pk-lock="badge"]>.u-btn.u-mp-place[data-vm]{flex:none;justify-content:center;width:40px;min-width:40px;padding-inline:0}
+@media (pointer:coarse){.bd form.comp>.comp-bar>[data-pk-lock="badge"]>.u-btn.u-mp-place[data-vm]{width:44px;min-width:44px}}
+.bd .phn form.comp>.comp-bar>[data-pk-lock="badge"]>.u-btn.u-mp-place[data-vm]{width:44px;min-width:44px}
 .bd form.comp>.comp-bar>[data-pk-fit="3"]>.u-mp-chip>.u-ic:last-child{display:none}
 /* Its arrow gone, it is padded evenly, and no wider for it. */
 .bd form.comp>.comp-bar>[data-pk-fit="3"]>.u-btn.u-mp-chip{padding-inline:8px}
@@ -52,6 +69,7 @@
 /* The narrowest panes: no @ button beside a speed or a count (typing @ opens the list all the same). */
 .bd .app.r27>.th[data-pw~="le359.98"]>.cmp>form.comp:has(>.comp-bar>.comp-r>.u-mp-chip>.u-mp-chip-s,>.comp-bar>.comp-r>.u-mp-chip~.u-mp-place>.u-mp-place-b)>.comp-bar>.tools>.comp-at{display:none}
 .bd form.comp>.comp-bar>[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-chip-n[data-short]){flex:none;padding-inline:12px}
+.bd .phn form.comp>.comp-bar>[data-pk-mark][data-pk-lock]>.u-btn.u-mp-chip:has(>.u-mp-chip-n[data-short]){padding-inline:10px}
 .bd form.comp>.comp-bar>[data-pk-mark]>.u-mp-chip>.u-mp-chip-n[data-short]{display:flex;font-size:0}
 .bd form.comp>.comp-bar>[data-pk-mark]>.u-mp-chip>.u-mp-chip-n[data-short]::after{content:attr(data-short);font:var(--t-ui)}
 .bd form.comp>.comp-bar>.vb{flex:none;margin-inline-start:auto}
@@ -80,8 +98,10 @@
 
 /* A phone's spoken draft: the wave and its x, no word, and no @ button, so the row keeps its place chip whole. */
 .bd .phn form.comp:has(>.comp-bar>.has-vcd)>.comp-bar>.tools>.comp-at{display:none}
-/* Nor beside a place that is locked, which says its whole name (typing @ opens the list all the same). */
+/* Nor beside a place that is locked, there or on a pane as narrow: it needs the room to say which machine it is (typing @
+   opens the list all the same). */
 .bd .phn form.comp:has(>.comp-bar>.comp-r>[data-locked])>.comp-bar>.tools>.comp-at{display:none}
+.bd .app.r27>.th[data-pw~="le460"]>.cmp>form.comp:has(>.comp-bar>.comp-r>[data-locked])>.comp-bar>.tools>.comp-at{display:none}
 .bd .phn form.comp>.comp-bar>.comp-r>.vcd-pill>.vcd-l{display:none}
 
 /* Dictation takes the row of controls over, never the words: what was typed stays in view above the wave. */

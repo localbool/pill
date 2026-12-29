@@ -357,7 +357,7 @@ test("a composer out of sight keeps its chips as they were fitted, and fits them
   assert.match(s, /if \(!width && !height\) return void \(away = true\);\s*const same = away && !asked && box === `\$\{width\}x\$\{height\}`;/);
   assert.match(s, /if \(!same\) fit\(\);\s*\}\);\s*ro\?\.observe\(row\);/);
   // Its words compared before its chips are fitted again: a row told anew that says the same tries nothing.
-  assert.match(s, /const chipWords = createMemo\(\(\) => \(placeShown\(\) \? \[[^\n]*\n\s*createEffect\(\s*chipWords,/);
+  assert.match(s, /const chipWords = createMemo\(\(\) => \(placeShown\(\) \|\| lockShown\(\) \? \[[^\n]*\n\s*createEffect\(\s*chipWords,/);
 });
 
 test("what looks through the page for a thread leaves out those kept out of sight, and no size read says one is seen", () => {

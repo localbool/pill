@@ -43,7 +43,7 @@ img.pg.pgi{flex:none;width:16px;height:16px;object-fit:contain}
 [data-pk-fit="3"] > .u-mp-chip > .u-mp-chip-src {
   max-width: 14ch;
 }
-[data-pk-fit]:is([data-pk-fit="2"], [data-pk-fit="3"]) > .u-mp-place > .u-mp-place-n {
+[data-pk-fit]:is([data-pk-fit="2"], [data-pk-fit="3"]):not(:has(> [data-locked])) > .u-mp-place > .u-mp-place-n {
   max-width: 5ch;
 }
 [data-pk-fit="3"] > .u-btn.u-mp-chip {

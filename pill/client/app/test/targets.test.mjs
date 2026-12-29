@@ -3,7 +3,7 @@
 // says how its Isolated VMs stand and leads to them (their own area: isolated-vms.test.mjs), and "Where new runs start"
 // offers the hub's own groups (`places.targets`) and sets the workspace's default. A default whose VM is turned off is
 // kept, and both pages say new runs fail until another place is chosen. A thread's picker sets the thread's own target; once that is an Isolated VM, its place chip locks. No id
-// on screen, and no mid-dot in Places or the open picker (the locked chip's "<machine> · Isolated VM" has one).
+// on screen, and no mid-dot in Places or the open picker (the locked chip's sheet says "<machine> · Isolated VM").
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -205,7 +205,7 @@ test("a project's places and a thread's picker offer the same Isolated VMs and s
     step("in an Isolated VM the thread stays there: the picker goes, its chip locked and saying why");
     const locked = `document.querySelector('.comp-r .pkc.plc.pkc-lock[data-locked=vm]')`;
     await app.until(`!!${locked} && !${pop} && document.querySelectorAll('.comp-r .pkc.plc').length === 1`, 15_000);
-    assert.equal(await app.run(`${locked}.querySelector('.pkcm').textContent`), "Studio server \u00b7 Isolated VM");
+    assert.deepEqual(await app.run(`[...${locked}.querySelectorAll('.pkcm, .u-mp-place-v')].map((e) => e.textContent)`), ["Studio server", "VM"], "its machine and the badge");
     await app.run(`${locked}.click()`);
     const why = `document.querySelector('.pkp.pkp-lock')`;
     await app.until(`!!${why}?.querySelector('.pklk')`, 15_000);

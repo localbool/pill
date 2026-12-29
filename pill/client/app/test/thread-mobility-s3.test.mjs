@@ -57,7 +57,7 @@ test("locked only in an Isolated VM and for a contact's conversation, each with 
   const nodes = [node(N1, "Studio server", { ...vmOn, microvm: { available: true, active_vms: [{ id: "vm1", thread_id: T1, state: "running" }] } })];
   const vm = X.mobilityLock({ thread: { id: T1, target: `vm:${N1}` }, nodes });
   // Said by its machine from the rows at once, never a bare "Isolated VM" while one is known.
-  assert.deepEqual(vm, { kind: "vm", label: "Studio server · Isolated VM", reason: X.VM_LOCK_REASON });
+  assert.deepEqual(vm, { kind: "vm", label: "Studio server · Isolated VM", machine: "Studio server", reason: X.VM_LOCK_REASON });
   assert.equal(X.mobilityLock({ thread: { id: T1, target: "vm:nod_01JD000000000000000000000X" }, nodes }).label, "Isolated VM", "a machine gone from the rows: its kind");
   // Inherited a VM (its role's or project's), or awake in one now: locked the same.
   assert.equal(X.mobilityLock({ thread: { id: T1 }, inherited: `vm:${N1}`, nodes })?.kind, "vm");
@@ -67,6 +67,14 @@ test("locked only in an Isolated VM and for a contact's conversation, each with 
   assert.equal(X.mobilityLock({ thread: { id: T1, node: N1 }, nodes: asleep }), null);
   const contact = X.mobilityLock({ thread: { id: T1, node: N1, assistant: { contact_tier: "known" }, runs_at: `node:${N1}` }, nodes, label: (t) => (t === `node:${N1}` ? "Studio server" : "") });
   assert.deepEqual(contact, { kind: "contact", label: "Studio server", reason: X.CONTACT_LOCK_REASON });
+  // A contact set to an Isolated VM: the same words before and after the hub's answer (its own label has a comma), in
+  // parts, with a machine's own " · " kept in its name. Machine not known: the hub's label, then the kind; no part to drop.
+  const inVm = { id: T1, assistant: { contact_tier: "known" }, runs_at: `vm:${N1}` };
+  const comma = () => "Studio server, Isolated VM";
+  for (const label of [undefined, comma]) assert.deepEqual(X.mobilityLock({ thread: inVm, nodes, label }), { kind: "contact", label: "Studio server · Isolated VM", machine: "Studio server", reason: X.CONTACT_LOCK_REASON });
+  assert.equal(X.mobilityLock({ thread: inVm, nodes: [node(N1, "Rack · Studio")] }).machine, "Rack · Studio");
+  assert.deepEqual(X.mobilityLock({ thread: inVm, nodes: [], label: comma }), { kind: "contact", label: "Studio server, Isolated VM", reason: X.CONTACT_LOCK_REASON });
+  assert.deepEqual(X.mobilityLock({ thread: inVm, nodes: [] }), { kind: "contact", label: "Isolated VM", reason: X.CONTACT_LOCK_REASON });
   // Before the hub's answer: the pin's machine from the rows; with nothing to name, "Contact". Never the pin's id.
   assert.equal(X.mobilityLock({ thread: { id: T1, assistant: { contact_tier: "known" }, runs_at: `node:${N1}` }, nodes }).label, "Studio server");
   assert.equal(X.mobilityLock({ thread: { id: T1, assistant: { contact_tier: "known" } }, nodes }).label, "Contact");
@@ -88,6 +96,15 @@ test("locked only in an Isolated VM and for a contact's conversation, each with 
     assert.doesNotMatch(`${l.label} ${l.reason}`, /\bNode\b|\b(vm|node|sandbox):/);
     assert.ok(l.reason.split(" ").length <= 5, `short: ${l.reason}`);
   }
+});
+
+test("a chip's VM badge: only for an Isolated VM whose machine is known, said by that machine's own name", () => {
+  const nodes = [node(N1, "Studio server"), node(N2, "Rack · Studio")];
+  assert.equal(X.vmMachine(`vm:${N1}`, nodes, {}), "Studio server");
+  assert.equal(X.vmMachine(` vm:${N2} `, nodes, {}), "Rack · Studio", "a name's own dot kept");
+  // Not known: no badge, and the chip says "Isolated VM" in words.
+  assert.equal(X.vmMachine("vm:nod_01JD000000000000000000000X", nodes, {}), "");
+  for (const t of [null, undefined, "", "vm:", `node:${N1}`, "sandbox:auto"]) assert.equal(X.vmMachine(t, nodes, {}), "", String(t));
 });
 
 test("a task's one-off target in words: a machine by name, its Isolated VM, a cloud sandbox, a provider; never an id or Node", () => {
