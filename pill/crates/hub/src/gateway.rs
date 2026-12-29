@@ -6915,6 +6915,15 @@ mod tests {
         assert_eq!(written(&data)["listen_optional"], json!([aux.to_string()]));
         let unsaid = kept.tunnel_status().unwrap_err();
         assert!(unsaid.contains("has not said"), "{unsaid}");
+        // An update on probation, once the keeper's own gateway runs: it
+        // starts none again for the loopback listener all the while
+        // (`lost_loopback`), whatever the one here says and however long
+        // this takes. Not before, or the keeper would watch the one it
+        // starts as the update's.
+        until("no gateway was started", || kept.view().pid.is_some_and(|pid| is_ours(pid, &data.join(SETUP_FILE)))).await;
+        let pending = data.join(PENDING_FILE);
+        std::fs::create_dir_all(pending.parent().unwrap()).unwrap();
+        std::fs::write(&pending, "{}").unwrap();
 
         // What sandboxes' links read, as the hub sets it from the keeper.
         let live = Arc::new(RwLock::new(Err::<String, String>("not told yet".into())));
