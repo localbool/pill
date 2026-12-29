@@ -437,17 +437,20 @@ fn small_or_kind(value: &Value, most: usize) -> Value {
     }
 }
 
-/// Whether an ask's row is one the member alone answers: the gate of
+/// Whether an ask's row is the member's to answer, never Hive's: the gate of
 /// `ask.answer` in the record (`reduce::ask::answer_part`), which refuses a
-/// Hive thread any ask not raised to Hive (`for_hive`). Held to that gate by
+/// Hive thread any ask not raised to Hive (`for_hive`). The owner's own
+/// assistant thread still answers it for the owner
+/// (`owners_assistant_member`). Held to that gate by
 /// `hub/tests/hive/ask_audience.rs`.
 fn members_ask(row: &Map<String, Value>) -> bool {
     row.get("for_hive").is_none_or(Value::is_null)
 }
 
-/// Says on an ask's whole row, as a thread is told it, that the member alone
-/// answers it: `audience: member`, never kept in the record. One raised to
-/// Hive is left as it is.
+/// Says on an ask's whole row, as a thread is told it, that it is the
+/// member's to answer (or the owner's assistant's for the owner), not
+/// Hive's: `audience: member`, never kept in the record. One raised to Hive
+/// is left as it is.
 pub fn tell_ask_audience(row: &mut Value) {
     if let Value::Object(row) = row {
         if members_ask(row) {

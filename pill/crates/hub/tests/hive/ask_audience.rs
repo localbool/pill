@@ -3,6 +3,8 @@
 //! member's own, brief and whole. The two are worked out apart (the row by
 //! `projection::members_ask`, the refusal by the record's `answer_part`):
 //! this holds them together, over every way an ask reaches the member.
+//! The label rules out Hive, not the owner's own assistant thread: it reads
+//! the same label and its answer is taken as the owner's.
 //!
 //! Run with `cargo test -p pill-hub --test hive ask_audience::`.
 
@@ -108,6 +110,31 @@ async fn a_row_says_the_member_exactly_where_hive_is_refused_the_answer() {
         let rows: Vec<_> = said.iter().filter(|(id, ..)| id == ask).collect();
         assert!(rows.len() == 4 && rows.iter().all(|(_, audience, for_hive)| *audience == Some(json!("member")) && for_hive.is_none()), "{what}: {rows:?}");
     }
+
+    // The owner's assistant (an assistant line makes its thread) reads the
+    // same label, and answers those very asks for the owner; what was raised
+    // to Hive is not its to answer.
+    member.done("channel.add", json!({ "name": "Line", "kind": "example", "assistant": true }));
+    let workspace = member.get("row", json!({ "kind": "workspace", "id": pill_proto::WORKSPACE_KEY }));
+    let assistant = workspace["row"]["assistant_thread"].as_str().unwrap_or_else(|| panic!("no assistant thread: {workspace}")).to_owned();
+    let mut as_assistant = connect_thread(&hub, &ThreadId::parse(&assistant).unwrap(), t0);
+    for view in ["brief", "full"] {
+        let rows = asks(&mut as_assistant, view);
+        let row = |ask: &str| rows.iter().find(|row| row["id"] == ask).unwrap_or_else(|| panic!("{view}: {ask} is not read: {rows:?}"));
+        for (what, ask) in &members {
+            assert_eq!(row(ask)["audience"], "member", "{view}, {what}: {}", row(ask));
+        }
+        assert!(row(&hives).get("audience").is_none(), "{view}: {}", row(&hives));
+    }
+    // The draft aside: it is sent or not, never chosen from.
+    for (what, ask) in members.iter().filter(|(what, _)| *what != "a worker's draft") {
+        as_assistant.cmd("ask.answer", answers(ask)).unwrap_or_else(|refused| panic!("{what}: the assistant answers it for the owner: {refused}"));
+        let answer = member.ask_row(ask)["parts"][0]["answer"].clone();
+        assert!(answer["by"] == json!(owner) && answer["through"] == "assistant", "{what}: {answer}");
+    }
+    let refused = as_assistant.cmd("ask.answer", answers(&hives)).expect_err("Hive's to answer").to_string();
+    assert!(refused.contains("this ask is for Hive"), "{refused}");
+
     let rows: Vec<_> = said.iter().filter(|(id, ..)| *id == hives).collect();
     // Raised to a Hive thread of the project's, maybe one opened for it; any
     // of them may answer.
