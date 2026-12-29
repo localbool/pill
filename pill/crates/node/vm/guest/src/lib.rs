@@ -13,11 +13,13 @@
 //! Then the whole group is ended, `SIGTERM` and, a moment later, `SIGKILL`,
 //! and nothing it started keeps the VM awake.
 //!
-//! In a VM (`Runner::as_owner`) no command runs as root: each runs as the
-//! owner of its working folder (on a share, the machine's user who owns
-//! those files), or as `pill` (1000) where that owner is root. There is no
-//! way back to root from a command: the image has no sudo or su.
-
+//! In a VM (`Runner::as_owner`) no command runs as root: all run as the VM's
+//! one user (`Runner::default_owner`), the machine's user who owns the
+//! folders it shares, or `pill` (1000) where that owner is root. Who that is
+//! is settled at boot, and `/home/pill` made theirs ([`prepare_vm_home`]).
+//! That can take longer than the node waits for a VM to answer, so probes are
+//! answered meanwhile and commands held until it is done ([`Settling`]).
+//! There is no way back to root from a command: the image has no sudo or su.
 //!
 //! A whole harness runs the same way ([`wire::Launch`] with `harness`): the
 //! node's `pill-node vm-exec --harness` sends it, with the signals its own
@@ -37,12 +39,19 @@
 
 pub mod loopback;
 
+use std::ffi::{CStr, CString, OsStr, OsString};
+use std::fs::OpenOptions;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use pill_proto::vm::exec::{self, Exit};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::Command;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 /// What the guest agent takes beyond `pill_proto::vm::exec`'s frames, and
 /// the frames themselves: `pill-vm-wire`, which every node links (Windows
@@ -105,50 +114,461 @@ pub struct Runner {
     /// Starts each command with an empty environment and `base_env`, as in
     /// the VM; otherwise the agent's own environment is the base.
     pub clear_env: bool,
-    /// Runs each command as the owner of its working folder, never as
-    /// root (the VM's agent, which runs as root itself).
+    /// Runs each command as `default_owner`, never as root (the VM's agent,
+    /// which runs as root itself).
     pub as_owner: bool,
+    /// Who runs every command under `as_owner`, whatever its folder. None:
+    /// the owner of each command's own folder ([`owner_of`]).
+    pub default_owner: Option<(u32, u32)>,
+    /// A folder on the disk [`HOME`] must be on to be given to who runs a
+    /// command: the VM's own `/`. A home on any other is a folder of the
+    /// machine's, as are the owners in it. None: any disk.
+    pub home_disk: Option<PathBuf>,
+    /// What every command waits for before it starts.
+    pub settling: Settling,
     /// Where a command's loopback egress leads: the machine.
     pub gateway: loopback::Gateway,
     /// The places for TCP connections into the guest, shared by the clones.
     pub tunnels: loopback::Tunnels,
 }
 
+impl Runner {
+    /// Who runs a command in `cwd` (None: a folder the guest does not have).
+    pub fn resolve_owner(&self, cwd: Option<&Path>) -> (u32, u32) {
+        self.default_owner.unwrap_or_else(|| owner_of(cwd.unwrap_or(Path::new("/"))))
+    }
+}
+
+/// Work done once, on a thread of its own, that commands wait for and probes
+/// do not. The default is none: nothing waits.
+#[derive(Clone, Debug, Default)]
+pub struct Settling(Option<watch::Receiver<()>>);
+
+impl Settling {
+    /// The most kept of what a caller sends while its command waits.
+    const EARLY: usize = 1 << 20;
+
+    /// Starts `work`. Commands wait until it ends, however it ends.
+    pub fn start(work: impl FnOnce() + Send + 'static) -> Self {
+        let (done, settled) = watch::channel(());
+        // Not one of the runtime's threads: it would wait for the work to end
+        // before the agent could.
+        let started = std::thread::Builder::new().name("settling".into()).spawn(move || {
+            let _done = done;
+            work();
+        });
+        if let Err(err) = started {
+            eprintln!("pill-vm-guest: nothing is settled before commands run: {err}");
+        }
+        Self(Some(settled))
+    }
+
+    /// Waits for the work to end, and answers what `from` sent meanwhile.
+    /// None: the caller went away first, and nothing is to run.
+    async fn hold(&self, from: &mut (impl AsyncRead + Unpin)) -> Option<Vec<u8>> {
+        let mut early = Vec::new();
+        let Some(mut settled) = self.0.clone() else {
+            return Some(early);
+        };
+        loop {
+            tokio::select! {
+                biased;
+                // Nothing is ever sent: this ends once the work lets go.
+                _ = settled.changed() => return Some(early),
+                read = from.read_buf(&mut early), if early.len() < Self::EARLY => {
+                    if !read.is_ok_and(|n| n > 0) {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The user a command runs as when its folder's owner is root.
 pub const PILL_UID: u32 = 1000;
 /// Every command's home in the VM, its owner's.
 pub const HOME: &str = "/home/pill";
+/// Says whose [`HOME`] was made, all of it. Outside it, in a folder only
+/// root writes to.
+pub const HOME_OWNER_MARKER: &str = "/var/lib/pill/home-owner";
+
+/// The user and group that own a file, unless that is root.
+fn user_owning(meta: &std::fs::Metadata) -> Option<(u32, u32)> {
+    (meta.uid() != 0).then(|| (meta.uid(), if meta.gid() != 0 { meta.gid() } else { meta.uid() }))
+}
 
 /// Who runs a command in `cwd`: its owner, unless that is root.
-pub fn owner_of(cwd: &std::path::Path) -> (u32, u32) {
-    use std::os::unix::fs::MetadataExt;
-    match std::fs::metadata(cwd) {
-        Ok(meta) if meta.uid() != 0 => (meta.uid(), if meta.gid() != 0 { meta.gid() } else { meta.uid() }),
-        _ => (PILL_UID, PILL_UID),
+pub fn owner_of(cwd: &Path) -> (u32, u32) {
+    std::fs::metadata(cwd).ok().as_ref().and_then(user_owning).unwrap_or((PILL_UID, PILL_UID))
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    let digit = |b: u8| char::from(b).to_digit(16).map(|d| d as u8);
+    let (pairs, odd) = text.as_bytes().as_chunks::<2>();
+    if !odd.is_empty() {
+        return None;
+    }
+    pairs.iter().map(|[high, low]| Some((digit(*high)? << 4) | digit(*low)?)).collect()
+}
+
+/// Where the guest mounts the machine's folders, from the kernel's command
+/// line (`pill.shares=<tag>:<path in hex>,...`): `work0`, `work1` and on, in
+/// that order. The harnesses' share is no folder of the machine's user, and
+/// what does not read as a share is left out.
+pub fn share_paths_from_cmdline(cmdline: &str) -> Vec<PathBuf> {
+    let mut shares: Vec<(u32, PathBuf)> = cmdline
+        .split_whitespace()
+        .filter_map(|arg| arg.strip_prefix("pill.shares="))
+        .flat_map(|shares| shares.split(','))
+        .filter_map(|share| {
+            let (tag, path) = share.split_once(':')?;
+            let at = tag.strip_prefix("work")?.parse().ok()?;
+            let path = PathBuf::from(OsString::from_vec(unhex(path)?));
+            path.is_absolute().then_some((at, path))
+        })
+        .collect();
+    shares.sort_by_key(|(at, _)| *at);
+    shares.into_iter().map(|(_, path)| path).collect()
+}
+
+/// The machine's user, as the first of its shares not owned by root says
+/// (one that did not mount is an empty folder of root's).
+pub fn share_owner_from_cmdline(cmdline: &str) -> Option<(u32, u32)> {
+    share_paths_from_cmdline(cmdline).iter().find_map(|path| user_owning(&std::fs::metadata(path).ok()?))
+}
+
+/// Held while the user and group files are read and added to: commands start
+/// at the same time, and each user is to be there once.
+static ACCOUNTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Gives `uid` a name (`pill`, or `pill<uid>` when `pill` is taken) unless it
+/// has one, so tools that look a user up find one. Answers the name.
+fn name_user(uid: u32, gid: u32, passwd: &Path, group: &Path, home: &Path) -> io::Result<String> {
+    let _held = ACCOUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // The name on the first line whose field `at` is `value`.
+    let name_with = |file: &Path, at: usize, value: &str| {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        text.lines().find(|line| line.split(':').nth(at) == Some(value)).and_then(|line| line.split(':').next()).map(str::to_owned)
+    };
+    let known = name_with(passwd, 2, &uid.to_string());
+    let name = known.clone().unwrap_or_else(|| if name_with(passwd, 0, "pill").is_some() { format!("pill{uid}") } else { "pill".to_owned() });
+    if name_with(group, 2, &gid.to_string()).is_none() {
+        let group_name = if name_with(group, 0, &name).is_some() { format!("pill{gid}") } else { name.clone() };
+        writeln!(OpenOptions::new().append(true).create(true).open(group)?, "{group_name}:x:{gid}:")?;
+    }
+    if known.is_none() {
+        writeln!(OpenOptions::new().append(true).create(true).open(passwd)?, "{name}:x:{uid}:{gid}:pill:{}:/bin/bash", home.display())?;
+    }
+    Ok(name)
+}
+
+/// Gives `uid` a name, which it answers, and `home`, owned by it unless it is
+/// not on the disk of `disk`. A home that cannot be theirs is said on the
+/// console: they have their name all the same.
+pub fn make_user(uid: u32, gid: u32, passwd: &Path, group: &Path, home: &Path, disk: Option<&Path>) -> io::Result<String> {
+    let name = name_user(uid, gid, passwd, group, home);
+    if let Err(err) = open_home(uid, gid, home, disk) {
+        eprintln!("pill-vm-guest: the home {}: {err}", home.display());
+    }
+    name
+}
+
+/// Makes the VM's user and gives them their whole home, once at boot and
+/// before any command runs: see [`migrate_home_owner`].
+pub fn prepare_vm_home(uid: u32, gid: u32, passwd: &Path, group: &Path, home: &Path, disk: Option<&Path>, marker: Option<&Path>) -> io::Result<()> {
+    let named = name_user(uid, gid, passwd, group, home);
+    // Without a name the files are still theirs.
+    let migrated = migrate_home_owner(uid, gid, home, disk, marker);
+    named.and(migrated)
+}
+
+/// `home` itself (never what a link in its place leads to), made if it is not
+/// there and given to `uid` and `gid`; and what it was before that. None, and
+/// nothing given, where it is not on the disk of `disk`.
+fn open_home(uid: u32, gid: u32, home: &Path, disk: Option<&Path>) -> io::Result<Option<(OwnedFd, libc::stat)>> {
+    std::fs::create_dir_all(home)?;
+    let dir = OwnedFd::from(OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK).open(home)?);
+    let before = stat_open(&dir)?;
+    if let Some(disk) = disk
+        && stat_at(libc::AT_FDCWD, &CString::new(disk.as_os_str().as_bytes())?)?.st_dev != before.st_dev
+    {
+        return Ok(None);
+    }
+    if (before.st_uid, before.st_gid) != (uid, gid) {
+        std::os::unix::fs::fchown(&dir, Some(uid), Some(gid))?;
+    }
+    Ok(Some((dir, before)))
+}
+
+/// How many folders deep a home is walked, and so how many are open at once.
+const HOME_DEPTH: usize = 128;
+
+/// Gives `home` and all in it to `uid` and `gid`: a VM's disk outlives the
+/// image and the user it was made with, and a private file (0600) of a user
+/// before is one its commands cannot read.
+///
+/// Links are given, never followed; modes stay. What root owns stays root's,
+/// with all below it, and so does what is mounted in `home`. An entry that
+/// cannot be given is said and the rest still are, but then this fails.
+///
+/// A `home` that is not on the disk of `disk` is left as it is: in a VM, where
+/// that is `/`, it is a folder of the machine's.
+///
+/// `marker` is written once everything was given, and lets the next boot
+/// skip the walk while the owner is the same.
+///
+/// Nothing else may write in `home` meanwhile: entries are given by name.
+pub fn migrate_home_owner(uid: u32, gid: u32, home: &Path, disk: Option<&Path>, marker: Option<&Path>) -> io::Result<()> {
+    let Some((dir, before)) = open_home(uid, gid, home, disk)? else {
+        eprintln!("pill-vm-guest: {} is not on the VM's own disk: all in it keeps its owner", home.display());
+        return Ok(());
+    };
+    let owner = format!("{uid}:{gid}");
+    if (before.st_uid, before.st_gid) == (uid, gid) && marker.is_some_and(|marker| is_marked(marker, &owner)) {
+        return Ok(());
+    }
+    let mut missed = Missed::default();
+    // The folders from `home` down to the one being read: one open for each
+    // level, however many a folder holds.
+    let mut open = vec![(Listing::new(dir)?, home.to_owned())];
+    while let Some((listing, at)) = open.last_mut() {
+        let name = match listing.next() {
+            Some(Ok(name)) => name,
+            Some(Err(err)) => {
+                missed.add(at, &err);
+                open.pop();
+                continue;
+            }
+            None => {
+                open.pop();
+                continue;
+            }
+        };
+        let path = at.join(OsStr::from_bytes(name.to_bytes()));
+        let dir = listing.fd();
+        let kept = stat_at(dir, &name).and_then(|stat| Ok((stat, stat.st_uid == 0 || is_mounted(dir, &name, &stat, before.st_dev)?)));
+        let stat = match kept {
+            Ok((stat, false)) => stat,
+            Ok((_, true)) => continue,
+            Err(err) => {
+                missed.add(&path, &err);
+                continue;
+            }
+        };
+        if (stat.st_uid, stat.st_gid) != (uid, gid) {
+            // SAFETY: fchownat(2) of a name in a folder open here; both
+            // outlive the call.
+            if unsafe { libc::fchownat(dir, name.as_ptr(), uid, gid, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+                missed.add(&path, &io::Error::last_os_error());
+            }
+        }
+        if !is_dir(&stat) {
+            continue;
+        }
+        if open.len() >= HOME_DEPTH {
+            missed.add(&path, &io::Error::other(format!("more than {HOME_DEPTH} folders deep")));
+            continue;
+        }
+        // Looked at again once open: the name may lead elsewhere by now.
+        let inside = open_dir_at(dir, &name).and_then(|inside| {
+            let now = stat_open(&inside)?;
+            if now.st_dev != before.st_dev || now.st_uid == 0 { Ok(None) } else { Listing::new(inside).map(Some) }
+        });
+        match inside {
+            Ok(Some(inside)) => open.push((inside, path)),
+            Ok(None) => {}
+            Err(err) => missed.add(&path, &err),
+        }
+    }
+    if let Some(first) = missed.first {
+        return Err(io::Error::other(format!("{} in {} not given to {owner}, the first {first}", missed.count, home.display())));
+    }
+    marker.map_or(Ok(()), |marker| mark(marker, &owner))
+}
+
+/// What a walk could not do.
+#[derive(Default)]
+struct Missed {
+    count: usize,
+    first: Option<String>,
+}
+
+impl Missed {
+    /// The most said one by one: the console is no place for a whole disk.
+    const SAID: usize = 20;
+
+    fn add(&mut self, path: &Path, err: &io::Error) {
+        // Gone since it was listed: nothing is left to give.
+        if err.kind() == io::ErrorKind::NotFound {
+            return;
+        }
+        let what = format!("{}: {err}", path.display());
+        if self.count < Self::SAID {
+            eprintln!("pill-vm-guest: {what}");
+        }
+        self.count += 1;
+        self.first.get_or_insert(what);
     }
 }
 
-/// Gives `uid` a name (`pill`, or `pill<uid>` when `pill` is taken) and
-/// `home`, owned by it, so tools that look a user up find one.
-pub fn make_user(uid: u32, gid: u32, passwd: &std::path::Path, group: &std::path::Path, home: &std::path::Path) -> std::io::Result<()> {
-    use std::io::Write;
-    let has = |file: &std::path::Path, id: u32, field: usize| std::fs::read_to_string(file).unwrap_or_default().lines().any(|line| line.split(':').nth(field) == Some(&id.to_string()));
-    let named = |file: &std::path::Path, name: &str| std::fs::read_to_string(file).unwrap_or_default().lines().any(|line| line.split(':').next() == Some(name));
-    let name = if named(passwd, "pill") && !has(passwd, uid, 2) { format!("pill{uid}") } else { "pill".to_owned() };
-    if !has(group, gid, 2) {
-        let group_name = if named(group, &name) { format!("pill{gid}") } else { name.clone() };
-        writeln!(std::fs::OpenOptions::new().append(true).create(true).open(group)?, "{group_name}:x:{gid}:")?;
+/// Whether `marker` says `owner`, in a file of this process's own user.
+fn is_marked(marker: &Path, owner: &str) -> bool {
+    // Not blocking: a pipe in its place would never open.
+    let Ok(file) = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(marker) else {
+        return false;
+    };
+    // SAFETY: geteuid(2) only answers.
+    let me = unsafe { libc::geteuid() };
+    let mut said = String::new();
+    file.metadata().is_ok_and(|meta| meta.is_file() && meta.uid() == me) && file.take(64).read_to_string(&mut said).is_ok() && said.trim() == owner
+}
+
+/// Writes `marker`, whole or not at all.
+fn mark(marker: &Path, owner: &str) -> io::Result<()> {
+    if let Some(folder) = marker.parent() {
+        std::fs::create_dir_all(folder)?;
     }
-    if !has(passwd, uid, 2) {
-        writeln!(std::fs::OpenOptions::new().append(true).create(true).open(passwd)?, "{name}:x:{uid}:{gid}:pill:{}:/bin/bash", home.display())?;
+    let fresh = marker.with_extension("new");
+    let _ = std::fs::remove_file(&fresh);
+    writeln!(OpenOptions::new().write(true).create_new(true).open(&fresh)?, "{owner}")?;
+    std::fs::rename(&fresh, marker)
+}
+
+fn is_dir(stat: &libc::stat) -> bool {
+    stat.st_mode & libc::S_IFMT == libc::S_IFDIR
+}
+
+fn stat_open(file: &OwnedFd) -> io::Result<libc::stat> {
+    // SAFETY: a stat of zeros is a valid one, and fstat(2) fills it.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(file.as_raw_fd(), &mut stat) } != 0 { Err(io::Error::last_os_error()) } else { Ok(stat) }
+}
+
+/// What `name` in `dir` is: a link itself, not where it leads.
+fn stat_at(dir: RawFd, name: &CStr) -> io::Result<libc::stat> {
+    // SAFETY: a stat of zeros is a valid one, and fstatat(2) fills it; the
+    // name ends with a NUL.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatat(dir, name.as_ptr(), &mut stat, libc::AT_SYMLINK_NOFOLLOW) } != 0 { Err(io::Error::last_os_error()) } else { Ok(stat) }
+}
+
+/// Opens the folder `name` in `dir`, never through a link.
+fn open_dir_at(dir: RawFd, name: &CStr) -> io::Result<OwnedFd> {
+    // SAFETY: openat(2) with a name that ends with a NUL.
+    let fd = unsafe { libc::openat(dir, name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
     }
-    std::fs::create_dir_all(home)?;
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(home)?;
-    if meta.uid() != uid {
-        std::os::unix::fs::chown(home, Some(uid), Some(gid))?;
+    // SAFETY: just opened, and this value's alone.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Whether `name` in `dir` is another file system's, mounted in a home on
+/// device `home_dev`.
+///
+/// Its device alone does not say so. The VM's root is an overlay of two
+/// disks, where only folders have the overlay's own device: every file and
+/// link has one of the disk it is on. Those are asked about by mount.
+fn is_mounted(dir: RawFd, name: &CStr, stat: &libc::stat, home_dev: libc::dev_t) -> io::Result<bool> {
+    if stat.st_dev == home_dev {
+        return Ok(false);
     }
-    Ok(())
+    if is_dir(stat) {
+        return Ok(true);
+    }
+    is_mount_root(dir, name)
+}
+
+/// Whether something is mounted at `name` in `dir` itself.
+#[cfg(target_os = "linux")]
+fn is_mount_root(dir: RawFd, name: &CStr) -> io::Result<bool> {
+    // statx(2) by its number, into the 256 bytes of its struct: the libc
+    // crate has neither for musl, which the guest is built with.
+    const ATTRIBUTES: usize = 1;
+    const ATTRIBUTES_MASK: usize = 7;
+    let mut answer = [0u64; 32];
+    // SAFETY: the name ends with a NUL, and the kernel writes one `struct
+    // statx`, 256 bytes, into as many.
+    let asked = unsafe { libc::syscall(libc::SYS_statx, dir, name.as_ptr(), libc::AT_SYMLINK_NOFOLLOW, 0 as libc::c_uint, answer.as_mut_ptr()) };
+    if asked != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    says_mount_root(answer[ATTRIBUTES], answer[ATTRIBUTES_MASK])
+}
+
+/// What statx(2) says of a mount, from the attributes it answers and those it
+/// knows. A kernel that does not know (before 5.8) is an error: the entry is
+/// left alone, and the home not taken for given whole.
+#[cfg(target_os = "linux")]
+fn says_mount_root(attributes: u64, known: u64) -> io::Result<bool> {
+    const MOUNT_ROOT: u64 = 0x2000;
+    if known & MOUNT_ROOT == 0 {
+        return Err(unknown_mount());
+    }
+    Ok(attributes & MOUNT_ROOT != 0)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_mount_root(_dir: RawFd, _name: &CStr) -> io::Result<bool> {
+    Err(unknown_mount())
+}
+
+fn unknown_mount() -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, "the system does not say whether it is mounted there")
+}
+
+/// An open folder and how far it was read.
+struct Listing(std::ptr::NonNull<libc::DIR>);
+
+impl Listing {
+    fn new(dir: OwnedFd) -> io::Result<Self> {
+        // SAFETY: fdopendir(3) of a folder open here. It takes the
+        // descriptor only when it answers one, and then it is let go of.
+        let opened = std::ptr::NonNull::new(unsafe { libc::fdopendir(dir.as_raw_fd()) }).ok_or_else(io::Error::last_os_error)?;
+        let _ = dir.into_raw_fd();
+        Ok(Self(opened))
+    }
+
+    /// Its descriptor, for as long as it is open.
+    fn fd(&self) -> RawFd {
+        // SAFETY: open until this value is dropped.
+        unsafe { libc::dirfd(self.0.as_ptr()) }
+    }
+
+    /// The next name in it, but for itself and its parent.
+    fn next(&mut self) -> Option<io::Result<CString>> {
+        loop {
+            // The end and an error both answer null: errno tells them apart.
+            // SAFETY: this thread's own errno.
+            unsafe {
+                #[cfg(target_os = "linux")]
+                let errno = libc::__errno_location();
+                #[cfg(not(target_os = "linux"))]
+                let errno = libc::__error();
+                *errno = 0;
+            }
+            // SAFETY: open, and read by this value alone.
+            let entry = unsafe { libc::readdir(self.0.as_ptr()) };
+            if entry.is_null() {
+                let err = io::Error::last_os_error();
+                return (err.raw_os_error() != Some(0)).then_some(Err(err));
+            }
+            // SAFETY: the name ends with a NUL and is there until the next
+            // read; it is copied before that.
+            let name = unsafe { CStr::from_ptr((&raw const (*entry).d_name).cast()) };
+            if name != c"." && name != c".." {
+                return Some(Ok(name.to_owned()));
+            }
+        }
+    }
+}
+
+impl Drop for Listing {
+    fn drop(&mut self) {
+        // SAFETY: opened by `new`, and closed once, here.
+        unsafe { libc::closedir(self.0.as_ptr()) };
+    }
 }
 
 /// Serves one connection: a request, its command, its exit; or a TCP
@@ -205,6 +625,14 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(mut strea
             return Ok(());
         }
     };
+    // Held until the home is settled. What the caller sent meanwhile is read
+    // first, below; one that went away has nothing run.
+    let Some(early) = runner.settling.hold(&mut rx).await else {
+        drop(out_tx);
+        let _ = writer.await;
+        return Ok(());
+    };
+    let mut rx = AsyncReadExt::chain(io::Cursor::new(early), rx);
     // Its own port to the machine's egress proxy, open before it starts.
     // Every way out of here closes it.
     let bridge = match loopback_egress {
@@ -270,9 +698,14 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(mut strea
     }
     #[cfg(unix)]
     if runner.as_owner {
-        let (uid, gid) = owner_of(cwd.as_deref().unwrap_or(std::path::Path::new("/")));
-        if let Err(err) = make_user(uid, gid, std::path::Path::new("/etc/passwd"), std::path::Path::new("/etc/group"), std::path::Path::new(HOME)) {
-            eprintln!("pill-vm-guest: the user {uid}: {err}");
+        let (uid, gid) = runner.resolve_owner(cwd.as_deref());
+        match make_user(uid, gid, Path::new("/etc/passwd"), Path::new("/etc/group"), Path::new(HOME), runner.home_disk.as_deref()) {
+            Ok(name) => {
+                if !request.env.contains_key("USER") {
+                    command.env("USER", name);
+                }
+            }
+            Err(err) => eprintln!("pill-vm-guest: the user {uid}: {err}"),
         }
         // std drops every supplementary group too (setgroups(0)) when it
         // changes the user of a child of root.
@@ -445,7 +878,6 @@ struct Terminal {
 
 impl Terminal {
     fn open(size: wire::Pty) -> std::io::Result<Self> {
-        use std::os::fd::FromRawFd;
         let (mut master, mut slave) = (-1, -1);
         let winsize = libc::winsize { ws_row: size.rows, ws_col: size.cols, ws_xpixel: 0, ws_ypixel: 0 };
         // SAFETY: openpty fills both descriptors; the name buffer and the
@@ -457,7 +889,6 @@ impl Terminal {
         // SAFETY: both were just opened and are this value's alone.
         let (master, slave) = unsafe { (std::os::fd::OwnedFd::from_raw_fd(master), std::os::fd::OwnedFd::from_raw_fd(slave)) };
         for fd in [&master, &slave] {
-            use std::os::fd::AsRawFd;
             // SAFETY: setting FD_CLOEXEC on a descriptor this value owns.
             unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
         }
@@ -496,7 +927,6 @@ impl Terminal {
     fn resizer(&self) -> impl Fn(wire::Pty) + Send + Sync + 'static {
         let master = self.master.try_clone().ok();
         move |size: wire::Pty| {
-            use std::os::fd::AsRawFd;
             if let Some(master) = &master {
                 let winsize = libc::winsize { ws_row: size.rows, ws_col: size.cols, ws_xpixel: 0, ws_ypixel: 0 };
                 // SAFETY: TIOCSWINSZ reads the winsize given.
@@ -512,7 +942,6 @@ impl Terminal {
 /// Listens on vsock `port` (Linux), serving each connection.
 #[cfg(target_os = "linux")]
 pub async fn listen_vsock(port: u32, runner: Runner) -> anyhow::Result<()> {
-    use std::os::fd::FromRawFd;
     // SAFETY: plain socket calls on a descriptor this function owns.
     let fd = unsafe { libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
     if fd < 0 {
@@ -611,10 +1040,11 @@ mod tests {
 
     /// Whether the process is there, and not only waiting to be reaped. Where there
     /// is a /proc, it alone says: a process reaped between two questions would be
-    /// there for the first and unreadable for the second.
+    /// there for the first and unreadable for the second. One being reaped is a
+    /// zombie (`Z`), then dead (`X`), then not there.
     fn alive(pid: i32) -> bool {
         match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Ok(stat) => !stat.contains(") Z "),
+            Ok(stat) => !stat.contains(") Z ") && !stat.contains(") X "),
             Err(_) if cfg!(target_os = "linux") => false,
             // SAFETY: kill(2) with signal 0 only asks whether the process is there.
             Err(_) => unsafe { libc::kill(pid, 0) == 0 },
@@ -631,8 +1061,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_caller_that_goes_away_ends_the_command_and_all_it_started() {
-        let dir = std::env::temp_dir().join(format!("pill-guest-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Scratch::new("gone");
         let pids = dir.join("pids");
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let served = tokio::spawn(serve(theirs, Runner::default()));
@@ -643,13 +1072,16 @@ mod tests {
         write_frame(&mut tx, exec::REQUEST, &serde_json::to_vec(&request).unwrap()).await.unwrap();
         write_frame(&mut tx, exec::STDIN_END, &[]).await.unwrap();
         let child_file = dir.join("pids.child");
+        // A file is there, empty, before the shell has written its line.
+        let read = |p: &std::path::Path| std::fs::read_to_string(p).ok()?.strip_suffix('\n')?.parse::<i32>().ok();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !(pids.exists() && child_file.exists()) && std::time::Instant::now() < until {
+        let (leader, child) = loop {
+            if let (Some(leader), Some(child)) = (read(&pids), read(&child_file)) {
+                break (leader, child);
+            }
+            assert!(std::time::Instant::now() < until, "the command never said its pids");
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap().trim().parse::<i32>().unwrap();
-        let (leader, child) = (read(&pids), read(&child_file));
+        };
         // The caller is killed: the connection ends.
         drop(tx);
         drop(rx);
@@ -660,7 +1092,6 @@ mod tests {
         }
         assert!(!alive(leader), "the command outlived its caller");
         assert!(!alive(child), "what the command started outlived its caller");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -680,11 +1111,12 @@ mod tests {
         std::fs::write(&group, "root:x:0:\npill:x:1000:\n").unwrap();
         let gid = std::fs::metadata(&dir).unwrap().gid();
         for _ in 0..2 {
-            make_user(me, gid, &passwd, &group, &home).unwrap();
+            make_user(me, gid, &passwd, &group, &home, None).unwrap();
         }
         let users = std::fs::read_to_string(&passwd).unwrap();
         assert_eq!(users.lines().filter(|l| l.split(':').nth(2) == Some(&me.to_string())).count(), 1, "{users}");
-        if me != 1000 {
+        // Root and pill have a name in it already.
+        if me != 1000 && me != 0 {
             assert!(users.contains(&format!("pill{me}:x:{me}:{gid}:pill:{}:/bin/bash", home.display())), "{users}");
         }
         assert_eq!(std::fs::metadata(&home).unwrap().uid(), me);
@@ -737,8 +1169,12 @@ mod tests {
 
     impl Session {
         async fn start(launch: wire::Launch) -> Self {
+            Self::with(launch, Runner::default()).await
+        }
+
+        async fn with(launch: wire::Launch, runner: Runner) -> Self {
             let (ours, theirs) = tokio::io::duplex(1 << 16);
-            tokio::spawn(serve(theirs, Runner::default()));
+            tokio::spawn(serve(theirs, runner));
             let (rx, mut tx) = tokio::io::split(ours);
             write_frame(&mut tx, exec::REQUEST, &serde_json::to_vec(&launch).unwrap()).await.unwrap();
             Self { tx, rx, out: Vec::new() }
@@ -887,5 +1323,615 @@ mod tests {
         assert_eq!(find_program("missing", &path, &[]), None);
         assert_eq!(find_program(own.join("harness").to_str().unwrap(), "", &[]), Some(own.join("harness")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A user no machine the tests run on has: the first of a Mac.
+    const MAC: (u32, u32) = (501, 20);
+    const PILL: (u32, u32) = (PILL_UID, PILL_UID);
+
+    /// A folder of a test's own, gone when it ends.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("pill-guest-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn owner(path: &Path) -> (u32, u32) {
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        (meta.uid(), meta.gid())
+    }
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::symlink_metadata(path).unwrap().mode() & 0o7777
+    }
+
+    fn give(path: &Path, (uid, gid): (u32, u32)) {
+        std::os::unix::fs::lchown(path, Some(uid), Some(gid)).unwrap();
+    }
+
+    fn folder(path: &Path, mode: u32, owner: (u32, u32)) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir(path).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        give(path, owner);
+    }
+
+    fn file(path: &Path, mode: u32, owner: (u32, u32)) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, "s3cret\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        give(path, owner);
+    }
+
+    /// Whether files can be given away here, which only root may.
+    fn as_root(test: &str) -> bool {
+        // SAFETY: geteuid(2) only answers.
+        let root = unsafe { libc::geteuid() } == 0;
+        if !root {
+            eprintln!("SKIPPED {test}: it needs root");
+        }
+        root
+    }
+
+    fn hexed(path: &Path) -> String {
+        path.as_os_str().as_bytes().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn the_machines_folders_are_read_from_the_kernels_command_line() {
+        let odd = Path::new(OsStr::from_bytes(b"/Users/me/caf\xc3\xa9 \xff,x"));
+        let line = format!(
+            "console=hvc0 root=/dev/vda pill.vm=vm-1 pill.shares=harnesses:{},work1:{},work0:{},work10:{},work2:{} pill.net=1\n",
+            hexed(Path::new("/opt/pill/harness")),
+            hexed(Path::new("/vm/tmp")),
+            hexed(odd),
+            hexed(Path::new("/ten")),
+            hexed(Path::new("/skills")),
+        );
+        assert_eq!(share_paths_from_cmdline(&line), [odd, Path::new("/vm/tmp"), Path::new("/skills"), Path::new("/ten")]);
+        // Half a digit pair, no hex, nothing, a relative path, no path, no
+        // number: each left out, and the one that reads is still there.
+        let line = format!("pill.shares=work0:2f6,work1:zz,work2:,work3:{},work4,workx:2f61,work5:{}", hexed(Path::new("a/b")), hexed(Path::new("/ok")));
+        assert_eq!(share_paths_from_cmdline(&line), [Path::new("/ok")]);
+        for none in ["", "console=hvc0", "pill.shares=", "xpill.shares=work0:2f61"] {
+            assert!(share_paths_from_cmdline(none).is_empty(), "{none:?}");
+        }
+    }
+
+    #[test]
+    fn the_vms_user_owns_the_first_share_that_is_not_roots() {
+        let dir = Scratch::new("shares");
+        let (first, second) = (dir.join("first"), dir.join("second"));
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        // One that is not there, one of root's, the harnesses: none says.
+        let line = |last: &Path| format!("pill.shares=harnesses:{},work0:{},work1:{},work2:{}", hexed(&second), hexed(&dir.join("gone")), hexed(Path::new("/")), hexed(last));
+        assert_eq!(share_owner_from_cmdline(&line(Path::new("/"))), None);
+        assert_eq!(share_owner_from_cmdline("console=hvc0"), None);
+        if owner(&first).0 != 0 {
+            assert_eq!(share_owner_from_cmdline(&line(&first)), Some(owner_of(&first)));
+        }
+        if as_root("whose the shares are") {
+            give(&first, MAC);
+            give(&second, (777, 777));
+            assert_eq!(share_owner_from_cmdline(&line(&first)), Some(MAC));
+            // The group is never root's either.
+            give(&first, (501, 0));
+            assert_eq!(share_owner_from_cmdline(&line(&first)), Some((501, 501)));
+        }
+    }
+
+    #[test]
+    fn the_vms_user_runs_every_command_whatever_its_folder() {
+        let dir = Scratch::new("resolve");
+        let vm = Runner { default_owner: Some(MAC), ..Runner::default() };
+        for cwd in [None, Some(Path::new("/")), Some(&*dir)] {
+            assert_eq!(vm.resolve_owner(cwd), MAC);
+        }
+        // None settled: each command's own folder says, as before.
+        let any = Runner::default();
+        assert_eq!(any.resolve_owner(None), PILL);
+        assert_eq!(any.resolve_owner(Some(&dir)), owner_of(&dir));
+    }
+
+    #[test]
+    fn a_user_made_by_many_commands_at_once_is_there_once() {
+        let dir = Scratch::new("at-once");
+        let (passwd, group, home) = (dir.join("passwd"), dir.join("group"), dir.join("home"));
+        std::fs::write(&passwd, "root:x:0:0:root:/root:/bin/sh\npill:x:1000:1000:pill:/home/pill:/bin/bash\n").unwrap();
+        std::fs::write(&group, "root:x:0:\npill:x:1000:\n").unwrap();
+        // Its own user, for the home; others only named, which needs no root.
+        let me = owner(&dir);
+        let start = std::sync::Barrier::new(24);
+        std::thread::scope(|threads| {
+            for n in 0..24 {
+                let (start, passwd, group, home) = (&start, &passwd, &group, &home);
+                threads.spawn(move || {
+                    start.wait();
+                    if n % 2 == 0 {
+                        assert_eq!(name_user(4242, 4343, passwd, group, home).unwrap(), "pill4242");
+                    } else {
+                        make_user(me.0, me.1, passwd, group, home, None).unwrap();
+                    }
+                });
+            }
+        });
+        let count = |file: &Path, id: u32| std::fs::read_to_string(file).unwrap().lines().filter(|l| l.split(':').nth(2) == Some(&id.to_string())).count();
+        assert_eq!((count(&passwd, 4242), count(&group, 4343)), (1, 1));
+        assert_eq!((count(&passwd, me.0), count(&group, me.1)), (1, 1));
+        assert_eq!(name_user(1000, 1000, &passwd, &group, &home).unwrap(), "pill", "one with a name keeps it");
+    }
+
+    #[test]
+    fn a_home_of_another_user_is_given_whole_whoever_its_top_is_now() {
+        if !as_root("a home given whole") {
+            return;
+        }
+        // As the image made it; and as an agent before this one left it, with
+        // only the top given.
+        for top in [PILL, MAC] {
+            let dir = Scratch::new(&format!("whole-{}", top.0));
+            let (home, marker) = (dir.join("home"), dir.join("var/lib/pill/home-owner"));
+            folder(&home, 0o755, top);
+            folder(&home.join(".config"), 0o700, PILL);
+            file(&home.join(".config/auth.json"), 0o600, PILL);
+            folder(&home.join(".local"), 0o700, PILL);
+            folder(&home.join(".local/bin"), 0o755, PILL);
+            file(&home.join(".local/bin/tool"), 0o755, PILL);
+            file(&home.join("only-the-group"), 0o640, (MAC.0, PILL.1));
+            let (passwd, group) = (dir.join("passwd"), dir.join("group"));
+            std::fs::write(&passwd, "pill:x:1000:1000:pill:/home/pill:/bin/bash\n").unwrap();
+            prepare_vm_home(MAC.0, MAC.1, &passwd, &group, &home, None, Some(&marker)).unwrap();
+            for (path, kept) in [("", 0o755), (".config", 0o700), (".config/auth.json", 0o600), (".local", 0o700), (".local/bin", 0o755), (".local/bin/tool", 0o755), ("only-the-group", 0o640)] {
+                assert_eq!((owner(&home.join(path)), mode(&home.join(path))), (MAC, kept), "{path:?} of a home of {top:?}");
+            }
+            assert!(std::fs::read_to_string(&passwd).unwrap().contains("pill501:x:501:20:"));
+            assert_eq!(std::fs::read_to_string(&marker).unwrap(), "501:20\n");
+            assert_eq!(owner(&marker), (0, 0));
+        }
+    }
+
+    #[test]
+    fn a_home_already_given_is_not_walked_again_until_its_owner_changes() {
+        if !as_root("a home walked once") {
+            return;
+        }
+        let dir = Scratch::new("once");
+        let (home, marker) = (dir.join("home"), dir.join("home-owner"));
+        folder(&home, 0o755, PILL);
+        let late = home.join("late");
+        migrate_home_owner(MAC.0, MAC.1, &home, None, Some(&marker)).unwrap();
+        file(&late, 0o600, PILL);
+        migrate_home_owner(MAC.0, MAC.1, &home, None, Some(&marker)).unwrap();
+        assert_eq!(owner(&late), PILL, "marked: not walked");
+        // The top another's: walked, though the marker says it need not be.
+        give(&home, PILL);
+        migrate_home_owner(MAC.0, MAC.1, &home, None, Some(&marker)).unwrap();
+        assert_eq!((owner(&home), owner(&late)), (MAC, MAC));
+        // Another owner, and back.
+        for (uid, gid) in [PILL, MAC] {
+            migrate_home_owner(uid, gid, &home, None, Some(&marker)).unwrap();
+            assert_eq!((owner(&home), owner(&late)), ((uid, gid), (uid, gid)));
+            assert_eq!(std::fs::read_to_string(&marker).unwrap(), format!("{uid}:{gid}\n"));
+        }
+        // A marker that is not root's own file says nothing.
+        let elsewhere = dir.join("elsewhere");
+        let forge: [(&str, &dyn Fn()); 3] = [
+            ("another user's", &|| give(&marker, MAC)),
+            ("a link", &|| {
+                std::fs::rename(&marker, &elsewhere).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, &marker).unwrap();
+            }),
+            ("not whole", &|| std::fs::write(&marker, "501").unwrap()),
+        ];
+        for (what, forge) in forge {
+            forge();
+            give(&late, PILL);
+            migrate_home_owner(MAC.0, MAC.1, &home, None, Some(&marker)).unwrap();
+            assert_eq!(owner(&late), MAC, "a marker that is {what} was believed");
+            assert!(is_marked(&marker, "501:20"), "a marker that is {what} was not replaced");
+        }
+        // And with none to go by, it is always walked.
+        give(&late, PILL);
+        migrate_home_owner(MAC.0, MAC.1, &home, None, None).unwrap();
+        assert_eq!(owner(&late), MAC);
+    }
+
+    #[test]
+    fn a_link_in_the_home_is_given_and_what_it_leads_to_is_not() {
+        if !as_root("links in a home") {
+            return;
+        }
+        let dir = Scratch::new("links");
+        let (home, outside) = (dir.join("home"), dir.join("outside"));
+        folder(&home, 0o755, PILL);
+        folder(&outside, 0o755, (777, 777));
+        file(&outside.join("inside"), 0o600, (777, 777));
+        file(&dir.join("shadow"), 0o600, (777, 777));
+        for (link, to) in [("to-file", dir.join("shadow")), ("to-folder", outside.clone()), ("to-nothing", dir.join("gone"))] {
+            std::os::unix::fs::symlink(to, home.join(link)).unwrap();
+            give(&home.join(link), PILL);
+        }
+        migrate_home_owner(MAC.0, MAC.1, &home, None, None).unwrap();
+        for link in ["to-file", "to-folder", "to-nothing"] {
+            assert_eq!(owner(&home.join(link)), MAC, "{link}");
+        }
+        for kept in [outside.join("inside"), outside, dir.join("shadow")] {
+            assert_eq!(owner(&kept), (777, 777), "{}", kept.display());
+        }
+    }
+
+    #[test]
+    fn what_root_owns_in_the_home_stays_roots_with_all_below_it() {
+        if !as_root("root's own in a home") {
+            return;
+        }
+        let dir = Scratch::new("roots");
+        let home = dir.join("home");
+        folder(&home, 0o755, PILL);
+        file(&home.join("roots-file"), 0o600, (0, 0));
+        folder(&home.join("roots"), 0o755, (0, 0));
+        file(&home.join("roots/below"), 0o600, PILL);
+        file(&home.join("theirs"), 0o600, PILL);
+        migrate_home_owner(MAC.0, MAC.1, &home, None, None).unwrap();
+        assert_eq!((owner(&home.join("roots-file")), owner(&home.join("roots"))), ((0, 0), (0, 0)));
+        assert_eq!(owner(&home.join("roots/below")), PILL);
+        assert_eq!(owner(&home.join("theirs")), MAC);
+    }
+
+    #[test]
+    fn a_link_in_the_homes_place_is_refused() {
+        let dir = Scratch::new("top-link");
+        let (home, real, marker) = (dir.join("home"), dir.join("real"), dir.join("home-owner"));
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("file"), "").unwrap();
+        std::os::unix::fs::symlink(&real, &home).unwrap();
+        let before = (owner(&real), owner(&real.join("file")));
+        let (uid, gid) = if as_root("another owner's link") { MAC } else { before.0 };
+        migrate_home_owner(uid, gid, &home, None, Some(&marker)).unwrap_err();
+        open_home(uid, gid, &home, None).unwrap_err();
+        // The user has their name all the same.
+        assert_eq!(make_user(4242, 4343, &dir.join("passwd"), &dir.join("group"), &home, None).unwrap(), "pill");
+        assert_eq!((owner(&real), owner(&real.join("file"))), before);
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn a_wide_home_is_walked_whole_and_one_too_deep_is_said_and_not_marked() {
+        let dir = Scratch::new("wide-deep");
+        let (home, marker) = (dir.join("home"), dir.join("home-owner"));
+        let root = as_root("another owner's wide home");
+        let me = owner(&dir);
+        let (from, to) = if root { (PILL, MAC) } else { (me, me) };
+        folder(&home, 0o755, from);
+        // More folders side by side than a process may have files open.
+        for n in 0..3000 {
+            folder(&home.join(format!("d{n}")), 0o755, from);
+        }
+        migrate_home_owner(to.0, to.1, &home, None, Some(&marker)).unwrap();
+        assert!((0..3000).all(|n| owner(&home.join(format!("d{n}"))) == to));
+        assert!(is_marked(&marker, &format!("{}:{}", to.0, to.1)));
+        std::fs::remove_file(&marker).unwrap();
+        let mut deep = home.clone();
+        for _ in 0..HOME_DEPTH + 2 {
+            deep.push("deep");
+            folder(&deep, 0o755, from);
+        }
+        file(&home.join("zz-beside"), 0o600, from);
+        let err = migrate_home_owner(to.0, to.1, &home, None, Some(&marker)).unwrap_err().to_string();
+        assert!(err.contains("folders deep") && err.starts_with("1 in "), "{err}");
+        assert_eq!(owner(&home.join("zz-beside")), to, "the rest is given all the same");
+        assert!(!marker.exists(), "not whole, so not marked: the next boot tries again");
+    }
+
+    /// Runs `test`, with a folder of its own, on a thread whose mounts are its
+    /// own: what it mounts is seen by nothing else, and gone with it.
+    #[cfg(target_os = "linux")]
+    fn in_own_mounts(name: &'static str, test: impl FnOnce(&Path) + Send + 'static) {
+        if !as_root(name) {
+            return;
+        }
+        // Removed from out here, where nothing is mounted in it.
+        let dir = Scratch::new(&name.replace([' ', '\''], "-"));
+        let within = dir.to_owned();
+        let ran = std::thread::spawn(move || {
+            // SAFETY: unshare(2) of this thread's mounts and root alone.
+            if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
+                eprintln!("SKIPPED {name}: no mounts of its own: {}", io::Error::last_os_error());
+                return;
+            }
+            mount("none", Path::new("/"), "", libc::MS_REC | libc::MS_PRIVATE, "");
+            test(&within);
+            eprintln!("RAN {name}");
+        });
+        if let Err(panic) = ran.join() {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn mount(from: &str, at: &Path, kind: &str, flags: libc::c_ulong, options: &str) {
+        let c = |text: &str| CString::new(text).unwrap();
+        let (from, to, kind, options) = (c(from), CString::new(at.as_os_str().as_bytes()).unwrap(), c(kind), c(options));
+        // SAFETY: mount(2) with strings that end with a NUL.
+        let done = unsafe { libc::mount(from.as_ptr(), to.as_ptr(), kind.as_ptr(), flags, options.as_ptr().cast()) };
+        assert_eq!(done, 0, "mounting {}: {}", at.display(), io::Error::last_os_error());
+    }
+
+    /// The VM's root is an overlay of two disks, where a file's device is not
+    /// its folder's: told from one mounted there, and given.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_home_on_the_vms_overlay_is_given_whole_and_what_is_mounted_in_it_is_not() {
+        in_own_mounts("a home on an overlay", |dir| {
+            let at = |name: &str| dir.join(name);
+            for disk in ["lower", "upper", "root"] {
+                std::fs::create_dir(at(disk)).unwrap();
+            }
+            mount("tmpfs", &at("lower"), "tmpfs", 0, "");
+            mount("tmpfs", &at("upper"), "tmpfs", 0, "");
+            for folder in ["upper/upper", "upper/work"] {
+                std::fs::create_dir(at(folder)).unwrap();
+            }
+            // One file is the image's, below; the rest the VM wrote.
+            folder(&at("lower/home"), 0o755, PILL);
+            file(&at("lower/home/.profile"), 0o644, PILL);
+            let options = format!("xino=off,lowerdir={0}/lower,upperdir={0}/upper/upper,workdir={0}/upper/work", dir.display());
+            mount("overlay", &at("root"), "overlay", 0, &options);
+            let home = at("root/home");
+            folder(&home.join(".config"), 0o700, PILL);
+            file(&home.join(".config/auth.json"), 0o600, PILL);
+            std::os::unix::fs::symlink("/gone", home.join("link")).unwrap();
+            give(&home.join("link"), PILL);
+            let device = |path: &Path| std::fs::symlink_metadata(path).unwrap().dev();
+            assert_ne!(device(&home), device(&home.join(".config/auth.json")), "the case this is about");
+            // A folder and a file mounted in it.
+            folder(&home.join("share"), 0o755, PILL);
+            mount("tmpfs", &home.join("share"), "tmpfs", 0, "");
+            give(&home.join("share"), PILL);
+            file(&home.join("share/theirs"), 0o600, PILL);
+            file(&at("lent"), 0o600, PILL);
+            file(&home.join("lent"), 0o600, PILL);
+            mount(at("lent").to_str().unwrap(), &home.join("lent"), "", libc::MS_BIND, "");
+
+            migrate_home_owner(MAC.0, MAC.1, &home, Some(&at("root")), Some(&at("home-owner"))).unwrap();
+            for given in ["", ".profile", ".config", ".config/auth.json", "link"] {
+                assert_eq!(owner(&home.join(given)), MAC, "{given:?}");
+            }
+            assert_eq!(mode(&home.join(".config/auth.json")), 0o600);
+            for kept in ["share", "share/theirs", "lent"] {
+                assert_eq!(owner(&home.join(kept)), PILL, "{kept:?} is another file system's");
+            }
+            assert_eq!(owner(&at("lent")), PILL);
+        });
+    }
+
+    /// A folder of the machine's mounted as the home: its owners are the
+    /// machine's, and giving them away there could not be undone.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_home_mounted_from_the_machine_keeps_every_owner() {
+        in_own_mounts("a home of the machine's", |dir| {
+            let (home, marker) = (dir.join("home"), dir.join("home-owner"));
+            std::fs::create_dir(&home).unwrap();
+            mount("tmpfs", &home, "tmpfs", 0, "");
+            let (them, container) = ((777, 777), (100_999, 100_999));
+            give(&home, them);
+            folder(&home.join("theirs"), 0o700, them);
+            file(&home.join("theirs/layer"), 0o600, container);
+            let (passwd, group) = (dir.join("passwd"), dir.join("group"));
+            prepare_vm_home(MAC.0, MAC.1, &passwd, &group, &home, Some(dir), Some(&marker)).unwrap();
+            assert_eq!(make_user(MAC.0, MAC.1, &passwd, &group, &home, Some(dir)).unwrap(), "pill");
+            assert_eq!([owner(&home), owner(&home.join("theirs")), owner(&home.join("theirs/layer"))], [them, them, container]);
+            assert!(!marker.exists(), "nothing was given, so nothing is marked");
+            // It is the disk that decides: on its own, all of it is given.
+            migrate_home_owner(MAC.0, MAC.1, &home, Some(&home), Some(&marker)).unwrap();
+            assert_eq!([owner(&home), owner(&home.join("theirs/layer"))], [MAC, MAC]);
+            assert!(marker.exists());
+        });
+    }
+
+    #[test]
+    fn a_home_on_another_disk_is_not_opened_as_the_users() {
+        let dir = Scratch::new("disk");
+        let (home, marker, me) = (dir.join("home"), dir.join("home-owner"), owner(&dir));
+        assert!(open_home(me.0, me.1, &home, Some(&dir)).unwrap().is_some());
+        assert!(open_home(me.0, me.1, &home, Some(Path::new("/dev"))).unwrap().is_none());
+        migrate_home_owner(me.0, me.1, &home, Some(Path::new("/dev")), Some(&marker)).unwrap();
+        assert!(!marker.exists());
+        // Not known which disk that is: nothing is given either.
+        assert!(open_home(me.0, me.1, &home, Some(&dir.join("gone"))).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_kernel_that_does_not_know_of_mounts_is_an_error() {
+        assert!(!says_mount_root(0, 0x2000).unwrap());
+        assert!(says_mount_root(0x2000, 0x2000).unwrap());
+        for attributes in [0, 0x2000] {
+            assert_eq!(says_mount_root(attributes, !0x2000).unwrap_err().kind(), io::ErrorKind::Unsupported);
+        }
+    }
+
+    /// A home whose walk starts when the test says, and a runner that waits
+    /// for it. The walk leaves `home-owner` in `dir`.
+    fn unsettled(dir: &Path) -> (std::sync::mpsc::Sender<()>, Runner) {
+        let (go, wait) = std::sync::mpsc::channel();
+        let (home, marker, me) = (dir.join("home"), dir.join("home-owner"), owner(dir));
+        let settling = Settling::start(move || {
+            wait.recv().unwrap();
+            migrate_home_owner(me.0, me.1, &home, None, Some(&marker)).unwrap();
+        });
+        (go, Runner { settling, ..Runner::default() })
+    }
+
+    #[tokio::test]
+    async fn a_ping_is_answered_and_every_command_waits_while_the_home_is_walked() {
+        let dir = Scratch::new("held");
+        let (go, runner) = unsettled(&dir);
+        let me = owner(&dir);
+        let script = format!("echo > {0}/ran; cat {0}/home-owner; cat", dir.display());
+        let mut held = Vec::new();
+        for harness in [false, true] {
+            let mut s = Session::with(launch(&["sh", "-c", &script], harness, None), runner.clone()).await;
+            s.send(exec::STDIN, b"early\n").await;
+            s.send(exec::STDIN_END, &[]).await;
+            held.push(s);
+        }
+        // Asked after the commands, and answered before them.
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        tokio::spawn(serve(theirs, runner.clone()));
+        let (mut rx, mut tx) = tokio::io::split(ours);
+        write_frame(&mut tx, exec::PING, &[]).await.unwrap();
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(2), read_frame(&mut rx)).await.expect("a probe does not wait");
+        assert_eq!(answer.unwrap(), Some((exec::PONG, Vec::new())));
+        for s in &mut held {
+            let early = tokio::time::timeout(std::time::Duration::from_millis(300), read_frame(&mut s.rx)).await;
+            assert!(early.is_err(), "a command did not wait: {early:?}");
+        }
+        assert!(!dir.join("ran").exists() && !dir.join("home-owner").exists());
+        go.send(()).unwrap();
+        // Each finds the walk done, and reads what it was sent meanwhile.
+        for s in held {
+            let (out, kind, body) = s.end().await;
+            assert_eq!(out, format!("{}:{}\nearly\n", me.0, me.1));
+            assert_eq!(exit_of(kind, &body).code, 0);
+        }
+        // Settled for good.
+        let (out, ..) = Session::with(launch(&["echo", "later"], false, None), runner).await.end().await;
+        assert_eq!(out, "later\n");
+    }
+
+    #[tokio::test]
+    async fn a_command_whose_caller_went_away_while_it_waited_is_not_run() {
+        let dir = Scratch::new("held-gone");
+        let (go, runner) = unsettled(&dir);
+        let (mut ours, theirs) = tokio::io::duplex(1 << 16);
+        let served = tokio::spawn(serve(theirs, runner));
+        let request = launch(&["sh", "-c", &format!("echo > {}/ran", dir.display())], false, None);
+        write_frame(&mut ours, exec::REQUEST, &serde_json::to_vec(&request).unwrap()).await.unwrap();
+        write_frame(&mut ours, exec::STDIN_END, &[]).await.unwrap();
+        drop(ours);
+        // Let go of before the walk even starts.
+        tokio::time::timeout(std::time::Duration::from_secs(5), served).await.expect("let go of").unwrap().unwrap();
+        go.send(()).unwrap();
+        assert!(!dir.join("ran").exists());
+    }
+
+    #[tokio::test]
+    async fn more_input_than_is_kept_while_a_command_waits_reaches_it_whole() {
+        let dir = Scratch::new("held-input");
+        let (go, runner) = unsettled(&dir);
+        let Session { mut tx, rx, out } = Session::with(launch(&["cksum"], false, None), runner).await;
+        let input: Vec<u8> = (0..3 * Settling::EARLY).map(|n| (n % 251) as u8).collect();
+        let sent = input.clone();
+        let sending = tokio::spawn(async move {
+            for part in sent.chunks(50_000) {
+                write_frame(&mut tx, exec::STDIN, part).await.unwrap();
+            }
+            write_frame(&mut tx, exec::STDIN_END, &[]).await.unwrap();
+            tx
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!sending.is_finished(), "the rest waits with the caller");
+        go.send(()).unwrap();
+        let tx = sending.await.unwrap();
+        let (held, ..) = Session { tx, rx, out }.end().await;
+        // The same bytes to a command that did not wait.
+        let whole = dir.join("whole");
+        std::fs::write(&whole, &input).unwrap();
+        let (straight, ..) = Session::start(launch(&["sh", "-c", &format!("cksum < {}", whole.display())], false, None)).await.end().await;
+        assert_eq!(held, straight);
+        assert!(held.contains(&input.len().to_string()), "{held}");
+    }
+
+    #[tokio::test]
+    async fn settling_that_fails_holds_nothing_back() {
+        let runner = Runner { settling: Settling::start(|| panic!("a walk that fails, as this test wants")), ..Runner::default() };
+        let (out, ..) = Session::with(launch(&["echo", "ran"], false, None), runner).await.end().await;
+        assert_eq!(out, "ran\n");
+    }
+
+    /// The whole of it, as the VM's agent runs: a VM a Mac's user made under
+    /// an older image, whose home still holds `pill`'s private files.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_with_no_folder_and_a_harness_in_a_share_run_as_the_same_user() {
+        in_own_mounts("commands of a VM's one user", |dir| {
+            // The machine's own users and homes are not touched.
+            for (name, text) in [("passwd", "root:x:0:0:root:/root:/bin/sh\npill:x:1000:1000:pill:/home/pill:/bin/bash\n"), ("group", "root:x:0:\npill:x:1000:\n")] {
+                std::fs::write(dir.join(name), text).unwrap();
+                mount(dir.join(name).to_str().unwrap(), &Path::new("/etc").join(name), "", libc::MS_BIND, "");
+            }
+            mount("tmpfs", Path::new("/home"), "tmpfs", 0, "mode=755");
+            let home = Path::new(HOME);
+            folder(home, 0o755, MAC);
+            folder(&home.join(".config"), 0o700, PILL);
+            file(&home.join(".config/auth.json"), 0o600, PILL);
+            let share = dir.join("work");
+            folder(&share, 0o755, MAC);
+
+            let vm = share_owner_from_cmdline(&format!("pill.shares=work0:{}", hexed(&share))).unwrap();
+            assert_eq!(vm, MAC);
+            prepare_vm_home(vm.0, vm.1, Path::new("/etc/passwd"), Path::new("/etc/group"), home, Some(Path::new("/home")), Some(&dir.join("home-owner"))).unwrap();
+            let runner = Runner {
+                base_env: vec![("PATH".into(), "/usr/bin:/bin".into()), ("HOME".into(), HOME.into()), ("USER".into(), "pill".into())],
+                clear_env: true,
+                as_owner: true,
+                default_owner: Some(vm),
+                home_disk: Some("/home".into()),
+                ..Runner::default()
+            };
+            let who = "echo \"$(id -u):$(id -g) $(id -un) $USER\"; cat ~/.config/auth.json || exit 1; umask 077; ";
+            let run_by = |runner: &Runner, cwd: &Path, harness: bool, env: &[(&str, &str)], script: &str| {
+                let mut launch = launch(&["sh", "-c", &format!("{who}{script}")], harness, None);
+                launch.request.cwd = cwd.to_str().unwrap().to_owned();
+                launch.request.env = env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+                let runner = runner.clone();
+                // This thread alone has these mounts: everything runs on it.
+                let (out, kind, body) = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async { Session::with(launch, runner).await.end().await });
+                assert_eq!(exit_of(kind, &body).code, 0, "{out}");
+                out
+            };
+            let run = |cwd: &Path, harness: bool, env: &[(&str, &str)], script: &str| run_by(&runner, cwd, harness, env, script);
+            // One after the other, each reads what the other wrote for
+            // itself alone.
+            let nowhere = Path::new("/Users/me/not-shared");
+            assert_eq!(run(nowhere, false, &[], "echo plain > ~/plain"), "501:20 pill501 pill501\ns3cret\n");
+            assert_eq!(run(&share, true, &[], "cat ~/plain; echo harness > ~/harness"), "501:20 pill501 pill501\ns3cret\nplain\n");
+            assert_eq!(run(nowhere, false, &[], "cat ~/harness"), "501:20 pill501 pill501\ns3cret\nharness\n");
+            // A name the caller gives is the caller's to give.
+            assert_eq!(run(nowhere, false, &[("USER", "me")], ":"), "501:20 pill501 me\ns3cret\n");
+            assert_eq!((owner(home), owner(&home.join("plain")), owner(&home.join("harness"))), (MAC, MAC, MAC));
+            // A home that is not on the VM's own disk is the machine's: a
+            // command runs as ever, and gives nothing away.
+            give(home, (777, 777));
+            let elsewhere = Runner { home_disk: Some("/".into()), ..runner.clone() };
+            assert_eq!(run_by(&elsewhere, nowhere, false, &[], ":"), "501:20 pill501 pill501\ns3cret\n");
+            assert_eq!(owner(home), (777, 777));
+            // One that cannot be opened as a home: the user keeps their name.
+            std::fs::rename(home, "/home/moved").unwrap();
+            std::os::unix::fs::symlink("/home/moved", home).unwrap();
+            assert_eq!(run(nowhere, false, &[], ":"), "501:20 pill501 pill501\ns3cret\n");
+            assert_eq!(owner(Path::new("/home/moved")), (777, 777));
+        });
     }
 }

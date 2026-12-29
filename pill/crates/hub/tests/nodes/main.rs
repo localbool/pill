@@ -12,6 +12,7 @@ mod computer_use;
 mod gated_jobs;
 mod git_handoff;
 mod git_setup;
+mod helper_asker_moved;
 mod hub;
 mod hub_node;
 mod job_receipts;

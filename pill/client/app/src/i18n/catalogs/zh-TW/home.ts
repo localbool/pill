@@ -19,8 +19,8 @@ export const home: Translated<typeof en> = {
   "fault.throttled": "嘗試次數過多。請等一分鐘。",
   "fault.nearOnly": "此連結只能在建立它的電腦上使用。請在那台電腦上選擇 pill.link，再複製新連結。",
   "fault.ownLink": "此連結來自{here}。請從另一台裝置複製。",
-  "fault.notSaved": "未能在{here}上儲存登入資訊。另一台裝置已核准，無需新連結。",
-  "fault.notLeft": "未能讓此瀏覽器登出。它仍登入這台電腦上的 Pill。",
+  "fault.notSaved": "無法在{here}上儲存登入資訊。另一台裝置已核准，無需新連結。",
+  "fault.notLeft": "無法讓此瀏覽器登出。它仍登入這台電腦上的 Pill。",
   "fault.mixedContent": "瀏覽器不允許從此 https 頁面存取 http 網址。請直接開啟該 http 網址，改用它的 https 網址，或使用 Pill 應用程式。",
   // The links on pill.dev: whole in Settings, short at the sign-in page's foot.
   // Home's first steps.

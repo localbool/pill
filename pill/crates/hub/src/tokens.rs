@@ -52,10 +52,12 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use pill_gateway::hub::{Fut, Seat, Threads, Whose, WAKE_WAIT};
-use pill_proto::{wire, CompartmentId, IdGen, Millis, ProjectId, RoleId, Thread, ThreadId, ThreadState, TurnId};
+use pill_proto::{wire, CompartmentId, IdGen, Millis, Node, NodeId, ProjectId, RoleId, Thread, ThreadId, ThreadState, TurnId};
+use pill_record::{SqliteStore, StoreError};
 
 use crate::keys::{hex, random_hex, Keys};
 use crate::reach::SeatReach;
+use crate::transcripts::{Host, Transcripts};
 
 /// How long after a thread's turn ends cleanly a request beside the turn
 /// (`Route::Side`: a compaction, a count of tokens) is still served with its
@@ -250,8 +252,9 @@ pub struct Tokens {
     /// The threads whose token was taken away ([`Tokens::forget`]) and is in
     /// `keys.db` still, which refused to drop it (a move copies the file):
     /// left there, it would be the thread's again at the hub's next start.
-    /// Dropped as the record thaws ([`Tokens::drop_as_it_thaws`]), or
-    /// written over by a new one. Changed only with `by_thread` held to
+    /// Dropped as the record thaws ([`Tokens::drop_as_it_thaws`]), written
+    /// over by a new one, or, the hub gone before either, found again as it
+    /// starts ([`Tokens::drop_left_behind`]). Changed only with `by_thread` held to
     /// write, so no drop takes a token made since.
     undropped: Mutex<HashSet<ThreadId>>,
     seats: RwLock<Seats>,
@@ -389,6 +392,67 @@ impl std::fmt::Debug for EphemeralSeat {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EphemeralSeat").field("thread", &self.thread).finish_non_exhaustive()
     }
+}
+
+/// Where the hub last noted a thread with a token, of those a token may have
+/// been left behind by ([`left_behind`]).
+#[derive(Debug)]
+enum Noted {
+    /// It lives on this machine.
+    On(NodeId),
+    /// It ran on a machine last, and lives on none.
+    OffMachines,
+}
+
+impl Noted {
+    /// None for one that never ran on a machine, or ran in a cloud sandbox
+    /// last.
+    fn of(view: crate::transcripts::ThreadView) -> Option<Noted> {
+        match (view.node, view.last_host) {
+            (Some(node), _) => Some(Noted::On(node)),
+            (None, Some(Host::Node(_))) => Some(Noted::OffMachines),
+            (None, _) => None,
+        }
+    }
+}
+
+/// The threads of `noted` whose token was to go, as the record has them now:
+/// its machine was unpaired; it is an Agent-Managed server that no longer
+/// takes the thread's work, which the thread's row left; or the thread left
+/// it and has been placed nowhere since. One that moved into a cloud sandbox
+/// keeps its token ([`in_no_sandbox`]), as does one whose row still names a
+/// machine, or is gone: where it is not certain that nothing runs with it, it
+/// is kept.
+fn left_behind(store: &SqliteStore, noted: Vec<(ThreadId, Noted)>) -> Result<Vec<ThreadId>, StoreError> {
+    // The machines that may have been left: most threads are on none of them,
+    // and their rows are not read.
+    let nodes: HashMap<NodeId, Node> = store.all::<Node>()?.into_iter().filter(|node| node.revoked || node.agent_managed.is_some()).map(|node| (node.id.clone(), node)).collect();
+    let mut left = Vec::new();
+    for (thread, noted) in noted {
+        let on_no_machine = || Ok::<_, StoreError>(store.find::<Thread>(thread.as_str())?.filter(|row| row.node.is_none()));
+        let goes = match &noted {
+            Noted::On(node) => match nodes.get(node) {
+                None => false,
+                Some(node) if node.revoked => true,
+                Some(node) => on_no_machine()?.is_some() && crate::runner::server_refuses_in(store, &thread, &node.id)?,
+            },
+            Noted::OffMachines => on_no_machine()?.is_some_and(|row| in_no_sandbox(&row)),
+        };
+        if goes {
+            left.push(thread);
+        }
+    }
+    Ok(left)
+}
+
+/// Whether nothing `row` says puts it in a cloud sandbox, now or as it was
+/// last placed: any one of what may say so is enough, as where the record
+/// holds a thread to one (`containment::kept`, `left_off_machines`). A helper
+/// its parent's harness runs over that parent's sandbox link has
+/// `Thread::turn_off_machines` alone, and a row from before
+/// `Thread::sandbox_provider` was kept only what its turn says.
+fn in_no_sandbox(row: &Thread) -> bool {
+    row.sandbox_provider.is_none() && !row.turn_in_sandbox && row.turn_sandbox_provider.is_none() && row.turn_off_machines.is_none()
 }
 
 impl Tokens {
@@ -881,20 +945,63 @@ impl Tokens {
     /// Refused by `keys.db`, it is taken no longer all the same, and dropped
     /// from there later ([`Tokens::drop_as_it_thaws`]).
     pub fn forget(&self, thread: &ThreadId) -> Result<(), String> {
-        self.revoke_thread_leases(thread);
+        self.forget_each(std::slice::from_ref(thread))
+    }
+
+    /// [`Tokens::forget`] for each of `threads`, dropped from `keys.db` in
+    /// one write.
+    fn forget_each(&self, threads: &[ThreadId]) -> Result<(), String> {
+        for thread in threads {
+            self.revoke_thread_leases(thread);
+        }
         let mut by_thread = self.by_thread.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(token) = by_thread.remove(thread) else { return Ok(()) };
-        self.by_token.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&token);
-        // Held until the row is dropped: a token made meanwhile would lose
+        let mut taken = Vec::new();
+        // Let go of before the disk is written: every model request reads it.
+        let mut by_token = self.by_token.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for thread in threads {
+            let Some(token) = by_thread.remove(thread) else { continue };
+            by_token.remove(&token);
+            taken.push(thread.clone());
+        }
+        drop(by_token);
+        if taken.is_empty() {
+            return Ok(());
+        }
+        // Held until the rows are dropped: a token made meanwhile would lose
         // its own.
-        let dropped = self.keys.drop_token(thread);
+        let dropped = self.keys.drop_tokens(&taken);
         if let Err(why) = &dropped {
-            eprintln!("pill-hub: the token taken from thread {thread} is not dropped from disk yet: {why}");
-            self.undropped().insert(thread.clone());
+            for thread in &taken {
+                eprintln!("pill-hub: the token taken from thread {thread} is not dropped from disk yet: {why}");
+            }
+            self.undropped().extend(taken);
         }
         drop(by_thread);
         self.stir(true);
         dropped
+    }
+
+    /// As the hub starts, before anything is told of a token: takes away each
+    /// one `keys.db` still has that was to go with the machine it was on
+    /// ([`left_behind`]). Its drop was refused as a move copied the file and
+    /// was owed in memory alone ([`Tokens::undropped`]), so a hub started
+    /// again, or the one the copy became, would have it back; or the hub
+    /// stopped before it dropped it. Says how many.
+    pub(crate) async fn drop_left_behind(&self, record: &crate::record::Record, transcripts: &Transcripts) -> Result<usize, String> {
+        let noted: Vec<(ThreadId, Noted)> = {
+            let by_thread = self.by_thread.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            by_thread.keys().filter_map(|thread| Some((thread.clone(), Noted::of(transcripts.view(thread)?)?))).collect()
+        };
+        if noted.is_empty() {
+            return Ok(0);
+        }
+        let left = record.read(move |store| left_behind(store, noted)).await.map_err(|err| err.to_string())?;
+        if left.is_empty() {
+            return Ok(0);
+        }
+        // One refused is owed again, and said.
+        let _ = self.forget_each(&left);
+        Ok(left.len())
     }
 
     fn undropped(&self) -> std::sync::MutexGuard<'_, HashSet<ThreadId>> {
@@ -911,28 +1018,19 @@ impl Tokens {
         }
     }
 
-    /// One `keys.db` refuses again waits for the next thaw. The threads are
-    /// read with `by_thread` held, so one [`Tokens::forget`] was refused just
-    /// before the thaw is among them; then each is dropped in a turn of its
-    /// own, so whoever asks for a token waits for one write at most.
+    /// Those `keys.db` refuses again wait for the next thaw. `by_thread` is
+    /// held throughout: one [`Tokens::forget`] was refused just before the
+    /// thaw is among them, and none has a token made since. All go in one
+    /// write, so whoever asks for a token waits for that one alone.
     fn drop_undropped(&self) {
-        let by_thread = || self.by_thread.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let threads = {
-            let _by_thread = by_thread();
-            self.undropped().clone()
-        };
-        for thread in threads {
-            let _by_thread = by_thread();
-            // A token made for it since stands.
-            if !self.undropped().contains(&thread) {
-                continue;
-            }
-            match self.keys.drop_token(&thread) {
-                Ok(()) => {
-                    self.undropped().remove(&thread);
-                }
-                Err(why) => eprintln!("pill-hub: the token taken from thread {thread} is still not dropped from disk: {why}"),
-            }
+        let _by_thread = self.by_thread.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let owed: Vec<ThreadId> = self.undropped().iter().cloned().collect();
+        if owed.is_empty() {
+            return;
+        }
+        match self.keys.drop_tokens(&owed) {
+            Ok(()) => self.undropped().clear(),
+            Err(why) => eprintln!("pill-hub: the tokens taken from {} threads are still not dropped from disk: {why}", owed.len()),
         }
     }
 
@@ -2444,6 +2542,37 @@ mod tests {
         let again = reloaded(&dir);
         assert_eq!((again.thread_of(&new), again.thread_of(&old)), (Some(remade), None), "the new one is kept");
         assert!(!again.has(&gone));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Every drop owed goes in one write: where one cannot, none has, and all
+    /// are owed still.
+    #[tokio::test]
+    async fn the_drops_owed_go_all_at_once_or_not_at_all() {
+        let (tokens, dir) = tokens("undropped-batch");
+        let record = crate::record::Record::stopped();
+        tokens.keys.moves_with(&record);
+        let threads: Vec<ThreadId> = (1..=3).map(|n| ThreadId::parse(&format!("thr_01JD000000000000000000008{n}")).unwrap()).collect();
+        for thread in &threads {
+            tokens.for_thread(thread, 1).unwrap();
+        }
+        copying(&record, &tokens.keys).await;
+        for thread in &threads {
+            tokens.forget(thread).expect_err("the premise: refused as it is copied");
+        }
+        called_off(&record, &tokens.keys).await;
+
+        let beside = rusqlite::Connection::open(dir.join("keys.db")).unwrap();
+        beside.busy_timeout(Duration::from_secs(5)).unwrap();
+        beside.execute_batch(&format!("CREATE TRIGGER stuck BEFORE DELETE ON token WHEN OLD.thread = '{}' BEGIN SELECT RAISE(ABORT, 'stuck'); END", threads[1])).unwrap();
+        tokens.drop_undropped();
+        assert_eq!(tokens.undropped().len(), 3, "all owed still");
+        assert_eq!(tokens.keys.tokens().unwrap().len(), 3, "and none dropped alone");
+
+        beside.execute_batch("DROP TRIGGER stuck").unwrap();
+        tokens.drop_undropped();
+        assert!(tokens.undropped().is_empty());
+        assert!(tokens.keys.tokens().unwrap().is_empty(), "dropped from disk");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -670,6 +670,42 @@ for (const [driver, features] of [
   });
 }
 
+test("the model picker stays at the window's foot when the window grows under it, its search focused or not", async () => {
+  await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-hover", value: "none" }, { name: "any-pointer", value: "coarse" }] });
+  const size = (height) => app.send("Emulation.setDeviceMetricsOverride", { width: 390, height, deviceScaleFactor: 2, mobile: true });
+  // The host's size read as the window says it changed: laid out then, its scroll is clamped (and said to be at rest)
+  // before the library's resize observer has laid the sheet out again.
+  const readEarly = `(window.__early = () => void document.querySelector('.u-mp')?.parentElement.clientHeight, window.addEventListener('resize', window.__early), true)`;
+  try {
+    for (const early of [false, true]) {
+      for (const focused of [false, true]) {
+        const what = `${early ? "read as it is resized" : "resized"}, its search ${focused ? "focused" : "not focused"}`;
+        try {
+          await size(600);
+          await openPicker();
+          if (!focused) await app.run(`(document.activeElement?.blur?.(), true)`);
+          if (early) await app.run(readEarly);
+          await sleep(300);
+          const from = await app.run(pickerAt);
+          assert.equal(from.driver, "scroll-snap", J(from));
+          assert.ok(Math.abs(from.bottom - 600) <= 2, `${what}: at the short window's foot: ${J(from)}`);
+          await size(844);
+          await app.until(`window.innerHeight === 844`, 5_000);
+          await sleep(900);
+          const to = await app.run(pickerAt);
+          assert.ok(Math.abs(to.bottom - 844) <= 2 && to.top < 844 - 100, `${what}: at the taller window's foot, in sight: ${J({ from, to })}`);
+        } finally {
+          await app.run(`(window.__early && window.removeEventListener('resize', window.__early), delete window.__early, true)`);
+          await closePicker();
+        }
+      }
+    }
+  } finally {
+    await size(844);
+    await app.send("Emulation.setEmulatedMedia", { features: [] });
+  }
+});
+
 test("Go to file, Review and the setup guide start where the panned visual viewport does, once (not carried by body as well)", async () => {
   const PAN = 200;
   const panOn = `(() => { const s = document.documentElement.style; s.setProperty('--vv-top', '${PAN}px'); s.setProperty('--app-h', '${VV}px'); s.setProperty('--kb', '136px'); document.documentElement.dataset.uKb = ''; return true; })()`;

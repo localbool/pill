@@ -22,8 +22,10 @@ export function joinAppearance(): void {
     connectAppearance({
       offered: () => (status()?.features ? hasFeature("appearance_customization") : null),
       // No row yet is undefined: what this device last knew stays. A row with no choices in it is every default.
+      // Nor is the row this device kept from before, until the catch-up has brought the hub's own (`Status.first`, said
+      // after every row it speaks for): it may be older than the choice kept here, and would take it away.
       prefs: () => {
-        const m = out() ? null : mine();
+        const m = out() || !status()?.first ? null : mine();
         return m ? (resolveMemberUiPrefs(m).appearance ?? null) : undefined;
       },
       save: async (patch) => {

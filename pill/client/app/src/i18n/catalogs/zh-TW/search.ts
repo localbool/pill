@@ -17,7 +17,7 @@ export const search: Translated<typeof en> = {
   "cmd.nextAsk.words": "請求 下一個 等待 回答 待處理",
   "cmd.new.words": "新增 討論 對話串 開始 撰寫",
   "cmd.vaultAdd": "加入項目到保險庫",
-  "cmd.vaultAdd.words": "保險庫 機密 密碼 卡片 金鑰 加入 新增 憑證",
+  "cmd.vaultAdd.words": "保險庫 機密 密碼 卡片 付款卡 金鑰 加入 新增 憑證",
   "cmd.settleIdle": "封存閒置的對話串",
   "cmd.settleIdle.words": "封存 閒置 整理",
   "cmd.toLight": "切換到淺色主題",

@@ -214,6 +214,28 @@ button.vw-lrow.danger {
 .vw-quiet {
   color: var(--u-text-2);
 }
+/* A menu a View asked for (views/HostOverlays.tsx), where it was pressed (`.vw-cxm`) or as the sheet: a hint is up to 40
+   characters of the View's own, so it is cut before the action's name is. It gives a million to the name's one: a name a
+   hundredth of a pixel short of its room is already cut with an ellipsis. */
+.vw-cxm .cxm-l,
+.vw-ov-menu .vw-lt {
+  flex: 1 1 auto;
+}
+.vw-cxm .cxm-h,
+.vw-ov-menu .vw-tag {
+  flex: 0 1000000 auto;
+  min-width: 4ch;
+  overflow: hidden;
+  text-align: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vw-ov-menu .vw-le {
+  display: contents;
+}
+.vw-ov-menu .vw-le > .u-ic {
+  flex: none;
+}
 /* Named inside their sheet: unified.css's reset of a kit surface's headings and paragraphs (`.u-sheet h3`, one class and
    one tag) takes the margins off a lone class. */
 .vw-sheet .vw-quiet {

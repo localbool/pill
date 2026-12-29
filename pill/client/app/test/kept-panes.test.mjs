@@ -392,14 +392,14 @@ test("each menu, popover and full screen of a pane's own closes as the pane goes
   assert.match(source("thread/PaneMenu.tsx"), /onPark\(useParked\(\), \(\) => setOpen\(false\)\);/);
   // The library's popovers a thread can draw: each says what closes it. `later` is one the composer closes itself.
   const later = { "thread/slash/VaultPicker.tsx": ["thread/Composer.tsx", /onPark\(parked, \(\) => \{[^}]*setVaultOpen\(false\);/] };
-  for (const file of ["thread/Picker.tsx", "thread/RichEditor.tsx", "thread/slash/VaultPicker.tsx", "dictation/DictatedBadge.tsx", "asks/ProposalEditor.tsx", "shell/SessionChromePill.tsx", "attach/Chips.tsx", "viz/HtmlView.tsx"]) {
+  for (const file of ["thread/Picker.tsx", "thread/RichEditor.tsx", "thread/slash/VaultPicker.tsx", "dictation/DictatedBadge.tsx", "asks/ProposalEditor.tsx", "shell/SessionChromePill.tsx", "attach/Chips.tsx", "attach/RefPicker.tsx", "viz/HtmlView.tsx"]) {
     const [where, how] = later[file] ?? [file, /onPark\((?:useParked\(\)|parked), \(\) =>/];
     assert.match(source(where), how, file);
   }
   // Attach, from an ask's comment: a window, so what it leaves inert is the whole page. Closed with its thread, and as
   // the screen under it changes.
-  const chips = source("attach/Chips.tsx");
-  assert.match(chips, /onPark\(useParked\(\), \(\) => untrack\(isOpen\) && close\(\)\);\s*onAddressChange\(\(\) => untrack\(isOpen\) && close\(\)\);/);
+  const attach = source("attach/RefPicker.tsx");
+  assert.match(attach, /onPark\(useParked\(\), \(\) => untrack\(isOpen\) && close\(\)\);\s*onAddressChange\(\(\) => untrack\(isOpen\) && close\(\)\);/);
   // Every part that opens a menu, a popover or a window of the library's, in each folder a thread draws from: those a
   // pane holds say above what closes them; the rest are no pane's, and why.
   const ELSEWHERE = {
@@ -413,7 +413,7 @@ test("each menu, popover and full screen of a pane's own closes as the pane goes
     "deliverables/DeliverableSurface.tsx": "the shared surface",
     "deliverables/adapters/ProviderAdapter.tsx": "the shared surface's bar",
   };
-  const IN_A_PANE = ["asks/DismissAsk.tsx", "asks/ProposalEditor.tsx", "attach/Chips.tsx", "dictation/DictatedBadge.tsx", "thread/Composer.tsx", "thread/PaneMenu.tsx", "thread/Picker.tsx", "thread/PromptCacheItems.tsx", "thread/RichEditor.tsx", "thread/Thread.tsx", "thread/slash/VaultPicker.tsx"];
+  const IN_A_PANE = ["asks/DismissAsk.tsx", "asks/ProposalEditor.tsx", "attach/RefPicker.tsx", "dictation/DictatedBadge.tsx", "thread/Composer.tsx", "thread/PaneMenu.tsx", "thread/Picker.tsx", "thread/PromptCacheItems.tsx", "thread/RichEditor.tsx", "thread/Thread.tsx", "thread/slash/VaultPicker.tsx"];
   const drawn = ["thread", "asks", "attach", "chat", "viz", "md", "dictation", "voice", "deliverables"].flatMap((d) =>
     readdirSync(resolve(import.meta.dirname, "../src", d), { recursive: true })
       .map((f) => `${d}/${f}`)

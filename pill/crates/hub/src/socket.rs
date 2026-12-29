@@ -951,6 +951,11 @@ impl Socket {
                 if crate::remote_mcp::reserved(name) {
                     return no(format!("names that begin `{}` are hosted MCP servers' sign-ins, kept by the hub: sign in or out in Settings → Integrations", crate::remote_mcp::TOKEN_PREFIX));
                 }
+                // A password manager's own key is its source's, kept and let
+                // go with it.
+                if pill_proto::vault::source_secret_reserved(name) {
+                    return no(format!("names that begin `{}` are password managers' keys, kept by the hub: connect or disconnect one in Settings \u{2192} Vault", pill_proto::vault::VAULT_SOURCE_SECRET_PREFIX));
+                }
                 // One the Vault password locks is let go, or written over,
                 // only from Settings where the owner unlocked it. Asked with
                 // the vault held, so a password set meanwhile locks it first
@@ -959,6 +964,7 @@ impl Socket {
                     true => Err(format!("`{name}` is locked by the Vault password: change it in Settings \u{2192} Vault")),
                     false => Ok(()),
                 };
+                let provider = pill_proto::vault::VaultProvider::of_name(name);
                 // One under a password manager's names is let go here only
                 // where no source has it (`keep_items`), as `secret.delete`
                 // lets it go: its manager's names held until its policy is
@@ -968,10 +974,9 @@ impl Socket {
                 // brings it back.
                 if request["drop"].as_bool() == Some(true) {
                     let gone = async {
-                        let provider = pill_proto::vault::VaultProvider::of_name(name);
                         let _names = crate::vault_sync::names_held(&self.keys, provider.into_iter().collect()).await;
                         if provider.is_some() && self.way.is_a_sources_item(name).await.map_err(|why| why.to_string())? {
-                            return Err(format!("`{name}` is synced from a password manager: delete it in Settings \u{2192} Vault"));
+                            return Err(format!("`{name}` is synced from a password manager: delete it in Settings \u{2192} Vault or in the password manager"));
                         }
                         let was = {
                             let _writing = self.way.vault_writing().await.map_err(|why| why.to_string())?;
@@ -993,7 +998,20 @@ impl Socket {
                 };
                 // As one kept in the vault: with a Vault password on, locked
                 // with the rest unless it is the hub's own.
+                //
+                // Under a password manager's names, only over one that is no
+                // source's any more, as `secret.save` has it (`name_checked`):
+                // written over here alone, a source's item would still be told
+                // as synced, with nothing owed to its manager. Asked with the
+                // names held until it is written, so no pull takes one first.
                 let kept = async {
+                    let _names = crate::vault_sync::names_held(&self.keys, provider.into_iter().collect()).await;
+                    if provider.is_some() {
+                        let of_a_source = self.keys.try_provenance(name)?.is_some_and(|prov| !prov.source_id.is_empty());
+                        if of_a_source || !self.keys.secret_kept(name) {
+                            return Err(format!("`{name}` is in a password manager's namespace: its items are kept by their source's sync. Change it in Settings \u{2192} Vault or in the password manager, or keep the secret under another name"));
+                        }
+                    }
                     let _writing = self.way.vault_writing().await.map_err(|why| why.to_string())?;
                     unsealed()?;
                     self.way.stale_policy_dropped(name).await.map_err(|why| why.to_string())?;
@@ -1260,10 +1278,10 @@ impl Socket {
                 "relay": self.relay_now(),
                 // Whether cloud sandboxes' threads reach the gateway, and
                 // why not when they cannot.
-                "sandbox_model_access": self.way.places.sandbox_links.get().map(|links| links.model_access()),
+                "sandbox_model_access": self.way.places.sandbox_links().map(|links| links.model_access()),
                 // What each connected sandbox's server runs, and whether it
                 // is the hub's release.
-                "sandbox_node": self.way.places.sandbox_links.get().map(|links| links.node_versions()),
+                "sandbox_node": self.way.places.sandbox_links().map(|links| links.node_versions()),
                 "up_ms": self.started.elapsed().as_millis() as u64,
             })),
             // Looks again at how screens reach the hub (a `tailscale serve`
@@ -1521,9 +1539,7 @@ impl Socket {
             Command::HubAnswerUsed(used) => {
                 let id = used.ask.clone();
                 let ask = self.record.read(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.ok().flatten();
-                let approved_draft = ask.as_ref().and_then(|ask| ask.part(&used.part)).is_some_and(|part| {
-                    matches!(part.spec, pill_proto::PartSpec::OutwardDraft { .. }) && part.answer.as_ref().is_some_and(|given| matches!(given.value, pill_proto::AnswerValue::Yes) && given.by.is_some() && given.used.is_none() && given.lapsed.is_none())
-                });
+                let approved_draft = ask.as_ref().is_some_and(|ask| approved_unsent_draft(ask, &used.part));
                 if !approved_draft || used.draft.is_some() || used.spend.is_some() || used.unapplied.is_some() || used.last_message.is_some() {
                     return Err(Rejected::not_allowed("the hub's seat marks sent only an outward draft the member said yes to, not yet used"));
                 }
@@ -1975,6 +1991,18 @@ fn usage_verb(usage: &crate::usage::Requests, request: &Value, now: pill_proto::
     Ok((*usage.dashboard(&ask)?).clone())
 }
 
+/// Whether an ask's `part` is an outward draft the member said yes to
+/// himself, not lapsed nor sent: what the demo seat may mark sent. Never on a
+/// yes a Hive or the owner's assistant gave for him, nor on an ask withdrawn
+/// (as `outward_draft::approved_outward_draft`).
+fn approved_unsent_draft(ask: &pill_proto::Ask, part: &str) -> bool {
+    ask.state != pill_proto::AskState::Withdrawn
+        && ask.part(part).is_some_and(|part| {
+            matches!(part.spec, pill_proto::PartSpec::OutwardDraft { .. })
+                && part.answer.as_ref().is_some_and(|given| matches!(given.value, pill_proto::AnswerValue::Yes) && pill_record::ask_answer_members_own(given).is_some() && given.used.is_none() && given.lapsed.is_none())
+        })
+}
+
 /// The dashboard a `usage` request asks for; none when it asks for the
 /// settings, a rebuild or the demo's usage.
 fn dashboard_of(request: &Value, now: pill_proto::Millis) -> Result<Option<crate::usage::read::Ask>, String> {
@@ -2051,6 +2079,33 @@ mod tests {
             assert!(!WEIGHED.contains(&name), "`{name}`");
             let command = crate::tool_args::command(name, args).unwrap_or_else(|why| panic!("`{name}`: {why}"));
             assert!(!lets_in_or_says_yes(&command), "{command:?}");
+        }
+    }
+
+    /// The demo seat marks sent only a draft the member approved himself:
+    /// never on a yes that names him but was given for him, nor on an ask
+    /// withdrawn since.
+    #[test]
+    fn the_demo_seat_sends_only_a_draft_the_member_approved_himself() {
+        let ask = |state: &str, change: Value| -> pill_proto::Ask {
+            let mut answer = json!({ "value": { "kind": "yes" }, "by": "mem_01M9A5T4XQ0S44Q5BAK8ENDVZC", "at": 1, "through": "web", "on": {} });
+            answer.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+            serde_json::from_value(json!({
+                "id": "ask_01M9A5T4XQ0S44Q5BAK8ENDVZC", "thread": THREAD, "title": "Send it", "state": state,
+                "raised": { "by": { "kind": "hub" }, "at": 1 }, "rev": 1, "created_rev": 1,
+                "parts": [{
+                    "id": "p1",
+                    "spec": { "kind": "outward_draft", "channel": "email", "to": ["alex@supplier.example"], "subject": "Terms", "body": "We accept." },
+                    "answer": answer,
+                }]
+            }))
+            .unwrap()
+        };
+        assert!(approved_unsent_draft(&ask("answered", json!({})), "p1"));
+        assert!(!approved_unsent_draft(&ask("answered", json!({})), "p2"), "no such part");
+        assert!(!approved_unsent_draft(&ask("withdrawn", json!({})), "p1"), "withdrawn");
+        for change in [json!({ "through": pill_proto::ask::ASSISTANT_THROUGH }), json!({ "hive": THREAD }), json!({ "by": null }), json!({ "used": 2 }), json!({ "lapsed": "moved on" }), json!({ "value": { "kind": "no" } })] {
+            assert!(!approved_unsent_draft(&ask("answered", change.clone()), "p1"), "{change}");
         }
     }
 

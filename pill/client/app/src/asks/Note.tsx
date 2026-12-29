@@ -41,14 +41,15 @@ export function NoteToggle(props: { ask: string; part: Row }): JSX.Element {
     <Show when={takes(props.part) && !noting(props.ask, id())}>
       <button
         type="button"
-        class="lk"
+        class="lk anote-o"
         onClick={(e) => {
           opened = { key: `${props.ask}:${id()}`, from: e.currentTarget.closest(SURFACE) };
           hold(props.ask, id(), { note: "" });
         }}
       >
         <Ic i="i-note" class="ic s" />
-        {t("asks.view.addComment")}
+        {/* A phone's card draws the icon alone (ask-stage.css), these words its name still. */}
+        <span class="anote-ow">{t("asks.view.addComment")}</span>
       </button>
     </Show>
   );

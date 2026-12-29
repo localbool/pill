@@ -1084,8 +1084,8 @@ pub fn kit3_sure_sign(html: &str) -> Option<String> {
 /// The first thing of kit 3's a page is found to use, as it is told to an
 /// agent: a sure sign, else one it leans on, which may be the page's own (a
 /// tone, an icon or a token put together by a script, a helper through
-/// another name). One look at the text, comments and scripts too, linear in
-/// it. The app's `kit3Sign` finds the same
+/// another name, a menu's anchor or rule). One look at the text, comments and
+/// scripts too, linear in it. The app's `kit3Sign` finds the same
 /// (`client/app/test/fixtures/sidebar-pages-lint.json`, `kits`). What only
 /// running the page tells (`ICON[state]`, `pill.ui[name]`) the smoke check
 /// refuses, which gives a kit 2 page kit 2's names alone.
@@ -1096,6 +1096,7 @@ pub fn kit3_sign(html: &str) -> Option<String> {
         .or_else(|| icon_sign(html))
         .or_else(|| tone_sign(html))
         .or_else(|| helper_sign(html))
+        .or_else(|| menu_sign(html))
 }
 
 /// The most of a tag, of a value or of a call that [`kit3_sign`] reads at
@@ -1154,6 +1155,52 @@ fn string_end(bytes: &[u8], at: usize, stop: usize) -> usize {
         i += 1;
     }
     stop
+}
+
+/// The comments a script holds, in order, each by where it ends (its line's
+/// spaces at the end left out) and where it starts: one look at the whole
+/// text, its strings passed over. A string is taken to end with its line at
+/// the latest, so an apostrophe in a page's words hides no more than the rest
+/// of its line; the `//` of an address is none.
+fn comments_of(html: &str) -> Vec<(usize, usize)> {
+    let bytes = html.as_bytes();
+    let mut found = Vec::new();
+    let (mut i, mut eol, mut closes) = (0, None, true);
+    while i < bytes.len() {
+        let end = match eol {
+            Some(end) if i <= end => end,
+            _ => bytes[i..].iter().position(|b| *b == b'\n').map_or(bytes.len(), |at| i + at),
+        };
+        eol = Some(end);
+        let next = bytes.get(i + 1);
+        if is_quote(bytes.get(i)) {
+            i = string_end(bytes, i, end);
+        } else if bytes[i] == b'\\' {
+            i += 2;
+        } else if bytes[i] == b'/' && next == Some(&b'/') && !bytes[..i].ends_with(b":") {
+            found.push((back(bytes, end), i));
+            i = end;
+        } else if closes && bytes[i] == b'/' && next == Some(&b'*') {
+            let close = bytes[i + 2..].windows(2).position(|two| two == b"*/").map(|at| i + at + 4);
+            closes = close.is_some();
+            found.extend(close.map(|close| (close, i)));
+            i = close.unwrap_or(i + 2);
+        } else {
+            i += 1;
+        }
+    }
+    found
+}
+
+/// Back over the whitespace and the `comments` before `i`.
+fn behind(bytes: &[u8], comments: &[(usize, usize)], mut i: usize) -> usize {
+    loop {
+        let at = back(bytes, i);
+        match comments.binary_search_by_key(&at, |(end, _)| *end) {
+            Ok(found) => i = comments[found].1,
+            Err(_) => return at,
+        }
+    }
 }
 
 /// Where the script expression from `from` ends, and whether that is its
@@ -1607,11 +1654,12 @@ fn object_name(bytes: &[u8], end: usize) -> &[u8] {
 /// The helpers of kit 3's with names a page may well have of its own.
 const PLAIN_HELPERS: &[&str] = &["tabs", "ago"];
 
-/// What scripts take out of an object by its name: `ui`, or a helper with a
-/// name a page may well have of its own.
+/// What scripts take out of an object by its name: `ui`, `menu`, or a helper
+/// with a name a page may well have of its own.
 #[derive(Clone, Copy, Default)]
 struct Taken {
     ui: bool,
+    menu: bool,
     helper: Option<&'static str>,
 }
 
@@ -1642,6 +1690,7 @@ fn taken_apart(html: &str) -> (Taken, Taken) {
                 };
                 for into in into.into_iter().chain(open.last_mut().map(|(_, outer)| outer)) {
                     into.ui |= taken.ui;
+                    into.menu |= taken.menu;
                     into.helper = into.helper.or(taken.helper);
                 }
             }
@@ -1649,11 +1698,12 @@ fn taken_apart(html: &str) -> (Taken, Taken) {
             let word = run_of(bytes, i, js_ident);
             let end = i + word.len();
             let helper = PLAIN_HELPERS.iter().find(|name| name.as_bytes() == word).copied();
-            if let Some((_, taken)) = open.last_mut().filter(|_| word == b"ui" || helper.is_some()) {
+            if let Some((_, taken)) = open.last_mut().filter(|_| word == b"ui" || word == b"menu" || helper.is_some()) {
                 let quoted = usize::from(i > 0 && is_quote(bytes.get(i - 1)) && bytes.get(end) == bytes.get(i - 1));
                 let before = back(bytes, i - quoted);
                 let key = matches!(bytes.get(past(bytes, end + quoted)), Some(b',' | b'}' | b':' | b'=')) && !(before > 0 && matches!(bytes[before - 1], b':' | b'=' | b'.'));
-                taken.ui |= key && helper.is_none();
+                taken.ui |= key && word == b"ui";
+                taken.menu |= key && word == b"menu";
                 taken.helper = taken.helper.or(helper.filter(|_| key));
             }
             i = end;
@@ -1662,6 +1712,12 @@ fn taken_apart(html: &str) -> (Taken, Taken) {
         i += 1;
     }
     (assigned, given)
+}
+
+/// Whether what ends before `at` is called there: `(`, or `?.(`.
+fn called(bytes: &[u8], at: usize) -> bool {
+    let on = past(bytes, at);
+    bytes.get(on) == Some(&b'(') || (bytes[on..].starts_with(b"?.") && bytes.get(past(bytes, on + 2)) == Some(&b'('))
 }
 
 /// A helper of kit 3's said as `pill.ui.` and its name, in brackets or with
@@ -1714,16 +1770,129 @@ fn helper_sign(html: &str) -> Option<String> {
             if named.contains(object_name(bytes, object)) {
                 return Some(format!("pill.ui.{name}"));
             }
-            let called = |at: usize| {
-                let on = past(bytes, at);
-                bytes.get(on) == Some(&b'(') || (bytes[on..].starts_with(b"?.") && bytes.get(past(bytes, on + 2)) == Some(&b'('))
-            };
-            if value && (called(after) || member_after(html, after).is_some_and(|(by, end)| matches!(by, "call" | "apply" | "bind") && called(end))) {
+            if value && (called(bytes, after) || member_after(html, after).is_some_and(|(by, end)| matches!(by, "call" | "apply" | "bind") && called(bytes, end))) {
                 return Some(format!(".{name}("));
             }
         }
     }
     None
+}
+
+/// A menu as only kit 3's app opens it: under an `anchor`, or its items
+/// parted by `"-"`. An older app refuses the whole call for an element as
+/// its anchor (none can be sent to it) and for `"-"` (it is no item), so the
+/// button does nothing. A plain `{ x, y, w, h }` it takes and passes over;
+/// which one an `anchor` holds is not told here, so any is read as kit 3's.
+/// Told where the page calls a `menu` of anything, names `pill.menu` or takes
+/// `menu` out of an object, and somewhere says such an `anchor` or such a
+/// `"-"`, since the options are often put together before the call. A comment
+/// before either hides neither.
+fn menu_sign(html: &str) -> Option<String> {
+    let bytes = html.as_bytes();
+    let comments = comments_of(html);
+    let sign = if anchor_said(html, &comments) {
+        "pill.menu({ anchor })"
+    } else if rule_said(bytes, &comments) {
+        "pill.menu([\"-\"])"
+    } else {
+        return None;
+    };
+    let asked = words(html, "menu", js_ident).any(|at| reached(bytes, at, at + 4).is_some_and(|(object, after)| object_name(bytes, object) == b"pill" || called(bytes, after)));
+    let asks = asked || {
+        let (assigned, given) = taken_apart(html);
+        assigned.menu || given.menu
+    };
+    asks.then(|| sign.to_owned())
+}
+
+/// Whether a script puts an `anchor` beside `items`
+/// (`{ items, anchor: button }`), or in what a `menu(` is given: a page may
+/// well have an `anchor` of its own (a launch's date, a chart's
+/// `anchor: "middle"`). One pass, as [`taken_apart`]'s.
+fn anchor_said(html: &str, comments: &[(usize, usize)]) -> bool {
+    #[derive(Default)]
+    struct Holds {
+        menu: bool,
+        items: bool,
+        anchor: bool,
+    }
+    let bytes = html.as_bytes();
+    let mut open: Vec<Holds> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'{' {
+            let paren = behind(bytes, comments, i);
+            let mut of = if paren > 0 && bytes[paren - 1] == b'(' { behind(bytes, comments, paren - 1) } else { 0 };
+            if bytes[..of].ends_with(b"?.") {
+                of = behind(bytes, comments, of - 2);
+            }
+            let menu = bytes[..of].ends_with(b"menu") && !(of > 4 && js_ident(bytes[of - 5]));
+            open.push(Holds { menu, ..Holds::default() });
+        } else if b == b'}' {
+            if open.pop().is_some_and(|holds| holds.anchor && (holds.menu || holds.items)) {
+                return true;
+            }
+        } else if js_ident(b) {
+            let word = run_of(bytes, i, js_ident);
+            let end = i + word.len();
+            if let Some(holds) = open.last_mut().filter(|_| word == b"items" || word == b"anchor") {
+                let quoted = usize::from(is_quote(bytes.get(i - 1)) && bytes.get(end) == bytes.get(i - 1));
+                let key = matches!(bytes[..behind(bytes, comments, i - quoted)].last(), Some(b'{' | b','));
+                let on = past(bytes, end + quoted);
+                let given = bytes.get(on) == Some(&b':');
+                if key && (given || (quoted == 0 && matches!(bytes.get(on), Some(b',' | b'}')))) {
+                    if word == b"items" {
+                        holds.items = true;
+                    } else {
+                        holds.anchor |= !given || !is_quote(bytes.get(past(bytes, on + 1)));
+                    }
+                }
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Whether a script has `"-"` in a list beside what may be a menu's items
+/// (`[a, "-", b]`, `[a, late && "-", b]`), never beside words or figures
+/// (`["", "-", "n/a"]`), or puts it at the end of one (`push("-")`).
+fn rule_said(bytes: &[u8], comments: &[(usize, usize)]) -> bool {
+    let quoted = |at: &usize| *at > 0 && bytes[*at] == b'-' && is_quote(bytes.get(at - 1)) && bytes.get(at + 1) == bytes.get(at - 1);
+    (0..bytes.len()).filter(quoted).any(|at| {
+        let start = behind(bytes, comments, at - 1);
+        if start == 0 {
+            return false;
+        }
+        let before = bytes[start - 1];
+        let then = past(bytes, at + 2);
+        let next = bytes.get(then).copied();
+        let after = bytes.get(past(bytes, then + 1));
+        let plain = is_quote(after) || after.is_some_and(u8::is_ascii_digit);
+        // What is before the `[`, `,` or `(` it follows.
+        let on = behind(bytes, comments, start - 1);
+        let of = bytes[..on].last();
+        let listed = match (before, next) {
+            (_, Some(b',')) if plain => false,
+            // Not a key (`marks["-"]`).
+            (b'[', Some(b']')) => !of.is_some_and(|of| js_ident(*of) || matches!(of, b')' | b']')),
+            (b'[', Some(b',')) => true,
+            (b',', Some(b',' | b']')) => !is_quote(of),
+            (b'&', Some(b',' | b']')) => bytes[..start].ends_with(b"&&"),
+            _ => false,
+        };
+        // After an item (`push({ … }, "-")`), never what a
+        // `replace(/ /g, "-")` puts in.
+        let put = match (before, next) {
+            (b',', Some(b')')) => of == Some(&b'}'),
+            (b'(', Some(b',' | b')')) => bytes[..on].ends_with(b"push") || bytes[..on].ends_with(b"unshift"),
+            _ => false,
+        };
+        listed || put
+    })
 }
 
 /// Every full viewport height in lowercase text: a number of 100 or more
@@ -2988,6 +3157,13 @@ mod tests {
             // for it, each new, with a helper called on none of them.
             ("ui.1.ui.1", format!("<script>{}</script>", "ui.1.".repeat((most - 32) / 5))),
             ("ui aliases", format!("<script>{}</script>", (0..most / 14).map(|n| format!("a{n}=b.ui;")).collect::<String>())),
+            // Menus of anything, and anchors and rules that are none.
+            ("menus and anchors", format!("<script>{}</script>", "a.menu ;, anchor ; ( \"-\" ;".repeat((most - 32) / 28))),
+            // Comments before nothing, with no end, and one after another.
+            ("comments and rules", format!("<script>{}</script>", "*/{ // {\n\"-\" /*".repeat((most - 32) / 16))),
+            ("comments with no end", format!("<script>{}</script>", "/* {\"-\"".repeat((most - 32) / 7))),
+            ("comments in a row", format!("<script>{}{{ anchor</script>", "/**/ //\n".repeat((most - 48) / 8))),
+            ("menus never closed", format!("<script>[\"-\", 1];{}</script>", "{ menu ".repeat((most - 48) / 7))),
             ("ui aliases and helpers", format!("<script>{}</script>", (0..most / 22).map(|n| format!("a{n}=b.ui;z.tabs;")).collect::<String>())),
         ];
         for (what, html) in &cases {

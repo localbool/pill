@@ -751,7 +751,7 @@ fn describe_answers_at_once_without_a_key_or_the_network() {
     );
     // v1.1: what a thread's sandbox needs, outside `fields` (a v1 hub
     // refuses a field it does not know), and `create`'s new options.
-    assert_eq!(out.json["capabilities"], json!({ "endpoint": true, "resume": true }));
+    assert_eq!(out.json["capabilities"], json!({ "endpoint": true, "resume": true, "renew": true }));
     assert_eq!(out.json["create"], json!(["project", "ttl", "from", "inbound", "isolated", "size", "job", "ephemeral"]));
 }
 
@@ -1224,16 +1224,18 @@ fn resume_moves_a_thread_s_auto_stop_on_and_never_a_job_s() {
     // Found running already: moved on again.
     assert_eq!(mock.run(&["resume", "--", "sbx_t"]).code, 0);
     assert_eq!(bodies(&mock, "PATCH", "/sandboxes/sbx_t").len(), 2);
+    assert_eq!(out.stderr, "", "moved: nothing to warn of");
     // A kept job's sandbox keeps the time its job asked.
     let out = mock.run(&["resume", "--", "sbx_j"]);
     assert_eq!((out.code, out.json["state"].as_str()), (0, Some("running")), "{}", out.stdout);
     assert!(bodies(&mock, "PATCH", "/sandboxes/sbx_j").is_empty());
-    // A refused move never fails the wake.
+    // A refused move never fails the wake, and is warned of.
     mock.state.lock().unwrap().patch_fails = true;
     mock.state.lock().unwrap().sandboxes.get_mut("sbx_t").unwrap()["state"] = json!("archived");
     let out = mock.run(&["resume", "--", "sbx_t"]);
     assert_eq!((out.code, out.json.clone()), (0, json!({ "id": "sbx_t", "state": "running" })), "{}", out.stdout);
     assert_eq!(bodies(&mock, "PATCH", "/sandboxes/sbx_t").len(), 3);
+    assert!(out.stderr.starts_with("warning: the sandbox's auto-stop was not moved on: boat.dev answered 500"), "{}", out.stderr);
 }
 
 /// Where each request was in the order boat.dev saw them.
@@ -1295,6 +1297,7 @@ fn resume_asks_the_trial_s_most_when_a_longer_keep_alive_is_refused() {
     let out = mock.run_with(&["resume", "--", "sbx_j"], None, &[("PILL_SANDBOX_TTL_S", "22500")]);
     assert_eq!((out.code, out.json["state"].as_str()), (0, Some("running")), "{}", out.stdout);
     assert_eq!(bodies(&mock, "PATCH", "/sandboxes/sbx_j"), vec![extend(22500), extend(7200)]);
+    assert_eq!(out.stderr, "", "taken at the trial's most: nothing to warn of");
     assert_eq!(mock.state.lock().unwrap().sandboxes["sbx_j"]["ttlSeconds"], 7200);
     // Within it: asked once, as asked.
     assert_eq!(mock.run_with(&["resume", "--", "sbx_j"], None, &[("PILL_SANDBOX_TTL_S", "4500")]).code, 0);

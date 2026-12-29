@@ -50,6 +50,9 @@ test("Chinese sets its own brackets round the keys, and its own words before a p
   assert.deepEqual(W.splitKeys("关闭（Esc）"), { words: "关闭", keys: "Esc" });
   assert.deepEqual(W.splitKeys("延後（S）", true), { words: "延後", keys: "S" });
   for (const text of ["维生素（B）", "笔记（3）", "关闭（Esc)"]) assert.deepEqual(W.splitKeys(text), { words: text, keys: null }, text);
+  // Where the app speaks no Chinese, those brackets are in a name a person gave, whole.
+  for (const text of ["复盘（B）", "关闭（Esc）"]) assert.deepEqual(W.splitKeys(text, true, false), { words: text, keys: null }, text);
+  assert.deepEqual(W.splitKeys("Snooze (S)", true, false), { words: "Snooze", keys: "S" });
   assert.deepEqual(W.splitKeys("返回 Plan (B)", true), { words: "返回 Plan (B)", keys: null });
 });
 

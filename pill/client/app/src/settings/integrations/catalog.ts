@@ -17,6 +17,7 @@ import { checkFailureWords, endStop } from "../../shell/refusals";
 import { healthReachFallback, reachLine } from "./setupEnd";
 import { midSentence } from "../connections";
 import { BUNDLED_MANIFESTS } from "./roster.gen";
+import { integrationSaid } from "./integrationSaid";
 import type { ProductFeatureId } from "../../features";
 import type { ProfileAuthState } from "./types";
 import "../../i18n/catalogs/en/settingsInline";
@@ -248,11 +249,15 @@ export function toEntry(m: RawManifest): Entry | null {
   const tier = tierOf(m);
   const remote = tier === "remote";
   const customHost = remote && customHostOf(m);
+  const line = (m.summary ?? "").trim();
+  // Pill's own alone: a member's plugin says its name as they gave it, whatever id it has.
+  const said = () => (tier === "plugin" ? undefined : integrationSaid(id));
   return {
     id,
     manifestId: m.id,
-    name: shown,
-    line: (m.summary ?? "").trim(),
+    get name() { return said()?.[1] ?? shown; },
+    get line() { return said()?.[0] ?? line; },
+    en: { name: shown, line },
     cat,
     group: group ?? (m.subcategory || undefined),
     tier,
@@ -314,8 +319,12 @@ export function buildCatalog(...lists: ReadonlyArray<readonly RawManifest[]>): E
     const g = groups.findIndex((x) => x.id === e.group);
     return c * 100 + (g < 0 ? 99 : g);
   };
-  return [...by.values()].sort((a, b) => shelfAt(a) - shelfAt(b) || at(a.id) - at(b.id) || a.name.localeCompare(b.name));
+  return [...by.values()].sort((a, b) => shelfAt(a) - shelfAt(b) || at(a.id) - at(b.id) || inEnglishName(a).localeCompare(inEnglishName(b)));
 }
+/** An entry's name in English, whatever the app speaks: what the record keeps, and what an agent is told. */
+export const inEnglishName = (e: Pick<Entry, "name" | "en">): string => e.en?.name ?? e.name;
+/** Its name and line in English where they are said in another language, for a search to find it by; undefined in English. */
+export const englishToo = (e: Pick<Entry, "name" | "line" | "en">): Entry["en"] => (e.en && (e.en.name !== e.name || e.en.line !== e.line) ? e.en : undefined);
 
 export const entryOf = (cat: readonly Entry[], id: string | undefined): Entry | undefined => cat.find((e) => e.id === id || e.manifestId === id);
 const heldBack = new Map<string, Entry | undefined>();
@@ -422,8 +431,8 @@ export function catalogNote(builtIns: number, plugins: number): string {
 }
 
 /** The names an entry answers to beside its own (5.1): the tool that runs, its program, what else people call it. */
-export function others(e: Pick<Entry, "name" | "runs" | "aliases">): string[] {
-  const seen = new Set([e.name.toLowerCase()]);
+export function others(e: Pick<Entry, "name" | "en" | "runs" | "aliases">): string[] {
+  const seen = new Set([e.name.toLowerCase(), inEnglishName(e).toLowerCase()]);
   const out: string[] = [];
   for (const n of [e.runs.name, e.runs.program, ...e.aliases]) {
     if (!n || seen.has(n.toLowerCase())) continue;
@@ -491,6 +500,8 @@ export interface Findable {
   near: string;
   /** Its other names, as written. */
   others: string[];
+  /** Its name and line in English, where they are said in another language: found as in an app in English. */
+  en?: { name: string; line: string };
 }
 
 export interface Found {
@@ -517,6 +528,7 @@ export const findableEntry = (e: Entry): Findable => ({
   home: shelfName(e.cat, e.group),
   near: `${shelfName(e.cat, e.group)} ${e.tags.join(" ")} ${e.tier === "remote" ? tierNames.remote() : ""}`,
   others: others(e),
+  en: englishToo(e),
 });
 
 /** A connection with no page (retired, or held back), by its name, its other names and the id the record keeps it under. */
@@ -546,8 +558,9 @@ export function search(items: readonly Findable[], query: string): Found[] {
   const typed = words.join(" ");
   const out: Array<Found & { exact: number; off: number; at: number }> = [];
   items.forEach((it, at) => {
-    const inName = hasWord(it.name);
-    const said = hasWord(`${it.name} ${it.line}`);
+    const names = it.en && it.en.name !== it.name ? [it.name, it.en.name] : [it.name];
+    const inName = names.map(hasWord);
+    const said = hasWord(`${it.name} ${it.line} ${it.en?.name ?? ""} ${it.en?.line ?? ""}`);
     const other = it.others.map((o) => [o, hasWord(o)] as const);
     // The words the row's own name and line do not answer.
     const rest = words.filter((w) => !said(w));
@@ -559,10 +572,10 @@ export function search(items: readonly Findable[], query: string): Found[] {
     const viaOther = rest.length > 0 && rest.every(byOther);
     const lone = viaOther ? rest : rest.filter((w) => !around(w));
     const by = lone.length ? (other.find(([, hit]) => lone.some(hit))?.[0] ?? "") : "";
-    const own = wordsOf(it.name).join(" ");
-    const rank = own.startsWith(typed) ? 0 : words.every(inName) ? 1 : !rest.length ? 2 : viaOther ? 3 : 4;
+    const own = names.map((n) => wordsOf(n).join(" "));
+    const rank = own.some((n) => n.startsWith(typed)) ? 0 : inName.some((has) => words.every(has)) ? 1 : !rest.length ? 2 : viaOther ? 3 : 4;
     // A name said whole leads the names it begins ("Figma" before "Figma Code Connect").
-    out.push({ key: it.key, rank, by, exact: own === typed ? 0 : 1, off: words.every(hasWord(it.home)) ? 0 : 1, at });
+    out.push({ key: it.key, rank, by, exact: own.includes(typed) ? 0 : 1, off: words.every(hasWord(it.home)) ? 0 : 1, at });
   });
   return out.sort((a, b) => a.rank - b.rank || a.exact - b.exact || a.off - b.off || a.at - b.at).map(({ key, rank, by }) => ({ key, rank, by }));
 }
@@ -971,10 +984,10 @@ export const flowOf = (e: Pick<Entry, "auth"> & { setup?: Pick<Entry["setup"], "
 export const stateWordFor = (auth: string, s: ProfileAuthState): string => (s === "expired" ? goneWord(auth) : AUTH_STATE_WORD[s]);
 
 /** `rule.add`'s arguments that turn it on: the member's own words, for the workspace, used and then said. */
-export function autoReauthAdd(e: Pick<Entry, "id" | "name">): Record<string, unknown> {
+export function autoReauthAdd(e: Pick<Entry, "id" | "name" | "en">): Record<string, unknown> {
   return {
     scope: { kind: "workspace" },
-    text: `My assistant may sign ${e.name} in again.`,
+    text: `My assistant may sign ${inEnglishName(e)} in again.`,
     kind: { kind: "standing", standing: { gate: autoReauthGate(e.id), limits: {}, per_thing: false, never: [], notice_after_use: true } },
     private: false,
   };
@@ -1525,10 +1538,10 @@ export const savedLabel = (title: string, machine: string): string => [title, ma
  * older sheet wrote it, whichever name Dia goes by here. Any other label is an account, or the member's own words
  * ("GitHub on Northfield", "Client work"), and names no machine.
  */
-function machineWritten(e: Pick<Entry, "id" | "name" | "local" | "auth">, p: Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label" | "fields">>): string {
+function machineWritten(e: Pick<Entry, "id" | "name" | "en" | "local" | "auth">, p: Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label" | "fields">>): string {
   const label = p.account_label ?? "";
   // Your Browser runs on the member's machine too, but its labels are each browser's.
-  const titles = e.auth === "extension_pair" ? [p.fields?.browser_name, p.name] : e.local ? [e.name, backendName(e), ...(isUnifiedChild(e.id) ? [`${backendName(e)} Browser`] : [])] : [];
+  const titles = e.auth === "extension_pair" ? [p.fields?.browser_name, p.name] : e.local ? [inEnglishName(e), e.name, backendName(e), ...(isUnifiedChild(e.id) ? [`${backendName(e)} Browser`] : [])] : [];
   const title = titles.find((t) => t && label.startsWith(`${t} on `));
   return title ? label.slice(title.length + 4) : "";
 }
@@ -1539,7 +1552,7 @@ function machineWritten(e: Pick<Entry, "id" | "name" | "local" | "auth">, p: Pic
  * A name or a label the member gave stays, as does one whose machine is not listed. The same list where none changes.
  */
 export function profilesNow<P extends Pick<ProfileRow, "name" | "node_id"> & Partial<Pick<ProfileRow, "account_label" | "fields">>>(
-  e: Pick<Entry, "id" | "name" | "local" | "auth">,
+  e: Pick<Entry, "id" | "name" | "en" | "local" | "auth">,
   k: Pick<ConnectionRow, "default_node_id"> | undefined,
   ps: readonly P[],
   machines: readonly Pick<Machine, "id" | "name">[],
@@ -1560,7 +1573,7 @@ export function profilesNow<P extends Pick<ProfileRow, "name" | "node_id"> & Par
  * Browser on Mac Studio", from Dia's older sheet, for "Dia on Mac Studio"). Left as it is then: a profile named after that
  * machine is known by its label, and one written without the other would be titled by the machine's old name.
  */
-export function labelStands(e: Pick<Entry, "id" | "name" | "local" | "auth">, p: Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label" | "fields">>, label: string): boolean {
+export function labelStands(e: Pick<Entry, "id" | "name" | "en" | "local" | "auth">, p: Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label" | "fields">>, label: string): boolean {
   const at = machineWritten(e, p);
   return label === p.account_label || (!!at && at === machineWritten(e, { ...p, account_label: label }));
 }

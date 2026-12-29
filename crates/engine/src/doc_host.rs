@@ -10591,10 +10591,14 @@ mod publication_eviction_tests {
         );
         let held: Vec<_> = (0..=WARM_DOC_CAP).map(|i| host.open(&format!("doc-{i}")).unwrap()).collect();
         // Each doc written to, so the closed one's final flush is what its
-        // reopen reads (whichever closes: a write may touch a doc).
-        for handle in &held {
+        // reopen reads (whichever closes: a write may touch a doc). So are
+        // the docs opened below: a later pass may close one of those.
+        let write = |handle: &ChatDocHandle| {
             handle.doc.doc().get_text("body").insert(0, &format!("flushed {}", handle.chat_id)).unwrap();
             handle.doc.doc().commit();
+        };
+        for handle in &held {
+            write(handle);
         }
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
             while host.inner.eviction.load(Ordering::Acquire) != EVICT_IDLE {
@@ -10604,21 +10608,24 @@ mod publication_eviction_tests {
         .await
         .expect("the passes the opens asked for end");
         // Once a pass holds the chat it is about to close, another chat
-        // opens cold, on a thread of its own, before the pass goes on.
+        // opens cold, on a thread of its own, before the pass goes on: a new
+        // chat each time, as the last one may be warm still, or the candidate.
         let closing: Arc<Mutex<Option<(String, bool, bool)>>> = Arc::default();
         {
             let (host_in_hook, closing) = (host.clone(), closing.clone());
             let runtime = tokio::runtime::Handle::current();
+            let others = AtomicUsize::new(0);
             *lock(&host.inner.holding_to_close) = Some(Box::new(move |candidate: &Arc<ChatDocHandle>| {
                 if lock(&closing).is_some() {
                     return;
                 }
                 let held_now = host_in_hook.inner.opening.held(&candidate.chat_id);
                 let (host, runtime) = (host_in_hook.clone(), runtime.clone());
+                let other = format!("other-{}", others.fetch_add(1, Ordering::Relaxed));
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let _runtime = runtime.enter();
-                    let _ = tx.send(host.open_local("other").is_ok());
+                    let _ = tx.send(host.open_local(&other).map(|handle| write(&handle)).is_ok());
                 });
                 // Under the outer 30 s: a blocked cold open fails as itself
                 // (`other_opened`), not as no pass closing a doc.
@@ -10648,7 +10655,7 @@ mod publication_eviction_tests {
                     assert!(seen.1, "its chat held before its removal");
                     assert!(seen.2, "another chat opened while the pass held {}", seen.0);
                     *lock(&closing) = None;
-                    drop(host.open(&format!("extra-{extra}")).unwrap());
+                    write(&host.open(&format!("extra-{extra}")).unwrap());
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }

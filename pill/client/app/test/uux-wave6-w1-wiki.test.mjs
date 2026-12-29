@@ -170,10 +170,9 @@ test("Wiki 2: the wiki's words draw no Copy of the renderer's; the kit's Copy co
 
 test("Wiki 2: Copy answers in the button itself: a check, a polite \"Copied\", and a toast only when it fails (ruling 31)", async () => {
   const say = await load("kit/say");
-  assert.equal(say.COPIED, "Copied");
+  assert.equal(say.copiedWord(), "Copied");
   assert.equal(say.AFTER_MS, 2000);
-  assert.equal(say.COPY_FAILED, "Copying did not work. Select it and copy by hand.");
-  assert.deepEqual([say.copiedWord(), say.copyFailedWord()], [say.COPIED, say.COPY_FAILED], "as Copy says them, in English");
+  assert.equal(say.copyFailedWord(), "Copying did not work. Select it and copy by hand.");
   const copy = kitCode.slice(kitCode.indexOf("export function CopyButton"), kitCode.indexOf("export interface CodeProps"));
   // The one toast is the failure's, before the success path starts.
   assert.equal((copy.match(/toast\(/g) ?? []).length, 1);
@@ -283,7 +282,7 @@ test("Wiki 3: each callout has its own outline icon, the kind's name first, flat
   assert.match(wikiBody, /<Ic i=\{CALLOUT_ICON\[c\(\)\.tone\]\} class="ic wk-coi" \/>/);
   assert.match(wikiBody, /role="note" aria-labelledby=\{`\$\{id\}-t`\}/);
   // A title of its own still says the kind first, to a screen reader.
-  assert.match(wikiBody, /<span class="u-sr">\{TONES\[c\(\)\.tone\]\}: <\/span>/);
+  assert.match(wikiBody, /<span class="u-sr">\{labelled\(TONES\[c\(\)\.tone\], ""\)\}<\/span>/);
   const co = rule(wikiCss, ".wk .wk-co", 0);
   has(co, "grid-template-columns", "auto minmax(0,1fr)");
   has(co, "gap", "12px");

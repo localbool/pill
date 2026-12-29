@@ -1,5 +1,5 @@
 // A phone's sheet pulled down by a finger and let go (waves/active #26622): the kit's Sheet and Confirm, Attach's sheet
-// (attach/Chips.tsx `RefPicker`), the Deliverable Surface's Notes and, by delegation, Dismiss ask's sheet, the boards'
+// (attach/RefPicker.tsx), the Deliverable Surface's Notes and, by delegation, Dismiss ask's sheet, the boards'
 // picker sheets and a workbook's filter list (`.pksh`). Its own module, with what it reads of the page handed in, so it
 // is run with no page (`test/sheet-drag.test.mjs`).
 //

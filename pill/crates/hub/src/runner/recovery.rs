@@ -253,18 +253,24 @@ pub(super) fn crash_step(kept: Option<KeptResume>, seq: u64, progress: Option<u6
 
 /// The newest piece of progress among `pieces` strictly between `after`
 /// and `before`: words of its harness's own (never words taken back, nor
-/// the provider error it ended on, streamed as its reply) or an action it
+/// the provider error it ended on, streamed as its reply, nor agy's lost
+/// harness process with its stderr below,
+/// [`super::lifecycle::lost_connection_streamed`]) or an action it
 /// completed (`ActionState::Done`). Never thinking, an action still
 /// running or failed (the call it crashed in is closed failed), the
 /// messages it was handed, nor a turn's marks. `None` when there is none.
 pub(super) fn progress_in(pieces: &[wire::EntryFrame], after: u64, before: u64, error: Option<&str>) -> Option<u64> {
     use pill_proto::transcript::{ActionState, EntryBody};
     let streamed = error.and_then(streamed_error).map(str::trim);
-    pieces
-        .iter()
-        .filter(|piece| piece.seq > after && piece.seq < before && !piece.retract && piece.turn.is_none())
+    let read = || pieces.iter().filter(|piece| piece.seq > after && piece.seq < before && !piece.retract && piece.turn.is_none());
+    // Its words in all, as they may have come in several pieces.
+    let lost = error.is_some_and(|error| {
+        let words: String = read().filter_map(|piece| if let Some(EntryBody::Text { text }) = &piece.entry { Some(text.as_str()) } else { None }).collect();
+        super::lifecycle::lost_connection_streamed(error, &words)
+    });
+    read()
         .filter(|piece| match &piece.entry {
-            Some(EntryBody::Text { text }) => !text.trim().is_empty() && Some(text.trim()) != streamed,
+            Some(EntryBody::Text { text }) => !lost && !text.trim().is_empty() && Some(text.trim()) != streamed,
             Some(EntryBody::Action { state: ActionState::Done, .. }) => true,
             _ => false,
         })
@@ -3245,6 +3251,18 @@ mod tests {
         assert_eq!(progress_in(&[taken_back], 1, 10, None), None);
         let streamed = piece(8, EntryBody::Text { text: "overloaded".into() });
         assert_eq!(progress_in(&[streamed], 1, 10, Some(&format!("Claude{STREAMED_ERROR}overloaded"))), None, "its error streamed as its reply");
+        // agy's lost connection as an older node streams it, its harness's
+        // stderr below in pieces: no progress. A completed action beside it
+        // is, and so are words of its own ahead of it.
+        let lost = "Agent connection was lost and could not be re-established: Failed to rebuild agent: Harness process exited with code -15.";
+        let error = format!("Antigravity{STREAMED_ERROR}{lost}");
+        let dump = |seq, text: &str| piece(seq, EntryBody::Text { text: text.into() });
+        let dumped = [dump(2, &format!("{lost}\nHarness std")), dump(3, "err:\nopen /tmp/x: permission denied\n")];
+        assert_eq!(progress_in(&dumped, 1, 10, Some(&error)), None);
+        assert_eq!(progress_in(&dumped, 1, 10, Some("Antigravity exited unexpectedly (exit code 1)")), Some(3));
+        let acted = [dumped[0].clone(), dumped[1].clone(), piece(4, action(ActionState::Done))];
+        assert_eq!(progress_in(&acted, 1, 10, Some(&error)), Some(4));
+        assert_eq!(progress_in(&[dump(2, "The build passed."), dump(3, lost)], 1, 10, Some(&error)), Some(2));
     }
 
     /// P2-C: the hub's carry-ons are told apart by their words, whichever

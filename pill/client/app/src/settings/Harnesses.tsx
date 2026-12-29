@@ -63,6 +63,7 @@ import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
 import { factComma } from "./commas";
+import { fullStop } from "../i18n/join";
 
 /** Whether a sign-in has anything to show under Usage: its windows, or a banked reset still to be had. */
 const hasUsage = (a: Row | null | undefined) => !!a && (((a.windows as unknown[] | undefined) ?? []).length > 0 || resetsOf(a, now()).length > 0);
@@ -535,7 +536,7 @@ export function classifyManualUpdate(raw: string | null | undefined): ManualUpda
 /** Words that end as a sentence does: a full stop where they end without one. */
 export function sentence(words: string): string {
   const t = words.trim();
-  return !t || /[.!?]$/.test(t) ? t : `${t}.`;
+  return !t || /[.!?。！？]$/.test(t) ? t : t + fullStop(t);
 }
 
 /** Words with `code` in them: each backticked part in the code face, the rest as words. */

@@ -77,6 +77,7 @@ import {
   runsAt,
   speedOn,
   stateIsFault,
+  stateSaid,
   stopIndex,
   stopKey,
   stopNamesShown,
@@ -795,7 +796,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
         </button>
         <span class="u-mp-end">
           <Show when={r.state}>
-            <span class={stateIsFault(r.state) ? "u-mp-state" : "u-mp-state u-mp-quiet"}>{r.state}</span>
+            <span class={stateIsFault(r.state) ? "u-mp-state" : "u-mp-state u-mp-quiet"}>{stateSaid(r.state!)}</span>
           </Show>
           <Show when={!isPhone() && es.length > 0}>
             <span class="u-mp-eff" aria-hidden="true">

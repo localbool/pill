@@ -7,6 +7,7 @@ import { createEffect, createMemo, createSignal, onCleanup, untrack } from "soli
 import type { Accessor } from "solid-js";
 import type { Row } from "@pill/sync";
 import { link, read, the } from "../sync";
+import { onHubSwitch } from "../shell/hubSwitch";
 import { droppedHere } from "../thread/pending";
 import { str } from "../ui";
 import { t } from "../i18n/t";
@@ -16,12 +17,23 @@ import "../i18n/catalogs/en/inbox";
 export const KEPT_MOST = 100;
 
 const kept = new Map<string, Row>();
+/** When each kept ask was read. */
+const readAt = new WeakMap<Row, number>();
 const asking = new Map<string, Promise<Row | null>>();
+/**
+ * As a notice's (`noticeRow.ts`): each forgetting is counted (`seq`), and the count at which an ask was last forgotten kept
+ * (`forgotAt`); a hub's worth forgotten at once is a new era. A read started before either keeps nothing: it may hold an
+ * answer taken back while it was on its way, or be another hub's.
+ */
+let seq = 0;
+let era = 0;
+const forgotAt = new Map<string, number>();
 
 function keep(id: string, row: Row): void {
   kept.delete(id);
   if (str(row.state) === "open") return;
   kept.set(id, row);
+  readAt.set(row, Date.now());
   while (kept.size > KEPT_MOST) kept.delete(kept.keys().next().value!);
 }
 
@@ -30,10 +42,29 @@ export function keptAsk(id: string): Row | undefined {
   return kept.get(id);
 }
 
-/** The copy holds the ask (open): what was kept of it is no longer what it is. */
+/** How long ago, in ms, the kept record of an ask was read: Infinity with none kept. */
+export function keptSince(id: string): number {
+  const row = kept.get(id);
+  return row ? Date.now() - (readAt.get(row) ?? -Infinity) : Infinity;
+}
+
+/** The copy holds the ask (open), or an answer to it was just taken: what was kept of it is no longer what it is, nor what
+ *  a read on its way will say. */
 export function forgetAsk(id: string): void {
   kept.delete(id);
+  asking.delete(id);
+  forgotAt.set(id, ++seq);
 }
+
+/** Every ask read before: another hub's are none of this one's. */
+export function forgetAsks(): void {
+  kept.clear();
+  asking.clear();
+  forgotAt.clear();
+  era++;
+}
+
+onHubSwitch(forgetAsks);
 
 /**
  * How a read of the hub's record goes: `kept` takes a closed ask kept before; `again` reads the record, sharing a read
@@ -59,6 +90,8 @@ export function answering<T extends { id?: string; answer: Promise<{ ok: boolean
         if (sent.id) droppedHere(sent.id);
         return;
       }
+      // What was kept of one is from before this answer (taken back and given again): never shown as how it ended.
+      for (const id of new Set(asks)) forgetAsk(id);
       for (const id of new Set(asks)) for (const told of [...(taken.get(id) ?? [])]) told();
     },
     () => {},
@@ -99,8 +132,11 @@ export function fetchAsk(id: string, how: Reading = "kept"): Promise<Row | null>
     const going = asking.get(id);
     if (going) return going;
   }
+  const since = seq;
+  const mine = era;
   const got = read<{ rows?: Row[] }>("record.rows", { collection: "asks", id }).then((r) => {
     const row = (r?.rows ?? []).find((x) => str(x.id) === id) ?? null;
+    if (mine !== era || (forgotAt.get(id) ?? 0) > since) return row;
     if (row) keep(id, row);
     else kept.delete(id);
     return row;
@@ -109,6 +145,29 @@ export function fetchAsk(id: string, how: Reading = "kept"): Promise<Row | null>
   const done = () => asking.get(id) === got && asking.delete(id);
   got.then(done, done);
   return got;
+}
+
+/** The longest a press waits to hear how the record stands: a line that is up and slow holds nothing back longer. */
+const HEARD_MS = 3_000;
+
+/**
+ * An open ask's parts as the hub's record has them: which there are, which are required, when each is asked, and their
+ * answers. One answered, taken out or made optional a moment ago elsewhere may not have reached the copy, and it can be
+ * what decides whether the next answer closes the ask. A part this device has too (`parts`, read once the record is in)
+ * keeps the words it is drawn with here, which are what the member answers, and an answer still on its way to the hub.
+ * None when the ask is no longer open there, or the record could not be read in time.
+ */
+export async function partsHeard(id: string, parts: () => readonly Row[]): Promise<Row[] | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), HEARD_MS)));
+  const row = await Promise.race([fetchAsk(id, "fresh").catch(() => null), late]);
+  clearTimeout(timer);
+  if (!row || str(row.state) !== "open") return null;
+  const mine = new Map(parts().map((p) => [str(p.id), p] as const));
+  return ((row.parts as Row[] | undefined) ?? []).map((r) => {
+    const p = mine.get(str(r.id));
+    return p ? { ...p, required: r.required ?? true, when: r.when ?? null, answer: r.answer ?? p.answer ?? null } : r;
+  });
 }
 
 export interface AskRow {

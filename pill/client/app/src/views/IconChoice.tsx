@@ -27,6 +27,7 @@ import { ViewIcon, seedOwnMarks } from "./ViewIcon";
 import "../i18n/catalogs/en/views";
 import { t } from "../i18n/t";
 import "./icon-choice.css";
+import { pictureWhy } from "../kit/pictureWhy";
 
 type Tab = "icons" | "brands" | "custom";
 const TABS: ReadonlyArray<{ value: Tab; name: string }> = [
@@ -181,7 +182,7 @@ export function IconChoice(props: { icon: string; own: ViewOwnIcon | null; onIco
       if (type) seedPicture(at, type, prepared.data);
       props.onOwn({ kind: "picture", at });
     } catch (e) {
-      if (!late()) refuse(e instanceof Error ? e.message : notSent());
+      if (!late()) refuse(e instanceof Error ? pictureWhy(e.message) : notSent());
     } finally {
       if (!late()) busy(false);
     }

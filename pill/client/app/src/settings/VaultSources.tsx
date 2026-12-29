@@ -12,7 +12,7 @@
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {
-  CREDENTIAL_FIELDS, HEALTH_WORDS, PROVIDER_INFO, SCOPE_FIELDS, buildCredential, credentialFixes, directionLocked, entryLine, entryTitle, isMachine, keepItemsAllowed, lastSyncWords, machineTakes,
+  CREDENTIAL_FIELDS, HEALTH_WORDS, PROVIDER_INFO, SCOPE_FIELDS, buildCredential, credentialFixes, directionLocked, entryFacts, entryLine, entryTitle, isMachine, keepItemsAllowed, lastSyncWords, machineTakes,
   massHeld, misplacedTo, moveSource, nextSyncWords, pruneNodeSettings, scheduleWith, scopeNameProblem, sourceErrorWords, sourceHealth, sourceNeed, sourceWritesBack, syncErrorQuiet, syncedWords, wayHasCredential, wayOfSource, websiteFilterWords,
 } from "@pill/sync";
 import type { ConnectWay, Row, SourceHealth, SyncDirectionKind, SyncEvery, SyncModeKind, VaultEntry, VaultSource } from "@pill/sync";
@@ -45,6 +45,7 @@ import { notFound } from "./shared";
 import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
+import { syncSaid, syncedSaid } from "./syncSaid";
 import { nth } from "./commas";
 
 const reason = (a: unknown, fallback: string) => plainWords(str((a as { reason?: unknown }).reason), fallback) || fallback;
@@ -77,8 +78,8 @@ export async function syncSource(s: VaultSource, mode: "pull" | "push" | "both" 
     }
     const out = ((a as { output?: unknown }).output ?? {}) as Record<string, unknown>;
     const err = str(out.error);
-    if (err) toast(syncErrorQuiet(err) ? { text: sourceErrorWords(s, err) } : { text: sourceErrorWords(s, err), tone: "fault" });
-    else toast({ text: syncedWords(out, mode) });
+    if (err) toast(syncErrorQuiet(err) ? { text: syncSaid(sourceErrorWords(s, err)) } : { text: syncSaid(sourceErrorWords(s, err)), tone: "fault" });
+    else toast({ text: syncedSaid(syncedWords(out, mode)) });
     void refreshVault(true);
     return !err;
   } catch {
@@ -145,9 +146,9 @@ export function CredentialSheet(props: { source: VaultSource | null; onClose: ()
   const sealed = new Map<string, SealedSecretFieldHandle>();
   let plain: HTMLInputElement | undefined;
   const [busy, setBusy] = createSignal(false);
-  const [why, setWhy] = createSignal("");
-  const [problems, setProblems] = createSignal<Record<string, string>>({});
-  const [filled, setFilled] = createSignal<Record<string, boolean>>({});
+  const [why, setWhy] = createSignal("", { ownedWrite: true });
+  const [problems, setProblems] = createSignal<Record<string, string>>({}, { ownedWrite: true });
+  const [filled, setFilled] = createSignal<Record<string, boolean>>({}, { ownedWrite: true });
   const way = () => (props.source ? wayOfSource(props.source) : "op_service");
   const fields = () => ((w) => (w ? CREDENTIAL_FIELDS[w] : []))(way());
   const wipe = () => {
@@ -227,13 +228,13 @@ export function CredentialSheet(props: { source: VaultSource | null; onClose: ()
                 when={f.plain}
                 fallback={
                   <>
-                    <span class="vt-wz-l">{f.label}</span>
-                    <SealedSecretField name={f.label} id={`vt-cred-${f.key}`} placeholder={f.hint ?? t("settingsInline.setupFields.pasteHere")} busy={busy()} handleRef={(h) => sealed.set(f.key, h)} onMetaChange={(m) => (setFilled((x) => ({ ...x, [f.key]: !m.empty })), setProblems((x) => ({ ...x, [f.key]: "" })), setWhy(""))} />
+                    <span class="vt-wz-l">{syncSaid(f.label)}</span>
+                    <SealedSecretField name={syncSaid(f.label)} id={`vt-cred-${f.key}`} placeholder={f.hint ? syncSaid(f.hint) : t("settingsInline.setupFields.pasteHere")} busy={busy()} handleRef={(h) => sealed.set(f.key, h)} onMetaChange={(m) => (setFilled((x) => ({ ...x, [f.key]: !m.empty })), setProblems((x) => ({ ...x, [f.key]: "" })), setWhy(""))} />
                   </>
                 }
               >
                 <label class="vt-wz-l" for={`vt-cred-${f.key}`}>
-                  {f.label}
+                  {syncSaid(f.label)}
                 </label>
                 <div class="vf-box">
                   <input
@@ -680,6 +681,7 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
   const keepable = () => keepItemsAllowed(source()!);
   const hasSettings = () => ["bitwarden", "keepassxc"].includes(source()!.provider);
   const scopeField = () => ((w) => (w ? SCOPE_FIELDS[w] : null))(way());
+  const scopeName = () => ((f) => (f ? syncSaid(f.name) : t("settings.vaultSources.vaults")))(scopeField());
   /** One list of what it takes, changed on its own: the others stay as they stand when its turn comes. */
   const scope = (list: "vaults" | "allow_domains" | "deny_domains") => (change: ListEdit) => edit((now) => ({ scope: { ...now.scope, [list]: change(now.scope[list]) } }));
   // What is wrong, in its own words (a sign-in refused, a machine offline), else how it stands.
@@ -688,7 +690,7 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
   const back = () => source()!.locality === "machine_pool" && machines().some((n) => source()!.machine_pool.includes(str(n.id)) && online(n));
   const stale = () => back() && ["machine_away", "machine_went_away"].includes(source()!.status.last_error_code ?? "");
   const bad = () => HEALTH_BAD.has(health()) && !stale();
-  const words = () => (health() === "conflicts" || !bad() ? "" : sourceErrorWords(source()!)) || sourceNeed(source()!, now())?.words || HEALTH_WORDS[health()];
+  const words = () => syncSaid((health() === "conflicts" || !bad() ? "" : sourceErrorWords(source()!)) || sourceNeed(source()!, now())?.words || HEALTH_WORDS[health()]);
   // A misplaced one is only set to its place: `MacBook Pro`, `Only syncs in the cloud` would read as said of the Mac.
   const place = () => (misplacedTo(source()!) ? keptWords("set", source()!, nameOf) : whereWords(source()!, nameOf));
   // The one thing to press: a sign-in refused is fixed by its credential, a paused source by Resume, one kept where it cannot sync moved, any other synced.
@@ -783,11 +785,11 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                 </div>
                 <div>
                   <dt>{t("settings.vaultSources.lastSync")}</dt>
-                  <dd class="num">{lastSyncWords(s().status.last_pull_at, now())}</dd>
+                  <dd class="num">{syncSaid(lastSyncWords(s().status.last_pull_at, now()))}</dd>
                 </div>
                 <div>
                   <dt>{t("settings.vaultSources.nextSync")}</dt>
-                  <dd class="num">{nextSyncWords(s(), now(), back())}</dd>
+                  <dd class="num">{syncSaid(nextSyncWords(s(), now(), back()))}</dd>
                 </div>
                 <div>
                   <dt>{s().status.failed_writebacks ? t("settings.notifications.notSent") : t("settings.vaultSources.pending")}</dt>
@@ -802,7 +804,7 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                       {(e) => (
                         <LRow
                           name={entryTitle(e)}
-                          line={entryLine(e) || undefined}
+                          line={(e.kind === "password" || (e.kind === "totp" && entryFacts(e).account) ? entryLine(e) : syncSaid(entryLine(e))) || undefined}
                           lead={<EntryMark entry={e} size={32} />}
                           end={
                             <Btn class="vt-resolve" aria-label={t("settings.vaultSources.resolve", { entryTitle: entryTitle(e) })} onClick={() => setResolving(e)}>
@@ -819,7 +821,7 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
 
               <LSection find="Sync" name={t("settings.vaultSources.sync")} class="vt-sec" data={{ "data-vault": "source-sync" }}>
                 <ul class="us-rows vt-set">
-                  <SegRow name={t("settings.vaultSources.direction")} data="direction" value={locked() ? "pull_only" : s().direction} options={DIRECTIONS} locked={locked()} line={sourceWritesBack(s()) ? info().twoWay : undefined} onChange={(v) => edit(() => ({ direction: v }))} />
+                  <SegRow name={t("settings.vaultSources.direction")} data="direction" value={locked() ? "pull_only" : s().direction} options={DIRECTIONS} locked={locked()} line={sourceWritesBack(s()) && info().twoWay ? syncSaid(info().twoWay!) : undefined} onChange={(v) => edit(() => ({ direction: v }))} />
                   <SegRow name={t("settings.vaultSources.schedule")} data="schedule" value={s().schedule.every} options={SCHEDULES} onChange={(v) => edit((now) => ({ schedule: scheduleWith(now.schedule, v) }))} />
                   <Show when={s().locality === "hub" && info().jit}>
                     <SegRow name={t("settings.vaultSources.storage")} data="storage" value={s().mode} options={STORAGE} line={STORAGE_LINE[s().mode]} onChange={(v) => edit(() => ({ mode: v }))} />
@@ -834,11 +836,11 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                   {/* A name kept by a way that takes none (an agent's, an older source's) still shows, to be let go. */}
                   <Show when={scopeField() || s().scope.vaults.length}>
                     <li>
-                      <TokenField id="vt-sc-v" name={scopeField()?.name ?? t("settings.vaultSources.vaults")} placeholder={t("settings.vaultSources.all", { name: (scopeField()?.name ?? t("settings.vaultSources.vaults")).toLowerCase() })} value={s().scope.vaults} check={(v) => scopeNameProblem(way(), v)} onChange={scope("vaults")} />
+                      <TokenField id="vt-sc-v" name={scopeName()} placeholder={t("settings.vaultSources.all", { name: scopeName().toLowerCase() })} value={s().scope.vaults} check={(v) => scopeNameProblem(way(), v)} onChange={scope("vaults")} />
                     </li>
                   </Show>
                   <li>
-                    <Fold name={t("settings.vaultSources.filterWebsite")} says={websiteFilterWords(s().scope) || t("settingsInline.advancedWords.off")} open={!!websiteFilterWords(s().scope)} data="websites">
+                    <Fold name={t("settings.vaultSources.filterWebsite")} says={syncedSaid(websiteFilterWords(s().scope)) || t("settingsInline.advancedWords.off")} open={!!websiteFilterWords(s().scope)} data="websites">
                       <TokenField id="vt-sc-a" name={t("settings.vaultSources.onlyTheseWebsites")} domains placeholder={t("settings.vaultSources.anyWebsite")} value={s().scope.allow_domains} onChange={scope("allow_domains")} />
                       <TokenField id="vt-sc-d" name={t("settings.vaultSources.neverTheseWebsites")} domains placeholder={t("settingsInline.projectPage.none")} value={s().scope.deny_domains} onChange={scope("deny_domains")} />
                     </Fold>

@@ -2119,7 +2119,7 @@ fn the_owners_assistant_never_answers_an_integration_setup_step_or_its_own_reque
 const HASH: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 fn preview(node: &NodeId, execution: PluginExecution) -> Option<Box<PluginAskPreview>> {
-    Some(Box::new(PluginAskPreview { name: "Weatherdesk".into(), id: "acme.weather".into(), node: node.clone(), file: "/home/sam/w/pill-plugin.json".into(), manifest_sha256: HASH.into(), level: Some(CapabilityTier::Standard), offline: false, hosts: Vec::new(), execution }))
+    Some(Box::new(PluginAskPreview { name: "Weatherdesk".into(), id: "acme.weather".into(), node: node.clone(), file: "/home/sam/w/pill-plugin.json".into(), manifest_sha256: HASH.into(), level: Some(CapabilityTier::Standard), hosts: Vec::new(), execution }))
 }
 
 fn plugin_add(node: &NodeId, preview: Option<Box<PluginAskPreview>>) -> Command {
@@ -2348,8 +2348,8 @@ fn a_plugins_ask_says_where_it_runs_as_settings_does() {
         assert_eq!((fact_of(&blocks, "", "Kind"), fact_of(&blocks, "", "Other machines"), fact_of(&blocks, "Other machines", "Access")), (Some("MCP server"), Some(others), Some(others)));
     }
     for (offline, says) in [(true, "None"), (false, "Only the site or server a profile names")] {
-        let mut read = preview(&studio, PluginExecution { mode: "cli".into(), command: Some("weather".into()), proxy_allowed: true, ..PluginExecution::default() }).unwrap();
-        (read.offline, read.level) = (offline, Some(CapabilityTier::ReadOnly));
+        let mut read = preview(&studio, PluginExecution { mode: "cli".into(), command: Some("weather".into()), proxy_allowed: true, offline, ..PluginExecution::default() }).unwrap();
+        read.level = Some(CapabilityTier::ReadOnly);
         let (_, _, blocks, _) = asked(&mut w, &home, plugin_approve(Some(read)));
         assert_eq!((fact_of(&blocks, "Other machines", "Network"), fact_of(&blocks, "", "Can do")), (Some(says), Some("Reads only")));
     }

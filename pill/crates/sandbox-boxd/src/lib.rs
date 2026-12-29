@@ -249,7 +249,7 @@ pub fn describe() -> Value {
         // No `endpoint`: boxd's routes have no private form, and a hub
         // that saw it would make a machine for a thread only to fail at
         // its endpoint. `endpoint --public` still works, asked directly.
-        capabilities: Some(Capabilities { endpoint: false, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false }),
+        capabilities: Some(Capabilities { endpoint: false, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false, renew: false }),
         resources: Some(describe_resources()),
         tier: None,
     };

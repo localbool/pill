@@ -115,6 +115,7 @@ import { folderShownOn, projectFolders as sentFoldersOf } from "../settings/proj
 import "../i18n/catalogs/en/files";
 import "../i18n/catalogs/en/filesScreen";
 import { t } from "../i18n/t";
+import { asSentence } from "../shell/refusals";
 
 export { bytes, changed } from "./explorer";
 
@@ -979,7 +980,7 @@ export function Files(): JSX.Element {
         </Match>
         <Match when={failure()?.trouble}>{(t) => <TroubleBlock trouble={t()} path={listing()?.path} phone={phone()} onCheck={readAgain} onLocations={toRoot} />}</Match>
         <Match when={listing()?.error}>
-          <Fail text={`${failure()?.text ?? readError(listing()!.error, machine())}.`} onRetry={() => void readAgain()} />
+          <Fail text={asSentence(failure()?.text ?? readError(listing()!.error, machine()))} onRetry={() => void readAgain()} />
         </Match>
         <Match when={true}>
           <Show when={!phone() || showsFilter(listing()?.entries.length ?? 0, query())}>

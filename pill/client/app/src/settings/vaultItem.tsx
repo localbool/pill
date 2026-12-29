@@ -12,6 +12,7 @@ import { EntryMark, ManagerGlyph } from "./vaultMarks";
 import { agentMade, namedEntry } from "./vaultParts";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
+import { syncSaid } from "./syncSaid";
 
 /** One fact under an item's name: `code`, the name agents ask for it by; `num`, figures. */
 export interface ItemFact {
@@ -24,12 +25,12 @@ export interface ItemFact {
 export function itemFacts(e: VaultEntry): ItemFact[] {
   const f = entryFacts(e);
   const name: ItemFact[] = e.name !== entryTitle(e) ? [{ text: e.name, code: true }] : [];
-  const both = (num: boolean): ItemFact[] => [f.account, f.detail].filter(Boolean).map((text) => ({ text, num }));
+  const both = (num: boolean): ItemFact[] => [e.kind === "card" ? syncSaid(f.account) : f.account, f.detail].filter(Boolean).map((text) => ({ text, num }));
   if (e.kind === "card" && f.account) return both(true);
   if (e.kind === "password" && (f.account || f.detail)) return both(false);
   if (e.kind === "totp" && f.account) return [{ text: f.account }];
   // Nothing more is known of it: what it is, then the name it is asked for by. A key's name says what it is.
-  if (e.kind === "card" || e.kind === "password" || e.kind === "totp" || !name.length) return [{ text: KIND_NAMES[e.kind] }, ...name];
+  if (e.kind === "card" || e.kind === "password" || e.kind === "totp" || !name.length) return [{ text: syncSaid(KIND_NAMES[e.kind]) }, ...name];
   return name;
 }
 

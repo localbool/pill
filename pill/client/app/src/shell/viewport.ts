@@ -772,9 +772,11 @@ const insetOf = (host: Element) => parseFloat(getComputedStyle(host).getProperty
 /**
  * A picker's host the shell moves (`PICKER`): one the library sees no keys under (no `data-keyboard`), or any under the
  * native app's keys or bar (`native`), whose word is the bridge's whatever WebKit's viewport has the library read. A host
- * the library marks on the web is its own: it slides it itself, on every jump (a second one too).
+ * the library marks on the web is its own: it slides it itself, on every jump (a second one too). Since 0.1.0-beta.26 it
+ * marks a host whenever keys are up, and still moves it by its own reading alone: marked with that at 0 (an iOS
+ * home-screen app) it sees none under it, and the host is the shell's (the same split in kit/model-picker.css, app.css).
  */
-const ours = (host: Element, native: boolean) => !host.hasAttribute("data-keyboard") || native;
+const ours = (host: HTMLElement, native: boolean) => !host.hasAttribute("data-keyboard") || host.style.getPropertyValue("--keyboard-inset").trim() === "0px" || native;
 
 /** A motion a sheet's driver runs on it (the library's WAAPI): not our slide, not a style's animation or transition. */
 const driven = (a: Animation) => a.id !== SLIDE_ID && !("animationName" in a) && !("transitionProperty" in a);
@@ -825,6 +827,38 @@ function holdSprings(native: boolean): void {
   });
   for (const [sheet] of held) ro.observe(sheet);
   requestAnimationFrame(() => requestAnimationFrame(stop));
+}
+
+/** What the library's scroll-snap host runs past the foot of the screen (@ui-sdk/core sheet-driver.js `toolbarBleed`). */
+const BLEED_PX = 120;
+/** The scroll-snap hosts' `scrollend`s said again by `restOnceLaid`: heard as they are. */
+const saidAgain = new WeakSet<Event>();
+
+/**
+ * A scroll-snap sheet's host said to have come to rest (`scrollend`) before the library has laid the sheet out in the
+ * height the host has now. A host made taller outside a frame (the native app's keys going down) has its scroll
+ * clamped by the browser, which says so ahead of the library's resize observer: since 0.1.0-beta.26 the library takes
+ * that for a sheet knocked off its snap point, springs it back by the heights it had, and its layout then finds a
+ * motion on its way to the right point and never puts the scroll back (sheet-scroll-snap.js `onRest`, `relayout`): the
+ * sheet is left open under the foot of the screen. So it is kept from the library until its layout is done (after this
+ * frame's script, before its paint), then said again. The height it last laid out is its own `--available-height`; were
+ * that or the bleed to change, a rest would only be heard two frames late.
+ */
+function restOnceLaid(e: Event): void {
+  const host = e.target as HTMLElement | null;
+  if (saidAgain.has(e) || !host || typeof host.matches !== "function" || !host.matches("[popover]")) return;
+  const sheet = host.querySelector<HTMLElement>(':scope > [data-driver="scroll-snap"]');
+  const laid = sheet ? parseFloat(sheet.style.getPropertyValue("--available-height")) : NaN;
+  if (!Number.isFinite(laid) || Math.abs(laid + BLEED_PX - host.clientHeight) < 1) return;
+  e.stopImmediatePropagation();
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      if (!host.isConnected) return;
+      const again = new Event("scrollend");
+      saidAgain.add(again);
+      host.dispatchEvent(again);
+    }),
+  );
 }
 
 /** What stands at the foot and shows, with where it is now; one a finger holds, or still sliding in, is left alone. */
@@ -1099,6 +1133,7 @@ export function startViewport(): () => void {
   on(document, "pointerdown", tapDown, { passive: true });
   on(document, "pointerup", tapUp, { passive: true });
   on(document, "pointercancel", tapUp, { passive: true });
+  on(document, "scrollend", restOnceLaid, { capture: true });
   // A sheet the kit does not draw (Dismiss ask's, the boards' picker sheets) pulled down from its grab is dismissed.
   offs.push(sheetDragsOnTouch());
   on(window, "pageshow", shown);

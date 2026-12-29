@@ -3559,7 +3559,7 @@ pub(crate) fn thread_wait_helpers(ctx: &mut Ctx, a: &ThreadWaitHelpers) -> R<Out
             // same ask or stuck item tells nothing more. One the thread is
             // walled off from is never told, nor its block kept as told.
             if a.wake_on_blocked && sight.reaches(ctx, &helper.id)? {
-                if let Some(block) = untold_block(&mut row, blocks_of(ctx, &helper.id, false)?) {
+                if let Some(block) = untold_block(&mut row, blocks_of(ctx, &helper, false)?) {
                     blocked_now.push(blocked_line(&helper, &block.why));
                 }
             }
@@ -3862,20 +3862,76 @@ struct Block {
     why: String,
 }
 
-/// How a thread is blocked now, oldest ask first: each open ask that holds
-/// it up (a blocking one, or its harness's own, which the turn that asked
-/// waits on though never marked blocking; with `any_ask`, each open ask of
-/// its), then each item it holds said to be stuck.
-fn blocks_of(ctx: &Ctx, thread: &ThreadId, any_ask: bool) -> R<Vec<Block>> {
-    let id = [Sql::Text(thread.to_string())];
-    let mut asks = ctx.list::<Ask>("thread = ? AND state = 'open'", &id)?;
-    asks.retain(|ask| any_ask || ask.blocking || ask.from == AskFrom::Harness);
+/// A thread's open asks, oldest first.
+fn open_asks_of(ctx: &Ctx, thread: &ThreadId) -> R<Vec<Ask>> {
+    let mut asks = ctx.list::<Ask>("thread = ? AND state = 'open'", &[Sql::Text(thread.to_string())])?;
     asks.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(asks)
+}
+
+/// Whether an ask is for one use of a machine's files
+/// ([`pill_proto::ask::HOST_FILE_PART`]).
+fn is_host_file_ask(ask: &Ask) -> bool {
+    ask.parts.iter().any(|part| part.id == pill_proto::ask::HOST_FILE_PART)
+}
+
+/// Whether an open ask holds its thread `child` up now: a blocking one, or
+/// its harness's own, never marked blocking, while what asked still waits on
+/// it. That is the turn it was raised in, so long as that turn runs, or,
+/// raised between turns, the work its harness holds in the background
+/// ([`Thread::holds_work`]). One for a machine's files is waited on only so
+/// long ([`pill_proto::ask::HOST_FILE_WAIT_MS`]): still open after, it holds
+/// nothing up.
+fn ask_holds_up_thread(ask: &Ask, child: &Thread, now: Millis) -> bool {
+    if ask.blocking {
+        return true;
+    }
+    if ask.from != AskFrom::Harness {
+        return false;
+    }
+    let waited_on = match &ask.turn {
+        Some(turn) => child.state == ThreadState::Running && child.turn.as_ref() == Some(turn),
+        // Asked between turns, by work its harness holds in the background.
+        None => child.turn.is_none() && child.holds_work,
+    };
+    if !waited_on {
+        return false;
+    }
+    if is_host_file_ask(ask) {
+        return now.saturating_sub(ask.raised.at) < pill_proto::ask::HOST_FILE_WAIT_MS;
+    }
+    true
+}
+
+/// Whether an open ask is named to the parent of a thread whose turn ended
+/// ([`HelperReport`]), as one that stays open past it. What its harness
+/// prompted for is not: the hub withdraws that just after the turn ends. One
+/// for a machine's files is, kept for the same call made again. The few
+/// other asks the hub raises for a thread (to promote a web deploy, say)
+/// also read as [`AskFrom::Harness`], and are left out though they stay
+/// open.
+fn outlives_its_turn(ask: &Ask) -> bool {
+    ask.from != AskFrom::Harness || is_host_file_ask(ask)
+}
+
+/// Whether an open ask holds a thread up now ([`ask_holds_up_thread`]). Not
+/// whether it may take a turn: [`hub::blocked_by`] says that, by its
+/// blocking asks alone.
+fn held_up_by_ask(ctx: &Ctx, child: &Thread) -> R<bool> {
+    Ok(open_asks_of(ctx, &child.id)?.iter().any(|ask| ask_holds_up_thread(ask, child, ctx.now)))
+}
+
+/// How a thread is blocked now, oldest ask first: each open ask that holds
+/// it up ([`ask_holds_up_thread`]; with `any_ask`, each open ask of its),
+/// then each item it holds said to be stuck.
+fn blocks_of(ctx: &Ctx, thread: &Thread, any_ask: bool) -> R<Vec<Block>> {
+    let mut asks = open_asks_of(ctx, &thread.id)?;
+    asks.retain(|ask| any_ask || ask_holds_up_thread(ask, thread, ctx.now));
     let mut blocks: Vec<Block> = asks
         .into_iter()
         .map(|ask| Block { key: format!("ask:{}", ask.id), subject: ask.id.to_string(), why: format!("it waits on an ask ({})", ask.id) })
         .collect();
-    for item in ctx.list::<Item>("claim_thread = ? AND state = 'open'", &id)? {
+    for item in ctx.list::<Item>("claim_thread = ? AND state = 'open'", &[Sql::Text(thread.id.to_string())])? {
         if let Some(stuck) = item.stuck {
             blocks.push(Block { key: format!("stuck:{}:{}", item.id, stuck.at), subject: item.id.to_string(), why: format!("it said its item {} is stuck: {}", item.id, stuck.reason) });
         }
@@ -6136,6 +6192,9 @@ impl ParentSight {
 
 /// The most of a failed helper's reason a parent is told.
 const REPORT_REASON_MOST: usize = 300;
+/// The most of a helper's open asks a parent is told by id; the rest are
+/// counted.
+const REPORT_ASKS_MOST: usize = 5;
 
 /// What a parent is told of a helper that ended: which one, and how.
 struct HelperReport {
@@ -6145,6 +6204,9 @@ struct HelperReport {
     reason: Option<String>,
     /// What it verifiably left behind ([`settlement_of`]).
     facts: SettlementFacts,
+    /// Its asks left open for a person or Hive, oldest first
+    /// ([`outlives_its_turn`]).
+    open_asks: Vec<AskId>,
     /// It is its parent's helper; else a thread its parent started.
     as_helper: bool,
     /// Others still at work that are no longer waited on (`any`).
@@ -6164,6 +6226,7 @@ impl HelperReport {
             how,
             reason,
             facts: settlement_of(ctx, helper)?,
+            open_asks: open_asks_of(ctx, &helper.id)?.into_iter().filter(outlives_its_turn).map(|ask| ask.id).collect(),
             as_helper: waited_parent_of(helper).is_some_and(|(_, helper)| helper),
             unwaited: 0,
         })
@@ -6206,14 +6269,28 @@ impl HelperReport {
                     format!(": {cut}")
                 });
             format!(
-                "Your {who} \u{201c}{title}\u{201d} ({id}) failed{waiting}{reason}{still}. Check its thread and decide how to proceed.{}",
+                "Your {who} \u{201c}{title}\u{201d} ({id}) failed{waiting}{reason}{still}. Check its thread and decide how to proceed.{}{}",
+                self.open_asks_line(),
                 self.settled()
             )
         } else {
             format!(
-                "Your {who} \u{201c}{title}\u{201d} ({id}) finished{waiting}{still}. Its answer is in its thread: go on with it.{}",
+                "Your {who} \u{201c}{title}\u{201d} ({id}) finished{waiting}{still}. Its answer is in its thread: go on with it.{}{}",
+                self.open_asks_line(),
                 self.settled()
             )
+        }
+    }
+
+    /// Its asks still open, as a sentence after its line; empty when none.
+    fn open_asks_line(&self) -> String {
+        let n = self.open_asks.len();
+        let named = self.open_asks.iter().take(REPORT_ASKS_MOST).map(AskId::as_str).collect::<Vec<_>>().join(", ");
+        match n {
+            0 => String::new(),
+            1 => format!(" It still has an open ask ({named})."),
+            2..=REPORT_ASKS_MOST => format!(" It still has {n} open asks ({named})."),
+            _ => format!(" It still has {n} open asks ({named}, +{} more).", n - REPORT_ASKS_MOST),
         }
     }
 
@@ -8239,7 +8316,7 @@ fn still_joined(ctx: &mut Ctx, parent: &mut Thread, child: &Thread, up: Option<D
     if !ParentSight::new(&parent.id).reaches(ctx, &child.id)? {
         return Ok(());
     }
-    let Some(block) = untold_block(parent, blocks_of(ctx, &child.id, false)?) else {
+    let Some(block) = untold_block(parent, blocks_of(ctx, child, false)?) else {
         return Ok(());
     };
     ctx.put(parent)?;
@@ -8281,7 +8358,7 @@ pub(crate) fn helper_blocked(ctx: &mut Ctx, child: &ThreadId, why: &str) -> R<Ou
     // Told once per block: the ask or stuck item `why` names (else any it
     // has now), as the wait and a turn's end tell them
     // ([`Thread::helper_blocks_told`]).
-    let blocks = blocks_of(ctx, &child.id, true)?;
+    let blocks = blocks_of(ctx, &child, true)?;
     let named: Vec<&Block> = blocks.iter().filter(|block| why.contains(&block.subject)).collect();
     let these: Vec<&Block> = if named.is_empty() { blocks.iter().collect() } else { named };
     if !these.is_empty() {
@@ -8387,7 +8464,7 @@ fn helper_wait_timed_out(ctx: &mut Ctx, thread: &ThreadId) -> R<Output> {
     lines.extend(gone);
     let mut status: Vec<String> = Vec::new();
     for child in &unsettled {
-        let blocked = if hub::blocked_by(ctx, &child.id)?.is_some() { ", blocked on an ask" } else { "" };
+        let blocked = if held_up_by_ask(ctx, child)? { ", blocked on an ask" } else { "" };
         status.push(format!("\u{201c}{}\u{201d} ({}) is {}{blocked}", child.title.trim(), child.id, child.state.as_str()));
     }
     if status.is_empty() && lines.is_empty() {

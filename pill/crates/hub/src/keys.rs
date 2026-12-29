@@ -1058,11 +1058,17 @@ impl Keys {
             .map_err(|err| err.to_string())
     }
 
-    pub(crate) fn drop_token(&self, thread: &ThreadId) -> Result<(), String> {
-        self.conn_to_write()?
-            .execute("DELETE FROM token WHERE thread = ?", params![thread.as_str()])
-            .map(|_| ())
-            .map_err(|err| err.to_string())
+    /// Drops the tokens of `threads` in one transaction: all of them, or none
+    /// where it is refused.
+    pub(crate) fn drop_tokens(&self, threads: &[ThreadId]) -> Result<(), String> {
+        let mut conn = self.conn_to_write()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
+        for thread in threads {
+            tx.prepare_cached("DELETE FROM token WHERE thread = ?")
+                .and_then(|mut drop| drop.execute(params![thread.as_str()]))
+                .map_err(|err| err.to_string())?;
+        }
+        tx.commit().map_err(|err| err.to_string())
     }
 
     // -------------------------------------------------------------- secrets
@@ -1852,6 +1858,9 @@ impl Keys {
         // Its owner and what was noted of it go with it: one kept again
         // under the name later is a new secret.
         tx.execute("DELETE FROM secret_meta WHERE name = ?", [name]).map_err(|err| err.to_string())?;
+        // And what it owes a password manager: never sent as the next one's
+        // kept under the name.
+        synced::forget_writebacks(&tx, name)?;
         // And every earlier version of it (AVW-1).
         authored::forget(&tx, name)?;
         tx.commit().map_err(|err| err.to_string())?;
@@ -1875,6 +1884,9 @@ impl Keys {
         Self::note_version(&tx, name, version)?;
         tx.execute("DELETE FROM hub_secret WHERE name = ?", [name]).map_err(|err| err.to_string())?;
         tx.execute("DELETE FROM secret_meta WHERE name = ?", [name]).map_err(|err| err.to_string())?;
+        // And what it owes a password manager: never sent as the next one's
+        // kept under the name.
+        synced::forget_writebacks(&tx, name)?;
         // And every earlier version of it (AVW-1).
         authored::forget(&tx, name)?;
         tx.commit().map_err(|err| err.to_string())?;
@@ -2751,7 +2763,7 @@ mod tests {
             ("a hub's secret", Box::new(|| keys.put_hub_secret("hubs", "two", 2).map(drop))),
             ("a renewal", Box::new(|| keys.put_secret_if("kept", "two", version, 2).map(drop))),
             ("a thread's token", Box::new(|| keys.put_token(&thread, "tok", 2))),
-            ("a token let go", Box::new(|| keys.drop_token(&thread))),
+            ("a token let go", Box::new(|| keys.drop_tokens(std::slice::from_ref(&thread)))),
             ("a link", Box::new(|| keys.put_intake_token("made", "{}", "me", 2, 1_000))),
             ("a link's try", Box::new(|| keys.intake_try("good", 5, 2).map(drop))),
             ("a password's try", Box::new(|| keys.vault_try(2).map(drop))),

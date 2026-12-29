@@ -485,6 +485,45 @@ function back(s: string, i: number): number {
   return i;
 }
 
+/**
+ * The comments a script holds, each by where it ends (its line's spaces at the end left out) and where it starts: one look
+ * at the whole text, its strings passed over. A string is taken to end with its line at the latest, so an apostrophe in a
+ * Page's words hides no more than the rest of its line; the `//` of an address is none.
+ */
+function commentsOf(s: string): Map<number, number> {
+  const found = new Map<number, number>();
+  let eol = -1;
+  let closes = true;
+  for (let i = 0; i < s.length; ) {
+    if (i > eol) {
+      eol = s.indexOf("\n", i);
+      if (eol < 0) eol = s.length;
+    }
+    if (isQuote(s[i])) i = stringEnd(s, i, eol);
+    else if (s[i] === "\\") i += 2;
+    else if (s[i] === "/" && s[i + 1] === "/" && s[i - 1] !== ":") {
+      found.set(back(s, eol), i);
+      i = eol;
+    } else if (closes && s[i] === "/" && s[i + 1] === "*") {
+      const close = s.indexOf("*/", i + 2);
+      closes = close >= 0;
+      if (closes) found.set(close + 2, i);
+      i = closes ? close + 2 : i + 2;
+    } else i++;
+  }
+  return found;
+}
+
+/** Back over the whitespace and the `comments` before `i`. */
+function behind(s: string, comments: Map<number, number>, i: number): number {
+  for (;;) {
+    const at = back(s, i);
+    const start = comments.get(at);
+    if (start === undefined) return at;
+    i = start;
+  }
+}
+
 /** The run of a name's characters from `at`. */
 function runOf(s: string, at: number, name: (c: string | undefined) => boolean): string {
   let i = at;
@@ -856,9 +895,10 @@ function objectName(s: string, end: number): string {
   return s.slice(at.start, at.end);
 }
 
-/** What scripts take out of an object by its name: `ui`, or a helper with a name a Page may well have of its own. */
+/** What scripts take out of an object by its name: `ui`, `menu`, or a helper with a name a Page may well have of its own. */
 interface Taken {
   ui: boolean;
+  menu: boolean;
   helper: string | null;
 }
 
@@ -870,14 +910,14 @@ const PLAIN_HELPERS = ["tabs", "ago"];
  * (`({ tabs }) =>`, `given`). One pass, the braces of each matched as they close, so nothing is too long to be seen.
  */
 function takenApart(s: string): { assigned: Taken; given: Taken } {
-  const assigned: Taken = { ui: false, helper: null };
-  const given: Taken = { ui: false, helper: null };
+  const assigned: Taken = { ui: false, menu: false, helper: null };
+  const given: Taken = { ui: false, menu: false, helper: null };
   const open: { at: number; taken: Taken }[] = [];
   const WORD = /[{}]|[A-Za-z0-9_$]+/g;
   for (let m = WORD.exec(s); m; m = WORD.exec(s)) {
     const at = m.index;
     const word = m[0];
-    if (word === "{") open.push({ at, taken: { ui: false, helper: null } });
+    if (word === "{") open.push({ at, taken: { ui: false, menu: false, helper: null } });
     else if (word === "}") {
       const closed = open.pop();
       if (!closed) continue;
@@ -890,9 +930,10 @@ function takenApart(s: string): { assigned: Taken; given: Taken } {
       }
       for (const t of into) {
         t.ui ||= closed.taken.ui;
+        t.menu ||= closed.taken.menu;
         t.helper ??= closed.taken.helper;
       }
-    } else if (open.length && (word === "ui" || PLAIN_HELPERS.includes(word))) {
+    } else if (open.length && (word === "ui" || word === "menu" || PLAIN_HELPERS.includes(word))) {
       const end = at + word.length;
       const quoted = isQuote(s[at - 1]) && s[end] === s[at - 1] ? 1 : 0;
       const next = s[past(s, end + quoted)];
@@ -900,10 +941,17 @@ function takenApart(s: string): { assigned: Taken; given: Taken } {
       if (!(next === "," || next === "}" || next === ":" || next === "=") || before === ":" || before === "=" || before === ".") continue;
       const { taken } = open[open.length - 1]!;
       if (word === "ui") taken.ui = true;
+      else if (word === "menu") taken.menu = true;
       else taken.helper ??= word;
     }
   }
   return { assigned, given };
+}
+
+/** Whether what ends before `at` is called there: `(`, or `?.(`. */
+function called(s: string, at: number): boolean {
+  const on = past(s, at);
+  return s[on] === "(" || (s.startsWith("?.", on) && s[past(s, on + 2)] === "(");
 }
 
 /** A helper of kit 3's said as `pill.ui.` and its name, in brackets or with `?.` too. */
@@ -946,20 +994,96 @@ function helperSign(s: string): string | null {
   }
   const taken = assigned.helper ?? (value ? given.helper : null);
   if (taken) return `{ ${taken} }`;
-  const called = (at: number) => {
-    const on = past(s, at);
-    return s[on] === "(" || (s.startsWith("?.", on) && s[past(s, on + 2)] === "(");
-  };
   for (const h of PLAIN_HELPERS) {
     for (const at of words(s, h, isJsIdent)) {
       const m = reached(s, at, at + h.length);
       if (!m) continue;
       if (named.has(objectName(s, m.object))) return `pill.ui.${h}`;
       const by = memberAfter(s, m.after);
-      if (value && (called(m.after) || (by && ["call", "apply", "bind"].includes(by.name) && called(by.end)))) return `.${h}(`;
+      if (value && (called(s, m.after) || (by && ["call", "apply", "bind"].includes(by.name) && called(s, by.end)))) return `.${h}(`;
     }
   }
   return null;
+}
+
+/**
+ * A menu as only kit 3's app opens it: under an `anchor`, or its items parted by `"-"`. An older app refuses the whole call
+ * for an element as its anchor (none can be sent to it) and for `"-"` (it is no item), so the button does nothing. A plain
+ * `{ x, y, w, h }` it takes and passes over; which one an `anchor` holds is not told here, so any is read as kit 3's. Told
+ * where the Page calls a `menu` of anything, names `pill.menu` or takes `menu` out of an object, and somewhere says such an
+ * `anchor` or such a `"-"`, since the options are often put together before the call. A comment before either hides neither.
+ */
+function menuSign(s: string): string | null {
+  const asks = () => {
+    for (const at of words(s, "menu", isJsIdent)) {
+      const m = reached(s, at, at + 4);
+      if (m && (objectName(s, m.object) === "pill" || called(s, m.after))) return true;
+    }
+    const { assigned, given } = takenApart(s);
+    return assigned.menu || given.menu;
+  };
+  const comments = commentsOf(s);
+  const sign = anchorSaid(s, comments) ? "pill.menu({ anchor })" : ruleSaid(s, comments) ? 'pill.menu(["-"])' : null;
+  return sign && asks() ? sign : null;
+}
+
+/**
+ * Whether a script puts an `anchor` beside `items` (`{ items, anchor: button }`), or in what a `menu(` is given: a Page may
+ * well have an `anchor` of its own (a launch's date, a chart's `anchor: "middle"`). One pass, as {@link takenApart}'s.
+ */
+function anchorSaid(s: string, comments: Map<number, number>): boolean {
+  const open: { menu: boolean; items: boolean; anchor: boolean }[] = [];
+  const WORD = /[{}]|[A-Za-z0-9_$]+/g;
+  for (let m = WORD.exec(s); m; m = WORD.exec(s)) {
+    const at = m.index;
+    const word = m[0];
+    if (word === "{") {
+      const paren = behind(s, comments, at) - 1;
+      let of = s[paren] === "(" ? behind(s, comments, paren) : 0;
+      if (of > 1 && s.startsWith("?.", of - 2)) of = behind(s, comments, of - 2);
+      open.push({ menu: of > 3 && s.startsWith("menu", of - 4) && !isJsIdent(s[of - 5]), items: false, anchor: false });
+    } else if (word === "}") {
+      const closed = open.pop();
+      if (closed?.anchor && (closed.menu || closed.items)) return true;
+    } else if (open.length && (word === "items" || word === "anchor")) {
+      const end = at + word.length;
+      const quoted = isQuote(s[at - 1]) && s[end] === s[at - 1] ? 1 : 0;
+      const before = s[behind(s, comments, at - quoted) - 1];
+      const on = past(s, end + quoted);
+      if ((before !== "{" && before !== ",") || !(s[on] === ":" || (!quoted && (s[on] === "," || s[on] === "}")))) continue;
+      const holds = open[open.length - 1]!;
+      if (word === "items") holds.items = true;
+      else holds.anchor ||= s[on] !== ":" || !isQuote(s[past(s, on + 1)]);
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether a script has `"-"` in a list beside what may be a menu's items (`[a, "-", b]`, `[a, late && "-", b]`), never
+ * beside words or figures (`["", "-", "n/a"]`), or puts it at the end of one (`push("-")`).
+ */
+function ruleSaid(s: string, comments: Map<number, number>): boolean {
+  const plain = (c: string | undefined) => isQuote(c) || (c !== undefined && c >= "0" && c <= "9");
+  for (let at = s.indexOf("-"); at >= 0; at = s.indexOf("-", at + 1)) {
+    if (!isQuote(s[at - 1]) || s[at + 1] !== s[at - 1]) continue;
+    const start = behind(s, comments, at - 1);
+    const before = s[start - 1];
+    const then = past(s, at + 2);
+    const next = s[then];
+    // What is before the `[`, `,` or `(` it follows.
+    const on = behind(s, comments, start - 1);
+    const of = s[on - 1];
+    if ((next === "," && !plain(s[past(s, then + 1)])) || next === "]") {
+      // Not a key (`marks["-"]`).
+      if (before === "[" && (next === "," || !(isJsIdent(of) || of === ")" || of === "]"))) return true;
+      if ((before === "," && !isQuote(of)) || (before === "&" && s[start - 2] === "&")) return true;
+    }
+    // After an item (`push({ … }, "-")`), never what a `replace(/ /g, "-")` puts in.
+    if (before === "," && next === ")" && of === "}") return true;
+    if (before === "(" && (next === "," || next === ")") && ["push", "unshift"].some((w) => on >= w.length && s.startsWith(w, on - w.length))) return true;
+  }
+  return false;
 }
 
 /** The Page in lowercase, its offsets the same. */
@@ -980,7 +1104,7 @@ export function kit3SureSign(html: string): string | null {
 
 /**
  * The first thing of kit 3's a Page is found to use: a sure sign, else one it leans on, which may be the Page's own (a
- * tone, an icon or a token put together by a script, a helper through another name). One look at the text, comments and
+ * tone, an icon or a token put together by a script, a helper through another name, a menu's anchor or rule). One look at the text, comments and
  * scripts too, linear in it. The hub's `kit3_sign` finds the same. What only running the Page tells (`ICON[state]`,
  * `pill.ui[name]`) the hub's smoke check refuses.
  */
@@ -988,7 +1112,7 @@ export function kit3Sign(html: string): string | null {
   const sure = kit3SureSign(html);
   if (sure) return sure;
   const lower = lowered(html);
-  return tokenSign(html, false) ?? iconTagSign(html, lower, false) ?? iconSign(html, lower) ?? toneSign(html) ?? helperSign(html);
+  return tokenSign(html, false) ?? iconTagSign(html, lower, false) ?? iconSign(html, lower) ?? toneSign(html) ?? helperSign(html) ?? menuSign(html);
 }
 
 /**

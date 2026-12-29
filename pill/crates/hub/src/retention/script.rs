@@ -3,15 +3,18 @@
 //! TypeScript, as every harness's Code Mode is.
 //!
 //! Only what is certain is told apart: a run whose arguments are written out
-//! in its own call. Any other (arguments made before it, spread, or worked
-//! out) leaves the script [`Script::unread`], and one whose words cannot be
+//! in its own call. Any other (arguments made before it, spread, worked out,
+//! or handed to a function of the script's own that may add a profile)
+//! leaves the script [`Script::unread`], and one whose words cannot be
 //! told from its strings and comments is not read at all ([`Script::read`]):
-//! its matcher then goes by every word of it, so what may be the profile's
-//! is never missed for being read wrong.
+//! its matcher then goes by every word of it ([`left_unread`]), so what may
+//! be the profile's is never missed for being read wrong.
 
+use std::cell::LazyCell;
+use std::collections::HashSet;
 use std::ops::Range;
 
-use pill_proto::tool_run::{normalized_name, served};
+use pill_proto::tool_run::{normalized_name, served, RUN_ARGS_KEYS};
 
 const EXEC: &str = "integration_exec";
 
@@ -74,6 +77,14 @@ struct Token {
     at: Range<usize>,
 }
 
+/// What a run is called by.
+enum By {
+    /// The tool itself.
+    Itself,
+    /// What is given its name: the token it is called as, where told.
+    Name(Option<usize>),
+}
+
 /// An object's `key: value`, its value by its tokens (none for `{ key }`).
 struct Field {
     key: usize,
@@ -84,27 +95,117 @@ impl<'a> Script<'a> {
     /// `code` (in lowercase) read; none where a quote, `/` or bracket of it
     /// may be read more than one way, or its brackets are past [`DEEPEST`].
     pub fn read(code: &'a str) -> Option<Script<'a>> {
-        let (tokens, mut blank) = tokens(code)?;
+        let (tokens, comments) = tokens(code, true)?;
         let words = Words { code, tokens };
-        let (mut runs, mut unread, mut taken) = (Vec::new(), false, Vec::new());
+        let (script, relayed) = words.script(comments.clone(), true)?;
+        // What a run is handed on by may name a profile its call does not
+        // (`tools[n]({ ...a, profile: 'work' })`): only where the script
+        // says `profile` anywhere else.
+        if relayed && script.rest.contains("profile") {
+            return Some(words.script(comments, false)?.0);
+        }
+        Some(script)
+    }
+}
+
+/// `code` (in lowercase), one [`Script::read`] cannot read, with what each
+/// `integration_exec` run in it writes out in its own call blanked: what
+/// says the arguments of its other runs. None where it has no other: every
+/// run writes out its own, and none is called by its name as a string
+/// (`call('integration_exec', {…})`, which may be the script's own `call`)
+/// in a script that says `profile` elsewhere.
+pub(super) fn left_unread(code: &str) -> Option<String> {
+    let (mut unread, mut by_name) = (false, false);
+    let mut rest = code.as_bytes().to_vec();
+    let mut runs = code.match_indices(EXEC).map(|(at, _)| at).peekable();
+    while let Some(at) = runs.next() {
+        // Up to the next, so all of them are read in one pass.
+        let after = &code[at + EXEC.len()..runs.peek().copied().unwrap_or(code.len())];
+        let Some((named, blank)) = own_call(&code[..at], after) else {
+            unread = true;
+            continue;
+        };
+        by_name |= named;
+        for gone in blank {
+            rest[at + EXEC.len() + gone.start..at + EXEC.len() + gone.end].fill(b' ');
+        }
+    }
+    let rest = String::from_utf8(rest).ok()?;
+    (unread || (by_name && rest.contains("profile"))).then_some(rest)
+}
+
+/// Whether the run named between `before` and `after` is called by its name
+/// as a string, and what of `after` its arguments write out, as
+/// [`Words::given`] and [`Words::run`] read them; none where they do not.
+fn own_call(before: &str, after: &str) -> Option<(bool, Vec<Range<usize>>)> {
+    if after.starts_with(in_word) {
+        return None;
+    }
+    let word = before.rfind(|c| !in_word(c)).map_or(before, |at| before[at..].trim_start_matches(|c| !in_word(c)));
+    if normalized_name(&format!("{word}{EXEC}"), &served) != EXEC {
+        return None;
+    }
+    let quotes = ['\'', '"', '`'];
+    let (quoted, mut next) = after.strip_prefix(quotes).map_or((false, after), |next| (true, next.trim_start()));
+    let by_name = quoted && next.starts_with(',');
+    if by_name {
+        next = next[1..].trim_start();
+        let key = next.strip_prefix(quotes).unwrap_or(next);
+        if let Some(value) = RUN_ARGS_KEYS.iter().find_map(|name| key.strip_prefix(name)) {
+            next = value.strip_prefix(quotes).unwrap_or(value).trim_start().strip_prefix(':')?.trim_start();
+        }
+    } else {
+        if quoted {
+            next = next.strip_prefix(']')?;
+        }
+        next = next.trim_start();
+        next = next.strip_prefix("?.").unwrap_or(next).trim_start().strip_prefix('(')?.trim_start();
+    }
+    if !next.starts_with('{') {
+        return None;
+    }
+    let (tokens, _) = tokens(next, false)?;
+    let words = Words { code: next, tokens };
+    let (fields, end) = words.object(0)?;
+    words.run(&fields)?;
+    let from = after.len() - next.len();
+    let ends = next[words.span(0..end).end..].trim_start();
+    ends.starts_with([')', ',', '}']).then(|| (by_name, words.said_by(0, &fields, end).into_iter().map(|gone| from + gone.start..from + gone.end).collect()))
+}
+
+struct Words<'a> {
+    code: &'a str,
+    tokens: Vec<Token>,
+}
+
+impl<'a> Words<'a> {
+    /// The script, its comments and what its runs say blanked, and whether
+    /// a run in it is handed on by what may be a function of the script's
+    /// own: one of its runs where `relays`, else left unread.
+    fn script(&self, mut blank: Vec<Range<usize>>, relays: bool) -> Option<(Script<'a>, bool)> {
+        let (words, code) = (self, self.code);
+        let (mut runs, mut unread, mut relayed, mut taken) = (Vec::new(), false, false, Vec::new());
+        let own = LazyCell::new(|| words.own());
         for at in 0..words.tokens.len() {
             if matches!(words.tokens[at].kind, Kind::Mark(_)) || !words.text(at).contains(EXEC) {
                 continue;
             }
-            let given = words.given(at).and_then(|open| {
+            let given = words.given(at).and_then(|(open, by)| {
                 let (fields, end) = words.object(open)?;
-                Some((open, words.run(&fields)?, fields, end))
+                let run = words.run(&fields)?;
+                let relay = match by {
+                    By::Itself => false,
+                    By::Name(by) => by.is_none_or(|by| words.tokens[by].kind != Kind::Word || own.contains(words.text(by))),
+                };
+                relayed |= relay;
+                (relays || !relay).then_some((open, run, fields, end))
             });
             let Some((open, run, fields, end)) = given else {
                 unread = true;
                 continue;
             };
             taken.push(open);
-            if words.written_out(open..end) {
-                blank.push(words.span(open..end));
-            } else {
-                blank.extend(fields.iter().filter(|field| matches!(words.text(field.key), "integration" | "profile") && words.plain(&field.value).is_some()).map(|field| words.span(field.key..field.value.end)));
-            }
+            blank.extend(words.said_by(open, &fields, end));
             runs.push(run);
         }
         let mut objects = Vec::new();
@@ -119,16 +220,30 @@ impl<'a> Script<'a> {
         let rest = String::from_utf8(rest).ok()?;
         let kept = |at: &Range<usize>| rest[at.clone()] == code[at.clone()];
         let texts = words.tokens.iter().filter(|token| token.kind == Kind::Text { plain: true } && kept(&token.at)).map(|token| code[token.at.clone()].trim()).collect();
-        Some(Script { rest, runs, unread, objects, texts })
+        Some((Script { rest, runs, unread, objects, texts }, relayed))
     }
-}
 
-struct Words<'a> {
-    code: &'a str,
-    tokens: Vec<Token>,
-}
+    /// What the object at `open..end`, a run's, says in full: all of it, or
+    /// else its integration and profile, each where it is plain.
+    fn said_by(&self, open: usize, fields: &[Field], end: usize) -> Vec<Range<usize>> {
+        if self.written_out(open..end) {
+            return vec![self.span(open..end)];
+        }
+        let said = |field: &&Field| matches!(self.text(field.key), "integration" | "profile") && self.plain(&field.value).is_some();
+        fields.iter().filter(said).map(|field| self.span(field.key..field.value.end)).collect()
+    }
 
-impl<'a> Words<'a> {
+    /// Every name the script may give a function of its own: each it has
+    /// anywhere but as a call given a string or a `{ key: … }` first, which
+    /// is no declaration's.
+    fn own(&self) -> HashSet<&'a str> {
+        let called = |at: usize| {
+            let written = matches!(self.tokens.get(at + 2).map(|token| token.kind), Some(Kind::Text { .. })) || (self.mark(at + 2, b'{') && self.mark(at + 4, b':'));
+            self.mark(at + 1, b'(') && written && at.checked_sub(1).is_none_or(|before| self.text(before) != "function")
+        };
+        (0..self.tokens.len()).filter(|at| matches!(self.tokens[*at].kind, Kind::Word | Kind::Text { .. }) && !called(*at)).map(|at| self.text(at)).collect()
+    }
+
     fn text(&self, at: usize) -> &'a str {
         self.tokens.get(at).map_or("", |token| &self.code[token.at.clone()])
     }
@@ -152,11 +267,12 @@ impl<'a> Words<'a> {
     }
 
     /// The `{` of the arguments that the call naming `integration_exec` at
-    /// `at` writes out, and nothing can change before it runs:
+    /// `at` writes out, and what is called with them:
     /// `integration_exec({…})`, `tools['integration_exec']({…})`,
     /// `call('integration_exec', {…})` or
-    /// `tool_run({ name: 'integration_exec', args: {…} })`.
-    fn given(&self, at: usize) -> Option<usize> {
+    /// `tool_run({ name: 'integration_exec', args: {…} })` (or another of
+    /// [`RUN_ARGS_KEYS`]).
+    fn given(&self, at: usize) -> Option<(usize, By)> {
         if normalized_name(self.text(at), &served) != EXEC {
             return None;
         }
@@ -165,7 +281,7 @@ impl<'a> Words<'a> {
             if self.mark(next, b'?') && self.mark(next + 1, b'.') {
                 next += 2;
             }
-            (self.mark(next, b'(') && ends(next + 1, b"),").is_some()).then_some(next + 1)
+            (self.mark(next, b'(') && ends(next + 1, b"),").is_some()).then_some((next + 1, By::Itself))
         };
         match self.tokens[at].kind {
             Kind::Word => called(at + 1),
@@ -173,15 +289,16 @@ impl<'a> Words<'a> {
             Kind::Text { plain: true } if self.mark(at + 1, b',') => {
                 let before = |back: usize, mark: u8| at.checked_sub(back).is_some_and(|at| self.mark(at, mark));
                 if before(1, b'(') || before(1, b',') {
-                    return ends(at + 2, b"),").map(|_| at + 2);
+                    let by = if before(1, b'(') { at.checked_sub(2) } else { None };
+                    return ends(at + 2, b"),").map(|_| (at + 2, By::Name(by)));
                 }
                 let named = before(1, b':') && at.checked_sub(2).and_then(|at| self.key(at)) == Some("name") && before(3, b'{') && before(4, b'(');
-                if !named || !matches!(self.key(at + 2)?, "args" | "arguments") || !self.mark(at + 3, b':') {
+                if !named || !RUN_ARGS_KEYS.contains(&self.key(at + 2)?) || !self.mark(at + 3, b':') {
                     return None;
                 }
                 let end = ends(at + 4, b"},")?;
                 let end = if self.mark(end, b',') { end + 1 } else { end };
-                (self.mark(end, b'}') && self.mark(end + 1, b')')).then_some(at + 4)
+                (self.mark(end, b'}') && self.mark(end + 1, b')')).then_some((at + 4, By::Name(at.checked_sub(5))))
             }
             _ => None,
         }
@@ -250,8 +367,9 @@ impl<'a> Words<'a> {
     }
 }
 
-/// `code`'s tokens, and where its comments are.
-fn tokens(code: &str) -> Option<(Vec<Token>, Vec<Range<usize>>)> {
+/// `code`'s tokens, and where its comments are: `whole`, or of the bracket
+/// it begins with alone.
+fn tokens(code: &str, whole: bool) -> Option<(Vec<Token>, Vec<Range<usize>>)> {
     let bytes = code.as_bytes();
     let (mut out, mut comments): (Vec<Token>, Vec<Range<usize>>) = (Vec::new(), Vec::new());
     // What closes each bracket still open: a template's `${`, "`".
@@ -312,6 +430,9 @@ fn tokens(code: &str) -> Option<(Vec<Token>, Vec<Range<usize>>)> {
         }
         out.push(Token { kind, at: token });
         at = next;
+        if !whole && open.is_empty() {
+            break;
+        }
     }
     open.is_empty().then_some((out, comments))
 }
@@ -379,6 +500,9 @@ fn pattern(code: &str, at: usize, before: &[Token]) -> Option<Option<usize>> {
         }
         Some(Kind::Mark(b')' | b'}')) => true,
         Some(Kind::Mark(sign @ (b'+' | b'-'))) => mark(2) == Some(Kind::Mark(sign)),
+        // An arrow's (`x => /a/`), or what closes TypeScript's type
+        // arguments (`x as Box<number> / 2`), else a comparison's.
+        Some(Kind::Mark(b'>')) => mark(2) != Some(Kind::Mark(b'=')),
         // A number's own (`1. / 2`).
         Some(Kind::Mark(b'.')) => mark(2) == Some(Kind::Word),
         // TypeScript's, after a value (`n! / 2`), or a `not`.

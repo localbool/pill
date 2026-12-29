@@ -325,18 +325,6 @@ impl PeerWaits {
         self.settle_op_as(thread, question, outcome, None, Some(asking_turn.map(str::to_owned)));
     }
 
-    /// The record let go the message it queued for question `question` of
-    /// `thread` (`hub.peer_observed` was `Done`): the kept outcome is no
-    /// longer marked queued, so a later wait that takes it never asks the
-    /// record again. Nothing kept for it: nothing to do.
-    pub fn mark_queued_observed(&self, thread: &ThreadId, question: &str) {
-        let key = (thread.clone(), question.to_owned());
-        if let Some(settled) = self.inner().settled.get_mut(&key) {
-            settled.queued = false;
-            settled.asking_turn = None;
-        }
-    }
-
     /// A wait's answer with what came back for question `question` of
     /// `thread`, queued by the record, reached the thread: it is news to
     /// its asking turn no more ([`PeerOpWatch::undelivered`]). It stays
@@ -993,14 +981,10 @@ mod tests {
         let later = waits.watch_op(&thread(1), "q2");
         assert_eq!(later.take().map(|taken| (taken.queued, taken.delivered())), Some((true, (answered("later"), true))));
 
-        // Read by a wait: still marked, as the record says what waits. Once
-        // the record let its message go, a later take is unmarked.
+        // Read by a wait: still marked, as the record says what waits.
         waits.read_by_a_wait(&thread(1), "q2");
         assert_eq!(later.take().map(|taken| (taken.queued, taken.delivered())), Some((true, (answered("later"), true))));
-        waits.mark_queued_observed(&thread(1), "q2");
-        assert_eq!(later.take().map(|taken| (taken.queued, taken.delivered())), Some((false, (answered("later"), true))));
         // Nothing kept for it: nothing happens.
-        waits.mark_queued_observed(&thread(1), "q9");
         waits.read_by_a_wait(&thread(1), "q9");
         assert!(!waits.watch_op(&thread(1), "q9").settled());
 
@@ -1031,7 +1015,7 @@ mod tests {
         }
         waits.settle_op_queued(&thread(1), "q3", answered("queued"), Some("turn-1"));
         let watch = waits.watch_op(&thread(1), "q3");
-        waits.mark_queued_observed(&thread(1), "q3");
+        waits.read_by_a_wait(&thread(1), "q3");
         assert!(!watch.undelivered(), "read once");
     }
 

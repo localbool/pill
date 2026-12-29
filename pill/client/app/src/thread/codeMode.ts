@@ -6,6 +6,8 @@
 
 import { bareToolId, readCategory, readVisibility } from "./actionLanguage";
 import type { ActionCategory, ActionVisibility } from "./actionLanguage";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 /**
  * The tool ids that are always a script's own call (`is_code_mode_tool` in pill-proto, mirrored). Codex's `exec` is
@@ -168,7 +170,7 @@ export const pictureSrc = (path: string): string =>
   encodeURIComponent(/^[a-z]:[\\/]/i.test(path) ? path.replace(/\\/g, "/") : path).replace(/%2F/gi, "/").replace(/^([a-z])%3A/i, "$1:");
 
 /** What each picture of a line is called: the line's words when it is the only one, else its place among them. */
-export const pictureName = (words: string, at: number, of: number): string => (of > 1 ? `Picture ${at + 1} of ${of}` : words);
+export const pictureName = (words: string, at: number, of: number): string => (of > 1 ? t("thread.code.pictureOf", { n: String(at + 1), of: String(of) }) : words);
 
 /**
  * What a line's pictures are called together: the line's words, which a place among them ("Picture 1 of 2") leaves out.

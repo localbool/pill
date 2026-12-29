@@ -23,6 +23,8 @@ import type { JSX } from "@solidjs/web";
 import { Page } from "../kit/Page";
 import { Btn, IconBtn } from "../kit/Button";
 import { Menu, type MenuLine } from "../kit/Menu";
+import { closeContextMenu, contextMenuState, isRtl, openContextMenu } from "../kit/ContextMenu";
+import { appLocked } from "../shell/appLockState";
 import { Confirm } from "../kit/Sheet";
 import { Empty, Fail, Skeleton } from "../kit/States";
 import { toast } from "../kit/Toast";
@@ -131,6 +133,9 @@ function themeNow(): ThemeState {
   return { mode: shade, frame: phone() ? "phone" : "desk", pointer: coarse() ? "coarse" : "fine", safeB: safe, kb: 0, palette: palette(), accent: accentOn(prefsInForce().accent, palette()[shade], shade), scale: deviceInForce().fontScale / 100 };
 }
 
+/** The most a menu waits for the press that asked for it to give the View's frame the focus (a View may ask with no press). */
+const FOCUS_MOST_MS = 200;
+
 export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   const m = useModel();
   const v = props.view;
@@ -151,7 +156,28 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   const [asked, setAsked] = createSignal<string | null>(null);
   const [refreshing, setRefreshing] = createSignal(false);
   const [deleting, setDeleting] = createSignal(false);
-  const overlays = makeOverlays();
+  // A menu the View asks for where it was pressed: the app's own context menu, held over the part of the frame on screen
+  // and placed from the frame's own corner, on screen or not.
+  const overlays = makeOverlays({
+    frame: () => {
+      const box = untrack(phone) ? null : mount?.frame?.getBoundingClientRect();
+      if (!box) return null;
+      const [left, top] = [Math.max(0, box.left), Math.max(0, box.top)];
+      return { seen: { left, top, width: Math.min(window.innerWidth, box.right) - left, height: Math.min(window.innerHeight, box.bottom) - top }, corner: { left: box.left, top: box.top } };
+    },
+    locked: () => untrack(appLocked),
+    rtl: isRtl,
+    settled: (then) => {
+      const until = Date.now() + FOCUS_MOST_MS;
+      const look = () => (document.activeElement === mount?.frame || Date.now() >= until ? then() : void setTimeout(look, 8));
+      look();
+    },
+    open: openContextMenu,
+    close: (lines) => void (untrack(contextMenuState)?.lines === lines && closeContextMenu()),
+    watch: (heard) => createEffect(() => contextMenuState()?.lines ?? null, heard),
+  });
+  // The App lock covers the app, and the View behind it runs on: what it had open never stands over the lock.
+  createEffect(appLocked, (on) => void (on && overlays.closeAsks()));
   // Another View from this one's name, its data's age, and an earlier version looked at: only on a hub that offers them.
   const viewsV2 = createMemo(() => hasFeature("views_ux_v2"));
   const data = useDatasets(v, viewsV2);
@@ -311,6 +337,20 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     void start({ html: kept.html, version: good });
   };
 
+  /** Whether this app has the kit a version was made for: one made for a newer kit is never mounted to break. */
+  const drawable = (version: number) => kitAt(untrack(v), version) <= KIT_VERSION;
+  /** The live version needs a newer app: said in the frame's place, which goes with all it held. */
+  const needsNewer = () => {
+    boot++;
+    setPreview(null);
+    setReverting(false);
+    setFellBack(null);
+    setFault(null);
+    drop();
+    contracts?.drop();
+    setState("newer");
+  };
+
   const faultKind = (f: Fault | null): FaultKind => (f?.kind === "timeout" ? "timeout" : f?.kind === "navigation" ? "navigation" : "crash");
   /** Mounts the View's frame; `html` when it is in hand already (a version that waited), else read. */
   const start = async (ready?: { html: string; version: number }) => {
@@ -318,12 +358,9 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     const began = boot;
     const view = untrack(v);
     setFault(null);
-    // Made for a newer kit than this app has (its helpers would be missing): say so, never mount it to break.
-    if (view.kit_version > KIT_VERSION) {
-      setPreview(null);
-      setFellBack(null);
-      return void setState("newer");
-    }
+    // Made for a newer kit than this app has (its helpers would be missing): say so, never mount it to break. By the
+    // version to be shown, which may be an earlier one than the live.
+    if (!drawable(ready?.version ?? view.version)) return needsNewer();
     setState("loading");
     let html = "";
     let ls: Record<string, string> = {};
@@ -397,7 +434,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
           // version alone: Roll back brings the good one back whole).
           const now = untrack(v);
           const good = now.last_good_version;
-          if (!booted && !untrack(fellBack) && good && good !== failed && !now.contracts.length) return void fallBack(failed, good, f);
+          if (!booted && !untrack(fellBack) && good && good !== failed && !now.contracts.length && drawable(good)) return void fallBack(failed, good, f);
           setFellBack(null);
           setState("fault");
         },
@@ -429,6 +466,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   /** Shows a version: in the frame as it is, or a new frame when the measure changed or the frame is gone. */
   const show = (next: { html: string; version: number }) => {
     if (!mount) return;
+    if (!drawable(next.version)) return needsNewer();
     boot++;
     // The last good version again, in a new measure (it waited while something typed in it was unsaved): still in the
     // failed one's place, under its bar.
@@ -443,6 +481,8 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     }
     mounted = next.version;
     readied = false;
+    // The menu, confirm or select the document before this one asked for goes with it.
+    overlays.closeAsks();
     mount.reload({ html: next.html, kit: kitAt(untrack(v), next.version), force: true });
     // The lease moves on with the version shown.
     prime();
@@ -456,6 +496,8 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     if (untrack(preview) !== null) return void (untrack(reverting) && endPreview());
     const { version, layout } = untrack(v);
     const fb = untrack(fellBack);
+    // Nothing is shown while the live version needs a newer app: one this app has the kit for (a revert) starts anew.
+    if (!mount && untrack(state) === "newer") return void (drawable(version) && tryAgain());
     // A frame let go on a failure (its fallback not read, or the full fallback after it): a new version starts anew.
     if (!mount) {
       if (!fb && untrack(state) === "fault" && version !== mounted) tryAgain();
@@ -549,6 +591,8 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   /** Shows a kept version in the live one's place, read only. */
   const startPreview = async (version: number) => {
     if (!untrack(viewsV2)) return;
+    // Made for a newer kit than this app has: said, and what is shown stays.
+    if (!drawable(version)) return void toast(tr("views.screen.thisViewNeedsANewerPill"));
     // The live frame would go with what was typed in it: kept until that is saved, as a new version waits for it. An
     // earlier version looked at keeps nothing, so from one to another nothing is lost.
     if (untrack(preview) === null && mount?.dirty) return void toast(tr("views.screen.somethingTypedInThisViewIs"));
@@ -598,7 +642,10 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   };
   const loadFresh = () => {
     const next = fresh();
-    if (next) show(next);
+    if (!next) return;
+    // Made for a newer kit than this app has: said, and the frame stays with what was typed in it.
+    if (!drawable(next.version)) return void toast(tr("views.screen.thisViewNeedsANewerPill"));
+    show(next);
   };
   const rollBack = async () => {
     const done = await revertView(v().id);
@@ -876,6 +923,10 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
                 }
               />
             </div>
+          </Show>
+          {/* A press in the frame is never heard out here: with a menu over it, one closes the menu, as anywhere else. */}
+          <Show when={overlays.menuOver()}>
+            <div class="vw-menu-over" aria-hidden="true" style={{ position: "absolute", inset: "0", "z-index": "1" }} />
           </Show>
         </div>
         {/* A phone's edge swipe reaches Back over the frame, which would otherwise take every touch at its edge. */}

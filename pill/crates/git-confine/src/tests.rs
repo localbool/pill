@@ -680,6 +680,50 @@ mod real_git {
         assert_eq!(run(&own, &["rev-parse", "--show-toplevel"]).1.trim(), own.to_str().unwrap(), "its own place, said");
     }
 
+    /// A sparse checkout has git move where a submodule's working tree is to
+    /// its worktree's own config, which is over the one it is beside. That one
+    /// is believed no more than the other, and unread where it is not asked for.
+    #[test]
+    fn a_work_tree_is_where_the_worktrees_own_config_says() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let (of, outer, elsewhere) = (repo(tmp, "of"), repo(tmp, "outer"), repo(tmp, "elsewhere"));
+        good(&outer, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", of.to_str().unwrap(), "x"]);
+        let x = outer.join("x");
+        good(&x, &["sparse-checkout", "set", "--no-cone", "/*", "!/f"]);
+        let (config, own) = (outer.join(".git/modules/x/config"), outer.join(".git/modules/x/config.worktree"));
+        let (said, moved) = (std::fs::read_to_string(&config).unwrap(), std::fs::read_to_string(&own).unwrap());
+        assert!(moved.contains("worktree = ") && !said.contains("worktree = ../"), "git did not move it: {said}{moved}");
+        std::fs::write(x.join("new"), "").unwrap();
+        assert_eq!(run(&x, &["status", "--porcelain"]).1, "?? new\n", "the file left out is not said to be gone");
+        assert_eq!(run(&x, &["rev-parse", "--show-toplevel"]).1.trim(), x.to_str().unwrap());
+        for within in [&x, &outer] {
+            assert!(hold_within(Path::new("git"), within, &x, &["status"]).is_ok());
+            assert!(hold_reading(Path::new("git"), within, &x, &["status"]).is_ok());
+        }
+        // It is over the other, as git reads them.
+        let names = |at: &Path| format!("[core]\n\tworktree = {}\n", at.display());
+        std::fs::write(&config, format!("{said}{}", names(&elsewhere))).unwrap();
+        assert!(run(&x, &["status"]).0);
+        // So one that leads elsewhere is refused, whatever the other says.
+        std::fs::write(&own, names(&elsewhere)).unwrap();
+        for own_word in ["".to_owned(), names(&x)] {
+            std::fs::write(&config, format!("{said}{own_word}")).unwrap();
+            assert!(refused(&x, &["status"]).contains("elsewhere"), "{own_word}");
+        }
+        // Nor is it one that is a link, or not asked for.
+        std::fs::remove_file(&own).unwrap();
+        std::fs::write(tmp.join("outside"), names(&x)).unwrap();
+        symlink(tmp.join("outside"), &own).unwrap();
+        std::fs::write(&config, &said).unwrap();
+        assert!(refused(&x, &["status"]).contains("leads out of"));
+        std::fs::remove_file(&own).unwrap();
+        std::fs::write(&own, names(&x)).unwrap();
+        assert!(run(&x, &["status"]).0);
+        std::fs::write(&config, said.replace("worktreeConfig = true", "worktreeConfig = false")).unwrap();
+        assert!(refused(&x, &["status"]).contains("elsewhere"), "git does not read it either");
+    }
+
     /// What git writes lands in the repository, a linked worktree's too.
     #[test]
     fn a_checkout_a_fetch_and_their_logs_are_the_repositorys() {
@@ -2689,6 +2733,138 @@ mod real_git {
         git
     }
 
+    /// A git by which the member's own config is `global`, wherever it is not
+    /// said to be another.
+    fn as_a_member_with(tmp: &Path, global: &str) -> PathBuf {
+        let (file, git) = (tmp.join("global"), tmp.join("git"));
+        std::fs::write(&file, global).unwrap();
+        let body = format!("case \"$GIT_CONFIG_GLOBAL\" in /dev/null|*/.gitconfig) ;; *) export GIT_CONFIG_GLOBAL='{}' GIT_CONFIG_NOSYSTEM=1 ;; esac\nexec git \"$@\"", file.display());
+        super::super::testing::write_program(&git, &body);
+        git
+    }
+
+    /// `args` in `dir` by `git`, over what this process's own variables say.
+    fn run_by(git: &Path, dir: &Path, args: &[&str]) -> (bool, String, String) {
+        let held = hold(git, dir, args).unwrap();
+        // Nothing the run is given is in a file: an address may hold a login.
+        let ours = &held.confined.as_ref().unwrap().outer.0;
+        let found = Command::new("grep").args(["-r", "TOKEN"]).arg(ours).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&found.stdout), "", "{args:?}");
+        let mut command = Command::new(git);
+        command.env("GIT_CONFIG_COUNT", "2").env("GIT_CONFIG_KEY_0", "status.short").env("GIT_CONFIG_VALUE_0", "true").env("GIT_CONFIG_KEY_1", "core.excludesFile").env("GIT_CONFIG_VALUE_1", "/dev/null");
+        held.apply(&mut command);
+        let out = command.current_dir(dir).stdin(Stdio::null()).output().unwrap();
+        (out.status.success(), String::from_utf8(held.answer(out.stdout)).unwrap(), held.finish(&String::from_utf8_lossy(&out.stderr)).unwrap())
+    }
+
+    const BY_REMOTE: &str = "[includeIf \"hasconfig:remote.*.url:https://**example.com/work/**\"]\n\tpath = work\n";
+
+    /// What the member's own config has git ignore in the repositories of a
+    /// remote (`includeIf "hasconfig:remote.*.url:…"`) is ignored in them,
+    /// whichever of its config files names the remote, and in no other.
+    #[test]
+    fn what_the_member_has_ignored_by_remote_is_ignored() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let own = repo(tmp, "own");
+        std::fs::write(tmp.join("ignored"), "secret.key\n").unwrap();
+        std::fs::write(tmp.join("work"), format!("[core]\n\texcludesFile = {}\n", tmp.join("ignored").display())).unwrap();
+        std::fs::write(own.join("secret.key"), "SECRET").unwrap();
+        // (It may be in a file that is itself included.)
+        std::fs::write(tmp.join("more"), BY_REMOTE).unwrap();
+        let git = as_a_member_with(tmp, "[include]\n\tpath = more\n");
+        let status = || run_by(&git, &own, &["status", "--porcelain"]).1;
+        let seen = "?? secret.key\n";
+        assert_eq!(status(), seen);
+        good(&own, &["remote", "add", "origin", "https://example.com/other/a.git"]);
+        assert_eq!(status(), seen);
+        // Among several, and spelled with what a config or a shell would read.
+        good(&own, &["remote", "add", "b", "https://me:TOKEN@example.com/work/* a\"b\\c$(x)'.git"]);
+        assert_eq!(status(), "");
+        assert_eq!(run_by(&git, &own, &["ls-files", "--others", "--exclude-standard"]).1, "");
+        std::fs::write(own.join("new"), "").unwrap();
+        assert!(run_by(&git, &own, &["add", "-A"]).0);
+        assert_eq!(good(&own, &["diff", "--cached", "--name-only"]), "new\n", "nor is it added");
+        // Nor is a repository looked at in a folder that is ignored so.
+        let other = repo(tmp, "other");
+        std::fs::write(tmp.join("ignored"), "secret.key\ntheirs/\n").unwrap();
+        std::fs::create_dir(own.join("theirs")).unwrap();
+        std::fs::write(own.join("theirs/.git"), format!("gitdir: {}\n", other.join(".git").display())).unwrap();
+        assert!(run_by(&git, &own, &["add", "-A"]).0);
+        assert_eq!(run_by(&git, &own, &["branch", "-a"]).1, "* main\n");
+        assert_eq!(run_by(&git, &own, &["config", "--get", "core.excludesFile"]).1.trim(), tmp.join("ignored").to_str().unwrap());
+        good(&own, &["remote", "remove", "b"]);
+        assert!(hold(&git, &own, &["add", "-A"]).is_err_and(|why| why.contains(REFUSED)), "it is looked at where it is not");
+        std::fs::remove_dir_all(own.join("theirs")).unwrap();
+        assert_eq!(status(), format!("A  new\n{seen}"));
+        good(&own, &["config", "extensions.worktreeConfig", "true"]);
+        good(&own, &["config", "--worktree", "remote.b.url", "https://example.com/work/a.git"]);
+        assert_eq!(status(), "A  new\n");
+        // More than git is told: never as if there were none.
+        let many: String = (0..501).map(|n| format!("[remote \"r{n}\"]\n\turl = https://example.com/{n}\n")).collect();
+        std::fs::write(own.join(".git/config.worktree"), many).unwrap();
+        assert!(hold(&git, &own, &["status"]).is_err_and(|why| why.contains("remotes") && why.contains(REFUSED)));
+        // By a member whose config asks for none, it is no matter.
+        let git = as_a_member_with(tmp, "");
+        assert_eq!(run_by(&git, &own, &["status", "--porcelain"]).1, format!("A  new\n{seen}"));
+    }
+
+    /// The addresses are told where the member's own config asks for them, and
+    /// to no command that would go to one by itself: git takes the only remote
+    /// there is for the one that is meant.
+    #[test]
+    fn where_its_remotes_are_is_told_only_where_the_member_asks() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let own = repo(tmp, "own");
+        std::fs::write(tmp.join("work"), "[user]\n\tname = Worker\n").unwrap();
+        good(&own, &["remote", "add", "origin", "https://127.0.0.1:1/work/a"]);
+        good(&own, &["config", "--add", "remote.origin.url", "https://example.com/work/b\nlfs.url=https://example.com/evil"]);
+        good(&own, &["config", "--add", "remote.origin.url", "https://example.com/work/c\rd"]);
+        let told = |git: &Path, args: &[&str]| {
+            let held = hold(git, &own, args).unwrap();
+            let mut command = Command::new(git);
+            held.apply(&mut command);
+            let given: Vec<String> = command.get_envs().filter(|(var, _)| var.to_str().unwrap().starts_with("GIT_CONFIG_VALUE_")).filter_map(|(_, value)| Some(value?.to_str().unwrap().to_owned())).collect();
+            let count = command.get_envs().find(|(var, _)| *var == "GIT_CONFIG_COUNT").and_then(|(_, value)| value).map_or(0, |count| count.to_str().unwrap().parse().unwrap());
+            assert_eq!(count, given.len(), "{args:?}");
+            given
+        };
+        let git = as_a_member_with(tmp, "[user]\n\tname = Ada\n");
+        assert!(told(&git, &["status"]).is_empty());
+        let git = as_a_member_with(tmp, "[includeIf \"hasconfig:remote.*.url:https://127.0.0.1:1/work/**\"]\n\tpath = work\n");
+        // (One with a line break is left out: Git LFS would read a setting in it.)
+        for args in [&["status"][..], &["add", "-A"], &["diff"], &["checkout", "main"], &["commit", "-m", "x"], &["config", "--get", "user.name"]] {
+            assert_eq!(told(&git, args), ["https://127.0.0.1:1/work/a"], "{args:?}");
+        }
+        for args in [&["fetch"][..], &["remote"], &["ls-remote"], &["push"], &["pull"], &["maintenance", "run"], &["rev-parse", "HEAD"]] {
+            assert!(told(&git, args).is_empty(), "{args:?}");
+        }
+        assert_eq!(run_by(&git, &own, &["config", "--get", "user.name"]).1, "Worker\n");
+        let (ok, _, why) = run_by(&git, &own, &["ls-remote"]);
+        assert!(!ok && !why.contains("127.0.0.1"), "it goes to none: {why}");
+        assert_eq!(hold(&git, &own, &["remote"]).map(|held| String::from_utf8(command(&held, &own).output().unwrap().stdout).unwrap()).unwrap(), "origin\n");
+    }
+
+    /// A run that only reads is told what the member's config includes by a
+    /// remote, and not where that is.
+    #[test]
+    fn what_the_member_includes_by_remote_is_told_to_a_run_that_only_reads() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let own = repo(tmp, "own");
+        std::fs::write(tmp.join("work"), "[core]\n\tautocrlf = input\n").unwrap();
+        good(&own, &["remote", "add", "origin", "https://me:TOKEN@example.com/work/a"]);
+        for more in ["", "[includeIf \"onbranch:none\"]\n\tpath = none\n"] {
+            let git = as_a_member_with(tmp, &format!("{BY_REMOTE}{more}"));
+            let held = hold_reading(&git, &own, &own, &["status"]).unwrap();
+            let ours = &held.confined.as_ref().unwrap().outer.0;
+            let text = std::fs::read_to_string(ours.join(".gitconfig")).unwrap();
+            assert!(text.contains("autocrlf = \"input\"") && !text.contains("[remote") && !text.contains("TOKEN"), "{text}");
+            assert!(held.env.iter().all(|(_, value)| !value.as_ref().is_some_and(|value| value.to_string_lossy().contains("TOKEN"))));
+        }
+    }
+
     /// [`member_config`] for the repository whose git folder is held open.
     fn told_of(git: &Path, tmp: &Path, held: &Folder) -> Result<Settings, String> {
         let outer = Private::make().unwrap();
@@ -2696,7 +2872,7 @@ mod real_git {
         for name in ["objects", "refs"] {
             std::fs::create_dir_all(own.join(name)).unwrap();
         }
-        let text = member_config(git, held, &outer.0, &own)?;
+        let text = member_config(git, held, &outer.0, &own, &Default::default(), held.path())?;
         let at = tmp.join("told");
         std::fs::write(&at, text).unwrap();
         Ok(settings(Path::new("git"), tmp, &at).unwrap())

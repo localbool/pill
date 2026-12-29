@@ -120,7 +120,9 @@ test("words a finger picks in an ask are offered Cite clear of the words and in 
         await pick(id);
         const m = await app.run(DOCK(view, foot));
         inBar(m, J(m));
-        if (id === ask) assert.deepEqual(m.bar.chips, [true, true], `each question's answer still read back over the toolbar: ${J(m)}`);
+        // Read back in the bar once the answers at the ask's head are out of view, and never twice at once.
+        const headed = id === ask && (await app.run(`${view}.hasAttribute('data-glanced')`));
+        if (id === ask) assert.deepEqual(m.bar.chips, [!headed, !headed], `each question's answer read back once, at the head or over the toolbar: ${J(m)}`);
         await key(app, "Escape");
         await app.until(`!document.querySelector('.slm') && !!${answerBar(view, foot)}`, 5_000);
         assert.ok((await app.run(`[...${view}.querySelectorAll(${J(`${foot} button`)})].filter((b) => b.getClientRects().length && getComputedStyle(b).visibility !== 'hidden').length`)) > 0, "let go: the bar's controls are back");

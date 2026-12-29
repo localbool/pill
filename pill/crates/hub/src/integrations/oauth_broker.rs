@@ -442,8 +442,9 @@ pub(crate) type KeptTo = BTreeSet<(String, [u8; 32])>;
 /// other is told as it ever is.
 #[derive(Default)]
 pub(crate) struct PassedOver {
-    /// The sign-ins the key store would not let go, each by its key and its
-    /// tokens: one signed in anew under that key since is another, and told.
+    /// The sign-ins the key store would not let go, and those a disconnected
+    /// integration left under its own key, each by its key and its tokens:
+    /// one signed in anew under that key since is another, and told.
     stuck: KeptTo,
     /// The keys of removed profiles, whatever is under them. A profile's id is
     /// never another's, so nothing under its key is anyone's again.
@@ -457,7 +458,10 @@ impl PassedOver {
     }
 
     /// The profiles' own of `keys`, removed. Never an integration's default
-    /// one: a new connection signs in under it again.
+    /// one: a new connection signs in under it again, and one may be signed in
+    /// before it is ever connected. The very sign-in a disconnected integration
+    /// left there is [`stuck`](PassedOver::stuck) instead
+    /// ([`crate::remote_mcp_oauth::removed_profiles_past`]).
     pub(crate) fn removed(&mut self, keys: &[String]) {
         self.removed.extend(keys.iter().filter(|key| super::oauth_pkce::of_key(key).is_some()).cloned());
     }
@@ -669,8 +673,17 @@ async fn revoke_once(way: &WayIn, tokens: &RemoteMcpTokens, kept: &Confidential)
 /// ([`kept_to`]), so under whatever turn its caller holds, and as if none of
 /// `past` were.
 pub(crate) fn spawn_revokes_past(way: &WayIn, gone: Vec<RemoteMcpTokens>, past: PassedOver) {
+    spawn_revokes(way, gone, past, false);
+}
+
+/// [`spawn_revokes_past`]; `late`: long after what let them go was asked for
+/// ([`crate::remote_mcp_oauth::sweep_removed_profiles`], and what looks again
+/// for what it could not let go), so a brokered one is held back too while
+/// another to its company is kept, or that cannot be told ([`revoke`]). What
+/// else is kept is then read as each try is sent, the first too, and not here.
+pub(crate) fn spawn_revokes(way: &WayIn, gone: Vec<RemoteMcpTokens>, past: PassedOver, late: bool) {
     let with_kept = |tokens: RemoteMcpTokens| {
-        let there = kept_to(way, &tokens, &past);
+        let there = if late && tokens.confidential.is_some() { Some(KeptTo::new()) } else { kept_to(way, &tokens, &past) };
         (tokens, there)
     };
     let gone: Vec<(RemoteMcpTokens, Option<KeptTo>)> = gone.into_iter().filter(is_revoked).map(with_kept).collect();
@@ -680,7 +693,7 @@ pub(crate) fn spawn_revokes_past(way: &WayIn, gone: Vec<RemoteMcpTokens>, past: 
     let Some(way) = way.me.get().and_then(Weak::upgrade) else { return };
     tokio::spawn(async move {
         let each = gone.iter().map(|(tokens, there)| async {
-            if let Err(why) = revoke(&way, tokens, there.as_ref(), &past, &REVOKE_TRIES).await {
+            if let Err(why) = revoke(&way, tokens, there.as_ref(), &past, &REVOKE_TRIES, late).await {
                 eprintln!("pill-hub: a sign-in let go here could not be revoked at its vendor ({why}): it may still list Pill, and can end that access itself");
             }
         });
@@ -695,12 +708,14 @@ pub(crate) fn spawn_revokes_past(way: &WayIn, gone: Vec<RemoteMcpTokens>, past: 
 ///
 /// A hosted MCP server's is revoked only while no other kept is by the same
 /// client at the same authorization server: that one could end with it. A
-/// brokered one is revoked whatever else is kept, but a later try is called
-/// off once its company is signed in to anew, or that cannot be told.
+/// brokered one is revoked whatever else is kept, but a later try is called off
+/// once its company is signed in to anew, or that cannot be told. Let go `late`
+/// ([`spawn_revokes`]), its first try is held to `there` as well, which is then
+/// none: looked at just before it is sent, with nothing waited for in between.
 ///
 /// A token another sign-in let go shares is sent once for both
 /// ([`Revocations`]).
-pub(crate) async fn revoke(way: &WayIn, tokens: &RemoteMcpTokens, there: Option<&KeptTo>, past: &PassedOver, tries: &[Duration]) -> Result<(), String> {
+pub(crate) async fn revoke(way: &WayIn, tokens: &RemoteMcpTokens, there: Option<&KeptTo>, past: &PassedOver, tries: &[Duration], late: bool) -> Result<(), String> {
     let Some(kept) = &tokens.confidential else {
         if !there.is_some_and(BTreeSet::is_empty) {
             return Err(SHARED_GRANT.into());
@@ -713,8 +728,8 @@ pub(crate) async fn revoke(way: &WayIn, tokens: &RemoteMcpTokens, there: Option<
     let mut last = Err("not tried".to_owned());
     for (n, wait) in tries.iter().enumerate() {
         tokio::time::sleep(*wait).await;
-        if n > 0 && !as_it_was() {
-            return Err("its company was signed in to again meanwhile, or that could not be told".into());
+        if (late || n > 0) && !as_it_was() {
+            return Err(if late { "another sign-in to its company is kept, or that could not be told" } else { "its company was signed in to again meanwhile, or that could not be told" }.into());
         }
         match revoke_once(way, tokens, kept).await {
             Revoked::Done => return Ok(()),

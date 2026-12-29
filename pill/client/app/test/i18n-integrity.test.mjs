@@ -197,14 +197,20 @@ test("the Chinese is asked for by import() alone, so no page in English has any"
   assert.deepEqual([...code("i18n/catalogs.ts").matchAll(/import\("([^"]+)"\)/g)].map((m) => m[1]), LOCALES.map((l) => `./catalogs/${l}/index`));
 });
 
-test("built: each Chinese is one chunk, off the first load and preloaded by nothing", (t) => {
+test("built: each Chinese is one chunk, and one of the integrations' names, off the first load and preloaded by nothing", (t) => {
   const dist = join(APP, "dist");
   if (!existsSync(join(dist, "index.html"))) return t.skip("no dist");
   const assets = readdirSync(join(dist, "assets")).filter((f) => f.endsWith(".js"));
   const boot = new Set(bootGraph(dist).js.map((f) => f.file));
   const html = readFileSync(join(dist, "index.html"), "utf8");
   for (const [l, words] of [["zh-CN", ZH["zh-CN"].settings["language.unchanged"]], ["zh-TW", ZH["zh-TW"].settings["language.unchanged"]]]) {
-    const chunk = assets.filter((f) => f.startsWith(`i18n-${l}-`));
+    const own = assets.filter((f) => f.startsWith(`i18n-${l}-`));
+    const chunk = own.filter((f) => !f.startsWith(`i18n-${l}-integrations-`));
+    // Those of the built-in integrations, read with their catalog alone (settings/integrations/integrationSaid.ts).
+    const names = own.filter((f) => !chunk.includes(f));
+    assert.equal(names.length, 1, `${l}: ${names}`);
+    assert.ok(readFileSync(join(dist, "assets", names[0]), "utf8").includes(l === "zh-CN" ? "日历与联系人" : "行事曆與聯絡人"));
+    assert.ok(!boot.has(`assets/${names[0]}`) && !html.includes(names[0]), `${names[0]} is on the first load`);
     assert.equal(chunk.length, 1, `${l}: ${chunk}`);
     assert.ok(readFileSync(join(dist, "assets", chunk[0]), "utf8").includes(words), `${chunk[0]} holds its words`);
     assert.ok(!boot.has(`assets/${chunk[0]}`) && !html.includes(chunk[0]), `${chunk[0]} is on the first load`);

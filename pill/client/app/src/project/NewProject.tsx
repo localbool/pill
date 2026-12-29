@@ -56,7 +56,7 @@ import "../design/new-project.css";
 import { lessMotion } from "../appearance/motion";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/project";
-import { joinFacts } from "../i18n/join";
+import { fullStop, joinFacts } from "../i18n/join";
 
 export { arrived, arriving, openNewProject } from "./newProjectState";
 
@@ -167,7 +167,7 @@ function useStart(): () => PickValue {
 /** The refusal line: "Not created." then why, in the hub's words. */
 const refusal = (why: string) => {
   const w = why.trim().replace(/^Not created\.?\s*/i, "");
-  return w ? t("project.new.notCreatedWhy", { why: /[.!?。？]$/.test(w) ? w : `${w}.` }) : t("project.new.notCreated");
+  return w ? t("project.new.notCreatedWhy", { why: /[.!?。！？]$/.test(w) ? w : w + fullStop(w) }) : t("project.new.notCreated");
 };
 
 /** A role's model as `project.create` takes it, its source only where several are offered; none chosen, left out. */

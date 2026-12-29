@@ -20,7 +20,8 @@
 //! A node takes whichever settings reach it last, so the ones it is sent are
 //! read and put in its queue as one step ([`NodeSettings::send_as`]): the
 //! only way to send them, whoever does. So are the orders to install a
-//! harness ([`NodeSettings::send_orders`]).
+//! harness ([`NodeSettings::send_orders`]), and one for a version the row
+//! changed to comes under an id of its own, as settings do.
 //!
 //! [`table_of`] is the one place that reads a harness's row. Until the row
 //! holds its settings in the shape a node is sent them, it is a flat list of
@@ -245,10 +246,21 @@ pub fn orders_of(harnesses: &[Harness], carries: &Carries) -> Vec<HarnessOrder> 
         .collect()
 }
 
+/// What a harness's row last asked nodes to install.
+struct Asked {
+    version: String,
+    from: String,
+    /// The generation at which that changed to what it is now. None: as it
+    /// was when this run of the hub first read it.
+    changed_at: Option<u64>,
+}
+
 #[derive(Default)]
 struct Held {
     base: Base,
     harnesses: Vec<Harness>,
+    /// What each harness's row asks nodes to install, by its name.
+    asked: HashMap<String, Asked>,
     /// Under the id of what they hold alone: [`Held::stamped`] adds the
     /// change.
     built: Option<Settings>,
@@ -373,6 +385,38 @@ impl Held {
     fn next_generation(&mut self) -> u64 {
         self.generation = (self.generation + 1).max(wall_us());
         self.generation
+    }
+
+    /// Notes what the harnesses' rows ask nodes to install, and when that
+    /// changed.
+    fn note_asked(&mut self) {
+        for at in 0..self.harnesses.len() {
+            let Harness { name, version, from, .. } = &self.harnesses[at];
+            let changed = match self.asked.get(name) {
+                Some(asked) if asked.version == *version && asked.from == *from => continue,
+                had => had.is_some(),
+            };
+            let (name, version, from) = (name.clone(), version.clone(), from.clone());
+            let changed_at = changed.then(|| self.next_generation());
+            self.asked.insert(name, Asked { version, from, changed_at });
+        }
+    }
+
+    /// The orders for `node` ([`orders_of`]), by what it last said it
+    /// carries. One for a harness whose row changed says the change in its
+    /// id: the same id until the row changes again, and a new one whenever
+    /// it does, even back to what it was. A node still installing the first
+    /// of `A → B → A` passes over an order under that one's id as the one
+    /// under way, and would be left on `B`.
+    fn orders_for(&self, node: &NodeId) -> Vec<HarnessOrder> {
+        let Some(carries) = self.carried.get(node) else { return Vec::new() };
+        let mut orders = orders_of(&self.harnesses, carries);
+        for order in &mut orders {
+            if let Some(at) = self.asked.get(&order.harness).and_then(|asked| asked.changed_at) {
+                order.id = format!("{}:at:{at}", order.id);
+            }
+        }
+        orders
     }
 
     /// `tools` as `node` is sent them: with nothing of Spotlight, unless its
@@ -645,6 +689,7 @@ impl NodeSettings {
     pub fn harnesses(&self, harnesses: Vec<Harness>) -> Option<Settings> {
         let mut held = self.lock();
         held.harnesses = harnesses;
+        held.note_asked();
         Self::rebuilt(&mut held)
     }
 
@@ -672,8 +717,7 @@ impl NodeSettings {
 
     /// The harnesses a node is to install, by what it last said it carries.
     fn read_orders(&self, node: &NodeId) -> Vec<HarnessOrder> {
-        let held = self.lock();
-        held.carried.get(node).map(|carries| orders_of(&held.harnesses, carries)).unwrap_or_default()
+        self.lock().orders_for(node)
     }
 
     /// Takes the address for model requests. Gives the settings when that
@@ -1266,7 +1310,47 @@ mod tests {
                 _ => panic!("only settings and orders were sent: {text}"),
             });
         }
-        assert_eq!(got, ["harness:a:1", "settings:2", "harness:a:2"]);
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert_eq!((got[0].as_str(), got[1].as_str()), ("harness:a:1", "settings:2"));
+        assert!(got[2].starts_with("harness:a:2:at:"), "{got:?}");
+    }
+
+    /// `itm_01MAXAAWY5CSSZ6AVWQSHCN44W`: a harness's version changed and
+    /// changed back (`A → B → A`) while a node still installs the first is
+    /// ordered a third time under an id the node has not seen, or it would
+    /// pass over it as the one under way and install `B` last. Nothing but
+    /// such a change gives an order another id.
+    #[test]
+    fn a_version_changed_back_is_ordered_under_an_id_of_its_own() {
+        use pill_proto::wire::HarnessState;
+        let shared = NodeSettings::new(Base::default());
+        let row = |version: &str, from: &str| Harness { version: version.into(), from: from.into(), ..harness("a", &[]) };
+        let node = NodeId::parse("nod_00000000000000000000000001").unwrap();
+        shared.carried(&node, Carries { harnesses: vec![HarnessState { name: "a".into(), installed: false, version: None }], ..Carries::default() });
+        let ordered = |rows: Vec<Harness>| {
+            shared.harnesses(rows);
+            let orders = shared.orders(&node);
+            assert_eq!(orders.len(), 1, "{orders:?}");
+            assert_eq!(shared.orders(&node), orders, "sent again, it is the same order");
+            orders.into_iter().next().unwrap()
+        };
+        let first = ordered(vec![row("latest", "")]);
+        assert_eq!(first.id, "harness:a:latest");
+        let second = ordered(vec![row("1.2.0", "")]);
+        let third = ordered(vec![row("latest", "")]);
+        assert_eq!((second.version.as_deref(), third.version.as_deref()), (Some("1.2.0"), None));
+        assert!(first.id != second.id && first.id != third.id && second.id != third.id, "{first:?} {second:?} {third:?}");
+        // Another setting of the row's, or the row gone and back, asks for
+        // nothing new.
+        let set = Harness { settings: harness("a", &[("env.X", "1")]).settings, ..row("latest", "") };
+        assert_eq!(ordered(vec![set]), third);
+        shared.harnesses(Vec::new());
+        assert!(shared.orders(&node).is_empty());
+        assert_eq!(ordered(vec![row("latest", "")]), third);
+        // Where it comes from is part of what is asked.
+        let elsewhere = ordered(vec![row("latest", "https://harnesses.example/a")]);
+        let back = ordered(vec![row("latest", "")]);
+        assert!(elsewhere.id != third.id && back.id != third.id && back.id != elsewhere.id, "{third:?} {elsewhere:?} {back:?}");
     }
 
     /// Orders go on the connection they are for alone, and one with nothing

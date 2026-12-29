@@ -34,6 +34,15 @@
 //! Swallowed-error follow-up: agy's `⚠ request failed (code 503): …`, its
 //! MCP `context canceled`, and a bare refusal on its own last line below
 //! the agent's prose fail the turn the same way.
+//!
+//! agy's harness process gone and not rebuilt: `Agent connection was lost
+//! and could not be re-established: …` with that process's stderr below it
+//! fails the turn on its first line alone and retires the process, which
+//! dropped the session. A process that refuses a later prompt `Session not
+//! found` is retired too. So is one whose harness died under the prompt
+//! (`Agent execution error: Harness process exited unexpectedly …`) or did
+//! not start for a changed model (`Failed to rebuild agent: …`). None of
+//! those words reach the transcript or confirm a steer.
 
 #![cfg(unix)]
 
@@ -1144,4 +1153,168 @@ async fn prose_about_a_media_decode_refusal_or_another_agent_saying_it_completes
         assert!(text(&events).contains("the file or media data is empty"), "{scenario}");
         assert_completed_and_warm(&mut run, &events).await;
     }
+}
+
+const LOST: &str = "Agent connection was lost and could not be re-established: Failed to rebuild agent: Harness process exited with code -15.";
+
+const EXITED: &str = "Agent execution error: Harness process exited unexpectedly (WS close code 1006).";
+
+/// The turn failed on `said`, the first line of agy's words for its harness
+/// process lost: none of the stderr below it, whose words are not this
+/// turn's, and nothing of either in the transcript.
+fn assert_harness_lost(events: &[AgentEvent], said: &str) {
+    let expected = format!("Antigravity ended the turn on a provider error: {said}");
+    assert_eq!(errors(events), vec![expected.clone()]);
+    let (status, error, session_id) = done(events);
+    assert_eq!(status, DoneStatus::Errored);
+    assert_eq!(error.as_deref(), Some(expected.as_str()));
+    assert!(zeron_proto::is_connection_lost_error(&expected));
+    assert!(!zeron_proto::is_poisoned_session_error(&expected), "never counted toward retiring the session");
+    assert_eq!(session_id.as_deref(), Some("agy-1"), "the session is kept: its history is on disk");
+    assert!(!format!("{events:?}").contains("permission denied"), "no stderr is handed on");
+}
+
+fn steered(events: &[AgentEvent]) -> usize {
+    events.iter().filter(|e| matches!(e, AgentEvent::Steered { .. })).count()
+}
+
+#[tokio::test]
+async fn a_lost_harness_fails_the_turn_on_its_headline_and_retires_the_process() {
+    const PANIC: &str = "Agent connection was lost and could not be re-established: Failed to rebuild agent: Failed to read length from stdout.";
+    for (scenario, said) in [
+        ("lost-short", LOST),
+        ("lost-dump", LOST),
+        ("lost-dump-pieces", LOST),
+        ("lost-panic", PANIC),
+        ("harness-exit", EXITED),
+        ("tool-then-harness-exit", EXITED),
+    ] {
+        let mut run = start(antigravity(), scenario).await;
+        let events = until_done(&mut run.stream).await;
+        assert_eq!(text(&events), "", "{scenario}: never shown as the reply");
+        assert_harness_lost(&events, said);
+        assert_retired(run).await;
+    }
+}
+
+/// The incident: a warm process whose next message is met by the lost
+/// connection. Read as an answer, that message was lost; its words said the
+/// message was taken, so nothing sent it again.
+#[tokio::test]
+async fn a_warm_process_that_lost_its_harness_never_confirms_the_message() {
+    for (scenario, said) in [("lost-dump", LOST), ("lost-dump-pieces", LOST), ("harness-exit", EXITED)] {
+        let mut run = start(antigravity(), "fine").await;
+        let first = until_done(&mut run.stream).await;
+        assert_completed_and_warm(&mut run, &first).await;
+        run.steer.send(SteerMessage::text(format!("scenario:{scenario}"))).await.unwrap();
+        let second = until_done(&mut run.stream).await;
+        assert_eq!((steered(&second), text(&second).as_str()), (0, ""), "{scenario}: {second:?}");
+        assert_harness_lost(&second, said);
+        assert_retired(run).await;
+    }
+}
+
+/// A steer that preempts a turn with output of its own, then meets the lost
+/// harness: the words before it are the turn's, and the steer is left
+/// unconfirmed for the engine, which sends it again. Refused as a new harness
+/// did not start for its changed model, alike.
+#[tokio::test]
+async fn a_preempting_steer_met_by_a_lost_harness_is_left_unconfirmed() {
+    for scenario in ["lost-dump", "lost-dump-pieces", "harness-exit", "rebuild-refused"] {
+        let mut run = start(antigravity(), "working").await;
+        let mut events = Vec::new();
+        while !matches!(events.last(), Some(AgentEvent::TextDelta { .. })) {
+            let next = tokio::time::timeout(Duration::from_secs(20), run.stream.next()).await.expect("it speaks");
+            events.push(next.expect("a live stream").expect("stream event"));
+        }
+        run.steer.send(SteerMessage::text(format!("scenario:{scenario}"))).await.unwrap();
+        events.extend(until_done(&mut run.stream).await);
+        assert_eq!((steered(&events), text(&events).as_str()), (0, "Working on it."), "{scenario}: {events:?}");
+        match scenario {
+            "harness-exit" => assert_harness_lost(&events, EXITED),
+            "rebuild-refused" => assert_rebuild_refused(&events),
+            _ => assert_harness_lost(&events, LOST),
+        }
+        assert_retired(run).await;
+    }
+}
+
+/// The turn failed on agy's new harness process not starting: its cause's
+/// first line, and none of the stderr agy escapes into that same line.
+fn assert_rebuild_refused(events: &[AgentEvent]) {
+    let (status, error, session_id) = done(events);
+    assert_eq!(status, DoneStatus::Errored, "{events:?}");
+    let error = error.expect("says why");
+    assert_eq!(
+        error,
+        r#"harness protocol error: session/prompt: Internal error (code -32603): {"details":"Failed to rebuild agent: Harness process exited with code -15."}"#
+    );
+    assert!(zeron_proto::is_connection_lost_error(&error) && !zeron_proto::is_prompt_session_missing_error(&error));
+    assert_eq!(session_id.as_deref(), Some("agy-1"));
+    assert!(!format!("{events:?}").contains("permission denied"), "no stderr is handed on");
+}
+
+#[tokio::test]
+async fn a_prompt_refused_as_a_new_harness_did_not_start_fails_on_its_headline() {
+    let mut run = start(antigravity(), "fine").await;
+    let first = until_done(&mut run.stream).await;
+    assert_completed_and_warm(&mut run, &first).await;
+    run.steer.send(SteerMessage::text("scenario:rebuild-refused")).await.unwrap();
+    let second = until_done(&mut run.stream).await;
+    assert_eq!((steered(&second), text(&second).as_str()), (0, ""), "{second:?}");
+    assert_rebuild_refused(&second);
+    assert_retired(run).await;
+}
+
+/// The process gone before it settles the prompt it had lost its harness
+/// under: the turn fails on the exit, and the held words, no reply, neither
+/// show nor confirm the message.
+#[tokio::test]
+async fn a_lost_harness_whose_process_goes_unanswered_confirms_nothing() {
+    let mut run = start(antigravity(), "fine").await;
+    let first = until_done(&mut run.stream).await;
+    assert_completed_and_warm(&mut run, &first).await;
+    run.steer.send(SteerMessage::text("scenario:lost-unanswered")).await.unwrap();
+    let second = until_done(&mut run.stream).await;
+    assert_eq!(done(&second).0, DoneStatus::Errored, "{second:?}");
+    assert_eq!((steered(&second), text(&second).as_str()), (0, ""), "{second:?}");
+}
+
+#[tokio::test]
+async fn a_reply_that_quotes_a_lost_harness_or_another_agents_completes() {
+    for (scenario, said) in [
+        ("lost-quoted", LOST),
+        ("lost-after-tool", LOST),
+        ("harness-exit-explained", EXITED),
+        ("harness-exit-went-on", EXITED),
+    ] {
+        let mut run = start(antigravity(), scenario).await;
+        let events = until_done(&mut run.stream).await;
+        assert!(text(&events).contains(said), "{scenario}");
+        assert_completed_and_warm(&mut run, &events).await;
+    }
+    for scenario in ["lost-short", "harness-exit"] {
+        let mut run = start(grok(), scenario).await;
+        let events = until_done(&mut run.stream).await;
+        assert_completed_and_warm(&mut run, &events).await;
+    }
+}
+
+/// A warm process that dropped the session refuses the next prompt: the
+/// turn fails in words the engine and the hub read, and the process goes.
+#[tokio::test]
+async fn a_warm_process_without_the_session_fails_the_turn_and_is_retired() {
+    let mut run = start(antigravity(), "fine").await;
+    let first = until_done(&mut run.stream).await;
+    assert_completed_and_warm(&mut run, &first).await;
+    run.steer.send(SteerMessage::text("scenario:session-missing")).await.unwrap();
+    let second = until_done(&mut run.stream).await;
+    let (status, error, session_id) = done(&second);
+    assert_eq!(status, DoneStatus::Errored, "{second:?}");
+    let error = error.expect("says why");
+    assert_eq!(error, r#"harness protocol error: session/prompt: Internal error (code -32603): {"details":"Session not found: agy-1"}"#);
+    assert!(zeron_proto::is_prompt_session_missing_error(&error));
+    assert_eq!(session_id.as_deref(), Some("agy-1"));
+    assert!(text(&second).is_empty(), "{second:?}");
+    assert_retired(run).await;
 }

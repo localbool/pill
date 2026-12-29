@@ -169,7 +169,9 @@ for (const finger of [false, true]) {
             assert.equal(c.list, f.name === "desktop-beside-the-list", `${at}: beside the list or not, as the frame says`);
             assert.ok(c.why && c.bodies.length && (name !== "card" || c.cards.length === 1), `${at}: drawn: ${J(c)}`);
             console.log(`${at}: why ${c.why.join("..")} question ${c.bodies[0].join("..")}${c.cards.length ? ` card ${c.cards[0].join("..")}` : ""}`);
-            for (const [what, xs] of [["a question", c.bodies], ["a card", c.cards]]) for (const x of xs) if (Math.abs(x[0] - c.why[0]) > 0.1 || Math.abs(x[1] - c.column[1]) > 0.1) wrong.push(`${at}: ${what} at ${x.join("..")}, the Why at ${c.why.join("..")} in a column at ${c.column.join("..")}`);
+            for (const x of c.bodies) if (Math.abs(x[0] - c.why[0]) > 0.1 || Math.abs(x[1] - c.column[1]) > 0.1) wrong.push(`${at}: a question at ${x.join("..")}, the Why at ${c.why.join("..")} in a column at ${c.column.join("..")}`);
+            // A card stands on its question's own panel, as far in on either side.
+            for (const x of c.cards) if (Math.abs(x[0] - c.bodies[0][0] - (c.bodies[0][1] - x[1])) > 0.1 || x[0] - c.bodies[0][0] < 12) wrong.push(`${at}: a card at ${x.join("..")} on a question at ${c.bodies[0].join("..")}`);
             const head = await app.run(HEAD(id));
             if (head) {
               rowed.add(f.name);

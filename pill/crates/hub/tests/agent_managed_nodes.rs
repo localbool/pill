@@ -594,6 +594,23 @@ async fn agent_managed_nodes_are_asked_first_kept_to_their_project_tunnelled_and
     // on this machine: each is asked to lead there.
     let opened = tunnels("203.0.113.13");
     assert!(!opened.is_empty() && opened.iter().all(|line| line.matches("-R ").count() == 2 && line.contains(&format!(":{starting_at} "))), "{opened:?}");
+    // Before its node joins, the gateway goes: the tunnel is opened anew
+    // without it, and with it again once it is back, each time once. Another
+    // program may have the port meanwhile.
+    wait("the late server's tunnel to be kept", Duration::from_secs(10), || (!hub.places.agent_nodes.kept().is_empty()).then_some(()));
+    let unjoined_pid = std::fs::read_to_string(&tunnel_pid).unwrap().trim().to_owned();
+    hub.sandbox_links.set_tunnel(Err("the gateway has not said it listens".into()));
+    hub.places.agent_nodes.tick().await;
+    assert!(gone(&unjoined_pid), "an unjoined server's tunnel still leads to the port of a gateway that is not up");
+    let without = tunnels("203.0.113.13").split_off(opened.len());
+    assert!(without.len() == 1 && without[0].matches("-R ").count() == 1, "{without:?}");
+    hub.sandbox_links.set_tunnel(Ok(format!("http://{starting_at}")));
+    for _ in 0..2 {
+        hub.places.agent_nodes.tick().await;
+        let with = tunnels("203.0.113.13").split_off(opened.len() + 1);
+        assert!(with.len() == 1 && with[0].matches("-R ").count() == 2 && with[0].contains(&format!(":{starting_at} ")), "{with:?}");
+    }
+    let opened = tunnels("203.0.113.13");
     let (late, late_line) = join_and_hold(&nodes_at, late_token.trim(), "late-box", "Ubuntu 24.04").await;
     hub.places.agent_nodes.tick().await;
     assert_eq!(tunnels("203.0.113.13").len(), opened.len(), "it leads there already");

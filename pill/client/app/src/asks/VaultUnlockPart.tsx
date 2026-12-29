@@ -21,7 +21,7 @@ import { str } from "../ui";
 import { ProofField } from "../secret-form/VaultPassword";
 import type { ProofHandle } from "../secret-form/VaultPassword";
 import { actionWords } from "../secret-form/vaultWords";
-import { NO_LINE, lineUp, vaultLabel } from "../settings/vaultParts";
+import { lineUp, noLine, vaultLabel } from "../settings/vaultParts";
 import { AskItem } from "../settings/vaultItem";
 import { unlockForAsk, vaultLockOn } from "../settings/vaultLock";
 import type { BeforeSend, EnsureActive } from "./AskCard";
@@ -60,7 +60,7 @@ export function VaultAnswer(props: VaultAnswerProps): JSX.Element {
   // Its thread kept out of sight, the card is kept with it: what is typed never is. Emptied, the field covers itself again.
   onPark(useParked(), () => proof?.wipe());
   const [busy, setBusy] = createSignal<"" | "yes" | "no">("");
-  const [filled, setFilled] = createSignal(false);
+  const [filled, setFilled] = createSignal(false, { ownedWrite: true });
   const [why, setWhy] = createSignal("");
   // What was refused: the password (said under its field), or the answer (under the answers).
   const [at, setAt] = createSignal<"proof" | "acts">("acts");
@@ -79,7 +79,7 @@ export function VaultAnswer(props: VaultAnswerProps): JSX.Element {
     const typed = yes && locked ? (proof?.read() ?? null) : null;
     if (yes && locked && !typed) return void proof?.focus();
     // Never held to be sent later: what was typed stays, and nothing goes out.
-    if (yes && locked && !lineUp()) return say(NO_LINE, "proof");
+    if (yes && locked && !lineUp()) return say(noLine(), "proof");
     if (props.beforeSend && !props.beforeSend(e)) return;
     proof?.wipe();
     setWhy("");

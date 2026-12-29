@@ -1415,9 +1415,6 @@ pub struct PluginAskPreview {
     /// The most it may do of the levels it offers, as the owner's list says
     /// it (`plugins[].level`); none where it offers none.
     pub level: Option<CapabilityTier>,
-    /// No call of it reaches the network (`execution.offline` of the owner's
-    /// list).
-    pub offline: bool,
     /// The hosts of a hosted server's addresses, as a browser reads each,
     /// once; one a setup field is part of, as it is written.
     pub hosts: Vec<String>,

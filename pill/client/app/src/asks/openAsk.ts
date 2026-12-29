@@ -56,9 +56,12 @@ export function openAsk(id: string, opts?: { replace?: boolean; fromList?: boole
   go(inboxPlace(scope, { ask: id }), Object.keys(more).length ? { ...how, ...more } : how);
 }
 
-/** Opens an ask expanded, from its card in a thread: marked as the move is made, so a leave guard's no marks nothing. */
-export function openAskExpanded(id: string): void {
-  openAsk(id, { taken: () => expandAsk(id, { fromSplit: false }) });
+/**
+ * Opens an ask expanded, from its card in a thread: marked as the move is made, so a leave guard's no marks nothing.
+ * `file`: the pinned file pressed there, in view as it opens.
+ */
+export function openAskExpanded(id: string, file?: string): void {
+  openAsk(id, { taken: () => expandAsk(id, { fromSplit: false, file }) });
 }
 
 /**

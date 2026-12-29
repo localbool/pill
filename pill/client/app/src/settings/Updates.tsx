@@ -60,6 +60,7 @@ import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
 import { said } from "./findWords";
 import { factComma } from "./commas";
+import { bracketed } from "../i18n/join";
 
 /** The release tracks the whole fleet can follow (Delta 5): a plain choice, Stable first. */
 export const TRACKS = [
@@ -1040,7 +1041,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
     for (const n of nodes()) counts.set(keyOf(n), (counts.get(keyOf(n)) ?? 0) + 1);
     const order = NODE_ORDER.flatMap((s): Array<Exclude<MachineFilter, "">> => (s === "current" ? ["behind", s] : [s]));
     const name = (k: Exclude<MachineFilter, "">) => (k === "behind" ? t("settings.updates.updateAvailable") : NODE_STATE[k]);
-    return [{ value: "", name: t("settings.updates.all", { n: nodes().length }) }, ...order.filter((k) => counts.has(k)).map((k) => ({ value: k, name: `${name(k)} (${counts.get(k)})` }))];
+    return [{ value: "", name: t("settings.updates.all", { n: nodes().length }) }, ...order.filter((k) => counts.has(k)).map((k) => ({ value: k, name: bracketed(name(k), String(counts.get(k))) }))];
   });
   // A filter whose state no node is in any more falls back to all of them.
   createEffect(

@@ -8,7 +8,6 @@ import { wordsAndFiles } from "../chat/files";
 import { isGroup, membersOfRow, sameHandle, senderOf } from "../chat/group";
 import type { ChannelAddress } from "../chat/group";
 import { machineLabel, placeLabel } from "../settings/placesWords";
-import { LOST_TARGET } from "../thread/lostTarget";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/chat";
 import "../i18n/catalogs/en/assistant";
@@ -492,7 +491,7 @@ export function minutesOf(text: string): number | null {
 // ---------------------------------------------------------------- lines
 
 /** A bare service or provider word as a person reads it: "sendblue" is "iMessage". */
-const BARE_LINE: Readonly<Record<string, string>> = { imessage: "iMessage", sendblue: "iMessage", telegram: "Telegram", whatsapp: "WhatsApp", sms: "SMS", email: "Email", mail: "Email" };
+const BARE_LINE: Readonly<Record<string, string>> = { imessage: "iMessage", sendblue: "iMessage", telegram: "Telegram", whatsapp: "WhatsApp", sms: "SMS", get email() { return t("assistant.line.email"); }, get mail() { return t("assistant.line.email"); } };
 
 /**
  * A line's name as a person reads it: a bare service or provider word in its usual spelling ("imessage", "Sendblue"
@@ -742,11 +741,11 @@ export function targetGone(value: string | null | undefined, groups: readonly Ta
 
 /**
  * A saved `RunsAt` the targets no longer offer, as a select's kept option: its place's or node's name where known, else
- * {@link LOST_TARGET}. Undefined for nothing saved or one still offered.
+ * "No longer available". Undefined for nothing saved or one still offered.
  */
 export function missingTarget(value: string | null | undefined, groups: readonly TargetGroup[], places: readonly Bag[] = [], nodes: readonly Bag[] = [], localNode?: string | null): { value: string; name: string } | undefined {
   if (!value || groups.some((g) => g.items.some((t) => t.value === value))) return undefined;
-  return { value, name: targetWords(value, groups, places, nodes, localNode) || LOST_TARGET };
+  return { value, name: targetWords(value, groups, places, nodes, localNode) || t("assistant.where.lost") };
 }
 
 // ---------------------------------------------------------------- dates

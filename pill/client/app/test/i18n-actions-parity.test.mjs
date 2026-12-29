@@ -170,7 +170,7 @@ test("a line with something of its own in it keeps it, in the words round it", (
     ["Used Linear: list issues", "已使用 Linear：list issues", "已使用 Linear：list issues", { category: "integration", toolId: "mcp:linear:list_issues" }],
     ["Listed DNS records on Cloudflare", "已在 Cloudflare 上查看 DNS records", "已在 Cloudflare 上查看 DNS records", { category: "integration" }],
     ["Read help on GitHub", "已查阅 GitHub 的帮助", "已查閱 GitHub 的說明", { category: "integration", toolId: "integration_exec" }],
-    ["Commented on issue on GitHub", "已在 GitHub 上评论 issue", "已在 GitHub 上評論 issue", { category: "integration", toolId: "exec" }],
+    ["Commented on issue on GitHub", "已在 GitHub 上评论 issue", "已在 GitHub 上留言於 issue", { category: "integration", toolId: "exec" }],
     ["Searched for ActionCategory", "已搜索“ActionCategory”", "已搜尋「ActionCategory」", { category: "search", toolId: "exec" }],
     ["Moved notes.md", "已移动 notes.md", "已移動 notes.md", { category: "edit", toolId: "files_move_on_node" }],
     ["Pressed Enter", "已按下 Enter", "已按下 Enter", { category: "browser", toolId: "mcp:pill_cua:press_key" }],
@@ -311,7 +311,7 @@ test("what a line is read for reads the English alone, whatever the app speaks",
 test("a file's line keeps its chip, its verb said round it", () => {
   assert.deepEqual(A.saidVerb("Read"), { verb: "Read", after: "" });
   assert.deepEqual(inLocale("zh-CN", () => A.saidVerb("Read")), { verb: "已读取", after: "" });
-  assert.deepEqual(inLocale("zh-TW", () => A.saidVerb("Editing")), { verb: "正在編輯", after: "…" });
+  assert.deepEqual(inLocale("zh-TW", () => A.saidVerb("Editing")), { verb: "正在編輯", after: "" });
   // Every verb `fileActionParts` splits a line at.
   const src = readFileSync(join(APP, "src/thread/actionFile.ts"), "utf8");
   const verbs = [...src.matchAll(/^const (?:READ|EDIT)_VERB = \/\^\(([^)]+)\)\$\/;$/gm)].flatMap((m) => m[1].split("|"));

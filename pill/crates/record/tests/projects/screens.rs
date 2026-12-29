@@ -331,7 +331,8 @@ fn a_folder_kept_twice_from_before_is_read_and_removed_each_as_itself() {
 fn a_source_of_past_sessions_says_how_reading_it_goes() {
     let mut w = World::new();
     w.harness("a harness");
-    let node: NodeId = IdGen::new().id(START);
+    // A machine of the workspace's: a thread names no other.
+    let node: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Office".into(), public_key: format!("sha256:{}", "7c".repeat(32)) })));
     let add = |format: SourceFormat| {
         Command::SourceAdd(SourceAdd {
             node: node.clone(),

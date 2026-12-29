@@ -28,6 +28,7 @@ import { typedRoute, typedWay } from "./manualRoute";
 import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
+import { bracketed } from "../i18n/join";
 
 /** How a way stands, in a word or two; the one in use says so. */
 export function stateWords(s: RouteStatus | undefined, inUse: boolean, on: boolean): string {
@@ -278,7 +279,7 @@ export function DeviceConnections(): JSX.Element {
   const heldBy = () => (usingRow() ? t("settingsInline.deviceConnections.temporary") : pinnedRow() ? t("settings.deviceConnections.pinned") : "");
   const chosenId = () => (usingRow() ?? pinnedRow())?.id ?? null;
   // A way's name for a screen reader: where it points too, when another way is of its kind ("This computer" twice).
-  const labelOf = (r: SavedRoute) => (routes().filter((x) => x.kind === r.kind).length > 1 ? `${KIND_NAME[r.kind]} (${whereOf(r)})` : KIND_NAME[r.kind]);
+  const labelOf = (r: SavedRoute) => (routes().filter((x) => x.kind === r.kind).length > 1 ? bracketed(KIND_NAME[r.kind], whereOf(r)) : KIND_NAME[r.kind]);
   // Back to the best that answers: the pin let go (when there is one) and this screen's own choice with it.
   const automatic = () => {
     if (pinnedRow() && !edit((c) => pinRoute(c, null))) return;

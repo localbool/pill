@@ -21,7 +21,7 @@ import { t } from "../../i18n/t";
 
 type Guided = Pick<Entry, "setupNote" | "setupUrl" | "setupStepItems"> & Partial<Pick<Entry, "plugin" | "setupLabel">> & Branded;
 /** What says whose page a setup page is. Left out, nothing is known against it. */
-type Branded = Partial<Pick<Entry, "id" | "name" | "auth" | "runs">>;
+type Branded = Partial<Pick<Entry, "id" | "name" | "en" | "auth" | "runs">>;
 
 /**
  * Whether there is anything to say. A page alone is a guide for a member's own plugin only, and only where it is linked
@@ -102,7 +102,7 @@ function toolsPage(e: Branded, href: string): boolean {
   if (!e.runs?.name) return false;
   const where = letters(host);
   const holds = (words: readonly (string | undefined)[]) => words.some((w) => letters(w ?? "").length > 2 && where.includes(letters(w ?? "")));
-  return holds([e.runs.name, e.runs.program]) && !holds((e.name ?? "").split(/\s+/));
+  return holds([e.runs.name, e.runs.program]) && !holds((e.en?.name ?? e.name ?? "").split(/\s+/));
 }
 
 /** The setup page's address, or "" where it is no link (`pageLink`) or the tool's own page (`toolsPage`). */

@@ -3156,6 +3156,17 @@ impl SessionsEngine {
                 .get(chat_id)
                 .is_some_and(|asked| request.resume.as_ref() == Some(&asked.session_id))
         };
+        // The process of the session it resumes lost it: a fresh one most
+        // often has it back from disk, history and all. Held to it all the
+        // same, for a driver that finds it gone starts a fresh session on
+        // this prompt alone; refused, the run goes again in one with the
+        // conversation so far ([`Inner::fallback_after_session_gone`]).
+        let resume_in_doubt = !idle
+            && resume_injected
+            && request
+                .resume
+                .as_deref()
+                .is_some_and(|id| self.inner.session_in_doubt(chat_id, id));
         // The banner the resumed Antigravity session's last turn ended on:
         // the same banner again, word for word, with nothing done is the
         // session replaying its persisted failure, not a new limit.
@@ -3232,7 +3243,7 @@ impl SessionsEngine {
         };
         let interrupt_token = CancellationToken::new();
         let turn = TurnControl::default();
-        turn.set_require_resume(strict_resume);
+        turn.set_require_resume(strict_resume || resume_in_doubt);
         let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (voice_handle, realtime, _voice_events) = zeron_harness::codex::realtime::channel();
         let voice_active = Arc::new(VoiceActivity::default());
@@ -3429,6 +3440,7 @@ impl SessionsEngine {
                 user_message_id: user_id,
                 resume_injected,
                 strict_resume,
+                resume_in_doubt,
                 startup_retry,
                 spawn_attempt,
                 revival,
@@ -6392,8 +6404,10 @@ impl Inner {
 
     /// Why the session `session_id` in `chat_id` is retired, if it is: it
     /// went silent turn after turn (B76), its requests kept failing /
-    /// being refused turn after turn (B96, any harness), or it is
-    /// Antigravity's and kept failing to start an MCP server (B97).
+    /// being refused turn after turn (B96, any harness), it is
+    /// Antigravity's and kept failing to start an MCP server (B97), or its
+    /// prompts kept being refused for a session the agent does not have, a
+    /// fresh process's too.
     fn retired_by(&self, harness_id: HarnessId, chat_id: &str, session_id: &str) -> Option<Retired> {
         if self.silence_retired(harness_id, chat_id, session_id) {
             Some(Retired::Silence)
@@ -6407,9 +6421,30 @@ impl Inner {
             })
         } else if harness_id == HarnessId::Antigravity && self.mcp_init_retired(chat_id, session_id) {
             Some(Retired::McpInit)
+        } else if self.lost_in_process(chat_id, session_id, SESSION_MISSING_RETIRES_AFTER, false) {
+            Some(Retired::Gone)
         } else {
             None
         }
+    }
+
+    /// Whether an agent process lost `session_id` in `chat_id` with none of
+    /// its turns completing since: it refused a prompt for a session it no
+    /// longer has, or lost its connection to the session's runtime. Whether
+    /// the session is still on disk only a fresh process's restore says.
+    fn session_in_doubt(&self, chat_id: &str, session_id: &str) -> bool {
+        self.lost_in_process(chat_id, session_id, 1, true)
+    }
+
+    /// [`crate::run_journal::RunJournal::is_session_lost_in_process`]. An
+    /// unreadable journal says no.
+    fn lost_in_process(&self, chat_id: &str, session_id: &str, limit: usize, connection_too: bool) -> bool {
+        self.journal
+            .is_session_lost_in_process(chat_id, session_id, limit, connection_too)
+            .unwrap_or_else(|err| {
+                tracing::warn!(chat = %chat_id, error = %err, "journal scan for a session its process lost failed");
+                false
+            })
     }
 
     /// Never resume `session_id` in `chat_id` again (B76): wherever the chat
@@ -6478,6 +6513,12 @@ impl Inner {
                 chat = %chat_id,
                 session = %session_id,
                 "the session was never known to be resumed; retiring it and starting a fresh one"
+            ),
+            Retired::Gone => tracing::warn!(
+                chat = %chat_id,
+                session = %session_id,
+                harness = ?harness_id,
+                "the agent no longer has the session; retiring it and starting a fresh one"
             ),
             Retired::CrashLoop => tracing::warn!(
                 chat = %chat_id,
@@ -6589,6 +6630,23 @@ impl Inner {
         }
         lock(&self.restore_timeout_fallbacks)
             .insert(chat_id.to_string(), (harness, cwd.to_string(), Retired::RestoreTimeout));
+    }
+
+    /// The provider no longer has `session_id`, which its process had lost
+    /// under a turn before ([`Self::session_in_doubt`]): the chat's next run
+    /// of `harness` starts a fresh session given the conversation so far
+    /// ([`Retired::Gone`]), where [`Self::reject_resume`]'s starts without
+    /// it. Held in memory as after a restore timeout: a restart finds the
+    /// session in doubt in the journal still, and is refused it again.
+    fn fallback_after_session_gone(
+        &self,
+        chat_id: &str,
+        session_id: Option<&str>,
+        harness: HarnessId,
+        cwd: &str,
+    ) {
+        self.forget_rejected_session(chat_id, session_id, harness, cwd);
+        self.keep_history_owed(chat_id, harness, cwd, Retired::Gone);
     }
 
     /// The run of `message_id` is in its session, or completed its turn: the
@@ -6754,8 +6812,9 @@ impl Inner {
 
     /// Why `chat_id`'s runs of `harness` from `cwd` are owed a fresh
     /// session with the conversation so far, if they are: a restore timed
-    /// out ([`Self::fallback_after_restore_timeout`]), the session replayed
-    /// a stale error ([`Self::fallback_after_stale_replay`]) or was never
+    /// out ([`Self::fallback_after_restore_timeout`]), the session was gone
+    /// once its process lost it ([`Self::fallback_after_session_gone`]), it
+    /// replayed a stale error ([`Self::fallback_after_stale_replay`]) or was never
     /// known to be resumed ([`Self::give_up_unconfirmed_resume`]).
     /// Folder-gated like the session it stands in for: a run elsewhere
     /// never had it to restore.
@@ -8595,6 +8654,10 @@ const UNSUPPORTED_MODALITY_REPLAY_INTRO: &str = "This conversation's earlier ses
 const RESTORE_TIMEOUT_SESSION_NOTICE: &str = "Restoring the earlier session timed out, so this \
                                               reply starts a new one";
 
+/// The note a reply opens with when the agent no longer had the session its
+/// process lost ([`Inner::fallback_after_session_gone`]).
+const GONE_SESSION_NOTICE: &str = "The earlier session was lost, so this reply starts a new one";
+
 /// The note a reply opens with when the turn before it was to go on from a
 /// session and ended before its harness was in it
 /// ([`Inner::give_up_unconfirmed_resume`]).
@@ -8680,6 +8743,9 @@ enum Retired {
     /// start fresh with the conversation so far
     /// ([`Inner::fallback_after_crash_loop`]).
     CrashLoop,
+    /// Its agent process lost it under a turn, and the agent has it no
+    /// longer ([`Inner::fallback_after_session_gone`]).
+    Gone,
     /// A turn was held to it and ended before its harness was known to be
     /// in it; its row is not tombstoned, as [`Self::RestoreTimeout`]
     /// ([`Inner::give_up_unconfirmed_resume`]). Also what a cause this
@@ -8701,6 +8767,7 @@ impl Retired {
             Self::Poisoned { .. } => "This conversation's earlier session kept failing its requests and was replaced with a fresh one. The earlier messages are below as context; answer the final request as the continuation of that conversation. Tool calls listed below ran in the earlier session — do not assume their state is still live.",
             Self::RestoreTimeout => "This conversation's earlier session could not be restored in time and was replaced with a fresh one. The earlier messages are below as context; answer the final request as the continuation of that conversation. Tool calls listed below ran in the earlier session — do not assume their state is still live.",
             Self::CrashLoop => "This conversation's earlier session kept crashing and was replaced with a fresh one. The earlier messages are below as context; answer the final request as the continuation of that conversation. Tool calls listed below ran in the earlier session — do not assume their state is still live.",
+            Self::Gone => "This conversation's earlier session was lost and was replaced with a fresh one. The earlier messages are below as context; answer the final request as the continuation of that conversation. Tool calls listed below ran in the earlier session — do not assume their state is still live.",
             Self::Unconfirmed => "This conversation's earlier session was still being restored when its last turn ended, and was replaced with a fresh one. The earlier messages are below as context; answer the final request as the continuation of that conversation. Tool calls listed below ran in the earlier session — do not assume their state is still live.",
             Self::Silence => "This conversation's earlier session stopped responding and was replaced with a fresh one. The earlier messages are below as context; answer the final request as the continuation of that conversation. Tool calls listed below ran in the earlier session — do not assume their state is still live.",
         }
@@ -8716,6 +8783,7 @@ impl Retired {
             Self::McpInit => MCP_INIT_SESSION_NOTICE,
             Self::RestoreTimeout => RESTORE_TIMEOUT_SESSION_NOTICE,
             Self::CrashLoop => CRASH_LOOP_SESSION_NOTICE,
+            Self::Gone => GONE_SESSION_NOTICE,
             Self::Unconfirmed => UNCONFIRMED_SESSION_NOTICE,
         }
     }
@@ -8741,6 +8809,11 @@ const MCP_INIT_SESSION_NOTICE: &str = "Tool servers in the earlier session kept 
 /// failing that way, so the next run again (the third attempt) starts a
 /// fresh one with the conversation so far.
 const MCP_INIT_RETIRES_AFTER: usize = 2;
+
+/// Prompts in a row refused for a session the agent does not have that
+/// retire it. After the first, a fresh process most often restores it from
+/// disk; one that says it did and then refuses the prompt alike never will.
+const SESSION_MISSING_RETIRES_AFTER: usize = 2;
 
 /// Turn-silence timeouts in a row on one session that retire it (B76). One
 /// can be a slow provider or a passing stall, and the session is kept; a
@@ -8923,8 +8996,10 @@ impl CrashLoopGuard {
 /// harness stream `Err` of I/O). Never what other retirements own, even
 /// when said beside a crash: a turn-silence timeout (B76), failing or
 /// refused requests (B96), an MCP server failing to start (B97), a restore
-/// timing out (B111), a usage or rate limit, or a provider no longer
-/// having the session (a fresh start, not a crash).
+/// timing out (B111), a usage or rate limit, a provider no longer having
+/// the session (a fresh start, not a crash), or agy's own harness process
+/// lost (`process exited`), found dead as a turn began or dying under it
+/// ([`zeron_proto::is_connection_lost_error`]): the session is sound on disk.
 fn is_crash_error(harness: HarnessId, error: &str) -> bool {
     if zeron_proto::is_turn_silence_error(error)
         || zeron_proto::is_poisoned_session_error_for(harness, error)
@@ -8933,6 +9008,7 @@ fn is_crash_error(harness: HarnessId, error: &str) -> bool {
         || zeron_proto::is_quota_or_limit_restore_error(error)
         || zeron_proto::is_stale_quota_replay_error(error)
         || resume_rejected(error)
+        || zeron_proto::is_connection_lost_error(error)
     {
         return false;
     }
@@ -8945,6 +9021,17 @@ fn is_crash_error(harness: HarnessId, error: &str) -> bool {
         ]
         .iter()
         .any(|said| lower.contains(said))
+}
+
+/// The name a person knows `harness` by, as the harnesses' own errors say it:
+/// `registered`, the registry's, but for the three Pill shows by another.
+fn person_name(harness: HarnessId, registered: &str) -> &str {
+    match harness {
+        HarnessId::ClaudeCode => "Claude",
+        HarnessId::Codex => "ChatGPT",
+        HarnessId::Muse => "Muse",
+        _ => registered,
+    }
 }
 
 /// What a crash that tripped the guard adds to the turn's error.
@@ -9656,6 +9743,10 @@ struct RunResumeState {
     /// It may only go on in the session it resumes
     /// ([`SessionsEngine::resume_from`]).
     strict_resume: bool,
+    /// The process that had the session it resumes lost it
+    /// ([`Inner::session_in_doubt`]): refused, the run goes again in a fresh
+    /// one with the conversation so far.
+    resume_in_doubt: bool,
     startup_retry: bool,
     /// Transient start failures retried before this attempt.
     spawn_attempt: u8,
@@ -9877,7 +9968,7 @@ async fn drive_run(
     let device_id = inner.device_id.clone();
     // Captured for post-run auto-titling (the request moves into the harness).
     let harness_id = harness.id();
-    let harness_name = harness.display_name().to_owned();
+    let harness_name = person_name(harness_id, harness.display_name()).to_owned();
     // This run crashed past the crash-loop guard's limits (see
     // `CrashLoopGuard`): nothing automatic starts it again.
     let mut crash_looped = false;
@@ -10246,11 +10337,17 @@ async fn drive_run(
                         }
                     }
                 }
-                if prepared.is_ok() {
+                if let Ok(report) = &prepared {
                     // Preparing can decide the chat's account (a plugin's
                     // `run.preparing` pin): the session parks on what it
                     // really started with, not on what dispatch read before.
-                    let now = inner.registry.run_credential(harness_id, Some(&chat_id)).await;
+                    // Nor on what is read now where the run was prepared
+                    // with another and says so (a host's gateway that moved
+                    // meanwhile): its process would be kept, on the old one.
+                    let now = match &report.credential {
+                        Some(credential) => Some(credential.clone()),
+                        None => inner.registry.run_credential(harness_id, Some(&chat_id)).await,
+                    };
                     if let Some(h) = lock(&inner.runs).get_mut(&chat_id).filter(|h| h.run_id == run_id) {
                         h.credential = now;
                         h.mcp_without = run_mcp_without.clone();
@@ -12581,6 +12678,28 @@ async fn drive_run(
                         },
                     );
                 }
+            } else if rejected && resume_state.resume_in_doubt {
+                tracing::warn!(
+                    chat = %chat_id,
+                    session = ?resumed_session,
+                    "the session its process lost is gone; retrying once in a fresh session with conversation carryover"
+                );
+                inner.fallback_after_session_gone(
+                    &chat_id,
+                    resumed_session.as_deref(),
+                    harness_id,
+                    &run_cwd,
+                );
+                // As after a restore timeout: the original prompt.
+                if let Some(revival) = &resume_state.revival {
+                    lock(&inner.revivals).insert(
+                        chat_id.clone(),
+                        Revival {
+                            message_id: revival.message_id.clone(),
+                            continuation: None,
+                        },
+                    );
+                }
             } else if rejected {
                 tracing::warn!(
                     chat = %chat_id,
@@ -12979,6 +13098,8 @@ async fn drive_run(
             let gone = resumed_session.as_deref().or(session_id.as_deref());
             if strict_rejected {
                 inner.forget_rejected_session(&chat_id, gone, harness_id, &run_cwd);
+            } else if resume_state.resume_in_doubt {
+                inner.fallback_after_session_gone(&chat_id, gone, harness_id, &run_cwd);
             } else {
                 inner.reject_resume(&chat_id, gone, harness_id, &run_cwd);
             }
@@ -24905,11 +25026,28 @@ mod crash_loop_tests {
             "Claude exited unexpectedly (exit code 1): No conversation found with session ID: abc",
             // B96: a request the provider keeps refusing.
             "400 INVALID_ARGUMENT: Request contains an invalid argument.",
+            // agy's own harness process lost: the session is sound on disk.
+            "Antigravity ended the turn on a provider error: Agent execution error: Harness process exited unexpectedly (WS close code 1006).",
+            r#"harness protocol error: session/prompt: Internal error (code -32603): {"details":"Failed to rebuild agent: Harness process exited with code -15."}"#,
             // Anything else.
             "Claude is not signed in",
             "harness protocol error: bad frame",
         ] {
             assert!(!is_crash_error(claude, other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_crash_names_the_harness_as_a_person_knows_it() {
+        let registry = crate::registry::default_registry();
+        for (id, name) in [
+            (HarnessId::ClaudeCode, "Claude"),
+            (HarnessId::Codex, "ChatGPT"),
+            (HarnessId::CodexSecurity, "Codex Security"),
+            (HarnessId::Muse, "Muse"),
+            (HarnessId::Opencode, "OpenCode"),
+        ] {
+            assert_eq!(person_name(id, registry.resolve(id).unwrap().display_name()), name);
         }
     }
 
@@ -24933,8 +25071,8 @@ mod crash_loop_tests {
             session_limit: false,
             global_limit: true,
         };
-        let said = crash_loop_diagnostic("Codex", &global, &config, false);
-        assert!(said.contains("Codex crashed 5 times within 5 min across chats"), "{said}");
+        let said = crash_loop_diagnostic("ChatGPT", &global, &config, false);
+        assert!(said.contains("ChatGPT crashed 5 times within 5 min across chats"), "{said}");
         assert!(!said.contains("in this chat"), "{said}");
     }
 
@@ -26663,5 +26801,379 @@ esac
             rig.notes()
         );
         rig.core.sessions.shutdown().await;
+    }
+
+    /// A warm agent process refusing a prompt for a session it dropped.
+    const MISSING: &str = r#"harness protocol error: session/prompt: Internal error (code -32603): {"details":"Session not found: hs-1"}"#;
+    /// agy's harness process found dead as a turn began, as its driver ends
+    /// the turn.
+    const LOST: &str = "Antigravity ended the turn on a provider error: Agent connection was lost and could not be re-established: Failed to rebuild agent: Harness process exited with code -15.";
+
+    fn is_gone_notice(said: &str) -> bool {
+        said == format!("{GONE_SESSION_NOTICE} with the conversation so far")
+    }
+
+    /// A session its process lost under a turn is resumed all the same, for
+    /// a fresh process most often has it from disk: the message goes there
+    /// alone, nothing is said, and no crash is counted, however often a stop
+    /// left the process dead.
+    #[tokio::test]
+    async fn a_session_its_process_lost_is_resumed_where_it_is_still_there() {
+        for why in [LOST, MISSING] {
+            let rig = rig(vec![completed("hs-1"), refused(why), completed("hs-1"), refused(why), completed("hs-1")]);
+            rig.send("first", 1).await;
+            for (run, prompt) in [(1, "second"), (2, "second again"), (3, "third"), (4, "third again")] {
+                rig.send(prompt, run + 1).await;
+                let sent = rig.request(run);
+                assert_eq!((sent.resume.as_deref(), sent.prompt.as_str()), (Some("hs-1"), prompt), "{why}");
+            }
+            assert!(lock(&rig.core.sessions.inner.crash_loop).sessions.is_empty(), "no crash: {why}");
+            assert!(!rig.notes().iter().any(|n| n.contains("Crash loop") || is_gone_notice(n) || n == FRESH_START_NOTICE), "{:?}", rig.notes());
+            rig.core.sessions.shutdown().await;
+        }
+    }
+
+    /// Where the fresh process does not have it either, the same message
+    /// runs once more at once in a fresh session, told the conversation so
+    /// far and said so: never on the message alone. Before a restart or
+    /// after one, in a chat whose host carries handoffs itself too.
+    #[tokio::test]
+    async fn a_session_its_process_lost_that_is_gone_starts_fresh_with_the_conversation() {
+        for (why, restart) in [(LOST, false), (MISSING, false), (LOST, true), (MISSING, true)] {
+            let after = vec![no_conversation("hs-1"), completed("hs-4")];
+            let mut rig = if restart {
+                rig(vec![completed("hs-1"), refused(why)])
+            } else {
+                rig([vec![completed("hs-1"), refused(why)], after.clone()].concat())
+            };
+            rig.send("first", 1).await;
+            rig.send("second", 2).await;
+            if restart {
+                rig = rig.restart(after, &[]).await;
+            }
+            rig.send("third", 4).await;
+            assert_eq!(rig.request(2).resume.as_deref(), Some("hs-1"), "tried once: {why}");
+            let fresh = rig.request(3);
+            assert_eq!(fresh.resume, None, "{why}");
+            for said in ["\"first\"", "\"second\""] {
+                assert_eq!(fresh.prompt.matches(said).count(), 1, "{said}: {}", fresh.prompt);
+            }
+            assert!(fresh.prompt.ends_with("\n\nthird") && fresh.prompt.contains("earlier session was lost"), "{}", fresh.prompt);
+            assert_eq!(last_outcome(&rig), Some(DoneStatus::Completed));
+            let notes = rig.notes();
+            assert_eq!(notes.iter().filter(|n| is_gone_notice(n)).count(), 1, "{notes:?}");
+            assert!(!notes.iter().any(|n| n == FRESH_START_NOTICE), "{notes:?}");
+            rig.send("fourth", 5).await;
+            let fourth = rig.request(4);
+            assert_eq!((fourth.resume.as_deref(), fourth.prompt.as_str()), (Some("hs-4"), "fourth"), "goes on there");
+            rig.core.sessions.shutdown().await;
+        }
+    }
+
+    /// The same where the run refused is a start retry already, with none of
+    /// its own: the next message carries the conversation.
+    #[tokio::test]
+    async fn a_gone_session_with_no_retry_left_still_carries_the_conversation() {
+        let rig = rig(vec![completed("hs-1"), refused(MISSING), no_conversation("hs-1"), completed("hs-4")]);
+        rig.send("first", 1).await;
+        rig.send("second", 2).await;
+        {
+            rig.core
+                .sessions
+                .dispatch_with(CHAT, HarnessId::Mock, request("third"), Some("msg-third".into()), true, 0, None)
+                .await
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while lock(&rig.requests).len() != 3 || rig.core.sessions.turn_in_flight(CHAT) {
+                assert!(Instant::now() < deadline);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        assert_eq!(rig.request(2).resume.as_deref(), Some("hs-1"));
+        rig.send("fourth", 4).await;
+        let fresh = rig.request(3);
+        assert_eq!(fresh.resume, None);
+        assert!(fresh.prompt.contains("\"first\"") && fresh.prompt.ends_with("\n\nfourth"), "{}", fresh.prompt);
+        rig.core.sessions.shutdown().await;
+    }
+
+    /// A session a fresh process says it restored, whose prompt it then
+    /// refuses alike, is gone: two in a row and the next run starts fresh
+    /// with the conversation. A lost connection alone never retires one.
+    #[tokio::test]
+    async fn a_session_refused_at_the_prompt_twice_is_retired() {
+        let missing = rig(vec![completed("hs-1"), refused(MISSING), refused(MISSING), completed("hs-4")]);
+        missing.send("first", 1).await;
+        missing.send("second", 2).await;
+        missing.send("third", 3).await;
+        assert_eq!(missing.request(2).resume.as_deref(), Some("hs-1"));
+        missing.send("fourth", 4).await;
+        let fresh = missing.request(3);
+        assert_eq!(fresh.resume, None);
+        assert!(fresh.prompt.contains("\"first\"") && fresh.prompt.ends_with("\n\nfourth"), "{}", fresh.prompt);
+        assert!(missing.notes().iter().any(|n| is_gone_notice(n)), "{:?}", missing.notes());
+        missing.core.sessions.shutdown().await;
+
+        let lost = rig(vec![completed("hs-1"), refused(LOST), refused(LOST), refused(LOST), completed("hs-1")]);
+        lost.send("first", 1).await;
+        for run in 2..=5 {
+            lost.send(&format!("again {run}"), run).await;
+            assert_eq!(lost.request(run - 1).resume.as_deref(), Some("hs-1"));
+        }
+        lost.core.sessions.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    const AGY: &str = r#"#!/usr/bin/env python3
+import json, os, sys
+if os.environ.get("STUB_PROBE"):
+    sys.exit(0)
+HERE = os.path.dirname(os.path.abspath(__file__))
+live = set()
+waiting = None
+def out(frame):
+    sys.stdout.write(json.dumps(frame) + "\n")
+    sys.stdout.flush()
+def log(*said):
+    with open(os.path.join(HERE, "calls.log"), "a") as calls:
+        calls.write(json.dumps([os.getpid(), *said]) + "\n")
+def said(sid, text):
+    out({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+OPTIONS = [{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "gemini-4-neon-high", "options": [{"value": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"}]}, {"id": "mode", "name": "Session Mode", "category": "mode", "type": "select", "currentValue": "default", "options": [{"value": "default", "name": "Default"}, {"value": "yolo", "name": "YOLO"}]}]
+for line in sys.stdin:
+    frame = json.loads(line)
+    method, ident, params = frame.get("method"), frame.get("id"), frame.get("params") or {}
+    if method == "session/cancel" and waiting is not None:
+        out({"jsonrpc": "2.0", "id": waiting, "result": {"stopReason": "cancelled"}})
+        waiting = None
+    if ident is None or method is None:
+        continue
+    def answer(result):
+        out({"jsonrpc": "2.0", "id": ident, "result": result})
+    def refuse(code, message, data=None):
+        out({"jsonrpc": "2.0", "id": ident, "error": {"code": code, "message": message, "data": data}})
+    sid = params.get("sessionId")
+    if method == "initialize":
+        answer({"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"resume": {}}}, "authMethods": []})
+    elif method == "session/new":
+        sid = "agy-%d" % os.getpid()
+        live.add(sid)
+        log("new", sid)
+        answer({"sessionId": sid, "configOptions": OPTIONS})
+    elif method == "session/resume":
+        log("resume", sid)
+        if os.path.exists(os.path.join(HERE, "gone")):
+            refuse(-32002, "Session not found in the current GEMINI_HOME", {"sessionId": sid})
+        else:
+            live.add(sid)
+            answer({"configOptions": OPTIONS})
+    elif method == "session/prompt":
+        text = "".join(block.get("text", "") for block in params["prompt"])
+        log("prompt", sid, text)
+        if sid not in live:
+            refuse(-32603, "Internal error", {"details": "Session not found: " + sid})
+            continue
+        dump = "\nHarness stderr:\n" + "\n".join(["E1226 server.go:12] open /tmp/x: permission denied: context canceled"] * 100)
+        # How the harness is lost under this one prompt, if it is to be.
+        once, how = os.path.join(HERE, "once"), None
+        if os.path.exists(once):
+            how = open(once).read()
+            os.remove(once)
+        if text.endswith("OPEN"):
+            said(sid, "Reading.")
+            waiting = ident
+            continue
+        if how == "rebuild":
+            live.discard(sid)
+            refuse(-32603, "Internal error", {"details": "Failed to rebuild agent: Harness process exited with code -15." + dump})
+            continue
+        if how == "exit":
+            said(sid, "Agent execution error: Harness process exited unexpectedly (WS close code 1006)." + dump)
+        elif how == "lost" or text.endswith("LOSE"):
+            live.discard(sid)
+            said(sid, "Agent connection was lost and could not be re-established: Failed to rebuild agent: Harness process exited with code -15." + dump)
+        else:
+            if text.endswith("FORGET"):
+                live.discard(sid)
+            said(sid, "All done.")
+        answer({"stopReason": "end_turn"})
+    else:
+        answer({"configOptions": OPTIONS})
+"#;
+
+    /// An engine whose Antigravity is [`AGY`], all it keeps under `dir`.
+    #[cfg(unix)]
+    fn agy_core(dir: &std::path::Path) -> crate::EngineCore {
+        use std::os::unix::fs::PermissionsExt;
+        for made in ["data", "brain", "work"] {
+            std::fs::create_dir(dir.join(made)).unwrap();
+        }
+        let agy = dir.join("agy-stub");
+        std::fs::write(&agy, AGY).unwrap();
+        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // As for the Claude stub: another test's fork may hold it open.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Err(err) = std::process::Command::new(&agy).env("STUB_PROBE", "1").status() {
+            assert!(err.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < deadline, "{err}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(
+            zeron_harness::AcpHarness::antigravity()
+                .with_executable(&agy)
+                .with_sessions_root(dir.join("brain")),
+        ));
+        let core = crate::EngineCore::assemble(&dir.join("data"), Arc::new(registry), HarnessId::Antigravity, None).unwrap();
+        core.sessions.set_ipc_port(27699);
+        core
+    }
+
+    /// What [`AGY`] was asked, in order: its process, the call, the session
+    /// and the prompt's words.
+    #[cfg(unix)]
+    fn agy_calls(dir: &std::path::Path) -> Vec<(u64, String, String, String)> {
+        std::fs::read_to_string(dir.join("calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| {
+                let call: Vec<serde_json::Value> = serde_json::from_str(line).unwrap();
+                let text = |at: usize| call.get(at).and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+                (call[0].as_u64().unwrap(), text(1), text(2), text(3))
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn agy_request(dir: &std::path::Path, prompt: &str) -> RunRequest {
+        let mut request = request(prompt);
+        request.cwd = dir.join("work").display().to_string();
+        request.model = Some("gemini-4-neon-high".into());
+        request
+    }
+
+    /// A steer that preempts a turn with output, then meets the lost harness,
+    /// however agy says it: nothing confirms the steer, so it is neither lost
+    /// nor run twice, but goes on once, in the same session in a fresh
+    /// process. None of the harness's stderr reaches the journal.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_steer_met_by_a_lost_harness_runs_once_in_a_fresh_process() {
+        for how in ["lost", "exit", "rebuild"] {
+            let dir = tempfile::tempdir().unwrap();
+            let core = agy_core(dir.path());
+            let calls = || agy_calls(dir.path());
+            core.sessions
+                .dispatch(CHAT, HarnessId::Antigravity, agy_request(dir.path(), "OPEN"), Some("msg-open".into()))
+                .await
+                .unwrap();
+            let settled = async |what: &str, done: &dyn Fn() -> bool| {
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while !done() {
+                    assert!(Instant::now() < deadline, "{how}: {what}: {:?}", calls());
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            let last = || core.sessions.inner.journal.last_event(CHAT).unwrap().map(|(_, event)| event);
+            settled("the opener spoke", &|| matches!(last(), Some(AgentEvent::TextDelta { .. }))).await;
+            std::fs::write(dir.path().join("once"), how).unwrap();
+            core.sessions.steer(CHAT, "STEER", Some("msg-steer".into())).await.unwrap();
+            settled("the steer was answered", &|| {
+                matches!(last(), Some(AgentEvent::Done { status: DoneStatus::Completed, .. })) && !core.sessions.turn_in_flight(CHAT)
+            })
+            .await;
+
+            let calls = calls();
+            let (process, session) = (calls[0].0, calls[0].2.clone());
+            let steers: Vec<_> = calls.iter().filter(|call| call.1 == "prompt" && call.3.contains("STEER")).collect();
+            assert_eq!(steers.len(), 2, "{how}: met by the loss, then run once: {calls:?}");
+            assert!(steers[0].0 == process && steers[1].0 != process, "{how}: {calls:?}");
+            assert!(steers.iter().all(|call| call.2 == session), "{how}: {calls:?}");
+            assert!(calls.iter().all(|call| call.1 != "new" || call.0 == process), "{how}: {calls:?}");
+            assert!(!journal_says(&dir.path().join("data"), "permission denied"), "{how}: no stderr is kept");
+            core.shutdown().await;
+        }
+    }
+
+    /// Whether any file under `dir` holds `said`.
+    #[cfg(unix)]
+    fn journal_says(dir: &std::path::Path, said: &str) -> bool {
+        std::fs::read_dir(dir).unwrap().flatten().any(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                return journal_says(&path, said);
+            }
+            std::fs::read(&path).is_ok_and(|bytes| bytes.windows(said.len()).any(|at| at == said.as_bytes()))
+        })
+    }
+
+    /// The incident through Antigravity's own driver: a stub playing
+    /// agy_acp_server 1.5.2, whose process drops its session with the lost
+    /// connection (`LOSE`) or behind a good answer (`FORGET`, so the next
+    /// prompt is refused), its history kept on disk until `gone` is there.
+    /// The turn fails, never read as answered; the message sent again goes on
+    /// in the same session in a fresh process, or, gone from disk too, in a
+    /// new one told the conversation.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_antigravity_turn_met_by_a_lost_session_fails_and_goes_on_in_a_fresh_process() {
+        for (loses, gone) in [("LOSE", false), ("FORGET", false), ("LOSE", true), ("FORGET", true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let core = agy_core(dir.path());
+            let calls = || agy_calls(dir.path());
+            let send = async |prompt: &str| -> (DoneStatus, Option<String>) {
+                let before = core.sessions.inner.journal.last_event(CHAT).unwrap().map_or(0, |(seq, _)| seq);
+                core.sessions
+                    .dispatch(CHAT, HarnessId::Antigravity, agy_request(dir.path(), prompt), Some(format!("msg-{prompt}")))
+                    .await
+                    .unwrap();
+                let deadline = Instant::now() + Duration::from_secs(30);
+                loop {
+                    match core.sessions.inner.journal.last_event(CHAT).unwrap() {
+                        Some((seq, AgentEvent::Done { status, error, .. })) if seq > before && !core.sessions.turn_in_flight(CHAT) => {
+                            return (status, error);
+                        }
+                        last => assert!(Instant::now() < deadline, "{prompt}: {last:?} {:?}", calls()),
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+
+            assert_eq!(send("ALPHA").await.0, DoneStatus::Completed);
+            let first = calls();
+            let (process, session) = (first[0].0, first[0].2.clone());
+            // Met by the lost session: failed in words the hub runs it again
+            // on, in the warm process, which goes.
+            let (status, error) = if loses == "LOSE" {
+                send("LOSE").await
+            } else {
+                assert_eq!(send("FORGET").await.0, DoneStatus::Completed);
+                send("BRAVO").await
+            };
+            assert_eq!(status, DoneStatus::Errored, "{loses}: {error:?}");
+            let error = error.unwrap();
+            assert!(zeron_proto::is_connection_lost_error(&error) || zeron_proto::is_prompt_session_missing_error(&error), "{error}");
+            assert!(!error.contains("permission denied") && !error.contains("canceled"), "{error}");
+            assert!(calls().iter().all(|call| call.0 == process), "{:?}", calls());
+            let tried = calls().len();
+
+            if gone {
+                std::fs::write(dir.path().join("gone"), "").unwrap();
+            }
+            assert_eq!(send("CHARLIE").await.0, DoneStatus::Completed, "{loses} gone={gone}: {:?}", calls());
+            let after = calls().split_off(tried);
+            assert!(after.iter().all(|call| call.0 != process), "a fresh process: {after:?}");
+            assert_eq!((after[0].1.as_str(), &after[0].2), ("resume", &session), "{after:?}");
+            let prompts: Vec<_> = after.iter().filter(|call| call.1 == "prompt").collect();
+            assert_eq!(prompts.len(), 1, "sent once: {after:?}");
+            if gone {
+                assert_ne!(prompts[0].2, session);
+                assert!(prompts[0].3.contains("ALPHA") && prompts[0].3.ends_with("CHARLIE"), "{after:?}");
+                assert!(!prompts[0].3.contains("could not be re-established"), "agy's own words left out: {after:?}");
+            } else {
+                assert_eq!((&prompts[0].2, prompts[0].3.as_str()), (&session, "CHARLIE"), "{after:?}");
+                assert!(after.iter().all(|call| call.1 != "new"), "{after:?}");
+            }
+            core.shutdown().await;
+        }
     }
 }

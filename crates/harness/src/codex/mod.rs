@@ -2619,7 +2619,7 @@ fn command_request(
         | "diff" | "mention" | "mcp" | "skills" | "plan" | "fast" | "logout" | "quit" | "exit"
         | "init" | "rename" | "feedback" | "ps" | "stop" | "clean" | "archive" | "delete" => {
             Err(HarnessError::Protocol(format!(
-                "/{name} is not mapped in Pill's {asker} integration. Available commands: /compact and /review."
+                "/{name} isn't available with {asker} in Pill. Available commands: /compact and /review."
             )))
         }
         _ => Ok(None),
@@ -6820,7 +6820,11 @@ mod skill_discovery_tests {
         assert!(command_request(ASKER, "/tmp/file.rs", "t").unwrap().is_none());
         assert!(command_request(ASKER, "/tmp", "t").unwrap().is_none());
         assert!(command_request(ASKER, "/compact extra", "t").is_err());
-        assert!(command_request(ASKER, "/model", "t").is_err());
+        let refused = command_request(ASKER, "/model", "t").unwrap_err().to_string();
+        assert!(
+            refused.ends_with("/model isn't available with ChatGPT in Pill. Available commands: /compact and /review."),
+            "{refused}"
+        );
         let (method, params) = command_request(ASKER, "/review check errors", "t")
             .unwrap()
             .unwrap();

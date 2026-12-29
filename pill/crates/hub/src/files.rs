@@ -5522,7 +5522,7 @@ const CHOOSE_TO_READ: &str = "several machines are connected: choose the one to 
 /// How long a call waits for the member's yes to it
 /// ([`Files::confirm_host_file_access`]): well under what a node gives a
 /// call (30 s unless set), with time left for the machine to answer.
-const HOST_ASK_WAIT: Duration = Duration::from_secs(20);
+const HOST_ASK_WAIT: Duration = Duration::from_millis(pill_proto::ask::HOST_FILE_WAIT_MS as u64);
 /// How long an ask a call stopped waiting on may still be used by the same
 /// call made again.
 const HOST_ASK_KEPT: Duration = Duration::from_secs(24 * 60 * 60);

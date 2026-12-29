@@ -40,6 +40,7 @@ import { mimeWord } from "./preflightApproval";
 import { answerOnce, openPinned } from "./PreflightApprovalPart";
 import { OutwardDraftPartLegacy } from "./OutwardDraftPartLegacy";
 import { outwardDraftsOffered } from "./outwardDraftOffered";
+import { InFoot } from "./InFoot";
 import type { BeforeSend, EnsureActive } from "./AskCard";
 import "../design/ni-p3-asks.css";
 import { t } from "../i18n/t";
@@ -71,6 +72,8 @@ export interface OutwardDraftPartProps {
   canEdit?: boolean;
   /** Whether an edit can be saved with nothing sent: the hub takes one only to a part it asks. Left out, it can. */
   canSaveEdits?: boolean;
+  /** The page's foot, once drawn: its answers stand there, where every ask's are. Left out, at the card's end. */
+  foot?: HTMLElement | null;
 }
 
 /** Said when edits begun can no longer be saved: the ask was answered under them. Nothing goes until they are reset. */
@@ -681,7 +684,7 @@ function OutwardDraftCard(props: OutwardDraftPartProps): JSX.Element {
               {stranded() ? EDITS_LATE() : why() || fault()}
             </p>
           </Show>
-          <Show when={props.live || props.trail || x().editedByMember}>
+          <InFoot foot={props.foot} when={props.live || !!props.trail || !!x().editedByMember}>
             <div class="nip-acts od-foot">
               {/* What answers it, and what undoes an edit of it, are one group; the card's ways out are the other. */}
               <span class="od-answers">
@@ -708,7 +711,7 @@ function OutwardDraftCard(props: OutwardDraftPartProps): JSX.Element {
               </span>
               {props.trail}
             </div>
-          </Show>
+          </InFoot>
         </Show>
       </div>
     </section>

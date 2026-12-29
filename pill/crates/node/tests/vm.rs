@@ -798,10 +798,11 @@ fn without_the_machines_own(cmd: &mut std::process::Command) {
 
 /// Whether the process is there, and not only waiting to be reaped. Where there
 /// is a /proc, it alone says: a process reaped between two questions would be
-/// there for the first and unreadable for the second.
+/// there for the first and unreadable for the second. One being reaped is a
+/// zombie (`Z`), then dead (`X`), then not there.
 fn alive(pid: i32) -> bool {
     match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(stat) => !stat.contains(") Z "),
+        Ok(stat) => !stat.contains(") Z ") && !stat.contains(") X "),
         Err(_) if cfg!(target_os = "linux") => false,
         // SAFETY: kill(2) with signal 0 only asks whether the process is there.
         Err(_) => unsafe { libc::kill(pid, 0) == 0 },

@@ -23,6 +23,8 @@ import { AgentCard, makeCard } from "./AgentCard";
 import { NewChannel } from "./Dialogs";
 import { Feed, NO_RANGE, newer, rootOf } from "./feed";
 import type { Msg, Range } from "./feed";
+import { gaps, joinGap } from "./gaps";
+import type { Gap } from "./gaps";
 import { Inspector } from "./Inspector";
 import type { SideActions, Tab, ThreadView } from "./Inspector";
 import { MsgRow } from "./Row";
@@ -73,13 +75,6 @@ const stored = (): "a" | "b" => {
     return "a";
   }
 };
-/** Two gaps as one: the widest range, and `from` past `to` (read the newest page) when either was. */
-function joinGap(a: { from: number; to: number; rev: number } | null, b: { from: number; to: number; rev: number }): { from: number; to: number; rev: number } {
-  if (!a) return { from: b.from, to: b.to, rev: b.rev };
-  const to = Math.max(a.to, b.to);
-  const onlyOlder = a.from > a.to || b.from > b.to;
-  return { from: onlyOlder ? to + 1 : Math.min(a.from, b.from), to, rev: Math.max(a.rev, b.rev) };
-}
 const rows = (v: unknown): Row[] => (Array.isArray(v) ? (v as Row[]) : []);
 const asMsg = (r: Row): Msg => ({ ...r, seq: Number(r.seq ?? 0) }) as Msg;
 /** A message whose change may move the side panel: a task's (claimed, renewed, released, done) or the hub's notice (a lease ran out). */
@@ -258,6 +253,7 @@ export function Board(props: { project: string }): JSX.Element {
   let watchedOnce = false;
   const load = async () => {
     const my = ++gen;
+    owed.clear();
     letGo();
     ready = false;
     feed.clear();
@@ -427,7 +423,7 @@ export function Board(props: { project: string }): JSX.Element {
   // gaps and channel changes one each, and land together on return.
   let away = typeof document !== "undefined" && document.visibilityState === "hidden";
   const parked = new Map<number, { raw: Row; rev: number }>();
-  let parkedGap: { from: number; to: number; rev: number } | null = null;
+  let parkedGap: Gap | null = null;
   let parkedChanged: Extract<BoardEvent, { kind: "changed" }> | null = null;
   let parkedOver = false;
   const take = (ev: BoardEvent) => {
@@ -499,8 +495,6 @@ export function Board(props: { project: string }): JSX.Element {
 
   // A gap: the newest page read again when only older messages changed (`from` past `to`), when it
   // is more than a few pages, or when the reader is at the end; else paged forward from `from`.
-  let gapBusy = false;
-  let gapNext: { from: number; to: number; rev: number } | null = null;
   const reloadTail = async (my: number): Promise<void> => {
     const s = untrack(scope);
     const g = await the().boardReadAt(readAsk(s, fNow, { limit: PAGE }));
@@ -519,44 +513,25 @@ export function Board(props: { project: string }): JSX.Element {
     relayout(true);
     markSoon();
   };
-  const fillGap = async (from: number, to: number, rev: number): Promise<void> => {
+  const owed = gaps(async ({ from, to }) => {
     if (fNow.q || !ready) return;
-    if (gapBusy) {
-      gapNext = joinGap(gapNext, { from, to, rev });
-      return;
-    }
-    gapBusy = true;
     const my = gen;
     const s = untrack(scope);
-    try {
-      if (from > to || to - from + 1 > GAP_PAGES * GAP_PAGE || pinned) await reloadTail(my);
-      else if (!moreNewer) {
-        let after = from - 1;
-        let whole = false;
-        for (let i = 0; i < GAP_PAGES && my === gen; i++) {
-          const g = await the().boardReadAt(readAsk(s, fNow, { after, limit: GAP_PAGE }));
-          if (my !== gen) return;
-          const r = g.result;
-          inbox.push({ kind: "frame", project, rev: g.rev, from, to, msgs: isChannel(s) ? rows(r.threads).map((t) => (t.root ?? {}) as Row) : rows(r.posts) });
-          schedulePump();
-          const c = Number(r.cursor ?? 0);
-          if (!r.more || c >= to || c <= after) {
-            whole = true;
-            break;
-          }
-          after = c;
-        }
-        if (!whole && my === gen) await reloadTail(my);
-      }
-    } catch {
-      // The next gap, or the next line, reads it again.
-    } finally {
-      gapBusy = false;
+    if (from > to || to - from + 1 > GAP_PAGES * GAP_PAGE || pinned) return reloadTail(my);
+    if (moreNewer) return;
+    let after = from - 1;
+    for (let i = 0; i < GAP_PAGES; i++) {
+      const g = await the().boardReadAt(readAsk(s, fNow, { after, limit: GAP_PAGE }));
+      if (my !== gen) return;
+      const r = g.result;
+      inbox.push({ kind: "frame", project, rev: g.rev, from, to, msgs: isChannel(s) ? rows(r.threads).map((t) => (t.root ?? {}) as Row) : rows(r.posts) });
+      schedulePump();
+      const c = Number(r.cursor ?? 0);
+      if (!r.more || c >= to || c <= after) return;
+      after = c;
     }
-    const next = gapNext;
-    gapNext = null;
-    if (next && my === gen) void fillGap(next.from, next.to, next.rev);
-  };
+    await reloadTail(my);
+  });
 
   /** The window held, kept to `HELD`: the side away from the reader goes, and paging reads it again. */
   const cap = () => {
@@ -584,7 +559,7 @@ export function Board(props: { project: string }): JSX.Element {
     let side = false;
     let view = tvNow;
     let viewMoved = false;
-    let gap: { from: number; to: number; rev: number } | null = null;
+    let gap: Gap | null = null;
     for (const ev of events) {
       if (ev.kind === "changed") {
         if (ev.channels.length) listingSoon();
@@ -656,7 +631,7 @@ export function Board(props: { project: string }): JSX.Element {
         }
       }
     }
-    if (gap) void fillGap(gap.from, gap.to, gap.rev);
+    if (gap) owed.add(gap);
     setHead(headN);
     if (viewMoved) putTv(view);
     if (side) sideSoon();
@@ -919,6 +894,7 @@ export function Board(props: { project: string }): JSX.Element {
   });
   onCleanup(() => {
     gen++;
+    owed.clear();
     tgen++;
     sideGen++;
     if (raf) cancelAnimationFrame(raf);

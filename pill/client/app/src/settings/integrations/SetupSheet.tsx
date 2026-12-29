@@ -108,6 +108,7 @@ import { Within, asPart } from "../Within";
 import { joined } from "../../i18n/spacing";
 import { localeNow } from "../../i18n/current";
 import { sentences } from "../commas";
+import { bracketed } from "../../i18n/join";
 
 // ------------------------------------------------------------------ what a kind and the frame say to each other
 
@@ -828,6 +829,12 @@ interface FrameProps {
  * a note (the fields held under nowhere's, whose focus a browser may keep, and WebKit does). Review 1 #40777 P2-1.
  */
 const focusIn = (sheet: HTMLElement, at: Element | null): boolean => !!at && at !== document.body && sheet.contains(at) && !at.closest("[hidden]");
+/**
+ * Whether the focus is to be handed on: out of reach (`focusIn`), or on the sheet's own box with a button to go to. No
+ * member put it on the box: a wait does (`to`), and the window itself, a moment after the control that held it goes
+ * (`focusAdrift`, shell/focusBack.ts).
+ */
+const focusLeft = (sheet: HTMLElement, at: Element | null, to: HTMLElement | null): boolean => !focusIn(sheet, at) || (at === sheet && !!to);
 
 function Frame(props: FrameProps): JSX.Element {
   const req = props.request;
@@ -1172,18 +1179,19 @@ function Frame(props: FrameProps): JSX.Element {
     setStage(s);
     setWhy(w);
     say(w || (s === "working" ? t("settingsInline.places.waiting") : s === "failed" || s === "expired" ? (s === "expired" ? (parts.expired?.() ?? parts.fail?.() ?? "") : (parts.fail?.() ?? "")) : ""));
-    // A wait takes the focus off the button that began it, so a second press cannot cancel it. A control the member
-    // is in keeps the focus; one that went away hands it to the primary, or to the sheet.
+    // A wait takes the focus off the button that began it, onto the sheet's box, so a second press cannot cancel it. A
+    // control the member is in keeps the focus; one that went away, or the box once the wait is over, hands it to the
+    // primary, or to the sheet where there is none.
     requestAnimationFrame(() => {
       if (ends.closed) return;
       const sheet = document.querySelector<HTMLElement>(".um-int-sheet");
       if (!sheet) return;
       const at = document.activeElement;
-      const lost = !focusIn(sheet, at);
+      const pri = s === "working" ? null : sheet.querySelector<HTMLButtonElement>(".u-sheet-f .u-btn.pri:not(:disabled)");
+      const lost = focusLeft(sheet, at, pri);
       const began = !!at && !!sheet.querySelector(".u-sheet-f")?.contains(at);
       if (s === "working" ? !lost && !began : !lost) return;
-      const pri = sheet.querySelector<HTMLButtonElement>(".u-sheet-f .u-btn.pri:not(:disabled)");
-      (s !== "working" && pri ? pri : sheet).focus({ preventScroll: true });
+      (pri ?? sheet).focus({ preventScroll: true });
     });
   };
   const after = (ms: number, fn: () => void) => {
@@ -1544,7 +1552,7 @@ function Frame(props: FrameProps): JSX.Element {
         const s = await ownerStep({ ...args, step: f.step });
         if (!live(my)) return;
         if (s.ok) f.found?.(readStepOutput(s.output));
-        if (!s.ok) return fell(() => no(s.reason));
+        if (!s.ok) return fell(() => noEnd(s.reason));
       }
     }
     if (id && !f.noTest) {
@@ -2056,6 +2064,8 @@ function Frame(props: FrameProps): JSX.Element {
   /** A browser chosen: the other body where it is the other backend's, the machine and the level carried there. */
   const choosePick = (id: string, tell = true) => {
     if (!uni) return;
+    // Another browser lets the last one's Try again go: it would finish that one, not pair this one (#81406).
+    if (id !== pickNow()) setProxyRetry(null);
     uni.choose(id, { node: host(), level: level() });
     if (tell) say(browserChoicesHere().find((o) => o.id === id)?.name ?? "");
   };
@@ -2186,16 +2196,16 @@ function Frame(props: FrameProps): JSX.Element {
 
   /**
    * A control went away under the focus (the switch, the kind's fields, the foot's Add): the focus, dropped on the page,
-   * goes to the primary, else the sheet, as a stage's change hands it on. A focus still in the sheet stays; never
-   * while a wait is out (`to()` keeps it off the primary then).
+   * or on the sheet's own box, goes to the primary, else the sheet, as a stage's change hands it on. A focus on a control
+   * still in the sheet stays; never while a wait is out (`to()` keeps it off the primary then).
    */
   const handOn = () =>
     requestAnimationFrame(() => {
       if (ends.closed || stage() === "working") return;
       const sheet = document.querySelector<HTMLElement>(".um-int-sheet");
-      const at = document.activeElement;
-      if (!sheet || focusIn(sheet, at)) return;
-      (sheet.querySelector<HTMLButtonElement>(".u-sheet-f .u-btn.pri:not(:disabled)") ?? sheet).focus({ preventScroll: true });
+      if (!sheet) return;
+      const pri = sheet.querySelector<HTMLButtonElement>(".u-sheet-f .u-btn.pri:not(:disabled)");
+      if (focusLeft(sheet, document.activeElement, pri)) (pri ?? sheet).focus({ preventScroll: true });
     });
   // The switch gives way to a sentence (a machine's word turns to no mid-sheet): its confirm goes with it, never to come
   // back by itself should the word turn to yes again (N4), and the focus is handed on.
@@ -2260,7 +2270,7 @@ function Frame(props: FrameProps): JSX.Element {
           <Select
             aria-labelledby={runsKid}
             value={host()}
-            options={elig().map((n) => ({ value: n.id, name: n.ok ? n.name : `${n.name} (${n.why})`, disabled: !n.ok }))}
+            options={elig().map((n) => ({ value: n.id, name: n.ok ? n.name : bracketed(n.name, n.why ?? ""), disabled: !n.ok }))}
             onChange={(v) => {
               setPicked(v);
               say(machineName(props.machines(), v));

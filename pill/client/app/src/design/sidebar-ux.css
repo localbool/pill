@@ -394,10 +394,11 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
    `--side-e`    E from the column's own edge, where no row's box stands between (the phone's rows stand 8px in);
    `--side-tray` a row's 28px buttons (its actions, Discard, a settled Outcome's copy) from its end: their glyphs end on E;
    `--row-zone`  what a thread's row keeps past that room for its time or its mark;
+   `--wake-zone` the same of a snoozed one, for the day and hour it wakes (both wider in Chinese: cjk.css);
    `--fold-gap`, `--fold-in` a fold's rows: their boxes in from the rail, and their words in from the box;
    `--ra-foot`   the foot of a thread's first line, from its row's top (6 or 12, and 20): as far down as the ground behind
                  the row's actions goes, however tall they are to a finger. */
-.bd .app.r27>.col{--row-r:16px;--row-zone:36px;--fold-gap:4px}
+.bd .app.r27>.col{--row-r:16px;--row-zone:36px;--wake-zone:60px;--fold-gap:4px}
 .bd .app.r27:not(.phn)>.col{--side-in:16px;--side-e:var(--side-in);--side-tray:calc(var(--side-in) - 8px);--fold-in:16px}
 .bd .app.r27.phn>.col{--row-r:22px;--side-in:8px;--side-e:16px;--fold-in:8px}
 @media (pointer:coarse){.bd .app.r27>.col{--row-r:22px}}
@@ -535,7 +536,7 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
    its own wider zone (the day and hour it wakes), the same in every row of its fold. A nav row's count, a section's
    count and an Outcome's rank end on the same edge as the times. */
 .bd .app.r27:not(.phn)>.col li.trw:not(:has(>.wk))>.row{padding-inline-end:calc(var(--side-in) + var(--row-zone))}
-.bd .app.r27:not(.phn)>.col li.trw:has(>.wk)>.row{padding-inline-end:calc(var(--side-in) + 60px)}
+.bd .app.r27:not(.phn)>.col li.trw:has(>.wk)>.row{padding-inline-end:calc(var(--side-in) + var(--wake-zone))}
 .bd .app.r27:not(.phn)>.col li.trw>.row{grid-template-columns:minmax(0,1fr) repeat(4,max-content)}
 .bd .app.r27:not(.phn)>.col li.trw>.row>.dft{grid-column:2}
 .bd .app.r27:not(.phn)>.col li.trw>.row>:is(.rc,.np){grid-column:3}
@@ -625,13 +626,13 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
    `padding-inline:6px 8px`), so its outer, end padding is the one that goes, right to left too. */
 .bd .app.r27.phn>.col .tfl-body li[data-sw]>.ra.ra.ra.ra.ra{padding-inline-end:0}
 .bd .app.r27.phn>.col .tfl-body .og-pg>.og-less{margin-inline-end:0}
-.bd .app.r27.phn>.col li.trw:not(:has(>.wk))>.row{padding-inline-end:52px}
-.bd .app.r27.phn>.col li.trw:has(>.wk)>.row{padding-inline-end:84px}
+.bd .app.r27.phn>.col li.trw:not(:has(>.wk))>.row{padding-inline-end:calc(16px + var(--row-zone))}
+.bd .app.r27.phn>.col li.trw:has(>.wk)>.row{padding-inline-end:calc(24px + var(--wake-zone))}
 .bd .app.r27.phn>.col li.trw>.row{grid-template-columns:minmax(0,1fr) repeat(4,max-content)}
 .bd .app.r27.phn>.col li.trw>.row>.dft{grid-column:2}
 .bd .app.r27.phn>.col li.trw>.row>:is(.rc,.np){grid-column:3}
 .bd .app.r27.phn>.col li.trw>.row>.mk{grid-column:4}
-.bd .app.r27.phn>.col li.trw:not(:has(>:is(.tr-at,.wk)))>.row>.mk{grid-column:5;margin-inline-end:-44px}
+.bd .app.r27.phn>.col li.trw:not(:has(>:is(.tr-at,.wk)))>.row>.mk{grid-column:5;margin-inline-end:calc(-8px - var(--row-zone))}
 .bd .app.r27.phn>.col li.trw>:is(.tr-at,.wk){inset-inline-end:16px}
 .bd .app.r27.phn>.col li.trw>.pin-rule{right:16px;left:16px}
 /* A row's actions end 4px inside its face (8px in from the list; a fold's rows fill it), never past its round end. */

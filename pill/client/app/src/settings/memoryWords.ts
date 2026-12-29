@@ -3,6 +3,8 @@
 
 import "../i18n/catalogs/en/memory";
 import { t } from "../i18n/t";
+import { localeNow } from "../i18n/current";
+import { dayWords, timeWords } from "../i18n/timeWords";
 import { factComma } from "./commas";
 
 type Row = Record<string, unknown>;
@@ -24,7 +26,11 @@ export const speakerWord = (v: unknown): string => {
   if (t.toLowerCase().startsWith(GROUP_SPEAKER)) return t.slice(GROUP_SPEAKER.length).trim() || SPEAKER.them!;
   return SPEAKER[t.toLowerCase()] ?? t;
 };
-export const day = (at: number) => (at ? new Date(at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
+export const day = (at: number): string => {
+  const say = timeWords(localeNow());
+  if (at && say) return `${dayWords(say, new Date(at), false)} ${new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
+  return at ? new Date(at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
+};
 
 export type Hit = { key: string; title: string; source: string; at: number; snippet: string; full: string };
 

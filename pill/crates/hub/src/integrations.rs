@@ -58,7 +58,7 @@ use std::time::Duration;
 use pill_plugin::integration::{AuthField, ExecutionLocality, FieldType, IntegrationManifest, IntegrationTier, ProfileIsolationStrategy, RunFolderRule, RuntimeMode, TierPins};
 use pill_plugin::integration::ConfigDirScope;
 use pill_proto::integrations_exec::{
-    arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, blocked_flag_reason_at, check_argv, env_name_ok, env_reserved, program_check, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec, RunFolder,
+    arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, blocked_flag_reason_at, check_argv, env_name_ok, env_reserved, program_check, read_only_unlisted, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec, RunFolder,
     IntegrationTierRules, DEFAULT_PROFILE, EXEC_OUTPUT_ASKED_MOST, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_OUTPUT_PIECE_MOST, OutputSpool, ExecInputFile, ExecInputPaths, exec_input_allowed, exec_input_rel_path_check, input_spool_token_check, EXEC_INPUT_DEPTH_MOST, EXEC_INPUT_ENTRIES_MOST, EXEC_INPUT_INLINE_MOST, EXEC_INPUT_PIECE_MOST, EXEC_INPUT_STAGE_MOST_MS, EXEC_INPUT_TOTAL_MOST, output_spool_token_check, refused_after_start, EXEC_STDIN_MOST, EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, PAIR_STEP_MS,
     PROFILE_DIR, SHARED_DIR, TELEMETRY_BASELINE, baseline_equivalent, exec_helper_check, expect_json_check, http_probe_check, owner_step_code_check, owner_step_code_slot, SecretString, mcp_probe_tool_check, network_cidr_check, network_host_check, NETWORK_CIDRS_MOST, output_redaction_check, profile_file_check, profile_subdir_check, ArgBinding, HttpProbe, HttpProbeAlsoOk, HttpProbeHeader, HttpProbeMethod, InstallOrder, InstallStep, McpProbe, ReleaseAsset, SecretMap,
     INSTALL_DIR, normalize_github_api_endpoint, is_interpreter, is_shell, pinned_len, pins_script, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_spec_check, SecretConfigFileSpec, oauth_device_run_check, OauthDeviceRun, AWS_SSO_CREDENTIAL_ENVS, AwsSsoRun, aws_sso_run_check,
@@ -1368,9 +1368,18 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
     let blocked_flags = entry.blocked_flags_for(tier);
     // A flag blocked at the caller's level alone names the level that
     // allows it; one blocked at every level, or its level unknown, none.
-    let flag_refused = |rule: &BlockedFlagRule| match tier.and_then(|held| Some((held, flags_allowed_at(entry, held, &fixed, after, argv)?))) {
-        Some((held, allowed_at)) => blocked_flag_reason_at(rule, entry.name(), held, allowed_at),
-        None => blocked_flag_reason(rule, entry.name()),
+    // `--profile` refused where Pill keeps the profiles says where one is
+    // named; never where there is only one to name.
+    let flag_refused = |rule: &BlockedFlagRule| {
+        let why = match tier.and_then(|held| Some((held, flags_allowed_at(entry, held, &fixed, after, argv)?))) {
+            Some((held, allowed_at)) => blocked_flag_reason_at(rule, entry.name(), held, allowed_at),
+            None => blocked_flag_reason(rule, entry.name()),
+        };
+        if rule.flag == "--profile" && rule.subcommand.is_none() && spec.multi_profile {
+            format!("{why}; pass `profile` as a top-level argument to `integration_exec` instead")
+        } else {
+            why
+        }
     };
     if let Some(rule) = blocked_flag(&blocked_flags, &fixed, after, argv) {
         return Err(flag_refused(rule));
@@ -3863,6 +3872,11 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     // Held to the live manifest's levels too: a connection kept before the
     // record kept them, and a legacy grant past them, run no higher.
     tier_allows_offered(&entry.tier_rules(), &entry.offered_tiers(), granted, own_tier, &argv).map_err(|why| proxy_clamp_said(&entry, access.capability_tier, granted, why))?;
+    // A secret lease could write where only the profile's own sign-in keeps
+    // the run to reads: refused before anything is read, sent or spent.
+    if secret_lease.is_some() && read_only_unlisted(&entry.tier_rules(), tier, own_tier) {
+        return Err(vault_lease::read_only_takes_none(entry.name()));
+    }
     // A metered render is tracked, estimated and carded, never run from
     // here: said only to a thread that may run it (one not connected or
     // below its level is told that above), before anything is sent or spent.
@@ -6641,13 +6655,23 @@ pub async fn check_member_command(way: &WayIn, actor: &Actor, command: &mut Comm
             }
             // One of the owner's plugins is connected once it is approved
             // (`integration.plugin_approve`), never while it is in test, and
-            // never once it no longer passes its checks.
+            // never once it no longer passes its checks. A thread that names
+            // a built-in of the same id is told of that one only where it may
+            // see its machine; elsewhere it connects the built-in, as where
+            // no such plugin is kept, since any refusal would tell of it.
             match way.custom_plugins.kept_as(&connect.integration_id) {
                 Some(Ok(plugin)) if plugin.state == crate::custom_plugins::CustomPluginState::Test => {
                     return Err(Rejected::invalid(format!("{} is in test: approve it first", plugin.id)));
                 }
                 Some(Err(why)) => {
-                    return Err(Rejected::invalid(format!("{} no longer passes its checks ({why}): remove it, then add it again", connect.integration_id.trim().to_lowercase())));
+                    let id = connect.integration_id.trim().to_lowercase();
+                    let told = match actor.thread() {
+                        Some(thread) => broken_seen(way, thread, &id).await?,
+                        None => true,
+                    };
+                    if told {
+                        return Err(Rejected::invalid(format!("{id} no longer passes its checks ({why}): remove it, then add it again")));
+                    }
                 }
                 _ => {}
             }
@@ -7820,6 +7844,20 @@ fn bin_names(manifest: &IntegrationManifest) -> BTreeSet<String> {
 /// owner's other plugins; one of the same id is the plugin itself. None:
 /// it links nothing, or nothing another runs.
 pub fn bin_collision<'a>(manifest: &IntegrationManifest, others: impl IntoIterator<Item = &'a Entry>) -> Option<String> {
+    let (program, other) = bin_taken_by(manifest, others)?;
+    Some(format!("{program} is a program {} looks for in Pill's installs: {BIN_COLLISION_FIX}", other.name()))
+}
+
+/// [`bin_collision`] among the owner's own plugins, where what is said may
+/// reach a thread: that another of them has the name, never which.
+pub fn bin_collision_unnamed<'a>(manifest: &IntegrationManifest, others: impl IntoIterator<Item = &'a Entry>) -> Option<String> {
+    let (program, _) = bin_taken_by(manifest, others)?;
+    Some(format!("{program} is a program another of the owner's plugins looks for in Pill's installs: {BIN_COLLISION_FIX}"))
+}
+
+/// The program `manifest`'s install links that one of `others` runs, and
+/// that one ([`bin_collision`]).
+fn bin_taken_by<'a>(manifest: &IntegrationManifest, others: impl IntoIterator<Item = &'a Entry>) -> Option<(String, &'a Entry)> {
     if !links_into_bin(manifest) {
         return None;
     }
@@ -7830,7 +7868,7 @@ pub fn bin_collision<'a>(manifest: &IntegrationManifest, others: impl IntoIterat
         .into_iter()
         .filter(|other| other.manifest.id.trim().to_ascii_lowercase() != own && other.id.trim().to_ascii_lowercase() != own)
         .find(|other| bin_names(&other.manifest).contains(&mine))
-        .map(|other| format!("{program} is a program {} looks for in Pill's installs: {BIN_COLLISION_FIX}", other.name()))
+        .map(|other| (program, other))
 }
 
 /// Where `entry`'s pinned install goes on a machine, as
@@ -8162,8 +8200,10 @@ fn orphaned(way: &WayIn, connection: &IntegrationConnectionRow) -> bool {
 /// as `files_read_from_node` is ([`crate::files::Files::file_held`]); none
 /// for the owner's own. `shown`: where the file led as a thread asked for it
 /// to be added, read again on the owner's yes or his direct word, whose
-/// answer that thread may be given: led elsewhere now, nothing is said of it.
+/// answer that thread may be given: led elsewhere now, nothing is said of it,
+/// nor which other plugin has its program's name.
 async fn plugin_read(way: &WayIn, args: &Value, of: Option<&str>, by: Option<&ThreadId>, shown: Option<&str>) -> Result<PluginRead, pill_proto::Rejected> {
+    use crate::custom_plugins::ClashTold;
     use pill_proto::integrations_exec::plugin_path_check;
     use pill_proto::Rejected;
     let file = opt_text(args, "file")?.ok_or_else(|| Rejected::invalid("name the plugin's `file`"))?;
@@ -8220,8 +8260,12 @@ async fn plugin_read(way: &WayIn, args: &Value, of: Option<&str>, by: Option<&Th
     }
     // Nor another kept plugin's program in Pill's installs (N1): said at
     // the check already, never first when it is added (M2 #41958); to a
-    // thread, of an approved one alone.
-    if let Some(why) = way.custom_plugins.program_taken(&entry.manifest, by.is_some()) {
+    // thread, of an approved one alone, and as its add runs, of none by name.
+    let told = match by {
+        Some(_) => ClashTold::Thread,
+        None => ClashTold::of_add(shown.is_some()),
+    };
+    if let Some(why) = way.custom_plugins.program_taken(&entry.manifest, told) {
         return Err(Rejected::invalid(why));
     }
     // Its icon, only when its manifest names one, held to the hub's own
@@ -8326,7 +8370,7 @@ async fn plugin_checked(way: &WayIn, args: &Value, by: Option<&ThreadId>) -> Res
 }
 
 async fn plugin_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Result<pill_proto::Applied, pill_proto::Rejected> {
-    use crate::custom_plugins::{pin_matches, sha256_of, CustomPluginState, StoredCustomPlugin};
+    use crate::custom_plugins::{pin_matches, sha256_of, ClashTold, CustomPluginState, StoredCustomPlugin};
     use pill_proto::{Applied, Output, Rejected};
     owner_only(way, actor, name).await?;
     let output = match name {
@@ -8366,7 +8410,7 @@ async fn plugin_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Re
             // A refusal of the plugin's own (its program another kept plugin's,
             // M2 #41958) is the owner's to fix, never the hub failing.
             way.custom_plugins
-                .add(plugin)
+                .add_telling(plugin, ClashTold::of_add(shown.is_some()))
                 .map_err(|why| if why.contains("already added") { Rejected::conflict(why) } else if why.ends_with(BIN_COLLISION_FIX) { Rejected::invalid(why) } else { Rejected::Failed { error: why } })?;
             Output::IntegrationPluginAdded { id: read.entry.id, state: CustomPluginState::Test.as_str().to_owned() }
         }
@@ -11399,6 +11443,50 @@ pub(crate) mod tests {
         let why = plan_run(github, "work", &v(&["extension", "install", "x", "--repo", "a/b"])).unwrap_err();
         assert_eq!(why, format!("`extension install` is blocked for {name}"));
         assert!(!plan_run(github, "work", &v(&["auth", "token"])).unwrap_err().contains(hint));
+    }
+
+    /// A refused `--profile` says to pass `profile` to `integration_exec`
+    /// where Pill keeps an integration's profiles, by either spelling and at
+    /// every level; one with a single profile, and every other blocked
+    /// flag, is refused in the words it always was.
+    #[test]
+    fn a_blocked_profile_flag_names_the_argument_only_where_there_are_profiles() {
+        let catalog = bundled();
+        let hint = "; pass `profile` as a top-level argument to `integration_exec` instead";
+        for (id, many) in [
+            ("aws", true),
+            ("alibaba-cloud", true),
+            ("proxmox", true),
+            ("resend", true),
+            ("uber", true),
+            ("zendesk", true),
+            ("agent-browser", false),
+            ("kubectl", false),
+        ] {
+            let entry = catalog.get(id).unwrap_or_else(|| panic!("{id}"));
+            assert_eq!(entry.manifest.profile_spec().multi_profile, many, "{id}");
+            let want = format!("the flag `--profile` is blocked for {}{}", entry.name(), if many { hint } else { "" });
+            for argv in [v(&["list", "--profile", "prod"]), v(&["list", "--profile=prod"])] {
+                assert_eq!(plan_run(entry, "work", &argv).unwrap_err(), want, "{id}: {argv:?}");
+                for tier in [CapabilityTier::ReadOnly, CapabilityTier::Standard, CapabilityTier::Admin] {
+                    assert_eq!(plan_run_for_tier(entry, "work", tier, &argv).unwrap_err(), want, "{id} at {tier:?}: {argv:?}");
+                }
+            }
+            for rule in entry.blocked_flags_for(Some(CapabilityTier::Admin)).iter().filter(|rule| rule.subcommand.is_none() && rule.flag != "--profile") {
+                let why = plan_run_for_tier(entry, "work", CapabilityTier::Admin, &v(&["list", &rule.flag])).unwrap_err();
+                assert_eq!(why, blocked_flag_reason(rule, entry.name()), "{id}");
+            }
+        }
+        // Another spelling of it (`runtime.normalize_blocked_flags`), and
+        // other flags of an integration with profiles.
+        let mut entry = catalog.get("aws").unwrap().clone();
+        entry.manifest.runtime.normalize_blocked_flags = Some(true);
+        entry.manifest.runtime.blocked_flags.extend(["--webhook", "--config"].map(|flag| serde_json::from_value(json!({ "flag": flag })).unwrap()));
+        let refused = |argv: &[&str]| plan_run(&entry, "work", &v(argv)).unwrap_err();
+        assert_eq!(refused(&["s3", "ls", "--PROFILE=prod"]), format!("the flag `--profile` is blocked for {}{hint}", entry.name()));
+        for flag in ["--webhook", "--config"] {
+            assert_eq!(refused(&["s3", "ls", flag, "x"]), format!("the flag `{flag}` is blocked for {}", entry.name()));
+        }
     }
 
     /// `runtime.allow_read_only_stdin` (INT-10 N1): an agent's run at

@@ -7901,7 +7901,10 @@ fn stop_outcome(
             ),
         },
         Err(e) => {
+            // agy's rebuild that failed after a model change holds its
+            // harness's stderr: never the turn's words.
             let raw = e.to_string();
+            let raw = zeron_proto::rebuild_refused_headline(&raw).unwrap_or(raw);
             match media_limit_refusal(&raw) {
                 Some(said) => (DoneStatus::Errored, Some(said)),
                 None => (DoneStatus::Errored, Some(raw)),
@@ -11473,8 +11476,18 @@ async fn run_session(session: Session) {
     // Set by the first prompt's `mark_prompt!` below, before anything reads it.
     let mut prompt_mark: Option<u64>;
     let mut turn_mark: Option<u64> = None;
+    // The turn's last run of reply text: agy_acp_server streams a model-API
+    // refusal (B96), an MCP server that failed to start for a passing
+    // reason (B97), or (1.5.2 behind a gateway) the upstream API's JSON
+    // error body, as reply text and ends the turn as if it completed (see
+    // `provider_error`). Antigravity only. Afresh with each prompt
+    // (`mark_prompt!`): what a cancelled turn's spawn call came to goes out
+    // after that turn's message closed, under the id the next prompt's reply
+    // takes, and is no act of that prompt's.
+    let mut last_text: provider_error::LastTextRun;
     macro_rules! mark_prompt {
         () => {{
+            last_text = provider_error::LastTextRun::default();
             let len = transcript_len(prompt_transcript.as_deref());
             prompt_mark = len;
             if turn_mark.is_none() {
@@ -11720,12 +11733,6 @@ async fn run_session(session: Session) {
     // ZERON_ACP_QUIET_SETTLE_MS is intentionally no longer honored (#296).
     let mut last_update_at = tokio::time::Instant::now();
     let mut open_tools = OpenTools::new(harness);
-    // The turn's last run of reply text: agy_acp_server streams a model-API
-    // refusal (B96), an MCP server that failed to start for a passing
-    // reason (B97), or (1.5.2 behind a gateway) the upstream API's JSON
-    // error body, as reply text and ends the turn as if it completed (see
-    // `provider_error`). Antigravity only.
-    let mut last_text = provider_error::LastTextRun::default();
     // PREVENTION, ahead of all the recovery above: never send a
     // `session/prompt` into a session that is visibly mid SELF-CONTINUED
     // turn — that prompt's reply is what the adapter drops (the verified
@@ -11985,7 +11992,8 @@ async fn run_session(session: Session) {
     // the prompt `end_turn`: hold it back from the transcript and settle the
     // turn as the failure it is (see `quota_banner`).
     let mut banner_gate = quota_banner::QuotaBannerGate::new(harness == HarnessId::Antigravity);
-    // agy's words for an MCP server that failed to start, caught unemitted
+    // agy's words for an MCP server that failed to start, or for its harness
+    // lost, caught unemitted
     // as the turn ended on them (`QuotaBannerGate::flush_catching_mcp_init`):
     // the provider-error read (`last_text`) still reads them as the reply's
     // last run of text, so the turn fails on them, while the transcript
@@ -12003,7 +12011,7 @@ async fn run_session(session: Session) {
     // What the turn's end caught (`observe_mcp_init!`, or the preempt
     // deadline's own `take_mcp_init`) goes out as the reply text it was
     // unless the turn fails on it (its provider-error read, `refusal`, is an
-    // MCP start failure): caught text is never dropped unread. False where
+    // MCP start failure or a lost harness): caught text is never dropped unread. False where
     // the event channel closed.
     macro_rules! release_mcp_init {
         ($caught:expr, $refusal:expr) => {{
@@ -12011,7 +12019,10 @@ async fn run_session(session: Session) {
                 Some(text)
                     if !$refusal
                         .as_deref()
-                        .is_some_and(|error: &str| zeron_proto::mcp_init_failure_in_error(error).is_some()) =>
+                        .is_some_and(|error: &str| {
+                            zeron_proto::mcp_init_failure_in_error(error).is_some()
+                                || zeron_proto::is_connection_lost_error(error)
+                        }) =>
                 {
                     emit!(AgentEvent::TextDelta { text })
                 }
@@ -12024,13 +12035,14 @@ async fn run_session(session: Session) {
     // reached that prompt (a steer's preempt, or one left over from the turn
     // before, `stray_watch`), agy's words for the MCP start it aborted are
     // dropped and confirm no steer: whether agy took the prompt is its
-    // transcript's to say (`prompt_persisted_before_done!`).
+    // transcript's to say (`prompt_persisted_before_done!`). So are its words
+    // for its harness lost, cancel or none.
     macro_rules! flush_unanswered {
         () => {
             if preempt_sent || stray_watch.is_watching() {
                 banner_gate.flush_preempted()
             } else {
-                banner_gate.flush()
+                banner_gate.flush_unanswered()
             }
         };
     }
@@ -12567,8 +12579,7 @@ async fn run_session(session: Session) {
                     // The spent attempt's words (agy's aborted MCP start,
                     // read above under the same message id, which the
                     // re-send keeps) are never the re-sent prompt's reply:
-                    // its provider-error read starts afresh.
-                    last_text = provider_error::LastTextRun::default();
+                    // its provider-error read starts afresh (`mark_prompt!`).
                     cancelled_idle = None;
                     // Sent again, still the wake turn it was.
                     wake_turn = was_wake_turn;
@@ -13368,8 +13379,9 @@ async fn run_session(session: Session) {
                             // The turn fails on the exit, not on caught text:
                             // it goes out as the text it was, unless it is
                             // agy's MCP start our own preempt aborted
-                            // (#31717): no reply, never shown.
-                            let caught = mcp_caught.filter(|said| {
+                            // (#31717) or its harness lost: no reply, never
+                            // shown.
+                            let caught = mcp_caught.filter(|said| !quota_banner::drop_loss(said)).filter(|said| {
                                 let ours = quota_banner::caught_mcp_init_was_cancelled(said);
                                 if ours {
                                     tracing::info!(
@@ -14478,7 +14490,11 @@ async fn run_session(session: Session) {
                         // agy took the prompt and answered it (#32736 D1):
                         // the boundaries it owes go out as for any reply
                         // text, ahead of the words being read as its reply.
-                        let _ = flush_pending_steered!();
+                        // Not where its harness was lost: the prompt may
+                        // never have run.
+                        if !quota_banner::caught_loss(said) {
+                            let _ = flush_pending_steered!();
+                        }
                         last_text.observe(&AgentEvent::TextDelta { text: said.clone() }, &assistant_message_id);
                     }
                     // A usage-limit banner already caught whole, or agy's

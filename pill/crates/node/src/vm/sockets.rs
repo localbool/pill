@@ -163,16 +163,9 @@ impl Sockets {
         }
         let egress = self.egress(id);
         let dir = egress.parent().expect("a socket in a folder");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::create_dir_all(dir)?;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-        }
-        #[cfg(not(unix))]
-        {
-            af_unix::private_dir(dir)
-        }
+        // In the VM's own folder, which its VMM may write: a link there is
+        // refused, and nothing done to what it leads to.
+        af_unix::private_dir(dir)
     }
 
     /// Takes away the folders of VM `id`'s sockets, no other VM's and not the
@@ -839,6 +832,29 @@ mod manager_tests {
         let mut told: Vec<&String> = params["network"].as_object().unwrap().keys().collect();
         told.sort();
         assert_eq!(told, ["lan", "log", "mac", "program", "tailnet"]);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A VM's folder is looked at before anything in it is used: a link the last
+    /// VMM left for `egress` boots nothing, and what it leads to is as it was.
+    #[tokio::test]
+    async fn a_link_left_where_a_vms_egress_folder_goes_is_never_followed() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = PathBuf::from("/tmp").join(format!("pvs-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        let outside = data.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mode = || std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777;
+        let (vm, driver) = ready(&data).await;
+        assert_eq!(vm.probe().await.reason, None);
+        let id = assign(&vm, &data);
+        let egress = image::instances_dir(&data).join(&id).join("egress");
+        std::os::unix::fs::symlink(&outside, &egress).unwrap();
+        let err = vm.connect(&id).await.err().expect("it does not boot");
+        assert!(format!("{err:#}").contains("was put in place of what this VM keeps there"), "{err:#}");
+        assert!(driver.0.lock().unwrap().is_none(), "no driver was asked");
+        assert!(Sockets::of(&data).make_for(&id, true).is_err(), "nor is it made fit where it leads");
+        assert_eq!((mode(), std::fs::read_dir(&outside).unwrap().count()), (0o755, 0));
         let _ = std::fs::remove_dir_all(&data);
     }
 

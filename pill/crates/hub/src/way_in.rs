@@ -8386,7 +8386,8 @@ impl WayIn {
             })
             .await
             .map_err(failed)?;
-        let links = self.places.sandbox_links.get();
+        let links = self.places.sandbox_links();
+        let links = links.as_ref();
         let link = if has_node { None } else { links.and_then(|links| links.thread_link(thread)) };
         // Any binding of its own counts, in whatever state (one going or
         // gone too, before its row says where its turns ran), as
@@ -8994,7 +8995,7 @@ impl WayIn {
     /// Whether the cloud sandbox `thread` runs in is there now, its link
     /// connected: what its files are read over, and nothing else.
     fn sandbox_reachable(&self, thread: &ThreadId) -> bool {
-        let link = self.places.sandbox_links.get().and_then(|links| links.thread_link(thread));
+        let link = self.places.sandbox_links().and_then(|links| links.thread_link(thread));
         link.is_some_and(|link| self.outbox.connected(&link.link))
     }
 
@@ -9035,7 +9036,8 @@ impl WayIn {
             })
             .await
             .map_err(failed)?;
-        let links = self.places.sandbox_links.get();
+        let links = self.places.sandbox_links();
+        let links = links.as_ref();
         let link = if has_node { None } else { links.and_then(|links| links.thread_link(thread)) };
         // Any binding of its own counts, in whatever state (one going or
         // gone too, before its row says where its turns ran): never read on
@@ -10564,6 +10566,11 @@ fn spent_when_refused(command: &Command) -> bool {
             | Command::SandboxProviderAdd(_)
             | Command::SandboxProviderUpdate(_)
             | Command::PluginAttach(_)
+            // An integration connected: refused as it is told (a plugin of
+            // the owner's under its id no longer passes its checks), it is
+            // spent. Done again at a later start it would connect one he
+            // has since cleared the way for, unasked.
+            | Command::IntegrationConnect(_)
     ) || pill_proto::hub_runs_integration_setup(command)
 }
 
@@ -11504,9 +11511,8 @@ fn assistant_finishes_as(ask: &pill_proto::Ask, part: &str) -> Option<pill_proto
 }
 
 /// What the owner's assistant thread is told when the member's yes it
-/// finished to an account's, a decisions provider's or a sandbox
-/// provider's key setup (or a sandbox plugin) was refused
-/// ([`SETUP_REFUSED_OPAQUE`]): the member reads why.
+/// finished was refused for what is his alone to read
+/// (`refusal_told_member_alone`, [`SETUP_REFUSED_OPAQUE`]).
 fn assistant_told_refused(ask: &pill_proto::Ask, part: &str) -> String {
     let setting = setting_of(ask, part).map(|inner| inner.name()).unwrap_or("a setting");
     format!("Your yes in {} could not be done: {SETUP_REFUSED_OPAQUE}; the member can try it again from Settings to see why.", plain_setting(setting))
@@ -11530,14 +11536,22 @@ fn refused_notice(alone: bool, setting: &str, restart: bool, detail: String) -> 
 
 /// Whether why the member's yes to `command` was refused is his alone to
 /// read ([`SETUP_REFUSED_OPAQUE`]): an account added or changed, a
-/// decisions provider added, or a sandbox provider added, changed or
+/// decisions provider added, a sandbox provider added, changed or
 /// attached (what its key or plugin said when tried may name what the
-/// thread never sees). The hub's door no longer weighs a thread's against
+/// thread never sees), or an integration connected (a plugin of the
+/// owner's under its id, on a machine the thread may not see, no longer
+/// passes its checks). The hub's door no longer weighs a thread's against
 /// what it does not see (P2-3), so his yes is where it is weighed.
 fn refusal_told_member_alone(command: &Command) -> bool {
     matches!(
         command,
-        Command::AccountAdd(_) | Command::AccountUpdate(_) | Command::ProviderAdd(_) | Command::SandboxProviderAdd(_) | Command::SandboxProviderUpdate(_) | Command::PluginAttach(_)
+        Command::AccountAdd(_)
+            | Command::AccountUpdate(_)
+            | Command::ProviderAdd(_)
+            | Command::SandboxProviderAdd(_)
+            | Command::SandboxProviderUpdate(_)
+            | Command::PluginAttach(_)
+            | Command::IntegrationConnect(_)
     )
 }
 

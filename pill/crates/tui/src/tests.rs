@@ -278,6 +278,21 @@ fn welcome_is_one_enter_and_turns_into_its_own_steps() {
     assert_eq!(app.asked(), [Job::Revoke("enr_1".into())]);
 }
 
+/// What setting up warned of is kept to be said at the end, whichever screen
+/// is on as it comes, and stops nothing.
+#[test]
+fn what_setting_up_warned_of_is_kept_for_the_end() {
+    let mut app = welcome();
+    app.press("\n");
+    app.asked();
+    app.done(Done::SetUp(Said::Warned("kept in /srv/backups/pre-0.2.0".into())));
+    assert!(matches!(app.screen, Screen::Starting(_)));
+    app.go_home();
+    assert_eq!(app.warned.as_deref(), Some("kept in /srv/backups/pre-0.2.0"));
+    app.done(Done::SetUp(Said::Warned("another".into())));
+    assert_eq!(app.warned.as_deref(), Some("another"));
+}
+
 /// An Enter pressed as the installer was still downloading is no yes to what
 /// Welcome says, which nobody has read by then.
 #[test]

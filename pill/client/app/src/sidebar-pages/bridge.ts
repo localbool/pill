@@ -12,7 +12,11 @@
 // writes coming back.
 
 import { AUTH_KINDS, BADGE_MOST, CALLS, CLIPBOARD_BYTES_MOST, CONTRACT_CODES, CONTRACT_FEEDS_MOST, CONTRACT_INPUT_MOST, CONTRACT_KEY_MOST, CONTRACT_OP, CONTRACT_READS_MOST, CONTRACT_RETRY_MS, CONTRACT_SLOT, DATA_FIELDS_MOST, DISCUSS_MOST, FEEDS, LS_PREFIX } from "./types";
-import type { AuthKind, AuthScope, AuthStatus, BadgeOpts, CallName, ContractCallOpts, ContractCode, ContractEvent, ContractResult, DataQuery, DiscussBrief, FeedName, Fault, HostApi, LsOp, PageError, Picked, StoreChange, StoreScope } from "./types";
+import type { AuthKind, AuthScope, AuthStatus, BadgeOpts, CallName, ContractCallOpts, ContractCode, ContractEvent, ContractResult, DataQuery, DiscussBrief, FeedName, Fault, HostApi, LsOp, MenuAnchor, MenuLine, PageError, Picked, StoreChange, StoreScope } from "./types";
+import { ICON_NAMES } from "./icons";
+
+// A menu as the bridge hands it on is typed once, in types.ts; its screens (`views/`) take it from here.
+export type { MenuAnchor, MenuItem as HostMenuItem, MenuLine } from "./types";
 
 /** How long a Page has to say `pill.ready()` before the app shows its fallback. */
 export const READY_MS = 5000;
@@ -27,6 +31,9 @@ export const CONSOLE_KEPT = 100;
 export const ROUTE_KEYS_MOST = 32;
 /** The most rows a CSV export takes. */
 export const CSV_ROWS_MOST = 200_000;
+
+/** The most characters of a menu item's `hint`. */
+export const MENU_HINT_MOST = 40;
 
 /** Timers, stood in for by the tests. */
 export interface Clock {
@@ -97,6 +104,51 @@ function scopeOf(o: Record<string, unknown>): StoreScope | undefined {
 /** Refuses any key not named: a misspelt option is an error, never silently dropped. */
 function only(o: Record<string, unknown>, allowed: readonly string[], what: string): void {
   for (const k of Object.keys(o)) if (!allowed.includes(k)) bad(`${what} with only ${allowed.map((a) => `\`${a}\``).join(", ")} (not \`${k}\`)`);
+}
+
+/**
+ * A badge's icon: one a View's sidebar row takes (`ICON_NAMES`), never one kit 3 draws inside a View alone. The hub's
+ * smoke check (`sidebar_page_smoke.rs`) refuses the same names in the same words: the two change together
+ * (`sidebar-views-sdk-parity.test.mjs`).
+ */
+function badgeIcon(v: unknown): string {
+  const name = str(v, "`icon` as one of pill.icons", BADGE_MOST.icon);
+  return ICON_NAMES.includes(name) ? name : bad(`\`icon\` as one of the ${ICON_NAMES.length} sidebar icons (${ICON_NAMES.join(", ")})`);
+}
+
+/**
+ * A menu's lines: each item by the fields named here alone, and "-" for a rule. A rule that parts nothing (first, last,
+ * or after another) is left out. `checked` and `hint` are taken only as what they are said to be, and a longer hint is
+ * cut: a View that had such a key of its own before they meant anything still opens its menu.
+ */
+function menuLines(given: unknown[]): MenuLine[] {
+  const out: MenuLine[] = [];
+  for (const it of given) {
+    if (it === "-") {
+      if (out.length && out[out.length - 1] !== "-") out.push("-");
+      continue;
+    }
+    const i = isObj(it) ? it : bad("menu items as { id, label }");
+    const hint = typeof i.hint === "string" ? Array.from(oneLine(i.hint)).slice(0, MENU_HINT_MOST).join("").trim() : "";
+    out.push({
+      id: str(i.id, "a menu item id", 80),
+      label: str(i.label, "a menu item label", 80),
+      ...(i.danger === true ? { danger: true } : {}),
+      ...(i.disabled === true ? { disabled: true } : {}),
+      ...(typeof i.checked === "boolean" ? { checked: i.checked } : {}),
+      ...(hint ? { hint } : {}),
+    });
+  }
+  if (out[out.length - 1] === "-") out.pop();
+  return out.length ? out : bad("a menu with an item to choose");
+}
+
+/** A menu's anchor: four finite numbers and nothing else of it, or null. */
+function menuAnchor(v: unknown): MenuAnchor | null {
+  if (!isObj(v)) return null;
+  const { x, y, w, h } = v;
+  const four = [x, y, w, h].every((n) => typeof n === "number" && Number.isFinite(n));
+  return four ? { x: x as number, y: y as number, w: Math.max(0, w as number), h: Math.max(0, h as number) } : null;
 }
 
 /** The options of `pill.data.list` and `pill.data.subscribe`: `{ filter?, sort?, limit?, fields? }`, nothing else. */
@@ -451,15 +503,14 @@ function route(host: HostApi, m: CallName, a: unknown[], memberStore: boolean, p
       return () => f.call(host, target);
     }
     case "menu": {
-      // A list of items, or `{ items, anchor? }` (the anchor is the host's to place: passed over).
+      // A list of items, or `{ items, anchor? }`: the box it opens under. One that is not a box is passed over, as every
+      // app before this one passed over any: the menu is then the host's sheet.
       const given = isObj(a[0]) ? (only(a[0], ["items", "anchor"], "{ items }"), a[0].items) : a[0];
       const items = Array.isArray(given) && given.length > 0 && given.length <= 40 ? (given as unknown[]) : bad("a list of 1 to 40 menu items");
-      const clean = items.map((it) => {
-        const i = isObj(it) ? it : bad("menu items as { id, label }");
-        return { id: str(i.id, "a menu item id", 80), label: str(i.label, "a menu item label", 80), ...(i.danger === true ? { danger: true } : {}), ...(i.disabled === true ? { disabled: true } : {}) };
-      });
+      const lines = menuLines(items);
+      const anchor = isObj(a[0]) ? menuAnchor(a[0].anchor) : null;
       const f = need(host.menu, m);
-      return () => f.call(host, clean);
+      return () => (anchor ? f.call(host, lines, anchor) : f.call(host, lines));
     }
     case "confirm": {
       const o = isObj(a[0]) ? a[0] : bad("{ title, body?, confirm?, danger? }");
@@ -497,7 +548,7 @@ function route(host: HostApi, m: CallName, a: unknown[], memberStore: boolean, p
       const badge: BadgeOpts = {};
       if (o.count !== undefined) badge.count = typeof o.count === "number" && Number.isInteger(o.count) && o.count >= 0 && o.count <= M.count ? o.count : bad(`\`count\` as a whole number from 0 to ${M.count}`);
       if (o.tone !== undefined) badge.tone = o.tone === "attention" || o.tone === "neutral" ? o.tone : bad('`tone` as "attention" or "neutral"');
-      if (o.icon !== undefined) badge.icon = o.tone === "neutral" ? bad("no `icon` in a neutral badge") : str(o.icon, "`icon` as one of pill.icons", M.icon);
+      if (o.icon !== undefined) badge.icon = o.tone === "neutral" ? bad("no `icon` in a neutral badge") : badgeIcon(o.icon);
       const label = o.label === undefined ? "" : plainWords(str(o.label, `\`label\` as 1 to ${M.label} characters`, M.label));
       if (label) badge.label = label;
       const f = need(host.badge?.set, m);

@@ -14,6 +14,7 @@ export const platform = english("platform", {
 
   "notice.reply": "Reply",
   "notice.message": "Message",
+  "notice.fallback": "New Pill notification",
 
   "lock.biometrics": "Biometrics",
   "lock.unlock": "Unlock Pill",

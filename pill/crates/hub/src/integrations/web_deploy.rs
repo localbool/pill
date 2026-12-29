@@ -1778,9 +1778,18 @@ pub struct Approved {
 
 /// The promotion `ask` approves: only the hub's own ask (never one a
 /// thread raised), not withdrawn, a deploy pre-flight with `outward_kind:
-/// deploy`, answered yes by the member, not lapsed, with the outward action
-/// its yes recorded.
+/// deploy`, answered yes by the member himself, not lapsed, with the outward
+/// action its yes recorded. Never a yes a Hive or the owner's assistant gave
+/// for him, which the record refuses now but may have kept from before.
 pub fn approved(ask: &Ask) -> Option<Approved> {
+    let given = ask.part(PROMOTE_PART)?.answer.as_ref()?;
+    pill_record::ask_answer_members_own(given)?;
+    recorded_yes(ask)
+}
+
+/// [`approved`], whoever gave the yes for the member: what [`sweep`] settles
+/// (cancelled, never run), so an action such a yes recorded is not left open.
+fn recorded_yes(ask: &Ask) -> Option<Approved> {
     if !matches!(ask.raised.by, Actor::Hub) || ask.state == AskState::Withdrawn {
         return None;
     }
@@ -1891,7 +1900,7 @@ pub async fn sweep(way: &WayIn, before: Millis) {
             let open: HashMap<OutwardActionId, pill_proto::OutwardAction> = store.all::<pill_proto::OutwardAction>()?.into_iter().filter(|a| a.kind == "deploy" && a.status == OutwardActionStatus::Open).map(|a| (a.id.clone(), a)).collect();
             let mut out: Vec<(OutwardActionId, &'static str)> = Vec::new();
             for ask in store.all::<Ask>()? {
-                let Some(approved) = approved(&ask) else { continue };
+                let Some(approved) = recorded_yes(&ask) else { continue };
                 if approved.at < before && releases.contains(&approved.deliverable) && open.contains_key(&approved.outward) {
                     out.push((approved.outward, "Hub restarted while promotion was pending or in flight; check the provider and ask again"));
                 }
@@ -2468,6 +2477,17 @@ mod tests {
         let mut said_no = ask.clone();
         said_no.parts[0].answer.as_mut().unwrap().value = AnswerValue::No;
         assert_eq!(approved(&said_no), None);
+        // One given for the member runs nothing, though it names him; the
+        // action it recorded is still found, to be settled.
+        let mut by_assistant = ask.clone();
+        by_assistant.parts[0].answer.as_mut().unwrap().through = pill_proto::ask::ASSISTANT_THROUGH.into();
+        let mut by_hive = ask.clone();
+        by_hive.parts[0].answer.as_mut().unwrap().hive = Some("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap());
+        for given in [&by_assistant, &by_hive] {
+            assert!(given.parts[0].answer.as_ref().unwrap().by.is_some(), "the premise: it names the member");
+            assert_eq!(approved(given), None, "a yes given for the member runs nothing");
+            assert!(recorded_yes(given).is_some(), "its action is settled by the sweep");
+        }
         ask.raised.by = Actor::Thread { thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap() };
         assert_eq!(approved(&ask), None, "a thread's own ask never runs the hub's promotion");
         assert!(!promotes(&ask, &deliverable, Some("dpl2")));

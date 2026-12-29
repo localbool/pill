@@ -78,7 +78,8 @@ test("pinned files: no flash, live pins, no remount, Notice Focus, Try again and
     await app.send("Emulation.setTouchEmulationEnabled", on ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
     await app.send("Emulation.setEmulatedMedia", { features: on ? [{ name: "pointer", value: "coarse" }, { name: "any-pointer", value: "coarse" }, { name: "hover", value: "none" }, { name: "any-hover", value: "none" }] : [] });
   };
-  const ANSWER_BAR = ".akv-a .akb";
+  // A bar with an answer to give: the page's foot waits empty, and undrawn, for a pinned file's own.
+  const ANSWER_BAR = ".akv-a .akb:has(button)";
   const shot = async (name) => {
     if (!shots) return;
     const g = await app.send("Page.captureScreenshot", { format: "jpeg", quality: 75, captureBeyondViewport: false });
@@ -237,7 +238,7 @@ test("pinned files: no flash, live pins, no remount, Notice Focus, Try again and
     });
 
     await t.test("Measured: the label over its table, at every width", async () => {
-      const ask = raise(`Measured ${Date.now().toString(36)}`, { figures: [{ label: "p50 latency", value: "182 ms" }, { label: "p95 latency", value: "412 ms", note: "EU relay" }, { label: "Error rate", value: "0.4%" }] });
+      const ask = raise(`Measured ${Date.now().toString(36)}`, { figures: [{ label: "p50 latency", value: "182 ms" }, { label: "p95 latency", value: "412 ms", note: "EU relay" }, { label: "Error rate", value: "0.4%" }, { label: "Requests", value: "1.2 M" }, { label: "Regions", value: "6" }] });
       await hook({ delay: 0, fail: 0 });
       await app.run(`__pill.go({ project: ${J(w.project)}, screen: { kind: "needs", ask: ${J(ask)} } })`);
       const MEASURE = `(() => {

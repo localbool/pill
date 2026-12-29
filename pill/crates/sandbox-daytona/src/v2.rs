@@ -851,7 +851,8 @@ fn destroy_by(api: &Api, env: &Env, id: &str, deadline: &Deadline) -> Result<Val
 /// `resume`: wakes a stopped sandbox (`POST /start`) or a paused one
 /// (`POST /resume`, its memory kept) and waits until it runs. A stop still
 /// going is waited out; failed or lost is `resume_failed`; gone is
-/// `not_found`. Still waking when the time is up: `starting`.
+/// `not_found`. Still waking when the time is up: `starting`. One found
+/// running has its idle timer started again.
 pub fn resume(d: &V2, env: &Env, id: &str) -> Result<Value, Fail> {
     let deadline = env.deadline(env.resume_wait, "resume");
     let out_of_time = |waking: bool| {
@@ -870,6 +871,9 @@ pub fn resume(d: &V2, env: &Env, id: &str) -> Result<Value, Fail> {
             return Err(Fail::new(1, codes::NOT_FOUND, format!("Daytona's sandbox {id} is {s}")));
         }
         if s == "running" {
+            if !waking {
+                crate::still_used(&api, &format!("{path}/reset-idle-timer"), &deadline);
+            }
             return Ok(json!({ "id": id, "state": "running" }));
         }
         if FAILED.contains(&s.as_str()) {

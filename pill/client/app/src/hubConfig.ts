@@ -21,6 +21,8 @@
 import { directRoute, isE2eKey, isHubKey, kindOfFeed, rankOf, relayRoute, wayOf } from "@pill/sync";
 import type { Route, RouteKind } from "@pill/sync";
 import type { Config } from "./home/SignIn";
+import "./i18n/catalogs/en/shell";
+import { t } from "./i18n/t";
 
 export const HUB_CONFIG_VERSION = 2;
 
@@ -55,7 +57,7 @@ export interface HubConfig extends Config {
 }
 
 /** A way's kind in words. */
-export const KIND_NAME: Record<RouteKind, string> = { local: "This computer", lan: "Local network", tailscale: "Tailscale", custom: "Your address", relay: "pill.link" };
+export const KIND_NAME: Readonly<Record<RouteKind, string>> = { get local() { return t("shell.way.local"); }, get lan() { return t("shell.way.lan"); }, tailscale: "Tailscale", get custom() { return t("shell.way.custom"); }, relay: "pill.link" };
 
 const KINDS: readonly RouteKind[] = ["local", "lan", "tailscale", "custom", "relay"];
 const str = (v: unknown) => (typeof v === "string" ? v : "");

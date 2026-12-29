@@ -7,6 +7,8 @@
 
 import "../../i18n/catalogs/en/settingsInline";
 import { t } from "../../i18n/t";
+import { fullStop } from "../../i18n/join";
+
 export interface AccessWrite<P> {
   integration: string;
   next: P;
@@ -58,6 +60,6 @@ export async function writeAcross<P>(writes: readonly AccessWrite<P>[], set: (pa
 export function acrossSays(r: Across, plain: (reason: string) => string): true | string {
   if (r.ok) return true;
   const why = plain(r.reason).trim() || t("settingsInline.settings.notSaved");
-  const end = /[.!?]$/.test(why) ? why : `${why}.`;
+  const end = /[.!?。！？]$/.test(why) ? why : why + fullStop(why);
   return r.kept.length ? t("settingsInline.accessWrite.someBrowsersKeptChangeSet", { end }) : t("settingsInline.accessWrite.nothingChanged", { end });
 }

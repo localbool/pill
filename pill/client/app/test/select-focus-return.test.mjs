@@ -56,9 +56,40 @@ test("focusNow: a button at once; a select, a finger's field, a page still inert
   }
 });
 
+test("what held the focus goes from an open window: its box, which ui-sdk gives the focus to, counts as nothing held", async () => {
+  const names = ["window", "document", "matchMedia"];
+  const had = Object.fromEntries(names.map((n) => [n, globalThis[n]]));
+  const el = (window, on = true) => ({ isConnected: on, closest: (sel) => (sel === "[role=dialog], [role=alertdialog]" ? window : null) });
+  Object.assign(globalThis, { window: { addEventListener() {} }, matchMedia: () => ({ matches: false }) });
+  try {
+    const F = await load("shell/focusBack");
+    const body = el(null);
+    const page = { body, activeElement: body };
+    globalThis.document = page;
+    const box = el(null);
+    const under = el(null);
+    const field = el(box);
+    assert.equal(F.focusAdrift(field), true, "on the page's body");
+    page.activeElement = null;
+    assert.equal(F.focusAdrift(field), true, "on nothing");
+    page.activeElement = el(box, false);
+    assert.equal(F.focusAdrift(field), true, "on what is off the page");
+    page.activeElement = box;
+    assert.equal(F.focusAdrift(field), true, "on the box of the window it stands in");
+    assert.equal(F.focusAdrift(undefined), false, "nowhere to compare: a box is a holder");
+    page.activeElement = under;
+    assert.equal(F.focusAdrift(field), false, "on another window's box");
+    page.activeElement = el(box);
+    assert.equal(F.focusAdrift(field), false, "on a control beside it, where the member put it");
+  } finally {
+    for (const n of names) if (had[n] === undefined) delete globalThis[n];
+      else globalThis[n] = had[n];
+  }
+});
+
 test("both ways a closed sheet gives the focus back ask focusNow first, then go on from the next frame", () => {
   assert.match(source("kit/Sheet.tsx"), /queueMicrotask\(\(\) => \{\s*if \(!theirs && focusNow\(to\)\) to\.focus\(\{ preventScroll: true \}\);\s*requestAnimationFrame\(\(\) => step\(frames\)\);\s*\}\);/);
-  assert.match(source("settings/Overlay.tsx"), /queueMicrotask\(\(\) => \{\s*if \(focusNow\(to\)\) to\.focus\(\);\s*requestAnimationFrame\(\(\) => tryIt\(frames\)\);\s*\}\);/);
+  assert.match(source("shell/refocus.ts"), /queueMicrotask\(\(\) => \{\s*if \(focusNow\(to\)\) to\.focus\(\);\s*requestAnimationFrame\(\(\) => tryIt\(frames\)\);\s*\}\);/);
 });
 
 const HUB = resolve(here, "../../../target/release/pill-hub");

@@ -77,7 +77,8 @@ fn profile_changes(old: &Entry, new: &Entry, profile: &IntegrationProfileRow) ->
     changed.extend(kept.iter().filter(|(name, held)| asked.get(*name) != Some(held)).map(|(name, _)| format!("the secret `{name}`")));
     // One with no way in chosen yet is signed in by none.
     let (Ok(before), Ok(after)) = (before, after) else { return changed };
-    if !same_sign_in(&before, &after) || oauth_moved(old, new, profile) {
+    let oauth = oauth_moved(old, new, profile);
+    if !same_sign_in(&before, &after) || oauth == Ok(true) {
         changed.push(named(provider));
     }
     let mut fields = BTreeSet::new();
@@ -92,10 +93,11 @@ fn profile_changes(old: &Entry, new: &Entry, profile: &IntegrationProfileRow) ->
     if let (Ok(before), Ok(after)) = (was.profile_values(provider, &profile.fields), now.profile_values(provider, &profile.fields)) {
         fields.extend(before.into_iter().filter(|(name, value)| after.get(name) != Some(value)).map(|(name, _)| name));
     }
-    if fields.is_empty() && was.check_profile_fields(provider, &profile.fields).is_ok() {
-        if let Err(why) = now.check_profile_fields(provider, &profile.fields) {
-            changed.push(format!("what a profile is asked for ({why})"));
-        }
+    // Asked only where no field is named yet and the old manifest took them
+    // all; a value that stops its sign-in from being read is said regardless.
+    let asked = if fields.is_empty() && was.check_profile_fields(provider, &profile.fields).is_ok() { now.check_profile_fields(provider, &profile.fields) } else { Ok(()) };
+    if let Some(why) = asked.err().or(oauth.err()) {
+        changed.push(format!("what a profile is asked for ({why})"));
     }
     changed.extend(fields.into_iter().map(|name| format!("the field `{name}`")));
     changed
@@ -121,13 +123,18 @@ fn moved(old: &Entry, new: &Entry, profile: &IntegrationProfileRow) -> bool {
 /// in differently under `new`: the same address can lead to another host,
 /// where an option it names says another part of it. Read as [`moved`] reads
 /// a server's, by the way in the profile uses. One that led nowhere has none
-/// to lose; one that leads nowhere now has lost its own.
-fn oauth_moved(old: &Entry, new: &Entry, profile: &IntegrationProfileRow) -> bool {
-    let at = |entry: &Entry| {
-        let provider = entry.provider_of(Some(profile));
-        entry.manifest.oauth_urls(provider, &entry.manifest.declared_profile_fields(provider, &profile.fields)).ok()
-    };
-    at(old).is_some_and(|was| at(new) != Some(was))
+/// to lose; one that leads nowhere now has lost its own. An error where
+/// `new` refuses a value it keeps, whether an address names that field or
+/// not: that is what it is asked for, not how it signs in.
+fn oauth_moved(old: &Entry, new: &Entry, profile: &IntegrationProfileRow) -> Result<bool, String> {
+    let kept = |entry: &Entry| entry.manifest.declared_profile_fields(entry.provider_of(Some(profile)), &profile.fields);
+    let at = |entry: &Entry| entry.manifest.oauth_urls(entry.provider_of(Some(profile)), &kept(entry)).ok();
+    let Some(was) = at(old) else { return Ok(false) };
+    let now = at(new);
+    if now.is_none() {
+        new.manifest.check_given_fields(new.provider_of(Some(profile)), &kept(new))?;
+    }
+    Ok(now != Some(was))
 }
 
 /// The hosted servers a sign-in is sent to, each by its id where there are
@@ -234,6 +241,8 @@ fn said(entry: &Entry) -> Vec<(&'static str, Vec<String>)> {
         network_hosts,
         egress_ports,
         exec_helpers,
+        // Worked out from its hosts and fields, told apart themselves.
+        offline: _,
         install,
         triggers,
         setup,
@@ -636,12 +645,52 @@ mod tests {
             // The default's own host counts for one that chose nothing.
             let moved = entry(&with(&regional_oauth(address, "eu"), |m| m["auth"]["fields"][0]["options"][0]["vars"]["tld"] = json!("example.net")));
             assert!(refused(&moved, json!({ "client_id": "app" })).is_some_and(|why| why.contains("how it signs in")), "{address}");
-            // Its choice gone, it leads nowhere: refused too, old values or not.
+            // Its choice gone, it leads nowhere: refused too, old values or
+            // not, by the choice it is asked for.
             let gone = entry(&with(&regional_oauth(address, "eu"), |m| {
                 m["auth"]["fields"][0]["options"].as_array_mut().unwrap().pop();
             }));
-            assert!(refused(&gone, json!({ "region": "eu", "client_id": "app", "old": "x" })).is_some_and(|why| why.contains("how it signs in")), "{address}");
+            for fields in [json!({ "region": "eu", "client_id": "app" }), json!({ "region": "eu", "client_id": "app", "old": "x" })] {
+                let why = refused(&gone, fields).expect(address);
+                assert!(why.contains("changes what a profile is asked for (region ") && !why.contains("how it signs in"), "{address}: {why}");
+            }
         }
+    }
+
+    /// `87624` M1: a kept value the new manifest refuses is said as
+    /// what a profile is asked for, never as its sign-in, though no address
+    /// can be read while it is kept.
+    #[test]
+    fn a_tighter_field_no_address_names_is_not_said_as_the_sign_in() {
+        let asks = |change: &dyn Fn(&mut Value)| {
+            entry(&with(&regional_oauth("token_url", "eu"), |m| {
+                m["auth"]["fields"].as_array_mut().unwrap().push(json!({ "name": "team", "label": "Team", "required": false }));
+                change(&mut m["auth"]["fields"]);
+            }))
+        };
+        let was = asks(&|_| {});
+        let tighter = asks(&|fields| fields[2]["pattern"] = json!("[a-z]+"));
+        let refused = |new: &Entry, fields: Value| kept_refusal(&was, new, None, &[profile(None, fields)]);
+        assert_eq!(refused(&tighter, json!({ "region": "eu", "client_id": "app", "team": "web" })), None, "it still fits");
+        // Said too where the old manifest's own check failed on a value it no
+        // longer asks for.
+        for fields in [json!({ "region": "eu", "client_id": "app", "team": "Web 1" }), json!({ "region": "eu", "client_id": "app", "team": "Web 1", "old": "x" })] {
+            let why = refused(&tighter, fields).expect("refused");
+            assert!(why.contains("changes what a profile is asked for (team ") && !why.contains("how it signs in"), "{why}");
+        }
+        // And beside another field that changed.
+        let both = asks(&|fields| {
+            fields[0]["default"] = json!("eu");
+            fields[2]["pattern"] = json!("[a-z]+");
+        });
+        let why = refused(&both, json!({ "client_id": "app", "team": "Web 1" })).expect("refused");
+        assert!(why.contains("what a profile is asked for (team ") && why.contains("the field `region`") && !why.contains("how it signs in"), "{why}");
+        // Every kept value taken, an address with nothing to fill it is the
+        // sign-in's.
+        let unfilled = asks(&|fields| {
+            fields[0].as_object_mut().unwrap().remove("default");
+        });
+        assert!(refused(&unfilled, json!({ "client_id": "app", "team": "web" })).is_some_and(|why| why.contains("how it signs in (`auth`)")));
     }
 
     /// Of several ways in, only the one a profile uses is asked where it

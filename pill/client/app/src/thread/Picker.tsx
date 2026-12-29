@@ -19,8 +19,8 @@ import { useModel } from "../model";
 import { phone } from "../route";
 import { Ic, cap, str } from "../ui";
 import { useRow } from "../sync";
-import { useTargets } from "../settings/PlaceTargetPicker";
-import type { TargetScope } from "../settings/PlaceTargetPicker";
+import { useTargets } from "../settings/useTargets";
+import type { TargetScope } from "../settings/useTargets";
 import { ModelPicker } from "../kit/ModelPicker";
 import { readValue, sameValue } from "../kit/modelPick";
 import type { PickRow, PickValue } from "../kit/modelPick";
@@ -30,6 +30,7 @@ import { usePickerData } from "./pickerData";
 import { rowsFor, withModel, withPlace } from "./pickRows";
 import { holdPage } from "./scrollHold";
 import { LOST_TARGET, agentManagedAt, agentManagedNodeOf, mobilityLock, placeBeforeTargets, placeChoiceBeforeTargets, sandboxRunsThreads, sandboxTargetName, showPlacePicker, startsStuck, targetWords, unlistedTarget } from "./execLocation";
+import { groupSaid, targetSaid } from "./targetSaid";
 import { offeredChain } from "./failover";
 import type { FailoverChain } from "./failover";
 import { FailoverBadge, FailoverOrder } from "./FailoverBadge";
@@ -101,14 +102,6 @@ function PlaceWords(props: { label: string; hint?: string; chain: FailoverChain 
   );
 }
 
-/** What the hub's groups of targets are called, by its own name for each. */
-const GROUP_SAYS = { "Sandbox providers": "composer.place.sandboxes", "Isolated VMs on machines": "composer.place.vms", "Machines (direct)": "composer.place.machines" } as const satisfies Record<string, Key>;
-const groupSaid = (name: string): string => (Object.hasOwn(GROUP_SAYS, name) ? t(GROUP_SAYS[name as keyof typeof GROUP_SAYS]) : name);
-/** What the hub adds to a machine's name for its Isolated VM. */
-const VM_SUFFIX = ", Isolated VM";
-/** A target's words as they are drawn: the names in them as they are, the rest in the app's language. */
-const targetSaid = (words: string): string =>
-  words === LOST_TARGET ? t("composer.place.lost") : words.endsWith(VM_SUFFIX) ? t("composer.place.vmOf", { name: words.slice(0, -VM_SUFFIX.length) }) : words;
 const hintSaid = (available: boolean): string | undefined => (available ? undefined : t("composer.place.unavailable"));
 
 /** Each open place sheet's mark on its own panel, so the page hold knows what may still scroll. */

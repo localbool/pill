@@ -1048,10 +1048,11 @@ fn a_threads_harness_sign_in_update_or_view_sign_in_is_asked_off_the_members_tur
     ] {
         direct_as_his_own(&mut w, &setup, name, args);
     }
-    // A machine no longer paired: refused, as the member's own is.
+    // A machine no longer paired: refused, as the member's own is, though to
+    // the thread it is one that is not there.
     w.ok(w.member(), command("node.revoke", serde_json::json!({ "node": node })));
     let gone = command("harness.sign_in", serde_json::json!({ "harness": "muse", "node": node, "action": "start" }));
-    assert!(matches!(w.refused(World::agent(&setup), gone.clone()), Rejected::Invalid { .. }));
+    assert_eq!(w.refused(World::agent(&setup), gone.clone()), Rejected::NotFound { row: RowRef::new(RowKind::Node, node.as_str()) });
     assert!(matches!(w.refused(w.member(), gone), Rejected::Invalid { .. }));
 }
 
@@ -1826,14 +1827,15 @@ fn a_workspace_row_tied_to_a_project_is_asked_from_outside_it() {
     );
     let contact: ContactId = made(&w.ok(w.member(), command("contact.add", serde_json::json!({ "name": "The movers", "addresses": [], "projects": [office] }))));
     w.ok(w.member(), command("channel.add", serde_json::json!({ "name": "web", "kind": "web" })));
-    w.ok(w.member(), command("source.add", serde_json::json!({ "node": "nod_01JD0000000000000000000000", "path": "/sessions/office", "name": "Office", "format": { "kind": "open" }, "project": office })));
+    let node: NodeId = made(&w.ok(w.member(), command("node.pair", serde_json::json!({ "name": "Office", "public_key": format!("sha256:{}", "7c".repeat(32)) }))));
+    w.ok(w.member(), command("source.add", serde_json::json!({ "node": node, "path": "/sessions/office", "name": "Office", "format": { "kind": "open" }, "project": office })));
     let setup = w.thread(None, "Setting up");
     w.hub(Command::HubSteerFolded(SteerFolded::plain(setup.clone(), "Tidy everything up".into(), Actor::Hub, Vec::new(), None))).unwrap();
     w.ok(Actor::Hub, wants(&setup));
     for (name, args) in [
         ("contact.remove", serde_json::json!({ "contact": contact })),
         ("contact_channel.voice_set", serde_json::json!({ "contact": contact, "channel": "web", "voice": "warm" })),
-        ("source.remove", serde_json::json!({ "node": "nod_01JD0000000000000000000000", "path": "/sessions/office" })),
+        ("source.remove", serde_json::json!({ "node": node, "path": "/sessions/office" })),
     ] {
         let asked = w.ok(World::agent(&setup), command(name, args));
         assert!(matches!(asked.output, Output::Raised { .. }), "{name}: {:?}", asked.output);

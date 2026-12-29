@@ -16,7 +16,7 @@ export const files: Translated<typeof en> = {
   "read.offline": "你已離線",
   "read.dropped": "連線已中斷",
   "read.nowhere": "不在任何已連線的機器上",
-  "read.unpaired": "這台機器已不再配對",
+  "read.unpaired": "這台機器已取消配對",
   "read.machineOffline": "{who}已離線",
   "read.elsewhere": "儲存在另一台機器上",
   "read.gone": "找不到",
@@ -48,7 +48,7 @@ export const files: Translated<typeof en> = {
   "place.locked": "需要取用權限",
   "place.someLocked": "「{name}」中有資料夾需要取用權限",
   "place.lockedTitle": "「{name}」需要取用權限",
-  "place.unreadableText": "未能讀取「{name}」，請重新檢查。",
+  "place.unreadableText": "無法讀取「{name}」，請重新檢查。",
   "place.gone": "「{name}」已中斷連線",
   "place.plugIn": "將它重新接上{machine}即可繼續瀏覽。",
 
@@ -90,7 +90,7 @@ export const files: Translated<typeof en> = {
   "goTo.spelling": "請檢查拼字。",
   "goTo.nothing": "找不到「{query}」",
   "goTo.looked": "已搜尋{names}。要前往其他位置，請輸入以 / 或 ~ 開頭的路徑。",
-  "goTo.noIndex": "還沒有已建立索引的位置。請輸入以 / 或 ~ 開頭的路徑。",
+  "goTo.noIndex": "尚未為任何位置建立索引。請輸入以 / 或 ~ 開頭的路徑。",
 
   "list.and": "{names}和{last}",
 
@@ -143,14 +143,14 @@ export const files: Translated<typeof en> = {
   "stale.yours": "包含你的編輯",
   "stale.pinned": "固定後檔案有變更",
 
-  "note.empty": "請先寫點內容",
+  "note.empty": "請先輸入內容",
 
   "anchor.lines": "第{from}至{to}行",
   "anchor.line": "第{n}行",
 
   "attach.ownThread": "這是此檔案所在的對話串，請附加其他內容。",
-  "attach.routineNeedsThread": "自動化需要此檔案有所屬對話串。",
-  "attach.postNeedsThread": "貼文需要此檔案有所屬對話串。",
+  "attach.routineNeedsThread": "此檔案沒有所屬對話串，無法附加自動化。",
+  "attach.postNeedsThread": "此檔案沒有所屬對話串，無法附加貼文。",
   "attach.noViews": "檢視無法附加到這則註解。",
   "attach.attachingIsntAvailableHere": "這裡無法附加內容",
   "attach.notUploaded": "{name}未上傳",
@@ -203,7 +203,7 @@ export const files: Translated<typeof en> = {
   "pr.merge": "合併",
   "pr.clean": "可合併",
   "pr.conflicts": "有衝突",
-  "pr.blocked": "已封鎖",
+  "pr.blocked": "受阻",
   "pr.behind": "落後於基底分支",
   "pr.fileOne": "{n}個檔案",
   "pr.fileMany": "{n}個檔案",

@@ -35,6 +35,7 @@ import { VaultSourcePage } from "./VaultSources";
 import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
+import { syncSaid } from "./syncSaid";
 
 export { ProjectCards } from "./VaultAccess";
 
@@ -131,7 +132,7 @@ export const vaultArea: AreaDef = {
     { words: "cards credit card vault payment", name: "Cards", path: [] },
     { words: "secrets passwords logins api keys one-time codes totp vault", name: "Passwords", path: [] },
     ...(vaultSyncEnabled() ? [{ words: "password manager sources sync 1password bitwarden keepassxc proton keeper" + (hasFeature("vault_sync_dashlane") ? " dashlane" : ""), name: "Password managers", path: ["sources"] }] : []),
-    ...(vaultEntries() ?? []).map((e) => ({ words: `${e.name} ${e.label ?? ""} ${KIND_NAMES[e.kind]}`, name: entryTitle(e), path: [e.name] })),
+    ...(vaultEntries() ?? []).map((e) => ({ words: `${e.name} ${e.label ?? ""} ${KIND_NAMES[e.kind]} ${syncSaid(KIND_NAMES[e.kind])}`, name: entryTitle(e), path: [e.name] })),
   ],
   says: () => {
     const all = vaultEntries();

@@ -100,7 +100,7 @@ run() { # <shell> <case> [env...] -- [args...]: exit status in $tmp/<case>.rc
   rm -rf "$tmp/target"
   : > "$tmp/$name.log"
   env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp" CARGO_TARGET_DIR="$tmp/target" FAKE_LOG="$tmp/$name.log" \
-    PILL_BOAT_MEMINFO=/nonexistent PILL_HUB_TEST_DF_EVERY=1 "${envs[@]}" \
+    PILL_BOAT_MEMINFO=/nonexistent PILL_BOAT_CGROUP_MEM_MAX=/nonexistent PILL_HUB_TEST_DF_EVERY=1 "${envs[@]}" \
     "$shell" "$pill/scripts/boat-hub-tests.sh" "$@" > "$tmp/$name.out" 2>&1
   echo $? > "$tmp/$name.rc"
 }
@@ -186,17 +186,44 @@ nextest --locked --profile boat --no-tests=pass -p pill-hub --test gamma -E test
   run "$sh" debug CARGO_PROFILE_TEST_DEBUG=line-tables-only -- --lib
   says "$sh: a caller's test debug setting is kept" "$tmp/debug.out" "CARGO_PROFILE_TEST_DEBUG=line-tables-only"
 
-  # Below 12 GiB it says the tests need a large sandbox, the integration
-  # tests too; not with more.
+  # The unit tests need an xlarge sandbox (said below 24 GiB), the integration
+  # tests alone a large one (said below 12). Only said: it still runs.
   printf 'MemTotal:        8125440 kB\n' > "$tmp/mem8"
   printf 'MemTotal:       16369664 kB\n' > "$tmp/mem16"
-  run "$sh" small PILL_BOAT_MEMINFO="$tmp/mem8" -- --lib
-  says "$sh: 8 GiB says to use a large sandbox" "$tmp/small.out" 'run them on a large sandbox (sandbox: { size: "large" })'
-  same "$sh: and still runs" "$(cat "$tmp/small.rc")" 0
-  run "$sh" big PILL_BOAT_MEMINFO="$tmp/mem16" -- --lib
-  same "$sh: 16 GiB says nothing of it" "$(grep -c 'large sandbox' "$tmp/big.out")" 0
-  run "$sh" smalltests PILL_BOAT_MEMINFO="$tmp/mem8" -- --tests
-  says "$sh: --tests on 8 GiB says to use a large sandbox too" "$tmp/smalltests.out" 'run them on a large sandbox (sandbox: { size: "large" })'
+  printf 'MemTotal:       25165823 kB\n' > "$tmp/memunder24"
+  printf 'MemTotal:       25165824 kB\n' > "$tmp/mem24"
+  printf 'MemTotal:       32862208 kB\n' > "$tmp/mem32"
+  echo 17179869184 > "$tmp/cg16"
+  echo 8589934592 > "$tmp/cg8"
+  echo max > "$tmp/cgmax"
+  xlarge='run them on an xlarge sandbox (sandbox: { size: "xlarge" })'
+  large='run them on a large sandbox (sandbox: { size: "large" })'
+  # <name> <xlarge|large|none> <meminfo> <cgroup file> [args...]
+  sized() {
+    local what="$1" want="$2" meminfo="$3" cg="$4" got=none; shift 4
+    run "$sh" sized PILL_BOAT_MEMINFO="$tmp/$meminfo" PILL_BOAT_CGROUP_MEM_MAX="$tmp/$cg" -- "$@"
+    if grep -qF -- "$xlarge" "$tmp/sized.out"; then got=xlarge; fi
+    if grep -qF -- "$large" "$tmp/sized.out"; then [ "$got" = none ] && got=large || got=both; fi
+    if [ "$got" = none ] && grep -q 'GiB of memory' "$tmp/sized.out"; then got=other; fi
+    same "$sh: $what: says $want" "$got" "$want"
+    same "$sh: $what: still runs" "$(cat "$tmp/sized.rc")" 0
+  }
+  sized "16 GiB --lib" xlarge mem16 none --lib
+  sized "16 GiB, both" xlarge mem16 none
+  sized "16 GiB --tests" none mem16 none --tests
+  sized "16 GiB, a shard with no unit tests" none mem16 none --shard 2/2
+  sized "8 GiB --lib" xlarge mem8 none --lib
+  sized "8 GiB --tests" large mem8 none --tests
+  sized "a KiB under 24 GiB --lib" xlarge memunder24 none --lib
+  sized "24 GiB --lib" none mem24 none --lib
+  sized "32 GiB --lib" none mem32 none --lib
+  sized "32 GiB, both" none mem32 none
+  sized "a 16 GiB cgroup on 32 GiB --lib" xlarge mem32 cg16 --lib
+  sized "a 16 GiB cgroup on 32 GiB --tests" none mem32 cg16 --tests
+  sized "an 8 GiB cgroup on 32 GiB --tests" large mem32 cg8 --tests
+  sized "no cgroup limit on 32 GiB --lib" none mem32 cgmax --lib
+  sized "a cgroup above 8 GiB --tests" large mem8 cg16 --tests
+  sized "no memory to read, --lib" none none cg8 --lib
 
   # No cargo can eat the plan: one that reads all its stdin still leaves
   # every batch to run.

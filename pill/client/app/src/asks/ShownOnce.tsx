@@ -6,7 +6,7 @@
 import { For, Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Answer } from "@pill/sync";
-import { Cmd } from "../settings/Overlay";
+import { Cmd } from "../settings/Cmd";
 import { Ic } from "../ui";
 import { midSentence } from "./saidWith";
 import { onceItems, onceRefused, type OnceItem } from "./once";

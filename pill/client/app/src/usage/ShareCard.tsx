@@ -118,7 +118,7 @@ export function shareSvg(d: ShareData, format: ShareFormat, mode: ShareMode, hid
   }
 
   const stats: Array<[string, string]> = [
-    [tok(d.tokens), "tokens"],
+    [tok(d.tokens), t("usage.shareCard.tokens")],
     [pct(d.cacheShare), t("usage.shareCard.cache")],
     [money(d.perDay), d.per ?? t("usage.usage.day")],
     [String(d.streak), t("usage.shareCard.dayStreak")],

@@ -277,7 +277,7 @@ fn contained(store: &pill_record::SqliteStore, row: &pill_proto::Thread, in_sand
 /// or left for a machine that has run it since.
 pub(crate) fn runs_in_sandbox(way: Option<&crate::way_in::WayIn>, thread: &pill_proto::ThreadId) -> bool {
     let Some(way) = way else { return false };
-    let Some(links) = way.places.sandbox_links.get() else { return false };
+    let Some(links) = way.places.sandbox_links() else { return false };
     let own = || links.live(thread).is_some_and(|link| way.transcripts.view(thread).and_then(|view| view.runner()) == Some(link));
     links.helps_in_sandbox(thread) || own()
 }

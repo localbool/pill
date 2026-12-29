@@ -84,6 +84,13 @@
 //! 29. An `any` wait sent right after one that answered a job's end waits
 //!     for the rest, though the record has yet to write that end down as
 //!     told.
+//! 30. A routine's queued answer marks the turn before a call's answer with
+//!     it goes out, and leaves the queue only once the node has it: refused
+//!     there, or the turn over with no word of it, a turn of the run's own
+//!     tells it, once.
+//! 31. Refused and asked again in the same turn, it is nobody's yet still,
+//!     and told once: had then, the asker is never woken for it.
+//! 32. The same of an answer sent on the local key's word alone.
 //!
 //! Run with `cargo test -p pill-hub --test link ops::`.
 
@@ -1132,11 +1139,51 @@ impl Asked {
         assert_eq!(marks, [Some(self.routine.clone())]);
     }
 
-    /// A wait read it: gone from the queue, and the turn is the run's.
+    /// A wait read it: the turn is the run's, and it is gone from the queue
+    /// (once the hub has the node's word that it has the answer).
     async fn read_as_the_runs(&self) {
+        assert_eq!(self.row().await.turn_routine.map(|r| r.to_string()), Some(self.routine.clone()));
+        let deadline = Instant::now() + QUICK;
+        while self.answers_queued().await != 0 {
+            assert!(Instant::now() < deadline, "told once: its message stays queued");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// How many peers' answers wait in the asker's queue.
+    async fn answers_queued(&self) -> usize {
+        self.row().await.queued.iter().filter(|m| m.id.starts_with("peer-answer:")).count()
+    }
+
+    /// A call's answer with it is on its way: the turn is the run's already,
+    /// and the message waits still.
+    async fn marked_and_queued(&self, what: &str) {
         let row = self.row().await;
-        assert_eq!(row.turn_routine.as_ref().map(|r| r.to_string()), Some(self.routine.clone()));
-        assert!(!row.queued.iter().any(|m| m.id.starts_with("peer-answer:")), "told once: {:?}", row.queued);
+        assert_eq!(row.turn_routine.as_ref().map(|r| r.to_string()), Some(self.routine.clone()), "{what}: marked");
+        assert_eq!(self.answers_queued().await, 1, "{what}: queued still: {:?}", row.queued);
+    }
+
+    /// The asker asks, and the run's answer waits for it, kept by this hub:
+    /// the question's id.
+    async fn answered(&mut self, text: &str, answer: &str) -> String {
+        let question = self.ask(text).await;
+        self.answers(&question, answer).await;
+        self.waits_marked().await;
+        let waits = self.hub.tools.peer_waits().clone();
+        wait("the answer, kept by this hub", QUICK, || (waits.ops_watched() == (0, 1)).then_some(()));
+        question
+    }
+
+    /// The asker's turn ends.
+    async fn ends(&mut self) {
+        self.seq += 1;
+        self.node.stand.send(&NodeFrame::Entry(mark_piece(&self.asker, self.seq, ended(TurnOutcome::Completed)))).await;
+    }
+
+    /// The asker is woken by no turn for a while.
+    async fn unwoken(&mut self, what: &str) {
+        let asker = self.asker.clone();
+        self.node.none(what, Duration::from_secs(2), |frame| matches!(frame, HubFrame::StartTurn(turn) if turn.thread == asker).then_some(())).await;
     }
 
     async fn close(self) {
@@ -1762,4 +1809,141 @@ async fn an_any_wait_right_after_one_that_told_a_jobs_end_waits_for_the_rest() {
     let of = |at: usize| (said["ops"][at]["status"].as_str(), said["ops"][at]["already_delivered"].as_bool());
     assert_eq!((of(0), of(1)), ((Some("done"), Some(true)), (Some("done"), Some(false))), "{said}");
     o.stop().await;
+}
+
+/// 30. Invariant 9 across the window between a call's answer and its node
+/// having it: the turn is the run's before the answer goes out, and the
+/// message that tells it stays queued until it is had. Refused there, or the
+/// turn over with no word of it, the thread is told by a turn of its own,
+/// the run's, exactly once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routines_answer_its_node_dropped_is_told_once_by_a_turn_of_its_own() {
+    for (tool, refused) in [("op_wait", true), ("op_wait", false), ("op_cancel", true), ("op_cancel", false)] {
+        let what = format!("{tool}, {}", if refused { "refused" } else { "no word" });
+        let mut o = Asked::open(&format!("ops-routine-dropped-{tool}-{refused}")).await;
+        let question = o.answered("Which port?", "8443").await;
+        let call = o.call(tool, json!({ "id": format!("pa_{question}") })).await;
+        let result = o.node.result_unsaid(&call, QUICK).await;
+        let said: Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!((said["status"].as_str(), said["answer"].as_str(), said["already_delivered"].as_bool()), (Some("answered"), Some("8443"), Some(false)), "{what}: {said}");
+        o.marked_and_queued(&what).await;
+        assert_eq!(o.hub.tools.ops().answers_on_their_way(), 1, "{what}: kept until the node says");
+        if refused {
+            o.node.stand.send(&nothing_waited(&result)).await;
+            wait("the dropped answer, let go of", QUICK, || (o.hub.tools.ops().answers_on_their_way() == 0).then_some(()));
+            o.marked_and_queued(&what).await;
+        }
+
+        o.ends().await;
+        let asker = o.asker.clone();
+        let woken = o.node.turn_of(&asker).await;
+        assert!(woken.message.text.contains("8443"), "{what}: {}", woken.message.text);
+        assert_eq!(o.hub.tools.ops().answers_on_their_way(), 0, "{what}: waited on no longer");
+        assert_eq!(o.row().await.turn_routine.map(|r| r.to_string()), Some(o.routine.clone()), "{what}: the turn that takes it is the run's");
+        o.node.stand.applied(&woken.id).await;
+        o.seq += 1;
+        o.node.stand.send(&NodeFrame::Entry(mark_piece(&asker, o.seq, started()))).await;
+        let seq = o.seq;
+        o.node.take("the start, acknowledged", QUICK, |frame| acked(frame, &asker, seq)).await;
+        o.read_as_the_runs().await;
+        o.ends().await;
+        o.unwoken(&format!("{what}: a turn woken for the answer again")).await;
+        o.close().await;
+    }
+}
+
+/// 31. Refused, and asked again by the turn it marked: nobody's yet still,
+/// answered again, and had this time. Its message goes and the turn's end
+/// wakes the asker for nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routines_answer_refused_once_is_answered_again_and_told_once() {
+    let mut o = Asked::open("ops-routine-dropped-again").await;
+    let question = o.answered("Which port?", "8443").await;
+    let arguments = json!({ "id": format!("pa_{question}") });
+    let call = o.call("op_wait", arguments.clone()).await;
+    let result = o.node.result_unsaid(&call, QUICK).await;
+    o.node.stand.send(&nothing_waited(&result)).await;
+    wait("the dropped answer, let go of", QUICK, || (o.hub.tools.ops().answers_on_their_way() == 0).then_some(()));
+    o.marked_and_queued("refused").await;
+
+    for already in [false, true] {
+        let call = o.call("op_wait", arguments.clone()).await;
+        let said = o.said(&call).await;
+        assert_eq!((said["answer"].as_str(), said["already_delivered"].as_bool()), (Some("8443"), Some(already)), "{said}");
+        o.read_as_the_runs().await;
+    }
+    o.ends().await;
+    o.unwoken("a turn woken for the answer again").await;
+    o.close().await;
+}
+
+/// 32. An answer from a thread on the local key's word, once a device is
+/// paired, marks the turn on the owner's own word that reads it before it
+/// goes out; refused, or never said of, it stays queued and wakes the asker
+/// once, on a turn that is the key's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_on_the_local_keys_word_its_node_dropped_is_told_once_and_marks_its_reader() {
+    use pill_proto::command::{Command, ThreadText};
+    use pill_proto::{Actor, DeviceId, Envelope, Member, Shown, Thread};
+    // The owner's message to `thread`, its turn begun, with what showed it
+    // said here: the socket takes no client for the local key's once another
+    // test of this process has opened the demo's seats (`DEMO_SEATS`).
+    let says = async |o: &mut Ops, thread: &ThreadId, text: &str, shown: Shown| {
+        let owner = o.hub().record.read(|store| store.all::<Member>()).await.unwrap().remove(0).id;
+        let send = ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None };
+        let mut envelope = Envelope::new(format!("says-{text}"), Actor::Member { member: owner }, Command::ThreadSend(send));
+        envelope.shown = shown;
+        o.hub().record.apply(envelope).await.unwrap();
+        let turn = o.node.turn_of(thread).await;
+        o.node.stand.applied(&turn.id).await;
+        let seq = o.next_seq(thread);
+        o.node.stand.send(&NodeFrame::Entry(mark_piece(thread, seq, started()))).await;
+        o.node.take("the start, acknowledged", QUICK, |frame| acked(frame, thread, seq)).await;
+    };
+    for refused in [true, false] {
+        let mut o = Ops::open_in_process(&format!("ops-local-key-dropped-{refused}")).await;
+        let (asker, peer) = (o.asker.clone(), o.peer.clone());
+        let phone: DeviceId = o.client.created("device.pair", json!({ "name": "A phone", "public_key": pill_hub::keys::digest("the phone's key") })).parse().unwrap();
+        // The peer's turn is on the local key's word alone.
+        says(&mut o, &peer, "Asked anything, answer", Shown::LocalKey).await;
+        says(&mut o, &asker, "Plan the release", Shown::LocalKey).await;
+        let (op, question) = o.ask("Which port does it use?").await;
+        o.end(&asker).await;
+        // The asker's next turn is on the owner's word, from his phone.
+        says(&mut o, &asker, "Draft the release notes", Shown::Device(phone)).await;
+        o.answer(&question, "8443").await;
+        wait("the answer, queued for the asker", QUICK, || peer_answer(&o.client.thread(asker.as_str()).0));
+        let waits = o.hub().tools.peer_waits().clone();
+        wait("the answer, kept by this hub", QUICK, || (waits.ops_watched() == (0, 1)).then_some(()));
+        let row = async |o: &Ops| {
+            let of = o.asker.clone();
+            let row = o.hub().record.read(move |store| store.find::<Thread>(of.as_str())).await.unwrap().unwrap();
+            (row.local_key, row.queued.iter().filter(|m| m.id.starts_with("peer-answer:") && m.local_key).count())
+        };
+        assert_eq!(row(&o).await, (false, 1), "the premise: a turn on his word, the key's answer waiting");
+
+        let call = o.call(&asker, "op_wait", json!({ "id": op })).await;
+        let result = o.node.result_unsaid(&call, QUICK).await;
+        let said: Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!((said["answer"].as_str(), said["already_delivered"].as_bool()), (Some("8443"), Some(false)), "{said}");
+        assert_eq!(row(&o).await, (true, 1), "marked before it is had, and queued still");
+        if refused {
+            o.node.stand.send(&nothing_waited(&result)).await;
+            wait("the dropped answer, let go of", QUICK, || (o.hub().tools.ops().answers_on_their_way() == 0).then_some(()));
+            assert_eq!(row(&o).await, (true, 1), "refused: queued still");
+        }
+
+        let seq = o.next_seq(&asker);
+        o.node.stand.send(&NodeFrame::Entry(mark_piece(&asker, seq, ended(TurnOutcome::Completed)))).await;
+        let woken = o.node.turn_of(&asker).await;
+        assert!(woken.message.text.contains("8443"), "{}", woken.message.text);
+        o.node.stand.applied(&woken.id).await;
+        let seq = o.next_seq(&asker);
+        o.node.stand.send(&NodeFrame::Entry(mark_piece(&asker, seq, started()))).await;
+        o.node.take("the start, acknowledged", QUICK, |frame| acked(frame, &asker, seq)).await;
+        peer_answer_goes(&mut o);
+        assert_eq!(row(&o).await, (true, 0), "the turn that takes it is the key's");
+        ends_unwoken(&mut o, "a turn woken for the answer again").await;
+        o.stop().await;
+    }
 }

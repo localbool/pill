@@ -38,7 +38,7 @@ import type { VocabEntry } from "../dictation/vocab";
 import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
-import { factComma, nameComma } from "./commas";
+import { factComma, nameComma, semicolon } from "./commas";
 
 interface Preset {
   id: string;
@@ -547,7 +547,7 @@ function Vocabulary(props: { entries: VocabEntry[]; id: string }): JSX.Element {
               <li>
                 <LRow
                   name={e().term}
-                  second={e().aliases.length || e().note ? [e().aliases.length ? t("settings.dictation.heard2", { aliases: e().aliases.join(nameComma()) }) : "", e().note].filter(Boolean).join("; ") : undefined}
+                  second={e().aliases.length || e().note ? [e().aliases.length ? t("settings.dictation.heard2", { aliases: e().aliases.join(nameComma()) }) : "", e().note].filter(Boolean).join(semicolon()) : undefined}
                   trail={
                     <span class="u-set-acts">
                       <Btn kind="quiet" aria-label={t("settings.dictation.edit", { term: e().term })} onClick={() => edit(e())}>

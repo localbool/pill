@@ -327,7 +327,7 @@ pub fn describe() -> Value {
         fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: true, age: true, resources: true, stop_action: true, warm_bases: false },
         // instabox.sh has no inbound modes: a sandbox takes no connection
         // but through its API and the ports it publishes.
-        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false }),
+        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false, renew: false }),
         resources: Some(describe_resources()),
         tier: None,
     };
@@ -2010,7 +2010,7 @@ mod tests {
         let d: Describe = serde_json::from_value(describe()).unwrap();
         assert_eq!((d.api, d.name.as_str(), d.secrets.clone()), (1, "instabox.sh", vec![KEY_VAR.to_owned()]));
         assert!(!d.fields.warm_bases && d.fields.live_sandboxes && d.fields.stop_action);
-        assert_eq!(d.capabilities, Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false }));
+        assert_eq!(d.capabilities, Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false, renew: false }));
         assert!(!d.create.iter().any(|c| c == "inbound" || c == "from"));
     }
 }

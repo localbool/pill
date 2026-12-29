@@ -72,7 +72,7 @@ function planFor(parts, pid, answers = {}, value = GIVEN) {
     touched: (q) => !!q.part.put || !!q.part.begun,
     own: (p) => !!p.own,
   };
-  return { asked, page, plan: P.planBefore(rows, pid, page, value) };
+  return { asked, page, behind: P.leavesBehind(rows, pid, page, value), alone: P.leavesBehind(rows, pid, page, value, true), plan: P.planBefore(rows, pid, page, value) };
 }
 const goes = ({ plan }) => ("go" in plan ? plan.go.map((q) => q.part.id) : { stuck: plan.stuck?.part.id ?? null });
 
@@ -88,6 +88,40 @@ test("a secret the hub asks already: words typed beside it go first where it clo
   assert.deepEqual(goes(planFor([secret(), optional("note", { begun: true })], "key")), { stuck: "note" }, "begun and not finished: named, nothing sent");
   assert.deepEqual(goes(planFor([secret(), optional("pick", { recommended: "a" }), optional("note", { put: words("x"), when: is("pick", "a") })], "key")), ["pick", "note"], "with the recommended pick they hang on");
   assert.deepEqual(goes(planFor([secret(), optional("other", { own: true }), typed], "key")), ["note"], "never another part of its own controls");
+});
+
+test("what a press would leave behind: only what the member put in, in a question of the page the press does not wait on", () => {
+  const typed = optional("note", { put: words("the team's number") });
+  const more = { id: "more" };
+  const behind = (parts, answers) => planFor(parts, "key", answers).behind;
+  assert.equal(behind([secret(), typed, more]), true, "words typed");
+  assert.equal(behind([secret(), optional("note", { begun: true }), more]), true, "or begun");
+  assert.equal(behind([secret(), optional("note"), more]), false, "nothing typed");
+  assert.equal(behind([secret(), optional("note", { recommended: "a" }), more]), false, "a recommendation is not theirs");
+  assert.equal(behind([secret(), typed, more], { note: words("sent before") }), false, "answered already");
+  assert.equal(behind([secret(), optional("note", { put: words("x"), when: is("more", "a") }), more]), false, "not on the page");
+  const how = { id: "how", put: chosen("app") };
+  const under = optional("key", { own: true, when: is("how", "app") });
+  assert.equal(behind([how, under, more]), false, "what it waits on goes before it anyway");
+  assert.equal(behind([how, under, typed, more]), true, "beside that, words are left");
+  assert.equal(behind([{ id: "how", begun: true }, under, typed, more]), false, "held back by one not finished: nothing goes, so nothing is left");
+});
+
+test("what a press would leave behind: words its own condition reads, once they no longer go before it", () => {
+  const more = { id: "more" };
+  const how = { id: "how", put: chosen("app") };
+  const typed = optional("note", { put: words("the team's number") });
+  const either = secret({ when: { any: [is("how", "app"), given("note")] } });
+  const asked = planFor([how, either, typed, more], "key", { how: chosen("app") });
+  assert.deepEqual(goes(asked), [], "asked already: nothing goes before it while the ask stays open");
+  assert.equal(asked.behind, true, "so the words would stay behind");
+  // Not asked yet, and one of the two is enough to bring it in: the other does not go.
+  const both = planFor([how, either, typed, more], "key");
+  assert.equal(goes(both).length, 1, "one of them goes");
+  assert.equal(both.behind, true, "the other is left");
+  const one = planFor([how, either, optional("note"), more], "key");
+  assert.deepEqual([goes(one), one.behind], [["how"], false], "the one it needs goes: nothing is left");
+  assert.equal(one.alone, true, "but not from a card, which sends nothing before it on an ask that stays open");
 });
 
 test("an \"any\" of a \"not\" and a branch resting on a recommended pick: stopped before anything goes, the question named", () => {

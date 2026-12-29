@@ -7,6 +7,18 @@ const HANZI = /[\p{Script=Han}\u3007]/u;
 /** A letter of another script, or a digit. Full-width forms, kana and hangul sit as Chinese does. */
 const LATIN = /[\p{L}\p{N}]/u;
 const WIDE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/u;
+/** How many Latin letters' room a text takes, where it cannot be measured: one a letter, two a Chinese character. */
+export const letters = (text: string): number => [...text].reduce((n, c) => n + (WIDE.test(c) ? 2 : 1), 0);
+/** The same in ems: 0.54 a Latin letter, 1.08 a Chinese character. */
+export const ems = (text: string): number => letters(text) * 0.54;
+/** As much of a text, from its start, as that many Latin letters have room for. */
+export function cutTo(text: string, most: number): string {
+  let kept = "";
+  let n = 0;
+  for (const c of text) if ((n += letters(c)) > most) break;
+    else kept += c;
+  return kept;
+}
 const isLatin = (c: string): boolean => LATIN.test(c) && !WIDE.test(c);
 const isDigit = (c: string): boolean => c >= "0" && c <= "9";
 

@@ -319,6 +319,10 @@ pub(crate) struct ErrorNotice {
     pub(crate) terminal_upstream_refusal: bool,
 }
 
+/// What an `error` that says nothing of itself reads as: no harness's name,
+/// since Codex Security's runs come through here too.
+const UNSAID_ERROR: &str = "Something went wrong, but no reason was given";
+
 pub(crate) fn error_notice(params: &Value, limits: Option<&Value>) -> ErrorNotice {
     let (message, terminal_gateway_token_refusal, terminal_upstream_refusal) =
         match params.get("error").filter(|e| e.is_object()) {
@@ -357,7 +361,7 @@ pub(crate) fn error_notice(params: &Value, limits: Option<&Value>) -> ErrorNotic
         terminal_gateway_token_refusal,
         terminal_upstream_refusal,
         message: if message.is_empty() {
-            "Codex error".into()
+            UNSAID_ERROR.into()
         } else {
             message
         },
@@ -2542,6 +2546,7 @@ mod tests {
         let last = error_notice(&json!({"message": "flat legacy error"}), None);
         assert!(!last.will_retry);
         assert_eq!(last.message, "flat legacy error");
+        assert_eq!(error_notice(&json!({}), None).message, "Something went wrong, but no reason was given");
 
         // turn.error wins and the held notice is dropped (never both).
         let failed = json!({"turn": {"id": "t", "status": "failed", "error": {"message": "boom"}}});

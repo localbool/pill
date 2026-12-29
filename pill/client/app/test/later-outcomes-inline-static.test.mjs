@@ -34,7 +34,7 @@ test("pickers: the open outcomes, then the later ones, each in the order given; 
 });
 
 test("pickers: @ reference, a task's Move to and a routine's outcome read every state and keep open and later", () => {
-  const chips = source("attach/Chips.tsx");
+  const chips = source("attach/RefPicker.tsx");
   assert.match(chips, /useRowsLoaded\("outcome", \(\) => \(props\.open \? \{ kind: "outcome", order: \[\{ field: "rank" \}, \{ field: "created_rev" \}\] \} : null\)\)/);
   assert.match(chips, /stableOrder\(pickableOutcomes\(outcomes\.rows\(\)\), id, frozen\.outcomes\)/);
   assert.match(chips, /where: outcomeWhere\(projectName\.get\(str\(o\.project\)\) \?\? "", o\.state\)/);

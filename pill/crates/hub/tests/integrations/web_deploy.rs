@@ -193,6 +193,14 @@ async fn a_preview_goes_to_production_only_through_the_hubs_own_ask() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(status, OutwardActionStatus::Cancelled, "nothing connected ran it: its action is settled, never left open");
+    // The same yes given for the owner, by his assistant or a Hive, is none.
+    let with = |set: &dyn Fn(&mut pill_proto::PartAnswer)| {
+        let mut row = answered.clone();
+        set(row.parts.iter_mut().find(|p| p.id == web_deploy::PROMOTE_PART).unwrap().answer.as_mut().unwrap());
+        web_deploy::approved(&row)
+    };
+    assert_eq!(with(&|given| given.through = pill_proto::ask::ASSISTANT_THROUGH.into()), None);
+    assert_eq!(with(&|given| given.hive = Some(h.thread.clone())), None);
 
     // P2-5: a hub that stopped between the yes and the run leaves its action
     // open; the sweep at the next start settles it cancelled, never runs it.
@@ -205,6 +213,60 @@ async fn a_preview_goes_to_production_only_through_the_hubs_own_ask() {
     h.send(h.member(), "outward.record", json!({ "id": approved.outward, "status": "open" })).await.unwrap();
     web_deploy::sweep(&h.hub.way, T0 - 1).await;
     assert_eq!(h.outward(&approved.outward).await.status, OutwardActionStatus::Open);
+}
+
+/// Copies the row `from` of `table` to a new one, `to`.
+fn copy_row(db: &rusqlite::Connection, table: &str, from: &str, to: &str) {
+    let rest: String = db.query_row("SELECT group_concat(name, ', ') FROM pragma_table_info(?1) WHERE name NOT IN ('id', 'body')", [table], |r| r.get(0)).unwrap();
+    let copied = db.execute(&format!("INSERT INTO {table} (id, body, {rest}) SELECT ?2, json_set(body, '$.id', ?2), {rest} FROM {table} WHERE id = ?1"), [from, to]).unwrap();
+    assert_eq!(copied, 1, "{table}: {from}");
+}
+
+/// A yes the owner's assistant gave for him, kept with the open action it
+/// recorded from before the record refused one, promotes nothing; the sweep
+/// at the next start settles the action cancelled, never left open. The
+/// same rows with his own yes are taken up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kept_yes_of_the_assistants_is_never_run_and_its_action_is_swept() {
+    let h = start_hub("web-deploy-kept-yes").await;
+    let deliverable = h.register().await;
+    let preview = h.commit(&deliverable, None, &snapshot("preview", "dpl1", 1)).await;
+    let ask = raised(h.send(h.member(), "integration.web_deploy_promote_ask", json!({ "deliverable": deliverable, "revision": preview })).await.expect("asked"));
+    h.send(h.member(), "ask.answer", json!({ "ask": ask.id, "part": web_deploy::PROMOTE_PART, "value": { "kind": "yes" }, "through": "web" })).await.expect("approved");
+    let given = web_deploy::approved(&h.ask(&ask.id).await).expect("approved");
+    h.settled(&given.outward).await;
+
+    // Copies of the ask and its action, under ids the hub never took up.
+    let kept = |n: u8, through: &str| {
+        let (ask_id, action) = (AskId::parse(&format!("ask_01ARZ3NDEKTSV4RRFFQ69G5WD{n}")).unwrap(), pill_proto::OutwardActionId::parse(&format!("oac_01ARZ3NDEKTSV4RRFFQ69G5WD{n}")).unwrap());
+        let db = rusqlite::Connection::open(h.hub.config.record_path()).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        copy_row(&db, "r_ask", ask.id.as_str(), ask_id.as_str());
+        copy_row(&db, "r_outward_action", given.outward.as_str(), action.as_str());
+        let changed = db.execute("UPDATE r_ask SET body = json_set(body, '$.parts[0].answer.through', ?1, '$.parts[0].spec.outward_action_id', ?2) WHERE id = ?3", rusqlite::params![through, action.as_str(), ask_id.as_str()]).unwrap()
+            + db.execute("UPDATE r_outward_action SET body = json_set(body, '$.status', 'open', '$.summary', 'Approved in Inbox'), status = 'open' WHERE id = ?1", [action.as_str()]).unwrap();
+        assert_eq!(changed, 2);
+        (ask_id, action)
+    };
+
+    let (assistants, action) = kept(1, pill_proto::ask::ASSISTANT_THROUGH);
+    let row = h.ask(&assistants).await;
+    let answer = row.part(web_deploy::PROMOTE_PART).and_then(|p| p.answer.as_ref()).expect("answered");
+    assert_eq!((answer.by.as_ref(), answer.through.as_str()), (Some(&h.owner), pill_proto::ask::ASSISTANT_THROUGH), "the premise");
+    assert_eq!(web_deploy::approved(&row), None);
+    web_deploy::answered(&h.hub.way, &assistants).await;
+    assert_eq!(h.outward(&action).await.status, OutwardActionStatus::Open, "never taken up");
+    web_deploy::sweep(&h.hub.way, T0 + 86_400_000).await;
+    let swept = h.outward(&action).await;
+    assert_eq!(swept.status, OutwardActionStatus::Cancelled);
+    assert!(swept.summary.contains("pending or in flight; check the provider"), "{}", swept.summary);
+
+    // His own yes on such rows is taken up (nothing is connected to run it).
+    let (his, action) = kept(2, "web");
+    web_deploy::answered(&h.hub.way, &his).await;
+    let run = h.outward(&action).await;
+    assert_eq!(run.status, OutwardActionStatus::Cancelled);
+    assert!(run.summary.starts_with("Promotion "), "tried, not swept: {}", run.summary);
 }
 
 /// P2-3: the ask names the Production that stands as it is raised, not the

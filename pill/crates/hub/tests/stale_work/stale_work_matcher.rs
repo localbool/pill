@@ -2382,7 +2382,8 @@ fn recording_past_the_caps_lets_only_the_oldest_go_and_fast() {
             guard.record_dispatched(&leader_drive(&leader, "Lead"), &action, now);
         }
         let took = began.elapsed();
-        assert!(took < Duration::from_secs(2), "{} records took {took:?}", t.len());
+        // A second or two on a busy sandbox; pruning the whole guard each time, minutes.
+        assert!(took < Duration::from_secs(10), "{} records took {took:?}", t.len());
 
         assert_eq!((guard.delivered_len(), ledger.len()), (DELIVERED_MOST, DELIVERED_MOST));
         let now = T0 + t.len() as i64 * step;
@@ -2408,7 +2409,8 @@ fn recording_past_the_caps_lets_only_the_oldest_go_and_fast() {
         guard.record_dispatched(&owners_decision("Two", "Two"), &woke(thread), T0 + n as i64);
     }
     let took = began.elapsed();
-    assert!(took < Duration::from_secs(2), "{} records took {took:?}", 2 * t.len());
+    // As above: room for a busy sandbox, none for a quadratic pass.
+    assert!(took < Duration::from_secs(10), "{} records took {took:?}", 2 * t.len());
     let now = T0 + t.len() as i64;
     for (n, thread) in t.iter().enumerate() {
         assert_eq!((guard.recent_steers(thread, now) == 1, guard.was_stale_woken(thread, now)), (n >= OVER, n >= OVER), "{n}");

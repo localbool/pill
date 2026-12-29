@@ -23,6 +23,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use portable_pty::PtySize;
 #[cfg(not(windows))]
 use portable_pty::{CommandBuilder, native_pty_system};
+#[cfg(not(windows))]
+mod unix;
 #[cfg(windows)]
 mod windows;
 use tokio::sync::{mpsc, watch};
@@ -76,6 +78,11 @@ struct LiveTerminal {
     /// Kills the shell. Under a lock of its own, never held across anything
     /// else: a close kills a shell whose input is wedged at once.
     killer: Arc<Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>>,
+    /// Ends the thread that reads the PTY as the terminal is closed, so
+    /// what outlives its shell never keeps the PTY (see [`unix`]). Never on
+    /// the shell's own exit: what it said last is still read.
+    #[cfg(not(windows))]
+    reading: Arc<unix::Cancel>,
     #[cfg(windows)]
     reader_thread: Option<std::thread::JoinHandle<()>>,
     #[cfg(windows)]
@@ -94,13 +101,59 @@ struct LiveTerminal {
     /// `pump_output`).
     support_replies: u32,
     support_window: std::time::Instant,
-    /// Highest input seq applied per remote viewer, so input replayed after
-    /// a path change (direct link ↔ relay) is applied exactly once.
-    applied_inputs: HashMap<String, u64>,
+    applied_inputs: AppliedInputs,
+}
+
+/// How a terminal names itself ([`Terminals::described`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Described {
+    /// Its shell's process, while it runs. None on Windows.
+    pub shell: Option<u32>,
+    /// The title its programs last set (OSC 0 or 2), as they said it.
+    pub title: Option<String>,
+    /// The folder a program last said it is in (OSC 7), of this machine's.
+    /// Anything printed can say so: the shell's process knows better.
+    pub folder: Option<String>,
 }
 
 /// Remote viewers whose input seqs one terminal remembers.
 const MAX_INPUT_CLIENTS: usize = 16;
+
+/// Highest input seq applied per remote viewer, so input replayed after a
+/// path change (direct link ↔ relay) is applied exactly once. The
+/// [`MAX_INPUT_CLIENTS`] that typed last are remembered, oldest first: the
+/// one let go for a new one is never one still typing, whose replay would
+/// then be written twice.
+#[derive(Default)]
+struct AppliedInputs(VecDeque<(String, u64)>);
+
+impl AppliedInputs {
+    /// Where `client` stands, and the last seq applied from it, if it is
+    /// remembered.
+    fn last(&self, client: &str) -> Option<(usize, u64)> {
+        let at = self.0.iter().position(|(of, _)| of == client)?;
+        Some((at, self.0[at].1))
+    }
+
+    /// `seq` is applied from the client that stands at `at`, who typed last
+    /// now.
+    fn record_at(&mut self, at: usize, seq: u64) {
+        if let Some((client, _)) = self.0.remove(at) {
+            self.0.push_back((client, seq));
+        }
+    }
+
+    /// `seq` is applied from `client`, remembered or not.
+    fn record(&mut self, client: &str, seq: u64) {
+        if let Some((at, _)) = self.last(client) {
+            return self.record_at(at, seq);
+        }
+        if self.0.len() >= MAX_INPUT_CLIENTS {
+            self.0.pop_front();
+        }
+        self.0.push_back((client.to_owned(), seq));
+    }
+}
 
 /// Program-detection replies one terminal writes per [`SUPPORT_WINDOW`].
 /// Detection needs one per program launch; output that keeps asking faster
@@ -134,25 +187,34 @@ struct WriteJob {
 }
 
 /// A terminal's input: writes queued, in order, to a thread that alone holds
-/// the PTY's writer and blocks on it. Dropping the last handle lets the
+/// the PTY's writer and waits on it. Dropping the last handle lets the
 /// thread write what waits, then end (and the writer with it).
 ///
 /// Once the terminal is closed (or its shell has exited) nobody waits on a
-/// write any longer: a caller waiting on one that is wedged in the kernel
-/// (a program that never read its input, still holding the PTY) is let go
-/// with an error. The writer thread itself stays in that write until the
-/// PTY takes it or the process ends; nothing else waits on it.
+/// write any longer, the writer thread included: on Unix a write the PTY
+/// takes no more of (a program that never read its input) waits for room or
+/// for the close, whichever is first ([`unix::PtyEnd`]), so it ends with an
+/// error, as does each still queued, and the thread and its hold of the PTY
+/// with them. On Windows a caller is let go all the same, and the thread
+/// once the console closes.
 #[derive(Clone)]
 struct PtyInput {
     jobs: std::sync::mpsc::SyncSender<WriteJob>,
     closed: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(not(windows))]
+    cancel: Arc<unix::Cancel>,
 }
 
 /// How often a caller waiting on a write looks whether its terminal closed.
 const INPUT_CLOSED_LOOK: Duration = Duration::from_millis(100);
 
 impl PtyInput {
-    fn start(id: &str, mut writer: Box<dyn Write + Send>) -> std::io::Result<PtyInput> {
+    /// `cancel` calls off a write of `writer`'s that waits.
+    fn start(
+        id: &str,
+        mut writer: Box<dyn Write + Send>,
+        #[cfg(not(windows))] cancel: Arc<unix::Cancel>,
+    ) -> std::io::Result<PtyInput> {
         let (jobs, queued) = std::sync::mpsc::sync_channel::<WriteJob>(INPUT_QUEUE);
         std::thread::Builder::new()
             .name(format!("pty-write-{id}"))
@@ -173,7 +235,12 @@ impl PtyInput {
                     }
                 }
             })?;
-        Ok(PtyInput { jobs, closed: Arc::default() })
+        Ok(PtyInput {
+            jobs,
+            closed: Arc::default(),
+            #[cfg(not(windows))]
+            cancel,
+        })
     }
 
     fn is_closed(&self) -> bool {
@@ -183,6 +250,8 @@ impl PtyInput {
     /// The terminal is closed: whoever waits on a write is let go.
     fn close(&self) {
         self.closed.store(true, std::sync::atomic::Ordering::Release);
+        #[cfg(not(windows))]
+        self.cancel.cancel();
     }
 
     fn closed_error() -> std::io::Error {
@@ -836,13 +905,34 @@ impl Terminals {
             (pair.master, child, zsh_startup)
         };
         let killer = Arc::new(Mutex::new(child.clone_killer()));
+        #[cfg(windows)]
         let reader = master
             .try_clone_reader()
             .map_err(|e| EngineError::Other(format!("pty reader: {e}")))?;
+        #[cfg(windows)]
         let writer = master
             .take_writer()
             .map_err(|e| EngineError::Other(format!("pty writer: {e}")))?;
-        let writer = PtyInput::start(&id, writer).map_err(|e| {
+        #[cfg(windows)]
+        let writer = PtyInput::start(&id, writer);
+        // Ends of Zeron's own, not `portable-pty`'s, whose reads and writes
+        // can't be called off (its writer writes once more as it is dropped).
+        #[cfg(not(windows))]
+        let (reading, reader, writer) = {
+            let ends = || {
+                let (reading, writing) = (unix::Cancel::new()?, unix::Cancel::new()?);
+                let reader = unix::PtyEnd::of(&*master, reading.clone())?;
+                let writer = unix::PtyEnd::of(&*master, writing.clone())?;
+                std::io::Result::Ok((reading, writing, reader, writer))
+            };
+            let (reading, writing, reader, writer) = ends().map_err(|e| {
+                let _ = lock(&killer).kill();
+                EngineError::Other(format!("pty reader and writer: {e}"))
+            })?;
+            let writer = PtyInput::start(&id, Box::new(writer), writing);
+            (reading, Box::new(reader) as Box<dyn Read + Send>, writer)
+        };
+        let writer = writer.map_err(|e| {
             let _ = lock(&killer).kill();
             EngineError::Other(format!("pty writer thread: {e}"))
         })?;
@@ -860,6 +950,8 @@ impl Terminals {
             master: Some(master),
             writer: Some(writer),
             killer,
+            #[cfg(not(windows))]
+            reading,
             #[cfg(windows)]
             reader_thread: None,
             #[cfg(windows)]
@@ -876,7 +968,7 @@ impl Terminals {
             exited: false,
             support_replies: 0,
             support_window: std::time::Instant::now(),
-            applied_inputs: HashMap::new(),
+            applied_inputs: AppliedInputs::default(),
         }));
         lock(&self.inner.sessions).insert(id.clone(), session.clone());
         self.inner.opened_tx.send_modify(|n| *n = n.wrapping_add(1));
@@ -901,7 +993,13 @@ impl Terminals {
         #[cfg(not(windows))]
         drop(reader_thread);
         #[cfg(not(windows))]
-        let wait = tokio::task::spawn_blocking(move || child.wait());
+        let wait = {
+            let pid = child.process_id();
+            tokio::task::spawn_blocking(move || {
+                let signal = pid.and_then(unix::ended_by);
+                child.wait().map(|status| (status, signal))
+            })
+        };
         #[cfg(windows)]
         let wait = {
             // Shell lifetime must not consume workers needed by other Windows
@@ -910,7 +1008,7 @@ impl Terminals {
             std::thread::Builder::new()
                 .name(format!("pty-wait-{id}"))
                 .spawn(move || {
-                    let _ = tx.send(child.wait());
+                    let _ = tx.send(child.wait().map(|status| (status, None)));
                 })
                 .map_err(|e| {
                     lock(&self.inner.sessions).remove(&id);
@@ -1034,17 +1132,10 @@ impl Terminals {
         {
             let session = self.session(terminal_id)?;
             let mut session = lock(&session);
-            let applied = session.applied_inputs.get(client).copied().unwrap_or(0);
-            if seq <= applied {
+            if seq <= session.applied_inputs.last(client).map_or(0, |(_, applied)| applied) {
                 return Ok(false);
             }
-            if !session.applied_inputs.contains_key(client)
-                && session.applied_inputs.len() >= MAX_INPUT_CLIENTS
-                && let Some(oldest) = session.applied_inputs.keys().next().cloned()
-            {
-                session.applied_inputs.remove(&oldest);
-            }
-            session.applied_inputs.insert(client.to_owned(), seq);
+            session.applied_inputs.record(client, seq);
         }
         self.write_bytes(terminal_id, bytes)?;
         Ok(true)
@@ -1078,10 +1169,10 @@ impl Terminals {
         let live = &mut *live;
         // A viewer's first input makes its place among those remembered: the
         // slow way's.
-        let Some(applied) = live.applied_inputs.get_mut(&client) else {
+        let Some((at, applied)) = live.applied_inputs.last(&client) else {
             return Err((client, bytes));
         };
-        if seq <= *applied {
+        if seq <= applied {
             return Ok(());
         }
         let Some(writer) = live.writer.as_ref().filter(|_| !live.exited) else {
@@ -1090,7 +1181,7 @@ impl Terminals {
         // Queued and recorded under the lock (neither waits), so input
         // numbered later is never recorded, or queued, ahead of it.
         writer.try_write(client, seq, bytes, failed)?;
-        *applied = seq;
+        live.applied_inputs.record_at(at, seq);
         live.last_active_at = std::time::Instant::now();
         Ok(())
     }
@@ -1156,6 +1247,25 @@ impl Terminals {
         Ok(leader)
     }
 
+    /// What a viewer names a terminal by beside its program: its shell's
+    /// process (while it runs; Unix only), and what was said in it of its
+    /// title and its folder.
+    pub fn described(&self, terminal_id: &str) -> Result<Described, EngineError> {
+        let session = self.session(terminal_id)?;
+        let live = lock(&session);
+        // The master goes as the shell is waited for: its process id may be
+        // another's from then on.
+        #[cfg(unix)]
+        let shell = live.shell_pid.filter(|_| live.master.is_some() && !live.exited);
+        #[cfg(not(unix))]
+        let shell = None;
+        Ok(Described {
+            shell,
+            title: live.replies.title(),
+            folder: live.programs.folder().map(str::to_owned),
+        })
+    }
+
     /// Kill the shell (if still running) and drop the session + replay buffer.
     pub fn close(&self, terminal_id: &str) -> Result<(), EngineError> {
         let session = lock(&self.inner.sessions)
@@ -1206,6 +1316,14 @@ fn dispose(session: &Arc<Mutex<LiveTerminal>>, kill: bool) -> bool {
         tracing::debug!(error = %err, "terminal kill failed (already exited?)");
     }
     let mut session = lock(session);
+    // The PTY goes now, whatever still holds its other side: its threads end
+    // and every descriptor of its master closes, which hangs it up.
+    #[cfg(not(windows))]
+    {
+        session.reading.cancel();
+        session.writer.take();
+        session.master.take();
+    }
     session.initial_script.take();
     session.zsh_startup.take();
     #[cfg(windows)]
@@ -1239,6 +1357,9 @@ fn read_pty(mut reader: Box<dyn Read + Send>, tx: mpsc::UnboundedSender<Vec<u8>>
     }
 }
 
+/// How a shell ended: its status, and the signal that ended it (Unix).
+type Ended = (portable_pty::ExitStatus, Option<String>);
+
 /// Turns raw chunks into `Data` events: immediately after a quiet spell, at
 /// most once per [`TERMINAL_OUTPUT_BATCH_MS`] while output keeps coming.
 /// ConPTY keeps its output pipe open while the pseudoconsole handle is alive, even after
@@ -1249,7 +1370,7 @@ async fn pump_output(
     session: Weak<Mutex<LiveTerminal>>,
     terminals: Weak<TerminalsInner>,
     mut raw_rx: mpsc::UnboundedReceiver<Vec<u8>>,
-    mut wait: tokio::task::JoinHandle<Result<portable_pty::ExitStatus, std::io::Error>>,
+    mut wait: tokio::task::JoinHandle<Result<Ended, std::io::Error>>,
 ) {
     let batch = Duration::from_millis(TERMINAL_OUTPUT_BATCH_MS);
     let emit = |buffer: Vec<u8>| -> bool {
@@ -1308,6 +1429,7 @@ async fn pump_output(
     let mut buffer = Vec::new();
     let mut raw_open = true;
     let mut exit_code = None;
+    let mut signal = None;
     let mut last_emit = tokio::time::Instant::now() - batch;
 
     while raw_open || exit_code.is_none() {
@@ -1334,7 +1456,10 @@ async fn pump_output(
             },
             result = &mut wait, if exit_code.is_none() => {
                 exit_code = Some(match result {
-                    Ok(Ok(status)) => status.exit_code() as i32,
+                    Ok(Ok((status, by))) => {
+                        signal = by;
+                        status.exit_code() as i32
+                    }
                     Ok(Err(err)) => {
                         tracing::debug!(error = %err, "terminal wait failed");
                         -1
@@ -1389,7 +1514,7 @@ async fn pump_output(
         session.emit(TerminalEvent::Exit {
             seq,
             exit_code: exit_code.unwrap_or(-1),
-            signal: None,
+            signal,
         });
         drop(session);
         if let Some(terminals) = terminals.upgrade() {
@@ -2206,8 +2331,7 @@ mod initial_command_tests {
         assert!(seen.contains("other-42"), "{seen}");
 
         // A close kills the wedged one at once, and nobody waits on its
-        // write any longer (the write itself may stay wedged in the kernel
-        // while the PTY lives on: only its own writer thread waits on it).
+        // write any longer.
         let (t, id) = (terminals.clone(), stuck.id.clone());
         at_once("close", Box::new(move || t.close(&id).is_ok())).await;
         assert!(terminals.status(&stuck.id).is_err());
@@ -2217,6 +2341,136 @@ mod initial_command_tests {
         }
         assert!(wedging.is_finished(), "a caller still waits on the wedged write of a closed terminal");
         terminals.close(&other.id).unwrap();
+    }
+
+    /// Fork patch (Pill, standalone terminals): a terminal closed while its
+    /// program reads no input, and which outlives the close (it ignores the
+    /// hangup, and holds the PTY's other side), is let go of whole: its two
+    /// threads end and every descriptor of its PTY's master closes, at once,
+    /// not once that program or the node ends.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wedged_terminal_closed_lets_go_of_its_threads_and_its_pty() {
+        /// Ends what outlived its terminal, however the test ends (the
+        /// shell's wait would hold the runtime's end otherwise).
+        struct Ended(Vec<u32>);
+        impl Drop for Ended {
+            fn drop(&mut self) {
+                for pid in &self.0 {
+                    // SAFETY: a signal to a process this test started.
+                    unsafe { libc::kill(*pid as i32, libc::SIGKILL) };
+                }
+            }
+        }
+        /// This process's descriptors of the master of `/dev/pts/{n}`.
+        fn masters_of(n: u32) -> usize {
+            std::fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
+                .filter(|fd| {
+                    let mut of: libc::c_uint = 0;
+                    // SAFETY: the call writes one `c_uint`; a descriptor
+                    // closed meanwhile, or no PTY's, answers an error.
+                    (unsafe { libc::ioctl(*fd, libc::TIOCGPTN as _, &mut of) }) == 0 && of == n
+                })
+                .count()
+        }
+        /// The threads that read and write terminal `id` (a thread's name
+        /// is cut at 15 bytes).
+        fn threads_of(id: &str) -> usize {
+            let names = [format!("pty-write-{id}"), format!("pty-read-{id}")].map(|name| name[..15].to_owned());
+            std::fs::read_dir("/proc/self/task")
+                .unwrap()
+                .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+                .filter(|comm| names.iter().any(|name| name == comm.trim_end()))
+                .count()
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let terminals = Terminals::new();
+        let _shut = ShutOnDrop(terminals.clone());
+        let home = home_of_its_own(root.path());
+        let stuck = terminals.open_with_shell_and_environment(root.path().to_str().unwrap(), 80, 24, Some("/bin/sh"), &home).unwrap();
+        terminals.write(&stuck.id, "trap '' HUP; sleep 600\n").unwrap();
+        let program = tokio::time::timeout(AT_MOST, async {
+            loop {
+                if let Some(pid) = terminals.foreground_process(&stuck.id).unwrap() {
+                    return pid;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("sleep never ran");
+        let shell = terminals.described(&stuck.id).unwrap().shell.unwrap();
+        let _ended = Ended(vec![program, shell]);
+        let slave = std::fs::read_link(format!("/proc/{shell}/fd/0")).unwrap();
+        let n: u32 = slave.to_str().unwrap().strip_prefix("/dev/pts/").unwrap().parse().unwrap();
+
+        let wedged = {
+            let (terminals, id) = (terminals.clone(), stuck.id.clone());
+            std::thread::spawn(move || while terminals.write_bytes(&id, &[b'\n'; 60 * 1024]).is_ok() {})
+        };
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        assert!(!wedged.is_finished(), "nothing was wedged");
+        assert_eq!((threads_of(&stuck.id), masters_of(n)), (2, 3), "its threads, and its master's descriptors: its own, the reader's, the writer's");
+
+        terminals.close(&stuck.id).unwrap();
+        let began = std::time::Instant::now();
+        while (threads_of(&stuck.id), masters_of(n), wedged.is_finished()) != (0, 0, true) {
+            assert!(
+                began.elapsed() < Duration::from_secs(2),
+                "still held: {} threads, {} descriptors, its writer let go: {}",
+                threads_of(&stuck.id),
+                masters_of(n),
+                wedged.is_finished()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // What held it outlived the close: nothing above waited on its end.
+        assert!(std::path::Path::new(&format!("/proc/{program}")).exists(), "the program ended with its terminal: the test shows nothing");
+    }
+
+    /// A shell a signal ended says which; one that exits says none.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_exit_names_the_signal_that_ended_the_shell() {
+        let root = tempfile::tempdir().unwrap();
+        let terminals = Terminals::new();
+        let _shut = ShutOnDrop(terminals.clone());
+        for (typed, code, by) in [("kill -9 $$\n", 1, Some("SIGKILL")), ("exit 5\n", 5, None)] {
+            let shell = terminals.open_with_shell_and_environment(root.path().to_str().unwrap(), 80, 24, Some("/bin/sh"), &home_of_its_own(root.path())).unwrap();
+            let mut rx = terminals.subscribe(&shell.id, None).unwrap();
+            terminals.write(&shell.id, typed).unwrap();
+            let exit = tokio::time::timeout(AT_MOST, async {
+                loop {
+                    if let Some(TerminalEvent::Exit { exit_code, signal, .. }) = rx.recv().await {
+                        return (exit_code, signal);
+                    }
+                }
+            })
+            .await
+            .expect("its exit");
+            assert_eq!((exit.0, exit.1.as_deref()), (code, by), "{typed}");
+            assert_eq!(terminals.described(&shell.id).unwrap().shell, None, "an ended shell's process may be another's");
+        }
+    }
+
+    /// The viewer let go for a new one is the one that typed longest ago.
+    #[test]
+    fn a_viewer_still_typing_is_never_the_one_forgotten() {
+        let mut applied = AppliedInputs::default();
+        for n in 0..MAX_INPUT_CLIENTS {
+            applied.record(&format!("v{n}"), 1);
+        }
+        applied.record("v0", 2);
+        for n in 0..MAX_INPUT_CLIENTS - 1 {
+            applied.record(&format!("new{n}"), 1);
+            applied.record("v0", 3 + n as u64);
+        }
+        assert_eq!(applied.last("v0").map(|(_, seq)| seq), Some(1 + MAX_INPUT_CLIENTS as u64), "the one typing was forgotten");
+        assert!(applied.last("v1").is_none());
+        assert_eq!(applied.0.len(), MAX_INPUT_CLIENTS);
     }
 
     /// Fork patch (Pill, standalone terminals): input taken at once is
@@ -2291,9 +2545,9 @@ mod initial_command_tests {
         let recorded = {
             let session = terminals.session(&shell.id).unwrap();
             let live = lock(&session);
-            live.applied_inputs["a"]
+            live.applied_inputs.last("a").map(|(_, seq)| seq)
         };
-        assert_eq!(recorded, seq - 1, "input given back was recorded as written");
+        assert_eq!(recorded, Some(seq - 1), "input given back was recorded as written");
         terminals.close(&shell.id).unwrap();
         assert!(once(seq, "x").is_err(), "a closed terminal takes nothing");
         assert!(lock(&said).iter().all(|(client, _, _)| client == "a"));

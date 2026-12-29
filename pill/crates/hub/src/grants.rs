@@ -6756,7 +6756,9 @@ pub(crate) mod tests {
     async fn a_pill_routers_broker_never_sends_another_addresss_key() {
         let first = Router::start(vec![leased_answer("ag-1", "ya29.one", NOW + HOUR)]).await;
         let (_dir, keys, _feed) = feed_of(&[], &[]);
-        let broker = Broker::pill_router(first.url.clone(), Some(keys.clone())).with_timeouts(Duration::from_millis(500), Duration::from_millis(500));
+        // Time enough for every answer that comes, however loaded the machine.
+        let ample = Duration::from_secs(60);
+        let broker = Broker::pill_router(first.url.clone(), Some(keys.clone())).with_timeouts(ample, ample);
         let request = LeaseRequest { session: node_session("nod_1"), source: LeaseSource::PillRouter { generation: 1 }, ..LeaseRequest::default() };
         for key in ["key-1", "key-2"] {
             keys.put_pill_router_key(key, &first.url, NOW).unwrap();
@@ -6771,18 +6773,19 @@ pub(crate) mod tests {
         assert_eq!(broker.look_at_feedback_usage().await, 0);
         assert_eq!((leases(&first).len(), first.took().len()), (asked, asked), "it was not asked");
 
-        // A change under way, refused in the end: the key is as it was.
+        // A change under way for longer than a lease may take: not asked. Its
+        // short time always runs out, as the change is held throughout.
         let changing = keys.pill_router_change.clone().write_owned().await;
-        let waited = broker.lease(&request).await.expect_err("within its time");
+        let hurried = Broker::pill_router(first.url.clone(), Some(keys.clone())).with_timeouts(Duration::from_millis(50), Duration::from_millis(50));
+        let waited = hurried.lease(&request).await.expect_err("within its time");
         assert!(waited.broker_transient() && waited.message().contains("still under way") && !waited.message().contains("did not answer"), "{waited}");
         assert_eq!(first.took().len(), asked);
-        let (put, url) = (keys.clone(), first.url.clone());
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            put.put_pill_router_key("key-2", &url, NOW).unwrap();
-            drop(changing);
-        });
-        broker.lease(&request).await.expect("leased once it is settled");
+        // Asked while it is under way, and settled only then: it waits for it.
+        let mut waiting = std::pin::pin!(broker.lease(&request));
+        assert!(futures_util::poll!(waiting.as_mut()).is_pending(), "it waits for the change");
+        keys.put_pill_router_key("key-2", &first.url, NOW).unwrap();
+        drop(changing);
+        waiting.await.expect("leased once it is settled");
         assert_eq!(leases(&first).last().unwrap().authorization.as_deref(), Some("Bearer key-2"));
     }
 

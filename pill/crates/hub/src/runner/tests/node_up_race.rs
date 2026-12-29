@@ -11,7 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use pill_proto::transcript::EntryBody;
 use pill_proto::vm::{Isolation, VmDriverKind, VmNetwork, VmReport, VmSettings};
 use pill_proto::wire::{
-    Applied, EntryFrame, NodeFrame, PreviewMade, PreviewsMade, Steer, TurnMark, TurnOutcome, ATTACHMENT_NOTES_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE, HUB_COMPACT_FEATURE, NATIVE_PDF_FEATURE, PREVIEWS_MADE_FEATURE, STAGED_BY_PATH_FEATURE, PROJECT_MENTIONS_FEATURE, DRAINING_SLOTS_FEATURE, SESSION_ROTATION_FEATURE, STEER_ONLY_RUNNING_FEATURE, THREAD_ENTRY_FEATURE, WIRE_VERSION,
+    Applied, EntryFrame, NodeFrame, PreviewMade, PreviewsMade, Steer, TurnMark, TurnOutcome, ATTACHMENT_NOTES_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE, HUB_COMPACT_FEATURE, NATIVE_PDF_FEATURE, PREVIEWS_MADE_FEATURE, STAGED_BY_PATH_FEATURE, PROJECT_MENTIONS_FEATURE, DRAINING_SLOTS_FEATURE, HOLDS_BACKGROUND_FEATURE, SESSION_ROTATION_FEATURE, STEER_ONLY_RUNNING_FEATURE, THREAD_ENTRY_FEATURE, WIRE_VERSION,
 };
 use pill_proto::{Envelope, Output, TurnMention};
 use serde_json::json;
@@ -1851,5 +1851,80 @@ async fn a_turn_on_a_model_antigravity_cannot_run_fails_once_until_it_is_handed_
     let turn = line.made_and_handed().await;
     assert_eq!(turn.message.text, "Draw it");
     world.failed(&thread, 1, "it runs").await;
+    world.end().await;
+}
+
+/// A thread whose last handoff the hub holds only the entry of, its node
+/// having said it wrote more (as just after a reconnect), and noted as
+/// running where that handoff took it: as one an earlier run of the hub left.
+impl World {
+    async fn behind_a_handoff(name: &str) -> (World, Dialled) {
+        let world = World::start_on(name, "b-harness").await;
+        // A node that says what its harness holds in the background: of one
+        // that cannot, a thread at rest may hold some, and never moves.
+        let (mut line, go) = world.dial_into_the_window(&[READS, &[HOLDS_BACKGROUND_FEATURE]].concat()).await;
+        world.up(&go).await;
+        let handoff = EntryBody::Handoff {
+            from: crate::handoff::end(Some("m-1"), Some("a-harness"), None),
+            to: crate::handoff::end(Some("m-2"), Some("b-harness"), None),
+            state: pill_proto::transcript::Progress::Running,
+            carried: Vec::new(),
+            left_out: Vec::new(),
+            mode: None,
+            carried_tokens: None,
+            target_window: None,
+            generation: Some(7),
+            from_slot: None,
+            to_slot: None,
+        };
+        line.piece(1, Some(EntryBody::Text { text: "Said before it moved.".into() }), None).await;
+        line.piece(2, Some(handoff), None).await;
+        let until = tokio::time::Instant::now() + SOON;
+        while world.hub.transcripts.view(&world.thread).is_none_or(|view| view.last_seq < 2) {
+            assert!(tokio::time::Instant::now() < until, "its pieces are kept");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Made there, so its turns go on in its session unless handed over.
+        world.hub.transcripts.set(&world.thread, Meta::Created(true));
+        world.hub.transcripts.runs_on(&world.thread, Some("b-harness".into()), Some("m-2".into()));
+        let frame = pill_proto::wire::StateFrame { thread: world.thread.clone(), state: pill_proto::wire::LiveState::Warm, at: 1, last_seq: 3, holds_work: false, holds_background: false };
+        let conn = world.hub.nodes.outbox().connection(&world.node).expect("its line is up");
+        world.tell(Msg::State { node: world.node.clone(), conn: Some(conn), frame }).await;
+        (world, line)
+    }
+}
+
+/// A message sent before its node has sent again all it wrote waits for the
+/// rest, which says the last handoff got somewhere: its turn goes on in that
+/// harness's session, never given the conversation again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_sent_just_after_a_reconnect_never_hands_a_finished_handoff_over_again() {
+    let (world, mut line) = World::behind_a_handoff("handoff-behind").await;
+    let thread = world.thread.clone();
+    world.ask(&thread, "Go on").await;
+    line.hears_no_more().await;
+    line.piece(3, Some(EntryBody::Text { text: "Said after it moved.".into() }), None).await;
+    let turn = line.made_and_handed().await;
+    assert_eq!(turn.message.text, "Go on");
+    assert!(turn.handoff.is_none() && turn.fork.is_none(), "its session there has the conversation: {:?}, {:?}", turn.handoff, turn.fork);
+    assert_eq!(world.hub.transcripts.runs_on_harness(&thread).as_deref(), Some("b-harness"));
+    world.failed(&thread, 0, "held, never failed").await;
+    world.end().await;
+}
+
+/// The rest never comes: the message waits only so long, and its turn is a
+/// handoff again, so its harness is never left without the conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_waits_only_so_long_for_what_its_node_never_sends() {
+    let (world, mut line) = World::behind_a_handoff("handoff-never").await;
+    let thread = world.thread.clone();
+    world.ask(&thread, "Go on").await;
+    let turn = line.made_and_handed().await;
+    assert_eq!(turn.message.text, "Go on");
+    assert!(turn.fork.is_none(), "{:?}", turn.fork);
+    let carried = turn.handoff.expect("handed over again");
+    assert_eq!(carried.from_harness.as_deref(), Some("a-harness"), "from where it last ran");
+    assert!(carried.earlier.contains("Said before it moved."), "{}", carried.earlier);
+    world.failed(&thread, 0, "held, never failed").await;
     world.end().await;
 }

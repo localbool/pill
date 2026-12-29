@@ -37,6 +37,10 @@ interface StandIn {
   released: Set<string>;
   /** The threads each card may be drawn in (PC-3b), as the hub's `cards::app::shown_in` holds them; none: any. */
   shownIn: Map<string, string[]>;
+  /** Cards whose read does not come back (`wait`), or finds the line down (`offline`), by id. */
+  stuck: Map<string, string>;
+  /** The parts of the app the stand-in's hub says beside its cards (`cards_ux_v2`). */
+  features: Set<string>;
   /** The actions the stand-in's mini-apps posted, newest last (with the thread they were drawn in): what the tests read. */
   actions: Array<{ card: string; payload: Record<string, unknown>; thread?: string }>;
 }
@@ -44,8 +48,8 @@ let standIn: StandIn | null = null;
 /** Counts each stand-in put in or taken out, so what reads `cardsOnHub` follows it. */
 const [standIns, setStandIns] = createSignal(0, { ownedWrite: true });
 
-/** Puts in (or takes out) stand-in cards: `{ cards: [{ card, content }], relay }`. The tests' and screenshots' only. */
-export function standInCards(s: { cards?: Array<{ card: unknown; content?: unknown }>; relay?: boolean; shownIn?: Record<string, string[]>; approvals?: Record<string, unknown>; released?: string[] } | null): void {
+/** Puts in (or takes out) stand-in cards: `{ cards: [{ card, content }], relay, features }`. The tests' and screenshots' only. */
+export function standInCards(s: { cards?: Array<{ card: unknown; content?: unknown }>; relay?: boolean; shownIn?: Record<string, string[]>; approvals?: Record<string, unknown>; released?: string[]; features?: string[]; stuck?: Record<string, "wait" | "offline"> } | null): void {
   if (!s) {
     standIn = null;
   } else {
@@ -54,12 +58,18 @@ export function standInCards(s: { cards?: Array<{ card: unknown; content?: unkno
       const view = readView(c.card);
       if (view) cards.set(view.id, { view, content: readContent(c.content) });
     }
-    standIn = { cards, relay: s.relay !== false, actions: [], shownIn: new Map(Object.entries(s.shownIn ?? {})), approvals: new Map(Object.entries(s.approvals ?? {})), released: new Set(s.released ?? []) };
+    standIn = { cards, relay: s.relay !== false, actions: [], shownIn: new Map(Object.entries(s.shownIn ?? {})), approvals: new Map(Object.entries(s.approvals ?? {})), released: new Set(s.released ?? []), features: new Set(s.features ?? []), stuck: new Map(Object.entries(s.stuck ?? {})) };
   }
   kept.clear();
   passed.clear();
   setStandIns((n) => n + 1);
   setChanged((n) => ({ ...n, all: (n.all ?? 0) + 1 }));
+}
+/** A stand-in's read of `id` that is held up or fails, as a line would do it; else it goes on. */
+async function stuckRead(id: string): Promise<void> {
+  const how = standIn?.stuck.get(id);
+  if (how === "wait") await new Promise<never>(() => undefined);
+  if (how === "offline") throw new Error("offline");
 }
 /** What the stand-in's mini-apps posted. */
 export const standInActions = (): Array<{ card: string; payload: Record<string, unknown>; thread?: string }> => [...(standIn?.actions ?? [])];
@@ -84,6 +94,16 @@ export function cardsFeatureState(): CardsState {
  * a welcome that names cards arrives, and go as one that names none does.
  */
 export const cardsOnHub = (): boolean => cardsFeatureState() === "on";
+
+/**
+ * Whether cards are drawn in their second design (`src/cards2`, `architecture/pill-link-cards/design-v2`): where this
+ * hub's welcome said `cards_ux_v2`; in their first anywhere else. Read as a card draws, so it follows the next welcome.
+ */
+export function cards2(): boolean {
+  standIns();
+  const s = status();
+  return standIn ? standIn.features.has("cards_ux_v2") : hasFeatureIn(s, "cards_ux_v2");
+}
 
 /** Cards are off on this hub: no read of them may be sent, whoever asks. */
 const cardsOff = (): boolean => !standIn && !untrack(cardsOnHub);
@@ -113,6 +133,7 @@ export function getCard(id: string, version = 0): Promise<Got> {
   if (had && (version === 0 || had.version >= version)) return had.got;
   const got = (async (): Promise<Got> => {
     if (standIn) {
+      await stuckRead(id);
       const s = standIn.cards.get(id);
       if (!s) throw new Error(`${id} names no card`);
       if (standIn.released.has(id)) throw new Error(`${id} expired, files let go`);
@@ -144,6 +165,7 @@ export function readCardIn(id: string, thread: string, opts: { fresh?: boolean; 
   if (!opts.fresh && had && passed.has(key) && had.version >= (opts.atLeast ?? 0)) return had.got;
   const got = (async (): Promise<Got> => {
     if (standIn) {
+      await stuckRead(id);
       const s = standIn.cards.get(id);
       if (!s) throw new Error(`${id} names no card`);
       const only = standIn.shownIn.get(id);

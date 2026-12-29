@@ -98,6 +98,8 @@ const SHARED_REMOVED: &str = "Pill's copy of this sign-in was removed. gcloud's 
 /// Said as one is that has a sign-in of its own, of an account this machine's
 /// gcloud has too.
 const SAME_ACCOUNT_REMOVED: &str = "Pill's copy of this sign-in was removed. gcloud on this machine is signed in to the same account, so nothing was revoked at Google, and it still works there.\n";
+/// Said as one is that has other accounts beside it.
+const SAME_ACCOUNT_AND_OTHERS_REMOVED: &str = "Pill's copies of this profile's accounts were removed. gcloud on this machine is signed in to one of them, so none was revoked at Google. It still works there, and the profile's other accounts stay valid at Google until you revoke them.\n";
 /// Said where it could not be told whether that is so.
 const UNSURE_REMOVED: &str = "Pill's copy of this sign-in was removed. Whether gcloud on this machine is signed in to the same account could not be read, so nothing was revoked at Google.\n";
 /// What a database's copy goes in there starts with.
@@ -505,6 +507,11 @@ async fn bounded_in<T: Send + 'static>(source: LocalSigninSource, places: Places
     if places.home.as_os_str().is_empty() || !places.home.is_absolute() {
         return Err(LocalSigninFault::NotFound);
     }
+    bounded(source, places, read).await
+}
+
+/// [`bounded_in`], a home known or not.
+async fn bounded<T: Send + 'static>(source: LocalSigninSource, places: Places, read: impl FnOnce(&Places) -> Result<T, LocalSigninFault> + Send + 'static) -> Result<T, LocalSigninFault> {
     let key = PathBuf::from(format!("integration-local-signin/{}", source.integration_id().unwrap_or_default()));
     crate::fs_probe::probe_bounded_async(&key, READ_WAIT, move || read(&places)).await.unwrap_or(Err(LocalSigninFault::Unreadable))
 }
@@ -1800,8 +1807,9 @@ pub(super) enum HereOnly {
     /// It has a copy of this machine's own sign-in ([`SHARED`]).
     Adopted,
     /// It was signed in on its own, as an account this machine's gcloud is
-    /// signed in to as well.
-    SameAccount,
+    /// signed in to as well: with `others` in the profile, which this
+    /// machine's is not known to have.
+    SameAccount { others: bool },
     /// It could not be read whether that is so.
     Unsure,
 }
@@ -1811,7 +1819,8 @@ impl HereOnly {
     pub(super) fn said(self) -> &'static str {
         match self {
             HereOnly::Adopted => SHARED_REMOVED,
-            HereOnly::SameAccount => SAME_ACCOUNT_REMOVED,
+            HereOnly::SameAccount { others: false } => SAME_ACCOUNT_REMOVED,
+            HereOnly::SameAccount { others: true } => SAME_ACCOUNT_AND_OTHERS_REMOVED,
             HereOnly::Unsure => UNSURE_REMOVED,
         }
     }
@@ -1827,23 +1836,22 @@ pub(super) async fn signs_out_here(runner: &Runner, integration: &str, profile: 
     if is_shared(runner, integration, profile)? {
         return Ok(Some(HereOnly::Adopted));
     }
-    let source = LocalSigninSource::GcpLocalConfig;
-    if source.integration_id() != Some(integration) {
+    if LocalSigninSource::GcpLocalConfig.integration_id() != Some(integration) {
         return Ok(None);
     }
-    let dir = runner.profile_dir(integration, profile)?;
-    let adopting = adopting(&runner.data);
-    match bounded_in(source, Places::here(None), move |places| Ok(same_account(places, &dir, &adopting))).await {
-        Ok(why) => Ok(why),
-        // No home is known, so no gcloud of this person's.
-        Err(LocalSigninFault::NotFound) => Ok(None),
-        Err(_) => Ok(Some(HereOnly::Unsure)),
-    }
+    Ok(compared(Places::here(None), runner.profile_dir(integration, profile)?, adopting(&runner.data)).await)
+}
+
+/// [`same_account`], off Tokio. No home need be known: `CLOUDSDK_CONFIG` may
+/// name gcloud's folder still.
+async fn compared(places: Places, dir: PathBuf, adopting: PathBuf) -> Option<HereOnly> {
+    bounded(LocalSigninSource::GcpLocalConfig, places, move |places| Ok(same_account(places, &dir, &adopting))).await.unwrap_or(Some(HereOnly::Unsure))
 }
 
 /// Whether the profile in `dir`, not marked, has an account this machine's own
 /// gcloud has too, whatever its case and whichever of them is active: one is
-/// enough, for `--all` ends each. In doubt it is held to.
+/// enough, for `--all` ends each. In doubt it is held to, a folder of two that
+/// cannot be read included.
 fn same_account(places: &Places, dir: &Path, adopting: &Path) -> Option<HereOnly> {
     // Names alone are compared, and nothing of this machine's is taken, so
     // its access lists are not asked after and a linked folder is followed.
@@ -1853,26 +1861,38 @@ fn same_account(places: &Places, dir: &Path, adopting: &Path) -> Option<HereOnly
     if matches!(&own, Err(LocalSigninFault::NotFound)) || own.as_ref().is_ok_and(Vec::is_empty) {
         return None;
     }
-    match (own, gcloud_folder(places).and_then(|dir| accounts(&dir))) {
-        (_, Err(LocalSigninFault::NotFound)) => None,
-        (_, Ok(machines)) if machines.is_empty() => None,
-        (Ok(own), Ok(machines)) => {
-            let machines: Vec<String> = machines.iter().map(|account| account.to_lowercase()).collect();
-            own.iter().any(|account| machines.contains(&account.to_lowercase())).then_some(HereOnly::SameAccount)
+    let (mut machines, mut unread) = (Vec::new(), false);
+    for folder in gcloud_folders(places) {
+        match folder.and_then(|dir| accounts(&dir)) {
+            Ok(more) => machines.extend(more.iter().map(|account| account.to_lowercase())),
+            Err(LocalSigninFault::NotFound) => {}
+            Err(_) => unread = true,
         }
-        _ => Some(HereOnly::Unsure),
+    }
+    if machines.is_empty() && !unread {
+        return None;
+    }
+    let Ok(own) = own else { return Some(HereOnly::Unsure) };
+    match own.iter().filter(|account| machines.contains(&account.to_lowercase())).count() {
+        0 => unread.then_some(HereOnly::Unsure),
+        shared => Some(HereOnly::SameAccount { others: shared < own.len() }),
     }
 }
 
-/// This machine's own gcloud folder, past any link. Not found only where
-/// there is none: a link to a folder that is away is unreadable, for the
-/// sign-in in it may be back.
-fn gcloud_folder(places: &Places) -> Result<PathBuf, LocalSigninFault> {
-    let at = places.gcloud.clone().unwrap_or_else(|| places.home.join(".config/gcloud"));
-    std::fs::canonicalize(&at).map_err(|err| {
-        let away = at.ancestors().any(|dir| dir.is_symlink() && !dir.exists());
-        if away { LocalSigninFault::Unreadable } else { fault_of_io(&err) }
-    })
+/// This machine's own gcloud folders, past any link, each once: the one its
+/// `CLOUDSDK_CONFIG` names, and the home's, which a shell without that
+/// variable uses. Not found only where there is none: a link to a folder that
+/// is away is unreadable, for the sign-in in it may be back.
+fn gcloud_folders(places: &Places) -> Vec<Result<PathBuf, LocalSigninFault>> {
+    let homes = places.home.is_absolute().then(|| places.home.join(".config/gcloud"));
+    let mut folders: Vec<_> = places.gcloud.iter().cloned().chain(homes).map(|at| {
+        std::fs::canonicalize(&at).map_err(|err| {
+            let away = at.ancestors().any(|dir| dir.is_symlink() && !dir.exists());
+            if away { LocalSigninFault::Unreadable } else { fault_of_io(&err) }
+        })
+    }).collect();
+    folders.dedup();
+    folders
 }
 
 /// Signs a profile out on this machine alone ([`signs_out_here`]), by removing

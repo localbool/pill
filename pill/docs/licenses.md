@@ -98,9 +98,9 @@ the build and CI fail on any other.
   `@f-office/core`, and the CLDR locale data in `@ironcalc/wasm-xlsx`. That text ships as
   `licenses/LICENSE-Unicode-3.0.txt`, and IronCalc's own copy of the notice is in
   `THIRD_PARTY_NOTICES.md`.
-  - The Apache-2.0 packages are `@pierre/diffs`, `@pierre/highlights`, `@pierre/theme`,
+  - The Apache-2.0 packages are `@pierre/diffs`, `@pierre/highlights`, `@pierre/patches`, `@pierre/theme`,
     `@pierre/theming`, `@pierre/trees`, `@pierre/words`, `@ui-sdk/core` and `@ui-sdk/solid`.
-  - `@pierre/highlights`, `@pierre/theme`, `@pierre/trees` and `@pierre/words` include a
+  - `@pierre/highlights`, `@pierre/patches`, `@pierre/theme`, `@pierre/trees` and `@pierre/words` include a
     `NOTICE.md`, and so does `@svta/cml-error-codes` (through Video.js). Apache-2.0 §4(d) asks that
     its contents travel with the built client: `THIRD_PARTY_NOTICES.md` has each in full, and
     `pill/client/app/test/licenses.test.mjs` fails when an installed Apache-2.0 package's is not there.
@@ -137,7 +137,7 @@ the build and CI fail on any other.
 - **Office, PDF and Deliverables engines in `pill/client/app`** (credited in `README.md`'s
   "Deliverables, Office & PDF"): `pdfjs-dist` 6.5.438 (Apache-2.0), `textglide` 0.1.1 (MIT), `@ironcalc/wasm-xlsx` 0.9.1
   (`MIT OR Apache-2.0`), `@f-office/core` 0.14.0 (MIT) with the OFL-1.1 Office page fonts,
-  `@p10node/office-engine` 0.22.0 (MIT), the `@pierre/*` packages above (Apache-2.0), `three`
+  `@p10node/office-engine` 0.23.1 (MIT), the `@pierre/*` packages above (Apache-2.0), `three`
   0.187.0 (MIT), `@videojs/html` 10.9.0 (Apache-2.0) and `mermaid` 13.0.0 (MIT). The prebuilt
   `pill-pdf-wasm` files in `src/deliverables/pdf/wasm/` are the crate above (MIT, with the notices
   of what it links).

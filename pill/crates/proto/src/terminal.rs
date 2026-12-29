@@ -198,7 +198,8 @@ fn base64_decode_strict(text: &str) -> Option<Vec<u8>> {
 pub struct TerminalSessionInfo {
     pub id: String,
     pub node: NodeId,
-    /// The folder it opened in.
+    /// The folder its shell is in now (where it opened, while its node
+    /// can't tell, and from a node of before that followed it).
     pub cwd: String,
     /// The shell's name (`zsh`, `bash`, `pwsh`).
     pub shell: String,

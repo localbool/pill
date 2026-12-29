@@ -129,6 +129,41 @@ fn is_catalog_test(rel: &Path) -> bool {
     }
 }
 
+/// The catalog's descriptions in another language, which list each entry by
+/// its folder's name as a bare key: a `.ts` file directly in the app's
+/// `settings/integrations/said/`, one per language, so a new language needs
+/// no entry here. In these files alone those keys are passed over (see
+/// [`catalog_said_keys`]); a vendor named in a description, a comment or any
+/// other way is still found.
+fn is_catalog_said_file(rel: &Path) -> bool {
+    let parts: Vec<&str> = rel.iter().filter_map(|p| p.to_str()).collect();
+    matches!(parts.as_slice(), ["client", "app", "src", "settings", "integrations", "said", name] if name.ends_with(".ts"))
+}
+
+/// Each built-in catalog entry's folder.
+fn catalog_folders(root: &Path) -> Vec<String> {
+    let dir = root.join("plugins/integrations");
+    let entries = std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    entries.flatten().filter(|e| e.path().join("pill-plugin.json").is_file()).map(|e| e.file_name().to_string_lossy().into_owned()).collect()
+}
+
+/// How a [said file](is_catalog_said_file) opens the entry of each of
+/// `folders` that names one of `banned`: a line of its own, the folder's
+/// exact name as the key (quoted where TypeScript needs it) and the start of
+/// its list. Lowercase, as the scan compares.
+fn catalog_said_keys(folders: &[String], banned: &[&str]) -> Vec<String> {
+    let mut keys = Vec::new();
+    for folder in folders.iter().map(|f| f.to_ascii_lowercase()) {
+        if !banned.iter().any(|b| folder.contains(b)) {
+            continue;
+        }
+        let bare = !folder.starts_with(|c: char| c.is_ascii_digit()) && folder.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        keys.push(if bare { format!("\n  {folder}: [") } else { format!("\n  \"{folder}\": [") });
+    }
+    keys.sort();
+    keys
+}
+
 /// Every string a built-in manifest holds, and each entry's folder.
 fn catalog_strings(root: &Path) -> Vec<String> {
     fn strings(value: &serde_json::Value, out: &mut Vec<String>) {
@@ -228,6 +263,41 @@ const V1_0_1_NOTES: &[&str] = &[
     "restores posthog (including its read-only permission level), datadog, neon, todoist, and stripe with hosted browser sign-in",
 ];
 
+/// The source scan: what it looks for, and what it passes over in the
+/// catalog's own files.
+struct Scan {
+    banned: Vec<&'static str>,
+    literals: Vec<String>,
+    said_keys: Vec<String>,
+    test_banned: Vec<&'static str>,
+}
+
+impl Scan {
+    fn new(root: &Path) -> Self {
+        let banned = source_banned();
+        let strings = catalog_strings(root);
+        Self {
+            literals: catalog_literals(&strings, &banned),
+            said_keys: catalog_said_keys(&catalog_folders(root), &banned),
+            test_banned: catalog_test_banned(&strings),
+            banned,
+        }
+    }
+
+    /// The banned words that `text`, the source file at `rel`, names.
+    fn hits(&self, rel: &Path, text: &str) -> Vec<String> {
+        if CATALOG_FILES.iter().any(|c| Path::new(c) == rel) {
+            named(text, &self.banned, &self.literals)
+        } else if is_catalog_said_file(rel) {
+            named(text, &self.banned, &self.said_keys)
+        } else if is_catalog_test(rel) {
+            named(text, &self.test_banned, &[])
+        } else {
+            named(text, &self.banned, &passed_over(rel))
+        }
+    }
+}
+
 /// What a source file's scan passes over: in Codex's harness file, the line
 /// that switches its remote feature gates off; in the node's action labels,
 /// the line that spells the name of PostHog's catalog entry; in the Vault's
@@ -283,25 +353,16 @@ fn nothing_shipped_names_a_telemetry_vendor() {
         assert!(scanned.contains(&PathBuf::from(path)), "{path} is not in the scan: drop it from the list naming it");
     }
     assert!(scanned.iter().filter(|f| is_catalog_test(f)).count() > CATALOG_TESTS.len(), "no test is named for the catalog any more");
+    assert!(scanned.iter().any(|f| is_catalog_said_file(f)), "the catalog's descriptions in other languages have moved: is_catalog_said_file finds none");
 
-    let banned = source_banned();
-    let strings = catalog_strings(&root);
-    let literals = catalog_literals(&strings, &banned);
-    let test_banned = catalog_test_banned(&strings);
+    let scan = Scan::new(&root);
     let mut found = Vec::new();
     for (file, rel) in files.iter().zip(&scanned) {
         if rel == this {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(file) else { continue };
-        let hits = if CATALOG_FILES.iter().any(|c| Path::new(c) == rel) {
-            named(&text, &banned, &literals)
-        } else if is_catalog_test(rel) {
-            named(&text, &test_banned, &[])
-        } else {
-            named(&text, &banned, &passed_over(rel))
-        };
-        found.extend(hits.into_iter().map(|hit| format!("{}: {hit}", rel.display())));
+        found.extend(scan.hits(rel, &text).into_iter().map(|hit| format!("{}: {hit}", rel.display())));
     }
     assert!(found.is_empty(), "telemetry vendors named in shipped code:\n{}", found.join("\n"));
 }
@@ -424,6 +485,100 @@ fn a_catalog_literal_hides_nothing_else() {
     for s in &vendor {
         let quoted = serde_json::to_string(s).unwrap();
         assert!(named(&quoted, &test_banned, &[]).is_empty(), "a catalog test may quote the catalog: {quoted}");
+    }
+}
+
+/// The catalog's descriptions in other languages may name an entry by its
+/// folder, as the key that opens its list, and name a vendor in no other
+/// way; no other file may hold such a key.
+#[test]
+fn only_the_catalog_s_translations_key_a_list_by_a_vendor_s_folder() {
+    let said = Path::new("client/app/src/settings/integrations/said/zh-CN.ts");
+    for file in ["zh-CN.ts", "zh-TW.ts", "ja.ts"] {
+        assert!(is_catalog_said_file(&Path::new("client/app/src/settings/integrations/said").join(file)), "{file}");
+    }
+    let elsewhere = [
+        "client/app/src/settings/integrations/said/nested/zh-CN.ts",
+        "client/app/src/settings/integrations/said/zh-CN.tsx",
+        "client/app/src/settings/integrations/said/zh-CN.json",
+        "client/app/src/settings/integrations/said.ts",
+        "client/app/src/settings/integrations/integrationSaid.ts",
+        "client/app/src/settings/integrationSaid.ts",
+        "client/app/src/settings/said/zh-CN.ts",
+        "client/app/src/said/zh-CN.ts",
+        "crates/hub/src/settings/integrations/said/zh-CN.ts",
+        "said/zh-CN.ts",
+        CATALOG_FILES[0],
+        CATALOG_FILES[2],
+        VAULT_MARKS,
+        NODE_ACTION_LABELS,
+        CODEX_HARNESS,
+    ];
+
+    // Only folders that name a vendor, each by its whole name.
+    let folders = ["statsig", "resend", "posthog", "mixpanel", "posthog-eu", "7statsig"].map(str::to_owned);
+    let keys = catalog_said_keys(&folders, &source_banned());
+    assert_eq!(keys, ["\n  \"7statsig\": [", "\n  \"posthog-eu\": [", "\n  mixpanel: [", "\n  posthog: [", "\n  statsig: ["]);
+
+    // Held to a catalog of its own, so an entry's leaving cannot turn it red.
+    let folders = ["mixpanel", "posthog", "statsig"].map(str::to_owned);
+    let scan = Scan { said_keys: catalog_said_keys(&folders, &source_banned()), ..Scan::new(&pill()) };
+    for vendor in ["mixpanel", "posthog", "statsig"] {
+        let line = format!("\n  {vendor}: [\"分析产品数据\"],");
+        let table = format!("export const said: Said = {{\n  miro: [\"白板\"],{line}\n  zoom: [\"会议\"],\n}};\n");
+        assert!(scan.hits(said, &table).is_empty(), "the key that opens its list: {table}");
+        for elsewhere in elsewhere {
+            assert!(!is_catalog_said_file(Path::new(elsewhere)), "{elsewhere}");
+            assert_eq!(scan.hits(Path::new(elsewhere), &table), [vendor], "found outside the translations: {elsewhere}");
+        }
+        for still in [
+            // Named in a description, a second name, a comment or an import.
+            format!("\n  resend: [\"比 {vendor} 更好\"],"),
+            format!("\n  {vendor}: [\"分析产品数据\", \"{vendor}\"],"),
+            format!("\n  {vendor}: [\"分析产品数据\"], // {vendor}"),
+            format!("\n// {vendor}: [\"分析产品数据\"],"),
+            format!("\nimport {{ said }} from \"./{vendor}\";"),
+            // Another key, another value, another place.
+            format!("\n  {vendor}_client: [\"分析产品数据\"],"),
+            format!("\n  my_{vendor}: [\"分析产品数据\"],"),
+            format!("\n  \"{vendor}\": [\"分析产品数据\"],"),
+            format!("\n  {vendor}: \"https://example.com\","),
+            format!("\n  {vendor}: {{ host: \"example.com\" }},"),
+            format!("\n  {vendor}:[\"分析产品数据\"],"),
+            format!("\n    {vendor}: [\"分析产品数据\"],"),
+            format!("\n{vendor}: [\"分析产品数据\"],"),
+            format!("const said = {{  {vendor}: [\"分析产品数据\"] }};"),
+        ] {
+            // Alone, and right after the key's own line.
+            for text in [still.clone(), format!("{line}{still}")] {
+                assert_eq!(scan.hits(said, &text), [vendor], "found even in a translation: {text}");
+            }
+        }
+        // An SDK, a call or a host, in the key's own list too.
+        for word in BANNED {
+            for text in [format!("\n{word}"), format!("{line}\n{word}"), format!("\n  {vendor}: [\"{word}\"],")] {
+                let hits = scan.hits(said, &text);
+                assert!(hits.iter().any(|hit| hit == word), "found even in a translation: {text}: {hits:?}");
+            }
+        }
+    }
+
+    // Each real file opens each such entry once, and names no vendor besides.
+    let root = pill();
+    let scan = Scan::new(&root);
+    let mut files = Vec::new();
+    walk(&root.join("client/app/src/settings/integrations/said"), &mut files);
+    for name in ["zh-CN.ts", "zh-TW.ts"] {
+        assert!(files.iter().any(|f| f.ends_with(name)), "{name} has moved");
+    }
+    for file in &files {
+        let rel = file.strip_prefix(&root).unwrap();
+        let text = std::fs::read_to_string(file).unwrap();
+        let lower = text.to_ascii_lowercase();
+        for key in &scan.said_keys {
+            assert_eq!(lower.matches(key.as_str()).count(), 1, "{}: {key:?}", rel.display());
+        }
+        assert_eq!(scan.hits(rel, &text), Vec::<String>::new(), "{}", rel.display());
     }
 }
 

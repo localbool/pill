@@ -16,6 +16,7 @@ import { climb, crumbsShown, isRootCrumb, roomOf, type Crumb, type Room } from "
 import { askPopoutTarget, deliverablePopoutTarget, takePopoutClick, threadPopoutTarget, type PopoutTarget } from "../shell/popout";
 import { useRow } from "../sync";
 import { Ic, ProjectIcon, str } from "../ui";
+import { letters } from "../i18n/spacing";
 import { t } from "../i18n/t";
 import { phone } from "./frame";
 import { Menu } from "./Menu";
@@ -90,7 +91,7 @@ export function Crumbs(props: CrumbsProps): JSX.Element {
     const { lead, folded, tail } = drawn();
     const named = [...lead, ...tail].map((c, i) => {
       const root = i === 0 && lead.length > 0 && isRootCrumb(c);
-      return short(c) ? 24 + c.label.length * 6 + (root ? 20 : 0) : root ? 72 : 48;
+      return short(c) ? 24 + letters(c.label) * 6 + (root ? 20 : 0) : root ? 72 : 48;
     });
     // (`…` first in the row has the rest of a finger's target over the gutter: `--u-cr-reach`.)
     return [...named.map((px) => `max(${px}px, var(--u-cr-m, 0px))`), ...(folded ? [lead.length ? "max(36px, var(--u-cr-m, 0px))" : "36px"] : [])].join(" + ");

@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use futures_util::FutureExt;
@@ -26,7 +26,7 @@ use pill_proto::wire::{ActionDetail, EntryFrame};
 use pill_proto::{AnyRow, Applied, Change, Device, DeviceId, Envelope, Member, Millis, ProjectId, Rejected, Revision, SyncCollection, ThreadId};
 use pill_record::RecordStore;
 use pill_sync::needs::{Commands, Devices, Fut, Listening, Needs, Pieces, Rows, Since, Who, Whole};
-use pill_sync::Feed;
+use pill_sync::{Feed, WeakFeed};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::{AbortHandle, JoinHandle};
@@ -576,7 +576,7 @@ impl Rows for RecordRows {
                 self.owner_only(&member, TERMINAL_OWNER_ONLY).await?;
                 // A sandbox asleep, or going to sleep with its link still
                 // up, takes none; one that runs is used from now.
-                if let Some(links) = self.places.sandbox_links.get() {
+                if let Some(links) = self.places.sandbox_links() {
                     links.terminal_opening(&node)?;
                 }
                 self.files.terminals().open(req, pill_proto::terminal::TerminalOpenReq { node, cwd, cols, rows, shell }).await
@@ -880,10 +880,13 @@ impl Tries {
 #[derive(Clone, Default)]
 pub struct Lines {
     inner: Arc<Mutex<Open>>,
-    feed: Arc<std::sync::OnceLock<Feed>>,
+    /// The feed, once started. Held weakly: it answers its clients through
+    /// the way in, which holds these lines; [`Clients`] holds the feed.
+    feed: Arc<std::sync::OnceLock<WeakFeed>>,
     /// The hub's notifications, once started: told what a device's line
-    /// says of them (in use, push registration).
-    notifications: Arc<std::sync::OnceLock<Arc<crate::notifications::Notifications>>>,
+    /// says of them (in use, push registration). Held weakly: they send
+    /// through these lines, and the channels' book holds them.
+    notifications: Arc<std::sync::OnceLock<Weak<crate::notifications::Notifications>>>,
     /// The record, from the hub's start on: when each device was last seen
     /// is kept there ([`Lines::keep_seen`]).
     record: Arc<std::sync::OnceLock<Record>>,
@@ -1086,7 +1089,7 @@ impl Lines {
     /// A frame for one member's devices alone, those connected now.
     /// Returns how many lines it went to: none before the feed is up.
     pub fn to_member(&self, member: &pill_proto::MemberId, frame: &pill_proto::client::FeedFrame) -> usize {
-        self.feed.get().map_or(0, |feed| feed.to_member(member, frame))
+        self.feed().map_or(0, |feed| feed.to_member(member, frame))
     }
 
     /// A notification frame for one member's connected devices whose client
@@ -1104,7 +1107,7 @@ impl Lines {
             }
             return went;
         }
-        self.feed.get().map_or_else(Vec::new, |feed| feed.to_member_with(member, feature, allow, frame))
+        self.feed().map_or_else(Vec::new, |feed| feed.to_member_with(member, feature, allow, frame))
     }
 
     /// A test's stand-in line of `member`'s `device`, taking notifications
@@ -1123,18 +1126,18 @@ impl Lines {
     }
 
     /// The hub's notifications, from their start on.
-    pub fn set_notifications(&self, notifications: Arc<crate::notifications::Notifications>) {
-        let _ = self.notifications.set(notifications);
+    pub fn set_notifications(&self, notifications: &Arc<crate::notifications::Notifications>) {
+        let _ = self.notifications.set(Arc::downgrade(notifications));
     }
 
     /// The hub's notifications, once started.
     pub fn notifications(&self) -> Option<Arc<crate::notifications::Notifications>> {
-        self.notifications.get().cloned()
+        self.notifications.get().and_then(Weak::upgrade)
     }
 
     /// Whether a client has `thread` open now.
     pub fn watching(&self, thread: &pill_proto::ThreadId) -> bool {
-        self.feed.get().is_some_and(|feed| feed.watching(thread))
+        self.feed().is_some_and(|feed| feed.watching(thread))
     }
 
     /// One live picture of the desktop a thread drives, for the lines that
@@ -1142,13 +1145,13 @@ impl Lines {
     /// ([`pill_sync::Feed::cua_pip`]). Kept nowhere here. Returns how many
     /// lines it went to: none before the feed is up.
     pub fn cua_pip(&self, frame: &pill_proto::cua::CuaPipFrameEvent) -> usize {
-        self.feed.get().map_or(0, |feed| feed.cua_pip(frame))
+        self.feed().map_or(0, |feed| feed.cua_pip(frame))
     }
 
     /// A thread drives a desktop no more: what was held back of its picture
     /// from any line goes ([`pill_sync::Feed::cua_ended`]).
     pub fn cua_ended(&self, thread: &pill_proto::ThreadId) {
-        if let Some(feed) = self.feed.get() {
+        if let Some(feed) = self.feed() {
             feed.cua_ended(thread);
         }
     }
@@ -1156,7 +1159,7 @@ impl Lines {
     /// An integration session ended, as [`Lines::cua_ended`]
     /// ([`pill_sync::Feed::integration_screen_ended`]).
     pub fn integration_screen_ended(&self, session: &pill_proto::IntegrationSessionId) {
-        if let Some(feed) = self.feed.get() {
+        if let Some(feed) = self.feed() {
             feed.integration_screen_ended(session);
         }
     }
@@ -1165,7 +1168,7 @@ impl Lines {
     /// to the lines that watch it ([`crate::terminals`]). Each line is
     /// [`pill_sync::LinePush::Gone`] before the feed is up.
     pub fn to_lines(&self, lines: &[u64], frame: &pill_proto::client::FeedFrame, bounded: bool) -> Vec<(u64, pill_sync::LinePush)> {
-        match self.feed.get() {
+        match self.feed() {
             Some(feed) => feed.to_lines(lines, frame, bounded),
             None => lines.iter().map(|line| (*line, pill_sync::LinePush::Gone)).collect(),
         }
@@ -1175,7 +1178,7 @@ impl Lines {
     /// room it lacks ([`pill_sync::Feed::to_line_wait`]): a replay pushed
     /// with backpressure.
     pub async fn to_line_wait(&self, line: u64, frame: &pill_proto::client::FeedFrame, wait: std::time::Duration, still: &(dyn Fn() -> bool + Send + Sync)) -> pill_sync::LinePush {
-        match self.feed.get() {
+        match self.feed() {
             Some(feed) => feed.to_line_wait(line, frame, wait, still).await,
             None => pill_sync::LinePush::Gone,
         }
@@ -1185,7 +1188,7 @@ impl Lines {
     /// lines that have its thread open and no other. Kept nowhere here.
     /// Returns how many lines it went to.
     pub fn integration_pip(&self, frame: &pill_proto::IntegrationPipFrameEvent) -> usize {
-        self.feed.get().map_or(0, |feed| feed.integration_pip(frame))
+        self.feed().map_or(0, |feed| feed.integration_pip(frame))
     }
 
     /// Whether this hub offers the card an account is verified from
@@ -1222,7 +1225,7 @@ impl Lines {
         for gone in &holding.let_go {
             self.tell_verification_over(gone);
         }
-        let Some(feed) = self.feed.get() else { return 0 };
+        let Some(feed) = self.feed() else { return 0 };
         let mut members = Vec::new();
         for member in feed.viewers(&thread) {
             if self.owns_and_sees(&member, &thread).await {
@@ -1275,7 +1278,7 @@ impl Lines {
     }
 
     fn tell_verification_over(&self, thread: &pill_proto::ThreadId) {
-        if let Some(feed) = self.feed.get() {
+        if let Some(feed) = self.feed() {
             let over = pill_proto::client::FeedFrame::VerificationCleared(pill_proto::verification::VerificationCleared { thread: thread.clone() });
             feed.to_viewers(thread, &feed.viewers(thread), &over);
         }
@@ -1304,7 +1307,7 @@ impl Lines {
     /// (NI-P4), for the lines that have its thread open and no other. Kept
     /// nowhere here. Returns how many lines it went to.
     pub fn integration_session_live_url(&self, event: &pill_proto::IntegrationSessionLiveUrlEvent) -> usize {
-        self.feed.get().map_or(0, |feed| feed.integration_session_live_url(event))
+        self.feed().map_or(0, |feed| feed.integration_session_live_url(event))
     }
 
     fn open(&self) -> u64 {
@@ -1671,7 +1674,7 @@ impl Lines {
             return 0;
         }
         let count = lines.len();
-        let told = self.feed.get().map(|feed| feed.revoke(device.as_str(), reason));
+        let told = self.feed().map(|feed| feed.revoke(device.as_str(), reason));
         let all = self.clone();
         let end = move || {
             for line in lines {
@@ -1694,8 +1697,12 @@ impl Lines {
     }
 
     /// The feed, once it has started: a revoked device is told through it.
-    fn feed(&self, feed: Feed) {
-        let _ = self.feed.set(feed);
+    fn set_feed(&self, feed: &Feed) {
+        let _ = self.feed.set(feed.downgrade());
+    }
+
+    fn feed(&self) -> Option<Feed> {
+        self.feed.get().and_then(WeakFeed::upgrade)
     }
 
     /// How many lines are open.
@@ -2364,7 +2371,7 @@ impl Clients {
     pub async fn start(listen: &str, needs: Needs, lines: Lines, app_version: &str, advertised_features: Vec<String>, fleet: Option<Arc<crate::fleet::Fleet>>, ids: crate::front::HubIds, direct: Option<Arc<crate::e2e::Direct>>, streams: Option<Arc<crate::file_stream::FileStream>>, remote_mcp_oauth: Option<Arc<crate::remote_mcp_oauth::RemoteMcpOauthRegistry>>, origins: crate::origins::Origins) -> Result<Clients, String> {
         let config = pill_sync::Config { app_version: Some(app_version.to_owned()), hub_key: ids.hub_key.clone(), hub_e2e_key: ids.e2e_key.clone(), advertised_features, ..pill_sync::Config::default() };
         let feed = Feed::start(config, needs).await?;
-        lines.feed(feed.clone());
+        lines.set_feed(&feed);
         let listener = bind(listen).await?;
         let address = listener.local_addr().map_err(|err| err.to_string())?;
         let serving = feed.clone();

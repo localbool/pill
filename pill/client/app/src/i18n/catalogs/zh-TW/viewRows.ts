@@ -5,14 +5,14 @@ export const viewRows: Translated<typeof en> = {
   home: "首頁",
 
   "slot.moved": "{title}已移到第{at}位，共{total}個",
-  "slot.allCount": "所有檢視（{n}）",
+  "slot.allCount": "所有檢視{n}",
 
   "screen.refreshing": "正在重新整理",
 
   "list.suggested": "建議",
   "list.hidden": "已隱藏",
 
-  "act.thatDidNotGoThroughTry": "動作未完成，請再試一次。",
+  "act.thatDidNotGoThroughTry": "操作未完成，請再試一次。",
   "act.couldNotPinItToThe": "未釘選到側邊欄，請再試一次。",
   "act.couldNotUnpinItTryAgain": "未取消釘選，請再試一次。",
   "act.couldNotPinThisFileTry": "此檔案未釘選，請再試一次。",

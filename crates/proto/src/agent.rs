@@ -2953,14 +2953,16 @@ pub fn is_cancelled_mcp_init_error(error: &str) -> bool {
 /// ([`bare_executor_fault`], B129), its request failure with a passing
 /// status behind its warning sign ([`bare_request_failed`]), its reply
 /// stream answered with a passing HTTP failure
-/// ([`bare_invalid_stream_chunk`]), or (B97) its
+/// ([`bare_invalid_stream_chunk`]), its harness connection lost for good
+/// or its harness process dead under the prompt ([`bare_harness_loss`], its
+/// stderr dump with it), or (B97) its
 /// words for an MCP server that failed to start ([`bare_mcp_init_failure`],
 /// any cause).
 ///
 /// The ACP harness fails a turn on a bare refusal, execution error or MCP
 /// start failure when the reply's last run of text is one, after tool
-/// calls too, and on a bare executor fault only in a message with no tool
-/// call. The engine leaves the text a reply ends on, after its last tool
+/// calls too, and on a bare executor fault or a lost connection only in a
+/// message with no tool call. The engine leaves the text a reply ends on, after its last tool
 /// call (or its whole text, with none), out of the history it replays to a
 /// fresh session when it is one (B96 follow-up 4 for a tool-free reply,
 /// follow-up 7 after tool calls), so the new session never sees (and
@@ -2971,6 +2973,7 @@ pub fn is_bare_provider_error(text: &str) -> bool {
         || bare_executor_fault(text).is_some()
         || bare_request_failed(text).is_some()
         || bare_invalid_stream_chunk(text).is_some()
+        || bare_harness_loss(text).is_some()
         || bare_mcp_init_failure(text).is_some()
 }
 
@@ -3442,6 +3445,218 @@ pub fn bare_executor_fault(text: &str) -> Option<&str> {
         return None;
     }
     text.lines().filter(|line| !line.trim().is_empty()).all(is_executor_fault_line).then_some(text)
+}
+
+/// How agy_acp_server's reply opens, lowercase, when it lost the connection
+/// to its harness process and could not rebuild it (1.5.2's
+/// `_send_connection_lost_message`): the error follows. It streams that as
+/// the turn's one message and settles the prompt `end_turn`, the prompt
+/// never run and the session dropped from the process. The hub's
+/// `CONNECTION_LOST_SAID` (`pill/crates/hub/src/runner/retry.rs`) is the same.
+pub const CONNECTION_LOST_SAID: &str = "agent connection was lost and could not be re-established:";
+
+/// What its error opens with, lowercase, when a new harness process failed
+/// to start: any exception's words follow, over any number of lines.
+const REBUILD_FAILED_SAID: &str = "failed to rebuild agent:";
+
+/// The line below its error, lowercase, when the harness process exited: up
+/// to 100 lines of that process's stderr follow.
+const HARNESS_STDERR_SAID: &str = "harness stderr:";
+
+/// What opens the stderr of a new harness process that never came up,
+/// lowercase, on the error's own line (`Failed to read length from stdout.
+/// Stderr: panic: …`): however many lines of it follow, blank ones too.
+const START_STDERR_SAID: &str = " stderr:";
+
+/// How agy's reply opens, lowercase, when its harness process died under a
+/// prompt already sent (`Agent execution error: Harness process exited
+/// unexpectedly (WS close code 1006).`): what became of it follows, and its
+/// stderr from the next line on. The hub's `HARNESS_EXIT_SAID` is the same.
+pub const HARNESS_EXIT_SAID: &str = "agent execution error: harness process exited ";
+
+/// What follows [`HARNESS_EXIT_SAID`], lowercase, around the code it names.
+const HARNESS_EXIT_ENDS: &[(&str, &str)] = &[("unexpectedly (ws close code ", ")."), ("with code ", ".")];
+
+/// The most bytes kept of the headline of agy's harness lost for good
+/// ([`bare_connection_lost`]).
+pub const CONNECTION_LOST_HEADLINE_CAP: usize = 512;
+
+/// `line`, the first of an error of agy's, without the stderr it may hold
+/// ([`START_STDERR_SAID`]), and that stderr's start.
+fn cut_start_stderr(line: &str) -> (&str, Option<&str>) {
+    match line.to_ascii_lowercase().find(START_STDERR_SAID) {
+        Some(at) => (line[..at].trim_end(), Some(&line[at + START_STDERR_SAID.len()..])),
+        None => (line.trim_end(), None),
+    }
+}
+
+/// Whether what is below a headline of agy's is nothing, or its harness's
+/// stderr ([`HARNESS_STDERR_SAID`], alone on the very next line). What that
+/// stderr says is never read, but one that opens with a code fence is an
+/// agent quoting it.
+fn only_harness_stderr(below: &str) -> bool {
+    let (next, dump) = below.split_once('\n').unwrap_or((below, ""));
+    below.trim().is_empty() || (next.trim().eq_ignore_ascii_case(HARNESS_STDERR_SAID) && !dump.trim_start().starts_with("```"))
+}
+
+/// The headline of `text` when it is agy's reply for a harness connection it
+/// lost and could not re-establish ([`CONNECTION_LOST_SAID`]) and nothing
+/// else: its first line, at most [`CONNECTION_LOST_HEADLINE_CAP`] bytes. The
+/// harness's stderr is never handed on, below that line or at its end: its
+/// words (`permission denied`, `context canceled`) say nothing of this turn.
+///
+/// `text` opens with those words, a cause after them on that line. Below it,
+/// with no blank line between, comes nothing but that stderr, or the rest of
+/// a failed rebuild's error; where the line itself runs into the stderr of a
+/// process that never came up, anything does. However long, so a reader that
+/// keeps only the start of a reply reads it alike. Words before it, a quote,
+/// a paragraph below it, or a code fence anywhere but inside that stderr are
+/// an agent's own.
+pub fn bare_connection_lost(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let (first, below) = text.split_once('\n').unwrap_or((text, ""));
+    first.get(..CONNECTION_LOST_SAID.len()).filter(|said| said.eq_ignore_ascii_case(CONNECTION_LOST_SAID))?;
+    let cause = first[CONNECTION_LOST_SAID.len()..].trim_start();
+    let rebuild = cause.get(..REBUILD_FAILED_SAID.len()).is_some_and(|said| said.eq_ignore_ascii_case(REBUILD_FAILED_SAID));
+    let (headline, stderr) = if rebuild { cut_start_stderr(first) } else { (first.trim_end(), None) };
+    let ends = match stderr {
+        Some(stderr) => !(stderr.trim().is_empty() && below.trim_start().starts_with("```")) && !stderr.contains("```"),
+        None => {
+            let next = below.lines().next().unwrap_or_default();
+            only_harness_stderr(below)
+                || (rebuild && !next.trim().is_empty() && !next.trim().eq_ignore_ascii_case(HARNESS_STDERR_SAID) && !below.contains("```"))
+        }
+    };
+    let agys = !cause.trim_end().is_empty() && if rebuild { !headline.contains("```") } else { !cause.contains('`') };
+    (agys && ends).then(|| headline[..headline.floor_char_boundary(CONNECTION_LOST_HEADLINE_CAP)].trim_end())
+}
+
+/// The headline of `text` when it is agy's reply for a harness process that
+/// died under the prompt ([`HARNESS_EXIT_SAID`]) and nothing else: its first
+/// line, whole, with nothing below it but that process's stderr, never
+/// handed on ([`bare_connection_lost`]). Words of an agent's own on that
+/// line, around it or below it make it prose.
+pub fn bare_harness_exit(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let (first, below) = text.split_once('\n').unwrap_or((text, ""));
+    let first = first.trim_end();
+    first.get(..HARNESS_EXIT_SAID.len()).filter(|said| said.eq_ignore_ascii_case(HARNESS_EXIT_SAID))?;
+    let ended = first[HARNESS_EXIT_SAID.len()..].to_ascii_lowercase();
+    let whole = HARNESS_EXIT_ENDS.iter().any(|(opens, closes)| {
+        ended.strip_prefix(opens).and_then(|rest| rest.strip_suffix(closes)).is_some_and(|code| !code.is_empty() && is_exit_code(code))
+    });
+    (whole && only_harness_stderr(below)).then_some(first)
+}
+
+/// Whether `code` is one a dead harness process is said to have ended with
+/// (`-15`, `1006`, `none`), or the start of one.
+fn is_exit_code(code: &str) -> bool {
+    code.len() <= 24 && code.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
+
+/// The headline of `text` when it is agy's reply for its harness process lost
+/// ([`bare_connection_lost`], [`bare_harness_exit`]) and nothing else.
+pub fn bare_harness_loss(text: &str) -> Option<&str> {
+    bare_connection_lost(text).or_else(|| bare_harness_exit(text))
+}
+
+/// Whether `text`, the start of a reply still streaming in, is
+/// [`bare_harness_loss`], or can still become it. False as soon as it cannot,
+/// so ordinary prose is told apart within a few characters.
+pub fn may_be_harness_loss(text: &str) -> bool {
+    let text = text.trim();
+    if text.is_empty() {
+        return false;
+    }
+    let (first, below) = text.split_once('\n').unwrap_or((text, ""));
+    // A line this long is never agy's, but for the stderr it may run into.
+    if first.len() > BARE_REFUSAL_CAP && cut_start_stderr(first).1.is_none() {
+        return false;
+    }
+    if bare_harness_loss(text).is_some() {
+        return true;
+    }
+    if !below.is_empty() {
+        // The line that says its stderr follows, not whole yet.
+        return !below.contains('\n')
+            && HARNESS_STDERR_SAID.starts_with(&below.trim().to_ascii_lowercase())
+            && bare_harness_loss(first).is_some();
+    }
+    let lower = first.to_ascii_lowercase();
+    if [CONNECTION_LOST_SAID, HARNESS_EXIT_SAID].iter().any(|opens| opens.starts_with(&lower)) {
+        return true;
+    }
+    lower.strip_prefix(HARNESS_EXIT_SAID).is_some_and(|ended| {
+        HARNESS_EXIT_ENDS.iter().any(|(opens, closes)| {
+            opens.starts_with(ended)
+                || ended.strip_prefix(opens).is_some_and(|code| {
+                    is_exit_code(code) || code.strip_suffix(&closes[..1]).is_some_and(is_exit_code)
+                })
+        })
+    })
+}
+
+/// Whether a turn's error says, in its headline, that agy's harness process
+/// was lost under it: its connection gone for good ([`CONNECTION_LOST_SAID`])
+/// or the process dead mid-prompt ([`HARNESS_EXIT_SAID`]), as the ACP harness
+/// says what agy streamed (`Antigravity ended the turn on a provider error:
+/// Agent connection was lost and …`), or the prompt refused as a new process
+/// did not start ([`REBUILD_REFUSED_SAID`]). Our process goes with it, but the
+/// session's history is on disk: a fresh process resumes it. The hub's
+/// `connection_lost` is the same, token for token.
+pub fn is_connection_lost_error(error: &str) -> bool {
+    let headline = error.lines().next().unwrap_or_default().to_ascii_lowercase();
+    if let Some(said) = headline.strip_prefix(PROMPT_REFUSED_SAID) {
+        return said.contains(REBUILD_REFUSED_SAID);
+    }
+    headline
+        .split_once(" ended the turn on a provider error: ")
+        .is_some_and(|(_, said)| said.starts_with(CONNECTION_LOST_SAID) || said.starts_with(HARNESS_EXIT_SAID))
+}
+
+/// How agy's refusal of a prompt reads, lowercase, from its JSON on, when the
+/// new harness process it starts for a changed model did not come up (its
+/// `_maybe_apply_model_switch`): the error follows, its line breaks escaped.
+/// The hub's `REBUILD_REFUSED_SAID` is the same.
+pub const REBUILD_REFUSED_SAID: &str = "{\"details\":\"failed to rebuild agent:";
+
+/// The error of a prompt agy refused as its new harness process did not come
+/// up ([`REBUILD_REFUSED_SAID`]), its cause cut to the first line and with
+/// none of that process's stderr, as [`bare_connection_lost`] cuts it. `None`
+/// for any other error.
+pub fn rebuild_refused_headline(error: &str) -> Option<String> {
+    let first = error.lines().next().unwrap_or_default().to_ascii_lowercase();
+    let at = first.strip_prefix(PROMPT_REFUSED_SAID)?.find(REBUILD_REFUSED_SAID)? + PROMPT_REFUSED_SAID.len();
+    let said = serde_json::Deserializer::from_str(&error[at..]).into_iter::<serde_json::Value>().next()?.ok()?;
+    let (cause, _) = cut_start_stderr(said.get("details")?.as_str()?.lines().next()?);
+    let cause = cause[..cause.floor_char_boundary(CONNECTION_LOST_HEADLINE_CAP)].trim_end();
+    Some(format!("{}{}", &error[..at], serde_json::json!({ "details": cause })))
+}
+
+/// How the error of a `session/prompt` an ACP agent refused opens, lowercase.
+/// The hub's `PROMPT_REFUSED_SAID` is the same.
+pub const PROMPT_REFUSED_SAID: &str = "harness protocol error: session/prompt: ";
+
+/// An agent's words, lowercase, for a session its process does not have. The
+/// hub's `MISSING_SESSION_SAID` holds the same ones.
+pub const MISSING_SESSION_SAID: &[&str] = &[
+    "session not found", "no such session", "unknown session id", "unknown session:",
+];
+
+/// Whether a turn's error is a live agent process refusing the prompt because
+/// it no longer has the session (`harness protocol error: session/prompt:
+/// Internal error (code -32603): {"details":"Session not found: 020a53b2-…"}`),
+/// in its headline: the prompt never ran. The process dropped the session;
+/// whether it is still on disk only a fresh process says. Never an MCP
+/// server's own `Session not found`, nor any other thing not found. The hub's
+/// `prompt_session_missing` is the same, token for token.
+pub fn is_prompt_session_missing_error(error: &str) -> bool {
+    let headline = error.lines().next().unwrap_or_default().to_ascii_lowercase();
+    let Some(said) = headline.strip_prefix(PROMPT_REFUSED_SAID) else { return false };
+    !said.contains("mcp")
+        && MISSING_SESSION_SAID.iter().any(|missing| {
+            said.match_indices(missing).any(|(at, _)| at == 0 || said[..at].ends_with('"') || said[..at].ends_with(": "))
+        })
 }
 
 /// Words, lowercase, of a limit a wait gets past: exactly the words the
@@ -6141,6 +6356,182 @@ mod turn_silence_tests {
             "Why would a service be disabled in this account for violation of Terms of Service?",
         ] {
             assert!(!is_antigravity_tos_banner(prose), "{prose:?}");
+        }
+    }
+
+    /// agy 1.5.2's reply for a harness connection it could not re-establish,
+    /// as streamed live, with `stderr` below it.
+    fn connection_lost(stderr: &str) -> String {
+        format!("Agent connection was lost and could not be re-established: Failed to rebuild agent: Harness process exited with code -15.\nHarness stderr:\n{stderr}")
+    }
+
+    #[test]
+    fn only_a_bare_lost_connection_is_one() {
+        const HEADLINE: &str = "Agent connection was lost and could not be re-established: Failed to rebuild agent: Harness process exited with code -15.";
+        let noisy = "E1226 08:41:54.465 server.go:12] open /x: permission denied: context canceled\n\n```\n".repeat(200);
+        for text in [HEADLINE.to_owned(), format!("\n{HEADLINE}\r\n"), connection_lost("(no stderr output)"), connection_lost(&noisy)] {
+            assert_eq!(bare_connection_lost(&text), Some(HEADLINE), "{}", &text[..text.len().min(200)]);
+            assert!(is_bare_provider_error(&text));
+        }
+        // Its other causes: a socket closed twice, a rebuild's own exception
+        // over several lines.
+        for text in [
+            "Agent connection was lost and could not be re-established: received 1000 (OK); then sent 1000 (OK)",
+            "Agent connection was lost and could not be re-established: no close frame received or sent",
+            "Agent connection was lost and could not be re-established: Failed to rebuild agent: 1 validation error for `Config`\nmodel\n  Field required",
+        ] {
+            assert_eq!(bare_connection_lost(text), text.lines().next(), "{text}");
+        }
+        // Cut anywhere past its headline, it reads the same.
+        let cut = &connection_lost(&noisy)[..BARE_REQUEST_FAILED_CAP];
+        assert_eq!(bare_connection_lost(cut), Some(HEADLINE));
+        // A headline is bounded on a char boundary.
+        let long = format!("Agent connection was lost and could not be re-established: {}", "é".repeat(CONNECTION_LOST_HEADLINE_CAP));
+        let kept = bare_connection_lost(&long).unwrap();
+        assert!(kept.len() <= CONNECTION_LOST_HEADLINE_CAP && long.starts_with(kept));
+
+        // A new harness process that never came up: its stderr runs on from
+        // the headline's own line, blank lines and all, and none is kept.
+        for (stderr, why) in [
+            ("panic: open /x: permission denied\n\ngoroutine 1 [running]:\nmain.main()", "Failed to read length from stdout."),
+            ("", "Failed to connect to WebSocket at ws://127.0.0.1:1/ after 5 attempts."),
+            ("\nE1226 server.go:12] context canceled", "Failed to initialize conversation at ws://127.0.0.1:1/."),
+        ] {
+            let said = format!("Agent connection was lost and could not be re-established: Failed to rebuild agent: {why}");
+            assert_eq!(bare_connection_lost(&format!("{said} Stderr: {stderr}")), Some(said.as_str()));
+        }
+
+        for prose in [
+            format!("The log says:\n{HEADLINE}"),
+            format!("I saw \"{HEADLINE}\" and restarted it."),
+            format!("> {HEADLINE}"),
+            format!("```\n{HEADLINE}\n```"),
+            format!("`{HEADLINE}`"),
+            format!("- {HEADLINE}"),
+            format!("{HEADLINE}\n\nThis means the harness was killed; send the message again."),
+            format!("{HEADLINE}\nHarness stderr:\n```\npermission denied\n```\nThat is why it failed."),
+            format!("{HEADLINE}\n```\npermission denied\n```"),
+            format!("{HEADLINE}\nmodel\n```\nField required\n```"),
+            "Agent connection was lost and could not be re-established: this is what `agy` prints when it dies.".to_owned(),
+            "Agent connection was lost and could not be re-established: here is why.\nThe harness was stopped.".to_owned(),
+            "Agent connection was lost and could not be re-established:".to_owned(),
+            "Agent connection was lost and could not be re-established".to_owned(),
+            "Agent connection was lost".to_owned(),
+        ] {
+            assert_eq!(bare_connection_lost(&prose), None, "{prose}");
+            assert!(!is_bare_provider_error(&prose), "{prose}");
+        }
+    }
+
+    #[test]
+    fn only_a_bare_harness_exit_is_one() {
+        const EXITED: &str = "Agent execution error: Harness process exited unexpectedly (WS close code 1006).";
+        let noisy = format!("{EXITED}\nHarness stderr:\n{}", "E1226 server.go:12] permission denied\n\n```\n".repeat(200));
+        for text in [EXITED.to_owned(), format!("\n{EXITED}\r\n"), format!("{EXITED}\nHarness stderr:\n(no stderr output)"), noisy] {
+            assert_eq!(bare_harness_exit(&text), Some(EXITED), "{}", &text[..text.len().min(200)]);
+            assert!(is_bare_provider_error(&text));
+        }
+        for ended in ["with code -15.", "with code 2.", "unexpectedly (WS close code None)."] {
+            let said = format!("Agent execution error: Harness process exited {ended}");
+            assert_eq!(bare_harness_exit(&format!("{said}\nHarness stderr:\nx")), Some(said.as_str()));
+        }
+        for prose in [
+            format!("The log says:\n{EXITED}"),
+            format!("`{EXITED}`"),
+            format!("> {EXITED}"),
+            format!("{EXITED}\n\nThat is what agy prints when its harness dies."),
+            format!("{EXITED}\nSo I started it again."),
+            format!("{EXITED}\nHarness stderr:\n```\nboom\n```"),
+            format!("{EXITED} So I started it again."),
+            "Agent execution error: Harness process exited because I stopped it.".to_owned(),
+            "Harness process exited unexpectedly (WS close code 1006).".to_owned(),
+            "Agent execution error: could not find doneCh for checkpoint".to_owned(),
+        ] {
+            assert_eq!(bare_harness_exit(&prose), None, "{prose}");
+        }
+    }
+
+    /// Every start of agy's words for its harness lost can still become
+    /// them, up to a line of an agent's own.
+    #[test]
+    fn every_start_of_a_harness_loss_may_be_one() {
+        for whole in [
+            connection_lost("permission denied\n\n```\nx"),
+            "Agent connection was lost and could not be re-established: received 1000 (OK)\nHarness stderr:\nx".to_owned(),
+            "Agent connection was lost and could not be re-established: Failed to rebuild agent: x. Stderr: panic: y\n\ngoroutine 1".to_owned(),
+            "\n Agent execution error: Harness process exited unexpectedly (WS close code 1006).\nHarness stderr:\n\nx\n\ny".to_owned(),
+            "Agent execution error: Harness process exited with code -15.\r\nHarness stderr:\r\nx".to_owned(),
+        ] {
+            assert!(bare_harness_loss(&whole).is_some(), "{whole:?}");
+            for end in (1..=whole.len()).filter(|end| !whole[..*end].trim().is_empty()) {
+                assert!(may_be_harness_loss(&whole[..end]), "{:?}", &whole[..end]);
+            }
+        }
+        for prose in ["", " \n", "Done.", "Agents", "Agent connection was lost.", "Agent execution error: could not", "Agent execution error: Harness process exited b"] {
+            assert!(!may_be_harness_loss(prose), "{prose:?}");
+        }
+    }
+
+    /// agy's refusal of a prompt whose new harness process did not start
+    /// holds that process's stderr on its one line, escaped: cut to its cause.
+    #[test]
+    fn a_refused_rebuild_keeps_its_headline_alone() {
+        const REFUSED: &str = "harness protocol error: session/prompt: Internal error (code -32603): ";
+        let refused = |details: &str| format!("{REFUSED}{}", serde_json::json!({ "details": details }));
+        let clean = refused("Failed to rebuild agent: Harness process exited with code -15.");
+        let dumped = refused("Failed to rebuild agent: Harness process exited with code -15.\nHarness stderr:\n\"x\" permission denied: context canceled");
+        let panicked = refused("Failed to rebuild agent: Failed to read length from stdout. Stderr: panic: permission denied\n\ngoroutine 1");
+        assert_eq!(rebuild_refused_headline(&dumped).as_deref(), Some(clean.as_str()));
+        assert_eq!(rebuild_refused_headline(&clean).as_deref(), Some(clean.as_str()));
+        assert_eq!(rebuild_refused_headline(&panicked), Some(refused("Failed to rebuild agent: Failed to read length from stdout.")));
+        for error in [&clean, &dumped, &panicked] {
+            assert!(is_connection_lost_error(error) && !is_prompt_session_missing_error(error), "{error}");
+        }
+        for other in [
+            refused("Session not found: s-1"),
+            refused("I said: Failed to rebuild agent: x"),
+            clean.replace("session/prompt", "session/load"),
+            format!("{REFUSED}Failed to rebuild agent: x"),
+            format!("boom\n{clean}"),
+        ] {
+            assert_eq!(rebuild_refused_headline(&other), None, "{other}");
+            assert!(!is_connection_lost_error(&other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_lost_connection_or_a_missing_session_is_read_off_the_headline_alone() {
+        let lost = format!("Antigravity ended the turn on a provider error: {}", bare_connection_lost(&connection_lost("x")).unwrap());
+        assert!(is_connection_lost_error(&lost));
+        let exited = "Antigravity ended the turn on a provider error: Agent execution error: Harness process exited unexpectedly (WS close code 1006).";
+        assert!(is_connection_lost_error(exited) && !is_poisoned_session_error(exited));
+        assert!(!is_prompt_session_missing_error(&lost));
+        for kept in ["boom", "Antigravity ended the turn on a provider error: Request contains an invalid argument."] {
+            assert!(!is_connection_lost_error(kept) && !is_connection_lost_error(&format!("{kept}\n{lost}")), "{kept}");
+        }
+        // Neither counts toward retiring the session: its history is sound.
+        const MISSING: &str = r#"harness protocol error: session/prompt: Internal error (code -32603): {"details":"Session not found: 020a53b2-f8fb-4ddc-b132-ac363a2fd532"}"#;
+        assert!(!is_poisoned_session_error(&lost) && !is_poisoned_session_error(MISSING));
+
+        for missing in [
+            MISSING,
+            "harness protocol error: session/prompt: Session not found (code -32002)",
+            "harness protocol error: session/prompt: Internal error: Unknown session: s-1 (code -32602)",
+        ] {
+            assert!(is_prompt_session_missing_error(missing), "{missing}");
+            assert!(!is_connection_lost_error(missing), "{missing}");
+        }
+        for other in [
+            "Session not found",
+            "harness protocol error: session/load: Session not found (code -32002)",
+            "harness protocol error: No conversation found with session ID: s-1",
+            "harness protocol error: session/prompt: model not found (code -32603)",
+            "harness protocol error: session/prompt: Unknown session mode: yolo (code -32602)",
+            r#"harness protocol error: session/prompt: Internal error (code -32603): {"details":"MCP server docs: Session not found"}"#,
+            "harness protocol error: session/prompt: the browser session not found page (code -32603)",
+            "harness protocol error: session/prompt: boom (code -32603)\nSession not found",
+        ] {
+            assert!(!is_prompt_session_missing_error(other), "{other}");
         }
     }
 

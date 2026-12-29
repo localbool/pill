@@ -509,6 +509,27 @@ fn totp(raw: &str) -> Result<(Zeroizing<String>, Value), String> {
     Ok((sealed, json!({ "issuer": issuer, "account": account, "digits": digits, "period": period })))
 }
 
+/// A sealed TOTP key as the `otpauth://` URI every other app reads. Refused
+/// where what is sealed is no key, or its URI would not read back as the very
+/// same one.
+pub(crate) fn totp_uri_of(sealed: &str) -> Result<Zeroizing<String>, String> {
+    use crate::file_downloads::percent_encode;
+    let (sealed, _) = totp(sealed)?;
+    let key: TotpIn = serde_json::from_str(&sealed).map_err(|_| "the kept secret is no TOTP key".to_owned())?;
+    // `issuer:account`, split at the first colon as it is read: an issuer
+    // with one of its own is told whole by its parameter alone.
+    let label = match key.issuer.as_str() {
+        "" if !key.account.contains(':') => percent_encode(&key.account),
+        issuer => format!("{}:{}", percent_encode(&issuer.replace(':', " ")), percent_encode(&key.account)),
+    };
+    let issuer = if key.issuer.is_empty() { String::new() } else { format!("&issuer={}", percent_encode(&key.issuer)) };
+    let uri = Zeroizing::new(format!("otpauth://totp/{label}?secret={}{issuer}&algorithm={}&digits={}&period={}", key.secret, key.algorithm, key.digits.unwrap_or(6), key.period.unwrap_or(30)));
+    if *totp(&uri)?.0 != *sealed {
+        return Err("the TOTP key cannot be written as an `otpauth://` address".into());
+    }
+    Ok(uri)
+}
+
 #[derive(Deserialize, Default)]
 struct CustomIn {
     #[serde(default)]
@@ -659,11 +680,24 @@ pub(crate) fn name_checked(keys: &Keys, name: &str) -> Result<String, Rejected> 
     // (VS-1): a name kept by hand never collides with a synced item. One
     // kept already with no source any more (its source let go with
     // `keep_items`) is the owner's own, written over as any (VS-1R).
-    let detached = keys.secret_kept(name) && keys.provenance(name).is_none_or(|prov| prov.source_id.is_empty());
-    if v::synced_name(name) && !detached {
+    // Not read, it is not known to be: refused.
+    if v::synced_name(name) && (synced_in(keys, name)?.is_some() || !keys.try_secret_kept(name).map_err(|error| Rejected::Failed { error })?) {
         return Err(Rejected::invalid(format!("`{name}` is in a password manager's namespace: its items are kept by their source's sync")));
     }
     Ok(name.to_owned())
+}
+
+/// Where a password manager source synced `name` from, when one did. Refused
+/// where that cannot be read (SEC-7A): taken for the owner's own, it would be
+/// changed or let go of here alone, or used though it is gone upstream.
+fn synced_in(keys: &Keys, name: &str) -> Result<Option<crate::keys::synced::Provenance>, Rejected> {
+    match keys.try_provenance(name) {
+        Ok(prov) => Ok(prov.filter(|prov| !prov.source_id.is_empty())),
+        Err(why) => {
+            eprintln!("pill-hub: where `{name}` was synced from could not be read: {why}");
+            Err(Rejected::Failed { error: format!("where `{name}` was synced from could not be read: it is neither used nor changed until it is") })
+        }
+    }
 }
 
 /// What `secret.save` and a form answer with, never a value.
@@ -1550,7 +1584,7 @@ impl WayIn {
             // A synced login changed here (VS-1): owed to its source.
             // Only one a source still syncs: an item kept when its source
             // went (`keep_items`) is the owner's own, saved as any (VS-1R).
-            if v::synced_name(&save.name) && self.keys.provenance(save.name.trim()).is_some_and(|prov| !prov.source_id.is_empty()) {
+            if v::synced_name(&save.name) && self.synced_as(save.name.trim())?.is_some() {
                 let value = value.ok_or_else(|| Rejected::invalid("give the secret's `value`"))?;
                 return self.vault_synced_save_on_heap(save, value, key).await;
             }
@@ -1642,6 +1676,12 @@ impl WayIn {
     /// AVW-1's store, on the heap for the same reason.
     fn secret_store_on_heap(&self, actor: Actor, store: v::SecretStore, value: Zeroizing<String>) -> crate::deliverables::OnHeap<'_, Result<Applied, Rejected>> {
         Box::pin(async move { self.secret_store(&actor, store, value).await })
+    }
+
+    /// [`synced_in`] this hub's own store. One that may be hidden from who asks
+    /// is told of by its refusal: the caller sees to that.
+    pub(crate) fn synced_as(&self, name: &str) -> Result<Option<crate::keys::synced::Provenance>, Rejected> {
+        synced_in(&self.keys, name)
     }
 
     pub(crate) fn vault_done(&self, output: Output) -> Applied {
@@ -1958,7 +1998,8 @@ impl WayIn {
         // the owner's own unlock gives one, once.
         // One an agent made, or any with a policy, is granted as a login is
         // too (AVW-1): another project never reads its code unasked.
-        let synced = self.keys.provenance(&name).is_some_and(|prov| !prov.source_id.is_empty());
+        // Where it came from not read: as one synced, which refuses it.
+        let synced = self.synced_as(&name).map_or(true, |prov| prov.is_some());
         // Who made it not known: as one an agent did, which asks for more.
         let agents = self.keys.agent_made(&name).unwrap_or(true);
         let granted = synced || login_totp || self.keys.vault_lock_on() || agents || self.vault_policy(&name).await?.is_some();
@@ -2342,8 +2383,8 @@ impl WayIn {
         let caller = self.vault_caller(&Actor::Thread { thread: thread.clone() }).await.map_err(said)?;
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(|err| err.to_string())?;
         let (hidden, policy) = self.job_login_kept(&caller, thread, name, ws.as_ref()).await?;
-        let prov = self.keys.provenance(name).filter(|prov| !prov.source_id.is_empty());
         let told = |why: String| if hidden { not_kept() } else { why };
+        let prov = self.synced_as(name).map_err(|refused| told(said(refused)))?;
         let locked = || told(vault_locked_err(name));
         let (sealed, on) = match unlocks {
             Some(_) if start.is_none() => return Err(locked()),
@@ -2424,11 +2465,12 @@ impl WayIn {
         if !self.vault_reaches(thread, name).await.map_err(|refused| crate::secret_intake::said(&refused))? || self.hub_keeps(name) || self.keys.secret_typed(name).is_none_or(|typed| typed.kind != SecretKind::Password) {
             return Err(not_kept());
         }
-        if self.keys.provenance(name).filter(|prov| !prov.source_id.is_empty()).as_ref().is_some_and(gone_upstream) {
-            return Err(not_kept());
-        }
         let policy = ws.and_then(|ws| ws.vault_policies.iter().find(|p| p.secret == name));
         let hidden = self.kept_from(caller, name, policy);
+        let prov = self.synced_as(name).map_err(|refused| if hidden { not_kept() } else { crate::secret_intake::said(&refused) })?;
+        if prov.as_ref().is_some_and(gone_upstream) {
+            return Err(not_kept());
+        }
         if policy.is_some_and(|policy| !policy.allow_domains.is_empty()) {
             return Err(if hidden { not_kept() } else { kept_to_sites(name, "given to no command") });
         }
@@ -2462,7 +2504,7 @@ impl WayIn {
     /// Whether a synced item's source grants the owner's assistant its use
     /// without asking (its default `blanket`).
     async fn source_blanket(&self, name: &str) -> Result<bool, Rejected> {
-        let Some(prov) = self.keys.provenance(name).filter(|prov| !prov.source_id.is_empty()) else { return Ok(false) };
+        let Some(prov) = self.synced_as(name)? else { return Ok(false) };
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
         Ok(ws.is_some_and(|ws| ws.vault_sources.iter().any(|source| source.id == prov.source_id && source.default_policy == v::GrantMode::Blanket)))
     }
@@ -2474,7 +2516,7 @@ impl WayIn {
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
         let policy = ws.as_ref().and_then(|ws| ws.vault_policies.iter().find(|p| p.secret == name)).cloned();
         let hidden = self.kept_from(caller, name, policy.as_ref());
-        let prov = self.keys.provenance(name).filter(|prov| !prov.source_id.is_empty());
+        let prov = self.synced_as(name).map_err(|refused| if hidden { not_kept() } else { refused })?;
         if prov.as_ref().is_some_and(gone_upstream) {
             return Err(not_kept());
         }
@@ -2550,7 +2592,7 @@ impl WayIn {
             return Err(not_kept());
         }
         // Gone upstream: used no more (fail closed, VS-1).
-        let prov = self.keys.provenance(&login).filter(|prov| !prov.source_id.is_empty());
+        let prov = self.synced_as(&login).map_err(|refused| if hidden { not_kept() } else { refused })?;
         if prov.as_ref().is_some_and(gone_upstream) {
             return Err(not_kept());
         }
@@ -2659,7 +2701,7 @@ impl WayIn {
     /// password locks cannot say so itself: its source's mode does, as `ws`
     /// has it. One that cannot be read otherwise is taken for none.
     pub(crate) fn is_synced_jit(&self, name: &str, ws: Option<&Workspace>) -> bool {
-        let Some(prov) = self.keys.provenance(name).filter(|prov| !prov.source_id.is_empty()) else { return false };
+        let Ok(Some(prov)) = self.synced_as(name) else { return false };
         match self.keys.try_secret_raw(name) {
             Ok(kept) => kept.is_some_and(|(text, _)| is_jit(&Zeroizing::new(text))),
             Err(why) if is_vault_locked_err(&why) => ws.is_some_and(|ws| ws.vault_sources.iter().any(|source| source.id == prov.source_id && source.mode == v::SyncMode::JitMetadata)),

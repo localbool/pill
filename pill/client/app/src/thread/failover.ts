@@ -5,6 +5,7 @@
 
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/composer";
+import { bracketed } from "../i18n/join";
 
 export interface FailoverChain {
   /** The one tried first. */
@@ -86,4 +87,4 @@ export const failoverWords = (count: number): string => `${failoverCount(count)}
  * A chain as one line of plain text, for a native select's option: `Home Sandbox (+3 failovers)`; `short`, where the
  * select is too narrow for the word: `Home Sandbox (+3)`.
  */
-export const failoverSaid = (chain: FailoverChain, short = false): string => `${chain.primary} (${short ? failoverCount(chain.count) : failoverWords(chain.count)})`;
+export const failoverSaid = (chain: FailoverChain, short = false): string => bracketed(chain.primary, short ? failoverCount(chain.count) : failoverWords(chain.count));

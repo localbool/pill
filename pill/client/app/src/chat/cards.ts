@@ -5,12 +5,14 @@
 
 import { CARD_PASSWORD_LEAST, PREVIEW_WORD, TEMPLATE_WORD, passwordTrouble } from "../secret-form/early";
 import { t } from "../i18n/t";
+import { grouped } from "../cards2/num";
 import "../i18n/catalogs/en/chat";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" && Number.isFinite(v) ? String(v) : "");
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
-const num = (v: unknown): number | null => {
+/** A number, or text that reads as one (`"1,250.5"`), as the hub reads a template's (`templates.rs` `number`). */
+export const num = (v: unknown): number | null => {
   const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v.trim().replace(/,/g, "")) : NaN;
   return Number.isFinite(n) ? n : null;
 };
@@ -213,16 +215,7 @@ export function decimalsOf(d: Record<string, unknown>): number | null {
   return n != null && Number.isInteger(n) && n >= 0 && n <= 8 ? n : null;
 }
 
-/** A number with thousands separators: `decimals`, or 0 from 1,000 up, 2 from 1 up, 4 below (the templates' `grouped`). */
-export function grouped(v: number, decimals: number | null = null): string {
-  const a = Math.abs(v);
-  const dec = decimals ?? (a >= 1000 ? 0 : a >= 1 ? 2 : 4);
-  const digits = a.toFixed(dec);
-  const [int, frac] = digits.split(".") as [string, string | undefined];
-  const withCommas = int.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-  const neg = v < 0 && /[1-9]/.test(digits);
-  return `${neg ? "-" : ""}${withCommas}${frac !== undefined ? `.${frac}` : ""}`;
-}
+export { grouped };
 
 /** A number with its currency: the sign of a known one (`$1,250`), else its code (`AED 1,250`). */
 export function money(v: number, currency: string | null, decimals: number | null = null): string {
@@ -294,7 +287,8 @@ export function spark(pts: ReadonlyArray<readonly [number, number]>, w: number, 
 }
 
 const RANGE_ORDER = ["1H", "1D", "5D", "1W", "2W", "1M", "3M", "6M", "YTD", "1Y", "2Y", "5Y", "10Y", "MAX"];
-const rangeRank = (name: string) => {
+/** Where a range stands among the others, shortest first: the hub keeps a card's ranges by the alphabet. */
+export const rangeRank = (name: string): number => {
   const i = RANGE_ORDER.findIndex((r) => r.toLowerCase() === name.toLowerCase());
   return i < 0 ? RANGE_ORDER.length : i;
 };

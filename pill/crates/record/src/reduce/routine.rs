@@ -2302,6 +2302,22 @@ pub(crate) fn routine_mark(ctx: &Ctx, actor: &Actor) -> R<Option<RoutineId>> {
 /// ([`QueuedMessage::from_routine`]), and a turn that takes it is that
 /// run's too: a relay through a thread people share stays the routine's.
 pub(crate) fn thread_mark(ctx: &Ctx, thread: &ThreadId) -> R<Option<RoutineId>> {
+    mark_up_from(ctx, thread, true)
+}
+
+/// The routine `thread` is for good, whatever turn it is on: a routine
+/// opened it or one it descends from, or it (or one it descends from) was
+/// begun on a routine's turn ([`thread_mark`] without its own turn). A
+/// thread people share on a routine's turn just now is none's: its next
+/// turn may be anyone's.
+pub(crate) fn permanent_thread_mark(ctx: &Ctx, thread: &ThreadId) -> R<Option<RoutineId>> {
+    mark_up_from(ctx, thread, false)
+}
+
+/// The walk [`thread_mark`] and [`permanent_thread_mark`] share, from
+/// `thread` up through those it descends from. `own_turn`: whether the turn
+/// `thread` itself runs counts.
+fn mark_up_from(ctx: &Ctx, thread: &ThreadId, own_turn: bool) -> R<Option<RoutineId>> {
     let mut at = Some(thread.clone());
     for depth in 0..32 {
         let Some(id) = at else { return Ok(None) };
@@ -2313,7 +2329,7 @@ pub(crate) fn thread_mark(ctx: &Ctx, thread: &ThreadId) -> R<Option<RoutineId>> 
             return Ok(Some(routine.clone()));
         }
         // Only its own turn: a parent's later turns are not its doing.
-        if depth == 0 {
+        if own_turn && depth == 0 {
             if let Some(routine) = &row.turn_routine {
                 return Ok(Some(routine.clone()));
             }
@@ -2352,12 +2368,13 @@ fn on_a_routines_turn(ctx: &Ctx, thread: &ThreadId, seq: u64) -> R<bool> {
 /// Whether a routine's mark came into `thread`'s turn that started at
 /// event `since` by event `seq`: a steer, or a peer's question or answer
 /// put into it (each marked only when it went into the turn), or a queued
-/// answer a wait of it read, in the turn or after it (`hub.peer_observed`,
-/// `read_by_wait`).
+/// answer a wait of it read, in the turn or after it: as the wait was about
+/// to answer with it (`hub.peer_reading`, `thread.peer_read`), and as its
+/// message was let go (`hub.peer_observed`, `read_by_wait`).
 fn turn_tainted_since(ctx: &Ctx, thread: &ThreadId, since: i64, seq: u64) -> R<bool> {
     let into: Vec<String> = ctx
         .conn
-        .prepare_cached("SELECT detail FROM events WHERE row_kind = ? AND row_id = ? AND (kind IN (?, ?, ?, ?) OR (kind = ? AND json_extract(detail, '$.read_by_wait') IS NOT NULL)) AND seq > ? AND seq <= ?")?
+        .prepare_cached("SELECT detail FROM events WHERE row_kind = ? AND row_id = ? AND (kind IN (?, ?, ?, ?, ?) OR (kind = ? AND json_extract(detail, '$.read_by_wait') IS NOT NULL)) AND seq > ? AND seq <= ?")?
         .query_map(
             rusqlite::params![
                 RowKind::Thread.as_str(),
@@ -2366,6 +2383,7 @@ fn turn_tainted_since(ctx: &Ctx, thread: &ThreadId, since: i64, seq: u64) -> R<b
                 EventKind::ThreadPeerAsked.as_str(),
                 EventKind::ThreadPeerAnswered.as_str(),
                 EventKind::ThreadPeerUnanswered.as_str(),
+                EventKind::ThreadPeerRead.as_str(),
                 EventKind::ThreadQueuedCancelled.as_str(),
                 since,
                 seq as i64
@@ -2407,35 +2425,13 @@ fn detail_routine(detail: &str) -> Option<RoutineId> {
     serde_json::from_value(detail.get("routine")?.clone()).ok()
 }
 
-/// The routine `thread` is for good, whatever turn it is on: a routine
-/// opened it or one it descends from, or it (or one it descends from) was
-/// begun on a routine's turn ([`thread_mark`] without its own turn).
-fn thread_permanent_routine(ctx: &Ctx, thread: &ThreadId) -> R<Option<RoutineId>> {
-    let mut at = Some(thread.clone());
-    for _ in 0..32 {
-        let Some(id) = at else { return Ok(None) };
-        let Some(row) = ctx.get::<Thread>(id.as_str())? else { return Ok(None) };
-        if let ThreadOrigin::Routine { routine, .. } = &row.origin {
-            return Ok(Some(routine.clone()));
-        }
-        if let Some(routine) = &row.from_routine_turn {
-            return Ok(Some(routine.clone()));
-        }
-        at = match &row.origin {
-            ThreadOrigin::Thread { thread } => Some(thread.clone()),
-            _ => row.parent.as_ref().map(|p| p.thread.clone()),
-        };
-    }
-    Ok(None)
-}
-
 /// The newest routine's mark that came into `thread`'s turn after event
 /// `since` (none: from its start) by event `seq`: a steer, or a peer's
 /// question or answer put into it ([`turn_tainted_since`]).
 fn turn_taint_since(ctx: &Ctx, thread: &ThreadId, since: Option<i64>, seq: u64) -> R<Option<RoutineId>> {
     let into: Vec<String> = ctx
         .conn
-        .prepare_cached("SELECT detail FROM events WHERE row_kind = ? AND row_id = ? AND (kind IN (?, ?, ?, ?) OR (kind = ? AND json_extract(detail, '$.read_by_wait') IS NOT NULL)) AND seq > ? AND seq <= ? ORDER BY seq DESC")?
+        .prepare_cached("SELECT detail FROM events WHERE row_kind = ? AND row_id = ? AND (kind IN (?, ?, ?, ?, ?) OR (kind = ? AND json_extract(detail, '$.read_by_wait') IS NOT NULL)) AND seq > ? AND seq <= ? ORDER BY seq DESC")?
         .query_map(
             rusqlite::params![
                 RowKind::Thread.as_str(),
@@ -2444,6 +2440,7 @@ fn turn_taint_since(ctx: &Ctx, thread: &ThreadId, since: Option<i64>, seq: u64) 
                 EventKind::ThreadPeerAsked.as_str(),
                 EventKind::ThreadPeerAnswered.as_str(),
                 EventKind::ThreadPeerUnanswered.as_str(),
+                EventKind::ThreadPeerRead.as_str(),
                 EventKind::ThreadQueuedCancelled.as_str(),
                 since.unwrap_or(0),
                 seq as i64
@@ -2455,7 +2452,7 @@ fn turn_taint_since(ctx: &Ctx, thread: &ThreadId, since: Option<i64>, seq: u64) 
 }
 
 /// The routine whose run an agent's doing in `thread` was at event `seq`:
-/// the thread's for good ([`thread_permanent_routine`]), or the turn it
+/// the thread's for good ([`permanent_thread_mark`]), or the turn it
 /// was on then ([`on_a_routines_turn`]: the newest `thread.turn_started`
 /// at or before the event, and a routine's mark put into that turn since).
 /// A thread whose turn start was pruned goes by the marks still kept
@@ -2464,7 +2461,7 @@ fn turn_taint_since(ctx: &Ctx, thread: &ThreadId, since: Option<i64>, seq: u64) 
 /// of the one at `seq`). Judged as of the event, so a turn that ended
 /// keeps its mark, and a later turn lends none to what came before it.
 pub(crate) fn thread_routine_at(ctx: &Ctx, thread: &ThreadId, seq: u64) -> R<Option<RoutineId>> {
-    if let Some(routine) = thread_permanent_routine(ctx, thread)? {
+    if let Some(routine) = permanent_thread_mark(ctx, thread)? {
         return Ok(Some(routine));
     }
     let newest = |before: bool| -> R<Option<(i64, String)>> {
@@ -2526,7 +2523,7 @@ pub(crate) fn ask_routine_provenance(ctx: &Ctx, ask: &Ask) -> R<Option<RoutineId
             None => thread_routine_at(ctx, &raiser, at as u64),
         };
     }
-    if let Some(routine) = thread_permanent_routine(ctx, &raiser)? {
+    if let Some(routine) = permanent_thread_mark(ctx, &raiser)? {
         return Ok(Some(routine));
     }
     let Some(turn) = &ask.turn else { return Ok(None) };
@@ -6849,9 +6846,14 @@ fn name_taken(ctx: &Ctx, name: &str, reach: &Reach) -> R<bool> {
     Ok(false)
 }
 
-/// A node a connection would run on must be there and not revoked.
+/// A node a connection would run on must be there and not revoked. To a
+/// thread, one it is not told of (`plain::machine_seen`) is not there: said
+/// before anything else of it, as what is refused below names it.
 fn runs_on_ok(ctx: &Ctx, runs_on: &RunsOn) -> R<()> {
     if let RunsOn::Node { node } = runs_on {
+        if matches!(ctx.actor, Actor::Thread { .. }) && super::plain::machine_seen(ctx, node.as_str(), false, super::plain::sight_of(ctx)?.as_ref())?.is_none() {
+            return no(Rejected::not_found(RowRef::new(RowKind::Node, node.as_str())));
+        }
         let row: Node = ctx.need(node.as_str())?;
         if row.revoked {
             return conflict(format!("{node} is revoked"));

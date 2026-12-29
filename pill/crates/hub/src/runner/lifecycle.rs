@@ -88,6 +88,14 @@ pub(super) fn streamed_error(error: &str) -> Option<&str> {
     Some(error[at..].trim()).filter(|said| !said.is_empty())
 }
 
+/// Whether `words`, all a turn's harness streamed, are the lost harness
+/// process `error` says it failed on ([`super::retry::connection_lost`]): the
+/// error's words open them. Its harness read them as nothing else before it
+/// said so. A node holds them back now; an older one streams them.
+pub(super) fn lost_connection_streamed(error: &str, words: &str) -> bool {
+    super::retry::connection_lost(error) && streamed_error(error).is_some_and(|said| words.trim_start().starts_with(said))
+}
+
 /// The most pieces read for a message its node took and never began a turn
 /// for ([`Runner::say_taken_unbegun`]): past them it is taken as written.
 const TAKEN_READ_MOST: usize = 500;
@@ -139,6 +147,9 @@ pub(super) fn harness_wrote(pieces: &[wire::EntryFrame], ended: u64, error: Opti
         // Its words were only its node refusing a rotated-out lease, which
         // the error may say in another envelope than it streamed.
         Some(words) if error.is_some_and(crate::grant_broker::is_local_lease_rotated) && crate::grant_broker::only_lease_rotated(&words) => false,
+        // Its words were only agy's lost connection, of which the error keeps
+        // the first line and none of the stderr streamed below it.
+        Some(words) if error.is_some_and(|error| lost_connection_streamed(error, &words)) => false,
         // Its words were only the provider error it ended the turn on.
         Some(words) => error.and_then(streamed_error).is_none_or(|said| words.trim() != said),
     }
@@ -416,6 +427,15 @@ pub(super) fn began_unended(started: Option<&(pill_proto::TurnId, u64, String)>,
     turn == Some(started) && !view.turn_open && view.started_seq >= *seq && view.ended_seq < *seq && view.sent == *sent
 }
 
+/// Whether something else was handed to its node for `turn` since the node
+/// began it, `sent` being what it was handed as it began
+/// ([`Runner::started_turn`]): a turn cut there and run again under the same
+/// id, say. Nothing handed now (let go of since) is no other hand-off, nor
+/// is what names another turn or none.
+pub(super) fn handed_anew(sent: &str, view: &ThreadView, turn: &pill_proto::TurnId) -> bool {
+    view.sent != sent && sent_names_turn(&view.sent, turn)
+}
+
 /// The least a watch of a turn already past the ghost-turn wait waits
 /// before it is looked at: a tenth of the wait, between 50 ms and 10 s,
 /// never more than the wait itself.
@@ -617,7 +637,7 @@ pub(super) fn runs_again(ended: u64, view: &ThreadView, node_seq: u64) -> bool {
 /// Whether the piece the thread's list stops before was given up on
 /// (`Msg::Gap`): what its node gave past it is never all written, however
 /// long it is looked at. A mark the list has moved past since is no gap.
-fn stops_at_a_gap(view: &ThreadView) -> bool {
+pub(super) fn stops_at_a_gap(view: &ThreadView) -> bool {
     view.gap_at != 0 && view.gap_at == view.last_seq.saturating_add(1)
 }
 
@@ -1756,7 +1776,14 @@ impl Runner {
         let Some(row) = self.thread(thread).await else { return };
         let view = self.transcripts.view(thread);
         let of = view.as_ref().map_or(named, |view| view.record_turn(named));
-        let began = self.started_turn.get(thread).is_some_and(|(turn, at, _)| row.turn.as_ref() == Some(turn) && *at < seq);
+        let begun = self.started_turn.get(thread).filter(|(turn, at, _)| row.turn.as_ref() == Some(turn) && *at < seq);
+        // Its node was handed that turn anew since it began there: the end is
+        // the earlier run's, whether it names the turn or not, and the
+        // refusal the later one's, which its node has not begun.
+        if begun.zip(view.as_ref()).is_some_and(|((turn, _, sent), view)| handed_anew(sent, view, turn)) {
+            return;
+        }
+        let began = begun.is_some();
         if late_end_lifts(&row, of, began, compaction) {
             self.tokens.lift_refusal(thread, seq);
         }
@@ -1991,42 +2018,116 @@ impl Runner {
             return;
         }
         let held = self.transcripts.threads_on(node);
-        self.read_for_orphan_handoffs(node, conn, held, 0);
+        self.read_for_orphan_handoffs(node, conn, held, 0, false);
+    }
+
+    /// Whether `node` said on `conn` how far it wrote `thread`, at rest
+    /// ([`Runner::spoken_on`]). Until it has, what the hub knows of that is
+    /// from an earlier connection, or nothing at all.
+    fn spoke_on(&self, node: &NodeId, conn: u64, thread: &ThreadId) -> bool {
+        self.spoken_on.get(node).is_some_and(|(on, threads)| *on == conn && threads.contains(thread))
+    }
+
+    /// `node` said on `conn` how far it wrote `thread`, at rest: whether for
+    /// the first time on that connection. Never on one it has no more, whose
+    /// word may be older than what was written since.
+    pub(super) fn note_spoken(&mut self, node: &NodeId, conn: u64, thread: &ThreadId) -> bool {
+        if self.outbox.connection(node) != Some(conn) {
+            return false;
+        }
+        let spoken = self.spoken_on.entry(node.clone()).or_default();
+        if spoken.0 != conn {
+            *spoken = (conn, std::collections::HashSet::new());
+        }
+        spoken.1.insert(thread.clone())
+    }
+
+    /// `node` said for the first time on its connection `conn` how far it
+    /// wrote `thread`, at rest ([`Runner::note_spoken`]): what it says of one
+    /// it runs is not that yet, and leaves the first to come. It comes after the
+    /// `NodeUp` its threads are swept from, and until then the hub takes each
+    /// as whole ([`Runner::holds_all`]) by what it said before the connection
+    /// was lost, or, just started, by nothing: one passed over (as running
+    /// still, say), or found with none open, may have a handoff's entry on
+    /// its way, or come since. Where it wrote past what was swept, the thread
+    /// is looked at again, by the sweep under way (as often as if that began
+    /// now) or one of its own.
+    pub(super) fn first_word_of(&mut self, node: &NodeId, conn: u64, thread: &ThreadId) {
+        let Some(view) = self.transcripts.view(thread).filter(|view| view.held_by(node)) else { return };
+        // Swept through all of it: nothing to look for, now or on its way.
+        if HandoffLook::of(thread, &view).is_none() && self.holds_all(thread, &view) {
+            return;
+        }
+        // One not idle is its turn's end to sweep.
+        if !sweeps_as_idle(&view, self.handoffs.contains_key(thread), self.handoffs_swept.contains(thread), self.busy.contains_key(thread)) {
+            return;
+        }
+        // Nor one what is found of could not be said of: it has none under
+        // way go on for longer.
+        if self.orphans_said_on(&view).is_none() {
+            return;
+        }
+        match self.chunked.orphan_sweeps.get_mut(node).filter(|sweep| sweep.conn == conn) {
+            Some(sweep) => {
+                // One being read is judged by this word as its read is taken,
+                // and is looked at again after if there is more to come.
+                if !sweep.reading.contains(thread) {
+                    sweep.moved.insert(thread.clone());
+                }
+                sweep.late = true;
+            }
+            None => self.read_for_orphan_handoffs(node, conn, vec![(thread.clone(), view)], 0, false),
+        }
     }
 
     /// Reads those of `held` that are idle and written to since they were
     /// last swept, off the loop, for a sweep of `node` on `conn`: its first
-    /// read (`again` 0), or its `again`th more of those that moved while
-    /// they were read, which waits a little for what they write to be kept.
-    fn read_for_orphan_handoffs(&mut self, node: &NodeId, conn: u64, held: Vec<(ThreadId, ThreadView)>, again: u32) {
-        let mut idle: Vec<_> = held
-            .into_iter()
+    /// look (`again` 0), or its `again`th more at those that moved while they
+    /// were read ([`Runner::look_again_for_orphans`]). One with nothing
+    /// written since it was swept, whose node said it wrote more than has
+    /// come ([`Runner::holds_all`]), has nothing to read yet: it is looked at
+    /// again after, as those that moved are, since what is on its way may be
+    /// a handoff's entry. `late`: as [`OrphanSweep::late`], so far.
+    fn read_for_orphan_handoffs(&mut self, node: &NodeId, conn: u64, held: Vec<(ThreadId, ThreadView)>, again: u32, late: bool) {
+        let (mut idle, mut behind) = (Vec::new(), std::collections::HashSet::new());
+        for (thread, view) in held {
             // Idle as the node and the transcript say too (Review 1 P2-10):
             // after a restart of the hub nothing is busy here yet, and a
             // handoff's turn still running there is never settled failed.
-            .filter(|(thread, view)| sweeps_as_idle(view, self.handoffs.contains_key(thread), self.handoffs_swept.contains(thread), self.busy.contains_key(thread)))
+            if !sweeps_as_idle(&view, self.handoffs.contains_key(&thread), self.handoffs_swept.contains(&thread), self.busy.contains_key(&thread)) {
+                continue;
+            }
             // Read only where what is found could be said now.
-            .filter(|(_, view)| self.orphans_said_on(view).is_some())
-            // Nothing written since a sweep found none open: never read.
-            .filter_map(|(thread, view)| HandoffLook::of(&thread, &view).map(|look| (view.last_at, look)))
-            .collect();
+            if self.orphans_said_on(&view).is_none() {
+                continue;
+            }
+            match HandoffLook::of(&thread, &view) {
+                Some(look) => idle.push((view.last_at, look)),
+                // Nothing written since a sweep found none open: never read.
+                None if self.holds_all(&thread, &view) => {}
+                None => {
+                    behind.insert(thread);
+                }
+            }
+        }
+        // Nothing to read yet: no reader is taken for it.
         if idle.is_empty() {
+            self.look_again_for_orphans(node, conn, behind, again, late);
             return;
         }
         // What was used last is what someone is likeliest to look at.
         idle.sort_by_key(|(last_at, _)| std::cmp::Reverse(*last_at));
         let looks: Vec<HandoffLook> = idle.into_iter().map(|(_, look)| look).collect();
+        let reading = looks.iter().map(|look| look.thread.clone()).collect();
         let generation = self.next_generation();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (transcripts, tx, reader, stopped, on) = (self.transcripts.clone(), self.tx.clone(), self.chunked.orphan_reader.clone(), stop.clone(), node.clone());
         let task = tokio::spawn(async move {
-            if again > 0 {
-                tokio::time::sleep(ORPHAN_AGAIN_AFTER * again).await;
-            }
             let slices = looks.len().div_ceil(ORPHAN_SLICE);
             for (n, slice) in looks.chunks(ORPHAN_SLICE).enumerate() {
                 let turn = reader.clone().lock_owned().await;
-                let (transcripts, stopped, slice) = (transcripts.clone(), stopped.clone(), slice.to_vec());
+                let slice = slice.to_vec();
+                let (transcripts, stopped) = (transcripts.clone(), stopped.clone());
                 #[cfg(test)]
                 let gated = on.clone();
                 // Its turn at reading goes with the read, not with this
@@ -2046,7 +2147,50 @@ impl Runner {
                 }
             }
         });
-        self.chunked.orphan_sweeps.insert(node.clone(), OrphanSweep { generation, conn, moved: Vec::new(), again, stop, task: task.abort_handle() });
+        self.chunked.orphan_sweeps.insert(node.clone(), OrphanSweep { generation, conn, reading, moved: behind, late, again, stop, task: task.abort_handle() });
+    }
+
+    /// The `again`th look of `node`'s sweep on `conn` is over: those that
+    /// `moved`, or have more to come, are looked at once more after a wait,
+    /// which gives what they write time to come and be kept. What there is
+    /// of each to read is worked out only once the wait is over
+    /// ([`Runner::on_orphan_sweep_due`]): what came during it is read then.
+    /// At most [`ORPHAN_AGAIN_MOST`] times, counted anew where its node
+    /// first spoke of one of its threads meanwhile (`late`): each is given
+    /// its full time.
+    fn look_again_for_orphans(&mut self, node: &NodeId, conn: u64, moved: std::collections::HashSet<ThreadId>, again: u32, late: bool) {
+        let again = if late { 1 } else { again + 1 };
+        if moved.is_empty() || again > ORPHAN_AGAIN_MOST {
+            return;
+        }
+        let generation = self.next_generation();
+        let (tx, on) = (self.tx.clone(), node.clone());
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(ORPHAN_AGAIN_AFTER * again).await;
+            #[cfg(test)]
+            super::dispatch::prep_gate::pass_orphan_wait(&on).await;
+            let _ = tx.send(Msg::OrphanSweepDue { node: on, conn, generation });
+        });
+        let sweep = OrphanSweep { generation, conn, reading: Default::default(), moved, late: false, again, stop: Default::default(), task: task.abort_handle() };
+        self.chunked.orphan_sweeps.insert(node.clone(), sweep);
+    }
+
+    /// The wait before a sweep's next look is over
+    /// ([`Runner::look_again_for_orphans`]): its threads are looked at as
+    /// they are now, if it is still the node's own on its present connection.
+    pub(super) fn on_orphan_sweep_due(&mut self, node: &NodeId, conn: u64, generation: u64) {
+        if self.chunked.orphan_sweeps.get(node).is_none_or(|sweep| sweep.generation != generation) {
+            return;
+        }
+        let Some(mut sweep) = self.chunked.orphan_sweeps.remove(node) else { return };
+        if self.outbox.connection(node) != Some(conn) {
+            return;
+        }
+        let held = std::mem::take(&mut sweep.moved)
+            .into_iter()
+            .filter_map(|thread| self.transcripts.view(&thread).filter(|view| view.held_by(node)).map(|view| (thread, view)))
+            .collect();
+        self.read_for_orphan_handoffs(node, conn, held, sweep.again, sweep.late);
     }
 
     /// Where what a sweep finds left running in a thread is said: the
@@ -2070,6 +2214,9 @@ impl Runner {
     /// whatever was found: the handoff itself may be still to come. At most
     /// [`ORPHAN_AGAIN_MOST`] times, so one that never stands still holds up
     /// nothing: it is left to its turn's end, or its node's next connection.
+    /// Counted anew where its node first spoke of a thread meanwhile
+    /// ([`Runner::first_word_of`]), which it does once of each on a
+    /// connection.
     pub(super) fn on_orphan_handoffs_swept(&mut self, node: &NodeId, conn: u64, generation: u64, looked: Vec<HandoffLooked>, last: bool) {
         if self.chunked.orphan_sweeps.get(node).is_none_or(|sweep| sweep.generation != generation) {
             return;
@@ -2080,6 +2227,9 @@ impl Runner {
         }
         let mut moved = Vec::new();
         for HandoffLooked { thread, through, open } in looked {
+            if let Some(sweep) = self.chunked.orphan_sweeps.get_mut(node) {
+                sweep.reading.remove(&thread);
+            }
             let Some(view) = self.transcripts.view(&thread).filter(|view| view.held_by(node)) else { continue };
             if !sweeps_as_idle(&view, self.handoffs.contains_key(&thread), self.handoffs_swept.contains(&thread), self.busy.contains_key(&thread)) {
                 continue;
@@ -2091,21 +2241,24 @@ impl Runner {
             let Some((on, link)) = self.orphans_said_on(&view) else { continue };
             if open.is_empty() {
                 self.transcripts.set(&thread, Meta::HandoffSwept(through));
+                // Its node has yet to say on this connection how far it
+                // wrote: not done with in this run before that word
+                // ([`Runner::first_word_of`]).
+                if !self.spoke_on(node, conn, &thread) {
+                    continue;
+                }
             }
             self.put_back_orphaned(&thread, &open);
             self.settle_orphan_handoffs(&thread, &on, link, false, open);
         }
         let Some(sweep) = self.chunked.orphan_sweeps.get_mut(node) else { return };
-        sweep.moved.append(&mut moved);
+        sweep.moved.extend(moved);
         if !last {
             return;
         }
-        let (moved, again) = (std::mem::take(&mut sweep.moved), sweep.again + 1);
+        let (moved, again, late) = (std::mem::take(&mut sweep.moved), sweep.again, sweep.late);
         self.chunked.orphan_sweeps.remove(node);
-        if again <= ORPHAN_AGAIN_MOST {
-            let held = moved.into_iter().filter_map(|thread| self.transcripts.view(&thread).filter(|view| view.held_by(node)).map(|view| (thread, view))).collect();
-            self.read_for_orphan_handoffs(node, conn, held, again);
-        }
+        self.look_again_for_orphans(node, conn, moved, again, late);
     }
 
     /// Stops each sweep for handoffs left running whose node is no longer
@@ -2728,6 +2881,8 @@ impl Runner {
             (count, (count < most_runs).then(|| transient_resume_kept(kept, count + 1, seq, kind)))
         };
         let said: String = error.chars().take(300).collect();
+        // Its agent's process died on its node: no fault of the provider's.
+        let lost_process = super::retry::session_lost_in_process(error);
         // Pill's own relay to the hub's gateway away for a moment (a hub
         // disconnect or restart) is said as that, never blamed on the
         // provider; so are a sign-in through the gateway refused meanwhile,
@@ -2742,6 +2897,7 @@ impl Runner {
             ResumeKind::LeaseExpired => "its node's Antigravity lease lapsing before renewal",
             ResumeKind::McpInit => "an MCP server failing to start",
             ResumeKind::Silence => "its harness never answering",
+            ResumeKind::Provider if lost_process => "its agent's own process lost on its machine",
             ResumeKind::Provider => "a passing provider error",
         };
         let Some(next) = next else {
@@ -2768,6 +2924,7 @@ impl Runner {
             ResumeKind::LeaseExpired => format!("its node's Antigravity lease lapsed before renewal ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
             ResumeKind::McpInit => format!("an MCP server failed to start ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
             ResumeKind::Silence => format!("its harness never answered ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
+            ResumeKind::Provider if lost_process => format!("its agent's own process on its machine was lost ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
             ResumeKind::Provider => format!("its model's provider hit a passing error ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
         };
         // A handoff its turn carried settles first, so the turn run again is
@@ -2833,6 +2990,7 @@ impl Runner {
                 ResumeKind::LeaseExpired => "ran on an Antigravity lease that lapsed before renewal",
                 ResumeKind::McpInit => "could not start an MCP server",
                 ResumeKind::Silence => "was never answered by its harness",
+                ResumeKind::Provider if lost_process => "lost its agent's own process",
                 ResumeKind::Provider => "failed on a passing provider error",
             };
             let fresh = if kind == ResumeKind::FileDecode { "session" } else { "process" };
@@ -5014,16 +5172,22 @@ pub(super) const ORPHAN_AGAIN_MOST: u32 = 2;
 const ORPHAN_AGAIN_AFTER: Duration = Duration::from_millis(100);
 
 /// A node's idle threads being read, off the loop, for handoff entries left
-/// running ([`Runner::sweep_idle_orphan_handoffs`]). Dropped, it stops:
-/// before its next thread, where it is reading.
+/// running ([`Runner::sweep_idle_orphan_handoffs`]), or, with none being
+/// read, waiting to look at some again. Dropped, it stops: before its next
+/// thread, where it is reading.
 #[derive(Debug)]
 pub(crate) struct OrphanSweep {
     pub generation: u64,
     pub conn: u64,
-    /// The threads it read that were written to since, or are still to be:
-    /// read again after.
-    pub moved: Vec<ThreadId>,
-    /// How many times such threads were read again before this read.
+    /// The threads whose read has not been taken yet.
+    pub reading: std::collections::HashSet<ThreadId>,
+    /// The threads it read that were written to since, or are still to be,
+    /// and those it had nothing of to read yet: looked at again after.
+    pub moved: std::collections::HashSet<ThreadId>,
+    /// Whether its node first spoke of any of its threads while it was under
+    /// way ([`Runner::first_word_of`]).
+    pub late: bool,
+    /// Which look this is, or waits to be: 0 the sweep's first.
     pub again: u32,
     stop: Arc<std::sync::atomic::AtomicBool>,
     task: tokio::task::AbortHandle,
@@ -5100,6 +5264,8 @@ pub struct ChunkedProbe {
     /// threads swept for them.
     pub orphan_sweeps: Vec<(NodeId, u64)>,
     pub handoffs_swept: std::collections::HashSet<ThreadId>,
+    /// The threads whose turn waits for what their node has still to send.
+    pub pieces_held: Vec<ThreadId>,
     /// The threads watched as handed over (`STALE` among them).
     pub handed_over: Vec<ThreadId>,
     /// The setup discussions held with nothing to run on.
@@ -5578,6 +5744,7 @@ impl Runner {
             tails_skipped: self.chunked.tails_skipped,
             orphan_sweeps: self.chunked.orphan_sweeps.iter().map(|(node, sweep)| (node.clone(), sweep.conn)).collect(),
             handoffs_swept: self.handoffs_swept.clone(),
+            pieces_held: self.signin_held.iter().filter(|(_, held)| held.hold == HoldFor::Pieces).map(|(thread, _)| thread.clone()).collect(),
             handed_over: self.handed_over.keys().cloned().collect(),
             setups_held: self.setups_held.keys().cloned().collect(),
             lost_compactions: self.lost_compactions.keys().cloned().collect(),

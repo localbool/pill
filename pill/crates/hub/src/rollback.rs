@@ -99,28 +99,47 @@ impl Unread {
 /// Answers what was left. Only a look, so it may come before anything is
 /// opened: a database not put back may be the record itself.
 pub(crate) fn say_left(data: &Path) -> Option<pill_watchdog::RollbackLeft> {
-    let (left, said) = match pill_watchdog::last_said(data) {
-        Ok(last) => {
-            let left = pill_watchdog::rollback_left(&last)?;
-            let said = left_words(&left, last["to"].as_str().unwrap_or_default());
-            (Some(left), said)
-        }
-        Err(err) => (None, format!("whether the last rollback put every database back is not known: {err}")),
-    };
+    let (left, said) = look_left(data)?;
     eprintln!("pill-hub: warning: {said}");
     left
 }
 
+/// What [`say_left`] would say of the hub's folder `data`, for a person who
+/// makes a workspace in it: its record may be one a rollback did not put
+/// back. With paths and OS errors, so for whoever is at this machine alone.
+pub fn left_warning(data: &Path) -> Option<String> {
+    look_left(data).map(|(_, said)| said)
+}
+
+/// What a rollback left in `data`, and the words for it: the words alone
+/// where `last.json` cannot be read, and None where nothing was left.
+fn look_left(data: &Path) -> Option<(Option<pill_watchdog::RollbackLeft>, String)> {
+    match pill_watchdog::last_said(data) {
+        Ok(last) => {
+            let left = pill_watchdog::rollback_left(&last)?;
+            let said = left_words(&left, last["to"].as_str().unwrap_or_default());
+            Some((Some(left), said))
+        }
+        Err(err) => Some((None, format!("whether the last rollback put every database back is not known: {err}"))),
+    }
+}
+
 /// What [`say_left`] says of `left`, the last update having been to `to`.
+/// Only a snapshot that is there is one to copy.
 fn left_words(left: &pill_watchdog::RollbackLeft, to: &str) -> String {
     let mut said = if left.problems.is_empty() {
-        "an earlier rollback did not put everything back".to_owned()
+        "an earlier rollback did not finish cleanly".to_owned()
     } else {
-        format!("the rollback of the update to {to} did not put everything back: {}", left.problems.join("; "))
+        let what = if left.databases_failed() { "did not put every database back" } else { "did not finish cleanly" };
+        format!("the rollback of the update to {to} {what}: {}", left.problems.join("; "))
     };
-    if !left.snapshots.is_empty() {
-        let kept: Vec<String> = left.snapshots.iter().map(|dir| format!("{}{}", dir.display(), if dir.is_dir() { "" } else { " (not there any more)" })).collect();
-        said += &format!(". The databases from before the update are in {}: copy them somewhere safe before the next update, which may delete them", kept.join(", "));
+    let (kept, gone) = left.kept_and_gone();
+    let named = |dirs: &[&Path]| dirs.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>().join(", ");
+    if !kept.is_empty() {
+        said += &format!(". The databases from before the update are in {}: copy them somewhere safe before the next update, which may delete them", named(&kept));
+    }
+    if !gone.is_empty() {
+        said += &format!(". A copy of the databases was kept for it, and is not there any more: {}", named(&gone));
     }
     said
 }
@@ -248,6 +267,9 @@ struct Undone {
     revs: Option<LostRevs>,
     /// A kept record's revisions are not known, and never will be.
     revs_unread: bool,
+    /// A kept record's revisions are not known yet: they may be at the next
+    /// start.
+    revs_waiting: bool,
     /// The last revision the record has from when the copy put back was
     /// made: no kept record shares a later one. None where that is not known,
     /// nor asked: where [`Undone::revs`] says what they share.
@@ -270,6 +292,15 @@ impl Undone {
             self.unread.push(unread);
         }
         lasting
+    }
+
+    /// As [`Undone::unread`], of what says which revisions were lost.
+    fn revs_unread(&mut self, unread: Unread) {
+        if self.unread(unread) {
+            self.revs_unread = true;
+        } else {
+            self.revs_waiting = true;
+        }
     }
 }
 
@@ -393,32 +424,46 @@ fn inspect_failed_records(data: &Path, live: &Path, restore: &HubRestored, last:
     let folders = match failed_folders_for(data, rollback_id) {
         Ok((folders, gone)) => {
             for unread in gone {
-                undone.revs_unread |= undone.unread(unread);
+                undone.revs_unread(unread);
             }
             folders
         }
         Err(err) => {
-            undone.revs_unread = undone.unread(err);
+            undone.revs_unread(err);
             Vec::new()
         }
     };
     let all_there = undone.unread.is_empty();
     let name = live.file_name().unwrap_or_else(|| "record.db".as_ref());
     let swept = writes_at.map(|now| swept_jobs(data, restore, last, now));
-    let mut found = false;
-    for path in folders.iter().map(|dir| dir.join(name)).filter(|path| path.is_file()) {
-        found = true;
+    let log = format!("{}-wal", name.to_string_lossy());
+    let (mut found, mut apart) = (false, false);
+    for dir in &folders {
+        let path = dir.join(name);
+        match std::fs::metadata(&path) {
+            Ok(is) if is.is_file() => found = true,
+            // There, for all that is known: never taken for one not kept.
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                found = true;
+                undone.revs_unread(Unread::io(&path, &err));
+                continue;
+            }
+            _ => {
+                apart |= dir.join(&log).is_file();
+                continue;
+            }
+        }
         let kept = match open_failed_sqlite(&path) {
             Ok(kept) => kept,
             Err(err) => {
-                undone.revs_unread |= undone.unread(Unread::sql(&path, &err));
+                undone.revs_unread(Unread::sql(&path, &err));
                 continue;
             }
         };
         let record = match &record {
             Ok(record) => Some(record),
             Err(err) => {
-                undone.revs_unread |= undone.unread(Unread::sql(live, err));
+                undone.revs_unread(Unread::sql(live, err));
                 None
             }
         };
@@ -429,7 +474,7 @@ fn inspect_failed_records(data: &Path, live: &Path, restore: &HubRestored, last:
                 *all = LostRevs { common: all.common.min(lost.common), highest: all.highest.max(lost.highest) };
             }
             Ok(None) => {}
-            Err(broke) => undone.revs_unread |= undone.unread(broke.unread(&path, live)),
+            Err(broke) => undone.revs_unread(broke.unread(&path, live)),
         }
         if let Err(broke) = inspect_one(&kept, record, swept.as_ref(), &mut undone) {
             undone.unread(broke.unread(&path, live));
@@ -437,8 +482,7 @@ fn inspect_failed_records(data: &Path, live: &Path, restore: &HubRestored, last:
     }
     // A rollback cut short between the two left them apart, and the log is
     // read only beside its database.
-    let log = format!("{}-wal", name.to_string_lossy());
-    if folders.iter().any(|dir| dir.join(&log).is_file() && !dir.join(name).is_file()) {
+    if apart {
         undone.unread(Unread::lasting(format!("the log of {} was kept apart from it, so a board seq given in that log alone may be given again", name.to_string_lossy())));
         undone.revs_unread = true;
     }
@@ -899,7 +943,6 @@ async fn go_past<'a>(record: &Record, restore: &'a HubRestored, among: &Among<'_
             return None;
         }
     };
-    let of_gap = id.clone();
     let mut again = false;
     for unread in &undone.unread {
         again |= unread.passing;
@@ -917,6 +960,17 @@ async fn go_past<'a>(record: &Record, restore: &'a HubRestored, among: &Among<'_
             eprintln!("pill-hub: the boards could not be moved past what rollback {id} undid: {err}");
         }
     }
+    again |= !past_revs(record, &id, among, &mut undone).await;
+    // Told once, so told whole: not before all of it is read, nor while a
+    // lost seq may still be given again.
+    (!again).then_some((restore, tells, undone))
+}
+
+/// Moves the record past the revisions the rollback `id` lost, and notes
+/// them as dead; then those the failed run alone had noted ([`carry_over`]),
+/// left for the next start while nothing can be said of its own. False where
+/// any is left so, or could not be noted.
+async fn past_revs(record: &Record, id: &str, among: &Among<'_>, undone: &mut Undone) -> bool {
     // What could be read is noted though the rest may yet be, as with the
     // boards: the hub writes from here on.
     let now = record.revision();
@@ -924,9 +978,10 @@ async fn go_past<'a>(record: &Record, restore: &'a HubRestored, among: &Among<'_
     // where nothing else moved it. Another restore may have: then none is
     // known to be shared, and every client takes everything afresh.
     let copied = undone.copied.unwrap_or(if among.restores == 1 { now } else { Revision::ZERO });
-    let gap = match record.read(move |store| store.rollback_rev_gap(&of_gap)).await {
+    let of = id.to_owned();
+    let gap = match record.read(move |store| store.rollback_rev_gap(&of)).await {
         Ok(noted) => match dead_revs(undone.revs, undone.revs_unread, copied, now, noted, among.began, among.restores) {
-            Some((restored, floor)) => match record.record_rollback_rev_gap(id.clone(), restored, floor, record.now()).await {
+            Some((restored, floor)) => match record.record_rollback_rev_gap(id.to_owned(), restored, floor, record.now()).await {
                 Ok(at) => {
                     eprintln!("pill-hub: rollback {id}: the revisions between {} and {} are not given again, and the record goes on from {}", restored.0, floor.0, at.0);
                     true
@@ -936,17 +991,16 @@ async fn go_past<'a>(record: &Record, restore: &'a HubRestored, among: &Among<'_
                     false
                 }
             },
-            None => true,
+            // None known to be lost is not yet none lost, where some could
+            // not be read.
+            None => noted.is_some() || !undone.revs_waiting,
         },
         Err(err) => {
             eprintln!("pill-hub: the revisions noted of rollback {id} could not be read, so they are looked at again at the next start: {err}");
             false
         }
     };
-    again |= !(gap && carry_over(record, &id, std::mem::take(&mut undone.forgotten)).await);
-    // Told once, so told whole: not before all of it is read, nor while a
-    // lost seq may still be given again.
-    (!again).then_some((restore, tells, undone))
+    gap && carry_over(record, id, std::mem::take(&mut undone.forgotten)).await
 }
 
 /// Notes in the record the dead revisions of rollbacks before `id` that only
@@ -1061,7 +1115,11 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let grouping = crate::transcripts::Grouping { every: std::time::Duration::from_millis(5), most: 1_000, backlog: 10_000 };
         let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
-        Record::open(&dir.join("record.db"), transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap()
+        let said = transcripts.said().unwrap();
+        // Closed before anything copies the folder: a drop alone leaves its
+        // `-wal` and `-shm` to go at some moment after.
+        transcripts.close();
+        Record::open(&dir.join("record.db"), said, clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap()
     }
 
     fn made(applied: Applied) -> String {
@@ -1129,6 +1187,9 @@ mod tests {
         /// The update failed: the databases put back as rollback `id`, said
         /// as the watchdog says it, and the record opened again on them. It
         /// is not put right yet. Answers the folder the failed run's are in.
+        /// The failed run's record is open as its files move, so its `-wal`
+        /// goes with it, as a killed hub's does: SQLite deletes none beside
+        /// a database that is not where it was opened.
         fn rolled_back(&mut self, id: &str, (copy, copy_at): &(PathBuf, Millis)) -> PathBuf {
             let at = self.clock.advance(60_000);
             let aside = pill_watchdog::failed_folder(&self.dir, "0.2.0", at);
@@ -1155,7 +1216,14 @@ mod tests {
             self.dir.join("upgrade/last.json")
         }
 
+        /// The hub stopped: every connection to its record is closed as this
+        /// returns, as the watchdog finds it once the hub's process ended.
+        fn stop(&mut self) {
+            std::mem::replace(&mut self.record, Record::stopped()).close();
+        }
+
         fn restart(&mut self) {
+            self.stop();
             self.clock.advance(1_000);
             self.record = open(&self.dir, self.clock.clone());
         }
@@ -1337,6 +1405,57 @@ mod tests {
         w.restart();
         w.reconcile().await;
         assert_eq!((w.rev(), w.gaps().await), (lost + 1, both));
+    }
+
+    /// A read that fails in passing once the failed run's notes are read:
+    /// none of them is noted again before this rollback's own lost revisions
+    /// are, or the next start would take the floor it noted for one both
+    /// records had, and begin its own from there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dead_revisions_are_not_noted_again_before_this_rollbacks_own_are() {
+        let mut w = World::new("forgotten-passing").await;
+        let first = w.copied();
+        let restored = w.rev();
+        w.thread("Lost").await;
+        w.rolled_back("r1", &first);
+        for n in 0..3 {
+            w.thread(&format!("Since {n}")).await;
+        }
+        let second = w.copied();
+        let at_copy = w.rev();
+        w.restart();
+        w.reconcile().await;
+        let noted = (restored, at_copy + 1);
+        assert_eq!(w.gaps().await, [noted]);
+        w.thread("In the second failed run").await;
+        let lost = w.rev();
+        let aside = w.rolled_back("r2", &second);
+
+        // Its events alone are held by another: the notes before them are read.
+        let (kept, live) = (aside.join("record.db"), w.dir.join("record.db"));
+        let shared = || {
+            let conn = Connection::open(format!("file:{}?cache=shared", kept.display())).unwrap();
+            conn.execute_batch("PRAGMA wal_autocheckpoint = 0;").unwrap();
+            conn
+        };
+        let (held, reads) = (shared(), shared());
+        held.execute_batch("BEGIN; UPDATE events SET at = at;").unwrap();
+        let mut undone = Undone::default();
+        let Err(broke) = inspect_revs(&reads, &open_failed_sqlite(&live).unwrap(), &mut undone.forgotten) else { panic!("the premise: its events cannot be read") };
+        undone.revs_unread(broke.unread(&kept, &live));
+        assert!(undone.revs_waiting && !undone.revs_unread, "the premise: it may pass: {:?}", undone.unread);
+        assert_eq!(undone.forgotten.len(), 1, "the premise: the note was read");
+        let restores = crate::transcripts::read_restores(&w.dir);
+        let among = Among { last: restores.last().unwrap(), began: w.record.revision(), restores: restores.len() };
+        assert!(!past_revs(&w.record, "r2", &among, &mut undone).await, "it is looked at again");
+        assert_eq!((w.rev(), w.gaps().await), (at_copy, Vec::new()));
+        held.execute_batch("ROLLBACK").unwrap();
+        drop((held, reads));
+
+        w.restart();
+        w.reconcile().await;
+        assert!(w.put_right("r2").await);
+        assert_eq!((w.rev(), w.gaps().await), (lost + 1, vec![noted, (at_copy, lost + 1)]));
     }
 
     /// One the failed run noted is noted again though that run gave out no
@@ -1674,6 +1793,32 @@ mod tests {
         let empty = w.dir.join("backups/empty");
         std::fs::create_dir_all(&empty).unwrap();
         std::fs::write(w.last(), json!({ "result": "rolled_back", "rollback_id": "r1", "kept_folders": [empty, aside] }).to_string()).unwrap();
+        w.reconcile().await;
+        assert!(w.put_right("r1").await);
+        assert_eq!((w.rev(), w.gaps().await), (lost + 1, vec![(restored, lost + 1)]));
+    }
+
+    /// A kept record that cannot be looked at for now is not one that was
+    /// never kept: it is read at the next start.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_kept_record_that_cannot_be_looked_at_is_not_missing() {
+        let mut w = World::new("unseen").await;
+        let copy = w.copied();
+        let restored = w.rev();
+        w.thread("Lost").await;
+        let lost = w.rev();
+        let aside = w.rolled_back("r1", &copy);
+        let (kept, away) = (aside.join("record.db"), aside.join("away.db"));
+        std::fs::rename(&kept, &away).unwrap();
+        std::os::unix::fs::symlink(&kept, &kept).unwrap();
+        w.reconcile().await;
+        assert!(!w.put_right("r1").await);
+        assert_eq!((w.rev(), w.gaps().await), (restored, Vec::new()));
+
+        std::fs::remove_file(&kept).unwrap();
+        std::fs::rename(&away, &kept).unwrap();
+        w.restart();
         w.reconcile().await;
         assert!(w.put_right("r1").await);
         assert_eq!((w.rev(), w.gaps().await), (lost + 1, vec![(restored, lost + 1)]));
@@ -2515,7 +2660,7 @@ mod tests {
         assert_eq!(w.post(&a, "lost again").await, lost - 1);
         w.rolled_back("r1", &copy);
         // The hub's start opens the record itself.
-        w.record = Record::stopped();
+        w.stop();
         let mut config = crate::Config::at(&w.dir);
         config.move_token = Some("of no move".into());
         let Err(why) = crate::Hub::start(config, w.clock.clone()).await else { panic!("it started") };
@@ -2543,12 +2688,29 @@ mod tests {
         }
     }
 
+    /// A stopped hub's databases are closed, not closing: one still open as
+    /// they are copied deletes its `-wal` and `-shm` under the copy.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_world_stopped_holds_none_of_its_databases_open() {
+        let mut w = World::new("closed").await;
+        let open = |dir: &Path| -> Vec<PathBuf> {
+            let held = std::fs::read_dir("/proc/self/fd").unwrap().flatten().filter_map(|fd| std::fs::read_link(fd.path()).ok());
+            held.filter(|file| file.starts_with(dir)).collect()
+        };
+        assert!(!open(&w.dir).is_empty(), "the premise: the record is open");
+        w.stop();
+        assert_eq!(open(&w.dir), Vec::<PathBuf>::new());
+        w.restart();
+        assert!(!open(&w.dir).is_empty());
+    }
+
     /// A rollback whose copy back of the record failed: the hub that starts
     /// after it finds no workspace, and says why and where its copy is.
     #[tokio::test]
     async fn a_hub_whose_record_was_not_put_back_says_so_as_it_refuses_to_start() {
         let mut w = World::new("left").await;
-        w.record = Record::stopped();
+        w.stop();
         let (copy, copy_at) = w.copied();
         let aside = pill_watchdog::failed_folder(&w.dir, "0.2.0", copy_at + 1);
         let pending: pill_watchdog::Pending = serde_json::from_value(json!({ "from": "0.1.0", "to": "0.2.0", "swapped": [], "snapshot": copy, "at": copy_at })).unwrap();
@@ -2561,8 +2723,9 @@ mod tests {
 
         let left = say_left(&w.dir).unwrap();
         let said = left_words(&left, "0.2.0");
-        assert!(said.starts_with("the rollback of the update to 0.2.0 did not put everything back: the databases: No space left"), "{said}");
-        assert!(said.contains(&copy.display().to_string()) && !said.contains("not there any more"), "{said}");
+        assert!(said.starts_with("the rollback of the update to 0.2.0 did not put every database back: the databases: No space left"), "{said}");
+        assert!(said.contains(&format!("are in {}: copy them somewhere safe", copy.display())) && !said.contains("not there any more"), "{said}");
+        assert_eq!(left_warning(&w.dir), Some(said));
         let Err(why) = crate::Hub::start(crate::Config::at(&w.dir), w.clock.clone()).await else { panic!("it started") };
         assert!(why.contains("no workspace has been made here yet, or it was lost to a failed update: not every database was put back"), "{why}");
         let name = copy.file_name().unwrap().to_str().unwrap();
@@ -2572,15 +2735,38 @@ mod tests {
         std::fs::remove_dir_all(&copy).unwrap();
         std::fs::write(w.last(), json!({ "result": "refused", "to": "0.3.0", "problems": [], "snapshots": [copy] }).to_string()).unwrap();
         let said = left_words(&say_left(&w.dir).unwrap(), "0.3.0");
-        assert!(said.starts_with("an earlier rollback") && !said.contains("0.3.0") && said.contains("not there any more"), "{said}");
+        assert!(said.starts_with("an earlier rollback did not finish cleanly. ") && !said.contains("0.3.0"), "{said}");
+        assert!(said.ends_with(&format!("not there any more: {}", copy.display())) && !said.contains("copy them"), "nothing is there to copy: {said}");
         // Nothing left where an update went through, none was made, or the
         // file cannot be read (said in the log).
         for clean in [json!({ "result": "done", "to": "0.3.0" }).to_string(), "{".into()] {
             std::fs::write(w.last(), clean).unwrap();
             assert_eq!(say_left(&w.dir), None);
         }
+        assert!(left_warning(&w.dir).unwrap().contains("is not known: "), "one that cannot be read is said");
         std::fs::remove_file(w.last()).unwrap();
-        assert_eq!(say_left(&w.dir), None);
+        assert_eq!((say_left(&w.dir), left_warning(&w.dir)), (None, None));
+    }
+
+    /// The log says a database was not put back only where one was not, and
+    /// to copy only the snapshots that are there.
+    #[test]
+    fn what_a_rollback_left_is_said_as_it_is() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-rollback-words-{}", std::process::id()));
+        let (kept, gone) = (dir.join("backups/pre-0.2.0"), dir.join("backups/pre-0.1.0"));
+        std::fs::create_dir_all(&kept).unwrap();
+        let words = |problem: &str, snapshots: &[&PathBuf]| {
+            let left = pill_watchdog::RollbackLeft { problems: vec![problem.into()], snapshots: snapshots.iter().map(|dir| dir.to_path_buf()).collect() };
+            left_words(&left, "0.2.0")
+        };
+        for beside in ["the rollback's marker (pending.json): denied", "the binaries: denied"] {
+            assert_eq!(words(beside, &[]), format!("the rollback of the update to 0.2.0 did not finish cleanly: {beside}"));
+        }
+        assert_eq!(words("the databases: denied", &[]), "the rollback of the update to 0.2.0 did not put every database back: the databases: denied");
+        let said = words("the databases: denied", &[&gone, &kept]);
+        assert!(said.contains(&format!("are in {}: copy them", kept.display())), "{said}");
+        assert!(said.ends_with(&format!("not there any more: {}", gone.display())), "{said}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The failed run's databases are read with what is only in their log,

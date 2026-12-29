@@ -122,7 +122,7 @@ function fixed(e) {
 }
 
 /** Whether a label is put together from data where it stands, and is no way back: `Back to Payments` says where to. */
-const composed = (e) => !!e && ((ts.isTemplateExpression(e) && !e.head.text.startsWith("Back to ")) || (ts.isConditionalExpression(e) && (composed(e.whenTrue) || composed(e.whenFalse))) || (ts.isParenthesizedExpression(e) && composed(e.expression)) || (said(e) && e.arguments.length > 1));
+const composed = (e) => !!e && ((ts.isTemplateExpression(e) && !e.head.text.startsWith("Back to ")) || (ts.isConditionalExpression(e) && (composed(e.whenTrue) || composed(e.whenFalse))) || (ts.isParenthesizedExpression(e) && composed(e.expression)) || (ts.isCallExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === "t" && e.arguments.length > 1));
 
 /** Every icon-only control in `text`, with what is wrong with it (null when nothing is). */
 export function iconControls(text, file = "x.tsx") {
@@ -178,6 +178,8 @@ test("the guard sees an icon with no words, and tells it from one that shows som
     ["<IconBtn icon=\"i-x\" label={`Remove ${name()}`} />", "a label built from data"],
     ["<IconBtn icon=\"i-x\" label={on() ? `Hide ${name()}` : \"Show\"} />", "a label built from data"],
     ['<IconBtn icon="i-x" label={t("a.remove", { name: name() })} />', "a label built from data"],
+    ['<IconBtn icon="i-x" label={t(KEYS[k], { name: name() })} />', "a label built from data"],
+    ['<IconBtn icon="i-x" label={on() ? t(KEYS[k], { n: n() }) : "Show"} />', "a label built from data"],
     ['<button aria-label={t("a.remove", { name: name() })}><Ic i="i-x" /></button>', "a label built from data"],
     ['<button aria-label={t(key())}><Ic i="i-x" /></button>', "a label built from data"],
     ['<button title="Close"><Ic i="i-x" /></button>', "named only by its title"],
@@ -196,6 +198,8 @@ test("the guard sees an icon with no words, and tells it from one that shows som
     "<IconBtn icon=\"i-x\" label={`Remove ${name()}`} tip=\"Remove\" />",
     "<IconBtn icon=\"i-back\" label={`Back to ${name()}`} />",
     '<IconBtn icon="i-x" label={closes()} />',
+    '<IconBtn icon="i-x" label={t(KEYS[k])} />',
+    '<IconBtn icon="i-x" label={t(KEYS[k], { name: name() })} tip={t("a.remove")} />',
   ])
     assert.deepEqual(of(jsx), [null], jsx);
   for (const jsx of ['<button><Ic i="i-x" />Close</button>', '<button><Ic i="i-x" /><span>{name()}</span></button>', "<button>Close</button>", '<button><Ic i="i-x" /><Face of={x()} /></button>', '<span><Ic i="i-x" /></span>']) assert.deepEqual(of(jsx), [], jsx);

@@ -75,8 +75,10 @@ pub struct Places {
     pub(crate) relay_identity: Option<Arc<pill_link_client::HubIdentity>>,
     /// The hub's end of the relay, once started: how it is connected now.
     pub relay: OnceLock<Arc<crate::relay::Relay>>,
-    /// Threads in cloud sandboxes of their own, once the hub runs them.
-    pub(crate) sandbox_links: OnceLock<Arc<crate::sandbox_links::SandboxLinks>>,
+    /// Threads in cloud sandboxes of their own, once the hub runs them
+    /// ([`Places::sandbox_links`]). Held weakly: the links hold these places,
+    /// and the hub ([`crate::Hub::sandbox_links`]) holds the links.
+    sandbox_links: OnceLock<std::sync::Weak<crate::sandbox_links::SandboxLinks>>,
     /// The hub's jobs, once it runs them: live sandbox job counts and caps.
     pub(crate) jobs: OnceLock<Arc<crate::jobs::Jobs>>,
     /// This machine's node runs under the hub now: `/healthz`'s
@@ -237,6 +239,15 @@ impl Places {
     /// The hub's key at the relay, to connect with.
     pub fn relay_identity(&self) -> Option<Arc<pill_link_client::HubIdentity>> {
         self.relay_identity.clone()
+    }
+
+    /// Threads in cloud sandboxes of their own, once the hub runs them.
+    pub(crate) fn sandbox_links(&self) -> Option<Arc<crate::sandbox_links::SandboxLinks>> {
+        self.sandbox_links.get().and_then(std::sync::Weak::upgrade)
+    }
+
+    pub(crate) fn set_sandbox_links(&self, links: &Arc<crate::sandbox_links::SandboxLinks>) {
+        let _ = self.sandbox_links.set(Arc::downgrade(links));
     }
 
     /// Tells the record what the hub found at start.
@@ -579,7 +590,7 @@ impl Places {
             // left running and billing.
             Command::SandboxProviderRemove(a) => {
                 let ws = self.workspace().await?;
-                if let (Some(provider), Some(links)) = (ws.sandbox_providers.iter().find(|p| p.id == a.provider), self.sandbox_links.get()) {
+                if let (Some(provider), Some(links)) = (ws.sandbox_providers.iter().find(|p| p.id == a.provider), self.sandbox_links()) {
                     links.provider_removed(provider).await;
                 }
                 Ok(None)
@@ -590,7 +601,8 @@ impl Places {
                 if !provider.fields.stop_action {
                     return Err(Rejected::invalid(format!("{} does not offer stopping a sandbox", provider.name)));
                 }
-                let links = self.sandbox_links.get();
+                let links = self.sandbox_links();
+                let links = links.as_ref();
                 let bound = links.and_then(|links| links.bound_thread(&provider.id, a.sandbox.trim()));
                 // A thread's sandbox stopped now (`kill`): destroyed, as an
                 // archived thread's is, its binding and secret dropped; the
@@ -634,7 +646,7 @@ impl Places {
                 if sandbox.is_empty() {
                     return Err(Rejected::invalid("name the sandbox to wake"));
                 }
-                let woken = match self.sandbox_links.get() {
+                let woken = match self.sandbox_links() {
                     Some(links) => links.wake_sandbox(&provider, &sandbox).await,
                     None => None,
                 };

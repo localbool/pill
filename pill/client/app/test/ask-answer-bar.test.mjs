@@ -19,6 +19,10 @@ const near = (a, b, by = 1) => Math.abs(a - b) <= by;
 /** Every line of its buttons in the middle of the page's column, and all it holds inside that column. */
 const middle = (m) => m.mid.length > 0 && m.mid.every((x) => near(x, m.col)) && m.first >= m.body.l - 1 && m.last <= m.body.r + 1;
 
+/** A notice's foot with a reply line in it: the line from the column's start, its actions to the column's end. */
+const filled = (m) => near(m.line.l, m.body.l) && near(m.last, m.body.r) && m.first >= m.body.l - 1;
+const placed = (m) => (m.line ? filled(m) : middle(m));
+
 /** The quiet words in a bar (Answer in words, or the way back): their ink, the line under them, and their box's distance from the button before them (over them, on a row of their own). */
 const WORDS = (id, q) => `(() => {
   const e = [...${paneOf(id)}.querySelectorAll(${J(q)})].find((x) => x.getClientRects().length), s = getComputedStyle(e), r = e.getBoundingClientRect();
@@ -48,7 +52,7 @@ for (const cell of CELLS) {
             assert.equal(m.position, cell.phone && which !== "notice" ? "static" : "sticky", at);
             if (!cell.phone || end) assert.ok(near(m.bar.b, m.pane.b), `the bar's foot is the pane's: ${at}`);
             if (!cell.phone || end) assert.deepEqual(m.corners, [true, true], `square to the window's corners: ${at}`);
-            assert.ok(middle(m), `its buttons in the middle of the column, nothing past it: ${at}`);
+            assert.ok(placed(m), `its buttons in the middle of the column (a reply line and its actions, from end to end), nothing past it: ${at}`);
             assert.ok(m.body.r - m.body.l <= 753, `the column 752px at most: ${at}`);
             if (m.title) assert.ok(near(m.body.l, m.title.l), `the words where the title starts: ${at}`);
             assert.ok(near(m.col, (m.pane.l + m.pane.r) / 2) && m.body.l - m.pane.l >= 15, `the column in the middle of its pane, 16px in or more: ${at}`);
@@ -134,7 +138,7 @@ for (const cell of CELLS.filter((c) => !c.phone)) {
           assert.ok(m.scrolls && m.gutter >= 10, `it scrolls, and its scrollbar takes room: ${at}`);
           assert.ok(m.over <= 0 && m.page <= 0, `nothing runs sideways: ${at}`);
           assert.ok(near(m.bar.l, m.pane.l) && near(m.bar.r, m.pane.r), `the bar ends where the scrollbar starts: ${at}`);
-          assert.ok(middle(m) && near(m.col, (m.pane.l + m.pane.r) / 2), `its buttons in the middle of what is left: ${at}`);
+          assert.ok(placed(m) && near(m.col, (m.pane.l + m.pane.r) / 2), `its buttons in the middle of what is left: ${at}`);
           // A secret's bar comes into view at the ask's end; the others are docked.
           if (end || which !== "tallSecret") assert.ok(near(m.bar.b, m.pane.b), `on the pane's foot: ${at}`);
           assert.deepEqual([m.padT, m.padB], [10, foot], at);

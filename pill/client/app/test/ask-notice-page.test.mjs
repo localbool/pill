@@ -4,7 +4,7 @@
 //   - the title keeps one line, cut with an ellipsis; pressed it shows whole, pressed again it is one line;
 //   - what is done with it (Open thread, Snooze beside the list, Copy ID, More) stands in the title's row, at its end;
 //   - an ask's menu stays open while the ask syncs under it, and on a phone it is a sheet from the foot;
-//   - the questions' index shows from three questions on, never at two;
+//   - the questions stand at the head with their answers from two questions on;
 //   - the answers and a notice's foot stand in the middle; the phone's dock is away on both;
 //   - on a phone, 390 down to 320, where it came from has a line of its own and its names give way: nothing in it stands
 //     over the stepper, the files or the time, or runs off the screen, whatever its project and task are called;
@@ -46,7 +46,7 @@ const HEAD = (id) => `(() => {
     words: own.map((b) => [...b.querySelectorAll('.akv-al')].some((s) => s.getClientRects().length > 0)),
     boxes: own.map((b) => { const r = b.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height }; }),
     title: { l: tr.left, r: tr.right, t: tr.top, b: tr.bottom }, row: { t: row.top, b: row.bottom }, pane: { l: pane.left, r: pane.right },
-    index: v.querySelectorAll('.akl-qi > li').length, dock: document.documentElement.dataset.uDock ?? 'on',
+    index: v.querySelectorAll('.akl .agl-q').length, dock: document.documentElement.dataset.uDock ?? 'on',
     over: document.scrollingElement.scrollWidth - innerWidth,
   };
 })()`;
@@ -153,12 +153,15 @@ test("an ask and a notice are one kind of page on a desktop, a tablet and a phon
         await app.until(`!document.querySelector('.akd-menu')?.getClientRects().length`, 5_000);
       }
       await beside(two);
-      assert.equal((await app.run(HEAD(two))).index, 0, "two questions stand in view as they are");
+      assert.equal((await app.run(HEAD(two))).index, 2, "two questions, each with its answer");
       await beside(notice);
       const g = await holds(notice, ["Open thread", "Copy notice ID"], `a notice beside the list, ${theme}`);
       assert.ok(Math.abs(g.title.t - f.title.t) <= 1, `one title line, an ask's or a notice's: ${J([f.title, g.title])}`);
       const foot = await app.run(MIDDLE(notice, ".akn-actions > button"));
-      assert.ok(foot.n >= 2 && foot.off <= 2, `the notice's buttons in the middle: ${J(foot)}`);
+      // With a reply line in it (asks_notices_ux_v2) the foot runs from the column's start to its end, its actions last.
+      const line = await app.run(`(() => { const v = ${VIEW(notice)}, l = v.querySelector('.akn-foot .nc-line')?.getBoundingClientRect(), c = v.querySelector('.akv-a .akn-words').getBoundingClientRect(), b = [...v.querySelectorAll('.akn-foot .akn-actions > button')].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect()); return l ? { start: Math.abs(l.left - c.left), end: Math.abs(Math.max(...b.map((r) => r.right)) - c.right), after: Math.min(...b.map((r) => r.left)) >= l.right - 1 } : null; })()`);
+      if (line) assert.ok(foot.n >= 1 && line.start <= 1 && line.end <= 1 && line.after, `the reply line and the notice's actions from end to end: ${J(line)}`);
+      else assert.ok(foot.n >= 2 && foot.off <= 2, `the notice's buttons in the middle: ${J(foot)}`);
       await shot(`notice-split-1440-${theme}`);
 
       // ---- The page alone (opened from the thread), then a tablet and a phone.
@@ -227,7 +230,7 @@ const ROW = (id) => `(() => {
   const mids = names.map((e) => { const b = box(e); return (b.t + b.b) / 2; });
   if (Math.max(...mids) - Math.min(...mids) > 1) bad.push('its words are not on one line: ' + mids.join(', '));
   const narrow = names.filter((e) => e.matches('.akp, .ask-from-l, .ask-from-i')).map((e) => [e.textContent.trim(), box(e).w]).filter(([, w]) => w < 24);
-  const hit = [...from.querySelectorAll('a'), ...m.querySelectorAll('.akv-sp > button')].filter((e) => { const r = e.getBoundingClientRect(), h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !(h && (e === h || e.contains(h))); }).map((e) => e.textContent.trim() || e.getAttribute('aria-label'));
+  const hit = [...from.querySelectorAll('a'), ...${VIEW(id)}.querySelectorAll('.akv-sp > button')].filter((e) => { const r = e.getBoundingClientRect(), h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !(h && (e === h || e.contains(h))); }).map((e) => e.textContent.trim() || e.getAttribute('aria-label'));
   return { bad, narrow, hit, own: under.every((u) => u.t >= F.b - 0.5), oneLine: under.length < 2 || Math.max(...under.map((u) => (u.t + u.b) / 2)) - Math.min(...under.map((u) => (u.t + u.b) / 2)) <= 1, under: rest.map((e) => e.textContent.trim()), says: from.textContent.replace(/\\s+/g, ' ').trim() };
 })()`;
 
@@ -279,7 +282,7 @@ test("on a phone where an ask or a notice came from never runs into what follows
       await app.run(`__pill.go({ project: null, screen: { kind: "needs" } })`);
       await app.until(`!!document.querySelector(${J(`.main.mbi .mbi-r[data-ask-id="${id}"] .mbi-face`)})`, 20_000);
       await app.run(`document.querySelector(${J(`.main.mbi .mbi-r[data-ask-id="${id}"] .mbi-face`)}).click()`);
-      await app.until(`/\\d+ of \\d+/.test(${VIEW(id)}?.querySelector('.akv-m .akv-pos')?.textContent ?? '')`, 15_000);
+      await app.until(`/\\d+ of \\d+/.test(${VIEW(id)}?.querySelector('.pgh .akv-pos')?.textContent ?? '')`, 15_000);
       await sleep(350);
     };
     const go = async (kind, id, ready) => {
@@ -308,17 +311,11 @@ test("on a phone where an ask or a notice came from never runs into what follows
         const at = `${width} ${theme}`;
         await device(width, theme);
         await fromList(linked);
-        await clean(linked, `an ask of ${NAME}, its task a link, ${at}`, [NAME, TASK, " of "]);
+        await clean(linked, `an ask of ${NAME}, its task a link, ${at}`, [NAME, TASK]);
         await shot(`row-ask-linked-${width}-${theme}`);
-        if (width === 390 && theme === "dark") {
-          // The check sees what it is for: the row as it was, on one line with nothing giving way.
-          await app.run(`(() => { const s = document.createElement('style'); s.id = 'was'; s.textContent = '.phn .akv-m.akv-m.akv-m{flex-wrap:nowrap!important}.phn .akv-m>.akv-from.akv-from{flex:0 1 auto!important;order:0!important}.phn .akv-from.akv-from>.akp.akp{flex:none!important;max-width:45cqi!important}'; document.head.append(s); return true; })()`);
-          assert.ok((await app.run(ROW(linked))).bad.some((b) => b.includes(" over ") || b.includes("past the row")), "the old row is caught");
-          await app.run(`(document.getElementById('was').remove(), true)`);
-        }
         await fromList(unlinked);
         assert.equal(await app.run(`${VIEW(unlinked)}.querySelector('.akv-from > .ask-from-i')?.textContent`), TASK, "the task's title, no link");
-        await clean(unlinked, `a Home ask, its task no link, ${at}`, ["Home", TASK, " of "]);
+        await clean(unlinked, `a Home ask, its task no link, ${at}`, ["Home", TASK]);
         assert.ok(await app.run(`(() => { const n = ${VIEW(unlinked)}.querySelector('.akv-from .akp-n'); return n.scrollWidth <= n.clientWidth; })()`), `a short place is said whole, ${at}`);
         await shot(`row-ask-unlinked-${width}-${theme}`);
         await go("ask", closed, `!!${VIEW(closed)}.querySelector('.akv-m > .akv-st')`);
@@ -327,6 +324,13 @@ test("on a phone where an ask or a notice came from never runs into what follows
         await clean(files, `a dismissed notice with three files, ${at}`, [NAME, "Delivered", "Dismissed", "3 files"]);
         await backIsThere(files, `a notice read, ${at}`);
         await shot(`row-notice-dismissed-${width}-${theme}`);
+        if (width === 320 && theme === "dark") {
+          // The check sees what it is for: the row as it was, on one line with nothing giving way. A notice's, as an
+          // ask's has nothing after its names: its stepper stands in the page's head.
+          await app.run(`(() => { const s = document.createElement('style'); s.id = 'was'; s.textContent = '.phn .akv-m.akv-m.akv-m{flex-wrap:nowrap!important}.phn .akv-m>.akv-from.akv-from{flex:0 1 auto!important;order:0!important}.phn .akv-from.akv-from>.akp.akp{flex:none!important;max-width:45cqi!important}'; document.head.append(s); return true; })()`);
+          assert.ok((await app.run(ROW(files))).bad.some((b) => b.includes(" over ") || b.includes("past the row")), "the old row is caught");
+          await app.run(`(document.getElementById('was').remove(), true)`);
+        }
         if (width === 320) {
           // One of Home has no line over its facts, and twelve files and an older date are the longest they get: they wrap.
           const bare = await app.run(`(() => { const m = ${VIEW(files)}.querySelector('.akv-m'), f = m.querySelectorAll('.akv-fact > bdi'); m.querySelector(':scope > .akv-from').remove(); f[0].textContent = '12 files'; f[1].textContent = '23 Nov 2025, 14:03'; const R = m.getBoundingClientRect(); return { over: document.scrollingElement.scrollWidth - innerWidth, inner: m.scrollWidth - m.clientWidth, past: [...m.children].filter((e) => e.getBoundingClientRect().right > R.right + 0.5).map((e) => e.textContent.trim()) }; })()`);

@@ -186,8 +186,11 @@ export const FOOT = {
     const C = (li) => [...li.querySelectorAll('a[href], button')].filter((e) => e.getClientRects().length);
     const at = Math.max(1, Math.floor(rows.length / 2)), target = rows[at], prev = target && rows.slice(0, at).flatMap(C).at(-1);
     if (!target || !prev || !C(target).length) return { at, covered: false, why: 'no row with a control before it' };
-    sc.scrollTop += R(target).top - (R(bar).top + 8);
-    await new Promise((r) => setTimeout(r, 200));
+    // Twice: once the answers at the top scroll out, the bar says them on a line of chips and stands taller (AN1).
+    for (let i = 0; i < 2; i++) {
+      sc.scrollTop += R(target).top - (R(bar).top + 8);
+      await new Promise((r) => setTimeout(r, 200));
+    }
     const t = R(target), b = R(bar), p = R(prev);
     window.__foot.target = target;
     prev.focus({ preventScroll: true });

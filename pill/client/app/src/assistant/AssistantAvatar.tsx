@@ -23,6 +23,7 @@ import { Ic, str } from "../ui";
 import "../design/assistant-avatar.css";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/chat";
+import { pictureWhy } from "../kit/pictureWhy";
 
 /**
  * Where the workspace keeps the assistant's picture, or none while it has none: from the app's model where there is
@@ -129,7 +130,7 @@ export function useAssistantPictureEdit(): {
       if (type) seedPicture(at, type, prepared.data);
       return await set(at);
     } catch (e) {
-      setWhy(e instanceof Error ? e.message : t("chat.avatar.notUploaded"));
+      setWhy(e instanceof Error ? pictureWhy(e.message) : t("chat.avatar.notUploaded"));
       return false;
     } finally {
       setBusy(false);

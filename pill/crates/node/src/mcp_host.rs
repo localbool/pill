@@ -1115,6 +1115,10 @@ impl Drop for Session {
     }
 }
 
+/// Calls by their caller's id: each one's number, and where it is told of
+/// its cancel.
+type Calls = Mutex<HashMap<String, (u64, oneshot::Sender<()>)>>;
+
 /// The servers this node hosts, and every session with them.
 #[derive(Default)]
 pub struct McpHost {
@@ -1122,7 +1126,7 @@ pub struct McpHost {
     table: Mutex<Table>,
     /// Calls under way by their caller's id, for a cancel: each told once
     /// it is no longer waited for (its number, so only its own goes).
-    calls: Mutex<HashMap<String, (u64, oneshot::Sender<()>)>>,
+    calls: Arc<Calls>,
     call_numbers: AtomicU64,
     sweeping: OnceLock<()>,
     me: OnceLock<Weak<McpHost>>,
@@ -1228,6 +1232,13 @@ impl McpHost {
     /// harnesses' and discovery's.
     pub fn live_sessions(&self) -> usize {
         self.table().running()
+    }
+
+    /// How many calls may be cancelled now, and how many processes were ever
+    /// started.
+    #[cfg(test)]
+    pub(crate) fn held_and_spawned(&self) -> (usize, u64) {
+        (self.calls.lock().unwrap().len(), self.spawned.load(Ordering::Relaxed))
     }
 
     /// How many harness sessions are virtual now: no process.
@@ -1580,6 +1591,21 @@ impl McpHost {
         }
     }
 
+    /// `message`, sent under its caller's `call_id`, may be cancelled from
+    /// now on ([`McpHost::cancel`]), before it is run ([`McpHost::run_call`])
+    /// as well: one whose running is left to a task is held first, so a
+    /// cancel right behind it is never lost. None when it holds no request:
+    /// nothing waits on it.
+    pub fn hold_call(&self, call_id: &str, message: &Value) -> Option<HeldCall> {
+        if request_ids(message).is_empty() {
+            return None;
+        }
+        let number = self.call_numbers.fetch_add(1, Ordering::Relaxed);
+        let (to, told) = oneshot::channel::<()>();
+        self.calls.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(call_id.to_owned(), (number, to));
+        Some(HeldCall { calls: self.calls.clone(), call_id: call_id.to_owned(), number, told })
+    }
+
     /// One message for `key`'s session: written to its server, and, when it
     /// holds requests (its own to say, never its sender's), their answers
     /// waited for (a batch's, as a batch); or answered from what its server
@@ -1589,25 +1615,20 @@ impl McpHost {
     /// where the server's own messages for a session go once it is live.
     /// Every word said of a failure is held to [`redact`].
     pub async fn call(&self, key: Key, call_id: Option<&str>, message: Value, notices: Notices) -> Result<Option<Value>, String> {
-        let Some(call) = call_id.filter(|_| !request_ids(&message).is_empty()) else {
+        let held = call_id.and_then(|call_id| self.hold_call(call_id, &message));
+        self.run_call(key, held, message, notices).await
+    }
+
+    /// [`McpHost::call`], for a message whose cancel is `held` already
+    /// ([`McpHost::hold_call`]): one cancelled before this runs starts
+    /// nothing.
+    pub async fn run_call(&self, key: Key, held: Option<HeldCall>, message: Value, notices: Notices) -> Result<Option<Value>, String> {
+        let Some(mut held) = held else {
             return self.call_now(key, message, notices).await;
-        };
-        let number = self.call_numbers.fetch_add(1, Ordering::Relaxed);
-        let (to, told) = oneshot::channel::<()>();
-        self.calls.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(call.to_owned(), (number, to));
-        // However it ends, its cancel goes (only its own: another call
-        // may have taken its id since).
-        let _forget = CallGuard { host: self, call_id: call.to_owned(), number };
-        let cancelled = async {
-            if told.await.is_err() {
-                // Its cancel was taken by another call under its id: only
-                // its answer ends it.
-                std::future::pending::<()>().await;
-            }
         };
         tokio::select! {
             biased;
-            () = cancelled => Err(ENDED.to_owned()),
+            () = held.cancelled() => Err(ENDED.to_owned()),
             done = self.call_now(key, message, notices) => done,
         }
     }
@@ -2923,16 +2944,30 @@ impl Drop for Counted<'_> {
     }
 }
 
-/// A call's cancel, let go as the call ends (only its own).
-struct CallGuard<'a> {
-    host: &'a McpHost,
+/// A call that may be cancelled ([`McpHost::hold_call`]), its cancel let go
+/// as it is dropped, run or not (only its own: another call may have taken
+/// its id since).
+pub struct HeldCall {
+    calls: Arc<Calls>,
     call_id: String,
     number: u64,
+    told: oneshot::Receiver<()>,
 }
 
-impl Drop for CallGuard<'_> {
+impl HeldCall {
+    /// Once it is cancelled.
+    async fn cancelled(&mut self) {
+        if (&mut self.told).await.is_err() {
+            // Its cancel was taken by another call under its id: only its
+            // answer ends it.
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+impl Drop for HeldCall {
     fn drop(&mut self) {
-        let mut calls = self.host.calls.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut calls = self.calls.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if calls.get(&self.call_id).is_some_and(|(number, _)| *number == self.number) {
             calls.remove(&self.call_id);
         }

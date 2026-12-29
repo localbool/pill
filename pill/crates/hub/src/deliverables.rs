@@ -2954,7 +2954,7 @@ impl Deliverables {
         if !self.bytes().can_write(deliverable) {
             return false;
         }
-        let in_sandbox = way.places.sandbox_links.get().is_some_and(|links| links.helps_in_sandbox(thread));
+        let in_sandbox = way.places.sandbox_links().is_some_and(|links| links.helps_in_sandbox(thread));
         let tid = thread.clone();
         let source = deliverable.source.clone();
         way.record
@@ -3689,7 +3689,7 @@ fn sandbox_reach_of(path: &str, workspace: &str, works_in: Option<String>, own: 
 /// machine or place its row still names. One in an isolated VM, or on no
 /// machine, reads none.
 async fn commit_file(way: &WayIn, thread: &ThreadId, path: &str) -> Result<Vec<u8>, ToolError> {
-    let links = way.places.sandbox_links.get().cloned();
+    let links = way.places.sandbox_links();
     let helps_in_sandbox = links.as_ref().is_some_and(|links| links.helps_in_sandbox(thread));
     let id = thread.clone();
     let at = way
@@ -3733,7 +3733,7 @@ pub(crate) async fn thread_reach_for(way: &WayIn, thread: &ThreadId, path: &str)
     if let crate::attachments::Sender::Contact(_) = way.sender_of(&Actor::Thread { thread: thread.clone() }).await {
         return Err("this conversation reads no files".into());
     }
-    let links = way.places.sandbox_links.get().cloned();
+    let links = way.places.sandbox_links();
     let helps_in_sandbox = links.as_ref().is_some_and(|links| links.helps_in_sandbox(thread));
     let id = thread.clone();
     let at = way

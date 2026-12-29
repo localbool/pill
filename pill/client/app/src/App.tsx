@@ -62,7 +62,7 @@ import { CopyToast } from "./CopyId";
 import { UndoToast } from "./asks/UndoToast";
 import { Announcer } from "./shell/Announcer";
 import { registerDeliverableMic, registerDeliverableVoiceHost } from "./deliverables/mic";
-import { bootNoteAttach } from "./deliverables/notes/noteAttachRegistry";
+import { NoteRefPicker, bootNoteAttach } from "./deliverables/notes/noteAttachRegistry";
 import { overlayShown } from "./deliverables/overlayStore";
 import { VoiceButton } from "./dictation/VoiceButton";
 import { VoiceBar, VoiceNotice, useVoiceHost } from "./dictation/voiceHost";
@@ -127,7 +127,7 @@ const LaunchLayer = host(() => import("./craft/LaunchLayer"), "LaunchLayer");
 const ShipHost = host(() => import("./craft/ShipLayer"), "ShipHost");
 // A review build's own, in no other.
 const ReviewBar = later(() => import("./craft/ReviewBar"), "ReviewBar", nothing);
-const SOON = [composerSyncFirst, ThreadPane, SplitWorkspace, Search, GoTo, EntityHoverHost, ContextMenuHost, SharedSurfaceHost, DeliverableOverlayHost, ReviewHost, DismissHost, AskCard, NoticeView, MiniActivityPill, WhatsNewHost, MobileOtaHost, OnboardingHost, NewProjectHost, VaultAddHost, VaultPicker, SnippetModal, MoreSheet, LaunchLayer, ShipHost, DeliverablePage, Wiki, WikiMoveDialog, HiveReviewModal, Runs, RolesScreen, SettingsHost, SettingsPlace, SettingsSide];
+const SOON = [composerSyncFirst, ThreadPane, SplitWorkspace, Search, GoTo, EntityHoverHost, ContextMenuHost, SharedSurfaceHost, DeliverableOverlayHost, ReviewHost, DismissHost, AskCard, NoticeView, MiniActivityPill, WhatsNewHost, MobileOtaHost, OnboardingHost, NewProjectHost, VaultAddHost, VaultPicker, SnippetModal, MoreSheet, LaunchLayer, ShipHost, DeliverablePage, NoteRefPicker, Wiki, WikiMoveDialog, HiveReviewModal, Runs, RolesScreen, SettingsHost, SettingsPlace, SettingsSide];
 /** What the first wave draws at an address: the screen, and what stands on it or beside it from the first paint. */
 const FIRST: Partial<Record<Screen["kind"], readonly Part[]>> = {
   // A split put back as it was, its second pane beside the first.
@@ -535,7 +535,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   // The Inbox's list and what is open from it, side by side: never a pop-out, one opened from
   // elsewhere (its Back leads there), Inbox History (a page of its own), a Quick review, which is one ask at a time by
   // design, nor an ask expanded (`askExpand.ts`), which has the column until it is put back.
-  const inboxSplit = () => !pop && !phone() && shown().kind === "needs" && !inboxHistoryActive(shown()) && inboxWide() && !(inboxOpen() && (!underInbox() || isReviewQueueActive() || isAskExpanded((shown() as { ask?: string }).ask)));
+  const inboxSplit = () => !pop && !phone() && shown().kind === "needs" && !inboxHistoryActive(shown()) && inboxWide() && !(inboxOpen() && (!underInbox() || isReviewQueueActive() || isAskExpanded((shown() as { ask?: string }).ask ?? (shown() as { notice?: string }).notice)));
   const inboxOpen = () => (shown() as { ask?: string; notice?: string }).ask || (shown() as { notice?: string }).notice;
   createEffect(() => inboxSplit() && !!inboxOpen(), (on) => void setInboxBeside(on));
   // A project's Terminal left before it was there: the next move that names its folder opens a new one, as it says.
@@ -545,7 +545,8 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   createEffect(
     () => {
       const s = shown();
-      const ask = s.kind === "needs" && !inboxHistoryActive(s) ? (s.ask ?? null) : null;
+      // A notice expands as an ask does.
+      const ask = s.kind === "needs" && !inboxHistoryActive(s) ? (s.ask ?? s.notice ?? null) : null;
       return ask && isReviewQueueActive() && openedFromList() === ask ? null : ask;
     },
     (ask) => {

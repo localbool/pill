@@ -108,6 +108,7 @@ import { notFound } from "./shared";
 import { modeChoices } from "../appearance/modeWords";
 import { said, saidFind } from "./findWords";
 import { factComma, nameComma } from "./commas";
+import { joinFacts } from "../i18n/join";
 
 const scopeOf = (s: Row) => str(s.scope);
 
@@ -731,10 +732,10 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
   // page as it is.
   // Resources' list and rows, watched here as the section watches them (the same list), so they are in and held when
   // the section is drawn with the rest: a section that came in after would move every row under it. An empty list
-  // counts only once the copy could hold one (`coreIn`: the device's copy read whole, as the first read leaves
-  // resources out, and a catch-up past its first part, where they come, a small one). The rest of the catch-up is not
-  // waited on (a slow one would hold the page to its time limit), nor is a reconnect's. `resourceNames()` keeps the same
-  // list and its rows watched for the session (Settings search's own watch), so opened again (Back from Snooze
+  // counts only once the copy could hold one (`coreIn`: the copy holds every core row, as the first read leaves
+  // resources out, and a catch-up came past its first part, where they come, a small one). The rest of the catch-up is
+  // not waited on (a slow one would hold the page to its time limit), nor is a reconnect's. `resourceNames()` keeps the
+  // same list and its rows watched for the session (Settings search's own watch), so opened again (Back from Snooze
   // intervals, another area and back) the page reads them from the copy at once: no ask of the worker, no flat bars.
   resourceNames();
   const resourceKeys = useListLoaded(() => ({ kind: "resource", order: [{ field: "name" }] }));
@@ -1322,7 +1323,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; areas?: Record
                   {(a) => {
                     const waits = () => defs()[a.id]?.waits?.() ?? 0;
                     return (<>
-                      <button type="button" class="us-side-row" aria-current={current(a.id) ? "page" : undefined} aria-label={waits() ? `${said(a.name)}, ${defs()[a.id]?.says?.() ?? ""}` : undefined} onClick={() => open(a.id)}>
+                      <button type="button" class="us-side-row" aria-current={current(a.id) ? "page" : undefined} aria-label={waits() ? joinFacts([said(a.name), defs()[a.id]?.says?.() ?? ""]) : undefined} onClick={() => open(a.id)}>
                         <span class="us-side-t">{said(a.name)}</span>
                         <AreaMark area={a.id} />
                         <Show when={waits()}>

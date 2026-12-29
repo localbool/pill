@@ -237,6 +237,13 @@ pub struct MergeState {
     /// for a turn the node begins by itself, and never for another's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_message: Option<String>,
+    /// The messages asked for ([`Merge::note_waiting_turn`]) whose turn has
+    /// not begun, the last asked for last. One run again is in the list
+    /// already and never shown a second time, so nothing else says the turn
+    /// that begins is its own: that turn takes it up from here. One not in
+    /// the list yet is taken up as it is shown, never from here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub yet_to_begin: Vec<String>,
     /// The record's turn the open turn is: said with its start and its end,
     /// kept across a restart of the node, and let go as it ends. None for a
     /// turn the node began by itself.
@@ -1341,11 +1348,11 @@ enum Level {
 /// smallest first, else put in words and cut; any with no room left is
 /// counted under `…`.
 fn clip_fields(map: &serde_json::Map<String, Value>, most: usize, level: Level) -> serde_json::Map<String, Value> {
-    use pill_proto::tool_run::{is_run, PILL_SERVER, RUN_DEPTH};
+    use pill_proto::tool_run::{args_key_in, is_run, PILL_SERVER, RUN_DEPTH};
     let said = |key: &str| map.get(key).and_then(Value::as_str).unwrap_or_default();
-    // The key a `tool_run`'s arguments are read from: the other is no more
-    // than any other field.
-    let args = ["args", "arguments"].into_iter().find(|key| map.get(*key).is_some_and(|args| !args.is_null()));
+    // The key a `tool_run`'s arguments are read from: another beside it is no
+    // more than any other field.
+    let args = args_key_in(map);
     // What names the call, what carries more of it, and the levels of
     // `tool_run` left to read there.
     let (names, carrier, runs): (&[&str], Option<&str>, usize) = match level {
@@ -1623,6 +1630,9 @@ pub struct Merge {
     /// for since in no turn of the record's, or let go of: what says a turn
     /// that named none is over for its message ([`Merge::turn_now`]).
     ended_messages: Vec<String>,
+    /// That end was their last: they ran, and are never run again. Not one
+    /// cut, nor a run refused.
+    ended_for_good: bool,
 }
 
 impl Merge {
@@ -1658,6 +1668,7 @@ impl Merge {
             taken_steers: std::collections::VecDeque::new(),
             ended_turn: None,
             ended_messages: Vec::new(),
+            ended_for_good: false,
         }
     }
 
@@ -2426,7 +2437,15 @@ impl Merge {
         self.attempt_stands();
         self.st.error = None;
         self.st.in_turn = std::mem::take(&mut self.st.waiting);
-        self.st.turn_has_opener = !self.st.in_turn.is_empty();
+        // One run again starts it as one just shown does, where nothing was
+        // asked for since: what was is this turn's to be shown in.
+        let asked = std::mem::take(&mut self.st.yet_to_begin);
+        self.st.turn_has_opener = !self.st.in_turn.is_empty() || asked.last().is_some_and(|last| self.arrived(last));
+        for message in asked {
+            if self.arrived(&message) && !self.st.in_turn.contains(&message) {
+                self.st.in_turn.push(message);
+            }
+        }
         let member = std::mem::take(&mut self.st.waiting_member);
         self.turn_started = true;
         // What its process runs on, as bound when the process started:
@@ -2497,6 +2516,7 @@ impl Merge {
         // A turn begun by itself has none, and says nothing of another's.
         if !self.st.in_turn.is_empty() {
             self.ended_messages.clone_from(&self.st.in_turn);
+            self.ended_for_good = how != TurnEnd::Cut;
         }
         self.answered.append(&mut self.st.in_turn);
         self.turn_ended = Some(outcome);
@@ -2553,8 +2573,8 @@ impl Merge {
             self.ends_for(message, turn_id);
             return false;
         }
-        self.note_waiting_turn(message, turn_id);
-        self.end_turn(TurnOutcome::Completed, None, TurnEnd::Done, now, None);
+        self.name_waiting_turn(message, turn_id);
+        self.end_alone(message, |merge| merge.end_turn(TurnOutcome::Completed, None, TurnEnd::Done, now, None));
         true
     }
 
@@ -2566,17 +2586,48 @@ impl Merge {
             self.ends_for(message, turn_id);
             return false;
         }
-        self.note_waiting_turn(message, turn_id);
-        self.end_turn(TurnOutcome::Interrupted, Some(why.to_owned()), TurnEnd::Cut, now, None);
+        self.name_waiting_turn(message, turn_id);
+        self.end_alone(message, |merge| merge.end_turn(TurnOutcome::Interrupted, Some(why.to_owned()), TurnEnd::Cut, now, None));
         true
+    }
+
+    /// `end` ends a turn that opens only to end, for `message`: any other
+    /// asked for has its own turn still to begin.
+    fn end_alone(&mut self, message: &str, end: impl FnOnce(&mut Self)) {
+        let (own, others) = std::mem::take(&mut self.st.yet_to_begin).into_iter().partition(|asked| asked == message);
+        self.st.yet_to_begin = own;
+        end(self);
+        self.st.yet_to_begin = others;
     }
 
     /// The next turn to begin is the record's `turn_id`: `message`, which
     /// starts it, is about to be given to the engine. Said before the engine
     /// has it, so a turn that speaks before the list shows its message names
     /// its own at its start as at its end; and for one in the list already,
-    /// which is not shown a second time to say so.
+    /// which is not shown a second time to say so. That one is also the
+    /// turn's to answer, named or not ([`MergeState::yet_to_begin`]), unless it is
+    /// not run again: the turn open has it, or one that ran it is over.
     pub fn note_waiting_turn(&mut self, message: &str, turn_id: Option<TurnId>) {
+        self.begins_none(message);
+        let ran = self.ended_for_good && self.ended_messages.iter().any(|ended| ended == message);
+        if !ran && !self.st.in_turn.iter().any(|of| of == message) {
+            self.st.yet_to_begin.push(message.to_owned());
+        }
+        self.name_waiting_turn(message, turn_id);
+    }
+
+    /// `message` waits to begin no turn from here: none that begins takes it
+    /// up ([`MergeState::yet_to_begin`]). Whether it waited to.
+    fn begins_none(&mut self, message: &str) -> bool {
+        let Some(at) = self.st.yet_to_begin.iter().position(|asked| asked == message) else { return false };
+        self.st.yet_to_begin.remove(at);
+        self.state_changed = true;
+        true
+    }
+
+    /// The next turn to begin is named `turn_id`, for `message`
+    /// ([`Merge::note_waiting_turn`]).
+    fn name_waiting_turn(&mut self, message: &str, turn_id: Option<TurnId>) {
         // Asked for again in none: the turn that names none from here is
         // still to begin, whatever ended before.
         if turn_id.is_none() {
@@ -2593,13 +2644,20 @@ impl Merge {
     fn waits_for(&mut self, message: &str, turn_id: Option<TurnId>) {
         let newer = self.st.waiting_message.as_deref().is_some_and(|other| other != message) && self.st.waiting_turn > turn_id;
         if !newer {
-            self.note_waiting_turn(message, turn_id);
+            self.name_waiting_turn(message, turn_id);
         }
     }
 
     /// `message` begins no turn of its own from here: the turn it would have
     /// begun is let go, never another's.
     fn drop_waiting(&mut self, message: &str) {
+        self.begins_none(message);
+        self.drop_name(message);
+    }
+
+    /// The name of the turn `message` would have begun is let go, never
+    /// another's.
+    fn drop_name(&mut self, message: &str) {
         if self.st.waiting_message.as_deref() == Some(message) {
             self.st.waiting_message = None;
             self.st.waiting_turn = None;
@@ -2619,6 +2677,12 @@ impl Merge {
             // The member's word that waited went with it.
             self.st.waiting_member &= !self.st.waiting.is_empty();
             self.state_changed = true;
+        }
+        // One run again, which the list shows no second time: this turn has
+        // the message that starts one, as when it is shown in it.
+        if self.begins_none(message) && self.arrived(message) && !self.st.in_turn.iter().any(|of| of == message) {
+            self.st.in_turn.push(message.to_owned());
+            self.st.turn_has_opener = true;
         }
         if self.st.waiting_message.as_deref() == Some(message) {
             let turn_id = self.st.waiting_turn.take();
@@ -2647,7 +2711,9 @@ impl Merge {
             return false;
         }
         if self.st.turn_open {
-            self.drop_waiting(message);
+            // Its name alone: one run again that this turn has not taken
+            // still has its own run to come, which answers it.
+            self.drop_name(message);
             if was.is_some() && self.st.turn_id.as_ref() == was {
                 self.st.turn_id = Some(now);
                 self.state_changed = true;
@@ -2680,6 +2746,10 @@ impl Merge {
         self.ended_messages.retain(|ended| ended != message);
         if self.st.waiting_turn.as_ref() == Some(turn_id) {
             self.drop_waiting(message);
+        } else if self.st.waiting_message.as_deref() != Some(message) {
+            // Another's took its name's place: its own run is let go all the
+            // same. Asked for since in a newer one, it still waits.
+            self.begins_none(message);
         }
     }
 
@@ -2696,7 +2766,7 @@ impl Merge {
                 self.state_changed = true;
             }
         } else if self.st.waiting_turn.as_ref().is_none_or(|waiting| *waiting < turn_id) {
-            self.note_waiting_turn(message, Some(turn_id));
+            self.name_waiting_turn(message, Some(turn_id));
         }
     }
 
@@ -2717,12 +2787,33 @@ impl Merge {
     /// A cut is ended only while its message still waits, in the list or, run
     /// again, by its name alone; a refusal ends the turn of the ask it was
     /// for. `turn_id`: the record's turn it was asked for in; none, the one
-    /// its message says.
+    /// its message says as it is shown here, or none at all where a turn waits
+    /// already: a refusal that names none is never that turn's.
     ///
     /// Where the message of a newer turn waits as well: a refusal leaves it
     /// waiting, its own turn still to begin; a cut ends both at once, as the
     /// newer turn's end, since neither is running and the record runs that.
     pub fn never_began(&mut self, id: &str, why: &str, how: TurnEnd, now: Millis, who: &dyn Senders, turn_id: Option<TurnId>) -> bool {
+        // A refusal that names no turn is of none that waits.
+        let let_go = how == TurnEnd::Failed && turn_id.is_none();
+        self.ends_unbegun(id, why, how, now, who, turn_id, let_go)
+    }
+
+    /// The engine refused the run of `id` after its turn, the record's
+    /// `turn_id`, was let go (a stop cancelled it), and the hub ended that
+    /// turn: its message is still answered, by an end under that turn's own
+    /// name, which the hub takes for none it runs now. Every turn that waits
+    /// by then waits on, and one that is open is not named by it. `false`
+    /// then, as [`Merge::never_began`].
+    pub(crate) fn let_go_refused(&mut self, id: &str, why: &str, now: Millis, who: &dyn Senders, turn_id: Option<TurnId>) -> bool {
+        let turn_id = turn_id.filter(|_| !self.st.turn_open);
+        self.ends_unbegun(id, why, TurnEnd::Failed, now, who, turn_id, true)
+    }
+
+    /// [`Merge::never_began`]. `let_go`: whichever turn waits, the refused
+    /// message's own asked for since too, is not the one refused.
+    #[allow(clippy::too_many_arguments)]
+    fn ends_unbegun(&mut self, id: &str, why: &str, how: TurnEnd, now: Millis, who: &dyn Senders, turn_id: Option<TurnId>, let_go: bool) -> bool {
         if self.st.turn_open {
             // Refused, no end of its own is to come. One the node stopped
             // before still waits, and has one.
@@ -2731,6 +2822,7 @@ impl Merge {
             }
             return false;
         }
+        let named_waits = self.st.waiting_turn.is_some();
         if !self.seen.contains(id) {
             self.message(Seen { id: id.to_owned(), user: true, text: String::new() }, now, who);
         }
@@ -2752,24 +2844,38 @@ impl Merge {
             self.st.waiting.push(id.to_owned());
         }
         let mut newer = None;
-        if let Some(turn_id) = turn_id {
-            let behind = self.st.waiting_message.clone().filter(|other| other != id && self.st.waiting_turn.as_ref().is_some_and(|waiting| *waiting > turn_id));
-            match behind {
-                None => self.note_waiting_turn(id, Some(turn_id)),
-                Some(_) if how != TurnEnd::Failed => {}
-                Some(other) => {
-                    let shown = self.st.waiting.iter().position(|waiting| *waiting == other).map(|at| self.st.waiting.remove(at)).is_some();
-                    newer = Some((other, self.st.waiting_turn.take(), shown));
-                    self.note_waiting_turn(id, Some(turn_id));
-                }
+        let behind = self.st.waiting_message.clone().filter(|other| match &turn_id {
+            _ if let_go => named_waits,
+            Some(turn_id) => other != id && self.st.waiting_turn.as_ref().is_some_and(|waiting| waiting > turn_id),
+            None => false,
+        });
+        match behind {
+            None if turn_id.is_some() => self.name_waiting_turn(id, turn_id),
+            Some(other) if how == TurnEnd::Failed => {
+                let shown = other != id && self.st.waiting.iter().position(|waiting| *waiting == other).map(|at| self.st.waiting.remove(at)).is_some();
+                newer = Some((other, self.st.waiting_turn.take(), shown));
+                self.name_waiting_turn(id, turn_id);
             }
+            _ => {}
         }
         let outcome = if how == TurnEnd::Failed { TurnOutcome::Failed } else { TurnOutcome::Interrupted };
         // No process ran it: it ran on no grant, whatever the last did.
         self.run_grant = None;
-        self.end_turn(outcome, Some(why.to_owned()), how, now, who.runs_on());
+        let end = |merge: &mut Self| merge.end_turn(outcome, Some(why.to_owned()), how, now, who.runs_on());
+        if how == TurnEnd::Failed {
+            self.end_alone(id, end);
+            // Refused, it is run again when asked for again.
+            self.ended_for_good &= !self.ended_messages.iter().any(|ended| ended == id);
+        } else {
+            end(self);
+        }
         if let Some((other, turn_id, shown)) = newer {
-            self.note_waiting_turn(&other, turn_id);
+            if other == id {
+                // Run again in it, and in the list by now: its to answer.
+                self.note_waiting_turn(id, turn_id);
+            } else {
+                self.name_waiting_turn(&other, turn_id);
+            }
             if shown {
                 self.st.waiting_member |= who.hub_message(&other).is_some_and(|known| matches!(known.from, MessageFrom::Member { .. }));
                 self.st.waiting.push(other);
@@ -4864,6 +4970,320 @@ mod tests {
         merge.journal(1, &json!({ "type": "textDelta", "text": "two" }), 4, &who);
         merge.journal(2, &done(), 5, &who);
         assert_eq!(marks_turn(merge.take()), both(&second));
+    }
+
+    /// A message refused after its own turn was let go, or that was asked for
+    /// in none, ends as that turn, or as one of no name: never as the one
+    /// another message waits to begin, older or newer, shown yet or not, which
+    /// begins after it as itself and answers its own message alone; nor as the
+    /// one its own message was asked for in since.
+    #[test]
+    fn a_refusal_of_a_turn_let_go_or_not_named_takes_none_that_waits() {
+        let [older, second, newer] = record_turns();
+        for own in [None, Some(&older), Some(&newer)] {
+            refused_beside_one_that_waits(own, &second);
+        }
+    }
+
+    /// As the turn open runs on, the refusal of one let go names it nothing,
+    /// though it is the newer, and ends nothing: it only waits no more.
+    #[test]
+    fn a_let_go_turns_refusal_never_names_the_turn_that_is_open() {
+        let [first, second] = record_turns();
+        let (mut merge, who, _) = run_again(Some(&first));
+        speaks(&mut merge, &who);
+        assert_eq!(marks_turn(merge.take()), [("started", Some(first.clone()))], "the premise");
+        assert!(!merge.let_go_refused("m2", "refused", 21, &who, Some(second)));
+        assert_eq!(merge.state().turn_id.as_ref(), Some(&first));
+        assert_eq!(names_waiting(&merge), (None, None));
+        assert_eq!(completes(&mut merge, &who), ["m1"]);
+    }
+
+    /// `m1`, whose turn `own` was let go, or that has none, is refused while
+    /// `m2` waits to begin `second`, or it does so itself.
+    fn refused_beside_one_that_waits(own: Option<&TurnId>, second: &TurnId) {
+        let refused = |merge: &mut Merge, who: &Who, at: Millis| match own {
+            Some(own) => merge.let_go_refused("m1", "refused", at, who, Some(own.clone())),
+            None => merge.never_began("m1", "refused", TurnEnd::Failed, at, who, None),
+        };
+        let both = |turn: Option<&TurnId>| [("started", turn.cloned()), ("ended", turn.cloned())];
+        let runs = |merge: &mut Merge, who: &Who, message: &str, what: &str| {
+            speaks(merge, who);
+            let at = merge.state().journal;
+            merge.journal(at + 1, &done(), 21, who);
+            let batch = merge.take().unwrap();
+            assert_eq!(batch.answered, [message], "{what}");
+            assert_eq!(marks_turn(Some(batch)), both(Some(second)), "{what}");
+            assert_eq!(names_waiting(merge), (None, None), "{what}");
+        };
+        for (one_shown, two_shown) in [(false, false), (false, true), (true, false), (true, true)] {
+            let what = format!("m1 of {own:?} before {second}, shown: {one_shown}, m2 shown: {two_shown}");
+            let (mut merge, mut who, _) = setup();
+            who.hub.push(("m2".into(), "next".into()));
+            who.turns.lock().unwrap().insert("m2".into(), second.clone());
+            let next = user("m2", "next", one_shown.then_some("m1"));
+            if one_shown {
+                merge.transcript(&user("m1", "hello", None), 1, &who);
+            }
+            merge.note_waiting_turn("m2", Some(second.clone()));
+            if two_shown {
+                merge.transcript(&next, 2, &who);
+            }
+            merge.take();
+            assert!(refused(&mut merge, &who, 3), "{what}");
+            let batch = merge.take().unwrap();
+            assert_eq!(batch.answered, ["m1"], "{what}");
+            assert_eq!(marks_turn(Some(batch)), both(own), "{what}");
+            assert_eq!(names_waiting(&merge), (Some(second), Some("m2")), "{what}");
+            assert_eq!(merge.state().waiting, if two_shown { vec!["m2"] } else { vec![] }, "{what}");
+            if !two_shown {
+                merge.transcript(&next, 4, &who);
+            }
+            runs(&mut merge, &who, "m2", &what);
+        }
+
+        let (mut merge, who, _) = run_again(Some(second));
+        assert!(refused(&mut merge, &who, 4));
+        assert_eq!(marks_turn(merge.take()), both(own));
+        assert_eq!(names_waiting(&merge), (Some(second), Some("m1")));
+        runs(&mut merge, &who, "m1", "asked for since itself");
+    }
+
+    /// `m1`, shown and its first turn cut, is asked for again in `turn`.
+    fn run_again(turn: Option<&TurnId>) -> (Merge, Who, ThreadId) {
+        let (mut merge, mut who, thread) = setup();
+        who.hub.extend([("m2".into(), "next".into()), ("m3".into(), "after".into())]);
+        merge.transcript(&user("m1", "hello", None), 1, &who);
+        merge.journal(1, &json!({ "type": "textDelta", "text": "one" }), 2, &who);
+        merge.end_cut_turn(3);
+        assert_eq!(merge.take().unwrap().answered, ["m1"], "the premise");
+        merge.note_waiting_turn("m1", turn.cloned());
+        (merge, who, thread)
+    }
+
+    /// The harness says something: a turn opens where none is.
+    fn speaks(merge: &mut Merge, who: &Who) {
+        let at = merge.state().journal;
+        merge.journal(at + 1, &json!({ "type": "textDelta", "text": "on it" }), 20, who);
+    }
+
+    /// The turn open ends, completed: the messages it answered.
+    fn completes(merge: &mut Merge, who: &Who) -> Vec<String> {
+        let at = merge.state().journal;
+        merge.journal(at + 1, &done(), 21, who);
+        merge.take().unwrap().answered
+    }
+
+    /// A message run again is not shown a second time, and the turn that runs
+    /// it answers it all the same, once: asked for in a turn of the record's
+    /// or in none, the node started again before it begins or while it runs,
+    /// and however it ends. One that comes meanwhile is for the turn after.
+    #[test]
+    fn a_message_run_again_is_answered_by_the_turn_that_runs_it() {
+        let [second] = record_turns();
+        for named in [true, false] {
+            for restarted in ["never", "before it", "during it"] {
+                for ends in ["done", "failed", "cut", "failed as it starts"] {
+                    let what = format!("named: {named}, restarted {restarted}, {ends}");
+                    let (mut merge, who, thread) = run_again(named.then_some(&second));
+                    if restarted == "before it" {
+                        merge = reloaded(&merge, &thread);
+                    }
+                    if ends != "failed as it starts" {
+                        speaks(&mut merge, &who);
+                        assert_eq!((&merge.state().in_turn[..], merge.state().turn_has_opener), (&["m1".to_owned()][..], true), "{what}");
+                    }
+                    if restarted == "during it" {
+                        merge = reloaded(&merge, &thread);
+                    }
+                    if ends == "done" {
+                        merge.transcript(&user("m3", "after", Some("m1")), 5, &who);
+                        assert_eq!(merge.state().waiting, ["m3"], "{what}: the next turn's");
+                    }
+                    let at = merge.state().journal;
+                    match ends {
+                        "done" => merge.journal(at + 1, &done(), 6, &who),
+                        "cut" => merge.end_cut_turn(6),
+                        _ => merge.journal(at + 1, &json!({ "type": "done", "status": "failed", "error": "no" }), 6, &who),
+                    }
+                    let batch = merge.take().unwrap();
+                    assert_eq!(batch.answered, ["m1"], "{what}");
+                    assert_eq!(batch.turn_end == Some(TurnEnd::Cut), ends == "cut", "{what}: a cut one is run again");
+                    assert!(merge.state().yet_to_begin.is_empty(), "{what}");
+                    speaks(&mut merge, &who);
+                    assert_eq!(completes(&mut merge, &who), if ends == "done" { vec!["m3"] } else { vec![] }, "{what}: once");
+                }
+            }
+        }
+    }
+
+    /// A message the list has not shown is no turn's until it does, though
+    /// its turn begins first: answered once, by the turn it is shown in, and
+    /// by none that ended before it came.
+    #[test]
+    fn a_message_not_shown_yet_is_answered_by_no_turn_that_begins_before_it() {
+        let [first] = record_turns();
+        for shown in ["before", "in it", "after"] {
+            let (mut merge, who, _) = setup();
+            merge.note_waiting_turn("m1", Some(first.clone()));
+            let show = |merge: &mut Merge| merge.transcript(&user("m1", "hello", None), 2, &who);
+            if shown == "before" {
+                show(&mut merge);
+            }
+            speaks(&mut merge, &who);
+            let had = shown == "before";
+            assert_eq!((merge.state().in_turn.len(), merge.state().turn_has_opener), (usize::from(had), had), "{shown}");
+            if shown == "in it" {
+                show(&mut merge);
+            }
+            assert_eq!(completes(&mut merge, &who), if shown == "after" { vec![] } else { vec!["m1"] }, "{shown}");
+        }
+    }
+
+    /// Another message is asked for before one run again begins: whether the
+    /// list shows it before the turn, in it, or it was never said to wait,
+    /// the turn that begins answers both, and neither is left open.
+    #[test]
+    fn a_message_run_again_behind_another_asked_for_since_is_still_answered() {
+        let [second, third] = record_turns();
+        for named in [true, false] {
+            for (said, shown_first) in [(true, true), (true, false), (false, true)] {
+                let what = format!("named: {named}, said to wait: {said}, shown first: {shown_first}");
+                let (mut merge, who, _) = run_again(named.then_some(&second));
+                if named {
+                    who.turns.lock().unwrap().insert("m2".into(), third.clone());
+                }
+                if said {
+                    merge.note_waiting_turn("m2", named.then(|| third.clone()));
+                }
+                let show = |merge: &mut Merge| merge.transcript(&user("m2", "next", Some("m1")), 4, &who);
+                if shown_first {
+                    show(&mut merge);
+                }
+                speaks(&mut merge, &who);
+                if !shown_first {
+                    show(&mut merge);
+                }
+                let mut answered = completes(&mut merge, &who);
+                answered.sort();
+                assert_eq!(answered, ["m1", "m2"], "{what}");
+                assert_eq!(names_waiting(&merge), (None, None), "{what}");
+                wakes_unnamed(&mut merge, &who, &what);
+            }
+        }
+    }
+
+    /// One run again that the agent takes into a turn begun by itself is that
+    /// turn's, as one just shown is. Asked for in another turn meanwhile and
+    /// not taken, it waits on for its own run, which answers it.
+    #[test]
+    fn a_message_run_again_is_answered_by_the_open_turn_only_once_taken_into_it() {
+        let [second, third] = record_turns();
+        for taken in [true, false] {
+            let (mut merge, who, _) = run_again(None);
+            merge.turn_gone("m1", &second);
+            speaks(&mut merge, &who);
+            assert!(merge.state().in_turn.is_empty() && !merge.state().turn_has_opener, "the premise: begun by itself");
+            merge.note_waiting_turn("m1", Some(second.clone()));
+            if taken {
+                let at = merge.state().journal;
+                merge.journal(at + 1, &json!({ "type": "steered", "messageId": "m1" }), 5, &who);
+                assert!(merge.state().turn_has_opener);
+            } else {
+                assert!(!merge.turn_now("m1", Some(&second), third.clone()));
+            }
+            assert_eq!(completes(&mut merge, &who), if taken { vec!["m1"] } else { vec![] }, "taken: {taken}");
+            speaks(&mut merge, &who);
+            assert_eq!(completes(&mut merge, &who), if taken { vec![] } else { vec!["m1"] }, "taken: {taken}, by its own run");
+        }
+    }
+
+    /// One let go before it begins, by its name or once another's took its
+    /// place, or refused behind an open turn, is answered by no later turn.
+    #[test]
+    fn a_message_run_again_and_let_go_is_answered_by_no_later_turn() {
+        let [second, third] = record_turns();
+        for gone in ["by its name", "behind another's", "refused"] {
+            let (mut merge, who, _) = run_again(Some(&second));
+            match gone {
+                "by its name" => merge.turn_gone("m1", &second),
+                "refused" => merge.refused_behind("m1", None),
+                _ => {
+                    merge.note_waiting_turn("m2", Some(third.clone()));
+                    merge.turn_gone("m1", &second);
+                    assert_eq!(names_waiting(&merge), (Some(&third), Some("m2")));
+                }
+            }
+            speaks(&mut merge, &who);
+            assert!(!merge.state().turn_has_opener, "{gone}");
+            assert!(completes(&mut merge, &who).is_empty(), "{gone}");
+        }
+        // Not where it was asked for since in a newer turn.
+        let (mut merge, who, _) = run_again(Some(&second));
+        merge.note_waiting_turn("m1", Some(third));
+        merge.turn_gone("m1", &second);
+        speaks(&mut merge, &who);
+        assert_eq!(completes(&mut merge, &who), ["m1"]);
+    }
+
+    /// The hub names a message's turn anew while it runs, or as it ends, and
+    /// nothing is run again: a turn the harness then begins by itself and is
+    /// cut in is not its, or it would be marked to run twice.
+    #[test]
+    fn a_message_that_ran_is_not_taken_up_by_a_turn_begun_after_it() {
+        let [second] = record_turns();
+        for over in [false, true] {
+            let (mut merge, who, _) = setup();
+            merge.transcript(&user("m1", "hello", None), 1, &who);
+            speaks(&mut merge, &who);
+            if over {
+                assert_eq!(completes(&mut merge, &who), ["m1"]);
+            }
+            merge.note_waiting_turn("m1", Some(second.clone()));
+            if !over {
+                assert_eq!(completes(&mut merge, &who), ["m1"]);
+            }
+            speaks(&mut merge, &who);
+            merge.end_cut_turn(9);
+            let batch = merge.take().unwrap();
+            assert_eq!((batch.turn_end, batch.answered.len()), (Some(TurnEnd::Cut), 0), "over: {over}");
+        }
+    }
+
+    /// The end of a turn that never ran is its own message's alone: refused,
+    /// or answered already, it leaves another run again its own turn. A
+    /// refused one is answered once, and again when it is next run.
+    #[test]
+    fn the_end_of_a_turn_that_never_ran_answers_no_other_message_run_again() {
+        let [second, third, fourth] = record_turns();
+        for refused in [true, false] {
+            let (mut merge, who, _) = run_again(Some(&second));
+            merge.transcript(&user("m2", "next", Some("m1")), 4, &who);
+            // Both cut before they began, and asked for again.
+            assert!(merge.never_began("m2", "the node stopped first", TurnEnd::Cut, 5, &who, None));
+            let mut answered = merge.take().unwrap().answered;
+            answered.sort();
+            assert_eq!(answered, ["m1", "m2"], "one end for both");
+            merge.note_waiting_turn("m1", Some(second.clone()));
+            merge.note_waiting_turn("m2", Some(third.clone()));
+            if refused {
+                assert!(merge.never_began("m1", "refused", TurnEnd::Failed, 6, &who, Some(second.clone())));
+                assert_eq!(merge.take().unwrap().answered, ["m1"]);
+            } else {
+                assert!(merge.answered_already("m3", 6, None));
+                assert!(merge.take().unwrap().answered.is_empty());
+            }
+            speaks(&mut merge, &who);
+            assert_eq!(completes(&mut merge, &who), if refused { vec!["m2"] } else { vec!["m1", "m2"] }, "refused: {refused}");
+            if refused {
+                merge.note_waiting_turn("m1", Some(fourth.clone()));
+                assert!(merge.never_began("m1", "refused", TurnEnd::Failed, 30, &who, Some(fourth.clone())));
+                assert_eq!(merge.take().unwrap().answered, ["m1"]);
+                merge.note_waiting_turn("m1", Some(fourth.clone()));
+                speaks(&mut merge, &who);
+                assert_eq!(completes(&mut merge, &who), ["m1"], "run again after a refusal");
+            }
+        }
     }
 
     /// P0 (grant-feedback misattribution): a turn says the leased grant its
@@ -9753,6 +10173,11 @@ mod tests {
             (json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": "integration_exec", "args": exec() } }), "/input/args"),
             (json!({ "kind": "unknown", "name": "Running tool_run", "input": { "toolSummary": "Reading rows", "name": "integration_exec", "arguments": exec() } }), "/input/arguments"),
             (json!({ "kind": "unknown", "name": "tool_run", "input": { "name": "pill:tool_run", "args": { "name": "integration_exec", "args": exec() } } }), "/input/args/args"),
+            // Its arguments as `input`, at either level (Hill-Climb Wave 9A).
+            (json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": "integration_exec", "input": exec() } }), "/input/input"),
+            (json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": "integration_exec", "input": exec(), "arguments": { "rows": long() } } }), "/input/input"),
+            (json!({ "kind": "unknown", "name": "tool_run", "input": { "name": "tool_run", "input": { "name": "integration_exec", "input": exec() } } }), "/input/input/input"),
+            (json!({ "kind": "unknown", "name": "tool_run", "input": { "name": "tool_run", "input": { "name": "integration_exec", "args": exec() } } }), "/input/input/args"),
         ] {
             let cut = clipped(call);
             let given = cut.pointer(path).unwrap_or_else(|| panic!("{path}: {cut}"));
@@ -9764,6 +10189,8 @@ mod tests {
         for input in [
             json!({ "name": "integration_exec", "args": exec().to_string() }),
             json!({ "name": "tool_run", "arguments": json!({ "name": "integration_exec", "args": exec().to_string() }).to_string() }),
+            json!({ "name": "integration_exec", "input": exec().to_string() }),
+            json!({ "name": "tool_run", "input": json!({ "name": "integration_exec", "input": exec().to_string() }).to_string() }),
         ] {
             let cut = clipped(json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": input }));
             let run = crate::tools::runs(crate::tools::TOOL_RUN, &cut["input"]);

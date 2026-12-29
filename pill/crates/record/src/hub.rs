@@ -2014,8 +2014,9 @@ fn hub_may_start(ctx: &Ctx, project: &ProjectId, item: &Item) -> R<bool> {
 /// (`CheckInPolicy::route_item_events_to_owner`), to a thread of its Hive
 /// role that sees the item and has a turn running or coming ([`turn_comes`]):
 /// not one whose last turn failed or that an ask blocks. A hidden worker is
-/// left only its own item. Never to or from a routine's run (invariant 9),
-/// nor while another thread places the item or keeps it on a cut hold
+/// left only its own item. Nothing passes between a routine's run and the
+/// rest, nor between two routines' (invariant 9, [`same_provenance`]). Nor is
+/// it left while another thread places the item or keeps it on a cut hold
 /// ([`reserve_for_cut`]); the one acting now, which gave the answer, lets go
 /// of it otherwise, as in [`wake_readied`].
 ///
@@ -2026,7 +2027,7 @@ fn hub_may_start(ctx: &Ctx, project: &ProjectId, item: &Item) -> R<bool> {
 /// it or the ledger holds it ([`news_again`]).
 fn defer_to_asker(ctx: &mut Ctx, project: &ProjectId, item: &Item, told: Option<&ThreadId>) -> R<bool> {
     let Some(told) = told else { return Ok(false) };
-    if item.from_routine.is_some() || !ctx.get::<Project>(project.as_str())?.is_some_and(|p| p.check_in_policy.route_item_events_to_owner) {
+    if !ctx.get::<Project>(project.as_str())?.is_some_and(|p| p.check_in_policy.route_item_events_to_owner) {
         return Ok(false);
     }
     let (Some(row), Some(hive)) = (ctx.get::<Thread>(told.as_str())?, may::project_role(ctx, project, ProjectRole::Hive)?) else { return Ok(false) };
@@ -2044,8 +2045,7 @@ fn defer_to_asker(ctx: &mut Ctx, project: &ProjectId, item: &Item, told: Option<
     };
     if taken
         || blocked_by(ctx, told)?.is_some()
-        || crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?.is_some()
-        || crate::reduce::routine::thread_mark(ctx, told)?.is_some()
+        || !same_provenance(ctx, item, &row)?
         || !Viewer::thread(ctx, &row)?.sees_item(ctx, item)?
     {
         return Ok(false);
@@ -2062,6 +2062,24 @@ fn defer_to_asker(ctx: &mut Ctx, project: &ProjectId, item: &Item, told: Option<
         ctx.put(&mut row)?;
     }
     Ok(true)
+}
+
+/// Whether an item an answer readied may be left to `asker`, as whose run's
+/// doing each is goes (invariant 9). Nobody's item: to a thread of no
+/// routine's run, on no routine's turn, by an answer given on none. A
+/// routine's run's item: to a thread that is that same routine's for good
+/// ([`crate::reduce::routine::permanent_thread_mark`]) and on no other's turn
+/// now, by an answer given by a person or on that routine's own run. Never to
+/// a thread people share that only runs a turn of that routine's now: it
+/// reads a person's answer on its next, which is nobody's run's.
+fn same_provenance(ctx: &Ctx, item: &Item, asker: &Thread) -> R<bool> {
+    use crate::reduce::routine::{permanent_thread_mark, routine_mark, thread_mark};
+    let answered_for = routine_mark(ctx, &ctx.actor)?;
+    let Some(routine) = item.from_routine.as_ref() else {
+        return Ok(answered_for.is_none() && thread_mark(ctx, &asker.id)?.is_none());
+    };
+    let theirs = |mark: &Option<RoutineId>| mark.as_ref().is_none_or(|by| by == routine);
+    Ok(theirs(&answered_for) && theirs(&asker.turn_routine) && permanent_thread_mark(ctx, &asker.id)?.as_ref() == Some(routine))
 }
 
 /// Whether a thread runs a turn, waits for room for one, or will be given
@@ -2987,7 +3005,8 @@ fn decider_gave(ctx: &Ctx, ask: &Ask, given: &PartAnswer, decides: &Decides) -> 
 /// that action); it has at least one part that acts (an approval, a draft
 /// or a spend), each answered yes (or yes from now on) that did not lapse;
 /// no part of it was declined; and each yes was given by who decides the
-/// gate ([`decider_gave`]). A choice or words alone never approve a gate.
+/// gate ([`decider_gave`]), to a part that is the member's alone by himself
+/// ([`PartSpec::members_own_acting`]). A choice or words alone never approve a gate.
 pub(crate) fn ask_satisfies_gate(ctx: &Ctx, ask: &Ask, item: &Item, gate: &str) -> R<bool> {
     if ask.state != AskState::Answered || ask.item.as_ref() != Some(&item.id) {
         return Ok(false);
@@ -3009,6 +3028,11 @@ pub(crate) fn ask_satisfies_gate(ctx: &Ctx, ask: &Ask, item: &Item, gate: &str) 
             return Ok(false);
         };
         if !matches!(given.value, AnswerValue::Yes | AnswerValue::Always { .. }) || given.lapsed.is_some() {
+            return Ok(false);
+        }
+        // The record refuses such a yes as it is given, but may have kept
+        // one from before it did.
+        if part.spec.members_own_acting() && crate::reduce::ask::members_own(given).is_none() {
             return Ok(false);
         }
         if !decider_gave(ctx, ask, given, &decides)? {
@@ -4935,8 +4959,8 @@ pub enum PeerAnswerWaits {
     /// turn, or that turn carries its routine's mark already.
     Free,
     /// It waits, and marks the turn that reads it (invariant 9): the record
-    /// lets it go, marking the turn, before it is read (`hub.peer_observed`).
-    /// One sent with the local key alone always does.
+    /// marks that turn before it is read (`hub.peer_reading`). One sent with
+    /// the local key alone always does.
     Marks,
 }
 
@@ -4969,6 +4993,84 @@ fn peer_answer_waits_on(row: &Thread, question: &str, turn: Option<&TurnId>) -> 
     }
 }
 
+/// The answers to `a`'s question waiting in `row`'s queue that the call `a`
+/// names may read now, or why it reads none (`Skipped`): none waits, or the
+/// call can no longer be the asker's. Refused (`Conflict`) where a marked
+/// one waits and nothing of the call's runs to be marked
+/// ([`peer_answer_observed`]).
+fn peer_answers_read(row: &Thread, a: &command::PeerObserved) -> R<Result<Vec<usize>, &'static str>> {
+    let holding = peer_answers_waiting(row, &a.question);
+    // The call can no longer be the asker's: why, if so.
+    let runs = row.state == ThreadState::Running;
+    let over = match &a.turn {
+        Some(turn) if !runs || row.turn.as_ref() != Some(turn) => Some("calling turn is no longer running"),
+        None if !runs && !row.holds_work => Some("asker is not running"),
+        _ => None,
+    };
+    let marked = holding.iter().any(|&at| marks_its_reader(&row.queued[at]));
+    if marked && (over.is_some() || row.state == ThreadState::Queued) {
+        return crate::ctx::conflict("the answer waits in its asker's queue for a turn of its own: no turn of it runs now to read it");
+    }
+    Ok(match over {
+        Some(why) => Err(why),
+        None if holding.is_empty() => Err("no message of it waits"),
+        None => Ok(holding),
+    })
+}
+
+/// `row` as what it does now, having read `message` (a peer's answer),
+/// leaves it: marked as a turn of its own would have been. (A turn that
+/// only waits hears nothing marked: [`peer_answers_read`].)
+fn read_into(row: &mut Thread, message: &QueuedMessage) {
+    if let Some(routine) = &message.from_routine {
+        row.turn_routine = Some(routine.clone());
+    }
+    if row.state != ThreadState::Queued {
+        crate::reduce::direct::heard(row, &message.by, message.local_key);
+    }
+}
+
+/// `hub.peer_reading`: a call of a thread is about to answer it with what
+/// came back for question `question`, whose message (still queued) marks
+/// what reads it (invariant 9). The asker is marked now, before the answer
+/// can reach it, and the event says whose doing it is for the history to
+/// judge by (`routine::turn_tainted_since`). The message stays queued: it is
+/// let go only once the call's node has the answer (`hub.peer_observed`),
+/// so an answer nobody had is still told, by a turn of its own. The mark
+/// stays either way: a turn marked for words it never read is held back
+/// more than it had to be, never less.
+///
+/// `Skipped` and refused as [`peer_answer_observed`] is, by the same look.
+/// `Done` where the call may answer, one that marks nothing changing nothing.
+pub(crate) fn peer_answer_reading(ctx: &mut Ctx, a: &command::PeerObserved) -> R<Output> {
+    let Some(mut row) = ctx.get::<Thread>(a.asker.as_str())? else {
+        return Ok(Output::Skipped { reason: "no such thread".into() });
+    };
+    let holding = match peer_answers_read(&row, a)? {
+        Ok(holding) => holding,
+        Err(why) => return Ok(Output::Skipped { reason: why.into() }),
+    };
+    let marking: Vec<QueuedMessage> = holding.into_iter().map(|at| row.queued[at].clone()).filter(marks_its_reader).collect();
+    if marking.is_empty() {
+        return Ok(Output::Done);
+    }
+    for message in &marking {
+        read_into(&mut row, message);
+    }
+    ctx.put(&mut row)?;
+    for message in marking {
+        let mut detail = json!({ "message": message.id, "question": a.question, "read_by_wait": true });
+        if let Some(routine) = &message.from_routine {
+            detail["routine"] = json!(routine);
+        }
+        if message.local_key {
+            detail["local_key"] = json!(true);
+        }
+        ctx.emit(EventKind::ThreadPeerRead, ctx::row_ref(&row), detail);
+    }
+    Ok(Output::Done)
+}
+
 /// `hub.peer_observed`: a thread's `op_wait` (or `op_cancel`) answered it
 /// what came back for question `question` it asked a peer. The message the
 /// record queued to tell it the same (`peer-answer:<question>:`, its asking
@@ -4987,7 +5089,8 @@ fn peer_answer_waits_on(row: &Thread, question: &str, turn: Option<&TurnId>) -> 
 /// The wait puts the answer into what the asker does now (its turn, or the
 /// work its harness holds between turns), so on a routine's run's doing
 /// that is the run's from here, as an answer steered into the turn makes it
-/// (invariant 9): the row is marked, and the message's
+/// (invariant 9): the row is marked (as it was before the call answered,
+/// [`peer_answer_reading`]), and the message's
 /// `thread.queued_cancelled` says the routine, read by a wait
 /// (`read_by_wait`), for the history to judge by
 /// (`routine::turn_tainted_since`). Refused (`Conflict`) where a marked
@@ -5000,24 +5103,10 @@ pub(crate) fn peer_answer_observed(ctx: &mut Ctx, a: &command::PeerObserved) -> 
     let Some(mut row) = ctx.get::<Thread>(a.asker.as_str())? else {
         return Ok(Output::Skipped { reason: "no such thread".into() });
     };
-    let holding = peer_answers_waiting(&row, &a.question);
-    // The call can no longer be the asker's: why, if so.
-    let runs = row.state == ThreadState::Running;
-    let over = match &a.turn {
-        Some(turn) if !runs || row.turn.as_ref() != Some(turn) => Some("calling turn is no longer running"),
-        None if !runs && !row.holds_work => Some("asker is not running"),
-        _ => None,
+    let holding = match peer_answers_read(&row, a)? {
+        Ok(holding) => holding,
+        Err(why) => return Ok(Output::Skipped { reason: why.into() }),
     };
-    let marked = holding.iter().any(|&at| marks_its_reader(&row.queued[at]));
-    if marked && (over.is_some() || row.state == ThreadState::Queued) {
-        return crate::ctx::conflict("the answer waits in its asker's queue for a turn of its own: no turn of it runs now to read it");
-    }
-    if let Some(why) = over {
-        return Ok(Output::Skipped { reason: why.into() });
-    }
-    if holding.is_empty() {
-        return Ok(Output::Skipped { reason: "no message of it waits".into() });
-    }
     let mut cancelled = Vec::new();
     for at in holding.into_iter().rev() {
         let message = row.queued.remove(at);
@@ -5026,14 +5115,10 @@ pub(crate) fn peer_answer_observed(ctx: &mut Ctx, a: &command::PeerObserved) -> 
         if row.cut_for.as_ref().is_some_and(|cut| cut.message.as_deref() == Some(message.id.as_str())) {
             row.cut_for = None;
         }
-        // Heard now, not by a turn of its own: marked as that turn would
-        // have been. (A turn that only waits hears nothing marked, above.)
-        if let Some(routine) = &message.from_routine {
-            row.turn_routine = Some(routine.clone());
-        }
-        if row.state != ThreadState::Queued {
-            crate::reduce::direct::heard(&mut row, &message.by, message.local_key);
-        }
+        // Heard now, not by a turn of its own. Marked before the call
+        // answered too (`hub.peer_reading`); again here, as a member's steer
+        // meanwhile takes the local key's mark off.
+        read_into(&mut row, &message);
         cancelled.push(message);
     }
     // A turn that waits is for what heads the queue now.
@@ -14390,11 +14475,15 @@ enum Placer {
         /// What it was told of items it owns ([`tell_owner`]), which names
         /// each.
         owned: String,
-        /// The hub's word waiting for that turn, of no routine's run
-        /// (invariant 9): an item left to it for an ask's answer
-        /// ([`defer_to_asker`]) is still its while that answer is in here,
-        /// not read yet. Empty for a hidden worker.
+        /// The hub's word waiting for that turn, of no routine's run or of
+        /// `routine`'s own (invariant 9): an item left to it for an ask's
+        /// answer ([`defer_to_asker`]) is still its while that answer is in
+        /// here, not read yet. Empty for a hidden worker.
         said: String,
+        /// The routine the thread is for good
+        /// ([`crate::reduce::routine::permanent_thread_mark`]), if any: only
+        /// an item of that same provenance is its for what was `said`.
+        routine: Option<RoutineId>,
         /// The thread, and all of the hub's word waiting there, a routine's
         /// run's too: which of its asks' answers those are ([`answer_waits`]).
         thread: ThreadId,
@@ -14409,11 +14498,11 @@ impl Placer {
     fn next_is_on(&self, ctx: &Ctx, item: &Item) -> R<bool> {
         Ok(match self {
             Placer::Starting(scoped) => *scoped == item.id,
-            Placer::Told { owned, said, thread, waiting } => {
+            Placer::Told { owned, said, routine, thread, waiting } => {
                 if owned.contains(item.id.as_str()) {
                     return Ok(true);
                 }
-                if said.is_empty() {
+                if said.is_empty() || item.from_routine != *routine {
                     return Ok(false);
                 }
                 for ask in answers_heard(ctx, item)? {
@@ -14517,13 +14606,15 @@ fn placer(ctx: &Ctx, thread: &ThreadId) -> R<Placer> {
     let fresh = |m: &&QueuedMessage| ctx.now.saturating_sub(m.at.max(ended)) < DISPATCH_COOLDOWN_MS;
     let told = told_waiting(&row).filter(fresh).filter(|m| scoped.is_some() || m.text.contains(OWNER_REACT_LINE));
     let owned = told.map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n");
-    // What it was told, and steers that missed their turn.
-    let unmarked = |m: &&QueuedMessage| {
-        matches!(m.by, Actor::Hub) && m.from_routine.is_none() && waits(&row, m) && (m.id.starts_with(TOLD) || m.id.starts_with(crate::reduce::run::FOLDED))
+    // What it was told, and steers that missed their turn: nobody's run's
+    // word, or that of the routine it is for good.
+    let routine = crate::reduce::routine::permanent_thread_mark(ctx, &row.id)?;
+    let its_own = |m: &&QueuedMessage| {
+        matches!(m.by, Actor::Hub) && (m.from_routine.is_none() || m.from_routine == routine) && waits(&row, m) && (m.id.starts_with(TOLD) || m.id.starts_with(crate::reduce::run::FOLDED))
     };
     let said = match is_check_in(&row) {
         true => String::new(),
-        false => row.queued.iter().filter(unmarked).filter(fresh).map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n"),
+        false => row.queued.iter().filter(its_own).filter(fresh).map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n"),
     };
     if (owned.is_empty() && said.is_empty()) || failed_last(&row) || blocked_by(ctx, &row.id)?.is_some() {
         return Ok(Placer::Idle);
@@ -14532,7 +14623,7 @@ fn placer(ctx: &Ctx, thread: &ThreadId) -> R<Placer> {
         return Ok(Placer::Starting(item));
     }
     let waiting = row.queued.iter().filter(|m| told_by_hub(m) && waits(&row, m)).map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n");
-    Ok(Placer::Told { owned, said, thread: row.id, waiting })
+    Ok(Placer::Told { owned, said, routine, thread: row.id, waiting })
 }
 
 /// An open, unclaimed item its own hidden worker was just opened for, or
@@ -21423,6 +21514,92 @@ mod unblock_flush_tests {
                     thread.queued[0].id = format!("{id}01JD00000000000000000000ZZ");
                     ctx.put(&mut thread)?;
                     assert_eq!(super::placer(ctx, &hive)?.next_is_on(ctx, &row)?, kept, "{case}");
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// Whose run's doing the item, its asker (for good, and by the turn it
+    /// runs) and the answer are, every way: an item is left to its asker
+    /// only where all are nobody's, or where the item and the asker for good
+    /// are one routine's and neither the turn nor the answer another's
+    /// (invariant 9).
+    #[test]
+    fn an_item_is_left_to_an_asker_only_within_one_provenance() {
+        let mut s = Scene::new();
+        let (item, project, hive) = (s.ready("Book the caterer"), s.project.clone(), s.hive.clone());
+        let marks: [Option<RoutineId>; 3] = [None, Some(s.routine()), Some("rtn_01JD00000000000000000000ZZ".parse().unwrap())];
+        s.store
+            .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                let mut left = 0;
+                for (whose, for_good) in marks.iter().flat_map(|a| marks.iter().map(move |b| (a, b))) {
+                    for (on_turn, answered) in marks.iter().flat_map(|a| marks.iter().map(move |b| (a, b))) {
+                        let case = format!("item {whose:?}, asker {for_good:?}, its turn {on_turn:?}, answered {answered:?}");
+                        let mut asker: Thread = ctx.need(hive.as_str())?;
+                        asker.state = ThreadState::Running;
+                        asker.from_routine_turn = for_good.clone();
+                        asker.turn_routine = on_turn.clone();
+                        ctx.put(&mut asker)?;
+                        let mut row: Item = ctx.need(item.as_str())?;
+                        (row.placing, row.from_routine) = (None, whose.clone());
+                        ctx.put_item(&mut row)?;
+                        let expected = match whose {
+                            None => for_good.is_none() && on_turn.is_none() && answered.is_none(),
+                            Some(_) => for_good == whose && (on_turn.is_none() || on_turn == whose) && (answered.is_none() || answered == whose),
+                        };
+                        ctx.acting_for = answered.clone();
+                        let deferred = super::defer_to_asker(ctx, &project, &row, Some(&hive));
+                        ctx.acting_for = None;
+                        assert_eq!(deferred?, expected, "{case}");
+                        assert_eq!(ctx.need::<Item>(item.as_str())?.placing, expected.then(|| hive.clone()), "{case}");
+                        left += usize::from(expected);
+                    }
+                }
+                assert_eq!(left, 1 + 2 * 4, "nobody's once, and each routine's four ways");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// An unread answer keeps an item its asker's as a turn ends only where
+    /// the asker is, for good, of the item's own provenance, and the answer is
+    /// nobody's run's word or that same routine's (invariant 9).
+    #[test]
+    fn an_unread_answer_keeps_only_an_item_of_its_askers_provenance() {
+        let mut s = Scene::new();
+        let ask = hive_asks(&mut s, "Which caterer?");
+        let (item, hive) = (s.ready("Book the caterer"), s.hive.clone());
+        let marks: [Option<RoutineId>; 3] = [None, Some(s.routine()), Some("rtn_01JD00000000000000000000ZZ".parse().unwrap())];
+        let answer = "What happened:\n- The owner answered your ask \u{201c}Which caterer?\u{201d}: The local one";
+        s.store
+            .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                let mut row: Ask = ctx.need(ask.as_str())?;
+                row.state = AskState::Answered;
+                row.parts[0].answer = Some(serde_json::from_value(json!({ "value": { "kind": "text", "text": "That one" }, "at": ctx.now })).unwrap());
+                ctx.put(&mut row)?;
+                let on = WaitOn::Event { pattern: format!("ask.answered:{ask}") };
+                for (whose, for_good) in marks.iter().flat_map(|a| marks.iter().map(move |b| (a, b))) {
+                    for said in &marks {
+                        for id in [super::TOLD, crate::reduce::run::FOLDED] {
+                            let case = format!("item {whose:?}, asker {for_good:?}, said {said:?}, {id}");
+                            let mut row: Item = ctx.need(item.as_str())?;
+                            row.from_routine = whose.clone();
+                            row.waits_on = vec![serde_json::from_value(json!({ "on": on, "resolved": { "at": ctx.now, "how": "arrived" } })).unwrap()];
+                            ctx.put_item(&mut row)?;
+                            let mut thread: Thread = ctx.need(hive.as_str())?;
+                            thread.state = ThreadState::Warm;
+                            thread.from_routine_turn = for_good.clone();
+                            // The turn it ran last says nothing of its next.
+                            thread.turn_routine = whose.clone();
+                            thread.queued.clear();
+                            super::push_told(ctx, &mut thread, answer.into(), &[], None, said.clone())?;
+                            thread.queued[0].id = format!("{id}01JD00000000000000000000ZZ");
+                            ctx.put(&mut thread)?;
+                            let kept = whose == for_good && (said.is_none() || said == for_good);
+                            assert_eq!(super::placer(ctx, &hive)?.next_is_on(ctx, &row)?, kept, "{case}");
+                        }
+                    }
                 }
                 Ok(())
             })

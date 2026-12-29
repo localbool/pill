@@ -38,6 +38,7 @@ const { useNoticePins } = await load("asks/NoticeDetailSheet", {
   "solid-js": `import { For, Show, createEffect, createMemo, createSignal } from ${JSON.stringify(SOLID)};`,
   "../model": none("useModel"),
   "../sync": `const link = () => globalThis.__noticePins.link(); ${none("useRow")}`,
+  "../features": none("hasFeature"),
   "../thread/messageable": none("canMessageThread"),
   "../route": none("go", "openThread", "phone"),
   "../md/Words": none("Words"),

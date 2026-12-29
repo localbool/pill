@@ -498,7 +498,8 @@ describe("an ask's pin and Notice Focus", () => {
     assert.doesNotMatch(view, /dismissOpener|refocus\(/);
     // Dismiss runs the file's close steps first (unsaved Office edits saved, or kept back by the person), then asks.
     assert.match(view, /const dismiss = async \(\) => \{[\s\S]*?if \(!\(await closeAll\(\)\)\) return;[\s\S]*?if \(!sendsBack\(\)\) return dismissNow\(\);\s*setDismissing\(true\);/);
-    assert.match(view, /class=\{sendsBack\(\) \? "btn" : "btn pri"\} onClick=\{dismiss\}/);
+    // It steps back too while a reply is written in the foot's own line: Send is the one filled then.
+    assert.match(view, /class=\{sendsBack\(\) \|\| \(line && !!comment\.draft\(\)\.trim\(\)\) \? "btn" : "btn pri"\} onClick=\{dismiss\}/);
     // Start thread opens a new thread's composer about the file (never the thread that made it), carrying what waits
     // (including unreturned member edits via `edits_from` in carry.ts, `#19158`): nothing is made or sent until Start.
     // `#25563` r3: held back while the file's save is not done (unsaved, in conflict, still saving).
@@ -1017,17 +1018,22 @@ describe("a comment on a notice as a whole, back to the thread that posted it (#
 
   test("on both notices, only where a thread posted it", () => {
     const sheet = code(read("asks/NoticeDetailSheet.tsx"));
-    assert.match(sheet, /<Show when=\{from\.opens\(\)\}>[\s\S]*?<CommentButton comment=\{comment\} class="u-btn" \/>/);
-    assert.match(sheet, /<Show when=\{comment\.open\(\) && from\.opens\(\)\}>\s*\{\(x\) => <NoticeCommentBox comment=\{comment\} thread=\{x\(\)\}/);
+    // Comment, and its field under the words, wherever the reply line is not (`asks_notices_ux_v2`, or a past notice).
+    assert.match(sheet, /const replies = createMemo\(\(\) => hasFeature\("asks_notices_ux_v2"\) && !past\(\) && !!from\.opens\(\)\);/);
+    assert.match(sheet, /<Show when=\{from\.opens\(\)\}>[\s\S]*?<Show when=\{!replies\(\)\}>\s*<CommentButton comment=\{comment\} class="u-btn" \/>/);
+    assert.match(sheet, /<NoticeCommentBox line [^>]*thread=\{from\.opens\(\)!\} [^>]*notice=\{id\}/);
+    assert.match(sheet, /<Show when=\{!replies\(\) && comment\.open\(\) && from\.opens\(\)\}>\s*\{\(x\) => <NoticeCommentBox comment=\{comment\} thread=\{x\(\)\}/);
     const view = code(read("asks/NoticeView.tsx"));
-    assert.match(view, /<Show when=\{here && fromThread\(\)\}>\s*<CommentButton comment=\{comment\} \/>/);
-    assert.match(view, /<Show when=\{here && comment\.open\(\) && fromThread\(\)\}>/);
+    // Offered, the page's own foot has the reply line, always there; a file's foot over the window has Comment and its field.
+    assert.match(view, /<Show when=\{here && line && replies\(\) && fromThread\(\)\}>\s*\{\(t\) => <NoticeCommentBox line /);
+    assert.match(view, /<Show when=\{here && fromThread\(\) && !\(line && replies\(\)\)\}>\s*<CommentButton comment=\{comment\} \/>/);
+    assert.match(view, /<Show when=\{here && !line && comment\.open\(\) && fromThread\(\)\}>/);
     // Refused words are kept by notice, so both name it: sent from the sheet, they come back in Notice Focus (#57802).
     assert.match(sheet, /<NoticeCommentBox [^>]*notice=\{str\(n\(\)\?\.id\) \|\| undefined\}/);
     assert.match(view, /<NoticeCommentBox [^>]*notice=\{props\.id\}/);
     assert.match(view, /foot=\{placementOf\(id\) !== "panel" \? actions\(true\) : undefined\}/);
     // The page's foot: the phone's tray box (the one file's Send, `trayMount`), then the actions, in the column.
-    assert.match(view, /<footer class="akn-foot">\s*<div class="akn-tray" ref=\{\(el\) => setTrayMount\(el\)\} \/>\s*\{actions\(!opened\(\)\)\}\s*<\/footer>/);
+    assert.match(view, /<footer class="akn-foot">\s*<div class="akn-tray" ref=\{\(el\) => setTrayMount\(el\)\} \/>\s*<Show when=\{v2\(\)\} fallback=\{actions\(!opened\(\)\)\}>\s*<div class="akn-bar">\{actions\(!opened\(\), true\)\}<\/div>\s*<\/Show>\s*<\/footer>/);
     assert.match(view, /trayMount=\{trayHere\(id\) \? trayMount\(\) : null\}/);
     assert.match(view, /const trayHere = \(id: string\) => phone\(\) && !many\(\) && placementOf\(id\) === "panel";/);
     const css = read("asks/notice-sheet.css");

@@ -706,11 +706,26 @@ pub struct Feed {
     inner: Arc<Inner>,
 }
 
+/// A [`Feed`] held weakly, by what its own needs hold ([`Needs`]): neither
+/// then keeps the other once the hub lets go of the feed.
+#[derive(Clone)]
+pub struct WeakFeed(std::sync::Weak<Inner>);
+
+impl WeakFeed {
+    pub fn upgrade(&self) -> Option<Feed> {
+        self.0.upgrade().map(|inner| Feed { inner })
+    }
+}
+
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Feed {
+    pub fn downgrade(&self) -> WeakFeed {
+        WeakFeed(Arc::downgrade(&self.inner))
+    }
+
     /// Reads every row clients hold and starts following the record.
     /// Returns once the feed can serve.
     pub async fn start(config: Config, needs: Needs) -> Result<Feed, String> {

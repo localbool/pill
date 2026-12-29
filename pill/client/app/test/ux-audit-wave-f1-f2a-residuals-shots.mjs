@@ -103,13 +103,14 @@ async function escape(app) {
 
 /**
  * An overlay's surface and the controls in it: the surface's box and its side padding, and every control drawn on top
- * (its centre hit at that point, so one scrolled out of a strip is not counted), its left and right; the window's
+ * (its centre hit at that point, so one scrolled out of a strip is not counted; nor the unseen 1px field ui-sdk keeps
+ * for a form beside each segment, in the window's corner from 0.1.0-beta.26), its left and right; the window's
  * sideways spill. Null when the surface is not there.
  */
 export const MEASURE = (surface, parts) => `(() => {
   const s = document.querySelector(${J(surface)});
   if (!s) return null;
-  const shown = (e) => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return r.width > 0 && r.height > 0 && c.visibility !== 'hidden' && c.display !== 'none'; };
+  const shown = (e) => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return r.width > 0 && r.height > 0 && c.visibility !== 'hidden' && c.display !== 'none' && !e.matches('input[aria-hidden=true]'); };
   const top = (e) => { const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2; if (x < 0 || x > innerWidth || y < 0 || y > innerHeight) return false; const at = document.elementFromPoint(x, y); return !!at && (at === e || e.contains(at) || at.contains(e)); };
   const name = (e) => (e.getAttribute('aria-label') || e.textContent || e.className || e.tagName).trim().replace(/\\s+/g, ' ').slice(0, 24);
   const hits = [...s.querySelectorAll(${J(parts)})].filter(shown).filter(top).map((e) => { const r = e.getBoundingClientRect(); return { n: name(e), l: Math.round(r.left * 10) / 10, r: Math.round(r.right * 10) / 10, w: Math.round(r.width), h: Math.round(r.height) }; });
@@ -291,7 +292,7 @@ export async function overlays(app, d, mode, thread, shot = null, project = null
     await app.run(`(document.querySelector('.dlw.prw [aria-label=Close]')?.click(), true)`);
     await app.until(`!document.querySelector('.dlw.prw')`, 5_000).catch(async () => (await escape(app), app.until(`!document.querySelector('.dlw.prw')`, 5_000).catch(() => {})));
 
-    // The Attach sheet (attach/Chips.tsx RefPicker), opened from an ask comment's paperclip: its one opener.
+    // The Attach sheet (attach/RefPicker.tsx), opened from an ask comment's paperclip: its one opener.
     if (attach) {
       await app.run(`(location.hash = ${J(`#/p/${attach.project}/inbox/${attach.ask}`)}, true)`);
       const view = `document.querySelector(${J(`.main.akv[data-ask="${attach.ask}"]`)})`;

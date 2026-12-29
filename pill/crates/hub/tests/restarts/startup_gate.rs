@@ -196,6 +196,29 @@ fn init_starts_on_this_machines_time_zone_unless_told_another() {
     assert!(!ok && std::fs::read_dir(&data).unwrap().next().is_none(), "the folder is as it was");
 }
 
+/// A workspace made where a failed update lost the one before it says so,
+/// with where that one is kept, and is made all the same.
+#[test]
+fn init_over_a_lost_record_names_the_snapshot_kept() {
+    let scratch = Scratch::new("init-left");
+    let data = scratch.dir.join("lost");
+    let kept = data.join("backups/pre-0.2.0");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::create_dir_all(data.join("upgrade")).unwrap();
+    let last = json!({ "result": "rolled_back", "to": "0.2.0", "problems": ["the databases: No space left on device (os error 28)"], "snapshots": [kept] });
+    std::fs::write(data.join("upgrade/last.json"), last.to_string()).unwrap();
+    let run = |data: &Path| HubProcess::run_program(&["init", "--workspace", "A workspace", "--owner", "Its owner", "--data", data.to_str().unwrap()]);
+    let (ok, out, err) = run(&data);
+    assert!(ok && data.join("record.db").exists(), "{out}{err}");
+    let said: Value = serde_json::from_str(out.trim()).unwrap();
+    let warning = said["warning"].as_str().unwrap();
+    assert!(warning.contains("a new, empty one") && warning.contains(&format!("are in {}: copy them somewhere safe", kept.display())), "{warning}");
+    assert!(err.contains(warning), "{err}");
+    // One where nothing was lost says nothing.
+    let (ok, out, err) = run(&scratch.dir.join("new"));
+    assert!(ok && !out.contains("warning") && !err.contains("warning"), "{out}{err}");
+}
+
 fn port_open(port: u16) -> bool {
     std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(200)).is_ok()
 }

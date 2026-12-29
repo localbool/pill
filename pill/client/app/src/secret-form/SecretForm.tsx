@@ -104,7 +104,7 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
   const [state, setState] = createSignal<State>({ at: "loading" });
   const [busy, setBusy] = createSignal(false);
   const [err, setErr] = createSignal("");
-  const [filled, setFilled] = createSignal(false);
+  const [filled, setFilled] = createSignal(false, { ownedWrite: true });
   const [label, setLabel] = createSignal("");
   // The hub the secret is sealed to, as the link names it (checked against its key first): at the head of every state.
   // Null until the link is read; no id when the page was served by the hub itself.

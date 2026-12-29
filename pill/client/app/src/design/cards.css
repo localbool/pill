@@ -36,6 +36,14 @@ html[data-mode="paper"] {
   width: min(88%, 400px);
   max-width: min(88%, 400px);
 }
+/* With a mouse, React and Reply stand beside a card on hover (in-app.css: 6px, then 58px of them): a card leaves them
+   that room however narrow the chat, or the log cuts Reply off. */
+@media (hover: hover) and (pointer: fine) {
+  .iac-b:has(> .iac-bw > .iac-card) {
+    width: min(88%, 400px, calc(100% - 64px));
+    max-width: min(88%, 400px, calc(100% - 64px));
+  }
+}
 .iac-bw:has(> .iac-card) {
   width: 100%;
 }

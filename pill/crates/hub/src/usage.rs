@@ -1422,4 +1422,4 @@ fn event_seq(conn: &Connection) -> rusqlite::Result<u64> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

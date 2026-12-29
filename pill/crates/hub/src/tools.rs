@@ -6054,7 +6054,8 @@ fn refused_tool(name: &str, among: &[ToolSpec], built_in: &[ToolSpec], caller: &
 /// letters, are often tools that change things: `item_close`). Only ever a
 /// tool in `among`: no caller is told of one it may not call. None for a
 /// name that, written plainly, is one of `among` (`Threads_Search`,
-/// `places-list`): the nearest names lead with it. A retired playbook tool
+/// `places-list`), or is one but for its noun's number (`thread_search`,
+/// `threads_find`): the nearest names lead with it. A retired playbook tool
 /// ([`RETIRED_TOOLS`]) says where playbooks are now, by who asks: a
 /// project's thread (its Hive or a role's) is told the tool that writes one
 /// in its wiki, else the one that reads them; a thread outside every
@@ -6130,6 +6131,10 @@ fn lookup_hint(name: &str, among: &[ToolSpec], caller: &AssistantCaller) -> Opti
     if LOOKUP_VERBS_NOT_ROWS.iter().any(|(one, verbs)| one == singular && verbs.contains(&verb)) {
         return None;
     }
+    // A held tool's name but for its noun's number: that tool, not its rows.
+    if has(&format!("{singular}_{verb}")) || has(&format!("{collection}_{verb}")) {
+        return None;
+    }
     let one_row = match prefix {
         // One of a kind, read as one: by its id.
         Some(prefix) if noun == *singular && ["get", "read", "show"].contains(&verb) => format!(" (and `id: \"{prefix}...\"` for one row)"),
@@ -6162,7 +6167,9 @@ fn asks_to_wait(args: &Value) -> bool {
 /// Whether the node waits on a call of `tool` with `args` longer than its
 /// default (`node::tools::wait_for`): `recall_ask`, `channel_send`,
 /// `integration_exec` (its `timeout_s`), a blocking `consult_model` or
-/// `thread_ask_peer`, a `git_remote_refs`, and a `board_read` or
+/// `thread_ask_peer`, a git handoff or origin call, a sign-in the hub runs,
+/// started or finished, a file carried to or from the thread's folder
+/// ([`SAVES_TO_FOLDER`], [`reads_from_folder`]), and a `board_read` or
 /// `board_task_claim` (one naming no task) that asks to `wait`.
 fn waits_long(tool: &str, args: &Value) -> bool {
     let wait = asks_to_wait(args);
@@ -6173,12 +6180,13 @@ fn waits_long(tool: &str, args: &Value) -> bool {
         _ if SAVES_TO_FOLDER.contains(&tool) => true,
         "consult_model" => blocking != Some(false),
         crate::ops::WAIT => true,
-        crate::git_handoff::REMOTE_REFS => true,
+        crate::git_handoff::PUBLISH | crate::git_handoff::FETCH | crate::git_handoff::PUSH | crate::git_handoff::DELETE | crate::git_handoff::REMOTE_REFS | crate::git_handoff::GIT_FETCH | crate::git_handoff::GIT_TAG => true,
+        crate::integrations::REMOTE_MCP_OAUTH_START_TOOL | crate::integrations::REMOTE_MCP_OAUTH_POLL_TOOL => true,
         "job_start" => job_waits(args),
         "thread_ask_peer" => blocking == Some(true) || (wait && blocking != Some(false)),
         "board_read" => wait,
         "board_task_claim" => args.get("seq").is_none_or(Value::is_null) && wait,
-        _ => false,
+        _ => reads_from_folder(tool, args),
     }
 }
 
@@ -6198,22 +6206,35 @@ fn waits_long(tool: &str, args: &Value) -> bool {
 /// Either, unless it says [`pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE`],
 /// reads a call whose `args` are JSON text as refused: only a read that does
 /// not wait long runs so for it, anything else refused as the text it is.
+/// Any, unless it says [`pill_proto::wire::TOOL_RUN_INPUT_ARGS_FEATURE`],
+/// passes over arguments sent as `input`: a call that waits long is told the
+/// canonical shape, and `tool_run` of `tool_run`, whose tool it may not see
+/// and so takes for a read, runs only reads. So is every `consult_model`,
+/// one that is not `blocking` too: that node takes it for a blocking one
+/// with no arguments, and where it sends the call again (a reconnect, a busy
+/// hub) writes it anew with a `wait_ms` alone, what it was given lost.
 fn held_back(shape: &Shape, tool: &str, args: &Value, reads: &dyn Fn(&str) -> bool, node: NodeReads) -> Option<String> {
-    let Shape::ToolRun { depth, canonical, text } = *shape else { return None };
+    let Shape::ToolRun { depth, canonical, text, input } = *shape else { return None };
     if node == NodeReads::EveryShape {
         return None;
     }
-    if text && (waits_long(tool, args) || !reads(tool)) {
+    if text && node != NodeReads::NoInput && (waits_long(tool, args) || !reads(tool)) {
         return Some(pill_proto::tool_run::text_refused(tool));
     }
-    if node == NodeReads::ObjectArgs {
-        return None;
-    }
-    if !canonical && waits_long(tool, args) {
+    if (input || (!canonical && node == NodeReads::Canonical)) && waits_long(tool, args) {
         return Some(format!(
-            "`{tool}` may wait long, and `tool_run` runs a call that waits only in its own shape on this thread's machine (update Pill on that machine to run any shape), one `tool_run` with the tool's exact name and `args` (not `arguments`): {}",
+            "`{tool}` may wait long, and `tool_run` runs a call that waits only in its own shape on this thread's machine (update Pill on that machine to run any shape), one `tool_run` with the tool's exact name and `args` (not `arguments` or `input`): {}",
             run_shape(Some(tool))
         ));
+    }
+    if input && tool == crate::consult::TOOL {
+        return Some(format!(
+            "`tool_run` runs `{tool}` only with its arguments as `args` (not `input`) on this thread's machine (update Pill on that machine to run either): {}",
+            run_shape(Some(tool))
+        ));
+    }
+    if node != NodeReads::Canonical && !input {
+        return None;
     }
     if depth > 1 && !reads(tool) {
         return Some(format!("`tool_run` of `tool_run` runs only reads on this thread's machine (update Pill on that machine to run any): run `{tool}` with one `tool_run`, {}", run_shape(Some(tool))));
@@ -6223,13 +6244,17 @@ fn held_back(shape: &Shape, tool: &str, args: &Value, reads: &dyn Fn(&str) -> bo
 
 /// Whether a call's node reads every `tool_run` shape the hub runs
 /// ([`pill_proto::wire::TOOL_RUN_SHAPES_FEATURE`],
-/// [`pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE`]): what [`unwrapped`]
+/// [`pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE`],
+/// [`pill_proto::wire::TOOL_RUN_INPUT_ARGS_FEATURE`]): what [`unwrapped`]
 /// holds back for one that does not ([`held_back`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NodeReads {
     /// Every shape, as [`pill_proto::tool_run::unwrap`] reads it.
     EveryShape,
-    /// Every shape but `args` sent as JSON text: a node from before
+    /// Every shape but `input` for `args`: a node from before Hill-Climb
+    /// Wave 9A.
+    NoInput,
+    /// Neither that nor `args` sent as JSON text: a node from before
     /// Hill-Climb Wave 23D.
     ObjectArgs,
     /// Only the canonical shape ([`pill_proto::tool_run::legacy_reads`]):
@@ -8111,7 +8136,13 @@ impl Tools {
         // under it.
         let node_reads = match self.way.places.nodes.get() {
             Some(nodes) if nodes.says_now(&node, pill_proto::wire::TOOL_RUN_SHAPES_FEATURE) => {
-                if nodes.says_now(&node, pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE) { NodeReads::EveryShape } else { NodeReads::ObjectArgs }
+                if !nodes.says_now(&node, pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE) {
+                    NodeReads::ObjectArgs
+                } else if !nodes.says_now(&node, pill_proto::wire::TOOL_RUN_INPUT_ARGS_FEATURE) {
+                    NodeReads::NoInput
+                } else {
+                    NodeReads::EveryShape
+                }
             }
             _ => NodeReads::Canonical,
         };
@@ -15381,6 +15412,80 @@ pub(crate) mod tests {
         runs(TOOL_RUN, json!({ "name": "mcp__pill__board_post", "arguments": { "channel": "x", "body": "b" } }), "board_post");
     }
 
+    /// Hill-Climb Wave 9A: `input` for `args`, `args` first. A node that
+    /// does not say `tool_run_input_args` passes `input` over, so for it a
+    /// call that waits long is told the canonical shape; any other runs.
+    #[test]
+    fn tool_run_reads_input_as_args_and_holds_a_long_wait_back_from_an_older_node() {
+        for (name, args, long) in [
+            ("board_read", json!({ "channel": "x" }), false),
+            ("board_post", json!({ "channel": "x", "body": "b" }), false),
+            ("board_read", json!({ "channel": "x", "wait": 30 }), true),
+            ("integration_exec", json!({ "connection": "c", "command": ["x"], "timeout_s": 300 }), true),
+        ] {
+            let sent = json!({ "name": name, "input": args });
+            let (inner, via) = unwrap_call(TOOL_RUN, sent.clone());
+            assert_eq!((inner.tool.as_str(), &inner.arguments, via), (name, &args, Via::ToolRun), "today's node");
+            let (inner, _) = unwrap_call(TOOL_RUN, json!({ "name": name, "args": args, "input": { "other": 1 } }));
+            assert_eq!(inner.arguments, args, "`args` first");
+            for node in [NodeReads::NoInput, NodeReads::ObjectArgs, NodeReads::Canonical] {
+                let (frame, via) = unwrapped(frame(TOOL_RUN, sent.clone()), &known, &reads, node);
+                if long {
+                    assert!(matches!(&via, Via::BadToolRun(why) if why.contains("may wait long") && why.contains(&run_shape(Some(name)))), "{node:?} {name}: {via:?}");
+                    assert_eq!((frame.tool.as_str(), &frame.arguments), (TOOL_RUN, &sent), "{node:?}: as it came");
+                } else {
+                    assert_eq!((frame.tool.as_str(), &frame.arguments, via), (name, &args, Via::ToolRun), "{node:?}");
+                }
+            }
+        }
+        // What the node waits longer for by its arguments, or by its name: a
+        // file read where the thread runs, a git handoff, a sign-in.
+        let by_name = ["branch_publish", "branch_fetch", "branch_push", "branch_delete", "git_fetch", "git_tag", "git_remote_refs", "integration_remote_mcp_oauth_start", "integration_remote_mcp_oauth_poll"];
+        for (name, args, long) in folder_reads().into_iter().chain(by_name.map(|name| (name, json!({}), true))) {
+            let sent = json!({ "name": name, "input": args });
+            assert_eq!(unwrap_call(TOOL_RUN, sent.clone()).1, Via::ToolRun, "today's node: {name}");
+            for node in [NodeReads::NoInput, NodeReads::ObjectArgs, NodeReads::Canonical] {
+                let (_, via) = unwrapped(frame(TOOL_RUN, sent.clone()), &known, &reads, node);
+                assert_eq!(matches!(&via, Via::BadToolRun(why) if why.contains("may wait long") && why.contains(&run_shape(Some(name)))), long, "{node:?} {name} {args}: {via:?}");
+                assert!(long || via == Via::ToolRun, "{node:?} {name} {args}: {via:?}");
+                assert_eq!(unwrapped(frame(TOOL_RUN, json!({ "name": name, "args": args })), &known, &reads, node).1, Via::ToolRun, "{node:?} {name}: canonical");
+            }
+        }
+        // A `consult_model` such a node would send again with none of what it
+        // was given, whether it is `blocking` or not, however it is nested.
+        for args in [json!({ "prompt": "p", "blocking": false }), json!({ "prompt": "p" })] {
+            for sent in [
+                json!({ "name": "consult_model", "input": args }),
+                json!({ "name": TOOL_RUN, "args": { "name": "consult_model", "input": args } }),
+                json!({ "name": TOOL_RUN, "input": { "name": "consult_model", "args": args } }),
+            ] {
+                assert_eq!(unwrap_call(TOOL_RUN, sent.clone()).1, Via::ToolRun, "today's node: {sent}");
+                for node in [NodeReads::NoInput, NodeReads::ObjectArgs, NodeReads::Canonical] {
+                    let (same, via) = unwrapped(frame(TOOL_RUN, sent.clone()), &known, &reads, node);
+                    assert!(matches!(&via, Via::BadToolRun(why) if why.contains(&run_shape(Some("consult_model"))) && why.contains("not `") && why.contains("`input`)")), "{node:?} {sent}: {via:?}");
+                    assert_eq!((same.tool.as_str(), &same.arguments), (TOOL_RUN, &sent), "{node:?}: as it came");
+                }
+            }
+            for node in [NodeReads::NoInput, NodeReads::ObjectArgs] {
+                assert_eq!(unwrapped(frame(TOOL_RUN, json!({ "name": "consult_model", "arguments": args })), &known, &reads, node).1, Via::ToolRun, "{node:?}: not `input`");
+            }
+        }
+        // Nested under `input`, its tool is out of such a node's sight: only
+        // a read runs.
+        let nested = |name: &str, args: Value| json!({ "name": TOOL_RUN, "input": { "name": name, "args": args } });
+        let post = nested("board_post", json!({ "channel": "x", "body": "b" }));
+        assert_eq!(unwrap_call(TOOL_RUN, post.clone()).1, Via::ToolRun, "today's node");
+        for node in [NodeReads::NoInput, NodeReads::ObjectArgs, NodeReads::Canonical] {
+            let (_, via) = unwrapped(frame(TOOL_RUN, post.clone()), &known, &reads, node);
+            assert!(matches!(&via, Via::BadToolRun(why) if why.contains("runs only reads") && why.contains(&run_shape(Some("board_post")))), "{node:?}: {via:?}");
+            assert_eq!(unwrapped(frame(TOOL_RUN, nested("board_read", json!({ "channel": "x" }))), &known, &reads, node).1, Via::ToolRun, "{node:?}");
+        }
+        // Every other shape of a long wait still runs for a node that reads it.
+        for node in [NodeReads::NoInput, NodeReads::ObjectArgs] {
+            assert_eq!(unwrapped(frame(TOOL_RUN, json!({ "name": "board_read", "arguments": { "wait": 30 } })), &known, &reads, node).1, Via::ToolRun, "{node:?}");
+        }
+    }
+
     /// Wave 23D: a node that does not say `tool_run_text_args` takes a call
     /// whose `args` are JSON text for a refused one, so it would give a long
     /// wait up early and never warn that a late command may still be done:
@@ -15404,6 +15509,7 @@ pub(crate) mod tests {
             let sent = json!({ "name": name, "args": args.to_string() });
             let (inner, via) = unwrap_call(TOOL_RUN, sent.clone());
             assert_eq!((inner.tool.as_str(), &inner.arguments, via), (name, &args, Via::ToolRun), "today's node");
+            assert_eq!(unwrapped(frame(TOOL_RUN, sent.clone()), &known, &reads, NodeReads::NoInput).1, Via::ToolRun, "a node reading text args and no `input`");
             for node in [NodeReads::ObjectArgs, NodeReads::Canonical] {
                 let (frame, via) = unwrapped(frame(TOOL_RUN, sent.clone()), &known, &reads, node);
                 if harmless {
@@ -15416,9 +15522,11 @@ pub(crate) mod tests {
             let (_, via) = unwrapped(frame(TOOL_RUN, json!({ "name": name, "arguments": args })), &known, &reads, NodeReads::ObjectArgs);
             assert_eq!(via, Via::ToolRun, "{name}");
         }
-        // Every read the hub lets in as a long poll is one it holds back so.
-        for tool in all_registered().iter().map(|tool| tool.name.as_str()).filter(|name| reads(name)) {
-            for args in [json!({}), json!({ "wait": 30 }), json!({ "wait": "30" })] {
+        // Every call the hub lets in as a long poll is one it holds back so,
+        // but the setup steps the node waits no longer for than its default.
+        let as_any = [crate::integrations::OWNER_STEP_TOOL, crate::integrations::PROFILE_TEST_TOOL, crate::integrations::OWNER_STEP_POLL_TOOL];
+        for tool in all_registered().iter().map(|tool| tool.name.as_str()).filter(|name| !as_any.contains(name)) {
+            for args in [json!({}), json!({ "wait": 30 }), json!({ "wait": "30" }), json!({ "path": "a", "file_path": "a", "deliverable": "del_1" })] {
                 assert!(!long_poll(tool, &args) || waits_long(tool, &args), "{tool} {args}");
             }
         }
@@ -16657,6 +16765,34 @@ pub(crate) mod tests {
             assert!(!said.contains("record_rows"), "{said}");
             assert!(said.contains(&format!("; nearest of yours: `{real}` (")), "{said}");
         }
+        // One but for its noun's number is that tool too, where it is held;
+        // where it is not, its rows, and the tool is never named.
+        for (held, caller) in [(&hive, AssistantCaller::Hive), (&worker, WORKER)] {
+            for (asked, real, collection) in [
+                ("thread_search", "threads_search", "threads"),
+                ("Thread-Search", "threads_search", "threads"),
+                ("threads_find", "thread_find", "threads"),
+                ("Threads.Find", "thread_find", "threads"),
+                ("place_list", "places_list", "places"),
+                ("Place.List", "places_list", "places"),
+                ("model_search", MODELS_SEARCH, "models"),
+                ("Model-Search", MODELS_SEARCH, "models"),
+            ] {
+                // Searching models.dev is the Hive's: a worker reads the rows.
+                let holds = held.iter().any(|tool| tool.name == real);
+                assert_eq!(holds, real != MODELS_SEARCH || caller == AssistantCaller::Hive, "{real}: {caller:?}");
+                if holds {
+                    assert_eq!(lookup_hint(asked, held, &caller), None, "{asked}: {caller:?}");
+                    let said = not_one_of(asked, held, &caller);
+                    assert!(!said.contains("record_rows"), "{said}");
+                    assert!(said.starts_with(&format!("`{asked}` is not one of this thread's tools; nearest of yours: `{real}` (")), "{said}");
+                }
+                let without: Vec<ToolSpec> = held.iter().filter(|tool| tool.name != real).cloned().collect();
+                let said = not_one_of(asked, &without, &caller);
+                assert!(said.starts_with(&format!("`{asked}` is not one of this thread's tools: use `record_rows` with `collection: \"{collection}\"`")), "{said}");
+                assert!(!said.contains(&format!("`{real}`")), "{said}");
+            }
+        }
         // Names that read no rows are as they were.
         for asked in ["item_close", "itemget", "item_get_all", "wiki_get", "queue_run_nxt"] {
             assert!(!not_one_of(asked, &hive, &AssistantCaller::Hive).contains("use `record_rows`"), "{asked}");
@@ -16858,9 +16994,12 @@ pub(crate) mod tests {
             }
             for asked in [format!("{one}_list"), format!("{many}_list"), format!("{one}_get"), format!("{many}_search")] {
                 let said = lookup_hint(&asked, &hive, &AssistantCaller::Hive);
-                // A real tool's name (`places_list`, `threads_search`) and a
-                // job's state by name say no rows.
-                if !JOB_STATUS_NAMES.contains(&asked.as_str()) && !hive.iter().any(|spec| spec.name == asked) {
+                // A real tool's name (`places_list`, `threads_search`), one
+                // but for its noun's number (`place_list`), and a job's
+                // state by name say no rows.
+                let verb = asked.rsplit_once('_').unwrap().1;
+                let real = [one, many].iter().any(|noun| hive.iter().any(|spec| spec.name == format!("{noun}_{verb}")));
+                if !JOB_STATUS_NAMES.contains(&asked.as_str()) && !real {
                     assert!(said.as_deref().is_some_and(|hint| hint.contains(&format!("collection: \"{many}\""))), "{asked}: {said:?}");
                 }
                 let said = lookup_hint(&asked, &without, &AssistantCaller::Hive);

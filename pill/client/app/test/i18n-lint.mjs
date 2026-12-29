@@ -29,10 +29,10 @@ const RIGHT_FOR = { "zh-TW": { 文件: ["doc", /\bdoc(?:ument)?s?\b/i], 項目: 
 
 /**
  * Where a forbidden word stands in a phrase that is right: two words' edges met (`確保存在` holds `保存`), or a term
- * the glossary has whole (`字體大小`, Font size; `用戶端`, an OAuth client). Each is looked through. Kept short: a phrase is added with the sentence
+ * the glossary has whole (`字體大小`, Font size; `用戶端`, an OAuth client; `申報文件`, a filing). Each is looked through. Kept short: a phrase is added with the sentence
  * that needs it.
  */
-export const WHOLE_PHRASES = { "zh-TW": ["確保存在", "字體大小", "用戶端"], "zh-CN": [] };
+export const WHOLE_PHRASES = { "zh-TW": ["確保存在", "字體大小", "用戶端", "申報文件"], "zh-CN": [] };
 
 /** The voice (glossary 7): formal address, the marks and the fillers Pill's Chinese has none of. */
 const VOICE = [

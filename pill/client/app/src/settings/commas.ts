@@ -6,7 +6,7 @@ import { localeNow } from "../i18n/current";
 /** Between names in a list: "Atlas, Northwind". */
 export const nameComma = (): string => (localeNow() === "en" ? ", " : "、");
 /** Between facts on a line: "Offline, 3 threads". */
-export const factComma = (): string => (localeNow() === "en" ? ", " : "，");
+export { factGap as factComma } from "../i18n/join";
 /** Between groups that hold commas of their own: "Dia, standard; Brave, read-only". */
 export const semicolon = (): string => (localeNow() === "en" ? "; " : "；");
 /** Between a label and what it says: "Used today: 12 of 60". */

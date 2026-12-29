@@ -26,7 +26,18 @@ pub enum HoldFor {
     /// Its API provider to answer whether it is a pill-router, asked before
     /// a turn of Codex Security starts there.
     ProviderAnswer,
+    /// What its node said it wrote and the hub does not hold yet, which may
+    /// say its last handoff got somewhere ([`Runner::hold_for_pieces`]).
+    Pieces,
 }
+
+/// How many times a turn waits for what its node has still to send
+/// ([`Runner::hold_for_pieces`]), each wait twice the one before from
+/// [`PIECES_WAIT_LEAST`]: about 3 s in all. A piece that never comes holds
+/// its turn no longer.
+pub(super) const PIECES_WAITS_MOST: u32 = 5;
+const PIECES_WAIT_LEAST: Duration = Duration::from_millis(100);
+const PIECES_WAIT_MOST: Duration = Duration::from_secs(2);
 
 /// How long a turn held for a record that did not answer waits before its
 /// `attempt`th read again: the least, doubled each try, never past the most.
@@ -39,8 +50,8 @@ pub(super) fn signin_wait(attempt: u32, least: Duration, most: Duration) -> Dura
 /// whether it is a pill-router: no try of its own, so what was held of it
 /// `before` (its tries, since when, whether its wait was told of) goes on.
 pub(super) fn held_while_asked(before: Option<LeaseHold>, message: &str, now: Millis, until: Millis) -> LeaseHold {
-    let (attempts, since, noticed) = before.map_or((0, now, false), |held| (held.attempts, held.since, held.noticed));
-    LeaseHold { message: message.to_owned(), attempts, since, until, hold: HoldFor::ProviderAnswer, noticed }
+    let (attempts, since, noticed, behind) = before.map_or((0, now, false, 0), |held| (held.attempts, held.since, held.noticed, held.behind));
+    LeaseHold { message: message.to_owned(), attempts, since, until, hold: HoldFor::ProviderAnswer, noticed, behind }
 }
 
 /// Whether the hub's one notice of a held turn's wait is due: it waits for
@@ -1669,7 +1680,8 @@ pub(crate) fn transient_resume(error: &str) -> bool {
 /// not decode in the harness's headline (`None`: no passing fault of the
 /// provider's, whatever envelope wraps it; only Antigravity runs it again,
 /// [`file_decode_runs_again`]), a turn its harness never answered
-/// ([`ResumeKind::Silence`]), a passing fault of the provider
+/// ([`ResumeKind::Silence`]), one whose agent process lost its session
+/// ([`session_lost_in_process`]: [`ResumeKind::Provider`]), a passing fault of the provider
 /// ([`ResumeKind::Provider`], or [`ResumeKind::LeaseRotated`] where its
 /// headline is the node's own proxy refusing a rotated-out lease), and last a refused history said lower down
 /// with nothing else passing beside it ([`ResumeKind::PoisonedHistory`]).
@@ -1735,12 +1747,81 @@ pub(crate) fn transient_resume_kind(error: &str) -> Option<ResumeKind> {
     if never_answered(&error) {
         return Some(ResumeKind::Silence);
     }
+    // Its cause may hold any words (`rpc error: code = Canceled`, a socket
+    // `not found`) and none is this turn's: only our process died. A stop
+    // asked for never gets here.
+    if connection_lost(first) {
+        return Some(ResumeKind::Provider);
+    }
+    if prompt_session_missing(first) {
+        let rest = MISSING_SESSION_SAID.iter().fold(error.clone(), |rest, said| rest.replace(said, " "));
+        return (!permanent(&rest)).then_some(ResumeKind::Provider);
+    }
     if passing_provider_fault(&error, first) {
         // The node's own proxy refusing a rotated-out lease is worded as a
         // passing `502`; read last, so every veto above holds for it too.
         return Some(if crate::grant_broker::is_local_lease_rotated(first) { ResumeKind::LeaseRotated } else { ResumeKind::Provider });
     }
     poisoned_history_refusal(&error).then_some(ResumeKind::PoisonedHistory)
+}
+
+/// How agy's reply opens, lowercase, when it lost the connection to its
+/// harness process and could not rebuild it; the error follows.
+/// zeron-proto's `CONNECTION_LOST_SAID` is the same.
+pub(super) const CONNECTION_LOST_SAID: &str = "agent connection was lost and could not be re-established:";
+
+/// How agy's reply opens, lowercase, when its harness process died under a
+/// prompt already sent. zeron-proto's `HARNESS_EXIT_SAID` is the same.
+pub(super) const HARNESS_EXIT_SAID: &str = "agent execution error: harness process exited ";
+
+/// How agy's refusal of a prompt reads, lowercase, from its JSON on, when the
+/// new harness process it starts for a changed model did not come up.
+/// zeron-proto's `REBUILD_REFUSED_SAID` is the same.
+pub(super) const REBUILD_REFUSED_SAID: &str = "{\"details\":\"failed to rebuild agent:";
+
+/// Whether `error` says, in its headline, that agy's harness process was lost
+/// under the turn. zeron-proto's `is_connection_lost_error`, token for token.
+pub(super) fn connection_lost(error: &str) -> bool {
+    let headline = error.lines().next().unwrap_or_default().to_ascii_lowercase();
+    if let Some(said) = headline.strip_prefix(PROMPT_REFUSED_SAID) {
+        return said.contains(REBUILD_REFUSED_SAID);
+    }
+    headline
+        .split_once(" ended the turn on a provider error: ")
+        .is_some_and(|(_, said)| said.starts_with(CONNECTION_LOST_SAID) || said.starts_with(HARNESS_EXIT_SAID))
+}
+
+/// How the error of a `session/prompt` an ACP agent refused opens,
+/// lowercase. zeron-proto's `PROMPT_REFUSED_SAID` is the same.
+pub(super) const PROMPT_REFUSED_SAID: &str = "harness protocol error: session/prompt: ";
+
+/// An agent's words, lowercase, for a session its process does not have.
+/// zeron-proto's `MISSING_SESSION_SAID` holds the same ones. They hold the
+/// permanent `not found`, so they are read here first, in this one place.
+pub(super) const MISSING_SESSION_SAID: &[&str] = &["session not found", "no such session", "unknown session id", "unknown session:"];
+
+/// Whether `error` is a live agent process refusing the prompt because it no
+/// longer has the session, in its headline. zeron-proto's
+/// `is_prompt_session_missing_error`, token for token.
+pub(super) fn prompt_session_missing(error: &str) -> bool {
+    let headline = error.lines().next().unwrap_or_default().to_ascii_lowercase();
+    let Some(said) = headline.strip_prefix(PROMPT_REFUSED_SAID) else { return false };
+    !said.contains("mcp")
+        && MISSING_SESSION_SAID.iter().any(|missing| {
+            said.match_indices(missing).any(|(at, _)| at == 0 || said[..at].ends_with('"') || said[..at].ends_with(": "))
+        })
+}
+
+/// Whether a turn's error says, in its headline, that its agent process lost
+/// the session under it: agy's harness process gone, before the prompt ran or
+/// as it did ([`connection_lost`]), or the prompt
+/// refused for a session the process no longer has
+/// ([`prompt_session_missing`]). The process is gone with it, and the node's
+/// engine takes the conversation up in a fresh one, so the turn runs again
+/// with its message. The process's own fault: never an outage of its
+/// provider ([`outage_stop`]).
+pub(super) fn session_lost_in_process(error: &str) -> bool {
+    prompt_session_missing(error) || connection_lost(error)
 }
 
 /// Whether `error` (lowercase, `first` its first line) is a passing fault
@@ -2855,7 +2936,8 @@ pub(super) fn turned_away(lower: &str) -> bool {
 /// below a passing provider fault's own headline (a `502`, a cut stream)
 /// run again as that fault ([`ResumeKind::Provider`]), and are watched as
 /// its outage too once its runs again are spent. Nor is a turn its harness
-/// never answered ([`never_answered`]): a wedged process says nothing of
+/// never answered ([`never_answered`]) or whose process lost its session
+/// ([`session_lost_in_process`]): a wedged or dead process says nothing of
 /// the provider, and must not park the harness's other threads.
 pub(crate) fn outage_stop(error: &str) -> bool {
     let error = stream_chunk_headline(error).unwrap_or(error);
@@ -2872,7 +2954,7 @@ pub(crate) fn outage_stop(error: &str) -> bool {
     // A refused history is no outage: a fresh session gets past it, never
     // a wait. Below another passing cause's headline, it is that cause's.
     let refused_history = poisoned_history(first_line) || transient_resume_kind(&lower) == Some(ResumeKind::PoisonedHistory);
-    if mcp_init_failure(first_line) || local_gateway_relay_fault(&lower) || refused_history || never_answered(&lower) {
+    if mcp_init_failure(first_line) || local_gateway_relay_fault(&lower) || refused_history || never_answered(&lower) || session_lost_in_process(first_line) {
         return false;
     }
     (retryable(&lower) && !limit_of_account(&lower)) || transient_resume(&lower)
@@ -3856,6 +3938,31 @@ impl Runner {
         self.hold_start(thread, message, why, HoldFor::ProviderAnswer).await;
     }
 
+    /// A turn whose thread would be taken to have got nowhere in its new
+    /// harness by what the hub holds, its node having said it wrote more
+    /// ([`Runner::put_back_before_dispatch`]), waits a moment for the rest,
+    /// its message where it waits, and is dispatched again
+    /// ([`Msg::SigninRetry`]). `false` once `message` has waited
+    /// [`PIECES_WAITS_MOST`] times: its caller ends the wait. These waits are
+    /// counted on their own: none is a try of what else a turn is held for.
+    pub(super) fn hold_for_pieces(&mut self, thread: &ThreadId, message: &str) -> bool {
+        let now = self.clock.now();
+        let before = self.signin_held.get(thread).filter(|held| held.message == message).cloned();
+        let behind = before.as_ref().map_or(0, |held| held.behind) + 1;
+        if behind > PIECES_WAITS_MOST {
+            eprintln!("pill-hub: warning: thread {thread}'s node never sent all it said it wrote; its turn starts from what came");
+            return false;
+        }
+        if behind == 1 {
+            eprintln!("pill-hub: thread {thread}'s turn waits for what its node wrote and has still to send, which may say its last handoff got somewhere");
+        }
+        let wait = signin_wait(behind, PIECES_WAIT_LEAST, PIECES_WAIT_MOST);
+        let held = LeaseHold { hold: HoldFor::Pieces, behind, ..held_while_asked(before, message, now, now + wait.as_millis() as Millis) };
+        self.signin_held.insert(thread.clone(), held);
+        self.later(wait, Msg::SigninRetry { thread: thread.clone(), message: message.to_owned() });
+        true
+    }
+
     /// [`Runner::hold_signin`], [`Runner::hold_gateway_link`] and
     /// [`Runner::hold_provider_answer`].
     pub(super) async fn hold_start(&mut self, thread: &ThreadId, message: &str, why: &str, kind: HoldFor) {
@@ -3876,8 +3983,10 @@ impl Runner {
             HoldFor::Record => signin_wait(attempts, least, most),
             HoldFor::GatewayLink => signin_wait(attempts, least, most.min(GATEWAY_LINK_WAIT_MOST)),
             HoldFor::ProviderAnswer => signin_wait(attempts, crate::codex_security::PROBE_UNVERIFIED_KEPT, PROVIDER_ANSWER_WAIT_MOST),
+            // Counted and held on its own ([`Runner::hold_for_pieces`]).
+            HoldFor::Pieces => signin_wait(attempts, PIECES_WAIT_LEAST, PIECES_WAIT_MOST),
         };
-        let held = LeaseHold { message: message.to_owned(), attempts, since, until: now + wait.as_millis() as Millis, hold: kind, noticed: before.is_some_and(|held| held.noticed) };
+        let held = LeaseHold { message: message.to_owned(), attempts, since, until: now + wait.as_millis() as Millis, hold: kind, noticed: before.as_ref().is_some_and(|held| held.noticed), behind: before.map_or(0, |held| held.behind) };
         let untold = provider_wait_untold(&held, now, self.config.provider_notice_after_ms);
         self.signin_held.insert(thread.clone(), held);
         eprintln!("pill-hub: warning: thread {thread}'s turn was not started: {why}; nothing was granted or taken back; reading again in {}ms (attempt {attempts})", wait.as_millis());

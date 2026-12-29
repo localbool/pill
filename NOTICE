@@ -91,8 +91,8 @@ keeps its own license. pill/docs/licenses.md has the full inventory. In short:
   dirs), and cssparser, cssparser-macros, selectors and dtoa-short (through
   Tauri, in the desktop app). Their source is available, unchanged, from
   crates.io at the versions in the lock files.
-- The web client bundles @pierre/diffs, @pierre/highlights, @pierre/theme,
-  @pierre/theming, @pierre/trees and @pierre/words (Apache-2.0); several carry
+- The web client bundles @pierre/diffs, @pierre/highlights, @pierre/patches,
+  @pierre/theme, @pierre/theming, @pierre/trees and @pierre/words (Apache-2.0); several carry
   a NOTICE.md that applies to the built client, given in full in
   THIRD_PARTY_NOTICES.md. The other packages the client ships are under MIT,
   Apache-2.0, ISC or BSD-3-Clause, except libheif-js (LGPL-3.0, below). Two

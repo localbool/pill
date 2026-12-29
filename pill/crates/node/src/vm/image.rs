@@ -11,7 +11,7 @@
 //! `pool.rs`), its saved `state/` and its console log.
 //!
 //! What a VM is (whose, which folder it is given, its network) is not in there:
-//! its confined VMM may write that folder. It is in `<node data>/vm/meta/<id>.json`,
+//! its VMM, confined as it is by whichever driver runs it, may write that folder. It is in `<node data>/vm/meta/<id>.json`,
 //! which no VMM is let at ([`write_meta`], [`read_meta`]), and is read from nowhere
 //! else.
 
@@ -275,6 +275,13 @@ pub(super) fn is_forgotten(data: &Path, id: &str) -> bool {
         Ok(None) => true,
         Err(_) => false,
     }
+}
+
+/// The VMs it is kept of what they are, whether or not they have a folder.
+pub(super) fn kept_ids(data: &Path) -> std::io::Result<Vec<String>> {
+    let Some(dir) = open_meta_dir(data)? else { return Ok(Vec::new()) };
+    let names = at::names(&dir)?;
+    Ok(names.iter().filter_map(|name| name.to_str()?.strip_suffix(".json")).filter(|id| only_a_name(id).is_ok()).map(str::to_owned).collect())
 }
 
 /// Forgets what was kept of VMs with no folder any more, and what a write cut

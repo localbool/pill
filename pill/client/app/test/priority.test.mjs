@@ -1,7 +1,7 @@
 // Owner polish, held against coming back:
 //
-// 1. An ask whose question is its title says it once: no second line under the title repeating it. Words that add
-//    something (a spend's vendor and item) stay.
+// 1. An ask whose question is its title says it once: no second line under the title repeating it. What adds
+//    something (a spend's amount, how often, vendor and item) stays, the amount first.
 // 2. Dismiss ends the ask's row of answers, on the same line as its buttons, not on a row of its own.
 // 3. Outcomes (the sidebar's and a project's page) has an info button: its popover says the order is the priority
 //    and Learn more opens How priority works, a dialog with a small queue that reorders and shows where agents
@@ -41,6 +41,7 @@ const CARD = (title) => `(() => {
   const top = (e) => Math.round(e.getBoundingClientRect().top + e.getBoundingClientRect().height / 2);
   return {
     words,
+    money: [...c.querySelectorAll('.pt > .amn > p')].map((p) => [...p.childNodes].map((n) => n.textContent.trim()).filter(Boolean)),
     dismissIn: (row ?? d?.parentElement)?.className ?? null,
     ownLine: !!c.querySelector(':scope > .dsc'),
     buttons: btns.map((b) => [...b.childNodes].filter((n) => !(n.classList && n.classList.contains('sr'))).map((n) => n.textContent).join('').trim()),
@@ -95,7 +96,8 @@ test("an ask says its question once, Dismiss sits on its answers' line, and outc
     assert.ok(brunch.right >= 0 && brunch.right <= 1, `the row ends at the card's right: ${JSON.stringify(brunch)}`);
 
     const reserve = await app.until(`(() => { const r = ${CARD(RESERVE)}; return r && r.dismissIn && r; })()`, 15_000);
-    assert.deepEqual(reserve.words, ["Amazon Web Services Reserved instances, 6 × m7g.xlarge, 1 year, no upfront"], "words that add to the title stay");
+    assert.deepEqual(reserve.words, [], `what it buys is said once: ${JSON.stringify(reserve)}`);
+    assert.deepEqual(reserve.money, [["$13,840.00", "Monthly"], ["Amazon Web Services"], ["Reserved instances, 6 × m7g.xlarge, 1 year, no upfront"]], "what adds to the title stays, the amount before Approve");
     assert.deepEqual(reserve.buttons, ["Approve", "Not now"]);
     assert.ok(reserve.sameLine, `Dismiss on Approve's line: ${JSON.stringify(reserve)}`);
     await shoot(app, "ask-thread-ink");

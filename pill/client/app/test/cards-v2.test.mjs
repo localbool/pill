@@ -1,0 +1,333 @@
+// Cards in their second design, as the app reads and measures them (`src/cards2/{model,plot,when}.ts`), and how they are
+// wired: only where the hub says `cards_ux_v2`, nothing in one that looks saved and is not, no Share of one that stays in
+// Pill. The cases the hub and the app share are cards-v2-parity.test.mjs; what holds of any input, cards-v2.pbt.test.mjs.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { asEnglish } from "./i18n-english.mjs";
+import { load, loadMany } from "./ts.mjs";
+
+const raw = (p) => readFileSync(new URL(`../src/${p}`, import.meta.url), "utf8");
+const source = (p) => asEnglish(raw(p));
+const M = await load("cards2/model");
+const P = await load("cards2/plot");
+const W = await load("cards2/when");
+const one = (block) => M.blocksOf("blocks", { blocks: [block] })[0];
+
+test("a trend's ranges stand shortest first, whatever order the hub kept them in, and the one asked for is on", () => {
+  const ranges = { "1D": [1, 2], "1M": [3, 4], "1W": [5, 6], "1Y": [7, 8], Trip: [9, 10] };
+  const b = one({ type: "trend", value: 6, ranges, range: "1W" });
+  assert.deepEqual(b.ranges.map((r) => r.name), ["1D", "1W", "1M", "1Y", "Trip"]);
+  assert.equal(b.ranges[b.on].name, "1W");
+  assert.deepEqual(b.ranges[b.on].pts, [[0, 5], [1, 6]], "each with its own points");
+  assert.equal(one({ type: "trend", value: 6, ranges }).on, 0);
+});
+
+test("what a change is measured from: the close before, else the first point, else the figure itself", () => {
+  const from = (b) => one({ type: "trend", value: 10, ...b }).ranges[0].from;
+  assert.equal(from({ points: [4, 10], prev: 5 }), 5);
+  assert.equal(from({ points: [4, 10] }), 4);
+  assert.equal(from({}), 10);
+  assert.equal(from({ points: [0, 10], prev: 0 }), 0, "a close of nothing is one");
+});
+
+test("a change is good or bad only where the card says which way is", () => {
+  assert.deepEqual([M.toneOf(1, "up"), M.toneOf(-1, "up"), M.toneOf(1, "down"), M.toneOf(-1, "down"), M.toneOf(5, "none"), M.toneOf(0, "up")], ["up", "down", "down", "up", "", ""]);
+  assert.equal(one({ type: "trend", value: 1 }).good, "none");
+});
+
+test("a template's figure sent as text is that figure, as the hub reads it", () => {
+  const price = M.blocksOf("price", { value: "22.85", currency: "AED", series: { "1M": { points: ["20.00", 21, "22.85"] } } })[0];
+  assert.deepEqual([price.num.value, M.said(price.num), price.ranges[0].from], [22.85, "AED 22.85", 20]);
+  assert.equal(M.blocksOf("price", { value: "1,250.5" })[0].num.value, 1250.5);
+  const split = M.blocksOf("breakdown", { total: "100", items: [{ label: "a", value: "60" }, { label: "b", value: 30 }] })[0];
+  assert.deepEqual([split.total.value, split.items.map((i) => i.value)], [100, [60, 30]]);
+  assert.deepEqual(M.blocksOf("price", { value: 5 })[0].ranges, [{ name: "", pts: [], from: 5 }], "a price with no line is still drawn");
+});
+
+test("a stat's figure sent as text is the agent's words: as written, with its line, its currency and its unit", () => {
+  // Whatever it looks like: a number is never read into it.
+  for (const value of ["004512", "2026", "1,25", "4111111111111111", "1,250.5", "On track", "42 of 50", "+5", "1e3", "12%"]) {
+    const b = M.blocksOf("stat", { value })[0];
+    assert.deepEqual([b.type, b.words, M.wordedSaid(b.num, b.words)], ["trend", value, value]);
+  }
+  const m = M.blocksOf("stat", { value: "1.2M", currency: "AED", points: [1_000_000, 1_100_000, 1_200_000], change: 5 })[0];
+  assert.deepEqual([m.words, M.wordedSaid(m.num, m.words), m.ranges[0].pts.length, m.change], ["1.2M", "AED 1.2M", 3, 5]);
+  assert.equal(M.said(m.num, 1_100_000), "AED 1,100,000", "a hand on its line reads that point's number");
+  assert.equal(m.ranges[0].from, 1_000_000, "measured from the line's own first point: its words are no number to work back from");
+  const days = M.blocksOf("stat", { value: "12-14", unit: "days" })[0];
+  assert.equal(M.wordedSaid(days.num, days.words), "12-14 days");
+  const kg = M.blocksOf("stat", { value: "1,250.5", unit: "kg", goal: "1,300", points: ["1,200", 1250.5] })[0];
+  assert.deepEqual([M.wordedSaid(kg.num, kg.words), M.said(kg.num, 1200), kg.goal.value], ["1,250.5 kg", "1,200.0 kg", 1300], "its points with the decimals it was written with");
+  const more = M.blocksOf("stat", { value: "On track", change: "steady", change_note: "since May", stats: [{ label: "Low", value: "1" }] });
+  assert.deepEqual([more[0].change, more[0].note, more[1].items[0].value], ["steady", "since May", "1"]);
+  const said = (words, currency) => M.wordedSaid({ value: 0, currency, unit: "", decimals: 0 }, words);
+  assert.deepEqual([said("1.2M", "USD"), said("$1.2M", "USD"), said("On track", "USD"), said("AED 1.2M", "AED")], ["$1.2M", "$1.2M", "On track", "AED 1.2M"], "its currency once");
+  assert.deepEqual(["Twelve words", "Thirteen here"].map(M.isShort), [true, false]);
+  assert.equal(M.blocksOf("stat", { value: 42 })[0].words, "");
+});
+
+test("a stat's change is said as given: never turned round, worked out again or lost", () => {
+  const change = (d) => M.blocksOf("stat", d)[0].change;
+  assert.equal(change({ value: -4200, currency: "USD", change: 12, good: "up" }), 12);
+  assert.equal(change({ value: 50, change: -150 }), -150);
+  assert.equal(change({ value: 42, change: "+3 ms", points: [30, 39, 42] }), "+3 ms");
+  assert.equal(change({ value: 42, change: "+3 ms" }), "+3 ms");
+  assert.equal(change({ value: 0, change: 5 }), 5);
+  assert.equal(change({ value: 5, change: 0 }), 0);
+  assert.equal(change({ value: 5, points: [1, 5] }), "", "none given is none said");
+  assert.equal(M.blocksOf("price", { value: 5, series: { "1D": [4, 5] } })[0].change, null, "a price's is worked out from its range");
+  assert.equal(one({ type: "trend", value: 5, points: [4, 5] }).change, null);
+  // What a hand on the line measures from: never a fall where the card says a rise.
+  const from = (d) => M.blocksOf("stat", { points: [10, 20], ...d })[0].ranges[0].from;
+  assert.deepEqual([from({ value: 110, change: 10 }), from({ value: -4200, change: 12 }), from({ value: 50, change: -150 }), from({ value: 42, change: "+3 ms" })].map((v) => Math.round(v)), [100, 10, 10, 10]);
+});
+
+test("one number of decimals for a block, from every value it shows, never its lead figure alone", () => {
+  const price = (value, points, more = {}) => {
+    const b = M.blocksOf("price", { value, currency: "USD", series: { "1M": points }, ...more })[0];
+    return [value, Math.min(...points)].map((v) => M.said(b.num, v));
+  };
+  assert.deepEqual(price(150, [148.37, 151.62]), ["$150.00", "$148.37"]);
+  assert.deepEqual(price(1, [0.98, 1.02]), ["$1.00", "$0.98"]);
+  assert.deepEqual(price(150, [148, 151]), ["$150", "$148"]);
+  assert.deepEqual(price(150, [148.37, 151.62], { decimals: 0 }), ["$150", "$148"], "as asked, where it asks");
+  assert.deepEqual(price(0.0123, [0.0119, 0.02]), ["$0.0123", "$0.0119"]);
+  assert.deepEqual(price(67_000.5, [65_000.25, 70_000]), ["$67,001", "$65,000"], "nor pence on thousands");
+  // A low or a high under 1 has its own, and only it.
+  const coin = M.blocksOf("price", { value: 2.1, currency: "USD", series: { "1Y": [0.0061, 0.5, 2.1] } })[0];
+  assert.deepEqual([0.0061, 0.5, 2.1].map((v) => M.said(M.reach(coin.num, v, coin.asked), v)), ["$0.0061", "$0.50", "$2.10"]);
+  assert.equal(M.said(coin.num, 0.0061), "$0.01", "under a hand the figure keeps its card's");
+  const asked = M.blocksOf("price", { value: 2.1, currency: "USD", decimals: 2, series: { "1Y": [0.0061, 2.1] } })[0];
+  assert.equal(M.said(M.reach(asked.num, 0.0061, asked.asked), 0.0061), "$0.01", "as asked, where it asks");
+  const kg = one({ type: "trend", value: 80, unit: "kg", points: [81.4, 80.6, 80] });
+  assert.deepEqual([81.4, 80.6, 80].map((v) => M.said(kg.num, v)), ["81.4 kg", "80.6 kg", "80.0 kg"]);
+  const split = one({ type: "parts", currency: "AED", items: [{ label: "a", value: 60.5 }, { label: "b", value: 29.5 }] });
+  assert.deepEqual([M.said(split.total), M.said(split.total, 60.5)], ["AED 90.00", "AED 60.50"]);
+  assert.equal(M.said(one({ type: "parts", items: [{ label: "a", value: 5 }, { label: "b", value: 0.0005 }] }).total, 0.0005), "0.0005", "something is never written as nothing");
+});
+
+test("parts: a colour by place, the largest first; past six one quiet Other, last, that still names its own", () => {
+  const parts = (n, more = []) => M.blocksOf("breakdown", { items: [...Array.from({ length: n }, (_, i) => ({ label: `P${i + 1}`, value: 100 - i })), ...more] })[0].items;
+  assert.deepEqual(parts(3).map((p) => p.hue), ["blue", "lime", "pink"], "three, the last beside the first");
+  assert.deepEqual(parts(2, [{ label: "Others", value: 5 }]).map((p) => p.hue), ["blue", "teal", "quiet"]);
+  assert.deepEqual(parts(6).map((p) => p.hue), M.HUES);
+  assert.deepEqual(parts(7).slice(-1).map((p) => [p.label, p.hue, p.parts]), [["P7", "quiet", []]], "one alone keeps its name");
+  const eight = parts(8);
+  assert.deepEqual([eight.length, eight[6].label, eight[6].value, eight[6].hue, eight[6].parts.map((p) => p.label)], [7, "Other", 94 + 93, "quiet", ["P7", "P8"]]);
+  assert.deepEqual(parts(7, [{ label: "other", value: 500 }]).slice(-1)[0].parts.map((p) => p.label), ["P7", "other"]);
+  assert.deepEqual(parts(1, [{ label: "Other people's money", value: 200 }]).map((p) => p.hue), ["blue", "teal"], "only a part that is just that is Other");
+  assert.deepEqual([0, 0.2, 1, 49.6, 99, 99.7, 100].map(M.shareWords), ["0%", "<1%", "1%", "50%", "99%", ">99%", "100%"]);
+});
+
+test("the agent's own words are on the card: a verdict, a headline, a summary said nowhere else", () => {
+  const compare = M.blocksOf("compare", { verdict: " Silverene B, by a mile ", options: [{ name: "A", values: { x: 1 } }], note: "n" });
+  assert.deepEqual(compare.map((b) => b.type), ["say", "options", "text"]);
+  assert.deepEqual(compare[0], { type: "say", text: "Silverene B, by a mile", big: false });
+  assert.equal(M.blocksOf("compare", { verdict: "B", options: [] })[0].big, false, "a verdict is read as words, however short");
+  assert.deepEqual(M.blocksOf("compare", { best: 0, options: [{ name: "A", values: {} }, { name: "B", values: {} }] }).map((b) => b.type), ["options"], "none is counted for it");
+  assert.deepEqual(M.blocksOf("timeline", { big: "12 days left", events: ["a"] })[0], { type: "say", text: "12 days left", big: true });
+  assert.equal(M.blocksOf("timeline", { big: "Twelve days left", events: [] })[0].big, false);
+  assert.equal(M.blocksOf("timeline", { big: 12, events: [] })[0].text, "12");
+  // Drawn from a first template only: a block neither is one nor brings one.
+  assert.deepEqual(M.blocksOf("blocks", { blocks: [{ type: "say", text: "x" }] }), []);
+  assert.deepEqual(M.blocksOf("blocks", { blocks: [{ type: "options", verdict: "x", options: [] }, { type: "steps", big: "x", steps: [] }] }).map((b) => b.type), ["options", "steps"]);
+
+  const c = { title: "Flats", subtitle: "Marina", summary: "Silverene B wins on rent" };
+  assert.deepEqual(M.withSummary(compare, c).slice(-1), [{ type: "text", text: "Silverene B wins on rent" }]);
+  for (const summary of ["", "  ", "flats", "Marina.", "SILVERENE B, BY A MILE.", "N"]) assert.equal(M.withSummary(compare, { ...c, summary }).length, compare.length, `said already: ${summary}`);
+});
+
+test("more to give where any range has a line, not the first alone", () => {
+  assert.equal(M.hasMore([one({ type: "trend", value: 2, ranges: { "1D": [1], "1Y": [1, 2] } })]), true);
+  assert.equal(M.hasMore([one({ type: "trend", value: 2, ranges: { "1D": [1], "1Y": [2] } })]), false);
+});
+
+test("each of the six first templates is blocks, from the data it already has", () => {
+  const price = M.blocksOf("price", { value: 110, currency: "USD", range: "1D", series: { "1Y": { points: [50, 100] }, "1D": { points: [100, 105], prev: 100 } }, rows: [{ label: "P/E", value: "6.8", tone: "up" }], note: "Delayed" });
+  assert.deepEqual(price.map((b) => b.type), ["trend", "facts", "text"]);
+  assert.deepEqual([price[0].good, price[0].span, price[0].ranges.map((r) => [r.name, r.from]), price[0].on], ["up", true, [["1D", 100], ["1Y", 50]], 0]);
+  assert.deepEqual(price[1].items, [{ label: "P/E", value: "6.8", note: "", tone: "up" }]);
+
+  const stat = M.blocksOf("stat", { value: 81.4, unit: "kg", change: -2, change_note: "past month", good: "down", goal: 78, chart: "bars", points: [83, 82, 81.4], stats: [{ label: "Low", value: "81.2" }] });
+  assert.deepEqual(stat.map((b) => b.type), ["trend", "facts"]);
+  assert.deepEqual([stat[0].good, stat[0].kind, stat[0].goal, stat[0].note], ["down", "bars", { value: 78, label: "Goal" }, "past month"]);
+  assert.ok(Math.abs(stat[0].ranges[0].from - 81.4 / 0.98) < 1e-9, "what it was, from its change");
+  assert.equal(M.blocksOf("stat", { value: 5 })[0].good, "none", "a stat sent before `good` is told in ink");
+  const told = M.blocksOf("stat", { value: "On track", change: "steady" });
+  assert.deepEqual([told.map((b) => b.type), told[0].words, told[0].change], [["trend"], "On track", "steady"], "a stat in words is its figure, as a number is, with its change beside it");
+
+  const compare = M.blocksOf("compare", { best_by: "Rent", options: [{ name: "A", values: { Rent: "AED 9,500" } }, { name: "B", values: { Rent: "AED 8,200" } }], note: "n" });
+  assert.deepEqual([compare.map((b) => b.type), compare[0].best, compare[0].by], [["options", "text"], 1, "Rent"]);
+
+  const split = M.blocksOf("breakdown", { kind: "donut", currency: "AED", items: [{ label: "Rent", value: 75 }, { label: "Other", value: 20 }, { label: "Fun", value: 5 }] })[0];
+  assert.deepEqual([split.kind, split.total.value, split.items.map((i) => [i.label, Math.round(i.share), i.hue])], ["ring", 100, [["Rent", 75, "blue"], ["Fun", 5, "teal"], ["Other", 20, "quiet"]]], "Other is last, whatever its size");
+
+  const steps = M.blocksOf("timeline", { events: [{ when: "2 Dec", text: "a", state: "done" }, { text: "b", state: "now" }, { text: "c" }] })[0];
+  assert.deepEqual([steps.type, steps.now, steps.steps.map((s) => s.state)], ["steps", 1, ["done", "now", ""]]);
+
+  const list = M.blocksOf("list", { items: ["x", { text: "y", done: true, value: "9" }] })[0];
+  assert.deepEqual([list.type, list.check, list.items.map((i) => [i.text, i.done, i.value])], ["items", true, [["x", false, ""], ["y", true, "9"]]]);
+});
+
+test("a kind not known is left out, and what is beside it is drawn; a template not known has no blocks", () => {
+  const read = M.blocksOf("blocks", { blocks: [{ type: "treemap", items: [] }, { type: "text", text: "Here" }, null, 7, "x", { type: "trend" }, { type: "trend", value: "12" }] });
+  assert.deepEqual(read, [{ type: "text", text: "Here" }]);
+  assert.deepEqual(M.blocksOf("hologram", { a: 1 }), []);
+  for (const d of [{}, { blocks: null }, { blocks: {} }]) assert.deepEqual(M.blocksOf("blocks", d), []);
+  assert.equal(M.blocksOf("blocks", { blocks: Array(40).fill({ type: "text", text: "a" }) }).length, 12, "no more than the hub takes");
+});
+
+test("a block with nothing in it is known for one", () => {
+  for (const [t, d] of [["list", {}], ["timeline", { events: [] }], ["breakdown", {}], ["compare", {}]]) assert.equal(M.blocksOf(t, d).some(M.filled), false, t);
+  assert.equal(M.filled(one({ type: "metrics", items: [{ label: "a", value: "no figure" }] })), false);
+  assert.equal(M.filled(one({ type: "trend", value: 0 })), true, "nothing is a figure too");
+});
+
+test("figures too large for their digits are powers of ten; a split of them still adds up", () => {
+  assert.equal(M.said({ value: 1.5e18, currency: "USD", unit: "", decimals: 0 }), "$1.5E18");
+  assert.equal(M.said({ value: -2_400.5, currency: "AED", unit: "", decimals: 1 }), "AED \u22122,400.5");
+  assert.equal(M.said({ value: 12, currency: "", unit: "%", decimals: 0 }), "12%");
+  const huge = one({ type: "parts", items: [{ label: "a", value: 1e308 }, { label: "b", value: 5e307 }] });
+  assert.deepEqual(huge.items.map((i) => Math.round(i.share)), [67, 33]);
+  const over = one({ type: "parts", items: [{ label: "a", value: 1e308 }, { label: "b", value: 1e308 }] });
+  assert.deepEqual([over.items.map((i) => i.share), M.said(over.total)], [[50, 50], "\u221e"], "past the largest number, which the hub refuses");
+  assert.deepEqual(one({ type: "parts", items: [{ label: "a", value: 0 }] }).items.map((i) => i.share), [0]);
+});
+
+test("a line of nothing, of one point, of one level, and under zero", () => {
+  const s = P.scaleOf([]);
+  assert.deepEqual([P.paths([], s, 100), Number.isFinite(s.y(0))], [{ line: "", area: "" }, true]);
+  const flat = P.scaleOf([5, 5, 5]);
+  assert.equal(flat.y(5), 0.5, "one level runs through the middle");
+  const point = P.paths([5], P.scaleOf([5]), 100);
+  assert.match(point.line, /^M0,50/, "one point is a level line, edge to edge");
+  assert.match(point.line, /1000,50$/);
+  const under = P.scaleOf([-10, -5]);
+  assert.ok(under.y(-5) < under.y(-10), "less is lower, under zero too");
+});
+
+test("a bar runs from zero to its value, down as well as up", () => {
+  const s = P.scaleOf([10, -5], [0], 0, 0);
+  const [up, down] = [P.bar(10, s), P.bar(-5, s)];
+  assert.ok(Math.abs(up.top) < 1e-9 && Math.abs(up.height - 2 / 3) < 1e-9);
+  assert.ok(Math.abs(down.top - 2 / 3) < 1e-9 && Math.abs(down.height - 1 / 3) < 1e-9);
+  assert.equal(P.bar(0, s).height, 0);
+});
+
+test("a ring's slices: one a whole ring, a sliver still seen, nothing for nothing", () => {
+  assert.deepEqual(P.ring([], 54, 74), []);
+  assert.deepEqual(P.ring([0, 0], 54, 74), ["", ""]);
+  const [whole] = P.ring([100], 54, 74);
+  assert.ok(whole.length > 0 && !/NaN/.test(whole));
+  const [, sliver] = P.ring([99.999, 0.001], 54, 74);
+  assert.ok(sliver.length > 0);
+});
+
+test("when a point was: an hour in a day, a day in a year, else a month; nothing for a bare index or no date", () => {
+  const D = 86_400_000;
+  const t = Date.UTC(2026, 11, 20, 12);
+  assert.match(W.whenAt(t, t - D, t), /^\d\d:\d\d$/);
+  assert.match(W.whenAt(t, t - 30 * D, t), /^\d+ Dec$/);
+  assert.match(W.whenAt(t, t - 900 * D, t), /^Dec 2026$/);
+  assert.equal(W.whenAt(t / 1000, t / 1000 - 30 * 86_400, t / 1000), W.whenAt(t, t - 30 * D, t), "seconds as milliseconds");
+  for (const at of [0, 5, 1e17, NaN, Infinity]) assert.equal(W.whenAt(at, 0, at), "", String(at));
+});
+
+test("drawn only where the hub says cards_ux_v2; the picture tests' stand-in says it as a hub does", async () => {
+  const line = (globalThis.__cards2Line = { status: null });
+  const D = await load("chat/cardsData", {
+    "../sync": "const read = async () => ({}); const lineDown = () => false; const status = () => globalThis.__cards2Line.status;",
+    "../features": "const hasFeatureIn = (s, id) => s?.features?.includes('feat:' + id) === true;",
+  });
+  assert.equal(D.cards2(), false, "before any welcome");
+  line.status = { features: ["feat:pill_link_cards"] };
+  assert.equal(D.cards2(), false, "a hub that has cards alone");
+  line.status = { features: ["feat:pill_link_cards", "feat:cards_ux_v2"] };
+  assert.equal(D.cards2(), true);
+  D.standInCards({ cards: [] });
+  assert.equal(D.cards2(), false, "a stand-in hub that does not say it");
+  D.standInCards({ cards: [], features: ["cards_ux_v2"] });
+  assert.equal(D.cards2(), true);
+  D.standInCards(null);
+  line.status = { features: [] };
+  assert.equal(D.cards2(), false);
+});
+
+test("wired: one look, no switch of its own, no press, no Share of a card that stays in Pill, its words said once", () => {
+  assert.equal(existsSync(new URL("../src/cards2/stage.ts", import.meta.url)), false);
+  const card = source("chat/InAppCard.tsx");
+  const all = [card, source("main.tsx"), source("cards2/model.ts"), source("cards2/Blocks.tsx"), source("design/cards2.css")].join("\n");
+  assert.doesNotMatch(all, /data-look|hueOf|--c2-own|stageCards2|"tint"/, "Ink alone");
+  assert.doesNotMatch(source("cards2/Blocks.tsx"), /cardAction|\bact\b|role="checkbox"|on\.act/, "polls and checklists are read until a press is kept");
+  assert.match(card, /const shares = \(\) => on\(\) && !isPublic\(\) && !stays\(props\.view, props\.content\);/);
+  assert.equal((card.match(/shares\(\)/g) ?? []).length, 2, "both strips ask it");
+  assert.equal((card.match(/setSharing\(true\)/g) ?? []).length, 2, "and nothing else opens the share sheet");
+  assert.match(card, /<Show when=\{props\.c\.summary && TEMPLATES\.includes\(props\.c\.template\)\}>/, "a template not known says its summary once");
+  assert.match(card, /props\.c\.template !== "blocks" && props\.c\.summary/, "a card of blocks never draws its summary");
+  assert.match(source("design/late.ts"), /import "\.\/cards\.css";[\s\S]*import "\.\/cards2\.css";/);
+  const css = source("design/cards2.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.doesNotMatch(css, /:dir\(/, "by the attribute (css-dir-lowering.test.mjs)");
+  assert.match(card, /TEMPLATES\.includes\(props\.c\.template\) \? withSummary\(/, "the first templates' summary is drawn, and no other's");
+  assert.match(card, /above\(\)\.length \? \(\["-"\] as const\) : \[\]/, "no divider over Revoke alone");
+  assert.match(css, /\.c2-plot-b:focus-visible \.c2-hair/, "the keyboard's place on a plot is seen before it moves");
+  const counts = raw("cards2/Blocks.tsx").match(/<bdi>\{t\("(?:chat\.doneOf|assistant\.card\.(?:nMore|nParts))"/g) ?? [];
+  assert.equal(counts.length, 4, "a count keeps its order on a page that reads the other way");
+  assert.match(css, /touch-action: pan-y;/, "a finger that goes up or down on a plot scrolls the chat");
+});
+
+test("no bare class: the boards' own (`ring`, `bar`, `on`, `done`) would reach a card drawn in a thread", () => {
+  const drawn = ["Blocks", "Plot", "Figure"].map((f) => source(`cards2/${f}.tsx`)).join("\n");
+  // `ic s`: the app's own mark (`<Ic>`), at the size its words take.
+  const own = /^(?:c2-[\w-]+|is-[\w-]*|num|u-sr|ic|s)$/;
+  const plain = [...drawn.matchAll(/class="([^"]+)"/g)].flatMap((m) => m[1].split(/\s+/));
+  const keyed = [...drawn.matchAll(/class=\{\{([^}]*(?:\$\{[^}]*\}[^}]*)*)\}\}/g)].flatMap((m) => [...m[1].matchAll(/(?:^|[{,]\s*)"?([\w-]+)"?\s*:/g)].map((k) => k[1]));
+  assert.ok(plain.length > 30 && keyed.length > 10);
+  assert.deepEqual([...plain, ...keyed].filter((c) => !own.test(c)), []);
+  const css = source("design/cards2.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  // `r`: a table's cell of figures, cards.css's own.
+  const shared = /^(?:iac-|c2-|is-|tcard$|u-|num$|v2$|fresh$|full$|off$|ic$|r$)/;
+  assert.deepEqual([...new Set([...css.matchAll(/\.([a-z][\w-]*)(?=[^{};]*\{)/g)].map((m) => m[1]))].filter((c) => !shared.test(c)), []);
+});
+
+test("a card's own words are said in the app's language, its dates too, and what an agent wrote never is", async () => {
+  const [Current, Cards, When, Simplified, Traditional] = await loadMany(["i18n/current", "cards2/model", "cards2/when", "i18n/catalogs/zh-CN/index", "i18n/catalogs/zh-TW/index"], { "./catalogs": "const wordsOf = (locale, namespace) => globalThis.__cardWords[locale]?.[namespace];", "./store": "const activeLocale = () => globalThis.__cardLocale;" });
+  globalThis.__cardWords = { "zh-CN": Simplified.words, "zh-TW": Traditional.words };
+  Current.localeReadBy(() => globalThis.__cardLocale);
+  const each = (say) => ["en", "zh-CN", "zh-TW"].map((l) => ((globalThis.__cardLocale = l), say()));
+  const at = new Date(2026, 11, 7, 14, 20).getTime();
+  const D = 86_400_000;
+  assert.deepEqual(each(() => When.whenAt(at, at - D, at)), ["14:20", "14:20", "14:20"]);
+  assert.deepEqual(each(() => When.whenAt(at, at - 7 * D, at)), ["7 Dec, 14:20", "12月7日 14:20", "12月7日 14:20"]);
+  assert.deepEqual(each(() => When.whenAt(at, at - 30 * D, at)), ["7 Dec", "12月7日", "12月7日"]);
+  assert.deepEqual(each(() => When.whenAt(at, at - 900 * D, at)), ["Dec 2026", "2026年12月", "2026年12月"]);
+  assert.deepEqual(each(() => When.rangeWords("3m")), ["past 3 months", "过去 3 个月", "過去 3 個月"]);
+  assert.equal(When.rangeWords("Q3"), "Q3", "a name of the agent's own is kept");
+  assert.deepEqual(each(() => Cards.blocksOf("stat", { value: 81, goal: 78 })[0].goal.label), ["Goal", "目标值", "目標值"]);
+  assert.equal(each(() => Cards.blocksOf("blocks", { blocks: [{ type: "trend", value: 1, goal: 2, goal_label: "Daily goal" }] })[0].goal.label)[1], "Daily goal");
+  const parts = (label) => Cards.blocksOf("breakdown", { items: [...Array.from({ length: 8 }, (_, i) => ({ label: `P${i}`, value: 90 - i })), { label, value: 99 }] })[0].items;
+  assert.deepEqual(each(() => parts("Other").at(-1).label), ["Other", "其他", "其他"]);
+  assert.equal(each(() => parts("其他").filter((p) => p.label === "其他").length)[1], 1, "never two of them");
+  globalThis.__cardLocale = "en";
+});
+
+test("no words of a card's own are written past the catalogs", () => {
+  const files = [...["Blocks", "Plot", "Figure"].map((f) => [f, raw(`cards2/${f}.tsx`)]), ["when", raw("cards2/when.ts")], ["model", raw("cards2/model.ts")], ["InAppCard", raw("chat/InAppCard.tsx")]];
+  const found = [];
+  for (const [f, text] of files) {
+    const code = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    // Between tags; in what is read out or shown on hover; and beside a menu's line or a block's label.
+    for (const m of code.matchAll(/<\/?[\w.]+(?:\s[^<>]*)?>\s*([A-Za-z][A-Za-z ,.']{2,}?)\s*(?=<|\{)/g)) found.push(`${f}: ${m[1]}`);
+    for (const m of code.matchAll(/(?:aria-label|data-tip|title|label)=(?:"([^"]*[A-Za-z][^"]*)"|\{`([^`]*)`\})/g)) if (/[A-Za-z]{2,}/.test((m[1] ?? m[2]).replace(/\$\{[^}]*\}/g, ""))) found.push(`${f}: ${m[1] ?? m[2]}`);
+    for (const m of code.matchAll(/\blabel: "([^"]+)"|(?:\?|:|\|\|) "([A-Z][a-z]+(?: [^"]*)?)"/g)) found.push(`${f}: ${m[1] ?? m[2]}`);
+  }
+  assert.deepEqual(found, []);
+});
+
+test("a mini-app's card kit is built from plain figures and lines: none of the app's words, store or page comes with it", () => {
+  const from = (p) => [...raw(p).matchAll(/^import (?!type)[^;]*?"([^"]+)";|^export \* from "([^"]+)";/gm)].map((m) => m[1] ?? m[2]);
+  assert.deepEqual(from("cards2/kit/kit.ts"), ["number-flow", "../num", "../plot"]);
+  assert.deepEqual(from("cards2/num.ts"), []);
+  assert.deepEqual(from("cards2/plot.ts"), ["d3-shape"]);
+});

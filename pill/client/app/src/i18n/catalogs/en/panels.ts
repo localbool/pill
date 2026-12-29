@@ -38,7 +38,7 @@ export const panels = english("panels", {
   "signIn.androidPhone": "Android phone",
   "signIn.androidTablet": "Android tablet",
   "signIn.makeIn": "Make a pairing link in ",
-  "signIn.makeAt": "Settings, Devices ",
+  "signIn.makeAt": "Settings, Devices",
   "signIn.makeOn": "on a signed-in screen",
   "signIn.useLink": "Use a pairing link",
   "signIn.field": "Pairing link or address",

@@ -1,4 +1,4 @@
-# Pill Sandbox Plugin API, v1 (with the v1.1, v1.2, v1.3 and v1.4 additions)
+# Pill Sandbox Plugin API, v1 (with the v1.1, v1.2, v1.3, v1.4 and v1.5 additions)
 
 A sandbox provider is a CLI plugin. pill runs it as a child process, one
 command per call, and reads one JSON object from its stdout. Exit 0 means
@@ -793,6 +793,48 @@ port's links cannot be revoked: a job's sandbox's say its time to live
 (`ttl`), and a thread's `until_stopped` alone, since every reconnect
 extends it. The others say neither yet, and
 their links end as the sandbox is stopped or destroyed.
+
+## v1.5: renewal of a sandbox in use
+
+A provider may stop a sandbox at a time of its own (a day after it was
+made or last woken, or once idle by its own count) while a terminal is
+open in it or a turn runs. One whose time can be moved says so in
+`capabilities.renew`; no command is new. `api` stays `1`, a v1.4 hub
+ignores the key, and a v1.5 hub never renews at a plugin that leaves it
+out.
+
+```jsonc
+{
+  "capabilities": { "endpoint": true, "resume": true, "renew": true }
+}
+```
+
+- **What it promises.** A `resume` of a sandbox that runs already answers
+  `running` and moves the time its provider would stop it at on, counted
+  from now and never earlier, as far as a thread's sandbox is given when
+  it is made (or the plan's most). Nothing in the sandbox is touched. Moving
+  it is best-effort, as the keep-alive is: a refusal never fails `resume`.
+  Say it on stderr, in a line with no secret: pill logs it.
+- **When pill asks.** About every 20 minutes, for each thread's sandbox
+  that runs, is connected and is in use: used lately, or with a turn, a
+  job, a transfer, or a terminal that runs a program or that someone
+  watched within the last 24 hours. Never for an idle one, which pill
+  stops itself, nor for one that only a forgotten terminal or a turn
+  waiting for a usage limit keeps awake: its provider's own time ends that
+  one. The call is given 12 seconds (`PILL_SANDBOX_TIMEOUT_S`) and no
+  `PILL_SANDBOX_TTL_S`.
+- **Do not say it** where no call moves the time (a most a sandbox may
+  run), nor where the provider stops none in use.
+
+Of the integrated providers, boat.dev renews (`PATCH /sandboxes/{id}`
+`{"ttlSeconds": 86400, "extendOnly": true}`; `7200` on its trial), and so
+does Daytona (v0 `POST /sandbox/{id}/last-activity`, v2
+`POST /sandboxes/{id}/reset-idle-timer`: what runs inside is no activity to
+its idle stop). E2B does not: the most a sandbox may run without a pause is
+its plan's (24 hours on Pro, 1 hour on Hobby), it is made with that, and
+`connect` never moves it past that; it is paused then with its memory. An
+Enterprise plan's most is agreed with E2B and may be longer: pill does not
+read it, and does not renew there either. Modal's day is its most too.
 
 ### Integrated providers
 

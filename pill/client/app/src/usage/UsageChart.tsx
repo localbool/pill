@@ -12,6 +12,7 @@ import { barWidth, bucketTotals, money, moneyAxis, peakIndex, scaleOf, stepPick,
 import { sumCents } from "./cents";
 import type { Lane } from "./price";
 import "../i18n/catalogs/en/usage";
+import { letters } from "../i18n/spacing";
 import { t } from "../i18n/t";
 
 export interface Bucket {
@@ -207,7 +208,7 @@ export function UsageChart(props: {
                   <For each={geo().ticks}>
                     {(i) => {
                       const label = () => props.buckets[i]?.tick ?? "";
-                      const half = () => label().length * 3.4;
+                      const half = () => letters(label()) * 3.4;
                       return (
                         <text class="uu-tick" text-anchor="middle" x={Math.min(geo().W - half(), Math.max(half(), (bars()[i]?.x ?? 0) + geo().wide / 2))} y={TOP + geo().high + 17}>
                           {label()}
@@ -218,7 +219,7 @@ export function UsageChart(props: {
                   <Show when={geo().peak >= 0}>
                     {(() => {
                       const label = () => say(totals()[geo().peak] ?? 0);
-                      const half = () => label().length * 3.5;
+                      const half = () => letters(label()) * 3.5;
                       const cx = () => geo().lead + geo().slot * geo().peak + geo().slot / 2;
                       return (
                         <text class="uu-peak" text-anchor="middle" x={Math.min(geo().W - half(), Math.max(geo().lead + half(), cx()))} y={geo().y(totals()[geo().peak] ?? 0) - 6}>

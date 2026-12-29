@@ -42,6 +42,7 @@ import { outcomeLabel, pickableOutcomes } from "./pickable";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/outcomes";
 import { localeNow } from "../i18n/current";
+import { joinFacts } from "../i18n/join";
 
 const holderOf = (i: Row) => (i.holder ?? {}) as Row;
 const waitsOf = (i: Row) => ((i.waits_on as Row[] | undefined) ?? []).filter((w) => !w.resolved);
@@ -201,7 +202,7 @@ function WaitLine(props: { w: Row; i: Row }): JSX.Element {
             <button type="button" class="ln wk xpl" aria-label={t("outcomes.openThere", { text: text(), project: str(project()?.name) })} onClick={openThere}>
               <ProjectMark project={project()} />
               <span>
-                {str(project()?.name)}, {text()}
+                {joinFacts([str(project()?.name), text()])}
               </span>
             </button>
           </Show>

@@ -505,6 +505,9 @@ test("what waits on a stalled read is free the moment it is let go of", async ()
 test("no viewer, card or trouble says a file is too large, nor sends a reader to a gate", () => {
   /** Words about something sent up or brought in, an icon, a theme, a drag or a dictation: a most of its own, never a file being opened or edited. */
   const UPLOADS = new Set(["pictures.ts", "dictation/session.ts", "dictation/record.ts", "i18n/catalogs/en/voice.ts", "files/desktopNative.ts", "wiki/editing.ts", "i18n/catalogs/en/wiki.ts", "viz/view.ts", "settings/integrations/iconParse.ts", "settings/integrations/roster.gen.ts", "appearance/importExport.ts", "i18n/catalogs/en/appearance.ts", "settings/appearance/ThemeFiles.tsx"]);
+  /** The same of a picture chosen for an icon or a face, in the catalog every screen shares: by its key, and no other word there. */
+  const PICTURES = new Set(["kit.picture.iconLarge", "kit.picture.large"]);
+  const ofPicture = (rel, n) => rel === "i18n/catalogs/en/common.ts" && ts.isPropertyAssignment(n.parent) && ts.isStringLiteral(n.parent.name) && PICTURES.has(n.parent.name.text);
   const found = [];
   const walk = (dir) => {
     for (const f of readdirSync(dir)) {
@@ -515,10 +518,10 @@ test("no viewer, card or trouble says a file is too large, nor sends a reader to
       }
       if (!/\.tsx?$/.test(f)) continue;
       const rel = relative(SRC, p);
-      const file = ts.createSourceFile(p, asEnglish(readFileSync(p, "utf8"), { tr: "" }), ts.ScriptTarget.ES2022, false, f.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+      const file = ts.createSourceFile(p, asEnglish(readFileSync(p, "utf8"), { tr: "" }), ts.ScriptTarget.ES2022, true, f.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
       const see = (n) => {
         const words = ts.isStringLiteralLike(n) || ts.isJsxText(n) || n.kind === ts.SyntaxKind.TemplateHead || n.kind === ts.SyntaxKind.TemplateMiddle || n.kind === ts.SyntaxKind.TemplateTail ? n.text : "";
-        if (/too (?:large|big)\b|Load preview \(|draws it all at once/i.test(words) && !UPLOADS.has(rel)) found.push(`${rel}: ${words.trim()}`);
+        if (/too (?:large|big)\b|Load preview \(|draws it all at once/i.test(words) && !UPLOADS.has(rel) && !ofPicture(rel, n)) found.push(`${rel}: ${words.trim()}`);
         ts.forEachChild(n, see);
       };
       see(file);

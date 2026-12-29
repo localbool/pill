@@ -47,7 +47,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use crate::data_walls::DataWalls;
 use crate::node::Node;
 use crate::process::{AsyncProcessTree, LaunchSpec, StdioSpec};
-use crate::routines::{entity_dir, materialize_inline, remove_dir, terminate_process_group, verify_on_disk, Redactor};
+use crate::routines::{decode_cut, entity_dir, materialize_inline, remove_dir, terminate_process_group, verify_on_disk, Redactor};
 
 /// The folder below the node's data that readers run in.
 pub const READERS_DIR: &str = "readers";
@@ -157,7 +157,7 @@ impl Runner {
             ConnectionCheckOutcome::Ok => None,
             _ => went
                 .reason
-                .map(|reason| crate::connections::clean(&redactor.redact(&reason)))
+                .map(|reason| crate::connections::clean_scrubbed(&reason, &|text| redactor.redact(text)))
                 .filter(|reason| !reason.is_empty()),
         };
         ReaderRunFrame { id: order.id.clone(), outcome: went.outcome, reason, records: went.records, position: went.position }
@@ -234,7 +234,7 @@ impl Runner {
             return Went::broken("the reader's output could not be read".to_owned());
         };
         let out = tokio::spawn(bounded(stdout, READER_OUTPUT_MAX + 1));
-        let err = tokio::spawn(bounded(stderr, ERROR_MOST));
+        let err = tokio::spawn(bounded(stderr, ERROR_MOST + 1));
         let status = match tokio::time::timeout(Duration::from_millis(wait), child.exited()).await {
             Ok(Ok(status)) => status,
             Ok(Err(why)) => {
@@ -263,9 +263,13 @@ impl Runner {
         let (out, err) = (read(out).await, read(err).await);
         if !status.success() {
             let code = status.code().map(|code| format!("exited with {code}")).unwrap_or_else(|| "was stopped by a signal".to_owned());
-            let said = redactor.redact(&String::from_utf8_lossy(&err));
-            // Past a telemetry notice, its escapes out: what an escape split
-            // in it is redacted once more as it is said ([`Runner::run`]).
+            // Redacted as it shows, what the end of the reading cut off of the
+            // secret too; and once more as it is said ([`Runner::run`]).
+            let cut = err.len() > ERROR_MOST;
+            let said = decode_cut(&err[..err.len().min(ERROR_MOST)], false, cut);
+            let said = if cut { crate::connections::cut_end_scrubbed(&said, redactor.needles(), &|text, _| redactor.redact(text)) } else { said };
+            let said = crate::connections::shown_scrubbed(&said, &|text| redactor.redact(text));
+            // Past a telemetry notice.
             let reason = match crate::connections::first_line(&said, "") {
                 Some(line) => format!("the reader's {} {code}: {line}", order.call.as_str()),
                 None => format!("the reader's {} {code}", order.call.as_str()),
@@ -379,7 +383,7 @@ pub fn read_of(out: &[u8], redactor: &Redactor) -> Result<(Vec<ReaderRecord>, Op
             return Err("a record's id holds the reader's credential: an id never carries a secret".into());
         }
         if !seen.insert(id.clone()) {
-            return Err(format!("the reader gave the record {} twice in one read", crate::connections::clean(&redactor.redact(&id))));
+            return Err(format!("the reader gave the record {} twice in one read", crate::connections::clean_scrubbed(&id, &|text| redactor.redact(text))));
         }
         let text_of = |key: &str, most: usize| -> String {
             match record.get(key) {
@@ -571,6 +575,21 @@ mod tests {
         let frame = runner(tmp.path()).run(&health).await;
         assert_eq!(frame.outcome, ConnectionCheckOutcome::Failing);
         assert_eq!(frame.reason.as_deref(), Some("the reader's health exited with 1: Error: bad key [REDACTED]"));
+        // Nor one with a space in it, split where a screen was cleared.
+        let mut health = order(ReaderCall::Health, "#!/bin/sh\nprintf 'bad horse\\033[2J battery given\\n' >&2\nexit 1\n");
+        health.secret = Some("horse battery".into());
+        let frame = runner(tmp.path()).run(&health).await;
+        assert_eq!(frame.reason.as_deref(), Some("the reader's health exited with 1: bad [REDACTED] given"));
+        // Nor the start of one the end of the reading cut off, split or not.
+        // Nor where what is left ends as the secret starts (`sk-9f3s`).
+        let cut = [("tok-12345", "tok-12345", 12), ("tok-12345", "tok-\\033[1m12345", 14), ("tok-12345", "tok-\\033[1m12345", 18), ("tok-12345", "tok\\342\\200\\216-12345", 13), ("sk-9f3s77", "sk-\\033[1m9f3s77", 19)];
+        for (secret, said, kept) in cut {
+            let script = format!("#!/bin/sh\nhead -c {} /dev/zero | tr '\\000' '\\n' >&2\nprintf 'bad key {said} given' >&2\nexit 1\n", ERROR_MOST - kept);
+            let mut health = order(ReaderCall::Health, &script);
+            health.secret = Some(secret.into());
+            let reason = runner(tmp.path()).run(&health).await.reason.unwrap();
+            assert_eq!(reason, "the reader's health exited with 1: bad key", "{said} {kept}");
+        }
         // A notice alone is still said.
         let frame = runner(tmp.path()).run(&order(ReaderCall::Health, "#!/bin/sh\necho 'Acme collects anonymous telemetry.' >&2\nexit 1\n")).await;
         assert!(frame.reason.unwrap().ends_with(": Acme collects anonymous telemetry."));
@@ -637,6 +656,11 @@ mod tests {
         let why = read_of(&leaky_id, &redactor).unwrap_err();
         assert!(why.contains("id holds the reader's credential"), "{why}");
         assert!(!why.contains(secret));
+        // Nor said where a mark hides it from that check.
+        let split = secret.replace("9a", "9\u{200e}a");
+        let twice = serde_json::to_vec(&serde_json::json!({ "records": [{ "id": split.clone() }, { "id": split }] })).unwrap();
+        let why = read_of(&twice, &redactor).unwrap_err();
+        assert_eq!(why, "the reader gave the record [REDACTED] twice in one read");
         // The same without the secret reads fine.
         let fine = serde_json::to_vec(&serde_json::json!({ "records": [{ "id": "m-1", "text": format!("said {secret}") }], "position": "1" })).unwrap();
         let (records, position) = read_of(&fine, &redactor).unwrap();

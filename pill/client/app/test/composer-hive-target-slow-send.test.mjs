@@ -224,7 +224,7 @@ test("no Any place or project place while the hub has not answered: the picker r
   assert.match(picker, /useTargets\(\(\) => \(\{ project: props\.where\?\.project \?\? null, thread: props\.where\?\.thread \?\? null, fresh: props\.where\?\.fresh === true \}\)\)/);
   // useTargets: a `fresh` thread's picker reads the last answer for it, else its project's, while its own comes; no
   // other picker reads another work's answer, and a refusal (NONE) is never kept.
-  const targets = readFileSync(resolve(here, "../src/settings/PlaceTargetPicker.tsx"), "utf8");
+  const targets = readFileSync(resolve(here, "../src/settings/useTargets.ts"), "utf8");
   assert.match(targets, /if \(k === null \|\| !s\?\.fresh\) return null;\n\s+return answers\.get\(k\) \?\? answers\.get\(scopeOf\(s\.project \?\? null, null\)\) \?\? null;/);
   assert.match(targets, /const targets = targetsOf\(a\);\n\s+kept\(scope, targets\);/);
   assert.doesNotMatch(targets, /kept\(scope, NONE\)/);

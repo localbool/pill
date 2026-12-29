@@ -54,7 +54,7 @@ globalThis.WebSocket = class extends RealWS {
   }
 };
 
-const PRIMARY = ".akpin .akp-answers .btn.pri";
+const PRIMARY = ".main.akv .akp-answers .btn.pri";
 const CUE = ".akpin .akp-cue";
 const PIN = ".akpin section.dlv";
 const GRID = `${PIN} .dlv-grid`;

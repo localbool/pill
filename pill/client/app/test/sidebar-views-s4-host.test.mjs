@@ -432,7 +432,7 @@ test("pill.data follows a read's pages (next_cursor) to its bound, then filters 
   globalThis.__s4Host = prev;
 });
 
-/** `pill.data` over a stand-in hub that reads `rows` as `record.rows` does: `state` and `project` first, two to a page, `fields` alone (`opts.said`: what it says beside the rows). */
+/** `pill.data` over a stand-in hub that reads `rows` as `record.rows` does: `id`, `state` and `project` first, two to a page, `fields` alone (`opts.said`: what it says beside the rows). With `opts.brief`, a list's rows are brief and one row by its `id` is whole, unless `view` says. */
 async function dataOver(rows, opts = {}) {
   const [H] = await loadMany(["views/viewHost"], HOST_STUBS);
   const asked = [];
@@ -442,12 +442,13 @@ async function dataOver(rows, opts = {}) {
     read: async (_name, { args }) => {
       asked.push(args);
       if (opts.refuse) throw new Error(opts.refuse);
-      const state = args.state ?? (["asks", "notices"].includes(args.collection) ? "open" : "all");
+      const state = args.state ?? (["asks", "notices"].includes(args.collection) && args.id === undefined ? "open" : "all");
       const about = (r) => r.project ?? r.scope?.project;
       const stateOf = (r) => (args.collection === "notices" ? (r.past ? "past" : "open") : (r.state ?? r.status));
-      const seen = rows.filter((r) => (state === "all" || stateOf(r) === state) && (!args.project || about(r) === args.project));
+      const seen = rows.filter((r) => (args.id === undefined || r.id === args.id) && (state === "all" || stateOf(r) === state) && (!args.project || about(r) === args.project));
       const at = Number(args.cursor ?? 0);
-      const page = seen.slice(at, at + Math.min(2, args.limit)).map((r) => (args.fields ? Object.fromEntries(Object.entries(r).filter(([k]) => args.fields.includes(k))) : r));
+      const cut = opts.brief && !args.fields && (args.view ?? (args.id === undefined ? "brief" : "full")) === "brief" ? opts.brief : (r) => r;
+      const page = seen.slice(at, at + Math.min(2, args.limit)).map(cut).map((r) => (args.fields ? Object.fromEntries(Object.entries(r).filter(([k]) => args.fields.includes(k))) : r));
       return { tool: "record.rows", read: true, answer: { rows: page, ...(typeof opts.said === "function" ? opts.said(at) : opts.said), ...(at + 2 < seen.length ? { next_cursor: String(at + 2) } : {}) } };
     },
   };
@@ -469,6 +470,54 @@ test("pill.data asks the hub for a filter's state and project, on every page, so
     // One state in a list is that state; no project's id is matched here, never sent for the hub to refuse.
     assert.equal((await d.list("items", { filter: { state: ["later"], project: "Harbor" } })).length, 0);
     assert.deepEqual([d.asked.at(-1).state, "project" in d.asked.at(-1)], ["later", false]);
+  } finally {
+    d.restore();
+  }
+});
+
+test("pill.data: a filter's id is the hub's own, so one row is found by one read wherever it lies, past the pages read", async () => {
+  // Two to a page: the last is on page 40.
+  const rows = Array.from({ length: 80 }, (_, i) => ({ id: `thr_${i}`, title: `t${i}`, state: i % 2 ? "running" : "done", project: COBALT }));
+  const d = await dataOver(rows);
+  try {
+    assert.deepEqual(await d.list("threads", { filter: { id: "thr_79" }, fields: ["id", "title"], limit: 1 }), [{ id: "thr_79", title: "t79" }]);
+    assert.equal(d.asked.length, 1, "one read");
+    assert.deepEqual([d.asked[0].id, d.asked[0].fields], ["thr_79", ["id", "title"]]);
+    // Beside the hub's others and one only the app knows; a key the View did not name is not asked for on its account.
+    assert.deepEqual(await d.list("threads", { filter: { id: "thr_79", state: "running", project: COBALT, title: "t79" }, fields: ["state"] }), [{ state: "running" }]);
+    assert.deepEqual([d.asked.at(-1).id, d.asked.at(-1).state, d.asked.at(-1).project, d.asked.at(-1).fields], ["thr_79", "running", COBALT, ["state", "title"]]);
+    assert.deepEqual(await d.list("threads", { filter: { id: "thr_79", title: "t1" } }), []);
+    assert.deepEqual(await d.list("threads", { filter: { id: "thr_none" } }), [], "none by that id: no rows, never a refusal");
+    // Anything but one id is matched here, over the pages read, as before.
+    assert.deepEqual((await d.list("threads", { filter: { id: ["thr_1", "thr_3"] } })).map((r) => r.id), ["thr_1", "thr_3"]);
+    assert.ok(!("id" in d.asked.at(-1)), "a list is never sent as an id");
+    assert.deepEqual(await d.list("threads", { filter: { id: "" } }), []);
+    assert.ok(!("id" in d.asked.at(-1)));
+  } finally {
+    d.restore();
+  }
+});
+
+test("pill.data: a filter's id with no `fields` gives the brief row a list gives; with `fields`, a whole row's keys", async () => {
+  // As the hub has them (`reads.rs`): `enabled` and `last_run_at` are a brief routine's alone, `trigger` a whole one's.
+  const rows = [1, 2, 3].map((n) => ({ id: `rtn_${n}`, title: `Sweep ${n}`, project: COBALT, trigger: { every: n } }));
+  const brief = ({ trigger: _, ...r }) => ({ ...r, enabled: r.id !== "rtn_3", last_run_at: 7 });
+  const d = await dataOver(rows, { brief });
+  try {
+    const listed = (await d.list("routines", {})).find((r) => r.id === "rtn_2");
+    assert.deepEqual(await d.list("routines", { filter: { id: "rtn_2" } }), [listed], "the row the list holds");
+    assert.deepEqual([d.asked.at(-1).id, d.asked.at(-1).view, "fields" in d.asked.at(-1)], ["rtn_2", "brief", false]);
+    // The rest of the filter reads the brief row's own keys.
+    assert.deepEqual((await d.list("routines", { filter: { id: "rtn_2", enabled: true } })).map((r) => r.id), ["rtn_2"]);
+    assert.deepEqual(await d.list("routines", { filter: { id: "rtn_3", enabled: true } }), []);
+    assert.equal((await d.list("routines", { filter: { id: "rtn_2" }, fields: [] }))[0].enabled, true, "an empty list names none");
+    assert.equal(d.asked.at(-1).view, "brief");
+    // Named fields are a whole row's: no `view`, and only them given.
+    assert.deepEqual(await d.list("routines", { filter: { id: "rtn_2" }, fields: ["id", "trigger"] }), [{ id: "rtn_2", trigger: { every: 2 } }]);
+    assert.deepEqual([d.asked.at(-1).fields, "view" in d.asked.at(-1)], [["id", "trigger"], false]);
+    // A list is asked as it always was.
+    await d.list("routines", { filter: { project: COBALT } });
+    assert.ok(!("view" in d.asked.at(-1)));
   } finally {
     d.restore();
   }
@@ -743,5 +792,273 @@ test("pill.data: a project the View may not see matches no row; any other refusa
     await assert.rejects(d.list("items", { filter: { project: HARBOR } }), /away/);
   } finally {
     d.restore();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------ a menu where it was pressed (Kit 3, W3)
+
+// The browser's Solid, whose signals and effects run: the server's, which node resolves to, has none that do.
+const SOLID = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
+const solid = await import(SOLID);
+const [O] = await loadMany(["views/HostOverlays"], {
+  "solid-js": `import { For, Show, createSignal } from "${SOLID}";`,
+  "../kit/Sheet": 'const Sheet = "Sheet", Confirm = "Confirm";',
+  "../kit/Button": 'const Btn = "Btn";',
+  "../ui": 'const Ic = "Ic";',
+  "./contracts": "const effectWord = String, humanLabel = String, mutationFields = () => [], mutationSummary = () => ({});",
+});
+const FRAME = { left: 280, top: 52, width: 1160, height: 848 };
+/** The frame wholly on screen: what is seen of it starts at its own corner. */
+const whole = (seen) => ({ seen, corner: { left: seen.left, top: seen.top } });
+const later = () => new Promise((r) => setTimeout(r, 5));
+
+/** Overlays over a stand-in for the app's one context menu: what is open, and each it opened. */
+function overlaysOver(frame = FRAME) {
+  let heard = () => {};
+  const app = {
+    open: null,
+    locked: false,
+    /** Set to a list: the frame has no focus yet, and each menu waits in it. */
+    waits: null,
+    specs: [],
+    // As `ContextMenu.tsx`: a row chosen closes it, then runs.
+    press(id) {
+      const row = app.open.lines.find((l) => l !== "-" && l.id === id);
+      app.dismiss();
+      queueMicrotask(() => row.run());
+    },
+    dismiss() {
+      app.open = null;
+      heard(null);
+    },
+    put(spec) {
+      app.open = spec;
+      heard(spec.lines);
+    },
+  };
+  const o = O.makeOverlays({
+    frame: () => frame && whole(frame),
+    locked: () => app.locked,
+    rtl: () => false,
+    settled: (then) => (app.waits ? app.waits.push(then) : then()),
+    open: (spec) => (app.specs.push(spec), app.put(spec)),
+    close: (lines) => app.open?.lines === lines && app.dismiss(),
+    watch: (fn) => (heard = fn),
+  });
+  return { o, app };
+}
+const LINES = [{ id: "squash", label: "Squash and merge", checked: true, hint: "Default" }, "-", { id: "close", label: "Close", danger: true, disabled: true }];
+const ANCHOR = { x: 900, y: 100, w: 90, h: 28 };
+
+test("menuInFrame: under the box it was pressed in, over it with no room, and whole inside the frame wherever the box is said to be", () => {
+  const size = { width: 208, height: 200 };
+  const at = (anchor, more = {}) => O.menuInFrame({ frame: whole(FRAME), anchor, ...size, ...more });
+  assert.deepEqual(at(ANCHOR), { left: 280 + 900, top: 52 + 100 + 28 + 4 }, "its lower left, 4px below");
+  assert.deepEqual(at(ANCHOR, { rtl: true }), { left: 280 + 990 - 208, top: 184 }, "right to left: its lower right");
+  assert.deepEqual(at({ x: 100, y: 800, w: 90, h: 28 }), { left: 380, top: 52 + 800 - 4 - 200 }, "no room under it: over it");
+  const { left, top, width, height } = FRAME;
+  // No room for it from the box's leading edge: its trailing edge in line instead, and only held in where neither fits.
+  assert.equal(at({ x: 1040, y: 100, w: 90, h: 28 }).left, left + 1130 - 208, "near the right side: its right edges in line");
+  assert.equal(at({ x: 1040, y: 100, w: 150, h: 28 }).left, left + width - 8 - 208, "the box itself runs past the side");
+  assert.equal(at({ x: 30, y: 100, w: 90, h: 28 }, { rtl: true }).left, left + 30, "right to left, near the left side: its left edges in line");
+  // A frame partly off the window: placed from its own corner, held inside what is seen of it.
+  const off = { seen: { left: 0, top: 0, width: 900, height: 700 }, corner: { left: -120, top: -60 } };
+  assert.deepEqual(at({ x: 300, y: 200, w: 90, h: 28 }, { frame: off }), { left: 180, top: 172 }, "under the box where it is seen");
+  assert.deepEqual(at({ x: 20, y: 10, w: 90, h: 28 }, { frame: off }), { left: 8, top: 8 }, "a box off the window: at the edge seen");
+  const far = [-1e9, -300, -1, 0, 5, 400, 1159, 1161, 5000, 1e9, Number.MAX_VALUE, -Number.MAX_VALUE];
+  for (const rtl of [false, true])
+    for (const x of far)
+      for (const y of far)
+        for (const w of [0, 90, 1e9])
+          for (const h of [0, 28, 1e9]) {
+            const p = at({ x, y, w, h }, { rtl });
+            const inside = p.left >= left + 8 && p.top >= top + 8 && p.left + size.width <= left + width - 8 && p.top + size.height <= top + height - 8;
+            assert.ok(inside, `${JSON.stringify({ x, y, w, h, rtl })} puts it at ${JSON.stringify(p)}, outside the frame`);
+          }
+});
+
+test("overlays: a menu with an anchor opens the app's context menu there, its rows as given, and answers the row chosen", async () => {
+  const was = [globalThis.document, globalThis.requestAnimationFrame];
+  globalThis.document = { querySelector: () => null };
+  globalThis.requestAnimationFrame = () => 0;
+  try {
+    const { o, app } = overlaysOver();
+    const chosen = o.menu(LINES, ANCHOR);
+    solid.flush();
+    assert.equal(app.specs.length, 1);
+    const { label, lines, x, y } = app.specs[0];
+    assert.deepEqual([label, x, y], ["Choose", 1180, 184]);
+    assert.deepEqual(lines.map((l) => (l === "-" ? l : [l.id, l.label, l.checked, l.hint, l.danger, l.disabled])), [["squash", "Squash and merge", true, "Default", undefined, undefined], "-", ["close", "Close", undefined, undefined, true, true]]);
+    assert.equal(o.menuOver(), true, "presses in the frame are held while it is open");
+    app.press("squash");
+    assert.equal(await chosen, "squash", "the row chosen, though the menu closed first");
+    solid.flush();
+    assert.equal(o.menuOver(), false);
+
+    // Each way it goes with nothing chosen answers null, once.
+    for (const [how, go] of [
+      ["Escape, a press elsewhere or the address moving", ({ app }) => app.dismiss()],
+      ["another menu in its place", ({ app }) => app.put({ lines: [] })],
+      ["the View gone", ({ o }) => o.close()],
+      ["a new version of the View", ({ o }) => o.closeAsks()],
+      ["the View's own next ask", ({ o }) => void o.confirm({ title: "Sure?" })],
+    ]) {
+      const w = overlaysOver();
+      const answer = w.o.menu(LINES, ANCHOR);
+      solid.flush();
+      go(w);
+      assert.equal(await answer, null, how);
+      solid.flush();
+      assert.equal(w.o.menuOver(), false, how);
+      if (how !== "another menu in its place") assert.equal(w.app.open, null, `${how}: closed`);
+      else assert.ok(w.app.open, "another menu is not the View's to close");
+    }
+
+    // A second menu answers the first, and is the one that stands.
+    const two = overlaysOver();
+    const first = two.o.menu(LINES, ANCHOR);
+    solid.flush();
+    const second = two.o.menu([{ id: "b", label: "B" }], ANCHOR);
+    solid.flush();
+    assert.equal(await first, null);
+    await later();
+    assert.equal(two.app.specs.length, 2);
+    two.app.press("b");
+    assert.equal(await second, "b");
+  } finally {
+    [globalThis.document, globalThis.requestAnimationFrame] = was;
+  }
+});
+
+test("overlays: no anchor, a phone, or a frame too small for a menu is the sheet; a write's sheet is never taken down by a new version", async () => {
+  for (const [how, frame, anchor] of [["no anchor", FRAME, undefined], ["a phone", null, ANCHOR], ["a narrow frame", { ...FRAME, width: 200 }, ANCHOR], ["a short frame", { ...FRAME, height: 100 }, ANCHOR]]) {
+    const { o, app } = overlaysOver(frame);
+    const answer = o.menu(LINES, anchor);
+    solid.flush();
+    assert.equal(app.specs.length, 0, how);
+    assert.equal(o.menuOver(), false, how);
+    o.closeAsks();
+    assert.equal(await answer, null, how);
+  }
+  const { o, app } = overlaysOver();
+  const write = o.mutation({ gate: "host", effect: "write", before: {}, after: {} });
+  solid.flush();
+  assert.equal(await o.menu(LINES, ANCHOR), null, "none opens over a write's sheet");
+  assert.equal(app.specs.length, 0);
+  let said = null;
+  void write.next().then((v) => (said = v));
+  o.closeAsks();
+  await later();
+  assert.equal(said, null, "the write is the host's own, not the document's");
+  o.close();
+  await later();
+  assert.equal(said, "away");
+  write.done();
+});
+
+test("overlays: a menu asked for by the press that gives the frame its focus opens once the focus is there, and not if it was dismissed by then", async () => {
+  const was = [globalThis.document, globalThis.requestAnimationFrame];
+  globalThis.document = { querySelector: () => null };
+  globalThis.requestAnimationFrame = () => 0;
+  try {
+    const { o, app } = overlaysOver();
+    app.waits = [];
+    const answer = o.menu(LINES, ANCHOR);
+    solid.flush();
+    assert.deepEqual([app.specs.length, o.menuOver()], [0, true], "waiting, with the frame covered");
+    // The menu before it closing says none is open: this one still waits.
+    app.dismiss();
+    await later();
+    app.waits.shift()();
+    solid.flush();
+    assert.equal(app.specs.length, 1);
+    app.press("squash");
+    assert.equal(await answer, "squash");
+    for (const [how, go] of [
+      ["the App lock or a new version", (w) => w.o.closeAsks()],
+      ["the View gone", (w) => w.o.close()],
+      ["another menu opened", (w) => w.app.put({ lines: [] })],
+    ]) {
+      const w = overlaysOver();
+      w.app.waits = [];
+      const gone = w.o.menu(LINES, ANCHOR);
+      solid.flush();
+      go(w);
+      assert.equal(await gone, null, how);
+      w.app.waits.shift()();
+      solid.flush();
+      assert.deepEqual([w.app.specs.length, w.o.menuOver()], [0, false], how);
+    }
+  } finally {
+    [globalThis.document, globalThis.requestAnimationFrame] = was;
+  }
+});
+
+test("overlays: behind the App lock nothing a View asks for opens, and what was open goes as it comes up", async () => {
+  const asks = [
+    ["a menu where it was pressed", (o) => o.menu(LINES, ANCHOR), null],
+    ["a menu as the sheet", (o) => o.menu(LINES), null],
+    ["a confirm", (o) => o.confirm({ title: "Sure?" }), false],
+    ["a select", (o) => o.select({ options: [{ id: "a", label: "A" }] }), null],
+    ["a select of several", (o) => o.select({ options: [{ id: "a", label: "A" }], multiple: true }), []],
+  ];
+  const was = [globalThis.document, globalThis.requestAnimationFrame];
+  globalThis.document = { querySelector: () => null };
+  globalThis.requestAnimationFrame = () => 0;
+  try {
+    for (const [how, ask, dismissed] of asks) {
+      const { o, app } = overlaysOver();
+      app.locked = true;
+      assert.deepEqual(await ask(o), dismissed, `${how}, asked behind the lock`);
+      solid.flush();
+      assert.deepEqual([app.specs.length, o.menuOver()], [0, false], how);
+      // Open as the lock comes up: the screen says so (`closeAsks`), with the lock already up.
+      app.locked = false;
+      const open = ask(o);
+      solid.flush();
+      app.locked = true;
+      o.closeAsks();
+      assert.deepEqual(await open, dismissed, `${how}, open as the lock comes up`);
+      solid.flush();
+      assert.deepEqual([app.open, o.menuOver()], [null, false], how);
+      // Unlocked, the View is answered as before.
+      app.locked = false;
+      const again = o.menu(LINES, ANCHOR);
+      solid.flush();
+      app.press("squash");
+      assert.equal(await again, "squash", how);
+    }
+  } finally {
+    [globalThis.document, globalThis.requestAnimationFrame] = was;
+  }
+  // The screen is what hears the lock.
+  const screen = code(source("views/ViewScreen.tsx"));
+  assert.match(screen, /locked: \(\) => untrack\(appLocked\)/);
+  assert.match(screen, /createEffect\(appLocked, \(on\) => void \(on && overlays\.closeAsks\(\)\)\)/);
+});
+
+test("overlays: a menu that is never drawn is the sheet instead, the frame let go and the View still answered", async () => {
+  const was = [globalThis.document, globalThis.requestAnimationFrame, Date.now];
+  let now = 1000;
+  globalThis.document = { querySelector: () => null };
+  globalThis.requestAnimationFrame = (fn) => ((now += 500), setTimeout(fn, 0));
+  Date.now = () => now;
+  try {
+    const { o, app } = overlaysOver();
+    let said = "nothing yet";
+    void o.menu(LINES, ANCHOR).then((v) => (said = v));
+    solid.flush();
+    assert.equal(o.menuOver(), true);
+    for (let i = 0; i < 40 && o.menuOver(); i++) {
+      await later();
+      solid.flush();
+    }
+    assert.deepEqual([o.menuOver(), app.open], [false, null], "nothing stands over the frame, and its rows are taken back");
+    assert.equal(said, "nothing yet", "the same question, asked as the sheet");
+    o.closeAsks();
+    await later();
+    assert.equal(said, null);
+  } finally {
+    [globalThis.document, globalThis.requestAnimationFrame, Date.now] = was;
   }
 });

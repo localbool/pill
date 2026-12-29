@@ -20,7 +20,7 @@ import { Ic, now, str } from "../ui";
 import { runsNow } from "./grouping";
 import { shortAgo } from "./threadOrder";
 import { useFrames } from "../thread/CuaPreview";
-import { STOP_CUA, leaseFromNode } from "../thread/cua";
+import { leaseFromNode, stopCuaWord } from "../thread/cua";
 import { toast } from "../kit";
 import { plainWords } from "./refusals";
 import {
@@ -364,7 +364,7 @@ export function MiniActivityPill(): JSX.Element {
               <Show when={cua()}>
                 <button type="button" class="btn map-stop" aria-busy={stopping() ? "true" : undefined} aria-disabled={stopping() ? "true" : undefined} onClick={stopCua}>
                   <Ic i="i-stop" class="ic s" />
-                  <span>{stopping() ? t("panels.mini.stopping") : STOP_CUA}</span>
+                  <span>{stopping() ? t("panels.mini.stopping") : stopCuaWord()}</span>
                 </button>
               </Show>
               <button type="button" class="btn map-btn map-exp" onClick={expand}>

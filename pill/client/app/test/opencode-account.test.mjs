@@ -101,7 +101,7 @@ test("a window reads by its name: 5-hour, Weekly and Monthly, each kept to a mod
   const end = AUTH.indexOf("\n}\n", AUTH.indexOf("export function windowName")) + 3;
   assert.ok(start > 0 && end > start, "windowName and its tables");
   const src = AUTH.slice(start, end).replaceAll("export ", "");
-  const windowName = new Function(`${ts.transpileModule(src, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText}; return windowName;`)();
+  const windowName = new Function("bracketed", `${ts.transpileModule(src, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText}; return windowName;`)((words, inner) => `${words} (${inner})`);
   const cases = [
     ["five_hour", "5-hour"],
     ["seven_day", "Weekly"],
@@ -315,7 +315,7 @@ test("the account panel's buttons are named by the words they show first (WCAG 2
   // Manage account, Sign in again and the sign-in button: the visible words, then which account.
   assert.match(panel, /aria-label=\{`Manage account: \$\{label\}`\} onClick=\{\(\) => props\.onManageAccount\?\.\(name\(\)\)\}>\s*Manage account\s*</);
   assert.match(panel, /aria-label=\{`Sign in again: \$\{props\.label\}`\} onClick=\{\(\) => void start\(\)\}>\s*Sign in again\s*</);
-  assert.match(panel, /aria-label=\{`\$\{label\}: \$\{props\.label\}`\}/);
+  assert.match(panel, /aria-label=\{labelled\(label, props\.label\)\}/);
   assert.match(panel, /aria-label=\{`Remove sign-in: \$\{props\.label\}`\} disabled=\{rm\.busy\(\)\} onClick=\{\(\) => void removeFirst\(\)\}>\s*Remove sign-in\s*</);
   assert.doesNotMatch(panel, /`Manage \$\{label\} account`|`Sign in to \$\{props\.label\} again`|`Remove \$\{props\.label\}'s sign-in`/);
 });

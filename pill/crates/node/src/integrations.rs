@@ -1146,6 +1146,14 @@ impl TriggerScrub {
         }
     }
 
+    /// [`TriggerScrub::scrub`] for text whose end was cut off: what is left
+    /// there of a secret goes too, split or not
+    /// ([`crate::connections::cut_end_scrubbed`]), and of a card number or
+    /// code.
+    fn scrub_ended(&self, text: &str) -> String {
+        crate::connections::cut_end_scrubbed(text, &self.forms, &|text, at_cut| self.scrub_cut(text, false, at_cut))
+    }
+
     /// The profile's kept values, for a second pass over a cut line.
     pub(crate) fn secrets(&self) -> &[String] {
         &self.secrets
@@ -1205,7 +1213,12 @@ struct Ended {
     /// show ([`crate::connections::said_scrubbed`]): only of a run by
     /// [`bounded_said`] that failed, else empty.
     said: String,
+    /// `stdout_cut` or `stderr_cut`.
     truncated: bool,
+    /// Whether some of its standard output was lost ([`finished`]).
+    stdout_cut: bool,
+    /// Whether some of its standard error was.
+    stderr_cut: bool,
     duration_ms: u64,
     timed_out: bool,
 }
@@ -1539,8 +1552,10 @@ impl Runner {
         if ended.exit_code == Some(0) && git_token_ok(&token) {
             return IntegrationResult::GitToken { token: SecretString::new(token) };
         }
-        // What it said, with anything it printed on its output hidden.
-        let mut said = scrubber.scrub(&crate::connections::clean(&scrubber.scrub(&ended.stderr)));
+        // What it said, with anything it printed on its output hidden: read
+        // with no secret known, so a piece of one may be left where it was cut.
+        let stderr = if ended.stderr_cut { scrubber.scrub_ended(&ended.stderr) } else { ended.stderr };
+        let mut said = crate::connections::clean_scrubbed(&stderr, &|text| scrubber.scrub(text));
         for word in stdout.split_whitespace().filter(|word| word.len() >= 4) {
             said = said.replace(word, REDACTED);
         }
@@ -4066,7 +4081,7 @@ impl Runner {
                 Ok(Some(())) => None,
                 Err(why) => {
                     let scrubber = prepared.scrubber();
-                    Some(scrubber.scrub(&crate::connections::clean(&scrubber.scrub(&why))))
+                    Some(crate::connections::clean_scrubbed(&why, &|text| scrubber.scrub(text)))
                 }
             };
             return IntegrationResult::Probed { found: true, ok: why.is_none(), reason: why };
@@ -7062,7 +7077,7 @@ fn find_link(pattern: &regex::Regex, text: &str) -> Option<String> {
 /// goes, is never said. Its links were left in as it was read (the
 /// pairing's `pattern`, and the run's own, in `scrubber`): they are scrubbed
 /// here, and its secrets again, once terminal escapes are out, which could
-/// split one so that it was missed. Where the output was cut, its last line
+/// split one so that it was missed. Where that error was cut, its last line
 /// goes: it may end in part of a link.
 fn no_link_reason(ended: &Ended, pattern: &regex::Regex, scrubber: &TriggerScrub) -> String {
     if ended.exit_code == Some(0) {
@@ -7070,7 +7085,7 @@ fn no_link_reason(ended: &Ended, pattern: &regex::Regex, scrubber: &TriggerScrub
     }
     // A bare `\r` ends a line here, so what it parts is never joined.
     let shown = pill_proto::integrations_exec::strip_ansi(&ended.stderr.replace('\r', "\n"));
-    let whole = if ended.truncated { shown.rfind('\n').map_or("", |end| &shown[..end]) } else { &shown };
+    let whole = if ended.stderr_cut { shown.rfind('\n').map_or("", |end| &shown[..end]) } else { &shown };
     let scrub = |text: &str| scrubber.scrub(&scrub_links(text, Some(pattern)));
     let said = scrub(whole);
     // `bsk` on Windows, started inside a Job Object its service cannot leave.
@@ -7160,8 +7175,7 @@ fn finished(bytes: &[u8], total: usize, eof: bool, cap: usize, forms: &[String],
     let mut trimmed = utf8_tail > 0;
     let mut read = String::from_utf8_lossy(&bytes[..bytes.len() - utf8_tail]).into_owned();
     if read_short {
-        let cut = read.len() - partial_secret_tail(&read, forms);
-        let end = cut_outside_forms(&read, cut, forms);
+        let end = before_cut_secret(&read, forms).len();
         trimmed |= end < read.len();
         read.truncate(end);
     }
@@ -7292,6 +7306,13 @@ fn cut_outside_forms(text: &str, cut: usize, forms: &[String]) -> usize {
     cut
 }
 
+/// `text`, cut short at its end, without what the cut left there of one of
+/// `forms` ([`partial_secret_tail`]), never splitting a whole one
+/// ([`cut_outside_forms`]).
+pub(crate) fn before_cut_secret<'a>(text: &'a str, forms: &[String]) -> &'a str {
+    &text[..cut_outside_forms(text, text.len() - partial_secret_tail(text, forms), forms)]
+}
+
 /// The longest of `forms` ([`scrub_forms`]: every form of a run's
 /// secrets of [`MIN_SECRET_LEN`] bytes or more), in bytes.
 fn longest_secret_form(forms: &[String]) -> usize {
@@ -7321,12 +7342,15 @@ async fn bounded(prepared: &Prepared, wait: Duration, cap: usize, keep_group: bo
     bounded_fed(prepared, wait, cap, keep_group, None, Raw::Text).await
 }
 
-/// [`bounded`], and why it failed where it did ([`Ended::said`]).
+/// [`bounded`], and why it failed where it did ([`Ended::said`]). Where its
+/// output was cut short, the start of a secret at the cut is looked for again
+/// as it shows: [`finished`] misses one an escape or a bidi control split.
 async fn bounded_said(prepared: &Prepared, wait: Duration, cap: usize, keep_group: bool) -> Result<Ended, String> {
     let mut ended = bounded(prepared, wait, cap, keep_group).await?;
     if !ended.timed_out && ended.exit_code != Some(0) {
         let scrubber = prepared.scrubber();
-        ended.said = crate::connections::said_scrubbed(&ended.stderr, &ended.stdout, &|text| scrubber.scrub(text));
+        let whole = |text: &str, cut: bool| if cut { scrubber.scrub_ended(text) } else { text.to_owned() };
+        ended.said = crate::connections::said_scrubbed(&whole(&ended.stderr, ended.stderr_cut), &whole(&ended.stdout, ended.stdout_cut), &|text| scrubber.scrub(text));
     }
     Ok(ended)
 }
@@ -7521,7 +7545,7 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
             if called_off {
                 return Err(prepared.removed_while());
             }
-            return Ok(Ended { exit_code: None, stdout: String::new(), stdout_raw: None, stderr: String::new(), said: String::new(), truncated: false, duration_ms: elapsed(started), timed_out: true });
+            return Ok(Ended { exit_code: None, stdout: String::new(), stdout_raw: None, stderr: String::new(), said: String::new(), truncated: false, stdout_cut: false, stderr_cut: false, duration_ms: elapsed(started), timed_out: true });
         }
     };
     // The program has ended, so its end of the pipe is closed: the writer
@@ -7570,7 +7594,7 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
         }
     };
     let (stderr, err_cut) = finished(&err, err_total, err_eof, cap, &prepared.secret_forms, link, redact);
-    Ok(Ended { exit_code: status.code(), stdout, stdout_raw, stderr, said: String::new(), truncated: out_cut || err_cut, duration_ms: elapsed(started), timed_out: false })
+    Ok(Ended { exit_code: status.code(), stdout, stdout_raw, stderr, said: String::new(), truncated: out_cut || err_cut, stdout_cut: out_cut, stderr_cut: err_cut, duration_ms: elapsed(started), timed_out: false })
 }
 
 /// [`bounded_in`] for a call from elsewhere on Windows: its program in
@@ -7656,7 +7680,7 @@ async fn bounded_confined(prepared: &Prepared, wait: Duration, cap: usize, stdin
             out_abort.abort();
             err_abort.abort();
             run.end().await;
-            return Ok(Ended { exit_code: None, stdout: String::new(), stdout_raw: None, stderr: String::new(), said: String::new(), truncated: false, duration_ms: elapsed(started), timed_out: true });
+            return Ok(Ended { exit_code: None, stdout: String::new(), stdout_raw: None, stderr: String::new(), said: String::new(), truncated: false, stdout_cut: false, stderr_cut: false, duration_ms: elapsed(started), timed_out: true });
         }
         waited => {
             let why = match waited {
@@ -7708,7 +7732,7 @@ async fn bounded_confined(prepared: &Prepared, wait: Duration, cap: usize, stdin
     };
     let (stderr, err_cut) = finished(&err, err_total, err_eof, cap, &prepared.secret_forms, link, redact);
     // An exit code is a `u32` on Windows; read as its bits.
-    Ok(Ended { exit_code: Some(code as i32), stdout, stdout_raw, stderr, said: String::new(), truncated: out_cut || err_cut, duration_ms: elapsed(started), timed_out: false })
+    Ok(Ended { exit_code: Some(code as i32), stdout, stdout_raw, stderr, said: String::new(), truncated: out_cut || err_cut, stdout_cut: out_cut, stderr_cut: err_cut, duration_ms: elapsed(started), timed_out: false })
 }
 
 /// Writes `bytes` to a started program's standard input, then closes it so
@@ -11692,13 +11716,16 @@ esac
         let link = link_pattern(Some(LINK)).unwrap();
         let other = link_pattern(Some(r"https://pair\.example/p/[a-z]{8}")).unwrap();
         let scrubber = TriggerScrub { secrets: Vec::new(), forms: Vec::new(), link: Some(other), redact: None };
-        let ended = |stderr: &str, truncated: bool| Ended { exit_code: Some(1), stdout: "said on stdout".into(), stdout_raw: None, stderr: stderr.into(), said: String::new(), truncated, duration_ms: 1, timed_out: false };
+        let ended = |stderr: &str, truncated: bool| Ended { exit_code: Some(1), stdout: "said on stdout".into(), stdout_raw: None, stderr: stderr.into(), said: String::new(), truncated, stdout_cut: false, stderr_cut: truncated, duration_ms: 1, timed_out: false };
         let said = |stderr: &str, truncated: bool| no_link_reason(&ended(stderr, truncated), &link, &scrubber);
         assert_eq!(said("bad ws://127.0.0.1:\u{1b}[1m52800\u{1b}[0m/#bsk-local.v1.SECRET end", false), format!("the helper could not make a pairing link: bad {REDACTED} end"));
         assert_eq!(said("bad https://pair.example/p/abcdefgh end", false), format!("the helper could not make a pairing link: bad {REDACTED} end"));
         // Cut mid-link, so neither pattern matches what is left of it.
         assert_eq!(said("it failed\nhttps://pair.example/p/abcd", true), "the helper could not make a pairing link: it failed");
         assert_eq!(said("https://pair.example/p/abcd", true), "the helper could not make a pairing link");
+        // Only its standard output cut: its error's last line is whole.
+        let loud = Ended { truncated: true, stdout_cut: true, ..ended("it failed\nno disk", false) };
+        assert_eq!(no_link_reason(&loud, &link, &scrubber), "the helper could not make a pairing link: it failed no disk");
     }
 
     #[tokio::test]
@@ -13814,6 +13841,112 @@ esac
             IntegrationResult::Probed { found: true, ok: false, reason: Some(reason) } => {
                 assert_eq!(reason, format!("its test failed: bad key {REDACTED} given; its test's cleanup did not finish: still {REDACTED}"));
             }
+            other => panic!("{other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_probe_never_says_the_start_of_a_split_secret_its_reading_cut_off() {
+        let dir = scratch("probe-cut-split-secret");
+        // `ex <lines>`: blank lines, then the key, split, across the cap.
+        // `ex loud`: more on its standard output than is read, and all it
+        // has to say on its standard error, ending as the key starts.
+        let script = |split: &str| format!("#!/bin/sh\nif [ \"$1\" = loud ]; then head -c 20000 /dev/zero | tr '\\000' .; printf 'no disk' >&2; exit 1; fi\nhead -c \"$1\" /dev/zero | tr '\\000' '\\n' >&2\nprintf 'bad key kept-val{split}ue-one given' >&2; head -c 4000 /dev/zero | tr '\\000' . >&2\nexit 1\n");
+        let probe = async |runner: &Runner, arg: &str| {
+            let mut run = spec("ex", &[arg]);
+            run.integration_id = "ex".into();
+            run.secret_envs = vec!["EX_TOKEN".into()];
+            match runner.answer(IntegrationOp::Probe { run, timeout_ms: 5_000, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: Default::default() }).await {
+                IntegrationResult::Probed { found: true, ok: false, reason: Some(reason) } => reason,
+                other => panic!("{other:?}"),
+            }
+        };
+        for split in ["\\033[1m", "\\342\\200\\216", ""] {
+            let runner = runner(&dir, "ex", &script(split));
+            keep(&runner, "ex", "work", r#"{"EX_TOKEN":"kept-value-one"}"#);
+            for kept in "bad key ".len().."bad key kept-value-one1234".len() {
+                let reason = probe(&runner, &(PROBE_OUTPUT_MOST - kept).to_string()).await;
+                let said = reason.strip_prefix("its test failed: bad key").unwrap_or_else(|| panic!("{split} {kept}: {reason}")).trim();
+                // Hidden whole, then cut: the start of the mark may be all there is.
+                assert!(said.starts_with(REDACTED) || REDACTED.starts_with(said), "{split} {kept}: {reason}");
+            }
+            assert_eq!(probe(&runner, "loud").await, "its test failed: no disk", "only what was cut is held to lose its end");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The lines before the cut one stay, though they end as a secret starts
+    /// and the end of what a card's redaction reads is dropped too.
+    #[tokio::test]
+    async fn a_failed_probe_keeps_the_lines_before_the_cut_its_reading_made() {
+        let dir = scratch("probe-cut-lines-kept");
+        // The first lines, blank ones, then what `$1` bytes hold of the last.
+        let script = "#!/bin/sh\nprintf 'Error: 401 Unauthorized\\nRun acme login\\n' >&2\nhead -c \"$1\" /dev/zero | tr '\\000' '\\n' >&2\nprintf 'bad key nkept-\\033[1mvalue-one given' >&2\nhead -c 4000 /dev/zero | tr '\\000' '\\n' >&2\nexit 1\n";
+        let runner = runner(&dir, "ex", script);
+        // Its first letter ends `login`.
+        keep(&runner, "ex", "work", r#"{"EX_TOKEN":"nkept-value-one"}"#);
+        let lead = "Error: 401 Unauthorized\nRun acme login\n".len();
+        for redacted in [false, true] {
+            // Blank to the cut and past it, then cut in the split secret.
+            for blank in [2 * PROBE_OUTPUT_MOST, PROBE_OUTPUT_MOST - lead - "bad key nkept-1234val".len(), PROBE_OUTPUT_MOST - lead - "bad key nkept-1234value-on".len()] {
+                let mut run = spec("ex", &[&blank.to_string()]);
+                run.integration_id = "ex".into();
+                run.secret_envs = vec!["EX_TOKEN".into()];
+                run.output_redaction = redacted.then(|| OutputRedactionRule { presets: vec![RedactionPreset::PaymentCard], patterns: vec![] });
+                let reason = match runner.answer(IntegrationOp::Probe { run, timeout_ms: 5_000, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: Default::default() }).await {
+                    IntegrationResult::Probed { found: true, ok: false, reason: Some(reason) } => reason,
+                    other => panic!("{other:?}"),
+                };
+                let last = if redacted || blank > PROBE_OUTPUT_MOST { "" } else { " bad key" };
+                assert_eq!(reason, format!("its test failed: Error: 401 Unauthorized Run acme login{last}"), "{redacted} {blank}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn an_mcp_probe_never_says_a_piece_of_a_split_secret() {
+        use pill_proto::integrations_exec::McpProbeTool;
+        let dir = scratch("mcp-probe-split-secret");
+        let reason = async |script: &str| {
+            let runner = runner(&dir, "ex-mcp", script);
+            keep(&runner, "perplexity", "work", r#"{"EX_KEY":"pplx-wrong-0123456789"}"#);
+            let mut run = spec("ex-mcp", &[]);
+            run.integration_id = "perplexity".into();
+            run.secret_envs = vec!["EX_KEY".into()];
+            let tool = McpProbeTool { name: "search".into(), arguments: serde_json::json!({ "query": "pill" }).as_object().cloned().unwrap() };
+            match runner.answer(IntegrationOp::Probe { run, timeout_ms: 5_000, cleanup_args: Vec::new(), http: None, mcp: Some(McpProbe { tool: Some(tool) }), expect_json: Default::default() }).await {
+                IntegrationResult::Probed { found: true, ok: false, reason: Some(reason) } => reason,
+                other => panic!("{other:?}"),
+            }
+        };
+        // In the test tool's answer, split by a mark or a colour: whole, and
+        // across the most a reason holds.
+        let lead = "its test tool search failed: ".len();
+        for split in ["\\342\\200\\216", "\\\\u001b[1m"] {
+            for back in [200, 20, 9, 2] {
+                let pad = "ab ".repeat(100)[..crate::connections::REASON_MOST - lead - back].to_owned();
+                let script = FAKE_MCP.replace("Perplexity API error: 401 Unauthorized for key %s", &format!("{pad} pplx-wr{split}ong-0123456789 end %s"));
+                let said = reason(&script).await;
+                assert!(said.starts_with("its test tool search failed: ab ab") && !said.contains('p'), "{split} {back}: {said}");
+                assert!(back != 200 || said.contains(&format!("{REDACTED} end")), "{split}: {said}");
+            }
+        }
+        // On its standard error, where the end of the reading cut it off.
+        let script = |kept: usize| format!("#!/bin/sh\nhead -c {} /dev/zero | tr '\\000' '\\n' >&2\nprintf 'bad key pplx-wr\\033[1mong-0123456789 given' >&2\nexit 1\n", 8 * 1024 - kept);
+        for kept in [12, 15, 18, 22] {
+            let said = reason(&script(kept)).await;
+            assert!(said.ends_with("(bad key)"), "{kept}: {said}");
+        }
+        // Nor one with a tab in it, which shows as a space.
+        let runner = runner(&dir, "ex-mcp", "#!/bin/sh\nprintf 'bad key pplx\\twrong-01 given\\n' >&2\nexit 1\n");
+        keep(&runner, "perplexity", "work", r#"{"EX_KEY":"pplx\twrong-01"}"#);
+        let mut run = spec("ex-mcp", &[]);
+        run.integration_id = "perplexity".into();
+        run.secret_envs = vec!["EX_KEY".into()];
+        match runner.answer(IntegrationOp::Probe { run, timeout_ms: 5_000, cleanup_args: Vec::new(), http: None, mcp: Some(McpProbe::default()), expect_json: Default::default() }).await {
+            IntegrationResult::Probed { found: true, ok: false, reason: Some(said) } => assert!(said.ends_with(&format!("(bad key {REDACTED} given)")), "{said}"),
             other => panic!("{other:?}"),
         }
         let _ = std::fs::remove_dir_all(dir);
@@ -19319,6 +19452,23 @@ done
         }
         runner_with_program(&runner, "glab", "#!/bin/sh\n[ \"$GLAB_CHECK_UPDATE $GLAB_SEND_TELEMETRY\" = 'false false' ] && echo glpat-quiet0001\n");
         assert_eq!(git_token(runner.answer(token_op("gitlab", None)).await), "glpat-quiet0001");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Its output is read with no secret known, so the start of one its
+    /// profile keeps may be left where the reading was cut.
+    #[tokio::test]
+    async fn a_cli_that_gives_no_token_never_says_the_start_of_a_secret_cut_off() {
+        let dir = scratch("git-token-cut");
+        for (split, bytes) in [("", 0), ("\\033[1m", 4)] {
+            let script = |kept: usize| format!("#!/bin/sh\nhead -c {} /dev/zero | tr '\\000' '\\n' >&2\nprintf 'bad key kept-{split}value-one given' >&2\nexit 1\n", 2 * GIT_TOKEN_MOST - "bad key ".len() - kept);
+            for kept in [1, 4, 5 + bytes, 8 + bytes, 13 + bytes] {
+                let runner = runner(&dir, "gh", &script(kept));
+                keep(&runner, "github", "work", r#"{"GH_ENTERPRISE_TOKEN":"kept-value-one"}"#);
+                let IntegrationResult::Refused { reason } = runner.answer(token_op("github", None)).await else { panic!("no token") };
+                assert_eq!(reason, "gh in this profile gave no token for github.com: bad key", "{split} {kept}");
+            }
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -343,7 +343,9 @@ impl Starting {
                 // or a start that failed would hide the hub that is here.
                 app.given.data = Some(self.folder(app));
             }
-            Said::Done(..) => {}
+            // Said as `pill` ends (`App::warned`): this screen goes on by
+            // itself, before it could be read here.
+            Said::Done(..) | Said::Warned(_) => {}
             Said::Failed { why, fix, log, .. } => self.failed = Some(Failed { why: why.clone(), fix: *fix, log: log.clone() }),
             Said::Stops(agents) => self.stops = will_stop(*agents).map(|stops| (Question::default(), stops)),
             Said::NeedsAdmin => (self.up, self.admin) = (Some(app.tick), true),

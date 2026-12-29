@@ -2312,3 +2312,32 @@ fn work_the_local_keys_change_frees_is_not_its_own() {
     runs(&mut w, &worker);
     assert!(!row(&w, &worker).local_key);
 }
+
+/// An answer from a thread on the local key's word, waiting for its asker's
+/// turn, marks the turn a wait is about to answer with it, the message still
+/// queued (`hub.peer_reading`). A steer from the owner's device meanwhile
+/// takes the mark off, so it is made again as the message is let go.
+#[test]
+fn an_answer_on_the_local_keys_word_marks_its_reader_before_and_as_it_is_let_go() {
+    let (mut w, _, work, phone) = desk();
+    let peer = w.thread(None, "Another");
+    told(&mut w, &Shown::LocalKey, &peer, "Asked anything, answer");
+    told(&mut w, &phone, &work, "Ask it");
+    let sent = w.ok(World::agent(&work), command("thread.ask_peer", json!({ "thread": peer, "text": "Which port?" })));
+    let Output::PeerAsked { question } = &sent.output else { panic!("{:?}", sent.output) };
+    told(&mut w, &phone, &work, "Go on");
+    w.ok(World::agent(&peer), command("thread.answer_peer", json!({ "question": question, "text": "8443" })));
+    let before = row(&w, &work);
+    assert!(!before.local_key && before.queued.iter().any(|m| m.local_key), "the premise: a turn on his word, the key's answer waiting");
+    let read = json!({ "asker": work, "question": question, "turn": before.turn });
+
+    let marked = w.hub(command("hub.peer_reading", read.clone())).unwrap();
+    let events = events_of(&marked.events, EventKind::ThreadPeerRead);
+    assert_eq!((events.len(), &events[0].detail["local_key"], events[0].detail.get("routine")), (1, &json!(true), None));
+    assert_eq!((row(&w, &work).local_key, &row(&w, &work).queued), (true, &before.queued), "marked, the message queued still");
+
+    as_him(&mut w, &phone, command("thread.steer", json!({ "thread": work, "text": "Quickly" })));
+    assert!(!row(&w, &work).local_key, "the premise: his steer takes the mark off");
+    assert_eq!(w.hub(command("hub.peer_observed", read)).unwrap().output, Output::Done);
+    assert!(row(&w, &work).local_key && row(&w, &work).queued.is_empty(), "marked again, told once");
+}

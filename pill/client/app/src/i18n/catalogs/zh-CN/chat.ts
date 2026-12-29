@@ -4,7 +4,7 @@ import type { Translated } from "../../types";
 export const chat: Translated<typeof en> = {
   "style.texting": "短信式",
   "style.textingSay": "“找到两个”“6 点那个便宜点”",
-  "style.casual": "随和",
+  "style.casual": "轻松",
   "style.casualSay": "“找到两个，6 点那个更便宜。”",
   "style.direct": "直接",
   "style.directSay": "“有两个符合。18:00 那班便宜 42 美元，到得也更早。”",

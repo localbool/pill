@@ -12,7 +12,7 @@ import type { Row } from "@pill/sync";
 import { the, useRow } from "../sync";
 import { useModel } from "../model";
 import { Ic, str } from "../ui";
-import { RefPicker } from "../attach/Chips";
+import { RefPicker } from "../attach/RefPicker";
 import { carriesOurs, carriesRef, clearOwnDrag, readRef } from "../attach/drag";
 import { RefMark } from "../attach/RefMark";
 import { viewRefOffered } from "../attach/viewRef";
@@ -21,6 +21,7 @@ import { openEntity, rememberTitle, titleNow } from "../attach/entities";
 import { heldFromNote } from "../attach/refScope";
 import { filesOf, pastedFiles } from "../attach/pastedFiles";
 import { captureGhostFilePaste, settledFiles } from "../attach/webkitImagePaste";
+import { focusAdrift } from "../shell/focusBack";
 import { heldOf } from "./held";
 import { cancelUpload, dismissUpload, onUploadLanded, retryUpload, uploadsOf } from "./fileUploads";
 import { AnsweredFiles, Mark } from "./FileUpload";
@@ -136,7 +137,7 @@ export function noteZone(o: { ask: () => string; part: () => string; disabled?: 
     },
     onPaste: (e: ClipboardEvent) => {
       if (off()) return;
-      // As the composer takes them (`attach/Chips.tsx`): a screenshot's name read back, a spreadsheet's cells left as words.
+      // As the composer takes them (`attach/RefPicker.tsx`): a screenshot's name read back, a spreadsheet's cells left as words.
       const list = pastedFiles(e.clipboardData);
       if (list.length) {
         // Taken here, never also by a composer on screen (`thread/strayPaste.ts`).
@@ -223,9 +224,7 @@ export function NoteChips(props: { ask: string; part: string; disabled?: boolean
   const afterFrame = (from: Element, then: () => void) =>
     requestAnimationFrame(() => {
       if (gone || from.isConnected) return;
-      const now = document.activeElement;
-      if (now && now !== document.body) return;
-      then();
+      if (focusAdrift(root?.isConnected ? root : props.back?.())) then();
     });
   /** `el` when it can take the focus: on the page and not held back. */
   const usable = (el: HTMLElement | null | undefined) => (el?.isConnected && !(el as HTMLButtonElement).disabled ? el : null);

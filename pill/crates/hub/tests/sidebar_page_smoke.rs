@@ -205,6 +205,8 @@ async fn an_sdk_call_the_app_refuses_is_refused_and_its_forgiving_forms_pass() {
         (r#"pill.contract.subscribe("tasks");"#, "pill: contract.subscribe needs a callback"),
         (r#"pill.menu([]);"#, "pill.menu: expected a list of 1 to 40 menu items"),
         (r#"pill.menu({ items: [{ id: "a" }] });"#, "pill.menu: expected a menu item label"),
+        (r#"pill.badge.set({ count: 1, icon: "check-circle" });"#, "pill.badge.set: expected `icon` as one of the 27 sidebar icons (layout-dashboard,"),
+        (r#"pill.menu({ items: [{ id: "a", label: "Archive" }], anchor: document.querySelector("main") });"#, "pill: menu takes plain data (DataCloneError"),
         (r#"pill.confirm({ body: "no title" });"#, "pill.confirm: expected a title"),
         (r#"pill.export.csv({ filename: "x.csv", rows: "a,b" });"#, "pill.export.csv: expected `rows`"),
         (r#"pill.export.csv({ filename: "x.csv", rows: [{}] });"#, "pill.export.csv: expected `rows`"),
@@ -272,6 +274,15 @@ async fn an_sdk_call_the_app_refuses_is_refused_and_its_forgiving_forms_pass() {
         assert!(view.ready && view.errors.is_empty(), "{views:?}");
     }
     assert_eq!(smoke_check(&SandboxSmoke::new(local()), page, 2).await.unwrap()["smoke"], "passed");
+    // Kit 3's menu, opened as the page starts: under an element, its groups
+    // parted. One that is not drawn is no anchor, and refuses nothing.
+    let page = r#"<!doctype html><html><head></head><body><main><button id="b">More</button><button id="off" hidden>Off</button></main><script>
+  const items = [{ id: "a", label: "Archive", checked: true }, "-", { id: "b", label: "Delete", danger: true }];
+  Promise.all(["b", "off"].map((id) => pill.menu({ items, anchor: document.getElementById(id) })).concat(pill.badge.set({ count: 1, icon: "inbox" }))).then(() => pill.ready());
+</script></body></html>"#;
+    assert_eq!(pill_hub::sidebar_page_lint::kit_needed(page, 3), 3);
+    let Some((views, _)) = run_at(local(), page, 3, SMOKE_WIDTHS.to_vec()).await else { return };
+    assert!(views.iter().all(|view| view.ready && view.errors.is_empty()), "{views:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

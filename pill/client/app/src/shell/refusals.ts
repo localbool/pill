@@ -5,6 +5,7 @@
 import "../i18n/catalogs/en/shell";
 import { t } from "../i18n/t";
 import type { Key } from "../i18n/types";
+import { fullStop } from "../i18n/join";
 
 const s = (v: unknown): string => (typeof v === "string" ? v : v instanceof Error ? v.message : "");
 
@@ -112,7 +113,7 @@ export function plainWords(reason: unknown, fallback: string): string {
  */
 export function asSentence(text: string): string {
   const said = text.trim();
-  return !said || /[.!?…]["'”’)\]]*$/.test(said) ? said : `${said}.`;
+  return !said || /[.!?…。！？]["'”’」』)）\]]*$/.test(said) ? said : said + fullStop(said);
 }
 
 // npm's own lines in a tool's failure, today's (`npm error`) and before v9's (`npm ERR!`), each up to the next.

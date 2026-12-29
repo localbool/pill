@@ -119,9 +119,10 @@ test("a panel's row pointed at is the text's own tone, on every panel; the answe
   assert.equal(showcase.match(/var\(--u-control\)/g).length, 1, "said once, for Dark");
   // Quiet words and a placeholder on a control's tone read at 4.5:1 up to 5% of the text over it: a field in focus is 8% on
   // the page and 4% on a panel, in both modes, and a tag on a control says its words in the text's own ink.
-  for (const [f, box] of [["deliverables/pullRequest/pr-card.css", ".fpr-compose"], ["design/vault-password.css", ".vpf-box"]]) {
+  // A request's field stands on a question's surface too (`.akq-card`), which is the panel's.
+  for (const [f, box, on = ".u-on-panel"] of [["deliverables/pullRequest/pr-card.css", ".fpr-compose", ":is(.u-on-panel,.akq-card)"], ["design/vault-password.css", ".vpf-box"]]) {
     const focus = [...sheets.get(f).matchAll(/([^{}]*):focus-within\{background:color-mix\(in srgb,var\(--u-text\) (\d+)%,var\(--u-step\)\);?\}/g)].map((m) => [m[1].trim(), m[2]]);
-    assert.deepEqual(focus.filter(([sel]) => sel.endsWith(box)), [[box, "8"], [`.u-on-panel ${box}`, "4"]], f);
+    assert.deepEqual(focus.filter(([sel]) => sel.endsWith(box)), [[box, "8"], [`${on} ${box}`, "4"]], f);
   }
   assert.match(sheets.get("kit/model-picker.css"), /\.u-mp-chip-src\{background:color-mix\(in srgb,var\(--u-text\) 10%,var\(--u-step\)\);color:var\(--u-text\);?\}/);
   assert.match(sheets.get("design/ni-p3-asks.css"), /\.nip-cred \.nip-cred-via\{color:var\(--u-text\);?\}/);

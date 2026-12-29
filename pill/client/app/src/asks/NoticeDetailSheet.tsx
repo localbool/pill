@@ -12,6 +12,7 @@ import { For, Show, createEffect, createMemo, createSignal, untrack } from "soli
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { useModel } from "../model";
+import { hasFeature } from "../features";
 import { link, useRow } from "../sync";
 import { canMessageThread } from "../thread/messageable";
 import { go, openThread, phone, place } from "../route";
@@ -35,6 +36,7 @@ import type { DeliverablePinRecord } from "../deliverables/types";
 import "./notice-sheet.css";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
+import "./ask-stage.css";
 
 /** The 16px mark a meta line starts with: its project's icon, or Home's (or the icon it is given). */
 export function Mark(props: { project: string | null | undefined; icon?: string }): JSX.Element {
@@ -102,8 +104,9 @@ export function useNoticePins(notice: () => string, pinsKey?: () => unknown) {
 }
 
 /**
- * A notice with no file, read whole in a sheet: its words, its links, who sent it and when, Open thread, Comment (back to
- * the thread that posted it, where one did) and Dismiss.
+ * A notice with no file, read whole in a sheet: its words, its links, who sent it and when, a reply to the thread that
+ * posted it (where one did), Open thread and Dismiss. The reply is a line that is always there, as Notice Focus's; not
+ * offered (`asks_notices_ux_v2`), or on a past notice, Comment opens its field.
  */
 export function NoticeDetailSheet(props: { notice: Row | null; project: string; showProject: boolean; onClose: () => void; onDismiss?: (id: string) => void }): JSX.Element {
   const n = () => props.notice;
@@ -132,6 +135,10 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
   const comment = createNoticeComment();
   const noticeId = createMemo(() => str(n()?.id));
   createEffect(noticeId, () => comment.reset(), { defer: true });
+  /** A reply is a line that is always there, in the foot; else Comment opens its field. */
+  const replies = createMemo(() => hasFeature("asks_notices_ux_v2") && !past() && !!from.opens());
+  /** Who a reply goes to, by name. */
+  const repliesTo = useRow("thread", () => from.opens() || null);
   // A file pinned on it while it is open here (an agent that posts first and pins after): it goes on in Notice Focus,
   // where the file is drawn. Not from under a comment being written, nor one whose field was folded over words not sent
   // (Cancel and Escape keep them, and leaving the sheet would not): once it is sent, or emptied and folded.
@@ -157,10 +164,14 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
       }
       // Title-only (no words under the head, no links, no comment open): its who-and-when line is the body's last, so the
       // sheet closes up on its actions rather than keep the room a body would fill (`mbi-solo`, notice-sheet.css).
-      class={!body() && links().length === 0 && !(comment.open() && from.opens()) ? "mbi-sheet mbi-solo" : "mbi-sheet"}
+      class={!body() && links().length === 0 && (replies() || !(comment.open() && from.opens())) ? "mbi-sheet mbi-solo" : "mbi-sheet"}
       onClose={props.onClose}
       foot={
         <>
+          {/* One line, over the actions: made afresh for each notice, as its words are. */}
+          <Show when={replies() && noticeId()} keyed>
+            {(id) => <NoticeCommentBox line to={str(repliesTo()?.title) || undefined} comment={comment} thread={from.opens()!} title={parts().title || t("asks.notice")} notice={id} btn="u-btn" />}
+          </Show>
           <Show when={from.opens()}>
             {(x) => (
               <>
@@ -172,13 +183,15 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
                 >
                   {t("asks.w.openThread")}
                 </Btn>
-                <CommentButton comment={comment} class="u-btn" />
+                <Show when={!replies()}>
+                  <CommentButton comment={comment} class="u-btn" />
+                </Show>
               </>
             )}
           </Show>
           <Show when={!past() && props.onDismiss} fallback={<Btn onClick={props.onClose}>{t("asks.w.close")}</Btn>}>
             {(dismiss) => (
-              <Btn kind="pri" onClick={() => n() && dismiss()(str(n()!.id))}>
+              <Btn kind={replies() && comment.draft().trim() ? undefined : "pri"} onClick={() => n() && dismiss()(str(n()!.id))}>
                 {t("asks.w.dismiss")}
               </Btn>
             )}
@@ -209,7 +222,7 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
           <For each={links()}>{(l) => <LinkCard block={l} />}</For>
         </section>
       </Show>
-      <Show when={comment.open() && from.opens()}>
+      <Show when={!replies() && comment.open() && from.opens()}>
         {(x) => <NoticeCommentBox comment={comment} thread={x()} title={parts().title || t("asks.notice")} notice={str(n()?.id) || undefined} btn="u-btn" />}
       </Show>
     </Sheet>

@@ -229,8 +229,11 @@ fn pi_rank(name: &str, tier: Core) -> Option<(u8, usize)> {
 
 /// What a tiered opening in a project says first of the tools [`rank`]
 /// names none of ([`note_rank`]), in this order: the ones a wiki review
-/// reaches for most, so growth elsewhere drops a rarer tool before them.
-const TIERED_FILL_HEAD: [&str; 6] = ["wiki_write", "wiki_verify", "items_closed", "wiki_split", "wiki_archive", "wiki_asset_list"];
+/// reaches for most, so growth elsewhere drops a rarer tool before them;
+/// then the one that runs a command-line integration (never listed to a wiki
+/// review), so that in a cloud sandbox the smaller preview and file tools a
+/// Hive or a worker is listed there never take its room.
+const TIERED_FILL_HEAD: [&str; 7] = ["wiki_write", "wiki_verify", "items_closed", "wiki_split", "wiki_archive", "wiki_asset_list", "integration_exec"];
 
 /// [`rank`] as an opening ranks a tool ([`note`]), never as Pi's bare tools
 /// are: on a tiered list (`tiered`: it holds `tool_find`) a Hive's check-in
@@ -1254,9 +1257,10 @@ mod tests {
     }
 
     /// The fill comes after every ranked tool: [`TIERED_FILL_HEAD`] in its
-    /// order, whatever its size, then the rest, smallest first; one that does
-    /// not fit is passed over. [`rank`] names none of them, so a full list and
-    /// Home leave them lazy.
+    /// order (a wiki review's tools, then `integration_exec`), whatever its
+    /// size, then the rest, smallest first; one that does not fit is passed
+    /// over. [`rank`] names none of them, so a full list and Home leave them
+    /// lazy.
     #[test]
     fn the_fill_says_the_wiki_reviews_tools_first_then_the_smallest() {
         let find = ToolSpec { description: String::new(), ..tool("tool_find", padded(300)) };
@@ -1268,14 +1272,23 @@ mod tests {
         // Without `tool_find` it is no tiered list, and nothing is filled.
         assert_eq!(names_said(&note("antigravity", "pill", true, &list[1..]).unwrap()), ["item_claim", "board_read", "wiki_read"]);
 
+        // In a cloud sandbox `integration_exec` is said before the smaller
+        // tools listed there, which take only what it leaves.
+        let sandboxed = [("files_edit_on_node", 500), ("integration_catalog", 222), ("integration_exec", 1_144), ("sandbox_preview", 562)].map(|(name, bytes)| tool(name, padded(bytes)));
+        let sandboxed: Vec<ToolSpec> = list[..1].iter().cloned().chain(sandboxed).chain(list[5..].iter().cloned()).collect();
+        assert_eq!(names_said(&note("antigravity", "pill", true, &sandboxed).unwrap()), ["tool_find", "integration_catalog", "integration_exec", "item_claim", "board_read", "wiki_read"]);
+
         let last = pill_proto::command::HIVE_CHECK_IN_FIRST_REACHED.len();
         for tier in [Core::Hive, Core::Worker] {
             for (at, name) in TIERED_FILL_HEAD.iter().enumerate() {
                 assert_eq!(note_rank(name, tier, true), Some((6, 0, at)), "{tier:?} {name}");
             }
-            assert_eq!(note_rank("integration_exec", tier, true), Some((7, 0, last)), "{tier:?}");
+            assert_eq!(note_rank("integration_exec", tier, true), Some((6, 0, 6)), "{tier:?}");
+            for name in ["integration_catalog", "recall_read"] {
+                assert_eq!(note_rank(name, tier, true), Some((7, 0, last)), "{tier:?} {name}");
+            }
         }
-        for name in TIERED_FILL_HEAD.iter().chain(&["integration_exec", "integration_catalog", "recall_read"]) {
+        for name in TIERED_FILL_HEAD.iter().chain(&["integration_catalog", "recall_read"]) {
             assert_eq!(note_rank(name, Core::Home, true), None, "{name}");
             for tier in [Core::Hive, Core::Worker, Core::Home] {
                 assert_eq!((rank(name, tier), note_rank(name, tier, false)), (None, None), "{tier:?} {name}");

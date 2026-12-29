@@ -293,7 +293,7 @@ export function SelectIn(props: { id: string; value: string; options: Array<{ va
  * `onPress` may return a promise: the busy word holds until it settles. No spinner.
  */
 export function PressPill(props: { label: string; name?: string; after?: string; busy?: string; disabled?: boolean; class?: string; onPress: () => unknown; ref?: (el: HTMLButtonElement) => void }): JSX.Element {
-  const [state, setState] = createSignal<PressState>({ word: null, waiting: false, held: false });
+  const [state, setState] = createSignal<PressState>({ word: null, waiting: false, held: false }, { ownedWrite: true });
   const [width, setWidth] = createSignal<number | null>(null);
   const model = createPressModel(setState);
   let el: HTMLButtonElement | undefined;

@@ -13,7 +13,7 @@ import { SKIP_MESSAGE, TRIGGER_PATHS, changedPaths, decide, main, matchTrigger, 
 import { heldBack, trackOf, unifiedUnder } from "../lib/integration-matrix/catalog.mjs";
 import { builtInHelpers } from "../lib/integration-matrix/probes.mjs";
 import { UNWAIVABLE, checkDist, distDigest, expectedBuiltIns, gateReport, installersOf, isUnwaivable, judgeTier, newBreachLines, parseWaivers, readBinManifest, receiptProblems, releaseManifest, stageBins, tier1Coverage, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
-import { AT_REST, CELLS, CHALLENGE_MS, CUTS, DRAWN_MS, MEASURED, OPTIONS_LOST, OPTIONS_MS, OPTIONS_RETRY_MS, OPTIONS_TRIES, REST_FRAMES, INSPECT, STUB, UNANSWERED, WAITS, blockedSince, challengeShown, challengeTimes, childOffers, chooseChild, coverageOf, errorPass, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, offerDrawn, openConnect, openingAt, optionsIn, optionsNeverCame, pairSteps, pairsAway, optionsWait, refusalChecks, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, sticksOut, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
+import { AT_REST, CELLS, CHALLENGE_MS, CUTS, DRAWN_MS, MEASURED, OPTIONS_LOST, OPTIONS_MS, OPTIONS_RETRY_MS, OPTIONS_TRIES, REST_FRAMES, INSPECT, STUB, UNANSWERED, WAITS, blockedSince, challengeShown, challengeTimes, childOffers, chooseChild, coverageOf, errorPass, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, offerDrawn, openConnect, openingAt, optionsIn, optionsNeverCame, pairSteps, pairsAway, pressThrough, optionsWait, refusalChecks, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, sticksOut, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const GATE = resolve(here, "../scripts/release-connect-matrix-gate.sh");
@@ -737,6 +737,35 @@ test("Tier 2: an extension's pairing never begun is `pairing-not-tried`, given a
     const v = judgeTier("tier2", 1, { cells: [], records: [rec] }, new Set(["your-browser:pairing-not-tried", "your-browser:challenge-missing"]));
     assert.deepEqual([v.pass, v.crashed, v.waived, v.new_breaches.map((b) => b.key)], [false, true, [], ["your-browser:pairing-not-tried"]]);
   }
+});
+
+test("Tier 2: a Mac's permission check is given as long as a sheet to draw before Connect is `stuck-disabled`", async (t) => {
+  t.mock.method(globalThis, "setTimeout", (f) => queueMicrotask(f));
+  const m = { id: "apple-notes", name: "Apple Notes", kind: "local_permission", flow: "local_permission", os: ["macos"], linux: false, samples: [] };
+  /** One sheet whose Connect is let go `after` ms: what was found, and whether Connect was pressed. */
+  const opened = async (after) => {
+    let ready = false;
+    let pressed = false;
+    const app = {
+      until: async (x, ms) => {
+        if (!x.includes("!p.disabled")) return true;
+        if (ms < after) throw new Error("not in time");
+        return (ready = true);
+      },
+      run: async (x) => (x === INSPECT ? { open: true, words: "Apple Notes", primary: { label: "Connect", disabled: !ready }, buttons: [], widgets: { notes: [], fault: [], fieldErrors: [], wait: [] } } : false),
+      send: async (_, { userGesture } = {}) => {
+        if (!userGesture) return {};
+        pressed = true;
+        throw new Error("stopped here");
+      },
+    };
+    const rec = { id: m.id, kind: m.kind, cell: CELLS[0], phase: "macos", checks: {}, findings: [], ux: [], errors: [], shots: [] };
+    const ctx = { app, cell: { viewport: "desktop" }, rows: () => [], opts: {}, shotsDir: "" };
+    await pressThrough(ctx, rec, m, {}).catch((e) => assert.match(e.message, /stopped here/));
+    return [pressed, rec.findings.map((f) => `${f.sev} ${f.code}`)];
+  };
+  assert.deepEqual(await opened(DRAWN_MS - 1_000), [true, []], "a crowded machine answers late");
+  assert.deepEqual(await opened(Infinity), [false, ["P1 stuck-disabled"]], "one that never answers is still a breach");
 });
 
 test("Tier 2 pairsAway: a phone says where to pair, and is a breach where it offers to, or says nothing", () => {

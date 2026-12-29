@@ -24,8 +24,8 @@ import "../i18n/catalogs/en/views";
 import { t } from "../i18n/t";
 
 export function DataSourcesSheet(props: { open: boolean; view: ViewRow; onClose: () => void }): JSX.Element {
-  const [slots, setSlots] = createSignal<SourceSlot[] | null>(null);
-  const [why, setWhy] = createSignal("");
+  const [slots, setSlots] = createSignal<SourceSlot[] | null>(null, { ownedWrite: true });
+  const [why, setWhy] = createSignal("", { ownedWrite: true });
   const [busy, setBusy] = createSignal<string | null>(null);
   const page = () => props.view.id;
 

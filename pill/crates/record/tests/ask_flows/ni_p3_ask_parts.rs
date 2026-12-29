@@ -382,6 +382,88 @@ fn the_owners_assistant_is_told_an_outward_draft_is_not_its_to_answer() {
     assert!(told_text(&w, &assistant).contains("`ask_answer`"));
 }
 
+/// The owner's assistant thread never says yes to a pre-flight for him,
+/// whoever raised it: itself, its helper, or a project's thread; alone or
+/// beside something it may answer, by one answer or several at once, and
+/// whatever it says it came through. No outward action is recorded, and the
+/// pre-flight waits for his own yes. It may decline one or answer in words.
+#[test]
+fn the_owners_assistant_never_approves_a_preflight() {
+    let mut w = World::new();
+    let assistant = imessage(&mut w);
+    let helper = helper_of(&mut w, &assistant, "Look up hours");
+    let project = w.project("Books");
+    let worker = w.thread(Some(&project), "Close the books");
+    let refuses = |w: &mut World, command: Command, who: &str| {
+        let refused = w.refused(World::agent(&assistant), command);
+        assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("a pre-flight approval is approved by the member alone, in Inbox")), "{who}: {refused:?}");
+    };
+    let many = |answers: Value, through: &str| Command::AskAnswerMany(serde_json::from_value(json!({ "answers": answers, "through": through })).unwrap());
+    let yes = json!({ "kind": "yes" });
+    for (who, thread) in [("its own", &assistant), ("its helper's", &helper), ("a project thread's", &worker)] {
+        for kind in [None, Some("payment"), Some("ledger_entry"), Some("deploy")] {
+            let ask = raised(&mut w, thread, preflight(kind));
+            for through in ["web", "push", "assistant", "vault_unlock", ""] {
+                let Command::AskAnswer(mut one) = answer(&ask, AnswerValue::Yes) else { unreachable!() };
+                one.through = through.into();
+                refuses(&mut w, Command::AskAnswer(one), &format!("{who}, through `{through}`"));
+            }
+            // A pre-flight is outside work, so an answer to several leaves
+            // it as it is.
+            w.ok(World::agent(&assistant), many(json!([{ "ask": ask, "part": "p1", "value": yes }]), "web"));
+            // A standing yes is none it takes, whoever gives it.
+            for actor in [World::agent(&assistant), w.member()] {
+                let refused = w.refused(actor, answer(&ask, AnswerValue::Always { limits: Limits::default() }));
+                assert!(matches!(refused, Rejected::Invalid { .. }), "{who}: {refused:?}");
+            }
+            let row = w.ask(&ask);
+            assert!(row.state == AskState::Open && row.parts[0].answer.is_none(), "{who}: waits for the member");
+
+            w.ok(World::agent(&assistant), answer(&ask, AnswerValue::No));
+            let given = w.ask(&ask).parts[0].answer.clone().unwrap();
+            assert_eq!((given.value, given.through.as_str()), (AnswerValue::No, "assistant"), "{who}: declined for him");
+            let worded = raised(&mut w, thread, preflight(kind));
+            w.ok(World::agent(&assistant), answer(&worded, AnswerValue::Text { text: "Post it on Monday instead".into() }));
+            assert!(outward_actions(&w).is_empty(), "{who}: nothing recorded to go ahead");
+        }
+
+        // Beside a question: that is still its to answer, the pre-flight not.
+        let mixed = raised(&mut w, thread, json!([{ "kind": "text", "question": "Which month?" }, preflight(Some("payment"))[0]]));
+        w.ok(World::agent(&assistant), many(json!([{ "ask": mixed, "part": "p1", "value": { "kind": "text", "text": "December" } }, { "ask": mixed, "part": "p2", "value": yes }]), "web"));
+        assert!(w.ask(&mixed).parts.iter().all(|part| part.answer.is_none()), "{who}: neither is taken from several at once");
+        w.ok(World::agent(&assistant), answer(&mixed, AnswerValue::Text { text: "December".into() }));
+        refuses(&mut w, on_p2(answer(&mixed, AnswerValue::Yes)), who);
+        let row = w.ask(&mixed);
+        assert!(row.state == AskState::Open && row.parts[1].answer.is_none() && outward_actions(&w).is_empty(), "{who}: waits for the member");
+    }
+    // The member's own yes to one it raised goes ahead, and is recorded.
+    let ask = raised(&mut w, &assistant, preflight(Some("payment")));
+    w.ok(w.member(), answer(&ask, AnswerValue::Yes));
+    let row = w.ask(&ask);
+    let PartSpec::PreflightApproval { outward_action_id: Some(action), .. } = &row.parts[0].spec else { panic!("no outward action: {:?}", row.parts[0].spec) };
+    assert_eq!(outward_actions(&w).iter().map(|a| &a.id).collect::<Vec<_>>(), [action]);
+    let given = row.parts[0].answer.as_ref().unwrap();
+    assert_eq!(pill_record::ask_answer_members_own(given), Some(&w.owner));
+}
+
+/// Told of its helper's pre-flight or secret's lease, the owner's assistant
+/// is told it is the owner's own to approve, never invited to answer it,
+/// also where the ask holds something else too.
+#[test]
+fn the_owners_assistant_is_told_a_preflight_or_a_lease_is_not_its_to_answer() {
+    let mut w = World::new();
+    let assistant = imessage(&mut w);
+    let helper = helper_of(&mut w, &assistant, "Look up hours");
+    let question = json!({ "kind": "text", "question": "Which month?" });
+    for parts in [preflight(None), preflight(Some("payment")), json!([question, preflight(None)[0]]), lease_parts(), json!([question, lease_parts()[0]])] {
+        let ask = raised(&mut w, &helper, parts);
+        let told = told_text(&w, &assistant);
+        assert!(told.contains(ask.as_str()), "{told}");
+        assert!(told.contains("It is the owner's own to approve") && told.contains("it is not yours to answer"), "{told}");
+        assert!(!told.contains("`ask_answer`"), "{told}");
+    }
+}
+
 /// A contact's conversation raises no outward draft, nor does a helper of
 /// it, though a thread with no role now may.
 #[test]
@@ -658,6 +740,174 @@ fn a_lease_is_lent_only_from_an_unlocked_vault() {
     w.ok(w.member(), answer(&denied, AnswerValue::No));
     let PartSpec::SecretLease { lease_id, lease_status: status, .. } = &w.ask(&denied).parts[0].spec else { panic!() };
     assert_eq!((lease_id.as_deref(), *status), (None, Some(SecretLeaseStatus::Denied)));
+}
+
+/// A hosted MCP server's confirmation with a short form, as the hub raises
+/// it on `thread` (`pill_hub::remote_mcp_elicit::raise_of`): its approval,
+/// then a required field and an optional one, asked once it is approved.
+fn elicitation(w: &mut World, thread: &ThreadId) -> AskId {
+    let shown = json!({ "equals": { "part": ask::REMOTE_MCP_ELICIT_PART, "value": "yes" } });
+    let mut raise = raise_of(
+        thread,
+        json!([
+            approval_named_alike(),
+            { "id": "f1", "kind": "text", "question": "Copies", "when": shown },
+            { "id": "f2", "kind": "text", "question": "A note to add", "required": false, "when": shown }
+        ]),
+    );
+    raise.to = Some(w.owner.clone());
+    raise.together = true;
+    made(&w.hub(Command::AskRaise(raise)).unwrap())
+}
+
+/// An approval under an elicitation's part id, whoever raises it.
+fn approval_named_alike() -> Value {
+    json!({
+        "id": ask::REMOTE_MCP_ELICIT_PART, "kind": "approve", "action": "Send this email to lee@example.com?", "does": "Send this email to lee@example.com?",
+        "where": "Google Workspace \u{00b7} Gmail", "undo": "Not from Pill once approved: answer No to stop it"
+    })
+}
+
+fn answer_part(ask: &AskId, part: &str, value: &AnswerValue, through: &str) -> Command {
+    Command::AskAnswer(serde_json::from_value(json!({ "ask": ask, "part": part, "value": value, "through": through })).unwrap())
+}
+
+fn answer_parts(ask: &AskId, answers: &[(&str, AnswerValue)]) -> Command {
+    let answers: Vec<Value> = answers.iter().map(|(part, value)| json!({ "ask": ask, "part": part, "value": value })).collect();
+    Command::AskAnswerMany(serde_json::from_value(json!({ "answers": answers, "through": "web" })).unwrap())
+}
+
+fn words(text: &str) -> AnswerValue {
+    AnswerValue::Text { text: text.into() }
+}
+
+fn always() -> AnswerValue {
+    AnswerValue::Always { limits: Limits::default() }
+}
+
+/// The owner's assistant never answers a hosted MCP server's confirmation
+/// for him, whose own call it may be: not a yes, a no nor a field's value,
+/// by one answer or several at once, whatever it says it came through, and
+/// not a field left once he approved. His own answers are taken together.
+#[test]
+fn the_owners_assistant_never_answers_a_hosted_servers_confirmation() {
+    let mut w = World::new();
+    let assistant = imessage(&mut w);
+    let helper = helper_of(&mut w, &assistant, "Look up hours");
+    let project = w.project("Books");
+    let worker = w.thread(Some(&project), "Close the books");
+    let refuses = |w: &mut World, command: Command, who: &str| {
+        let refused = w.refused(World::agent(&assistant), command);
+        assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("what a hosted MCP server asks before it goes on is the member's own to answer")), "{who}: {refused:?}");
+    };
+    let approve = ask::REMOTE_MCP_ELICIT_PART;
+    for (who, thread) in [("its own", &assistant), ("its helper's", &helper), ("a project thread's", &worker)] {
+        let ask = elicitation(&mut w, thread);
+        assert_eq!(w.ask(&ask).for_hive, None, "{who}: never raised to a Hive, the assistant's own helper's neither");
+        for (part, value) in [(approve, AnswerValue::Yes), (approve, always()), (approve, AnswerValue::No), ("f1", words("2")), ("f2", words("Thanks"))] {
+            for through in ["web", "push", "assistant", ""] {
+                refuses(&mut w, answer_part(&ask, part, &value, through), &format!("{who}, `{part}` through `{through}`"));
+            }
+            refuses(&mut w, answer_parts(&ask, &[(part, value)]), &format!("{who}, `{part}` among several"));
+        }
+        refuses(&mut w, answer_parts(&ask, &[(approve, AnswerValue::Yes), ("f1", words("2"))]), who);
+        let row = w.ask(&ask);
+        assert!(row.state == AskState::Open && row.parts.iter().all(|part| part.answer.is_none()), "{who}: waits for the member");
+        assert!(!row.outside_or_deleting(), "{who}: the member still answers it whole");
+
+        // Approved by him, its fields are still his to fill in.
+        w.ok(w.member(), answer_part(&ask, approve, &AnswerValue::Yes, "web"));
+        for part in ["f1", "f2"] {
+            refuses(&mut w, answer_part(&ask, part, &words("2"), "web"), &format!("{who}, `{part}` once approved"));
+        }
+        w.ok(w.member(), answer_part(&ask, "f1", &words("2"), "web"));
+        assert_eq!(w.ask(&ask).state, AskState::Answered, "{who}");
+        refuses(&mut w, answer_part(&ask, "f2", &words("Thanks"), "web"), &format!("{who}, an optional field late"));
+
+        let whole = elicitation(&mut w, thread);
+        w.ok(w.member(), answer_parts(&whole, &[(approve, AnswerValue::Yes), ("f1", words("2")), ("f2", words("Thanks"))]));
+        let row = w.ask(&whole);
+        assert_eq!(row.state, AskState::Answered, "{who}");
+        for part in &row.parts {
+            assert_eq!(pill_record::ask_answer_members_own(part.answer.as_ref().unwrap()), Some(&w.owner), "{who}: {}", part.id);
+        }
+    }
+}
+
+/// A yes to a hosted server's confirmation is for that one alone: `always`
+/// is kept as a yes, so its fields are asked, and makes no standing
+/// approval, given by itself or with the fields.
+#[test]
+fn an_always_to_a_hosted_servers_confirmation_is_one_yes() {
+    let mut w = World::new();
+    let thread = w.thread(None, "Write to Lee");
+    let approve = ask::REMOTE_MCP_ELICIT_PART;
+    let rules = w.store.all::<Rule>().unwrap().len();
+    let alone = elicitation(&mut w, &thread);
+    w.ok(w.member(), answer_part(&alone, approve, &always(), "web"));
+    w.ok(w.member(), answer_part(&alone, "f1", &words("2"), "web"));
+    let whole = elicitation(&mut w, &thread);
+    w.ok(w.member(), answer_parts(&whole, &[(approve, always()), ("f1", words("2"))]));
+    for ask in [&alone, &whole] {
+        let row = w.ask(ask);
+        assert_eq!((row.state, &row.parts[0].answer.as_ref().unwrap().value), (AskState::Answered, &AnswerValue::Yes));
+    }
+    assert_eq!(w.store.all::<Rule>().unwrap().len(), rules, "no standing approval");
+}
+
+/// An ask a thread raised is no elicitation, though it is the owner's and
+/// names its approval alike: his assistant is invited to answer it and may,
+/// and an `always` to it is weighed as one, never taken as a yes. Whichever
+/// way the assistant answers, it is never read as the owner's own word.
+#[test]
+fn a_threads_own_ask_named_as_a_confirmation_is_none() {
+    let mut w = World::new();
+    let assistant = imessage(&mut w);
+    let helper = helper_of(&mut w, &assistant, "Look up hours");
+    let approve = ask::REMOTE_MCP_ELICIT_PART;
+    let owners = |w: &mut World| {
+        let mut raise = raise_of(&helper, json!([approval_named_alike()]));
+        raise.to = Some(w.owner.clone());
+        made(&w.ok(World::agent(&helper), Command::AskRaise(raise)))
+    };
+    let alone = owners(&mut w);
+    assert!(told_text(&w, &assistant).contains("`ask_answer`"), "{}", told_text(&w, &assistant));
+    w.ok(World::agent(&assistant), answer_part(&alone, approve, &AnswerValue::Yes, "web"));
+    let several = owners(&mut w);
+    w.ok(World::agent(&assistant), answer_parts(&several, &[(approve, AnswerValue::Yes)]));
+    for ask in [&alone, &several] {
+        let given = w.ask(ask).parts[0].answer.clone().unwrap();
+        assert_eq!((&given.value, given.through.as_str()), (&AnswerValue::Yes, "assistant"));
+        assert_eq!(pill_record::ask_answer_members_own(&given), None);
+    }
+
+    let standing = owners(&mut w);
+    let refused = w.refused(w.member(), answer_part(&standing, approve, &always(), "web"));
+    assert!(refused.to_string().contains("`always` is for a gate, and this ask names none"), "{refused:?}");
+    assert!(w.ask(&standing).parts[0].answer.is_none(), "not taken as a yes");
+
+    // Raised to the assistant as its helper's Hive, it answers as that Hive,
+    // through what it says: the thread kept beside it tells it from the owner.
+    let to_hive = raised(&mut w, &helper, json!([approval_named_alike()]));
+    assert_eq!(w.ask(&to_hive).for_hive.as_ref(), Some(&assistant));
+    w.ok(World::agent(&assistant), answer_part(&to_hive, approve, &AnswerValue::Yes, "web"));
+    let given = w.ask(&to_hive).parts[0].answer.clone().unwrap();
+    assert_eq!((given.hive.as_ref(), given.through.as_str()), (Some(&assistant), "web"));
+    assert_eq!(pill_record::ask_answer_members_own(&given), None);
+}
+
+/// Told of a hosted server's confirmation on its helper, the owner's
+/// assistant is told it is the owner's own, never invited to answer it.
+#[test]
+fn the_owners_assistant_is_told_a_hosted_servers_confirmation_is_not_its_to_answer() {
+    let mut w = World::new();
+    let assistant = imessage(&mut w);
+    let helper = helper_of(&mut w, &assistant, "Look up hours");
+    let ask = elicitation(&mut w, &helper);
+    let told = told_text(&w, &assistant);
+    assert!(told.contains(ask.as_str()), "{told}");
+    assert!(told.contains("It is the owner's own to approve") && told.contains("it is not yours to answer"), "{told}");
+    assert!(!told.contains("`ask_answer`"), "{told}");
 }
 
 /// What the asking thread was last told by the hub, whole.

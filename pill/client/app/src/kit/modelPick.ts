@@ -6,6 +6,7 @@ import { localeNow } from "../i18n/current";
 import { t } from "../i18n/t";
 import { prettyModel } from "../thread/modelWords";
 import { wordsBy } from "./wordsBy";
+import type { PlainKey } from "./wordsBy";
 
 /** One row of the catalogue: one model under one harness. */
 export interface PickRow {
@@ -413,8 +414,12 @@ export const fillShare = (stop: string | null, efforts: readonly string[]) => (s
 /** "Down" and "Sign in again" wait on the member: the fault colour. "Limited" passes by itself (ruling 46). */
 export const stateIsFault = (state: string | undefined) => !!state && !/^limited/i.test(state);
 
+/** A state as it is drawn: a row is told by the English one (`thread/pickRows.ts` `stateOf`). */
+const STATE_SAYS: Readonly<Record<string, PlainKey>> = { Down: "common.kit.pick.down", Limited: "common.kit.pick.limited", "Sign in again": "common.kit.pick.signIn" };
+export const stateSaid = (state: string): string => (Object.hasOwn(STATE_SAYS, state) ? (t as (key: PlainKey) => string)(STATE_SAYS[state]!) : state);
+
 /** A row's name for a screen reader: `<name>, <harness>, <provider>, <state>, chosen`, each part only when it has it. */
-export const rowLabel = (r: PickRow, chosen: boolean) => [rowName(r), harnessName(r), r.provider, r.state, chosen ? PICK_WORDS.chosen : null].filter(Boolean).join(t("common.kit.comma"));
+export const rowLabel = (r: PickRow, chosen: boolean) => [rowName(r), harnessName(r), r.provider, r.state && stateSaid(r.state), chosen ? PICK_WORDS.chosen : null].filter(Boolean).join(t("common.kit.comma"));
 
 /** What the shut chip shows: its row, the name, the effort's word, and the speed's word (Standard: none). */
 export interface ChipFace {

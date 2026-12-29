@@ -30,7 +30,7 @@ const MODES = [
 const V1 = "# Launch plan\n\nWe ship in the spring, with the whole team.\n\nThe budget is set at the start of the quarter.";
 const idOf = (v, prefix) => J(v).match(new RegExp(`"(${prefix}_[0-9A-HJKMNP-TV-Z]{26})"`))?.[1] ?? null;
 /** The ask's answers as drawn: the answer bar's, and a pinned file's (inline and in a foot); the filled one marked. */
-const ANSWERS = `[...document.querySelectorAll('.main.akv .akb .acts > button, .main.akv .akpin > .akp-answers > button, .dlv-host-foot .akp-answers > button')].map((b) => (b.classList.contains('pri') ? '*' : '') + b.textContent.trim())`;
+const ANSWERS = `[...document.querySelectorAll('.main.akv .akb .acts > button, .main.akv .akp-answers > button, .dlv-host-foot .akp-answers > button')].map((b) => (b.classList.contains('pri') ? '*' : '') + b.textContent.trim())`;
 
 /**
  * What the answer bar covers, in view: each question's heading, option, field and proof that the bar's box crosses
@@ -63,7 +63,7 @@ try {
     console.log(`${file}: ${J(answers)} overlap=${J(overlap)}${missing ? ` (missing: ${missing})` : ""}`);
   };
   /** The answers in view: a pinned file's, else the bar's. */
-  const answersInView = () => app.run(`(() => { const a = document.querySelector('.main.akv .akpin > .akp-answers') ?? document.querySelector('.main.akv .akb'); a?.scrollIntoView({ block: 'end' }); return !!a; })()`);
+  const answersInView = () => app.run(`(() => { const a = document.querySelector('.main.akv .akp-answers') ?? document.querySelector('.main.akv .akb'); a?.scrollIntoView({ block: 'end' }); return !!a; })()`);
   const page = (tag) => idOf(cmd(app.hub, "page.create", { project, title: `launch-plan ${tag}.md`, kind: "markdown", content: V1 }), "pag");
   const raise = (args) => {
     cmd(app.hub, "ask.raise", { thread: ran, ...args });
@@ -122,7 +122,7 @@ try {
       {
         const w = seedDeliverables(app.hub);
         await go({ kind: "needs", ask: w.ask }, w.project);
-        let missing = (await wait(`!!document.querySelector('.main.akv .akpin > .akp-answers .btn.pri')`, 30_000)) ? null : "no pinned answers";
+        let missing = (await wait(`!!document.querySelector('.main.akv .akp-answers .btn.pri')`, 30_000)) ? null : "no pinned answers";
         await answersInView();
         await shoot(`pin-before-${at}.png`, missing);
         cmd(app.hub, "deliverable.note_add", { deliverable: w.deliverable, revision: w.head, selector: { kind: "whole" }, body: "Round the totals.", send: false });
@@ -130,7 +130,7 @@ try {
         await go({ kind: "needs" }, w.project);
         await sleep(400);
         await go({ kind: "needs", ask: w.ask }, w.project);
-        missing = (await wait(`[...document.querySelectorAll('.main.akv .akpin > .akp-answers .btn.pri')].some((b) => b.textContent.trim().startsWith('Send notes'))`, 30_000)) ? null : "Send notes did not lead on the pin";
+        missing = (await wait(`[...document.querySelectorAll('.main.akv .akp-answers .btn.pri')].some((b) => b.textContent.trim().startsWith('Send notes'))`, 30_000)) ? null : "Send notes did not lead on the pin";
         await answersInView();
         await shoot(`pin-after-${at}.png`, missing);
         // Send notes may show from the hub's count before the file has loaded; its bar draws Expand only once it has.

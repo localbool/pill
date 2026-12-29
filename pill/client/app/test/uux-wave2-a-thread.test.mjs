@@ -675,7 +675,7 @@ test("T11: More holds one Move to item, which opens one window and sends the shi
   assert.match(mv, /const tid = toast\(\{ text: `Moved to/);
   // The lead, then why, ended once whether the hub's words came with a last stop or not (said live: move-thread-follow).
   assert.match(mv, /toast\(\{ id: tid, text: moveRefused\(lead, said\), subtitle: title, tone: "fault", actions: \[\] \}\)/);
-  assert.match(mv, /const moveRefused = \(lead: string, said: string\): string => \(said \? `\$\{lead\} \$\{\/\[\.!\?。！？\]\$\/\.test\(said\) \? said : `\$\{said\}\.`\}` : lead\);/);
+  assert.match(mv, /const moveRefused = \(lead: string, said: string\): string => \(said \? `\$\{lead\} \$\{\/\[\.!\?。！？\]\$\/\.test\(said\) \? said : said \+ fullStop\(said\)\}` : lead\);/);
   // The one alert is the resume question's own refusal (#30792), inside its open sheet; a move's refusal is a toast.
   assert.equal((mv.match(/role="alert"/g) ?? []).length, 1);
   assert.match(mv, /<p class="u-note fault mvr-why" role="alert">\s*<Ic i="i-fault" class="u-ic" \/>\s*<span>\{why\(\)\}<\/span>/);

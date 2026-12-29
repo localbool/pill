@@ -196,7 +196,7 @@ test("Settings 2: a confirm lists what stops, checks it before it lets the answe
   assert.equal(stopLine({ name: "Routines", items: ["Daily", "Weekly"] }), "Daily and Weekly");
   assert.equal(stopLine({ name: "Asks", items: ["One"], note: "Withdrawn" }), "Withdrawn: One");
   // Copy answers in place for the kit's two seconds (ruling 31).
-  assert.match(overlay, /timer = setTimeout\(\(\) => setCopied\(false\), AFTER_MS\);/);
+  assert.match(read("settings/Cmd.tsx"), /timer = setTimeout\(\(\) => setCopied\(false\), AFTER_MS\);/);
 });
 
 test("Settings 4: General and Agents keep every row and command of the System tab, plus Merge drafts and Days begin in", () => {
@@ -393,7 +393,7 @@ test("Settings 1, U5-A's half: the list of areas, the page at an address on one 
   assert.match(list, /role="group" aria-label=\{group\}/, "the groups are heard by name");
   assert.match(list, /aria-current=\{current\(a\.id\) \? "page" : undefined\}/);
   assert.match(list, /aria-label="New project"/);
-  assert.match(list, /aria-label=\{waits\(\) \? `\$\{a\.name\}, \$\{defs\(\)\[a\.id\]\?\.says\?\.\(\) \?\? ""\}` : undefined\}/);
+  assert.match(list, /aria-label=\{waits\(\) \? joinFacts\(\[a\.name, defs\(\)\[a\.id\]\?\.says\?\.\(\) \?\? ""\]\) : undefined\}/);
   assert.match(list, /Nothing found/);
   assert.match(list, /<Page title="Settings" layout="reading"/, "the phone's root: Settings in its bar, once");
   const at = fn(settings, "SettingsAt");

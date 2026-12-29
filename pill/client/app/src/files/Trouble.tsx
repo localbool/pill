@@ -24,6 +24,7 @@ import { driveSays } from "./explorer";
 import type { Trouble, Volume } from "./explorer";
 import "../i18n/catalogs/en/filesScreen";
 import { t as tr } from "../i18n/t";
+import { noteAfter } from "../i18n/join";
 
 /** A drive as the shared permission row draws it: its id, its name, the words `placeSays` gives, its mount path. */
 export function driveItem(v: Volume, machine: Machine, onCheck?: () => unknown, busy = false): PermissionItem {
@@ -59,7 +60,7 @@ export function TroubleBlock(props: { trouble: Trouble; path?: string; phone?: b
           <span class="fx-word" data-fault={t().fault ? "true" : undefined}>
             {t().word}
           </span>
-          <span class="sr">. </span>
+          <span class="sr">{noteAfter("", "")}</span>
           {t().sentence}
         </p>
         <Show when={props.path}>{(p) => <MidPath path={p()} class="fx-block-p" />}</Show>

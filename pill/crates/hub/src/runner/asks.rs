@@ -48,19 +48,26 @@ pub(super) async fn runs_bare(record: &Record, helper: &ThreadId, parent: &Threa
     })
 }
 
+/// Why a machine is refused a run in a thread another holds.
+const LIVES_ELSEWHERE: &str = "that thread lives on another machine";
+/// Why a machine is refused a run asked for in the name of a thread it does
+/// not run.
+const NOT_HERE: &str = "the thread that asked does not run on this machine now";
+
 impl Runner {
     /// A node asks whether a run one thread's agent started in another may
     /// go ahead. The record decides; the node is told, with the thread's
     /// own token when it may.
     pub(super) async fn on_helper(&mut self, node: NodeId, frame: HelperFrame) {
         let ask = HelperAsk::from_frame(&node, &frame);
-        let elsewhere = self.transcripts.view(&frame.thread).and_then(|view| view.runner()).is_some_and(|holder| holder != node);
-        let refused = if elsewhere {
-            Some("that thread lives on another machine".to_owned())
+        let refused = if self.held_elsewhere(&node, &frame.thread) {
+            Some(LIVES_ELSEWHERE.to_owned())
         } else if self.outbox.is_sandbox_link(&node) {
             self.link_may_start(&node, &frame).await.err()
         } else {
-            None
+            // Before the record is asked: nothing is made, or queued, for one
+            // that may not ask.
+            self.asked_from(&node, &frame.parent).await.err()
         };
         let mut answer = if let Some(reason) = refused {
             HelperAnswer::Refused { asked: frame.thread.clone(), reason }
@@ -100,14 +107,66 @@ impl Runner {
         }
     }
 
+    /// Whether another than `node` holds `thread`. For a machine, a sandbox's
+    /// link noted beside it does too: the thread is on its way into that
+    /// sandbox, and is the machine's again only once placed there.
+    fn held_elsewhere(&self, node: &NodeId, thread: &ThreadId) -> bool {
+        let Some(view) = self.transcripts.view(thread) else { return false };
+        view.runner().is_some_and(|holder| &holder != node) || view.link.is_some_and(|link| &link != node)
+    }
+
+    /// [`Self::runs_asker`], for a machine that may also be an Agent-Managed
+    /// server: one that does not take `parent`'s work asks for none in its
+    /// name, though still noted as running it (its project's servers changed,
+    /// or `parent` left the project, since), and is let go of now where the
+    /// record says `parent` left it. Fails closed where that cannot be read.
+    async fn asked_from(&mut self, node: &NodeId, parent: &ThreadId) -> Result<(), String> {
+        if server_refuses(&self.record, parent, node).await {
+            self.leave_refusing_server(parent).await;
+            return Err(NOT_HERE.into());
+        }
+        self.runs_asker(node, parent).await
+    }
+
+    /// Whether `node` runs `parent`, so may ask for runs in its name. Work
+    /// left on a machine its thread has moved off asks for none: the record
+    /// would take the run for one started where the thread is now.
+    ///
+    /// A sandbox's link runs only the threads noted on it, and on no machine
+    /// (one on its way in is its machine's until placed there). A machine runs
+    /// those that live on it ([`ThreadView::runner`]). A thread noted nowhere
+    /// that has run has moved off every machine (into a sandbox let go of
+    /// since, or off a server that refuses its work): none runs it until it is
+    /// placed again. One the hub has nothing of that ran (never placed, or its
+    /// transcripts put back to an earlier copy) is asked for by the machine
+    /// its row names, or by any where that names nowhere, as such a thread's
+    /// first piece makes its sender its machine
+    /// ([`Transcripts::take_claiming`]). One the record has not is run by
+    /// none, whoever is noted for it: a task for a thread that is no helper of
+    /// its is weighed by the record without a look at it. Refused where its
+    /// row cannot be read.
+    pub(super) async fn runs_asker(&self, node: &NodeId, parent: &ThreadId) -> Result<(), String> {
+        let view = self.transcripts.view(parent).unwrap_or_default();
+        if self.outbox.is_sandbox_link(node) {
+            return if view.runner().as_ref() == Some(node) { Ok(()) } else { Err("a sandbox starts runs only from the thread it runs".into()) };
+        }
+        let holder = view.runner();
+        let ran = view.last_host.is_some() || view.last_seq > 0;
+        if holder.as_ref().map_or(ran, |holder| holder != node) {
+            return Err(NOT_HERE.into());
+        }
+        let id = parent.clone();
+        let row = self.record.read_fast(move |store| store.find::<Thread>(id.as_str())).await.map_err(|err| format!("where the thread that asked runs could not be read: {err}"))?;
+        // Noted here, that stands: its row takes its machine only as its
+        // turn starts there.
+        if row.is_none_or(|row| holder.is_none() && crate::nodes::lives_elsewhere(&row, node)) { Err(NOT_HERE.into()) } else { Ok(()) }
+    }
+
     /// Whether a cloud sandbox's link may start `frame.thread`: only a
     /// helper of a thread the link runs, made under it and run nowhere yet
     /// (or by this link already). Never another thread of the workspace.
     pub(super) async fn link_may_start(&self, link: &NodeId, frame: &HelperFrame) -> Result<(), String> {
-        let runs_parent = self.transcripts.view(&frame.parent).is_some_and(|view| view.link.as_ref() == Some(link));
-        if !runs_parent {
-            return Err("a sandbox starts runs only from the thread it runs".into());
-        }
+        self.runs_asker(link, &frame.parent).await?;
         if frame.thread == frame.parent {
             return Err("a thread is not its own helper".into());
         }
@@ -120,7 +179,7 @@ impl Runner {
         }
         let view = self.transcripts.view(&frame.thread).unwrap_or_default();
         if view.node.is_some() || view.link.as_ref().is_some_and(|l| l != link) {
-            return Err("that thread lives on another machine".into());
+            return Err(LIVES_ELSEWHERE.into());
         }
         Ok(())
     }
@@ -195,7 +254,10 @@ impl Runner {
     /// record is told where its run is placed too; refused there, why, and
     /// the caller refuses the leave ([`Self::note_begun_on_link`]). So is one
     /// on a provider's pool sandbox that may not run its work now
-    /// (`SqliteStore::pool_helper_refused`).
+    /// (`SqliteStore::pool_helper_refused`), and one asked for in the name of
+    /// a thread `node` no longer runs ([`Self::runs_asker`]), or for one held
+    /// elsewhere by now: a task that waited in the queue may be let go after
+    /// `parent`, or `thread` itself, moved.
     ///
     /// Its last turn sent to that machine's Isolated VM, and this run, a task
     /// of `parent`'s, outside it: it is noted as sent to none, as the hub sends
@@ -215,8 +277,12 @@ impl Runner {
             self.leave_refusing_server(thread).await;
             return Err("it no longer runs on the machine that asked to start it".into());
         }
+        self.asked_from(node, parent).await?;
         if !self.outbox.is_sandbox_link(node) {
             pool_leave(&self.record, node, thread, self.clock.now()).await?;
+        }
+        if self.held_elsewhere(node, thread) {
+            return Err(LIVES_ELSEWHERE.into());
         }
         // The gateway may be asked about its token before the record's
         // events reach this task.

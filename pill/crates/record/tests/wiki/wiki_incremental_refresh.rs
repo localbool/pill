@@ -151,7 +151,7 @@ fn a_burst_of_merges_wakes_one_targeted_review_and_the_daily_slot_stays_on_the_g
         // default branch's files holding its change count as merged.
         "or the default branch's files at those paths already hold its change (a squash or rebase merge gives merged work a new commit)",
         "reading the files on the default branch, never `git show <commit>` or `git log --all` alone",
-        "Otherwise `wiki_read` it and compare it with what the default branch holds at those paths.",
+        "Otherwise `wiki_read` it (`view: \"full\"`) and compare it with what the default branch holds at those paths.",
         "[UNPINNED]: if it is out of date, rewrite it with `wiki_write`",
         // WB-3H: an unmerged branch keeps a page flagged even when it still
         // matches the default branch, and a rewrite keeps every fact it can.

@@ -187,6 +187,10 @@ export class Take {
   facts: Facts = { name: "", ready: false, paired: false, inviting: false, agent: 0, allowed: -1, sessions: 0, link: "off", device: "" };
   /** What all of them know. */
   told = "";
+  /** The app's own line, in the language it was last put on any of them; "" where none has it. The member's words are never this. */
+  private line = "";
+  /** What the member is typing is on the middle one. */
+  private typing = false;
   /** Something was asked of it: whoever draws it is told. */
   onWake: (() => void) | null = null;
   /** Something of it is to be somewhere else, or say something else: what is not stepped is put there. */
@@ -385,28 +389,47 @@ export class Take {
     this.send(this.pill, 0.12, () => this.place("meet"));
   }
   /** Typed: on the one in the middle alone. */
-  type(words: string): void {
+  type(words: string, ours = false): void {
+    this.typing = !!words && !ours;
+    if (ours) this.line = words;
     this.pill.print(words || this.told);
     if (words) this.pill.give.v -= 0.5;
     this.set();
   }
   /** All of them have it already, with nothing to be seen. */
-  knew(words: string): void {
+  knew(words: string, ours = false): void {
     this.told = words;
+    this.line = ours ? words : "";
+    this.typing = false;
     for (const b of [this.pill, ...this.others]) b.print(words);
     this.set();
   }
-  /** Told: each of the others turns and has it, the nearest first. */
-  tell(words: string): void {
+  /** Told: each of the others turns and has it, the nearest first. `ours`: it is the app's own line. */
+  tell(words: string, ours = false): void {
     this.told = words;
+    this.line = ours ? words : "";
+    this.typing = false;
     if (this.pill.says !== words) this.pill.print(words);
     this.pill.give.v -= 2.4;
     const from = this.field(-1, false);
     this.others.forEach((b, i) => {
       const p = this.field(i, false);
       const far = Math.hypot(p.x - from.x, p.y - from.y) / from.len;
-      this.at(0.1 + far * 0.16, () => b.say(words));
+      this.at(0.1 + far * 0.16, () => b.say(this.told)); // as it is by then: the app may speak another language
     });
+    this.set();
+  }
+  /** The first screen is gone before the app's own line was told: known all the same, nothing printed. */
+  passed(words: string): void {
+    if (!this.told) this.told = this.line = words;
+  }
+  /** The app's own line in the language it speaks now: printed again on each that has it, never over the member's words. */
+  reword(words: string): void {
+    const was = this.line;
+    if (!was || was === words) return;
+    this.line = words;
+    if (this.told === was) this.told = words;
+    for (const b of [this.pill, ...this.others]) if (b.says === was && !(b === this.pill && (this.typing || this.act !== "meet"))) b.print(words);
     this.set();
   }
   /** On to another scene. */

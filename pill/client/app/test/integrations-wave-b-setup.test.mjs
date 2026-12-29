@@ -1218,7 +1218,7 @@ test("machines: every one listed, those that cannot keep it disabled with the re
   assert.deepEqual(C.eligible(e, machines, { screen: true }).map((n) => n.why), ["No screen", "", "Not connected"]);
   assert.equal(C.firstHost(e, machines, { screen: true }), "m");
   assert.match(SHEET, /eligible\(props\.unified && e\.id !== props\.unified\.parent\.id \? props\.unified\.parent : e, props\.machines\(\), \{ screen: screen\(\) \}\)/);
-  assert.match(SHEET, /name: n\.ok \? n\.name : `\$\{n\.name\} \(\$\{n\.why\}\)`, disabled: !n\.ok/);
+  assert.match(SHEET, /name: n\.ok \? n\.name : bracketed\(n\.name, n\.why \?\? ""\), disabled: !n\.ok/);
 });
 
 test("Ruling 36: the switch is offered from a remote thread only where the machine sandboxes calls, on by default, and asks first to turn on", () => {
@@ -1398,16 +1398,19 @@ test("Ruling 40: cancel takes off the tool the sheet added, naming its profile; 
 /**
  * The pairing's own body with no page (`loadTsx`), taken through Continue, Copy link, the browser that answers paired
  * once it has the link (one paired before it is an earlier setup's: `leftBehind`) and a test that passes, up to
- * Connect. The sheet is a stand-in whose `finish` waits for `ends` (the owner's Off on its way).
+ * Connect. The sheet is a stand-in whose `finish` waits for `ends` (the owner's Off on its way). `pick`: Your Browser's
+ * sheet, with Chrome and Edge to choose from, Edge's extension there too.
  */
-async function pairedUpToConnect({ again } = {}) {
+async function pairedUpToConnect({ again, pick } = {}) {
   const sent = [];
   let parts;
   let ends;
   let stage = "idle";
   let gen = 0;
-  let linked = false;
   let look;
+  const kept = again ? [again] : [];
+  const listed = [{ name: "Chrome", app: "Google Chrome", browser_id: "chrome-1", paired: false }, ...(pick ? [{ name: "Edge", app: "Microsoft Edge", browser_id: "edge-1", paired: false }] : [])];
+  const pairs = (id, paired) => listed.filter((b) => b.browser_id === id).forEach((b) => (b.paired = paired));
   const signals = {
     createSignal: (v) => [() => v, (next) => (v = typeof next === "function" ? next(v) : next)],
     createMemo: (f) => () => f(),
@@ -1415,7 +1418,7 @@ async function pairedUpToConnect({ again } = {}) {
     onCleanup: () => {},
   };
   const api = {
-    integrationRows: () => ({ profiles: () => (again ? [again] : []) }),
+    integrationRows: () => ({ profiles: () => kept, profilesLoaded: () => true }),
     profilesOf: (all) => all,
     browserIdOf: (p) => p?.fields?.browser_id ?? "",
     browserAppOf: (p) => p?.fields?.browser_app ?? "",
@@ -1424,9 +1427,14 @@ async function pairedUpToConnect({ again } = {}) {
     hubHereKnown: () => true,
     hubIsHere: () => true,
     install: async () => ({ ok: true, output: { installed: true } }),
-    pairPoll: async () => ({ ok: true, output: { browsers: [{ name: "Chrome", app: "Google Chrome", browser_id: "chrome-1", paired: linked }] } }),
-    pairStep: async (_, step, extra) => (sent.push([step, extra]), step === "start" && (linked = true), { ok: true }),
-    profileUpdate: async () => ({ ok: true }),
+    pairPoll: async () => ({ ok: true, output: { browsers: listed.map((b) => ({ ...b })) } }),
+    pairStep: async (_, step, extra) => {
+      sent.push([step, extra]);
+      if (step === "start") pairs(`${extra.browser}-1`, true);
+      if (step === "revoke") pairs(extra.browser_id, false);
+      return { ok: true };
+    },
+    profileUpdate: async ({ profile, fields }) => (kept.filter((p) => p.id === profile).forEach((p) => Object.assign(p, { fields })), { ok: true }),
     noteTested: () => {},
     dropPairLink: () => {},
   };
@@ -1438,8 +1446,9 @@ async function pairedUpToConnect({ again } = {}) {
   const M = await loadTsx(`${DIR}/ExtensionPairSetup`, { ...real, "solid-js": signals, "./api": api, "./SetupSheet": { freeName: (n) => n } }, { patch });
   const x = {
     entry: byId("your-browser"),
-    way: { extension_pair: { stores: [{ browser: "chrome", name: "Chrome", label: "Chrome Web Store" }] } },
+    way: { extension_pair: { stores: [{ browser: "chrome", name: "Chrome", label: "Chrome Web Store" }, ...(pick ? [{ browser: "edge", name: "Edge", label: "Edge Add-ons" }] : [])] } },
     again,
+    ...(pick ? { unified: { pick: () => pick, choose: (id) => (pick = id), detected: () => ["chrome", "edge"] } } : {}),
     request: {},
     here: () => true,
     host: () => "nod_a",
@@ -1456,9 +1465,9 @@ async function pairedUpToConnect({ again } = {}) {
     whileInstalling: (_name, work) => work(),
     words: (r, w) => r || w,
     connection: async () => ({ id: "icn_1" }),
-    profile: async () => ({ id: "ipr_1" }),
+    profile: async () => (kept.some((p) => p.id === "ipr_1") || kept.push({ id: "ipr_1", name: "Chrome", fields: {} }), { id: "ipr_1" }),
     takeBack: async () => void sent.push(["takeBack"]),
-    finish: () => new Promise((r) => (ends = r)),
+    finish: (m) => (sent.push(["finish", m.called]), new Promise((r) => (ends = r))),
     use: (p) => (parts = p),
     Can: () => null,
   };
@@ -1480,7 +1489,8 @@ async function pairedUpToConnect({ again } = {}) {
   parts.act().on();
   await rest();
   assert.equal(typeof ends, "function", "Connect reached the sheet's finish, still on its way");
-  return { parts, sent, rest, stage: () => stage, ends: () => ends(), restore: () => Object.assign(globalThis, page) };
+  sent.length = 0;
+  return { x, kept, look: () => look(), parts, sent, rest, stage: () => stage, ends: () => ends(), restore: () => Object.assign(globalThis, page) };
 }
 /** The browser this sheet paired is unpaired first, then its pairing called off. */
 const CALLED_OFF = [
@@ -1530,6 +1540,54 @@ test("#54904: Pair again is still never called off, its last write on its way or
   try {
     assert.equal(s.parts.cancel(), undefined);
     assert.deepEqual(s.sent, []);
+  } finally {
+    s.restore();
+  }
+});
+
+/** Chrome connected up to the sheet's last write, and that refused: the sheet stands at its failure. */
+async function chromeNotSaved() {
+  const s = await pairedUpToConnect({ pick: "chrome" });
+  assert.equal(s.kept[0].fields.browser_id, "chrome-1", "Connect bound Chrome before the last write");
+  s.x.to("failed");
+  s.ends();
+  await s.rest();
+  return s;
+}
+
+test("#81406: the last write refused for Chrome, then Edge chosen: Continue pairs Edge, and Chrome's pairing is let go", async () => {
+  const s = await chromeNotSaved();
+  try {
+    s.x.unified.choose("edge");
+    assert.equal(s.parts.act().label, "Continue");
+    s.parts.act().on();
+    await s.rest();
+    assert.equal(s.parts.act().disabled, true, "Chrome never answers for Edge");
+    await s.x.copyLink();
+    s.look();
+    await s.rest();
+    assert.equal(s.parts.act().disabled, false, "Edge's test passed");
+    s.parts.act().on();
+    await s.rest();
+    const own = { profile: "ipr_1" };
+    assert.deepEqual(s.sent, [["revoke", { browser_id: "chrome-1", ...own }], ["start", { browser: "edge", ...own }], ["test", { browser_id: "edge-1", ...own }], ["finish", "Edge"]]);
+    assert.deepEqual(s.kept.map((p) => p.fields.browser_id), ["edge-1"], "one profile, Edge's");
+  } finally {
+    s.restore();
+  }
+});
+
+test("#81406: the last write refused for Chrome, Edge chosen, then Chrome again: Continue finds it paired, with no new link", async () => {
+  const s = await chromeNotSaved();
+  try {
+    s.x.unified.choose("edge");
+    s.x.unified.choose("chrome");
+    s.parts.act().on();
+    await s.rest();
+    assert.equal(s.parts.act().disabled, false, "Chrome answers again, and its test passed");
+    s.parts.act().on();
+    await s.rest();
+    assert.deepEqual(s.sent, [["test", { browser_id: "chrome-1", profile: "ipr_1" }], ["finish", "Chrome"]]);
   } finally {
     s.restore();
   }
@@ -1646,11 +1704,13 @@ test("gone host (Layer-3 #22465, Review 1 P2-2): no Add on a machine that is gon
 test("Layer-4 (#22465, Review 1 M2, N4): focus is handed on when the switch or the sign-in goes, and why is said", () => {
   const h = SHEET.slice(SHEET.indexOf("const handOn = () =>"), SHEET.indexOf("let switchWas = false;"));
   assert.match(h, /if \(ends\.closed \|\| stage\(\) === "working"\) return;/, "never during a wait");
-  assert.match(h, /if \(!sheet \|\| focusIn\(sheet, at\)\) return;/, "a focus still in the sheet stays");
+  assert.match(h, /if \(focusLeft\(sheet, document\.activeElement, pri\)\) \(pri \?\? sheet\)\.focus\(\{ preventScroll: true \}\);/, "a focus on a control still in the sheet stays");
   // ...where the member can still reach it: never under a part hidden under a note (#40777 P2-1), in to() as well.
   assert.match(SHEET, /const focusIn = \(sheet: HTMLElement, at: Element \| null\): boolean => !!at && at !== document\.body && sheet\.contains\(at\) && !at\.closest\("\[hidden\]"\);/);
-  assert.match(SHEET, /const lost = !focusIn\(sheet, at\);/);
-  assert.match(h, /\(sheet\.querySelector<HTMLButtonElement>\("\.u-sheet-f \.u-btn\.pri:not\(:disabled\)"\) \?\? sheet\)\.focus\(\{ preventScroll: true \}\)/);
+  // ...and never on the sheet's own box with a button to go to: the window puts it there as the control that had it goes.
+  assert.match(SHEET, /const focusLeft = \(sheet: HTMLElement, at: Element \| null, to: HTMLElement \| null\): boolean => !focusIn\(sheet, at\) \|\| \(at === sheet && !!to\);/);
+  assert.match(SHEET, /const lost = focusLeft\(sheet, at, pri\);/);
+  assert.match(h, /const pri = sheet\.querySelector<HTMLButtonElement>\("\.u-sheet-f \.u-btn\.pri:not\(:disabled\)"\);/);
   const fx = SHEET.slice(SHEET.indexOf("let switchWas = false;"), SHEET.indexOf("const runsOn = () =>"));
   assert.match(fx, /\(\) => offerProxy\(\) && letsIn\(\)/, "watches what draws the switch");
   assert.match(fx, /if \(shown \|\| !was\) return;\s*setAsking\(false\);\s*handOn\(\);/, "its confirm goes with it (N4)");
@@ -1919,7 +1979,7 @@ test("a browser window's sign-in that did not finish says so, never that the mem
 // own Toggle, pressed by its own `onChange`; the machines are a signal flipped mid-sheet, as `useMachines()` does.
 
 const FRAME_HOOK =
-  "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, level, setLevel, setValues, callOff, takeBack, choose, wayInstead, switchTo, pickWay, makeSetup, foot, close, imports, take, values, host, faultDetails });\n";
+  "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, level, setLevel, setValues, callOff, takeBack, choose, wayInstead, switchTo, pickWay, makeSetup, foot, close, imports, take, values, host, faultDetails, picking });\n";
 /** The hub a sheet that signs in talks to: each call by name, answered by the test that sets it. */
 let hubNow = {};
 /**
@@ -1964,6 +2024,8 @@ const FR = await loadTsx(
     "./api": {
       ...Object.fromEntries(["install", "connect", "profileAdd", "profileUpdate", "profileSecretSet", "profileSecretClear", "profileImport", "removeProfile", "profileTest", "updateConnection", "disconnect", "ownerStepComplete"].map((name) => [name, hubCall(name)])),
       runOwnerStepStream: (...args) => hubNow.runOwnerStepStream(...args),
+      ownerStep: (...args) => hubNow.ownerStep(...args),
+      readStepOutput: () => ({}),
       offersProfileImport: () => hubOffers,
       bareExit: BARE_EXIT_OF,
       killed: KILLED_OF,
@@ -2009,17 +2071,18 @@ function frameRig({ machines: start = [MAC], entry = "github", request: asks = {
     r.focused = el.name;
     r.page.activeElement = el;
   };
+  const close = { name: "close", closest: none };
   const pri = { name: "primary", closest: none };
   pri.focus = focus(pri);
   const sheet = {
     name: "sheet",
     closest: none,
-    contains: (el) => el === sheet || el === field || el === pri,
+    contains: (el) => el === sheet || el === field || el === pri || el === close,
     // Nowhere's foot is Close and Add a machine: no primary.
     querySelector: (sel) => (sel.includes(".u-btn.pri") ? (r.sheet.nowhere() ? null : pri) : null),
   };
   sheet.focus = focus(sheet);
-  r.page = { body, field, activeElement: field, querySelector: (sel) => (sel === ".um-int-sheet" ? sheet : null) };
+  r.page = { body, field, close, activeElement: field, querySelector: (sel) => (sel === ".um-int-sheet" ? sheet : null) };
   r.raf = [];
   const was = { document: globalThis.document, requestAnimationFrame: globalThis.requestAnimationFrame };
   globalThis.document = r.page;
@@ -2116,13 +2179,19 @@ test("#40777 M2: the last machine going offline mid-sheet says nowhere's note in
     assert.match(r.sheet.said(), /^GitHub needs .+ that is connected\. None is\.$/);
     assert.equal(r.focused, "sheet", "the field is hidden under the note: the focus is moved off it, to the sheet (nowhere's foot has no primary)");
     assert.notEqual(r.page.activeElement, r.page.field, "never left on a hidden field (#40777 P2-1)");
-    // Back: nothing more is said, and the focus, in the sheet now, stays where it is.
+    // Back: nothing more is said, and the focus, left on the sheet's own box, goes on to the primary the fields bring.
     r.focused = null;
     await r.offline(false);
     assert.equal(r.sheet.nowhere(), false);
     assert.equal(r.sheet.said(), r.nowhereSays, "the fields coming back say nothing new");
-    assert.equal(r.focused, null, "a focus in the sheet is never moved");
-    assert.equal(r.page.activeElement.name, "sheet");
+    assert.equal(r.focused, "primary", "the sheet's box is no control the member put it on");
+    // Offline and back with the focus on a control that is there all along: never moved.
+    await r.offline(true);
+    r.page.activeElement = r.page.close;
+    r.focused = null;
+    await r.offline(false);
+    assert.equal(r.focused, null, "a focus on a control in the sheet is never moved");
+    assert.equal(r.page.activeElement.name, "close");
     // Offline again with the focus dropped on the page from the foot, then back: it goes to the primary the fields bring.
     await r.offline(true);
     r.page.activeElement = r.page.body;
@@ -2151,6 +2220,14 @@ test("#40777 P2-1: a stage's change under nowhere moves a focus kept on a hidden
     r.sheet.to("failed", "It did not answer.");
     await r.settle();
     assert.equal(r.focused, null, "a reachable field keeps the focus");
+    // A wait puts the focus on the sheet's own box and leaves it there; the wait over, it goes on to the primary.
+    r.page.activeElement = r.page.body;
+    r.sheet.to("working");
+    await r.settle();
+    assert.equal(r.page.activeElement.name, "sheet", "never on the primary while a wait is out");
+    r.sheet.to("failed", "It did not answer.");
+    await r.settle();
+    assert.equal(r.page.activeElement.name, "primary", "the failure's own button has it");
   });
   assert.match(SHEET, /<div class="um-int-setup-held" hidden=\{nowhere\(\)\} inert=\{nowhere\(\) \? true : undefined\}>/, "inert too, for WebKit");
 });
@@ -3343,9 +3420,10 @@ test("a hub from before the words keeps the roster's, way by way; one that says 
 
 /**
  * A browser sign-in run on the sheet's own Frame against a hub that keeps its rows: what was called, in order, and the
- * live session, ended by the test (`end`). `took` is what the machine's second step answers to each code.
+ * live session, ended by the test (`end`). `took` is what the machine's second step answers to each code, `oneShot` what
+ * its one-shot step does.
  */
-async function browserSignIn({ entry = "flyctl", provider = "browser", took = () => ({ ok: true, output: {} }), test: tests = () => ({ ok: true, output: {} }) }, fn) {
+async function browserSignIn({ entry = "flyctl", provider = "browser", took = () => ({ ok: true, output: {} }), oneShot = () => ({ ok: true, output: {} }), test: tests = () => ({ ok: true, output: {} }) }, fn) {
   const log = [];
   const kept = new Map();
   let n = 0;
@@ -3364,6 +3442,7 @@ async function browserSignIn({ entry = "flyctl", provider = "browser", took = ()
     removeProfile: says("removeProfile", (_, p) => (kept.delete(p.id), { ok: true, left: false, away: false })),
     profileTest: says("profileTest", (...args) => tests(...args)),
     ownerStepComplete: says("ownerStepComplete", (a) => (s.codes.push(a), took(a))),
+    ownerStep: says("ownerStep", (a) => oneShot(a)),
     runOwnerStepStream: (a) => {
       log.push("start");
       s.started = a;
@@ -3496,6 +3575,49 @@ test("a sign-in whose program was killed blames nobody, whatever its kind says o
   }
 });
 
+test("a one-shot sign-in whose program was killed blames nobody: a vault's own login, or a machine from before live sign-ins", async () => {
+  // The app's own reading (api.ts) of what the hub gives a program that ran: its exit code, and none for one killed.
+  let ran = {};
+  globalThis.__oneShotHub = async () => ({ ok: true, output: { kind: "integration_owner_step", ok: false, ...ran } });
+  const [there] = await loadMany([`${DIR}/api`], {
+    "../../sync": `const hasFeature = () => true; const status = () => null; const hubTakesSignInCodes = () => true; const link = () => 0; const send = (name, args) => ({ answer: Promise.resolve(globalThis.__oneShotHub(name, args)) }); const read = async () => ({});
+const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => () => true;`,
+    "./sync": "const status = () => null;",
+    "../shared": "const shared = (f) => f;",
+    "@pill/sync": "const keptOffDevice = () => true;",
+  });
+  const endings = (fail, unfinished) => [
+    [{ exit_code: null }, unfinished],
+    [{}, unfinished],
+    [{ exit_code: 1 }, fail],
+    [{ exit_code: null, error: "Mac Studio is away" }, "Mac Studio is away"],
+  ];
+  try {
+    for (const [entry, provider, flow, fail, unfinished] of [
+      // Bitwarden's own login, never live.
+      ["bitwarden", "", {}, "Bitwarden did not accept that sign-in.", "Bitwarden's sign-in could not finish. Try again."],
+      // Live ones on a machine from before: by the integration's name, or as the kind itself says of one killed.
+      ["flyctl", "browser", { stream: true }, "Fly.io's window was closed.", "Fly.io's sign-in could not finish. Try again."],
+      ["vdirsyncer", "google", { stream: true, killed: () => "Google's sign-in could not finish. Try again." }, "Google did not finish the sign-in. Check each step below, then try again.", "Google's sign-in could not finish. Try again."],
+    ])
+      for (const [output, says] of endings(fail, unfinished))
+        await browserSignIn({ entry, provider, oneShot: there.ownerStep }, async (s, r) => {
+          ran = output;
+          const run = r.sheet.run({ step: "login", found: () => {}, fail: () => fail, ...flow });
+          if (flow.stream) {
+            await s.until(() => s.end);
+            s.end("failed", { legacy: true });
+          }
+          await run;
+          await s.until(() => !s.kept.size);
+          assert.deepEqual([r.sheet.stage(), r.sheet.why().replace(/\.$/, "")], ["failed", says.replace(/\.$/, "")], `${entry}: ${JSON.stringify(output)}`);
+          assert.deepEqual([s.log.includes("ownerStep"), s.log.includes("profileTest")], [true, false], entry);
+        });
+  } finally {
+    delete globalThis.__oneShotHub;
+  }
+});
+
 test("a pasted code's second step killed never blames the code: at the field while the program waits, or on the sheet", async () => {
   const says = { killed: "it was ended by a signal", wrong: "" };
   const took = (a) => ({ ok: false, reason: says[a.code] });
@@ -3619,6 +3741,59 @@ test("#61423: Try again itself still finishes the sign-in, and is offered again 
     r.sheet.close();
     assert.deepEqual(ended, [["onDone", "first@northfield.example"]]);
   });
+});
+
+test("#81406: Your Browser's Off refused for Chrome: Edge chosen, the foot offers Continue and no Try again; Chrome pressed again keeps it", async () => {
+  const [pick, setPick] = SOLID.createSignal("chrome");
+  const unified = {
+    parent: shipped("your-browser"),
+    backend: () => "your-browser",
+    pick,
+    choose: (id) => setPick(id),
+    detected: () => ["chrome", "edge"],
+    setDetected: () => {},
+    offersDia: () => false,
+    fixed: false,
+    diaOn: () => undefined,
+    settle: () => {},
+    settled: async () => {},
+    gone: new Set(),
+    drawn: () => "your-browser#0",
+    redraw: () => {},
+  };
+  const hub = { connect: () => ({ ok: true, output: { id: "icn_1" } }), profileAdd: () => ({ ok: true, output: { id: "ipf_1" } }), updateConnection: () => BUSY, profileUpdate: () => ({ ok: true, output: {} }) };
+  await onFrame(
+    async (r) => {
+      r.toggle.onChange(false);
+      await r.settle();
+      // The pairing's own body, as it hands its primary over (ExtensionPairSetup.tsx).
+      const x = r.sheet.makeSetup("");
+      const went = [];
+      x.use({ act: () => ({ label: "Continue", on: () => went.push(pick()) }) });
+      const foot = () => {
+        r.seen.length = 0;
+        r.sheet.foot();
+        return ["Try again", "Continue"].filter((w) => r.seen.some((s) => s.kids[0] === w));
+      };
+      x.to("working");
+      const k = await x.connection();
+      await x.finish({ called: "Chrome", connection: k.id, profile: "ipf_1" });
+      await r.settle();
+      assert.equal(r.sheet.stage(), "failed");
+      assert.deepEqual(foot(), ["Try again"]);
+      r.sheet.picking().onChange("chrome");
+      await r.settle();
+      assert.deepEqual(foot(), ["Try again"], "the browser it is for");
+      r.sheet.picking().onChange("edge");
+      await r.settle();
+      assert.equal(r.sheet.picking().value, "edge");
+      assert.deepEqual(foot(), ["Continue"]);
+      r.seen.find((s) => s.kids[0] === "Continue").p.onClick();
+      assert.deepEqual(went, ["edge"]);
+      assert.equal(callsOf("updateConnection").length, 1, "Chrome's Off is not sent again");
+    },
+    { entry: "your-browser", hub, unified },
+  );
 });
 
 test("#61423: Cancel while the account's name is saved takes back what the sheet made, and says it was cancelled", async () => {

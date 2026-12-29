@@ -74,6 +74,11 @@ pub struct RunExtras {
     /// Told to the engine ([`zeron_engine::registry::PreparedRun`]) so the
     /// chat hears of it and the run's process is not kept warm without them.
     pub omitted_tool_servers: Vec<String>,
+    /// The run's [`RunHook::run_fingerprint`], by the very settings `env`
+    /// was made of: read a moment later, it may be of others already (the
+    /// gateway moved meanwhile), and the run's process would be kept with
+    /// the old. Told to the engine beside `omitted_tool_servers`.
+    pub run_fingerprint: Option<String>,
 }
 
 /// The engine's reasoning level for an effort the hub names, as named:
@@ -1312,13 +1317,20 @@ impl TerminalStream {
 }
 
 /// How a terminal stands ([`Engine::terminal_status`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PtyStatus {
     /// A program other than its shell is in its foreground.
     pub busy: bool,
     pub exited: bool,
     /// That program's process (Unix), when there is one.
     pub foreground: Option<u32>,
+    /// Its shell's process (Unix), while it runs.
+    pub shell: Option<u32>,
+    /// The title its programs last set, as they said it.
+    pub title: Option<String>,
+    /// The folder of this machine a program last said it is in: only said,
+    /// where the shell's process can be asked.
+    pub folder: Option<String>,
 }
 
 /// Told of a viewer's input that was taken at once and then not written
@@ -1371,7 +1383,8 @@ impl Engine {
         let terminals = &self.runtime.core().terminals;
         let status = terminals.status(id).map_err(terminal_error)?;
         let foreground = if status.busy { terminals.foreground_process(id).map_err(terminal_error)? } else { None };
-        Ok(PtyStatus { busy: status.busy, exited: status.exited, foreground })
+        let zeron_engine::terminals::Described { shell, title, folder } = terminals.described(id).map_err(terminal_error)?;
+        Ok(PtyStatus { busy: status.busy, exited: status.exited, foreground, shell, title, folder })
     }
 
     /// End the shell and let go of its output.
@@ -1970,7 +1983,7 @@ impl Hooked {
                 tracing::warn!(error = %err, "a fresh session's tools' note was told, but its turn's resets were not set to be absorbed");
             }
         }
-        Ok(zeron_engine::registry::PreparedRun { omitted_mcp: if bare { Vec::new() } else { extras.omitted_tool_servers } })
+        Ok(zeron_engine::registry::PreparedRun { omitted_mcp: if bare { Vec::new() } else { extras.omitted_tool_servers }, credential: extras.run_fingerprint })
     }
 }
 

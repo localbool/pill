@@ -349,16 +349,24 @@ pub fn run(host: Host, given: Given) -> Result<Vec<String>, String> {
     }
     busy.wait();
     let hub = hub_of(&app.given, &host, &app.watched.hub_service);
-    let late = events.try_iter().filter_map(|event| match event {
-        Event::Done(Done::Link { made: Ok(link), .. }) => Some(link.enrollment),
-        _ => None,
-    });
-    for enrollment in app.unused_link().into_iter().chain(late).collect::<Vec<_>>() {
+    let mut unused: Vec<String> = app.unused_link().into_iter().collect();
+    // What was done after the last frame.
+    for event in events.try_iter() {
+        match event {
+            Event::Done(Done::Link { made: Ok(link), .. }) => unused.push(link.enrollment),
+            Event::Done(Done::SetUp(setup::Said::Warned(warning))) => app.warned = Some(warning),
+            _ => {}
+        }
+    }
+    for enrollment in unused {
         let _ = hub.revoke(&enrollment);
     }
     for child in window.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
         crate::say("Stopping");
         join::end(child);
+    }
+    if let Some(warning) = &app.warned {
+        crate::say(&format!("Warning: {warning}"));
     }
     ended.map_err(|err| err.to_string())?;
     if app.first_time && app.now().is_some() {

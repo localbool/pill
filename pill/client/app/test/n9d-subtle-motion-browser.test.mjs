@@ -236,11 +236,12 @@ test("a menu: from its button, and gone in 90ms with the page live under it at o
     await app.until(`!!${MORE}`, 20_000);
     await sleep(500);
     const MENU = `document.querySelector('.upop[data-slot="menu-content"]')`;
-    await app.run(`window.__fr = []; new MutationObserver(() => { const m = ${MENU}; if (m) { const s = getComputedStyle(m); __fr.push([m.hasAttribute('data-starting-style'), s.opacity, s.scale, s.translate, s.transformOrigin]); } }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-starting-style', 'data-ending-style'] })`);
+    // Read as each frame is painted: ui-sdk (from 0.1.0-beta.26) puts a menu to its start a microtask after it marks it.
+    await app.run(`window.__fr = []; new MutationObserver(() => requestAnimationFrame(() => { const m = ${MENU}; if (m) { const s = getComputedStyle(m); __fr.push([m.hasAttribute('data-starting-style'), s.opacity, s.scale, s.translate, s.transformOrigin]); } })).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-starting-style', 'data-ending-style'] })`);
     await press(app, MORE);
     await app.until(`!!${MENU} && getComputedStyle(${MENU}).opacity === '1' && getComputedStyle(${MENU}).scale === 'none'`, 3000);
     const frames = await app.run(`__fr`);
-    assert.ok(frames.some((f) => f[0] && f[1] === "0" && f[2] === "0.96"), `it comes from a little smaller: ${J(frames)}`);
+    assert.ok(frames[0]?.[0] && frames[0][1] === "0" && frames[0][2] === "0.96", `it comes from a little smaller, from the first frame it is in: ${J(frames)}`);
     const shape = await app.run(`(() => { const m = ${MENU}, b = ${MORE}.getBoundingClientRect(), r = m.getBoundingClientRect(), o = getComputedStyle(m).transformOrigin.split(' ').map(parseFloat); return { ox: r.left + o[0], oy: r.top + o[1], b: b.toJSON() }; })()`);
     assert.ok(shape.ox >= shape.b.left - 8 && shape.ox <= shape.b.right + 8, `from its button: ${J(shape)}`);
     // Closed: it takes no press and holds no key from this frame on, and is off the page within its fade.

@@ -781,3 +781,447 @@ test("a View's long name in the sidebar, in either script on either page: cut in
     ids.forEach((id, i) => cmd(app.hub, "sidebar_page.update_meta", { page: id, title: were[i] }));
   }
 });
+
+// ------------------------------------------------------------------------------------------------ Kit 3, W3: the host
+
+const MERGE_LINES = [{ id: "squash", label: "Squash and merge", checked: true, hint: "Default" }, { id: "rebase", label: "Rebase and merge", checked: false }, "-", { id: "queue", label: "Add to merge queue", hint: "3 ahead" }, { id: "close", label: "Close pull request", danger: true }];
+/** A View with one button that asks for a menu under itself, its answer left on the page; `kept` says something is typed in it. */
+const mergeHtml = (title) =>
+  `<main class="u-page"><div style="display:flex;justify-content:flex-end;gap:8px"><button id="mg" class="u-btn" type="button" aria-haspopup="menu">Merge</button></div><p>${title}</p></main><script>const b = document.getElementById("mg"); b.addEventListener("click", () => { const r = b.getBoundingClientRect(); pill.menu({ items: ${J(MERGE_LINES)}, anchor: { x: r.x, y: r.y, w: r.width, h: r.height } }).then((v) => { document.body.dataset.said = String(v); }); }); pill.ready();</script>`;
+const publishMerge = (slug) => {
+  if (!viewId(slug)) cmd(app.hub, "sidebar_page.upsert", { project: w.project, slug, title: "Merge desk", icon: "git-pull-request", html: mergeHtml("First") });
+};
+const DEVICE = {
+  desktop: { width: 1440, height: 900, touch: false },
+  tablet: { width: 834, height: 1194, touch: true },
+  phone: { width: 390, height: 844, touch: true },
+};
+/** The app as `name` has it, loaded afresh there, as a device is from the start. */
+async function onDevice(name) {
+  const d = DEVICE[name];
+  await app.send("Emulation.setDeviceMetricsOverride", { width: d.width, height: d.height, deviceScaleFactor: 0, mobile: name === "phone" });
+  await app.send("Emulation.setTouchEmulationEnabled", { enabled: d.touch, maxTouchPoints: d.touch ? 5 : 1 });
+  await app.send("Page.reload", {});
+  await sleep(500);
+  await app.until("typeof __pill !== 'undefined' && __pill.whole !== false && !!document.querySelector('.col')", 30_000);
+}
+const openMerge = async (slug) => {
+  await away();
+  await go({ kind: "view", slug });
+  await app.until("!!document.querySelector('.vw-stage[data-state=ready] .vw-canvas > iframe')", 30_000);
+  await sleep(300);
+};
+const mouse = async (x, y) => {
+  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: type === "mouseMoved" ? 0 : 1 });
+};
+const tap = async (x, y) => {
+  await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id: 1 }] });
+  await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+};
+const rectOf = (sel) => app.run(`(() => { const r = document.querySelector(${J(sel)})?.getBoundingClientRect(); return r ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : null; })()`);
+/** The Merge button's box in the window. */
+const mergeBox = async () => {
+  const f = await rectOf(".vw-canvas > iframe");
+  const b = await inFrame("(() => { const r = document.getElementById('mg').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()");
+  return { left: f.left + b.x, top: f.top + b.y, right: f.left + b.x + b.w, bottom: f.top + b.y + b.h, x: f.left + b.x + b.w / 2, y: f.top + b.y + b.h / 2 };
+};
+const MENU = ".cxm-layer:not([data-u-leave]) > .cxm[data-placed]";
+const menuGone = () => app.until(`!document.querySelector(${J(MENU)}) && !document.querySelector('.vw-menu-over')`, 5_000);
+const saidIn = async (key = "said") => {
+  for (let i = 0; i < 50; i++) {
+    const v = await inFrame(`document.body.dataset.${key} ?? ''`);
+    if (v !== "") return v;
+    await sleep(100);
+  }
+  return "nothing";
+};
+const pressMerge = async (touch) => {
+  await inFrame("(delete document.body.dataset.said, true)");
+  const b = await mergeBox();
+  await (touch ? tap : mouse)(b.x, b.y);
+  await app.until(`!!document.querySelector(${J(MENU)})`, 10_000);
+  // Past the opening's own movement (its scale), so a box read is where it stands.
+  await sleep(300);
+  return b;
+};
+const esc = async () => {
+  for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+};
+
+test("Kit 3 W3: pill.menu with an anchor opens the app's menu under its button on a desktop and a tablet, held inside the View", async () => {
+  publishMerge("merge-desk");
+  try {
+    for (const device of ["desktop", "tablet"]) {
+      await onDevice(device);
+      await openMerge("merge-desk");
+      const touch = DEVICE[device].touch;
+      const b = await pressMerge(touch);
+      const f = await rectOf(".vw-canvas > iframe");
+      const m = await rectOf(MENU);
+      const inside = (r, how) => assert.ok(r.left >= f.left + 7.5 && r.top >= f.top + 7.5 && r.right <= f.right - 7.5 && r.bottom <= f.bottom - 7.5, `${device}, ${how}: ${J(r)} is not inside ${J(f)}`);
+      inside(m, "under Merge");
+      assert.ok(Math.abs(m.top - (b.bottom + 4)) <= 1, `${device}: the menu's top is ${m.top}, 4px under ${b.bottom}`);
+      assert.ok(Math.abs(m.right - b.right) <= 1, `${device}: no room from its button's left edge, so their right edges in line (${J(m)}, ${J(b)})`);
+      assert.equal(await app.run("!!document.querySelector('.vw-ov-menu')"), false, `${device}: no sheet as well`);
+      const drawn = await app.run(`[...document.querySelector(${J(MENU)}).children].map((e) => e.getAttribute("role") === "separator" ? "-" : [e.getAttribute("role"), e.querySelector(".cxm-l").textContent, e.getAttribute("aria-checked"), e.querySelector(".cxm-h")?.textContent ?? null, !!e.querySelector(".cxm-chk"), e.classList.contains("danger")])`);
+      assert.deepEqual(drawn, [["menuitemcheckbox", "Squash and merge", "true", "Default", true, false], ["menuitemcheckbox", "Rebase and merge", "false", null, false, false], "-", ["menuitem", "Add to merge queue", null, "3 ahead", false, false], ["menuitem", "Close pull request", null, null, false, true]]);
+
+      // A row chosen answers its id.
+      const row = await rectOf(`${MENU} [data-id=queue]`);
+      await (touch ? tap : mouse)((row.left + row.right) / 2, (row.top + row.bottom) / 2);
+      assert.equal(await saidIn(), "queue", device);
+      await menuGone();
+
+      // Escape, then a press elsewhere in the View (its own button too, which does not open it again).
+      await pressMerge(touch);
+      await esc();
+      assert.equal(await saidIn(), "null", `${device}: Escape`);
+      await menuGone();
+      for (const [how, at] of [["the View", { x: f.left + 40, y: f.bottom - 60 }], ["its own button", b]]) {
+        await pressMerge(touch);
+        await (touch ? tap : mouse)(at.x, at.y);
+        assert.equal(await saidIn(), "null", `${device}: a press on ${how}`);
+        await sleep(400);
+        await menuGone();
+      }
+
+      // Wherever the View says the box is, the menu stays off the bar and the sidebar.
+      for (const anchor of [{ x: -4000, y: -4000, w: 10, h: 10 }, { x: 9000, y: 9000, w: 10, h: 10 }, { x: -300, y: 200, w: 40, h: 20 }, { x: 20, y: -52, w: 40, h: 20 }, { x: 20, y: f.bottom - f.top - 30, w: 40, h: 20 }]) {
+        await inFrame(`(pill.menu({ items: ${J(MERGE_LINES)}, anchor: ${J(anchor)} }).catch(() => {}), true)`);
+        await app.until(`!!document.querySelector(${J(MENU)})`, 10_000);
+        await sleep(300);
+        inside(await rectOf(MENU), J(anchor));
+        await esc();
+        await menuGone();
+      }
+      // More rows than fit: it scrolls inside itself, still inside the View.
+      await inFrame(`(pill.menu({ items: Array.from({ length: 40 }, (_, i) => ({ id: "r" + i, label: "Row " + i })), anchor: { x: 20, y: 300, w: 40, h: 20 } }).catch(() => {}), true)`);
+      await app.until(`!!document.querySelector(${J(MENU)})`, 10_000);
+      await sleep(300);
+      inside(await rectOf(MENU), "40 rows");
+      await esc();
+      await menuGone();
+    }
+  } finally {
+    await onDevice("desktop");
+  }
+});
+
+test("Kit 3 W3: the press that gives a View its focus opens its menu, which stays open", async () => {
+  publishMerge("merge-first");
+  try {
+    for (const device of ["tablet", "desktop"]) {
+      await onDevice(device);
+      await openMerge("merge-first");
+      const { touch } = DEVICE[device];
+      for (let i = 1; i <= 8; i++) {
+        // The app has the focus, not the View: the frame's word that it has it comes after the View has asked.
+        await app.run("(window.focus(), document.activeElement?.blur(), true)");
+        await app.until("document.activeElement === document.body", 2_000);
+        await sleep(100);
+        await pressMerge(touch);
+        assert.equal(await inFrame("document.body.dataset.said ?? ''"), "", `${device}, press ${i}: not answered yet`);
+        assert.equal(await app.run(`!!document.querySelector(${J(MENU)})`), true, `${device}, press ${i}: still open`);
+        await esc();
+        assert.equal(await saidIn(), "null", `${device}, press ${i}`);
+        await menuGone();
+      }
+    }
+  } finally {
+    await onDevice("desktop");
+  }
+});
+
+test("Kit 3 W3: a menu goes with a route change and with a new version of the View, and is answered", async () => {
+  publishMerge("merge-moves");
+  await openMerge("merge-moves");
+  await pressMerge(false);
+  // The View writes its own route: the address moves under the menu.
+  await inFrame(`(pill.route.set({ tab: "files" }), true)`);
+  assert.equal(await saidIn(), "null", "the address moved");
+  await menuGone();
+  // Another screen altogether.
+  await pressMerge(false);
+  await go({ kind: "views" });
+  await menuGone();
+  // A new version takes the frame's place under an open menu, and one under an open sheet.
+  for (const [n, ask] of [["Second", () => pressMerge(false)], ["Third", async () => {
+    await inFrame(`(pill.menu(${J(MERGE_LINES)}).catch(() => {}), true)`);
+    await app.until("!!document.querySelector('.vw-ov-menu')", 10_000);
+  }]]) {
+    await openMerge("merge-moves");
+    await ask();
+    cmd(app.hub, "sidebar_page.upsert", { project: w.project, slug: "merge-moves", title: "Merge desk", icon: "git-pull-request", html: mergeHtml(n) });
+    await app.until(`(() => { const f = document.querySelector('.vw-stage[data-state=ready] .vw-canvas > iframe'); return !!f && __pillFrameDoc(f).includes('<p>${n}</p>'); })()`, 20_000);
+    await menuGone();
+    await app.until("!document.querySelector('.vw-ov-menu')", 5_000);
+  }
+});
+
+test("Kit 3 W3: on a phone, and with no anchor anywhere, the menu is the sheet, with its tick, its word and its rule", async () => {
+  publishMerge("merge-sheet");
+  const sheet = () =>
+    app.run(`[...document.querySelectorAll('.vw-ov-menu ul')].map((ul) => [...ul.querySelectorAll('button')].map((b) => [b.querySelector('.vw-ln').textContent, b.getAttribute('aria-pressed'), b.querySelector('.vw-tag')?.textContent ?? null, !!b.querySelector('.vw-le svg'), b.classList.contains('danger')]))`);
+  const want = [
+    [["Squash and merge", "true", "Default", true, false], ["Rebase and merge", "false", null, false, false]],
+    [["Add to merge queue", null, "3 ahead", false, false], ["Close pull request", null, null, false, true]],
+  ];
+  try {
+    await openMerge("merge-sheet");
+    await inFrame(`(pill.menu(${J(MERGE_LINES)}).then((v) => { document.body.dataset.said = String(v); }), true)`);
+    await app.until("!!document.querySelector('.vw-ov-menu button.vw-pick')", 10_000);
+    assert.deepEqual(await sheet(), want, "desktop, no anchor");
+    assert.equal(await app.run(`!!document.querySelector(${J(MENU)})`), false);
+    await sleep(400);
+    await esc();
+    assert.equal(await saidIn(), "null", "Escape");
+
+    await onDevice("phone");
+    await openMerge("merge-sheet");
+    const b = await mergeBox();
+    await tap(b.x, b.y);
+    await app.until("!!document.querySelector('.vw-ov-menu button.vw-pick')", 10_000);
+    assert.deepEqual(await sheet(), want, "phone, its anchor passed over");
+    assert.equal(await app.run(`!!document.querySelector(${J(MENU)})`), false, "no menu on a phone");
+    await sleep(500);
+    await app.run("([...document.querySelectorAll('.vw-ov-menu button.vw-pick')].find((x) => x.textContent.includes('Rebase')).click(), true)");
+    assert.equal(await saidIn(), "rebase");
+  } finally {
+    await onDevice("desktop");
+  }
+});
+
+// A hint as long as one may be, with a tick, and one that fits.
+const LONG_HINT = "Waiting on 3 checks and 2 more approvals";
+const HINT_LINES = [{ id: "close", label: "Close pull request", hint: LONG_HINT, checked: true }, { id: "queue", label: "Close pull request", hint: LONG_HINT }, { id: "squash", label: "Squash", hint: "3" }];
+/** Each row's words and hint: how wide they are drawn, how wide they want to be, and whether they end inside the row. */
+const hintsIn = (box, label, hint) =>
+  app.run(`(() => {
+    const box = document.querySelector(${J(box)});
+    return { width: Math.round(box.getBoundingClientRect().width), over: box.scrollWidth - box.clientWidth, rows: [...box.querySelectorAll("button:has(${hint})")].map((b) => {
+      const [l, h, r] = [b.querySelector(${J(label)}), b.querySelector(${J(hint)}), b.getBoundingClientRect()];
+      const inside = [...b.querySelectorAll("*")].every((e) => { const x = e.getBoundingClientRect(); return !x.width || (x.right <= r.right + 0.5 && x.left >= r.left - 0.5); });
+      return { label: l.clientWidth, labelWants: l.scrollWidth, hint: h.clientWidth, hintWants: h.scrollWidth, inside };
+    }) };
+  })()`);
+
+test("Kit 3 W3: a long hint is cut before the action's own name, in a menu 320 and 224 wide and on a phone's sheet", async () => {
+  publishMerge("merge-hints");
+  const holds = (at, m) => {
+    console.log(`# ${at}: ${J(m)}`);
+    assert.equal(m.rows.length, 3, at);
+    assert.ok(m.over <= 0, `${at}: nothing past its side`);
+    for (const r of m.rows) assert.ok(r.label > 40 && r.labelWants <= r.label && r.inside, `${at}: the action's name whole: ${J(r)}`);
+    for (const r of m.rows.slice(0, 2)) assert.ok(r.hint >= 20 && r.hint < r.hintWants, `${at}: the hint cut, and still there: ${J(r)}`);
+    assert.ok(m.rows[2].hintWants <= m.rows[2].hint, `${at}: a short one whole`);
+  };
+  try {
+    for (const device of ["desktop", "tablet"])
+      for (const [narrow, wide] of [[false, 320], [true, 224]]) {
+        await onDevice(device);
+        await openMerge("merge-hints");
+        // The least frame a menu opens in, whatever the screen.
+        if (narrow) await app.run("(document.querySelector('.vw-canvas > iframe').style.width = '240px', true)");
+        await inFrame(`(pill.menu({ items: ${J(HINT_LINES)}, anchor: { x: 20, y: 20, w: 60, h: 28 } }).catch(() => {}), true)`);
+        await app.until(`!!document.querySelector(${J(MENU)})`, 10_000);
+        await sleep(300);
+        const m = await hintsIn(MENU, ".cxm-l", ".cxm-h");
+        assert.equal(m.width, wide, device);
+        holds(`${device}, ${wide}px`, m);
+        await esc();
+        await menuGone();
+      }
+    await onDevice("phone");
+    await openMerge("merge-hints");
+    await inFrame(`(pill.menu(${J(HINT_LINES)}).catch(() => {}), true)`);
+    await app.until("!!document.querySelector('.vw-ov-menu button.vw-pick')", 10_000);
+    await sleep(500);
+    holds("phone's sheet", await hintsIn(".vw-ov-menu ul", ".vw-ln", ".vw-tag"));
+  } finally {
+    await onDevice("desktop");
+  }
+});
+
+/** The iPad app as the page sees it: Capacitor's global, and Face ID that says yes once `__owner` is set. */
+const IPAD = `(() => { const plugin = { biometricsAvailable: async () => ({ kind: "face", secure: true }), biometricsAuthenticate: async () => ({ ok: window.__owner === true }), pushPermission: async () => ({ state: "prompt" }), qrScan: async () => ({ text: null }), keyboardInset: async () => ({ height: 0 }), appUrlOpen: async () => ({ url: null }), quickAnswersTake: async () => ({ answers: [] }), getPendingShare: async () => ({ share: null }), addListener: () => ({ remove() {} }) }; window.Capacitor = { isNativePlatform: () => true, getPlatform: () => "ios", registerPlugin: () => plugin }; })();`;
+
+test("Kit 3 W3: the App lock coming up takes a View's menu, sheet and confirm with it, and none opens over it", async () => {
+  publishMerge("merge-locked");
+  const { identifier } = await app.send("Page.addScriptToEvaluateOnNewDocument", { source: IPAD });
+  // Put away, as the lock hears it (`followAppLock`): the page hidden, then the owner refused.
+  const lock = async () => {
+    await app.run(`(() => { window.__owner = false; localStorage.setItem("pill.appLock", "1"); Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true }); document.dispatchEvent(new Event("visibilitychange")); delete document.visibilityState; return true; })()`);
+    await app.until("!!document.querySelector('.alk')", 5_000);
+  };
+  const unlock = async () => {
+    await app.run("(window.__owner = true, document.querySelector('.alk .alk-go').click(), true)");
+    await app.until("!document.querySelector('.alk')", 5_000);
+    // Going to the back just after the owner was asked locks nothing (`PROMPT_GRACE_MS`).
+    await sleep(1_800);
+  };
+  const over = "[...document.querySelectorAll('.cxm-layer:not([data-u-leave]) > .cxm, .vw-menu-over, [class*=vw-ov-], [role=alertdialog]')].map((e) => e.className)";
+  const lockHolds = async (how) => {
+    await sleep(400);
+    assert.deepEqual(await app.run(over), [], `${how}: nothing of the View's is left`);
+    assert.equal(await app.run("[[0.5, 0.5], [0.8, 0.12], [0.5, 0.95]].every(([x, y]) => !!document.elementFromPoint(innerWidth * x, innerHeight * y)?.closest('.alk'))"), true, `${how}: a press lands on the lock`);
+    assert.equal(await app.run("!!document.activeElement?.closest('.cxm, .vw-canvas, [class*=vw-ov-]')"), false, `${how}: the View has no focus`);
+  };
+  const ASKS = [
+    ["a menu under its button", `pill.menu({ items: ${J(MERGE_LINES)}, anchor: { x: 40, y: 40, w: 60, h: 28 } })`, MENU, "null"],
+    ["a menu as the sheet", `pill.menu(${J(MERGE_LINES)})`, ".vw-ov-menu button.vw-pick", "null"],
+    ["a confirm", `pill.confirm({ title: "Close it?" })`, "[role=alertdialog]", "false"],
+  ];
+  const put = (ask) => inFrame(`(delete document.body.dataset.said, ${ask}.then((v) => { document.body.dataset.said = String(v); }), true)`);
+  try {
+    await onDevice("tablet");
+    assert.equal(await app.run("window.Capacitor?.getPlatform()"), "ios");
+    await openMerge("merge-locked");
+    for (const [how, ask, sel, dismissed] of ASKS) {
+      await put(ask);
+      await app.until(`!!document.querySelector(${J(sel)})`, 10_000);
+      await sleep(400);
+      await lock();
+      assert.equal(await saidIn(), dismissed, `${how}, open as the lock comes up`);
+      await lockHolds(how);
+      // The View's script runs on behind it: asked again, it is answered at once and nothing is drawn.
+      await put(ask);
+      assert.equal(await saidIn(), dismissed, `${how}, asked behind the lock`);
+      await lockHolds(`${how}, asked behind the lock`);
+      await unlock();
+    }
+    // Unlocked, a press opens it as before.
+    await pressMerge(true);
+    await app.run(`(document.querySelector(${J(`${MENU} [data-id=queue]`)}).click(), true)`);
+    assert.equal(await saidIn(), "queue");
+  } finally {
+    await app.run(`(localStorage.removeItem("pill.appLock"), true)`);
+    await app.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    await onDevice("desktop");
+  }
+});
+
+/** The View's versions as if made for the kits named (`{ 2: 4 }`), laid over its row in this page's copy: no hub stamps a kit newer than its own app's. */
+const kitsOf = (id, kits) =>
+  app.run(`(() => {
+    const p = __pill.the();
+    window.__w3Kits = { ...(window.__w3Kits ?? {}), [${J(id)}]: ${J(kits)} };
+    if (window.__w3Watch) return true;
+    const over = (row) => {
+      const kits = row && window.__w3Kits[row.id];
+      return kits ? { ...row, kit_version: kits[row.version] ?? 2, versions: (row.versions ?? []).map((x) => ({ ...x, kit_version: kits[x.version] ?? 2 })) } : row;
+    };
+    window.__w3Watch = p.watchRow;
+    window.__w3Row = p.row;
+    p.watchRow = (kind, key, fn) => window.__w3Watch.call(p, kind, key, kind === "sidebar_page" ? (row, ...more) => fn(over(row), ...more) : fn);
+    p.row = (kind, key) => (kind === "sidebar_page" ? over(window.__w3Row.call(p, kind, key)) : window.__w3Row.call(p, kind, key));
+    return true;
+  })()`);
+const kitsBack = () => app.run("(() => { const p = __pill.the(); if (window.__w3Watch) { p.watchRow = window.__w3Watch; p.row = window.__w3Row; delete window.__w3Watch; delete window.__w3Row; delete window.__w3Kits; } return true; })()");
+const NEWER = "document.querySelector('.vw-stage[data-state=newer] .vw-over')?.textContent.includes('This view needs a newer Pill') === true && !document.querySelector('.vw-canvas > iframe')";
+const showing = (word) => `(() => { const f = document.querySelector('.vw-stage[data-state=ready] .vw-canvas > iframe'); return !!f && __pillFrameDoc(f).includes('<span>${word}</span>'); })()`;
+
+test("Kit 3 W3: a new version made for a newer kit is never loaded into the open frame, and a revert brings the View back", async () => {
+  const slug = "kit-ahead";
+  const put = (word) => cmd(app.hub, "sidebar_page.upsert", { project: w.project, slug, title: "Kit ahead", icon: "terminal", html: viewHtml("Kit ahead", [[word, "1"]]) });
+  put("Mine");
+  const id = viewId(slug);
+  await away();
+  await kitsOf(id, { 2: 4, 3: 2, 4: 4, 5: 5 });
+  try {
+    await go({ kind: "view", slug });
+    await app.until(showing("Mine"), 30_000);
+    // (a) v2 needs kit 4: said in the frame's place, nothing of it ever run.
+    put("Ahead");
+    await app.until(NEWER, 15_000);
+    assert.ok(!(hubRead(app.hub, "sidebar_page.diagnostics", { page: id }).errors ?? []).length, "nothing told against it");
+    // A change that is no new version, or another version as far ahead, leaves it said.
+    cmd(app.hub, "sidebar_page.update_meta", { page: id, layout: "full" });
+    await app.until("document.querySelector('.vw-stage')?.dataset.layout === 'full'", 10_000);
+    await sleep(400);
+    assert.equal(await app.run(NEWER), true, "a new measure alone starts nothing");
+    // (b) Reverted to v1 (a v3 of its own, kit 2): shown again with no reload.
+    cmd(app.hub, "sidebar_page.revert", { page: id, version: 1 });
+    await app.until(showing("Mine"), 20_000);
+    // And round again, by two versions ahead one after the other.
+    put("Ahead again");
+    await app.until(NEWER, 15_000);
+    put("Further ahead");
+    await app.until(`(() => { const r = __pill.the().row("sidebar_page", ${J(id)}); return !!r && r.version === 5; })()`, 10_000);
+    await sleep(400);
+    assert.equal(await app.run(NEWER), true);
+  } finally {
+    await away();
+    await kitsBack();
+  }
+});
+
+test("Kit 3 W3: a version waiting on unsaved work that needs a newer kit is said to when pressed, and the frame stays with what was typed", async () => {
+  const slug = "kit-waiting";
+  const put = (html) => cmd(app.hub, "sidebar_page.upsert", { project: w.project, slug, title: "Kit waiting", icon: "terminal", html });
+  put(`<main class="u-page"><input id="d" aria-label="Draft"><span>Mine</span></main><script>document.getElementById("d").value = "half a thought"; pill.ready(); pill.dirty(true);</script>`);
+  const id = viewId(slug);
+  await away();
+  await kitsOf(id, { 2: 4 });
+  try {
+    await go({ kind: "view", slug });
+    await app.until(showing("Mine"), 30_000);
+    await sleep(300);
+    await inFrame("(document.getElementById('d').value = 'typed since', true)");
+    put(viewHtml("Kit waiting", [["Ahead", "1"]]));
+    await app.until("!!document.querySelector('.vw-fresh')", 15_000);
+    for (const press of ["once", "again"]) {
+      await app.run("(document.querySelector('.vw-fresh').click(), true)");
+      await app.until("document.body.textContent.includes('This view needs a newer Pill')", 5_000);
+      await sleep(500);
+      assert.equal(await app.run(showing("Mine")), true, `${press}: the frame stays`);
+      assert.equal(await inFrame("document.getElementById('d').value"), "typed since", `${press}: with what was typed`);
+      assert.equal(await app.run("!!document.querySelector('.vw-fresh')"), true, `${press}: and the version still waits`);
+    }
+  } finally {
+    await away();
+    await kitsBack();
+  }
+});
+
+test("Kit 3 W3: an earlier version is looked at by its own kit, not the live one's", async () => {
+  const slug = "kit-history";
+  const put = (word) => cmd(app.hub, "sidebar_page.upsert", { project: w.project, slug, title: "Kit history", icon: "terminal", html: viewHtml("Kit history", [[word, "1"]]) });
+  for (const word of ["Oldest", "Middle", "Newest"]) put(word);
+  const id = viewId(slug);
+  const preview = async (n) => {
+    await app.run("(document.querySelector('.vw-screen [aria-label=\"View actions\"]').click(), true)");
+    await app.until("[...document.querySelectorAll('[role=menuitem]')].some((m) => m.textContent.trim() === 'History')", 5_000);
+    await app.run("([...document.querySelectorAll('[role=menuitem]')].find((m) => m.textContent.trim() === 'History').click(), true)");
+    const find = `[...document.querySelectorAll('.vw-history button')].find((b) => b.getAttribute('aria-label') === 'Preview v${n}')`;
+    await app.until(`!!${find}`, 10_000);
+    await sleep(300);
+    await app.run(`(${find}.click(), true)`);
+  };
+  try {
+    // The live one is ahead, an earlier one is not: refused before, for the live one's kit.
+    await away();
+    await kitsOf(id, { 3: 4 });
+    await go({ kind: "view", slug });
+    await app.until(NEWER, 20_000);
+    await preview(1);
+    await app.until(showing("Oldest"), 20_000);
+    assert.match(await text(".vw-previewing"), /v1/);
+    // Back to the live one: it still needs a newer app.
+    await app.run("([...document.querySelectorAll('.vw-fellback button')].find((b) => b.textContent.trim().startsWith('Back to')).click(), true)");
+    await app.until(NEWER, 20_000);
+
+    // The other way round: the live one is shown, and an earlier one that is ahead is said to be, never mounted.
+    await away();
+    await kitsOf(id, { 2: 4 });
+    await go({ kind: "view", slug });
+    await app.until(showing("Newest"), 20_000);
+    await preview(2);
+    await app.until("document.body.textContent.includes('This view needs a newer Pill')", 5_000);
+    await sleep(500);
+    assert.equal(await app.run(showing("Newest")), true, "the live one stays");
+    assert.equal(await app.run("!!document.querySelector('.vw-previewing')"), false);
+  } finally {
+    await away();
+    await kitsBack();
+  }
+});

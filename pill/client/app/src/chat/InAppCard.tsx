@@ -23,6 +23,10 @@ import { copyText } from "../clipboard";
 import { emptyFrame, frameSrc, handDoc, heldHeight } from "../shell/sandboxFrame";
 import { onPark, useParked, whileShown } from "../thread/parked";
 import { lineDown } from "../sync";
+import { Menu } from "../kit/Menu";
+import type { MenuLine } from "../kit/Menu";
+import { Blocks } from "../cards2/Blocks";
+import { blocksOf, filled, hasMore, withSummary } from "../cards2/model";
 import {
   EXPIRY_CHOICES,
   FRAME_SANDBOX,
@@ -48,7 +52,7 @@ import {
   typeWord,
 } from "./cards";
 import type { Big, CardContent, CardTable, CardView, FeedCard, Row } from "./cards";
-import { FILES_RELEASED, cardAction, changedOf, getCard, revokeCard, shareCard, whyNotDrawn } from "./cardsData";
+import { FILES_RELEASED, cardAction, cards2, changedOf, getCard, revokeCard, shareCard, whyNotDrawn } from "./cardsData";
 import type { Got } from "./cardsData";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/assistant";
@@ -115,7 +119,7 @@ export function InAppCard(props: { card: FeedCard; thread: string | null; onLoad
   const content = () => got()?.content ?? null;
   return (
     <div
-      class={{ "iac-card": true, off: off() || props.card.gone, fresh: fresh(), wait: !got() && !failed() && !props.card.gone }}
+      class={{ "iac-card": true, v2: cards2(), off: off() || props.card.gone, fresh: fresh(), wait: !got() && !failed() && !props.card.gone }}
       data-card={props.card.id}
       data-kind={view()?.kind ?? ""}
       data-sub={view()?.subkind ?? ""}
@@ -123,8 +127,8 @@ export function InAppCard(props: { card: FeedCard; thread: string | null; onLoad
       aria-label={labelled(view() ? typeWord(view()!) : t("assistant.card.name"), title())}
     >
       <div class="iac-card-hd">
-        <span class="iac-card-t">{title()}</span>
-        <Show when={content()?.kind === "structured" && (content() as { subtitle: string }).subtitle}>{(s) => <span class="iac-card-s">{s()}</span>}</Show>
+        <span class="iac-card-t"><bdi>{title()}</bdi></span>
+        <Show when={content()?.kind === "structured" && (content() as { subtitle: string }).subtitle}>{(s) => <span class="iac-card-s"><bdi>{s()}</bdi></span>}</Show>
       </div>
       <Switch>
         <Match when={props.card.gone}>
@@ -144,7 +148,7 @@ export function InAppCard(props: { card: FeedCard; thread: string | null; onLoad
         <Match when={content()}>{(c) => <CardBody content={c()} thread={props.thread} id={props.card.id} inline drawnIn={props.drawnIn} onLoad={props.onLoad} onExpand={() => setExpanded(true)} />}</Match>
       </Switch>
       {/* Its files let go, it says so itself: no "Link expired" under it, nor an Expand of what is gone. */}
-      <Show when={failed() !== FILES_RELEASED() && view()}>{(v) => <CardStrip view={v()} content={content()} onExpand={v().status !== "revoked" && expandable(content()) ? () => setExpanded(true) : undefined} />}</Show>
+      <Show when={failed() !== FILES_RELEASED() && !(cards2() && props.card.gone) && view()}>{(v) => <CardStrip view={v()} content={content()} menu={cards2()} onExpand={v().status !== "revoked" && expandable(content()) ? () => setExpanded(true) : undefined} />}</Show>
       <Sheet open={expanded() && !!content()} title={title()} wide onClose={() => setExpanded(false)} class="iac-card-sheet">
         <Show when={content()}>{(c) => <CardBody content={c()} thread={props.thread} id={props.card.id} inline={false} drawnIn={props.drawnIn} />}</Show>
       </Sheet>
@@ -152,11 +156,15 @@ export function InAppCard(props: { card: FeedCard; thread: string | null; onLoad
   );
 }
 
+/** A card of blocks stays in Pill (`cards::blocks::stays`): it has no `pill.link` page yet, so no Share is offered of it. */
+const stays = (v: CardView, c: CardContent | null): boolean => v.subkind === "blocks" || (c?.kind === "structured" && c.template === "blocks");
+
 /** Whether a card shows more on Expand than in the chat. */
 function expandable(c: CardContent | null): boolean {
   if (!c) return false;
   if (c.kind === "interactive_html") return true;
   if (c.kind === "preview") return !!c.page || !!c.table || !!c.picture;
+  if (cards2()) return hasMore(blocksOf(c.template, c.data));
   const d = c.data;
   const many = (v: unknown) => Array.isArray(v) && v.length > INLINE_MOST;
   return many(d.items) || many(d.events) || many(d.rows) || (c.template === "compare" && Array.isArray(d.options) && d.options.length > 2);
@@ -165,12 +173,13 @@ function expandable(c: CardContent | null): boolean {
 // ------------------------------------------------------------------ the strip
 
 /** What can be done with a card, in one quiet strip under it; nothing at all under one that is revoked. */
-export function CardStrip(props: { view: CardView; content: CardContent | null; onExpand?: () => void }): JSX.Element {
+export function CardStrip(props: { view: CardView; content: CardContent | null; onExpand?: () => void; menu?: boolean }): JSX.Element {
   const [sharing, setSharing] = createSignal(false, { ownedWrite: true });
   const [revoking, setRevoking] = createSignal(false, { ownedWrite: true });
   const [busy, setBusy] = createSignal(false, { ownedWrite: true });
   const on = () => live(props.view, Date.now());
   const isPublic = () => props.view.visibility === "public_link";
+  const shares = () => on() && !isPublic() && !stays(props.view, props.content);
   const note = () => linkNote(props.view, Date.now());
   const copy = async () => {
     const url = props.view.url;
@@ -189,9 +198,31 @@ export function CardStrip(props: { view: CardView; content: CardContent | null; 
       setBusy(false);
     }
   };
+  // The second design's: one button on the title's line, and the link's own beside it on a card that has one.
+  const above = (): MenuLine[] => [
+    ...(props.onExpand ? [{ value: "expand", label: t("assistant.expand"), icon: "i-full" }] : []),
+    ...(on() && isPublic() && props.view.url ? [{ value: "copy", label: t("assistant.card.copyLink"), icon: "i-link", hint: expiryWord(props.view, Date.now()) }] : []),
+    ...(shares() ? [{ value: "share", label: t("assistant.card.shareAs"), icon: "i-out" }] : []),
+  ];
+  const lines = (): MenuLine[] => [...above(), ...(on() ? [...(above().length ? (["-"] as const) : []), { value: "revoke", label: t("assistant.revoke"), icon: "i-x", danger: true }] : [])];
+  const act = (v: string) => (v === "expand" ? props.onExpand?.() : v === "copy" ? void copy() : v === "share" ? setSharing(true) : v === "revoke" ? setRevoking(true) : undefined);
   return (
     <>
-      <Show when={on() || note() || props.onExpand}>
+      <Show when={props.menu && (on() || note() || props.onExpand)}>
+        <div class="c2-top">
+          {/* No link while pill.link is off on the hub: said so, as the first design's strip says it. */}
+          <Show when={note() || (on() && isPublic() && !props.view.url ? t("assistant.links.linkOff") : "")}>{(n) => <span class="iac-card-n num">{n()}</span>}</Show>
+          <Show when={on() && isPublic() && props.view.url}>
+            <button type="button" class="c2-lk" aria-label={props.view.password ? t("assistant.card.copyLocked") : t("assistant.card.copyLink")} data-tip={t("assistant.card.copyFor", { left: expiryWord(props.view, Date.now()) })} onClick={() => void copy()}>
+              <Ic i={props.view.password ? "i-lock" : "i-link"} class="ic xs" />
+            </button>
+          </Show>
+          <Show when={lines().length}>
+            <Menu label={t("assistant.card.actions")} trigger={<Ic i="i-more" class="u-ic" />} items={lines()} onSelect={act} align="end" />
+          </Show>
+        </div>
+      </Show>
+      <Show when={!props.menu && (on() || note() || props.onExpand)}>
         <div class="iac-card-acts">
           <Show when={props.onExpand}>
             {(go) => (
@@ -204,9 +235,11 @@ export function CardStrip(props: { view: CardView; content: CardContent | null; 
             <Show
               when={isPublic()}
               fallback={
-                <button type="button" class="iac-card-b" aria-label={t("assistant.card.shareAs")} title={t("assistant.card.shareAs")} onClick={() => setSharing(true)}>
-                  <span>{t("assistant.w.share")}</span>
-                </button>
+                <Show when={shares()}>
+                  <button type="button" class="iac-card-b" aria-label={t("assistant.card.shareAs")} title={t("assistant.card.shareAs")} onClick={() => setSharing(true)}>
+                    <span>{t("assistant.w.share")}</span>
+                  </button>
+                </Show>
               }
             >
               {/* No link while pill.link is off on the hub: said so, never a Copy link that copies nothing. */}
@@ -319,7 +352,11 @@ function CardBody(props: { content: CardContent; thread: string | null; id: stri
     <div class={{ "iac-card-bd": true, full: !props.inline }}>
       <Switch>
         <Match when={c().kind === "structured" && (c() as Extract<CardContent, { kind: "structured" }>)}>
-          {(s) => <Structured c={s()} inline={props.inline} />}
+          {(s) => (
+            <Show when={cards2()} fallback={<Structured c={s()} inline={props.inline} />}>
+              <Drawn c={s()} inline={props.inline} />
+            </Show>
+          )}
         </Match>
         <Match when={c().kind === "interactive_html" && (c() as Extract<CardContent, { kind: "interactive_html" }>)}>
           {(m) => (
@@ -336,6 +373,19 @@ function CardBody(props: { content: CardContent; thread: string | null; id: stri
         </Match>
       </Switch>
     </div>
+  );
+}
+
+/** A card's blocks. One with none this app can read (a newer hub's) says what it holds in words, or that it cannot. */
+function Drawn(props: { c: Extract<CardContent, { kind: "structured" }>; inline: boolean }): JSX.Element {
+  const read = createMemo(() => blocksOf(props.c.template, props.c.data));
+  // The first templates' summary is the agent's own last word; a card of blocks has the hub's, for older apps.
+  const blocks = createMemo(() => (TEMPLATES.includes(props.c.template) ? withSummary(read().filter(filled), props.c) : read().filter(filled)));
+  const words = () => (read().length ? t("assistant.card.nothing") : (props.c.template !== "blocks" && props.c.summary) || t("assistant.card.update"));
+  return (
+    <Show when={blocks().length} fallback={<p class="iac-card-cap">{words()}</p>}>
+      <Blocks blocks={blocks()} on={{ inline: props.inline, title: props.c.title }} />
+    </Show>
   );
 }
 
@@ -412,13 +462,14 @@ function Frame(props: { page: string; title: string; card: string; inline: boole
   onPark(parked, letGo);
   onCleanup(letGo);
   // Expanded: the page's own height once it says it (180 to 2000), 560 until then.
-  const h = () => (props.inline ? inlineHeight(height()) : height() !== null ? Math.max(180, Math.min(height()!, 2000)) : 560);
+  // The second design gives a mini-app its own height in the chat, to 560: its controls are the point of it.
+  const h = () => (props.inline ? (cards2() ? Math.max(120, Math.min(height() ?? 220, 560)) : inlineHeight(height())) : height() !== null ? Math.max(180, Math.min(height()!, 2000)) : 560);
   return (
     <div class={{ "iac-frame": true, inline: props.inline }} style={{ height: `${h()}px` }}>
       <Show when={made()} keyed>
         {(m) => <iframe ref={(el) => mount(el, m)} sandbox={FRAME_SANDBOX} src={frameSrc(m.channel)} title={props.title} referrerpolicy="no-referrer" loading="lazy" />}
       </Show>
-      <Show when={props.inline && (height() ?? 0) > inlineHeight(height())}>
+      <Show when={props.inline && (height() ?? 0) > h()}>
         <button type="button" class="iac-frame-more" onClick={() => props.onExpand?.()} data-tip={t("assistant.expand")} aria-label={t("assistant.card.expandWhat", { title: props.title })}>
           <Ic i="i-full" class="ic xs" />
         </button>
@@ -487,7 +538,7 @@ function Table(props: { t: CardTable; inline: boolean }): JSX.Element {
           <For each={rows()}>
             {(r) => (
               <tr>
-                <For each={props.t.columns}>{(_, i) => <td class={{ r: numeric()[i()] }}>{cellWords(r[i()])}</td>}</For>
+                <For each={props.t.columns}>{(_, i) => <td class={{ r: numeric()[i()] }}>{cards2() && numeric()[i()] ? cellWords(r[i()]).replace(/^-/, "\u2212") : cellWords(r[i()])}</td>}</For>
               </tr>
             )}
           </For>
@@ -499,6 +550,9 @@ function Table(props: { t: CardTable; inline: boolean }): JSX.Element {
 }
 
 // ------------------------------------------------------------------ the six quick cards, drawn natively
+
+/** The templates drawn here; a card of any other is its summary alone. */
+const TEMPLATES = ["price", "stat", "compare", "list", "timeline", "breakdown"];
 
 function Structured(props: { c: Extract<CardContent, { kind: "structured" }>; inline: boolean }): JSX.Element {
   const d = () => props.c.data;
@@ -524,7 +578,7 @@ function Structured(props: { c: Extract<CardContent, { kind: "structured" }>; in
           <Breakdown d={d()} inline={props.inline} />
         </Match>
       </Switch>
-      <Show when={props.c.summary && props.c.template !== ""}>
+      <Show when={props.c.summary && TEMPLATES.includes(props.c.template)}>
         <p class="iac-q-sum">{props.c.summary}</p>
       </Show>
     </div>

@@ -95,12 +95,12 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
   // The same fields are the same list: its ask read again (an answer to another part, an update) names them anew, and a
   // field drawn afresh for that would lose what is typed in it.
   const list = createMemo(() => fieldsOf(props.kind, props.fields ?? []), { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
-  const [problems, setProblems] = createSignal<Record<string, string>>({});
-  const [filled, setFilled] = createSignal<Record<string, boolean>>({});
-  const [brand, setBrand] = createSignal<Record<string, CardBrand>>({});
-  const [luhn, setLuhn] = createSignal<Record<string, "ok" | "bad" | "">>({});
-  const [shown, setShown] = createSignal<Record<string, boolean>>({});
-  const [otp, setOtp] = createSignal<{ digits: number; period: number } | null>(null);
+  const [problems, setProblems] = createSignal<Record<string, string>>({}, { ownedWrite: true });
+  const [filled, setFilled] = createSignal<Record<string, boolean>>({}, { ownedWrite: true });
+  const [brand, setBrand] = createSignal<Record<string, CardBrand>>({}, { ownedWrite: true });
+  const [luhn, setLuhn] = createSignal<Record<string, "ok" | "bad" | "">>({}, { ownedWrite: true });
+  const [shown, setShown] = createSignal<Record<string, boolean>>({}, { ownedWrite: true });
+  const [otp, setOtp] = createSignal<{ digits: number; period: number } | null>(null, { ownedWrite: true });
 
   const tell = (key: string, words: string) => setProblems((p) => (p[key] === words ? p : { ...p, [key]: words }));
   // Which fields hold something, now: a signal's write is read only once its update has run, so the count of the

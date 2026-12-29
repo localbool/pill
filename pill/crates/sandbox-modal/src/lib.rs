@@ -307,7 +307,7 @@ pub fn describe() -> Value {
         create: ["project", "ttl", "size", "vcpu", "ram_gb", "gpu"].map(String::from).to_vec(),
         fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: false, age: true, resources: true, stop_action: true, warm_bases: false },
         // A Modal sandbox that has stopped does not run again: no `resume`.
-        capabilities: Some(Capabilities { endpoint: true, resume: false, closed_inbound: None, bind_all_interfaces: true, endpoint_revoke: false }),
+        capabilities: Some(Capabilities { endpoint: true, resume: false, closed_inbound: None, bind_all_interfaces: true, endpoint_revoke: false, renew: false }),
         resources: Some(describe_resources()),
         tier: None,
     };

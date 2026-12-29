@@ -13,7 +13,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HOVER_FLAGS, openApp } from "./browser.mjs";
-import { J, WHEN, askRow, barSend, cmd, comment, field, fillSecret, fromList, open, part, press, raise, rows, save, secretPart, sent, sleep, typeIn, view, waitFor } from "./conditional-own-world.mjs";
+import { J, WHEN, askRow, barSend, cmd, field, fillSecret, fromList, open, part, press, raise, rows, save, secretPart, sent, sleep, typeIn, view, waitFor, writeComment } from "./conditional-own-world.mjs";
 
 const argv = process.argv.slice(2);
 const arg = (name, or) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : or);
@@ -88,7 +88,7 @@ for (const f of FRAMES) {
     const secret = secretPart(NAME);
     const fill = async (id, how = open) => {
       await how(app, id);
-      await typeIn(app, comment(id), "Use one key for the whole team.");
+      await writeComment(app, id, "Use one key for the whole team.");
       await fillSecret(app, part(id, "p2"));
     };
 

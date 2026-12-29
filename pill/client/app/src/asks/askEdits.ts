@@ -5,7 +5,7 @@
 // the card and Inbox both show the same edit, and it goes when the part is answered or put away. Confirming
 // sends it first, as one typed `ask.edit` patch with the revision it was read at (`askEditSend.ts`), then the yes.
 //
-// Pure (`refusal.ts` is too): what a part proposes, a draft of it, whether a draft differs, and the patch it sends, so the row's tick
+// Pure (`refusalWords.ts` is too): what a part proposes, a draft of it, whether a draft differs, and the patch it sends, so the row's tick
 // (`rowAnswer.ts`) and the units read it without a page. Never an id, a scope, what a role picks up or may use, nor a
 // routine's programs: only what `ProposalPatch` names.
 

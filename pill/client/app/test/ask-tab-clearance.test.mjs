@@ -9,7 +9,8 @@
 //   the pane's clearance, and Tab onto it moves neither that box nor the pane; one cut off at the box's foot is just
 //   shown (with the old margin put back on it, the same Tab scrolls the box on past it: the check is never vacuous); the
 //   pin's own chrome (Expand) still clears the bar; Expanded, nothing in the file takes the clearance;
-// - an ask with no docked bar (a pinned file's single verdict): no control takes any.
+// - a pinned file's single verdict, answered in the same docked bar: its controls take it too; once answered no bar is
+//   docked, and no control takes any.
 //
 // The questions stand in the ask's first screen, above where the bar docks: a spacer a pane tall at the top of the ask
 // (as a long story or blocks above the questions are, #32141's case) brings them below the fold. Chromium at 1440 with a
@@ -103,11 +104,18 @@ function seed(hub) {
     parts: [{ id: "ok", kind: "approve", action: "Publish the runbook", does: "Shares it with the on-call team.", where: "the on-call space", undo: "Unpublish it" }],
   });
   pin({ ask: verdict });
+  const decided = raise({
+    title: "Publish last month's runbook",
+    context: "Last month's runbook, for the record.",
+    parts: [{ id: "ok", kind: "approve", action: "Publish last month's runbook", does: "Shares it with the on-call team.", where: "the on-call space", undo: "Unpublish it" }],
+  });
+  pin({ ask: decided });
+  cmd(hub, "ask.answer", { ask: decided, part: "ok", value: { kind: "yes" } });
   const posted = cmd(hub, "notice.post", { project, thread, text: "The release runbook is ready.", key: "tab-clearance-runbook" }, thread);
   const notice = J(posted).match(/ntc_[0-9A-HJKMNP-TV-Z]{26}/)?.[0] ?? rows(hub, "notice").find((n) => n.key === "tab-clearance-runbook")?.id;
   assert.ok(notice, "the notice posted");
   pin({ notice });
-  return { multi: { id: multi.id, project: multi.project }, project, files, pinned, verdict, notice };
+  return { multi: { id: multi.id, project: multi.project }, project, files, pinned, verdict, decided, notice };
 }
 
 // ----------------------------------------------------------------------------------------------------- in the page
@@ -161,8 +169,12 @@ const cover = (pick) => `(async () => {
   for (const j of order) {
     if (j < 1) continue;
     sc.scrollTop = 0;
-    sc.scrollTop += R(all[j]).top - (R(bar).top + 8);
-    await frame2();
+    // The bar is lower while the ask's answers are in view (its chips stand down): put there again once it is still.
+    for (let i = 0; i < 4; i++) {
+      sc.scrollTop += R(all[j]).top - (R(bar).top + 8);
+      await frame2();
+      await frame2();
+    }
     const t = R(all[j]), b = R(bar);
     if (t.top < b.bottom && t.bottom > b.top) {
       window.__tc.target = all[j];
@@ -558,11 +570,18 @@ async function drive(b, { width, finger }) {
       assert.deepEqual(ex.taking, [], `${tag} ${what}: Expanded, no control takes the pane's clearance: ${J(ex)}`);
     }
 
-    // 4. No docked bar (a pinned file's single verdict): nothing takes the clearance.
-    await open(mode, `/p/${s.project}/inbox/${s.verdict}`, `!!document.querySelector(${J(`.main.akv[data-ask="${s.verdict}"] .akp-file`)})`);
+    // 4. A pinned file's single verdict: its answers in the docked bar, its controls clear of it.
+    const pane = `.main.akv[data-ask="${s.verdict}"]`;
+    await open(mode, `/p/${s.project}/inbox/${s.verdict}`, `!!document.querySelector(${J(`${pane} .akp-file`)}) && !!document.querySelector(${J(`${pane} .akb .akp-answers button`)})`);
+    await sleep(300);
+    const vb = await b.run(NO_BAR);
+    assert.ok(vb.bar && vb.taking.length > 0, `${tag}: a pinned file's single verdict in the docked bar: ${J(vb)}`);
+
+    // 5. No docked bar (that ask's twin, answered): nothing takes the clearance.
+    await open(mode, `/p/${s.project}/inbox/${s.decided}`, `!!document.querySelector(${J(`.main.akv[data-ask="${s.decided}"] .akp-file`)})`);
     await sleep(300);
     const nb = await b.run(NO_BAR);
-    assert.equal(nb.bar, false, `${tag}: a pinned file's single verdict docks no bar: ${J(nb)}`);
+    assert.equal(nb.bar, false, `${tag}: an answered ask docks no bar: ${J(nb)}`);
     assert.ok(nb.controls > 0, `${tag}: the ask has controls: ${J(nb)}`);
     assert.deepEqual(nb.taking, [], `${tag}: with no bar docked, no control reserves room for one: ${J(nb)}`);
     await shoot(mode, "no-bar");

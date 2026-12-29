@@ -117,9 +117,12 @@ describe("every surface reads every file and the links (source)", () => {
     assert.match(view, /saveCheck=\{\(c\) => void \(c \? saves\.set\(id, c\) : saves\.delete\(id\)\)\}/);
   });
 
-  test("the first file opens at once; each after it once its slot comes near the screen, keeping a file's room", () => {
-    assert.match(view, /<For each=\{pins\(\)!\.map\(\(p\) => p\.deliverable\)\}>\s*\{\(id, index\) => \(/);
-    assert.match(view, /eager=\{index\(\) === 0\}/);
+  test("one file is in view at a time, by its tab; the rest are there out of sight, read as the files come near the screen", () => {
+    assert.match(view, /<For each=\{pins\(\)!\.map\(\(p\) => p\.deliverable\)\}>\s*\{\(id\) => \(\s*<Show when=\{pins\(\)\?\.find\(/);
+    assert.match(view, /data-away=\{tabbed\(\) && fileAt\(\) !== id \? "" : undefined\}/);
+    assert.match(view, /const v2 = createMemo\(\(\) => hasFeature\("asks_notices_ux_v2"\)\);[\s\S]*?const tabbed = \(\) => v2\(\) && many\(\);/, "where not offered, each under the last, none away");
+    assert.match(view, /eager=\{looked\(\)\.has\(id\)\}/, "the first at once, and any its tab opened");
+    assert.match(read("asks/ask-stage.css"), /\.akp-slot\[data-away\]\{position:absolute;[^}]*visibility:hidden;pointer-events:none\}/, "never seen, pressed or reached by Tab");
     assert.match(view, /const near = useNearViewport\(slot\);\s*const drawn = createMemo<boolean>\(\(was\) => was \|\| props\.eager \|\| props\.placement !== "panel" \|\| near\(\)\);/, "and once drawn it stays (#59658)");
     assert.match(view, /<div class="akn-file" data-deliverable=\{props\.pin\.deliverable\} ref=\{\(el\) => setSlot\(el\)\}>/);
     assert.match(view, /<Show\s+when=\{drawn\(\)\}\s+fallback=\{\s*<div class="akn-file-wait">\s*<CropWait \/>/);
@@ -150,7 +153,7 @@ describe("every surface reads every file and the links (source)", () => {
     assert.match(code(read("asks/ReviewBlocks.tsx")), /import \{ LinkCard, safeWeb \} from "\.\/LinkCard";/);
     assert.match(view, /<section class="akn-links" aria-label="Links">\s*<For each=\{links\(\)\}>\{\(l\) => <LinkCard block=\{l\} \/>\}<\/For>/);
     assert.match(sheet, /<section class="mbi-links" aria-label="Links">\s*<For each=\{links\(\)\}>\{\(l\) => <LinkCard block=\{l\} \/>\}<\/For>/);
-    assert.match(sheet, /class=\{!body\(\) && links\(\)\.length === 0 && !\(comment\.open\(\) && from\.opens\(\)\) \? "mbi-sheet mbi-solo" : "mbi-sheet"\}/);
+    assert.match(sheet, /class=\{!body\(\) && links\(\)\.length === 0 && \(replies\(\) \|\| !\(comment\.open\(\) && from\.opens\(\)\)\) \? "mbi-sheet mbi-solo" : "mbi-sheet"\}/);
   });
 
   test("the desktop's, the tablet's and the phone's rows say files and links in one line; links alone open the sheet", () => {

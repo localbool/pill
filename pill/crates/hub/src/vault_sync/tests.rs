@@ -1294,6 +1294,680 @@ async fn a_last_try_unread_is_told_as_failed() {
     assert!(keys.try_secret_raw(&names[0]).unwrap().unwrap().0.contains("upstream"));
 }
 
+/// What refuses a use or a change of an item whose provenance is not read.
+fn not_read(refused: Rejected) {
+    assert!(matches!(&refused, Rejected::Failed { error } if error.contains("could not be read")), "{refused:?}");
+}
+
+/// SEC-7A: a synced login whose provenance cannot be read is neither changed
+/// nor deleted here as if it were the owner's own: refused, and as it was.
+/// Read again, a change and a delete are each owed to its source.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_or_a_delete_of_a_login_unread_is_refused() {
+    let h = Hub::start("unread-change").await;
+    let (id, names) = synced_vault(&h, "UnreadChange", &["Edited", "Deleted"]).await;
+    let keys = &h.hub.way.keys;
+    let value = |name: &str| keys.try_secret_raw(name).unwrap().unwrap().0;
+    for name in &names {
+        provenance_reads(&h, name, false);
+    }
+    not_read(edit(&h, &names[0], "mine").await.expect_err("not read"));
+    not_read(crate::vault::name_checked(keys, &names[0]).expect_err("nor by a form"));
+    not_read(h.owner("secret.delete", json!({ "name": names[1] })).await.expect_err("not read"));
+    not_read(h.owner("secret.set_owner", json!({ "name": names[1], "owner": "home" })).await.expect_err("not read"));
+    not_read(h.owner("vault.conflict_resolve", json!({ "name": names[0], "resolution": "keep_upstream" })).await.expect_err("not read"));
+    assert!(names.iter().all(|name| value(name).contains("upstream")), "each as it was");
+    assert_eq!(owed(&h, &id), []);
+
+    for name in &names {
+        provenance_reads(&h, name, true);
+    }
+    edit(&h, &names[0], "mine").await.unwrap();
+    h.owner("secret.delete", json!({ "name": names[1] })).await.unwrap();
+    assert_eq!(owed(&h, &id).len(), 2);
+    assert_eq!(sync(&h, &id, "both").await["pushed"], 2);
+    assert_eq!(upstream_password("UnreadChange", "Edited"), "mine");
+    sync(&h, &id, "pull").await;
+    assert!(!keys.secret_kept(&names[1]), "it does not come back");
+}
+
+/// SEC-7A: a login deleted upstream is used by no one, and one whose
+/// provenance cannot be read may be such a one: no code, no fill, no job and
+/// no unlock is given of it. One kept from a thread is told as not kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_unread_is_used_by_no_one() {
+    let h = Hub::start("unread-use").await;
+    let (id, names) = synced_vault(&h, "UnreadUse", &["Bank"]).await;
+    let (keys, name) = (&h.hub.way.keys, names[0].as_str());
+    let project = match h.owner("project.create", json!({ "name": "Trips" })).await.unwrap().output {
+        Output::Created { row } => row.id,
+        other => panic!("{other:?}"),
+    };
+    let thread = match h.owner("thread.create", json!({ "project": project, "title": "Log in" })).await.unwrap().output {
+        Output::Created { row } => pill_proto::ThreadId::parse(&row.id).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let agent = Actor::Thread { thread: thread.clone() };
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    adapters().onepassword.put_upstream(
+        &salt,
+        login("UnreadUse-Bank", "Bank", "upstream").with(|i| {
+            i.vault = Some("UnreadUse".into());
+            i.totp_uri = Some(format!("otpauth://totp/Bank:alice?secret={SEED}"));
+        }),
+    );
+    sync(&h, &id, "pull").await;
+    let code = || h.owner("secret.totp_code", json!({ "name": name }));
+    assert!(code().await.is_ok(), "the premise: live, its code is given");
+    h.hub.way.job_login_stands(&thread, name, None, true).await.expect("the premise: a job may be given it");
+
+    adapters().onepassword.remove_upstream("UnreadUse-Bank");
+    sync(&h, &id, "pull").await;
+    assert!(keys.provenance(name).unwrap().tombstoned(), "the premise");
+    let fill = |actor: &Actor| h.hub.way.send(actor.clone(), None, "secret.login_fill", json!({ "login": name, "field": "password", "target": "T1", "node": "nod_01ARZ3NDEKTSV4RRFFQ69G5FAV" }), vec![]);
+    provenance_reads(&h, name, false);
+    not_read(code().await.expect_err("no code"));
+    not_read(fill(&h.member).await.expect_err("no fill"));
+    let why = h.hub.way.job_login_stands(&thread, name, None, true).await.expect_err("no job");
+    assert!(why.contains("could not be read"), "{why}");
+
+    // Kept from projects' lists, it is told to a thread as one not kept.
+    h.owner("secret.set_policy", json!({ "secret": name, "allow_projects_list": false })).await.unwrap();
+    let refused = h.send(&agent, "secret.totp_code", json!({ "name": name })).await.expect_err("no code");
+    assert!(format!("{refused:?}").contains("no TOTP key is kept"), "{refused:?}");
+    let refused = fill(&agent).await.expect_err("no fill");
+    assert!(format!("{refused:?}").contains("no login is kept"), "{refused:?}");
+    let why = h.hub.way.job_login_stands(&thread, name, None, true).await.expect_err("no job");
+    assert_eq!(why, format!("no secret `{name}` is kept"));
+    h.owner("secret.set_policy", json!({ "secret": name, "clear": true })).await.unwrap();
+
+    // Nor is an unlock of it asked for, with a Vault password on.
+    let (lock, _, _) = crate::keys::vault_lock::LockRow::make("a vault password", 1).unwrap();
+    keys.vault_lock_enable(&lock, &Default::default(), crate::vault_unlock::TypedIn::App).unwrap();
+    let mut parts: Vec<pill_proto::NewPart> = serde_json::from_value(json!([{ "id": "u", "kind": "vault_unlock", "secret": name, "action": "login_fill", "reason": "Sign in" }])).unwrap();
+    not_read(h.hub.way.check_vault_unlock_parts(&agent, &mut parts).await.expect_err("no unlock"));
+}
+
+/// SEC-7A: what the reconciler cannot read of an item is never taken for
+/// "nothing owed", "none kept" or "not there", on `keys.db` alone.
+#[test]
+fn a_pull_takes_nothing_unread_for_none() {
+    let dir = scratch("unread-reconcile");
+    let keys = Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
+    let sql = |text: &str| assert_eq!(keys.test_conn().execute(text, []).unwrap(), 1, "{text}");
+    let src = source(SyncDirection::TwoWay);
+    let (a, b) = (login("a", "GitHub", "one"), login("b", "GitLab", "two"));
+    reconcile(&keys, &src, SALT, &[a.clone(), b.clone()], true, false, 1_000).unwrap();
+    let name = changed_here(&keys, "a", "GitHub (mine)", SyncState::Pending);
+
+    // Deleted upstream, its write-back not read: left, and told.
+    sql("UPDATE vault_sync_queue SET op = x'ff'");
+    let done = reconcile(&keys, &src, SALT, std::slice::from_ref(&b), true, false, 2_000).unwrap();
+    assert_eq!((done.tombstoned, done.conflicts, done.unread), (0, 0, 1), "{done:?}");
+    assert_eq!(keys.provenance(&name).unwrap().sync_state, SyncState::Pending);
+    // Nor is it known what it is of: left, and told all the same.
+    sql("UPDATE vault_sync_queue SET op = 'upsert'");
+    sql("UPDATE secret_meta SET read_only = x'ff' WHERE name = 'bw/github'");
+    let done = reconcile(&keys, &src, SALT, std::slice::from_ref(&b), true, false, 3_000).unwrap();
+    assert_eq!((done.tombstoned, done.conflicts, done.unread), (0, 0, 1), "{done:?}");
+    // Read again, the owner settles it.
+    sql("UPDATE secret_meta SET read_only = 0 WHERE name = 'bw/github'");
+    let done = reconcile(&keys, &src, SALT, std::slice::from_ref(&b), true, false, 4_000).unwrap();
+    assert_eq!((done.conflicts, done.unread), (1, 0), "{done:?}");
+    assert!(keys.writeback_of("vs_test", &name).is_some());
+
+    // Its id, or its source, not read: never added again as another. A new
+    // one is, once none it may be is unread.
+    let new = login("c", "Forum", "three");
+    for column in ["external_id", "source_id"] {
+        let was: String = keys.test_conn().query_row(&format!("SELECT {column} FROM secret_meta WHERE name = 'bw/gitlab'"), [], |row| row.get(0)).unwrap();
+        sql(&format!("UPDATE secret_meta SET {column} = x'ff' WHERE name = 'bw/gitlab'"));
+        let done = reconcile(&keys, &src, SALT, std::slice::from_ref(&b), true, false, 5_000).unwrap();
+        assert_eq!((done.added, done.skipped, done.unread), (0, 1, 1), "{column}: {done:?}");
+        sql(&format!("UPDATE secret_meta SET {column} = '{was}' WHERE name = 'bw/gitlab'"));
+    }
+    let done = reconcile(&keys, &src, SALT, &[b.clone(), new.clone()], true, false, 6_000).unwrap();
+    assert_eq!((done.added, done.unchanged, done.unread), (1, 1, 0), "{done:?}");
+    // One unread that it cannot be holds back no new one.
+    sql("UPDATE secret_meta SET read_only = x'ff' WHERE name = 'bw/gitlab'");
+    let done = reconcile(&keys, &src, SALT, &[b, new, login("d", "Wiki", "four")], true, false, 7_000).unwrap();
+    assert_eq!((done.added, done.unread), (1, 1), "{done:?}");
+
+    // Whether a name is taken not read: the pull keeps nothing under it.
+    keys.test_conn().execute_batch("ALTER TABLE secret RENAME TO elsewhere").unwrap();
+    assert!(new_name(&keys, &src, &login("e", "GitHub", "five"), "GitHub").is_err());
+}
+
+/// SEC-7A: which of Proton Pass's items has another id is not told while one
+/// it may be cannot be read: none of those is moved, added or let go until it
+/// is.
+#[test]
+fn a_proton_item_unread_is_given_no_others_id() {
+    let keys = keys_at("unread-adopt");
+    let src = proton_source();
+    let sql = |text: &str| assert_eq!(keys.test_conn().execute(text, []).unwrap(), 1, "{text}");
+    // Two kept alike: which moved cannot be told, though one is not read.
+    let first = [in_vault("Work", "vWork:a", "Mail", "one"), in_vault("Work", "vWork:b", "Mail", "one"), in_vault("Work", "vWork:c", "Bank", "two")];
+    let both = ["vWork", "vHome"];
+    reconcile_listed(&keys, &src, &first, &both, false, 1_000);
+    let before = external_ids(&keys);
+    sql("UPDATE secret_meta SET read_only = x'ff' WHERE external_id = 'vWork:a'");
+    let then = [in_vault("Home", "vHome:d", "Mail", "one"), first[2].clone()];
+    let done = reconcile_listed(&keys, &src, &then, &both, false, 2_000);
+    assert_eq!((done.added, done.tombstoned, done.unchanged, done.unread), (0, 0, 1, 1), "{done:?}");
+    // With none it may be told of, one gone upstream is.
+    let done = reconcile_listed(&keys, &src, &first[..2], &both, false, 3_000);
+    assert_eq!((done.tombstoned, done.unread), (1, 1), "{done:?}");
+    sql("UPDATE secret_meta SET read_only = 0 WHERE external_id = 'vWork:a'");
+    assert_eq!(external_ids(&keys), before, "each by the id it had");
+    let done = reconcile_listed(&keys, &src, &then, &both, false, 4_000);
+    assert_eq!((done.added, done.tombstoned, done.unread), (1, 2, 0), "{done:?}");
+}
+
+/// SEC-7A #85487 P2-1: a Proton Pass item that cannot be read, but is in the
+/// pull by its own id, holds back no other: one deleted upstream is used no
+/// more, a new one is kept, and a moved one is given its new id. Its own id is
+/// given to no item like it.
+#[test]
+fn a_proton_item_unread_but_still_there_holds_back_no_other() {
+    for allow_mass in [false, true] {
+        let keys = keys_at(&format!("unread-there-{allow_mass}"));
+        let src = proton_source();
+        let mail = in_vault("Home", "vHome:mail", "Mail", "one");
+        let first = [mail.clone(), in_vault("Work", "vWork:twin", "Mail", "one"), in_vault("Work", "vWork:bank", "Bank", "two"), in_vault("Work", "vWork:wiki", "Wiki", "three")];
+        let both = ["vWork", "vHome"];
+        reconcile_listed(&keys, &src, &first, &both, false, 1_000);
+        let name = |id: &str| keys.synced_name_of("vs_test", id);
+        let (twin, bank, wiki) = (name("vWork:twin").unwrap(), name("vWork:bank").unwrap(), name("vWork:wiki").unwrap());
+        assert_eq!(keys.test_conn().execute("UPDATE secret_meta SET read_only = x'ff' WHERE external_id = 'vHome:mail'", []).unwrap(), 1);
+
+        let then = [mail, in_vault("Home", "vHome:moved", "Wiki", "three"), in_vault("Work", "vWork:forum", "Forum", "four")];
+        let done = reconcile_listed(&keys, &src, &then, &both, allow_mass, 2_000);
+        assert_eq!((done.added, done.tombstoned, done.skipped, done.unread), (1, 2, 0, 1), "{done:?}");
+        assert!([&twin, &bank].into_iter().all(|name| keys.provenance(name).unwrap().tombstoned()));
+        assert_eq!(keys.provenance(&twin).unwrap().external_id, "vWork:twin", "not the id of the one like it");
+        assert_eq!(name("vHome:moved"), Some(wiki));
+        assert!(name("vWork:forum").is_some());
+    }
+}
+
+/// SEC-7A #85487 P2-1: an item kept under another manager's prefix is none of
+/// this one's, though which source synced it cannot be read: it is told by its
+/// own manager's sources alone.
+#[test]
+fn another_managers_item_unread_holds_back_nothing() {
+    let keys = keys_at("unread-other");
+    let (proton, bitwarden) = (proton_source(), VaultSource { id: "vs_other".into(), ..source(SyncDirection::TwoWay) });
+    let first = [in_vault("Work", "vWork:mail", "Mail", "one"), in_vault("Work", "vWork:bank", "Bank", "two")];
+    reconcile(&keys, &proton, SALT, &first, true, false, 1_000).unwrap();
+    let theirs = login("theirs", "Theirs", "three");
+    reconcile(&keys, &bitwarden, SALT, std::slice::from_ref(&theirs), true, false, 1_000).unwrap();
+    assert_eq!(keys.test_conn().execute("UPDATE secret_meta SET source_id = x'ff' WHERE external_id = 'theirs'", []).unwrap(), 1);
+
+    let then = [first[0].clone(), in_vault("Work", "vWork:forum", "Forum", "four")];
+    let done = reconcile(&keys, &proton, SALT, &then, true, false, 2_000).unwrap();
+    assert_eq!((done.added, done.tombstoned, done.unread), (1, 1, 0), "{done:?}");
+    let done = reconcile(&keys, &bitwarden, SALT, &[theirs], true, false, 2_000).unwrap();
+    assert_eq!((done.added, done.skipped, done.unread), (0, 1, 1), "{done:?}");
+    assert_eq!((keeps_unread(&keys, &proton), keeps_unread(&keys, &bitwarden)), (false, true));
+}
+
+/// SEC-7A #85487 P2-1: a Proton Pass item not read and not in the pull by its
+/// own id holds back what may be it, as far as that can be told: by its item
+/// id and its fingerprint where both are read, else any new one. One deleted
+/// upstream that none of those may be is used no more all the same.
+#[test]
+fn a_proton_item_unread_holds_back_only_what_may_be_it() {
+    let first = [in_vault("Work", "vWork:mail", "Mail", "one"), in_vault("Work", "vWork:bank", "Bank", "two")];
+    let forum = in_vault("Work", "vWork:forum", "Forum", "three");
+    // What is not read, what the pull has, how many of it are kept.
+    for (at, (column, then, added)) in [
+        ("read_only", vec![forum.clone()], 1),
+        ("read_only", vec![in_vault("Work", "vNew:mail", "Post", "four"), forum.clone()], 1),
+        ("synced_hash", vec![forum.clone()], 0),
+        // There by its own id, it is none of the others: not one just like it,
+        // nor any where its fingerprint is what cannot be read.
+        ("read_only", vec![first[0].clone(), in_vault("Work", "vWork:copy", "Mail", "one"), forum.clone()], 2),
+        ("synced_hash", vec![first[0].clone(), forum.clone()], 1),
+        ("external_id", vec![first[0].clone(), forum.clone()], 0),
+        ("source_id", vec![first[0].clone(), forum.clone()], 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let keys = keys_at(&format!("unread-may-be-{at}"));
+        let src = proton_source();
+        reconcile(&keys, &src, SALT, &first, true, false, 1_000).unwrap();
+        let bank = keys.synced_name_of("vs_test", "vWork:bank").unwrap();
+        assert_eq!(keys.test_conn().execute(&format!("UPDATE secret_meta SET {column} = x'ff' WHERE external_id = 'vWork:mail'"), []).unwrap(), 1);
+        let done = reconcile(&keys, &src, SALT, &then, true, false, 2_000).unwrap();
+        assert_eq!((done.added, done.tombstoned, done.unread), (added, 1, 1), "{at} {column}: {done:?}");
+        assert!(keys.provenance(&bank).unwrap().tombstoned(), "{at} {column}");
+    }
+}
+
+/// SEC-7A #85487 M1: a Proton Pass login kept under an old share's id is not
+/// taken for gone while the one the pull tells of may be another, not read:
+/// nor where that one cannot be kept, as it tells nothing but its id. Read
+/// again, it is given its new id.
+#[test]
+fn a_proton_item_under_an_old_id_is_not_gone_while_one_is_unread() {
+    for password in ["two", ""] {
+        let keys = keys_at(&format!("unread-old-id-{}", password.len()));
+        let src = proton_source();
+        reconcile(&keys, &src, SALT, &[in_vault("Work", "shareOld:mail", "Mail", "one"), in_vault("Work", "shareOld:bank", "Bank", "two")], true, false, 1_000).unwrap();
+        let before = external_ids(&keys);
+        let sql = |text: &str| assert_eq!(keys.test_conn().execute(text, []).unwrap(), 1, "{text}");
+        sql("UPDATE secret_meta SET external_id = x'ff' WHERE external_id = 'shareOld:mail'");
+        let then = [in_vault("Work", "vWork:mail", "Mail", "one"), in_vault("Work", "vWork:bank", "Bank", password)];
+        for now in [2_000, 3_000] {
+            let done = reconcile(&keys, &src, SALT, &then, true, false, now).unwrap();
+            assert_eq!((done.added, done.tombstoned, done.unread), (0, 0, 1), "{password:?}: {done:?}");
+        }
+        sql("UPDATE secret_meta SET external_id = 'shareOld:mail' WHERE typeof(external_id) = 'blob'");
+        assert_eq!(external_ids(&keys), before);
+        let done = reconcile(&keys, &src, SALT, &then, true, false, 4_000).unwrap();
+        assert_eq!((done.added, done.tombstoned, done.unread), (0, 0, 0), "{password:?}: {done:?}");
+        assert!(external_ids(&keys).iter().all(|(_, id)| id.starts_with("vWork:")));
+    }
+}
+
+/// SEC-7A Review 1 M1: an item a pull could not read is still told where, in
+/// the same run or a later one, another's write-back that had failed the same
+/// way goes through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_writeback_mended_hides_no_item_unread() {
+    let h = Hub::start("unread-mended").await;
+    let (id, names) = synced_vault(&h, "UnreadMended", &["Unread", "Mended"]).await;
+    for mode in ["both", "push"] {
+        edit(&h, &names[1], mode).await.unwrap();
+        provenance_reads(&h, &names[1], false);
+        sync(&h, &id, "push").await;
+        assert_eq!(h.hub.way.keys.writebacks(&id)[0].last_error.as_deref(), Some(STORE_FAILED), "the premise");
+        provenance_reads(&h, &names[1], true);
+        provenance_reads(&h, &names[0], false);
+        if mode == "push" {
+            sync(&h, &id, "pull").await;
+        }
+        assert_eq!(sync(&h, &id, mode).await["pushed"], 1, "{mode}");
+        assert_eq!(status(&h, &id).await.last_error_code.as_deref(), Some(STORE_FAILED), "{mode}");
+        provenance_reads(&h, &names[0], true);
+        sync(&h, &id, "pull").await;
+        assert_eq!(status(&h, &id).await.last_error_code, None, "{mode}");
+    }
+}
+
+/// SEC-7A: disconnecting a source takes with it, or keeps as the owner's own,
+/// an item of its whose provenance cannot be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_disconnected_leaves_no_item_unread() {
+    let h = Hub::start("unread-disconnect").await;
+    let keys = &h.hub.way.keys;
+    for (vault, keep) in [("UnreadGoes", false), ("UnreadStays", true)] {
+        let (id, names) = synced_vault(&h, vault, &["One"]).await;
+        provenance_reads(&h, &names[0], false);
+        h.owner("vault.source_delete", json!({ "id": id, "keep_items": keep })).await.unwrap();
+        assert_eq!((keys.secret_kept(&names[0]), keys.try_provenance(&names[0])), (keep, Ok(None)), "{vault}");
+    }
+}
+
+/// SEC-7A: disconnected to keep its items, a source keeps none that may have
+/// been deleted already where that cannot be read: refused, and as it was. It
+/// is let go of without them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_item_that_may_be_deleted_is_not_kept_unread() {
+    let h = Hub::start("unread-keep").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "UnreadKeep", &["Deleted", "Live"]).await;
+    h.owner("secret.delete", json!({ "name": names[0] })).await.unwrap();
+    keys.writeback_done(&id, &names[0]).unwrap();
+    let set = |column: &str, value: &str| assert_eq!(keys.test_conn().execute(&format!("UPDATE secret_meta SET {column} = {value} WHERE name = ?1"), [&names[0]]).unwrap(), 1);
+    let gone = |keep: bool| h.owner("vault.source_delete", json!({ "id": id, "keep_items": keep }));
+    set("tombstoned_at", "x'ff'");
+    let refused = gone(true).await.expect_err("it may be deleted").to_string();
+    assert!(refused.contains("without keeping its items"), "{refused}");
+    h.hub.way.vault_source(&id).await.expect("still there");
+    assert!(names.iter().all(|name| keys.secret_kept(name)));
+    gone(false).await.unwrap();
+    assert!(!names.iter().any(|name| keys.secret_kept(name)));
+
+    // Known to be deleted, though nothing else of it is read: it goes.
+    let (id, names) = synced_vault(&h, "UnreadKeepKnown", &["Deleted", "Live"]).await;
+    h.owner("secret.delete", json!({ "name": names[0] })).await.unwrap();
+    keys.writeback_done(&id, &names[0]).unwrap();
+    provenance_reads(&h, &names[0], false);
+    h.owner("vault.source_delete", json!({ "id": id, "keep_items": true })).await.unwrap();
+    assert_eq!((keys.secret_kept(&names[0]), keys.secret_kept(&names[1])), (false, true));
+}
+
+/// SEC-7A #85487 P2-2: an item kept whose source's id cannot be read, or whose
+/// source is gone, is one no disconnect lets go of: the owner deletes it, with
+/// its policy, and no source tells of it any more. Its manager still has it,
+/// so the next pull adds it as new. One whose source is there is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_item_of_no_source_known_is_deleted_here() {
+    let h = Hub::start("unread-source").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "UnreadSource", &["Lost", "Other"]).await;
+    let source_is = |name: &str, value: rusqlite::types::Value| assert_eq!(keys.test_conn().execute("UPDATE secret_meta SET source_id = ?2 WHERE name = ?1", rusqlite::params![name, value]).unwrap(), 1);
+    let lost = rusqlite::types::Value::Blob(vec![0xff; 40]);
+
+    h.owner("secret.set_policy", json!({ "secret": names[0], "assistant": { "mode": "blanket" } })).await.unwrap();
+    policy_of(&h, &names[0]).await;
+    source_is(&names[0], lost.clone());
+    assert_eq!(sync(&h, &id, "pull").await["error"], STORE_FAILED, "the premise");
+    let deleted = h.owner("secret.delete", json!({ "name": names[0] })).await.unwrap();
+    assert!(matches!(deleted.output, Output::SecretDeleted { gone: true, .. }), "{:?}", deleted.output);
+    assert!(!keys.secret_kept(&names[0]) && !has_policy(&h, &names[0]).await);
+    assert_eq!(owed(&h, &id), [], "nothing is owed: no source is known to owe it to");
+    let pulled = sync(&h, &id, "pull").await;
+    assert!(pulled["error"].is_null(), "{pulled}");
+    assert_eq!(status(&h, &id).await.last_error_code, None);
+    assert_eq!(keys.provenance(&names[0]).unwrap().source_id, id, "there again, and read");
+    assert!(!has_policy(&h, &names[0]).await, "granted nothing of the one before");
+
+    // Its source disconnected first: the item stays, and is deleted all the same.
+    source_is(&names[0], lost);
+    h.owner("vault.source_delete", json!({ "id": id })).await.unwrap();
+    assert!(keys.secret_kept(&names[0]) && !keys.secret_kept(&names[1]), "the premise");
+    h.owner("secret.delete", json!({ "name": names[0] })).await.unwrap();
+    assert!(!keys.secret_kept(&names[0]));
+
+    // Not read for something else: refused while its source is there, and
+    // deleted where the record has that source no more.
+    let (id, names) = synced_vault(&h, "UnreadSourceThere", &["One"]).await;
+    provenance_reads(&h, &names[0], false);
+    not_read(h.owner("secret.delete", json!({ "name": names[0] })).await.expect_err("its source would add it again"));
+    assert!(keys.secret_kept(&names[0]));
+    source_is(&names[0], rusqlite::types::Value::Text(format!("{id}-gone")));
+    h.owner("secret.delete", json!({ "name": names[0] })).await.unwrap();
+    assert!(!keys.secret_kept(&names[0]));
+}
+
+/// Whatever is owed for `name`, to whomever, read or not.
+fn owed_for(h: &Hub, name: &str) -> i64 {
+    h.hub.way.keys.test_conn().query_row("SELECT count(*) FROM vault_sync_queue WHERE name = ?1", [name], |row| row.get(0)).unwrap()
+}
+
+/// Whether 1Password's stand-in has the item `external_id`.
+fn upstream_has(external_id: &str) -> bool {
+    adapters().onepassword.vault.lock().unwrap().items.contains_key(external_id)
+}
+
+/// `column` of what is owed for `name` holding what it never does, or `was`.
+fn queue_reads(h: &Hub, name: &str, column: &str, was: Option<&str>) {
+    let value = was.map_or(rusqlite::types::Value::Blob(vec![0xff]), |was| rusqlite::types::Value::Text(was.to_owned()));
+    assert_eq!(h.hub.way.keys.test_conn().execute(&format!("UPDATE vault_sync_queue SET {column} = ?2 WHERE name = ?1"), rusqlite::params![name, value]).unwrap(), 1);
+}
+
+/// SEC-7A #87487 P1, #87600 P2-A: what an item owes goes with it. A delete
+/// still owed of one let go of here alone is never sent for the login a pull
+/// next keeps under its name, whether the first is still upstream or not, and
+/// whether the owner let it go in Settings or on the socket.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delete_owed_goes_with_its_item() {
+    let h = Hub::start("owed-delete").await;
+    let keys = &h.hub.way.keys;
+    for (vault, on_the_socket, still_there) in [("OwedA", false, true), ("OwedB", false, false), ("OwedC", true, true), ("OwedD", true, false)] {
+        let (id, names) = synced_vault(&h, vault, &["Mail"]).await;
+        let name = &names[0];
+        h.owner("secret.delete", json!({ "name": name })).await.unwrap();
+        assert_eq!(owed_for(&h, name), 1, "the premise: its delete is owed");
+        keys.test_conn().execute("UPDATE secret_meta SET source_id = x'ff' WHERE name = ?1", [name]).unwrap();
+        if on_the_socket {
+            assert_eq!(dropped_on_the_socket(&h, name).await.unwrap(), Ok(true), "{vault}");
+        } else {
+            h.owner("secret.delete", json!({ "name": name })).await.unwrap();
+        }
+        assert_eq!((keys.secret_kept(name), owed_for(&h, name)), (false, 0), "{vault}");
+
+        // Another login of its title, listed first, takes the name.
+        let (old, new) = (format!("{vault}-Mail"), format!("{vault}-Another"));
+        if !still_there {
+            adapters().onepassword.remove_upstream(&old);
+        }
+        adapters().onepassword.put_upstream(&open_source(keys, &id).unwrap().salt.clone(), login(&new, "Mail", "another").with(|i| i.vault = Some(vault.into())));
+        let ran = sync(&h, &id, "both").await;
+        assert_eq!((ran["pushed"].as_u64(), ran["error"].as_str()), (Some(0), None), "{vault}: {ran}");
+        assert_eq!(keys.provenance(name).unwrap().external_id, new, "{vault}: the premise");
+        assert_eq!((upstream_has(&new), upstream_has(&old)), (true, still_there), "{vault}");
+        assert_eq!(owed(&h, &id), [], "{vault}");
+    }
+}
+
+/// SEC-7A #87487 P1: a delete left behind by an item let go of before what it
+/// owed went with it is not sent for the login kept under its name since: that
+/// one is as upstream has it, so nothing is owed for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delete_left_behind_is_sent_for_no_other() {
+    let h = Hub::start("left-delete").await;
+    let (id, names) = synced_vault(&h, "LeftDelete", &["Mail"]).await;
+    let keys = &h.hub.way.keys;
+    keys.queue_writeback(&id, &names[0], "delete", None, h.hub.way.clock.now()).unwrap();
+    assert_eq!(keys.provenance(&names[0]).unwrap().sync_state, SyncState::Synced, "the premise");
+    assert_eq!(sync(&h, &id, "both").await["pushed"], 0);
+    assert!(upstream_has("LeftDelete-Mail") && keys.secret_kept(&names[0]));
+    assert_eq!(owed(&h, &id), []);
+}
+
+/// SEC-7A #87600: a delete the owner made, given up on, and its login found
+/// upstream by a pull since, is owed still, and sent on the owner's own sync:
+/// it is never taken for one left behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delete_given_up_on_and_found_again_is_sent_on_the_owners_sync() {
+    use pill_vault_sync::memory::MEMORY_PUSH_FAILS;
+    let h = Hub::start("delete-again").await;
+    let keys = &h.hub.way.keys;
+    for mode in ["push", "both"] {
+        let vault = format!("DeleteAgain {mode}");
+        let (id, names) = synced_vault(&h, &vault, &["Mail"]).await;
+        let name = &names[0];
+        set(&h, &id, json!({ MEMORY_PUSH_FAILS: "invalid:memory_refused" })).await;
+        h.owner("secret.delete", json!({ "name": name })).await.unwrap();
+        sync(&h, &id, "push").await;
+        assert_eq!(owed(&h, &id), [(name.clone(), WRITEBACK_TRIES_MOST)], "the premise: given up on");
+        sync(&h, &id, "pull").await;
+        let prov = keys.provenance(name).unwrap();
+        assert_eq!((prov.sync_state, prov.tombstoned_at), (SyncState::Failed, None), "the premise: found again");
+
+        set(&h, &id, json!({})).await;
+        assert_eq!(sync(&h, &id, mode).await["pushed"], 1, "{mode}");
+        assert!(!upstream_has(&format!("{vault}-Mail")) && !keys.secret_kept(name), "{mode}");
+        assert_eq!(owed(&h, &id), []);
+    }
+}
+
+/// SEC-7A: an item deleted here, its delete owed past the grace, is not let go
+/// of by a pull that still finds it: what it owes would go with it, and the
+/// next pull would add it again. Gone upstream, it goes.
+#[test]
+fn a_delete_owed_past_the_grace_is_still_owed() {
+    let keys = keys_at("owed-past-grace");
+    let src = source(SyncDirection::TwoWay);
+    let all = [login("a", "GitHub", "one"), login("b", "GitLab", "two")];
+    reconcile(&keys, &src, SALT, &all, true, false, 1_000).unwrap();
+    let name = keys.synced_name_of("vs_test", "a").unwrap();
+    keys.set_provenance(&name, &Provenance { sync_state: SyncState::Pending, tombstoned_at: Some(1_000), ..keys.provenance(&name).unwrap() }).unwrap();
+    keys.queue_writeback("vs_test", &name, "delete", None, 1_000).unwrap();
+    let late = 2_000 + v::VAULT_TOMBSTONE_GRACE_MS;
+    let done = reconcile(&keys, &src, SALT, &all, true, false, late).unwrap();
+    assert_eq!((done.pruned.len(), done.added), (0, 0), "{done:?}");
+    assert_eq!(keys.writeback_of("vs_test", &name).map(|queued| queued.op).as_deref(), Some("delete"));
+    let done = reconcile(&keys, &src, SALT, &all[1..], true, false, late).unwrap();
+    assert_eq!((done.pruned, keys.writeback_of("vs_test", &name)), (vec![name], None));
+}
+
+/// SEC-7A #87487 P2 #3: a change owed that cannot be read, or that notes no id
+/// of whom it is owed to, is told, counted, and still owed; it holds back no
+/// other, whose going through hides nothing of it. Read again, it is sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_owed_unread_is_told_and_holds_back_no_other() {
+    let h = Hub::start("unread-owed").await;
+    let (id, names) = synced_vault(&h, "UnreadOwed", &["One", "Two"]).await;
+    let keys = &h.hub.way.keys;
+    let told = || async { let now = status(&h, &id).await; (now.last_error_code, now.pending_writebacks, now.failed_writebacks) };
+    let unread = (Some(STORE_FAILED.to_owned()), 1, 0);
+    for (column, was) in [("op", "upsert"), ("source_id", id.as_str())] {
+        for name in &names {
+            edit(&h, name, column).await.unwrap();
+        }
+        queue_reads(&h, &names[0], column, None);
+        // By a push alone, no pull having told of it.
+        let ran = sync(&h, &id, "push").await;
+        assert_eq!((ran["pushed"].as_u64(), ran["error"].as_str()), (Some(1), Some(STORE_FAILED)), "{column}: {ran}");
+        assert_eq!(upstream_password("UnreadOwed", "Two"), column);
+        assert_eq!(told().await, unread, "{column}");
+
+        // Nor hidden by one that had failed the same way and goes through.
+        edit(&h, &names[1], "mended").await.unwrap();
+        provenance_reads(&h, &names[1], false);
+        sync(&h, &id, "push").await;
+        provenance_reads(&h, &names[1], true);
+        assert_eq!(keys.writebacks(&id)[0].last_error.as_deref(), Some(STORE_FAILED), "the premise");
+        assert_eq!(sync(&h, &id, "push").await["pushed"], 1);
+        assert_eq!(told().await, unread, "{column}");
+        let ran = sync(&h, &id, "pull").await;
+        assert_eq!((ran["error"].as_str(), keys.provenance(&names[0]).unwrap().sync_state), (Some(STORE_FAILED), SyncState::Pending), "{column}: {ran}");
+        assert_eq!(told().await, unread, "{column}");
+
+        queue_reads(&h, &names[0], column, Some(was));
+        let ran = sync(&h, &id, "both").await;
+        assert_eq!((ran["pushed"].as_u64(), ran["error"].as_str()), (Some(1), None), "{column}: {ran}");
+        assert_eq!((upstream_password("UnreadOwed", "One").as_str(), told().await), (column, (None, 0, 0)));
+    }
+}
+
+/// SEC-7A #87487 P2 #3: a change owed that cannot be read makes no run due, and
+/// is told by the schedule all the same. Its login changed again, or let go,
+/// is owed anew, or nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_owed_unread_is_told_unasked_and_owed_anew() {
+    let h = Hub::start("unread-owed-tick").await;
+    let (id, names) = synced_vault(&h, "UnreadOwedTick", &["One"]).await;
+    let (keys, name) = (&h.hub.way.keys, &names[0]);
+    for column in ["op", "source_id"] {
+        edit(&h, name, "first").await.unwrap();
+        queue_reads(&h, name, column, None);
+        assert_eq!(status(&h, &id).await.last_error_code, None, "the premise");
+        h.hub.way.vault_sync_tick().await;
+        let now = status(&h, &id).await;
+        assert_eq!((now.last_error_code.as_deref(), now.pending_writebacks, now.halted), (Some(STORE_FAILED), 1, false), "{column}: {now:?}");
+
+        edit(&h, name, column).await.unwrap();
+        assert_eq!((owed_for(&h, name), owed(&h, &id)), (1, vec![(name.clone(), 0)]), "{column}");
+        let ran = sync(&h, &id, "both").await;
+        assert_eq!((ran["pushed"].as_u64(), ran["error"].as_str()), (Some(1), None), "{column}: {ran}");
+        assert_eq!((upstream_password("UnreadOwedTick", "One").as_str(), status(&h, &id).await.last_error_code), (column, None));
+        assert_eq!(keys.provenance(name).unwrap().sync_state, SyncState::Synced);
+    }
+    // Upstream's kept in a conflict lets go of it too.
+    edit(&h, name, "mine").await.unwrap();
+    queue_reads(&h, name, "source_id", None);
+    keys.set_provenance(name, &Provenance { sync_state: SyncState::Conflict, ..keys.provenance(name).unwrap() }).unwrap();
+    h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "keep_upstream" })).await.unwrap();
+    assert_eq!((owed_for(&h, name), status(&h, &id).await.last_error_code), (0, None));
+}
+
+/// SEC-7A #87487 P2 #2: a synced login whose provenance cannot be read may be
+/// one deleted upstream: no thread is told of it, and the owner is told that it
+/// is synced and not read, never as one of his own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_unread_is_listed_to_the_owner_alone_and_as_what_it_is() {
+    let h = Hub::start("unread-listed").await;
+    let (id, names) = synced_vault(&h, "UnreadListed", &["Gone", "Live"]).await;
+    let keys = &h.hub.way.keys;
+    let project = match h.owner("project.create", json!({ "name": "Trips" })).await.unwrap().output {
+        Output::Created { row } => row.id,
+        other => panic!("{other:?}"),
+    };
+    let thread = match h.owner("thread.create", json!({ "project": project, "title": "Log in" })).await.unwrap().output {
+        Output::Created { row } => pill_proto::ThreadId::parse(&row.id).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let agent = Actor::Thread { thread };
+    let named = |list: &Value| -> Vec<String> { list["secrets"].as_array().unwrap().iter().map(|entry| entry["name"].as_str().unwrap().to_owned()).filter(|name| names.contains(name)).collect() };
+    let entry = |list: Value| list["secrets"].as_array().unwrap().iter().find(|entry| entry["name"] == names[0].as_str()).cloned().expect("listed");
+    assert_eq!(named(&h.list_as(&agent, json!({})).await), names, "the premise: live, each is told");
+
+    adapters().onepassword.remove_upstream("UnreadListed-Gone");
+    sync(&h, &id, "pull").await;
+    assert_eq!(named(&h.list_as(&agent, json!({})).await), names[1..], "the premise: gone upstream");
+    provenance_reads(&h, &names[0], false);
+    assert_eq!(named(&h.list_as(&agent, json!({})).await), names[1..], "nor where that is not read");
+    let seen = entry(h.list(json!({})).await);
+    assert_eq!((&seen["provenance_unread"], &seen["read_only"], &seen["source_id"], &seen["provider"]), (&json!(true), &json!(true), &json!(id), &json!("onepassword")), "{seen}");
+    assert!(seen.get("sync_state").is_none(), "{seen}");
+
+    // Nor whose it is: its manager is told by its name.
+    provenance_reads(&h, &names[0], true);
+    keys.test_conn().execute("UPDATE secret_meta SET source_id = x'ff' WHERE name = ?1", [&names[0]]).unwrap();
+    assert_eq!(named(&h.list_as(&agent, json!({})).await), names[1..]);
+    let seen = entry(h.list(json!({})).await);
+    assert_eq!((&seen["provenance_unread"], &seen["provider"], seen.get("source_id")), (&json!(true), &json!("onepassword"), None), "{seen}");
+    let live = h.list(json!({})).await["secrets"].as_array().unwrap().iter().find(|entry| entry["name"] == names[1].as_str()).cloned().unwrap();
+    assert!(live.get("provenance_unread").is_none() && live["sync_state"] == "synced", "{live}");
+}
+
+/// SEC-7A #87487 P2 #4: an item, or a change owed, whose source's id cannot be
+/// read keeps nothing of another source, disconnected, from being let go at the
+/// start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_item_of_no_source_known_holds_up_no_sweep() {
+    let h = Hub::start("unread-sweep").await;
+    let keys = &h.hub.way.keys;
+    let (gone, _) = synced_vault(&h, "UnreadSweepGone", &["One"]).await;
+    let (_, names) = synced_vault(&h, "UnreadSweepLive", &["One", "Two"]).await;
+    edit(&h, &names[1], "mine").await.unwrap();
+    queue_reads(&h, &names[1], "source_id", None);
+    keys.test_conn().execute("UPDATE secret_meta SET source_id = x'ff' WHERE name = ?1", [&names[0]]).unwrap();
+    cut_short(&h, &gone, false).await;
+    assert!(keys.vault_source_ids().unwrap().contains(&gone), "the premise");
+    h.hub.way.vault_orphans_swept().await;
+    nothing_left(&h, &gone);
+    assert!(names.iter().all(|name| keys.secret_kept(name)) && owed_for(&h, &names[1]) == 1, "each as it was");
+}
+
+/// SEC-7A #87487 Minor 5: a login let go of while its delete, its change or its
+/// settling waits for a run is not made again, and owes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_let_go_as_a_change_of_it_waits_owes_nothing() {
+    let h = Hub::start("gone-waiting").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "GoneWaiting", &["Deleted", "Edited", "Settled"]).await;
+    keys.set_provenance(&names[2], &Provenance { sync_state: SyncState::Conflict, ..keys.provenance(&names[2]).unwrap() }).unwrap();
+    let held = Running::wait(&id).await.unwrap();
+    let deleting = sent(&h, None, "secret.delete", json!({ "name": names[0] }));
+    let editing = sent(&h, None, "secret.save", edited(&names[1], "mine"));
+    let settling = sent(&h, None, "vault.conflict_resolve", json!({ "name": names[2], "resolution": "push_local" }));
+    later(500).await;
+    assert!(!deleting.is_finished() && !editing.is_finished() && !settling.is_finished(), "the premise: each waits");
+    for name in &names {
+        assert!(keys.drop_secret(name).unwrap());
+    }
+    drop(held);
+    let deleted = deleting.await.unwrap().unwrap();
+    assert!(matches!(deleted.output, Output::SecretDeleted { gone: false, .. }), "{:?}", deleted.output);
+    for refused in [editing.await.unwrap(), settling.await.unwrap()] {
+        let refused = refused.expect_err("nothing to change").to_string();
+        assert!(refused.contains("is no item of this source any more"), "{refused}");
+    }
+    assert!(names.iter().all(|name| !keys.secret_kept(name) && owed_for(&h, name) == 0));
+}
+
+/// SEC-7A #87487 Minor 6: whose a secret is is changed only once the store
+/// says it is kept: one not read is told as that, never as none kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_set_where_nothing_is_read_is_not_told_none_is_kept() {
+    let h = Hub::start("unread-owner").await;
+    let set_owner = || h.owner("secret.set_owner", json!({ "name": "TOKEN", "owner": "home" }));
+    assert!(matches!(set_owner().await.expect_err("none is kept"), Rejected::Invalid { .. }));
+    let rename = |from: &str, to: &str| h.hub.way.keys.test_conn().execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}")).unwrap();
+    rename("secret", "elsewhere");
+    let refused = set_owner().await.expect_err("not read");
+    rename("elsewhere", "secret");
+    assert!(matches!(&refused, Rejected::Failed { error } if error.contains("keys.db")), "{refused:?}");
+}
+
 // ---------------------------------------------------------------- VS-4R1
 
 /// A two-way 1Password source on the hub of the vault `vault` alone, holding
@@ -3076,7 +3750,7 @@ fn vault_now(h: &Hub) -> String {
     let keys = &h.hub.way.keys;
     let mut names = keys.secret_names();
     names.sort();
-    let items: std::collections::BTreeMap<_, _> = keys.provenances().into_iter().collect();
+    let items: std::collections::BTreeMap<_, _> = keys.try_provenances().unwrap().items.into_iter().collect();
     let owed: Vec<_> = items.values().map(|prov| prov.source_id.clone()).collect::<BTreeSet<_>>().iter().map(|id| keys.writebacks(id)).collect();
     let sources = keys.secret_names_under("pill.vault_source.").unwrap();
     format!("{names:?} {items:?} {owed:?} {sources:?}")
@@ -4376,6 +5050,9 @@ async fn a_deleted_item_whose_copy_here_is_kept_is_deleted_no_more() {
     db.execute_batch("CREATE TRIGGER stuck BEFORE UPDATE ON vault_sync_queue BEGIN SELECT RAISE(ABORT, 'stuck'); END;").unwrap();
     h.owner("vault.conflict_resolve", push_local.clone()).await.expect_err("it could not be owed");
     assert_eq!(stands(), conflict, "to be settled still");
+    db.execute_batch("DROP TRIGGER stuck; CREATE TRIGGER stuck BEFORE UPDATE ON secret_meta BEGIN SELECT RAISE(ABORT, 'stuck'); END;").unwrap();
+    h.owner("vault.conflict_resolve", push_local.clone()).await.expect_err("it could not be told as there again");
+    assert_eq!(stands(), conflict, "nor is it owed then: both or neither");
     db.execute_batch("DROP TRIGGER stuck;").unwrap();
 
     h.owner("vault.conflict_resolve", push_local).await.unwrap();
@@ -4396,17 +5073,37 @@ async fn a_deleted_item_whose_copy_here_is_kept_is_deleted_no_more() {
 /// `name` dropped by the socket's own `secret` verb (`pill-hub secret
 /// --drop`), as the owner: whether one was kept, or why it is refused.
 fn dropped_on_the_socket(h: &Hub, name: &str) -> tokio::task::JoinHandle<Result<bool, String>> {
+    let answer = secret_on_the_socket(h, json!({ "name": name, "drop": true }));
+    tokio::spawn(async move {
+        let answer = answer.await.unwrap();
+        answer["result"]["dropped"].as_bool().ok_or_else(|| answer.to_string())
+    })
+}
+
+/// `value` put under `name` by the socket's own `secret` verb (`pill-hub
+/// secret`), as the owner: its version, or why it is refused.
+fn put_on_the_socket(h: &Hub, name: &str, value: &str) -> tokio::task::JoinHandle<Result<u64, String>> {
+    let answer = secret_on_the_socket(h, json!({ "name": name, "value": value }));
+    tokio::spawn(async move {
+        let answer = answer.await.unwrap();
+        answer["result"]["version"].as_u64().ok_or_else(|| answer.to_string())
+    })
+}
+
+/// What the socket answers the owner's `secret` verb with these `args`.
+fn secret_on_the_socket(h: &Hub, mut args: Value) -> tokio::task::JoinHandle<Value> {
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
     let Actor::Member { member } = &h.member else { panic!() };
-    let request = json!({ "do": "secret", "name": name, "drop": true, "as": { "kind": "member", "member": member, "key": h.hub.keys.local_key() } });
+    args["do"] = json!("secret");
+    args["as"] = json!({ "kind": "member", "member": member, "key": h.hub.keys.local_key() });
     let path = h.hub.config.socket.clone();
     tokio::spawn(async move {
-        let mut line = tokio::io::BufReader::new(tokio::net::UnixStream::connect(path).await.unwrap());
-        line.get_mut().write_all(format!("{request}\n").as_bytes()).await.unwrap();
+        let mut line = tokio::io::BufReader::new(crate::vault_unlock::connected_to(&path).await);
+        line.get_mut().write_all(format!("{args}\n").as_bytes()).await.unwrap();
+        line.get_mut().flush().await.unwrap();
         let mut answer = String::new();
         line.read_line(&mut answer).await.unwrap();
-        let answer: Value = serde_json::from_str(&answer).unwrap();
-        answer["result"]["dropped"].as_bool().ok_or_else(|| answer.to_string())
+        serde_json::from_str(&answer).unwrap()
     })
 }
 
@@ -4425,7 +5122,7 @@ async fn the_socket_drops_no_item_a_source_has() {
         h.owner("vault.source_update", json!({ "id": id, "direction": direction })).await.unwrap();
         let was = vault_now(&h);
         let refused = dropped_on_the_socket(&h, &names[0]).await.unwrap().expect_err("its source has it");
-        assert!(refused.contains("synced from a password manager"), "{direction}: {refused}");
+        assert!(refused.contains("synced from a password manager") && refused.contains("or in the password manager"), "{direction}: {refused}");
         assert_eq!(vault_now(&h), was, "{direction}");
         all_granted(&h, &names).await;
     }
@@ -4495,4 +5192,502 @@ async fn a_pull_and_the_sockets_drop_of_a_name_wait_for_each_other() {
     assert!(refused.contains("synced from a password manager"), "{refused}");
     let prov = keys.provenance(name).expect("kept");
     assert_eq!((prov.source_id.as_str(), prov.sync_state, prov.tombstoned()), (new.as_str(), SyncState::Synced, false));
+}
+
+/// #87083 A: a login deleted here as its manager changed it, whose copy here
+/// the owner keeps, is written over the manager's whole: it is as it was at its
+/// last sync, and sent as no change it would be told as synced, and the next
+/// pull would write the manager's over it. So is one a pull found meanwhile,
+/// which is told as deleted no more, though its delete is still owed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deleted_items_copy_pushed_is_what_both_sides_have() {
+    let h = Hub::start("push-whole").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "PushWhole", &["Deleted", "Pulled"]).await;
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    for (name, label) in names.iter().zip(["Deleted", "Pulled"]) {
+        let before = keys.try_secret_raw(name).unwrap().unwrap().0;
+        h.owner("secret.delete", json!({ "name": name })).await.unwrap();
+        let there = in_vault("PushWhole", &format!("PushWhole-{label}"), label, "upstream-two").with(|i| i.username = "bob@example.com".into());
+        adapters().onepassword.put_upstream(&salt, there);
+        sync(&h, &id, "push").await;
+        if label == "Pulled" {
+            sync(&h, &id, "pull").await;
+        }
+        let prov = keys.provenance(name).unwrap();
+        assert_eq!((prov.sync_state, prov.tombstoned()), (SyncState::Conflict, label == "Deleted"), "{label}: the premise");
+        assert_eq!(keys.writeback_of(&id, name).unwrap().op, "delete", "{label}: the premise");
+
+        h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "push_local" })).await.unwrap();
+        let prov = keys.provenance(name).unwrap();
+        assert_eq!((prov.sync_state, prov.tombstoned()), (SyncState::Synced, false), "{label}: pushed");
+        assert!(keys.writeback_of(&id, name).is_none(), "{label}");
+        let there = adapters().onepassword.vault.lock().unwrap().items[&format!("PushWhole-{label}")].clone();
+        assert_eq!((there.password.as_str(), there.username.as_str()), ("upstream", "alice@example.com"), "{label}: every field");
+        for _ in 0..2 {
+            sync(&h, &id, "pull").await;
+            assert_eq!(keys.try_secret_raw(name).unwrap().unwrap().0, before, "{label}: Pill's copy");
+            assert_eq!(keys.provenance(name).unwrap().sync_state, SyncState::Synced, "{label}");
+        }
+    }
+}
+
+/// An edit made here is still sent field by field as its conflict is settled:
+/// what its manager alone changed stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edits_conflict_pushed_sends_what_was_changed_here_alone() {
+    let h = Hub::start("push-changed").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "PushChanged", &["Edited"]).await;
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    adapters().onepassword.put_upstream(&salt, in_vault("PushChanged", "PushChanged-Edited", "Edited", "upstream-two").with(|i| i.notes = Some("theirs".into())));
+    sync(&h, &id, "pull").await;
+    assert_eq!(keys.provenance(&names[0]).unwrap().sync_state, SyncState::Conflict, "the premise");
+    h.owner("vault.conflict_resolve", json!({ "name": names[0], "resolution": "push_local" })).await.unwrap();
+    let there = adapters().onepassword.vault.lock().unwrap().items["PushChanged-Edited"].clone();
+    assert_eq!((there.password.as_str(), there.notes.as_deref()), ("local-edit", Some("theirs")));
+}
+
+/// #87083 A: Proton Pass, which takes no password from here, refuses a deleted
+/// login's copy as the owner says to push it, never once it is owed. Nor is one
+/// whose last sync was never noted taken for unchanged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deleted_items_copy_proton_cannot_take_is_refused_as_it_is_settled() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let proton = adapters().proton.clone();
+    let h = Hub::start("proton-deleted").await;
+    let keys = &h.hub.way.keys;
+    let ids = ["straight", "pulled", "unnoted"].map(|one| format!("vDeleted:{one}"));
+    let id = synced_proton(&h, "Deleted", ids.iter().map(|id| login(id, &id[9..], "one")).collect()).await;
+    let salt = open_source(keys, &id).unwrap().salt;
+    for external in &ids {
+        let name = &keys.synced_name_of(&id, external).unwrap();
+        h.owner("secret.delete", json!({ "name": name })).await.unwrap();
+        proton.put_upstream(&salt, login(external, &external[9..], "two").with(|i| i.vault = Some("Deleted".into())));
+        sync(&h, &id, "push").await;
+        if external.ends_with("pulled") {
+            sync(&h, &id, "pull").await;
+        }
+        if external.ends_with("unnoted") {
+            let prov = keys.provenance(name).unwrap();
+            keys.set_provenance(name, &Provenance { field_hashes: None, ..prov }).unwrap();
+            keys.queue_writeback(&id, name, "upsert", None, 1).unwrap();
+        }
+        let before = (keys.provenance(name).unwrap(), keys.writeback_of(&id, name));
+        assert_eq!((before.0.sync_state, before.1.is_some()), (SyncState::Conflict, true), "{external}: the premise");
+        let pushes = proton.vault.lock().unwrap().pushes;
+        let refused = unsettled(&h, name, "push_local").await;
+        assert!(refused.contains("pass_cli_cannot_update_secret_fields"), "{external}: {refused}");
+        assert_eq!((keys.provenance(name).unwrap(), keys.writeback_of(&id, name)), before, "{external}: as it was");
+        assert_eq!(proton.vault.lock().unwrap().pushes, pushes, "{external}: nothing sent");
+        h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "keep_upstream" })).await.unwrap();
+        assert!(keys.try_secret_raw(name).unwrap().unwrap().0.contains("two"), "{external}: upstream's");
+    }
+}
+
+/// A login fetched live has no value here to push: said so, its conflict left
+/// as it was, and its manager's never written over with blank fields.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_fetched_live_is_never_pushed_over_its_managers() {
+    let h = Hub::start("push-live").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "PushLive", &["Live"]).await;
+    let name = &names[0];
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    let there = |password: &str| adapters().onepassword.put_upstream(&salt, in_vault("PushLive", "PushLive-Live", "Live", password));
+    h.owner("vault.source_update", json!({ "id": id, "mode": "jit_metadata" })).await.unwrap();
+    there("upstream-two");
+    sync(&h, &id, "pull").await;
+    assert!(crate::vault::is_jit(&keys.try_secret_raw(name).unwrap().unwrap().0), "the premise");
+    h.owner("secret.delete", json!({ "name": name })).await.unwrap();
+    there("upstream-three");
+    sync(&h, &id, "push").await;
+    let before = (keys.provenance(name).unwrap(), keys.writeback_of(&id, name));
+    assert_eq!(before.0.sync_state, SyncState::Conflict, "the premise");
+    let refused = unsettled(&h, name, "push_local").await;
+    assert!(refused.contains("fetched live"), "{refused}");
+    assert_eq!((keys.provenance(name).unwrap(), keys.writeback_of(&id, name)), before, "as it was");
+
+    // Nor one owed all the same.
+    keys.set_provenance(name, &Provenance { sync_state: SyncState::Pending, tombstoned_at: None, ..before.0 }).unwrap();
+    keys.queue_writeback(&id, name, "upsert", None, 1).unwrap();
+    sync(&h, &id, "push").await;
+    let there = adapters().onepassword.vault.lock().unwrap().items["PushLive-Live"].clone();
+    assert_eq!((there.password.as_str(), there.username.as_str()), ("upstream-three", "alice@example.com"));
+}
+
+/// What `onepassword` has of `external_id` now.
+fn there_now(external_id: &str) -> ExternalItem {
+    adapters().onepassword.vault.lock().unwrap().items[external_id].clone()
+}
+
+/// `was`, pulled, then deleted here while its manager changed it to `then`: a
+/// conflict. The name it is kept under.
+async fn deleted_in_conflict(h: &Hub, id: &str, was: ExternalItem, then: ExternalItem) -> String {
+    let keys = &h.hub.way.keys;
+    let salt = open_source(keys, id).unwrap().salt.clone();
+    let external = was.external_id.clone();
+    adapters().onepassword.put_upstream(&salt, was);
+    sync(h, id, "pull").await;
+    let name = keys.synced_name_of(id, &external).unwrap();
+    h.owner("secret.delete", json!({ "name": name })).await.unwrap();
+    adapters().onepassword.put_upstream(&salt, then);
+    sync(h, id, "push").await;
+    let prov = keys.provenance(&name).unwrap();
+    assert_eq!((prov.sync_state, keys.writeback_of(id, &name).unwrap().op.as_str()), (SyncState::Conflict, "delete"), "{external}: the premise");
+    name
+}
+
+const KEY_URI: &str = "otpauth://totp/One:alice?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=One";
+
+/// #88102 P1-1: a TOTP key alone keeps no username, website or note, and is
+/// sealed in a form of Pill's own. Its copy pushed over its manager's writes
+/// the key, as the URI any app reads, and blanks nothing beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_code_key_alone_pushed_is_a_uri_and_blanks_nothing_beside_it() {
+    let h = Hub::start("push-key").await;
+    let keys = &h.hub.way.keys;
+    let (id, _) = synced_vault(&h, "PushKey", &[]).await;
+    let was = in_vault("PushKey", "PushKey-One", "One", "").with(|i| {
+        i.kind = SecretKind::Totp;
+        i.totp_uri = Some(KEY_URI.into());
+        i.notes = Some("recovery one".into());
+    });
+    let then = was.clone().with(|i| {
+        i.notes = Some("recovery two".into());
+        i.totp_uri = Some(KEY_URI.replace("JBSW", "KRSX"));
+    });
+    let name = deleted_in_conflict(&h, &id, was, then).await;
+    let (before, typed) = (keys.try_secret_raw(&name).unwrap().unwrap().0, keys.secret_typed(&name).unwrap());
+    assert_eq!(typed.kind, SecretKind::Totp, "the premise");
+    h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "push_local" })).await.unwrap();
+    for pulled in [false, true, true] {
+        if pulled {
+            sync(&h, &id, "pull").await;
+        }
+        let there = there_now("PushKey-One");
+        let uri = there.totp_uri.clone().unwrap();
+        assert!(uri.starts_with("otpauth://totp/One:alice?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&"), "{uri}");
+        assert_eq!(*crate::vault::parse(SecretKind::Totp, &uri, None, &[]).unwrap().value, before, "the same key");
+        assert_eq!((there.username.as_str(), there.urls.len(), there.notes.as_deref()), ("alice@example.com", 1, Some("recovery two")));
+        assert_eq!(keys.try_secret_raw(&name).unwrap().unwrap().0, before, "Pill's copy");
+        assert_eq!(keys.provenance(&name).unwrap().sync_state, SyncState::Synced);
+    }
+}
+
+/// #88102 P1-1: one gone upstream meanwhile is made again there with the key
+/// as a URI too, never as it is sealed here, and is the same item after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_code_key_alone_made_again_upstream_is_a_uri() {
+    let h = Hub::start("remake-key").await;
+    let keys = &h.hub.way.keys;
+    let (id, _) = synced_vault(&h, "RemakeKey", &[]).await;
+    let was = in_vault("RemakeKey", "RemakeKey-One", "One", "").with(|i| {
+        i.kind = SecretKind::Totp;
+        i.totp_uri = Some(KEY_URI.into());
+    });
+    let name = deleted_in_conflict(&h, &id, was.clone(), was.with(|i| i.totp_uri = Some(KEY_URI.replace("JBSW", "KRSX")))).await;
+    let before = keys.try_secret_raw(&name).unwrap().unwrap().0;
+    sync(&h, &id, "pull").await;
+    adapters().onepassword.remove_upstream("RemakeKey-One");
+    sync(&h, &id, "pull").await;
+    let prov = keys.provenance(&name).unwrap();
+    assert_eq!((prov.sync_state, prov.external_hash), (SyncState::Conflict, None), "the premise");
+    h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "push_local" })).await.unwrap();
+    let made = keys.provenance(&name).unwrap().external_id;
+    assert_ne!(made, "RemakeKey-One");
+    let uri = there_now(&made).totp_uri.clone().unwrap();
+    assert!(uri.starts_with("otpauth://totp/"), "{uri}");
+    sync(&h, &id, "pull").await;
+    let prov = keys.provenance(&name).unwrap();
+    assert_eq!((prov.sync_state, prov.external_id.as_str()), (SyncState::Synced, made.as_str()));
+    assert_eq!(keys.try_secret_raw(&name).unwrap().unwrap().0, before);
+}
+
+/// #88102 P1-2, P2-1: a login's copy pushed whole leaves alone what Pill has
+/// no whole copy of: a code key it cannot read, a key and a note added
+/// upstream since, and a label, a note and websites a pull cut. What it does
+/// have is written, and the next pull brings the rest in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deleted_items_copy_pushed_erases_nothing_pill_has_no_whole_copy_of() {
+    let h = Hub::start("push-held").await;
+    let keys = &h.hub.way.keys;
+    let (id, _) = synced_vault(&h, "PushHeld", &[]).await;
+    let item = |label: &str, password: &str| in_vault("PushHeld", &format!("PushHeld-{}", &label[..4]), label, password);
+    let steam = |i: &mut ExternalItem| i.totp_uri = Some("steam://JBSWY3DPEHPK3PXP".into());
+    let added = |i: &mut ExternalItem| {
+        i.totp_uri = Some(KEY_URI.into());
+        i.notes = Some("added there".into());
+    };
+    let long = format!("Long {}", "label ".repeat(30));
+    let cut = |i: &mut ExternalItem| {
+        i.notes = Some("\u{20ac}".repeat(9_000));
+        i.urls = (0..40).map(|n| format!("https://{n}.example.com/")).collect();
+    };
+    let cases = [
+        (item("Steam", "one").with(steam), item("Steam", "two").with(steam)),
+        (item("Added", "one"), item("Added", "two").with(added)),
+        (item(&long, "one").with(cut), item(&long, "two").with(cut)),
+    ];
+    for (was, then) in cases {
+        let (external, theirs) = (was.external_id.clone(), then.clone());
+        let name = deleted_in_conflict(&h, &id, was, then).await;
+        h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "push_local" })).await.unwrap();
+        for _ in 0..2 {
+            let there = there_now(&external);
+            assert_eq!(there.password, "one", "{external}: what Pill has is written");
+            assert_eq!((&there.totp_uri, &there.notes, &there.label, &there.urls), (&theirs.totp_uri, &theirs.notes, &theirs.label, &theirs.urls), "{external}: the rest as it was");
+            sync(&h, &id, "pull").await;
+            assert_eq!(keys.provenance(&name).unwrap().sync_state, SyncState::Synced, "{external}");
+            let here = keys.try_secret_raw(&name).unwrap().unwrap().0;
+            assert!(here.contains(r#""password":"one""#), "{external}");
+            assert_eq!(here.contains("added there"), external.ends_with("Adde"), "{external}: what was added there is here too");
+        }
+    }
+}
+
+/// #88102 P2-2: an edit undone before its conflict is settled has nothing
+/// changed since its last sync, and is sent whole all the same: sent as no
+/// change, the next pull would write its manager's over it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edit_undone_before_its_conflict_is_pushed_is_what_both_sides_have() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let h = Hub::start("push-undone").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "PushUndone", &["Undone"]).await;
+    let name = &names[0];
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    let before = keys.try_secret_raw(name).unwrap().unwrap().0;
+    edit(&h, name, "local-edit").await.unwrap();
+    adapters().onepassword.put_upstream(&salt, in_vault("PushUndone", "PushUndone-Undone", "Undone", "upstream-two").with(|i| i.notes = Some("theirs".into())));
+    sync(&h, &id, "pull").await;
+    save(&h, name, "Undone", value_with("upstream", &["https://undone.com/login"])).await.unwrap();
+    let prov = keys.provenance(name).unwrap();
+    assert_eq!((prov.sync_state, keys.writeback_of(&id, name).unwrap().op.as_str()), (SyncState::Conflict, "upsert"), "the premise");
+    assert_eq!(keys.try_secret_raw(name).unwrap().unwrap().0, before, "the premise: undone");
+    h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "push_local" })).await.unwrap();
+    for _ in 0..2 {
+        let there = there_now("PushUndone-Undone");
+        assert_eq!((there.password.as_str(), there.notes.as_deref()), ("upstream", Some("theirs")));
+        sync(&h, &id, "pull").await;
+        assert!(keys.try_secret_raw(name).unwrap().unwrap().0.contains(r#""password":"upstream""#));
+        assert_eq!(keys.provenance(name).unwrap().sync_state, SyncState::Synced);
+    }
+
+    // Proton Pass, which takes no password from here, is asked of the same:
+    // refused as it is settled, never sent as no change and lost.
+    let id = synced_proton(&h, "Undone", vec![login("vUndone:one", "Renamed", "one")]).await;
+    let salt = open_source(keys, &id).unwrap().salt;
+    let name = &keys.synced_name_of(&id, "vUndone:one").unwrap();
+    let value = || value_with("one", &["https://renamed.com/login"]);
+    save(&h, name, "Another", value()).await.unwrap();
+    adapters().proton.put_upstream(&salt, login("vUndone:one", "Renamed", "two").with(|i| i.vault = Some("Undone".into())));
+    sync(&h, &id, "pull").await;
+    save(&h, name, "Renamed", value()).await.unwrap();
+    let before = (keys.provenance(name).unwrap(), keys.writeback_of(&id, name));
+    assert_eq!(before.0.sync_state, SyncState::Conflict, "the premise");
+    let refused = unsettled(&h, name, "push_local").await;
+    assert!(refused.contains("pass_cli_cannot_update_secret_fields"), "{refused}");
+    assert_eq!((keys.provenance(name).unwrap(), keys.writeback_of(&id, name)), before, "as it was");
+}
+
+/// #87895 M1: one the Vault password locks is not owed unread, with nothing
+/// asked of it: refused as locked, its conflict as it was. Unlocked, it goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_items_conflict_is_not_pushed_unread() {
+    let h = Hub::start("push-locked").await;
+    let keys = &h.hub.way.keys;
+    let (id, _) = synced_vault(&h, "PushLocked", &[]).await;
+    let item = |password: &str| in_vault("PushLocked", "PushLocked-One", "One", password);
+    let name = deleted_in_conflict(&h, &id, item("one"), item("two")).await;
+    let (lock, key, _) = crate::keys::vault_lock::LockRow::make("a vault password", 1).unwrap();
+    keys.vault_lock_enable(&lock, &Default::default(), crate::vault_unlock::TypedIn::App).unwrap();
+    assert!(keys.vault_sealed(&name), "the premise");
+    let before = (keys.provenance(&name).unwrap(), keys.writeback_of(&id, &name));
+    let push = || serde_json::from_value::<v::VaultConflictResolve>(json!({ "name": name, "resolution": "push_local" })).unwrap();
+    let refused = h.hub.way.vault_conflict_resolve(push(), None).await.expect_err("locked");
+    assert_eq!(refused, Rejected::not_allowed(crate::vault_unlock::SETTINGS_LOCKED));
+    assert_eq!((keys.provenance(&name).unwrap(), keys.writeback_of(&id, &name)), before, "as it was");
+    h.hub.way.vault_conflict_resolve(push(), Some(&key)).await.unwrap();
+    assert_eq!(there_now("PushLocked-One").password, "one");
+}
+
+/// SEC-7A: whether a delete or an edit is owed tells what a push sends, so a
+/// conflict where that cannot be read, nor one whose value cannot, is not
+/// pushed: refused, its conflict as it was. Read again it goes, and upstream's
+/// can be kept meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_conflict_whose_writeback_cannot_be_read_is_not_pushed() {
+    let h = Hub::start("push-unread").await;
+    let keys = &h.hub.way.keys;
+    let (id, _) = synced_vault(&h, "PushUnread", &[]).await;
+    let item = |label: &str, password: &str| in_vault("PushUnread", &format!("PushUnread-{label}"), label, password);
+    let name = deleted_in_conflict(&h, &id, item("One", "one"), item("One", "two")).await;
+    let before = keys.provenance(&name).unwrap();
+    let push = || h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "push_local" }));
+    let as_it_was = |what: &str| {
+        assert_eq!((keys.provenance(&name).unwrap(), owed_for(&h, &name)), (before.clone(), 1), "{what}");
+        assert_eq!(there_now("PushUnread-One").password, "two", "{what}");
+    };
+    for (column, was) in [("op", "delete"), ("source_id", id.as_str())] {
+        queue_reads(&h, &name, column, None);
+        not_read(push().await.expect_err(column));
+        as_it_was(column);
+        queue_reads(&h, &name, column, Some(was));
+    }
+    let value: rusqlite::types::Value = keys.test_conn().query_row("SELECT value FROM secret WHERE name = ?1", [&name], |row| row.get(0)).unwrap();
+    let put = |value: &rusqlite::types::Value| assert_eq!(keys.test_conn().execute("UPDATE secret SET value = ?2 WHERE name = ?1", rusqlite::params![name, value]).unwrap(), 1);
+    put(&rusqlite::types::Value::Blob(vec![0xff; 40]));
+    let refused = push().await.expect_err("its value is not read");
+    assert!(matches!(refused, Rejected::Failed { .. }), "{refused:?}");
+    as_it_was("value");
+    put(&value);
+    push().await.unwrap();
+    assert_eq!((there_now("PushUnread-One").password.as_str(), owed_for(&h, &name)), ("one", 0));
+
+    let name = deleted_in_conflict(&h, &id, item("Two", "one"), item("Two", "two")).await;
+    queue_reads(&h, &name, "op", None);
+    h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "keep_upstream" })).await.unwrap();
+    assert_eq!((keys.provenance(&name).unwrap().sync_state, owed_for(&h, &name)), (SyncState::Synced, 0));
+    assert!(keys.try_secret_raw(&name).unwrap().unwrap().0.contains("two"), "upstream's is kept");
+}
+
+/// #87895 M2: a source disconnected, its items kept, while a conflict of one
+/// waits for its run: the item is the owner's own by then, and is never given
+/// back to a source that is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_conflict_settled_as_its_source_goes_gives_nothing_back_to_it() {
+    let h = Hub::start("push-gone").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "PushGone", &["One"]).await;
+    let name = &names[0];
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    edit(&h, name, "local-edit").await.unwrap();
+    adapters().onepassword.put_upstream(&salt, in_vault("PushGone", "PushGone-One", "One", "two"));
+    sync(&h, &id, "pull").await;
+    let run = Running::take(&id).unwrap();
+    let push = serde_json::from_value(json!({ "name": name, "resolution": "push_local" })).unwrap();
+    let mut settling = Box::pin(h.hub.way.vault_conflict_resolve(push, None));
+    assert!(tokio::time::timeout(std::time::Duration::from_secs(1), &mut settling).await.is_err(), "it waits for the run");
+    drop(run);
+    h.owner("vault.source_delete", json!({ "id": id, "keep_items": true })).await.unwrap();
+    let refused = settling.await.expect_err("its source is gone");
+    assert!(refused.to_string().contains("no source is kept"), "{refused:?}");
+    assert!(keys.secret_kept(name) && keys.provenance(name).is_none(), "the owner's own");
+    assert!(keys.writebacks(&id).is_empty(), "nothing owed");
+
+    let prov = Provenance { source_id: String::new(), ..Default::default() };
+    assert!(keys.owe_upsert_as(name, &prov, 1).is_err(), "nor is one of no source ever owed");
+    assert!(keys.provenance(name).is_none());
+}
+
+/// A sealed code key is written as a URI that reads back as the same one,
+/// whatever its issuer and account are named.
+#[test]
+fn a_sealed_code_key_is_a_uri_that_reads_back_the_same() {
+    for (issuer, account) in [("", ""), ("", "alice"), ("", "a:b"), ("One", ""), ("One", "alice@example.com"), ("A:B", "c:d"), ("Caf\u{e9} & Co + 100%", "a?b=c&secret=x #1")] {
+        for (digits, period, algorithm) in [(6, 30, "SHA1"), (8, 60, "SHA256"), (7, 15, "SHA512")] {
+            let given = json!({ "secret": SEED, "issuer": issuer, "account": account, "digits": digits, "period": period, "algorithm": algorithm }).to_string();
+            let sealed = crate::vault::parse(SecretKind::Totp, &given, None, &[]).unwrap().value;
+            let uri = crate::vault::totp_uri_of(&sealed).unwrap();
+            assert!(uri.starts_with("otpauth://totp/"), "{issuer:?} {account:?}");
+            assert_eq!(*crate::vault::parse(SecretKind::Totp, &uri, None, &[]).unwrap().value, *sealed, "{issuer:?} {account:?}");
+        }
+    }
+    assert!(crate::vault::totp_uri_of(JIT_SEALED).is_err(), "a marker is no key");
+}
+
+/// #87083 B: the socket writes over no item a source has or had, nor puts a new
+/// secret under a manager's names. One its source let go of is the owner's own,
+/// written over with its policy kept, unless the Vault password locks it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_socket_writes_over_no_item_a_source_has() {
+    let h = Hub::start("socket-put").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "SocketPut", &["Free", "Locked"]).await;
+    for name in &names {
+        granted(&h, name).await;
+    }
+    let raw = |name: &str| keys.try_secret_raw(name).unwrap().map(|(text, _)| text);
+    let refuses = |name: String, what: &'static str| {
+        let (h, raw) = (&h, &raw);
+        async move {
+            let was = (vault_now(h), raw(&name));
+            let refused = put_on_the_socket(h, &name, "socket-value").await.unwrap().expect_err(what);
+            assert!(refused.contains("in a password manager's namespace") && !refused.contains("socket-value"), "{what}: {refused}");
+            assert_eq!((vault_now(h), raw(&name)), was, "{what}");
+        }
+    };
+    for direction in ["two_way", "pull_only"] {
+        h.owner("vault.source_update", json!({ "id": id, "direction": direction })).await.unwrap();
+        refuses(names[0].clone(), direction).await;
+    }
+    refuses("1p/SocketPut-new".into(), "nothing is kept there").await;
+    // One whose source the record has no more, not swept yet.
+    let (gone, orphans) = synced_vault(&h, "SocketOrphan", &["One"]).await;
+    cut_short(&h, &gone, true).await;
+    refuses(orphans[0].clone(), "not let go yet").await;
+
+    h.owner("vault.source_delete", json!({ "id": id, "keep_items": true })).await.unwrap();
+    put_on_the_socket(&h, &names[0], "socket-value").await.unwrap().expect("the owner's own");
+    assert_eq!(raw(&names[0]).as_deref(), Some("socket-value"));
+    all_granted(&h, &names).await;
+    let (lock, _, _) = crate::keys::vault_lock::LockRow::make("a vault password", 1).unwrap();
+    keys.vault_lock_enable(&lock, &Default::default(), crate::vault_unlock::TypedIn::App).unwrap();
+    let refused = put_on_the_socket(&h, &names[1], "socket-value").await.unwrap().expect_err("locked");
+    assert!(refused.contains("locked by the Vault password"), "{refused}");
+}
+
+/// #87083 B: the socket's write of a manager's name has its names until it is
+/// written, so no pull takes one between; and waits for who holds them, going
+/// by what they left there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sockets_write_waits_for_the_names() {
+    let h = Hub::start("socket-put-waits").await;
+    let keys = &h.hub.way.keys;
+    let (gone, names) = synced_vault(&h, "SocketWaits", &["One"]).await;
+    let name = &names[0];
+    let prov = keys.provenance(name).unwrap();
+    h.owner("vault.source_delete", json!({ "id": gone, "keep_items": true })).await.unwrap();
+
+    // Held up at the vault, right before it writes.
+    let copying = keys.vault_rekey.write().await;
+    let putting = put_on_the_socket(&h, name, "socket-first");
+    at_the_names(&h, 1).await;
+    let next = tokio::time::timeout(std::time::Duration::from_millis(500), names_held(keys, [VaultProvider::OnePassword].into())).await;
+    assert!(next.is_err(), "the names are held until it is written");
+    assert!(!putting.is_finished() && keys.try_secret_raw(name).unwrap().unwrap().0.contains("upstream"), "the premise: not written yet");
+    drop(copying);
+    putting.await.unwrap().expect("the owner's own");
+    assert_eq!(keys.try_secret_raw(name).unwrap().unwrap().0, "socket-first");
+
+    // The other way round.
+    let held = names_held(keys, [VaultProvider::OnePassword].into()).await;
+    let putting = put_on_the_socket(&h, name, "socket-value");
+    at_the_names(&h, 2).await;
+    assert!(!putting.is_finished(), "it waits");
+    keys.set_provenance(name, &prov).unwrap();
+    drop(held);
+    let refused = putting.await.unwrap().expect_err("a source has it by then");
+    assert!(refused.contains("in a password manager's namespace"), "{refused}");
+    assert_eq!(keys.try_secret_raw(name).unwrap().unwrap().0, "socket-first", "as it was");
+}
+
+/// #87032 M2: a password manager's own key is never put nor dropped by its
+/// name on the socket, however it is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_socket_touches_no_password_managers_key() {
+    let h = Hub::start("socket-source-key").await;
+    let add = json!({ "provider": "onepassword", "label": "Keyed", "locality": "hub", "schedule": { "every": "manual" }, "scope": { "vaults": ["SocketKeyed"] }, "credential": "ops_first" });
+    let Output::VaultSourceKept { id } = h.owner("vault.source_add", add).await.unwrap().output else { panic!() };
+    let key = v::source_secret_name(&id);
+    let was = vault_now(&h);
+    for name in [key.clone(), key.to_uppercase(), format!(" {key} "), v::source_secret_name("vs_none")] {
+        let put = put_on_the_socket(&h, &name, "planted").await.unwrap().expect_err("put");
+        let dropped = dropped_on_the_socket(&h, &name).await.unwrap().expect_err("dropped");
+        assert!(put.contains("password managers' keys") && dropped.contains("password managers' keys"), "{name}: {put} {dropped}");
+    }
+    assert_eq!(vault_now(&h), was);
+    assert_eq!(credential_of(&h, &id).as_deref(), Some("ops_first"));
 }

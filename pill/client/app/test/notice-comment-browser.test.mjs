@@ -37,10 +37,23 @@ const canDrive =
 const typeIn = (sel, text) =>
   `(() => { const f = document.querySelector(${J(sel)}); if (!f) return false; Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(f, ${J(text)}); f.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`;
 
-test("a comment on a whole notice goes back to the thread that posted it, from the sheet and from Notice Focus", { skip: canDrive ? false : "needs CHROME and a built pill-hub" }, async (t) => {
+/** The app on a hub that offers the reply line always there in a notice (`asks_notices_ux_v2`), or on one that does not. */
+async function openOn(line, opts) {
   const { openApp } = await import("./browser.mjs");
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: line ? "asks_notices_ux_v2" : "-asks_notices_ux_v2" });
+  try {
+    return await openApp(opts);
+  } finally {
+    if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = had;
+  }
+}
+
+// Through Comment, as a hub that does not offer the reply line has it (the line: test/asks-notices-gate.test.mjs).
+test("a comment on a whole notice goes back to the thread that posted it, from the sheet and from Notice Focus", { skip: canDrive ? false : "needs CHROME and a built pill-hub" }, async (t) => {
   const { cmd, rows, hubRead, seedDeliverables } = await import("./deliverables-seed.mjs");
-  const app = await openApp({ width: 1200, listen: true, signal: t.signal });
+  const app = await openOn(false, { width: 1200, listen: true, signal: t.signal });
   const escape = async () => {
     for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   };
@@ -490,17 +503,17 @@ for (const d of DISMISS_DEVICES) {
 // effects never compare what their compute returns, so the reset is keyed on a memo of the notice's id
 // (`NoticeDetailSheet`). On the desktop's Inbox (`NeedsYou`, 1200x900, a mouse) and the phone's (`MobileInbox`,
 // 390x844, a finger); the tablet draws `NeedsYou`'s same sheet. From 1240 the notice opens beside the list instead
-// (`NoticeView` in the reading pane, `shell/inboxSplit.ts`): held there too, at 1440x900.
+// (`NoticeView` in the reading pane, `shell/inboxSplit.ts`): held there too, at 1440x900. The same for the reply line
+// always there, where the hub offers it: nothing opens it, and Escape leaves it with its words.
 const SYNC_DEVICES = [
   { name: "desktop", width: 1200, height: 900, touch: false },
   { name: "reading pane", width: 1440, height: 900, touch: false, pane: true },
   { name: "phone", width: 390, height: 844, touch: true },
 ];
-for (const d of SYNC_DEVICES) {
-  test(`${d.name}: another notice syncing in never wipes the comment typed on the open notice; another notice opened starts empty`, { skip: canDrive ? false : "needs CHROME and a built pill-hub" }, async (t) => {
-    const { openApp } = await import("./browser.mjs");
+for (const d of SYNC_DEVICES.flatMap((d) => [d, { ...d, line: true }])) {
+  test(`${d.name}${d.line ? ", the reply line" : ""}: another notice syncing in never wipes the comment typed on the open notice; another notice opened starts empty`, { skip: canDrive ? false : "needs CHROME and a built pill-hub" }, async (t) => {
     const { cmd, rows } = await import("./deliverables-seed.mjs");
-    const app = await openApp({ width: d.width, height: d.height, listen: true, signal: t.signal });
+    const app = await openOn(!!d.line, { width: d.width, height: d.height, listen: true, signal: t.signal });
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const made = (o) => o?.result?.output?.row?.id ?? o?.output?.row?.id ?? o?.result?.row?.id ?? o?.row?.id ?? null;
     try {
@@ -531,8 +544,8 @@ for (const d of SYNC_DEVICES) {
       const SHEET = d.pane ? ".app.ib-on > .main.akv.akn-focus" : ".u-sheet.mbi-sheet";
       const HEAD = d.pane ? ".akv-h .akv-t" : ".u-sheet-h";
       const COMMENT = `[...document.querySelectorAll(${J(`${SHEET} ${d.pane ? ".akn-foot" : ".u-sheet-f"} button`)})].find((b) => b.textContent.trim() === 'Comment')`;
-      const INPUT = `${SHEET} .nc-input`;
-      const state = `(() => { const s = document.querySelector(${J(SHEET)}); const f = s?.querySelector('.nc-input'); return { sheet: !!s, head: s?.querySelector(${J(HEAD)})?.textContent.trim() ?? null, box: !!s?.querySelector('.nc-box'), value: f ? f.value : null, focused: !!f && document.activeElement === f }; })()`;
+      const INPUT = `${SHEET} .${d.line ? "nc-lt" : "nc-input"}`;
+      const state = `(() => { const s = document.querySelector(${J(SHEET)}); const f = s?.querySelector('.nc-input, .nc-lt'); return { sheet: !!s, head: s?.querySelector(${J(HEAD)})?.textContent.trim() ?? null, box: !!s?.querySelector('.nc-box'), value: f ? f.value : null, focused: !!f && document.activeElement === f }; })()`;
 
       await app.run(`(__pill.go({ project: ${J(project)}, screen: { kind: "needs" } }), true)`);
       if (phone) {
@@ -541,12 +554,17 @@ for (const d of SYNC_DEVICES) {
       }
       await app.until(`!!${face(first)}`, 30_000);
 
-      // The first notice open, its Comment pressed, words typed.
+      // The first notice open, its Comment pressed or its line taken, words typed.
+      const FIELD = d.line ? `document.querySelector(${J(INPUT)})` : COMMENT;
+      const write = async () => {
+        await app.run(d.line ? `(${FIELD}.focus(), true)` : `(${FIELD}.click(), true)`);
+        await app.until(`document.activeElement?.matches(${J(INPUT)})`, 5_000);
+      };
       await app.run(`${face(first)}.click()`);
-      await app.until(`!!${COMMENT}`, 10_000);
+      await app.until(`!!${FIELD}`, 10_000);
+      if (d.line) assert.equal(await app.run(`!!${COMMENT}`), false, "no Comment beside the line");
       if (d.pane) assert.equal(await app.run(`!!document.querySelector('.app.ib-on > .main.akn') && !document.querySelector('.u-sheet.mbi-sheet')`), true, "beside the list, no sheet");
-      await app.run(`${COMMENT}.click()`);
-      await app.until(`document.activeElement?.matches(${J(INPUT)})`, 5_000);
+      await write();
       const words = "Please add the hiring line by quarter";
       assert.ok(await app.run(typeIn(INPUT, words)), "typed");
       assert.equal(await app.run(`document.querySelector(${J(INPUT)}).value`), words);
@@ -562,17 +580,17 @@ for (const d of SYNC_DEVICES) {
       assert.equal(kept.value, words, `the words typed are kept: ${J(kept)}`);
       assert.ok(kept.focused, `the field keeps the focus: ${J(kept)}`);
 
-      // Closed (the field folded by Escape, then the sheet or the pane) and the second notice opened: its Comment starts empty.
+      // Closed (the field folded or left by Escape, then the sheet or the pane) and the second notice opened: its Comment starts empty.
       await app.run(`(document.querySelector(${J(INPUT)}).focus(), true)`);
       for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
-      await app.until(`!document.querySelector('.nc-box') && !!document.querySelector(${J(SHEET)})`, 5_000);
+      await app.until(`${d.line ? `document.activeElement !== ${FIELD}` : `!document.querySelector('.nc-box')`} && !!document.querySelector(${J(SHEET)})`, 5_000);
+      if (d.line) assert.equal(await app.run(`${FIELD}.value`), words, "left, never emptied");
       await app.run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })), true`);
       await app.until(`!document.querySelector(${J(SHEET)})`, 5_000);
       await sleep(300);
       await app.run(`${face(second)}.click()`);
-      await app.until(`!!${COMMENT} && document.querySelector(${J(`${SHEET} ${HEAD}`)})?.textContent.includes(${J(`Backups finished ${tag}`)})`, 10_000);
-      await app.run(`${COMMENT}.click()`);
-      await app.until(`!!document.querySelector(${J(INPUT)})`, 5_000);
+      await app.until(`!!${FIELD} && document.querySelector(${J(`${SHEET} ${HEAD}`)})?.textContent.includes(${J(`Backups finished ${tag}`)})`, 10_000);
+      await write();
       assert.equal(await app.run(`document.querySelector(${J(INPUT)}).value`), "", "another notice's Comment starts empty");
 
       const errors = app.said.filter((s) => (s.level === "error" && !s.text.startsWith("[network]")) || /PRIMITIVE_IN_EFFECT_CALLBACK|CLEANUP_IN_FORBIDDEN_SCOPE/.test(s.text));

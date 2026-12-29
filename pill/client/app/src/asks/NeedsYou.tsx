@@ -79,7 +79,7 @@ import { useViews } from "../views/data";
 import { pageAttribution, viaWords } from "../views/model";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
-import { joinFacts, labelled } from "../i18n/join";
+import { factGap, joinFacts, labelled } from "../i18n/join";
 
 const behind = (a: Row) => Number(a.behind ?? 0);
 /** Most the Inbox waits for its first page of notices (a working set's older ones) before it counts what it holds. */
@@ -342,7 +342,7 @@ function AskRowItem(props: {
             <Show when={props.showProject}>
               <ProjectTag project={pid() || null} />
               <Show when={l2()}>
-                <span class="akr-c">, </span>
+                <span class="akr-c">{factGap()}</span>
               </Show>
             </Show>
             <span class="akr-who">{l2()}</span>

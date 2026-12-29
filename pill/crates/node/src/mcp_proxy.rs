@@ -42,7 +42,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::mcp_host::{Key, McpHost, Notices};
+use crate::mcp_host::{HeldCall, Key, McpHost, Notices};
 
 /// What a harness is told of a server not given to its thread's turn.
 pub const NOT_GIVEN: &str = "this MCP server is not given to this thread's turn";
@@ -290,10 +290,13 @@ impl McpProxy {
                     }
                     return;
                 };
+                // Held before its task is spawned: its cancel may be the
+                // very next frame, taken before that task first runs.
+                let held = self.host.hold_call(&req.call_id, &req.message);
                 let me = self.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
-                    me.host_req(req).await;
+                    me.host_req(req, held).await;
                 });
             }
             HubFrame::McpProxyCancel(cancel) => self.host.cancel(&cancel.call_id),
@@ -328,7 +331,8 @@ impl McpProxy {
     /// A message the hub passed on for a server this node hosts: answered
     /// under the hub's call id when it holds requests (its own to say);
     /// the server's own messages for the session go back through the hub.
-    async fn host_req(self: Arc<Self>, req: McpProxyReq) {
+    /// `held`: its cancel, held as it came.
+    async fn host_req(self: Arc<Self>, req: McpProxyReq, held: Option<HeldCall>) {
         let notices: Notices = {
             let me = Arc::downgrade(&self);
             let (thread, server, session_id) = (req.thread.clone(), req.server.clone(), req.session_id.clone());
@@ -340,7 +344,7 @@ impl McpProxy {
         };
         let expects = expects_reply(&req.message);
         let key: Key = (req.thread.clone(), req.server.clone(), req.session_id.clone().unwrap_or_default());
-        let done = self.host.call(key, Some(&req.call_id), req.message, notices).await;
+        let done = self.host.run_call(key, held, req.message, notices).await;
         if !expects {
             return;
         }
@@ -1555,6 +1559,46 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert_eq!((proxy.host.open_sessions(), proxy.host.live_sessions()), (0, 0), "nothing left of it");
+    }
+
+    /// #87727 Minor 1: a cancel that is the very next frame after its
+    /// request, taken before the request's task first runs, is never lost:
+    /// each call is answered as ended with nothing started for it, and its
+    /// place and its cancel are let go. On one thread no task runs between
+    /// the two frames, so the order is certain, not a matter of timing.
+    #[tokio::test]
+    async fn a_cancel_right_behind_its_request_is_never_lost() {
+        const CALLS: usize = 40;
+        let proxy = Arc::new(McpProxy::default());
+        let (frames_tx, mut frames) = mpsc::unbounded_channel::<NodeFrame>();
+        proxy.send_to(Box::new(move |frame| frames_tx.send(frame).is_ok()));
+        // Never answers: a call whose cancel is lost runs on.
+        let spec = pill_proto::McpHostSpec { id: server_id(), name: "docs".into(), transport: pill_proto::McpTransport::Stdio { command: "sh".into(), args: vec!["-c".into(), "while IFS= read -r line; do :; done".into()], cwd: None, env: Default::default() }, secrets: Default::default(), integration: None };
+        proxy.host.set_catalog(McpHostCatalog { id: "c".into(), servers: vec![spec] });
+        let full = proxy.hosting.available_permits();
+        for n in 0..CALLS {
+            let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+            proxy.take(HubFrame::McpProxyReq(McpProxyReq { call_id: format!("h-{n}"), thread: thread(), server: server_id(), session_id: Some(format!("s-{n}")), message: init, expects_reply: true }), false);
+            proxy.take(HubFrame::McpProxyCancel(McpProxyCancel { call_id: format!("h-{n}"), thread: thread(), server: server_id() }), false);
+        }
+        let mut ended = HashSet::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            while ended.len() < CALLS {
+                if let Some(NodeFrame::McpProxyReply(reply)) = frames.recv().await {
+                    assert_eq!(reply.error.as_deref(), Some(crate::mcp_host::ENDED), "{}", reply.call_id);
+                    ended.insert(reply.call_id);
+                }
+            }
+        })
+        .await;
+        assert_eq!(CALLS - ended.len(), 0, "cancels lost, of {CALLS}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while proxy.hosting.available_permits() != full {
+            assert!(std::time::Instant::now() < deadline, "their places let go");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(proxy.host.held_and_spawned(), (0, 0), "no cancel kept, no process started");
+        assert_eq!((proxy.host.open_sessions(), proxy.host.live_sessions()), (0, 0), "nothing left of them");
     }
 
     /// #30691 §B.3: a lost session whose `initialize` fails when said again

@@ -16,7 +16,7 @@
 // In the Inbox's list the same files are the notice's card (`NoticeCard`): its first file's name, `Rev 6, delivered`
 // (`+N more` for several), and that file cropped. It opens Notice Focus; nothing opens over the list.
 
-import { inboxBeside } from "../shell/inboxSplit";
+import { inboxBeside, inboxWide } from "../shell/inboxSplit";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import { inboxPlace, inboxScopeOf } from "./inboxScope";
 import { backToList } from "./openAsk";
@@ -24,6 +24,10 @@ import { noticeBeside, noticeSteps } from "./focusQueue";
 import { RQ_OWN_KEYS, RQ_POPUPS, inPath } from "./reviewQueue";
 import { isTypingActive } from "../shell/typing";
 import { Portal, type JSX } from "@solidjs/web";
+import { hasFeature } from "../features";
+import { FileTabs } from "./FileTabs";
+import { collapseExpandedAsk, expandAsk, expandedFromSplit, isAskExpanded } from "./askExpand";
+import { SingleAskFocusBar } from "./ReviewQueueBar";
 import { lineReady, link, the, useRow } from "../sync";
 import { canMessageThread } from "../thread/messageable";
 import { PAGE_LIMIT, seekPages } from "../paging";
@@ -79,6 +83,8 @@ import { fetchNotice, isPastNotice, keptNotice } from "./noticeRow";
 import "./ask-view.css";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
+import "./ask-expand.css";
+import "./ask-stage.css";
 
 /** The notice's first line, as its title in plain words (kept with the dismissal's toast, which says it). */
 export { noticeTitle };
@@ -397,7 +403,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
   onSettled(() => {
     const onKey = (e: KeyboardEvent) => {
       const by = STEPS[e.key.toLowerCase()];
-      if ((e.key !== "Escape" && !by) || e.defaultPrevented || e.isComposing || !inboxBeside() || (open() && open()!.placement !== "panel")) return;
+      if ((e.key !== "Escape" && !by) || e.defaultPrevented || e.isComposing || (!inboxBeside() && !(expanded() && !by)) || (open() && open()!.placement !== "panel")) return;
       const t = (e.composedPath?.()[0] ?? e.target) as HTMLElement | null;
       if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
       if (inPath(e, RQ_POPUPS) || inPath(e, KEEP_LIVE)) return;
@@ -405,6 +411,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
       if (by && (e.metaKey || e.ctrlKey || e.altKey || isTypingActive() || inPath(e, RQ_OWN_KEYS))) return;
       e.preventDefault();
       if (by) void step(by);
+      else if (expanded()) leaveExpanded();
       else toInbox();
     };
     window.addEventListener("keydown", onKey);
@@ -622,17 +629,42 @@ export function NoticeView(props: { id: string }): JSX.Element {
     const p = focus();
     return p ? modelOf(p).actions[1] : fromThread() ? t("asks.not.newThread") : t("asks.not.startThread");
   };
+  /** Its files in tabs, beside its words once expanded, and a reply line in its foot: where not offered, as before them. */
+  const v2 = createMemo(() => hasFeature("asks_notices_ux_v2"));
+  // ---- Several files: one at a time, by their tabs, as an ask's (`AskPin.tsx`) ----
+  const tabbed = () => v2() && many();
+  const [tab, setTab] = createSignal<string | null>(null, { ownedWrite: true });
+  const fileAt = createMemo(() => ((ids) => [open()?.deliverable, tab()].find((id) => !!id && ids.includes(id)) ?? ids[0] ?? null)((pins() ?? []).map((p) => p.deliverable)));
+  const looked = createMemo((was: ReadonlySet<string> = new Set()): ReadonlySet<string> => ((id) => (!id || was.has(id) ? was : new Set([...was, id])))(fileAt()));
+  const filePanel = (id: string) => `akn-${props.id}-${id}`;
+  // ---- Expanded (`askExpand.ts`), as an ask is: its files beside its words, the whole column theirs ----
+  const expanded = () => isAskExpanded(props.id);
+  const besideAgain = () => expanded() && expandedFromSplit() && inboxWide();
+  /** The button pressed goes with the change: the keyboard to the title, or to the button that undoes it. */
+  const keepFocus = (sel: string) =>
+    void requestAnimationFrame(() => {
+      if (!alive || (document.activeElement && document.activeElement !== document.body)) return;
+      document.querySelector<HTMLElement>(`.main.akv[data-notice="${CSS.escape(props.id)}"] ${sel}`)?.focus({ preventScroll: true });
+    });
+  const expand = () => (expandAsk(props.id, { fromSplit: true }), keepFocus("h1"));
+  const showBeside = () => (collapseExpandedAsk(), keepFocus(".akv-exp"));
+  const leaveExpanded = () => (besideAgain() ? showBeside() : toInbox());
   /** A comment on the notice as a whole, back to the thread that posted it: never a note on its file. */
   const comment = createNoticeComment();
   /**
    * The foot: Dismiss, then, for a notice that delivers files, Start thread (Start new thread where the notice came from
-   * a thread, whose own send is the file's tray), and Comment where a thread posted it. No Approve, no Reject. Drawn on
+   * a thread, whose own send is the file's tray), and the reply where a thread posted it. No Approve, no Reject. Drawn on
    * the page and, once a file is Expanded, in that file's own foot: the comment's field opens in whichever is in view
    * (`here`).
    */
-  const actions = (here: boolean) => (
+  const replies = () => !past() && !!fromThread();
+  /** `line`: the notice's own foot, where the reply is a line that is always there; else a file's foot over the window. */
+  const actions = (here: boolean, line = false) => (
     <>
-      <Show when={here && comment.open() && fromThread()}>
+      <Show when={here && line && replies() && fromThread()}>
+        {(t) => <NoticeCommentBox line to={str(thread()?.title) || undefined} comment={comment} notice={props.id} thread={t()} title={title() || (notice() ? noticeLead(notice()!) : "")} deliverableName={((p) => (p ? (loadedOf(p.deliverable)?.deliverable.name ?? p.name ?? null) : null))(sole())} />}
+      </Show>
+      <Show when={here && !line && comment.open() && fromThread()}>
         {(t) => {
           const p = focus();
           const name = p ? (loadedOf(p.deliverable)?.deliverable.name ?? p.name ?? null) : null;
@@ -643,7 +675,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
       <div class="akn-actions" role="group" aria-label={t("asks.notice")}>
         {/* A past notice (dismissed, withdrawn or superseded, opened from Inbox History) is read only: nothing to dismiss. */}
         <Show when={!past()}>
-          <button type="button" class={sendsBack() ? "btn" : "btn pri"} onClick={dismiss}>
+          <button type="button" class={sendsBack() || (line && !!comment.draft().trim()) ? "btn" : "btn pri"} onClick={dismiss}>
             {t("asks.w.dismiss")}
           </button>
         </Show>
@@ -654,7 +686,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
             {startWords()}
           </button>
         </Show>
-        <Show when={here && fromThread()}>
+        <Show when={here && fromThread() && !(line && replies())}>
           <CommentButton comment={comment} />
         </Show>
       </div>
@@ -708,7 +740,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
     </Show>
   );
   return (
-    <div class="main nar akv akn-focus" data-notice={props.id}>
+    <div class="main nar akv akn-focus" data-notice={props.id} data-single-expand={expanded() ? "" : undefined} data-stage={v2() && (pins()?.length ?? 0) > 0 ? "" : undefined}>
       {/* A phone's bar, whatever there is to show under it: the dock is away on a notice (shell/dock.ts), so its trail is
           the way out of one still read, or not found. */}
       <Show when={phone()}>
@@ -747,12 +779,23 @@ export function NoticeView(props: { id: string }): JSX.Element {
                   <Show
                     when={!inboxBeside()}
                     fallback={
-                      <button type="button" class="ib akv-x" aria-label={t("asks.w.close")} title={t("asks.w.close")} onClick={toInbox}>
-                        <Ic i="i-x" />
-                      </button>
+                      <>
+                        <button type="button" class="ib akv-x" aria-label={t("asks.w.close")} title={t("asks.w.close")} onClick={toInbox}>
+                          <Ic i="i-x" />
+                        </button>
+                        <Show when={v2()}>
+                          <button type="button" class="ib akv-exp" aria-label={t("asks.expand")} title={t("asks.expand")} onClick={expand}>
+                            <Ic i="i-full" class="ic s" />
+                          </button>
+                        </Show>
+                      </>
                     }
                   >
                     <ScreenTrail shape="stacked" />
+                    {/* Expanded from beside the list, with room for both: the way back beside it. The trail is the way out. */}
+                    <Show when={besideAgain()}>
+                      <SingleAskFocusBar onBeside={showBeside} />
+                    </Show>
                   </Show>
                   {/* The keys, as an open ask says its own: beside the list, while they lead to another notice. */}
                   <span class="akv-end">
@@ -805,6 +848,8 @@ export function NoticeView(props: { id: string }): JSX.Element {
                   </span>
                 </div>
               </header>
+              {/* What it says and what it brings: one under the other, or, expanded, beside each other (ask-stage.css). */}
+              <div class="akn-b">
               <Show when={parts().body}>
                 {(body) => (
                   <div class="akn-words">
@@ -824,16 +869,21 @@ export function NoticeView(props: { id: string }): JSX.Element {
                 <PinsFailed label={noticePinsWords(pinsCount()).failed} onRetry={pins.retry} />
               </Show>
               <Show when={(pins()?.length ?? 0) > 0}>
-                <section class={["akpin", { "akn-files": many() }]} aria-label={many() ? t("asks.not.deliveredFiles") : t("asks.not.deliveredFile")}>
+                <section class={["akpin", { "akn-files": many() }]} data-tabs={tabbed() ? "" : undefined} aria-label={many() ? t("asks.not.deliveredFiles") : t("asks.not.deliveredFile")}>
+                  <Show when={tabbed()}>
+                    <FileTabs files={pins()!.map((p) => ({ id: p.deliverable, name: p.name, media: p.media_type }))} at={fileAt()} label={t("asks.files")} panel={filePanel} onPick={setTab} />
+                  </Show>
                   <For each={pins()!.map((p) => p.deliverable)}>
-                    {(id, index) => (
+                    {(id) => (
                       <Show when={pins()?.find((p) => p.deliverable === id)}>
                         {(p) => (
+                          <div class="akp-slot" id={filePanel(id)} role={tabbed() ? "tabpanel" : undefined} aria-label={tabbed() ? p().name : undefined} data-away={tabbed() && fileAt() !== id ? "" : undefined}>
                           <NoticeFile
                             notice={props.id}
                             pin={p()}
-                            // The first file opens at once; each after it once it comes near the screen (`NoticeFile`).
-                            eager={index() === 0}
+                            // The first at once, and any its tab opened; the rest, out of sight in the same place, as
+                            // the files come near the screen, so what waits on each is known unopened.
+                            eager={looked().has(id)}
                             model={modelOf(p())}
                             head={live(p()).head_revision ?? p().head_revision ?? null}
                             placement={placementOf(id)}
@@ -856,15 +906,19 @@ export function NoticeView(props: { id: string }): JSX.Element {
                             saveCheck={(c) => void (c ? saves.set(id, c) : saves.delete(id))}
                             pendingCheck={(p) => onPending(id, p)}
                           />
+                          </div>
                         )}
                       </Show>
                     )}
                   </For>
                 </section>
               </Show>
+              </div>
               <footer class="akn-foot">
                 <div class="akn-tray" ref={(el) => setTrayMount(el)} />
-                {actions(!opened())}
+                <Show when={v2()} fallback={actions(!opened())}>
+                  <div class="akn-bar">{actions(!opened(), true)}</div>
+                </Show>
               </footer>
               {/* Made only while asked, at the body's end: a file Expanded over the window (`PinFrame`) made what was there
                   then inert, never what comes after. */}

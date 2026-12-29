@@ -292,12 +292,12 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
     pickedNow = n;
     setPickedSig(n);
   };
-  const [empty, setEmpty] = createSignal(true);
+  const [empty, setEmpty] = createSignal(true, { ownedWrite: true });
   const [replacing, setReplacing] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [err, setErr] = createSignal("");
   const [why, setWhy] = createSignal("");
-  const [whyShown, setWhyShown] = createSignal(false);
+  const [whyShown, setWhyShown] = createSignal(false, { ownedWrite: true });
   const [guard, setGuard] = createSignal(false);
   let field: SealedSecretFieldHandle | undefined;
   let typedFields: TypedSecretHandle | undefined;

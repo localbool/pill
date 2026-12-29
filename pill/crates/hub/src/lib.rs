@@ -164,6 +164,7 @@ pub mod vault_sync;
 pub mod vault_unlock;
 mod entity_detail;
 pub use pill_proto::sealed_args;
+pub use rollback::left_warning;
 pub mod setup;
 pub mod memory_import;
 pub mod git_setup;
@@ -715,6 +716,15 @@ impl Hub {
         // A token taken away as a move copied the hub goes from disk too,
         // once the copy is called off.
         tasks.push(tokio::spawn(tokens.clone().drop_as_it_thaws(record.each_thaw())));
+        // One a hub before this could not drop (it stopped first, or this is
+        // the copy) goes now, before the gateway is told of any. Never on a
+        // copy a move left, nor a shadow, neither of which runs a turn.
+        if !shadow && !record.is_demoted() {
+            let dropped = tokens.drop_left_behind(&record, &transcripts).await?;
+            if dropped > 0 {
+                eprintln!("pill-hub: took away {dropped} thread tokens left from machines their threads no longer live on");
+            }
+        }
         // What the gateway is told of every thread, before it can ask: a
         // token whose thread is not known here yet would be called ended.
         let seated = record.read(reach::seats).await.map_err(|err| err.to_string())?;
@@ -762,7 +772,10 @@ impl Hub {
                     probation_most: gateway::PROBATION_MOST,
                     port_retry: gateway::PORT_RETRY,
                 };
-                let kept = gateway::Kept::start(keeping, feed)?;
+                // Nothing needs its loopback listener before the sandbox
+                // links and the Agent-Managed servers' tunnels are there to
+                // be asked, below.
+                let kept = gateway::Kept::start_until_needed(keeping, feed)?;
                 // `/healthz` says where its replacement after an update is
                 // (`gateway_upgrade`), for the watchdog's probation.
                 kept.publish();
@@ -952,6 +965,9 @@ impl Hub {
         // said once the hub is up is finished as it is told, never swept
         // up here with nobody to give it to.
         let left = way.left_unfinished().await;
+        // Read here for the same reason: a sign-in made once the hub is up
+        // is not one a disconnected integration left.
+        let own_sign_ins = remote_mcp_oauth::own_sign_ins(&way);
 
         // Imported past sessions, and what writes Memory's answers: a
         // thread's tools search and open the one and ask the other.
@@ -1159,10 +1175,17 @@ impl Hub {
                     links.set_tunnel(status);
                 }
             });
-            // Moved to another port (another program took the one it had):
-            // no Agent-Managed server's tunnel leads there any more.
+            // Moved to another port on loopback, or to none (another
+            // program took the one it had), whether or not its own address
+            // is another: no Agent-Managed server's tunnel leads there any
+            // more.
             let agent_nodes = places.agent_nodes.clone();
-            kept.on_address(move |_| agent_nodes.gateway_moved());
+            kept.on_tunnel_address(move |_| agent_nodes.gateway_moved());
+            // Those two are all that need it on loopback: one that runs
+            // without is started again for it only while a sandbox is awake
+            // or a server is attached over SSH. Each says when one comes.
+            let (links, agent_nodes) = (Arc::downgrade(&sandbox_links), places.agent_nodes.clone());
+            kept.loopback_needed_when(move || agent_nodes.need_gateway() || links.upgrade().is_some_and(|links| links.need_gateway()));
             // And it is at another address for every node too, unless they
             // reach it by one of their own: told at once.
             if config.models_address.is_none() {
@@ -1187,7 +1210,7 @@ impl Hub {
         jobs.use_sandbox_links(&sandbox_links);
         // And a job's sandbox is never taken for a thread's left being made.
         sandbox_links.set_jobs(&jobs);
-        let _ = places.sandbox_links.set(sandbox_links.clone());
+        places.set_sandbox_links(&sandbox_links);
         // A file a thread in a cloud sandbox names is read there, never on
         // a machine of the owner's in its stead.
         files.set_sandbox_links(sandbox_links.clone());
@@ -1344,8 +1367,9 @@ impl Hub {
         {
             // A sandbox's link is its provider's sandbox, as its binding
             // says (kept across a restart).
-            let links = sandbox_links.clone();
-            mcp_hub.set_link_provider(Box::new(move |link| links.provider_of_link(link)));
+            // Weak: the links hold the nodes, which hold this.
+            let links = Arc::downgrade(&sandbox_links);
+            mcp_hub.set_link_provider(Box::new(move |link| links.upgrade()?.provider_of_link(link)));
         }
         // Integrations' MCP servers are bridged from the built-ins and the
         // owner's approved plugins (Bridge 1).
@@ -1508,6 +1532,7 @@ impl Hub {
             fresh_sent: HashMap::new(),
             purge_fresh: HashMap::new(),
             node_seq: HashMap::new(),
+            spoken_on: HashMap::new(),
             leasing: HashMap::new(),
             lease_held: HashMap::new(),
             signin_held: HashMap::new(),
@@ -2029,7 +2054,7 @@ impl Hub {
                 places.relay_identity(),
                 Arc::new(notifications::HttpsRelay::default()),
             );
-            way.lines.set_notifications(notifying.clone());
+            way.lines.set_notifications(&notifying);
             book.set_notifications(notifying.clone());
             let watching = notifying.start();
             stop_on_demotion.push(watching.abort_handle());
@@ -2340,6 +2365,8 @@ impl Hub {
         // node start. Nothing awaited from here to healthy waits on anything
         // outside this process but the node's own start.
         stages.enter(phase::Phase::Binding { part: "nodes" });
+        #[cfg(test)]
+        remote_mcp_oauth::tests::listens(&way);
         let missing_at = config.nodes.parse::<SocketAddr>().ok().filter(|_| nodes_missing);
         let node_address = if shadow {
             SocketAddr::from(([127, 0, 0, 1], 0))
@@ -2465,19 +2492,43 @@ impl Hub {
         // is bounded, 30 to 45 seconds at most (see
         // [`way_in::WayIn::finish_left`]); with nothing left it is over at
         // once.
+        //
+        // Aborted is the sweep alone. A profile lowered, removed or moved is
+        // seen to its end in a task of its own
+        // ([`remote_mcp_oauth::narrow`], [`way_in::WayIn::removed`],
+        // [`integrations::oauth_pkce::apply_move`]), whether a line asked for
+        // it or a yes finished here, and no stop, drain or settle waits for
+        // those: one cut short once the record made its change leaves the rest
+        // undone. The next start takes up the sign-ins removed profiles and
+        // disconnected integrations left (below), what a machine was handed of
+        // one that moved or was let go
+        // ([`integrations::oauth_pkce::refresh_all`]), and a retention purge
+        // that was kept on disk by then ([`retention::on_disconnect`]). Not
+        // found again, best effort:
+        //
+        // - a purge not begun yet, of retained data or of synced documents;
+        // - a sign-in a lowering has out of the key store until the record
+        //   answers, in memory alone ([`remote_mcp_oauth::narrow`]): lost where
+        //   the lowering is cut short in between, whether or not it was made,
+        //   so never put back nor revoked, and the profile signs in again;
+        // - that a hosted profile's server moved: its sign-in, for the server
+        //   it left, is never sent to the new one, but the profile is not
+        //   marked signed out ([`remote_mcp_oauth::signed_out_by_move`]) until
+        //   its next check.
         if runs_here {
             tasks.push(sweeps.spawn(left_finished, {
                 let way = way.clone();
                 async move { way.finish_left(left).await }
             }));
-            // The sign-ins profiles removed before this start left behind (the
-            // hub stopped as it let go of them, or could not then): a sweep as
+            // The sign-ins profiles removed and integrations disconnected
+            // before this start left behind (the hub stopped as it let go of
+            // them, or could not then): a sweep as
             // the one above, for the same reasons. Over once they are let go
             // here: their vendors, tried again for minutes, are told in tasks
             // of their own.
             tasks.push(sweeps.spawn(removed_sign_ins_swept, {
                 let way = way.clone();
-                async move { remote_mcp_oauth::sweep_removed_profiles(&way).await }
+                async move { remote_mcp_oauth::sweep_removed_profiles(&way, own_sign_ins).await }
             }));
         } else {
             let _ = left_finished.send(true);
@@ -2553,7 +2604,7 @@ impl Hub {
     /// puts right too (the runner's own start, the asks about
     /// integrations, [`tools::Tools::settle_integration_asks`], the yeses it
     /// was stopped in the middle of, [`way_in::WayIn::finish_left`], and the
-    /// sign-ins removed profiles left,
+    /// sign-ins removed profiles and disconnected integrations left,
     /// [`remote_mcp_oauth::sweep_removed_profiles`]).
     pub async fn settle(&self) {
         self.sweeps.settled().await;
@@ -3976,7 +4027,6 @@ mod proxy_default_startup_tests {
         let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
         let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
         let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
-        std::mem::forget(transcripts);
         (record, owner)
     }
 
@@ -4219,7 +4269,6 @@ mod catalog_sync_startup_tests {
         let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
         let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
         let record = Record::open(&path, transcripts.said().unwrap(), clock.clone(), tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
-        std::mem::forget(transcripts);
         let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
         (paired(record, owner).await, keys, clock)
     }
@@ -4510,6 +4559,155 @@ mod relined_startup_tests {
         });
         assert_eq!(row.await.unwrap().unwrap().rev, marked);
         hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod own_sign_ins_startup_tests {
+    use super::*;
+    use crate::remote_mcp::{token_key, RemoteMcpTokenStore, RemoteMcpTokens};
+    use crate::remote_mcp_oauth::tests::{a_hub, as_it_listens, connected_before, revocable, soon, AS_KEPT};
+
+    /// The integrations' own sign-ins are read before the hub lets anything
+    /// in: one made as soon as it does, under a key a disconnected integration
+    /// left one under, is not among those left, which the start lets go of. Read
+    /// any later, it would be taken for that one, and go with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sign_in_made_as_the_hub_listens_is_never_taken_for_one_left() {
+        let (dir, hub, actor) = a_hub("own-sign-ins-first", None).await;
+        let pill_proto::Actor::Member { member } = &actor else { unreachable!() };
+        // Its server names nowhere to revoke it: nothing is called.
+        let kept = |name: &str| RemoteMcpTokens { revocation_endpoint: None, ..revocable(name, AS_KEPT) };
+        let [again, left] = ["better-stack", "splunk"].map(|integration| token_key(integration, None));
+        for (integration, key) in [("better-stack", &again), ("splunk", &left)] {
+            connected_before(&hub.way, member, integration).await;
+            RemoteMcpTokenStore::new(hub.keys.clone()).save(key, &kept("left"), 1).unwrap();
+        }
+        hub.settle().await;
+        hub.stop().await;
+
+        as_it_listens(&dir, {
+            let (key, new) = (again.clone(), kept("new"));
+            move |way| {
+                RemoteMcpTokenStore::new(way.keys.clone()).save(&key, &new, 1).unwrap();
+            }
+        });
+        let hub = Hub::start(Config::at(&dir), Arc::new(ManualClock::at(1_900_000_000_000))).await.unwrap();
+        soon(hub.settle(), "its start").await;
+        let access = |key: &str| RemoteMcpTokenStore::new(hub.keys.clone()).load(key).map(|(kept, _)| kept.access_token);
+        assert_eq!((access(&again).as_deref(), access(&left)), (Some("at-new"), None));
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A hub that is gone holds nothing: no part of it is kept by another it
+/// keeps in turn. One such loop leaves the record's threads and connections
+/// (some fifteen of each) and every other file it opened behind, for as long
+/// as the process runs.
+#[cfg(test)]
+mod let_go_tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    /// Long enough for the record's and the transcripts' threads to end.
+    const WITHIN: Duration = Duration::from_secs(20);
+
+    /// How many hold a part now.
+    type Holders = Box<dyn Fn() -> usize>;
+
+    fn config(name: &str) -> (PathBuf, Config, Arc<clock::ManualClock>) {
+        let dir = std::env::temp_dir().join(format!("pill-let-go-{name}-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // As `/proc` names what is open in it.
+        let dir = dir.canonicalize().unwrap();
+        let clock = Arc::new(clock::ManualClock::at(1_900_000_000_000));
+        // With what a hub made in code leaves off: a feed to clients, and
+        // Memory's assist.
+        let config = Config { clients: Some("127.0.0.1:0".into()), memory_assist: true, ..Config::at(&dir) };
+        record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        (dir, config, clock)
+    }
+
+    /// Each part of `hub`, and how many hold it now.
+    fn parts(hub: &Hub) -> Vec<(&'static str, Holders)> {
+        fn of<T: ?Sized + 'static>(part: &Arc<T>) -> Holders {
+            let part = Arc::downgrade(part);
+            Box::new(move || part.strong_count())
+        }
+        let nodes = hub.nodes.downgrade();
+        vec![
+            ("record", hub.record.holders()),
+            ("transcripts", hub.transcripts.holders()),
+            ("nodes", Box::new(move || usize::from(nodes.upgrade().is_some()))),
+            ("keys", of(&hub.keys)),
+            ("tokens", of(&hub.tokens)),
+            ("usage", of(&hub.usage)),
+            ("asker", of(&hub.asker)),
+            ("way", of(&hub.way)),
+            ("tools", of(&hub.tools)),
+            ("places", of(&hub.places)),
+            ("fleet", of(&hub.fleet)),
+            ("sandbox_links", of(&hub.sandbox_links)),
+            ("channels", of(&hub.channels)),
+            ("routines", of(&hub.routines)),
+            ("clients", of(hub.clients.as_ref().unwrap())),
+            ("jobs", of(hub.places.jobs.get().unwrap())),
+            ("files", of(hub.way.files.get().unwrap())),
+            ("mcp", of(hub.way.mcp.get().unwrap())),
+            ("notifications", of(&hub.way.lines.notifications().unwrap())),
+        ]
+    }
+
+    /// What this process has open in `dir`. Empty where there is no `/proc`.
+    fn open_in(dir: &Path) -> Vec<PathBuf> {
+        let Ok(open) = std::fs::read_dir("/proc/self/fd") else { return Vec::new() };
+        open.flatten().filter_map(|fd| std::fs::read_link(fd.path()).ok()).filter(|at| at.starts_with(dir)).collect()
+    }
+
+    /// Waits until nothing holds any of `parts` and nothing in `dir` is open.
+    fn assert_let_go(parts: &[(&'static str, Holders)], dir: &Path) {
+        let until = Instant::now() + WITHIN;
+        loop {
+            let held: Vec<(&str, usize)> = parts.iter().map(|(name, holders)| (*name, holders())).filter(|(_, holders)| *holders > 0).collect();
+            let open = open_in(dir);
+            if held.is_empty() && open.is_empty() {
+                return;
+            }
+            assert!(Instant::now() < until, "still held: {held:?}; still open: {open:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Stopped, over and over on one folder: each time every part is let go
+    /// of, the record and the transcripts closed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stopped_hub_lets_go_of_all_it_opened() {
+        let (dir, config, clock) = config("stopped");
+        for _ in 0..3 {
+            let hub = Hub::start(config.clone(), clock.clone()).await.unwrap();
+            hub.settle().await;
+            let parts = parts(&hub);
+            #[cfg(target_os = "linux")]
+            assert!(open_in(&dir).len() > 15, "the premise: its databases are open");
+            hub.stop().await;
+            tokio::task::block_in_place(|| assert_let_go(&parts, &dir));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dropped and never stopped, as a test's hub often is: gone with the
+    /// runtime its tasks ran on.
+    #[test]
+    fn a_dropped_hub_goes_with_its_runtime() {
+        let (dir, config, clock) = config("dropped");
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let hub = runtime.block_on(Hub::start(config, clock)).unwrap();
+        let parts = parts(&hub);
+        drop(hub);
+        runtime.shutdown_timeout(WITHIN);
+        assert_let_go(&parts, &dir);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -728,7 +728,7 @@ impl Writes<'_> {
         // A helper run in another thread's cloud sandbox saves nothing on
         // the owner's machines, whatever place its row still names.
         let in_sandbox = match (&thread, way, member) {
-            (Some(thread), Some(way), false) => way.places.sandbox_links.get().is_some_and(|links| links.helps_in_sandbox(thread)),
+            (Some(thread), Some(way), false) => way.places.sandbox_links().is_some_and(|links| links.helps_in_sandbox(thread)),
             _ => false,
         };
         let (of, at) = (thread.clone(), place.cloned());
@@ -1128,7 +1128,7 @@ impl Writes<'_> {
     /// [`Writes::granted`], which saves nothing for a thread in a sandbox:
     /// that stays as it is.
     pub async fn output_destination(&self, way: &crate::way_in::WayIn, thread: &ThreadId) -> Result<OutputDestination, String> {
-        let in_sandbox = way.places.sandbox_links.get().is_some_and(|links| links.helps_in_sandbox(thread));
+        let in_sandbox = way.places.sandbox_links().is_some_and(|links| links.helps_in_sandbox(thread));
         let id = thread.clone();
         let reach = way
             .record

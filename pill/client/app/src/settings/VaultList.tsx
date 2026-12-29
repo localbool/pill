@@ -61,6 +61,7 @@ import type { GroupBy, SortBy, TabId } from "./vaultPlace";
 import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
+import { syncSaid } from "./syncSaid";
 import { factComma } from "./commas";
 
 const TABS: ReadonlyArray<{ id: TabId; name: string }> = [
@@ -204,7 +205,7 @@ export function VaultList(props: { go: GoTo; /** The entry open beside the table
     };
     for (const x of found()) {
       if (by === "source") agentMade(x.e) ? put(`agent:${x.e.created_by_project ?? ""}`, t("settings.vaultList.agent", { from: x.from }), x) : put((vaultSyncEnabled() && x.e.source_id) || "pill", x.from, x);
-      else if (by === "access") isAlways(x.e) ? put("always", t("settings.vaultList.alwaysAllowed"), x) : mayUse(x.e).hidden ? put("hidden", t("settings.vaultList.hiddenProjects"), x) : put("ask", ACCESS_WORDS.ask_each_time, x);
+      else if (by === "access") isAlways(x.e) ? put("always", t("settings.vaultList.alwaysAllowed"), x) : mayUse(x.e).hidden ? put("hidden", t("settings.vaultList.hiddenProjects"), x) : put("ask", syncSaid(ACCESS_WORDS.ask_each_time), x);
       else entryInTab(x.e, "passwords") ? put("passwords", t("settings.vaultList.passwords"), x) : entryInTab(x.e, "cards") ? put("cards", t("settings.vaultList.cards"), x) : put("keys", t("settingsInline.vaultList.keys"), x);
     }
     const order = by === "kind" ? ["passwords", "keys", "cards"] : ["always", "ask", "hidden"];
@@ -619,7 +620,7 @@ function NeedStrip(props: { needs: SourceNeed[]; onFix: (n: SourceNeed) => void;
             <ManagerMark provider={n().source.provider} size={28} />
             <span class="vt-strip-t">
               <span class="vt-strip-n">{n().source.label}</span>
-              <span class="vt-strip-s fault">{n().words}</span>
+              <span class="vt-strip-s fault">{syncSaid(n().words)}</span>
             </span>
             <Btn class="vt-strip-b" onClick={() => props.onFix(n())}>
               {FIX[n().act]}
@@ -756,7 +757,7 @@ function EntryRow(props: { x: Line; a: Allowed; sources: VaultSource[]; from: bo
   const cells = () => (
     <>
       <td role="cell" class={e().kind === "card" ? "vt-c-acc num" : "vt-c-acc"}>
-        {props.x.facts.account}
+        {e().kind === "card" ? syncSaid(props.x.facts.account) : props.x.facts.account}
       </td>
       <td role="cell" class="vt-c-key">
         <code>{e().name}</code>
@@ -765,7 +766,7 @@ function EntryRow(props: { x: Line; a: Allowed; sources: VaultSource[]; from: bo
         </Show>
       </td>
       <td role="cell" class="vt-c-alw">
-        <Show when={props.a.who} fallback={props.a.hidden ? <Fits words={t("settings.vaultList.hiddenProjects")} short={t("settings.vaultList.hidden")} /> : props.a.has ? ACCESS_WORDS.ask_each_time : ""}>
+        <Show when={props.a.who} fallback={props.a.hidden ? <Fits words={t("settings.vaultList.hiddenProjects")} short={t("settings.vaultList.hidden")} /> : props.a.has ? syncSaid(ACCESS_WORDS.ask_each_time) : ""}>
           <span class="vt-who">
             <Show when={vaultLockOn()}>
               <span class="u-sr">{t("settings.vaultList.paused")}{" "}</span>
@@ -929,7 +930,7 @@ function BulkBar(props: { chosen: VaultEntry[]; all: number; allowed: (e: VaultE
       editPolicy(e.name, () => (m.workspace() ? policyStanding(m.workspace(), e.name, e.kind === "card" ? null : (e.source_id ?? null)) : null), (p) => ({ ...p, assistant: { ...p.assistant, mode } })),
     );
     setBusy(false);
-    const words = ACCESS_WORDS[mode];
+    const words = syncSaid(ACCESS_WORDS[mode]);
     if (ran.took.length === list.length) {
       toast({ text: t(mode === "blanket" && untrack(vaultLockOn) ? "settings.vaultList.setPaused" : "settings.vaultList.setTo", { n: list.length, words }) });
       if (!left) props.onDone();
@@ -1011,11 +1012,11 @@ function BulkBar(props: { chosen: VaultEntry[]; all: number; allowed: (e: VaultE
                 </Show>
               </span>
               <Btn aria-disabled={busy() ? "true" : undefined} onClick={() => void grant("ask_each_time")}>
-                {ACCESS_WORDS.ask_each_time}
+                {syncSaid(ACCESS_WORDS.ask_each_time)}
               </Btn>
               {/* While a Vault password is on it is kept and does nothing, as on an item's own page (`PausedRow`). */}
-              <Btn icon={vaultLockOn() ? "i-pause" : undefined} class="vt-bulk-free" aria-label={vaultLockOn() ? t("settings.vaultList.paused2", { blanket: ACCESS_WORDS.blanket }) : undefined} title={vaultLockOn() ? t("settings.vaultList.vaultPassword") : undefined} aria-disabled={busy() ? "true" : undefined} onClick={() => void grant("blanket")}>
-                {ACCESS_WORDS.blanket}
+              <Btn icon={vaultLockOn() ? "i-pause" : undefined} class="vt-bulk-free" aria-label={vaultLockOn() ? t("settings.vaultList.paused2", { blanket: syncSaid(ACCESS_WORDS.blanket) }) : undefined} title={vaultLockOn() ? t("settings.vaultList.vaultPassword") : undefined} aria-disabled={busy() ? "true" : undefined} onClick={() => void grant("blanket")}>
+                {syncSaid(ACCESS_WORDS.blanket)}
               </Btn>
             </span>
           </Show>
@@ -1048,8 +1049,8 @@ function BulkBar(props: { chosen: VaultEntry[]; all: number; allowed: (e: VaultE
 function SourceLedger(props: { sources: VaultSource[]; needs: SourceNeed[]; now: number; go: GoTo; onAdd: () => void }): JSX.Element {
   const { nameOf } = useOwnerMachines();
   const need = (s: VaultSource) => props.needs.find((n) => n.source.id === s.id);
-  const state = (s: VaultSource) => need(s)?.words ?? HEALTH_WORDS[sourceHealth(s)];
-  const last = (s: VaultSource) => lastSyncWords(s.status.last_pull_at, props.now);
+  const state = (s: VaultSource) => syncSaid(need(s)?.words ?? HEALTH_WORDS[sourceHealth(s)]);
+  const last = (s: VaultSource) => syncSaid(lastSyncWords(s.status.last_pull_at, props.now));
   const open = (s: VaultSource) => props.go("vault", ["sources", s.id]);
   return (
     <Show
@@ -1116,7 +1117,7 @@ function SourceLedger(props: { sources: VaultSource[]; needs: SourceNeed[]; now:
               {(s) => (
                 <tr data-source={s().id}>
                   <th scope="row">
-                    <button type="button" class="us-table-b vt-name" data-detail-key={`vault:src:${s().id}`} aria-label={`${s().label}, ${state(s())}`} onClick={() => open(s())}>
+                    <button type="button" class="us-table-b vt-name" data-detail-key={`vault:src:${s().id}`} aria-label={`${s().label}${factComma()}${state(s())}`} onClick={() => open(s())}>
                       <ManagerMark provider={s().provider} size={28} />
                       <span class="vt-name-t">
                         <span class="vt-name-n">{s().label}</span>

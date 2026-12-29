@@ -288,7 +288,7 @@ export function ProjectFolders(props: { project: Row }): JSX.Element {
           <For each={folders()} keyed={(f) => `${f.path}\u0000${f.node ?? ""}`}>
             {(f, i) => {
               const m = () => folderWord(f(), nodes());
-              return <LRow class="pjfo-r" name={<span class="pjfo-p">{f().path}</span>} value={m().word} fault={m().fault} label={`${f().path}, ${m().word}`} onOpen={() => start(i())} />;
+              return <LRow class="pjfo-r" name={<span class="pjfo-p">{f().path}</span>} value={m().word} fault={m().fault} label={`${f().path}${factComma()}${m().word}`} onOpen={() => start(i())} />;
             }}
           </For>
         </Show>
@@ -667,7 +667,7 @@ function Part(props: { id: string; title: string; note?: string; children: JSX.E
 /** A row that opens a sheet: one button, its value and a chevron at its end. */
 function SheetRow(props: { name: string; value: string; onOpen: () => void }): JSX.Element {
   return (
-    <button type="button" class="pjr pjb" data-a21="" aria-haspopup="dialog" aria-label={`${props.name}, ${props.value}`} onClick={() => props.onOpen()}>
+    <button type="button" class="pjr pjb" data-a21="" aria-haspopup="dialog" aria-label={`${props.name}${factComma()}${props.value}`} onClick={() => props.onOpen()}>
       <span class="pjr-t">
         <span class="pjr-n">{props.name}</span>
       </span>

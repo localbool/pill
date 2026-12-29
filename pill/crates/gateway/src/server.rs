@@ -1166,16 +1166,41 @@ fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
         .expect("a thread starts")
 }
 
-fn listen(addr: SocketAddr) -> io::Result<TcpListener> {
+/// Listens on `addr` as the gateway does. The hub looks with it too at
+/// whether a gateway could listen somewhere, so the two never differ.
+///
+/// On Windows the address is this socket's alone: no other program can
+/// listen on it as well (with `SO_REUSEADDR`) and be sent what is meant for
+/// the gateway, and a wildcard is had only where no other socket has its
+/// port on any address of the family, and keeps every other off it.
+pub fn listen(addr: SocketAddr) -> io::Result<TcpListener> {
     let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
     // On Unix it lets a port be had again while old connections to it end.
     // On Windows it would let the gateway listen on an address another
     // program already listens on, and say it has it.
     #[cfg(unix)]
     socket.set_reuse_address(true)?;
+    #[cfg(windows)]
+    exclusive(&socket)?;
     socket.bind(&addr.into())?;
     socket.listen(1024)?;
     Ok(socket.into())
+}
+
+/// Has the address `socket` is bound to next be its alone
+/// (`SO_EXCLUSIVEADDRUSE`).
+#[cfg(windows)]
+fn exclusive(socket: &Socket) -> io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{setsockopt, SOCKET, SOL_SOCKET, SO_EXCLUSIVEADDRUSE};
+    let on: i32 = 1;
+    // SAFETY: the socket is open for the call, and the value is an `i32`
+    // alive for it, of the size given.
+    let set = unsafe { setsockopt(socket.as_raw_socket() as SOCKET, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (&on as *const i32).cast(), std::mem::size_of::<i32>() as i32) };
+    if set != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------------- accept
@@ -1474,6 +1499,33 @@ mod tests {
     use super::*;
 
     const HEAD: Duration = Duration::from_millis(500);
+
+    /// An address the gateway listens on is had by no other listener, one
+    /// that asks to share it (`SO_REUSEADDR`) included; nor does the gateway
+    /// take one another has so. A wildcard has its loopback to itself both
+    /// ways.
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_an_address_the_gateway_listens_on_is_its_alone() {
+        let sharing = |addr: SocketAddr| {
+            let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+            socket.set_reuse_address(true)?;
+            socket.bind(&addr.into())?;
+            socket.listen(16)?;
+            Ok::<TcpListener, io::Error>(socket.into())
+        };
+        let on = |ip: &str, port: u16| SocketAddr::new(ip.parse().unwrap(), port);
+        for (ip, other) in [("127.0.0.1", "127.0.0.1"), ("0.0.0.0", "0.0.0.0"), ("0.0.0.0", "127.0.0.1")] {
+            let ours = listen(on(ip, 0)).unwrap();
+            let port = ours.local_addr().unwrap().port();
+            assert!(sharing(on(other, port)).is_err(), "{other} was shared with the gateway on {ip}");
+            assert!(listen(on(other, port)).is_err(), "{other} was had beside the gateway on {ip}");
+            drop(ours);
+            let theirs = sharing(on(other, 0)).unwrap();
+            let port = theirs.local_addr().unwrap().port();
+            assert!(listen(on(ip, port)).is_err(), "the gateway took {ip} beside a program on {other}");
+        }
+    }
 
     /// When the gateway began, and a `now` a minute after.
     fn clock() -> (Instant, Instant) {

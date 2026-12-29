@@ -142,8 +142,11 @@
 # Dec 2026), `cargo clippy --workspace --all-targets` had 10.7 GiB of the
 # machine in use at its most: 8.6 in the one rustc that checks pill-hub's unit
 # tests, the integration tests beside it under 1 GiB each. `test` is no
-# lighter than `release`: unoptimised, the rustc that builds pill-hub's unit
-# tests held 15.8 GiB at 12 jobs with line tables.
+# lighter than `release`, and for pill-hub's unit tests (`cargo test -p
+# pill-hub`, with or without --lib) no count is low enough on a large box: the
+# one rustc that builds them was killed out of memory there at 15.1 GiB, at 1
+# job and with no debug info (29 Dec 2026). They need an xlarge one (32 GiB).
+# Its integration tests (`--test <name>`) and a release build fit a large one.
 # Incremental compilation is off (CARGO_INCREMENTAL=0) unless set beforehand,
 # as in CI: a sandbox builds once and is thrown away, and pill's incremental
 # folders run to gigabytes, enough to fill a sandbox's disk (os error 28).

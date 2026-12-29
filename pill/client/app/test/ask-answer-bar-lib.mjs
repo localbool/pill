@@ -99,7 +99,7 @@ export const scrollTo = (app, id, end) => app.run(`(() => { const v = ${paneOf(i
  */
 export const measure = (app, id, bar = BAR) =>
   app.run(`(() => {
-    const v = ${paneOf(id)}, b = v.querySelector(${J(bar)}), body = v.querySelector('.akv-a > :is(.akv-b, .akn-words)');
+    const v = ${paneOf(id)}, b = v.querySelector(${J(bar)}), body = v.querySelector('.akv-a :is(.akv-b, .akn-words)');
     const r1 = (n) => Math.round(n * 10) / 10;
     const box = (e) => { const r = e.getBoundingClientRect(); return { l: r1(r.left), r: r1(r.right), t: r1(r.top), b: r1(r.bottom) }; };
     const at = v.getBoundingClientRect(), left = at.left + v.clientLeft, s = getComputedStyle(b), r = b.getBoundingClientRect();
@@ -119,6 +119,8 @@ export const measure = (app, id, bar = BAR) =>
       // The pane is whole at the bar's two foot corners: a frame round it that rounds them off leaves what is behind the
       // app there. The pane itself, not the bar alone: a phone's scrollbar lies over the bar's end and answers as the pane.
       corners: [[r.left + 1, r.bottom - 1], [r.right - 1, r.bottom - 1]].map(([x, y]) => { const e = document.elementFromPoint(x, y); return !!e && v.contains(e); }),
+      // A notice's reply line, its actions after it (asks_notices_ux_v2): the two fill the column, end to end.
+      line: ((e) => (e ? box(e) : null))(b.querySelector('.nc-line')),
       folded: !!icon && icon.getClientRects().length > 0 && !field?.getClientRects().length,
       atEnd: v.scrollTop >= v.scrollHeight - v.clientHeight - 0.5, scrolls: v.scrollHeight > v.clientHeight + 1,
     };

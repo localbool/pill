@@ -8,7 +8,7 @@ import { fromTop } from "../appearance/Builder";
 import { Search } from "../../kit/Search";
 import { Fail, Skeleton } from "../../kit/States";
 import { toast } from "../../kit/Toast";
-import { COPIED, COPY_FAILED } from "../../kit/say";
+import { copiedWord, copyFailedWord } from "../../kit/say";
 import { copyText } from "../../clipboard";
 import { Words } from "../../md/Words";
 import { licenseSections, licenseText, rowValue, sectionName } from "./catalog";
@@ -102,7 +102,7 @@ function LicensePage(props: { text: LicenseText }): JSX.Element {
     setBusy(true);
     void load();
   };
-  const copy = async () => void toast((await copyText(body() ?? "")) ? COPIED : COPY_FAILED);
+  const copy = async () => void toast((await copyText(body() ?? "")) ? copiedWord() : copyFailedWord());
   return (
     <LPage class="lic-page">
       <LSection name={sectionName(props.text.group)} note={props.text.license} action={{ label: t("settingsInline.form.copy"), name: t("settings.licenses.copy", { name: props.text.name }), disabled: body() === null, onPress: () => void copy() }}>

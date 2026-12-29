@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 import { load } from "./ts.mjs";
-import { API_HASH, API_ID, COMMENT, J, WHEN, askRow, barSend, cmd, comment, errOf, field, fillSecret, fromList, keep, open, part, partOf, pick, press, raise, rows, save, secretPart, sent, sleep, typeIn, values, view, waitFor } from "./conditional-own-world.mjs";
+import { API_HASH, API_ID, COMMENT, J, WHEN, askRow, barSend, cmd, errOf, field, fillSecret, fromList, keep, open, part, partOf, pick, press, raise, rows, save, secretPart, sent, sleep, typeIn, values, view, waitFor, writeComment } from "./conditional-own-world.mjs";
 
 const step = (what) => console.log(`step: ${what}`);
 const W = await load("asks/when");
@@ -91,6 +91,35 @@ test("lateOwnPart: on an answered ask, only a part with its own controls, asked 
 /** Each command sent, and `record.rows` answered `window.__slow` ms late: the moment between an answer and its record. */
 const spy = `(() => { const t = __pill.the(); if (t.__own) return true; t.__own = true; window.__sent = []; const s = t.send.bind(t); t.send = (n, a, o) => { window.__sent.push([n, a?.part ?? null]); return s(n, a, o); }; const r = t.read.bind(t); t.read = (n, a) => n === 'record.rows' && window.__slow ? new Promise((d) => setTimeout(d, window.__slow)).then(() => r(n, a)) : r(n, a); return true; })()`;
 const sentParts = (app) => app.run(`window.__sent.filter(([n]) => n.startsWith('ask.answer'))`);
+/**
+ * Makes the page's copy of an ask lag behind the hub, as when an answer given on another device is a moment away: while
+ * `window.__behind`, `p1` reads as not answered in every row the copy gives; and an ask in `window.__held` stays the row kept
+ * there. `__hear()` ends it, as the news coming in does. What the hub's record says is never touched.
+ */
+const lag = `(() => { const t = __pill.the(); if (t.__lag) return true; t.__lag = true; const was = new WeakMap(); const seen = new Set(); const old = (k, r) => { if (k !== 'ask' || !r) return r; if (window.__held?.id === r.id) return window.__held; if (!window.__behind) return r; if (!was.has(r)) was.set(r, { ...r, parts: r.parts.map((p) => (p.id === 'p1' ? { ...p, answer: null } : p)) }); return was.get(r); }; const row = t.row.bind(t); t.row = (k, id) => old(k, row(k, id)); const watch = t.watchRow.bind(t); t.watchRow = (k, id, fn) => { const w = {}; seen.add(w); const stop = watch(k, id, (r, pending) => { w.tell = () => fn(old(k, r), pending); w.tell(); }); return () => { seen.delete(w); stop(); }; }; window.__hear = () => { window.__behind = false; window.__held = null; for (const w of [...seen]) w.tell?.(); return true; }; return true; })()`;
+/** The next read of `id`'s record never comes back (`window.__hung` once it is asked for): a line that is up and slow. */
+const hang = (id) => `(() => { const t = __pill.the(); const r = t.read; window.__hung = false; t.read = (n, a) => { if (n !== 'record.rows' || a?.id !== ${J(id)}) return r(n, a); t.read = r; window.__hung = true; return new Promise(() => {}); }; return true; })()`;
+/** How `ask` stands on the page: the words in `field`, where the caret is, and the answers its copy has. */
+const pageSays = (app, id, field) =>
+  app.run(`(() => { const a = document.activeElement; const r = __pill.the().row('ask', ${J(id)}); return { typed: ${field}?.value ?? null, caret: a ? a.tagName + '.' + a.className : null, copy: r ? { state: r.state, rev: r.rev, answered: r.parts.filter((p) => p.answer).map((p) => p.id) } : null }; })()`);
+/**
+ * What was sent, against `want`. Otherwise it fails with what tells words never typed from words typed and dropped: the
+ * page as it stood before the press (`before`, of `pageSays`), all it sent, and each part as the hub has it.
+ */
+async function sentAre(app, id, want, before) {
+  const got = await sentParts(app);
+  const said = J(got) === J(want) ? "" : `\nbefore the press: ${J(before)}\nsent: ${J(await app.run("window.__sent"))}\nthe hub's parts: ${J(askRow(app.hub, id)?.parts.map((p) => ({ id: p.id, required: p.required, answer: p.answer ?? null })) ?? null)}`;
+  assert.equal(J(got), J(want), `the answers sent${said}`);
+}
+/** `waitFor` the secret saved; never saved, it says what the press came to: what was sent, the fields' lengths, what was said. */
+async function waitSaved(app, id, name, root) {
+  try {
+    await waitFor("saved", () => savedAs(app.hub, id, name));
+  } catch (e) {
+    const page = await app.run(`(() => { const c = ${root}; const b = ${save(root)}; return { sent: window.__sent, fields: [...(c?.querySelectorAll('.vf-f :is(input, textarea)') ?? [])].map((f) => f.value.length), save: b?.outerHTML.slice(0, 300) ?? null, said: c?.querySelector('.um-secret')?.innerText.slice(0, 600) ?? null }; })()`);
+    throw new Error(`${e.message}\nthe page: ${J(page)}\nthe hub's parts: ${J(askRow(app.hub, id)?.parts.map((p) => ({ id: p.id, answer: p.answer ?? null })) ?? null)}`);
+  }
+}
 /** Marks the secret's field, and whether it ever left the page since: a value typed lives in that very element. */
 const watchField = (app, root) => app.run(`(() => { const f = ${field(root, "api_hash")}; window.__fieldGone = false; window.__watch?.disconnect(); window.__watch = new MutationObserver(() => { if (!f.isConnected) window.__fieldGone = true; }); window.__watch.observe(document.body, { childList: true, subtree: true }); return true; })()`);
 const errors = (app) => app.said.filter((s) => s.level === "error" && !/favicon|ERR_|net::/i.test(s.text));
@@ -102,6 +131,7 @@ async function withApp(t, run, size = { width: 1440, height: 900, hover: true })
     const thread = rows(app.hub, "thread").find((t) => t.title === "Weekend plans" && !t.project)?.id;
     assert.ok(thread, "the seeded thread");
     await app.run(spy);
+    await app.run(lag);
     await run(app, thread);
     assert.deepEqual(errors(app), [], "nothing went wrong on the page");
   } finally {
@@ -119,7 +149,7 @@ test("Journeys 1 and 4: one press saves the secret and what it waits on; refused
     const id = raise(app.hub, thread, "Telegram sign-in (one press)", [secretPart("tg-one")]);
     await open(app, id);
     const p2 = part(id, "p2");
-    await typeIn(app, comment(id), COMMENT);
+    await writeComment(app, id, COMMENT);
     await fillSecret(app, p2);
     await app.run(`window.__sent = []; window.__slow = 700; true`);
     await press(app, save(p2));
@@ -673,6 +703,8 @@ test("P1-2, P1-3 and P2-1: nothing typed elsewhere on the ask is lost to one pre
       secretPart("tg-chain", { when: { selected: { part: "p1b", option: "us" } } }),
     ]);
     await open(app, chain);
+    // Where a comment is folded to "Add comment", that is pressed first: a hidden field takes no words.
+    await app.run(`(${part(chain, "p1b")}.querySelector('.abn-cm')?.click(), true)`);
     await typeIn(app, `${part(chain, "p1b")}.querySelector('.akf textarea')`, "Owned by the ops account");
     await fillSecret(app, part(chain, "p2"));
     await app.run(`window.__sent = []; true`);
@@ -702,10 +734,11 @@ test("a required secret asked already: what is typed beside it goes first, or no
     await fillSecret(app, part(id, "p2"));
     await watchField(app, part(id, "p2"));
     await app.run(`window.__sent = []; window.__slow = 700; true`);
+    const before = await pageSays(app, id, extraField(id));
     await press(app, save(part(id, "p2")));
     await app.until(sent(part(id, "p2")), 20_000);
     await app.run(`window.__slow = 0; true`);
-    assert.deepEqual(await sentParts(app), [["ask.answer", "extra"], ["ask.answer", "p2"]]);
+    await sentAre(app, id, [["ask.answer", "extra"], ["ask.answer", "p2"]], before);
     assert.equal(partOf(app.hub, id, "extra").answer.value.text, "Use the team's phone number");
     assert.ok(savedAs(app.hub, id, "tg-asked"));
     assert.equal(askRow(app.hub, id).state, "answered");
@@ -769,6 +802,70 @@ test("a required secret asked already: what is typed beside it goes first, or no
   });
 });
 
+test("the choice answered elsewhere, this page not told yet: the words typed beside a required secret still go first", { timeout: 300_000 }, async (t) => {
+  await withApp(t, async (app, thread) => {
+    const extraField = (id) => `${part(id, "extra")}?.querySelector('textarea')`;
+    const behind = async (title, more) => {
+      await app.run(`window.__behind = true; true`);
+      const id = choiceIn(app, thread, title, more);
+      await open(app, id, `!!${field(part(id, "p2"), "api_id")} && !!${extraField(id)}`);
+      await typeIn(app, extraField(id), "Use the team's phone number");
+      await fillSecret(app, part(id, "p2"));
+      await app.run(`window.__sent = []; true`);
+      const before = await pageSays(app, id, extraField(id));
+      assert.deepEqual(before.copy?.answered, [], "the page has not heard of the choice");
+      return { id, before };
+    };
+
+    step("the secret closes the ask on the hub, which the page does not know: the words first");
+    const { id, before } = await behind("Telegram sign-in (page behind)", [needed("tg-behind"), EXTRA]);
+    await press(app, save(part(id, "p2")));
+    await waitSaved(app, id, "tg-behind", part(id, "p2"));
+    await sentAre(app, id, [["ask.answer", "extra"], ["ask.answer", "p2"]], before);
+    assert.equal(partOf(app.hub, id, "extra").answer.value.text, "Use the team's phone number");
+    assert.equal(askRow(app.hub, id).state, "answered");
+
+    step("the record can't be read: the secret still goes, as the page has it");
+    const { id: blind, before: then } = await behind("Telegram sign-in (page behind, no record)", [needed("tg-blind"), EXTRA, { id: "p5", kind: "text", question: "Who looks after it?" }]);
+    await app.run(`(() => { const t = __pill.the(); const r = t.read; window.__read = r; t.read = (n, a) => (n === 'record.rows' ? Promise.reject(new Error('offline')) : r(n, a)); return true; })()`);
+    await press(app, save(part(blind, "p2")));
+    await waitSaved(app, blind, "tg-blind", part(blind, "p2"));
+    await app.run(`__pill.the().read = window.__read; true`);
+    await sentAre(app, blind, [["ask.answer", "p2"]], then);
+    assert.equal(await app.run(`${extraField(blind)}?.value`), "Use the team's phone number", "the ask is open still, and so are the words");
+
+    step("the record is slow, and the page hears of the choice while it waits: the words first");
+    const { id: slow, before: was } = await behind("Telegram sign-in (page behind, slow record)", [needed("tg-slow"), EXTRA]);
+    await app.run(hang(slow));
+    await press(app, save(part(slow, "p2")));
+    await app.until("window.__hung", 10_000);
+    assert.deepEqual(await sentParts(app), [], "nothing goes while it waits");
+    await app.run("window.__hear()");
+    await waitSaved(app, slow, "tg-slow", part(slow, "p2"));
+    await sentAre(app, slow, [["ask.answer", "extra"], ["ask.answer", "p2"]], was);
+    assert.equal(partOf(app.hub, slow, "extra").answer.value.text, "Use the team's phone number");
+  });
+});
+
+test("the other question taken out by its asker, this page not told yet: the words typed beside a required secret still go first", { timeout: 300_000 }, async (t) => {
+  await withApp(t, async (app, thread) => {
+    const extraField = (id) => `${part(id, "extra")}?.querySelector('textarea')`;
+    const out = raise(app.hub, thread, "Telegram sign-in (question taken out)", [needed("tg-out"), EXTRA]);
+    await open(app, out, `!!${field(part(out, "p2"), "api_id")} && !!${extraField(out)}`);
+    await typeIn(app, extraField(out), "Use the team's phone number");
+    await fillSecret(app, part(out, "p2"));
+    await app.run(`window.__sent = []; window.__held = __pill.the().row('ask', ${J(out)}); true`);
+    const updated = cmd(app.hub, "ask.update", { ask: out, remove_parts: ["p1"], reason: "Decided already." });
+    assert.ok(updated.ok !== false, J(updated));
+    const kept = await pageSays(app, out, extraField(out));
+    await press(app, save(part(out, "p2")));
+    await waitSaved(app, out, "tg-out", part(out, "p2"));
+    await app.run("window.__hear()");
+    await sentAre(app, out, [["ask.answer", "extra"], ["ask.answer", "p2"]], kept);
+    assert.equal(partOf(app.hub, out, "extra").answer.value.text, "Use the team's phone number");
+  });
+});
+
 /** Raised, its choice answered: what closes it is a part with its own controls (`p2`), asked already. */
 const choiceIn = (app, thread, title, more) => {
   const id = raise(app.hub, thread, title, more);
@@ -806,6 +903,39 @@ for (const at of [{ name: "desktop", width: 1440, height: 900, hover: true }, { 
       assert.equal(askRow(app.hub, id).state, "answered");
       await app.until(`!${card(t1)}`, 20_000);
       if (at.name !== "desktop") return;
+
+      step("the choice answered elsewhere, the card not told yet: the words still go first");
+      const t0 = "Telegram sign-in (card behind)";
+      await app.run(`window.__behind = true; true`);
+      const late = choiceIn(app, thread, t0, [needed("tg-c-late"), EXTRA]);
+      const extraIn = `[...(${card(t0)}?.querySelectorAll('form.nt :is(input[type=text], textarea)') ?? [])].at(-1)`;
+      await app.until(`(() => { const c = ${card(t0)}; c?.scrollIntoView({ block: 'center' }); return !!${field(card(t0), "api_id")} && !!${extraIn} && !${heard(card(t0))}; })()`, 30_000);
+      await typeIn(app, extraIn, "Use the team's phone number");
+      await fillSecret(app, card(t0));
+      await app.run(`window.__sent = []; true`);
+      const then = await pageSays(app, late, extraIn);
+      await press(app, save(card(t0)));
+      await waitSaved(app, late, "tg-c-late", card(t0));
+      await app.run(`window.__behind = false; true`);
+      await sentAre(app, late, [["ask.answer", "extra"], ["ask.answer", "p2"]], then);
+      assert.equal(partOf(app.hub, late, "extra").answer.value.text, "Use the team's phone number");
+
+      step("the record is slow, and the card hears of the choice while it waits: the words still go first");
+      const ts = "Telegram sign-in (card behind, slow record)";
+      await app.run(`window.__behind = true; true`);
+      const slow = choiceIn(app, thread, ts, [needed("tg-c-slow"), EXTRA]);
+      const extraSlow = `[...(${card(ts)}?.querySelectorAll('form.nt :is(input[type=text], textarea)') ?? [])].at(-1)`;
+      await app.until(`(() => { const c = ${card(ts)}; c?.scrollIntoView({ block: 'center' }); return !!${field(card(ts), "api_id")} && !!${extraSlow} && !${heard(card(ts))}; })()`, 30_000);
+      await typeIn(app, extraSlow, "Use the team's phone number");
+      await fillSecret(app, card(ts));
+      await app.run(`window.__sent = []; true`);
+      const was = await pageSays(app, slow, extraSlow);
+      await app.run(hang(slow));
+      await press(app, save(card(ts)));
+      await app.until("window.__hung", 10_000);
+      await app.run("window.__hear()");
+      await waitSaved(app, slow, "tg-c-slow", card(ts));
+      await sentAre(app, slow, [["ask.answer", "extra"], ["ask.answer", "p2"]], was);
 
       step("left empty, the secret goes alone");
       const t2 = "Telegram sign-in (card, nothing beside)";

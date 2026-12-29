@@ -214,7 +214,7 @@ test("a View's own icon goes with it, from the device's row or the hub's answer,
   const own = view(5, "Release board", { project: OPEN, icon_custom: GITHUB });
   const views = C.citeGroupsOf({ project: OPEN, row: null }, { ...world, views: [own, view(4, "Open bugs", { project: OPEN })] }).find((g) => g.label === "Views").items;
   assert.deepEqual(views.map((c) => [c.ref.title, c.icon, c.own]), [["Open bugs", "i-kanban", null], ["Release board", "i-kanban", GITHUB]], "the kit's kept beside it");
-  assert.match(read("attach/Chips.tsx"), /own: v\.own, where: viewWhere\(v, projectName\)/);
+  assert.match(read("attach/RefPicker.tsx"), /own: v\.own, where: viewWhere\(v, projectName\)/);
   const { E, V, rows, answers } = await entities();
   rows.set(`sidebar_page:${SPG}`, view(1, "Release board", { id: SPG, project: OPEN, icon_custom: GITHUB }));
   const theirs = id("spg", 60), odd = id("spg", 61);
@@ -269,7 +269,7 @@ test("where no component draws it (a chip in painted words, a dragged chip) the 
   assert.match(read("attach/drag.ts"), /g\.append\(ownIconNode\(refOwn\(ref\.kind, ref\.id\)\) \?\? svg, name\)/);
   assert.match(read("attach/entityMarks.ts"), /ownIconNode\(refOwn\(kind, id\)\) \?\? icon\(refSymbol\(kind, id\)\)/);
   // And every component draws it by the one part the sidebar does.
-  for (const f of ["attach/EntityChip.tsx", "attach/EntityHover.tsx", "attach/Chips.tsx", "thread/Composer.tsx", "thread/RichEditor.tsx"]) assert.match(read(f), /<RefIcon symbol=/, f);
+  for (const f of ["attach/EntityChip.tsx", "attach/EntityHover.tsx", "attach/RefPicker.tsx", "thread/Composer.tsx", "thread/RichEditor.tsx"]) assert.match(read(f), /<RefIcon symbol=/, f);
   assert.match(read("attach/RefMark.tsx"), /<ViewIcon symbol=\{props\.symbol\} own=\{own\(\)\}[^>]* raised \/>/);
 });
 
@@ -615,6 +615,6 @@ test("a queued reply with a View goes the same way, and leaves the queue once, w
 });
 
 test("a hub that starts to take Views while a list is open has it read them before it is ready", () => {
-  assert.match(read("attach/Chips.tsx"), /if \(offered !== withViews\) \[withViews, latched\] = \[offered, false\];/);
+  assert.match(read("attach/RefPicker.tsx"), /if \(offered !== withViews\) \[withViews, latched\] = \[offered, false\];/);
   assert.match(read("thread/Composer.tsx"), /if \(views !== readWithViews\) \[readWithViews, readLatched\] = \[views, false\];/);
 });

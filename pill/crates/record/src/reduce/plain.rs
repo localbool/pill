@@ -406,7 +406,9 @@ pub(crate) fn fields_with(name: &str, args: &Value, named: &dyn Fn(&str) -> Name
     let subject_key = subject_key(name, args);
     let mut subject = subject_key.and_then(|key| args.get(key)).and_then(Value::as_str).and_then(row);
     if subject_key.is_none() {
-        if let Some(target) = args.get("target").filter(|t| t.is_object()) {
+        if let Some(vm) = args.get("target").and_then(|target| vm_named(target, named)) {
+            subject = vm.known().map(|machine| format!("the Isolated VM on {machine}"));
+        } else if let Some(target) = args.get("target").filter(|t| t.is_object()) {
             subject = SUBJECTS.iter().find_map(|key| target.get(*key).and_then(Value::as_str)).and_then(row);
         }
     }
@@ -451,6 +453,13 @@ pub(crate) fn fields_with(name: &str, args: &Value, named: &dyn Fn(&str) -> Name
             }
             if name == "rule.add" && rule_default(key, value) {
                 continue;
+            }
+            // The Isolated VM a reach is set on, by its machine's name.
+            if key == "target" {
+                if let Some(vm) = vm_named(value, named) {
+                    said.push((label_in(name, key), format!("Isolated VM on {}", vm.known().unwrap_or_else(|| "one not found".to_owned()))));
+                    continue;
+                }
             }
             if key == "skip_when_inactive" && matches!(name, "project.set_hive_heartbeat" | "wiki.review_schedule_set") {
                 if let Some(on) = skip {
@@ -898,18 +907,26 @@ fn looks_like_id(text: &str) -> bool {
 }
 
 /// What a thread asking sees by: its work, and whether it is a contact's
-/// conversation (which sees no skill and no MCP server, as a read shows
-/// it none).
+/// conversation (which sees no skill, no MCP server and no machine, as a
+/// read shows it none), and the machine it runs on.
 pub(super) struct Sight {
     reaching: Reaching,
     contact: bool,
+    node: Option<NodeId>,
+}
+
+impl Sight {
+    /// What `row`, a thread, sees by.
+    pub(super) fn of_thread(ctx: &Ctx, row: &Thread) -> R<Sight> {
+        Ok(Sight { reaching: super::reach::reaching(ctx, row)?, contact: row.contact_conversation(), node: row.node.clone() })
+    }
 }
 
 /// The sight of the thread a command is from; none for anyone else.
 pub(super) fn sight_of(ctx: &Ctx) -> R<Option<Sight>> {
     Ok(match &ctx.actor {
         Actor::Thread { thread } => match ctx.get::<Thread>(thread.as_str())? {
-            Some(row) => Some(Sight { reaching: super::reach::reaching(ctx, &row)?, contact: row.contact_conversation() }),
+            Some(row) => Some(Sight::of_thread(ctx, &row)?),
             None => None,
         },
         _ => None,
@@ -936,16 +953,91 @@ pub(super) fn sandbox_provider_name(ctx: &Ctx, id: &str, sight: Option<&Sight>) 
         .filter(|name| !name.is_empty()))
 }
 
+/// Whether a thread whose work is `mine`, running on `on`, may be told of a
+/// machine (or, `isolated`, of the one an Isolated VM is on), as
+/// `remote::told_of` tells it: one its work reaches
+/// (`targets::machine_reaches`), an Isolated VM's by the VM's own reach
+/// where it has one, and an Agent-Managed server's by its project alone.
+/// Never one revoked nor a provider's sandbox, and none to a contact's
+/// conversation. The machine it runs on it is told of too, though its reach
+/// has been narrowed since, but only while no sealed wall is between them
+/// (`setting::reach_seen`): a thread moved across one is not told where it
+/// ran, since who reads its asks now may not be.
+fn machine_told(ctx: &Ctx, mine: &Reaching, contact: bool, on: Option<&NodeId>, row: &Node, isolated: bool) -> R<bool> {
+    use pill_proto::targets::{machine_reaches, node_reach, vm_reach};
+    if contact || row.revoked || row.sandbox.is_some() {
+        return Ok(false);
+    }
+    let places = ctx.list::<Place>("1", &[])?;
+    if machine_reaches(&[], &places, &row.id, Some(row), isolated, mine) {
+        return Ok(true);
+    }
+    if on != Some(&row.id) || row.agent_managed.is_some() {
+        return Ok(false);
+    }
+    let reach = if isolated { vm_reach(&places, row) } else { node_reach(&places, &row.id) };
+    super::setting::reach_seen(ctx, mine, &reach)
+}
+
+/// A machine by its id, where whoever asks may be told of it: a thread as
+/// [`machine_told`] says, the member and the hub of any, anyone else of
+/// none. None alike for one that is not there and one the thread is not
+/// told of, so nothing said of an id tells them apart.
+pub(super) fn machine_seen(ctx: &Ctx, id: &str, isolated: bool, sight: Option<&Sight>) -> R<Option<Node>> {
+    let Some(row) = ctx.get::<Node>(id)? else { return Ok(None) };
+    let told = match sight {
+        Some(mine) => machine_told(ctx, &mine.reaching, mine.contact, mine.node.as_ref(), &row, isolated)?,
+        None => matches!(ctx.actor, Actor::Member { .. } | Actor::Hub),
+    };
+    Ok(told.then_some(row))
+}
+
+/// The name of a machine whoever asks may be told of ([`machine_seen`]).
+/// None for one with no name too.
+pub(super) fn machine_name(ctx: &Ctx, id: &str, isolated: bool, sight: Option<&Sight>) -> R<Option<String>> {
+    Ok(machine_seen(ctx, id, isolated, sight)?.map(|row| row.name.trim().to_owned()).filter(|name| !name.is_empty()))
+}
+
+/// Before a machine's id, where [`name_of`] is asked for the name of the
+/// one an Isolated VM is on, which is told by the VM's own reach.
+const VM_ON: &str = "vm-on:";
+
+/// The name of the machine whose Isolated VM a reach is set on
+/// (`ReachTarget::NodeVm`), asked for as that ([`VM_ON`]). None for any
+/// other target.
+fn vm_named(target: &Value, named: &dyn Fn(&str) -> Name) -> Option<Name> {
+    if target.get("kind").and_then(Value::as_str) != Some("node_vm") {
+        return None;
+    }
+    let node = target.get("node").and_then(Value::as_str)?;
+    Some(named(&format!("{VM_ON}{node}")))
+}
+
+/// Where threads run, in words: on a machine, or in the Isolated VM on it,
+/// named only to whoever is told of it ([`machine_name`]) and otherwise "a
+/// node", as one that is not there is; elsewhere as a routine's ask says it
+/// (`routine::target_words`).
+fn target_named(ctx: &Ctx, target: &ExecTarget, sight: Option<&Sight>) -> R<String> {
+    let Some(node) = target.node() else {
+        return super::routine::target_words(ctx, target);
+    };
+    let name = machine_name(ctx, node.as_str(), target.isolated(), sight)?.unwrap_or_else(|| "a node".to_owned());
+    Ok(if target.isolated() { format!("in the Isolated VM on {name}") } else { format!("on {name}") })
+}
+
 /// A row's name, by its id: what a member would know it by. A row the
 /// thread asking may not see (one kept for a sealed compartment it is
 /// outside) reads as one not found, as one that is not there does, so its
 /// own ask never tells a thread what such a row is called. A target
 /// (`vm:<node>`, an [`ExecTarget`]) is said as a routine's ask says where
-/// its threads run (`routine::target_words`): its machine named only to a
-/// thread that sees the machine.
+/// its threads run ([`target_named`]): its machine named only to a thread
+/// told of the machine, as a machine's own id is ([`machine_name`]).
 fn name_of(ctx: &Ctx, id: &str, sight: Option<&Sight>) -> Name {
     if let Ok(target) = id.parse::<ExecTarget>() {
-        return super::routine::target_words(ctx, &target).map_or(Name::NotFound, Name::Is);
+        return target_named(ctx, &target, sight).map_or(Name::NotFound, Name::Is);
+    }
+    if let Some(node) = id.strip_prefix(VM_ON) {
+        return machine_name(ctx, node, true, sight).ok().flatten().map_or(Name::NotFound, Name::Is);
     }
     match name_seen(ctx, id, sight) {
         Ok(name) => name,
@@ -965,7 +1057,7 @@ fn name_seen(ctx: &Ctx, id: &str, sight: Option<&Sight>) -> R<Name> {
         "con" => RowKind::Connection,
         "ctc" => RowKind::Contact,
         "gac" => RowKind::GitAccount,
-        "nod" => RowKind::Node,
+        "nod" => return Ok(machine_name(ctx, id, false, sight)?.map_or(Name::NotFound, Name::Is)),
         "dev" => RowKind::Device,
         "rol" => RowKind::Role,
         "rul" => RowKind::Rule,
@@ -1007,8 +1099,9 @@ fn name_seen(ctx: &Ctx, id: &str, sight: Option<&Sight>) -> R<Name> {
 /// no sealed compartment it is outside; a thread it sees; a resource it is
 /// told of (`setting::reach_seen`: its reach covers it, or names no sealed
 /// compartment and the thread is wholly open); a compartment that is
-/// open to wholly open work, or a sealed one to work wholly inside it. A contact's conversation (`contact`) sees no
-/// skill and no MCP server.
+/// open to wholly open work, or a sealed one to work wholly inside it; a
+/// machine its work reaches ([`machine_told`]). A contact's conversation
+/// (`contact`) sees no skill, no MCP server and no machine.
 pub(super) fn seen(ctx: &Ctx, mine: &Reaching, contact: bool, kind: RowKind, id: &str, row: &Value) -> R<bool> {
     let project_seen = |project: &str| -> R<bool> {
         let Ok(project) = project.parse::<ProjectId>() else {
@@ -1043,6 +1136,12 @@ pub(super) fn seen(ctx: &Ctx, mine: &Reaching, contact: bool, kind: RowKind, id:
             };
             super::setting::reach_seen(ctx, mine, &reach)
         }
+        // By its work alone: the machine a thread runs on is its sight's to
+        // say ([`machine_seen`]).
+        RowKind::Node => match serde_json::from_value::<Node>(row.clone()) {
+            Ok(node) => machine_told(ctx, mine, contact, None, &node, false),
+            Err(_) => Ok(false),
+        },
         _ => {
             let mut projects: Vec<&str> = Vec::new();
             projects.extend(row["project"].as_str());
@@ -2000,6 +2099,7 @@ fn plugin_runs(p: &PluginAskPreview, machine: &str, approving: bool) -> Vec<Plug
         network_hosts,
         egress_ports,
         exec_helpers,
+        offline,
         install,
         triggers,
         setup,
@@ -2065,7 +2165,7 @@ fn plugin_runs(p: &PluginAskPreview, machine: &str, approving: bool) -> Vec<Plug
     if !hosted {
         facts.push(PluginFact::code(G::Others, "Helper programs", exec_helpers.iter().map(|helper| visible(helper))));
         facts.push(if network_hosts.is_empty() {
-            PluginFact::new(G::Others, "Network", vec![Say(if p.offline { "None" } else { "Only the site or server a profile names" }.to_owned())])
+            PluginFact::new(G::Others, "Network", vec![Say(if *offline { "None" } else { "Only the site or server a profile names" }.to_owned())])
         } else {
             PluginFact { note: "Plus the site or server a profile names.", ..PluginFact::code(G::Others, "Network", network_hosts.iter().map(|host| visible(host))) }
         });
@@ -2697,12 +2797,13 @@ fn role_facts(role: &Role, label: &str, named: &dyn Fn(&str) -> String) -> Vec<R
 }
 
 /// Where a role's threads run, as a crisp value: a machine by its name, its
-/// Isolated VM, a provider's sandbox, or the providers tried in turn.
+/// Isolated VM, a provider's sandbox, or the providers tried in turn. The
+/// machine an Isolated VM is on is asked for as that ([`VM_ON`]).
 fn target_fact(target: &pill_proto::targets::ExecTarget, named: &dyn Fn(&str) -> String) -> String {
     use pill_proto::targets::ExecTarget;
     match target {
         ExecTarget::Node { node } => named(node.as_str()),
-        ExecTarget::Vm { node } => format!("Isolated VM on {}", named(node.as_str())),
+        ExecTarget::Vm { node } => format!("Isolated VM on {}", named(&format!("{VM_ON}{node}"))),
         ExecTarget::Sandbox { provider } => format!("{} sandbox", named(provider.as_str())),
         ExecTarget::SandboxAuto => "Any sandbox".to_owned(),
         ExecTarget::SandboxChain { providers } => providers.iter().map(|p| named(p.as_str())).collect::<Vec<_>>().join(", then "),
@@ -2731,6 +2832,211 @@ pub(crate) fn asks_first_words(asks_first: AsksFirst) -> &'static str {
         AsksFirst::Escalated => "Ask when escalated",
         AsksFirst::Commands => "Ask before commands",
         AsksFirst::Everything => "Ask before everything",
+    }
+}
+
+/// Machines of every reach, and threads on each side of a sealed wall: what
+/// the tests here and `setting`'s hold each way a machine is said to.
+#[cfg(test)]
+pub(super) mod fleet {
+    use super::*;
+    use crate::RecordStore;
+    use serde_json::json;
+
+    /// An id no machine has.
+    pub(crate) const MISSING: &str = "nod_01JD0000000000000000000099";
+
+    /// A thread, by the name it goes by here, and its project.
+    pub(crate) struct Asker {
+        pub name: &'static str,
+        pub actor: Actor,
+        pub project: Option<ProjectId>,
+    }
+
+    /// Askers, by name.
+    type Names = &'static [&'static str];
+
+    /// A machine, and who is told of it (`told`) and of the one its
+    /// Isolated VM is on (`vm_told`).
+    pub(crate) struct Machine {
+        pub name: &'static str,
+        pub id: NodeId,
+        pub told: Names,
+        pub vm_told: Names,
+    }
+
+    impl Machine {
+        pub(crate) fn told(&self, vm: bool, asker: &str) -> bool {
+            if vm { self.vm_told } else { self.told }.contains(&asker)
+        }
+    }
+
+    pub(crate) struct Fleet {
+        pub store: crate::SqliteStore,
+        pub member: Actor,
+        pub askers: Vec<Asker>,
+        pub machines: Vec<Machine>,
+        /// One whose name is only spaces, open to every open project.
+        pub blank: NodeId,
+        sent: u32,
+    }
+
+    impl Fleet {
+        pub(crate) fn new() -> Fleet {
+            let mut store = crate::SqliteStore::in_memory().unwrap();
+            let member = Actor::Member { member: store.init("A workspace", "The owner", 1_000).unwrap() };
+            let blank = NodeId::parse(MISSING).unwrap();
+            let mut fleet = Fleet { store, member, askers: Vec::new(), machines: Vec::new(), blank, sent: 0 };
+            for (name, sealed) in [("Launch", false), ("Office", false), ("Client A", true), ("Client B", true)] {
+                let project = fleet.made("project.create", json!({ "name": name }));
+                if sealed {
+                    let compartment = fleet.made("compartment.create", json!({ "name": name, "sealed": true }));
+                    fleet.member_sends("project.set_compartment", json!({ "project": project, "compartment": compartment }));
+                }
+                let thread = fleet.made("thread.create", json!({ "project": project, "title": "Work" }));
+                fleet.askers.push(Asker { name, actor: Actor::Thread { thread: thread.parse().unwrap() }, project: Some(project.parse().unwrap()) });
+            }
+            let guest = fleet.made("thread.create", json!({ "title": "Maya" }));
+            fleet.askers.push(Asker { name: "a contact", actor: Actor::Thread { thread: guest.parse().unwrap() }, project: None });
+
+            let only = |fleet: &Fleet, name: &str| Reach { projects: ProjectReach::Only { projects: vec![fleet.project(name)] }, ..Reach::nowhere() };
+            let (office, a, b) = (only(&fleet, "Office"), only(&fleet, "Client A"), only(&fleet, "Client B"));
+            let open = Reach::everywhere;
+            const OPEN: Names = &["Launch", "Office"];
+            let machines: [(&'static str, Reach, Option<Reach>, Names, Names); 10] = [
+                ("Studio", open(), None, OPEN, OPEN),
+                ("Office mac", office, None, &["Office"], &["Office"]),
+                ("Tower A", a.clone(), None, &["Client A"], &["Client A"]),
+                ("Tower B", b, None, &["Client B"], &["Client B"]),
+                ("Attic", Reach::nowhere(), None, &[], &[]),
+                // An Isolated VM kept wider than its machine, and narrower.
+                ("Wide", a.clone(), Some(open()), &["Client A"], OPEN),
+                ("Narrow", open(), Some(a), OPEN, &["Client A"]),
+                ("Retired", open(), None, &[], &[]),
+                ("Cloud link", open(), None, &[], &[]),
+                ("Rented server", open(), None, &["Office"], &["Office"]),
+            ];
+            for (name, reach, vm_reach, told, vm_told) in machines {
+                let id = fleet.pair(name, &reach);
+                if let Some(reach) = vm_reach {
+                    fleet.member_sends("reach.set", json!({ "target": { "kind": "node_vm", "node": id }, "reach": reach, "force": true }));
+                }
+                fleet.machines.push(Machine { name, id, told, vm_told });
+            }
+            fleet.blank = fleet.pair("Nameless", &open());
+            fleet
+        }
+
+        fn pair(&mut self, name: &str, reach: &Reach) -> NodeId {
+            let id: NodeId = self.made("node.pair", json!({ "name": name, "public_key": format!("sha256:{:064x}", self.sent) })).parse().unwrap();
+            self.keep(&id, reach);
+            id
+        }
+
+        /// Keeps a machine for the work `reach` says.
+        pub(crate) fn keep(&mut self, node: &NodeId, reach: &Reach) {
+            let place = self.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(node)).expect("a paired machine has a place").id;
+            self.member_sends("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": reach, "force": true }));
+        }
+
+        /// A turn of `asker`'s begun on the member's own message, so on his
+        /// direct word.
+        pub(crate) fn his_turn(&mut self, asker: &Actor, text: &str) {
+            let thread = asker.thread().unwrap().clone();
+            self.member_sends("thread.send", json!({ "thread": thread, "text": text }));
+            self.send(&Actor::Hub, "hub.turn_wanted", json!({ "thread": thread, "person_waiting": true })).unwrap();
+            let row = self.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
+            assert_eq!(row.state, ThreadState::Running, "the turn runs");
+            if let Some(head) = row.queued.first() {
+                self.send(&Actor::Hub, "hub.queued_sent", json!({ "thread": thread, "message": head.id })).unwrap();
+            }
+        }
+
+        pub(crate) fn send(&mut self, actor: &Actor, name: &str, args: Value) -> Result<Output, Rejected> {
+            self.sent += 1;
+            self.store.apply(&Envelope::new(format!("c{}", self.sent), actor.clone(), command(name, args)), 1_000).map(|applied| applied.output)
+        }
+
+        pub(crate) fn member_sends(&mut self, name: &str, args: Value) -> Output {
+            let member = self.member.clone();
+            self.send(&member, name, args).unwrap_or_else(|why| panic!("{name}: {why:?}"))
+        }
+
+        pub(crate) fn made(&mut self, name: &str, args: Value) -> String {
+            match self.member_sends(name, args) {
+                Output::Created { row } => row.id,
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+
+        pub(crate) fn project(&self, name: &str) -> ProjectId {
+            self.askers.iter().find(|a| a.name == name).and_then(|a| a.project.clone()).expect("a project")
+        }
+
+        pub(crate) fn asker(&self, name: &str) -> Actor {
+            self.askers.iter().find(|a| a.name == name).expect("an asker").actor.clone()
+        }
+
+        pub(crate) fn machine(&self, name: &str) -> NodeId {
+            self.machines.iter().find(|m| m.name == name).expect("a machine").id.clone()
+        }
+    }
+
+    pub(crate) fn command(name: &str, args: Value) -> Command {
+        serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|why| panic!("{name}: {why}"))
+    }
+
+    /// Makes of `fleet`'s rows what no command here does: the contact's
+    /// conversation, the revoked machine, the provider's sandbox, the
+    /// Agent-Managed server (which has no place) and the one with no name;
+    /// and on each machine
+    /// settings and a VM of its own, so what is said of one that is not to
+    /// be told shows them if it leaks. Kept only while `ctx` is.
+    pub(crate) fn dress(ctx: &mut Ctx, askers: &[Asker], machines: &[Machine], blank: &NodeId) -> R<()> {
+        for asker in askers.iter().filter(|a| a.project.is_none()) {
+            let mut row: Thread = ctx.need(asker.actor.thread().unwrap().as_str())?;
+            row.assistant = Some(AssistantSession {
+                session_context: SessionContext::MessageAssistant,
+                contact_id: ContactId::parse("ctc_01JD0000000000000000000001").unwrap(),
+                contact_name: "Maya".into(),
+                contact_tier: Tier::Trusted,
+                line: "imessage".into(),
+                agent: false,
+                stored: false,
+                reads: false,
+            });
+            ctx.put(&mut row)?;
+        }
+        let office = askers.iter().find(|a| a.name == "Office").and_then(|a| a.project.clone());
+        for (name, id) in machines.iter().map(|m| (m.name, &m.id)).chain([("", blank)]) {
+            let mut row: Node = ctx.need(id.as_str())?;
+            row.os = "Ubuntu 24.04".into();
+            row.vm.enabled = false;
+            row.cua.enabled = false;
+            row.retention.enabled = Some(false);
+            row.microvm = Some(pill_proto::vm::VmReport {
+                available: true,
+                reason: None,
+                driver: pill_proto::vm::VmDriverKind::VirtualizationFramework,
+                settings: Default::default(),
+                active: vec![serde_json::from_value(json!({ "id": "vm-1", "label": "Quarterly figures", "started_at": 0 })).unwrap()],
+            });
+            match name {
+                "" => row.name = " \t ".into(),
+                "Retired" => row.revoked = true,
+                "Cloud link" => row.sandbox = Some(SandboxProviderId::parse("sbx_01JD0000000000000000000001").unwrap()),
+                "Rented server" => {
+                    let managed = json!({ "integration_id": "hetzner-cloud", "integration_name": "Hetzner Cloud", "profile_id": "ipf_01JD0000000000000000000001", "label": "Staging", "owner_project": office, "created_at": 0 });
+                    row.agent_managed = Some(serde_json::from_value(managed).unwrap());
+                    for place in ctx.list::<Place>("1", &[])?.into_iter().filter(|p| p.node.as_ref() == Some(id)) {
+                        ctx.remove(RowKind::Place, place.id.as_str())?;
+                    }
+                }
+                _ => {}
+            }
+            ctx.put(&mut row)?;
+        }
+        Ok(())
     }
 }
 
@@ -2861,6 +3167,200 @@ mod tests {
                         }
                     }
                     assert_eq!(said(ctx, &id(nameless))?, missing, "{who}: one with no name");
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A machine is named to a thread only where its work reaches it, both
+    /// ways across a sealed wall, and the one an Isolated VM is on by the
+    /// VM's own reach; never one revoked, one a provider's sandbox runs in,
+    /// or any to a contact's conversation; to the member and the hub, always.
+    /// Out of reach, or with no name, each way an ask says it reads, byte for
+    /// byte, as an id that is not there does.
+    #[test]
+    fn a_machine_out_of_reach_is_said_as_one_that_is_not_there() {
+        use fleet::{command, Fleet, MISSING};
+        use pill_proto::targets::ExecTarget;
+
+        let fleet = Fleet::new();
+        let launch = fleet.project("Launch");
+        let Fleet { mut store, member, askers, machines, blank, .. } = fleet;
+
+        // All that is said of the machine `it`, itself or as its VM's.
+        let said = |ctx: &Ctx, it: &str, vm: bool| -> R<Vec<String>> {
+            let sight = sight_of(ctx)?;
+            let name = |id: &str| match name_of(ctx, id, sight.as_ref()) {
+                Name::Is(name) => format!("is {name}"),
+                Name::NotFound => "not found".to_owned(),
+                Name::Unknown => "unknown".to_owned(),
+            };
+            let target: ExecTarget = format!("{}:{it}", if vm { "vm" } else { "node" }).parse().unwrap();
+            let role = |target: Option<ExecTarget>| -> Role {
+                let a = serde_json::from_value(serde_json::json!({ "scope": { "kind": "project", "project": launch }, "name": "Builder", "target": target })).unwrap();
+                super::super::setup::role_made(&a, RoleId::parse("rol_01JD0000000000000000000000").unwrap(), Vec::new())
+            };
+            let (with, without) = (role(Some(target.clone())), role(None));
+            let mut said = vec![
+                super::super::setting::target_text(ctx, Some(&target))?,
+                name(&target.to_string()),
+                format!("{:?}", role_words(ctx, &without, &with, false)?),
+                format!("{:?}", role_words(ctx, &with, &without, false)?),
+            ];
+            let mut asked = vec![command("role.create", serde_json::json!({ "scope": { "kind": "workspace" }, "name": "Builder", "target": target }))];
+            if !vm {
+                said.push(name(it));
+                asked.push(command("node.pause", serde_json::json!({ "node": it })));
+                asked.push(command("project.set_sent", serde_json::json!({ "project": launch, "sent": { "folders": [{ "path": "~/Books", "node": it }] } })));
+            }
+            for asked in asked {
+                said.push(format!("{:?} {:?}", words(ctx, &asked)?, fields(ctx, &asked)?));
+            }
+            assert!(said.iter().all(|words| !words.contains(NodeId::PREFIX)), "a machine's id: {said:?}");
+            Ok(said)
+        };
+
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                fleet::dress(ctx, &askers, &machines, &blank)?;
+                let everyone = askers.iter().map(|a| (a.name, &a.actor)).chain([("the member", &member), ("the hub", &Actor::Hub)]);
+                for (who, actor) in everyone {
+                    ctx.actor = actor.clone();
+                    for vm in [false, true] {
+                        let missing = said(ctx, MISSING, vm)?;
+                        let (text, at) = if vm { ("The Isolated VM on a machine", "is in the Isolated VM on a node") } else { ("a machine, directly", "is on a node") };
+                        assert_eq!((missing[0].as_str(), missing[1].as_str()), (text, at), "{who}");
+                        for machine in &machines {
+                            let words = said(ctx, machine.id.as_str(), vm)?;
+                            let name = machine.name;
+                            if !matches!(actor, Actor::Thread { .. }) || machine.told(vm, who) {
+                                assert!(words.iter().all(|words| words.contains(name)), "{who}, vm {vm}: {name} in each: {words:?}");
+                            } else {
+                                assert_eq!(words, missing, "{who}, vm {vm}: {name} reads apart from one not there");
+                            }
+                        }
+                        assert_eq!(said(ctx, blank.as_str(), vm)?, missing, "{who}, vm {vm}: one with no name");
+                    }
+                    // The row itself, as `seen` weighs any.
+                    if let Some(sight) = sight_of(ctx)? {
+                        for machine in &machines {
+                            let row = serde_json::to_value(ctx.need::<Node>(machine.id.as_str())?).unwrap();
+                            assert_eq!(seen(ctx, &sight.reaching, sight.contact, RowKind::Node, machine.id.as_str(), &row)?, machine.told(false, who), "{who}: {}", machine.name);
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// An Agent-Managed server has no place (`pairing`), and is named all the
+    /// same where a target is: to its own project's threads and the member,
+    /// its name as any machine's is said, with no space around it.
+    #[test]
+    fn a_target_on_an_agent_managed_server_names_it_though_it_has_no_place() {
+        use fleet::Fleet;
+
+        let fleet = Fleet::new();
+        let (office, launch, server) = (fleet.asker("Office"), fleet.asker("Launch"), fleet.machine("Rented server"));
+        let Fleet { mut store, member, askers, machines, blank, .. } = fleet;
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                fleet::dress(ctx, &askers, &machines, &blank)?;
+                assert!(ctx.list::<Place>("1", &[])?.iter().all(|p| p.node.as_ref() != Some(&server)), "the premise: no place");
+                let mut row: Node = ctx.need(server.as_str())?;
+                assert!(row.agent_managed.is_some());
+                row.name = "  Rented server ".into();
+                ctx.put(&mut row)?;
+                for (actor, name) in [(&office, "Rented server"), (&member, "Rented server"), (&launch, "a node")] {
+                    ctx.actor = actor.clone();
+                    let sight = sight_of(ctx)?;
+                    let said = |target: ExecTarget| target_named(ctx, &target, sight.as_ref());
+                    assert_eq!(said(ExecTarget::Node { node: server.clone() })?, format!("on {name}"), "{actor:?}");
+                    assert_eq!(said(ExecTarget::Vm { node: server.clone() })?, format!("in the Isolated VM on {name}"), "{actor:?}");
+                    assert_eq!(said(ExecTarget::SandboxAuto)?, super::super::routine::target_words(ctx, &ExecTarget::SandboxAuto)?);
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// Who may use a machine's Isolated VM is asked about by the machine's
+    /// name, in the title and in what it is of, to whoever is told of the VM
+    /// by its own reach, though not of the machine itself; to a thread told
+    /// of the machine but not of its VM, as one that is not there is.
+    #[test]
+    fn who_may_use_an_isolated_vm_is_said_by_its_machine_only_where_the_vm_is_told_of() {
+        use fleet::{command, Fleet, MISSING};
+
+        let Fleet { mut store, member, askers, machines, blank, .. } = Fleet::new();
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                fleet::dress(ctx, &askers, &machines, &blank)?;
+                let mut said = |actor: &Actor, node: &str| -> R<(String, String)> {
+                    ctx.actor = actor.clone();
+                    let command = command("reach.set", serde_json::json!({ "target": { "kind": "node_vm", "node": node }, "inherit": true }));
+                    let (title, _, after) = words(ctx, &command)?;
+                    let target = fields(ctx, &command)?.unwrap().into_iter().find(|(label, _)| label == "Target").expect("what it is of").1;
+                    assert!(after.contains(&format!("Target: {target}")), "{after}");
+                    Ok((title, target))
+                };
+                let named = |name: &str| (format!("Change who may use the Isolated VM on {name}"), format!("Isolated VM on {name}"));
+                let not_there = ("Change who may use it".to_owned(), "Isolated VM on one not found".to_owned());
+                for machine in &machines {
+                    assert_eq!(said(&member, machine.id.as_str())?, named(machine.name), "the member");
+                    for asker in &askers {
+                        let expected = if machine.told(true, asker.name) { named(machine.name) } else { not_there.clone() };
+                        assert_eq!(said(&asker.actor, machine.id.as_str())?, expected, "{}: {}", asker.name, machine.name);
+                    }
+                }
+                for actor in askers.iter().map(|a| &a.actor).chain([&member]) {
+                    assert_eq!(said(actor, MISSING)?, not_there);
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// The machine a thread runs on is named to it though its reach no longer
+    /// covers the thread, but never across a sealed wall either way (a thread
+    /// moved over one), nor once revoked or a provider's sandbox, nor to a
+    /// contact's conversation; and its Isolated VM's only as the VM's own
+    /// reach is kept.
+    #[test]
+    fn the_machine_a_thread_runs_on_is_named_to_it_on_its_own_side_of_a_wall_alone() {
+        use fleet::Fleet;
+
+        let fleet = Fleet::new();
+        let cases = [
+            ("Launch", "Office mac", true, true),
+            ("Launch", "Attic", true, true),
+            ("Launch", "Tower A", false, false),
+            ("Launch", "Narrow", true, false),
+            ("Launch", "Wide", false, true),
+            ("Launch", "Retired", false, false),
+            ("Launch", "Cloud link", false, false),
+            ("Launch", "Rented server", false, false),
+            ("Client A", "Studio", false, false),
+            ("Client A", "Tower B", false, false),
+            ("Client A", "Tower A", true, true),
+            ("a contact", "Studio", false, false),
+        ]
+        .map(|(who, machine, told, vm_told)| (who, fleet.asker(who), machine, fleet.machine(machine), told, vm_told));
+        let Fleet { mut store, askers, machines, blank, .. } = fleet;
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                fleet::dress(ctx, &askers, &machines, &blank)?;
+                for (who, actor, machine, id, told, vm_told) in cases {
+                    let mut row: Thread = ctx.need(actor.thread().unwrap().as_str())?;
+                    row.node = Some(id.clone());
+                    ctx.put(&mut row)?;
+                    ctx.actor = actor;
+                    let sight = sight_of(ctx)?;
+                    for (vm, told) in [(false, told), (true, vm_told)] {
+                        assert_eq!(machine_name(ctx, id.as_str(), vm, sight.as_ref())?.as_deref(), told.then_some(machine), "{who} on {machine}, vm {vm}");
+                    }
                 }
                 Ok(())
             })
@@ -3110,7 +3610,7 @@ mod tests {
         let node: NodeId = "nod_01JD0000000000000000000001".parse().unwrap();
         let sign_in = PluginSignIn { device_url: Some("https://a.example/device".into()), token_url: Some("https://a.example/token".into()), revoke_url: Some("https://a.example/revoke".into()), ..PluginSignIn::default() };
         let execution = PluginExecution { mode: "cli".into(), sign_ins: vec![sign_in], ..PluginExecution::default() };
-        let preview = PluginAskPreview { name: "Weather".into(), id: "acme.weather".into(), node, file: "/w/pill-plugin.json".into(), manifest_sha256: "sha256:00".into(), level: None, offline: false, hosts: Vec::new(), execution };
+        let preview = PluginAskPreview { name: "Weather".into(), id: "acme.weather".into(), node, file: "/w/pill-plugin.json".into(), manifest_sha256: "sha256:00".into(), level: None, hosts: Vec::new(), execution };
         let command = Command::IntegrationPluginApprove(IntegrationPluginApprove { plugin: "acme.weather".into(), preview: Some(Box::new(preview)), ..Default::default() });
         let said = "Gets a code from:\n  https://a.example/device\nGets tokens from:\n  https://a.example/token\nSigns out at:\n  https://a.example/revoke";
         crate::SqliteStore::in_memory()
@@ -3761,7 +4261,7 @@ mod tests {
             ("out_01JD0000000000000000000000", "The spring quarter"),
             ("nod_01JD0000000000000000000000", "Studio server"),
         ];
-        let named = |id: &str| ids.iter().find(|(i, _)| *i == id).map_or(Name::NotFound, |(_, name)| Name::Is((*name).to_owned()));
+        let named = |id: &str| ids.iter().find(|(i, _)| *i == id.strip_prefix(VM_ON).unwrap_or(id)).map_or(Name::NotFound, |(_, name)| Name::Is((*name).to_owned()));
         let args = serde_json::json!({
             "scope": { "kind": "project", "project": ids[0].0 }, "name": "auditor", "text": "Audits releases.",
             "model": "careful", "harness": "claude-code", "effort": "high", "speed": "fast", "source": "pill_router",

@@ -37,10 +37,11 @@ export function keysOf(text: string, letter = false): string | null {
 const TO_A_PLACE = /^(?:Back to |返回)/;
 
 /** `Close (Esc)` as its words and its keys; words that end in anything else (`Notes (3)`, `Local (auto)`) whole. Chinese sets its
- * own brackets round the keys: `关闭（Esc）`. */
-export function splitKeys(text: string, letter = false): { words: string; keys: string | null } {
+ * own brackets round the keys: `关闭（Esc）`, read so (`wide`) where the app speaks it alone: elsewhere they are in a name a
+ * person gave (`复盘（B）`). */
+export function splitKeys(text: string, letter = false, wide = true): { words: string; keys: string | null } {
   const m = /^([\s\S]*\S)\s*(?:\(([^()]+)\)|（([^（）]+)）)$/.exec(text.trim());
-  const end = m?.[2] ?? m?.[3] ?? "";
+  const end = m?.[2] ?? (wide ? m?.[3] : undefined) ?? "";
   const named = !!m && TO_A_PLACE.test(m[1]!);
   const keys = m && !(named && ALONE.test(end.trim())) ? keysOf(end, letter && !named) : null;
   return m && keys ? { words: m[1]!, keys } : { words: text.trim(), keys: null };
@@ -123,7 +124,7 @@ export function tipFor(from: Element | null, titleOf: (el: Element) => string | 
     const whole = { words: text.trim(), keys: said?.trim() || null };
     // On the screen as they are, end and all: a name that ends as a shortcut would (`Plan (B)`), never split.
     const shown = !whole.keys && seen !== "" && readable(el, whole.words);
-    const { words, keys } = said === null && !shown ? splitKeys(text, isControl(el)) : whole;
+    const { words, keys } = said === null && !shown ? splitKeys(text, isControl(el), /^zh/i.test(el.ownerDocument.documentElement.lang)) : whole;
     return { el, words, keys, icon: seen === "" && !!el.querySelector("svg"), shown: shown || (!keys && seen !== "" && readable(el, words)) };
   }
   return null;

@@ -20,11 +20,11 @@ export function VaultPasswordSetupForm(props: {
   let fields: NewPasswordHandle | undefined;
   let gone = false;
   const [busy, setBusy] = createSignal(false);
-  const [filled, setFilled] = createSignal(false);
+  const [filled, setFilled] = createSignal(false, { ownedWrite: true });
   const [why, setWhy] = createSignal("");
   // Sent, and no answer came: the hub may have set it all the same, and its key was told to nobody.
   const [unsure, setUnsure] = createSignal(false);
-  const [key, setKey] = createSignal("");
+  const [key, setKey] = createSignal("", { ownedWrite: true });
   const [saved, setSaved] = createSignal(false);
   const [done, setDone] = createSignal(false);
   onCleanup(() => {

@@ -14,7 +14,7 @@ import { useRowsOf } from "../sync";
 import { Ic, ProjectIcon, str } from "../ui";
 import { QuestionIndex } from "./Ledger";
 import type { Indexed } from "./Ledger";
-import type { QState } from "./Questions";
+import type { QState } from "./answerWords";
 import { bundleFacts, bundleOf, endedWords, isBundledSettingsAsk, morePlaces, partIndexLabel, pickedAny, picksOf, scopeShown } from "./bundleScope";
 import type { Bundle, ChangeLabel, Look, Picks, Scope, ScopeGroup } from "./bundleScope";
 import { HOLD, clickStart } from "./focusQueue";

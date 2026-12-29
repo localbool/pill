@@ -21,12 +21,13 @@ import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { onPark, useParked } from "../thread/parked";
 import "../i18n/catalogs/en/shell";
 import { t } from "../i18n/t";
+import { nameGap } from "../i18n/join";
 import { drawer, openThread, phone, place } from "../route";
 import { Ic } from "../ui";
 import { inTerminal } from "../kit/terminalRows";
 import { sidebarOff } from "./SidebarResize";
 import { swipePeeking } from "./swipePeek";
-import { FAILED_WORD, chromeSessions, chromeSummary, pendingWord, popRows } from "../thread/liveSession";
+import { chromeSessions, chromeSummary, failedWord, pendingWord, popRows } from "../thread/liveSession";
 import type { SessionRow } from "../thread/liveSession";
 import { stopAll, stopSession, useClock, useLiveSessions, usePending } from "../thread/sessionStore";
 // The preview's sheet, which no longer comes with the store: here, where it always stood in the order of the sheets.
@@ -87,7 +88,7 @@ function ChromePill(props: { at: ChromeAt; live: Accessor<SessionRow[]> }): JSX.
   const spoken = () => {
     const s = summary();
     if (!s) return "";
-    const failed = s.failed > 0 && !s.pending ? (s.single?.error ? t("common.kit.pair", { what: FAILED_WORD, value: s.single.error }) : FAILED_WORD) : null;
+    const failed = s.failed > 0 && !s.pending ? (s.single?.error ? t("common.kit.pair", { what: failedWord(), value: s.single.error }) : failedWord()) : null;
     return saidTogether(s.name, s.pending ? onItsWay(s) : s.timer, failed);
   };
   // The capsule's face: the kind's icon, the name, the timer on the right (a muted `Stopping` while a stop is on its
@@ -101,7 +102,7 @@ function ChromePill(props: { at: ChromeAt; live: Accessor<SessionRow[]> }): JSX.
       </Show>
       <Show when={summary()!.failed > 0 && !summary()!.pending}>
         <span class="scp-f" title={summary()!.single?.error || undefined}>
-          {FAILED_WORD}
+          {failedWord()}
         </span>
       </Show>
       <Show when={list}>
@@ -142,7 +143,7 @@ function ChromePill(props: { at: ChromeAt; live: Accessor<SessionRow[]> }): JSX.
                               <span class="scp-t num">{r().timer}</span>
                               <Show when={r().failed && !r().pending}>
                                 <span class="scp-f" title={r().error || undefined}>
-                                  {FAILED_WORD}
+                                  {failedWord()}
                                 </span>
                               </Show>
                             </span>
@@ -152,7 +153,7 @@ function ChromePill(props: { at: ChromeAt; live: Accessor<SessionRow[]> }): JSX.
                       return (
                         <li class="scp-row">
                           <Show when={r().thread} fallback={<div class="scp-go scp-static">{meta()}</div>}>
-                            <button type="button" class="scp-go" aria-label={t("shell.session.openThread", { said: saidTogether(r().name, r().kindWord, r().timer, r().failed && !r().pending ? FAILED_WORD : null) })} onClick={() => jump(r().thread, r().project)}>
+                            <button type="button" class="scp-go" aria-label={t("shell.session.openThread", { said: saidTogether(r().name, r().kindWord, r().timer, r().failed && !r().pending ? failedWord() : null) })} onClick={() => jump(r().thread, r().project)}>
                               {meta()}
                             </button>
                           </Show>
@@ -161,7 +162,7 @@ function ChromePill(props: { at: ChromeAt; live: Accessor<SessionRow[]> }): JSX.
                             class="scp-row-x"
                             aria-disabled={r().pending ? "true" : undefined}
                             aria-busy={r().pending ? "true" : undefined}
-                            aria-label={`${r().pending ? pendingWord(r().kind) : r().action} ${r().name}`}
+                            aria-label={`${r().pending ? pendingWord(r().kind) : r().action}${nameGap(r().pending ? pendingWord(r().kind) : r().action, r().name)}${r().name}`}
                             onClick={() => stopOne(r().id, r().pending)}
                           >
                             {r().pending ? pendingWord(r().kind) : r().action}

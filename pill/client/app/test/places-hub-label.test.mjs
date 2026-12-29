@@ -171,12 +171,13 @@ test("a contact's Where it runs names the local hub's machine, its Isolated VM a
 
 test("every picker and row read from places.targets says the hub's machine as Places does", () => {
   const picker = source("settings/PlaceTargetPicker.tsx");
+  const hook = source("settings/useTargets.ts");
   // useTargets says it once for every screen that reads it (Places, a project, a role, a thread's picker)...
-  assert.match(picker, /const shown = displayedTargets\(\);\s*return \(\) => \{\s*const a = answer\(\);\s*return a && shown\(a, localNodeOf\(m\.workspace\(\)\)\);\s*\};/);
+  assert.match(hook, /const shown = displayedTargets\(\);\s*return \(\) => \{\s*const a = answer\(\);\s*return a && shown\(a, localNodeOf\(m\.workspace\(\)\)\);\s*\};/);
   // ...and the picker says an answer handed to it the same way, whoever read it.
   assert.match(picker, /const targets = \(\) => shown\(\(props\.targets !== undefined \? props\.targets : own!\(\)\) \?\? NONE, localNodeOf\(m\.workspace\(\)\)\);/);
   // What is kept for a fresh thread is the hub's own answer: it is said as a screen says it on the way out.
-  assert.match(picker, /const targets = targetsOf\(a\);\n\s+kept\(scope, targets\);/);
+  assert.match(hook, /const targets = targetsOf\(a\);\n\s+kept\(scope, targets\);/);
   // A project's ordered place on the hub's machine.
   assert.match(source("settings/ProjectParts.tsx"), /name: machineLabel\(str\(row\?\.name\), badge === "Local"\) \|\| "A place"/);
   // Places' own Name field keeps the machine's raw name, to be edited (places.test.mjs).

@@ -638,7 +638,8 @@ fn ticks_bring_a_view_to_what_a_fresh_read_says() {
     assert!((price::cents(usd) - fresh["totals"]["usd"].as_f64().unwrap()).abs() < 0.011);
 }
 
-/// Whether the CPU budgets of the two tests below are held to: in a build
+/// Whether the CPU budgets of the two tests below, and the times of the
+/// 250,000-piece Find test (`transcripts.rs`), are held to: in a build
 /// without debug assertions, or when `PILL_PERF_TESTS` asks for them
 /// (`1`, `true` or `yes`; `0`, `false` or `no` turns them off in any build).
 /// Elsewhere, in a debug or unoptimised test build or on a box a whole test
@@ -658,12 +659,12 @@ fn ticks_bring_a_view_to_what_a_fresh_read_says() {
 ///
 /// Any other value of `PILL_PERF_TESTS`, one that isn't UTF-8 too, fails
 /// the run: a typo must not quietly hold, or quietly drop, the budgets.
-fn budgets_held() -> bool {
+pub(crate) fn budgets_held() -> bool {
     let var = std::env::var("PILL_PERF_TESTS");
     let asked = var.as_deref().unwrap_or_default().trim().to_ascii_lowercase();
     let held = parse_perf_env_var(var, cfg!(debug_assertions)).unwrap_or_else(|err| panic!("{err}"));
     eprintln!(
-        "usage budgets: {} (PILL_PERF_TESTS={asked:?}, debug assertions {})",
+        "time budgets: {} (PILL_PERF_TESTS={asked:?}, debug assertions {})",
         if held { "held" } else { "not held, times printed only" },
         if cfg!(debug_assertions) { "on" } else { "off" }
     );

@@ -50,6 +50,7 @@ import {
 import { byWeight, capsuleWords, checkTallies, diffMap, diffShares, fileWeight, gateWord, heldBy, nameParts, orderedChecks, peopleHues, peopleOn, placeRoom, placeWords, prTone, sizeTallies, splitPath, type PrCell, type PrTone } from "./prVisual";
 import "../../i18n/catalogs/en/deliverables";
 import { t } from "../../i18n/t";
+import { labelled } from "../../i18n/join";
 
 /** Where a card stands: a deliverable's placement, or an ask's page in Inbox. */
 export type PrPlacement = DeliverablePlacement | "inbox";
@@ -294,7 +295,7 @@ function CheckChip(props: { c: PrCheckSnapshot }): JSX.Element {
       <span class="u-sr">{checkStateLabel(props.c.state)}</span>
     </>
   );
-  const says = () => [checkStateLabel(props.c.state), props.c.summary].filter(Boolean).join(": ");
+  const says = () => (props.c.summary ? labelled(checkStateLabel(props.c.state), props.c.summary) : checkStateLabel(props.c.state));
   return (
     <li class="fpr-ck" data-state={props.c.state}>
       <Show
@@ -357,7 +358,7 @@ function Board(props: { s: PullRequestSnapshotV1; whole: boolean; hues: Readonly
         <TileBox
           k="changes"
           name={t("deliverables.pr.changes")}
-          list="Changed files"
+          list={t("deliverables.pr.changedFiles")}
           opens={s().files.length > 0}
           open={is("changes")}
           at={ids.changes}
@@ -375,7 +376,7 @@ function Board(props: { s: PullRequestSnapshotV1; whole: boolean; hues: Readonly
             <DiffMap s={s()} />
           </Show>
         </TileBox>
-        <TileBox k="checks" name={t("deliverables.pr.checks")} list="Check runs" opens={s().checks.length > 0} open={is("checks")} at={ids.checks} toggle={() => toggle("checks")} head={<span class="fpr-k">{t("deliverables.pr.checks")}</span>}>
+        <TileBox k="checks" name={t("deliverables.pr.checks")} list={t("deliverables.pr.checkRuns")} opens={s().checks.length > 0} open={is("checks")} at={ids.checks} toggle={() => toggle("checks")} head={<span class="fpr-k">{t("deliverables.pr.checks")}</span>}>
           <div class="fpr-gauge">
             <span class="u-sr">{checkRollup(s().checks).tokens.join(t("deliverables.list.join")) || t("deliverables.pr.none")}</span>
             <Ring checks={s().checks} />
@@ -393,7 +394,7 @@ function Board(props: { s: PullRequestSnapshotV1; whole: boolean; hues: Readonly
             </span>
           </div>
         </TileBox>
-        <TileBox k="reviews" name={t("deliverables.pr.reviews")} list="Reviewers" opens={s().reviews.length > 0} open={is("reviews")} at={ids.reviews} toggle={() => toggle("reviews")} head={<span class="fpr-k">{t("deliverables.pr.reviews")}</span>}>
+        <TileBox k="reviews" name={t("deliverables.pr.reviews")} list={t("deliverables.pr.reviewers")} opens={s().reviews.length > 0} open={is("reviews")} at={ids.reviews} toggle={() => toggle("reviews")} head={<span class="fpr-k">{t("deliverables.pr.reviews")}</span>}>
           <div class="fpr-jury">
             <Faces reviews={s().reviews} hues={props.hues} size={40} most={4} fit />
             <span class="fpr-tallies fpr-tallies-r">

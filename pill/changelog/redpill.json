@@ -3,6 +3,110 @@
   "channel": "redpill",
   "releases": [
     {
+      "version": "1.0.4-redpill.3",
+      "released_at": "2026-12-29T08:38:00Z",
+      "title": "Owner-Only Machine Security, Faster Isolated VMs, and Safer Integration Controls",
+      "summary": "Locks workspace Machines, local files, plugins, and MCP server management to the workspace owner while hardening the Hub's network edge, fixes multi-minute Linux Isolated VM sleep and wake delays with unified VM user permissions, and protects your Machine's own Google Cloud login during sign-out. Also tightens Xero, Stripe Link, and OpenBao approval checks, stabilizes hosted MCP sessions and Claude Code logins, and sharpens thread scrolling, Pull Request review diffs, and Hub recovery.",
+      "highlights": [
+        {
+          "id": "owner-only-machine-and-hub-edge-security",
+          "title": "Owner-only Machine controls and Hub network hardening",
+          "description": "Reserves Machine management, local files, sandbox and fleet settings, custom plugins, MCP servers, harness sign-ins, and Hub moves for the workspace owner — refusing unauthorized requests before any secret is stored or command runs, while regular thread work and owner-approved actions continue normally. Also caps unauthenticated connections and handshakes, blocks cross-origin and cloud metadata requests (including AWS, Azure, and Alibaba), verifies Tailscale peers on Tailscale's own interface, requires PKCE verification for bare OAuth codes, and ensures invalid join or secret-form links never block valid ones."
+        },
+        {
+          "id": "instant-linux-vm-sleep-wake-and-unified-user",
+          "title": "Instant Linux Isolated VM sleep and wake with unified user permissions",
+          "description": "Fixes Linux Isolated VM hypervisor calls waiting out full two-minute timeouts so putting a VM to sleep or waking it finishes immediately instead of stalling for minutes, and bounds hypervisor responses against runaway streams. Every command inside an Isolated VM now runs as your Machine's user with consistent home-folder ownership — letting standalone commands and harnesses share private files cleanly while keeping startup responsive on large home folders."
+        },
+        {
+          "id": "safer-gcloud-sign-out-and-clean-integration-health",
+          "title": "Safer Google Cloud sign-out and clearer integration health checks",
+          "description": "Checks both your custom Google Cloud configuration folder and your home folder when signing out of a shared Google Cloud profile, removing only Pill's copy so your Machine's own Google session is never revoked. Also separates temporary rate limits and short retry pauses from real sign-in errors, preserves the underlying cause in Last error, resets OAuth renewal backoff when the error type changes, and stops listing custom Git forge accounts as missing plugins."
+        }
+      ],
+      "sections": [
+        {
+          "id": "integrations-plugins-and-approvals",
+          "title": "Integrations, Plugins & Approvals",
+          "items": [
+            {
+              "id": "xero-bank-account-and-stripe-link-guards",
+              "title": "Stricter Xero bank-account approvals and Stripe Link spend tracking",
+              "description": "Surfaces every bank account number and bank details field a Xero payment or contact update targets inside its Inbox approval, prevents bank transactions from bypassing approval as drafts, enforces strict draft checks so drafts cannot conceal live records or extra fields, and keeps exclusive manual journals from letting Xero add unstated tax. Also preserves waiting Stripe Link spend details through filtered tool calls, tracks every unconfirmed cancellation before settling, keeps payments bound to the thread that recorded them, and limits wallet listing to paired devices."
+            },
+            {
+              "id": "openbao-header-and-unwrap-approval-blocks",
+              "title": "Tighter OpenBao single-secret approval guards",
+              "description": "Blocks custom authentication headers and response-wrapping unwrap commands across every OpenBao permission level so an agent cannot sign in or read a wrapped secret around single-secret Inbox approval."
+            },
+            {
+              "id": "resilient-hosted-mcp-sessions-and-clean-removals",
+              "title": "Resilient hosted MCP sessions and complete profile cleanup",
+              "description": "Gives each hosted MCP session opening its own identity so a late expired-session response from an older request — or one arriving during sign-in renewal or an in-place reconnect — never drops the new session, and serializes outgoing MCP requests cleanly against session stops. Integration removals, disconnects, moves, and renames now finish cleanly even if the caller disconnects mid-way, automatically sign out profiles whose hosted server changes without overwriting a fresh sign-in, and sweep leftover sign-ins from removed integrations when the Hub starts."
+            },
+            {
+              "id": "custom-plugin-sandbox-checks-and-local-triggers",
+              "title": "Clearer custom plugin checks, safer updates, and local trigger runs",
+              "description": "Runs integration triggers that need local OS or Keychain access, such as Uber, outside the host sandbox consistently with MCP sessions. Custom plugin validation now notes when a plugin makes no network requests, warns when an update adds macOS permissions or moves triggers or an MCP server outside the sandbox, refuses updates that would redirect a signed-in profile to another host, and names the exact field when a kept setting no longer fits. Also enforces folder and sealed-project walls on thread-initiated plugin checks and adds, keeps refusal details for broken owner plugins private to the owner, and spends refused connection approvals so they cannot replay later."
+            }
+          ]
+        },
+        {
+          "id": "interface-harnesses-and-threads",
+          "title": "Interface, Harnesses & Threads",
+          "items": [
+            {
+              "id": "steady-thread-scroll-pr-reviews-and-adaptive-capsules",
+              "title": "Steady thread scrolling, Pull Request review diffs, and adaptive capsules",
+              "description": "Keeps a parked reply anchored in place when a streaming code block closes and briefly shortens the conversation. Pull Request Compare now shows the Reviews tile and announces reviewer changes for screen readers whenever reviewers swap verdicts or a new reviewer replaces an earlier one with the same tally. On slower devices, the animated capsule now rests smoothly in place instead of stuttering or disappearing, and held card titles stay fully readable beside context menus on very short landscape mobile screens."
+            },
+            {
+              "id": "safer-claude-code-logins-and-clearer-harness-names",
+              "title": "Safer Claude Code login handling and clearer harness messages",
+              "description": "Refuses to fall back to a credentials file when macOS Keychain does not answer so a hidden Keychain item never shadows your sign-in, tracks displaced native Claude logins per sign-in folder so each restores only to its original folder and cleans up across every folder a vaulted login used, and drops spurious AWS helper warnings when the host already has valid AWS credentials. Crash loops, usage-limit notices, and Isolated VM hints now display friendly harness names like Claude, ChatGPT, Muse, and Codex Security."
+            }
+          ]
+        },
+        {
+          "id": "hub-agents-and-reliability",
+          "title": "Hub, Agents & Reliability",
+          "items": [
+            {
+              "id": "faster-helper-wakeups-and-clearer-ask-routing",
+              "title": "Faster helper wakeups, clearer ask ownership, and sharper tool hints",
+              "description": "Stops non-blocking asks from a finished helper thread from holding up its parent, while blocking asks and harness-prompted asks continue waking parents waiting on blocked helpers right away. Marks member-only asks clearly so project coordinators leave them to you or your personal assistant, keeps sealed-project roles private in draft refusals, and points mistyped agent tool names straight to the right available tool."
+            },
+            {
+              "id": "safe-hub-restart-rollback-and-move-recovery",
+              "title": "Safer Hub restarts, rollback recovery, and cancelled Hub moves",
+              "description": "Avoids cutting active turns that started just after a Machine reconnected, keeps unreadable job or sandbox records safe from accidental removal or failure while retrying automatically after startup or rollback, and preserves kept sandbox records across rollbacks. Also completes pending push-notification unregistrations and token removals as soon as a cancelled Hub move finishes thawing."
+            },
+            {
+              "id": "clearer-git-handoff-push-and-branch-errors",
+              "title": "Clearer Git handoff push and branch-deletion errors",
+              "description": "Reads exact per-branch push and batch deletion outcomes from Git — including Git 2.51 lock wording and full GitHub ruleset reasons — so agents see the real cause for each rejected branch without truncating long branch names or mistaking name clashes for lock races."
+            }
+          ]
+        },
+        {
+          "id": "security-isolation-and-privacy",
+          "title": "Security, Isolation & Privacy",
+          "items": [
+            {
+              "id": "linux-vm-hypervisor-confinement-and-session-recovery",
+              "title": "Stricter Linux Isolated VM confinement and restart session recovery",
+              "description": "Confines the Linux Isolated VM hypervisor strictly to its own VM folder and blocks it from creating symlinks, directories, or pipes that could redirect host file operations. Re-checks VM folders after failed restores, bounds state cleanup against runaway file writes, prevents a second VM instance from booting beside one that has not finished exiting, preserves unread harness sessions across restarts without overwriting newer ones, and cleans up VMs once a thread leaves isolation."
+            },
+            {
+              "id": "immediate-purge-preview-wipes-and-machine-name-privacy",
+              "title": "Immediate retention preview wipes and Machine-name privacy",
+              "description": "Clears and saves purged chat previews on disk immediately so an interruption right after cleanup can never restore a removed message snippet, and ensures retention sweeps catch prefixed integration tool calls cleanly in a single pass. Also strips internal Machine identifiers from routine event payloads, asks, and Views, displaying readable Machine names only where permitted."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.4-redpill.2",
       "released_at": "2026-12-29T03:22:00Z",
       "title": "Linked Device & Machine Activity, Instant Model Picker, and Reliable Claude Code Switching",

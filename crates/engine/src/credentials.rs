@@ -1258,11 +1258,23 @@ fn record_claude_dirs(config: &BrokerConfig, dirs: &[PathBuf]) {
 /// sibling keys; back up a native login it displaces, and take a grant out of
 /// any other dir an engine wrote one in. Returns whether the file now holds
 /// the grant.
+///
+/// A dir keeps its place in the record: a backup that doesn't say whose it is
+/// is the first's (see [`displaced_claude_logins`]).
 fn write_managed_claude(config: &BrokerConfig, grant: &Grant) -> bool {
     let own = &config.claude_config_dir;
     // One that can't be taken out stays recorded, and what it displaced kept.
     let mut dirs = recorded_claude_dirs(config);
-    dirs.retain(|dir| !same_dir(dir, own) && !clear_managed_claude_in(config, dir));
+    let mut own_recorded = false;
+    dirs.retain_mut(|dir| {
+        if !same_dir(dir, own) {
+            return !clear_managed_claude_in(config, dir);
+        }
+        dir.clone_from(own);
+        !std::mem::replace(&mut own_recorded, true)
+    });
+    // Now, as nothing may be written below.
+    record_claude_dirs(config, &dirs);
     let path = claude_credentials_file(config);
     let mut value = match read_json_guarded(&path) {
         Ok(value) => value.unwrap_or_else(|| json!({})),
@@ -1298,8 +1310,10 @@ fn write_managed_claude(config: &BrokerConfig, grant: &Grant) -> bool {
         );
     }
     // Ahead of the login, so that one is never there unrecorded.
-    dirs.push(own.clone());
-    record_claude_dirs(config, &dirs);
+    if !own_recorded {
+        dirs.push(own.clone());
+        record_claude_dirs(config, &dirs);
+    }
     let desired = claude_oauth_json(grant);
     if map.get("claudeAiOauth") == Some(&desired) {
         return true;
@@ -2066,7 +2080,8 @@ mod tests {
         // So deep that the file can be read, and the longer name it is written
         // by first can't be made: by no user, root neither.
         let deep = libc::PATH_MAX as usize - 1 - "/.credentials.json".len();
-        let mut dir = tmp.path().to_owned();
+        // The real path is what counts, and macOS's temp dir is behind a link.
+        let mut dir = tmp.path().canonicalize().unwrap();
         while dir.as_os_str().len() + 1 < deep {
             let left = deep - dir.as_os_str().len() - 1;
             dir.push("d".repeat(left.min(200)));
@@ -2079,6 +2094,83 @@ mod tests {
         assert!(!write_managed_claude(&config, &grant("vault")));
         assert_eq!(held_login(&config), Some(native_login("own")));
         assert!(!claude_native_backup(&config).exists());
+    }
+
+    /// The backup of an engine that didn't say whose it was stays the same
+    /// dir's though Claude Code's settings go to another and back while
+    /// neither can be cleared.
+    #[test]
+    fn an_earlier_engines_backup_keeps_its_dir() {
+        for earlier_format in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let [first, next] = ["a", "b"].map(|dir| broker_config(tmp.path(), dir));
+            let dirs = [&first, &next].map(|config| config.claude_config_dir.clone());
+            hold_login(&first, Some(&native_login("old")));
+            hold_login(&next, Some(&json!({})));
+            assert!(write_managed_claude(&first, &grant("vault")));
+            let raw = native_login("old")["claudeAiOauth"].to_string();
+            if earlier_format {
+                std::fs::write(claude_native_backup(&first), &raw).unwrap();
+                let dir = serde_json::to_vec(&dirs[0]).unwrap();
+                std::fs::write(claude_dir_marker(&first), dir).unwrap();
+            }
+            let blocked = |config: &BrokerConfig| {
+                let held = held_login(config).unwrap();
+                std::fs::write(claude_credentials_file(config), "{").unwrap();
+                held
+            };
+
+            let firsts = blocked(&first);
+            assert!(write_managed_claude(&next, &grant("vault")));
+            assert_eq!(recorded_claude_dirs(&next), dirs);
+            hold_login(&first, Some(&firsts));
+            let nexts = blocked(&next);
+            assert!(write_managed_claude(&first, &grant("vault")));
+            assert_eq!(recorded_claude_dirs(&first), dirs);
+            if earlier_format {
+                // As it was, for the engine before to read after a rollback.
+                let kept = std::fs::read_to_string(claude_native_backup(&first)).unwrap();
+                assert_eq!(kept, raw);
+            }
+
+            hold_login(&next, Some(&nexts));
+            clear_managed_claude(&first);
+            assert_eq!(held_login(&first), Some(native_login("old")));
+            assert_eq!(held_login(&next), Some(json!({})));
+            assert!(!claude_dir_marker(&first).exists());
+            assert!(!claude_native_backup(&first).exists());
+        }
+    }
+
+    /// A dir that was cleared is recorded no longer though the grant then
+    /// can't be written in the dir of now, which stays if it was.
+    #[test]
+    fn a_cleared_dir_is_dropped_though_nothing_is_written() {
+        for own_recorded in [false, true] {
+            for unreadable in [false, true] {
+                let tmp = tempfile::tempdir().unwrap();
+                let [first, next] = ["a", "b"].map(|dir| broker_config(tmp.path(), dir));
+                let case = format!("own recorded: {own_recorded}, unreadable: {unreadable}");
+                hold_login(&first, Some(&json!({})));
+                hold_login(&next, Some(&native_login("b")));
+                assert!(write_managed_claude(&first, &grant("vault")), "{case}");
+                let own = next.claude_config_dir.clone();
+                if own_recorded {
+                    record_claude_dirs(&next, &[first.claude_config_dir.clone(), own.clone()]);
+                }
+                if unreadable {
+                    std::fs::write(claude_credentials_file(&next), "{").unwrap();
+                } else {
+                    // The backup can't be written.
+                    std::fs::create_dir(claude_native_backup(&next)).unwrap();
+                }
+                assert!(!write_managed_claude(&next, &grant("new")), "{case}");
+                let left = if own_recorded { vec![own] } else { vec![] };
+                assert_eq!(recorded_claude_dirs(&next), left, "{case}");
+                assert_eq!(claude_dir_marker(&next).exists(), own_recorded, "{case}");
+                assert_eq!(held_login(&first), Some(json!({})), "{case}");
+            }
+        }
     }
 
     /// While the login an earlier engine wrote can't be taken out, its dir

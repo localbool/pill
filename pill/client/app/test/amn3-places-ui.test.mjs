@@ -95,7 +95,7 @@ test("D1: integrations' host machines, Places' machine pages and the target pick
   // Every node list a machine page is found in is filtered by `isMachine` (which leaves the server out).
   assert.match(places, /const nodes = createMemo\(\(\) => nodeRows\(\)\.filter\(isMachine\)\)/);
   assert.match(places, /nodes: \(\) => n\.rows\(\)\.filter\(isMachine\)/);
-  const picker = source("settings/PlaceTargetPicker.tsx");
+  const picker = source("settings/useTargets.ts");
   assert.match(picker, /!!n\.agent_managed/, "an attach or detach reads the targets again");
 });
 
@@ -413,7 +413,7 @@ test("FU: a thread's target the targets do not list is said: a pool of cloud san
   const ptp = source("settings/PlaceTargetPicker.tsx");
   assert.match(ptp, /import \{ unlistedTarget \} from "\.\.\/thread\/execLocation";/);
   assert.match(ptp, /const unlisted = \(\) => unlistedTarget\(targets\(\), props\.value, m\.workspace\(\)\);/);
-  assert.ok(ptp.includes("missing={unlisted() ? { value: props.value!, name: unlisted()! } : undefined}"));
+  assert.ok(ptp.includes("missing={unlisted() ? { value: props.value!, name: targetSaid(unlisted()!) } : undefined}"));
   assert.doesNotMatch(ptp, /"No longer available"/);
 });
 
@@ -450,7 +450,7 @@ test("FU: targetWords names a saved node Places no longer offers by its name; un
   for (const f of ["assistant/Approved.tsx", "assistant/Requests.tsx"]) assert.match(source(f), /<WhereItRuns [^>]*places=\{ctx\.d\.places\(\)\} nodes=\{ctx\.d\.nodes\(\)\}[^>]* live /, f);
   // One word for it everywhere: the leaf every picker reads, never a copy.
   assert.equal((await load("thread/lostTarget")).LOST_TARGET, "No longer available");
-  for (const f of ["assistant/logic.ts", "assistant/parts.tsx", "settings/Git.tsx", "thread/execLocation.ts"]) assert.doesNotMatch(source(f).replace(/\/\/.*$|^\s*\*.*$/gm, ""), /"No longer available"/, f);
+  for (const f of ["assistant/logic.ts", "assistant/parts.tsx", "settings/Git.tsx", "thread/execLocation.ts"]) assert.doesNotMatch(readFileSync(resolve(SRC, f), "utf8").replace(/\/\/.*$|^\s*\*.*$/gm, ""), /"No longer available"/, f);
 });
 
 test("FU: a CLI account's machine no longer listed is kept and said, never the first machine in its place", async () => {

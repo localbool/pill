@@ -1,5 +1,5 @@
-//! The Pill Sandbox Plugin API's answers as types, v1 through v1.4. Every
-//! v1.1, v1.2, v1.3 and v1.4 addition is optional and left out when empty, so what a
+//! The Pill Sandbox Plugin API's answers as types, v1 through v1.5. Every
+//! v1.1 to v1.5 addition is optional and left out when empty, so what a
 //! plugin says stays readable by a hub that predates it: a v1 hub refuses
 //! a `fields` key it does not know, and ignores keys it does not read.
 
@@ -83,6 +83,11 @@ pub struct Capabilities {
     /// ends the links to one port early. Left out when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub endpoint_revoke: bool,
+    /// v1.5: a `resume` of a sandbox that runs already moves the time its
+    /// provider stops it at on from now, so the hub asks one now and then
+    /// for a thread's sandbox in use. Left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub renew: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -243,7 +248,7 @@ mod tests {
         let d: Describe = serde_json::from_value(json!({ "api": 1, "name": "x", "create": ["inbound"], "fields": {}, "capabilities": { "closed_inbound": "closed" } })).unwrap();
         assert!(d.secrets.is_empty());
         assert_eq!(d.create, ["inbound"]);
-        assert_eq!(d.capabilities, Some(Capabilities { endpoint: false, resume: false, closed_inbound: Some("closed".into()), bind_all_interfaces: false, endpoint_revoke: false }));
+        assert_eq!(d.capabilities, Some(Capabilities { endpoint: false, resume: false, closed_inbound: Some("closed".into()), bind_all_interfaces: false, endpoint_revoke: false, renew: false }));
         // v1.2's bind is said only when true, and read back.
         let all = Capabilities { endpoint: true, bind_all_interfaces: true, ..Capabilities::default() };
         assert_eq!(serde_json::to_value(&all).unwrap(), json!({ "endpoint": true, "resume": false, "bind_all_interfaces": true }));

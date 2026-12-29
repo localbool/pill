@@ -199,7 +199,8 @@ test("a motion block the pass could read wrong stops the build", () => {
 test("every motion block of the app answers the choice; no script asks the device by itself", () => {
   let blocks = 0;
   for (const [f, css] of built) {
-    if (f === "sidebar-pages/kit.css") continue;
+    // Kits for pages in frames of their own, whose root is not the app's.
+    if (f === "sidebar-pages/kit.css" || f === "cards2/kit/kit.css") continue;
     postcss.parse(css).walkAtRules("media", (m) => {
       if (!/prefers-reduced-motion/.test(m.params)) return;
       blocks++;

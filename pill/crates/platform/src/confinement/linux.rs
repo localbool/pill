@@ -66,6 +66,14 @@ pub const SYSTEM_RUN: &[&str] = &[
 ];
 /// The devices a program reads and writes: never the rest of `/dev`.
 pub const DEVICES: &[&str] = &["/dev/null", "/dev/zero", "/dev/full", "/dev/tty", "/dev/random", "/dev/urandom"];
+/// The devices a VMM reads and writes ([`held_vmm`]), as the VM helper's: never
+/// the terminal the node may have been started from.
+const VMM_DEVICES: &[&str] = &["/dev/null", "/dev/zero", "/dev/urandom"];
+/// What a VMM never does in a folder it writes: run what is there, or put a link,
+/// a folder, a pipe or a device where the node or a file server of the VM's looks
+/// next, or move one of theirs away. It makes, writes and removes plain files, and
+/// makes sockets.
+const VMM_NEVER: u64 = EXECUTE | MAKE_SYM | MAKE_DIR | REMOVE_DIR | REFER | MAKE_FIFO | MAKE_CHAR | MAKE_BLOCK;
 
 #[repr(C)]
 struct RulesetAttr {
@@ -437,6 +445,22 @@ pub fn browser_filter() -> Vec<Insn> {
     assemble(&calls, Sockets::Browser)
 }
 
+/// A VMM's filter ([`held_vmm`]) on a kernel that speaks Landlock `abi`, under
+/// the one it puts on itself: the calls a proxied run never makes refused too, but
+/// a server of its own (`listen`, `accept`), which its API and vsock sockets are.
+/// Its sockets are `AF_UNIX` stream and seqpacket ones, so it reaches no network,
+/// whatever Landlock holds of TCP and though it holds nothing of UDP; `io_uring`,
+/// which makes sockets no filter sees, is refused with the rest (cloud-hypervisor
+/// then does its disk I/O by `aio`). Before ABI 3 `truncate(2)` by a path is
+/// refused, which Landlock does not hold then.
+fn vmm_filter(abi: i64) -> Vec<Insn> {
+    let mut calls: Vec<libc::c_long> = refused().into_iter().filter(|nr| ![libc::SYS_listen, libc::SYS_accept, libc::SYS_accept4].contains(nr)).collect();
+    if abi < HELD_ABI {
+        calls.push(libc::SYS_truncate);
+    }
+    assemble(&calls, Sockets::Unix)
+}
+
 /// `process_mrelease` (Linux 5.15): one number on every architecture, not
 /// named by every C library's bindings.
 const SYS_PROCESS_MRELEASE: libc::c_long = 448;
@@ -454,6 +478,8 @@ enum Sockets {
     Internet,
     /// TCP, and `AF_UNIX` stream and seqpacket ones ([`browser_filter`]).
     Browser,
+    /// `AF_UNIX` stream and seqpacket ones alone ([`vmm_filter`]).
+    Unix,
 }
 
 fn assemble(refused: &[libc::c_long], sockets: Sockets) -> Vec<Insn> {
@@ -470,7 +496,7 @@ fn assemble(refused: &[libc::c_long], sockets: Sockets) -> Vec<Insn> {
     a.jump(JEQ_K, libc::SYS_clone as u32, "clone", true);
     a.jump(JEQ_K, libc::SYS_socket as u32, "socket", true);
     a.jump(JEQ_K, libc::SYS_socketpair as u32, "socketpair", true);
-    if sockets != Sockets::Internet {
+    if matches!(sockets, Sockets::Proxied | Sockets::Browser) {
         a.jump(JEQ_K, libc::SYS_sendto as u32, "fastopen_arg3", true);
         a.jump(JEQ_K, libc::SYS_sendmmsg as u32, "fastopen_arg3", true);
         a.jump(JEQ_K, libc::SYS_sendmsg as u32, "fastopen_arg2", true);
@@ -511,13 +537,15 @@ fn assemble(refused: &[libc::c_long], sockets: Sockets) -> Vec<Insn> {
     a.label("socket");
     a.op(LD_W_ABS, ARG0);
     let inet = if sockets == Sockets::Internet { "allow" } else { "inet" };
-    a.jump(JEQ_K, libc::AF_INET as u32, inet, true);
-    a.jump(JEQ_K, libc::AF_INET6 as u32, inet, true);
+    if sockets != Sockets::Unix {
+        a.jump(JEQ_K, libc::AF_INET as u32, inet, true);
+        a.jump(JEQ_K, libc::AF_INET6 as u32, inet, true);
+    }
     if sockets == Sockets::Internet {
         a.jump(JEQ_K, libc::AF_NETLINK as u32, "allow", true);
     }
     // Held to the kinds a pair of them is: never a datagram one.
-    if sockets == Sockets::Browser {
+    if matches!(sockets, Sockets::Browser | Sockets::Unix) {
         a.jump(JEQ_K, libc::AF_UNIX as u32, "unixpair", true);
     }
     a.op(RET_K, RET_ERRNO | libc::EAFNOSUPPORT as u32);
@@ -1600,7 +1628,7 @@ pub fn browser_works_at(abi: i64) -> bool {
     works.is_some()
 }
 
-/// What a child held by [`held_reader`] or [`held_probe`] may do with a
+/// What a child held by [`held_reader`], [`held_probe`] or [`held_vmm`] may do with a
 /// path and all below it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Access {
@@ -1625,8 +1653,8 @@ pub struct Grant {
     pub access: Access,
 }
 
-/// What a reader or a probe is held to (the node's `data_walls`), made
-/// ready before the fork: its files, and for a reader its system calls.
+/// What a reader or a probe is held to (the node's `data_walls`), or a VMM
+/// ([`held_vmm`]), made ready before the fork: its files, and but for a probe its system calls.
 pub struct Held {
     landlock: Plan,
     filter: Option<Vec<Insn>>,
@@ -1644,11 +1672,12 @@ pub fn files_plan(grants: &[Grant], scoped: u64, own_proc: bool, abi: i64) -> Re
     if abi < HELD_ABI {
         return Err("this machine's kernel cannot keep Pill's data from it (Linux 6.2 or later, with landlock among its security modules): it is never run unconfined".into());
     }
-    grants_plan(grants, scoped, own_proc, abi)
+    grants_plan(grants, (DEVICES, READ_FILE | WRITE_FILE | IOCTL_DEV), scoped, own_proc, abi)
 }
 
-/// [`files_plan`] on any kernel with Landlock (`abi` at least 1).
-fn grants_plan(grants: &[Grant], scoped: u64, own_proc: bool, abi: i64) -> Result<Plan, String> {
+/// [`files_plan`] on any kernel with Landlock (`abi` at least 1), with `devices`
+/// and what may be done with each.
+fn grants_plan(grants: &[Grant], devices: (&[&str], u64), scoped: u64, own_proc: bool, abi: i64) -> Result<Plan, String> {
     let fs = handled_fs(abi);
     let size = match abi {
         ..=3 => 8,
@@ -1656,8 +1685,9 @@ fn grants_plan(grants: &[Grant], scoped: u64, own_proc: bool, abi: i64) -> Resul
         _ => std::mem::size_of::<RulesetAttr>(),
     };
     let mut rules = Vec::new();
-    for path in DEVICES.iter().map(Path::new).filter(|path| path.exists()) {
-        rules.push(rule(path, READ_FILE | WRITE_FILE | IOCTL_DEV, fs)?);
+    let (devices, access) = devices;
+    for path in devices.iter().map(Path::new).filter(|path| path.exists()) {
+        rules.push(rule(path, access, fs)?);
     }
     for grant in grants {
         let access = match grant.access {
@@ -1743,7 +1773,7 @@ pub fn proxied_plan(grants: &[Grant], port: u16, userns: Option<UserNs>, abi: i6
     if abi < 1 || (userns.is_none() && abi < 4) {
         return Err("this machine's kernel cannot hold a program's files and network (Landlock, with TCP rules from Linux 6.7 or unprivileged user namespaces)".into());
     }
-    let mut landlock = grants_plan(grants, SCOPE_ABSTRACT_UNIX | SCOPE_SIGNAL, true, abi)?;
+    let mut landlock = grants_plan(grants, (DEVICES, READ_FILE | WRITE_FILE | IOCTL_DEV), SCOPE_ABSTRACT_UNIX | SCOPE_SIGNAL, true, abi)?;
     if abi >= 4 {
         landlock.net = NET_BIND_TCP | NET_CONNECT_TCP;
         landlock.connect = vec![u64::from(port)];
@@ -1768,10 +1798,31 @@ pub fn held_probe(grants: &[Grant]) -> Result<Held, String> {
     Ok(Held { landlock: files_plan(grants, 0, false, abi())?, filter: None })
 }
 
+/// A VMM the node starts itself, held to `grants` for its files, on a kernel
+/// that speaks `abi`: where it writes, it makes plain files and sockets and nothing
+/// else, and runs none of it ([`VMM_NEVER`]); no network ([`vmm_filter`], and TCP by
+/// Landlock too from ABI 4), no abstract socket or signal outside it (ABI 6), its
+/// own process's `/proc` entry, no terminal and no capability. It may still start
+/// what it may run, and put a filter of its own on itself. A socket it connects to
+/// by its path is not held (no ruleset here holds one).
+pub fn held_vmm(grants: &[Grant], abi: i64) -> Result<Held, String> {
+    if abi < 1 {
+        return Err("this machine's kernel has no Landlock (Linux 5.13 or later, with landlock among its security modules): a VM is never run unconfined".into());
+    }
+    let mut landlock = grants_plan(grants, (VMM_DEVICES, READ_FILE | WRITE_FILE), SCOPE_ABSTRACT_UNIX | SCOPE_SIGNAL, true, abi)?;
+    for rule in landlock.rules.iter_mut().filter(|rule| rule.access & WRITE_FILE != 0) {
+        rule.access &= !VMM_NEVER;
+    }
+    if abi >= 4 {
+        landlock.net = NET_BIND_TCP | NET_CONNECT_TCP;
+    }
+    Ok(Held { landlock, filter: Some(vmm_filter(abi)) })
+}
+
 /// Applies `held` to this process between fork and exec, as [`enter`]
 /// does a proxied run's: system calls alone, and any failure and the
-/// program never runs. Neither keeps a descriptor of its parent's; a reader
-/// keeps no capability either.
+/// program never runs. None keeps a descriptor of its parent's; a reader
+/// and a VMM, which have a filter, keep no capability either.
 pub fn enter_held(held: &Held) -> std::io::Result<()> {
     if held.filter.is_some() {
         drop_capabilities();
@@ -1855,6 +1906,99 @@ mod tests {
         assert_eq!(std::fs::read_to_string(root.join("out/kept")).unwrap(), "kept\n");
         assert_eq!(std::fs::read_dir(root.join("out")).unwrap().count(), 2);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A VMM writes plain files in its folder and runs nothing it wrote there; it
+    /// puts no link, folder or pipe there and moves no folder away; what it is not
+    /// given it neither reads nor writes; and no kernel without Landlock runs one.
+    #[test]
+    fn a_vmm_is_held_to_what_it_is_given_or_not_run() {
+        assert!(held_vmm(&[], 0).is_err());
+        let root = std::env::temp_dir().join(format!("pill-vmm-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for name in ["own/sub", "own/empty"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        for name in ["image", "secret", "own/kept"] {
+            std::fs::write(root.join(name), "kept").unwrap();
+        }
+        let grant = |path: PathBuf, access: Access| Grant { dir: path.is_dir(), path, access };
+        let mut grants: Vec<Grant> = SYSTEM_RUN.iter().map(|path| grant(path.into(), Access::ReadRun)).collect();
+        grants.extend([grant(root.join("image"), Access::Read), grant(root.join("own"), Access::Write), grant("/dev/null".into(), Access::All)]);
+        // Whatever the kernel: written is never run, nor more than plain files and
+        // sockets made there, and TCP held where it can be.
+        for abi in 1..=7 {
+            let held = held_vmm(&grants, abi).unwrap();
+            let rules = rules_of(&held.landlock);
+            assert!(rules.iter().all(|(_, access)| access & WRITE_FILE == 0 || access & VMM_NEVER == 0), "ABI {abi}");
+            assert_eq!(ports_of(&held.landlock), (Vec::new(), abi >= 4), "ABI {abi}");
+            assert!(rules.iter().all(|(path, _)| path != Path::new("/dev/tty")), "ABI {abi}: no terminal");
+            for device in ["/dev/zero", "/dev/urandom"] {
+                let given: Vec<u64> = rules.iter().filter(|(path, _)| path == Path::new(device)).map(|(_, access)| *access).collect();
+                assert_eq!(given, [READ_FILE | WRITE_FILE], "ABI {abi}: {device}");
+            }
+        }
+        if abi() < 1 {
+            eprintln!("SKIPPED: no Landlock in this kernel");
+            return;
+        }
+        // As this kernel holds it, and as the first with Landlock would.
+        for abi in [1, abi()] {
+            let run = |script: &str| {
+                let held = held_vmm(&grants, abi).unwrap();
+                let mut command = std::process::Command::new("/bin/sh");
+                command.arg("-c").arg(script).current_dir(&root).stderr(std::process::Stdio::null());
+                // SAFETY: `enter_held` makes system calls alone, on data made before.
+                unsafe { command.pre_exec(move || enter_held(&held)) };
+                command.status().unwrap().success()
+            };
+            assert!(run("cat image > own/copy && mv own/copy own/moved && cat own/moved > own/sub/copy && rm own/moved own/sub/copy"), "ABI {abi}");
+            for out in ["cat secret", "echo x > secret", "echo x > image", "echo x > new", "ln secret own/linked", "printf '#!/bin/sh\n' > own/run && chmod 700 own/run && own/run"] {
+                assert!(!run(out), "ABI {abi}: {out}");
+            }
+            for swap in ["ln -s /etc own/link", "mkdir own/new", "mkfifo own/pipe", "mv own/sub own/aside", "rmdir own/empty", "ln own/kept own/sub/kept"] {
+                assert!(!run(swap), "ABI {abi}: {swap}");
+            }
+            // SAFETY: takes nothing and cannot fail.
+            if unsafe { libc::geteuid() } == 0 {
+                assert!(run("while read -r name value; do [ \"$name\" = CapEff: ] && [ \"$value\" = 0000000000000000 ] && exit 0; done < /proc/self/status; exit 1"), "ABI {abi}: root keeps no capability");
+            }
+        }
+        assert_eq!(std::fs::read_to_string(root.join("secret")).unwrap(), "kept");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A VMM makes `AF_UNIX` streams and no other socket, by no other way; it
+    /// still starts a program and puts its own filter on; and a file is not cut
+    /// short by its path where Landlock would not see it.
+    #[test]
+    fn a_vmms_filter_leaves_it_its_own_sockets_and_no_network() {
+        let errno = |code: libc::c_int| RET_ERRNO | code as u32;
+        for abi in 1..=7 {
+            let filter = held_vmm(&[], abi).unwrap().filter.expect("a VMM's calls are always held");
+            let call = |nr: libc::c_long, args: [u32; 4]| run_filter(&filter, ARCH, nr as u32, args);
+            let (stream, datagram, seqpacket) = (libc::SOCK_STREAM as u32, libc::SOCK_DGRAM as u32, libc::SOCK_SEQPACKET as u32);
+            for nr in [libc::SYS_socket, libc::SYS_socketpair] {
+                for kind in [stream, seqpacket] {
+                    assert_eq!(call(nr, [libc::AF_UNIX as u32, kind | libc::SOCK_CLOEXEC as u32, 0, 0]), RET_ALLOW, "ABI {abi}");
+                }
+                assert_eq!(call(nr, [libc::AF_UNIX as u32, datagram, 0, 0]), errno(libc::EPERM), "ABI {abi}");
+                for family in [libc::AF_INET, libc::AF_INET6, libc::AF_NETLINK, libc::AF_PACKET, libc::AF_VSOCK] {
+                    for kind in [stream, datagram, libc::SOCK_RAW as u32] {
+                        assert_eq!(call(nr, [family as u32, kind, 0, 0]), errno(libc::EAFNOSUPPORT), "ABI {abi}: family {family}");
+                    }
+                }
+            }
+            for nr in [libc::SYS_execve, libc::SYS_seccomp, libc::SYS_prctl, libc::SYS_listen, libc::SYS_accept4, libc::SYS_connect, libc::SYS_sendmsg, libc::SYS_ioctl, libc::SYS_ftruncate, libc::SYS_io_setup, libc::SYS_clone] {
+                assert_eq!(call(nr, [0; 4]), RET_ALLOW, "ABI {abi}: call {nr}");
+            }
+            for nr in [libc::SYS_io_uring_setup, libc::SYS_ptrace, libc::SYS_mount, libc::SYS_unshare, libc::SYS_bpf] {
+                assert_eq!(call(nr, [0; 4]), errno(libc::EPERM), "ABI {abi}: call {nr}");
+            }
+            assert_eq!(call(libc::SYS_clone3, [0; 4]), errno(libc::ENOSYS), "ABI {abi}");
+            assert_eq!(call(libc::SYS_truncate, [0; 4]), if abi < 3 { errno(libc::EPERM) } else { RET_ALLOW }, "ABI {abi}");
+            assert_eq!(run_filter(&filter, ARCH ^ 1, 0, [0; 4]), RET_KILL_PROCESS, "ABI {abi}");
+        }
     }
 
     /// A child kept in what it reads: the folders held open and the paths

@@ -5,7 +5,7 @@ export const viewRows: Translated<typeof en> = {
   home: "首页",
 
   "slot.moved": "{title}已移到第{at}位，共{total}个",
-  "slot.allCount": "所有视图（{n}）",
+  "slot.allCount": "所有视图{n}",
 
   "screen.refreshing": "正在刷新",
 

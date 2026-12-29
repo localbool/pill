@@ -23,7 +23,7 @@ export function Step(props: { view: StepView; onChange: () => void; children?: J
         <div class="uw-step-d">
           <Ic i="i-check" class="u-ic uw-step-c" />
           <p class="uw-step-r">
-            <span class="u-sr">{v().label.replace(/:.*$/, ": ")}</span>
+            <span class="u-sr">{v().label.replace(/(: |：).*$/s, "$1")}</span>
             {v().result}
           </p>
           <Show when={v().change}>

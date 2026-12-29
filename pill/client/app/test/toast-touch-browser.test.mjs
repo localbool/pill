@@ -17,8 +17,7 @@
 //    (the stepper's Previous and Next on an ask opened from the list), each pressed with it up, at 1440 and on an iPad on
 //    its side; the phone's Snooze and Exit too. The way out is the trail's nearest screen, the only one on screen
 //    (#38479). On an iPad upright (834) there is room for Previous, and Next's centre in Quick review; it says so. On
-//    the phone the title and its actions are the bar and the stepper stands under it with where the ask came from, so an
-//    answer's toast stands over the stepper for its few seconds, and it says so: Back takes its press.
+//    the phone the trail, the stepper and the actions are the bar, over where an answer's toast stands: each takes its press.
 // 4. Notice Focus on the phone (390x844): a toast with no action ("Sent to thread") keeps the phone's top, over the bar
 //    (the trail, the title, Open thread) as on every page, and never drops onto the two lines under it: where the notice came
 //    from, its Delivered chip and when, whose link takes its tap (Review 1, M1).
@@ -371,7 +370,7 @@ for (const { name, width, height, touch = false, safe = 0 } of ASK_VIEWS) {
           else assert.ok(at.card.w <= 356.5, `${tag} ${key}: a card in the corner, never a band: ${J(at.card)}`);
           assert.ok(at.card.top < at.headFoot, `${tag} ${key}: never dropped under the ask's head row (${at.headFoot}): ${J(at.card)}`);
           // The rest of the head takes its press; on the phone, an answer's toast leaves the trail its own. Opened by its address,
-          // this ask has no stepper: one opened from the list has it on the line under the bar, under that toast (below).
+          // this ask has no stepper: one opened from the list has it in the bar (below).
           assert.ok(at.heads.some((h) => /akd-more/.test(h.cls)), `${tag}: More drawn: ${J(at.heads)}`);
           for (const h of at.heads.filter((x) => !meets(at.card, x))) assert.ok(h.hit, `${tag} ${key}: ${h.cls} (${h.label}) takes a tap with the toast up: ${J(h)}`);
           // What it may stand over for its few seconds: the ask's own head, and on the phone the trail under a toast with no
@@ -417,8 +416,7 @@ for (const { name, width, height, touch = false, safe = 0 } of ASK_VIEWS) {
 }
 
 /**
- * Where Quick review and the stepper are pressed under an answer's toast. `clear`: whether all their controls are;
- * `stepperUnder`: the stepper alone is not (a phone's, on the line under its bar).
+ * Where Quick review and the stepper are pressed under an answer's toast. `clear`: whether all their controls are.
  * `leave`: the way out of an ask opened from the list: Close beside the Inbox's list, else its trail's Inbox. Quick review
  * has no list beside it (`App.tsx`, `inboxSplit`): its trail's.
  */
@@ -426,7 +424,7 @@ const QUEUE_VIEWS = [
   { name: "desktop", width: 1440, height: 900, clear: true, leave: "akv-x" },
   { name: "ipad-landscape", width: 1194, height: 834, touch: true, safe: 24, clear: true, leave: "u-cr-a" },
   { name: "ipad-portrait", width: 834, height: 1194, touch: true, safe: 24, clear: false, leave: "u-cr-a" },
-  { name: "phone", width: 390, height: 844, touch: true, clear: true, leave: "u-cr-a", stepperUnder: true },
+  { name: "phone", width: 390, height: 844, touch: true, clear: true, leave: "u-cr-a" },
 ];
 /** A real press at a point: a mouse's click, or a finger's tap. */
 async function pressAt(app, touch, { x, y }) {
@@ -459,8 +457,8 @@ const ROW = `(() => { ${R}
 /** The toast an answer leaves, held up past its seven seconds, so each press below is made with it there. */
 const HOLD_TOAST = raise({ id: "asks-undo", text: "Approved “Send the Q4 ledger”", subtitle: "Release train in Larkspur", icon: "i-check", duration: LONG, actions: [{ label: "Open thread", primary: true, phoneLabel: "Thread" }, { label: "View", quiet: true }, { label: "Undo", undo: true }] });
 
-for (const { name, width, height, touch = false, safe = 0, clear, leave, stepperUnder = false } of QUEUE_VIEWS) {
-  test(`${name} ${width}x${height}${touch ? " (a finger)" : ""}, Ink and Paper: an answer's toast ${stepperUnder ? "leaves Quick review's controls and the trail their presses, the stepper under it" : clear ? "leaves Quick review's controls and the stepper their presses" : "leaves the way out and Previous their presses, Quick review's end under it"}`, { timeout: 300_000 }, async (t) => {
+for (const { name, width, height, touch = false, safe = 0, clear, leave } of QUEUE_VIEWS) {
+  test(`${name} ${width}x${height}${touch ? " (a finger)" : ""}, Ink and Paper: an answer's toast ${clear ? "leaves Quick review's controls and the stepper their presses" : "leaves the way out and Previous their presses, Quick review's end under it"}`, { timeout: 300_000 }, async (t) => {
     const app = await openApp({ width, height, hover: !touch, scale: 1, signal: t.signal });
     try {
       if (touch) await finger(app, width, height);
@@ -548,21 +546,12 @@ for (const { name, width, height, touch = false, safe = 0, clear, leave, stepper
         await app.run(`(document.querySelector('.main :is(.akrl, .mbi-l) > li[data-ask-id] > .ar').click(), true)`);
         await app.until(`!!document.querySelector('.main.akv .akv-sp') && !!document.querySelector('.main.akv .akb .btn.pri')`, 20_000);
         await answer();
-        const row = await holds("stepper", stepperUnder ? ["leave"] : clear ? ["leave", "prev", "next"] : ["leave", "prev"]);
-        if (stepperUnder) {
-          for (const k of ["prev", "next"]) assert.ok(row.at[k] && meets(row.card, row.at[k]), `${tag}: ${k} under the toast on the phone, as said: ${J(row)}`);
-          // It goes, and the stepper is there to press.
-          await app.run(CLEAR);
-          await app.until(NONE, 5_000);
-          const free = await app.run(ROW);
-          assert.ok(free.at.prev.hit && free.at.next.hit, `${tag}: the stepper takes its presses once the toast has gone: ${J(free)}`);
-        }
+        const row = await holds("stepper", clear ? ["leave", "prev", "next"] : ["leave", "prev"]);
         if (!clear) assert.ok(meets(row.card, row.at.next) && !row.at.next.hit, `${tag}: Next under the toast on an iPad upright, as said: ${J(row)}`);
         const from = await app.run(SHOWN_ASK);
         if (clear) {
           const to = row.at.next.off ? "prev" : "next";
-          if (stepperUnder) await pressAt(app, touch, (await app.run(ROW)).at[to]);
-          else await press(to);
+          await press(to);
           await app.until(`${SHOWN_ASK} !== ${J(from)}`, 10_000);
         }
         await app.run(CLEAR);

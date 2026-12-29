@@ -4120,6 +4120,128 @@ async fn a_moves_let_go_frees_a_thread_unless_it_was_placed_again_since() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `itm_01MAZWTR43YAXSGHNE8P51RYJ1`: tokens taken away as a move copied the
+/// hub, whose drop `keys.db` refused, are not their threads' again on a hub
+/// started on that folder, or on its copy: of a thread whose machine was
+/// unpaired, of one that left an Agent-Managed server's project and is noted
+/// there still, and of one let go of by it that lives nowhere. Every other
+/// thread keeps the token it had: what runs with it goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hub_started_again_takes_back_no_token_left_from_a_machine_its_thread_left() {
+    use crate::transcripts::Host;
+    let (hub, owner, dir) = hub_that_runs("left-behind").await;
+    let (shop, other, server) = a_projects_server(&hub, &owner).await;
+    let apply = |id: String, name: &str, args: serde_json::Value| {
+        let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+        let (record, envelope) = (hub.record.clone(), pill_proto::Envelope::new(id, owner.clone(), command));
+        async move { record.apply(envelope).await.unwrap().output }
+    };
+    let (studio, attic) = (node('A'), node('B'));
+    for (name, id) in [("Studio", &studio), ("Attic", &attic)] {
+        apply(format!("pair-{name}"), "node.pair", serde_json::json!({ "id": id, "name": name, "public_key": crate::keys::digest(name) })).await;
+    }
+    let server = server.node.clone();
+    let on = |node: &NodeId| vec![Meta::Node(node.clone()), Meta::LastHost(Host::Node(node.clone()))];
+    let off = |node: &NodeId| vec![Meta::Node(node.clone()), Meta::LastHost(Host::Node(node.clone())), Meta::NoNode];
+    let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+    raw.busy_timeout(Duration::from_secs(5)).unwrap();
+    let sandbox = "sbx_01M90GF409V5KE71TTKBFF69GA";
+    let turn: pill_proto::TurnId = pill_proto::IdGen::new().id(7);
+    // Of which project, where it is noted, what its row names, and whether
+    // its token goes.
+    let cases = [
+        ("its machine unpaired", &shop, on(&attic), Some(("$.node", serde_json::json!(attic))), true),
+        ("off the server's project, noted there still", &other, on(&server), None, true),
+        ("let go of by the server, nowhere since", &other, off(&server), None, true),
+        ("on a machine", &shop, on(&studio), Some(("$.node", serde_json::json!(studio))), false),
+        ("on its own project's server, its row naming none", &shop, on(&server), None, false),
+        ("off the server's project, its row there still", &other, on(&server), Some(("$.node", serde_json::json!(server))), false),
+        ("moved off a machine into a sandbox, its turn not taken yet", &shop, off(&attic), Some(("$.sandbox_provider", serde_json::json!(sandbox))), false),
+        ("let go of by the server, run over its parent's sandbox link since", &other, off(&server), Some(("$.turn_off_machines", serde_json::json!(turn))), false),
+        ("let go of by the server, its turn in a sandbox, its row from before it said whose", &other, off(&server), Some(("$.turn_in_sandbox", serde_json::json!(true))), false),
+        ("let go of by the server, only its turn's sandbox said", &other, off(&server), Some(("$.turn_sandbox_provider", serde_json::json!(sandbox))), false),
+        ("in a sandbox since before its row said so", &shop, vec![Meta::LastHost(Host::Sandbox(node('C')))], None, false),
+        ("never run", &shop, vec![], None, false),
+    ];
+    let mut threads = Vec::new();
+    for (n, (what, project, noted, names, goes)) in cases.into_iter().enumerate() {
+        let thread: ThreadId = match apply(format!("thread-{n}"), "thread.create", serde_json::json!({ "title": format!("Token {n}"), "project": project })).await {
+            Output::Created { row } => row.id.parse().unwrap(),
+            made => panic!("{made:?}"),
+        };
+        for change in noted {
+            hub.transcripts.set_durable(&thread, change).await;
+        }
+        if let Some((field, value)) = names {
+            assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, ?1, json(?2)) WHERE id = ?3", [field, value.to_string().as_str(), thread.as_str()]).unwrap(), 1);
+        }
+        let token = hub.tokens.for_thread(&thread, 1).unwrap();
+        threads.push((what, thread, token, goes));
+    }
+    drop(raw);
+    // As the record alone has it: the drops below are what a hub does next.
+    apply("unpair".into(), "node.revoke", serde_json::json!({ "node": attic })).await;
+    hub.settle().await;
+
+    hub.record.freeze(true).await;
+    hub.keys.closed_for_copy().await;
+    for (what, thread, _, _) in threads.iter().filter(|(.., goes)| *goes) {
+        hub.tokens.forget(thread).expect_err(what);
+    }
+    let kept = hub.keys.tokens().unwrap();
+    assert!(threads.iter().all(|(_, thread, token, _)| kept.contains(&(thread.clone(), token.clone()))), "the premise: every one on disk still");
+    let config = (*hub.config).clone();
+    hub.stop().await;
+
+    let hub = crate::Hub::start(config, Arc::new(crate::ManualClock::at(1_900_000_000_000))).await.unwrap();
+    let kept = hub.keys.tokens().unwrap();
+    for (what, thread, token, goes) in &threads {
+        assert_eq!(hub.tokens.thread_of(token), (!goes).then(|| thread.clone()), "{what}");
+        assert_eq!(kept.contains(&(thread.clone(), token.clone())), !goes, "{what}: on disk");
+    }
+    stopped(hub, dir).await;
+}
+
+/// A shadow hub, on a copy of a folder, takes no token from it: one left from
+/// a machine unpaired since is there still, and goes as a hub that runs turns
+/// starts on that folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shadow_hub_drops_no_token_left_behind() {
+    use crate::transcripts::Host;
+    let (hub, owner, dir) = hub_that_runs("left-behind-shadow").await;
+    let apply = |id: &str, name: &str, args: serde_json::Value| {
+        let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+        let (record, envelope) = (hub.record.clone(), pill_proto::Envelope::new(id, owner.clone(), command));
+        async move { record.apply(envelope).await.unwrap().output }
+    };
+    let attic = node('B');
+    apply("pair", "node.pair", serde_json::json!({ "id": attic, "name": "Attic", "public_key": crate::keys::digest("Attic") })).await;
+    let thread: ThreadId = match apply("thread", "thread.create", serde_json::json!({ "title": "Left" })).await {
+        Output::Created { row } => row.id.parse().unwrap(),
+        made => panic!("{made:?}"),
+    };
+    for change in [Meta::Node(attic.clone()), Meta::LastHost(Host::Node(attic.clone()))] {
+        hub.transcripts.set_durable(&thread, change).await;
+    }
+    let token = hub.tokens.for_thread(&thread, 1).unwrap();
+    // As the record alone has it: its token is not taken by this hub.
+    apply("unpair", "node.revoke", serde_json::json!({ "node": attic })).await;
+    hub.settle().await;
+    let config = (*hub.config).clone();
+    hub.stop().await;
+
+    let row = (thread.clone(), token.clone());
+    for shadow in [true, false] {
+        let mut config = config.clone();
+        config.shadow = shadow;
+        let hub = crate::Hub::start(config, Arc::new(crate::ManualClock::at(1_900_000_000_000))).await.unwrap();
+        assert_eq!(hub.keys.tokens().unwrap().contains(&row), shadow, "on disk, a shadow: {shadow}");
+        assert_eq!(hub.tokens.thread_of(&token), shadow.then(|| thread.clone()), "a shadow: {shadow}");
+        hub.stop().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A turn stopped as it was being prepared, its thread noted on an
 /// Agent-Managed server: the server is sent the stop only where it takes the
 /// thread's work. It does not for one that moved out of its project (then
@@ -5614,6 +5736,71 @@ async fn the_marks_of_a_lost_turn_sent_again_never_touch_the_one_that_runs() {
     stopped(hub, dir).await;
 }
 
+/// A turn stopped before its node began it is over for the record, and the
+/// next runs: its run's refusal, come late under its own name, ends that one
+/// neither as it is still being handed nor once its node has it, and queues
+/// nothing. The turn that runs begins and ends with its own marks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_turns_late_refusal_leaves_the_next_turn_running() {
+    let (hub, owner, dir) = hub_that_runs("late-refusal").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for (title, taken) in [("As it is handed", false), ("Once it is taken", true)] {
+        let thread = resting_thread(&hub, &owner, title).await;
+        say(&hub, &owner, &thread, "First").await;
+        let start = node.started(&thread, 1).await;
+        let made = node.frames.lock().unwrap().iter().find_map(|frame| match frame {
+            HubFrame::CreateThread(create) if create.thread == thread => Some(create.id.clone()),
+            _ => None,
+        });
+        node.answers(&hub, &made.expect("made on its node first"), None);
+        let first = row_of(&hub, &thread).await.turn.expect("it runs");
+        stop(&hub, &owner, &thread).await;
+        let order = node.stop_of(&thread).await;
+        let applied = wire::Applied { id: start, ok: false, error: Some(wire::STOPPED_BEFORE_BEGAN.into()), stopped: true, rotated: false };
+        tell(&hub, Msg::Applied { node: node.node.clone(), applied });
+        node.answers(&hub, &order, None);
+        over_with(&hub, &thread, first.as_str(), &[]).await;
+        say(&hub, &owner, &thread, "Second").await;
+        let start = node.started(&thread, 2).await;
+        let second = row_of(&hub, &thread).await.turn.expect("the next runs");
+        assert_ne!(first, second, "the premise: {title}");
+        if taken {
+            node.answers(&hub, &start, None);
+        }
+        node.caught_up(&hub).await;
+        let told = node.told(&thread);
+
+        let still = |what: &'static str| {
+            let (hub, node, thread, first, second, told) = (&hub, &node, &thread, &first, &second, &told);
+            async move {
+                node.caught_up(hub).await;
+                let row = row_of(hub, thread).await;
+                assert_eq!((row.state, row.turn.as_ref(), row.last_turn.as_ref().map(|last| &last.turn)), (ThreadState::Running, Some(second), Some(first)), "{title}, {what}");
+                assert!(hub.transcripts.view(thread).unwrap().retry.is_none(), "{title}, {what}: not held");
+                assert_eq!(&node.told(thread), told, "{title}, {what}: nothing more is told of it");
+                heads(&row).into_iter().map(str::to_owned).collect::<Vec<_>>()
+            }
+        };
+        let queued = still("before").await;
+        marks(&hub, &node, &thread, 1, begun_of(&first)).await;
+        assert_eq!(still("begun").await, queued, "{title}");
+        marks(&hub, &node, &thread, 2, ended_of(Some(&first), Some("the engine did not start the turn (rejected): no reason given"))).await;
+        assert_eq!(still("refused").await, queued, "{title}: nothing is queued again");
+        assert_eq!(hub.transcripts.view(&thread).unwrap().told_seq, 2, "{title}: accounted for");
+
+        if !taken {
+            node.answers(&hub, &start, None);
+        }
+        marks(&hub, &node, &thread, 3, begun_of(&second)).await;
+        still("its own start").await;
+        marks(&hub, &node, &thread, 4, ended_of(Some(&second), None)).await;
+        let last = within("its own end ends it", || async { row_of(&hub, &thread).await.last_turn.filter(|last| last.turn != first) }).await;
+        assert_eq!((last.turn, last.how), (second, HowEnded::Completed), "{title}");
+        assert!(row_of(&hub, &thread).await.queued.is_empty(), "{title}");
+    }
+    stopped(hub, dir).await;
+}
+
 /// The same marks where the thread runs nothing: no turn is begun for them,
 /// told as they come or found open by a reconcile. A turn asked for while
 /// one of them shows open is held back, and handed as that one's end comes.
@@ -6097,6 +6284,62 @@ async fn a_cut_turns_late_end_lets_go_of_its_own_refusal() {
             node.caught_up(&hub).await;
             assert_eq!(hub.transcripts.view(&thread).unwrap().told_seq, 2, "it came: {what}");
             assert_eq!(!hub.tokens.is_refused_running(&thread), lifted, "{what}");
+        }
+    }
+    stopped(hub, dir).await;
+}
+
+/// What its node is handed under the turn it began already is another
+/// hand-off of that turn's. What it was handed as it began, nothing, and what
+/// is another turn's or no turn's are not.
+#[test]
+fn a_turn_is_handed_anew_only_by_another_message_under_its_own_name() {
+    use super::super::lifecycle::handed_anew;
+    let mut ids = pill_proto::IdGen::new();
+    let (turn, other): (pill_proto::TurnId, pill_proto::TurnId) = (ids.id(1), ids.id(2));
+    let began = format!("{turn}:m1");
+    for (sent, anew) in [(began.clone(), false), (String::new(), false), (format!("{turn}:again-2"), true), (format!("{other}:again-2"), false), ("compact-9-1".to_owned(), false)] {
+        let view = crate::transcripts::ThreadView { sent: sent.clone(), ..Default::default() };
+        assert_eq!(handed_anew(&began, &view, &turn), anew, "{sent:?}");
+    }
+    // One the node began by itself was handed nothing: what follows is.
+    let view = crate::transcripts::ThreadView { sent: began, ..Default::default() };
+    assert!(handed_anew("", &view, &turn));
+}
+
+/// A turn cut on its node and handed there again under the same id is
+/// stopped before its node begins it: the end of its first run, come late,
+/// lets go of none of that refusal, whether it names the turn or not. With
+/// nothing handed since it began, what it was handed let go of or not, the
+/// end is the refused run's own, and lets go of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_handed_again_keeps_its_refusal_past_its_first_runs_late_end() {
+    use crate::transcripts::Meta;
+    let (hub, owner, dir) = hub_that_runs("cut-end-again").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for since in ["handed again", "nothing", "let go"] {
+        for named in [true, false] {
+            let what = format!("Cut, since then {since}, named: {named}");
+            let (thread, _, turn) = taken_second(&hub, &owner, &node, &what).await;
+            marks(&hub, &node, &thread, 1, if named { begun_of(&turn) } else { begun() }).await;
+            hub.settle().await;
+            cut_at_its_start(&hub, &thread).await;
+            match since {
+                "handed again" => hub.transcripts.set(&thread, Meta::Sent(format!("{turn}:again-2"))),
+                "let go" => hub.transcripts.set(&thread, Meta::Sent(String::new())),
+                _ => {}
+            }
+            // It counts from the first run's start: its node began no other.
+            hub.tokens.refuse_node_turn(&thread, 1);
+            let row = row_of(&hub, &thread).await;
+            assert_eq!((row.state, row.turn.as_ref()), (ThreadState::Running, Some(&turn)), "the premise: {what}");
+            assert!(hub.tokens.is_refused_running(&thread), "the premise: {what}");
+
+            marks(&hub, &node, &thread, 2, ended_of(named.then_some(&turn), None)).await;
+            node.caught_up(&hub).await;
+            let view = hub.transcripts.view(&thread).unwrap();
+            assert_eq!((view.told_seq, view.cut_seq), (2, 0), "it came as a cut turn's: {what}");
+            assert_eq!(hub.tokens.is_refused_running(&thread), since == "handed again", "{what}");
         }
     }
     stopped(hub, dir).await;

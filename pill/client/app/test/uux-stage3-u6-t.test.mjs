@@ -217,7 +217,7 @@ test("Task 1 (P2-4, M3): Nobody yet only when no thread has it; a closed task is
 test("Task 4 (M1, M2) and Task 1 (P2-6): the count's spacing, the chip's height, and Round N at a row's end", () => {
   const oc = source("outcome/Outcome.tsx");
   // The words and their comma only when the second line says something first; one space, from the stylesheet.
-  assert.match(oc, /<Show when=\{says\(\)\}>\s*<span class="tkcut">\{words\},<\/span>\s*<\/Show>\s*<span class="tkkeep">\{pastWords\(past\(\)\)\}<\/span>/);
+  assert.match(oc, /<Show when=\{says\(\)\}>\s*<span class="tkcut">\{words\}\{factGap\(\)\.trimEnd\(\)\}<\/span>\s*<\/Show>\s*<span class="tkkeep">\{pastWords\(past\(\)\)\}<\/span>/);
   const css = source("design/r5a-work.css");
   assert.match(css, /\.s10e \.tkcut\+\.tkkeep::before\{content:" "\}/);
   assert.doesNotMatch(css, /\.tkcut\+\.tkkeep\{margin/);

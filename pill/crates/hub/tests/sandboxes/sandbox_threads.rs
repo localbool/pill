@@ -1891,10 +1891,38 @@ async fn a_sandbox_link_starts_a_fresh_helper_and_keeps_it_across_a_restart() {
     assert_eq!(answered, "c-helper");
     assert_eq!(m.hub.nodes.foreign_link_frames(), 0);
 
+    // While a machine is noted to hold the thread beside the link (as it
+    // moves), the link starts nothing in its name.
+    let machine: pill_proto::NodeId = IdGen::new().id(now_ms());
+    m.hub.transcripts.set(&thread, pill_hub::transcripts::Meta::Node(machine.clone()));
+    let another: ThreadId = IdGen::new().id(now_ms());
+    let asked = pill_proto::wire::HelperFrame { thread: another.clone(), parent: thread.clone(), title: "Look again".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+    conn.send(&NodeFrame::Helper(asked)).await;
+    let refused = conn
+        .until("the other helper's refusal", |f| match f {
+            HubFrame::HelperGranted(g) if g.helper == another || g.thread == another => Some(None),
+            HubFrame::HelperRefused(r) if r.helper == another => Some(Some(r.reason.clone())),
+            _ => None,
+        })
+        .await;
+    assert_eq!(refused.as_deref(), Some("a sandbox starts runs only from the thread it runs"));
+    m.hub.transcripts.set(&thread, pill_hub::transcripts::Meta::NoNode);
+    m.hub.transcripts.flush().await;
+
     let m = m.restart().await;
     drop(conn);
     assert_eq!(m.hub.transcripts.view(&helper).unwrap().link, Some(link.clone()), "the helper is still the link's");
-    assert_eq!(m.hub.transcripts.view(&thread).unwrap().link, Some(link));
+    assert_eq!(m.hub.transcripts.view(&thread).unwrap().link, Some(link.clone()));
+
+    // One moved to a machine since is that machine's after a restart, never
+    // the link's again beside it.
+    m.hub.transcripts.set(&helper, pill_hub::transcripts::Meta::Link(None));
+    m.hub.transcripts.set(&helper, pill_hub::transcripts::Meta::Node(machine.clone()));
+    m.hub.transcripts.flush().await;
+    let m = m.restart().await;
+    let view = m.hub.transcripts.view(&helper).unwrap();
+    assert_eq!((view.node, view.link), (Some(machine), None), "the machine's alone");
+    assert_eq!(m.hub.transcripts.view(&thread).unwrap().link, Some(link), "its parent is the link's still");
 }
 
 /// A job a sandbox thread runs on its own machine is the sandbox's link's
@@ -3138,14 +3166,12 @@ impl Drop for Squatter {
 }
 
 /// The real gateway of a hub on one non-loopback IP loses its loopback
-/// listener to another program as it is started again: it serves on its
-/// own address all the same (no crash loop), the hub says sandboxes have
-/// no model access and why, a sandbox already linked has its request
-/// refused with that and the other program is sent nothing; once the port
-/// is free and the gateway is started again, the hub says so and the same
-/// link's requests reach the gateway again.
+/// port to another program as it is started again: a sandbox already linked
+/// has its request refused while no gateway runs, and the other program is
+/// sent nothing; the gateway is given another loopback port, its own address
+/// kept, and the same link's requests reach it there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_gateway_that_loses_its_loopback_listener_keeps_serving_and_sandboxes_are_refused_until_it_has_it_again() {
+async fn a_gateway_that_loses_its_loopback_port_keeps_its_address_and_sandboxes_reach_it_on_another() {
     let Some(ip) = non_loopback_ip() else {
         eprintln!("skipped: no non-loopback IP here");
         return;
@@ -3208,45 +3234,32 @@ async fn a_gateway_that_loses_its_loopback_listener_keeps_serving_and_sandboxes_
     // before any gateway is back to say so.
     wait_for("the hub to say sandboxes have no model access once the gateway went", || s.member.get("status", json!({}))["sandbox_model_access"]["ready"] == false).await;
     let refused = ask_through(&mut conn, "g-held").await.unwrap_err();
-    assert!(refused.contains("no model access") && refused.contains(&tunnel.to_string()), "{refused}");
+    assert!(refused.contains("no model access"), "{refused}");
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(squatter.taken(), 0, "a request went to the program on the gateway's loopback port while no gateway ran");
+
+    // The next gateway may have been set to start before the port was taken,
+    // and finds so itself; either way one is started on another loopback
+    // port, and the same link's requests reach it there.
     std::fs::remove_file(&hold).unwrap();
-    wait_for("the hub to say the gateway could not have its loopback listener", || {
-        let status = s.member.get("status", json!({}));
-        let access = &status["sandbox_model_access"];
-        access["ready"] == false && access["warning"].as_str().is_some_and(|w| w.contains("could not listen"))
-    })
-    .await;
-    let status = s.member.get("status", json!({}));
-    let warning = status["sandbox_model_access"]["warning"].as_str().unwrap().to_owned();
-    assert!(warning.contains("no model access") && warning.contains(&tunnel.to_string()), "{warning}");
+    wait_for("the hub to say sandboxes have model access again", || s.member.get("status", json!({}))["sandbox_model_access"]["ready"] == true).await;
     let process = s.member.get("gateway", json!({}))["process"].clone();
-    assert_eq!(process["failed_optional"][0]["addr"], tunnel.to_string(), "{process}");
-    // It serves on its own address all the same: running, not crash-looping.
+    let moved: std::net::SocketAddr = process["tunnel_address"].as_str().unwrap().parse().unwrap();
+    assert!(moved.ip().is_loopback() && moved != tunnel, "{process}");
+    assert_eq!(process["address"], address.to_string(), "its own address is kept: {process}");
+    assert!(process.get("failed_optional").is_none(), "{process}");
+    let status = s.member.get("status", json!({}));
+    assert_eq!(status["sandbox_model_access"], json!({ "ready": true, "gateway": format!("http://{moved}") }), "{status}");
+    let written: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(config.data.join("gateway.json")).unwrap()).unwrap();
+    assert_eq!((&written["gateway"]["listen"], &written["gateway"]["listen_optional"]), (&json!([address.to_string()]), &json!([moved.to_string()])), "{written}");
+    assert!(ask_through(&mut conn, "g-moved").await.is_ok());
+    // It runs on: neither crash-looping nor started again and again.
     let second = pid().unwrap();
     assert_ne!(second, first);
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(alive(second) && pid() == Some(second), "the gateway exited");
     assert!(std::net::TcpStream::connect_timeout(&address, Duration::from_secs(2)).is_ok(), "nothing listens on {address}");
-    // The linked sandbox's request is refused with why; the other program
-    // is sent nothing.
-    let refused = ask_through(&mut conn, "g2").await.unwrap_err();
-    assert!(refused.contains("no model access") && refused.contains(&tunnel.to_string()), "{refused}");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(squatter.taken(), 0, "the program on the gateway's loopback port was dialled");
-
-    // The port is free and the gateway started again: it has it, and the
-    // same link's requests reach it.
-    std::fs::write(&hold, "").unwrap();
-    kill(second);
-    drop(squatter);
-    std::fs::remove_file(&hold).unwrap();
-    wait_for("the hub to say sandboxes have model access again", || s.member.get("status", json!({}))["sandbox_model_access"]["ready"] == true).await;
-    let status = s.member.get("status", json!({}));
-    assert_eq!(status["sandbox_model_access"]["gateway"], format!("http://{tunnel}"), "{status}");
-    assert!(s.member.get("gateway", json!({}))["process"].get("failed_optional").is_none());
-    assert!(ask_through(&mut conn, "g3").await.is_ok());
+    assert_eq!(squatter.taken(), 0, "the program on the gateway's old loopback port was dialled");
 
     s.hub.stop().await;
     drop(stand_in);

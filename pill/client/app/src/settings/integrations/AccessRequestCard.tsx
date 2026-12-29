@@ -53,6 +53,7 @@ import "../../design/integrations.css";
 import "../../i18n/catalogs/en/settingsInline";
 import { t } from "../../i18n/t";
 import { colon, factComma, nameComma } from "../commas";
+import { factGap } from "../../i18n/join";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
@@ -668,7 +669,7 @@ function RequestRow(props: { request: AccessRequestRow; showProject: boolean; sw
             <Show when={props.showProject}>
               <ProjectTag project={q.projectId() || null} />
               <Show when={from()}>
-                <span class="akr-c">, </span>
+                <span class="akr-c">{factGap()}</span>
               </Show>
             </Show>
             <span class="akr-who">{from()}</span>

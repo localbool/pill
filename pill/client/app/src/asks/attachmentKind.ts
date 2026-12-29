@@ -7,6 +7,7 @@ import { imageRef } from "../md/imageRef";
 import { extOf, kindOf, looksLikePath, nameOf, safeMediaType } from "../files/fileLinks";
 import type { Kind } from "../files/fileLinks";
 import { t } from "../i18n/t";
+import { bracketed } from "../i18n/join";
 import "../i18n/catalogs/en/asks";
 
 export type MediaKind = "image" | "video" | "pdf" | "audio";
@@ -189,7 +190,7 @@ export function attachmentNoteName(item: Row, n: number, total: number, shown: S
   const name = attachmentName(item, shown);
   if (total < 2 || n < 1) return name;
   const word = shown.as === "media" ? FALLBACK[shown.media] : kindWord(shown) || t("asks.kind.file");
-  return name === word || name === t("asks.kind.file") ? `${word} #${n}` : `${word} #${n} (${name})`;
+  return name === word || name === t("asks.kind.file") ? `${word} #${n}` : bracketed(`${word} #${n}`, name);
 }
 
 /** The icon a thing it brings is drawn with, from the app's sprite. */

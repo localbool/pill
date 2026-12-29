@@ -14,6 +14,7 @@ import { TEXT_SIZES, canMove, hasWords, objectWord, steppedSize, stylesFor } fro
 import type { PdfLiveOp } from "./pdfTypes";
 import "../../i18n/catalogs/en/deliverables";
 import { t, t as tr } from "../../i18n/t";
+import { bracketed } from "../../i18n/join";
 
 // The view's zoom menu and Thumbnails rail ride the same bar while editing; the view itself reads them from here.
 export { PdfRailToggle, PdfThumbRail, PdfZoomMenu, type ZoomPick } from "./PdfViewTools";
@@ -393,13 +394,13 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
                   <button
                     type="button"
                     class="pdfe-chip pdfe-apply-redactions"
-                    aria-label={`${PDF_EDIT_WORDS.applyRedactions} (${staged()})`}
-                    title={`${PDF_EDIT_WORDS.applyRedactions} (${staged()})`}
+                    aria-label={bracketed(PDF_EDIT_WORDS.applyRedactions, String(staged()))}
+                    title={bracketed(PDF_EDIT_WORDS.applyRedactions, String(staged()))}
                     disabled={!c.canEdit() || c.busy()}
                     onClick={() => void c.applyRedactions()}
                   >
                     <Ic i="i-redact" class="pdfe-ic" />
-                    <span class="pdfe-tool-word">{`${PDF_EDIT_WORDS.applyRedactions} (${staged()})`}</span>
+                    <span class="pdfe-tool-word">{bracketed(PDF_EDIT_WORDS.applyRedactions, String(staged()))}</span>
                   </button>
                 </div>
               </Show>

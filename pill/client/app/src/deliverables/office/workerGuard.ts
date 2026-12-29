@@ -1,4 +1,4 @@
-// What the drawing engine's worker answers. The worker hosts `@p10node/office-engine`'s prebuilt engine (0.22.0), which
+// What the drawing engine's worker answers. The worker hosts `@p10node/office-engine`'s prebuilt engine (0.23.1), which
 // serves every method it has; the built-in editors use a few to draw (every write goes through `crates/office`), so the
 // rest (collaboration, font fetching, raw package parts, PDF export…) are refused before they reach the engine. A
 // refused call answers like any failed one: `{ id, ok: false, error }`.
@@ -32,7 +32,7 @@ export const ALLOWED_ENGINE_METHODS: ReadonlySet<string> = new Set([
 ]);
 
 /** Never reachable, whatever else is allowed: collaboration, fonts fetched from elsewhere, raw parts, other exports. */
-export const REFUSED_ENGINE_METHODS: readonly string[] = ["collab.xlsx.apply", "collab.xlsx.revert", "collab.pptx.apply", "collab.pptx.revert", "fonts.set", "fonts.measure", "part", "plain.original", "mail.attachment", "pdf", "pages", "pdf.read", "xlsx.import", "docx.image", "pptx.image", "docx.link"];
+export const REFUSED_ENGINE_METHODS: readonly string[] = ["collab.xlsx.apply", "collab.xlsx.revert", "collab.xlsx.sequenced", "collab.pptx.apply", "collab.pptx.revert", "collab.digest", "fonts.set", "fonts.measure", "part", "plain.original", "mail.attachment", "pdf", "pages", "pdf.read", "xlsx.import", "docx.image", "pptx.image", "docx.link"];
 
 export interface EngineRequest {
   id: number;

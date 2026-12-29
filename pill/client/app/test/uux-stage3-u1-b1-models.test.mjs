@@ -296,7 +296,7 @@ test("Settings 17: the words, the sheet for a machine its own installer updates,
 
 // ---- #25863: the sheet for a machine its own installer updates says what to do, never words dressed as a command ----
 
-const MU = pick(H, ["normalizeLegacyBrand", "classifyManualUpdate", "sentence"]);
+const MU = pick(H, ["normalizeLegacyBrand", "classifyManualUpdate", "sentence"], ['const fullStop = () => ".";']);
 
 test("#25863: classifyManualUpdate tells Pill's own update, words for a person and a command apart", () => {
   const c = MU.classifyManualUpdate;

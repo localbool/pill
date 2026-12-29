@@ -24,7 +24,9 @@
 //!   approval ([`APPROVE`]) with the server's message whole, and, shown once
 //!   it is approved, one part per field. The ask is addressed to the member
 //!   (`to`), so it is theirs alone: never a Hive's or a parent thread's to
-//!   answer, on a project's thread or a helper alike.
+//!   answer, on a project's thread or a helper alike. Nor the owner's
+//!   assistant's for them, whose own call it may be: the record refuses it,
+//!   and an answer kept from before it did is no yes here ([`own`]).
 //! - What is sent back ([`reply_of`], [`response`]): `accept` with the
 //!   fields' values, held to their types, only once the approval is a yes;
 //!   `decline` for a no, or for an answer that does not fit its field; and
@@ -38,7 +40,7 @@
 //! refused, with nobody asked anything.
 
 use pill_proto::command::AskRaise;
-use pill_proto::{AnswerValue, Ask, AskState, ChoiceOption, MemberId, NewPart, PartSpec, ThreadId};
+use pill_proto::{AnswerValue, Ask, AskState, ChoiceOption, MemberId, NewPart, PartAnswer, PartSpec, ThreadId};
 use serde_json::{json, Map, Value};
 
 use crate::remote_mcp::scrub_text;
@@ -46,7 +48,7 @@ use crate::remote_mcp::scrub_text;
 /// The request a server asks its client something by.
 pub const METHOD: &str = "elicitation/create";
 /// The approval part every elicitation ask opens with.
-pub const APPROVE: &str = "approve";
+pub const APPROVE: &str = pill_proto::ask::REMOTE_MCP_ELICIT_PART;
 /// The most fields one form may ask for.
 pub const FIELDS_MOST: usize = 16;
 /// The most options one field may offer.
@@ -341,13 +343,23 @@ pub fn raise_of(thread: &ThreadId, form: &Form, server: &str, to: &MemberId) -> 
     }
 }
 
-/// Whether the owner said yes to an elicitation's ask ([`APPROVE`]).
-pub fn approved(row: &Ask) -> bool {
-    row.state == AskState::Answered && row.parts.iter().any(|part| part.id == APPROVE && matches!(part.answer.as_ref().map(|answer| &answer.value), Some(AnswerValue::Yes | AnswerValue::Always { .. })))
+/// Whether an answer on an elicitation's ask is the word of the member it is
+/// addressed to, and still stands: never one a Hive or the owner's
+/// assistant gave for them, another member's, one that says nobody gave it,
+/// nor one that lapsed.
+fn own(row: &Ask, answer: &PartAnswer) -> bool {
+    answer.lapsed.is_none() && pill_record::ask_answer_members_own(answer).is_some_and(|by| row.to.as_ref().is_none_or(|to| by == to))
 }
 
-fn answer_of<'a>(row: &'a Ask, id: &str) -> Option<&'a AnswerValue> {
-    row.parts.iter().find(|part| part.id == id).and_then(|part| part.answer.as_ref()).map(|answer| &answer.value)
+/// Whether the owner said yes to an elicitation's ask ([`APPROVE`])
+/// themselves ([`own`]). An `always` is a yes to this one alone: the record
+/// keeps it as a yes, and one kept as `always` reads the same.
+pub fn approved(row: &Ask) -> bool {
+    row.state == AskState::Answered && answer_of(row, APPROVE).is_some_and(|answer| matches!(answer.value, AnswerValue::Yes | AnswerValue::Always { .. }) && own(row, answer))
+}
+
+fn answer_of<'a>(row: &'a Ask, id: &str) -> Option<&'a PartAnswer> {
+    row.part(id).and_then(|part| part.answer.as_ref())
 }
 
 fn chosen_values(options: &[(String, String)], chosen: &[String]) -> Option<Vec<String>> {
@@ -397,8 +409,9 @@ fn value_of(field: &Field, answer: &AnswerValue) -> Option<Value> {
 
 /// What the server is told of the owner's answer ([`self`]): `accept`
 /// with each field's value only for a yes whose every answer fits its
-/// field (a required one answered); `decline` for a no or an answer that
-/// does not fit; `cancel` for an ask still open or withdrawn.
+/// field (a required one answered) and is the member's own ([`own`]);
+/// `decline` for a no, an answer that does not fit, or one given for them,
+/// on an optional field too; `cancel` for an ask still open or withdrawn.
 pub fn reply_of(form: &Form, row: &Ask) -> Reply {
     match row.state {
         AskState::Answered => {}
@@ -412,7 +425,7 @@ pub fn reply_of(form: &Form, row: &Ask) -> Reply {
         let answer = answer_of(row, &field_part(index));
         let value = match (&field.kind, answer) {
             (FieldKind::Fixed(value), _) => Some(json!(value)),
-            (_, Some(answer)) => match value_of(field, answer) {
+            (_, Some(answer)) => match value_of(field, &answer.value).filter(|_| own(row, answer)) {
                 Some(value) => Some(value),
                 None => return Reply::Decline,
             },
@@ -512,7 +525,7 @@ pub fn answering(message: &Value, id: &str, replies: Map<String, Value>, state: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pill_proto::{Actor, PartAnswer};
+    use pill_proto::Actor;
 
     fn owner() -> MemberId {
         "mem_01M9TN96KTDXF1RXJTKQ1EFZ83".parse().unwrap()
@@ -552,7 +565,7 @@ mod tests {
             .iter()
             .map(|part| {
                 let id = part.id.clone().unwrap();
-                let answer = answers.iter().find(|(at, _)| *at == id).map(|(_, value)| serde_json::from_value::<PartAnswer>(json!({ "value": value, "at": 1 })).unwrap());
+                let answer = answers.iter().find(|(at, _)| *at == id).map(|(_, value)| serde_json::from_value::<PartAnswer>(json!({ "value": value, "by": owner(), "at": 1, "through": "web" })).unwrap());
                 Part { id, spec: part.spec.clone(), required: part.required, recommended: None, on: None, answer, asked_again: None, blocks: Vec::new(), when: part.when.clone(), updated_rev: Revision::ZERO, edited_by_member: false, edited_rev: None }
             })
             .collect();
@@ -703,6 +716,61 @@ mod tests {
         assert_eq!(bad(&folder, AnswerValue::Chosen { options: vec!["o9".into()] }), Reply::Decline, "no such option");
         assert_eq!(bad(&note, AnswerValue::Text { text: "x".repeat(21) }), Reply::Decline, "past maxLength");
         assert_eq!(response(&json!("e1"), &Reply::Cancel), json!({ "jsonrpc": "2.0", "id": "e1", "result": { "action": "cancel" } }));
+    }
+
+    /// Only the word of the member it is addressed to is an answer: a yes, or
+    /// any field's value (an optional one too), that a Hive or the owner's
+    /// assistant gave for them, that another member gave, that names nobody
+    /// or that lapsed declines the whole.
+    #[test]
+    fn only_the_members_own_answers_are_sent_as_accepted() {
+        let form = send_form();
+        let index = |name: &str| field_part(form.fields.iter().position(|field| field.name == name).unwrap());
+        let (copies, folder, note) = (index("copies"), index("folder"), index("note"));
+        let answers = [
+            (APPROVE, AnswerValue::Yes),
+            (copies.as_str(), AnswerValue::Text { text: "2".into() }),
+            (folder.as_str(), AnswerValue::Chosen { options: vec!["o1".into()] }),
+            (note.as_str(), AnswerValue::Text { text: "Thanks".into() }),
+        ];
+        let whole = ask(&form, &answers, AskState::Answered);
+        let accepted = Reply::Accept(json!({ "copies": 2, "folder": "inbox", "note": "Thanks", "kind": "mail" }).as_object().unwrap().clone());
+        assert!(approved(&whole));
+        assert_eq!(reply_of(&form, &whole), accepted);
+
+        let changed = |part: &str, change: &Value| {
+            let mut row = whole.clone();
+            let slot = row.parts.iter_mut().find(|slot| slot.id == part).unwrap();
+            let mut answer = serde_json::to_value(slot.answer.as_ref().unwrap()).unwrap();
+            answer.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+            slot.answer = Some(serde_json::from_value(answer).unwrap());
+            row
+        };
+        for change in [
+            json!({ "by": null }),
+            json!({ "through": pill_proto::ask::ASSISTANT_THROUGH }),
+            json!({ "hive": "thr_01M9TN96KTDXF1RXJTKQ1EFZ83" }),
+            json!({ "by": null, "hive": "thr_01M9TN96KTDXF1RXJTKQ1EFZ83" }),
+            json!({ "lapsed": "it changed since" }),
+            json!({ "by": "mem_01M9TN96KTDXF1RXJTKQ1EFZ84" }),
+        ] {
+            for (part, _) in &answers {
+                let row = changed(part, &change);
+                assert_eq!(approved(&row), *part != APPROVE, "`{part}` {change}");
+                assert_eq!(reply_of(&form, &row), Reply::Decline, "`{part}` {change}");
+            }
+        }
+
+        // One kept as `always` is a yes.
+        assert_eq!(reply_of(&form, &changed(APPROVE, &json!({ "value": { "kind": "always" } }))), accepted);
+        // Addressed to no one, any member's own word is one, and still no
+        // assistant's.
+        let mut open_to_all = changed(APPROVE, &json!({ "by": "mem_01M9TN96KTDXF1RXJTKQ1EFZ84" }));
+        open_to_all.to = None;
+        assert_eq!(reply_of(&form, &open_to_all), accepted);
+        let mut for_them = changed(APPROVE, &json!({ "through": pill_proto::ask::ASSISTANT_THROUGH }));
+        for_them.to = None;
+        assert_eq!(reply_of(&form, &for_them), Reply::Decline);
     }
 
     /// What a 2026-07-28 server asks in an answer: elicitations alone, held

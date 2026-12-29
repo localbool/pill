@@ -119,6 +119,8 @@
 .bd .akv-o b{overflow-wrap:anywhere}
 .bd .akv-o>.q{margin:0}
 .bd .akv-o[data-chosen]{background:var(--step)}
+/* What the chosen one does starts under its name, past the check (14px and its gap), as while the ask was open. */
+.bd .akv-o[data-chosen]>.akm{padding-inline-start:22px}
 /* Each reads its own way, as on the open ask (`.aop-c`, asks-fixes.css). Never a to-do, whose room beside its box WebKit
    would swap (structured-content.css). */
 .bd .akv-o>.ol>b,.bd .akv-o>.akm :is(p,li):not(.md-todo){unicode-bidi:plaintext;text-align:-webkit-match-parent;text-align:match-parent}

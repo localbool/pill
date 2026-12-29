@@ -14,7 +14,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { capGrant, capText, entryTitle, loginPolicyFor, majorText, ownerProject, policyCleared, policyKept } from "@pill/sync";
-// Read as this module loads (`ACCESS`), and a project's page loads it: from its own module, as the secret form's names.
+// From its own module, as the secret form's names: a project's page loads this one. Each is said as it is drawn (`ACCESS`).
 import { ACCESS_WORDS } from "@pill/sync/vault";
 import type { PolicyGrant, PolicyMode, Row, VaultEntry, VaultPolicy, VaultSource } from "@pill/sync";
 import { isImeComposing } from "../kit/ime";
@@ -38,6 +38,7 @@ import type { PolicyEdit, PolicyStand, RowAt } from "./vaultWrites";
 import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
+import { syncSaid } from "./syncSaid";
 import { factComma } from "./commas";
 import { Within, asPart } from "./Within";
 
@@ -45,11 +46,11 @@ import { Within, asPart } from "./Within";
 const CURRENCIES = ["USD", "EUR", "GBP", "AED", "CHF", "CAD", "AUD", "SGD", "JPY"].map((c) => ({ value: c, name: c }));
 /** The two grants, in the words every place that offers them uses. */
 export const ACCESS: ReadonlyArray<{ value: PolicyMode; name: string }> = [
-  { value: "ask_each_time", name: ACCESS_WORDS.ask_each_time },
-  { value: "blanket", name: ACCESS_WORDS.blanket },
+  { value: "ask_each_time", get name() { return syncSaid(ACCESS_WORDS.ask_each_time); } },
+  { value: "blanket", get name() { return syncSaid(ACCESS_WORDS.blanket); } },
 ];
 /** The same while a Vault password is on: the one always allowed waits, and its mark says so. */
-const ACCESS_WAITS = ACCESS.map((o) => (o.value === "blanket" ? { ...o, icon: "i-pause" } : o));
+const ACCESS_WAITS = ACCESS.map((o) => (o.value === "blanket" ? { value: o.value, get name() { return o.name; }, icon: "i-pause" } : o));
 const ASKS: PolicyGrant = { mode: "ask_each_time", max_amount_minor: null, currency: null, note: "" };
 
 type Workspace = Parameters<typeof revOf>[0] & Record<string, unknown>;

@@ -6,7 +6,7 @@ import type { JSX } from "@solidjs/web";
 import { Select } from "../Select";
 import { Btn } from "../kit/Button";
 import { Row as LRow } from "../kit/Row";
-import { focusLost } from "../shell/focusBack";
+import { focusAdrift } from "../shell/focusBack";
 import { plainWords } from "../shell/refusals";
 import { now, str } from "../ui";
 import { Fact, RowSwitch, readAccounts, whereSays } from "../settings/Auth";
@@ -154,7 +154,8 @@ export function GuidePick(props: { s: Setup }): JSX.Element {
   createEffect(runs, (ok) => {
     if (!ok || !waits) return;
     waits = false;
-    if (focusLost() || document.activeElement?.matches(`.onb [data-harness="${CSS.escape(last)}"] .onb-pick`)) next()?.focus({ preventScroll: true });
+    const to = next();
+    if (focusAdrift(to) || document.activeElement?.matches(`.onb [data-harness="${CSS.escape(last)}"] .onb-pick`)) to?.focus({ preventScroll: true });
   });
   return <PickModels picking={on()} onClose={() => s.api.pick(null)} accounts={s.accounts()} authOf={s.authOf} routing={s.api.routing()} pillRouter={s.pillRouter()} models={s.api.models()} returnTo={next} />;
 }

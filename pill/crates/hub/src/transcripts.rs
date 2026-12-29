@@ -628,7 +628,8 @@ pub enum Taken {
     /// that the node sends again from what the hub holds; after that the
     /// thread is marked and its pieces are left with the node.
     Gap { have: u64, times: u32 },
-    /// The thread belongs to another node.
+    /// The thread belongs to another node, or to none and not to the sender
+    /// to take up ([`Transcripts::take_claiming`]).
     Foreign,
     /// The thread's transcript was dropped ([`Transcripts::forget`]).
     /// Nothing of it is kept, and the node is told it may drop the piece:
@@ -681,6 +682,14 @@ impl Mem {
     }
 }
 
+impl Mem {
+    /// See [`Transcripts::claimable`].
+    fn claimable(&self, reclaims: bool) -> bool {
+        let ran = self.view.last_host.is_some() || self.view.last_seq > 0 || self.taken > 0;
+        self.view.runner().is_none() && (reclaims || !ran)
+    }
+}
+
 #[derive(Default)]
 struct Counts {
     taken: AtomicU64,
@@ -695,6 +704,10 @@ struct Counts {
     largest_write: AtomicU64,
     heard: AtomicU64,
     let_go: AtomicU64,
+    /// The blocks whose pieces a purge read to tell a shell command from a
+    /// script ([`Writer::ran_shell`]), one entry a read.
+    #[cfg(test)]
+    shells_read: Mutex<Vec<(i64, i64)>>,
 }
 
 /// The store's counts since the hub started.
@@ -1607,6 +1620,9 @@ struct Inner {
     /// The watchdog's restores of the hub's databases, the oldest first: the
     /// last is said in every node's welcome ([`Transcripts::restored`]).
     restores: Mutex<Vec<pill_proto::wire::HubRestored>>,
+    /// The thread that writes, for [`Transcripts::close`].
+    #[cfg(test)]
+    writing: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 #[derive(Clone)]
@@ -2189,8 +2205,8 @@ fn scrub_input(input: &mut serde_json::Value, run: bool) -> bool {
 
 /// A call's own arguments without their words: the ids at their top kept
 /// ([`ACTION_IDS_KEPT`]); through a `tool_run` (`run`), the tool it ran
-/// (`name`, [`kept_run_name`]) too, and its run's arguments (`args`,
-/// `arguments`) scrubbed so in turn, a `tool_run` again where it names one.
+/// (`name`, [`kept_run_name`]) too, and its run's arguments (under any of
+/// [`pill_proto::tool_run::RUN_ARGS_KEYS`]) scrubbed so in turn, a `tool_run` again where it names one.
 /// Whether it changed.
 fn scrub_args(map: &mut serde_json::Map<String, serde_json::Value>, run: bool) -> bool {
     let ran = map.get("name").and_then(serde_json::Value::as_str).filter(|_| run).and_then(kept_run_name);
@@ -2204,7 +2220,7 @@ fn scrub_args(map: &mut serde_json::Map<String, serde_json::Value>, run: bool) -
         if ACTION_IDS_KEPT.contains(&key.as_str()) && value.is_string() {
             continue;
         }
-        let nested = run && matches!(key.as_str(), "args" | "arguments");
+        let nested = run && pill_proto::tool_run::RUN_ARGS_KEYS.contains(&key.as_str());
         // Sent as text, they are the object they say: its ids are kept too.
         if let Some(object) = value.as_str().filter(|_| nested).and_then(pill_proto::tool_run::args_text) {
             *value = serde_json::Value::Object(object);
@@ -3314,17 +3330,54 @@ impl Transcripts {
             forgotten_path: forgotten_path(path),
             forgotten_kept: held_again.iter().cloned().collect(),
         };
-        std::thread::Builder::new()
+        let writing = std::thread::Builder::new()
             .name("pill-transcripts".into())
             .spawn(move || writer.run())
             .map_err(|err| format!("the transcript writer: {err}"))?;
+        // It runs until the store's last handle is gone; only tests wait for
+        // it to end ([`Transcripts::close`]).
+        #[cfg(not(test))]
+        drop(writing);
         if !held_again.is_empty() {
             eprintln!("pill-hub: dropping again the transcripts of {} threads dropped before", held_again.len());
             for thread in held_again {
                 let _ = tx.send(Write::Forget(thread));
             }
         }
-        Ok(Transcripts { inner: Arc::new(Inner { path: path.to_path_buf(), shared, tx, room, readers: Readers::default(), reclaim_until: AtomicI64::new(0), restores: Mutex::default() }) })
+        Ok(Transcripts {
+            inner: Arc::new(Inner {
+                path: path.to_path_buf(),
+                shared,
+                tx,
+                room,
+                readers: Readers::default(),
+                reclaim_until: AtomicI64::new(0),
+                restores: Mutex::default(),
+                #[cfg(test)]
+                writing: Mutex::new(Some(writing)),
+            }),
+        })
+    }
+
+    /// Lets the store go and waits until its writer has written what it was
+    /// handed and closed its connection, as [`crate::record::Record::close`]
+    /// does for the record. A reader handed out ([`Transcripts::said`]) is
+    /// its holder's to close. It must be the last handle: with another one
+    /// held, the writer never stops and this never returns.
+    #[cfg(test)]
+    pub(crate) fn close(self) {
+        let writing = self.inner.writing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        drop(self);
+        if let Some(writing) = writing {
+            let _ = writing.join();
+        }
+    }
+
+    /// How many handles hold this store open now ([`Record::holders`](crate::record::Record::holders)).
+    #[cfg(test)]
+    pub(crate) fn holders(&self) -> Box<dyn Fn() -> usize> {
+        let inner = Arc::downgrade(&self.inner);
+        Box::new(move || inner.strong_count())
     }
 
     /// The hub's watchdog put its databases back to the copy made before an
@@ -3447,6 +3500,17 @@ impl Transcripts {
         }
     }
 
+    /// Whether a piece from a machine may make it `thread`'s: a thread noted
+    /// nowhere that the hub holds nothing of, or any noted nowhere while a
+    /// restore is recent ([`Transcripts::restored`]). One that ran and is
+    /// noted nowhere has moved off every machine, and a late piece, or one
+    /// sent again, gives it back to none. Where the record has it live is the
+    /// caller's to ask, before [`Transcripts::take_claiming`].
+    pub fn claimable(&self, thread: &ThreadId) -> bool {
+        let reclaims = self.reclaims();
+        self.inner.shared.threads().get(thread).is_none_or(|mem| mem.claimable(reclaims))
+    }
+
     /// Looks at a piece from `node` and says what becomes of it. A piece
     /// that is [`Taken::Next`] must then be handed to [`Transcripts::write`].
     pub fn take(&self, node: &NodeId, piece: &EntryFrame) -> Taken {
@@ -3460,6 +3524,16 @@ impl Transcripts {
     /// run, is [`Taken::Foreign`], with nothing kept of it. A node's piece
     /// of a thread whose transcript was dropped is [`Taken::Gone`].
     pub fn take_from(&self, node: &NodeId, piece: &EntryFrame, sandbox_link: bool) -> Taken {
+        self.take_claiming(node, piece, sandbox_link, true)
+    }
+
+    /// As [`Transcripts::take_from`], saying whether `node` may be made the
+    /// machine of a thread noted nowhere (`may_claim`: the record has it live
+    /// on no other). Where it may not, its piece of one is
+    /// [`Taken::Foreign`], as is one of a thread no piece may claim
+    /// ([`Transcripts::claimable`]).
+    pub fn take_claiming(&self, node: &NodeId, piece: &EntryFrame, sandbox_link: bool, may_claim: bool) -> Taken {
+        let reclaims = self.reclaims();
         let counts = &self.inner.shared.counts;
         let mut threads = self.inner.shared.threads();
         // A thread whose transcript was dropped is no node's any more.
@@ -3493,6 +3567,12 @@ impl Transcripts {
                     return Taken::Foreign;
                 }
                 Some(_) => {}
+                // One that moved off every machine, or that the record has
+                // live elsewhere, is not this machine's to take up.
+                None if !may_claim || !mem.claimable(reclaims) => {
+                    counts.foreign.fetch_add(1, Ordering::Relaxed);
+                    return Taken::Foreign;
+                }
                 // A thread the hub holds nothing of is made the node's by
                 // the piece that begins it. One out of order is a gap of no
                 // node's: never named to it at 0 in a welcome, as if the hub
@@ -3500,7 +3580,7 @@ impl Transcripts {
                 // before the hub kept which, or one never kept here). Only
                 // after a restore ([`Transcripts::restored`]) is it the
                 // node's at once, so it sends again what it keeps.
-                None if mem.view.last_seq == 0 && mem.taken == 0 && piece.seq != 1 && !self.reclaims() => {}
+                None if mem.view.last_seq == 0 && mem.taken == 0 && piece.seq != 1 && !reclaims => {}
                 None => mem.view.node = Some(node.clone()),
             }
             mem
@@ -6236,8 +6316,10 @@ impl Writer {
                             let view = threads.get(&piece.thread).map(|mem| mem.view.clone()).unwrap_or_default();
                             entry.insert(Derived {
                                 id,
-                                // A sandbox link's piece never makes it the thread's node.
-                                node: if view.link.as_ref() == Some(node) { view.node } else { view.node.or_else(|| Some(node.clone())) },
+                                // As noted when the piece was taken, or since: a
+                                // piece written as its thread leaves a machine
+                                // never puts it back there.
+                                node: view.node,
                                 last_seq: view.last_seq,
                                 last_line: view.last_line,
                                 last_at: view.last_at,
@@ -6965,6 +7047,10 @@ impl Writer {
         let mut matched: Vec<(i64, i64, i64)> = Vec::new();
         // Each thread's earliest matched action.
         let mut since: BTreeMap<i64, Millis> = BTreeMap::new();
+        // The `exec` blocks told a shell command or not so far: each of a
+        // block's pieces is a candidate, and nothing is written until all
+        // are told.
+        let mut shells: HashMap<(i64, i64), bool> = HashMap::new();
         for (t, seq, block, at, body) in candidates {
             let Ok(Body { entry: Some(EntryBody::Action { tool_id, label, output, subagent, integration, inner_tools, inner_calls, inner_past, .. }), .. }) = serde_json::from_str::<Body>(&body) else { continue };
             if matched.iter().any(|(mt, mb, ms)| *mt == t && *mb == block && (block != 0 || *ms == seq)) {
@@ -6975,9 +7061,9 @@ impl Writer {
             // Done before: taken again only for what it left (a detail
             // written after it).
             let hit = if label == REDACTED_ACTION_LABEL && output.is_none() {
-                self.has_detail(t, block, seq)? && self.retention_hit(order, &said, observed.get(&t), at, (t, block, seq))?
+                self.has_detail(t, block, seq)? && self.retention_hit(order, &said, observed.get(&t), at, (t, block, seq), &mut shells)?
             } else {
-                self.retention_hit(order, &said, observed.get(&t), at, (t, block, seq))?
+                self.retention_hit(order, &said, observed.get(&t), at, (t, block, seq), &mut shells)?
             };
             if hit {
                 matched.push((t, block, seq));
@@ -7418,7 +7504,8 @@ impl Writer {
     /// ([`RetentionScope::takes_unread`]): a Code Mode run's, said from its
     /// steps, only where not every one of them was kept whole to tell for
     /// itself, and where some are not said at all, whatever its script says.
-    fn retention_hit(&self, order: &RetentionOrder, said: &SaidAction<'_>, seen: Option<&Seen>, at: Millis, (t, block, seq): (i64, i64, i64)) -> rusqlite::Result<bool> {
+    /// `shells`: this purge's, kept by [`Self::ran_shell`].
+    fn retention_hit(&self, order: &RetentionOrder, said: &SaidAction<'_>, seen: Option<&Seen>, at: Millis, (t, block, seq): (i64, i64, i64), shells: &mut HashMap<(i64, i64), bool>) -> rusqlite::Result<bool> {
         let SaidAction { tool_id, integration, subagent, inner_tools, inner_calls, inner_past } = *said;
         let script = said.ran_script();
         // A name the thread was seen calling it by, from when it was first
@@ -7454,9 +7541,12 @@ impl Writer {
                 return Ok(true);
             }
         }
-        // An `exec` too: a shell command or a script, as only what it was
-        // given says where its entry says no step of it.
-        let given = subagent || matches!(tool_id, "integration_exec" | "agent") || script || pill_proto::tool_run::is_run(tool_id) || (tool_id.trim() == "exec" && !self.ran_shell(t, block)?);
+        // `integration_exec` and `tool_run` by any spelling of them
+        // (`mcp__pill__integration_exec`), as the matcher reads them. An
+        // `exec` too: a shell command or a script, as only what it was given
+        // says where its entry says no step of it.
+        let runs = || matches!(pill_proto::tool_run::served_name(tool_id).as_deref(), Some(crate::integrations::EXEC_TOOL | pill_proto::tool_run::TOOL_RUN));
+        let given = subagent || tool_id == "agent" || script || runs() || (tool_id.trim() == "exec" && !self.ran_shell(t, block, shells)?);
         if !given {
             return Ok(!tool_id.is_empty() && (order.matcher)(tool_id, None));
         }
@@ -7566,19 +7656,28 @@ impl Writer {
     /// most of what is kept of a command, and a purge looks at every one.
     /// `false` where that does not say (no open piece kept, a call kept in
     /// another shape or cut whole): [`Self::action_detail_of`] then does.
-    fn ran_shell(&self, t: i64, block: i64) -> rusqlite::Result<bool> {
+    /// Read once a purge: `told` keeps each block's answer for its other
+    /// pieces.
+    fn ran_shell(&self, t: i64, block: i64, told: &mut HashMap<(i64, i64), bool>) -> rusqlite::Result<bool> {
         if block == 0 {
             return Ok(false);
         }
+        if let Some(shell) = told.get(&(t, block)) {
+            return Ok(*shell);
+        }
+        #[cfg(test)]
+        self.shared.counts.shells_read.lock().unwrap().push((t, block));
         let mut stmt = self.conn.prepare_cached(OPEN_DETAIL_SQL)?;
         let mut rows = stmt.query([t, block])?;
+        let mut shell = false;
         while let Some(row) = rows.next()? {
             let body: String = row.get(0)?;
             let Some(input) = serde_json::from_str::<DetailOnly>(&body).ok().and_then(|kept| kept.detail).and_then(|detail| detail.input) else { continue };
-            let shell = input.get("kind").and_then(serde_json::Value::as_str) == Some("exec");
-            return Ok(shell && !pill_proto::transcript::is_code_mode_call("exec", Some(&input)));
+            shell = input.get("kind").and_then(serde_json::Value::as_str) == Some("exec") && !pill_proto::transcript::is_code_mode_call("exec", Some(&input));
+            break;
         }
-        Ok(false)
+        told.insert((t, block), shell);
+        Ok(shell)
     }
 
     fn has_detail(&self, t: i64, block: i64, seq: i64) -> rusqlite::Result<bool> {
@@ -7675,9 +7774,6 @@ impl Writer {
                         if view.opening_at < derived.compacted_seq {
                             view.opening.clear();
                             view.opening_at = 0;
-                        }
-                        if view.node.is_none() {
-                            view.node = derived.node.clone();
                         }
                     }
                 }
@@ -10044,6 +10140,22 @@ pub mod said {
         /// The most entries a page reads, of a scan or of the index's
         /// candidates: [`FIND_SCAN_MOST`] when left out.
         pub scan_most: Option<usize>,
+        pub times: FindTimes,
+    }
+
+    /// The longest a page of Find reads for (`scan`) and its totals count for
+    /// (`count`): [`FIND_SCAN_TIME`] and [`FIND_COUNT_TIME`] unless a test
+    /// says otherwise, so that what it checks is not the machine's speed.
+    #[derive(Clone, Copy, Debug)]
+    pub struct FindTimes {
+        pub scan: std::time::Duration,
+        pub count: std::time::Duration,
+    }
+
+    impl Default for FindTimes {
+        fn default() -> FindTimes {
+            FindTimes { scan: FIND_SCAN_TIME, count: FIND_COUNT_TIME }
+        }
     }
 
     /// One entry Find found.
@@ -10557,7 +10669,7 @@ pub mod said {
     /// Whether the totals have counted as far as is cheap: `read`
     /// candidates, or the matches counted, or since `started`.
     fn counted_enough(read: usize, query: &FindQuery, page: &FindPage, started: std::time::Instant) -> bool {
-        read >= FIND_COUNT_MOST + query.limit || page.total_matches >= FIND_COUNT_MATCHES || started.elapsed() >= FIND_COUNT_TIME
+        read >= FIND_COUNT_MOST + query.limit || page.total_matches >= FIND_COUNT_MATCHES || started.elapsed() >= query.times.count
     }
 
     /// Find through the index ([`find`]): whether its totals read every
@@ -10596,7 +10708,7 @@ pub mod said {
                     // Many candidates the needle is not in (common words, a
                     // rare phrase of them): the page ends, and the next goes
                     // on from this one. At least one is read each page.
-                    if read > 0 && (read >= most || started.elapsed() >= FIND_SCAN_TIME) {
+                    if read > 0 && (read >= most || started.elapsed() >= query.times.scan) {
                         (page.has_more, page.total_exact) = (true, false);
                         page.next = Some(FindCursor { scope: n, id: candidate.id + 1, scan: false, unfound: false });
                         if !first_page {
@@ -10694,7 +10806,7 @@ pub mod said {
             let mut rows = stmt.query(params![t, below])?;
             while let Some(row) = rows.next()? {
                 let id: i64 = row.get(0)?;
-                if read > 0 && (read >= most || started.elapsed() >= FIND_SCAN_TIME) {
+                if read > 0 && (read >= most || started.elapsed() >= query.times.scan) {
                     // The next page reads this one on.
                     (page.has_more, whole) = (true, false);
                     page.next = Some(FindCursor { scope: n, id: id + 1, scan: true, unfound: false });
@@ -11567,12 +11679,64 @@ mod tests {
         assert_eq!(view.last_host, Some(Host::Sandbox(link.clone())));
         assert!(view.host_changed(&Host::Node(a.clone())), "back to A after a restart");
         assert!(!view.host_changed(&Host::Sandbox(link)), "the same sandbox");
+        // Nor does A take it up again while it is noted nowhere: not by a
+        // piece sent again, nor the next, nor one out of order.
+        assert!(!store.claimable(&thread));
+        for seq in [1, 2, 9] {
+            assert_eq!(store.take(&a, &text(&thread, seq, seq, false, "late")), Taken::Foreign, "piece {seq}");
+        }
+        assert_eq!(store.view(&thread).unwrap().node, None);
         store.set(&thread, Meta::Node(a.clone()));
         store.set(&thread, Meta::LastHost(Host::Node(a.clone())));
         store.flush().await;
         assert!(!store.view(&thread).unwrap().host_changed(&Host::Node(a)));
         assert_eq!(Host::from_text("nonsense"), None);
         assert_eq!(Host::from_text(""), None);
+    }
+
+    /// A piece still being written as its thread leaves the machine never
+    /// puts the thread back there, in memory or on disk, whether it is
+    /// written before the hub notes it gone or after; nor does a piece claim
+    /// a thread the caller says lives elsewhere.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_piece_written_as_its_thread_leaves_never_puts_it_back() {
+        let dir = scratch("late-write");
+        let mut ids = IdGen::new();
+        let a: NodeId = ids.id(1);
+        let (before, after, elsewhere): (ThreadId, ThreadId, ThreadId) = (ids.id(1), ids.id(1), ids.id(1));
+        {
+            let (store, _out, _marks) = store(&dir, &a);
+            let piece = text(&before, 1, 1, false, "hello");
+            assert_eq!(store.take(&a, &piece), Taken::Next);
+            store.write(&a, piece).await;
+            store.set(&before, Meta::NoNode);
+            // Taken, and written only once the thread has left.
+            let piece = text(&after, 1, 1, false, "hello");
+            assert_eq!(store.take(&a, &piece), Taken::Next);
+            store.set(&after, Meta::NoNode);
+            assert!(!store.claimable(&after), "it ran, though nothing of it is written yet");
+            store.write(&a, piece).await;
+            store.flush().await;
+            for thread in [&before, &after] {
+                let view = store.view(thread).unwrap();
+                assert_eq!((view.node, view.last_seq), (None, 1), "kept, and noted nowhere");
+            }
+            assert!(store.claimable(&elsewhere));
+            for seq in [1, 2] {
+                assert_eq!(store.take_claiming(&a, &text(&elsewhere, seq, seq, false, "mine"), false, false), Taken::Foreign);
+            }
+            assert_eq!(store.view(&elsewhere).and_then(|view| view.node), None);
+            let first = text(&elsewhere, 1, 1, false, "mine");
+            assert_eq!(store.take_claiming(&a, &first, false, true), Taken::Next, "one that may is made its machine");
+            assert_eq!(store.view(&elsewhere).unwrap().node, Some(a.clone()));
+            store.write(&a, first).await;
+            store.flush().await;
+        }
+        let (store, _out, _marks) = store(&dir, &a);
+        for thread in [&before, &after] {
+            assert_eq!(store.view(thread).unwrap().node, None, "nor after a restart");
+        }
+        assert_eq!(store.view(&elsewhere).unwrap().node, Some(a));
     }
 
     fn handoff(thread: &ThreadId, seq: u64, generation: u64, state: Progress) -> EntryFrame {
@@ -12404,7 +12568,10 @@ mod tests {
         let hits = store.search(&said::match_all("release notes").unwrap(), 10, 10).unwrap();
         assert!(hits.iter().any(|hit| hit.thread == dest), "{} hits, none the fork's", hits.len());
 
-        // Its node goes on after the copy.
+        // It ran on no machine yet, and is none's to take up by a piece. The
+        // one its first turn is sent to goes on after the copy.
+        assert_eq!(store.take(&node, &text(&dest, 11, 11, false, "mine")), Taken::Foreign);
+        store.set(&dest, Meta::Node(node.clone()));
         assert_eq!(store.take(&node, &text(&dest, 3, 3, false, "late")), Taken::Repeat { have: 10 });
         let next = text(&dest, 11, 11, false, "Here is the outro");
         assert_eq!(store.take(&node, &next), Taken::Next);
@@ -12661,6 +12828,7 @@ mod tests {
             assert_eq!((view.last_seq, view.fork_carry), (25, true));
             let hits = store.search(&said::match_all("line plan").unwrap(), 50, 50).unwrap();
             assert_eq!(hits.iter().filter(|hit| hit.thread == dest).count(), 25, "every part indexed");
+            store.set(&dest, Meta::Node(node.clone()));
             assert_eq!(store.take(&node, &text(&dest, 26, 26, false, "next")), Taken::Next, "its node goes on after the copy");
         }
         // Owed across a restart, until given.
@@ -16198,11 +16366,30 @@ mod tests {
     /// across compactions, an index of an older shape read again.
     mod find {
         use super::*;
+        use crate::usage::tests::budgets_held;
         use pill_proto::ThreadVersion;
         use said::{FindQuery, FindScope};
 
+        /// The most pages of the database ([`pages_read`]) that may be read
+        /// over the 250,000-piece thread by a write with nothing due (it
+        /// reads none), by a page of Find (2,093; 6,059 were the busy thread
+        /// beside it read too), and by a page for a word so common that every
+        /// entry holds it (1,648 for `a`, 6,139 for `th`).
+        const WRITE_PAGES: i64 = 100;
+        const FIND_PAGES: i64 = 4_000;
+        const COMMON_PAGES: i64 = 12_000;
+
+        /// Never cut short by the clock, only by what is counted, so a busy
+        /// machine gives the same pages as an idle one. The clock's own cut:
+        /// [`a_page_the_clock_ends_goes_on_from_there`].
         fn query(needle: &str, threads: &[&ThreadId]) -> FindQuery {
-            FindQuery { needle: needle.into(), scopes: threads.iter().map(|t| FindScope { thread: Some((*t).clone()), ..FindScope::default() }).collect(), limit: 50, ..FindQuery::default() }
+            FindQuery {
+                needle: needle.into(),
+                scopes: threads.iter().map(|t| FindScope { thread: Some((*t).clone()), ..FindScope::default() }).collect(),
+                limit: 50,
+                times: said::FindTimes { scan: Duration::MAX, count: Duration::MAX },
+                ..FindQuery::default()
+            }
         }
 
         /// A long message, its words in the middle; a block streamed in
@@ -16272,6 +16459,28 @@ mod tests {
         fn cpu_time() -> Duration {
             static FIRST: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
             FIRST.get_or_init(Instant::now).elapsed()
+        }
+
+        /// What `ask` gives, and how many pages of the database it read (from
+        /// `conn`'s cache or the disk): its cost, the same however busy the
+        /// machine is.
+        fn pages_read<T>(conn: &Connection, ask: impl FnOnce() -> T) -> (T, i64) {
+            // Both counts since they were last asked for.
+            let taken = || {
+                [rusqlite::ffi::SQLITE_DBSTATUS_CACHE_HIT, rusqlite::ffi::SQLITE_DBSTATUS_CACHE_MISS]
+                    .into_iter()
+                    .map(|op| {
+                        let (mut current, mut highest) = (0, 0);
+                        // SAFETY: `conn`'s open handle, used by this thread alone, and two integers for the call to fill.
+                        let ok = unsafe { rusqlite::ffi::sqlite3_db_status(conn.handle(), op, &mut current, &mut highest, 1) };
+                        assert_eq!(ok, rusqlite::ffi::SQLITE_OK, "the connection's page counts");
+                        i64::from(current)
+                    })
+                    .sum::<i64>()
+            };
+            taken();
+            let given = ask();
+            (given, taken())
         }
 
         /// Memory's entries for `words` ([`said::entry_ids`]), timed against
@@ -16402,8 +16611,18 @@ mod tests {
 
         /// A six-month thread of 250,000 pieces beside a busy one: a page
         /// of it, with its totals, in under 50 ms, never reading the other.
+        ///
+        /// Its cost is held in every run by the pages of the database read,
+        /// which load does not change. The times are held only where the
+        /// hub's other time budgets are ([`budgets_held`]), and printed
+        /// elsewhere:
+        ///
+        /// ```text
+        /// cd pill && cargo test --release -p pill-hub --lib transcripts::tests::find::a_page_of
+        /// ```
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_page_of_a_quarter_million_piece_thread_takes_under_50_ms() {
+            let held = budgets_held();
             let dir = scratch("find-250k");
             let mut ids = IdGen::new();
             let node: NodeId = ids.id(1);
@@ -16422,35 +16641,27 @@ mod tests {
                 let due = said::Due::load(&conn).unwrap();
                 let t: i64 = conn.query_row("SELECT id FROM thread WHERE thread = ?1", [origin.as_str()], |row| row.get(0)).unwrap();
                 assert!(!due.has(t));
-                let mut best = Duration::MAX;
+                let (mut best, mut most_pages) = (Duration::MAX, 0);
                 for _ in 0..5 {
                     let mut index = said::Indexer::default();
                     index.touch(t);
                     let started = Instant::now();
-                    let flushed = index.flush(&conn, &due).unwrap();
+                    let (flushed, pages) = pages_read(&conn, || index.flush(&conn, &due).unwrap());
                     best = best.min(started.elapsed());
+                    most_pages = most_pages.max(pages);
                     assert!(flushed.due.is_empty() && flushed.later.is_empty());
                 }
-                eprintln!("a write touching the 250,000-entry thread, nothing due: {best:?}");
-                assert!(best < Duration::from_millis(1), "{best:?}");
+                eprintln!("a write touching the 250,000-entry thread, nothing due: {best:?}, {most_pages} pages");
+                assert!(most_pages <= WRITE_PAGES, "{most_pages} pages");
+                assert!(!held || best < Duration::from_millis(1), "{best:?}");
                 conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
             }
             let (store, _out, _marks) = store(&dir, &node);
             let ask = query("kingfisher_7f", &[&origin]);
-            // The totals stop counting at `FIND_COUNT_TIME`, which a busy
-            // machine can pass: then they are short, never more, and say so.
-            let totals = |page: &said::FindPage| {
-                if page.total_exact {
-                    assert_eq!(page.total_matches, 250);
-                } else {
-                    assert!(page.total_matches <= 250, "{}", page.total_matches);
-                }
-                page.total_exact
-            };
             let first = store.find(&ask).unwrap();
             assert_eq!(first.hits.len(), 50);
             assert!(first.has_more && !first.scanned && first.other_versions_hits == 0, "{:?}", (first.has_more, first.scanned, first.other_versions_hits));
-            let mut saw_exact = totals(&first);
+            assert_eq!((first.total_matches, first.total_exact), (250, true));
             assert!(first.hits.iter().all(|hit| hit.scope == 0 && hit.seq % 1_000 == 0));
             assert_eq!(first.hits[0].seq, 250_000, "newest first");
             assert!(first.hits.windows(2).all(|pair| pair[0].seq > pair[1].seq));
@@ -16459,17 +16670,19 @@ mod tests {
                 let started = Instant::now();
                 let page = store.find(&ask).unwrap();
                 best = best.min(started.elapsed());
-                assert_eq!((&page.hits, page.has_more, page.next, page.scanned, page.other_versions_hits), (&first.hits, first.has_more, first.next, first.scanned, first.other_versions_hits));
-                saw_exact |= totals(&page);
+                assert_eq!(page, first);
             }
-            assert!(saw_exact, "at least one page counted all 250 matches");
-            eprintln!("thread.find over 250,000 pieces: {best:?}");
-            assert!(best < Duration::from_millis(50), "a page took {best:?}");
+            let conn = open_for_reading(&dir.join("transcripts.db")).unwrap();
+            let (page, pages) = pages_read(&conn, || said::find(&conn, &ask).unwrap());
+            assert_eq!(page, first);
+            eprintln!("thread.find over 250,000 pieces: {best:?}, {pages} pages");
+            assert!(pages <= FIND_PAGES, "a page read {pages} pages");
+            assert!(!held || best < Duration::from_millis(50), "a page took {best:?}");
             // Paged on: the next 50, after the last.
             let next = store.find(&FindQuery { cursor: first.next, ..ask.clone() }).unwrap();
             assert_eq!(first.next.map(|next| (next.scope, next.id, next.scan)), Some((0, first.hits[49].id, false)));
             assert_eq!(next.hits[0].seq, first.hits[49].seq - 1_000);
-            totals(&next);
+            assert_eq!((next.total_matches, next.total_exact), (250, true));
             // Short and common: every entry of both threads holds them.
             for common in ["a", "th"] {
                 let ask = query(common, &[&origin]);
@@ -16481,12 +16694,14 @@ mod tests {
                     best = best.min(started.elapsed());
                 }
                 let page = page.unwrap();
-                eprintln!("thread.find `{common}` over 250,000 pieces: {best:?}");
+                let (_, pages) = pages_read(&conn, || said::find(&conn, &ask).unwrap());
+                eprintln!("thread.find `{common}` over 250,000 pieces: {best:?}, {pages} pages");
                 assert!(page.hits.len() == 50 && page.has_more && !page.scanned && !page.total_exact, "{common}");
                 // The newest entry with a word starting so (the one before
                 // the last, whose words do not).
                 assert!(page.hits.iter().all(|hit| hit.scope == 0) && page.hits[0].seq == 249_999, "{common}: {}", page.hits[0].seq);
-                assert!(best < Duration::from_millis(100), "`{common}` took {best:?}");
+                assert!(pages <= COMMON_PAGES, "`{common}` read {pages} pages");
+                assert!(!held || best < Duration::from_millis(100), "`{common}` took {best:?}");
             }
             // Memory's words all wanted: matched by the index itself, chunk by
             // chunk, and in the long entries' words whole, each by one cursor
@@ -16508,7 +16723,6 @@ mod tests {
             // prefixes merge long lists), which Memory must stay close to:
             // taken in turn, the best of five each, so a loaded moment
             // slows both rather than one.
-            let conn = open_for_reading(&dir.join("transcripts.db")).unwrap();
             let all = said::match_all("message routine 123457").unwrap();
             let words = format!("text : ({all})");
             let mut index_and = conn.prepare("SELECT count(*) FROM piece_fts2 WHERE piece_fts2 MATCH ?1").unwrap();
@@ -16542,11 +16756,13 @@ mod tests {
             // Close to the index's own AND (within three times it); where the
             // machine makes Memory's grouping of the entries itself slower
             // than that (a loaded sandbox), within twice that grouping as it
-            // was before long entries' words whole.
-            assert!(rare <= (native * 3).max(alone * 2) + Duration::from_millis(25), "Memory took {rare:?}, the index alone {native:?}, the chunks alone {alone:?}");
+            // was before long entries' words whole. Times by the clock, taken
+            // at different moments, so held only where the others are; the
+            // entries' own cost is held in every run, by `shapes` above.
+            assert!(!held || rare <= (native * 3).max(alone * 2) + Duration::from_millis(25), "Memory took {rare:?}, the index alone {native:?}, the chunks alone {alone:?}");
             let (far, found) = timed("kestrel osprey");
             assert!((20..=40).contains(&found), "the 20 best and the 20 newest: {found}");
-            assert!(far < Duration::from_millis(1_000), "{far:?}");
+            assert!(!held || far < Duration::from_millis(1_000), "{far:?}");
             // Every one of 20,250 entries holds all three: each is scored.
             let (_, found) = timed("mentions kingfisher passing");
             assert!(found >= 20, "{found}");
@@ -16643,49 +16859,56 @@ mod tests {
                 assert!(!page.scanned && !page.has_more && page.next.is_none() && page.total_exact, "earlier={earlier}: {page:?}");
                 assert_eq!((seqs(&page), page.total_matches, page.other_versions_hits), (all.clone(), total, 2), "earlier={earlier}");
                 assert_eq!(page.total_matches, on_page(&page), "earlier={earlier}");
-                // The totals stop counting at `FIND_COUNT_TIME`, which a
-                // busy machine can pass: then they are short (never fewer
-                // than the page's own), never more, and say so.
-                let totals = |page: &said::FindPage| {
-                    if page.total_exact {
-                        assert_eq!((page.total_matches, page.other_versions_hits), (total, 2), "earlier={earlier}: {page:?}");
-                    } else {
-                        let superseded = page.hits.iter().filter(|hit| hit.superseded).count() as u32;
-                        assert!((on_page(page)..=total).contains(&page.total_matches), "earlier={earlier}: {page:?}");
-                        assert!((superseded..=2).contains(&page.other_versions_hits), "earlier={earlier}: {page:?}");
-                    }
-                    page.total_exact
-                };
-                // Two a page: the first full, its totals still exact. A busy
-                // machine may cut one read's count short, so the first page
-                // is read again (the same page each time) until one counts
-                // every match: only the first page's own reads pin it, so a
-                // full first page marked inexact never passes on a later
-                // page's count.
+                // Two a page: the first full, its totals still exact.
                 ask.limit = 2;
                 let first = store.find(&ask).unwrap();
                 assert_eq!(seqs(&first), all[..2].to_vec(), "earlier={earlier}");
                 assert!(first.has_more, "earlier={earlier}: {first:?}");
                 assert_eq!(first.next.map(|next| (next.scope, next.id, next.scan, next.unfound)), Some((0, first.hits[1].id, false, false)), "earlier={earlier}");
-                let mut first_exact = totals(&first);
-                for _ in 0..5 {
-                    if first_exact {
-                        break;
-                    }
-                    let again = store.find(&ask).unwrap();
-                    assert_eq!((&again.hits, again.has_more, again.next), (&first.hits, first.has_more, first.next), "earlier={earlier}");
-                    first_exact = totals(&again);
-                }
-                assert!(first_exact, "earlier={earlier}: a full first page counted every match on its own walk");
-                // On from there, to the last: the same totals where counted.
+                let totals = |page: &said::FindPage| (page.total_exact, page.total_matches, page.other_versions_hits);
+                assert_eq!(totals(&first), (true, total, 2), "earlier={earlier}: {first:?}");
+                // On from there, to the last: the same totals.
                 let (mut seen, mut cursor) = (seqs(&first), first.next);
                 while let Some(next) = cursor {
                     let page = store.find(&FindQuery { cursor: Some(next), ..ask.clone() }).unwrap();
-                    totals(&page);
+                    assert_eq!(totals(&page), (true, total, 2), "earlier={earlier}: {page:?}");
                     seen.extend(seqs(&page));
                     cursor = page.next.filter(|_| page.has_more);
                 }
                 assert_eq!(seen, all, "earlier={earlier}");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A page whose time is up as it starts still reads one entry, through
+        /// the index or one by one, and says it goes on; the pages after give
+        /// each hit once, and totals the time cut short say so.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_page_the_clock_ends_goes_on_from_there() {
+            assert_eq!((said::FindTimes::default().scan, said::FindTimes::default().count), (Duration::from_millis(40), Duration::from_millis(20)));
+            let dir = scratch("find-clock");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (thread, member): (ThreadId, pill_proto::MemberId) = (ids.id(1), ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            hand(&store, &node, (1..=5).map(|seq| message(&thread, seq, 2_000 + seq as i64, &member, "plover 検索")).collect()).await;
+            store.flush().await;
+            for (needle, scanned) in [("plover", false), ("検索", true)] {
+                let mut ask = query(needle, &[&thread]);
+                ask.times = said::FindTimes { scan: Duration::ZERO, count: Duration::ZERO };
+                let mut seen = Vec::new();
+                loop {
+                    let page = store.find(&ask).unwrap();
+                    assert_eq!((page.hits.len(), page.scanned, page.total_exact, page.total_matches), (1, scanned, false, 1), "{needle}: {page:?}");
+                    seen.push(page.hits[0].seq);
+                    assert_eq!(page.has_more, page.next.is_some(), "{needle}: {page:?}");
+                    if !page.has_more {
+                        break;
+                    }
+                    assert!(seen.len() < 5, "{needle}: never ends: {page:?}");
+                    ask.cursor = page.next;
+                }
+                assert_eq!(seen, vec![5, 4, 3, 2, 1], "{needle}");
             }
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -17435,6 +17658,18 @@ mod tests {
                 scrubbed(j!({ "kind": "unknown", "name": "tool_run", "input": { "name": "integration_exec", "args": "{\"integration\": zephyrine" } }), "tool_run"),
                 j!({ "kind": "unknown", "name": "tool_run", "input": { "name": "integration_exec", "args": r } })
             );
+            // Under `input` (Hill-Climb Wave 9A): the same, as an object, as
+            // text, and through `tool_run` of `tool_run`.
+            let kept = j!({ "integration": "aws", "profile": "work", "args": [r] });
+            for (sent, wanted) in [
+                (j!({ "name": "integration_exec", "input": { "integration": "aws", "profile": "work", "args": ["zephyrine"] } }), j!({ "name": "integration_exec", "input": kept })),
+                (j!({ "name": "integration_exec", "input": text }), j!({ "name": "integration_exec", "input": kept })),
+                (j!({ "name": "tool_run", "input": { "name": "integration_exec", "input": text } }), j!({ "name": "tool_run", "input": { "name": "integration_exec", "input": kept } })),
+                (j!({ "name": "tool_run", "input": j!({ "name": "integration_exec", "args": text }).to_string() }), j!({ "name": "tool_run", "input": { "name": "integration_exec", "args": kept } })),
+                (j!({ "name": "integration_exec", "input": "{\"integration\": zephyrine" }), j!({ "name": "integration_exec", "input": r })),
+            ] {
+                assert_eq!(scrubbed(j!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": sent }), "integration_exec"), j!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": wanted }));
+            }
             // An `unknown` call of another tool: its name kept, its input not.
             assert_eq!(
                 scrubbed(j!({ "kind": "unknown", "name": "Agent", "input": { "name": "zephyrine", "prompt": "zephyrine" } }), "agent"),
@@ -17683,6 +17918,55 @@ mod tests {
             assert_eq!(done.blocks, 1, "its own purge finds it: {done:?}");
             assert_eq!(settled_labels(&store, &thread), [REDACTED_ACTION_LABEL]);
             let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// The same of a run whose arguments were sent as `input` (Hill-Climb
+        /// Wave 9A), an object, its JSON text or a `tool_run`'s own: scrubbed
+        /// for another integration, it still says whose it is, so the purge of
+        /// its own profile alone, which has no other way to, finds it; a
+        /// sibling profile's does not.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_run_given_its_arguments_as_input_scrubbed_is_still_found_by_its_own_purge() {
+            use serde_json::json as j;
+            let mut entry = crate::integrations::catalog().iter().next().expect("a built-in").clone();
+            entry.id = "aws".into();
+            let catalog = crate::integrations::Catalog::of([entry.clone()]);
+            let of_profile = |slug: &str| {
+                let profile = crate::retention::ProfileRef { id: IdGen::new().id(1), slug: slug.into(), name: format!("{slug} account") };
+                let scope = RetentionScope { integration_id: "aws".into(), profile_id: Some(profile.id.to_string()), include_bare: false };
+                RetentionOrder { scope, ..order(crate::retention::Matcher::new(&entry, Some(&profile), false, &catalog).into_match(), RetentionSpan::default()) }
+            };
+            let run = |word: &str| j!({ "integration": "aws", "profile": "work", "args": [word] });
+            for (at, sent, kept) in [
+                ("object", j!({ "name": "integration_exec", "input": run("zephyrine") }), j!({ "name": "integration_exec", "input": run(REDACTED_RECORD_TEXT) })),
+                ("text", j!({ "name": "integration_exec", "input": run("zephyrine").to_string() }), j!({ "name": "integration_exec", "input": run(REDACTED_RECORD_TEXT) })),
+                (
+                    "nested",
+                    j!({ "name": "tool_run", "input": { "name": "integration_exec", "input": run("zephyrine") } }),
+                    j!({ "name": "tool_run", "input": { "name": "integration_exec", "input": run(REDACTED_RECORD_TEXT) } }),
+                ),
+            ] {
+                let dir = scratch(&format!("retention-input-run-{at}"));
+                let mut ids = IdGen::new();
+                let node: NodeId = ids.id(1);
+                let thread: ThreadId = ids.id(1);
+                let (store, _out, _marks) = store(&dir, &node);
+                store.taint(&thread, "gws", None, None, 1_000);
+                let given = |input: serde_json::Value| j!({ "kind": "unknown", "name": "tool_run", "input": input });
+                hand(&store, &node, vec![EntryFrame { at: 2_000, ..called(&thread, 1, pill_proto::tool_run::TOOL_RUN, "Ran zephyrine", given(sent), "zephyrine") }]).await;
+                store.flush().await;
+                let done = store.redact_retention(order(gws(), RetentionSpan::default())).await.unwrap();
+                assert_eq!((done.blocks, done.actions_scrubbed), (0, 1), "{at}: {done:?}");
+                assert_eq!(store.action_detail(&thread, 1).unwrap().unwrap().input, Some(given(kept)), "{at}");
+                let again = store.redact_retention(order(gws(), RetentionSpan::default())).await.unwrap();
+                assert_eq!((again.blocks, again.actions_scrubbed), (0, 0), "{at}, again: nothing");
+                let done = store.redact_retention(of_profile("home")).await.unwrap();
+                assert_eq!(done.blocks, 0, "{at}: a sibling's: {done:?}");
+                let done = store.redact_retention(of_profile("work")).await.unwrap();
+                assert_eq!(done.blocks, 1, "{at}: its own profile's purge finds it: {done:?}");
+                assert_eq!(settled_labels(&store, &thread), [REDACTED_ACTION_LABEL], "{at}");
+                let _ = std::fs::remove_dir_all(&dir);
+            }
         }
 
         /// A title with no space in it, kept as an action's tool id by a node
@@ -18014,6 +18298,9 @@ mod tests {
                 ("integration_exec", cut(), vec![], "aws", true),
                 ("tool_run", None, vec![], "aws", true),
                 ("integration_exec", None, vec![], "github", false),
+                ("mcp__pill__integration_exec", None, vec![], "aws", true),
+                ("mcp__pill_integration_exec", cut(), vec![], "aws", true),
+                ("mcp__pill__integration_exec", None, vec![], "github", false),
                 ("integration_request_access", None, vec![], "aws", false),
                 ("exec", None, vec![], "aws", false),
                 ("codemode", None, vec![], "aws", true),
@@ -18358,6 +18645,84 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
         }
 
+        /// A purge reads each `exec` block once to tell a shell command from
+        /// a script, however many pieces it has and whatever the answer; each
+        /// block for itself, though another thread has one of the same
+        /// number; and afresh in the next purge, which finds a script said
+        /// since.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_purge_reads_each_exec_block_once_to_tell_a_shell_command() {
+            use serde_json::json as j;
+            let dir = scratch("retention-exec-once");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (commands, scripts): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            let shell = || Some(j!({ "kind": "exec", "command": "aws s3 ls" }));
+            let script = |id: &str| Some(j!({ "kind": "unknown", "name": "exec", "input": { "code": format!("await tools.pill.integration_exec({{ integration: '{id}', args: ['s3'] }})") } }));
+            let piece = |thread: &ThreadId, seq: u64, block: u64, open: bool, input: Option<serde_json::Value>| {
+                let output = (!open).then(|| "zephyrine".to_owned());
+                EntryFrame { block, open, detail: Some(ActionDetail { input, output, ..Default::default() }), ..called(thread, seq, "exec", "Ran it", j!({}), "ok") }
+            };
+            // Blocks 1 to 3 of each thread, their pieces apart: a command, one
+            // said three times over, and what no open piece says; against
+            // scripts of the same numbers, the third another integration's.
+            hand(
+                &store,
+                &node,
+                vec![
+                    piece(&commands, 1, 1, true, shell()),
+                    piece(&commands, 2, 2, true, shell()),
+                    piece(&commands, 3, 3, true, None),
+                    piece(&commands, 4, 2, true, shell()),
+                    piece(&commands, 5, 1, false, None),
+                    piece(&commands, 6, 2, false, None),
+                    piece(&commands, 7, 3, false, None),
+                ],
+            )
+            .await;
+            hand(
+                &store,
+                &node,
+                vec![
+                    piece(&scripts, 1, 1, true, script("aws")),
+                    piece(&scripts, 2, 2, true, script("aws")),
+                    piece(&scripts, 3, 3, true, script("github")),
+                    piece(&scripts, 4, 1, false, None),
+                    piece(&scripts, 5, 2, false, None),
+                    piece(&scripts, 6, 3, false, None),
+                ],
+            )
+            .await;
+            store.flush().await;
+            let read = || {
+                let mut read = std::mem::take(&mut *store.inner.shared.counts.shells_read.lock().unwrap());
+                read.sort_unstable();
+                let all = read.len();
+                read.dedup();
+                assert_eq!(read.len(), all, "none twice: {read:?}");
+                all
+            };
+            let kept = |thread: &ThreadId, seqs: std::ops::RangeInclusive<u64>| seqs.filter(|seq| store.action_detail(thread, *seq).unwrap().is_some()).collect::<Vec<_>>();
+            assert_eq!(store.redact_retention(whole("gws")).await.unwrap().blocks, 0, "another integration's");
+            assert_eq!(read(), 6, "every block, matched or not");
+            assert_eq!(store.redact_retention(whole("aws")).await.unwrap().blocks, 2);
+            assert_eq!(read(), 6, "again for a purge of its own");
+            assert_eq!(kept(&commands, 1..=7), [1, 2, 3, 4, 5, 6, 7], "commands stay");
+            assert_eq!(kept(&scripts, 1..=6), [3, 6], "another integration's script stays");
+            // Block 4 a command as one purge reads it, a script by the next.
+            hand(&store, &node, vec![piece(&commands, 8, 4, true, shell())]).await;
+            store.flush().await;
+            assert_eq!(store.redact_retention(whole("aws")).await.unwrap().blocks, 0);
+            hand(&store, &node, vec![piece(&commands, 9, 4, true, script("aws")), piece(&commands, 10, 4, false, None)]).await;
+            store.flush().await;
+            read();
+            assert_eq!(store.redact_retention(whole("aws")).await.unwrap().blocks, 1, "never by an older purge's answer");
+            read();
+            assert_eq!(kept(&commands, 8..=10), [0u64; 0]);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
         /// So a purge redacts whole a subagent's and a Code Mode call so kept.
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_purge_takes_a_call_whose_cut_step_names_its_integration() {
@@ -18555,6 +18920,7 @@ mod tests {
             store.session_cleared(&source, 3_000, false);
             store.flush().await;
             assert_eq!(store.fork_copy(&source, &fork, &[], 1, None).await.unwrap().pieces, 3);
+            store.set(&fork, Meta::Node(node.clone()));
             for thread in [&source, &fork] {
                 hand(
                     &store,
@@ -18683,6 +19049,46 @@ mod tests {
             assert!(!redacted(1) && !redacted(5), "another integration's runs stay, before and after");
             assert!(!redacted(2), "a call of the same name long before it was seen stays");
             let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A run of `integration_exec` named with Pill's prefix, by either
+        /// spelling of it, is taken by what it was given, as the bare name
+        /// is: by its integration's purge and its profile's, never by a
+        /// sibling's or another integration's. Another server's tool of the
+        /// same name is no run.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_retention_redaction_takes_a_prefixed_integration_exec_run() {
+            let mut entry = crate::integrations::catalog().iter().next().expect("a built-in").clone();
+            entry.id = "aws".into();
+            let catalog = crate::integrations::Catalog::of([entry.clone()]);
+            let of_profile = |slug: &str| {
+                let profile = crate::retention::ProfileRef { id: IdGen::new().id(1), slug: slug.into(), name: format!("{slug} account") };
+                let scope = RetentionScope { integration_id: "aws".into(), profile_id: Some(profile.id.to_string()), include_bare: false };
+                RetentionOrder { scope, ..order(crate::retention::Matcher::new(&entry, Some(&profile), false, &catalog).into_match(), RetentionSpan::default()) }
+            };
+            let run = |integration: &str, profile: &str| serde_json::json!({ "integration": integration, "profile": profile, "args": ["s3", "ls"] });
+            for (name, tool) in [("double", "mcp__pill__integration_exec"), ("single", "mcp__pill_integration_exec")] {
+                let dir = scratch(&format!("retention-prefixed-exec-{name}"));
+                let mut ids = IdGen::new();
+                let node: NodeId = ids.id(1);
+                let thread: ThreadId = ids.id(1);
+                let (store, _out, _marks) = store(&dir, &node);
+                let calls = vec![
+                    called(&thread, 1, tool, "Listed buckets", run("aws", "work"), "zephyrine bucket"),
+                    called(&thread, 2, tool, "Listed buckets", run("aws", "home"), "plover bucket"),
+                    called(&thread, 3, tool, "Listed pulls", run("github", "work"), "pulls"),
+                    called(&thread, 4, "mcp__other__integration_exec", "Ran it", run("aws", "work"), "ran"),
+                ];
+                hand(&store, &node, calls).await;
+                store.flush().await;
+                let left = || [1, 2, 3, 4].map(|seq| store.action_detail(&thread, seq).unwrap().is_some());
+                assert_eq!(store.redact_retention(whole("gws")).await.unwrap().blocks, 0, "{tool}: another integration's purge");
+                assert_eq!(store.redact_retention(of_profile("work")).await.unwrap().blocks, 1, "{tool}: its profile's");
+                assert_eq!(left(), [false, true, true, true], "{tool}: a sibling's stays");
+                store.redact_retention(whole("aws")).await.unwrap();
+                assert_eq!(left(), [false, false, true, true], "{tool}: the whole integration's");
+                let _ = std::fs::remove_dir_all(&dir);
+            }
         }
 
         /// P2-4: a taint cleared with its session is kept as history: a
@@ -20715,27 +21121,14 @@ mod tests {
             let mut pieces: Vec<EntryFrame> = (1..=100).map(|seq| message(&few, seq, 2_000 + seq as i64, &member, "a routine visit to the store")).collect();
             pieces.push(message(&few, 101, 3_000, &member, "the restore routine ran"));
             hand(&store, &node, pieces).await;
+            store.set(&many, Meta::Node(node.clone()));
             hand(&store, &node, vec![message(&many, 6_001, 9_000, &member, "the restore routine ran")]).await;
             store.flush().await;
             // 100 candidates, all counted: the first page reads each entry.
-            // The totals stop counting at `FIND_COUNT_TIME` (20 ms), which a
-            // busy machine can pass: then the page says it goes on, nothing
-            // found yet, and is asked again until one counts them all. Only
-            // a page that took that long may stop short.
             let mut ask = query("store routine", &[&few]);
             ask.scan_most = Some(30);
-            let began = Instant::now();
-            let page = loop {
-                let asked = Instant::now();
-                let page = store.find(&ask).unwrap();
-                let took = asked.elapsed();
-                if page.scanned {
-                    break page;
-                }
-                assert!(took >= Duration::from_millis(20), "100 candidates not all counted, after only {took:?}: {page:?}");
-                assert!(page.hits.is_empty() && page.has_more && !page.total_exact && page.next.is_some_and(|next| next.unfound && !next.scan), "{page:?}");
-                assert!(began.elapsed() < Duration::from_secs(60), "no first page counted all 100 candidates: {page:?}");
-            };
+            let page = store.find(&ask).unwrap();
+            assert!(page.scanned, "{page:?}");
             assert_eq!(page.hits.iter().map(|hit| hit.seq).collect::<Vec<_>>(), vec![101], "{page:?}");
             // 6,000, more than the totals read: on through the candidates,
             // nothing found yet, then each entry from the start.
@@ -20747,8 +21140,7 @@ mod tests {
                 seen.extend(page.hits.iter().map(|hit| hit.seq));
                 if !page.scanned {
                     assert!(page.hits.is_empty() && page.has_more && page.next.is_some_and(|next| next.unfound && !next.scan), "{page:?}");
-                    // Below the page before, so the pages end, however many
-                    // a busy machine's time splits them into.
+                    // Below the page before, so the pages end.
                     assert!(ask.cursor.is_none_or(|before| page.next.is_some_and(|next| next.id < before.id)), "it goes on: {page:?}");
                     carried += 1;
                 }

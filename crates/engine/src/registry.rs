@@ -153,13 +153,18 @@ pub const CLOUD_HARNESS_IDS: &[HarnessId] = &[HarnessId::Codex, HarnessId::Claud
 /// engine's assembly, on any disk.
 const RUN_ENVIRONMENT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// What a [`RunEnvironment`] left out of a run it prepared.
+/// What a [`RunEnvironment`] says of a run it prepared.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PreparedRun {
     /// The MCP servers the run would have been given but is not, by name
     /// (spec #35512: the hub that reaches them is not reached now). The
     /// run goes without them; its chat is told so.
     pub omitted_mcp: Vec<String>,
+    /// The credential the run was prepared with
+    /// ([`RunEnvironment::credential`]), read together with what was put in
+    /// the request: what `credential` gives a moment later may be another
+    /// already. `None`: `credential` is asked once the run is prepared.
+    pub credential: Option<String>,
 }
 
 /// Host-side environment for agent spawns (the Cloud device's credential
@@ -178,7 +183,8 @@ pub trait RunEnvironment: Send + Sync {
     ) -> Result<(), String>;
 
     /// [`Self::prepare`], saying too what the environment left out of the
-    /// run ([`PreparedRun`]). By default it leaves nothing out.
+    /// run and the credential it was prepared with ([`PreparedRun`]). By
+    /// default it says neither.
     async fn prepare_with_report(
         &self,
         harness: HarnessId,
@@ -437,7 +443,10 @@ impl HarnessRegistry {
     }
 
     /// [`Self::prepare_run`], saying too what the environments left out of
-    /// the run ([`RunEnvironment::prepare_with_report`]).
+    /// the run, and the credential it was prepared with where one says it
+    /// ([`RunEnvironment::prepare_with_report`]). The environments come in
+    /// the order [`Self::run_credential`] asks them in: an earlier one that
+    /// says none but has one now goes before a later one's.
     pub async fn prepare_run_with_report(
         &self,
         harness: HarnessId,
@@ -452,10 +461,20 @@ impl HarnessRegistry {
             return Err("This machine's agent logins aren't ready yet. Send again in a moment.".into());
         }
         let mut prepared = PreparedRun::default();
-        for environment in self.environments() {
+        let environments = self.environments();
+        for (nth, environment) in environments.iter().enumerate() {
             let report = environment
                 .prepare_with_report(harness, chat_id, request)
                 .await?;
+            if prepared.credential.is_none() && report.credential.is_some() {
+                for earlier in &environments[..nth] {
+                    prepared.credential = earlier.credential(harness, chat_id).await;
+                    if prepared.credential.is_some() {
+                        break;
+                    }
+                }
+                prepared.credential = prepared.credential.or(report.credential);
+            }
             for server in report.omitted_mcp {
                 if !prepared.omitted_mcp.contains(&server) {
                     prepared.omitted_mcp.push(server);
@@ -2229,6 +2248,76 @@ mod gate_tests {
             request.env.get("HARNESS").map(String::as_str),
             Some("Codex")
         );
+    }
+
+    /// The credential a run was prepared with is the one the first
+    /// environment that has one says, as `run_credential` asks them: one it
+    /// was prepared with stands though it is another by now, and an earlier
+    /// environment's, said or not, goes before a later one's.
+    #[tokio::test]
+    async fn the_credential_a_run_was_prepared_with_is_the_first_environments() {
+        struct Says(Option<&'static str>, Option<&'static str>);
+        #[async_trait::async_trait]
+        impl RunEnvironment for Says {
+            async fn prepare(
+                &self,
+                _harness: HarnessId,
+                _chat_id: Option<&str>,
+                _request: &mut zeron_proto::RunRequest,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+            async fn prepare_with_report(
+                &self,
+                _harness: HarnessId,
+                _chat_id: Option<&str>,
+                _request: &mut zeron_proto::RunRequest,
+            ) -> Result<PreparedRun, String> {
+                Ok(PreparedRun {
+                    credential: self.0.map(str::to_owned),
+                    ..PreparedRun::default()
+                })
+            }
+            async fn credential(
+                &self,
+                _harness: HarnessId,
+                _chat_id: Option<&str>,
+            ) -> Option<String> {
+                self.1.map(str::to_owned)
+            }
+        }
+        let mut request: zeron_proto::RunRequest = serde_json::from_str(
+            r#"{"prompt":"p","model":null,"reasoning":null,"cwd":".","sandbox":"workspace-write","resume":null}"#,
+        )
+        .unwrap();
+        for (host, account, wanted) in [
+            (
+                Says(Some("host:then"), Some("host:now")),
+                Says(Some("account:then"), Some("account:now")),
+                Some("host:then"),
+            ),
+            (
+                Says(None, Some("host:now")),
+                Says(Some("account:then"), Some("account:now")),
+                Some("host:now"),
+            ),
+            (
+                Says(None, None),
+                Says(Some("account:then"), Some("account:now")),
+                Some("account:then"),
+            ),
+            // Said by neither: `run_credential` is asked after.
+            (Says(None, None), Says(None, Some("account:now")), None),
+        ] {
+            let registry = HarnessRegistry::new();
+            registry.set_run_environment(Arc::new(host));
+            registry.set_account_environment(Arc::new(account));
+            let prepared = registry
+                .prepare_run_with_report(HarnessId::Codex, Some("chat"), &mut request)
+                .await
+                .unwrap();
+            assert_eq!(prepared.credential.as_deref(), wanted);
+        }
     }
 
     /// Every agent spawn carries the commit-credit hooks while that's on.

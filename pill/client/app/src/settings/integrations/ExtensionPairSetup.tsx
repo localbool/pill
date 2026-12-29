@@ -32,6 +32,7 @@
 import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Btn, Note, Spin, toast } from "../../kit";
+import { focusAdrift } from "../../shell/focusBack";
 import { LRow, LRows } from "../DetailParts";
 import { Within, asPart } from "../Within";
 import { Apart } from "./parts";
@@ -134,9 +135,13 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
   const pollMs = ep.verify_poll_ms ?? 2000;
   const rows = integrationRows();
   const again = x.again;
+  /**
+   * The browsers other profiles hold. This sheet's own profile (`pid`) is left out: Connect binds its browser before the
+   * sheet's last write, and where that is refused the browser answers again, or is let go for another one chosen (#81406).
+   */
   const known = () =>
     profilesOf(rows.profiles(), e.id)
-      .filter((p) => p.id !== again?.id)
+      .filter((p) => p.id !== pid)
       .map((p) => browserIdOf(p))
       .filter(Boolean);
 
@@ -259,11 +264,12 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
   const step = (tell: string) => {
     x.say(tell);
     requestAnimationFrame(() => {
-      const a = document.activeElement;
-      if (a && a !== document.body && a.isConnected) return;
+      const sheet = document.querySelector<HTMLElement>(".um-int-sheet");
+      // The sheet's own box is no button of a row: the window takes the focus there as the one that held it goes.
+      if (!focusAdrift(sheet)) return;
       const next = list()?.querySelector<HTMLButtonElement>("button:not(:disabled)");
-      const pri = document.querySelector<HTMLButtonElement>(".um-int-sheet .u-sheet-f .u-btn.pri:not(:disabled)");
-      (next ?? pri ?? document.querySelector<HTMLElement>(".um-int-sheet"))?.focus({ preventScroll: true });
+      const pri = sheet?.querySelector<HTMLButtonElement>(".u-sheet-f .u-btn.pri:not(:disabled)");
+      (next ?? pri ?? sheet)?.focus({ preventScroll: true });
     });
   };
 

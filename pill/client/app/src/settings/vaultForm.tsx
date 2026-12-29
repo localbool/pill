@@ -17,6 +17,7 @@ import type { Wrote } from "./Form";
 import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
+import { syncSaid } from "./syncSaid";
 
 /** One setting: its name, a quiet line, and the control it ends with. */
 export function SetRow(props: { name: JSX.Element | string; id?: string; line?: JSX.Element | string; fault?: string; data?: Record<`data-${string}`, string>; children?: JSX.Element }): JSX.Element {
@@ -70,7 +71,7 @@ export function TokenField(props: { id: string; name: string; value: readonly st
   let field: HTMLInputElement | undefined;
   const [typed, setTyped] = createSignal("");
   const [own, setOwn] = createSignal("");
-  const why = () => own() || props.why || "";
+  const why = () => syncSaid(own() || props.why || "");
   const write = async (edit: ListEdit) => {
     const w = await props.onChange(edit);
     setOwn(w === true ? "" : typeof w === "string" ? w : t("settingsInline.settings.notSaved"));
@@ -201,7 +202,7 @@ export function FieldWhy(props: { id: string; why: string | undefined }): JSX.El
     <p class="u-field-h vf-h" id={props.id} role={props.why ? "alert" : undefined}>
       <Show when={props.why}>
         <Ic i="i-fault" class="u-ic" />
-        {props.why}
+        {syncSaid(props.why!)}
       </Show>
     </p>
   );

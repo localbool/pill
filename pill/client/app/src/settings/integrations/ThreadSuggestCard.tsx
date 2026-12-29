@@ -27,13 +27,15 @@ import { the, useRow } from "../../sync";
 import { useModel } from "../../model";
 import type { Block } from "../../thread/blocks";
 import { connectionOf, declineSuggestion, integrationRows, profilesOf, useCatalog, useMachines } from "./api";
-import { AUTH_STATE_WORD, accessOf, eligible, entryOf, health, levelWord, policyFor, readyHealth, said } from "./catalog";
+import { AUTH_STATE_WORD, inEnglishName, accessOf, eligible, entryOf, health, levelWord, policyFor, readyHealth, said } from "./catalog";
 import { openIntegrations, openSetup } from "./launch";
 import { IntegrationIcon } from "./parts";
 import type { Entry, Place, ProfileRow } from "./types";
 import "../../design/integrations.css";
 import "../../i18n/catalogs/en/settingsInline";
 import { t } from "../../i18n/t";
+import { inEnglish } from "../../i18n/current";
+import { nameGap } from "../../i18n/join";
 import { nameComma } from "../commas";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
@@ -302,7 +304,7 @@ export function ThreadSuggestCard(props: { block: Extract<Block, { kind: "integr
   const later = () => {
     keep({ ...kept(), state: "dismissed", open: false });
     toHead();
-    void declineSuggestion(props.thread, either(off().map((x) => x.name))).then((a) => {
+    void declineSuggestion(props.thread, inEnglish(() => either(off().map(inEnglishName)))).then((a) => {
       if (!a.ok) toast({ text: t("settingsInline.threadSuggestCard.notSentAgent"), tone: "fault" });
     });
   };
@@ -421,7 +423,7 @@ export function ThreadSuggestCard(props: { block: Extract<Block, { kind: "integr
                   let btn: HTMLButtonElement | undefined;
                   return (
                     <Btn kind={state() === "open" && off()[0]?.id === x().id ? "pri" : ""} aria-haspopup="dialog" ref={(el) => (btn = el)} onClick={() => connect(x(), btn ?? null)}>
-                      {`${verb(x())} ${x().name}`}
+                      {`${verb(x())}${nameGap(verb(x()), x().name)}${x().name}`}
                     </Btn>
                   );
                 }}

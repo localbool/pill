@@ -591,7 +591,7 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
             // A lease starts with its vault locked and nothing lent: the
             // member unlocks it in Inbox (`integration.secret_lease_unlock`)
             // before his yes can lend it. The hub may say otherwise.
-            PartSpec::SecretLease { .. } | PartSpec::VaultUnlock { .. } | PartSpec::OutwardDraft { .. } | PartSpec::PreflightApproval { .. } => typed_part_raised(ctx, &part.spec, thread.as_ref())?,
+            spec if spec.members_own_acting() => typed_part_raised(ctx, &part.spec, thread.as_ref())?,
             spec => spec.clone(),
         };
         parts.push(Part {
@@ -1292,7 +1292,7 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
     let members_own = setting(pill_proto::members_own_change);
     // An edit to a standing approval, or a rule put in its place, says so by
     // the rule it names alone ([`changes_standing_rule`]).
-    let mut alone = setting(|command| pill_proto::member_answers_alone(command) || super::remote::moves_threads(command)) || ask.parts.iter().any(host_file_part);
+    let mut alone = setting(|command| pill_proto::member_answers_alone(command) || super::remote::moves_threads(command)) || ask.parts.iter().any(host_file_part) || remote_mcp_elicit_ask(ask);
     for part in &ask.parts {
         alone = alone || changes_standing_rule(ctx, part)?;
         if let PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } = &part.spec {
@@ -1300,8 +1300,12 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
         }
     }
     alone = alone || revokes_last_device(ctx, ask)?;
-    // An outward draft goes out on the owner's own yes alone (`answer_part`).
-    alone = alone || ask.parts.iter().any(|part| matches!(part.spec, PartSpec::OutwardDraft { .. }));
+    // An outward draft goes out, a pre-flight's action goes ahead and a
+    // secret is lent on the owner's own yes alone (`answer_part`). A secret
+    // to paste and a vault item to unlock are his too, but a one-use link
+    // takes them on a channel, and computer use is answered by its machine:
+    // none of those is said to wait for him in the app alone.
+    alone = alone || ask.parts.iter().any(|part| matches!(part.spec, PartSpec::OutwardDraft { .. } | PartSpec::PreflightApproval { .. } | PartSpec::SecretLease { .. }));
     // A pill.link card's share: its yes counts from the member alone, never
     // through his assistant ([`members_own`]), which may send him the
     // one-use form that takes it.
@@ -2096,9 +2100,8 @@ pub(crate) fn update(ctx: &mut Ctx, a: &AskUpdate) -> R<Output> {
     }
     // Nor an outward draft, a pre-flight or a lease, written or rewritten:
     // the member's alone, raised on their own, and edited only in Inbox.
-    let acting = |spec: &PartSpec| matches!(spec, PartSpec::OutwardDraft { .. } | PartSpec::PreflightApproval { .. } | PartSpec::SecretLease { .. } | PartSpec::VaultUnlock { .. });
-    if written.iter().any(|p| acting(&p.spec))
-        || a.replace_parts.iter().any(|p| p.id.as_deref().and_then(|id| ask.part(id)).is_some_and(|old| acting(&old.spec)))
+    if written.iter().any(|p| p.spec.members_own_acting())
+        || a.replace_parts.iter().any(|p| p.id.as_deref().and_then(|id| ask.part(id)).is_some_and(|old| old.spec.members_own_acting()))
     {
         return invalid("an outward draft, a pre-flight approval, a secret's lease or a vault unlock is raised in an ask of its own and changed only in Inbox: withdraw the ask and raise a new one");
     }
@@ -3332,11 +3335,12 @@ fn answer_part(
     if is_push_through(through) && ask_has_pinned_deliverables(ctx, &ask.id)? {
         return no(Rejected::pinned_push(PINNED_PUSH_REFUSED));
     }
-    // One use of a machine's files is all such an ask gives: `always` is
-    // taken as a yes to it, and makes no standing approval.
+    // One use of a machine's files is all such an ask gives, and one
+    // confirmation all a hosted MCP server's: `always` is taken as a yes to
+    // it, and makes no standing approval.
     let once = AnswerValue::Yes;
     let value = match value {
-        AnswerValue::Always { .. } if ask.part(part).is_some_and(host_file_part) => &once,
+        AnswerValue::Always { .. } if ask.part(part).is_some_and(host_file_part) || (part == pill_proto::ask::REMOTE_MCP_ELICIT_PART && remote_mcp_elicit_ask(ask)) => &once,
         value => value,
     };
     let ask_ref = ctx::row_ref(&*ask);
@@ -3424,6 +3428,14 @@ fn answer_part(
     // person saw. It may decline one or answer in words for him.
     if matches!((&slot.spec, value), (PartSpec::OutwardDraft { .. }, AnswerValue::Yes)) && assistant.is_some() {
         return not_allowed("an outward draft is approved by the member alone, in Inbox");
+    }
+    // Nor does a payment, a ledger entry, a signature, a deploy or anything
+    // else a pre-flight holds go ahead on it: the hub spends that yes on
+    // the held call (`integrations::preflight`, `integrations::web_deploy`),
+    // so the assistant would approve its own. It may decline one or answer
+    // in words for him.
+    if matches!((&slot.spec, value), (PartSpec::PreflightApproval { .. }, AnswerValue::Yes)) && assistant.is_some() {
+        return not_allowed("a pre-flight approval is approved by the member alone, in Inbox");
     }
     // With a Vault password on, a vault item is unlocked, and a spend paid
     // with a vaulted card approved, only with the password: the hub's own
@@ -3972,6 +3984,14 @@ fn host_file_part(part: &Part) -> bool {
     part.id == pill_proto::ask::HOST_FILE_PART && matches!(part.spec, PartSpec::Approve { .. })
 }
 
+/// Whether an ask is a hosted MCP server's elicitation, raised by the hub
+/// ([`pill_proto::ask::REMOTE_MCP_ELICIT_PART`]). Never one a thread
+/// raised, whatever it names its parts, nor a harness's own request, whose
+/// parts the hub names by their place.
+fn remote_mcp_elicit_ask(ask: &Ask) -> bool {
+    matches!(ask.raised.by, Actor::Hub) && ask.parts.iter().any(|part| part.id == pill_proto::ask::REMOTE_MCP_ELICIT_PART && matches!(part.spec, PartSpec::Approve { .. }))
+}
+
 /// Whether a part asks to share a pill.link card: read as the hub's gate
 /// reads its answer (`cards::share_answer`), by the part's name and kind
 /// alone. Never by its options: one more or one fewer than the gate offers
@@ -4003,6 +4023,12 @@ fn offers_card_share(part: &Part) -> bool {
 /// Why the owner's assistant thread is refused a yes or no to a thread's use
 /// of files on a machine of his.
 const HOST_FILE_MEMBERS_OWN: &str = "a thread's use of files on one of the owner's machines is the member's own to approve: the owner answers this himself, in the app";
+
+/// Why the owner's assistant thread is refused any answer to a hosted MCP
+/// server's elicitation, its approval or a field of its form: the server
+/// asks the person before it sends, shares or deletes, and the assistant
+/// may be the one that called it.
+const REMOTE_MCP_ELICIT_MEMBERS_OWN: &str = "what a hosted MCP server asks before it goes on is the member's own to answer: the owner answers this himself, in the app";
 
 /// Why the owner's assistant thread is refused a yes or no to a standing
 /// approval added, changed or replaced: it would answer for him from then
@@ -4041,7 +4067,8 @@ fn revokes_last_device(ctx: &Ctx, ask: &Ask) -> R<bool> {
 /// credential moved, a provider's, pill-router's, or dictation's key,
 /// provider or address, a sandbox provider's kept key, or a custom sandbox
 /// plugin added), a sandbox provider's Linux max job size, what may interrupt
-/// him, or a View deleted for good (`pill_proto::members_own_change`). Nor
+/// him, or a View deleted for good (`pill_proto::members_own_change`); any
+/// part of a hosted MCP server's elicitation ([`remote_mcp_elicit_ask`]). Nor
 /// anything on a turn that goes back to the hub's local key alone
 /// (`direct::by_local_key`).
 fn assistant_may_answer(ctx: &Ctx, ask: &Ask, part: &str) -> R<()> {
@@ -4078,6 +4105,11 @@ fn assistant_may_answer(ctx: &Ctx, ask: &Ask, part: &str) -> R<()> {
     // The files of a machine of his, one use at a time.
     if ask.part(part).is_some_and(host_file_part) {
         return not_allowed(HOST_FILE_MEMBERS_OWN);
+    }
+    // A hosted MCP server's elicitation, whichever of its parts: a field's
+    // value is sent to the server as the member's own too.
+    if remote_mcp_elicit_ask(ask) {
+        return not_allowed(REMOTE_MCP_ELICIT_MEMBERS_OWN);
     }
     // Whatever else is the member's alone (`pill_proto::member_answers_alone`),
     // and work a thread would put on another machine where its approvals ask

@@ -91,9 +91,9 @@ export async function forkThread(at: ForkAt, opts?: ForkOpts): Promise<boolean> 
 }
 
 // The confirm before a fork: one across the app (Thread.tsx mounts it once), what it would fork, its box and its words.
-const [pendingFork, setPendingFork] = createSignal<ForkAt | null>(null);
-const [skip, setSkip] = createSignal(false);
-const [why, setWhy] = createSignal("");
+const [pendingFork, setPendingFork] = createSignal<ForkAt | null>(null, { ownedWrite: true });
+const [skip, setSkip] = createSignal(false, { ownedWrite: true });
+const [why, setWhy] = createSignal("", { ownedWrite: true });
 export { pendingFork };
 
 /** Every way to fork comes here: the confirm, its box clear, unless the member said never to show it again. */

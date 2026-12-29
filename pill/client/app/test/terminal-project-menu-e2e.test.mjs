@@ -3,7 +3,7 @@
 // phone's size:
 // - a project's menu holds Terminal after Message board, for a member who has it alone; pressed, it opens a shell on the
 //   machine and in the folder its work runs in; pressed again it goes back to that one, though the page was loaded again
-//   and knows of none yet; a project with no machine, or whose machine is away, opens the Terminal as Home's menu does;
+//   and knows of none yet, or its shell has gone to a folder below since; a project with no machine, or whose machine is away, opens the Terminal as Home's menu does;
 // - New terminal and an address that names a folder open a new one all the same;
 // - 40 keys with nothing between them all reach the shell, in order;
 // - the Controls deck is made once and put away: no key of it is reached or heard while it is down;
@@ -216,6 +216,19 @@ test("a project's Terminal, on each size: in its folder, the same one again, non
           await drawn(first);
           assert.equal((await said(app)).length, now.length, `${again}: no second shell`);
         }
+
+        // Gone to a folder below the project's: that shell is still the one.
+        const goes = async (to, at) => {
+          await typeLine(app, `cd ${to}`);
+          assert.ok(await until(async () => (await said(app)).find((s) => s.id === first)?.cwd === at, 15_000), `in ${at}: ${J(await said(app))}`);
+        };
+        await goes("src", join(folder, "src"));
+        await menuOf(app, project, size);
+        await chosen(size);
+        assert.equal((await opened())?.id, first, "after a cd");
+        await drawn(first);
+        assert.equal((await said(app)).length, now.length, "after a cd: no second shell");
+        await goes("..", folder);
 
         // None of its own: the Terminal, on the one last shown.
         await menuOf(app, bare, size);

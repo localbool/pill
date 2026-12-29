@@ -19,6 +19,15 @@ const H = 3_600_000;
 /** Under this long to lapse, its countdown stands out. */
 const HOT_MS = 48 * H;
 
+/** A scope kept to one name (`scopeWords`): `Opus only`. */
+const ONLY = /^(.+) only$/s;
+/** A reset's scope as it is drawn: `scopeWords` says it in English, a model's own name as it is. */
+function scopeSaid(scope: string): string {
+  const words = scopeWords(scope);
+  const one = ONLY.exec(words)?.[1];
+  return one ? t("settings.resets.only", { name: one }) : words === "All models" ? t("settings.resets.allModels") : words === "Some models" ? t("settings.resets.someModels") : words;
+}
+
 const pct = (share: number) => Math.round(Math.min(1, Math.max(0, share)) * 100);
 
 /** A span of time as the rest of Settings says it: 45 min, 18 h, 3 d. */
@@ -43,7 +52,7 @@ function Actions(props: { account: string; reset: SavedReset }): JSX.Element {
   const { why, busy, act } = useAct(() => t("settingsInline.form.notChanged"));
   const r = () => props.reset;
   const state = () => stateOf(r(), now());
-  const scope = () => scopeWords(r().scope);
+  const scope = () => scopeSaid(r().scope);
   const useNow = (can: boolean) => (
     <button type="button" class="btn" disabled={!can || busy()} aria-label={t("settings.resets.useResetNow", { scope: scope() })} onClick={() => void act("account.spend_reset", named(props.account, r()))}>
       {t("settings.deviceConnections.useNow")}
@@ -110,7 +119,7 @@ export function reasons(reset: SavedReset, all: SavedReset[], at: number): strin
     else if (a.natural_reset_at && a.natural_reset_at > a.at) out.push(t("settings.resets.naturalResetLater", { span: span(a.natural_reset_at - a.at) }));
     if (typeof a.narrower === "number") {
       const narrow = all.find((r) => r.scope !== "all" && r.scope !== reset.scope);
-      const name = narrow ? scopeWords(narrow.scope).replace(/ only$/, "") : t("settings.resets.narrower");
+      const name = narrow ? (ONLY.exec(scopeWords(narrow.scope))?.[1] ?? scopeSaid(narrow.scope)) : t("settings.resets.narrower");
       out.push(t("settings.resets.resetGivesVsAllModel", { name, pct: pct(a.narrower), pct2: pct(a.restores) }));
     }
     return out;
@@ -138,7 +147,7 @@ export function BankedRows(props: { account: Row }): JSX.Element {
             <span class="kl">{t("settings.resets.banked")}</span>
             <div class="vt bnk-d">
               <div class="bnk-h">
-                <span class="rsb">{scopeWords(r().scope)}</span>
+                <span class="rsb">{scopeSaid(r().scope)}</span>
                 <Show when={r().left > 1}>
                   <span class="q">{t("settings.resets.left", { left: r().left })}</span>
                 </Show>

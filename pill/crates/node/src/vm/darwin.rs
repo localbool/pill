@@ -1,6 +1,19 @@
 //! Virtualization.framework, through `pill-vm-darwin` (`crates/node/vm/
 //! darwin/`): one helper process per VM, spoken to in JSON framed by four
 //! bytes of length on its standard input and output (`helper.rs`).
+//!
+//! Who is trusted with what: the VMM is not the helper. The framework runs each
+//! VM in a process of Apple's own (`com.apple.Virtualization.VirtualMachine`, an
+//! XPC service), whose Seatbelt profile, macOS's and not ours, denies by default
+//! and lets it at files by an extension for each one it is handed: the kernel,
+//! the initrd and the root disk, the overlay, the shares, a state saved or
+//! restored. So a guest that breaks out of its devices has those, never
+//! `<data>/vm/meta` nor the rest of the VM's folder. (Read on an Apple silicon
+//! Mac; an Intel one has not been looked at.) The helper itself has the node
+//! user's rights: it is given no more than the guest's vsock bytes, which it
+//! passes on unread, and starts `pill-vm-net` in a sandbox of its own. It opens
+//! the console log by its path, looked at before every boot
+//! (`driver::nothing_swapped`), and the guest's words are all that go there.
 
 use std::path::{Path, PathBuf};
 

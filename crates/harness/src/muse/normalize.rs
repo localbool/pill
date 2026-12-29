@@ -818,6 +818,18 @@ pub(super) struct Quota {
     pub resets_at_ms: Option<i64>,
 }
 
+/// A `LimitKind` in words: `weeklyLimit` is the "weekly" one.
+fn limit_words(kind: &str) -> String {
+    let mut words = String::new();
+    for c in kind.strip_suffix("Limit").unwrap_or(kind).chars() {
+        if c.is_ascii_uppercase() && !words.is_empty() {
+            words.push(' ');
+        }
+        words.push(c.to_ascii_lowercase());
+    }
+    words
+}
+
 impl TurnFailure {
     /// The `error` member of `turn/completed`; `None` when there is none.
     pub fn parse(error: &Value) -> Option<Self> {
@@ -848,7 +860,7 @@ impl TurnFailure {
             let which = match quota.limit_kind.as_str() {
                 "tierLimit" => "plan ".to_owned(),
                 "" => String::new(),
-                other => format!("{other} "),
+                other => format!("{} ", limit_words(other)),
             };
             let resets = quota
                 .resets_at_ms
@@ -1789,10 +1801,13 @@ mod tests {
             "quota":{"limitKind":"weeklyLimit","resetsAtMs":0}})).unwrap();
         assert_eq!(quota.quota.as_ref().unwrap().limit_kind, "weeklyLimit");
         // A reset time of 0 says none: never "resets at 1970-01-01".
-        assert_eq!(quota.said(), "Muse hit its weeklyLimit usage limit");
+        assert_eq!(quota.said(), "Muse hit its weekly usage limit");
         // A limit of no kind, empty or left out, is just the usage limit.
         for (limit, said) in [
             (json!({"limitKind":""}), "Muse hit its usage limit"),
+            // One this driver does not know, in words.
+            (json!({"limitKind":"fiveHourLimit"}), "Muse hit its five hour usage limit"),
+            (json!({"limitKind":"daily"}), "Muse hit its daily usage limit"),
             (
                 json!({"resetsAtMs":1796990400000_i64}),
                 "Muse hit its usage limit; it resets at 2026-12-11T12:00:00Z",

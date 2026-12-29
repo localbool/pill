@@ -21,6 +21,8 @@ use pill_proto::reads::{ReadView, RowCollection};
 use pill_proto::wiki::{atx_headings, find_section, no_section, section_end, AtxHeading};
 use serde_json::{json, Map, Value};
 
+use crate::job_output::AGENT_READ_ESCAPED;
+
 /// The bytes (compact JSON) an agent's list read is held to: under what
 /// Antigravity's ACP and Codex keep inline before they spill to disk.
 pub const AGENT_READ_BYTE_CAP: usize = 4_096;
@@ -32,7 +34,8 @@ pub const NOTE_RESERVE: usize = 350;
 /// The view a read gives. A member's: what it asked, else `full`. An
 /// agent's: what it asked; else `full` when it names `fields` (picked from
 /// whole entries, never already cut ones) or when the read is `full` for an
-/// agent by default (one row by its id, a wiki page); else `brief`.
+/// agent by default (one row by its id); else `brief`. A wiki page's is its
+/// own ([`outlined_for_a_thread`]).
 pub fn effective_view(explicit: Option<ReadView>, is_agent: bool, has_fields: bool, default_full_for_agent: bool) -> ReadView {
     if !is_agent {
         return explicit.unwrap_or(ReadView::Full);
@@ -900,6 +903,73 @@ pub fn brief_wiki_page(answer: &mut Value) {
         } else {
             json!("a preview: read it again with view=\"full\" (the default) for the whole body, or pass section=\"<heading>\" for one section")
         };
+    }
+}
+
+/// Whether a thread's `wiki.read` that names no `view` and no `section` is
+/// answered with the page's outline (Hill-Climb Wave 24B): its body is past
+/// [`AGENT_READ_ESCAPED`] bytes as sent, and has two headings or more, so
+/// there is one to choose with `section`.
+pub fn outlined_for_a_thread(answer: &Value) -> bool {
+    let Some(Value::String(body)) = answer["page"].get("body") else { return false };
+    escaped_over(body) && atx_headings(body).len() >= 2
+}
+
+/// Whether a body takes more than [`AGENT_READ_ESCAPED`] bytes in JSON,
+/// without its quotes.
+fn escaped_over(body: &str) -> bool {
+    body.len() > AGENT_READ_ESCAPED || json_bytes(&json!(body)) - 2 > AGENT_READ_ESCAPED
+}
+
+/// The most bytes, as sent, an outline over its size keeps of its preview.
+const OUTLINE_PREVIEW_BYTES: usize = 2 * 1024;
+
+/// [`brief_wiki_page`] as a thread reads it, by default or asked. Of a page
+/// it is not given whole when it leaves `view` out, the note never says to
+/// leave it out: that would answer the same outline again.
+///
+/// The outline itself is held to [`AGENT_READ_ESCAPED`] bytes when it is
+/// the default (`held`): headings, a flag's reason and watched paths are of
+/// any length. Its provenance goes first, then its last headings, counted
+/// in `headings_more`; those listed stay whole, so `section` can name them,
+/// but for one past [`ENTRY_TEXT_BYTES`].
+pub fn brief_wiki_page_for_a_thread(answer: &mut Value, held: bool) {
+    let long = answer["page"].get("body").and_then(Value::as_str).filter(|body| escaped_over(body)).map(str::len);
+    brief_wiki_page(answer);
+    answer["view"] = json!(ReadView::Brief);
+    if let Some(bytes) = long {
+        answer["note"] = json!(format!("an outline and preview of a {bytes}-byte page, not its body: pass section=\"<heading>\" (shown in headings) for one section, or view=\"full\" for the whole body"));
+    }
+    if !held || json_bytes(answer) <= AGENT_READ_ESCAPED {
+        return;
+    }
+    let page = &mut answer["page"];
+    bound_text(page, "stale_reason");
+    for key in ["watch_paths", "review_paths", "source_threads", "source_commits", "retention_sources"] {
+        bound_names(page, key);
+    }
+    if let (cut, true) = truncate_json_bytes(page["preview"].as_str().unwrap_or_default(), OUTLINE_PREVIEW_BYTES) {
+        page["preview"] = json!(cut);
+    }
+    let Value::Array(mut headings) = page["headings"].take() else { return };
+    for heading in &mut headings {
+        if let (cut, true) = truncate_json_bytes(heading.as_str().unwrap_or_default(), ENTRY_TEXT_BYTES) {
+            *heading = json!(cut);
+        }
+    }
+    // Measured with a count of them all, which is never shorter.
+    let more = page["headings_more"].as_u64().unwrap_or(0) as usize;
+    page["headings"] = json!([]);
+    page["headings_more"] = json!(more + headings.len());
+    let overhead = json_bytes(answer);
+    let (kept, dropped) = cap_json_array(headings, AGENT_READ_ESCAPED, overhead);
+    let page = &mut answer["page"];
+    page["headings"] = json!(kept);
+    page["headings_more"] = json!(more + dropped);
+    if more + dropped == 0 {
+        if let Value::Object(page) = page {
+            page.remove("headings_more");
+        }
     }
 }
 
@@ -1888,5 +1958,76 @@ mod tests {
         let leveled = read("### Overview").unwrap();
         assert_eq!(leveled["page"]["body"], json!("### Overview\nInner.\n#### Overview\nDeepest."));
         assert!(leveled["note"].as_str().unwrap().contains("pass another heading"), "one at its level: {leveled}");
+    }
+
+    /// Wave 24B: the worst outline (60 headings of any length, a preview of
+    /// escapes, every list full of long names, a reason without end) is held
+    /// under what a harness keeps inline, its listed headings whole and
+    /// nameable, the rest counted; one that fits loses nothing.
+    #[test]
+    fn a_threads_outline_never_spills_whatever_the_page_holds() {
+        let outline = |heading: &dyn Fn(usize) -> String, opening: &str, extra: Value| -> (Value, String) {
+            let body = format!("{opening}\n{}", (0..60).map(|n| format!("{}\n{}\n", heading(n), "w".repeat(400))).collect::<String>());
+            let mut page = json!({ "slug": "s".repeat(160), "title": "\u{1}".repeat(120), "summary": "\u{1}".repeat(120), "version": 7, "body": body });
+            page.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let mut answer = json!({ "page": page, "freshness": "fresh", "body_over_soft_limit": true, "rev": 1 });
+            assert!(outlined_for_a_thread(&answer));
+            brief_wiki_page_for_a_thread(&mut answer, true);
+            assert!(json_bytes(&answer) <= AGENT_READ_ESCAPED && json_bytes(&answer) < 10_000, "{} B", json_bytes(&answer));
+            assert!(answer["page"].get("body").is_none() && !answer["note"].as_str().unwrap().contains("omit view"), "{answer}");
+            (answer, body)
+        };
+        let names = |of: &str| json!((0..32).map(|n| format!("{of}/{}/{n}", "deep/".repeat(60))).collect::<Vec<_>>());
+        let full = json!({ "stale_reason": "out of date ".repeat(5_000), "watch_paths": names("crates"), "review_paths": names("crates"), "source_threads": names("thr"), "source_commits": names("c") });
+        let long = |n: usize| format!("## Part {n:02} {}", "of a long heading ".repeat(16).trim_end());
+
+        for (opening, extra) in [("Intro.".to_owned(), json!({})), ("\u{1}".repeat(700), full.clone())] {
+            let (answer, body) = outline(&long, &opening, extra);
+            let listed = answer["page"]["headings"].as_array().unwrap();
+            assert!(!listed.is_empty() && listed.len() < 60, "{answer}");
+            assert_eq!(answer["page"]["headings_more"], json!(60 - listed.len()));
+            for heading in listed {
+                section_wiki_page(&mut json!({ "page": { "body": body } }), heading.as_str().unwrap()).unwrap();
+            }
+        }
+        // One heading longer than any answer: cut, and the list goes on.
+        let (giant, _) = outline(&|n| if n == 0 { format!("# {}", "x".repeat(50_000)) } else { format!("## Part {n}") }, "Intro.", json!({}));
+        assert!(giant["page"]["headings"][0].as_str().unwrap().ends_with('…') && giant["page"]["headings"][59] == json!("## Part 59"), "{giant}");
+        assert!(giant["page"].get("headings_more").is_none(), "{giant}");
+        // Sixty of ordinary length are all listed, and nothing is left out.
+        let watched = json!({ "watch_paths": ["crates/hub/src/wiki.rs"] });
+        let (plain, _) = outline(&|n| format!("## Part {n:02}: how it is set up and run"), "Intro.", watched.clone());
+        assert_eq!((plain["page"]["headings"].as_array().unwrap().len(), &plain["page"]["watch_paths"]), (60, &watched["watch_paths"]));
+        assert!(plain["page"].get("headings_more").is_none() && plain["page"].get("watch_paths_omitted").is_none(), "{plain}");
+    }
+
+    /// Wave 24B: a page's size is its body's as sent, escapes counted.
+    #[test]
+    fn a_page_is_outlined_past_its_size_as_sent_and_from_two_headings() {
+        let page = |opening: &str, fill: &str, sent: usize| {
+            let mut body = opening.to_owned();
+            let (own, each) = (json_bytes(&json!(body)) - 2, json_bytes(&json!(fill)) - 2);
+            assert_eq!((sent - own) % each, 0, "the premise");
+            body.push_str(&fill.repeat((sent - own) / each));
+            assert_eq!(json_bytes(&json!(body)) - 2, sent);
+            json!({ "page": { "body": body } })
+        };
+        // `# A\n## B\n` is 11 bytes sent, `# A\n` 5.
+        let two = "# A\n## B\n";
+        for (opening, fill, sent, outlined) in [
+            (two, "w", AGENT_READ_ESCAPED, false),
+            (two, "w", AGENT_READ_ESCAPED + 1, true),
+            // Half the bytes, but sent as many.
+            (two, "\"", AGENT_READ_ESCAPED - 1, false),
+            (two, "\"", AGENT_READ_ESCAPED + 1, true),
+            ("", "w", 4 * AGENT_READ_ESCAPED, false),
+            ("# A\n", "w", 4 * AGENT_READ_ESCAPED, false),
+            // A fenced line is no heading.
+            ("# A\n```\n## B\n```\n", "w", 4 * AGENT_READ_ESCAPED, false),
+        ] {
+            assert_eq!(outlined_for_a_thread(&page(opening, fill, sent)), outlined, "{opening:?} {fill:?} {sent}");
+        }
+        // An earlier version (`revision`) has no brief: never outlined.
+        assert!(!outlined_for_a_thread(&json!({ "revision": page(two, "w", 4 * AGENT_READ_ESCAPED)["page"] })));
     }
 }

@@ -1385,6 +1385,28 @@ pub struct JobsLane {
     _open: watch::Sender<()>,
 }
 
+/// Tasks that end with the [`Jobs`] that set them going: each holds the
+/// record (and the sandboxes' setup), and would hold it for ever. What one
+/// was in the middle of destroying is in the ledger still, for the next
+/// start.
+#[derive(Default)]
+struct EndsWithJobs(Mutex<Vec<tokio::task::AbortHandle>>);
+
+impl EndsWithJobs {
+    fn run(&self, work: impl std::future::Future<Output = ()> + Send + 'static) {
+        let task = tokio::spawn(work).abort_handle();
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(task);
+    }
+}
+
+impl Drop for EndsWithJobs {
+    fn drop(&mut self) {
+        for task in self.0.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) {
+            task.abort();
+        }
+    }
+}
+
 impl Drop for JobsLane {
     fn drop(&mut self) {
         let Some(jobs) = self.jobs.upgrade() else { return };
@@ -2831,6 +2853,9 @@ struct Handing<'a> {
 }
 
 pub struct Jobs {
+    /// What runs beside the jobs for as long as they do: the scheduler, its
+    /// notices, and what looks again for sandboxes to destroy.
+    beside: EndsWithJobs,
     record: Record,
     outbox: Outbox,
     transcripts: Transcripts,
@@ -2982,6 +3007,7 @@ impl Jobs {
     #[allow(clippy::too_many_arguments)]
     fn with_timings(record: Record, outbox: Outbox, transcripts: Transcripts, start_within: Duration, pack_within: Duration, pull_within: Duration, pull_retry: PullRetry) -> Arc<Jobs> {
         Arc::new_cyclic(|me| Jobs {
+            beside: EndsWithJobs::default(),
             record,
             outbox,
             transcripts,
@@ -3383,12 +3409,12 @@ impl Jobs {
         // a changed cap or policy applies at once; what it tells the member
         // (a budget crossed, a provider failing) is posted as a notice.
         let record = self.record.clone();
-        tokio::spawn(scheduler.run(move || {
+        self.beside.run(scheduler.run(move || {
             let record = record.clone();
             async move { record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.ok().flatten() }
         }));
         let record = self.record.clone();
-        tokio::spawn(async move {
+        self.beside.run(async move {
             while let Some(notice) = notices.recv().await {
                 let post = Command::NoticePost(pill_proto::command::NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text: notice.text, key: Some(notice.key.clone()), project: None, thread: None, supersedes: Vec::new() });
                 if let Err(err) = record.hub(format!("notice:{}", notice.key), post).await {
@@ -5184,7 +5210,7 @@ impl Jobs {
         // by their ids, are looked for by their jobs and destroyed too.
         let record = self.record.clone();
         let jobs = Arc::downgrade(self);
-        tokio::spawn(async move {
+        self.beside.run(async move {
             if !setup.ledger.all().is_empty() {
                 said_kept_destroyed(&record, Some(&*setup), crate::sandboxes::destroy_leftovers_skipping(&setup.sandboxes, &providers, &setup.ledger, false, &skip).await).await;
             }
@@ -5223,8 +5249,8 @@ impl Jobs {
             // here on) need no open job to be destroyed again: tried again
             // every so often all the same, never left billing until the
             // hub's next start.
-            tokio::spawn(retry_doomed(setup.clone(), self.record.clone()));
-            tokio::spawn(watch_creates(Arc::downgrade(self), setup, HashSet::new()));
+            self.beside.run(retry_doomed(setup.clone(), self.record.clone()));
+            self.beside.run(watch_creates(Arc::downgrade(self), setup, HashSet::new()));
         }
         Some(left)
     }

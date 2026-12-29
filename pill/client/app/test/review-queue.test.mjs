@@ -247,7 +247,7 @@ test("AskView: the queue's keys run only in a session, after every guard the ask
 
   // Enter: the unseen update shown, the press guard, a secret focused, then the ask's own filled button, never while busy.
   // The filled button is never an open request's (bugs/triage #41004): its bar is focused instead.
-  assert.equal(RQ.RQ_PRIMARY, ":is(.akb:not(.is-req), .akp-answers:not(.is-req)) .btn.pri", "an open request's button is never the primary");
+  assert.equal(RQ.RQ_PRIMARY, ":is(.akb:not(.is-req, .akb-slot), .akp-answers:not(.is-req)) .btn.pri", "an open request's button is never the primary");
   assert.ok(v.includes("const PRIMARY = RQ_PRIMARY;"), "the view presses the one the queue's hint reads");
   const enter = v.slice(at("const pressPrimary ="), at("const queueKey ="));
   const order = ["if (waiting())", "showChanges();", "pressCounts(`ask:${props.id}`, pressTime(e))", "focusSecretIn(root)", "focusOpenRequest(root)", "root.querySelector<HTMLButtonElement>(PRIMARY)", "if (!pri || pri.disabled) return false;", "if (busy() || uploading() || dictating()) return true;", "pri.click();"];

@@ -42,8 +42,8 @@ export function CoveredLine(props: {
   children?: JSX.Element;
 }): JSX.Element {
   let el: HTMLInputElement | undefined;
-  const [shown, setShown] = createSignal(false);
-  const [holds, setHolds] = createSignal(false);
+  const [shown, setShown] = createSignal(false, { ownedWrite: true });
+  const [holds, setHolds] = createSignal(false, { ownedWrite: true });
   const cover = () => document.hidden && setShown(false);
   document.addEventListener("visibilitychange", cover);
   onCleanup(() => {
@@ -194,8 +194,8 @@ export interface NewPasswordHandle {
 export function NewPasswordFields(props: { id: string; busy?: boolean; /** Both hold something. */ onFilled?: (filled: boolean) => void; onEnter?: () => void; handleRef?: (h: NewPasswordHandle) => void }): JSX.Element {
   let first: HTMLInputElement | undefined;
   let again: HTMLInputElement | undefined;
-  const [firstWhy, setFirstWhy] = createSignal("");
-  const [againWhy, setAgainWhy] = createSignal("");
+  const [firstWhy, setFirstWhy] = createSignal("", { ownedWrite: true });
+  const [againWhy, setAgainWhy] = createSignal("", { ownedWrite: true });
   const filled = () => props.onFilled?.(!!first?.value && !!again?.value);
   props.handleRef?.({
     read: () => {

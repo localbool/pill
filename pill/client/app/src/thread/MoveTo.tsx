@@ -35,6 +35,7 @@ import { RESUME_PROMPT, buildResendCommand, interruptedMoveContext, sendResume }
 import type { LastMessage, MoveResume, ResendCommand } from "./moveResume";
 import { droppedHere } from "./pending";
 import { t } from "../i18n/t";
+import { fullStop } from "../i18n/join";
 import "../i18n/catalogs/en/composer";
 import "../i18n/catalogs/en/thread";
 import "./move-resume.css";
@@ -91,7 +92,7 @@ function moveBack(thread: string, to: MoveRow, title: string | undefined, first:
 }
 
 /** A move's refusal: its lead, then why in the hub's words, ended once (two sentences come with their last stop). */
-export const moveRefused = (lead: string, said: string): string => (said ? t("thread.place.refused", { lead, why: /[.!?。！？]$/.test(said) ? said : `${said}.` }) : lead);
+export const moveRefused = (lead: string, said: string): string => (said ? t("thread.place.refused", { lead, why: /[.!?。！？]$/.test(said) ? said : said + fullStop(said) }) : lead);
 
 /** What a move said once the hub answered: whether it moved and, if not, why in plain words. */
 export interface MoveAnswer {

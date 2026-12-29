@@ -1250,7 +1250,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
                     <>
                       <Show when={r().gap === "day"}>
                         <h2 class="dy">
-                          {`${day(r().part.at)}, `}
+                          {`${day(r().part.at)}${localeNow() === "en" ? ", " : " "}`}
                           <span class="num">{hhmm(r().part.at)}</span>
                         </h2>
                       </Show>

@@ -225,7 +225,7 @@ impl WayIn {
         // put there would be signed in with, or handed on, by work it is
         // no part of.
         let (uses, unowned) = crate::reads::secret_uses_of_reaching(&self.record, &self.keys, reaching).await.map_err(failed)?;
-        let kept = self.keys.secret_kept(name);
+        let kept = self.keys.try_secret_kept(name).map_err(failed)?;
         let reached = uses.get(name).copied().unwrap_or(unowned);
         let policy = self.vault_policy(name).await?;
         let hidden = kept && !caller.assistant && policy.is_some_and(|policy| !policy.allow_projects_list) && !self.projects_own_agents(name, scope.project.as_ref())?;
@@ -294,7 +294,7 @@ impl WayIn {
     /// name, which only a sync keeps anew: it lets go of those itself
     /// (`crate::vault_sync`).
     pub(crate) async fn stale_policy_dropped(&self, name: &str) -> Result<(), Rejected> {
-        if v::synced_name(name) || self.keys.secret_kept(name) || self.vault_policy(name).await?.is_none() {
+        if v::synced_name(name) || self.keys.try_secret_kept(name).map_err(failed)? || self.vault_policy(name).await?.is_none() {
             return Ok(());
         }
         self.first_policy(VaultPolicy { secret: name.to_owned(), clear: true, ..VaultPolicy::default() }).await
@@ -338,13 +338,13 @@ impl WayIn {
             return Err(Rejected::invalid("`owner` is `workspace`, `home` or `project:<id>`"));
         }
         let owner = owner_of(Some(&set.owner)).map_err(Rejected::invalid)?;
-        if !self.keys.secret_kept(name) {
+        if !self.keys.try_secret_kept(name).map_err(failed)? {
             return Err(Rejected::invalid(format!("no secret is kept under `{name}`")));
         }
         if self.hub_keeps(name) {
             return Err(Rejected::invalid(format!("`{name}` is a secret the hub keeps for itself")));
         }
-        if self.keys.provenance(name).is_some_and(|prov| !prov.source_id.is_empty()) {
+        if self.synced_as(name)?.is_some() {
             return Err(Rejected::invalid(format!("`{name}` is synced from a password manager: it is the workspace's")));
         }
         self.project_is_there(&owner).await?;

@@ -4,11 +4,15 @@
 
 import { BUNDLED_MANIFESTS } from "../settings/integrations/roster.gen";
 import { INTEGRATION_ICONS } from "../settings/integrations/icons.gen";
+import { integrationSaid } from "../settings/integrations/integrationSaid";
 import { EXTRA_BRAND_ICONS } from "./brandIcons.gen";
 
 export interface Brand {
   slug: string;
+  /** As the app says it: a built-in named by what it does ("Email") is in the app's language. */
   name: string;
+  /** The same in English, found by it too. */
+  en: string;
 }
 
 export const EXTRA_BRAND_NAMES: Readonly<Record<string, string>> = {
@@ -39,13 +43,13 @@ let listed: Brand[] | null = null;
 /** Every brand, by name. An integration whose name an extra has too (its tool, not the brand) gives way to the extra. */
 export function brands(): readonly Brand[] {
   if (listed) return listed;
-  const extras = Object.keys(EXTRA_BRAND_ICONS).map((slug) => ({ slug, name: EXTRA_BRAND_NAMES[slug] ?? slug }));
+  const extras = Object.keys(EXTRA_BRAND_ICONS).map((slug) => ({ slug, name: EXTRA_BRAND_NAMES[slug] ?? slug, en: EXTRA_BRAND_NAMES[slug] ?? slug }));
   const taken = new Set(extras.map((b) => b.name.toLowerCase()));
   const catalog = new Map(BUNDLED_MANIFESTS.map((m) => [m.folder, m.display_name || m.name]));
   const own = Object.keys(INTEGRATION_ICONS)
-    .map((slug) => ({ slug, name: catalog.get(slug) || slug }))
-    .filter((b) => !taken.has(b.name.toLowerCase()));
-  listed = [...extras, ...own].sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }));
+    .map((slug): Brand => ({ slug, en: catalog.get(slug) || slug, get name() { return integrationSaid(slug)?.[1] ?? this.en; } }))
+    .filter((b) => !taken.has(b.en.toLowerCase()));
+  listed = [...extras, ...own].sort((a, b) => a.en.localeCompare(b.en, "en", { sensitivity: "base" }));
   return listed;
 }
 
@@ -53,8 +57,9 @@ export function brands(): readonly Brand[] {
 export function brandsFor(typed: string): readonly Brand[] {
   const q = typed.trim().toLowerCase();
   if (!q) return brands();
-  const begins = (b: Brand) => b.name.toLowerCase().startsWith(q) || b.slug.startsWith(q);
-  const holds = brands().filter((b) => b.name.toLowerCase().includes(q) || b.slug.includes(q));
+  const names = (b: Brand) => [b.name.toLowerCase(), b.en.toLowerCase(), b.slug];
+  const begins = (b: Brand) => names(b).some((n) => n.startsWith(q));
+  const holds = brands().filter((b) => names(b).some((n) => n.includes(q)));
   return [...holds.filter(begins), ...holds.filter((b) => !begins(b))];
 }
 

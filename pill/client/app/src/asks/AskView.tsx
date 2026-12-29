@@ -25,9 +25,14 @@ import { SelectionMenu } from "../thread/SelectionMenu";
 import { addCite } from "../thread/cites";
 import { toast } from "../kit/Toast";
 import type { Sink } from "../review/Review";
-import { Decided, PartControls, RewriteWatch, answerEach, answerStart, answered, answeredAt, joinNotes, options, wordsTaken } from "./AskCard";
+import { Decided, decision, PartControls, RewriteWatch, answerEach, answerStart, answered, answeredAt, joinNotes, options, wordsTaken } from "./AskCard";
 import { confirms, flushEdits } from "./askEditSend";
 import { SecretPart, focusSecretIn, isSecretPart } from "./SecretPart";
+import { hasFeature } from "../features";
+import { saysItAll, type Glance } from "./AnswerGlance";
+import { glanceOf, sendWords, stateOf } from "./answerWords";
+import type { QState } from "./answerWords";
+import { sameContent } from "./sameContent";
 import { CUA_PART_HEADING, ComputerUsePart, isComputerUsePart } from "./ComputerUsePart";
 import { SpendApprovalPart, VaultSpendPart, isLinkSpendPart, spendHeading } from "./SpendApprovalPart";
 import { VaultUnlockPart } from "./VaultUnlockPart";
@@ -45,11 +50,11 @@ import { askedPage, tookAskPage } from "./askPage";
 import { ReviewBlocks, ScriptCard, usePlaces } from "./ReviewBlocks";
 import { programsKey, scriptApproval } from "./sweepApprove";
 import { categoryOf, pluginPart } from "./native";
-import { ANSWER_EARLIER, canAlways, faultKindOf, isRewrittenRefusal, refusalWords, stoppedPart } from "./refusal";
-import { answering, useAskRow } from "./askRow";
+import { ANSWER_EARLIER, REWRITTEN, canAlways, faultKindOf, isRewrittenRefusal, refusalWords, stoppedPart } from "./refusal";
+import { answering, partsHeard, useAskRow } from "./askRow";
 import { activePartIds, closesWith } from "./when";
 import { byItself, goingUp, sendable as canSend, touched } from "./ownPage";
-import { planBefore, waitsOn } from "./planOwn";
+import { leavesBehind, planBefore, waitsOn } from "./planOwn";
 import type { PlanPage } from "./planOwn";
 import { isOwnPart, lateOwnPart } from "./ownParts";
 import type { Value } from "./when";
@@ -74,8 +79,8 @@ import type { Placing } from "./proposalFacts";
 import { BundleActs, BundleStrip, ScopeHead, stageAll, useBulk, useBundle } from "./BundleReview";
 import { pickedAny } from "./bundleScope";
 import { stopAt, stopSeen, stoppedIn } from "./stopped";
-import { AnswerBar, CommentField, CommentIcon, PartLead, Question, RequestComposer, VERDICTS, carded, headingOf, missingOf, spendAmount, stateOf } from "./Questions";
-import type { Missing, QState } from "./Questions";
+import { AnswerBar, CommentField, CommentIcon, PartLead, Question, RequestComposer, VERDICTS, carded, headingOf, missingOf, spendAmount } from "./Questions";
+import type { Missing } from "./Questions";
 import { Backing, Ledger } from "./Ledger";
 import { OpenSource, ProjectTag, useSource } from "./Provenance";
 import { AskOrigin, fromChannel } from "./AskOrigin";
@@ -104,6 +109,7 @@ import { AccessRequestPage, isAccessRequestId } from "../settings/integrations/A
 import "./ask-view.css";
 import "./ask-expand.css";
 import "../design/asks-focus.css";
+import "./ask-stage.css";
 import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
 import { lessMotion } from "../appearance/motion";
 import { t } from "../i18n/t";
@@ -230,6 +236,12 @@ export function AskView(props: { id: string }): JSX.Element {
       <AskOfRecord id={props.id} />
     </Show>
   );
+}
+
+/** The page's foot while something else draws its answers into it: gone, it is said gone. */
+function FootSlot(props: { kind: string; onEl: (el: HTMLElement | null) => void }): JSX.Element {
+  onCleanup(() => props.onEl(null));
+  return <div class="akb akb-slot" data-for={props.kind} role="group" aria-label={t("asks.yourAnswer")} ref={(el: HTMLDivElement) => props.onEl(el)} />;
 }
 
 /** Two states of one question that read and send the same. */
@@ -435,7 +447,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   const [refused, setRefused] = createSignal("");
   const scriptWhy = () => {
     const pid = scriptPid();
-    // `refusalWords` has already said a G14 refusal as ROUTINE_CHANGED (`refusal.ts`): matched on those words alone.
+    // `refusalWords` has already said a G14 refusal as ROUTINE_CHANGED (`refusalWords.ts`): matched on those words alone.
     return refused() || (pid ? str(heldOf(props.id, pid).why) : "");
   };
 
@@ -1490,14 +1502,39 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     const id = props.id;
     // An earlier answer still on its way (the bar's, a moment ago) is what it may be waiting on.
     if (!untrack(idle) && !(await until(idle, 15_000))) return t("asks.view.earlier");
-    // Asked already, it goes at once: unless it closes the ask, and with it the questions still open beside it.
-    if (hubAsked().has(pid) && (!open() || openParts().every(isOwnPart) || !closesWith(parts(), new Map([[pid, value]])))) return null;
     const refuse = (why: string) => {
       hapticNotify("warning");
       return why;
     };
+    // Asked already, it goes at once: unless it closes the ask, and with it the questions still open beside it.
+    const atOnce = () => hubAsked().has(pid) && (!open() || openParts().every(isOwnPart));
+    if (atOnce()) return null;
+    const closes = (list: Row[]) => activePartIds(list).has(pid) && closesWith(list, new Map([[pid, value]]));
+    let rows = parts();
+    // Said to stay open, with something typed that would be left behind: this copy can be a moment behind an answer
+    // given elsewhere, and the ask close with the words still here. So the hub's record says it. Not read, the copy
+    // does, as it is by then: it can have heard that answer meanwhile.
+    if (!closes(rows) && leavesBehind(rows, pid, pageNow(), value)) {
+      let heard: Row[] | null;
+      setBusy(true);
+      try {
+        heard = await partsHeard(id, parts);
+      } finally {
+        setBusy(false);
+      }
+      if (props.id !== id) return t("asks.view.earlier");
+      // Its asker's update came in meanwhile: shown, and nothing sent, as for a press made after it (`ownSend`).
+      if (waiting()) {
+        showChanges();
+        return refuse(REWRITTEN());
+      }
+      rows = heard ?? parts();
+      // Closed meanwhile, or the part taken out of it: nothing goes before it, and the hub says what becomes of it.
+      if (atOnce() || !rows.some((p) => str(p.id) === pid)) return null;
+    }
+    if (activePartIds(rows).has(pid) && !closes(rows)) return null;
     if (dictating()) return refuse(t("asks.finishDictating"));
-    const plan = planBefore(parts(), pid, pageNow(), value);
+    const plan = planBefore(rows, pid, pageNow(), value);
     if ("stuck" in plan) return refuse(sayStuck(plan.stuck));
     const first = plan.go;
     if (!first.length) return null;
@@ -1632,17 +1669,39 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       <button
         type="button"
         class="lk"
-        onClick={(e) => {
-          const here = e.currentTarget.closest(".akq-b");
+        onClick={() => {
+          // Its button may stand in the page's foot: the field it opens is the part's, on the page.
           hold(props.id, str(p().id), { open: true });
           flush();
-          here?.querySelector<HTMLElement>(".od-words :is(input, textarea)")?.focus();
+          rootEl?.querySelector<HTMLElement>(".od-words :is(input, textarea)")?.focus();
         }}
       >
         {t("asks.inWords")}
       </button>
     </Show>
   );
+  /** Its questions, and where each stands now: what Send would give it, or what was answered (`AnswerGlance`). */
+  const glance = createMemo((): Glance[] => {
+    if (shown().length < 2 || bundled.bundle()) return [];
+    const at = new Map(qs().map((q) => [str(q.part.id), q] as const));
+    return shown().map((p): Glance => {
+      const of = { part: str(p.id), n: numbers().get(str(p.id)) ?? 1, question: headingOf(p) };
+      if (p.answer) return { ...of, answer: decision(p).line, state: "answered" };
+      const q = at.get(of.part);
+      if (!open()) return { ...of, answer: t("asks.notAnswered"), state: "none" };
+      if (!q) return { ...of, answer: t("asks.gl.toFill"), state: "below" };
+      return { ...of, ...glanceOf(props.id, q) };
+    });
+  }, { equals: sameContent });
+  /** With the column to itself, its files stand beside the decision (`asks_notices_ux_v2`, ask-stage.css). */
+  const sideBySide = createMemo(() => pinned() && !page() && hasFeature("asks_notices_ux_v2"));
+  /** The answers are read at the top of the page now: the bar does not say them a second time (`ask-stage.css`). */
+  const [glanced, setGlanced] = createSignal(false, { ownedWrite: true });
+  // ---- The foot: every ask is answered there. A pinned file's verdict and a part's own answers are drawn into it ----
+  const [footEl, setFootEl] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
+  /** The one live part answered by its own buttons, whose buttons stand in the foot: a draft to send, an approval. */
+  const ownInFoot = () => ((live) => (live.length === 1 && shown().length === 1 && (isOutwardDraftPart(live[0]!) || isPreflightPart(live[0]!) || isComputerUsePart(live[0]!)) ? live[0]! : null))(openParts().filter(partLive));
+  const footFor = createMemo(() => (page() || !answerable() ? "" : pinned() && pinVerdict() ? "pin" : ownInFoot() ? "own" : ""));
   const backing = () => <Backing ask={ask()!} id={`akv-${props.id}-bg`} thread={threadId()} onPage={setPage} to={noteTo()} />;
 
   /**
@@ -1694,7 +1753,16 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       <Dismissed ask={ask()!} id={`akv-${props.id}-wd`} class="akv-wd">
         {(note) => <Words text={note} id={`akv-${props.id}-wn`} class="akm" />}
       </Dismissed>
-      <Ledger ask={ask()!} id={`akv-${props.id}-l`} questions={shown().length > 1 && !bundled.bundle() ? shown().map((p) => ({ part: str(p.id), n: numbers().get(str(p.id))!, heading: headingOf(p) })) : []} onJump={jump} told={shareTold() || (shareAnswered() && answeredTold())} changesOpen={changesOpen()} noteTo={noteTo()} />
+      <Ledger ask={ask()!} id={`akv-${props.id}-l`} questions={shown().length > 1 && !bundled.bundle() ? shown().map((p) => ({ part: str(p.id), n: numbers().get(str(p.id))!, heading: headingOf(p) })) : []} onJump={jump} told={shareTold() || (shareAnswered() && answeredTold())} changesOpen={changesOpen()} noteTo={noteTo()} glance={glance()} decided={state() === "answered"} onGlance={setGlanced}
+        // A phone's answer bar ends the ask, screens below: the same send, where the answers are read.
+        send={
+          <Show when={phone() && answerable() && shown().length > 1 && shown().every((p) => saysItAll(p)) && qs().every((q) => !missingOf(q)) && qs().some((q) => !!q.value)}>
+            <button type="button" class="btn pri agl-send" data-hold="" disabled={busy() || uploading() || dictating()} onClick={(e) => void submit(e)}>
+              {sendWords(props.id, qs())}
+            </button>
+          </Show>
+        }
+      />
       {/* A revision the ask pins (DELIVERABLES_UNIFIED_SPEC 11.4): the file itself, between the facts and the question. */}
       <AskPin ask={props.id}
         askRev={ask()?.rev as number | string | undefined}
@@ -1708,6 +1776,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
         project={project()}
         why={refused() || (pinVerdict() ? str(heldOf(props.id, str(qs()[0]!.part.id)).why) : "")}
         composer={RequestComposer}
+        foot={footFor() === "pin" ? footEl() : null}
         onPinned={setPinned}
         onCarry={(c) => (carry = c)}
         onNotesCount={setPinNotes}
@@ -1792,14 +1861,14 @@ function AskOfRecord(props: { id: string }): JSX.Element {
             <Show
               when={!isComputerUsePart(p())}
               fallback={
-                <section class="akv-pt akq" data-part={str(p().id)} aria-labelledby={`akv-${props.id}-${str(p().id)}-h`}>
+                <section class="akv-pt akq akq-card" data-part={str(p().id)} aria-labelledby={`akv-${props.id}-${str(p().id)}-h`}>
                   <h2 class="akq-h" id={`akv-${props.id}-${str(p().id)}-h`} tabindex="-1">
                     <Show when={numbers().get(str(p().id))}>{(n) => <span class="n num">{n()}</span>}</Show>
                     <span class="akv-q">{CUA_PART_HEADING()}</span>
                   </h2>
                   <div class="akq-b">
                     <RewriteWatch ask={props.id} part={p()} />
-                    <ComputerUsePart ask={ask()!} part={p()} heading={false} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                    <ComputerUsePart ask={ask()!} part={p()} heading={false} live={partLive(p())} foot={footFor() === "own" ? footEl() : null} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
                   </div>
                 </section>
               }
@@ -1842,7 +1911,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                   </h2>
                   <div class="akq-b">
                     <RewriteWatch ask={props.id} part={p()} />
-                    <OutwardDraftPart ask={ask()!} part={p()} heading={false} canEdit={canEdit(str(p().id))} canSaveEdits={hubAsked().has(str(p().id))} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} trail={outwardDraftsOffered() ? inWords(p) : undefined} />
+                    <OutwardDraftPart ask={ask()!} part={p()} heading={false} canEdit={canEdit(str(p().id))} canSaveEdits={hubAsked().has(str(p().id))} live={partLive(p())} foot={footFor() === "own" ? footEl() : null} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} trail={outwardDraftsOffered() ? inWords(p) : undefined} />
                     {/* Answered in words here too: words never send, sign or lease anything. The button is the card's own,
                         at the end of its answers; the field it opens stands under the card. Under the card from before
                         NI-W5, both stand here. */}
@@ -1871,19 +1940,20 @@ function AskOfRecord(props: { id: string }): JSX.Element {
             <Show
               when={!isPreflightPart(p())}
               fallback={
-                <section class="akv-pt akq" data-part={str(p().id)} aria-labelledby={`akv-${props.id}-${str(p().id)}-h`}>
+                <section class="akv-pt akq akq-card" data-part={str(p().id)} aria-labelledby={`akv-${props.id}-${str(p().id)}-h`}>
                   <h2 class="akq-h" id={`akv-${props.id}-${str(p().id)}-h`} tabindex="-1">
                     <Show when={numbers().get(str(p().id))}>{(n) => <span class="n num">{n()}</span>}</Show>
                     <span class="akv-q">{headingOf(p())}</span>
                   </h2>
                   <div class="akq-b">
                     <RewriteWatch ask={props.id} part={p()} />
-                    <PreflightApprovalPart ask={ask()!} part={p()} heading={false} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
-                    {/* Answered in words here too: words never send, sign or lease anything. */}
+                    <PreflightApprovalPart ask={ask()!} part={p()} heading={false} live={partLive(p())} foot={footFor() === "own" ? footEl() : null} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} trail={inWords(p)} />
+                    {/* Answered in words here too: words never send, sign or lease anything. Its button ends the answers;
+                        the field it opens stands here. */}
                     <Show when={partLive(p())}>
-                      <div class="ask akv-ctl">
+                      <div class="ask akv-ctl od-words">
                         <div class="pt">
-                          <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                          <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words={false} note beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
                         </div>
                       </div>
                     </Show>
@@ -2014,7 +2084,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 label={bundled.labelOf(p())?.text}
                 placing={placing(p())}
                 under={under(p())}
-                quiet={!!bundled.bundle()}
+                // Several questions: a comment is one quiet line under each until it is wanted, never an open field on every one.
+                quiet={!!bundled.bundle() || numbers().size > 1}
                 rqOptTarget={(rqOn() || singleExpanded()) && optTarget() === str(p().id)}
               />
             </Show>
@@ -2047,7 +2118,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   };
 
   return (
-    <div ref={(el: HTMLDivElement) => (rootEl = el)} class="main nar akv" data-ask={props.id} data-state={state() || undefined} data-review-queue={rqOn() ? "" : undefined} data-single-expand={singleExpanded() ? "" : undefined} aria-busy={got.loading() ? "true" : undefined}>
+    <div ref={(el: HTMLDivElement) => (rootEl = el)} class="main nar akv" data-ask={props.id} data-state={state() || undefined} data-review-queue={rqOn() ? "" : undefined} data-single-expand={singleExpanded() ? "" : undefined} data-stage={sideBySide() ? "" : undefined} data-glanced={glanced() ? "" : undefined} aria-busy={got.loading() ? "true" : undefined}>
       {/* A pop-out window (Wave N3) is this ask alone under its own bar: no stepper through the Inbox, no queue. Its
           sync's words stay; narrow, its title stays too. Its trail starts at the screen it was opened on. */}
       <Show
@@ -2097,7 +2168,16 @@ function AskOfRecord(props: { id: string }): JSX.Element {
           <SyncChromeStatus />
           {/* The review queue's bar takes the row's end while it runs; what else is done with the ask goes to the line under
               it. Expanded, the row is as ever: the trail is the way out. */}
-          <Show when={rqOn() && !isPopoutWindow()} fallback={<Show when={ask()}>{actions()}</Show>}>
+          <Show
+            when={rqOn() && !isPopoutWindow()}
+            fallback={
+              <Show when={ask()}>
+                {/* On the trail's row, the title having its own: a phone's first screen keeps the answers and their Send. */}
+                <Show when={!singleExpanded()}>{stepper()}</Show>
+                {actions()}
+              </Show>
+            }
+          >
             {queueBar()}
           </Show>
         </header>
@@ -2125,13 +2205,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                     {/* The record's own asks: a quiet word for what it is about. */}
                     <Show when={categoryOf(a())}>{(c) => <span class="ntc">{c()}</span>}</Show>
                     <AskOrigin ask={a()} thread={src.thread()} role={src.role()} item={src.item()} inThread={underThread()} class="q akv-from" tag={<ProjectTag project={project()} />} />
-                    {/* A phone keeps the stepper here, its title's row being the actions' (and theirs while the queue runs).
-                        Expanded, neither. */}
-                    <Show when={phone()}>
-                      <Show when={rqOn()} fallback={<Show when={!singleExpanded()}>{stepper()}</Show>}>
-                        {actions()}
-                      </Show>
-                    </Show>
+                    {/* While the queue runs its bar has a phone's top row, so what is done with the ask is here. */}
+                    <Show when={phone() && rqOn()}>{actions()}</Show>
                   </div>
                   {/* An update its asker made while it was open here: one line, and nothing moves until it is looked at. */}
                   <Show when={waiting()}>
@@ -2165,6 +2240,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 <div class="akv-b" ref={(el: HTMLDivElement) => (bodyEl = el)} data-asked-first={askedFirst() ? "" : undefined} aria-busy={got.settling() ? "true" : undefined}>
                   {body()}
                 </div>
+                {/* A pinned file's verdict, or a part's own answers, drawn here by the file and by the part. */}
+                <Show when={footFor()}>
+                  <FootSlot kind={footFor()} onEl={setFootEl} />
+                </Show>
                 <Show when={answerable() && !page() && script() && qs().length === 1}>
                   <div class="akb akv-scb" role="group" aria-label={t("asks.yourAnswer")}>
                     <Show when={scriptWhy()}>

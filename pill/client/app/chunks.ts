@@ -37,6 +37,10 @@ const GROUPS = [
   { name: "thread", test: oneOf("shell/SplitWorkspace.tsx", "deliverables/boot.ts") },
   // Pill's AppImage followed: a few KB its own shell alone asks for as the app starts, never all of the frame for them.
   { name: "appimage", test: oneOf("shell/appImageShell.ts") },
+  // The built-in integrations' names and lines in each: fetched as their catalog is first read in it. A name that starts as
+  // the language's own does, so a failure of it is known for one too.
+  { name: "i18n-zh-CN-integrations", test: oneOf("settings/integrations/said/zh-CN.ts") },
+  { name: "i18n-zh-TW-integrations", test: oneOf("settings/integrations/said/zh-TW.ts") },
   // Each Chinese, whole, by a name `i18n/catalogs.ts` knows a failure of it by: fetched when it is first wanted.
   { name: "i18n-zh-CN", test: /[\\/]i18n[\\/]catalogs[\\/]zh-CN[\\/]/ },
   { name: "i18n-zh-TW", test: /[\\/]i18n[\\/]catalogs[\\/]zh-TW[\\/]/ },
@@ -191,7 +195,7 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
   { name: "hover", sheets: { from: ["design/entity-hover.css", "design/views.css"] } },
   { name: "vault", sheets: ["design/entity-card.css", "design/vault.css", "design/vault-password.css", "design/card-share.css", "design/vault-list.css", "design/vault-item.css"] },
   { name: "views", sheets: { from: ["design/views.css", "design/context-menu.css"] } },
-  { name: "cards", sheets: ["design/cards.css"] },
+  { name: "cards", sheets: ["design/cards.css", "design/cards2.css"] },
   { name: "top", sheets: { from: ["design/context-menu.css"] } },
   { name: "appimage", sheets: ["design/appimage.css"] },
   { name: "runs", sheets: ["runs/runs2.css", "deliverables/DeliverableOverlay.css"] },
@@ -242,6 +246,7 @@ export const AFTER: readonly string[] = [
   "agents/agents.css",
   "asks/ask-bundle.css",
   "asks/ask-expand.css",
+  "asks/ask-stage.css",
   "asks/inbox-history.css",
   "asks/inbox-rows.css",
   "asks/inbox-scope.css",

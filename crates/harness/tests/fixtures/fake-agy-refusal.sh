@@ -26,6 +26,16 @@
 # B97: it does the same with an MCP server that failed to start, `The MCP
 # server '<name>' failed to initialize: ...` or `MCP load failed for <name>:
 # ...` (the `mcp-*` scenarios), for any cause.
+#
+# its harness process dead and not rebuilt, it streams `Agent connection was
+# lost and could not be re-established: ...` with up to 100 lines of that
+# process's stderr below, drops the session, and refuses every later prompt
+# `Session not found` (the `lost-*` scenarios; `session-missing` is that
+# refusal on its own). where that process dies with the prompt already sent,
+# it streams `Agent execution error: Harness process exited unexpectedly (WS
+# close code 1006).` and the same dump (the `harness-exit*` scenarios); where
+# a new one does not start for a changed model, it refuses the prompt with
+# `Failed to rebuild agent: ...` and the dump (`rebuild-refused`).
 
 emit() { printf '%s\n' "$1"; }
 rid() { printf '%s' "$1" | sed 's/.*"id":\([0-9]*\).*/\1/'; }
@@ -43,6 +53,15 @@ MCP_TAIL='. Fix the MCP server, or remove it from your configuration and start a
 
 OPTIONS='[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-3.7-flash-high","options":[{"value":"gemini-3.7-flash-high","name":"Gemini 3.7 Flash (High)"}]},{"id":"mode","name":"Session Mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"auto_edit","name":"Auto Edit"},{"value":"yolo","name":"YOLO"}]}]'
 
+LOST='Agent connection was lost and could not be re-established: Failed to rebuild agent: Harness process exited with code -15.'
+EXITED='Agent execution error: Harness process exited unexpectedly (WS close code 1006).'
+DUMP=''
+n=0
+while [ $n -lt 100 ]; do
+  DUMP="$DUMP"'E1226 08:41:54.465 server.go:12] open /tmp/x: permission denied: context canceled (429 RESOURCE_EXHAUSTED)\n'
+  n=$((n + 1))
+done
+
 while read -r line; do
   has "$line" '"id":' || continue
   id=$(rid "$line")
@@ -57,7 +76,59 @@ while read -r line; do
       pidfile=$(printf '%s' "$line" | sed 's/.*pidfile:\([^ "\\]*\).*/\1/')
       printf '%s' "$$" > "$pidfile"
     fi
-    if has "$line" 'scenario:refusal-exit'; then
+    if has "$line" 'scenario:session-missing'; then
+      emit "{\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"Internal error\",\"data\":{\"details\":\"Session not found: agy-1\"}}}"
+      continue
+    elif has "$line" 'scenario:rebuild-refused'; then
+      emit "{\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"Internal error\",\"data\":{\"details\":\"Failed to rebuild agent: Harness process exited with code -15.\\nHarness stderr:\\n$DUMP\"}}}"
+      continue
+    elif has "$line" 'scenario:working'; then
+      # a turn with output, open until it is cancelled (a steer's preempt).
+      chunk 'Working on it.'
+      while read -r next; do
+        has "$next" '"method":"session/cancel"' && break
+      done
+      emit "{\"id\":$id,\"result\":{\"stopReason\":\"cancelled\"}}"
+      continue
+    elif has "$line" 'scenario:lost-unanswered'; then
+      # the process gone before it settles the prompt.
+      chunk "$LOST"'\nHarness stderr:\n'"$DUMP"
+      exit 1
+    elif has "$line" 'scenario:lost-panic'; then
+      # a new harness process that never came up: its panic on the error's
+      # own line, a blank line in it.
+      chunk 'Agent connection was lost and could not be re-established: Failed to rebuild agent: Failed to read length from stdout. Stderr: panic: open /tmp/x: permission denied\n\ngoroutine 1 [running]:\n'"$DUMP"
+    elif has "$line" 'scenario:harness-exit-explained'; then
+      chunk "$EXITED"'\n\nThat is what agy prints when its harness dies.'
+    elif has "$line" 'scenario:harness-exit-went-on'; then
+      # the agent's own words after all: a call new to the turn follows.
+      chunk "$EXITED"'\nHarness stderr:\n(no stderr output)'
+      tool_open h1
+      tool_close h1 completed ok
+      chunk 'That was the last run; this one is fine.'
+    elif has "$line" 'scenario:tool-then-harness-exit'; then
+      # agy closes the call it gave up on behind its words.
+      tool_open h1
+      chunk "$EXITED"'\nHarness stderr:\n'"$DUMP"
+      tool_close h1 failed 'Tool execution failed'
+    elif has "$line" 'scenario:harness-exit'; then
+      chunk "$EXITED"'\nHarness std'
+      chunk 'err:\n'"$DUMP"
+    elif has "$line" 'scenario:lost-dump-pieces'; then
+      chunk "$LOST"'\nHarness std'
+      chunk 'err:\n'"$DUMP"
+    elif has "$line" 'scenario:lost-dump'; then
+      chunk "$LOST"'\nHarness stderr:\n'"$DUMP"
+    elif has "$line" 'scenario:lost-short'; then
+      chunk "$LOST"'\nHarness stderr:\n(no stderr output)'
+    elif has "$line" 'scenario:lost-quoted'; then
+      chunk 'The transcript says:\n\n'
+      chunk "$LOST"'\nHarness stderr:\n'"$DUMP"
+    elif has "$line" 'scenario:lost-after-tool'; then
+      tool_open l1
+      tool_close l1 completed ok
+      chunk "$LOST"
+    elif has "$line" 'scenario:refusal-exit'; then
       # the refusal, the turn's end, and the process gone at once: the
       # response races the end of stdout (the EOF-race arm).
       chunk 'Request contains an invalid argument.'

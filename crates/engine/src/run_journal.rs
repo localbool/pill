@@ -741,6 +741,25 @@ impl RunJournal {
         self.is_session_retired_by(chat_id, session_id, 1, zeron_proto::is_stale_quota_replay_error)
     }
 
+    /// Whether `session_id`'s agent process lost it `limit` times, with none
+    /// of its turns completing since: refusing a prompt for a session it no
+    /// longer has ([`zeron_proto::is_prompt_session_missing_error`]), or, with
+    /// `connection_too`, losing its connection to the session's runtime
+    /// ([`zeron_proto::is_connection_lost_error`]). Read exactly as
+    /// [`Self::is_session_silence_retired`] reads silences.
+    pub fn is_session_lost_in_process(
+        &self,
+        chat_id: &str,
+        session_id: &str,
+        limit: usize,
+        connection_too: bool,
+    ) -> Result<bool, JournalError> {
+        self.is_session_retired_by(chat_id, session_id, limit, |err| {
+            zeron_proto::is_prompt_session_missing_error(err)
+                || (connection_too && zeron_proto::is_connection_lost_error(err))
+        })
+    }
+
     /// The Antigravity usage-limit banner
     /// ([`zeron_proto::is_antigravity_quota_banner`]) `session_id`'s newest
     /// turn-end in `chat_id`'s journal errored on, if that is how it ended.

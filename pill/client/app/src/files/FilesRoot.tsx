@@ -25,6 +25,7 @@ import type { RecentAnswer, RecentFile, RecentThread, Volume } from "./explorer"
 import "../i18n/catalogs/en/files";
 import "../i18n/catalogs/en/filesScreen";
 import { t as tr } from "../i18n/t";
+import { noteAfter } from "../i18n/join";
 
 export interface RootMachine {
   id: string;
@@ -100,7 +101,7 @@ export function FilesRoot(props: {
             <Note icon="i-laptop">{tr("filesScreen.readBefore", { machine: props.machine })}</Note>
           </Show>
           <Show when={trouble()?.kind === "older_machine"}>
-            <Note>{`${trouble()!.title}. ${trouble()!.sentence}`}</Note>
+            <Note>{noteAfter(trouble()!.title, trouble()!.sentence)}</Note>
           </Show>
           <Show
             when={props.volumes.answer()}

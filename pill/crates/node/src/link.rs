@@ -823,13 +823,19 @@ pub const TERMINAL_TURN_BYTES: usize = 256 * 1024;
 /// order, the terminals taken in turn ([`Link::terminal`],
 /// [`Link::terminal_kept`]).
 ///
-/// - A terminal's live output may be let go: past the lane's bound, the
-///   terminal holding the most output waiting (the flood, not the one whose
-///   event just came) has all of it let go for one `Lagged` from its first,
-///   and nothing more of its output goes until the hub subscribes to it
-///   again.
-/// - Answers to the hub's orders and a subscribe's replay pieces are kept:
-///   never let go, bounded by the orders the hub asks.
+/// - A terminal's output may be let go: past the lane's bound, the terminal
+///   holding the most of it waiting, live and replayed (the flood, not the
+///   one whose event just came), has all of it let go for one `Lagged` from
+///   its first, and nothing more of its output goes until the hub subscribes
+///   to it again. Its replays go with the rest: a hub told `Lagged` ahead of
+///   a subscribe's answer shows none of that replay, and asks again.
+/// - A terminal the hub lets go of has all of its output let go, with
+///   nothing said: nobody watches it.
+/// - A replay is never let go for another subscribe of its terminal: two
+///   viewers' subscribes stand side by side, and only the hub knows whose
+///   is whose.
+/// - Answers to the hub's orders are kept: never let go, bounded by the
+///   orders the hub asks.
 /// - Terminals are taken in turn, a frame each: one terminal's flood never
 ///   holds up another's echo.
 #[derive(Default)]
@@ -838,7 +844,8 @@ struct TerminalLane {
     /// The terminals with frames waiting, in the order they are taken.
     turn: VecDeque<String>,
     bytes: usize,
-    /// Each terminal's live output bytes waiting (what may be let go).
+    /// Each terminal's output bytes waiting, live and replayed (what may be
+    /// let go).
     output: HashMap<String, usize>,
     /// Terminals told `Lagged`: nothing more of their output goes until the
     /// hub subscribes to them again.
@@ -848,7 +855,8 @@ struct TerminalLane {
 struct Waiting {
     frame: NodeFrame,
     size: usize,
-    /// Live output, which may be let go for a `Lagged`.
+    /// The `seq` of output, live or replayed, which may be let go for a
+    /// `Lagged`.
     output: Option<u64>,
 }
 
@@ -907,35 +915,58 @@ impl TerminalLane {
         self.queue(terminal_id, Waiting { frame, size, output });
     }
 
-    /// A frame that must go: an answer, or a piece of a replay.
-    fn put_kept(&mut self, terminal_id: &str, frame: NodeFrame, size: usize) {
-        self.queue(terminal_id, Waiting { frame, size, output: None });
+    /// A frame put on the lane however much waits: an answer, or a piece of
+    /// a replay (`output`, its `seq`).
+    fn put_kept(&mut self, terminal_id: &str, frame: NodeFrame, size: usize, output: Option<u64>) {
+        self.queue(terminal_id, Waiting { frame, size, output });
     }
 
-    /// Lets go of a terminal's waiting output for one `Lagged` from the
-    /// first of it (or `also`, an event let go with it), and holds back
-    /// its output until the hub subscribes to it again.
-    fn lag(&mut self, terminal_id: &str, also: Option<u64>) {
-        use pill_proto::terminal::{NodeTerminalFrame, TerminalEventKind};
-        let mut earliest = also;
+    /// Lets go of a terminal's waiting output, live and replayed: the lowest
+    /// `seq` of it, and the place in its queue the first of it had.
+    fn let_go(&mut self, terminal_id: &str) -> Option<(u64, usize)> {
+        let queue = self.queues.get_mut(terminal_id)?;
+        let mut first: Option<(u64, usize)> = None;
         let mut freed = 0usize;
-        if let Some(queue) = self.queues.get_mut(terminal_id) {
-            queue.retain(|waiting| match waiting.output {
-                Some(seq) => {
-                    earliest = Some(earliest.map_or(seq, |first| first.min(seq)));
-                    freed += waiting.size;
-                    false
-                }
-                None => true,
-            });
+        let mut kept = 0usize;
+        queue.retain(|waiting| match waiting.output {
+            Some(seq) => {
+                first = Some(first.map_or((seq, kept), |(earliest, place)| (earliest.min(seq), place)));
+                freed += waiting.size;
+                false
+            }
+            None => {
+                kept += 1;
+                true
+            }
+        });
+        if queue.is_empty() {
+            self.queues.remove(terminal_id);
+            self.turn.retain(|of| of != terminal_id);
         }
         self.bytes -= freed;
         self.output.remove(terminal_id);
+        first
+    }
+
+    /// Lets go of a terminal's waiting output for one `Lagged` from the
+    /// first of it (or `also`, an event let go with it), said in its place
+    /// (ahead of the answer of a subscribe whose replay went with it), and
+    /// holds back its output until the hub subscribes to it again.
+    fn lag(&mut self, terminal_id: &str, also: Option<u64>) {
+        use pill_proto::terminal::{NodeTerminalFrame, TerminalEventKind};
+        let first = self.let_go(terminal_id);
+        let earliest = first.map(|(seq, _)| seq).into_iter().chain(also).min();
         self.lagged.insert(terminal_id.to_owned());
         let lagged = TerminalEventKind::Lagged { earliest_seq: earliest.unwrap_or_default() };
         let size = terminal_frame_size(terminal_id, &lagged);
         let frame = NodeFrame::Terminal(NodeTerminalFrame::Event { terminal_id: terminal_id.to_owned(), event: lagged });
         self.queue(terminal_id, Waiting { frame, size, output: None });
+        if let Some((_, place)) = first
+            && let Some(queue) = self.queues.get_mut(terminal_id)
+            && let Some(lagged) = queue.pop_back()
+        {
+            queue.insert(place, lagged);
+        }
     }
 
     /// Frames to send now, at most `budget` bytes of them (one always
@@ -1436,25 +1467,33 @@ impl Link {
 
     /// An answer to one of the hub's terminal orders, or a piece of a
     /// subscribe's replay: on the terminal lane behind what waits of
-    /// `terminal_id` (its pieces before its answer), never let go while the
-    /// line is up, never on the line's lane for anything else. None is kept
-    /// while the line is down (the hub fails whatever it asked then).
+    /// `terminal_id` (its pieces before its answer), never on the line's
+    /// lane for anything else. An answer is never let go while the line is
+    /// up; a replay only as its terminal's live output is ([`Link::terminal`],
+    /// [`Link::terminal_let_go`]). None is kept while the line is down (the
+    /// hub fails whatever it asked then).
     pub fn terminal_kept(&self, terminal_id: &str, frame: pill_proto::terminal::NodeTerminalFrame) {
         use pill_proto::terminal::NodeTerminalFrame;
         if !self.connected() {
             return;
         }
-        let size = match &frame {
-            NodeTerminalFrame::Replay { event, .. } => terminal_frame_size(terminal_id, event),
-            other => serde_json::to_vec(other).map_or(256, |bytes| bytes.len() + 32),
+        let (size, output) = match &frame {
+            NodeTerminalFrame::Replay { event, .. } => (terminal_frame_size(terminal_id, event), event.seq()),
+            other => (serde_json::to_vec(other).map_or(256, |bytes| bytes.len() + 32), None),
         };
-        self.terminals.lock().unwrap_or_else(std::sync::PoisonError::into_inner).put_kept(terminal_id, NodeFrame::Terminal(frame), size);
+        self.terminals.lock().unwrap_or_else(std::sync::PoisonError::into_inner).put_kept(terminal_id, NodeFrame::Terminal(frame), size, output);
         self.wake.notify_one();
     }
 
     /// The hub subscribed to a terminal again: its output goes once more.
     pub fn terminal_resumed(&self, terminal_id: &str) {
         self.terminals.lock().unwrap_or_else(std::sync::PoisonError::into_inner).lagged.remove(terminal_id);
+    }
+
+    /// The hub has no viewer of a terminal any longer: what waits of its
+    /// output, live and replayed, is let go. Answers still go.
+    pub fn terminal_let_go(&self, terminal_id: &str) {
+        self.terminals.lock().unwrap_or_else(std::sync::PoisonError::into_inner).let_go(terminal_id);
     }
 
     /// Terminals' events to send now, at most `budget` bytes of them (one
@@ -2753,12 +2792,9 @@ where
                     // A standalone terminal's order is taken as it comes:
                     // typing never waits behind another order, and nothing
                     // here waits on a PTY (`crate::terminals::take` answers
-                    // from the blocking pool).
-                    Ok(HubFrame::Terminal(order)) => {
-                        if !node.closing.load(Ordering::Acquire) {
-                            crate::terminals::take(&node, order);
-                        }
-                    }
+                    // from the blocking pool). A node that is stopping
+                    // refuses it there, in so many words.
+                    Ok(HubFrame::Terminal(order)) => crate::terminals::take(&node, order),
                     // Every order about files (a listing, a read, a search
                     // and its stop, the volumes, Quick Go-To, what changed
                     // lately, a reveal) is taken here too: each is done
@@ -4146,8 +4182,8 @@ mod tests {
     /// Review 1 M1 + P2-6: past the lane's bound the flood is let go, not
     /// the quiet terminal whose small event tipped it over; terminals are
     /// taken in turn, so one's flood never holds up another's echo; a
-    /// subscribe's replay pieces and its answer are kept, in order, and
-    /// none of it outlives the line.
+    /// subscribe's replay pieces and its answer are kept, in order, while
+    /// another is the flood, and none of it outlives the line.
     #[test]
     fn the_flood_lags_not_the_bystander_and_answers_are_kept_in_order() {
         use pill_proto::terminal::{NodeTerminalFrame, TerminalEventKind, TerminalReply};
@@ -4196,8 +4232,8 @@ mod tests {
         assert!(left.iter().any(|(of, what)| of == "t1" && what.starts_with("Lagged")), "the flood was never told it lagged: {left:?}");
         assert!(left.iter().all(|(of, what)| of != "t1" || what.starts_with("Lagged")), "output of the flood went after its hole: {left:?}");
 
-        // A subscribe's replay and answer are kept, in order, however much
-        // waits; output let go never takes them.
+        // A subscribe's replay and answer are kept, in order, while another
+        // terminal holds more.
         link.terminal_resumed("t1");
         for seq in 1..=3 {
             link.terminal_kept("t1", NodeTerminalFrame::Replay { req: 7, terminal_id: "t1".into(), event: data(seq, big) });
@@ -4219,6 +4255,112 @@ mod tests {
         link.terminal_kept("t1", NodeTerminalFrame::Reply { req: 9, reply: TerminalReply::Failed { error: "x".into() } });
         link.terminal("t1", TerminalEventKind::InputRefused { viewer_id: "v".into(), seq: 1, reason: "r".into() });
         assert!(!link.has_terminals(), "kept while the line was down");
+    }
+
+    /// Terminal W1.5 M-c: a replay counts as its terminal's output waiting.
+    /// The terminal holding the most is let go, replay and all, told so
+    /// ahead of its subscribe's answer; one whose few bytes tipped the lane
+    /// over never is. Two subscribes of one terminal each keep their replay;
+    /// a terminal let go of has none sent, and its answers still are.
+    #[test]
+    fn a_waiting_replay_counts_as_its_terminals_and_goes_with_it() {
+        use pill_proto::terminal::{NodeTerminalFrame, TerminalEventKind, TerminalReply};
+        let link = Link::new();
+        link.connected.store(true, Ordering::Release);
+        let data = |seq: u64, bytes: usize| TerminalEventKind::Data { seq, data_b64: "A".repeat(bytes) };
+        let piece = |id: &str, req: u64, seq: u64, bytes: usize| link.terminal_kept(id, NodeTerminalFrame::Replay { req, terminal_id: id.into(), event: data(seq, bytes) });
+        let answer = |id: &str, req: u64| link.terminal_kept(id, NodeTerminalFrame::Reply { req, reply: TerminalReply::Failed { error: "x".into() } });
+        let said = || -> Vec<String> {
+            link.take_terminals(usize::MAX)
+                .into_iter()
+                .map(|frame| match frame {
+                    NodeFrame::Terminal(NodeTerminalFrame::Event { terminal_id, event: TerminalEventKind::Lagged { earliest_seq } }) => format!("{terminal_id} lagged {earliest_seq}"),
+                    NodeFrame::Terminal(NodeTerminalFrame::Event { terminal_id, event }) => format!("{terminal_id} live {}", event.seq().unwrap_or(0)),
+                    NodeFrame::Terminal(NodeTerminalFrame::Replay { req, event, .. }) => format!("piece {req}/{}", event.seq().unwrap_or(0)),
+                    NodeFrame::Terminal(NodeTerminalFrame::Reply { req, .. }) => format!("answer {req}"),
+                    other => panic!("not a terminal's frame: {other:?}"),
+                })
+                .collect()
+        };
+        let part = TERMINAL_HELD_BYTES / 8;
+
+        // big's replay is most of a lane over its bound; an echo of small's
+        // comes. An answer ahead of the replay stays ahead of it.
+        answer("big", 1);
+        for seq in 3..=7 {
+            piece("big", 2, seq, part);
+        }
+        answer("big", 2);
+        for seq in 1..=3 {
+            piece("other", 3, seq, part);
+        }
+        answer("other", 3);
+        link.terminal("small", data(9, 4));
+        assert_eq!(said(), ["answer 1", "piece 3/1", "small live 9", "big lagged 3", "piece 3/2", "answer 2", "piece 3/3", "answer 3"]);
+        assert_eq!(link.terminals.lock().unwrap().bytes, 0, "bytes let go are still counted");
+        // Nothing more of big until the hub subscribes to it again.
+        link.terminal("big", data(8, 4));
+        assert!(!link.has_terminals());
+        link.terminal_resumed("big");
+
+        // Two viewers subscribe to one terminal: both replays go whole.
+        piece("t", 4, 1, 10);
+        answer("t", 4);
+        piece("t", 5, 1, 10);
+        answer("t", 5);
+        assert_eq!(said(), ["piece 4/1", "answer 4", "piece 5/1", "answer 5"]);
+
+        // Let go of: only its answers go, another's output is untouched.
+        piece("t", 6, 1, 10);
+        answer("t", 6);
+        link.terminal("t", data(2, 10));
+        link.terminal("u", data(1, 10));
+        link.terminal("v", data(1, 10));
+        link.terminal_let_go("t");
+        link.terminal_let_go("v");
+        link.terminal_let_go("never");
+        assert_eq!(said(), ["answer 6", "u live 1"]);
+        assert!(!link.has_terminals());
+        let lane = link.terminals.lock().unwrap();
+        assert!(lane.bytes == 0 && lane.output.is_empty() && lane.queues.is_empty() && lane.lagged.is_empty());
+    }
+
+    /// Terminal W1.5 M-9: a node that is stopping refuses a terminal's order
+    /// at once, under its `req`, and says of input that it was not written.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopping_node_refuses_terminals_orders_at_once() {
+        use pill_proto::terminal::{HubTerminalFrame, NodeTerminalFrame, TerminalEventKind, TerminalReply, TERMINAL_MACHINE_OFFLINE};
+        let dir = std::env::temp_dir().join(format!("pill-link-stopping-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _dir = TempDir(dir.clone());
+        let node = node_at(&dir).await;
+        node.link.connected.store(true, Ordering::Release);
+        node.closing.store(true, Ordering::Release);
+        let id = || "t1".to_owned();
+        for order in [
+            HubTerminalFrame::Open { req: 1, cwd: None, cols: 80, rows: 24, shell: None },
+            HubTerminalFrame::List { req: 2 },
+            HubTerminalFrame::Subscribe { req: 3, terminal_id: id(), after_seq: None },
+            HubTerminalFrame::Status { req: 4, terminal_id: id() },
+            HubTerminalFrame::Close { req: 5, terminal_id: id() },
+            HubTerminalFrame::ClipboardRead { req: 6 },
+            HubTerminalFrame::Resize { terminal_id: id(), cols: 80, rows: 24 },
+            HubTerminalFrame::Unsubscribe { terminal_id: id() },
+            HubTerminalFrame::Input { terminal_id: id(), viewer_id: "v".into(), seq: 7, data_b64: "aGk=".into() },
+        ] {
+            crate::terminals::take(&node, order);
+        }
+        // Nothing was waited for: each is refused by now.
+        let mut refused = Vec::new();
+        for frame in node.link.take_terminals(usize::MAX) {
+            match frame {
+                NodeFrame::Terminal(NodeTerminalFrame::Reply { req, reply: TerminalReply::Failed { error } }) if error == TERMINAL_MACHINE_OFFLINE => refused.push(req),
+                NodeFrame::Terminal(NodeTerminalFrame::Event { event: TerminalEventKind::InputRefused { seq, reason, .. }, .. }) if reason == TERMINAL_MACHINE_OFFLINE => refused.push(seq),
+                other => panic!("{other:?}"),
+            }
+        }
+        refused.sort_unstable();
+        assert_eq!(refused, [1, 2, 3, 4, 5, 6, 7]);
     }
 
     /// A node of its own at `dir`, with no hub to dial.

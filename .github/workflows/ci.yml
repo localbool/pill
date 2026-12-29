@@ -275,7 +275,20 @@ jobs:
           workspaces: pill/crates/node -> target
           key: rust-node
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      # Tests of what is mounted elsewhere (src/file_write.rs) each make a
+      # mount namespace of their own, in a user namespace: Ubuntu 24.04's
+      # AppArmor refuses mounts there unless told not to.
+      - name: Let the tests make mounts of their own
+        run: |
+          set -euo pipefail
+          limit=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [ -r "$limit" ] && [ "$(cat "$limit")" = 1 ]; then
+            sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - name: Tests
+        env:
+          # Failed, never passed over, where none can be made.
+          PILL_REQUIRE_MOUNT_TESTS: "1"
         run: cargo test --locked
 
   # The harnesses' contracts, offline and at no spend: every built-in harness

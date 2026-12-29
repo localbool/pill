@@ -6,9 +6,9 @@
 //!   ([`crate::engine::Engine::open_terminal`] and the rest). The engine
 //!   answers a terminal's own queries (device attributes, cursor position)
 //!   once, beside the PTY: no viewer ever does.
-//! - What the hub is told of each (its folder, shell, size, foreground
-//!   program, exit) is kept here beside the engine's id, and let go once
-//!   the engine has let go of the terminal.
+//! - What the hub is told of each (its shell's folder now, its title, its
+//!   shell, size, foreground program, exit) is kept here beside the engine's
+//!   id, and let go once the engine has let go of the terminal.
 //! - One task per terminal reads its output for as long as it lives. While
 //!   the hub has a viewer of it (`Subscribe`, until `Unsubscribe` or the
 //!   line to the hub drops) that output goes to the hub on the line's
@@ -28,7 +28,9 @@
 //!   it starts reads the new size.
 //! - A subscribe's replay goes on the terminal lane as bounded pieces
 //!   ([`NodeTerminalFrame::Replay`]), then its answer: never one frame of
-//!   it all, never on the line's lane for anything else.
+//!   it all, never on the line's lane for anything else. What of it still
+//!   waits as the hub lets go of the terminal is never sent.
+//! - A node that is stopping takes no order, and says so at once.
 //! - On a paired machine a terminal is opened, typed in or resized only
 //!   while the member has remote commands on; a cloud sandbox is the
 //!   member's own and always may. Listing, looking at, watching and closing
@@ -37,12 +39,12 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use pill_proto::terminal::{
-    clamp_cols, clamp_rows, decode_input, ClipboardText, HubTerminalFrame, NodeTerminalFrame, TerminalEventKind, TerminalReply, TerminalSessionInfo, TERMINAL_CLIPBOARD_UNAVAILABLE, TERMINAL_DID_NOT_ANSWER, TERMINAL_INPUT_FULL, TERMINAL_INPUT_SEQ_ZERO, TERMINAL_NOT_FOUND,
+    clamp_cols, clamp_rows, decode_input, ClipboardText, HubTerminalFrame, NodeTerminalFrame, TerminalEventKind, TerminalReply, TerminalSessionInfo, TERMINAL_CLIPBOARD_UNAVAILABLE, TERMINAL_DID_NOT_ANSWER, TERMINAL_INPUT_FULL, TERMINAL_INPUT_SEQ_ZERO, TERMINAL_MACHINE_OFFLINE, TERMINAL_NOT_FOUND,
     TERMINAL_ORDER_WAIT_MS, TERMINAL_REMOTE_OFF,
 };
 use tokio::sync::mpsc;
@@ -50,12 +52,15 @@ use tokio::sync::mpsc;
 use crate::engine::PtyEvent;
 use crate::node::{now_ms, Node};
 
-/// How often a watched terminal's foreground program is looked at.
+/// How often it is looked at how a watched terminal stands ([`look`]).
 const STATUS_EVERY: Duration = Duration::from_secs(1);
 
 /// The most inputs of one terminal that wait to be written: past it, more
 /// input is let go (a program that reads none, typed into for long).
 const INPUT_WAITING_MOST: usize = 1024;
+
+/// The most characters of a terminal's title the hub is told.
+const TITLE_MOST: usize = 256;
 
 /// Where a terminal starts in a cloud sandbox when none is named.
 pub const SANDBOX_HOME: &str = "/workspace";
@@ -81,6 +86,9 @@ pub struct Terminals {
 
 struct Session {
     id: String,
+    /// The folder it opened in, as it was asked for and as the system names
+    /// it (links followed): a shell still there is said to be in the first.
+    opened_in: (String, Option<String>),
     meta: Mutex<Meta>,
     /// How it stood when the hub was last told in a `Status` event: the
     /// watched tick says it again only when that changes, whatever a list
@@ -88,6 +96,9 @@ struct Session {
     last_sent: Mutex<Said>,
     /// The hub has a viewer of it: its live events go to the hub.
     forwarding: AtomicBool,
+    /// How often the hub has let go of it: a replay asked for before the
+    /// last time is no one's.
+    let_go: AtomicU64,
     /// Its input, in order, to the task that writes it.
     input: mpsc::Sender<Input>,
     /// The size last asked for and not yet applied, and whether a task is
@@ -112,6 +123,8 @@ struct Said {
     busy: bool,
     exited: bool,
     program: Option<String>,
+    cwd: Option<String>,
+    title: Option<String>,
 }
 
 struct Input {
@@ -124,6 +137,7 @@ struct Input {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Meta {
     cwd: String,
+    title: Option<String>,
     shell: String,
     cols: u16,
     rows: u16,
@@ -146,7 +160,7 @@ impl Session {
             shell: meta.shell.clone(),
             cols: meta.cols,
             rows: meta.rows,
-            title: None,
+            title: meta.title.clone(),
             program: meta.program.clone(),
             busy: meta.busy,
             exited: meta.exited,
@@ -275,11 +289,57 @@ fn process_name(pid: u32) -> Option<String> {
     }
 }
 
+/// The folder a running process is in, as the system says it. None where it
+/// won't (another user's process, a folder since deleted, Windows).
+fn process_folder(pid: u32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    let folder = std::fs::read_link(format!("/proc/{pid}/cwd")).ok().filter(|at| !at.as_os_str().to_string_lossy().ends_with(" (deleted)") || at.is_dir());
+    #[cfg(target_os = "macos")]
+    let folder = {
+        use std::os::unix::ffi::OsStrExt;
+        // SAFETY: plain data, which the call fills in, at most `size` of it.
+        let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+        // SAFETY: `info` is `size` bytes and outlives the call.
+        let read = unsafe { libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDVNODEPATHINFO, 0, (&mut info as *mut libc::proc_vnodepathinfo).cast(), size) };
+        let path = &info.pvi_cdir.vip_path;
+        // SAFETY: the array's own bytes, for as long as it is borrowed.
+        let path: &[u8] = unsafe { std::slice::from_raw_parts(path.as_ptr().cast(), std::mem::size_of_val(path)) };
+        let path = path.split(|byte| *byte == 0).next().unwrap_or_default();
+        (read == size && !path.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(path)))
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let folder: Option<PathBuf> = {
+        let _ = pid;
+        None
+    };
+    folder?.into_os_string().into_string().ok()
+}
+
+/// What a title is told without: controls, line separators, the marks that
+/// turn a line's direction round, and what takes no width (the set
+/// `client/app/src/deliverables/archive/paths.ts` drops from a name).
+fn unseen(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
+/// A title as it is told: a line of text of at most [`TITLE_MOST`]
+/// characters, or none.
+fn title_told(said: &str) -> Option<String> {
+    let title: String = said.chars().filter(|c| !unseen(*c)).take(TITLE_MOST).collect();
+    let title = title.trim();
+    (!title.is_empty()).then(|| title.to_owned())
+}
+
 /// Takes one of the hub's terminal orders as it arrives, on the line's
 /// reader: never waits on a PTY there. Each that asks the engine anything
 /// is answered from the blocking pool within [`ORDER_WAIT`]; input and an
-/// unsubscribe are taken at once, in the order they came.
+/// unsubscribe are taken at once, in the order they came. A node that is
+/// stopping takes none ([`turned_away`]).
 pub fn take(node: &Arc<Node>, order: HubTerminalFrame) {
+    if node.closing.load(Ordering::Acquire) {
+        return turned_away(node, order);
+    }
     match order {
         HubTerminalFrame::Open { req, cwd, cols, rows, shell } => {
             let node = node.clone();
@@ -308,17 +368,23 @@ pub fn take(node: &Arc<Node>, order: HubTerminalFrame) {
             session.forwarding.store(true, Ordering::Release);
             node.link.terminal_resumed(&terminal_id);
             let node = node.clone();
+            let let_go = session.let_go.load(Ordering::Acquire);
             tokio::spawn(async move {
-                let reading = node.clone();
-                let subscribed = off_the_line(move || subscribe(&reading, &session, after_seq)).await;
+                let (reading, of) = (node.clone(), session.clone());
+                let subscribed = off_the_line(move || subscribe(&reading, &of, after_seq)).await;
                 match subscribed {
-                    Ok((session, replay, gap)) => {
+                    Ok((info, replay, gap)) => {
                         // The window in bounded pieces on the terminal's own
-                        // lane, then the answer behind them.
-                        for event in replay {
-                            node.link.terminal_kept(&terminal_id, NodeTerminalFrame::Replay { req, terminal_id: terminal_id.clone(), event });
+                        // lane, then the answer behind them. The hub let go
+                        // of it since it asked: none of them, and it is told
+                        // that they lack.
+                        let wanted = session.let_go.load(Ordering::Acquire) == let_go;
+                        if wanted {
+                            for event in replay {
+                                node.link.terminal_kept(&terminal_id, NodeTerminalFrame::Replay { req, terminal_id: terminal_id.clone(), event });
+                            }
                         }
-                        reply(&node, req, &terminal_id, Ok(TerminalReply::Subscribed { session, replay: Vec::new(), gap }));
+                        reply(&node, req, &terminal_id, Ok(TerminalReply::Subscribed { session: info, replay: Vec::new(), gap: gap || !wanted }));
                     }
                     Err(why) => reply(&node, req, &terminal_id, Err(why)),
                 }
@@ -327,7 +393,11 @@ pub fn take(node: &Arc<Node>, order: HubTerminalFrame) {
         HubTerminalFrame::Unsubscribe { terminal_id } => {
             if let Some(session) = node.terminals.get(&terminal_id) {
                 session.forwarding.store(false, Ordering::Release);
+                session.let_go.fetch_add(1, Ordering::AcqRel);
             }
+            // It has no viewer: what waits of its output and of its replays,
+            // whichever subscribe asked for them, is no one's.
+            node.link.terminal_let_go(&terminal_id);
         }
         HubTerminalFrame::Input { terminal_id, viewer_id, seq, data_b64 } => input(node, &terminal_id, viewer_id, seq, &data_b64),
         HubTerminalFrame::Resize { terminal_id, cols, rows } => resize(node, &terminal_id, cols, rows),
@@ -364,6 +434,19 @@ pub fn take(node: &Arc<Node>, order: HubTerminalFrame) {
         }
         HubTerminalFrame::Unknown => {}
     }
+}
+
+/// An order that came as the node stops: refused at once, for the machine is
+/// about to be away, never left for the hub to wait out. What is never
+/// answered (a resize, an unsubscribe) is passed over.
+fn turned_away(node: &Node, order: HubTerminalFrame) {
+    let (req, terminal_id) = match order {
+        HubTerminalFrame::Open { req, .. } | HubTerminalFrame::List { req } | HubTerminalFrame::ClipboardRead { req } => (req, String::new()),
+        HubTerminalFrame::Subscribe { req, terminal_id, .. } | HubTerminalFrame::Close { req, terminal_id } | HubTerminalFrame::Status { req, terminal_id } => (req, terminal_id),
+        HubTerminalFrame::Input { terminal_id, viewer_id, seq, .. } => return refused(node, &terminal_id, &viewer_id, seq, TERMINAL_MACHINE_OFFLINE),
+        HubTerminalFrame::Unsubscribe { .. } | HubTerminalFrame::Resize { .. } | HubTerminalFrame::Unknown => return,
+    };
+    reply(node, req, &terminal_id, Err(TERMINAL_MACHINE_OFFLINE.to_owned()));
 }
 
 /// `work` on the blocking pool, [`ORDER_WAIT`] at most: a terminal that
@@ -414,8 +497,11 @@ pub fn open(node: &Arc<Node>, cwd: Option<&str>, cols: u16, rows: u16, shell: Op
         }
     };
     let (input_tx, input_rx) = mpsc::channel(INPUT_WAITING_MOST);
+    let real = std::fs::canonicalize(&opened.cwd).ok().and_then(|at| at.into_os_string().into_string().ok());
     let session = Arc::new(Session {
         id: opened.id.clone(),
+        opened_in: (opened.cwd.clone(), real),
+        last_sent: Mutex::new(Said { cwd: Some(opened.cwd.clone()), ..Said::default() }),
         meta: Mutex::new(Meta {
             cwd: opened.cwd,
             shell: opened.shell,
@@ -427,8 +513,8 @@ pub fn open(node: &Arc<Node>, cwd: Option<&str>, cols: u16, rows: u16, shell: Op
             clipboard_read: !node.shared.in_sandbox(),
             ..Meta::default()
         }),
-        last_sent: Mutex::new(Said::default()),
         forwarding: AtomicBool::new(false),
+        let_go: AtomicU64::new(0),
         input: input_tx,
         size_wanted: Mutex::new(None),
         size_pending: AtomicBool::new(false),
@@ -472,20 +558,57 @@ pub fn status(node: &Node, id: &str) -> Result<TerminalSessionInfo, String> {
     Ok(session.info(&node.shared.node))
 }
 
-/// Looks again at whether a terminal runs a program and has exited: false
-/// (and it is let go here) when the engine no longer has it. Writes `meta`
-/// alone: what the hub was last told is the watched tick's
+/// How a terminal stands as the engine and the system say it, off the async
+/// workers.
+struct Look {
+    busy: bool,
+    exited: bool,
+    program: Option<String>,
+    /// Its shell's folder: as its process says, else as was last said in the
+    /// terminal (anything it prints can say one); none when neither does.
+    cwd: Option<String>,
+    title: Option<String>,
+}
+
+fn look(node: &Node, id: &str) -> Result<Look, String> {
+    let status = node.engine.terminal_status(id)?;
+    Ok(Look {
+        busy: status.busy,
+        exited: status.exited,
+        program: status.foreground.and_then(process_name),
+        cwd: match status.shell {
+            Some(shell) => process_folder(shell).or(status.folder),
+            // Ended: it is in the folder it was last seen in.
+            None if cfg!(unix) => None,
+            None => status.folder,
+        },
+        title: status.title.as_deref().and_then(title_told),
+    })
+}
+
+/// Writes how a terminal was seen to stand to `meta`: how it stands then.
+fn seen(session: &Session, look: Look) -> Said {
+    let Look { busy, exited, program, cwd, title } = look;
+    let mut meta = locked(&session.meta);
+    meta.exited |= exited;
+    meta.busy = busy && !meta.exited;
+    meta.program = program.filter(|_| meta.busy);
+    if let Some(cwd) = cwd {
+        let (asked, real) = &session.opened_in;
+        meta.cwd = if real.as_ref() == Some(&cwd) { asked.clone() } else { cwd };
+    }
+    meta.title = title;
+    Said { busy: meta.busy, exited: meta.exited, program: meta.program.clone(), cwd: Some(meta.cwd.clone()), title: meta.title.clone() }
+}
+
+/// Looks again at how a terminal stands (its program, folder, title, exit):
+/// refused (and it is let go here) when the engine no longer has it. Writes
+/// `meta` alone: what the hub was last told is the watched tick's
 /// ([`Session::last_sent`]).
 fn refresh(node: &Node, session: &Session) -> Result<(), String> {
-    match node.engine.terminal_status(&session.id) {
-        Ok(status) => {
-            let program = status.foreground.and_then(process_name);
-            let mut meta = locked(&session.meta);
-            let exited = meta.exited || status.exited;
-            let busy = status.busy && !exited;
-            meta.busy = busy;
-            meta.program = if busy { program } else { None };
-            meta.exited = exited;
+    match look(node, &session.id) {
+        Ok(look) => {
+            seen(session, look);
             Ok(())
         }
         Err(why) => {
@@ -715,7 +838,7 @@ pub fn close(node: &Node, id: &str) -> Result<TerminalSessionInfo, String> {
 }
 
 /// Reads a terminal's output for as long as it lives: to the hub while it
-/// has a viewer, and its foreground program looked at meanwhile.
+/// has a viewer, and how it stands looked at meanwhile.
 async fn read(node: Weak<Node>, session: Weak<Session>, mut stream: crate::engine::TerminalStream) {
     let mut tick = tokio::time::interval(STATUS_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -747,22 +870,14 @@ async fn read(node: Weak<Node>, session: Weak<Session>, mut stream: crate::engin
                 let node_for = node.clone();
                 let id = session.id.clone();
                 // A look at the system's processes, off the async workers.
-                let looked = tokio::time::timeout(ORDER_WAIT, tokio::task::spawn_blocking(move || node_for.engine.terminal_status(&id).map(|status| (status, status.foreground.and_then(process_name))))).await;
-                let Ok(Ok(Ok((status, program)))) = looked else { continue };
-                let said = {
-                    let mut meta = locked(&session.meta);
-                    let exited = meta.exited || status.exited;
-                    let busy = status.busy && !exited;
-                    meta.busy = busy;
-                    meta.program = if busy { program } else { None };
-                    meta.exited = exited;
-                    Said { busy, exited, program: meta.program.clone() }
-                };
+                let looked = tokio::time::timeout(ORDER_WAIT, tokio::task::spawn_blocking(move || look(&node_for, &id))).await;
+                let Ok(Ok(Ok(look))) = looked else { continue };
+                let said = seen(&session, look);
                 if !said_anew(&session.last_sent, &said) {
                     continue;
                 }
-                let Said { busy, exited, program } = said;
-                node.link.terminal(&session.id, TerminalEventKind::Status { busy, exited, program, cwd: None, title: None });
+                let Said { busy, exited, program, cwd, title } = said;
+                node.link.terminal(&session.id, TerminalEventKind::Status { busy, exited, program, cwd, title });
             }
         }
     }
@@ -1028,7 +1143,7 @@ mod tests {
         let last = Mutex::new(Said::default());
         // A look sees `vim` start and writes it to `meta` alone.
         let meta = Meta { busy: true, program: Some("vim".into()), ..Meta::default() };
-        let now = Said { busy: meta.busy, exited: meta.exited, program: meta.program.clone() };
+        let now = Said { busy: meta.busy, exited: meta.exited, program: meta.program.clone(), ..Said::default() };
         assert!(said_anew(&last, &now), "the tick did not say what a look saw first");
         assert!(!said_anew(&last, &now), "said twice");
         assert!(said_anew(&last, &Said::default()), "its end was not said");
@@ -1049,5 +1164,64 @@ mod tests {
         let name = process_name(std::process::id()).unwrap();
         assert!(!name.is_empty());
         assert_eq!(process_name(u32::MAX), None);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_running_processs_folder_is_told_until_it_is_deleted() {
+        let dir = Dir::new("process-folder");
+        let at = dir.path().join("deep er");
+        std::fs::create_dir(&at).unwrap();
+        let mut child = std::process::Command::new("/bin/sleep").arg("600").current_dir(&at).spawn().unwrap();
+        let there = process_folder(child.id());
+        std::fs::remove_dir(&at).unwrap();
+        let deleted = process_folder(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(there.as_deref(), at.to_str());
+        #[cfg(target_os = "linux")]
+        assert_eq!(deleted, None);
+        #[cfg(not(target_os = "linux"))]
+        let _ = deleted;
+        assert_eq!(process_folder(u32::MAX >> 1), None);
+    }
+
+    #[test]
+    fn a_title_is_told_as_one_line_of_text() {
+        assert_eq!(title_told("  vim notes.md ").as_deref(), Some("vim notes.md"));
+        assert_eq!(title_told("a\u{1b}[31m\nb").as_deref(), Some("a[31mb"));
+        assert_eq!(title_told(" \t"), None);
+        assert_eq!(title_told("\u{202e}exe.\u{2066}gpj\u{2069}\u{200b} \u{feff}a\u{2028}b\u{61c}").as_deref(), Some("exe.gpj ab"));
+        assert_eq!(title_told("\u{200b}\u{200f}"), None);
+        assert_eq!(title_told(&"é".repeat(1000)).unwrap().chars().count(), TITLE_MOST);
+    }
+
+    /// A shell is followed from folder to folder, and is in the folder it
+    /// was opened in under the name that was asked for, a link's too.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_shells_folder_is_followed_and_its_first_keeps_the_name_asked_for() {
+        use base64::Engine as _;
+        let dir = Dir::new("followed");
+        let (real, link) = (dir.path().join("real"), dir.path().join("link"));
+        std::fs::create_dir_all(real.join("sub")).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let node = node_in(&dir).await;
+        let opened = open(&node, link.to_str(), 80, 24, Some("/bin/sh")).unwrap();
+        let _closed = Closed(node.clone(), opened.id.clone());
+        let mut seq = 0;
+        for (typed, at) in [("\r", &link), ("cd sub\r", &real.join("sub")), ("cd ..\r", &link)] {
+            seq += 1;
+            input(&node, &opened.id, "viewer".into(), seq, &base64::engine::general_purpose::STANDARD.encode(typed));
+            let began = std::time::Instant::now();
+            loop {
+                let cwd = status(&node, &opened.id).unwrap().cwd;
+                if Some(cwd.as_str()) == at.to_str() {
+                    break;
+                }
+                assert!(began.elapsed() < Duration::from_secs(30), "{typed:?}: in {cwd}, not {}", at.display());
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
     }
 }

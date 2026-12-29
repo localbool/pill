@@ -21,6 +21,7 @@ import { CALLOUT, GALLERY_PICK, IMAGE_ACCEPT, NOT_A_PICTURE, PALETTE, asBlock, a
 import type { Snippet } from "./editing";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/wiki";
+import { labelled } from "../i18n/join";
 
 export type EditMode = "write" | "split" | "preview";
 const MODES = (): ReadonlyArray<[EditMode, string]> => [
@@ -439,7 +440,7 @@ export function MarkdownField(props: {
                 <Show when={u().why} fallback={<span>{t("wiki.ed.uploading", { name: u().name })}</span>}>
                   <Ic i="i-warn" class="ic" />
                   <span>
-                    {u().name}: {u().why}
+                    {labelled(u().name, u().why)}
                   </span>
                   <button type="button" class="wk-lk" onClick={() => setList((l) => l.filter((x) => x.key !== u().key))}>
                     {t("wiki.w.dismiss")}

@@ -18,6 +18,7 @@ import { focusClear } from "./focusClear";
 import "./legibility.css";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/project";
+import { labelled } from "../i18n/join";
 
 /** "2m ago", "just now": the app's short clock words, said as a time past. */
 export function agoWords(at: number | null | undefined, nowMs = now()): string {
@@ -109,7 +110,7 @@ function Chip(props: { chip: ProvenanceChip; project: string | null }): JSX.Elem
       >
         {(t) => <SourceLink thread={t()} project={props.project} at={props.chip.at} age={props.chip.age} what={props.chip.what} />}
       </Show>
-      <span class="u-sr">{`: ${props.chip.what}`}</span>
+      <span class="u-sr">{labelled("", props.chip.what)}</span>
     </li>
   );
 }

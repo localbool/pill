@@ -481,6 +481,8 @@ fn codex_reads(config: &str, var: &str) -> bool {
 enum AccountOf {
     Claude,
     Codex,
+    /// A Codex of its own on a ChatGPT account, by its own name.
+    CodexSecurity,
     Muse,
     OpenCode,
     Antigravity,
@@ -491,6 +493,7 @@ impl AccountOf {
         match self {
             AccountOf::Claude => "Claude",
             AccountOf::Codex => "ChatGPT",
+            AccountOf::CodexSecurity => "Codex Security",
             AccountOf::Muse => "Muse",
             AccountOf::OpenCode => "OpenCode",
             AccountOf::Antigravity => "Antigravity",
@@ -548,7 +551,7 @@ impl SignIn {
             "claude" => Some(Self { of: AccountOf::Claude, file: dir("CLAUDE_CONFIG_DIR", ".claude")?.join(".credentials.json") }),
             "codex" => Some(Self { of: AccountOf::Codex, file: dir("CODEX_HOME", ".codex")?.join("auth.json") }),
             // Its driver starts it with a home of its own, never the person's.
-            CODEX_SECURITY => Some(Self { of: AccountOf::Codex, file: dir("CODEX_HOME", ".codex-security")?.join("auth.json") }),
+            CODEX_SECURITY => Some(Self { of: AccountOf::CodexSecurity, file: dir("CODEX_HOME", ".codex-security")?.join("auth.json") }),
             "muse" => Some(Self { of: AccountOf::Muse, file: dir("XDG_CONFIG_HOME", ".config")?.join("muse").join("auth.json") }),
             // The hub's, as the node was given it: what OpenCode itself keeps is
             // in its database, which is not read.
@@ -582,7 +585,7 @@ impl SignIn {
                 let held = &whole["claudeAiOauth"];
                 (said(&held["accessToken"]), held["expiresAt"].as_i64(), None)
             }
-            AccountOf::Codex => {
+            AccountOf::Codex | AccountOf::CodexSecurity => {
                 let held = &whole["tokens"];
                 let access = said(&held["access_token"]);
                 let claims = access.as_deref().and_then(jwt_claims).unwrap_or_default();
@@ -656,7 +659,9 @@ pub fn plan_for(harness: &str, vars: &BTreeMap<String, String>, endpoint: &str, 
         }
         return out;
     }
-    let made = SignIn::of_run(harness, vars).ok_or_else(|| format!("{harness} has no home on this machine to be signed in in")).and_then(|sign_in| {
+    let sign_in = SignIn::of_run(harness, vars);
+    let who = sign_in.as_ref().map_or(harness, |sign_in| sign_in.of.name());
+    let made = sign_in.ok_or_else(|| format!("{harness} has no home on this machine to be signed in in")).and_then(|sign_in| {
         // Read once now: a run that could make no call does not start.
         sign_in.headers(now_ms())?;
         account_route(sign_in, vars, endpoint, codex)
@@ -668,7 +673,7 @@ pub fn plan_for(harness: &str, vars: &BTreeMap<String, String>, endpoint: &str, 
             out.routes.push(made.route);
         }
         // It does hold a key, which it would not read on the machine either.
-        Err(why) if openai_key.is_some() => out.without = Some(format!("{why} (ChatGPT uses {OPENAI_KEY_VAR} only if its config.toml picks a provider with env_key = \"{OPENAI_KEY_VAR}\")")),
+        Err(why) if openai_key.is_some() => out.without = Some(format!("{why} ({who} uses {OPENAI_KEY_VAR} only if its config.toml picks a provider with env_key = \"{OPENAI_KEY_VAR}\")")),
         Err(why) => out.without = Some(why),
     }
     out
@@ -705,7 +710,7 @@ pub(super) fn sign_in_route(program: &str, vars: &BTreeMap<String, String>) -> R
         AccountOf::Muse => ("muse", "https://api.meta.ai", MUSE_ALLOWED, MUSE_AT_ROOT),
         AccountOf::OpenCode => ("opencode", "https://opencode.ai", OPENCODE_ALLOWED, &[]),
         AccountOf::Antigravity => ("antigravity", CLOUD_CODE, CLOUD_CODE_ALLOWED, &[]),
-        AccountOf::Claude | AccountOf::Codex => return Err(format!("{program}'s account is not carried this way")),
+        AccountOf::Claude | AccountOf::Codex | AccountOf::CodexSecurity => return Err(format!("{program}'s account is not carried this way")),
     };
     // The node's own proxy of a leased account, which keeps the lease's token
     // (`crate::antigravity_ccpa_proxy`): this machine's loopback, by its name.
@@ -784,7 +789,7 @@ fn account_route(sign_in: SignIn, vars: &BTreeMap<String, String>, endpoint: &st
     let set = |var: &str| vars.get(var).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
     let (name, allowed) = match sign_in.of {
         AccountOf::Claude => ("anthropic", ANTHROPIC_ALLOWED),
-        AccountOf::Codex => (CODEX_ROUTE, OPENAI_ALLOWED),
+        AccountOf::Codex | AccountOf::CodexSecurity => (CODEX_ROUTE, OPENAI_ALLOWED),
         AccountOf::Muse | AccountOf::OpenCode | AccountOf::Antigravity => return Err(format!("{}'s account is not carried this way", sign_in.of.name())),
     };
     let placeholder = format!("pill-vm-{name}-{}", uuid::Uuid::new_v4().simple());
@@ -796,9 +801,10 @@ fn account_route(sign_in: SignIn, vars: &BTreeMap<String, String>, endpoint: &st
             let env = vec![("CLAUDE_CODE_OAUTH_TOKEN", placeholder.clone()), ("ANTHROPIC_BASE_URL", at)];
             (set("ANTHROPIC_BASE_URL"), "https://api.anthropic.com", env, None)
         }
-        AccountOf::Codex => {
-            let homes = codex.ok_or("the VM has no folder for ChatGPT's settings")?;
-            let (body, named) = codex_account_config(&homes.config, &at)?;
+        AccountOf::Codex | AccountOf::CodexSecurity => {
+            let who = sign_in.of.name();
+            let homes = codex.ok_or_else(|| format!("the VM has no folder for {who}'s settings"))?;
+            let (body, named) = codex_account_config(who, &homes.config, &at)?;
             // The machine's own address of it means nothing in the guest.
             let env = vec![(CODEX_KEY_VAR, placeholder.clone()), ("CODEX_HOME", super::paths::below_in_guest(&homes.root, &[&homes.dir])), ("OPENAI_BASE_URL", at)];
             (set("OPENAI_BASE_URL").or(named), CHATGPT_BASE, env, Some(GuestFile { root: homes.root.clone(), dir: homes.dir.clone(), name: "config.toml".into(), body }))
@@ -817,11 +823,11 @@ fn account_route(sign_in: SignIn, vars: &BTreeMap<String, String>, endpoint: &st
 /// ChatGPT account: its models through the proxy at `at` with a key that is
 /// this run's placeholder, as through Pill's gateway; no other provider, no
 /// tool server, and nothing that has it look for a sign-in. And the address
-/// the machine's own copy gives its account, if one.
-fn codex_account_config(config: &str, at: &str) -> Result<(String, Option<String>), String> {
-    let mut doc: toml_edit::DocumentMut = config.parse().map_err(|err| format!("ChatGPT's config.toml: {err}"))?;
+/// the machine's own copy gives its account, if one. `who`: the harness, by name.
+fn codex_account_config(who: &str, config: &str, at: &str) -> Result<(String, Option<String>), String> {
+    let mut doc: toml_edit::DocumentMut = config.parse().map_err(|err| format!("{who}'s config.toml: {err}"))?;
     if let Some(other) = doc.get("model_provider").and_then(|v| v.as_str()).filter(|provider| *provider != "openai") {
-        return Err(format!("ChatGPT's config.toml picks the provider {other}, whose credential the VM's proxy does not know"));
+        return Err(format!("{who}'s config.toml picks the provider {other}, whose credential the VM's proxy does not know"));
     }
     let named = doc.get("openai_base_url").and_then(|v| v.as_str()).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
     for gone in ["mcp_servers", "model_providers", "forced_login_method", "forced_chatgpt_workspace_id", "cli_auth_credentials_store", "chatgpt_base_url", "openai_base_url"] {
@@ -1715,14 +1721,15 @@ impl Drop for SocketHold {
 pub fn bind(path: &std::path::Path) -> anyhow::Result<(super::af_unix::Listener, SocketHold)> {
     super::driver::socket_fits(path)?;
     let dir = path.parent().ok_or_else(|| anyhow::anyhow!("the proxy's socket has no folder"))?;
+    // Never through a link: on Unix it is in a folder the VM's VMM may write.
+    super::af_unix::private_dir(dir)?;
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        std::fs::create_dir_all(dir)?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-        options.mode(0o600).custom_flags(libc::O_CLOEXEC);
+        use std::os::unix::fs::OpenOptionsExt;
+        // Nor the lock, and one that is a pipe is not waited on.
+        options.mode(0o600).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     // Who may write the folder is who may connect there: its files, the
     // lock and the socket, take its access list.
@@ -1731,7 +1738,6 @@ pub fn bind(path: &std::path::Path) -> anyhow::Result<(super::af_unix::Listener,
     #[cfg(not(unix))]
     {
         use pill_platform::storage::{OsStorage, PrivateStorage};
-        super::af_unix::private_dir(dir)?;
         let lock = dir.join("proxy.lock");
         match std::fs::symlink_metadata(&lock) {
             Ok(meta) if meta.is_file() => OsStorage.make_file_private(&lock)?,
@@ -1741,6 +1747,9 @@ pub fn bind(path: &std::path::Path) -> anyhow::Result<(super::af_unix::Listener,
         }
     }
     let lock = options.open(dir.join("proxy.lock"))?;
+    if !lock.metadata()?.is_file() {
+        anyhow::bail!("the lock of the proxy at {} is no plain file", path.display());
+    }
     // Exclusive, never waited for (`File::try_lock` is flock(2) `LOCK_EX |
     // LOCK_NB` on Unix, `LockFileEx` on Windows).
     match lock.try_lock() {
@@ -1864,6 +1873,7 @@ mod tests {
         for (harness, file, body, address, base_var) in [
             ("/opt/pill/harness/claude/bin/claude", ".credentials.json", r#"{"claudeAiOauth":{"accessToken":"the-token","refreshToken":"","expiresAt":null}}"#, "https://api.anthropic.com/", "ANTHROPIC_BASE_URL"),
             ("codex", "auth.json", r#"{"tokens":{"access_token":"the-token","refresh_token":"","account_id":"acct-1"}}"#, "https://chatgpt.com/backend-api/codex", "OPENAI_BASE_URL"),
+            (CODEX_SECURITY, "auth.json", r#"{"tokens":{"access_token":"the-token","refresh_token":"","account_id":"acct-1"}}"#, "https://chatgpt.com/backend-api/codex", "OPENAI_BASE_URL"),
         ] {
             let (home, mut held) = signed_in(file, body);
             let plan = plan_for(harness, &held, GUEST_ENDPOINT, Some(&homes));
@@ -1881,14 +1891,14 @@ mod tests {
             let _ = std::fs::remove_dir_all(&home);
         }
         // Codex's settings: as they were, but for whose models they name.
-        let (body, named) = codex_account_config(&homes.config, "http://p/codex").unwrap();
+        let (body, named) = codex_account_config("ChatGPT", &homes.config, "http://p/codex").unwrap();
         let doc: toml_edit::DocumentMut = body.parse().unwrap();
         assert_eq!(named, None);
         assert_eq!((doc["model_provider"].as_str(), doc["model_reasoning_summary"].as_str(), doc["features"]["goals"].as_bool()), (Some("pill"), Some("auto"), Some(false)));
         assert_eq!(doc["model_providers"].as_table().unwrap().iter().map(|(name, _)| name.to_owned()).collect::<Vec<_>>(), ["pill"]);
-        assert_eq!(codex_account_config("openai_base_url = \"https://eu.example/v1\"\n", "x").unwrap().1.as_deref(), Some("https://eu.example/v1"));
-        assert!(codex_account_config("model_provider = \"azure\"\n", "x").unwrap_err().contains("azure"));
-        assert!(codex_account_config("", "x").is_ok(), "no settings yet");
+        assert_eq!(codex_account_config("ChatGPT", "openai_base_url = \"https://eu.example/v1\"\n", "x").unwrap().1.as_deref(), Some("https://eu.example/v1"));
+        assert!(codex_account_config("Codex Security", "model_provider = \"azure\"\n", "x").unwrap_err().starts_with("Codex Security's config.toml picks the provider azure"));
+        assert!(codex_account_config("ChatGPT", "", "x").is_ok(), "no settings yet");
     }
 
     /// A credential among the run's variables is the one it runs on, never an
@@ -1940,6 +1950,11 @@ mod tests {
             let plan = plan_for("codex", &unsigned, GUEST_ENDPOINT, Some(&homes(its_own)));
             assert!(plan.without.is_some_and(|why| why.contains("not signed in") && why.contains("picks a provider with env_key = \"OPENAI_API_KEY\"")), "{its_own}");
         }
+        // Each says its own name, all through.
+        for (harness, name, never) in [("codex", "ChatGPT", "Codex Security"), (CODEX_SECURITY, "Codex Security", "ChatGPT")] {
+            let why = plan_for(harness, &unsigned, GUEST_ENDPOINT, Some(&homes(""))).without.unwrap();
+            assert!(why.starts_with(&format!("{name} is not signed in")) && why.contains(&format!("({name} uses OPENAI_API_KEY only")) && !why.contains(never), "{why}");
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1948,7 +1963,7 @@ mod tests {
     #[test]
     fn a_sign_in_only_the_keychain_may_have_is_said_so() {
         assert!(AccountOf::Claude.not_signed_in(true).contains("Keychain"));
-        for (of, keychain) in [(AccountOf::Claude, false), (AccountOf::Codex, true), (AccountOf::Codex, false)] {
+        for (of, keychain) in [(AccountOf::Claude, false), (AccountOf::Codex, true), (AccountOf::Codex, false), (AccountOf::CodexSecurity, true)] {
             assert!(!of.not_signed_in(keychain).contains("Keychain"), "{of:?} {keychain}");
         }
     }
@@ -2353,6 +2368,37 @@ mod tests {
         let read = tokio::time::timeout(std::time::Duration::from_secs(5), extra.read_to_end(&mut got)).await;
         assert!(matches!(read, Ok(Ok(0))), "one over the most is closed at once: {read:?}");
         drop(held);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Its folder is in the VM's own, which a VMM may write: a link for it, or a
+    /// link or a pipe for the lock, is refused, not followed or waited on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_was_swapped_where_the_proxy_listens_is_neither_followed_nor_waited_on() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("pill-egress-swap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (egress, outside) = (dir.join("egress"), dir.join("outside"));
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = egress.join("proxy.sock");
+        symlink(&outside, &egress).unwrap();
+        assert!(bind(&path).is_err(), "a link for the folder");
+        assert_eq!(std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o755);
+        std::fs::remove_file(&egress).unwrap();
+        std::fs::create_dir(&egress).unwrap();
+        let lock = egress.join("proxy.lock");
+        symlink(outside.join("made"), &lock).unwrap();
+        assert!(bind(&path).is_err(), "a link for the lock");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "nothing was made where a link led");
+        std::fs::remove_file(&lock).unwrap();
+        let pipe = std::ffi::CString::new(lock.to_str().unwrap()).unwrap();
+        // SAFETY: mkfifo(3) of a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        assert!(bind(&path).is_err(), "a pipe for the lock");
+        std::fs::remove_file(&lock).unwrap();
+        bind(&path).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

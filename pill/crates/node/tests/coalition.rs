@@ -26,6 +26,63 @@ fn parent_of(pid: u32) -> u32 {
     String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
 }
 
+/// What this test binary is started again as, for a thread's processes: a
+/// harness that runs a command, or that command. (Not `sh` and `sleep`:
+/// macOS shows no environment of its own programs, so no mark.)
+const STAND_IN: &str = "PILL_COALITION_TEST_STAND_IN";
+
+fn stand_in(role: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", "runs_as_a_stand_in"]).env(STAND_IN, role);
+    command
+}
+
+/// No test of its own: what [`stand_in`] runs.
+#[test]
+fn runs_as_a_stand_in() {
+    match std::env::var(STAND_IN).as_deref() {
+        Ok("harness") => {
+            let _ = stand_in("command").status();
+        }
+        Ok("command") => std::thread::sleep(Duration::from_secs(60)),
+        _ => {}
+    }
+}
+
+/// A harness a worker started is the node's own, as one started directly
+/// is: a Stop and a crash's clearing up find the command it runs, not it.
+async fn a_pooled_harness_is_told_from_what_its_turn_started(workers: &[u32]) {
+    use pill_node::process::{self, THREAD};
+    let thread = format!("a-thread-{}", std::process::id());
+    let started = stand_in("harness");
+    let mut command = Command::new(started.get_program());
+    command.args(started.get_args()).env(STAND_IN, "harness").env(THREAD, &thread).process_group(0).kill_on_drop(true);
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut harness = command.spawn().unwrap();
+    let pid = harness.id().unwrap();
+    assert!(workers.contains(&parent_of(pid)), "the harness was not started by a worker");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut found = Vec::new();
+    while found.len() < 2 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        found = process::of_thread(&thread);
+    }
+    let (pid, node) = (pid as i32, std::process::id() as i32);
+    assert_eq!(found.len(), 2, "{found:?}");
+    let ran = found.iter().find(|process| process.pid != pid).unwrap();
+    assert_eq!(ran.parent, Some(pid));
+    assert_eq!(found.iter().find(|process| process.pid == pid).unwrap().parent, Some(node), "{found:?}");
+    // Both as new as the turn, as when the thread starts cold.
+    let left: Vec<i32> = process::left_by_turn(&found, node, 0, None, &[]).iter().map(|process| process.pid).collect();
+    assert_eq!(left, [ran.pid], "a Stop ends the command and leaves the harness");
+    let chain = process::lineage();
+    let orphans = process::crash_orphans(&found, chain[0], &chain[1..], 0, u64::MAX, process::alive);
+    assert!(orphans.is_empty(), "a live harness of the node's is no orphan: {orphans:?}");
+    process::end(&[ran.pid], Duration::from_secs(2));
+    let status = tokio::time::timeout(Duration::from_secs(10), harness.wait()).await.unwrap().unwrap();
+    assert!(status.success(), "the harness outlives the command it ran: {status:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn harness_commands_spawn_through_pill_node_coalition_workers() {
     let data = Dir(PathBuf::from(format!("/tmp/pnc-{}", std::process::id())));
@@ -94,6 +151,8 @@ async fn harness_commands_spawn_through_pill_node_coalition_workers() {
     assert!(workers.contains(&parent_of(child.id().unwrap())));
     child.kill().await.unwrap();
     assert_eq!(std::os::unix::process::ExitStatusExt::signal(&child.try_wait().unwrap().unwrap()), Some(libc::SIGKILL));
+
+    a_pooled_harness_is_told_from_what_its_turn_started(&workers).await;
 
     // A program that cannot start fails as a direct spawn would, and is
     // never tried again directly.

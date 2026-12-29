@@ -10,11 +10,11 @@ import { isSlowRelay, lineTakesBytes, mayCrossRelay, send, useRow } from "../../
 import { directUpload, hubPipelinesUploads, relayFragment } from "../../files/stream";
 import { plainReason } from "../../attach/format";
 import { inTurn, uploadFile } from "../../attach/transfer";
-import { RefPicker } from "../../attach/Chips";
 import { carriesOurs, carriesRef, clearOwnDrag, readRef } from "../../attach/drag";
 import { openEntity, rememberTitle, titleNow } from "../../attach/entities";
 import { RefMark } from "../../attach/RefMark";
 import { useKeptPicture } from "../../asks/askMedia";
+import { later, nothing } from "../../kit/later";
 import { readKept } from "../../files/threadFile";
 import { saveFileData } from "../../files/download";
 import { registerNoteAttach, type NoteAttachHost, type NoteRef, type NoteUploader } from "./noteAttach";
@@ -37,11 +37,14 @@ export const hubUpload: NoteUploader = (file, o) =>
     }),
   );
 
+/** The Attach window, fetched after the first screen (App.tsx, `SOON`): this module comes with the app, and draws none there. */
+export const NoteRefPicker = later(() => import("../../attach/RefPicker"), "RefPicker", nothing);
+
 /** The Attach window over the file's thread: only what the hub lets that thread be handed. */
 function Picker(props: { draft: string; open: boolean; onOpenChange: (open: boolean) => void; thread?: string | null; project?: string | null; onPick: (r: NoteRef) => void; onFiles: (files: File[]) => void }): JSX.Element {
   const thread = useRow("thread", () => (props.open ? (props.thread ?? null) : null));
   return (
-    <RefPicker
+    <NoteRefPicker
       draft={props.draft}
       open={props.open}
       onOpenChange={props.onOpenChange}

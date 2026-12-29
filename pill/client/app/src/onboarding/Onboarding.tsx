@@ -10,6 +10,7 @@ import { Dialog, DialogContent } from "@ui-sdk/solid/dialog";
 import { place } from "../route";
 import { status, useListLoaded } from "../sync";
 import { announce } from "../shell/Announcer";
+import { focusAdrift } from "../shell/focusBack";
 import { syncSettled, useHubSetup, useSteady, useSync } from "../shell/hub";
 import { LOCKUP } from "../ui";
 import { THEMES, setTheme, shownTheme } from "../theme";
@@ -130,7 +131,7 @@ function Guide(): JSX.Element {
         toHeading();
         requestAnimationFrame(() => {
           const at = document.activeElement;
-          if (!at || at === document.body || !frame?.closest(".onb")?.contains(at)) toHeading();
+          if (focusAdrift(frame) || !frame?.closest(".onb")?.contains(at)) toHeading();
         });
       }),
     );
@@ -319,9 +320,10 @@ function Guide(): JSX.Element {
 export function OnboardingHost(): JSX.Element {
   useAutoOpen();
   const open = () => place().screen.kind === "onboarding";
+  // Made with what it holds, inside `Show` (test/dialog-reopen.test.mjs).
   return (
-    <Dialog open={open()} onOpenChange={(o: boolean) => void (!o && closeOnboarding())}>
-      <Show when={open()}>
+    <Show when={open()}>
+      <Dialog open={open()} onOpenChange={(o: boolean) => void (!o && closeOnboarding())}>
         <div class={{ onbw: true, phw: narrow(), oflw: flowOn() }}>
           <DialogContent class={flowOn() ? "onb ofl" : "onb"} inline tabindex="-1" initialFocus="content" aria-labelledby="onb-h">
             <Show when={flowOn()} fallback={<Guide />}>
@@ -332,8 +334,8 @@ export function OnboardingHost(): JSX.Element {
             {REVIEW && <ReviewFlow />}
           </DialogContent>
         </div>
-      </Show>
-    </Dialog>
+      </Dialog>
+    </Show>
   );
 }
 

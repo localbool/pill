@@ -339,7 +339,7 @@ pub fn describe() -> Value {
         fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: false, age: true, resources: true, stop_action: true, warm_bases: true },
         // v1.1: outside `fields`, which a v1 hub checks against the fields
         // it knows, refusing the rest.
-        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false }),
+        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false, renew: true }),
         // v1.2: outside `fields` too, ignored by a hub that does not read it.
         resources: Some(describe_resources()),
         tier: None,
@@ -1577,7 +1577,8 @@ fn is_thread_s(sandbox: &Value) -> bool {
 /// its next job asks. Refused past the free trial's most
 /// ([`TRIAL_REFUSAL`]), it is asked once more at [`TRIAL_MOST_S`]. At most
 /// a few seconds of what `resume` has left, and never its failure: any
-/// other refusal or no answer leaves the sandbox as it was.
+/// other refusal or no answer leaves the sandbox as it was, which is said
+/// on stderr.
 fn extend_ttl(api: &Api, id: &str, ttl_s: u64, deadline: &Deadline) {
     let path = format!("/sandboxes/{}", segment(id));
     // The refusal, if boat.dev refused it; none when it took it, or when
@@ -1587,9 +1588,12 @@ fn extend_ttl(api: &Api, id: &str, ttl_s: u64, deadline: &Deadline) {
         let body = json!({ "ttlSeconds": ttl_s, "extendOnly": true });
         api.call(Method::PATCH, &path, Some(&body), &[], within).err()
     };
-    let first = refused(ttl_s);
-    if ttl_s > TRIAL_MOST_S && first.is_some_and(|err| err.code() == TRIAL_REFUSAL) {
-        refused(TRIAL_MOST_S);
+    let mut left = refused(ttl_s);
+    if ttl_s > TRIAL_MOST_S && left.as_ref().is_some_and(|err| err.code() == TRIAL_REFUSAL) {
+        left = refused(TRIAL_MOST_S);
+    }
+    if let Some(err) = left {
+        eprintln!("warning: the sandbox's auto-stop was not moved on: {err}");
     }
 }
 
@@ -2056,7 +2060,7 @@ mod tests {
         assert_eq!(d["api"], 1);
         assert_eq!(d["create"], json!(["project", "ttl", "from", "inbound", "isolated", "size", "job", "ephemeral"]));
         assert_eq!(d["fields"]["warm_bases"], true);
-        assert_eq!(d["capabilities"], json!({ "endpoint": true, "resume": true }));
+        assert_eq!(d["capabilities"], json!({ "endpoint": true, "resume": true, "renew": true }));
         // A v1 hub refuses a `fields` key it does not know.
         const V1_FIELDS: [&str; 8] = ["active_count", "live_sandboxes", "warm_bases", "owning_thread", "age", "stop_action", "image", "resources"];
         assert!(d["fields"].as_object().unwrap().keys().all(|k| V1_FIELDS.contains(&k.as_str())));

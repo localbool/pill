@@ -266,8 +266,8 @@ use pill_proto::tool_run::{run_shape, ArgsAt, Unwrapped, NEEDS_NAME};
 /// The tool a call runs and its arguments, read exactly as the hub runs it
 /// ([`pill_proto::tool_run::unwrap`], the hub's own reading, against every
 /// name a hub serves, [`pill_proto::tool_run::served`]): for a [`TOOL_RUN`]
-/// call in any shape the hub reads (`arguments` for `args`, a prefixed or
-/// dotted name, `tool_run` of `tool_run` at most three deep, a call written
+/// call in any shape the hub reads (`input` or `arguments` for `args`, a
+/// prefixed or dotted name, `tool_run` of `tool_run` at most three deep, a call written
 /// into `name`, `args` sent as the JSON text of an object), the tool it
 /// names and that tool's arguments; for one the hub refuses, `tool_run`
 /// itself; for any other, its own. What a call waits for, is sent again
@@ -3598,7 +3598,7 @@ mod tests {
         // Direct, and in every place `tool_run` holds arguments.
         let again = |tool: &str, sent: Value, elapsed: u64, wanted: Value| {
             assert_eq!(replayed(frame(tool, sent.clone()), ms(elapsed)), frame(tool, wanted.clone()), "{tool} {sent} after {elapsed}");
-            for key in ["args", "arguments"] {
+            for key in pill_proto::tool_run::RUN_ARGS_KEYS {
                 let run = |arguments: &Value| json!({ "name": tool, key: arguments });
                 assert_eq!(replayed(frame(TOOL_RUN, run(&sent)), ms(elapsed)), frame(TOOL_RUN, run(&wanted)), "{tool} {sent} in {key} after {elapsed}");
                 let nested = |arguments: &Value| json!({ "name": TOOL_RUN, "args": run(arguments) });
@@ -4344,6 +4344,9 @@ mod tests {
         let long = secs(120) + LONG_POLL_GRACE;
         for (tool, arguments, wanted) in [
             (TOOL_RUN, json!({ "name": "board_read", "arguments": { "wait": 120 } }), long),
+            (TOOL_RUN, json!({ "name": "board_read", "input": { "wait": 120 } }), long),
+            (TOOL_RUN, json!({ "name": "board_read", "args": null, "input": { "wait": 120 }, "arguments": { "wait": 0 } }), long),
+            (TOOL_RUN, json!({ "name": "board_read", "args": { "wait": 0 }, "input": { "wait": 120 } }), settings),
             (TOOL_RUN, json!({ "name": "mcp__pill__board_read", "args": { "wait": 120 } }), long),
             (TOOL_RUN, json!({ "name": "pill.board.read", "args": { "wait": 120 } }), long),
             (TOOL_RUN, json!({ "name": "pill_board_read", "arguments": { "wait": 120 } }), long),

@@ -149,6 +149,16 @@ pub struct NodeNow {
     pub update_report: Option<pill_proto::fleet::UpdateReport>,
 }
 
+/// Whether the record has a thread living anywhere but on the machine `node`:
+/// on another, or in a cloud sandbox of its own (never both,
+/// `Thread::sandbox_provider`). One it names nowhere for lives nowhere yet.
+pub(crate) fn lives_elsewhere(row: &pill_proto::Thread, node: &NodeId) -> bool {
+    match &row.node {
+        Some(named) => named != node,
+        None => row.sandbox_provider.is_some(),
+    }
+}
+
 /// What a read says of a node's update from its last word on it
 /// (`hub.status`, `record.rows` of `nodes`): its state, the version and how
 /// far it is. None unless one is under way or went wrong, so a node with
@@ -214,7 +224,10 @@ struct Inner {
     clock: Arc<dyn Clock>,
     hello: Duration,
     settings: NodeSettings,
-    tools: Arc<crate::tools::Tools>,
+    /// The hub's tools, for the calls nodes' threads make. Held weakly: the
+    /// tools hold the way in, the consults and the asker, which hold these
+    /// nodes; the hub ([`crate::Hub::tools`]) holds the tools while it runs.
+    tools: std::sync::Weak<crate::tools::Tools>,
     past: Arc<crate::past::Past>,
     setup: Arc<crate::setup::Setup>,
     files: Arc<crate::files::Files>,
@@ -1853,7 +1866,7 @@ impl Nodes {
                 clock,
                 hello,
                 settings,
-                tools,
+                tools: Arc::downgrade(&tools),
                 past,
                 setup,
                 files,
@@ -5127,6 +5140,22 @@ impl Inner {
         record.read_fast(move |store| crate::runner::server_refuses_in(store, &of, &on)).await
     }
 
+    /// Whether a piece of `thread`'s from the machine `node` may make it the
+    /// thread's: only of one a piece may claim ([`Transcripts::claimable`]),
+    /// which the record has live nowhere else ([`lives_elsewhere`]). One the
+    /// record has not is lived in nowhere. False where it cannot be read: the
+    /// next piece then shows a gap, and the node sends this one again. A
+    /// thread noted anywhere is told by that, and nothing is read for it.
+    async fn may_claim(&self, node: &NodeId, thread: &ThreadId) -> bool {
+        if !self.transcripts.claimable(thread) {
+            return false;
+        }
+        let Some(record) = self.record.get() else { return false };
+        let of = thread.clone();
+        let row = record.read_fast(move |store| store.find::<pill_proto::Thread>(of.as_str())).await;
+        row.is_ok_and(|row| row.is_none_or(|row| !lives_elsewhere(&row, node)))
+    }
+
     /// Takes nothing of `frame`, of a thread whose work the record says
     /// `node`, an Agent-Managed server, does not take, or (`unread`) that it
     /// could not be asked of. A piece is acknowledged where it is refused,
@@ -5141,10 +5170,12 @@ impl Inner {
                 self.outbox.ack(node, piece.thread, piece.seq);
             }
             NodeFrame::ToolCall(call) => {
+                // None: the hub is gone, and this connection goes with it.
+                let Some(tools) = self.tools.upgrade() else { return };
                 // Under an id of its own: the call may be one answered
                 // before and sent again, and a node that takes this says
                 // nothing of having that answer.
-                let id = self.tools.transient_id(&call);
+                let id = tools.transient_id(&call);
                 let error = Some("that thread does not live on this node".to_owned());
                 self.outbox.send(node, &HubFrame::ToolResult(ToolResult { id, call: call.call, thread: call.thread, content: String::new(), error, images: Vec::new() }));
             }
@@ -5593,6 +5624,8 @@ impl Inner {
                 // A secret an agent kept is taken out of what its call says
                 // before anyone hears the piece or it is written.
                 crate::sealed_args::seal_piece(&mut piece);
+                let by_link = self.outbox.is_sandbox_link(node);
+                let may_claim = !by_link && self.may_claim(node, &piece.thread).await;
                 let taken = {
                     // Read on a line a newer one took the place of since (it
                     // waited above, say): let go, as the newer line says it
@@ -5606,7 +5639,7 @@ impl Inner {
                     if conn.is_some_and(|conn| self.outbox.connection(node).is_some_and(|now| now != conn)) {
                         return None;
                     }
-                    self.transcripts.take_from(node, &piece, self.outbox.is_sandbox_link(node))
+                    self.transcripts.take_claiming(node, &piece, by_link, may_claim)
                 };
                 match taken {
                     Taken::Next => {
@@ -5680,7 +5713,7 @@ impl Inner {
                 if !state_noted {
                     self.note_node_state(node, conn, &frame);
                 }
-                let _ = self.runner.send(Msg::State { node: node.clone(), frame });
+                let _ = self.runner.send(Msg::State { node: node.clone(), conn, frame });
             }
             NodeFrame::Helper(frame) => {
                 let _ = self.runner.send(Msg::Helper { node: node.clone(), frame });
@@ -5726,7 +5759,9 @@ impl Inner {
                 forget_missing_catalog(sent, &applied);
                 // Whether a call's answer reached it: before any later frame
                 // of its thread's is read.
-                self.tools.applied(node, &applied);
+                if let Some(tools) = self.tools.upgrade() {
+                    tools.applied(node, &applied);
+                }
                 let _ = self.runner.send(Msg::Applied { node: node.clone(), applied });
             }
             NodeFrame::Heartbeat(beat) => {
@@ -5887,12 +5922,21 @@ impl Inner {
             // lines that watch it: kept nowhere ([`crate::terminals`]).
             NodeFrame::Terminal(frame) => self.files.terminals().from_node(node, frame),
             // A thread's harness calls one of the hub's tools.
-            NodeFrame::ToolCall(frame) => self.tools.call(node.clone(), frame),
+            // None once the hub is gone: this connection goes with it.
+            NodeFrame::ToolCall(frame) => {
+                if let Some(tools) = self.tools.upgrade() {
+                    tools.call(node.clone(), frame);
+                }
+            }
             // A call the node no longer waits for: a read, or a call not
             // started, is stopped, and what it waits on with it (a Memory
             // answer, stopped on its node); a command that started is let
             // finish ([`Tools::cancel`]).
-            NodeFrame::CancelToolCall(cancel) => self.tools.cancel(node, &cancel),
+            NodeFrame::CancelToolCall(cancel) => {
+                if let Some(tools) = self.tools.upgrade() {
+                    tools.cancel(node, &cancel);
+                }
+            }
             // Past sessions: how a folder stands goes into the record; the
             // rows go into the hub's own store; a page goes to whoever
             // opened the session.

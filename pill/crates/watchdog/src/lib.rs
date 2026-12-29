@@ -947,11 +947,24 @@ pub fn rollback_left(last: &Value) -> Option<RollbackLeft> {
 }
 
 impl RollbackLeft {
-    /// It in a line fit to be shown: fixed words, and each snapshot by its
-    /// name in `backups` alone. Never a problem's own words, which hold paths
-    /// and OS errors.
+    /// Whether the rollback `last.json` is of failed at the databases, not
+    /// at something beside them alone (its marker, the binaries).
+    pub fn databases_failed(&self) -> bool {
+        self.problems.iter().any(|said| said.starts_with(DATABASES_PROBLEM))
+    }
+
+    /// The [`snapshots`](Self::snapshots) still on the disk, then those that
+    /// are not there any more (moved or deleted by hand). One that cannot be
+    /// looked at may still be there, so it is among the first.
+    pub fn kept_and_gone(&self) -> (Vec<&Path>, Vec<&Path>) {
+        self.snapshots.iter().map(PathBuf::as_path).partition(|dir| !matches!(dir.try_exists(), Ok(false)))
+    }
+
+    /// It in a line fit to be shown: fixed words, and each snapshot still
+    /// there by its name in `backups` alone. Never a problem's own words,
+    /// which hold paths and OS errors.
     pub fn detail(&self) -> String {
-        let what = if self.problems.iter().any(|said| said.starts_with(DATABASES_PROBLEM)) {
+        let what = if self.databases_failed() {
             "not every database was put back"
         } else if self.problems.is_empty() {
             "an earlier rollback did not finish cleanly"
@@ -959,7 +972,8 @@ impl RollbackLeft {
             "the rollback did not finish cleanly"
         };
         let plain = |name: &&str| name.starts_with("pre-") && name.len() <= 80 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+_".contains(&b));
-        let kept: Vec<String> = self.snapshots.iter().filter_map(|dir| dir.file_name()?.to_str()).filter(plain).take(3).map(|name| format!("backups/{name}")).collect();
+        let (kept, _) = self.kept_and_gone();
+        let kept: Vec<String> = kept.into_iter().filter_map(|dir| dir.file_name()?.to_str()).filter(plain).take(3).map(|name| format!("backups/{name}")).collect();
         if kept.is_empty() {
             return what.to_owned();
         }
@@ -6024,7 +6038,14 @@ mod tests {
 
         // A process that is not the gateway, under the id written down, is
         // never killed; nor are files that name another.
-        let mut other = Command::new("sh").args(["-c", "trap '' TERM; while :; do sleep 0.1; done"]).spawn().unwrap();
+        // It is sent SIGTERM all the same, so its `trap` is waited for.
+        let trapped = dir.join("other.trapped");
+        let mut other = Command::new("sh").args(["-c", "trap '' TERM; : > \"$0\"; while :; do sleep 0.1; done"]).arg(&trapped).spawn().unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !trapped.exists() {
+            assert!(Instant::now() < until, "the other process never set its trap");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         fs::write(dir.join(GATEWAY_PID_FILE), other.id().to_string()).unwrap();
         stop_gateway_at(&hub, &dir);
         std::thread::sleep(Duration::from_millis(200));
@@ -6586,10 +6607,36 @@ mod tests {
         assert_eq!(left(Value::Null, Value::Null), None, "one that does not say");
         // As a watchdog before `snapshots` said it.
         assert_eq!(left(json!(["the databases: /home/ada/record.db: No space left on device (os error 28)"]), Value::Null).unwrap(), "not every database was put back");
-        assert_eq!(left(json!(["the binaries: /opt/pill: denied"]), json!(["/home/ada/backups/pre-1.0.0_2"])).unwrap(), "the rollback did not finish cleanly; the databases from before the update are kept in backups/pre-1.0.0_2");
-        for odd in ["/home/ada", "/x/pre-a b", "/x/pre-<b>", "/"] {
-            assert_eq!(left(json!(["the binaries: x"]), json!([odd])).unwrap(), "the rollback did not finish cleanly", "{odd}");
+        let dir = std::env::temp_dir().join(format!("pill-watchdog-left-words-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let made = |name: &str| {
+            fs::create_dir_all(dir.join(name)).unwrap();
+            dir.join(name)
+        };
+        let kept = made("backups/pre-1.0.0_2");
+        assert_eq!(left(json!(["the binaries: /opt/pill: denied"]), json!([kept])).unwrap(), "the rollback did not finish cleanly; the databases from before the update are kept in backups/pre-1.0.0_2");
+        for odd in [made("ada"), made("pre-a b"), made("pre-(b)"), "/".into()] {
+            assert_eq!(left(json!(["the binaries: x"]), json!([odd])).unwrap(), "the rollback did not finish cleanly", "{odd:?}");
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A snapshot moved or deleted by hand is not said to be kept, and takes
+    /// no place of one that is.
+    #[test]
+    fn a_snapshot_that_is_gone_is_not_shown_as_kept() {
+        let dir = std::env::temp_dir().join(format!("pill-watchdog-left-gone-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let snapshots: Vec<PathBuf> = (1..=4).map(|n| dir.join(format!("backups/pre-0.{n}.0"))).collect();
+        let left = RollbackLeft { problems: Vec::new(), snapshots: snapshots.clone() };
+        assert_eq!(left.detail(), "an earlier rollback did not finish cleanly");
+        fs::create_dir_all(&snapshots[3]).unwrap();
+        assert_eq!(left.kept_and_gone(), (vec![snapshots[3].as_path()], snapshots[..3].iter().map(PathBuf::as_path).collect()));
+        assert_eq!(left.detail(), "an earlier rollback did not finish cleanly; the databases from before the update are kept in backups/pre-0.4.0");
+        // One that cannot be looked at may still be there.
+        let unread = RollbackLeft { snapshots: vec![PathBuf::from("backups/\0/pre-0.1.0")], ..left };
+        assert_eq!(unread.detail(), "an earlier rollback did not finish cleanly; the databases from before the update are kept in backups/pre-0.1.0");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
