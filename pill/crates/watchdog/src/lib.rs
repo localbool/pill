@@ -6559,7 +6559,7 @@ mod tests {
         let left = || rollback_left(&last_said(&dir).unwrap());
         let first = left().unwrap();
         assert!(first.problems[0].starts_with(DATABASES_PROBLEM), "{first:?}");
-        assert_eq!(first.snapshots, [clean.clone()]);
+        assert_eq!(first.snapshots, std::slice::from_ref(&clean));
         assert_eq!(first.detail(), "not every database was put back; the databases from before the update are kept in backups/pre-0.2.0");
         // An update that was not made leaves it as it was.
         watchdog.last(json!({ "result": "refused", "to": "0.3.0", "problems": [] }), None);
