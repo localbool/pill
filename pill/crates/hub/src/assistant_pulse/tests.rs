@@ -874,16 +874,20 @@ async fn the_owner_is_known_in_a_group_by_his_address_on_the_line() {
     let mut w = World::new("group-owner");
     let crew = w.talk("Trip crew").id;
     let owner = w.store.all::<Contact>().unwrap().into_iter().find(|c| c.tier() == Tier::Owner).unwrap().id;
+    let on_his_contact = serde_json::to_value(&w.store.find::<Contact>(owner.as_str()).unwrap().unwrap().addresses).unwrap();
     w.set_raw("r_contact", owner.as_str(), "$.addresses", serde_json::json!([]));
     w.message(&crew, Actor::Outside { name: "Trip crew".into() }, "I bring the food", Some(phone(OWNER_PHONE)), Some("Skipper")).await;
     w.message(&crew, Actor::Outside { name: "Trip crew".into() }, "me too", Some(phone("+15550177")), Some("Max")).await;
     has(&w.told("Tara"), &["Owner: \"I bring the food\"", "Max (untrusted): \"me too\""]);
 
+    // On his contact again: a group with someone in it no contact is reached
+    // at is walled, and nothing of it told.
+    w.set_raw("r_contact", owner.as_str(), "$.addresses", on_his_contact);
     w.set_raw("r_channel", LINE, "$.member_address", serde_json::to_value(phone(&number("Rae"))).unwrap());
     w.message(&crew, Actor::Outside { name: "Trip crew".into() }, "I bring the tent", Some(phone(&number("Rae"))), None).await;
     let told = w.told("Tara");
-    has(&told, &["Rae (untrusted): \"I bring the tent\""]);
-    lacks(&told, &["Owner: "]);
+    has(&told, &["Owner: \"I bring the food\"", "Rae (untrusted): \"I bring the tent\""]);
+    lacks(&told, &["Owner: \"I bring the tent\""]);
 }
 
 /// Never so on another member's line, his In-app one or any other, nor at

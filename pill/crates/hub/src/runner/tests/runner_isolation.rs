@@ -2206,6 +2206,7 @@ async fn a_steer_of_a_turn_never_read_goes_behind_its_start_after_a_rest() {
         // looks never runs out before.
         dispatch::prep_gate::unreadable(&thread, usize::MAX);
         say(&hub, &owner, &thread, "begin").await;
+        within("its turn begins", || async { row_of(&hub, &thread).await.turn.is_some().then_some(()) }).await;
         steer(&hub, &owner, &thread, "and this").await;
         if stopped_too {
             stop(&hub, &owner, &thread).await;
