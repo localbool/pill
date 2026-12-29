@@ -723,8 +723,8 @@ fn serve() -> ! {
 /// paths in its JSON input (`{"params": <boot params>, "read": [paths],
 /// "write": [paths], "exec": path or [paths], "connect": "ip:port", "shape":
 /// [[how, path]]}`: `symlink`, `mkdir`, `rmdir`, `fifo`, `socket`, `remove`,
-/// or `move` and `link`, to a third or the path with `to` for its extension), then
-/// tries each and prints what happened. The confinement's own test
+/// or `move` and `link`, to a third or the path with `to` for its extension;
+/// `"processes": true`, Linux: another process, and a thread), then tries each and prints what happened. The confinement's own test
 /// (tests/confine.rs).
 #[cfg(unix)]
 fn try_confined() -> ! {
@@ -738,8 +738,37 @@ fn try_confined() -> ! {
     let mut said = try_reach(&ask);
     let shape: Vec<Value> = ask["shape"].as_array().into_iter().flatten().map(|asked| json!(try_shape(asked).map_or_else(|err| format!("denied: {err}"), |()| "ok".into()))).collect();
     said.insert("shape".into(), json!(shape));
+    #[cfg(target_os = "linux")]
+    if ask["processes"] == true {
+        said.insert("processes".into(), try_processes());
+    }
     println!("{}", Value::Object(said));
     std::process::exit(0)
+}
+
+/// Another process made by each call that makes one, and a thread: what each says. A
+/// process that is made ends at once.
+#[cfg(target_os = "linux")]
+fn try_processes() -> Value {
+    let made = |nr: libc::c_long, flags: libc::c_int| {
+        // SAFETY: with no stack of its own a child goes on with a copy of this one's, as
+        // `fork`'s does, and does nothing but end. The memory is not shared.
+        match unsafe { libc::syscall(nr, flags as libc::c_ulong, 0usize, 0usize, 0usize, 0usize) } {
+            0 => unsafe { libc::_exit(0) },
+            pid if pid < 0 => format!("denied: {}", std::io::Error::last_os_error()),
+            _ => "ok".into(),
+        }
+    };
+    let mut said = json!({
+        "clone": made(libc::SYS_clone, libc::SIGCHLD),
+        "clone_parent": made(libc::SYS_clone, libc::CLONE_PARENT | libc::SIGCHLD),
+        "thread": std::thread::Builder::new().spawn(|| ()).map_or_else(|err| format!("denied: {err}"), |_| "ok".into()),
+    });
+    #[cfg(target_arch = "x86_64")]
+    {
+        said["fork"] = json!(made(libc::SYS_fork, 0));
+    }
+    said
 }
 
 /// One change to what is in a folder, `[how, path]` or `[how, path, to]`.

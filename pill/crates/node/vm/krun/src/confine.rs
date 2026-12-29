@@ -4,7 +4,8 @@
 //! runs no other program and makes no network connection of its own.
 //!
 //! Linux: Landlock (files, and TCP from ABI 4) plus a seccomp filter (no
-//! exec, no namespaces, no mounts, no ptrace, no sockets but AF_UNIX, ...).
+//! exec, no other process, no namespaces, no mounts, no ptrace, no sockets
+//! but AF_UNIX, ...).
 //! macOS: a Seatbelt profile. Seatbelt judges the `/.vol/<dev>/<ino>` paths
 //! libkrun's macOS passthrough opens by the file they name, so a path rule
 //! holds for them too.
@@ -482,14 +483,21 @@ mod imp {
         ];
         #[cfg(target_arch = "x86_64")]
         nrs.extend([libc::SYS_iopl, libc::SYS_ioperm, libc::SYS_modify_ldt, libc::SYS_uselib]);
+        // Calls of their own there; elsewhere there is `clone` alone, held below.
+        #[cfg(target_arch = "x86_64")]
+        nrs.extend([libc::SYS_fork, libc::SYS_vfork]);
         nrs
     }
 
-    /// The filter. Its layout, with every jump forward:
+    /// The filter. The helper makes threads and no other process, by any call there is:
+    /// who ends it ends one process, and waits for that one alone, so a child would go on
+    /// writing the VM's disk and folders after. (Its network process is started before.)
+    /// Its layout, with every jump forward:
     ///   not this architecture (or x32)  -> kill
     ///   a refused call                  -> EPERM
     ///   clone3                          -> ENOSYS (glibc then uses clone)
-    ///   clone with a CLONE_NEW* flag    -> EPERM
+    ///   fork, vfork                     -> EPERM (among the refused)
+    ///   clone with a CLONE_NEW* flag, or not of a thread -> EPERM
     ///   socket/socketpair not AF_UNIX   -> EAFNOSUPPORT
     ///   anything else                   -> allowed
     pub fn filter() -> Vec<Insn> {
@@ -501,9 +509,9 @@ mod imp {
             p.push(jump(JSET_K, 0x4000_0000, 0, 1));
             p.push(op(RET_K, RET_KILL_PROCESS));
         }
-        // After the refused list: clone3 (2), clone (4), socket (4),
+        // After the refused list: clone3 (2), clone (5), socket (4),
         // socketpair (4), allow, then the EPERM every refused call jumps to.
-        let tail = 2 + 4 + 4 + 4 + 1;
+        let tail = 2 + 5 + 4 + 4 + 1;
         for (i, nr) in refused.iter().enumerate() {
             let left = refused.len() - i - 1;
             p.push(jump(JEQ_K, *nr as u32, (left + tail) as u8, 0));
@@ -512,9 +520,10 @@ mod imp {
         p.push(jump(JEQ_K, libc::SYS_clone3 as u32, 0, 1));
         p.push(op(RET_K, RET_ERRNO | libc::ENOSYS as u32));
         // clone: flags are its first argument on x86_64 and arm64.
-        p.push(jump(JEQ_K, libc::SYS_clone as u32, 0, 3));
+        p.push(jump(JEQ_K, libc::SYS_clone as u32, 0, 4));
         p.push(op(LD_W_ABS, ARG0));
-        p.push(jump(JSET_K, CLONE_NEW, 0, 9)); // to allow
+        p.push(jump(JSET_K, CLONE_NEW, 1, 0)); // to the refusal
+        p.push(jump(JSET_K, libc::CLONE_THREAD as u32, 9, 0)); // to allow
         p.push(op(RET_K, RET_ERRNO | libc::EPERM as u32));
         for nr in [libc::SYS_socket, libc::SYS_socketpair] {
             p.push(jump(JEQ_K, nr as u32, 0, 3));
@@ -3296,6 +3305,15 @@ mod tests {
         assert_eq!(run(libc::SYS_clone, 0x003d_0f00), RET_ALLOW);
         assert_eq!(run(libc::SYS_clone, 0x003d_0f00 | libc::CLONE_NEWUSER as u32), eperm);
         assert_eq!(run(libc::SYS_clone, libc::CLONE_NEWNS as u32), eperm);
+        // Another process: as `fork` makes one, as `vfork` does, and one that shares all
+        // but being a thread.
+        for flags in [libc::SIGCHLD, libc::CLONE_VM | libc::CLONE_VFORK | libc::SIGCHLD, 0x003d_0f00 & !libc::CLONE_THREAD] {
+            assert_eq!(run(libc::SYS_clone, flags as u32), eperm, "{flags:#x}");
+        }
+        #[cfg(target_arch = "x86_64")]
+        for nr in [libc::SYS_fork, libc::SYS_vfork] {
+            assert_eq!(run(nr, 0), eperm, "syscall {nr}");
+        }
         assert_eq!(run(libc::SYS_socket, libc::AF_UNIX as u32), RET_ALLOW);
         assert_eq!(run(libc::SYS_socketpair, libc::AF_UNIX as u32), RET_ALLOW);
         for family in [libc::AF_INET, libc::AF_INET6, libc::AF_NETLINK, libc::AF_PACKET, libc::AF_VSOCK] {

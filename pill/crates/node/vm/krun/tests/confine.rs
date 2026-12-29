@@ -247,6 +247,31 @@ fn a_confined_helper_puts_nothing_in_its_instance_that_leads_elsewhere() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// It makes threads, and no process that would be left when it is ended.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_confined_helper_makes_threads_and_no_other_process() {
+    let root = scratch();
+    let (image, instance, rw, ro, _) = folders(&root);
+    let said = helper(&json!({ "params": params(&image, &instance, &rw, &ro), "processes": true }));
+    if said["confined"] != true {
+        let why = said["why"].as_str().unwrap_or_default();
+        assert!(why.contains("Landlock is not enabled"), "the helper was not confined: {why}");
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let processes = said["processes"].as_object().unwrap();
+    assert_eq!(processes.len(), if cfg!(target_arch = "x86_64") { 4 } else { 3 });
+    for (how, answer) in processes {
+        if how == "thread" {
+            assert_eq!(answer, "ok");
+        } else {
+            assert!(answer.as_str().is_some_and(|said| said.ends_with("(os error 1)")), "{how}: {answer}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Whether this machine runs a WHP partition at all (unconfined).
 #[cfg(windows)]
 fn whp_here() -> bool {
