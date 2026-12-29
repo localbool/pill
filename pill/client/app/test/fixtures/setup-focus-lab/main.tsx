@@ -21,6 +21,8 @@ let browsers: unknown = NONE;
 /** The install the hub was asked for and has not answered yet. */
 let install: ((a: unknown) => void) | null = null;
 let hold = false;
+/** The pairing link the hub was asked for and has not answered yet. */
+let link: ((a: unknown) => void) | null = null;
 let made = 0;
 const world = {
   rows: {},
@@ -30,8 +32,9 @@ const world = {
   health: { places: [STUDIO, MINI].map((n) => ({ kind: "node", id: n.id, name: n.name, up: true, beat_at: Date.now() })) },
   sent: [],
   went: [],
-  answer(name: string) {
+  answer(name: string, args?: { step?: string }) {
     if (name === "integration.install" && hold) return new Promise((r) => (install = r));
+    if (name === "integration.extension_pair" && args?.step === "start") return new Promise((r) => (link = r));
     if (name === "integration.connect" || name === "integration.profile_add") return Promise.resolve({ ok: true, output: { row: { id: `lab_${++made}` } } });
     return undefined;
   },
@@ -67,7 +70,8 @@ function where(): string {
   const box = $(BOX);
   if (!at || at === document.body) return "page";
   if (at === box) return "box";
-  if (at === $(ROW)) return "next row";
+  if (at === button("Copy link")) return "copy link";
+  if (at === $(ROW)) return "first row";
   if (at === $(PRIMARY)) return "primary";
   if (at === $(`${BOX} .u-sheet-x`)) return "close";
   return `${box?.contains(at) ? "" : "outside: "}${at.getAttribute("aria-label") ?? at.textContent?.trim().slice(0, 60)}`;
@@ -113,15 +117,30 @@ const CHANGES: Record<string, { ready: () => Promise<HTMLElement>; answer: () =>
     answer: () => void (browsers = ADDED),
     over: () => button("Copy link"),
   },
+  // The store's page opened, so its button and the link's are both there, and the link comes: `step()`, nothing gone.
+  link: {
+    ready: async () => {
+      openSetup({ integration: "your-browser" });
+      (await until("Continue", () => button("Continue"))).click();
+      (await until("the store's button", () => $<HTMLButtonElement>(ROW))).click();
+      const copy = await until("the link's button", () => button("Copy link"));
+      if ($(ROW) === copy) throw new Error("the store's button went as its page opened");
+      copy.click();
+      await until("the link asked for", () => link);
+      return copy;
+    },
+    answer: () => link!({ ok: true, output: {} }),
+    over: () => button("Copy link")?.getAttribute("aria-busy") === null,
+  },
 };
 
-async function run(what: string, on: "goes" | "box" | "close", busy: boolean): Promise<string> {
+async function run(what: string, on: "goes" | "stays" | "box" | "close", busy: boolean): Promise<string> {
   const c = CHANGES[what]!;
   const moving = busy ? spin.animate([{ transform: "rotate(0)" }, { transform: "rotate(1turn)" }], { duration: 700, iterations: Infinity }) : null;
   try {
     const control = await c.ready();
     await sleep(80);
-    const to = on === "goes" ? control : on === "close" ? $(`${BOX} .u-sheet-x`)! : $(BOX)!;
+    const to = on === "goes" || on === "stays" ? control : on === "close" ? $(`${BOX} .u-sheet-x`)! : $(BOX)!;
     to.focus({ preventScroll: true });
     if (document.activeElement !== to) throw new Error(`${what}: the focus did not take to ${on}`);
     // From a timer: the hub's own answer, on nobody's press.
@@ -138,6 +157,7 @@ async function run(what: string, on: "goes" | "box" | "close", busy: boolean): P
     closeSetup();
     install = null;
     hold = false;
+    link = null;
     browsers = NONE;
     setConnections([]);
     setNodes([STUDIO, MINI]);

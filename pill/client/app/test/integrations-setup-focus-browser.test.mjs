@@ -16,7 +16,7 @@ const RUNS = Number(process.env.FOCUS_RUNS) || 16;
 const CHANGES = [
   { what: "fails", says: "a sign-in fails", to: "primary" },
   { what: "goes", says: "the machine that keeps it goes", to: "primary" },
-  { what: "row", says: "a pairing row turns over", to: "next row" },
+  { what: "row", says: "a pairing row turns over", to: "copy link" },
 ];
 
 let server;
@@ -62,5 +62,12 @@ for (const { what, says, to } of CHANGES) {
     assert.deepEqual(await tally(what, "close", 2), { close: 2 });
   });
 }
+
+// Safari focuses no button a mouse presses: "Copy link" pressed there leaves the focus on the sheet's box.
+test("the link comes with the store's button still there: \"Copy link\" has the next press, never the store", async () => {
+  assert.deepEqual(await tally("link", "box", RUNS), { "copy link": RUNS });
+  assert.deepEqual(await tally("link", "stays", 2), { "copy link": 2 });
+  assert.deepEqual(await tally("link", "close", 2), { close: 2 });
+});
 
 test("nothing thrown on the way", () => assert.deepEqual(errors, []));
