@@ -3966,13 +3966,30 @@ impl Transcripts {
     /// the thread moved off that sandbox ([`ThreadView::moved_off_sandbox`]):
     /// one that is to run there again is noted on it as its turn is placed.
     /// Looked at and noted under one hold of `threads`, so a machine it is
-    /// placed on meanwhile is never left with the link beside it.
-    pub fn link_unless_moved_off(&self, thread: &ThreadId, link: &NodeId) {
+    /// placed on meanwhile is never left with the link beside it. Whether it
+    /// was noted.
+    pub fn link_unless_moved_off(&self, thread: &ThreadId, link: &NodeId) -> bool {
         let mut threads = self.inner.shared.threads();
         if self.inner.shared.is_forgotten(thread) || threads.get(thread).is_some_and(|mem| mem.view.moved_off_sandbox()) {
-            return;
+            return false;
         }
         Self::apply(&mut threads.entry(thread.clone()).or_default().view, &Meta::Link(Some(link.clone())));
+        true
+    }
+
+    /// Notes `link` as what runs `thread`, whose turn was handed over it as
+    /// `sent` ([`ThreadView::sent`]) before the hub restarted, wherever it
+    /// last ran: only while no machine holds it and nothing else was handed
+    /// since, looked at and noted as [`Transcripts::link_unless_moved_off`]
+    /// does. Whether it was noted.
+    pub fn link_as_handed(&self, thread: &ThreadId, link: &NodeId, sent: &str) -> bool {
+        let mut threads = self.inner.shared.threads();
+        if self.inner.shared.is_forgotten(thread) {
+            return false;
+        }
+        let Some(mem) = threads.get_mut(thread).filter(|mem| mem.view.node.is_none() && mem.view.sent == sent) else { return false };
+        Self::apply(&mut mem.view, &Meta::Link(Some(link.clone())));
+        true
     }
 
     /// Applies `change` to what is held in memory of `thread`, checked
@@ -11907,6 +11924,31 @@ mod tests {
         assert!(!store.view(&thread).unwrap().host_changed(&Host::Node(a)));
         assert_eq!(Host::from_text("nonsense"), None);
         assert_eq!(Host::from_text(""), None);
+    }
+
+    /// A thread that last ran on a machine is noted on its sandbox's link for
+    /// a turn handed there alone: never while a machine holds it, nor once
+    /// another turn was handed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_link_is_noted_for_a_turn_handed_over_it_never_beside_a_machine() {
+        let dir = scratch("link-as-handed");
+        let mut ids = IdGen::new();
+        let (a, link): (NodeId, NodeId) = (ids.id(1), ids.id(1));
+        let (thread, unknown): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
+        let (store, _out, _marks) = store(&dir, &a);
+        store.set(&thread, Meta::Node(a.clone()));
+        store.set(&thread, Meta::LastHost(Host::Node(a.clone())));
+        store.set(&thread, Meta::Sent("m-1".into()));
+        let noted = || store.view(&thread).unwrap().link;
+        assert!(!store.link_as_handed(&thread, &link, "m-1") && !store.link_unless_moved_off(&thread, &link));
+        assert_eq!(noted(), None, "the machine's");
+        store.set(&thread, Meta::NoNode);
+        assert!(!store.link_as_handed(&thread, &link, "m-0") && !store.link_unless_moved_off(&thread, &link));
+        assert_eq!(noted(), None, "another turn's");
+        assert!(store.link_as_handed(&thread, &link, "m-1"));
+        assert_eq!(noted(), Some(link.clone()));
+        assert!(!store.link_as_handed(&unknown, &link, ""));
+        assert!(store.view(&unknown).is_none(), "nothing is kept of one the hub knows nothing of");
     }
 
     /// A piece still being written as its thread leaves the machine never

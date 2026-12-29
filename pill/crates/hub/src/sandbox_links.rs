@@ -1936,16 +1936,20 @@ impl SandboxLinks {
                 going.insert(b.link);
                 continue;
             }
-            transcripts.link_unless_moved_off(&b.thread, &b.link);
+            // One whose first turn back here was handed before the hub
+            // stopped is noted as it is found
+            // ([`SandboxLinks::prepare_recovering`]).
+            if transcripts.link_unless_moved_off(&b.thread, &b.link) {
+                own.insert(b.thread);
+            }
             links.insert(b.link);
-            own.insert(b.thread);
         }
         for (helper, link) in store.helpers() {
             // One noted on a machine is that machine's. One that has left it
             // again is not bound here any more ([`SandboxLinks::unbind_helper`]):
             // `last_host` does not say so, as a run its parent's agent starts
-            // over the link never notes it. Nor is one with a sandbox of its
-            // own another's. What is left of either (noted before links let
+            // over the link never notes it. Nor is one its own sandbox's link
+            // runs another's. What is left of either (noted before links let
             // go of theirs, or by a hub stopped as it did) goes now, as does
             // what is left of a link that is gone. Not of one still going: its
             // helpers' turns end with it ([`SandboxLinks::forget_helpers`]).
@@ -2490,9 +2494,33 @@ impl SandboxLinks {
     /// ([`crate::transcripts::ThreadView::moved_off_sandbox`]), there still or
     /// waiting to be placed since: a turn of its is not in this sandbox, which
     /// is never reached again for it. One to run here is placed by its
-    /// dispatch, which reaches the sandbox itself.
-    fn leave_out_moved_off(&self, threads: &mut Vec<ThreadId>) {
-        threads.retain(|thread| self.transcripts.view(thread).is_none_or(|view| !view.moved_off_sandbox()));
+    /// dispatch, which reaches the sandbox itself. So is `b`'s own, where it
+    /// runs as a helper over another's link.
+    fn leave_out_moved_off(&self, b: &Binding, threads: &mut Vec<ThreadId>) {
+        threads.retain(|thread| {
+            let Some(view) = self.transcripts.view(thread) else { return true };
+            let elsewhere = view.link.as_ref().is_some_and(|link| link != &b.link && self.store.helper_link(thread).as_ref() == Some(link));
+            !view.moved_off_sandbox() && !elsewhere
+        });
+    }
+
+    /// Notes `b`'s thread on its link again where the turn the record runs in
+    /// a sandbox was handed there before the hub stopped, though the thread
+    /// last ran on a machine: its sandbox had not said yet that it took that
+    /// turn ([`crate::transcripts::ThreadView::last_host`]), the first since
+    /// it moved back. The turn may be open there, or over by now. Never while
+    /// a machine holds the thread, nor for a turn that still waits to be
+    /// handed. Unread: not noted, as one that moved off.
+    async fn note_handed_here(&self, b: &Binding) {
+        let Some(view) = self.transcripts.view(&b.thread) else { return };
+        if view.runner().is_some_and(|runner| view.node.is_some() || runner == b.link) {
+            return;
+        }
+        let Some((turn, message)) = last_handed(&view) else { return };
+        let runs = self.thread_row(&b.thread).await.is_some_and(|row| row.turn_in_sandbox && runs_handed(&row, &turn, &message));
+        if runs {
+            self.transcripts.link_as_handed(&b.thread, &b.link, &view.sent);
+        }
     }
 
     /// Whether `b`'s dropped link is to be dialled again for a turn over it:
@@ -2500,7 +2528,7 @@ impl SandboxLinks {
     /// off left out.
     async fn dropped_with_turn(&self, b: &Binding) -> bool {
         let mut threads = self.link_threads(b);
-        self.leave_out_moved_off(&mut threads);
+        self.leave_out_moved_off(b, &mut threads);
         self.has_active_turn_for(&threads).await
     }
 
@@ -6440,8 +6468,10 @@ impl SandboxLinks {
 
     /// The first step of the hub's start over these links: finds what is to
     /// be reached again, each thread marked ([`SandboxLinks::is_recovering`])
-    /// as it is found, from the hub's own record alone. Nothing is reached,
-    /// told or changed yet: dropped before it is started
+    /// as it is found, from the hub's own record alone. A thread moved back
+    /// from a machine whose turn was handed over its link is known as that
+    /// link's again ([`SandboxLinks::note_handed_here`]). Nothing else is
+    /// changed, and nothing reached or told, yet: dropped before it is started
     /// ([`SandboxLinks::start_recovering`]), it only lets its marks go.
     /// Whatever starts after it (the sweep of the jobs a stopped hub left,
     /// the reaper: [`SandboxLinks::reaping`]) never has one put to sleep
@@ -6457,10 +6487,11 @@ impl SandboxLinks {
             if b.sandbox_id.is_empty() || matches!(b.state, BindingState::Destroying | BindingState::Expired) {
                 continue;
             }
+            self.note_handed_here(&b).await;
             // As [`SandboxLinks::link_threads`] has them.
             let mut threads = vec![b.thread.clone()];
             threads.extend(helpers.get(&b.link).into_iter().flatten().cloned());
-            self.leave_out_moved_off(&mut threads);
+            self.leave_out_moved_off(&b, &mut threads);
             // Its own turn or a helper's over its link, open or handed;
             // else, running, background work of any thread over it,
             // which is only connected to again (#44174 Review 1 P1-1).
@@ -7167,7 +7198,15 @@ pub const SHELL_WATCHED_MOST: Duration = Duration::from_secs(24 * 3_600);
 /// the server to cut, and its next try runs on the upgraded one (Review 1
 /// M1).
 fn handed_over(view: &crate::transcripts::ThreadView, link: &NodeId) -> Option<(Option<String>, String)> {
-    if view.runner().as_ref() != Some(link) || view.retry.is_some() {
+    if view.runner().as_ref() != Some(link) {
+        return None;
+    }
+    last_handed(view)
+}
+
+/// [`handed_over`], wherever its thread runs.
+fn last_handed(view: &crate::transcripts::ThreadView) -> Option<(Option<String>, String)> {
+    if view.retry.is_some() {
         return None;
     }
     let (turn, message) = crate::runner::turn_frame_parts(&view.sent);

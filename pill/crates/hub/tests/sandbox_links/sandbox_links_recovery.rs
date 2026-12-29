@@ -3852,12 +3852,11 @@ async fn a_sandbox_is_never_reached_for_a_thread_that_moved_on_and_left_its_mach
     nobodys(&mut s);
 }
 
-/// A thread moved to a machine and back to its sandbox runs there again: the
-/// sandbox is reached for its turn, which is handed there, and handed again
-/// after a hub restart that finds it not begun.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_thread_back_in_its_sandbox_runs_there_even_across_a_restart() {
-    let mut s = setup("sbx-moved-back", |_| {}).await;
+/// A thread that ran in its sandbox, then on a machine, handed its first turn
+/// back in the sandbox: its link there, the turn, not taken yet, so the thread
+/// last ran on the machine still, as far as the hub knows.
+async fn handed_back(name: &str) -> (Setup, Conn, ThreadId, StartTurn) {
+    let mut s = setup(name, |_| {}).await;
     let (mac, mut machine) = s.machine("the Mac").await;
     let thread = s.thread("There and back");
     let conn = s.linked(&thread).await;
@@ -3869,18 +3868,121 @@ async fn a_thread_back_in_its_sandbox_runs_there_even_across_a_restart() {
     s.member.done("thread.set_target", json!({ "thread": thread, "target": format!("sandbox:{}", s.provider.id) }));
     s.member.done("thread.send", json!({ "thread": thread, "text": "Back" }));
     let mut conn = s.dialled().await;
-    let first = conn.handed(&thread).await;
+    let turn = conn.handed(&thread).await;
     let view = s.hub.transcripts.view(&thread).unwrap();
-    assert_eq!((view.node, view.link), (None, Some(link.clone())), "its sandbox's alone");
+    assert_eq!((view.node, view.link), (None, Some(link)), "its sandbox's alone");
     assert_eq!(view.last_host, Some(pill_hub::transcripts::Host::Node(mac)), "the premise: not taken there yet");
+    (s, conn, thread, turn)
+}
 
+/// `thread`'s turn "Back" ended completed in its sandbox, the last of it piece
+/// `last`, and nothing its sandbox said was turned away.
+async fn ended_back(s: &mut Setup, thread: &ThreadId, last: u64) {
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    assert_eq!(s.how_ended(thread), "completed");
+    let (link, view) = (s.link(thread), s.hub.transcripts.view(thread).unwrap());
+    assert_eq!((view.node, view.link, view.last_seq, view.cut_seq), (None, Some(link), last, 0));
+    assert_eq!(s.hub.nodes.foreign_link_frames(), 0, "all it said was taken");
+}
+
+/// A thread moved to a machine and back to its sandbox runs there again: the
+/// sandbox is reached for its turn, which is handed there, and handed again
+/// after a hub restart that finds it not begun.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_back_in_its_sandbox_runs_there_even_across_a_restart() {
+    let (s, conn, thread, first) = handed_back("sbx-moved-back").await;
     let mut s = s.restart_keeping(conn).await;
     let mut conn = s.dialled().await;
     let (again, last) = conn.run(&thread).await;
     assert_eq!((again.id, again.message.text), (first.id, "Back".to_owned()), "the same turn");
-    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
-    let view = s.hub.transcripts.view(&thread).unwrap();
-    assert_eq!((view.node, view.link), (None, Some(link)));
+    ended_back(&mut s, &thread, last).await;
+}
+
+/// So does one whose turn began there, its start taken and the answer that it
+/// took the turn not yet, as the hub restarts: the sandbox is reached for it,
+/// and what the turn says next is taken, to its end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_begun_back_in_its_sandbox_goes_on_after_a_restart_though_never_answered_as_taken() {
+    let (s, mut conn, thread, _) = handed_back("sbx-back-begun").await;
+    let seq = s.hub.transcripts.view(&thread).unwrap().last_seq + 1;
+    conn.send(&NodeFrame::Entry(mark_piece(&thread, seq, started()))).await;
+    wait_for("the turn to be open", || s.hub.transcripts.view(&thread).is_some_and(|v| v.turn_open && v.started_seq == seq)).await;
+    assert!(matches!(s.hub.transcripts.view(&thread).unwrap().last_host, Some(pill_hub::transcripts::Host::Node(_))), "the premise: not answered as taken");
+
+    let mut s = s.restart_keeping(conn).await;
+    let mut conn = s.dialled().await;
+    assert!(s.hub.transcripts.view(&thread).unwrap().turn_open, "open still");
+    let last = conn.finish(&thread, seq).await;
+    ended_back(&mut s, &thread, last).await;
+}
+
+/// Its server older than the hub's by then is welcomed as it is, and kept so
+/// for that turn: never restarted under it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_handed_back_in_its_sandbox_keeps_its_older_server_after_a_restart() {
+    let (s, conn, thread, first) = handed_back("sbx-back-older").await;
+    let bootstraps = s.bootstraps();
+    std::fs::write(s.here.join("version"), "0.0.1").unwrap();
+    let mut s = s.restart_keeping(conn).await;
+    let mut conn = s.dialled().await;
+    let links = s.hub.sandbox_links.clone();
+    let link = s.link(&thread);
+    wait_for("the recovering mark to be let go", || links.live(&thread).is_some() && !links.is_recovering(&thread)).await;
+    let reached = conn.answering(links.ensure_ready(&thread, std::slice::from_ref(&s.provider), EnsureOpts::default())).await;
+    assert_eq!(reached, Ok(link), "kept as it is for the turn handed on it");
+    drop(links);
+    assert_eq!(s.bootstraps(), bootstraps, "its server never started anew");
+
+    let seq = s.hub.transcripts.view(&thread).unwrap().last_seq + 1;
+    conn.send(&NodeFrame::Applied(Applied { id: first.id, ok: true, error: None, stopped: false, rotated: false })).await;
+    conn.send(&NodeFrame::Entry(mark_piece(&thread, seq, started()))).await;
+    let last = conn.finish(&thread, seq).await;
+    ended_back(&mut s, &thread, last).await;
+    assert_eq!(s.bootstraps(), bootstraps, "nor under the turn");
+    assert!(s.conns.try_recv().is_err(), "nothing else dialled");
+}
+
+/// One begun and ended there while the hub was down ends as it did: all of it,
+/// sent as the link is welcomed, is taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_run_back_in_its_sandbox_while_the_hub_was_down_ends_as_it_did() {
+    let (s, conn, thread, _) = handed_back("sbx-back-ended").await;
+    let seq = s.hub.transcripts.view(&thread).unwrap().last_seq + 1;
+    let mut s = s.restart_keeping(conn).await;
+    let mut conn = s.dialled().await;
+    conn.send(&NodeFrame::Entry(mark_piece(&thread, seq, started()))).await;
+    let last = conn.finish(&thread, seq).await;
+    ended_back(&mut s, &thread, last).await;
+}
+
+/// A helper with a sandbox of its own that it left for a machine, run since
+/// over its parent's link, is that link's still after a restart: its own
+/// sandbox is not reached for that turn, nor takes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_that_left_its_own_sandbox_stays_on_its_parents_link_after_a_restart() {
+    let mut s = setup("sbx-helper-left-own", |_| {}).await;
+    let (mac, _machine) = s.machine("the Mac").await;
+    let thread = s.thread("With a helper");
+    let (mut conn, _) = s.turn_open(&thread, "Start").await;
+    let link = s.link(&thread);
+    let helper = helper_over(&s, &mut conn, &thread).await;
+    let links = s.hub.sandbox_links.clone();
+    let own: NodeId = IdGen::new().id(1);
+    links.put_binding_for_tests(&pill_hub::sandbox_links::Binding { thread: helper.clone(), link: own, sandbox_id: "sb-own".into(), ..links.binding(&thread).unwrap() }).unwrap();
+    drop(links);
+    s.hub.transcripts.set_durable(&helper, pill_hub::transcripts::Meta::LastHost(pill_hub::transcripts::Host::Node(mac))).await;
+    std::fs::write(s.here.join("live"), format!("{thread}\n{helper}")).unwrap();
+
+    let mut s = s.restart_keeping(conn).await;
+    assert_eq!(s.hub.sandbox_links.helper_link(&helper), Some(link.clone()), "kept on its parent's");
+    let mut conn = s.dialled().await;
+    conn.send(&NodeFrame::Entry(text_piece(&helper, 2, 1, false, "Found it."))).await;
+    wait_for("the helper's piece", || s.hub.transcripts.view(&helper).is_some_and(|v| v.last_seq == 2)).await;
+    assert!(tokio::time::timeout(Duration::from_secs(2), s.conns.recv()).await.is_err(), "nothing else dialled");
+    let view = s.hub.transcripts.view(&helper).unwrap();
+    assert_eq!((view.link, view.turn_open, view.cut_seq), (Some(link), true, 0));
+    let asked = lines(&s.here.join("calls")).into_iter().filter(|call| call.contains("sb-own")).collect::<Vec<_>>();
+    assert_eq!(asked, Vec::<String>::new(), "its own sandbox is left alone");
 }
 
 /// What is left of a helper noted on a sandbox's link that no longer runs it
