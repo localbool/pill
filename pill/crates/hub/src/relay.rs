@@ -115,8 +115,10 @@ const LAST_WORDS: Duration = Duration::from_secs(30);
 /// close. Short, for its slot is given back by then.
 const REFUSED_LEAVES: Duration = Duration::from_secs(2);
 /// How many screens never welcomed may be waited for at once as they leave
-/// ([`Bridging::leaving`]): past them one is let go of as soon as it is told,
-/// so strangers who never leave hold no more sockets than these.
+/// ([`Bridging::leaving`]): past them one is let go of as soon as it is told.
+/// Its socket may outlast that by the 5 s its stream's writer has to send the
+/// close (`CLOSE_DEADLINE` in `vendor/pill-link`), and no longer, however
+/// little the stranger reads.
 pub(crate) const LEAVING_LIMIT: usize = 16;
 /// The most that is read and dropped of what a screen says once the feed has
 /// let its line go, each message counted as [`DROPPED_COST`] more than it is

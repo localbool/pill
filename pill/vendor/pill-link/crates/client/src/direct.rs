@@ -17,7 +17,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use crate::ClientError;
 use crate::device::pump;
 use crate::stream::SecureStream;
-use crate::transport::{DeviceOut, FrameRx, FrameTx, Incoming};
+use crate::transport::{FrameRx, FrameTx, Incoming};
 
 /// The largest fragment a device agrees straight with the hub: 256 KiB.
 /// Larger fragments (to [`MAX_FRAGMENT_V2`], 512 KiB) only pay through a
@@ -85,9 +85,7 @@ where
         Ok(Some(Incoming::Closed { code, reason })) => return Err(ClientError::Closed { code, reason }),
         Ok(None) => return Err(lost()),
         Err(_) => {
-            let _ = out_tx
-                .send(DeviceOut::Close(close::IDLE_TIMEOUT, "no hello came in time".into()))
-                .await;
+            out_tx.close(close::IDLE_TIMEOUT, "no hello came in time").await;
             return Err(ClientError::Timeout("waiting for the device's hello"));
         }
     };
@@ -96,13 +94,11 @@ where
     let (session, reply) = match respond_limited(identity, &hello, DIRECT_MAX_FRAGMENT) {
         Ok(done) => done,
         Err(err) => {
-            let _ = out_tx
-                .send(DeviceOut::Close(close::PROTOCOL, "handshake failed".into()))
-                .await;
+            out_tx.close(close::PROTOCOL, "handshake failed").await;
             return Err(err.into());
         }
     };
-    out_tx.send(DeviceOut::Frame(reply.into())).await.map_err(|_| lost())?;
+    out_tx.send(reply.into()).await.map_err(|_| lost())?;
     Ok(SecureStream::new(
         session,
         FrameTx::Device(out_tx),
@@ -230,5 +226,61 @@ mod tests {
         let ended = tokio::time::timeout(Duration::from_secs(5), peer.read_to_end(&mut seen)).await;
         assert!(ended.is_ok(), "the hub kept the socket open: {} bytes so far", seen.len());
         assert!(seen.starts_with(b"HTTP/1.1 101"), "{:?}", String::from_utf8_lossy(&seen));
+    }
+
+    /// A peer that fills the hub's side of the socket with pongs it never
+    /// reads, then says something that is no hello: refused, and the socket
+    /// let go in time over a real connection, with nothing from the system
+    /// (`TCP_USER_TIMEOUT` is on Linux and Android only) to end it.
+    #[tokio::test]
+    async fn a_refused_peer_that_reads_nothing_is_let_go() {
+        use crate::device::CLOSE_DEADLINE;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let identity = HubIdentity::generate();
+        let taken = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            socket2::SockRef::from(&tcp).set_send_buffer_size(4096).unwrap();
+            accept_direct(tcp, &identity, DirectOptions::default()).await.err()
+        });
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(4096).unwrap();
+        let mut peer = socket.connect(address).await.unwrap();
+        peer.write_all(
+            b"GET /e2e HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        // The upgrade's answer is read, and nothing after it.
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(peer.read_u8().await.unwrap());
+        }
+        assert!(head.starts_with(b"HTTP/1.1 101"), "{:?}", String::from_utf8_lossy(&head));
+        // Masked with zeros: 1 MiB of pings, then a frame that is no hello.
+        let mut ping = vec![0x89, 0x80 | 125, 0, 0, 0, 0];
+        ping.resize(6 + 125, b'p');
+        peer.write_all(&ping.repeat(8192)).await.unwrap();
+        peer.write_all(&[0x82, 0x80 | 2, 0, 0, 0, 0, b'n', b'o']).await.unwrap();
+        let refused = tokio::time::timeout(Duration::from_secs(10), taken).await;
+        let refused = refused.expect("the refusal waited on the peer").unwrap();
+        assert!(matches!(refused, Some(ClientError::Crypto(_))), "{refused:?}");
+
+        let started = std::time::Instant::now();
+        let gone = async {
+            while peer.write_all(&ping).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let gone = tokio::time::timeout(CLOSE_DEADLINE + Duration::from_secs(5), gone).await;
+        assert!(gone.is_ok(), "the hub kept the socket open");
+        // Not at once: the hub was stuck, or this tests nothing.
+        assert!(
+            started.elapsed() > CLOSE_DEADLINE / 2,
+            "let go after {:?}",
+            started.elapsed()
+        );
     }
 }

@@ -242,6 +242,24 @@ its own (public routes that are not end-to-end encrypted, and a sign-in page),
 Pill's hub does not dial with `?mcp=1`, and the relay here runs in tests and
 development only. Take `f5a0363` and `79bf9f8` whole if the hub is to offer it.
 
+## Since then: a writer that lets go, and no empty `MORE` (pill-link `ff210e7`)
+
+Only this change is copied from
+[`ff210e7`](https://github.com/pill-tech/pill-link/commit/ff210e7afd7cc181864b4c99e4351cebca7af846):
+
+- `crates/client`: once a stream on a WebSocket of its own is closed or
+  dropped, its writer has 5 s in all (`CLOSE_DEADLINE`) to send what is
+  queued and the close frame, then the socket goes. A peer that stopped
+  reading (a flood of pings, its pongs never read) used to hold it for as
+  long as it liked. `DeviceTx` in `transport.rs` tells the writer apart from
+  the queue, which a stuck send keeps it from reaching. Upstream took `pump`
+  from this copy with it, so `device.rs`, `transport.rs` and `stream.rs` are
+  the same in both; `direct.rs` is still only here, and its refusals go
+  through the same deadline.
+- `crates/crypto`: a `MORE` fragment with no data fails the stream
+  (`docs/protocol.md`, "End-to-end encryption"): it never counted towards
+  the largest message.
+
 ## What changed in the copy
 
 The sources are upstream's, at the commits above, but for `crates/client`.
@@ -260,7 +278,7 @@ takes cards too:
   `pump` (`pub(crate)`), which `direct.rs` uses for the hub's side too. Its
   reader also stops once nothing takes what it reads (the stream dropped,
   or a handshake given up), so a peer that never sends nor closes cannot
-  keep the socket open. The device's own behaviour is otherwise unchanged.
+  keep the socket open. This file is the same upstream now (above).
 - `crates/client/src/hub.rs`: `HubConnection::next_any` and its
   `Accepted` (a stream, a card, or the card queue ended) are public.
   Upstream keeps them for `serve_with_cards` alone; the hub's relay session
@@ -280,10 +298,10 @@ pill-link's own workspace are spelled out (same versions and features), and
 the crates build as members of Pill's workspace without reaching outside
 this repository.
 
-**To go upstream.** `accept_direct`, `DirectOptions` and the `pump` it
-shares with `connect_device_url` belong in `pill-tech/pill-link` itself
-(with `tunnel.ts`'s `HubKeyMismatchError`), as does a public
-`next_any`/`Accepted`, and must land there before this copy is dropped.
+**To go upstream.** `accept_direct` and `DirectOptions` belong in
+`pill-tech/pill-link` itself (with `tunnel.ts`'s `HubKeyMismatchError`), as
+does a public `next_any`/`Accepted`, and must land there before this copy is
+dropped.
 
 ## Moving off the copy
 
