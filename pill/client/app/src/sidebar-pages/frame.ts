@@ -2,7 +2,7 @@
 // before the Page's own scripts run, and is the only way the Page speaks to the app.
 //
 // `bootFrame` runs inside the frame, serialized with `Function.prototype.toString` together with `makeCharts`,
-// `makeUi`, `defineIcons` and `tendSwitches`; so none of them names anything outside itself. Before any of the Page runs it removes
+// `makeUi`, `makeUi3`, `defineIcons` and `tendSwitches`; so none of them names anything outside itself. Before any of the Page runs it removes
 // its own script element (the token is in its text), takes the built-ins it relies on, opens a `MessageChannel` and
 // hands the app one end in a single `{ pill: token, t: "hello" }`. That message is the only one that ever carries the
 // token; everything after it, both ways, goes over the channel, which no other document (a Page that navigated
@@ -12,13 +12,15 @@
 import { makeCharts } from "./charts";
 import { defineIcons, ICON_BOXES, ICONS } from "./icons";
 import { tendSwitches } from "./switches";
-import { makeUi } from "./ui";
+import { makeUi, makeUi3 } from "./ui";
 import type { FrameWords } from "./frameWords";
 import type { Frame, Mode, Pointer } from "./types";
 
 export interface BootConfig {
   token: string;
   kit: number;
+  /** The kit the View was made for: under 3, kit 3's helpers are not sent to it. The newest when left out. */
+  view?: number;
   mode: Mode;
   frame: Frame;
   pointer: Pointer;
@@ -47,6 +49,7 @@ export function bootFrame(
   iconSet: Record<string, string>,
   iconBoxes: Record<string, string>,
   switches: () => void,
+  ui3: ((base: unknown, words?: FrameWords["ui"]) => object) | null,
 ): void {
   "use strict";
   const me = document.currentScript;
@@ -710,7 +713,20 @@ export function bootFrame(
     }
   }
 
+  // `pill.menu({ items, anchor })` with an element for its anchor: an element cannot cross to the app, so its box in this
+  // frame goes in its place (the app draws the menu under it). One with no box (gone, or not drawn) is no anchor.
+  const Elem = typeof win.Element === "function" ? win.Element : null;
+  const boxOf = Elem && Elem.prototype.getBoundingClientRect;
+  const anchored = (given: unknown) => {
+    if (!Elem || !boxOf || !given || typeof given !== "object" || isArr(given)) return given;
+    const { anchor, ...rest } = given as { anchor?: unknown };
+    if (!(anchor instanceof Elem)) return given;
+    const r = rapply(boxOf, anchor, []) as DOMRect;
+    return r.width > 0 && r.height > 0 ? { ...rest, anchor: { x: r.left, y: r.top, w: r.width, h: r.height } } : rest;
+  };
+
   let readied = false;
+  const kit2 = ui(cfg.words && cfg.words.ui) as object;
   const pill = freeze({
     kit: cfg.kit,
     ready() {
@@ -812,14 +828,14 @@ export function bootFrame(
       subscribe: (cb: unknown) => follow("route", [], cb),
     }),
     open: (target: unknown) => call("open", [target]),
-    menu: (items: unknown) => call("menu", [items]),
+    menu: (items: unknown) => call("menu", [anchored(items)]),
     confirm: (opts: unknown) => call("confirm", [opts]),
     select: (opts: unknown) => call("select", [opts]),
     toast: (message: unknown, action?: unknown) => call("toast", action === undefined ? [String(message)] : [String(message), action]),
     badge: freeze({ set: (badge: unknown) => call("badge.set", [badge]), clear: () => call("badge.clear", []) }),
     discuss: (brief: unknown) => call("discuss", [brief]),
     charts: charts(false, cfg.words && cfg.words.charts),
-    ui: ui(cfg.words && cfg.words.ui),
+    ui: ui3 ? freeze({ ...kit2, ...ui3(kit2, cfg.words && cfg.words.ui) }) : kit2,
     icons: freeze(keys(iconSet)),
   });
   define(win, "pill", { value: pill, writable: false, configurable: false, enumerable: true });
@@ -829,5 +845,5 @@ export function bootFrame(
 
 /** The bootstrap's source, for a `<script nonce>` that runs before anything of the Page. */
 export function frameScript(cfg: BootConfig): string {
-  return `"use strict";(${bootFrame.toString()})(${inScript(cfg)}, ${makeCharts.toString()}, ${makeUi.toString()}, ${defineIcons.toString()}, ${inScript(ICONS)}, ${inScript(ICON_BOXES)}, ${tendSwitches.toString()});`;
+  return `"use strict";(${bootFrame.toString()})(${inScript(cfg)}, ${makeCharts.toString()}, ${makeUi.toString()}, ${defineIcons.toString()}, ${inScript(ICONS)}, ${inScript(ICON_BOXES)}, ${tendSwitches.toString()}, ${(cfg.view ?? 3) >= 3 ? makeUi3.toString() : "null"});`;
 }

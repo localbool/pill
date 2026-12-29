@@ -84,8 +84,8 @@ test("every primitive the spec names is in the kit", () => {
   assert.ok(!/\.u-chip[^{]*\{[^}]*::before/.test(KIT), "chips have no dots");
 });
 
-test("tokens: the canonical 22 (wiki v2) all in the kit; every pushed one in each push; desk and phone densities; values that cannot break out", () => {
-  assert.deepEqual([...TOKEN_NAMES], ["--u-ground", "--u-panel", "--u-step", "--u-rule", "--u-text", "--u-text-2", "--u-fault", "--u-ok", "--u-focus", "--u-select", "--u-safe-b", "--u-kb", "--u-gutter", "--u-row", "--u-tap", "--u-fs", "--u-fs-input", "--u-sans", "--u-mono", "--u-r", "--u-r-s", "--u-r-pill"]);
+test("tokens: the canonical 22 (wiki v2) and kit 3's 13 all in the kit; every pushed one in each push; desk and phone densities; values that cannot break out", () => {
+  assert.deepEqual([...TOKEN_NAMES], ["--u-ground", "--u-panel", "--u-step", "--u-rule", "--u-text", "--u-text-2", "--u-fault", "--u-ok", "--u-focus", "--u-select", "--u-safe-b", "--u-kb", "--u-gutter", "--u-row", "--u-tap", "--u-fs", "--u-fs-input", "--u-warn", "--u-info", "--u-merged", "--u-added", "--u-deleted", "--u-text-3", "--u-tint-ok", "--u-tint-warn", "--u-tint-fault", "--u-tint-info", "--u-tint-merged", "--u-tint-added", "--u-tint-deleted", "--u-sans", "--u-mono", "--u-r", "--u-r-s", "--u-r-pill"]);
   for (const n of TOKEN_NAMES) assert.ok(KIT.includes(`${n}:`), n);
   const desk = tokensFor({ mode: "dark", frame: "desk", pointer: "fine", safeB: 0, kb: 0 });
   const phone = tokensFor({ mode: "light", frame: "phone", pointer: "coarse", safeB: 34.4, kb: -3 });
@@ -98,7 +98,7 @@ test("tokens: the canonical 22 (wiki v2) all in the kit; every pushed one in eac
   assert.equal(phone["--u-safe-b"], "34px");
   assert.equal(phone["--u-kb"], "0px");
   assert.equal(phone["--u-ground"], "#F4F4F1");
-  assert.equal(tokensCss({ "--u-a": "1px", "--u-b": "red;}", color: "red", "--u-c": "x/*" }), ":root{--u-a:1px}");
+  assert.equal(tokensCss({ "--u-a": "1px", "--u-b": "red;}", color: "red", "--u-c": "x/*" }), "html:root{--u-a:1px}", "over the kit's own html[data-mode] and html[data-frame] fallbacks, as the page first draws");
   assert.equal(KIT_VERSION, 3);
 });
 

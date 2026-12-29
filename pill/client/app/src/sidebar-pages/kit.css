@@ -661,3 +661,263 @@ html[data-frame="phone"] .u-split[data-show="detail"] > .u-split-back, .u-split[
 .u-tl-at { text-align: start; color: var(--u-text-2); font-size: 12px; line-height: 20px; }
 .u-tl-w { display: flex; flex-direction: column; min-width: 0; line-height: 20px; }
 .u-tl-d { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+
+/* ── Kit 3: the workbench. Every rule is on a class Kit 3 adds, or under html[data-kit="3"]: a View made for Kit 1 or 2
+   draws as it did, to the pixel. A hue is a meaning, never a decoration, and never the only thing that says it: an icon,
+   a word or a sign says it too. */
+:root {
+  --u-text-3: #86877F;
+  --u-warn: #D3C97C; --u-info: #7FAEDB; --u-merged: #B695EE; --u-added: #3DB06C; --u-deleted: #F86683;
+  --u-tint-ok: #1E3626; --u-tint-warn: #343116; --u-tint-fault: #452929; --u-tint-info: #1E3244; --u-tint-merged: #352D44;
+  --u-tint-added: #1E3626; --u-tint-deleted: #44292C;
+  /* The kit's own: a bar's height, a two-line row's, how far a row's tone stands in from its pane, where its words start. */
+  --_bar: 44px; --_wrow: 44px; --_inset: 8px; --_lead-w: 16px; --_start: 24px;
+  /* The inks on a row in focus (--_lit), as --_fault-lit: a quarter of the way to the text, to read there (4.5) in every
+     theme (Nord Dark's red is the least, 4.52). */
+  --_ok-lit: color-mix(in srgb, var(--u-ok) 76%, var(--u-text)); --_warn-lit: color-mix(in srgb, var(--u-warn) 76%, var(--u-text));
+  --_info-lit: color-mix(in srgb, var(--u-info) 76%, var(--u-text)); --_merged-lit: color-mix(in srgb, var(--u-merged) 76%, var(--u-text));
+  --_added-lit: color-mix(in srgb, var(--u-added) 76%, var(--u-text)); --_deleted-lit: color-mix(in srgb, var(--u-deleted) 76%, var(--u-text));
+}
+html[data-mode="light"] {
+  --u-text-3: #666861;
+  --u-warn: #685E04; --u-info: #2B5986; --u-merged: #624193; --u-added: #196A39; --u-deleted: #AE2646;
+  --u-tint-ok: #C6DBCB; --u-tint-warn: #D9D7BF; --u-tint-fault: #EBCFCC; --u-tint-info: #C6D8EA; --u-tint-merged: #D9D2E9;
+  --u-tint-added: #C6DBCB; --u-tint-deleted: #ECCFD1;
+}
+html[data-pointer="coarse"] { --_bar: 56px; --_wrow: 56px; }
+html[data-frame="phone"] { --_bar: 56px; --_wrow: 60px; --_lead-w: 18px; --_start: 12px; }
+
+/* Words placed to the fraction of a pixel, so their gaps stay even at 12px where a system would round each letter. */
+html[data-kit="3"] { text-rendering: geometricPrecision; }
+html[data-kit="3"] :is(button, input, select, textarea) { text-rendering: inherit; }
+
+/* Kit 3's green reads (4.5) where kit 1's and 2's does not: the same as --u-added, in every palette. The app pushes one
+   --u-ok to every View, on the element itself, so only an important rule here is over it. */
+html[data-kit="3"] { --u-ok: var(--u-added) !important; }
+
+/* Tones: `data-tone` names the meaning; the ink is its token. On an icon, a word, a number or a chip, and nowhere else. */
+[data-tone="ok"] { --_ink: var(--u-ok); --_tint: var(--u-tint-ok); }
+[data-tone="warn"] { --_ink: var(--u-warn); --_tint: var(--u-tint-warn); }
+[data-tone="fault"] { --_ink: var(--u-fault); --_tint: var(--u-tint-fault); }
+[data-tone="info"] { --_ink: var(--u-info); --_tint: var(--u-tint-info); }
+[data-tone="merged"] { --_ink: var(--u-merged); --_tint: var(--u-tint-merged); }
+[data-tone="muted"] { --_ink: var(--u-text-2); --_tint: var(--u-step); }
+html[data-kit="3"] pill-icon[data-tone], .u-tone[data-tone] { color: var(--_ink); }
+html[data-kit="3"] .u-chip:is([data-tone="ok"], [data-tone="warn"], [data-tone="info"], [data-tone="merged"], [data-tone="muted"]) { padding: 0; background: transparent; color: var(--_ink); }
+html[data-kit="3"] .u-chip[data-tone][data-tint] { padding: 0 8px; background: var(--_tint); }
+html[data-kit="3"] .u-chip[data-tone="fault"][data-tint] { color: color-mix(in srgb, var(--u-fault) 76%, var(--u-text)); }
+.u-dim { color: var(--u-text-3); }
+html[data-kit="3"] pill-icon[size="14"] { width: 14px; height: 14px; }
+html[data-kit="3"] pill-icon[size="14"] > svg { stroke-width: 2.25; }
+html[data-kit="3"] pill-icon[data-spin] > svg { animation: u-spin 1.4s linear infinite; }
+@keyframes u-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { html[data-kit="3"] pill-icon[data-spin] > svg { animation: none; } }
+html[data-kit="3"] pill-icon:is([name="chevron-right"], [name="chevron-left"], [name="arrow-right"], [name="external-link"], [name="reply"]):dir(rtl) > svg { transform: scaleX(-1); }
+
+/* An icon button: as the app's own (.u-ib). Its name is its aria-label. */
+.u-ib { display: inline-grid; place-items: center; flex: none; width: var(--u-tap); height: var(--u-tap); padding: 0; border: 0; border-radius: var(--u-r-pill); background: none; color: var(--u-text-2); cursor: pointer; }
+.u-ib:is(:hover, :focus-visible, [aria-expanded="true"], [aria-pressed="true"]) { background: var(--u-step); color: var(--u-text); }
+.u-ib:disabled { opacity: 0.45; cursor: default; }
+
+/* The workbench page: edge to edge, no gutter; its panes scroll, never it. */
+.u-page.u-wb { max-width: none; padding: 0; gap: 0; }
+.u-wb > .u-split > .u-pane { position: relative; display: flex; flex-direction: column; min-width: 0; margin: 0; padding: 0; overflow: hidden; scrollbar-gutter: auto; }
+.u-pane > .u-pane-body { flex: 1 1 0; min-width: 0; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: transparent transparent; }
+.u-pane:is(:hover, :focus-within) > .u-pane-body { scrollbar-color: var(--_thumb) transparent; }
+.u-pane-body[data-pad] { padding: 16px 16px 24px; }
+
+/* A pane's bar. The first in each pane has the hairline, so the two meet at the seam in one line. */
+.u-bar { display: flex; flex: none; align-items: center; gap: 8px; min-width: 0; min-height: var(--_bar); padding: 0 12px; background: var(--_surf); }
+.u-pane > .u-bar:first-child { border-bottom: 1px solid var(--_hair); }
+/* An inspector's title, tabs and words all start on one edge. */
+.u-split-detail > .u-bar { padding-inline: 16px; }
+.u-bar > .u-grow { flex: 1 1 0; min-width: 0; }
+.u-bar > .u-ib:last-child, .u-bar > .u-acts > .u-ib:last-child { margin-inline-end: -4px; }
+.u-bar-t { flex: 1 1 0; min-width: 0; margin: 0; overflow: hidden; color: var(--u-text); font: 600 var(--u-fs)/20px var(--u-sans); text-overflow: ellipsis; white-space: nowrap; }
+.u-acts { display: flex; flex: none; align-items: center; gap: 6px; }
+.u-bar > .u-tabs { flex: 0 1 auto; min-width: 0; }
+.u-tabs > [role="tab"] { gap: 6px; }
+.u-bar-q { display: flex; flex: 1 1 0; align-items: center; min-width: 0; }
+.u-bar-q > .u-input { min-height: calc(var(--u-tap) - 2px); }
+
+/* A grouped list: headings that fold, two-line rows. A tree: one Tab stop, the arrows walk it. */
+.u-group-h { position: sticky; top: 0; z-index: 1; padding: 4px var(--_inset); background: var(--_surf); outline: none; cursor: pointer; }
+.u-group-t { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px 0 10px; border-radius: var(--u-r-pill); background: var(--u-panel); color: var(--u-text); font-weight: 600; transition: background-color 0.12s ease-out; }
+.u-group-t > pill-icon { color: var(--u-text-2); transition: transform 0.12s ease-out; }
+.u-group-h[aria-expanded="false"] pill-icon { transform: rotate(-90deg); }
+.u-group-h[aria-expanded="false"] pill-icon:dir(rtl) { transform: rotate(90deg); }
+.u-group-n { color: var(--u-text-2); font: 500 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; }
+.u-group-h:hover > .u-group-t { background: color-mix(in srgb, var(--u-step) 60%, var(--u-panel)); }
+.u-group-h:focus-visible > .u-group-t { background: var(--_lit); }
+.u-group-b { padding: 0 var(--_inset) 8px; }
+.u-group-b[hidden] { display: none; }
+.u-wrow {
+  display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) auto; column-gap: 10px; align-content: center; align-items: center;
+  min-height: var(--_wrow); padding: 4px 12px; padding-inline-start: var(--_start); border-radius: 12px; color: var(--u-text); outline: none; cursor: pointer;
+}
+.u-wrow > pill-icon { width: var(--_lead-w); height: var(--_lead-w); }
+.u-wrow-t { grid-column: 2; min-width: 0; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.u-wrow-e { display: flex; grid-column: 3; align-items: center; justify-content: flex-end; gap: 8px; }
+.u-wrow-m { display: flex; grid-column: 2 / -1; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.u-wrow-m > .u-clip { flex: 0 1 auto; }
+.u-wrow-m > :not(.u-clip) { flex: none; }
+.u-sep::before { content: "\00B7"; color: var(--u-text-3); }
+.u-ago { min-width: 4ch; color: var(--u-text-2); font: 400 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; text-align: end; }
+.u-wrow:hover { background: var(--u-panel); }
+.u-wrow[aria-selected="true"], .u-wrow[aria-selected="true"]:hover { --u-text-3: var(--u-text-2); background: var(--u-step); }
+.u-wrow:focus-visible { --u-text-3: var(--u-text-2); --u-ok: var(--_ok-lit); --u-warn: var(--_warn-lit); --u-fault: var(--_fault-lit); --u-info: var(--_info-lit); --u-merged: var(--_merged-lit); --u-added: var(--_added-lit); --u-deleted: var(--_deleted-lit); background: var(--_lit); }
+.u-wrow[data-unread] > .u-wrow-t { font-weight: 600; }
+/* A row the keyboard comes to stops clear of the heading that stays over it. A list too long to draw at once places its
+   rows itself (pill.ui.groupedList). */
+.u-wrow { scroll-margin-block: 44px 8px; }
+.u-group-b[style] { position: relative; }
+.u-group-b[style] > .u-wrow { position: absolute; inset-inline: var(--_inset); height: var(--_wrow); }
+.u-pane-body:not([data-pad]) .u-empty { padding-inline: 16px; }
+
+/* What changed, as figures: a sign, a hue and the number. */
+.u-diffstat { display: inline-flex; gap: 6px; font: 500 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.u-add { color: var(--u-added); }
+.u-del { color: var(--u-deleted); }
+:is(.u-add, .u-del)[data-zero] { color: var(--u-text-3); }
+
+/* A person or an agent: two letters, or a picture the View holds as data. */
+.u-avatar { display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: var(--u-r-pill); background: color-mix(in srgb, var(--u-text) 14%, transparent); color: var(--u-text); font: 600 9px/1 var(--u-sans); letter-spacing: 0; overflow: hidden; }
+.u-avatar > img { width: 100%; height: 100%; object-fit: cover; }
+.u-avatar > pill-icon { width: 14px; height: 14px; }
+
+/* A split button: two halves of one capsule. */
+.u-split-btn { display: inline-flex; flex: none; gap: 1px; }
+.u-split-btn > .u-btn:first-child { padding-inline-end: 12px; border-start-end-radius: 0; border-end-end-radius: 0; }
+.u-split-btn > .u-btn:last-child { min-width: 0; width: var(--u-tap); padding: 0; padding-inline-end: 2px; border-start-start-radius: 0; border-end-start-radius: 0; }
+
+/* A section of an inspector: a quiet heading that folds, what it comes to at the line's end, then its rows. */
+.u-isec { display: flex; flex-direction: column; min-width: 0; }
+.u-isec + .u-isec { margin-top: 24px; }
+/* With nothing to say (an agent there is none of) it takes no room. */
+.u-isec:empty { display: none; }
+.u-isec-h { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; }
+.u-isec-t { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; margin-inline-start: -8px; padding: 0 8px; border: 0; border-radius: var(--u-r-pill); background: none; color: var(--u-text-2); font-weight: 500; cursor: pointer; }
+.u-isec-t:is(:hover, :focus-visible) { background: var(--u-panel); color: var(--u-text); }
+.u-isec-t > pill-icon { transition: transform 0.12s ease-out; }
+.u-isec-t[aria-expanded="false"] > pill-icon { transform: rotate(-90deg); }
+html[data-pointer="coarse"] .u-group-t, html[data-frame="phone"] .u-group-t { min-height: 36px; }
+html[data-pointer="coarse"] .u-isec-t, html[data-frame="phone"] .u-isec-t { min-height: 44px; }
+.u-tally { display: inline-flex; flex-wrap: wrap; gap: 0 6px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+
+/* Words to read: a measure, and the line breaks they were written with. */
+.u-prose { max-width: 68ch; margin: 0 0 24px; line-height: 20px; white-space: pre-line; overflow-wrap: anywhere; }
+html[data-frame="phone"] .u-prose { line-height: 22px; }
+
+/* Checks: one line each, what needs looking at first. */
+.u-ledger { list-style: none; margin: 0 -8px; padding: 0; }
+.u-lrow { display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) auto auto 14px; align-items: center; column-gap: 10px; width: 100%; min-height: 32px; padding: 0 8px; border: 0; border-radius: var(--u-r-pill); background: none; color: var(--u-text); text-align: start; }
+html[data-pointer="coarse"] .u-lrow, html[data-frame="phone"] .u-lrow { min-height: 44px; }
+.u-lrow:is(a, button) { cursor: pointer; }
+.u-lrow:is(a, button):is(:hover, :focus-visible) { background: var(--u-panel); }
+.u-lrow > .u-clip { line-height: 20px; }
+.u-lrow[data-state="skipped"] > .u-clip, .u-lrow[data-state="cancelled"] > .u-clip { color: var(--u-text-2); }
+.u-lrow-s { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.u-lrow[data-state="failed"] > .u-lrow-s { color: var(--u-fault); }
+.u-lrow-d { min-width: 6ch; color: var(--u-text-3); font: 400 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; text-align: end; }
+.u-lrow > pill-icon:last-child { color: var(--u-text-3); transition: transform 0.12s ease-out; }
+.u-lrow[aria-expanded="false"] > pill-icon:last-child { transform: rotate(-90deg); }
+
+/* A timeline whose times are `ago`s: a narrow column of them. */
+.u-timeline[data-compact] .u-tl-ev { grid-template-columns: 4ch minmax(0, 1fr); }
+html[data-kit="3"] .u-tl-w pill-icon { margin-inline-end: 6px; vertical-align: -3px; }
+.u-isec > .u-timeline, .u-isec > div > .u-timeline { padding-top: 8px; }
+
+/* An agent at work on what is open: one panel, its state and time, its step, and two ways to it. */
+.u-agent { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 16px; background: var(--u-panel); }
+.u-agent { --_surf: var(--u-panel); --_up: var(--_ctl); }
+.u-agent-h { display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) auto; align-items: center; column-gap: 10px; }
+.u-agent-n { font-weight: 600; }
+.u-agent-c { color: var(--u-text-2); font: 400 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; }
+.u-agent-s { padding-inline-start: calc(var(--_lead-w) + 10px); overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+.u-agent-k { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding-inline-start: calc(var(--_lead-w) + 10px); font-size: 12px; line-height: 16px; }
+.u-agent-k > div { display: flex; gap: 6px; }
+.u-agent-k dt { color: var(--u-text-2); }
+.u-agent-k dd { margin: 0; color: var(--u-text); font-variant-numeric: tabular-nums; }
+.u-agent-a { display: flex; flex-wrap: wrap; gap: 6px; padding-inline-start: calc(var(--_lead-w) + 10px); }
+
+/* A patch: each file under a heading that stays, its lines numbered; what was added and removed on its own ground. */
+.u-patch { display: flex; flex-direction: column; gap: 12px; min-width: 0; container: u-patch / inline-size; }
+.u-file { min-width: 0; border-radius: 12px; background: var(--u-panel); content-visibility: auto; contain-intrinsic-size: auto 240px; }
+.u-file-h { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 0 12px 0 10px; border: 0; border-radius: 12px; background: var(--u-panel); color: var(--u-text); text-align: start; cursor: pointer; }
+.u-file-h > pill-icon { color: var(--u-text-2); transition: transform 0.12s ease-out; }
+.u-file-h[aria-expanded="false"] > pill-icon { transform: rotate(-90deg); }
+.u-file-h:is(:hover, :focus-visible) { --u-text-3: var(--u-text-2); background: var(--u-step); }
+/* Nothing to unfold: its figures are all there is. */
+.u-file-h[aria-disabled="true"] { cursor: default; }
+.u-file-h[aria-disabled="true"] > pill-icon { visibility: hidden; }
+.u-file-h > .u-dim { flex: none; font-size: 12px; line-height: 16px; }
+:is(.u-isec-t, .u-file-h)[aria-expanded="false"] > pill-icon:dir(rtl), .u-lrow[aria-expanded="false"] > pill-icon:last-child:dir(rtl) { transform: rotate(90deg); }
+.u-patch > .u-seg { align-self: flex-start; }
+html[data-pointer="coarse"] .u-file-h, html[data-frame="phone"] .u-file-h { min-height: 44px; }
+/* The folder gives way first, the file never does until it is alone. */
+.u-file-p { display: flex; flex: 1 1 0; min-width: 0; font: 500 12px/18px var(--u-mono); white-space: nowrap; }
+.u-file-p > :first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--u-text-2); text-overflow: ellipsis; }
+.u-file-p > :last-child { flex: 0 0 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.u-file-b { padding: 0 0 8px; font: 400 12px/20px var(--u-mono); font-variant-numeric: tabular-nums; font-variant-ligatures: none; }
+.u-ln { display: grid; grid-template-columns: 5ch 5ch 3ch minmax(0, 1fr); padding-inline-end: 12px; }
+.u-ln > .n { color: var(--u-text-3); text-align: end; user-select: none; }
+.u-ln > .s { color: var(--u-text-2); text-align: center; user-select: none; }
+.u-ln > .t { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.u-ln[data-k="add"] { background: var(--u-tint-added); }
+.u-ln[data-k="del"] { background: var(--u-tint-deleted); }
+.u-ln:is([data-k="add"], [data-k="del"]) > .n { color: var(--u-text-2); }
+.u-ln[data-k="add"] > .s { color: var(--u-added); }
+.u-ln[data-k="del"] > .s { color: var(--u-deleted); }
+.u-ln mark { border-radius: 3px; background: none; color: inherit; }
+.u-ln[data-k="add"] mark { background: color-mix(in srgb, var(--u-added) 18%, var(--u-tint-added)); }
+.u-ln[data-k="del"] mark { background: color-mix(in srgb, var(--u-deleted) 18%, var(--u-tint-deleted)); }
+.u-hunk { padding: 4px 12px 4px calc(13ch); color: var(--u-text-2); font: 400 12px/20px var(--u-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.u-patch[data-view="split"] .u-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.u-patch[data-view="split"] .u-ln { grid-template-columns: 5ch 3ch minmax(0, 1fr); }
+@container u-patch (max-width: 440px) { .u-ln { grid-template-columns: 4ch 2ch minmax(0, 1fr); } .u-ln:not([data-k="del"]) > .n:first-child, .u-ln[data-k="del"] > .n:nth-child(2) { display: none; } .u-hunk { padding-inline-start: 6ch; } }
+
+/* Two texts compared (pill.ui.diffViewer) in the same hues, for a View of kit 3 alone. A change in focus is its mark's tone. */
+html[data-kit="3"] .u-diff-row { overflow: clip; }
+html[data-kit="3"] .u-diff-row:not([data-kind="same"]) > .u-diff-a:not([data-blank]) { background: var(--u-tint-deleted); }
+html[data-kit="3"] .u-diff-row:not([data-kind="same"]) > .u-diff-b:not([data-blank]) { background: var(--u-tint-added); }
+html[data-kit="3"] .u-diff-row > .u-diff-a > .u-diff-g { color: var(--u-deleted); }
+html[data-kit="3"] .u-diff-row > .u-diff-b > .u-diff-g { color: var(--u-added); }
+html[data-kit="3"] .u-diff-row:focus-visible > .u-diff-a:not([data-blank]) { background: color-mix(in srgb, var(--u-deleted) 18%, var(--u-tint-deleted)); }
+html[data-kit="3"] .u-diff-row:focus-visible > .u-diff-b:not([data-blank]) { background: color-mix(in srgb, var(--u-added) 18%, var(--u-tint-added)); }
+html[data-kit="3"] .u-diff-row:focus-visible .u-diff-g { color: var(--u-text); }
+
+/* One pane at a time: a phone, or a View too narrow for two. The page scrolls; the first bar and a heading stay. */
+.u-split[data-stack] > .u-pane { overflow: visible; }
+.u-split[data-stack] > .u-pane > .u-pane-body { flex: none; overflow: visible; }
+.u-split[data-stack] > .u-split-list > .u-bar:first-child { position: sticky; top: 0; z-index: 2; }
+.u-split[data-stack] :is(.u-group-h, .u-file-h) { top: var(--_bar); }
+.u-split[data-stack] .u-wrow { scroll-margin-top: calc(var(--_bar) + 44px); }
+.u-split[data-stack] .u-file { scroll-margin-top: var(--_bar); }
+.u-split[data-stack] > .u-split-detail > .u-bar:first-child { position: sticky; top: 0; z-index: 2; }
+.u-wb > .u-split[data-stack][data-show="detail"] { row-gap: 0; }
+/* The kit's own Back, for a detail with none in its bar: clear of the screen's edge, as the bar under it is. */
+.u-wb > .u-split > .u-split-back { margin: 6px 8px 0; }
+.u-bar-back { display: none; }
+.u-split[data-stack] .u-bar-back { display: inline-grid; margin-inline-start: -8px; }
+/* A phone has room for what needs looking at, two counts of it; the list under it says the rest. */
+html[data-frame="phone"] .u-tally > :nth-child(n+4) { display: none; }
+html[data-frame="phone"] .u-bar-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; line-height: 18px; white-space: normal; }
+html[data-frame="phone"] .u-wb .u-pane-body { padding-bottom: calc(16px + var(--u-safe-b)); }
+/* A phone's detail: its tabs in a bar of their own, its actions at the foot, over the keyboard and the safe area. */
+html[data-frame="phone"] .u-wb .u-bar[data-foot] { display: contents; }
+html[data-frame="phone"] .u-wb .u-bar[data-foot] > .u-tabs { order: 1; margin: 8px 16px 0; align-self: flex-start; }
+html[data-frame="phone"] .u-wb .u-bar[data-foot] > .u-grow { display: none; }
+html[data-frame="phone"] .u-wb .u-split-detail > .u-pane-body { order: 2; }
+html[data-frame="phone"] .u-wb .u-bar[data-foot] > .u-acts { order: 3; position: sticky; bottom: 0; z-index: 2; padding: 8px 16px calc(8px + max(var(--u-safe-b), var(--u-kb))); border-top: 1px solid var(--_hair); background: var(--_surf); }
+html[data-frame="phone"] .u-wb .u-acts > * { flex: 1 1 0; }
+html[data-frame="phone"] .u-wb .u-acts .u-split-btn > .u-btn:first-child { flex: 1 1 0; }
+
+/* Nothing turns or fades for who asked for less motion: a fold is instant. */
+@media (prefers-reduced-motion: reduce) { .u-group-t, :is(.u-group-t, .u-isec-t, .u-file-h, .u-lrow) > pill-icon:is(:first-child, :last-child) { transition: none; } }
+
+/* High Contrast paints every tone one colour: what a tone said, an edge says (a changed line has its sign). */
+@media (forced-colors: active) {
+  .u-wrow[aria-selected="true"] { padding-inline-start: calc(var(--_start) - 2px); border-inline-start: 2px solid Highlight; }
+  html[data-kit="3"] .u-chip[data-tint], .u-group-t, .u-agent, .u-file { border: 1px solid CanvasText; }
+  :is(.u-group-h, .u-wrow, .u-lrow, .u-file-h, .u-ib):focus-visible { outline: 2px solid CanvasText !important; outline-offset: -2px !important; }
+}

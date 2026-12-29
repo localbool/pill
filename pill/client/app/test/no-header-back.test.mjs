@@ -33,7 +33,10 @@ const SYSTEM = {
   "shell/swipeBack.ts": [2, "the mark under a finger's edge swipe, and which way it turns"],
   "turns.ts": [1, "the marks that turn"],
   "deliverables/adapters/shared.tsx": [1, "the marks that turn, in a file's own frame"],
+  "sidebar-pages/icons.ts": [1, "a View's own icon set (`chevron-left`), drawn inside the View's frame"],
 };
+/** A View's detail pane, inside its frame, has no trail of the app's: on a phone the kit gives it a Back of its own. That one name, in the kit's own files alone. */
+const VIEW_BACK = { name: "u-bar-back", files: ["sidebar-pages/lint.ts", "sidebar-pages/ui.ts", "sidebar-pages/kit.css"] };
 
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : /\.tsx?$/.test(e.name) ? [join(dir, e.name)] : []));
 const code = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/[^\n]*/g, "$1");
@@ -73,7 +76,8 @@ test("what drew a header's Back is gone: its classes, its rules, the page's prop
   // (`.bk`, the class every one of them had: as a rule or a selector names it.)
   const BK = /(?<![\w-])\.bk\b/;
   const left = [...files(SRC), ...css(SRC)].flatMap((f) => {
-    const text = code(readFileSync(f, "utf8"));
+    let text = code(readFileSync(f, "utf8"));
+    if (VIEW_BACK.files.includes(relative(SRC, f))) text = text.replace(new RegExp(`(?<![\\w-])${VIEW_BACK.name}(?![\\w-])`, "g"), "");
     const hit = text.match(GONE) ?? text.match(BK);
     return hit ? [`${relative(SRC, f)}: ${hit[0]}`] : [];
   });

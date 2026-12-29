@@ -3,5 +3,6 @@
   {"file": "pill/client/app/src/deliverables/pullRequest/pr-card.css", "selector": ".fpr-disc>.fpr-git[data-m=merge]", "weight": "1.900", "why": "The same, for the merge sign: its two rings are 2 in radius, and close to dots at 2.75"},
   {"file": "pill/client/app/src/design/board9a.css", "selector": ".ring svg:not(.ic)", "weight": "2.4", "why": "Gauge: how full a thread's context is, a track and an arc. No icon"},
   {"file": "pill/client/app/src/design/screens.css", "selector": ":where(.s10h) svg:is(.ring :where(svg))", "weight": "2.4", "why": "The same gauge, on the thread's page"},
-  {"file": "pill/client/app/src/sidebar-pages/kit.css", "selector": "pill-icon>svg", "weight": "2", "why": "A View's own frame, where the app's tokens never reach: the system's 2, written out"}
+  {"file": "pill/client/app/src/sidebar-pages/kit.css", "selector": "pill-icon>svg", "weight": "2", "why": "A View's own frame, where the app's tokens never reach: the system's 2, written out"},
+  {"file": "pill/client/app/src/sidebar-pages/kit.css", "selector": "html[data-kit=\"3\"] pill-icon[size=\"14\"]>svg", "weight": "2.25", "why": "The same frame, at 14px: the system's 2.25, written out"}
 ]

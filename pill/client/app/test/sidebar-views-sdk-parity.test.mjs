@@ -291,8 +291,9 @@ test("parity: the icons are the hub's two lists: 27 for a View's row and badge, 
   for (const icon of inside) assert.equal(M.badgeOf({ tone: "attention", icon }), null, `${icon} is no badge's`);
 });
 
-test("parity: the stub holds kit 3's helpers to their options, in the kit's words; the app says they are not in this build", () => {
+test("parity: the stub and the app hold kit 3's helpers to the same options, in the same words, and say the same short times", () => {
   const { ui } = smokePill().pill;
+  const app = appPill().pill.ui;
   const needs = { groupedList: "groups", tabs: "tabs", checksLedger: "checks", patchViewer: "files", agentActivity: null, splitButton: null };
   assert.deepEqual([...Object.keys(needs), "ago"].sort(), [...KIT3_HELPERS].sort());
   for (const [name, list] of Object.entries(needs)) {
@@ -300,16 +301,16 @@ test("parity: the stub holds kit 3's helpers to their options, in the kit's word
     const said = `pill.ui: ${name}(element, { label${list ? `, ${list}` : ""} })`;
     const handle = ui[name]({}, good);
     for (const m of ["update", "focus", "destroy", ...(name === "patchViewer" ? ["goTo"] : [])]) assert.equal(typeof handle[m], "function", `${name}.${m}`);
-    for (const bad of [[], [{}], [null, good], [{}, { ...good, label: "" }], ...(list ? [[{}, { label: "Work" }]] : [])]) assert.throws(() => ui[name](...bad), (e) => e.message === said, `${name}: ${said}`);
+    for (const bad of [[], [{}], [null, good], [{}, { ...good, label: "" }], ...(list ? [[{}, { label: "Work" }]] : [])]) for (const [who, at] of [["stub", ui], ["app", app]]) assert.throws(() => at[name](...bad), (e) => e.message === said, `${who} ${name}: ${said}`);
   }
   const now = 1_900_000_000_000;
-  const ago = (s) => ui.ago(now - s * 1000, now);
-  assert.deepEqual([0, 59, 60, 1500, 3600, 86_399, 86_400, 604_800, 31_536_000].map(ago), ["now", "now", "1m", "25m", "1h", "23h", "1d", "1w", "1y"]);
-  assert.deepEqual([ago(-60), ui.ago(new Date(now - 120_000).toISOString(), now), ui.ago("soon", now)], ["now", "2m", "–"]);
-  for (const bad of [NaN, Infinity, -Infinity, "2026-01-01", null, new Date(now)]) assert.equal(ui.ago(now, bad), "–", `now: ${String(bad)}`);
-  assert.equal(ui.ago(Date.now() - 1000), "now", "now, when none is said");
-  const app = appPill().pill.ui;
-  for (const name of KIT3_HELPERS) assert.throws(() => app[name]({}, { label: "Work" }), (e) => e.message === "pill.ui: not in this build", name);
+  for (const at of [ui, app]) {
+    const ago = (s) => at.ago(now - s * 1000, now);
+    assert.deepEqual([0, 59, 60, 1500, 3600, 86_399, 86_400, 604_800, 31_536_000].map(ago), ["now", "now", "1m", "25m", "1h", "23h", "1d", "1w", "1y"]);
+    assert.deepEqual([ago(-60), at.ago(new Date(now - 120_000).toISOString(), now), at.ago("soon", now)], ["now", "2m", "–"]);
+    for (const bad of [NaN, Infinity, -Infinity, "2026-01-01", null, new Date(now)]) assert.equal(at.ago(now, bad), "–", `now: ${String(bad)}`);
+    assert.equal(at.ago(Date.now() - 1000), "now", "now, when none is said");
+  }
 });
 
 test("parity: a page that needs kit 2 is checked with kit 2's names alone, as an older app has them", () => {

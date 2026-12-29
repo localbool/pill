@@ -65,11 +65,14 @@ test("the ink is one token, said once on :root, mixed from the fault's and the t
 
 test("every kind of kit row takes it in focus, and only in focus: a list's, a table's, a long table's", () => {
   const takes = RULES.filter(([, body]) => declOf(body, "--u-fault") === `var(${LIT})`);
-  assert.deepEqual(takes.map(([sel]) => sel), [":is(.u-row, .u-table tbody tr, .u-vt-row):focus-visible"]);
+  // Kit 3's two-line row (`.u-wrow`) among them; its group's heading (`.u-group-t`) is drawn on the tone and holds no red.
+  assert.deepEqual(takes.map(([sel]) => sel), [":is(.u-row, .u-table tbody tr, .u-vt-row):focus-visible", ".u-wrow:focus-visible"]);
   // Those are all the rows the kit draws on that tone; a new one must take the ink too.
   const lit = RULES.filter(([, body]) => /:\s*var\(--_lit\)/.test(body)).flatMap(([sel]) => sel.split(/,(?![^(]*\))/).map((s) => s.trim()));
   assert.ok(lit.length >= 5, lit.join(" | "));
-  for (const s of lit) assert.match(s, /^(?:\.u-row\b|\.u-table tbody tr\b|\.u-dgrid tbody tr\b|\.u-vt-row\b).*:focus-visible$/, s);
+  const KIT3 = [".u-wrow:focus-visible", ".u-group-h:focus-visible > .u-group-t"];
+  assert.deepEqual(lit.filter((s) => /^\.u-(?:wrow|group)/.test(s)).sort(), [...KIT3].sort());
+  for (const s of lit) if (!KIT3.includes(s)) assert.match(s, /^(?:\.u-row\b|\.u-table tbody tr\b|\.u-dgrid tbody tr\b|\.u-vt-row\b).*:focus-visible$/, s);
   // The chip and a word read --u-fault where they stand, so the row's reaches them.
   assert.equal(RULES.filter(([s]) => s === '.u-chip[data-tone="fault"]').map(([, b]) => declOf(b, "color"))[0], "var(--u-fault)");
 });

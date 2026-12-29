@@ -1,9 +1,11 @@
 // `window.pill.ui`: the kit's few helpers that need a script. Numbers with a true minus; a virtual table for a long
 // ledger (rows of one height, drawn only near the screen, columns by priority); a Kanban board's wiring (drag between
 // columns on a desk, one column at a time on a phone, switched by a `.u-seg`; and, for keys, touch and assistive tech,
-// `Move to…` on any card: a `[data-kanban-move]` control in it asks the app's own picker, `pill.select`, where to).
+// `Move to…` on any card: a `[data-kanban-move]` control in it asks the app's own picker, `pill.select`, where to). Then
+// Kit 2's layout and interactive helpers, and Kit 3's workbench: a grouped list, tabs, a split button, checks, an agent's
+// activity, a patch, and a short time.
 //
-// `makeUi` runs inside the Page's frame (serialized into its bootstrap), so it names nothing outside itself.
+// `makeUi` (and `makeUi3`, kit 3's part) runs inside the Page's frame (serialized into its bootstrap), so it names nothing outside itself.
 
 export interface Column {
   key: string;
@@ -120,7 +122,10 @@ export interface SplitPaneOpts {
   /** What a phone shows: the list or the detail. */
   show?: "list" | "detail";
   back?: string;
-  /** The kit's own Back on a phone (true when left out); false when the detail draws its own bar. */
+  /**
+   * The kit's own Back on a phone (true when left out); false when the detail draws its own bar. A `.u-bar-back` in the
+   * detail (kit 3) is its Back, whenever it is drawn: wired here, and the kit's own not shown.
+   */
   backButton?: boolean;
   onBack?: () => void;
 }
@@ -141,11 +146,135 @@ export interface TimelineEvent {
   at: string;
   title: string;
   detail?: string;
+  /** Kit 3: what happened, as an icon before its words. */
+  icon?: { name: string; tone?: Tone; label: string };
 }
 
 export interface TimelineOpts {
   label: string;
   events: TimelineEvent[];
+  /** Kit 3: a narrow column of times, for `pill.ui.ago`'s. */
+  compact?: boolean;
+}
+
+// Kit 3 (wiki `architecture/sidebar-pages/kit-3-workbench`): the workbench's list, tabs, split button and an inspector's
+// parts. As Kit 2's: `pill.ui.<name>(element, options)` answering `{ update, focus, destroy }`, words set as text and never
+// as markup. An `update` keeps the keyboard where it is; `destroy` lets every listener, timer and feed go.
+
+/** What a hue means. It is never the only thing that says it: an icon, a word or a sign says it too. */
+export type Tone = "ok" | "warn" | "fault" | "info" | "merged" | "muted";
+
+export interface GroupedRow {
+  id: string;
+  title: string;
+  icon: { name: string; tone?: Tone; label: string; spin?: boolean };
+  /** Its second line: the first gives way when short of room. */
+  meta?: (string | { text: string; tone?: Tone })[];
+  diff?: { add: number; del: number };
+  /** `image`: a `data:` URI alone. */
+  avatar?: { name: string; initials?: string; image?: string; icon?: string };
+  /** Drawn as {@link Ui3.ago}, and kept current. */
+  at?: number | string;
+  unread?: boolean;
+}
+
+export interface RowGroup {
+  id: string;
+  label: string;
+  /** Its rows' number when left out; `false`: none said. */
+  count?: number | false;
+  /** True when left out. A fold the person made wins. */
+  open?: boolean;
+  /** Drawn with no rows too. */
+  keep?: boolean;
+  rows: GroupedRow[];
+}
+
+export interface GroupedListOpts {
+  label: string;
+  groups: RowGroup[];
+  selected?: string | null;
+  /** The arrows choose as they walk (a list beside its detail). */
+  follow?: boolean;
+  empty?: string;
+  onSelect?: (id: string) => void;
+  onFold?: (group: string, open: boolean) => void;
+}
+
+export interface TabsOpts {
+  label: string;
+  /** At most 5. With no `panel` they are a filter. */
+  tabs: { id: string; label: string; count?: number; panel?: Element }[];
+  active?: string;
+  onChange?: (id: string) => void;
+}
+
+/** A menu's line, as `pill.menu` takes it; `"-"` parts two groups. */
+export type SplitItem = { id: string; label: string; danger?: boolean; disabled?: boolean; checked?: boolean; hint?: string } | "-";
+
+export interface SplitButtonOpts {
+  label: string;
+  icon?: string;
+  /** The one strong button of a View, and only when it is the next thing to do. */
+  kind?: "pri";
+  /** Stills the first half alone: the menu may still hold what can be done. */
+  disabled?: boolean;
+  menuLabel: string;
+  items: SplitItem[];
+  onPress?: () => void;
+  onChoose?: (id: string) => void;
+}
+
+export type CheckState = "failed" | "running" | "queued" | "passed" | "cancelled" | "skipped";
+export interface Check {
+  name: string;
+  state: CheckState;
+  ms?: number;
+  url?: string;
+}
+
+export interface ChecksLedgerOpts {
+  label: string;
+  checks: Check[];
+  /** Past this many (8 when left out) the passed and skipped rows fold into one. */
+  most?: number;
+  /** A row with a `url` is a button only with this. */
+  onOpen?: (check: Check) => void;
+}
+
+export interface AgentActivityOpts {
+  label: string;
+  /** Followed by the helper itself; null: the empty state. */
+  thread?: string | null;
+  /** In place of `Working`. */
+  verb?: string;
+  /** At most 4. */
+  facts?: [string, string][];
+  /** What stands where there is no thread; left out, nothing does. */
+  empty?: { text?: string; action: string; onStart: () => void };
+  /** Offers `Discuss`, with this brief (`pill.discuss`). */
+  discuss?: Record<string, unknown>;
+}
+
+export interface PatchFile {
+  path: string;
+  status?: "added" | "removed" | "modified" | "renamed";
+  from?: string;
+  additions: number;
+  deletions: number;
+  /** The file's hunks as Git and GitHub give them (`@@ … @@` and its lines); none for a binary, or one too large. */
+  patch?: string;
+  open?: boolean;
+}
+
+export interface PatchViewerOpts {
+  label: string;
+  files: PatchFile[];
+  /** `unified` when left out; `split` is drawn from 880px of its own width. */
+  view?: "unified" | "split";
+  /** Draws Unified / Split where there is room. */
+  switcher?: boolean;
+  onView?: (view: "unified" | "split") => void;
 }
 
 export interface Ui {
@@ -159,14 +288,18 @@ export interface Ui {
   splitPane(el: Element, opts: SplitPaneOpts): Kit2Handle<SplitPaneOpts> & { show(which: "list" | "detail"): void };
   diffViewer(el: Element, opts: DiffViewerOpts): Kit2Handle<DiffViewerOpts> & { changes(): number };
   timeline(el: Element, opts: TimelineOpts): Kit2Handle<TimelineOpts>;
-  /** Kit 3's, named here and in both linters before they are drawn: each throws `pill.ui: not in this build`. */
-  groupedList(...args: unknown[]): never;
-  tabs(...args: unknown[]): never;
-  splitButton(...args: unknown[]): never;
-  checksLedger(...args: unknown[]): never;
-  agentActivity(...args: unknown[]): never;
-  patchViewer(...args: unknown[]): never;
-  ago(...args: unknown[]): never;
+}
+
+/** What kit 3 adds to `pill.ui`. */
+export interface Ui3 {
+  groupedList(el: Element, opts: GroupedListOpts): Kit2Handle<GroupedListOpts>;
+  tabs(el: Element, opts: TabsOpts): Kit2Handle<TabsOpts>;
+  splitButton(el: Element, opts: SplitButtonOpts): Kit2Handle<SplitButtonOpts>;
+  checksLedger(el: Element, opts: ChecksLedgerOpts): Kit2Handle<ChecksLedgerOpts>;
+  agentActivity(el: Element, opts: AgentActivityOpts): Kit2Handle<AgentActivityOpts>;
+  patchViewer(el: Element, opts: PatchViewerOpts): Kit2Handle<PatchViewerOpts> & { goTo(path: string): void };
+  /** A short time since `at` (ms, or a date as text): `now`, `25m`, `3h`, `2d`, `1w`, `1y`; `–` when either is no time. */
+  ago(at: number | string, now?: number): string;
 }
 
 /** What the kit says itself, where a Page gives no words of its own. */
@@ -181,6 +314,38 @@ export interface UiWords {
   back: string;
   removed: string;
   added: string;
+}
+
+/** What Kit 3's helpers say themselves. */
+export interface Kit3Words {
+  failed: string;
+  running: string;
+  queued: string;
+  passed: string;
+  cancelled: string;
+  skipped: string;
+  noChecks: string;
+  working: string;
+  waiting: string;
+  finished: string;
+  stopped: string;
+  openThread: string;
+  discuss: string;
+  unified: string;
+  split: string;
+  view: string;
+  line: string;
+  lines: string;
+  noPreview: string;
+  renamedFrom: string;
+}
+
+/** The parts of `window.pill` these helpers ask, each of which an older app may lack. */
+interface PillLike {
+  menu?(opts: { items: SplitItem[]; anchor?: Element }): Promise<string | null>;
+  open?(target: { kind: string; id: string }): Promise<unknown>;
+  discuss?(brief: Record<string, unknown>): Promise<unknown>;
+  data?: { subscribe?(collection: string, query: Record<string, unknown>, cb: (said: unknown) => void): () => void };
 }
 
 /** `words`: the app's own, in its language (`frameWords.ts`); any left out is said in English. */
@@ -969,6 +1134,11 @@ export function makeUi(words?: Partial<UiWords> | null): Ui {
       const top = host.getBoundingClientRect().top + (win.scrollY || 0);
       host.style.setProperty("height", `${Math.max(240, Math.floor(win.innerHeight - top))}px`);
     };
+    /** The kit's Back is for a detail with none of its own (`.u-bar-back`), which may come, or go, after the pane is drawn. */
+    const ownBack = () => {
+      if (detail!.querySelectorAll(".u-bar-back").length) back.setAttribute("hidden", "");
+      else back.removeAttribute("hidden");
+    };
     const draw = () => {
       host.setAttribute("data-show", o.show || "list");
       if (fixed()) {
@@ -987,6 +1157,7 @@ export function makeUi(words?: Partial<UiWords> | null): Ui {
       sep.setAttribute("aria-valuemax", String(hi()));
       sep.setAttribute("aria-valuenow", String(size));
       back.textContent = o.back || W.back;
+      ownBack();
     };
     const setSize = (v: number) => {
       size = clamp(v);
@@ -1032,7 +1203,13 @@ export function makeUi(words?: Partial<UiWords> | null): Ui {
     const onBack = () => {
       show("list");
       if (o.onBack) o.onBack();
-      focusOn(list!.querySelectorAll('[aria-selected="true"]')[0] as HTMLElement | undefined);
+      // The row it came from: a list's own bar may hold tabs, whose chosen one says the same of itself.
+      const chosen = Array.from(list!.querySelectorAll('[aria-selected="true"]')) as HTMLElement[];
+      focusOn(chosen.find((c) => c.getAttribute("role") !== "tab") ?? chosen[0]);
+    };
+    // Heard on the pane, so a bar drawn anew with each row keeps its Back.
+    const onOwnBack = (e: Event) => {
+      if (closestOf(e, ".u-bar-back")) onBack();
     };
     sep.addEventListener("keydown", onKey);
     sep.addEventListener("pointerdown", onDown);
@@ -1040,6 +1217,7 @@ export function makeUi(words?: Partial<UiWords> | null): Ui {
     sep.addEventListener("pointerup", onUp);
     sep.addEventListener("pointercancel", onUp);
     back.addEventListener("click", onBack);
+    detail!.addEventListener("click", onOwnBack);
     if (win && typeof win.addEventListener === "function") win.addEventListener("resize", fit);
     // Its own width changing (a side panel opening, the pane resized) stacks or splits it as the window's does.
     const RO = (win as (Window & { ResizeObserver?: typeof ResizeObserver }) | null)?.ResizeObserver;
@@ -1047,6 +1225,9 @@ export function makeUi(words?: Partial<UiWords> | null): Ui {
     watch?.observe(host);
     // What the detail shows is drawn again as another row is chosen.
     const MO = (win as (Window & { MutationObserver?: typeof MutationObserver }) | null)?.MutationObserver;
+    // A Back of its own is as a rule in a bar of the detail's, not right under it.
+    const backs = typeof MO === "function" ? new MO(ownBack) : null;
+    backs?.observe(detail!, { childList: true, subtree: true });
     const redrawn = typeof MO === "function" ? new MO(pads) : null;
     redrawn?.observe(detail!, { childList: true });
     draw();
@@ -1067,8 +1248,10 @@ export function makeUi(words?: Partial<UiWords> | null): Ui {
         sep.removeEventListener("pointerup", onUp);
         sep.removeEventListener("pointercancel", onUp);
         back.removeEventListener("click", onBack);
+        detail!.removeEventListener("click", onOwnBack);
         if (win && typeof win.removeEventListener === "function") win.removeEventListener("resize", fit);
         watch?.disconnect();
+        backs?.disconnect();
         redrawn?.disconnect();
         detail!.style.removeProperty?.("--_lead");
         sep.remove();
@@ -1202,13 +1385,23 @@ export function makeUi(words?: Partial<UiWords> | null): Ui {
     host.append(list);
     const draw = () => {
       list.setAttribute("aria-label", o.label);
+      if (o.compact) list.setAttribute("data-compact", "");
+      else list.removeAttribute("data-compact");
       list.textContent = "";
       for (const ev of o.events || []) {
         const li = make(doc, "li", "u-tl-ev");
         li.setAttribute("data-id", String(ev.id));
         const at = make(doc, "time", "u-tl-at u-num", String(ev.at));
         const words = make(doc, "div", "u-tl-w");
-        words.append(make(doc, "span", "u-tl-t", String(ev.title)));
+        const title = make(doc, "span", "u-tl-t", ev.icon ? undefined : String(ev.title));
+        if (ev.icon) {
+          const i = make(doc, "pill-icon");
+          i.setAttribute("name", ev.icon.name);
+          if (ev.icon.tone) i.setAttribute("data-tone", ev.icon.tone);
+          i.setAttribute("label", ev.icon.label);
+          title.append(i, String(ev.title));
+        }
+        words.append(title);
         if (ev.detail) words.append(make(doc, "span", "u-tl-d", String(ev.detail)));
         li.append(at, words);
         list.append(li);
@@ -1227,10 +1420,1260 @@ export function makeUi(words?: Partial<UiWords> | null): Ui {
     };
   };
 
-  const notYet = (): never => fail("not in this build");
+  return Object.freeze({ num, windowOf, shownColumns, virtualTable, kanban, filterBar, dataGrid, splitPane, diffViewer, timeline });
+}
 
-  return Object.freeze({
-    num, windowOf, shownColumns, virtualTable, kanban, filterBar, dataGrid, splitPane, diffViewer, timeline,
-    groupedList: notYet, tabs: notYet, splitButton: notYet, checksLedger: notYet, agentActivity: notYet, patchViewer: notYet, ago: notYet,
-  });
+/**
+ * Kit 3's helpers, over kit 2's (`base`). Apart from them so that only a View made for kit 3 is sent them (frame.ts): they
+ * are as much script again, and a phone reads it all as the View opens. Runs inside the frame as `makeUi` does, so it too
+ * names nothing outside itself.
+ */
+export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): Ui3 {
+  const MINUS = "−";
+  const { num, windowOf } = base;
+  const EMPTY = words?.empty ?? "Nothing here";
+  const fail = (why: string): never => {
+    throw new Error(`pill.ui: ${why}`);
+  };
+  /** An element of `doc`, its class and its words (always text). */
+  const make = (doc: Document, tag: string, cls?: string, text?: string): HTMLElement => {
+    const e = doc.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  };
+  const focusOn = (e: Element | null | undefined) => {
+    if (e && typeof (e as HTMLElement).focus === "function") (e as HTMLElement).focus();
+  };
+  const keyOf = (e: Event) => String((e as KeyboardEvent).key || "");
+  const closestOf = (e: Event, sel: string) => {
+    const t = e.target as Element | null;
+    return t && typeof t.closest === "function" ? (t.closest(sel) as HTMLElement | null) : null;
+  };
+  /** The kit's own words for these. */
+  const K: Kit3Words = {
+    failed: "Failed", running: "Running", queued: "Queued", passed: "Passed", cancelled: "Cancelled", skipped: "Skipped", noChecks: "No checks",
+    working: "Working", waiting: "Waiting", finished: "Finished", stopped: "Stopped", openThread: "Open thread", discuss: "Discuss",
+    unified: "Unified", split: "Split", view: "View", line: "Line", lines: "lines", noPreview: "No preview", renamedFrom: "Renamed from",
+    ...words,
+  };
+  /** Options every one of these needs, refused in the words the publish check refuses them in (sidebar_page_smoke.rs). */
+  const needs = (el: Element, o: { label?: unknown } | null | undefined, name: string, list?: string): Document => {
+    if (!el || !o || typeof o.label !== "string" || !o.label || (list && !Array.isArray((o as Record<string, unknown>)[list]))) fail(`${name}(element, { label${list ? `, ${list}` : ""} })`);
+    return el.ownerDocument;
+  };
+  /** For the ids one element names another by, unlike any other's on the page. */
+  let named3 = 0;
+  const idFor = () => `u-k3-${++named3}`;
+  const iconOf = (doc: Document, name: string, tone?: string | null, size?: number | null, label?: string) => {
+    const i = make(doc, "pill-icon");
+    i.setAttribute("name", name);
+    if (tone) i.setAttribute("data-tone", tone);
+    if (size) i.setAttribute("size", String(size));
+    if (label) i.setAttribute("label", label);
+    return i;
+  };
+  const flag = (e: Element, name: string, on: boolean) => (on ? e.setAttribute(name, "") : e.removeAttribute(name));
+  /** Sets words only when they are others: a live region says each change, and an unchanged one is none. */
+  const say = (e: Element, text: string) => {
+    if (e.textContent !== text) e.textContent = text;
+  };
+  const rtlAt = (e: Element) => e.ownerDocument.defaultView?.getComputedStyle(e).direction === "rtl";
+  const ago = (at: unknown, now: unknown = Date.now()): string => {
+    const t = typeof at === "number" ? at : Date.parse(at as string);
+    if (!Number.isFinite(t) || typeof now !== "number" || !Number.isFinite(now)) return "–";
+    const s = Math.max(0, (now - t) / 1000);
+    const said = (per: number, unit: string) => `${Math.floor(s / per)}${unit}`;
+    return s < 60 ? "now" : s < 3600 ? said(60, "m") : s < 86400 ? said(3600, "h") : s < 604800 ? said(86400, "d") : s < 31536000 ? said(604800, "w") : said(31536000, "y");
+  };
+  /** How long something took, or has run: `41s`, `4m 12s`, `1h 02m`. */
+  const lasted = (ms: number): string => {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    const two = (n: number) => String(n).padStart(2, "0");
+    return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${two(s % 60)}s` : `${Math.floor(s / 3600)}h ${two(Math.floor((s % 3600) / 60))}m`;
+  };
+  const diffstat = (doc: Document, add: number, del: number) => {
+    const d = make(doc, "span", "u-diffstat");
+    const a = make(doc, "span", "u-add", `+${num(add)}`);
+    const b = make(doc, "span", "u-del", `${MINUS}${num(del)}`);
+    flag(a, "data-zero", !add);
+    flag(b, "data-zero", !del);
+    d.append(a, b);
+    return d;
+  };
+  /** Counts and facts on a line, a mid-dot between them. */
+  const dotted = (doc: Document, parts: Node[]) => parts.flatMap((p, i) => (i ? [make(doc, "span", "u-sep"), p] : [p]));
+  /**
+   * Makes `parent` hold exactly `nodes`, in order, moving as few as it can: one that stays put keeps the keyboard, the
+   * scroll and what a reader was at.
+   */
+  const place = (parent: Element, nodes: Element[]) => {
+    const want = new Set(nodes);
+    for (const c of Array.from(parent.childNodes)) if (!want.has(c as Element)) c.remove();
+    nodes.forEach((n, i) => {
+      if (parent.childNodes[i] !== n) parent.insertBefore(n, parent.childNodes[i] ?? null);
+    });
+  };
+  /**
+   * Runs `draw`, then puts the keyboard back if drawing took it from inside `host`: on what had it, or, that being gone, on
+   * what `next` names. A node moved loses the focus as one removed does; one folded away loses it a moment later, when the
+   * browser next draws.
+   */
+  const keepingFocus = (host: Element, draw: () => void, next?: () => Element | null | undefined) => {
+    const doc = host.ownerDocument;
+    const had = doc.activeElement as HTMLElement | null;
+    const inside = !!had && had !== host && host.contains(had);
+    draw();
+    if (!inside) return;
+    const shut = had.closest("[hidden]");
+    const away = !host.contains(had) || (!!shut && host.contains(shut));
+    if (!away && doc.activeElement === had) return;
+    const to = !away ? had : (next?.() as HTMLElement | null | undefined);
+    to?.focus({ preventScroll: true });
+  };
+  /** `window.pill`, looked up when it is used: it is made after these helpers. */
+  const pillOf = (doc: Document) => (doc.defaultView as unknown as { pill?: PillLike } | null)?.pill;
+  /** A call to the app whose refusal is no error of the Page's (a person closed it, an older app has it not). */
+  const quietly = (call: () => unknown) => {
+    try {
+      Promise.resolve(call()).catch(() => null);
+    } catch {
+      /* the same, said at once */
+    }
+  };
+
+  const groupedList = (el: Element, first: GroupedListOpts): Kit2Handle<GroupedListOpts> => {
+    const doc = needs(el, first, "groupedList", "groups");
+    const win = doc.defaultView as Window & typeof globalThis;
+    const host = el as HTMLElement;
+    /** Past this many rows only those near the screen are drawn. */
+    const DRAWN_MOST = 300;
+    type Row = { el: HTMLElement; time: HTMLElement | null; said: string; row: GroupedRow };
+    type Group = { id: string; h: HTMLElement; label: HTMLElement; n: HTMLElement; b: HTMLElement; g: RowGroup; list: GroupedRow[]; open: boolean; keys: string[] };
+    /** A place the arrows stop at: a group's heading (`i` -1), or its row. */
+    type Stop = { g: Group; i: number; key: string };
+    let o: GroupedListOpts = { ...first };
+    let sel: string | null = o.selected ?? null;
+    /** The one Tab stop, by its key: `g:<group>` or `r:<row>`. */
+    let at: string | null = null;
+    /** Where that was among the stops, for the keyboard to stay near when it goes. */
+    let atIndex = 0;
+    /** Whether anyone has been in the list: until then the Tab stop is the row chosen. */
+    let entered = false;
+    let shown: Group[] = [];
+    let long = false;
+    /** A row's height in a long list, read once a paint. */
+    let tall = 44;
+    let frame = 0;
+    let telling: ReturnType<typeof setTimeout> | null = null;
+    const groups = new Map<string, Group>();
+    const rows = new Map<string, Row>();
+    /** The folds the person made, by group: they win over what the Page says. */
+    const folds = new Map<string, boolean>();
+    const none = make(doc, "p", "u-empty");
+
+    const headOf = (g: RowGroup): Group => {
+      const h = make(doc, "div", "u-group-h");
+      h.setAttribute("role", "treeitem");
+      h.setAttribute("aria-level", "1");
+      h.setAttribute("data-group", g.id);
+      const t = make(doc, "div", "u-group-t");
+      const label = make(doc, "span", "u-clip");
+      const n = make(doc, "span", "u-group-n");
+      t.append(iconOf(doc, "chevron-down", null, 14), label, n);
+      h.append(t);
+      const b = make(doc, "div", "u-group-b");
+      b.setAttribute("role", "group");
+      b.id = idFor();
+      h.setAttribute("aria-owns", b.id);
+      return { id: g.id, h, label, n, b, g, list: [], open: true, keys: [] };
+    };
+    const faceOf = (a: NonNullable<GroupedRow["avatar"]>) => {
+      const v = make(doc, "span", "u-avatar");
+      const name = String(a.name ?? "");
+      v.title = name;
+      if (typeof a.image === "string" && /^data:image\//i.test(a.image)) {
+        const img = make(doc, "img") as HTMLImageElement;
+        img.alt = "";
+        img.src = a.image;
+        v.append(img);
+      } else if (a.icon) v.append(iconOf(doc, a.icon));
+      else {
+        const two = a.initials || name.split(/[\s._-]+/).map((w) => Array.from(w)[0] ?? "").join("");
+        const letters = make(doc, "span", undefined, Array.from(two).slice(0, 2).join("").toUpperCase());
+        letters.setAttribute("aria-hidden", "true");
+        v.append(letters);
+      }
+      v.append(make(doc, "span", "u-sr", name));
+      return v;
+    };
+    /** Writes a row's words into its element, which stays: the keyboard may be on it. */
+    const write = (r: Row, row: GroupedRow) => {
+      r.row = row;
+      const said = JSON.stringify(row);
+      if (said === r.said) return;
+      r.said = said;
+      const i = iconOf(doc, row.icon?.name ?? "", row.icon?.tone, null, row.icon?.label);
+      flag(i, "data-spin", !!row.icon?.spin);
+      const end = make(doc, "span", "u-wrow-e");
+      if (row.avatar) end.append(faceOf(row.avatar));
+      r.time = null;
+      if (row.at !== undefined && row.at !== null) {
+        r.time = make(doc, "time", "u-ago", ago(row.at));
+        end.append(r.time);
+      }
+      const parts: Node[] = [];
+      for (const m of row.meta ?? []) {
+        const w = typeof m === "string" ? { text: m, tone: undefined } : m;
+        if (!w || !w.text) continue;
+        const x = make(doc, "span", parts.length ? "u-tone" : "u-tone u-clip", String(w.text));
+        if (w.tone) x.setAttribute("data-tone", w.tone);
+        parts.push(x);
+      }
+      if (row.diff) parts.push(diffstat(doc, row.diff.add, row.diff.del));
+      flag(r.el, "data-unread", !!row.unread);
+      r.el.replaceChildren(i, make(doc, "span", "u-wrow-t", String(row.title ?? "")), end);
+      if (parts.length) {
+        const m = make(doc, "span", "u-wrow-m");
+        m.append(...dotted(doc, parts));
+        r.el.append(m);
+      }
+    };
+    const rowOf = (g: Group, i: number): HTMLElement => {
+      const key = g.keys[i]!;
+      const row = g.list[i]!;
+      let r = rows.get(key);
+      if (!r) {
+        const d = make(doc, "div", "u-wrow");
+        d.setAttribute("role", "treeitem");
+        d.setAttribute("aria-level", "2");
+        r = { el: d, time: null, said: "", row };
+        rows.set(key, r);
+      }
+      r.el.setAttribute("data-key", row.id);
+      r.el.setAttribute("data-at", key);
+      r.el.setAttribute("aria-selected", String(row.id === sel));
+      r.el.tabIndex = key === at ? 0 : -1;
+      if (long) {
+        // Those not drawn are counted all the same.
+        r.el.setAttribute("aria-setsize", String(g.keys.length));
+        r.el.setAttribute("aria-posinset", String(i + 1));
+        r.el.style.setProperty("top", `${i * tall}px`);
+      } else if (r.el.hasAttribute("aria-setsize")) {
+        r.el.removeAttribute("aria-setsize");
+        r.el.removeAttribute("aria-posinset");
+        r.el.removeAttribute("style");
+      }
+      write(r, row);
+      return r.el;
+    };
+    const rowH = () => {
+      const v = parseFloat(win.getComputedStyle(host).getPropertyValue("--_wrow"));
+      return Number.isFinite(v) && v > 0 ? v : 44;
+    };
+    /** What scrolls the list: the pane's body, or the page where one pane shows at a time. */
+    const scroller = (): Element | null => {
+      for (let p = host.parentElement; p && p !== doc.body && p !== doc.documentElement; p = p.parentElement) if (/auto|scroll/.test(win.getComputedStyle(p).overflowY)) return p;
+      return null;
+    };
+    const viewOf = (box: Element | null) => {
+      const r = box?.getBoundingClientRect();
+      return { top: Math.max(0, r ? r.top : 0), bottom: Math.min(win.innerHeight, r ? r.bottom : win.innerHeight) };
+    };
+    /** Draws a group's rows: all of them, or, in a long list, those near the screen and the one the keyboard is on. */
+    const fill = (g: Group, view: { top: number; bottom: number } | null) => {
+      if (!view) {
+        g.b.removeAttribute("style");
+        place(g.b, g.keys.map((_, i) => rowOf(g, i)));
+        return;
+      }
+      g.b.style.setProperty("height", `${g.keys.length * tall + 8}px`);
+      if (!g.open) return g.b.replaceChildren();
+      const w = windowOf(view.top - g.b.getBoundingClientRect().top, view.bottom - view.top, tall, g.keys.length);
+      const want: number[] = [];
+      const kept = g.keys.findIndex((k) => k === at);
+      if (kept >= 0 && kept < w.start) want.push(kept);
+      for (let i = w.start; i < w.end; i++) want.push(i);
+      if (kept >= w.end) want.push(kept);
+      place(g.b, want.map((i) => rowOf(g, i)));
+    };
+    const paint = () => {
+      frame = 0;
+      const view = long ? viewOf(scroller()) : null;
+      if (view) tall = rowH();
+      for (const g of shown) fill(g, view);
+      // Those no longer drawn are let go.
+      for (const [key, r] of rows) if (!host.contains(r.el)) rows.delete(key);
+    };
+    const stops = (): Stop[] => shown.flatMap((g) => [{ g, i: -1, key: `g:${g.id}` }, ...(g.open ? g.keys.map((key, i) => ({ g, i, key })) : [])]);
+    /** The Tab stop: where it was, else the row chosen, else the first row, else the first heading. */
+    const settle = () => {
+      const all = stops();
+      const near = all[Math.min(atIndex, all.length - 1)];
+      // Its group folded over it, the stop is the heading it is under.
+      const shut = shown.find((g) => !g.open && g.keys.includes(at ?? ""));
+      const was = entered ? all.find((s) => s.key === (shut ? `g:${shut.id}` : at)) : undefined;
+      const to = was ?? (at !== null && host.contains(doc.activeElement) ? near : undefined) ?? all.find((s) => s.i >= 0 && s.g.list[s.i]!.id === sel) ?? all.find((s) => s.i >= 0) ?? all[0];
+      at = to ? to.key : null;
+      atIndex = to ? all.indexOf(to) : 0;
+      for (const g of shown) g.h.tabIndex = at === `g:${g.id}` ? 0 : -1;
+    };
+    const elementAt = (): HTMLElement | null => {
+      const g = shown.find((x) => `g:${x.id}` === at);
+      return g ? g.h : at !== null ? (rows.get(at)?.el ?? null) : null;
+    };
+    const mark = () => {
+      for (const g of shown) g.h.tabIndex = at === `g:${g.id}` ? 0 : -1;
+      for (const [key, r] of rows) {
+        r.el.tabIndex = key === at ? 0 : -1;
+        r.el.setAttribute("aria-selected", String(r.row.id === sel));
+      }
+    };
+    const headings = () => {
+      for (const g of shown) {
+        say(g.label, String(g.g.label ?? ""));
+        const n = g.g.count === false ? "" : num(g.g.count ?? g.list.length);
+        say(g.n, n);
+        if (n) g.n.removeAttribute("hidden");
+        else g.n.setAttribute("hidden", "");
+        g.h.setAttribute("aria-expanded", String(g.open));
+        if (g.open) g.b.removeAttribute("hidden");
+        else g.b.setAttribute("hidden", "");
+      }
+    };
+    const draw = () => {
+      const seen = new Set<string>();
+      shown = (o.groups ?? [])
+        .filter((g) => g && (g.rows?.length || g.keep))
+        .map((g) => {
+          let kept = groups.get(g.id);
+          if (!kept) groups.set(g.id, (kept = headOf(g)));
+          kept.g = g;
+          kept.list = g.rows ?? [];
+          kept.open = folds.get(g.id) ?? g.open !== false;
+          // A row is known by its id, so one that goes to another group keeps the keyboard; one drawn twice, by its group too.
+          kept.keys = kept.list.map((r, i) => {
+            const id = `r:${r.id}`;
+            const key = !seen.has(id) ? id : !seen.has(`${id}\u0000${g.id}`) ? `${id}\u0000${g.id}` : `${id}\u0000${g.id}\u0000${i}`;
+            seen.add(key);
+            return key;
+          });
+          return kept;
+        });
+      for (const id of Array.from(groups.keys())) if (!shown.some((g) => g.id === id)) groups.delete(id);
+      long = shown.reduce((n, g) => n + g.keys.length, 0) > DRAWN_MOST;
+      headings();
+      if (shown.length) {
+        host.setAttribute("role", "tree");
+        host.setAttribute("aria-label", o.label);
+        settle();
+        place(host, shown.flatMap((g) => [g.h, g.b]));
+      } else {
+        // A tree holds rows alone: with none there is no tree, only what is said.
+        host.removeAttribute("role");
+        host.removeAttribute("aria-label");
+        say(none, o.empty || EMPTY);
+        place(host, [none]);
+      }
+      paint();
+    };
+    const redraw = () => keepingFocus(host, draw, elementAt);
+
+    const tell = () => {
+      if (telling !== null) clearTimeout(telling);
+      telling = null;
+      if (sel !== null) o.onSelect?.(sel);
+    };
+    /** The Tab stop goes to `s`; with `focus`, the keyboard too, its row brought in first where it is not drawn. */
+    const go = (s: Stop, focus: boolean) => {
+      entered = true;
+      at = s.key;
+      atIndex = Math.max(0, stops().findIndex((x) => x.key === s.key));
+      if (s.i >= 0 && !rows.get(s.key)?.el.isConnected) paint();
+      mark();
+      if (!focus) return;
+      elementAt()?.focus();
+      // Moving to it scrolled the list: what is near it now is drawn at once, never a blank while a key is held.
+      if (long) paint();
+    };
+    const fold = (g: Group, open: boolean) => {
+      if (g.open === open) return;
+      folds.set(g.id, open);
+      g.open = open;
+      headings();
+      if (long) paint();
+      o.onFold?.(g.id, open);
+    };
+    const choose = (s: Stop, later: boolean) => {
+      sel = s.g.list[s.i]!.id;
+      mark();
+      if (telling !== null) clearTimeout(telling);
+      telling = null;
+      // Walked past with the arrows, a row is told once they rest.
+      if (later) telling = setTimeout(tell, 120);
+      else tell();
+    };
+    const stopOf = (e: Event): Stop | null => {
+      const d = closestOf(e, '[role="treeitem"]');
+      if (!d || !host.contains(d)) return null;
+      const key = d.hasAttribute("data-group") ? `g:${d.getAttribute("data-group")}` : d.getAttribute("data-at");
+      return stops().find((s) => s.key === key) ?? null;
+    };
+    const onClick = (e: Event) => {
+      const s = stopOf(e);
+      if (!s) return;
+      go(s, false);
+      if (s.i < 0) fold(s.g, !s.g.open);
+      else choose(s, false);
+    };
+    const onKey = (e: Event) => {
+      const k = e as KeyboardEvent;
+      if (k.altKey || k.ctrlKey || k.metaKey) return;
+      const s = stopOf(e);
+      if (!s) return;
+      const all = stops();
+      const i = all.findIndex((x) => x.key === s.key);
+      const key = keyOf(e);
+      const [opens, shuts] = rtlAt(host) ? ["ArrowLeft", "ArrowRight"] : ["ArrowRight", "ArrowLeft"];
+      let to: Stop | undefined;
+      if (key === "ArrowDown") to = all[i + 1];
+      else if (key === "ArrowUp") to = all[i - 1];
+      else if (key === "Home") to = all[0];
+      else if (key === "End") to = all[all.length - 1];
+      else if (key === opens) {
+        if (s.i < 0 && !s.g.open) fold(s.g, true);
+        else if (s.i < 0 && s.g.keys.length) to = all[i + 1];
+      } else if (key === shuts) {
+        if (s.i >= 0) to = all.find((x) => x.i < 0 && x.g === s.g);
+        else fold(s.g, false);
+      } else if (key === "Enter" || key === " ") {
+        if (s.i < 0) fold(s.g, !s.g.open);
+        else choose(s, false);
+      } else return;
+      e.preventDefault();
+      if (!to) return;
+      go(to, true);
+      if (o.follow && to.i >= 0) choose(to, true);
+    };
+    // Focus put on a row from elsewhere (a split pane's Back) is where the arrows go on from.
+    const onFocus = (e: Event) => {
+      entered = true;
+      const s = stopOf(e);
+      if (s && s.key !== at) go(s, false);
+    };
+    const soon = () => {
+      if (long && !frame) frame = win.requestAnimationFrame(() => keepingFocus(host, paint, elementAt));
+    };
+    const clock = setInterval(() => {
+      for (const r of rows.values()) if (r.time) say(r.time, ago(r.row.at));
+    }, 30_000);
+    host.addEventListener("click", onClick);
+    host.addEventListener("keydown", onKey);
+    host.addEventListener("focusin", onFocus);
+    // Whatever scrolls it, heard on the way down: a scroll does not bubble.
+    doc.addEventListener("scroll", soon, { capture: true, passive: true });
+    win.addEventListener("resize", soon);
+    const RO = win.ResizeObserver;
+    const watch = typeof RO === "function" ? new RO(soon) : null;
+    watch?.observe(host);
+    host.textContent = "";
+    draw();
+    return {
+      update(next) {
+        o = { ...o, ...next };
+        // A row walked to and not yet told is the person's: the Page's older word for it does not take it back.
+        if (next.selected !== undefined && telling === null) sel = next.selected;
+        redraw();
+      },
+      focus: () => focusOn(elementAt()),
+      destroy() {
+        clearInterval(clock);
+        if (telling !== null) clearTimeout(telling);
+        telling = null;
+        if (frame) win.cancelAnimationFrame(frame);
+        watch?.disconnect();
+        host.removeEventListener("click", onClick);
+        host.removeEventListener("keydown", onKey);
+        host.removeEventListener("focusin", onFocus);
+        doc.removeEventListener("scroll", soon, { capture: true });
+        win.removeEventListener("resize", soon);
+        rows.clear();
+        groups.clear();
+        shown = [];
+        host.removeAttribute("role");
+        host.removeAttribute("aria-label");
+        host.textContent = "";
+      },
+    };
+  };
+
+  const tabs = (el: Element, first: TabsOpts): Kit2Handle<TabsOpts> => {
+    const doc = needs(el, first, "tabs", "tabs");
+    const host = el as HTMLElement;
+    let o: TabsOpts = { ...first };
+    const ids = () => o.tabs.map((t) => t.id);
+    let on: string | null = o.active !== undefined && ids().includes(o.active) ? o.active : (o.tabs[0]?.id ?? null);
+    const buttons = new Map<string, { b: HTMLElement; label: HTMLElement; n: HTMLElement }>();
+    /** Each panel shown, and what it said of itself before: put back as the tabs go. */
+    const panels = new Map<Element, Record<string, string | null>>();
+    const PANEL = ["role", "aria-label", "hidden", "id"];
+    const letGo = (p: Element) => {
+      for (const [k, v] of Object.entries(panels.get(p) ?? {})) if (v === null) p.removeAttribute(k); else p.setAttribute(k, v);
+      panels.delete(p);
+    };
+    const draw = () => {
+      host.setAttribute("aria-label", o.label);
+      for (const id of Array.from(buttons.keys())) if (!ids().includes(id)) buttons.delete(id);
+      const held = new Set<Element>();
+      place(
+        host,
+        o.tabs.map((t) => {
+          let x = buttons.get(t.id);
+          if (!x) {
+            const b = make(doc, "button");
+            b.setAttribute("type", "button");
+            b.setAttribute("role", "tab");
+            b.setAttribute("data-tab", t.id);
+            x = { b, label: make(doc, "span"), n: make(doc, "span", "u-group-n") };
+            buttons.set(t.id, x);
+          }
+          say(x.label, String(t.label));
+          const counted = typeof t.count === "number";
+          say(x.n, counted ? num(t.count) : "");
+          place(x.b, counted ? [x.label, x.n] : [x.label]);
+          x.b.setAttribute("aria-selected", String(t.id === on));
+          x.b.tabIndex = t.id === on ? 0 : -1;
+          const p = t.panel;
+          if (p) {
+            held.add(p);
+            if (!panels.has(p)) panels.set(p, Object.fromEntries(PANEL.map((k) => [k, p.getAttribute(k)])));
+            if (!p.id) p.id = idFor();
+            p.setAttribute("role", "tabpanel");
+            p.setAttribute("aria-label", t.label);
+            if (t.id === on) p.removeAttribute("hidden");
+            else p.setAttribute("hidden", "");
+            x.b.setAttribute("aria-controls", p.id);
+          } else x.b.removeAttribute("aria-controls");
+          return x.b;
+        }),
+      );
+      for (const p of Array.from(panels.keys())) if (!held.has(p)) letGo(p);
+    };
+    const chosen = () => (on === null ? null : (buttons.get(on)?.b ?? null));
+    const pick = (id: string) => {
+      const other = id !== on;
+      on = id;
+      draw();
+      focusOn(chosen());
+      if (other) o.onChange?.(id);
+    };
+    const onClick = (e: Event) => {
+      const id = closestOf(e, "[data-tab]")?.getAttribute("data-tab");
+      if (id !== null && id !== undefined) pick(id);
+    };
+    const onKey = (e: Event) => {
+      const k = e as KeyboardEvent;
+      if (k.altKey || k.ctrlKey || k.metaKey) return;
+      const all = ids();
+      const i = all.indexOf(on ?? "");
+      const [next, prev] = rtlAt(host) ? ["ArrowLeft", "ArrowRight"] : ["ArrowRight", "ArrowLeft"];
+      const key = keyOf(e);
+      const to = key === next ? i + 1 : key === prev ? i - 1 : key === "Home" ? 0 : key === "End" ? all.length - 1 : -1;
+      if (to < 0 || to >= all.length) return;
+      e.preventDefault();
+      pick(all[to]!);
+    };
+    host.classList.add("u-seg", "u-tabs");
+    host.setAttribute("role", "tablist");
+    host.textContent = "";
+    host.addEventListener("click", onClick);
+    host.addEventListener("keydown", onKey);
+    draw();
+    return {
+      update(next) {
+        o = { ...o, ...next };
+        if (next.active !== undefined) on = next.active;
+        if (on === null || !ids().includes(on)) on = o.tabs[0]?.id ?? null;
+        keepingFocus(host, draw, chosen);
+      },
+      focus: () => focusOn(chosen()),
+      destroy() {
+        host.removeEventListener("click", onClick);
+        host.removeEventListener("keydown", onKey);
+        for (const p of Array.from(panels.keys())) letGo(p);
+        buttons.clear();
+        host.classList.remove("u-seg");
+        host.classList.remove("u-tabs");
+        host.removeAttribute("role");
+        host.removeAttribute("aria-label");
+        host.textContent = "";
+      },
+    };
+  };
+
+  const splitButton = (el: Element, first: SplitButtonOpts): Kit2Handle<SplitButtonOpts> => {
+    const doc = needs(el, first, "splitButton");
+    const host = el as HTMLElement;
+    let o: SplitButtonOpts = { ...first };
+    let gone = false;
+    let asking = false;
+    const main = make(doc, "button", "u-btn");
+    main.setAttribute("type", "button");
+    const more = make(doc, "button", "u-btn");
+    more.setAttribute("type", "button");
+    more.setAttribute("aria-haspopup", "menu");
+    more.setAttribute("aria-expanded", "false");
+    more.append(iconOf(doc, "chevron-down", null, 14));
+    const draw = () => {
+      for (const b of [main, more]) if (o.kind === "pri") b.classList.add("pri"); else b.classList.remove("pri");
+      main.replaceChildren(...(o.icon ? [iconOf(doc, o.icon)] : []), make(doc, "span", undefined, o.label));
+      // Said, not `disabled`: a button stilled as it is pressed would drop the keyboard.
+      if (o.disabled) main.setAttribute("aria-disabled", "true");
+      else main.removeAttribute("aria-disabled");
+      more.setAttribute("aria-label", o.menuLabel || o.label);
+    };
+    const onMain = () => {
+      if (!o.disabled) o.onPress?.();
+    };
+    const ask = () => {
+      const items = Array.isArray(o.items) ? o.items : [];
+      const p = pillOf(doc);
+      if (asking || !items.length || typeof p?.menu !== "function") return;
+      asking = true;
+      more.setAttribute("aria-expanded", "true");
+      const done = (id: unknown) => {
+        asking = false;
+        if (gone) return;
+        more.setAttribute("aria-expanded", "false");
+        // The menu is the app's, outside this frame: the keyboard comes back to what opened it, unless it went elsewhere.
+        if (!doc.activeElement || doc.activeElement === doc.body) focusOn(more);
+        if (items.some((it) => typeof it === "object" && it.id === id && !it.disabled)) o.onChoose?.(id as string);
+      };
+      // Under the whole button, not its second half (frame.ts sends the element's box).
+      let said: unknown;
+      try {
+        said = p.menu({ items, anchor: host });
+      } catch {
+        said = null;
+      }
+      void Promise.resolve(said).catch(() => null).then(done);
+    };
+    const onDown = (e: Event) => {
+      if (keyOf(e) !== "ArrowDown") return;
+      e.preventDefault();
+      ask();
+    };
+    main.addEventListener("click", onMain);
+    more.addEventListener("click", ask);
+    more.addEventListener("keydown", onDown);
+    host.classList.add("u-split-btn");
+    host.textContent = "";
+    host.append(main, more);
+    draw();
+    return {
+      update(next) {
+        o = { ...o, ...next };
+        draw();
+      },
+      focus: () => focusOn(main),
+      destroy() {
+        gone = true;
+        main.removeEventListener("click", onMain);
+        more.removeEventListener("click", ask);
+        more.removeEventListener("keydown", onDown);
+        host.classList.remove("u-split-btn");
+        host.textContent = "";
+      },
+    };
+  };
+
+  /** An inspector's section: a quiet heading that folds what is under it, and a place at the line's end. */
+  const section = (host: HTMLElement, doc: Document) => {
+    const head = make(doc, "div", "u-isec-h");
+    const t = make(doc, "button", "u-isec-t");
+    t.setAttribute("type", "button");
+    const label = make(doc, "span");
+    t.append(label, iconOf(doc, "chevron-down", null, 14));
+    const end = make(doc, "span", "u-tally");
+    head.append(t, end);
+    const body = make(doc, "div");
+    body.id = idFor();
+    t.setAttribute("aria-controls", body.id);
+    let open = true;
+    const draw = () => {
+      t.setAttribute("aria-expanded", String(open));
+      if (open) body.removeAttribute("hidden");
+      else body.setAttribute("hidden", "");
+    };
+    const turn = () => {
+      open = !open;
+      draw();
+    };
+    t.addEventListener("click", turn);
+    draw();
+    host.classList.add("u-isec");
+    host.textContent = "";
+    return {
+      head, t, label, end, body,
+      destroy() {
+        t.removeEventListener("click", turn);
+        host.classList.remove("u-isec");
+        host.textContent = "";
+      },
+    };
+  };
+
+  const checksLedger = (el: Element, first: ChecksLedgerOpts): Kit2Handle<ChecksLedgerOpts> => {
+    const doc = needs(el, first, "checksLedger", "checks");
+    const host = el as HTMLElement;
+    let o: ChecksLedgerOpts = { ...first };
+    // In the order of the rows: what needs looking at first.
+    const STATES: Record<string, [icon: string, tone: Tone, word: string]> = {
+      failed: ["x", "fault", K.failed],
+      running: ["loader", "warn", K.running],
+      queued: ["clock", "muted", K.queued],
+      passed: ["check", "ok", K.passed],
+      cancelled: ["minus", "muted", K.cancelled],
+      skipped: ["skip", "muted", K.skipped],
+    };
+    const ORDER = Object.keys(STATES);
+    /** One it does not know is said as it was given, last and quietly. */
+    const looks = (state: string): [string, Tone, string] => (ORDER.includes(state) ? STATES[state]! : ["minus", "muted", String(state)]);
+    const rank = (c: Check) => (ORDER.includes(c.state) ? ORDER.indexOf(c.state) : ORDER.length);
+    const sec = section(host, doc);
+    const ul = make(doc, "ul", "u-ledger");
+    const none = make(doc, "p", "u-note", K.noChecks);
+    /** Whether the passed and skipped rows, folded into one, were opened. */
+    let all = false;
+    type Line = { li: HTMLElement; r: HTMLElement; check: Check | null };
+    const lines = new Map<string, Line>();
+    const lineOf = (key: string, button: boolean) => {
+      const was = lines.get(key);
+      if (was && (was.r.tagName === "BUTTON") === button) return was;
+      const r = make(doc, button ? "button" : "div", "u-lrow");
+      if (button) {
+        r.setAttribute("type", "button");
+        r.setAttribute("data-line", key);
+      }
+      const li = make(doc, "li");
+      li.append(r);
+      const x: Line = { li, r, check: null };
+      lines.set(key, x);
+      return x;
+    };
+    const draw = () => {
+      say(sec.label, o.label);
+      ul.setAttribute("aria-label", o.label);
+      const checks = (o.checks ?? []).filter(Boolean).slice().sort((a, b) => rank(a) - rank(b));
+      const n: Record<string, number> = {};
+      for (const c of checks) n[c.state] = (n[c.state] ?? 0) + 1;
+      const counted = (s: string) => `${num(n[s])} ${looks(s)[2].toLowerCase()}`;
+      const calm = !n.failed && !n.running && !n.queued;
+      sec.end.replaceChildren(
+        ...dotted(
+          doc,
+          ORDER.filter((s) => n[s]).map((s) => {
+            const w = make(doc, "span", "u-tone", counted(s));
+            if (s === "failed" || s === "running" || (s === "passed" && calm)) w.setAttribute("data-tone", STATES[s]![1]);
+            return w;
+          }),
+        ),
+      );
+      place(sec.body, checks.length ? [ul] : [none]);
+      const quiet = (c: Check) => c.state === "passed" || c.state === "skipped";
+      const folds = checks.length > (o.most ?? 8) && checks.filter(quiet).length > 1;
+      const seen = new Map<string, number>();
+      const used = new Set<string>();
+      const nodes: HTMLElement[] = [];
+      const add = (c: Check) => {
+        const name = `${c.name}\u0000${c.url ?? ""}`;
+        const nth = seen.get(name) ?? 0;
+        seen.set(name, nth + 1);
+        const key = `c:${nth}:${name}`;
+        used.add(key);
+        const opens = !!c.url && !!o.onOpen;
+        const x = lineOf(key, opens);
+        const [icon, tone, word] = looks(c.state);
+        const i = iconOf(doc, icon, tone);
+        flag(i, "data-spin", c.state === "running");
+        x.check = c;
+        x.r.setAttribute("data-state", c.state);
+        // A link for now: a View can copy an address, not open one (rollout-and-lint §6), and this must not promise more.
+        x.r.replaceChildren(i, make(doc, "span", "u-clip", c.name), make(doc, "span", "u-lrow-s", word), make(doc, "span", "u-lrow-d", typeof c.ms === "number" && Number.isFinite(c.ms) ? lasted(c.ms) : ""), ...(opens ? [iconOf(doc, "link", null, 14)] : []));
+        nodes.push(x.li);
+      };
+      for (const c of checks) if (!folds || !quiet(c)) add(c);
+      if (folds) {
+        const x = lineOf("fold", true);
+        used.add("fold");
+        x.r.setAttribute("aria-expanded", String(all));
+        x.r.replaceChildren(iconOf(doc, n.passed ? "check" : "skip", n.passed ? "ok" : "muted"), make(doc, "span", "u-clip", ["passed", "skipped"].filter((s) => n[s]).map(counted).join(" · ")), make(doc, "span"), make(doc, "span"), iconOf(doc, "chevron-down", null, 14));
+        nodes.push(x.li);
+        if (all) for (const c of checks) if (quiet(c)) add(c);
+      }
+      for (const key of Array.from(lines.keys())) if (!used.has(key)) lines.delete(key);
+      place(ul, nodes);
+    };
+    const redraw = () => keepingFocus(host, draw, () => sec.t);
+    const onClick = (e: Event) => {
+      const key = closestOf(e, "[data-line]")?.getAttribute("data-line");
+      if (key === null || key === undefined) return;
+      if (key === "fold") {
+        all = !all;
+        redraw();
+        return;
+      }
+      const c = lines.get(key)?.check;
+      if (c) o.onOpen?.(c);
+    };
+    ul.addEventListener("click", onClick);
+    host.append(sec.head, sec.body);
+    draw();
+    return {
+      update(next) {
+        o = { ...o, ...next };
+        redraw();
+      },
+      focus: () => focusOn(sec.t),
+      destroy() {
+        ul.removeEventListener("click", onClick);
+        lines.clear();
+        sec.destroy();
+      },
+    };
+  };
+
+  const agentActivity = (el: Element, first: AgentActivityOpts): Kit2Handle<AgentActivityOpts> => {
+    const doc = needs(el, first, "agentActivity");
+    const win = doc.defaultView as Window & typeof globalThis;
+    const host = el as HTMLElement;
+    let o: AgentActivityOpts = { ...first };
+    const FIELDS = ["id", "title", "state", "running_since", "last_line", "last_turn", "waiting_on", "holds_work", "waits_on_helpers", "helper_wait_indefinite", "role", "model"];
+    type ThreadRow = { state?: string; running_since?: number; last_line?: string; last_turn?: { how?: string; reason?: string | null; at?: number }; waiting_on?: unknown; holds_work?: boolean; waits_on_helpers?: unknown; helper_wait_indefinite?: boolean };
+    /** The thread's row: `undefined` until the first answer, null when there is none for this member to see. */
+    let row: ThreadRow | null | undefined;
+    let followed: string | null = null;
+    let stop: (() => void) | null = null;
+    /** What the clock counts from (`run`), or how long ago it was (`ago`). */
+    let since: { at: number; as: "run" | "ago" } | null = null;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const sec = section(host, doc);
+    const panel = make(doc, "div", "u-agent");
+    panel.setAttribute("role", "region");
+    const top = make(doc, "div", "u-agent-h");
+    const word = make(doc, "span", "u-agent-n u-clip");
+    // A change of state is told; the clock and the step are not, or a reader would never stop.
+    word.setAttribute("role", "status");
+    const time = make(doc, "span", "u-agent-c");
+    let icon = iconOf(doc, "clock", "muted");
+    top.append(icon, word, time);
+    const step = make(doc, "div", "u-agent-s");
+    const facts = make(doc, "dl", "u-agent-k");
+    const acts = make(doc, "div", "u-agent-a");
+    const button = (cls: string, text: string) => {
+      const b = make(doc, "button", cls, text);
+      b.setAttribute("type", "button");
+      return b;
+    };
+    const open = button("u-btn", K.openThread);
+    const talk = button("u-btn quiet", K.discuss);
+    const wait = make(doc, "div", "u-sk");
+    const start = button("u-btn", "");
+    const why = make(doc, "p", "u-note");
+    const tick = () => say(time, !since ? "" : since.as === "run" ? lasted(Date.now() - since.at) : ago(since.at));
+    const looks = (r: ThreadRow): { icon: string; tone: Tone; word: string; spin?: boolean; step?: string | null; since: typeof since } => {
+      const said = r.last_line;
+      // A turn that waits for another thread's answer runs all the while: the wait is what there is to say.
+      if (r.waiting_on || r.state === "parked") return { icon: "pause", tone: "info", word: K.waiting, step: said, since: null };
+      if (r.state === "running") return { icon: "loader", tone: "warn", word: o.verb || K.working, spin: true, step: said, since: typeof r.running_since === "number" ? { at: r.running_since, as: "run" } : null };
+      // At rest with work of its own, or a helper's, still running: it goes on once that ends, as the app's own Waiting says
+      // (shell/grouping.ts `isWaiting`; a job or a wake it waits on is not in its row).
+      if (r.state !== "queued" && (r.holds_work === true || r.helper_wait_indefinite === true || (Array.isArray(r.waits_on_helpers) && r.waits_on_helpers.length > 0))) return { icon: "pause", tone: "info", word: K.waiting, step: said, since: null };
+      const last = r.last_turn;
+      if (r.state === "queued" || !last) return { icon: "clock", tone: "muted", word: K.queued, step: said, since: null };
+      const ended: typeof since = typeof last.at === "number" ? { at: last.at, as: "ago" } : null;
+      return last.how === "completed" ? { icon: "check-circle", tone: "ok", word: K.finished, step: said, since: ended } : { icon: "alert-circle", tone: "fault", word: K.stopped, step: last.reason, since: ended };
+    };
+    const keepTime = () => {
+      if (timer !== null) clearInterval(timer);
+      timer = since ? setInterval(tick, since.as === "run" ? 1000 : 30_000) : null;
+      tick();
+    };
+    const drawn = (): HTMLElement[] => {
+      if (o.thread && row === undefined) {
+        host.setAttribute("aria-busy", "true");
+        place(panel, [wait]);
+        return [panel];
+      }
+      host.removeAttribute("aria-busy");
+      if (!o.thread || !row) {
+        since = null;
+        if (!o.empty) return [];
+        say(why, o.empty.text ?? "");
+        say(start, o.empty.action);
+        place(acts, [start]);
+        place(panel, o.empty.text ? [why, acts] : [acts]);
+        return [panel];
+      }
+      const l = looks(row);
+      if (icon.getAttribute("name") !== l.icon || icon.getAttribute("data-tone") !== l.tone) {
+        icon = iconOf(doc, l.icon, l.tone);
+        flag(icon, "data-spin", !!l.spin);
+      }
+      place(top, [icon, word, time]);
+      say(word, l.word);
+      since = l.since;
+      // The agent's own words, on one line, as text.
+      say(step, String(l.step ?? "").replace(/\s+/g, " ").trim().slice(0, 200));
+      facts.replaceChildren(
+        ...(o.facts ?? []).slice(0, 4).map(([k, v]) => {
+          const d = make(doc, "div");
+          d.append(make(doc, "dt", undefined, String(k)), make(doc, "dd", undefined, String(v)));
+          return d;
+        }),
+      );
+      place(acts, o.discuss ? [open, talk] : [open]);
+      place(panel, [top, ...(step.textContent ? [step] : []), ...(facts.childNodes.length ? [facts] : []), acts]);
+      return [panel];
+    };
+    const draw = () => {
+      say(sec.label, o.label);
+      panel.setAttribute("aria-label", o.label);
+      const parts = drawn();
+      place(sec.body, parts);
+      // With nothing to say there is no heading either.
+      place(host, parts.length ? [sec.head, sec.body] : []);
+      keepTime();
+    };
+    const redraw = () => keepingFocus(host, draw, () => sec.t);
+    const follow = () => {
+      const id = o.thread || null;
+      if (id === followed) return;
+      stop?.();
+      stop = null;
+      followed = id;
+      row = undefined;
+      if (!id) return;
+      const data = pillOf(doc)?.data;
+      if (typeof data?.subscribe !== "function") {
+        row = null;
+        return;
+      }
+      stop = data.subscribe("threads", { filter: { id }, fields: FIELDS, limit: 1 }, (said) => {
+        if (followed !== id) return;
+        if (Array.isArray(said)) {
+          const rows = said[said.length - 1] as ThreadRow[] | undefined;
+          row = (Array.isArray(rows) ? rows[0] : null) ?? null;
+        } else if (row === undefined) row = null; // refused: not this member's to see. A row already drawn stands.
+        redraw();
+      });
+    };
+    const onOpen = () => quietly(() => o.thread && pillOf(doc)?.open?.({ kind: "thread", id: o.thread }));
+    const onTalk = () => quietly(() => o.discuss && pillOf(doc)?.discuss?.(o.discuss));
+    const onStart = () => o.empty?.onStart?.();
+    const onShow = () => {
+      if (!doc.hidden) tick();
+    };
+    open.addEventListener("click", onOpen);
+    talk.addEventListener("click", onTalk);
+    start.addEventListener("click", onStart);
+    // A timer sleeps in a tab out of sight: the clock is right as it comes back.
+    win.addEventListener("focus", onShow);
+    follow();
+    draw();
+    return {
+      update(next) {
+        o = { ...o, ...next };
+        follow();
+        redraw();
+      },
+      focus: () => focusOn(open.isConnected ? open : start.isConnected ? start : sec.t),
+      destroy() {
+        stop?.();
+        stop = null;
+        followed = null;
+        if (timer !== null) clearInterval(timer);
+        timer = null;
+        open.removeEventListener("click", onOpen);
+        talk.removeEventListener("click", onTalk);
+        start.removeEventListener("click", onStart);
+        win.removeEventListener("focus", onShow);
+        host.removeAttribute("aria-busy");
+        sec.destroy();
+      },
+    };
+  };
+
+  type PatchLine = { k: "hunk" | "add" | "del" | "same"; a?: number; b?: number; t: string };
+  /** A file's hunks as Git gives them, line by line. A header's own words (`diff --git`, `\ No newline…`) are none. */
+  const patchLines = (patch: string): PatchLine[] => {
+    const out: PatchLine[] = [];
+    let a = 0;
+    let b = 0;
+    let inside = false;
+    // A line ends at a line feed alone, as Git's do: whatever else some language ends one at stays in it, a carriage return
+    // drawn as a mark (but the one a Windows line ends in), so nothing a patch holds is left out of what is read.
+    const all = String(patch).split("\n").map((l) => l.replace(/\r$/, "").replace(/\r/g, "␍"));
+    // The text's own end, not an empty line of the file's.
+    if (all[all.length - 1] === "") all.pop();
+    for (const l of all) {
+      const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?([^]*)$/.exec(l);
+      if (m) {
+        a = Number(m[1]);
+        b = Number(m[2]);
+        inside = true;
+        out.push({ k: "hunk", t: m[3]!.trim() || `${K.line} ${b}` });
+      } else if (!inside) continue;
+      else if (l[0] === "+") out.push({ k: "add", b: b++, t: l.slice(1) });
+      else if (l[0] === "-") out.push({ k: "del", a: a++, t: l.slice(1) });
+      // Some mail and paste tools take the one space off an empty line.
+      else if (l[0] === " " || l === "") out.push({ k: "same", a: a++, b: b++, t: l.slice(1) });
+    }
+    return out;
+  };
+  /**
+   * `said` cut in three, what differs from `than` in the middle, widened to whole words; null where too little is shared to
+   * say. Told apart character by character, never by half of one (an emoji and a rare Han are two units each).
+   */
+  const changedIn = (said: string, than: string): [string, string, string] | null => {
+    const word = /[\p{L}\p{M}\p{N}_]/u;
+    const t = Array.from(said);
+    const other = Array.from(than);
+    let i = 0;
+    while (i < t.length && i < other.length && t[i] === other[i]) i++;
+    let j = 0;
+    while (j < t.length - i && j < other.length - i && t[t.length - 1 - j] === other[other.length - 1 - j]) j++;
+    while (i > 0 && word.test(t[i - 1]!) && word.test(t[i] ?? "")) i--;
+    while (j > 0 && word.test(t[t.length - j]!) && word.test(t[t.length - j - 1] ?? "")) j--;
+    return i + j < Math.max(t.length, other.length) * 0.4 || i + j >= t.length ? null : [t.slice(0, i).join(""), t.slice(i, t.length - j).join(""), t.slice(t.length - j).join("")];
+  };
+
+  const patchViewer = (el: Element, first: PatchViewerOpts): Kit2Handle<PatchViewerOpts> & { goTo(path: string): void } => {
+    const doc = needs(el, first, "patchViewer", "files");
+    const win = doc.defaultView as Window & typeof globalThis;
+    const host = el as HTMLElement;
+    let o: PatchViewerOpts = { ...first };
+    /** A file longer than this starts folded; the most lines drawn at once; the width two columns need. */
+    const LONG = 400;
+    const DRAWN_MOST = 4000;
+    const SPLIT_FROM = 880;
+    type File = { f: PatchFile; box: HTMLElement; h: HTMLElement; b: HTMLElement; lines: PatchLine[]; open: boolean; drawn: string };
+    const files = new Map<string, File>();
+    let shown: File[] = [];
+    /** The folds the person made, by path. */
+    const folds = new Map<string, boolean>();
+    let view: "unified" | "split" = o.view === "split" ? "split" : "unified";
+    let roomy = false;
+    const bar = make(doc, "div");
+    const choice = tabs(bar, {
+      label: K.view,
+      tabs: [{ id: "unified", label: K.unified }, { id: "split", label: K.split }],
+      active: view,
+      onChange: (id) => {
+        view = id === "split" ? "split" : "unified";
+        o = { ...o, view };
+        draw();
+        o.onView?.(view);
+      },
+    });
+    const now = () => (view === "split" && roomy ? "split" : "unified");
+    /** Written by a tool, not a person: a lock file, a snapshot, a minified bundle. */
+    const generated = (path: string) => /(?:[.-]lockb?|-lock\.(?:json|ya?ml)|\.snap(?:shot)?(?:\.\w+)?|\.min\.\w+(?:\.map)?)$/i.test(path);
+
+    const lineEl = (l: PatchLine | undefined, side: "a" | "b" | null, other?: string) => {
+      const r = make(doc, "div", "u-ln");
+      if (!l) return r;
+      r.setAttribute("data-k", l.k);
+      for (const n of side ? [side === "a" ? l.a : l.b] : [l.a, l.b]) r.append(make(doc, "span", "n", n === undefined ? "" : String(n)));
+      r.append(make(doc, "span", "s", l.k === "add" ? "+" : l.k === "del" ? MINUS : ""));
+      const t = make(doc, "span", "t");
+      const cut = other === undefined ? null : changedIn(l.t, other);
+      if (cut) t.append(cut[0], make(doc, "mark", undefined, cut[1]), cut[2]);
+      else t.textContent = l.t;
+      r.append(t);
+      return r;
+    };
+    const body = (x: File) => {
+      const two = now() === "split";
+      const out: HTMLElement[] = [];
+      const pair = (a: HTMLElement, b: HTMLElement) => {
+        const w = make(doc, "div", "u-pair");
+        w.append(a, b);
+        out.push(w);
+      };
+      const ls = x.lines;
+      for (let i = 0; i < ls.length; ) {
+        const l = ls[i]!;
+        if (l.k === "hunk") {
+          out.push(make(doc, "div", "u-hunk", l.t));
+          i++;
+        } else if (l.k === "same") {
+          if (two) pair(lineEl(l, "a"), lineEl(l, "b"));
+          else out.push(lineEl(l, null));
+          i++;
+        } else {
+          // What was removed and what came in its place: as many of each pair up, line by line.
+          const dels: PatchLine[] = [];
+          const adds: PatchLine[] = [];
+          while (ls[i]?.k === "del") dels.push(ls[i++]!);
+          while (ls[i]?.k === "add") adds.push(ls[i++]!);
+          const even = dels.length === adds.length;
+          if (two) for (let k = 0; k < Math.max(dels.length, adds.length); k++) pair(lineEl(dels[k], "a", even ? adds[k]?.t : undefined), lineEl(adds[k], "b", even ? dels[k]?.t : undefined));
+          else {
+            dels.forEach((d, k) => out.push(lineEl(d, null, even ? adds[k]!.t : undefined)));
+            adds.forEach((d, k) => out.push(lineEl(d, null, even ? dels[k]!.t : undefined)));
+          }
+        }
+      }
+      x.b.replaceChildren(...out);
+    };
+    const heading = (x: File) => {
+      const { f } = x;
+      const cut = f.path.lastIndexOf("/") + 1;
+      const p = make(doc, "span", "u-file-p");
+      p.append(make(doc, "span", undefined, f.path.slice(0, cut)), make(doc, "span", undefined, f.path.slice(cut)));
+      // Beside the path, not in it: the path's last part is the file's name, which gives way last (kit.css).
+      const was = f.status === "renamed" && f.from ? `${K.renamedFrom} ${f.from}` : "";
+      p.title = was ? `${f.path}\n${was}` : f.path;
+      const bare = !x.lines.length;
+      const said = bare ? K.noPreview : !x.open && (x.lines.length > LONG || generated(f.path)) ? `${num(x.lines.length)} ${K.lines}` : "";
+      x.h.replaceChildren(iconOf(doc, "chevron-down", null, 14), p, ...(was ? [make(doc, "span", "u-sr", was)] : []), ...(said ? [make(doc, "span", "u-dim", said)] : []), diffstat(doc, f.additions, f.deletions));
+      if (bare) {
+        x.h.setAttribute("aria-disabled", "true");
+        x.h.removeAttribute("aria-expanded");
+      } else {
+        x.h.removeAttribute("aria-disabled");
+        x.h.setAttribute("aria-expanded", String(x.open));
+      }
+    };
+    /** Draws a file as it is now: its lines only while it is open, and only anew when they, or the view, are others. */
+    const paint = (x: File) => {
+      heading(x);
+      if (x.open) x.b.removeAttribute("hidden");
+      else x.b.setAttribute("hidden", "");
+      const want = x.open ? `${now()}\u0000${x.f.patch}` : "";
+      if (want === x.drawn) return;
+      x.drawn = want;
+      if (x.open) body(x);
+      else x.b.textContent = "";
+    };
+    const total = (except?: File) => shown.reduce((n, x) => (x.open && x !== except ? n + x.lines.length : n), 0);
+    const draw = () => {
+      roomy = host.clientWidth >= SPLIT_FROM;
+      host.setAttribute("aria-label", o.label);
+      host.setAttribute("data-view", now());
+      const seen = new Set<string>();
+      let lines = 0;
+      shown = (o.files ?? []).filter((f) => f && typeof f.path === "string" && !seen.has(f.path) && !!seen.add(f.path)).map((f) => {
+        let x = files.get(f.path);
+        if (!x) {
+          const box = make(doc, "section", "u-file");
+          const h = make(doc, "button", "u-file-h");
+          h.setAttribute("type", "button");
+          h.setAttribute("data-path", f.path);
+          const b = make(doc, "div", "u-file-b");
+          b.id = idFor();
+          h.setAttribute("aria-controls", b.id);
+          box.setAttribute("aria-label", f.path);
+          box.append(h, b);
+          x = { f, box, h, b, lines: patchLines(f.patch ?? ""), open: false, drawn: "" };
+          files.set(f.path, x);
+        } else if (x.f.patch !== f.patch) x.lines = patchLines(f.patch ?? "");
+        x.f = f;
+        x.open = x.lines.length > 0 && (folds.get(f.path) ?? (f.open !== undefined ? f.open : x.lines.length <= LONG && !generated(f.path)));
+        // Past what is drawn at once, the rest wait folded.
+        if (x.open && lines && lines + x.lines.length > DRAWN_MOST) x.open = false;
+        if (x.open) lines += x.lines.length;
+        return x;
+      });
+      for (const path of Array.from(files.keys())) if (!seen.has(path)) files.delete(path);
+      for (const x of shown) paint(x);
+      place(host, [...(o.switcher && roomy ? [bar] : []), ...shown.map((x) => x.box)]);
+    };
+    const turn = (x: File, open: boolean) => {
+      if (!x.lines.length || x.open === open) return;
+      // Too many lines for all of them: the others fold as this one opens, one at a time.
+      if (open && total(x) + x.lines.length > DRAWN_MOST)
+        for (const y of shown)
+          if (y !== x && y.open) {
+            folds.set(y.f.path, false);
+            y.open = false;
+            paint(y);
+          }
+      folds.set(x.f.path, open);
+      x.open = open;
+      paint(x);
+    };
+    const fileOf = (e: Event) => {
+      const path = closestOf(e, "[data-path]")?.getAttribute("data-path");
+      return path === null || path === undefined ? undefined : files.get(path);
+    };
+    const onClick = (e: Event) => {
+      const x = fileOf(e);
+      if (!x) return;
+      const top = x.h.getBoundingClientRect().top;
+      turn(x, !x.open);
+      // Folded from a heading that stayed over its lines, or with others folded above it: the heading keeps its place.
+      const by = x.h.getBoundingClientRect().top - top;
+      if (Math.abs(by) > 1) x.box.scrollIntoView({ block: "nearest" });
+    };
+    const reach = (x: File) => {
+      x.box.scrollIntoView({ block: "start" });
+      x.h.focus({ preventScroll: true });
+    };
+    const onKey = (e: Event) => {
+      const k = e as KeyboardEvent;
+      const key = keyOf(e);
+      if ((key !== "n" && key !== "p") || k.altKey || k.ctrlKey || k.metaKey || closestOf(e, "input, textarea, select, [contenteditable]")) return;
+      const here = closestOf(e, ".u-file");
+      const i = shown.findIndex((x) => x.box === here);
+      const to = shown[key === "n" ? i + 1 : i - 1];
+      if (!to) return;
+      e.preventDefault();
+      reach(to);
+    };
+    const onSize = () => {
+      if (host.clientWidth >= SPLIT_FROM !== roomy) keepingFocus(host, draw, () => shown[0]?.h);
+    };
+    host.classList.add("u-patch");
+    host.setAttribute("role", "group");
+    host.textContent = "";
+    host.addEventListener("click", onClick);
+    host.addEventListener("keydown", onKey);
+    const RO = win.ResizeObserver;
+    const watch = typeof RO === "function" ? new RO(onSize) : null;
+    watch?.observe(host);
+    draw();
+    return {
+      goTo(path) {
+        const x = shown.find((y) => y.f.path === path);
+        if (!x) return;
+        turn(x, true);
+        reach(x);
+      },
+      update(next) {
+        o = { ...o, ...next };
+        if (next.view !== undefined) {
+          view = next.view === "split" ? "split" : "unified";
+          choice.update({ active: view });
+        }
+        keepingFocus(host, draw, () => shown[0]?.h);
+      },
+      focus: () => focusOn(shown[0]?.h),
+      destroy() {
+        watch?.disconnect();
+        choice.destroy();
+        host.removeEventListener("click", onClick);
+        host.removeEventListener("keydown", onKey);
+        files.clear();
+        folds.clear();
+        shown = [];
+        host.classList.remove("u-patch");
+        for (const a of ["role", "aria-label", "data-view"]) host.removeAttribute(a);
+        host.textContent = "";
+      },
+    };
+  };
+
+  return Object.freeze({ groupedList, tabs, splitButton, checksLedger, agentActivity, patchViewer, ago });
 }
