@@ -1565,6 +1565,16 @@ impl LastRequests {
 /// stop (4 s: Claude's and Codex's `stop_deadline`, ACP's and Cursor's stop
 /// timeout), so a healthy harness settles in place and a wedged one is torn
 /// down here ([`SessionsEngine::terminate`]) after 5 s, not 15.
+///
+/// Not above what an ACP agent that never answers the stop can take: given
+/// up on after those 4 s, it is ended before its turn's end is said, which
+/// is up to 2 s more (its kill grace), or 4 s where a command it started in
+/// a session of its own ignores SIGTERM too. The stop then gives up on a run
+/// that is ending already, and that is meant: `terminate` starts nothing
+/// new, the turn ends stopped either way, and it is said by [`STOP_GRACE`]
+/// after at the latest, about when the agent's last process is killed. A
+/// longer wait here would only hold up the stop of every other wedged
+/// harness.
 pub(crate) const TURN_STOP_SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// [`TURN_STOP_SETTLE`] for a steer's stop of `chat_id`'s turn

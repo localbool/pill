@@ -46,7 +46,7 @@
 //! holds a one-time sign-in token (`plt=`), so what the gate keeps of it —
 //! the turn's error, the hub's and the broker's reason — never holds a
 //! link's query or fragment ([`strip_url_queries`]), and that is never
-//! emitted as text: a banner let go of once the turn's Done is out
+//! emitted as text: a banner let go of once the turn is settled
 //! ([`QuotaBannerGate::flush_release`]) goes out cut of it.
 //!
 //! The same link can reach the transcript other ways: quoted mid-line or
@@ -91,7 +91,7 @@
 //! stop or interrupt ([`QuotaBannerGate::flush_stopped`]), a preempted
 //! prompt closed past its deadline
 //! ([`QuotaBannerGate::flush_release_catching_mcp_init`]), or one whose Done
-//! is already out ([`QuotaBannerGate::flush_release`]).
+//! is already settled ([`QuotaBannerGate::flush_release`]).
 //!
 //! The same gate catches Google's Terms of Service ban notice, which agy
 //! streams the same way (as an `agent_message_chunk`, then `end_turn`) on
@@ -1420,7 +1420,7 @@ impl QuotaBannerGate {
     /// [`Self::flush`]; `read` where the turn's end is read for a banner
     /// (not a stop or an interrupt, [`Self::flush_stopped`], nor past the
     /// preempt deadline, [`Self::flush_release_catching_mcp_init`], nor once
-    /// its Done is out, [`Self::flush_release`]), `catch_mcp` where it is
+    /// its Done is settled, [`Self::flush_release`]), `catch_mcp` where it is
     /// read for an MCP start failure or a lost harness (with the banner read,
     /// [`Self::flush_catching_mcp_init`], or without it, on a stop, an
     /// interrupt or past the preempt deadline).
@@ -1469,12 +1469,12 @@ impl QuotaBannerGate {
             self.catch_banner(&suspect);
         }
         out.extend(self.release_suspect());
-        // Once the turn's Done is out nothing reads a banner any more.
+        // Once the turn's Done is settled nothing reads a banner any more.
         let done = !read && !catch_mcp;
         out.extend(self.flush_banner(!done));
         // The turn fails on a verification banner: its host is told where
         // the account is verified ahead of the errored `Done`, which never
-        // says it. Not once the turn's Done is out, nor on a stop.
+        // says it. Not once that `Done` is settled, nor on a stop.
         if done {
             // Nor is its address, the token in it, kept for a later flush.
             self.asked = AskedToVerify::default();
@@ -1495,8 +1495,8 @@ impl QuotaBannerGate {
         required.event()
     }
 
-    /// The turn closes without its banner being read, its Done settled already:
-    /// held text goes out, a glued banner held so far and a verification
+    /// The turn closes without its banner being read, its Done settled already
+    /// (sent, or kept until the agent is gone): held text goes out, a glued banner held so far and a verification
     /// banner whose link ends here included, as the prose it may have been
     /// (the link's query cut), never dropped unseen; the rest as
     /// [`Self::flush`]. A banner caught before, as it streamed, stays caught.
@@ -1612,7 +1612,7 @@ impl QuotaBannerGate {
     /// The text segment ends: what is held goes out, any Google sign-in link
     /// in it cut of its query, but for a verification banner whose link ran
     /// to its end ([`is_streamed_validation_banner`]), which is caught where
-    /// `catch`: anywhere but once the turn's Done is out, when no one reads
+    /// `catch`: anywhere but once the turn's Done is settled, when no one reads
     /// it ([`Self::flush_release`]).
     fn flush_banner(&mut self, catch: bool) -> Vec<AgentEvent> {
         self.segment = Segment::Open;
@@ -2325,7 +2325,7 @@ mod tests {
         let mut stopped = caught(&live);
         assert!(stopped.flush_stopped().is_empty() && stopped.flush().is_empty());
         let mut done = caught(&live);
-        assert_eq!(texts(&done.flush_release()), VERIFY_SAID, "its Done is out");
+        assert_eq!(texts(&done.flush_release()), VERIFY_SAID, "its Done is settled");
         assert!(done.flush().is_empty() && done.banner().is_none());
         let mut next = caught(&live);
         next.new_turn();

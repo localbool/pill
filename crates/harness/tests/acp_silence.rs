@@ -924,6 +924,33 @@ async fn a_settled_answer_with_no_prompt_response_settles_after_the_drain_and_re
     assert_retired(stream, &agy.pidfile).await;
 }
 
+/// The drained turn's end is said once its agent is gone, though that neither
+/// ends with its stdin nor on SIGTERM: the host may start the next agent as it
+/// hears it, where only one can run at a time (`acp.rs` has the other ends).
+#[tokio::test]
+async fn a_drained_turns_end_is_said_only_once_its_agent_is_gone() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut agy = drained();
+    // Runs the fake, and is still there once that ended with its stdin.
+    let (deaf, pidfile) = (agy.dir.path().join("deaf-agy.sh"), agy.dir.path().join("deaf.pid"));
+    let fake = agy.dir.path().join("fake-agy.py");
+    std::fs::write(&deaf, format!("#!/bin/sh\ntrap '' TERM\nprintf '%s' \"$$\" > '{}'\n'{}' \"$@\"\nexec sleep 60\n", pidfile.display(), fake.display())).unwrap();
+    std::fs::set_permissions(&deaf, std::fs::Permissions::from_mode(0o755)).unwrap();
+    agy.harness = agy.harness.with_executable(deaf).with_graces(Duration::from_millis(100), Duration::from_secs(1));
+    let (mut stream, _c) = agy.start("ANSWER_HANG", "unused", Duration::ZERO).await;
+    let events = until_done(&mut stream).await;
+    // Far sooner than the grace it is killed after.
+    let pid = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+    let said = Instant::now();
+    while alive(pid) && said.elapsed() < Duration::from_millis(300) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!alive(pid), "its agent still runs");
+    let (status, error, _) = done(&events);
+    assert_eq!((status, error), (DoneStatus::Completed, None), "{events:?}");
+    assert!(stream.next().await.is_none(), "nothing after its end");
+}
+
 /// As above, with a system steer (`non_preemptive`) waiting for the turn's
 /// end: it never holds the drain off (the turn settles Completed, not on
 /// the watchdog), never cancels the generation, and is never confirmed:

@@ -55,6 +55,11 @@ impl Child {
         }
     }
 
+    /// Ends the agent and everything it started, and returns once they are
+    /// gone: SIGTERM, then SIGKILL after `grace`. The agent's own process
+    /// group is ended first, then what it started in sessions of its own,
+    /// each with a `grace` to itself: up to twice `grace` where something of
+    /// both ignores SIGTERM.
     pub(crate) async fn shutdown(&mut self, grace: std::time::Duration) {
         self.shutdown_with(Vec::new(), grace).await;
     }

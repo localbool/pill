@@ -122,6 +122,11 @@ sends, chosen by the first prompt of the process:
                      and no EOF comes
   tool-then-exit     opens a tool, waits for a cancel, and exits on it with
                      the tool still open and the prompt never answered
+  starved-banner     reports a usage update (no text), streams agy's
+                     usage-limit banner and never settles the prompt; a
+                     `_session/steering` request is answered `promptRequired`
+                     with `noRunningTurn`: the turn is over, its response lost
+                     (with $FAKE_PREEMPT_EXT=1, which advertises steering)
 
 The modes that wait for a cancel (refuse-after-cancel to cancel-then-exit)
 answer it $FAKE_PREEMPT_SETTLE_MS later (default 0).
@@ -488,6 +493,9 @@ for line in sys.stdin:
             state["pending"] = None
     elif method == "_session/steering":
         log("steering")
+        if state["mode"] == "starved-banner":
+            emit({"id": ident, "result": {"outcome": "promptRequired", "reason": "noRunningTurn"}})
+            continue
         emit({"id": ident, "error": {"code": -32601, "message": "Method not found"}})
     elif method in ("session/set_config_option", "session/set_mode", "session/set_model"):
         # fx writes its mode before every prompt; nothing to keep here.
@@ -502,6 +510,10 @@ for line in sys.stdin:
             if text in ("error-on-cancel", "media-refusal-on-cancel"):
                 state["pending"] = ident
                 chunk(session, "working ")
+                continue
+            if text == "starved-banner":
+                update(session, {"sessionUpdate": "usage_update", "used": 1000, "size": 200000})
+                chunk(session, BANNER)
                 continue
             if text == "busy-cancel":
                 chunk(session, "working")

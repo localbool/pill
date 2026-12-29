@@ -2676,6 +2676,42 @@ mod tests {
         assert!(!dir.exists(), "it made something of the proxy's");
     }
 
+    /// Of the tries of a run that waits, only the first sees to the lock
+    /// file's access list: a list loosened since is left as it is.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn only_a_waiting_runs_first_try_rewrites_the_locks_access_list() {
+        use pill_platform::storage::{OsStorage, PrivateStorage};
+        let dir = std::env::temp_dir().join(format!("pill-egress-list-{}", uuid::Uuid::new_v4().simple()));
+        let path = dir.join("egress").join("proxy.sock");
+        let (_listener, _hold) = bind(&path).unwrap();
+        let lock = path.with_file_name("proxy.lock");
+        let private = || OsStorage.check_private(&lock).is_ok();
+        let loosen = || {
+            let done = std::process::Command::new("icacls").arg(&lock).args(["/grant", "*S-1-1-0:(M)"]).output().unwrap();
+            assert!(done.status.success() && !private(), "{done:?}");
+        };
+        loosen();
+        // Asked before each try: what the one before it left.
+        let asked = std::cell::Cell::new(0);
+        let refused = bind_waiting(&path, &run_of("claude"), LONG, || {
+            asked.set(asked.get() + 1);
+            match asked.get() {
+                1 => {}
+                2 => {
+                    assert!(private(), "its first try left the list as it was");
+                    loosen();
+                }
+                _ => assert!(!private(), "a later try rewrote the list"),
+            }
+            asked.get() == 3
+        })
+        .await;
+        assert!(refused.err().unwrap().to_string().contains("stopped"));
+        assert_eq!(asked.get(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A sign-in of Antigravity's on this machine, and its route to `upstream`.
     fn antigravity(name: &str, held: &serde_json::Value, upstream: Option<&str>) -> (std::path::PathBuf, Result<Route, String>) {
         let home = std::env::temp_dir().join(format!("pill-egress-{name}-{}", uuid::Uuid::new_v4().simple()));

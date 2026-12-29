@@ -4862,6 +4862,14 @@ impl AcpHarness {
         self
     }
 
+    /// Tune the prompt-stall bound (tests shrink it; see
+    /// `AcpAgentSpec::prompt_stall`).
+    #[doc(hidden)]
+    pub fn with_prompt_stall(mut self, bound: Option<Duration>) -> Self {
+        self.spec.prompt_stall = bound;
+        self
+    }
+
     /// Tune the post-cancel prompt-stall bound (tests shrink it; see
     /// `AcpAgentSpec::post_cancel_prompt_stall`). [`POST_CANCEL_STALL_ENV`]
     /// still overrides it.
@@ -12127,9 +12135,15 @@ async fn run_session(session: Session) {
         }};
     }
     // The run's end, said once its agent is gone (after the loop): every way
-    // out of the loop that settles the turn leaves its words here, never sends
-    // them itself. Its host may start the next agent as it hears them, where
-    // only one can run at a time (an Isolated VM).
+    // out of the loop that settles the turn and retires the agent with it
+    // leaves its words here, never sends them itself. Its host may start the
+    // next agent as it hears them, where only one can run at a time (an
+    // Isolated VM).
+    // A turn that ends of itself is another matter: its `Done` goes out in the
+    // loop, as the agent stays for the next message. Where none can come (the
+    // mailbox is closed, `steering_open`) the loop then ends too, that `Done`
+    // sent before the agent is gone. Only the engine's bare system jobs start
+    // with a closed mailbox, and they never run in an Isolated VM.
     let mut last: Option<Result<AgentEvent, HarnessError>> = None;
     'main: loop {
         // A wake a message superseded ([`SubagentWakes::supersede`]) holds
@@ -15378,9 +15392,11 @@ async fn run_session(session: Session) {
         interrupted = true;
     }
 
-    // Text still held when the loop ended goes out, behind the boundaries
-    // its prompt owes (never after the turn's Done: a boundary there re-arms
-    // the consumer with no turn to end it). A glued banner still held
+    // Text still held when the loop ended goes out, ahead of the turn's Done
+    // where that waits for the agent to go (`last`, or the bookkeeping below).
+    // Behind the boundaries its prompt owes, but for a turn settled already
+    // (`done_current`), whose Done may be out: a boundary after it re-arms
+    // the consumer with no turn to end it. A glued banner still held
     // (`quota_banner`) is caught by `flush_unanswered!` only where the terminal
     // bookkeeping below reads `banner()` (a turn neither done nor
     // interrupted, its process gone); anywhere else nothing reads it, so it

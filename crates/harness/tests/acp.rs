@@ -1140,6 +1140,107 @@ async fn a_runs_end_is_said_only_once_its_agent_is_gone() {
     }
 }
 
+/// `agent` run by a program that ignores SIGTERM (as does all it starts) and
+/// stays once `agent` has ended with its stdin, and the file that program's
+/// pid is in: only a kill, a whole grace later, ends it.
+#[cfg(unix)]
+fn deaf_agent(agent: &std::path::Path, dir: &std::path::Path) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let (program, pidfile) = (dir.join("deaf-agent.sh"), dir.join("agent.pid"));
+    let script = format!("#!/bin/sh\ntrap '' TERM\nprintf '%s' \"$$\" > '{}'\n'{}' \"$@\"\nexec sleep 60\n", pidfile.display(), agent.display());
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (program, pidfile)
+}
+
+/// As [`a_runs_end_is_said_only_once_its_agent_is_gone`], on the other ways a
+/// turn's end retires its agent (the end-turn drain's is in
+/// `acp_silence.rs`).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_turns_end_that_retires_its_agent_is_said_only_once_it_is_gone() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Ends {
+        /// The agent asks for a sign-in in its turn.
+        SignInAsked,
+        /// The cancel a steer sent fails the prompt, or is never answered.
+        PreemptFails,
+        PreemptUnheard,
+        /// Its response lost, the turn ended on the usage limit.
+        Starved,
+        /// Nothing at all follows the prompt, or the one sent after a cancel.
+        PromptStalls,
+        PostCancelStalls,
+    }
+    for ends in [Ends::SignInAsked, Ends::PreemptFails, Ends::PreemptUnheard, Ends::Starved, Ends::PromptStalls, Ends::PostCancelStalls] {
+        let dir = tempfile::tempdir().unwrap();
+        let (agent, first, env): (PathBuf, &str, &[(&str, &str)]) = match ends {
+            Ends::SignInAsked => (PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-antigravity-acp.sh"), "hi", &[("FAKE_AGY_STALE_TURN", "1")]),
+            Ends::PreemptFails => (preempt_fixture(), "error-on-cancel", &[]),
+            Ends::PreemptUnheard => (preempt_fixture(), "ignore-cancel", &[]),
+            Ends::Starved => (preempt_fixture(), "starved-banner", &[("FAKE_PREEMPT_EXT", "1")]),
+            Ends::PromptStalls => (preempt_fixture(), "silent", &[]),
+            Ends::PostCancelStalls => {
+                use std::os::unix::fs::PermissionsExt;
+                let fake = dir.path().join("fake-confirm-acp.py");
+                std::fs::write(&fake, CONFIRM_FAKE).unwrap();
+                std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+                (fake, "first", &[("FAKE_CONFIRM_PLAN", "silent,hang")])
+            }
+        };
+        let (agent, pidfile) = deaf_agent(&agent, dir.path());
+        let harness = if ends == Ends::PromptStalls { AcpHarness::grok() } else { AcpHarness::antigravity() };
+        let harness = harness
+            .with_executable(agent)
+            .with_preempt_timeout(Duration::from_millis(300))
+            .with_post_cancel_stall((ends == Ends::PostCancelStalls).then_some(Duration::from_millis(500)))
+            .with_prompt_stall((ends == Ends::PromptStalls).then_some(Duration::from_millis(500)))
+            .with_graces(Duration::from_millis(100), Duration::from_secs(1));
+        // When a steer goes in: once the agent has said something, or, where
+        // it never does, as its session starts.
+        let steers: Option<fn(&AgentEvent) -> bool> = match ends {
+            Ends::SignInAsked | Ends::PromptStalls => None,
+            Ends::PreemptFails | Ends::PreemptUnheard => Some(first_text),
+            Ends::Starved => Some(usage_frame),
+            Ends::PostCancelStalls => Some(session_started),
+        };
+        let mut req = request(first);
+        req.model = None;
+        req.cwd = dir.path().display().to_string();
+        req.env.extend(env.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())));
+        let (controls, steer, _token) = controls();
+        let mut stream = harness.run(req, controls).await.expect("run starts");
+        let mut waiting = steers;
+        let (status, error) = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let event = stream.next().await.expect("its end is said").expect("stream event");
+                if waiting.is_some_and(|now| now(&event)) {
+                    waiting = None;
+                    steer.send(SteerMessage::text("steer-one")).await.unwrap();
+                }
+                if let AgentEvent::Done { status, error, .. } = event {
+                    return (status, error.unwrap_or_default());
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{ends:?}: the run did not end in time"));
+        assert!(gone_by_now(&pidfile).await, "{ends:?}: its agent still runs");
+        assert!(stream.next().await.is_none(), "{ends:?}: nothing after its end");
+        // It ended the way it was meant to.
+        assert!(waiting.is_none(), "{ends:?}: its steer never went in");
+        let (ended, said) = match ends {
+            Ends::SignInAsked => (DoneStatus::Errored, "isn't signed in"),
+            Ends::PreemptFails | Ends::PreemptUnheard => (DoneStatus::Completed, ""),
+            Ends::Starved => (DoneStatus::Errored, "Usage Limit Reached"),
+            Ends::PromptStalls => (DoneStatus::Errored, "is unresponsive"),
+            Ends::PostCancelStalls => (DoneStatus::Errored, "after cancelling the earlier turn"),
+        };
+        assert_eq!(status, ended, "{ends:?}: {error}");
+        assert!(error.contains(said) && error.is_empty() == said.is_empty(), "{ends:?}: {error}");
+    }
+}
+
 /// The outer handshake bound names the phase it stalled in, and suggests a
 /// login only where one could be pending: not once a session is being
 /// created or configured.
