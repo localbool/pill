@@ -11645,13 +11645,17 @@ mod sent_message_tests {
             rig.until("the turn runs", || rig.was_told("first") == 1 && rig.core.sessions.turn_in_flight(&chat)).await;
             assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied);
             let (goes, let_go) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+            // In place: what this thread has just woken (the dying run) may be
+            // queued on it, and would wait for as long as it does.
             let wait_for = |what: &'static str, flag: Arc<AtomicBool>| {
                 move || {
-                    let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
-                    while !flag.load(Ordering::Acquire) {
-                        assert!(std::time::Instant::now() < by, "not in time: {what}");
-                        std::thread::sleep(std::time::Duration::from_millis(5));
-                    }
+                    tokio::task::block_in_place(|| {
+                        let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                        while !flag.load(Ordering::Acquire) {
+                            assert!(std::time::Instant::now() < by, "not in time: {what}");
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                    })
                 }
             };
             crate::sessions::as_an_orphan_goes_again(&chat, {
