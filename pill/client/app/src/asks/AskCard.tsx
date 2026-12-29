@@ -18,7 +18,7 @@ import { hapticNotify } from "../platform/haptics";
 import { CopyIdButton } from "../CopyId";
 import { AskMoreMenu, Dismissed, askerName, dismissAbout, dismissOpenIn, dismissedHere, inTurn, isDismissal, isSettledAskThread, openDismiss, stateWord } from "./DismissAsk";
 import { DraftEditor, isSending, sendDraft } from "./Draft";
-import { fetchAsk, forgetAsk, onAnswerTaken } from "./askRow";
+import { fetchAsk, forgetAsk, onAnswerTaken, partsHeard } from "./askRow";
 import { PlayAloud } from "../voice/PlayAloud";
 import { askSpoken } from "../voice/speak";
 import { Options } from "./Options";
@@ -68,7 +68,8 @@ import { OpenSource, ProjectTag, opensFrom, useSource } from "./Provenance";
 import { asksMember } from "../model";
 import { goingUp, sendable, touched } from "./ownPage";
 import type { OwnQ } from "./ownPage";
-import { planBefore } from "./planOwn";
+import { leavesBehind, planBefore } from "./planOwn";
+import type { PlanPage } from "./planOwn";
 import { activePartIds, closesWith } from "./when";
 import type { Value } from "./when";
 import { AnsweredFiles, FileUpload } from "./FileUpload";
@@ -1778,21 +1779,30 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
    */
   const ensureActive = async (pid: string, value: Value): Promise<string | null> => {
     const a = ask();
-    const rows = all();
-    if (!a || a.state !== "open" || parts().every((p) => !!p.answer || isOwnPart(p)) || !closesWith(rows, new Map([[pid, value]]))) return null;
+    const id = props.id;
+    let rows = all();
+    if (!a || a.state !== "open" || parts().every((p) => !!p.answer || isOwnPart(p))) return null;
+    const closes = (list: Row[]) => closesWith(list, new Map([[pid, value]]));
+    const page = (): PlanPage<Row, OwnQ> => ({ asked: shown(), staged, qOf, sendable: (q) => sendable(a, q), touched: (q) => touched(id, q), own: isOwnPart });
+    // As on the ask's page: said to stay open with something typed beside it, the hub's record is what says so.
+    if (!closes(rows) && leavesBehind(rows, pid, page())) {
+      rows = (await partsHeard(id, rows)) ?? rows;
+      if (props.id !== id) return ANSWER_EARLIER();
+    }
+    if (!closes(rows)) return null;
     const refuse = (why: string) => {
       hapticNotify("warning");
       return why;
     };
     if (dictatingIn(articleEl?.closest(CARD_SURFACE))) return refuse(t("asks.finishDictating"));
-    const plan = planBefore(rows, pid, { asked: shown(), staged, qOf, sendable: (q) => sendable(a, q), touched: (q) => touched(props.id, q), own: isOwnPart }, value);
+    const plan = planBefore(rows, pid, page(), value);
     if ("stuck" in plan) {
       const el = plan.stuck && partEls.get(str(plan.stuck.part.id));
       el?.scrollIntoView({ block: "nearest" });
       (el?.querySelector<HTMLElement>("input:checked") ?? el?.querySelector<HTMLElement>("textarea, input:not([type=file]), button"))?.focus({ preventScroll: true });
       return refuse(plan.stuck && goingUp(plan.stuck) ? t("asks.waitUploads") : ANSWER_EARLIER());
     }
-    const why = await answerEach(props.id, plan.go);
+    const why = await answerEach(id, plan.go);
     return why ? refuse(why) : null;
   };
   // One share to approve, its link's terms drawn from the hub: the context, the same terms in words, is left out (as on

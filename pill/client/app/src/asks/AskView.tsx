@@ -51,10 +51,10 @@ import { ReviewBlocks, ScriptCard, usePlaces } from "./ReviewBlocks";
 import { programsKey, scriptApproval } from "./sweepApprove";
 import { categoryOf, pluginPart } from "./native";
 import { ANSWER_EARLIER, canAlways, faultKindOf, isRewrittenRefusal, refusalWords, stoppedPart } from "./refusal";
-import { answering, useAskRow } from "./askRow";
+import { answering, partsHeard, useAskRow } from "./askRow";
 import { activePartIds, closesWith } from "./when";
 import { byItself, goingUp, sendable as canSend, touched } from "./ownPage";
-import { planBefore, waitsOn } from "./planOwn";
+import { leavesBehind, planBefore, waitsOn } from "./planOwn";
 import type { PlanPage } from "./planOwn";
 import { isOwnPart, lateOwnPart } from "./ownParts";
 import type { Value } from "./when";
@@ -1503,13 +1503,27 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     // An earlier answer still on its way (the bar's, a moment ago) is what it may be waiting on.
     if (!untrack(idle) && !(await until(idle, 15_000))) return t("asks.view.earlier");
     // Asked already, it goes at once: unless it closes the ask, and with it the questions still open beside it.
-    if (hubAsked().has(pid) && (!open() || openParts().every(isOwnPart) || !closesWith(parts(), new Map([[pid, value]])))) return null;
+    if (hubAsked().has(pid) && (!open() || openParts().every(isOwnPart))) return null;
+    const closes = (list: Row[]) => activePartIds(list).has(pid) && closesWith(list, new Map([[pid, value]]));
+    let rows = parts();
+    // Said to stay open, with something typed that would be left behind: this copy can be a moment behind an answer
+    // given elsewhere, and the ask close with the words still here. So the hub's record says it. Not read, the copy does.
+    if (!closes(rows) && leavesBehind(rows, pid, pageNow())) {
+      setBusy(true);
+      try {
+        rows = (await partsHeard(id, rows)) ?? rows;
+      } finally {
+        setBusy(false);
+      }
+      if (props.id !== id) return t("asks.view.earlier");
+    }
+    if (activePartIds(rows).has(pid) && !closes(rows)) return null;
     const refuse = (why: string) => {
       hapticNotify("warning");
       return why;
     };
     if (dictating()) return refuse(t("asks.finishDictating"));
-    const plan = planBefore(parts(), pid, pageNow(), value);
+    const plan = planBefore(rows, pid, pageNow(), value);
     if ("stuck" in plan) return refuse(sayStuck(plan.stuck));
     const first = plan.go;
     if (!first.length) return null;

@@ -38,6 +38,16 @@ export function waitsOn<P extends Part, Q extends { part: P; value: Value | null
   });
 }
 
+/**
+ * Whether the member put something in a question that `pid`, answered now, would leave behind on the page: only what
+ * `pid` waits on goes before it while the ask stays open. Then a copy a moment behind the hub is not enough to say that
+ * it does stay open (`partsHeard`).
+ */
+export function leavesBehind<P extends Part, Q extends { part: P; value: Value | null }>(parts: P[], pid: string, page: PlanPage<P, Q>): boolean {
+  const waits = new Set([pid, ...prerequisitePartIds(parts, pid)]);
+  return parts.some((p) => page.asked.has(idOf(p)) && !p.answer && !page.own(p) && !waits.has(idOf(p)) && page.touched(page.qOf(p)));
+}
+
 type Sent = { id: string; value: Value };
 
 /**
