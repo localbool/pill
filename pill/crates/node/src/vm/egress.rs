@@ -1747,10 +1747,15 @@ impl SocketAt {
         let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { anyhow::bail!("the proxy's socket has no folder") };
         super::af_unix::private_dir(dir)?;
         let (Some(above), Some(own)) = (dir.parent(), dir.file_name()) else { anyhow::bail!("the proxy's socket has no folder of its own") };
-        let held = at::open_dir(&at::open_path(above)?, own)?;
-        // The one held, should it be another than was made so.
+        let held = std::fs::File::from(at::open_dir(&at::open_path(above)?, own)?);
+        // The one held, should it be another than was made so: never another user's,
+        // which a node run as root could change as well.
+        // SAFETY: takes nothing and cannot fail.
+        if std::os::unix::fs::MetadataExt::uid(&held.metadata()?) != unsafe { libc::geteuid() } {
+            anyhow::bail!("the folder of the proxy's socket at {} is another user's", path.display());
+        }
         at::chmod(&held, 0o700)?;
-        Ok(Self { dir: held, name: name.to_owned() })
+        Ok(Self { dir: held.into(), name: name.to_owned() })
     }
 
     fn lock(&self, _first: bool) -> std::io::Result<std::fs::File> {
@@ -1775,19 +1780,10 @@ impl SocketAt {
     }
 
     /// Takes away what a run that ended left there, and listens: this user's alone.
-    fn bind(&self, path: &std::path::Path) -> std::io::Result<super::af_unix::Listener> {
+    fn bind(&self) -> std::io::Result<super::af_unix::Listener> {
         use pill_platform::sealed_root::at;
         at::remove_tree_in(&self.dir, &self.name)?;
-        // A socket is bound by a path alone (there is no `bindat`): on Linux by one
-        // through the folder held. Elsewhere by its own; one bound in another
-        // folder is not in this one, and is an error next.
-        let through = if cfg!(target_os = "linux") {
-            use std::os::fd::AsRawFd;
-            std::path::Path::new("/proc/self/fd").join(self.dir.as_raw_fd().to_string()).join(&self.name)
-        } else {
-            path.to_owned()
-        };
-        let listener = super::af_unix::bind(&through)?;
+        let listener = super::af_unix::listening(at::bind_in(&self.dir, &self.name)?)?;
         at::chmod_in(&self.dir, &self.name, 0o600)?;
         Ok(listener)
     }
@@ -1855,9 +1851,9 @@ impl SocketAt {
         let _ = super::af_unix::remove_stale(&self.path.with_file_name(HOLDER));
     }
 
-    fn bind(&self, path: &std::path::Path) -> std::io::Result<super::af_unix::Listener> {
-        let _ = super::af_unix::remove_stale(path);
-        super::af_unix::bind(path)
+    fn bind(&self) -> std::io::Result<super::af_unix::Listener> {
+        let _ = super::af_unix::remove_stale(&self.path);
+        super::af_unix::bind(&self.path)
     }
 
     /// Which file the socket is: the name's own, never what a link there points at.
@@ -1903,7 +1899,7 @@ impl Drop for SocketHold {
 /// same VM is refused here, never given or taking the first one's socket.
 pub fn bind(path: &std::path::Path) -> anyhow::Result<(super::af_unix::Listener, SocketHold)> {
     match take_lock(path, true)? {
-        (at, Some(lock)) => bind_held(at, path, lock, None),
+        (at, Some(lock)) => bind_held(at, lock, None),
         (at, None) => Err(taken(&at, path)),
     }
 }
@@ -1924,7 +1920,7 @@ pub async fn bind_waiting(path: &std::path::Path, holder: &LockHolder, wait: std
         // nothing once the folder was made anew.
         let (at, lock) = take_lock(path, first)?;
         if let Some(lock) = lock {
-            return bind_held(at, path, lock, Some(holder));
+            return bind_held(at, lock, Some(holder));
         }
         first = false;
         let left = until.saturating_duration_since(tokio::time::Instant::now());
@@ -1962,16 +1958,15 @@ fn take_lock(path: &std::path::Path, first: bool) -> anyhow::Result<(SocketAt, O
     }
 }
 
-/// Binds the proxy's socket at `path`, which is `at`, for the run that has its
-/// `lock`.
-fn bind_held(at: SocketAt, path: &std::path::Path, lock: std::fs::File, holder: Option<&LockHolder>) -> anyhow::Result<(super::af_unix::Listener, SocketHold)> {
+/// Binds the proxy's socket, which is `at`, for the run that has its `lock`.
+fn bind_held(at: SocketAt, lock: std::fs::File, holder: Option<&LockHolder>) -> anyhow::Result<(super::af_unix::Listener, SocketHold)> {
     let mut hold = SocketHold { at, bound: None, lock };
     // Held: what is there was left by a run that ended.
     hold.at.remove_holder();
     if let Some(holder) = holder {
         holder.write(&hold.at);
     }
-    let listener = hold.at.bind(path)?;
+    let listener = hold.at.bind()?;
     hold.bound = Some(hold.at.identity()?);
     Ok((listener, hold))
 }
@@ -2627,7 +2622,7 @@ mod tests {
     }
 
     /// The folder swapped for a link between its being held and the socket's being
-    /// bound: it listens in the one held, with a mode of its own, or not at all.
+    /// bound: it listens in the one held, with a mode of its own.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_proxys_folder_swapped_as_it_binds_leads_it_nowhere_else() {
@@ -2650,14 +2645,10 @@ mod tests {
         at.remove_holder();
         assert!(!aside.join(HOLDER).exists() && outside.join(HOLDER).exists());
         std::fs::remove_file(outside.join(HOLDER)).unwrap();
-        let bound = at.bind(&path);
-        if cfg!(target_os = "linux") {
-            bound.unwrap();
-            assert_eq!(std::fs::symlink_metadata(aside.join("proxy.sock")).unwrap().permissions().mode() & 0o777, 0o600);
-            assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "nothing was made where the link leads");
-        } else {
-            assert!(bound.is_err());
-        }
+        let _listener = at.bind().unwrap();
+        assert_eq!(std::fs::symlink_metadata(aside.join("proxy.sock")).unwrap().permissions().mode() & 0o777, 0o600);
+        super::super::af_unix::connect(&aside.join("proxy.sock")).await.expect("it listens there");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "nothing was made where the link leads");
         assert!(aside.join("proxy.lock").exists() && !outside.join("proxy.lock").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

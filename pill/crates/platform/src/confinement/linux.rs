@@ -1850,28 +1850,28 @@ pub fn enter_held(held: &Held) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Whether a program [`enter_held`] holds with no capability may read and write
-/// the file at `path`, by its owner, its modes and its access list alone: root's
-/// own right to any file is a capability, and such a program has none.
+/// Whether a program [`enter_held`] holds with no capability may open the file at
+/// `path` to read and write, by its owner, its modes and its access list alone: root's
+/// own right to any file is a capability, and such a program has none. It is opened,
+/// as whom the program would (`access(2)` asks for the real user, not that one).
 ///
-/// Asked on a thread of its own, which gives its capabilities up first (they are
+/// Done on a thread of its own, which gives its capabilities up first (they are
 /// each thread's) and ends.
 pub fn read_write_held(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
     /// `_LINUX_CAPABILITY_VERSION_3` (linux/capability.h).
     const VERSION: u32 = 0x2008_0522;
-    let path = CString::new(path.as_os_str().as_bytes())?;
+    let path = path.to_owned();
     let asks = move || {
         // Its version and the caller; then none effective, permitted or
         // inheritable, in two halves.
         let (head, none) = ([VERSION, 0], [0u32; 6]);
-        // SAFETY: capset(2) of this thread alone, reading the two; access(2) of a
-        // NUL-terminated path.
-        unsafe {
-            if libc::syscall(libc::SYS_capset, head.as_ptr(), none.as_ptr()) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            check(libc::access(path.as_ptr(), libc::R_OK | libc::W_OK))
+        // SAFETY: capset(2) of this thread alone, reading the two.
+        if unsafe { libc::syscall(libc::SYS_capset, head.as_ptr(), none.as_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
         }
+        // Never waiting, should it be a pipe.
+        std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(path).map(drop)
     };
     std::thread::Builder::new().name("access".into()).spawn(asks)?.join().map_err(|_| std::io::Error::other("the thread that asked ended"))?
 }

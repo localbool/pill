@@ -228,7 +228,12 @@ impl std::error::Error for NothingRan {}
 
 /// What a save, or a crash during one, left without its [`SAVED`] mark is
 /// no state: it is removed, so the VM boots cold on a clean folder. Whether
-/// anything was. Before the VM boots, while no VMM of it runs.
+/// anything was. Before the VM boots, and as the node starts.
+///
+/// No VMM of it is to run by then, but one that would not end, or that hid from
+/// `reap_stale`, may: so no more goes than a save leaves ([`discard_state`]), and
+/// neither is held up by one that goes on making files. What stays is no state either;
+/// the next save, which fails on it, has it removed once its own VMM has ended.
 pub fn discard_partial_state(state: &Path) -> bool {
     if state.join(SAVED).exists() {
         return false;
@@ -236,7 +241,7 @@ pub fn discard_partial_state(state: &Path) -> bool {
     let left = std::fs::read_dir(state).map(|mut entries| entries.next().is_some()).unwrap_or(false);
     if left {
         tracing::warn!(state = %state.display(), "a VM's state was left half-saved: it is removed and the VM boots cold");
-        clear_state(state);
+        discard_state(state);
     }
     left
 }
@@ -707,7 +712,7 @@ mod tests {
         let state = dir.join("state");
         std::fs::create_dir_all(state.join("nested")).unwrap();
         std::fs::write(state.join("memory-ranges"), b"half").unwrap();
-        std::fs::write(state.join("nested").join("x"), b"half").unwrap();
+        std::fs::write(state.join("state.json"), b"half").unwrap();
         // No mark: what is there is a save cut short, and goes.
         assert!(discard_partial_state(&state));
         assert!(state.is_dir() && std::fs::read_dir(&state).unwrap().next().is_none());

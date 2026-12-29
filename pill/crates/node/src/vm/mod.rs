@@ -3633,7 +3633,7 @@ impl VmManager {
             // Its state is another driver's, which this machine cannot run
             // now: it boots cold. Its disks were written out before it slept.
             tracing::warn!(vm = %spec.id, saved_by = ?saved_by, now = ?kind, "a VM's saved state is another driver's: it boots cold");
-            let _ = driver::unmark(&spec.state);
+            self.unmark_or_sleep(vm, &spec)?;
         }
         // Nor one saved with no share of the harnesses there are now (by a node
         // from before it gave any, or before they were fetched), or with one
@@ -3647,7 +3647,7 @@ impl VmManager {
         };
         if spec.has_state() && saved_with != (harnesses, muse_policy) {
             tracing::info!(vm = %spec.id, harnesses, muse_policy, "a VM's saved state is of other shares than it has now: it boots cold");
-            let _ = driver::unmark(&spec.state);
+            self.unmark_or_sleep(vm, &spec)?;
         }
         // Nor one of another guest image than it boots with now: its kernel and
         // what it read of its root are in the state, and the root under them
@@ -3656,7 +3656,7 @@ impl VmManager {
         let same = vm.meta.read().unwrap_or_else(std::sync::PoisonError::into_inner).booted_image == image;
         if spec.has_state() && !same {
             tracing::info!(vm = %spec.id, now = ?image, "a VM's saved state is of another guest image than it has now: it boots cold");
-            let _ = driver::unmark(&spec.state);
+            self.unmark_or_sleep(vm, &spec)?;
         }
         // Without its mark, what is in its state folder is no state.
         driver::discard_partial_state(&spec.state);
@@ -4120,6 +4120,17 @@ impl VmManager {
                 Err(err) => tracing::debug!(vm = id, error = %format!("{err:#}"), "a VM was not pre-warmed again"),
             }
         }
+    }
+
+    /// Takes the mark off a saved state that `vm`, which is about to boot, is not to be
+    /// restored from. Where it will not go the VM is asleep again, and not booted: it
+    /// would be restored from that state.
+    fn unmark_or_sleep(&self, vm: &Vm, spec: &BootSpec) -> anyhow::Result<()> {
+        driver::unmark(&spec.state).map_err(|err| {
+            vm.set(VmState::Sleeping);
+            self.told();
+            anyhow::Error::new(err).context("the VM's saved state is of no use to it now, and could not be taken away: it is not booted")
+        })
     }
 
     /// Removes the folder of VM `id`, which has stopped, and its sockets': each
@@ -5270,6 +5281,41 @@ mod share_tests {
             drop(held);
             manager.remove_leftovers();
             assert!(!left.exists() && manager.unremoved.ids().is_empty());
+        }
+    }
+
+    /// Who asks which VMs' folders are still to go, or which VMs were not read, does not
+    /// wait for a folder that is going.
+    #[test]
+    fn a_folder_that_is_long_to_go_holds_up_nobody_who_asks_after_the_others() {
+        let w = World::new();
+        let node = manager(&w);
+        for let_out in [false, true] {
+            left(&w, "vm-1", "thr_a", 1);
+            let folder = image::instances_dir(&w.data).join("vm-1");
+            for n in 0..20_000 {
+                std::fs::File::create(folder.join(n.to_string())).unwrap();
+            }
+            if let_out {
+                node.unread.lock().unwrap().push("vm-1".into());
+            } else {
+                node.unremoved.leave(["vm-1".to_owned()]);
+            }
+            let going = std::thread::spawn({
+                let node = node.clone();
+                move || if let_out { node.let_out("thr_a").unwrap() } else { node.remove_leftovers() }
+            });
+            // What says whose it is goes first, then the rest.
+            while image::meta_path(&w.data, "vm-1").exists() {
+                std::hint::spin_loop();
+            }
+            let mut asked = false;
+            while !asked && folder.exists() {
+                asked = (if let_out { node.unread.try_lock().is_ok() } else { node.unremoved.0.try_lock().is_ok() }) && folder.exists();
+            }
+            going.join().unwrap();
+            assert!(asked, "let out: {let_out}");
+            assert!(!folder.exists() && node.unread.lock().unwrap().is_empty() && node.unremoved.ids().is_empty());
         }
     }
 
@@ -8165,6 +8211,39 @@ mod tests {
         w.vm.sleep_all().await;
         built(b"a third root");
         assert!(!wakes().await);
+    }
+
+    /// A saved state of another driver's, of other shares or of another image, whose
+    /// mark will not go: the VM is asleep still and not booted, rather than restored
+    /// from it, and boots cold once it goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_state_of_no_use_whose_mark_will_not_go_is_not_restored() {
+        let driver = MockDriver::new();
+        let w = world(driver.clone(), None);
+        install(&w, "0.3.0-redpill.1", Some(image::REQUIRED_AGENT_PROTOCOL));
+        assert!(w.vm.probe().await.available);
+        let id = a_vm(&w, "thr_marked");
+        drop(w.vm.connect(&id).await.unwrap());
+        let mark = image::instances_dir(w.vm.data()).join(&id).join("state").join(driver::SAVED);
+        type Change = fn(&mut Meta);
+        let changes: [(&str, Change); 3] = [
+            ("driver", |meta| meta.driver = Some(VmDriverKind::Libkrun)),
+            ("shares", |meta| meta.booted_harnesses = !meta.booted_harnesses),
+            ("image", |meta| meta.booted_image.as_mut().unwrap().sums = vec!["another".into()]),
+        ];
+        for (what, change) in changes {
+            w.vm.sleep_all().await;
+            let vm = w.vm.by_id(&id).unwrap();
+            change(&mut vm.meta.write().unwrap());
+            std::fs::remove_file(&mark).unwrap();
+            std::fs::create_dir_all(mark.join("in")).unwrap();
+            let before = boots(&driver, &id).len();
+            assert!(w.vm.connect(&id).await.is_err(), "{what}");
+            assert_eq!((boots(&driver, &id).len(), vm.state()), (before, VmState::Sleeping), "{what}");
+            std::fs::remove_dir(mark.join("in")).unwrap();
+            drop(w.vm.connect(&id).await.unwrap());
+            assert_eq!(boots(&driver, &id)[before..], [false], "{what}");
+        }
     }
 
     /// A state saved by a node that kept no image is of the one in use as the

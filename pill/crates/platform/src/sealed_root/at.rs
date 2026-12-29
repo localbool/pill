@@ -574,6 +574,38 @@ mod unix {
         fd(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, mode as libc::c_uint) }).map(std::fs::File::from)
     }
 
+    /// Listens on a socket made as `name` in `dir`: in the folder held, whatever is in
+    /// its place by now. A socket is bound by a path alone (there is no `bindat`): on
+    /// Linux by one through the descriptor; on macOS by its name, on a thread of its own
+    /// whose working folder `dir` is. Elsewhere there is no such way, and none is made.
+    pub fn bind_in(dir: &OwnedFd, name: &OsStr) -> io::Result<std::os::unix::net::UnixListener> {
+        one(name)?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            std::os::unix::net::UnixListener::bind(Path::new("/proc/self/fd").join(dir.as_raw_fd().to_string()).join(name))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            unsafe extern "C" {
+                /// Darwin's (pthread/pthread.h, macOS 10.12), which `libc` does not name:
+                /// the working folder of the calling thread alone.
+                fn pthread_fchdir_np(fd: libc::c_int) -> libc::c_int;
+            }
+            let (dir, name) = (dir.try_clone()?, name.to_owned());
+            let binds = move || {
+                // SAFETY: a descriptor held open; this thread ends with its folder.
+                done(unsafe { pthread_fchdir_np(dir.as_raw_fd()) })?;
+                std::os::unix::net::UnixListener::bind(&name)
+            };
+            std::thread::Builder::new().name("bind".into()).spawn(binds)?.join().map_err(|_| io::Error::other("the thread that bound the socket ended"))?
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+        {
+            let _ = dir;
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
     #[allow(clippy::useless_conversion)]
     pub fn make_dir(dir: &OwnedFd, name: &OsStr, mode: u32) -> io::Result<()> {
         let name = one(name)?;
@@ -753,6 +785,27 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    /// A socket is made in the folder held, not where a link put in its place leads,
+    /// and the caller's own working folder is as it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_is_bound_in_the_folder_held() {
+        let world = World::new("bind-in");
+        let (tree, aside) = (world.tree(), world.outside().join("aside"));
+        let dir = open_path(&tree).unwrap();
+        let here = std::env::current_dir().unwrap();
+        std::fs::rename(&tree, &aside).unwrap();
+        std::os::unix::fs::symlink(world.outside(), &tree).unwrap();
+        let _listener = bind_in(&dir, "s".as_ref()).unwrap();
+        assert!(!world.outside().join("s").exists());
+        std::os::unix::net::UnixStream::connect(aside.join("s")).unwrap();
+        assert_eq!(std::env::current_dir().unwrap(), here);
+        assert_eq!(bind_in(&dir, "s".as_ref()).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        for name in ["", ".", "..", "in/s", "/s"] {
+            assert_eq!(bind_in(&dir, name.as_ref()).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{name}");
+        }
+    }
 
     /// A socket's permissions are its own to have set, and a link's are nobody's;
     /// a lock is made once, and never where a link leads.
