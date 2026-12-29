@@ -952,6 +952,9 @@ impl Hub {
         // said once the hub is up is finished as it is told, never swept
         // up here with nobody to give it to.
         let left = way.left_unfinished().await;
+        // Read here for the same reason: a sign-in made once the hub is up
+        // is not one a disconnected integration left.
+        let own_sign_ins = remote_mcp_oauth::own_sign_ins(&way);
 
         // Imported past sessions, and what writes Memory's answers: a
         // thread's tools search and open the one and ask the other.
@@ -2465,19 +2468,34 @@ impl Hub {
         // is bounded, 30 to 45 seconds at most (see
         // [`way_in::WayIn::finish_left`]); with nothing left it is over at
         // once.
+        //
+        // Aborted is the sweep alone. A profile lowered, removed or moved is
+        // seen to its end in a task of its own
+        // ([`remote_mcp_oauth::narrow`], [`way_in::WayIn::removed`],
+        // [`integrations::oauth_pkce::apply_move`]), whether a line asked for
+        // it or a yes finished here, and no stop, drain or settle waits for
+        // those: one cut short once the record made its change leaves the rest
+        // undone. The next start takes up the sign-ins removed profiles and
+        // disconnected integrations left (below), what a machine was handed of
+        // one that moved or was let go
+        // ([`integrations::oauth_pkce::refresh_all`]), and a retention purge
+        // that was kept on disk by then ([`retention::on_disconnect`]). A purge
+        // not begun yet, of retained data or of synced documents, is not found
+        // again: best effort.
         if runs_here {
             tasks.push(sweeps.spawn(left_finished, {
                 let way = way.clone();
                 async move { way.finish_left(left).await }
             }));
-            // The sign-ins profiles removed before this start left behind (the
-            // hub stopped as it let go of them, or could not then): a sweep as
+            // The sign-ins profiles removed and integrations disconnected
+            // before this start left behind (the hub stopped as it let go of
+            // them, or could not then): a sweep as
             // the one above, for the same reasons. Over once they are let go
             // here: their vendors, tried again for minutes, are told in tasks
             // of their own.
             tasks.push(sweeps.spawn(removed_sign_ins_swept, {
                 let way = way.clone();
-                async move { remote_mcp_oauth::sweep_removed_profiles(&way).await }
+                async move { remote_mcp_oauth::sweep_removed_profiles(&way, own_sign_ins).await }
             }));
         } else {
             let _ = left_finished.send(true);
@@ -2553,7 +2571,7 @@ impl Hub {
     /// puts right too (the runner's own start, the asks about
     /// integrations, [`tools::Tools::settle_integration_asks`], the yeses it
     /// was stopped in the middle of, [`way_in::WayIn::finish_left`], and the
-    /// sign-ins removed profiles left,
+    /// sign-ins removed profiles and disconnected integrations left,
     /// [`remote_mcp_oauth::sweep_removed_profiles`]).
     pub async fn settle(&self) {
         self.sweeps.settled().await;

@@ -1895,6 +1895,13 @@ impl SqliteStore {
         Ok(ctx::list::<IntegrationThreadGrant>(&self.conn, INTEGRATION_GRANTS_OF, &[Sql::Text(thread.to_string())])?)
     }
 
+    /// The profiles of `integration`, read as the record's own changes read
+    /// them (`reduce::integrations`): no other integration's row is, so one
+    /// of those that does not read is no error here.
+    pub fn integration_profiles_of(&self, integration: &str) -> Result<Vec<IntegrationProfileRow>, StoreError> {
+        Ok(ctx::list::<IntegrationProfileRow>(&self.conn, "integration_id = ?", &[Sql::Text(integration.to_owned())])?)
+    }
+
     /// The items `thread` claims that are still owed (open, or put off
     /// until later: `ItemState::owed`), read through the `claim_thread`
     /// index: no other thread's items, and no closed or dropped one, are

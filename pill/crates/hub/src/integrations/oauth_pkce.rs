@@ -2508,8 +2508,9 @@ pub(crate) fn moving(command: &Command) -> Option<Moving> {
 /// of their sign-in, each noted where it is now ([`handed`]) before it
 /// moves: one signed in before the hub kept that list is taken back all the
 /// same. With each, whether it is on a machine of its own now. An error where
-/// the record does not read: never none, which would move them with their
-/// sign-ins left where they were.
+/// the record does not read, or where one could not be noted: never none, nor
+/// one moved unnoted, which would leave its sign-in on the machine it left with
+/// nothing to take it back ([`settle_moved`] goes by the list alone).
 pub(crate) async fn may_move(way: &WayIn, moving: Moving) -> Result<Vec<(IntegrationProfileId, bool)>, Rejected> {
     let found = way
         .record
@@ -2550,9 +2551,7 @@ pub(crate) async fn may_move(way: &WayIn, moving: Moving) -> Result<Vec<(Integra
                     here.entries().iter().for_each(|one| handed::note(all, one));
                 }
             });
-            if let Err(err) = noted {
-                eprintln!("pill-hub: where profile {} is signed in could not be noted: {err}", row.id);
-            }
+            noted.map_err(|err| Rejected::Failed { error: format!("where the profile is signed in could not be noted, so it was not changed: {err}") })?;
         }
         moves.push((row.id, pinned));
     }
@@ -4486,6 +4485,92 @@ pub(crate) mod tests {
         change("away", away).await.unwrap();
         assert_eq!((keeping.row().await.slug.as_str(), keeping.access()), ("operations", None));
         assert_eq!(vendor.revoked(1).await, ["rt of at-kept"]);
+    }
+
+    /// A profile signed in before the hub kept its list of machines, moved or
+    /// given another slug where that list cannot be written: refused, with
+    /// nothing changed, as nothing could take its sign-in back from the machine
+    /// it would leave. Made once it can.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_move_is_refused_where_its_sign_in_cannot_be_noted() {
+        let keeping = Keeping::new("move-unnoted", CapabilityTier::Standard, CapabilityTier::Standard).await;
+        let (way, vendor) = (&keeping.hub.way, keeping.brokered(Broker::default()));
+        let mut machine = keeping.pinned().await;
+        keeping.store().save(&keeping.key, &keeping.of_company("at-kept", "1", false), 1).unwrap();
+        assert!(keeping.noted().is_empty(), "the premise: signed in before the list was");
+        let path = keeping.hub.config.keys_path();
+        in_keys(&path, &format!("CREATE TRIGGER unnoted BEFORE INSERT ON secret WHEN NEW.name = '{}' BEGIN SELECT RAISE(ABORT, 'unnoted'); END", handed::LEDGER));
+        let change = |id: &str, args: Value| way.apply(Envelope::new(id, Actor::Member { member: keeping.flow.member.clone() }, update(&keeping.flow.profile_id, args)));
+
+        let before = keeping.row().await;
+        for (id, args) in [("away", json!({ "clear": ["node"] })), ("renamed", json!({ "slug": "operations" })), ("away-with-a-level", json!({ "clear": ["node"], "capability_tier": "standard" }))] {
+            let said = change(id, args).await;
+            assert!(matches!(&said, Err(Rejected::Failed { error }) if error.contains("could not be noted")), "{id}: {said:?}");
+        }
+        assert_eq!((keeping.row().await.rev, keeping.access().as_deref(), keeping.noted()), (before.rev, Some("at-kept"), vec![]));
+        assert_eq!(vendor.revoked(0).await, Vec::<String>::new());
+
+        in_keys(&path, "DROP TRIGGER unnoted");
+        change("away-again", json!({ "clear": ["node"] })).await.unwrap();
+        assert_eq!((keeping.row().await.node_id, keeping.access()), (None, None));
+        assert_eq!(vendor.revoked(1).await, ["rt of at-kept"]);
+        let back = order(&mut machine, 10_000).await.expect("taken back from the machine it left");
+        assert_eq!(back.op, IntegrationOp::ProfileSecretClear { integration_id: "zoho-cliq".into(), profile: "work".into(), keys: v(&[TOKEN_ENV]) });
+    }
+
+    /// What a removed profile left signed in and handed to its machine, let go
+    /// as the hub starts: revoked, and taken back from that machine.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_a_removed_profile_left_on_a_machine_is_taken_back_at_a_start() {
+        let keeping = Keeping::new("swept-machine", CapabilityTier::Standard, CapabilityTier::Standard).await;
+        let (way, vendor) = (keeping.hub.way.clone(), keeping.brokered(Broker::default()));
+        let mut machine = keeping.pinned().await;
+        keeping.store().save(&keeping.key, &keeping.of_company("at-old", "1", false), 1).unwrap();
+        let spot = Spot { integration: "zoho-cliq".into(), slug: "work".into(), node: keeping.flow.node.clone() };
+        let to = Handing { spot, envs: v(&[TOKEN_ENV]), profile: keeping.flow.profile_id.clone(), provider: keeping.row().await.provider };
+        way.remote_mcp_oauth.cli.ledger.change(&way.keys, 1, |all| to.entries().iter().for_each(|one| handed::note(all, one))).unwrap();
+        removed_alone(&way, &keeping.flow.member, &keeping.key).await;
+        assert_eq!((keeping.access().as_deref(), keeping.noted()), (Some("at-old"), vec![(false, true)]), "left by its removal");
+
+        crate::remote_mcp_oauth::sweep_removed_profiles(&way, crate::remote_mcp_oauth::own_sign_ins(&way)).await;
+        assert_eq!((keeping.access(), keeping.noted()), (None, vec![(true, false)]), "owed back");
+        assert_eq!(vendor.revoked(1).await, ["rt of at-old"]);
+        let back = order(&mut machine, 10_000).await.expect("asked for");
+        assert_eq!(back.op, IntegrationOp::ProfileSecretClear { integration_id: "zoho-cliq".into(), profile: "work".into(), keys: v(&[TOKEN_ENV]) });
+        done(&machine, back);
+        soon(async { while !keeping.noted().is_empty() { tokio::time::sleep(Duration::from_millis(5)).await } }, "given back").await;
+    }
+
+    /// A brokered sign-in a removed profile left is let go as the hub starts,
+    /// and not revoked while a live profile is signed in to the same company,
+    /// or that cannot be told: the vendor may end both. Beside one to another
+    /// company, or only another removed profile's, it is; and a removal as it is
+    /// asked for revokes it all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_a_removed_profile_left_never_ends_a_live_sign_in_to_its_company_at_a_start() {
+        for (case, revoked) in [("same", vec![]), ("untold", vec![]), ("another", vec!["rt of at-old"]), ("both-removed", vec!["rt of at-beside", "rt of at-old"]), ("asked-for", vec!["rt of at-old"])] {
+            let keeping = Keeping::new(&format!("swept-company-{case}"), CapabilityTier::Standard, CapabilityTier::Standard).await;
+            let (way, member, vendor) = (keeping.hub.way.clone(), keeping.flow.member.clone(), keeping.brokered(Broker::default()));
+            keeping.store().save(&keeping.key, &keeping.of_company("at-old", "1", false), 1).unwrap();
+            let beside = another_profile(&way, &member, "zoho-cliq").await;
+            let company = if matches!(case, "another" | "untold") { "2" } else { "1" };
+            keeping.store().save(&beside, &keeping.of_company("at-beside", company, false), 1).unwrap();
+            if case == "asked-for" {
+                let remove = json!({ "name": "integration.profile_remove", "args": { "profile": keeping.flow.profile_id } });
+                way.apply(Envelope::new("remove", Actor::Member { member }, serde_json::from_value::<Command>(remove).unwrap())).await.unwrap();
+            } else {
+                removed_alone(&way, &member, &keeping.key).await;
+                if case == "both-removed" {
+                    removed_alone(&way, &member, &beside).await;
+                }
+                if case == "untold" {
+                    in_keys(&keeping.hub.config.keys_path(), &format!("UPDATE secret SET value = substr(value, 1, 20) WHERE name = '{beside}'"));
+                }
+                crate::remote_mcp_oauth::sweep_removed_profiles(&way, crate::remote_mcp_oauth::own_sign_ins(&way)).await;
+            }
+            assert_eq!(vendor.revoked(revoked.len()).await, revoked, "{case}");
+            assert_eq!([&keeping.key, &beside].map(|key| keeping.store().holds(key)), [false, case != "both-removed"], "{case}");
+        }
     }
 
     /// A sign-in let go under its `turn` whose caller goes as what else is kept

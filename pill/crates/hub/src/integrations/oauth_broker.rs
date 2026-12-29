@@ -442,8 +442,9 @@ pub(crate) type KeptTo = BTreeSet<(String, [u8; 32])>;
 /// other is told as it ever is.
 #[derive(Default)]
 pub(crate) struct PassedOver {
-    /// The sign-ins the key store would not let go, each by its key and its
-    /// tokens: one signed in anew under that key since is another, and told.
+    /// The sign-ins the key store would not let go, and those a disconnected
+    /// integration left under its own key, each by its key and its tokens:
+    /// one signed in anew under that key since is another, and told.
     stuck: KeptTo,
     /// The keys of removed profiles, whatever is under them. A profile's id is
     /// never another's, so nothing under its key is anyone's again.
@@ -495,6 +496,19 @@ pub(crate) fn kept_to(way: &WayIn, gone: &RemoteMcpTokens, past: &PassedOver) ->
     let shares = |kept: &RemoteMcpTokens| kept.client_id == gone.client_id && (same_company(kept, gone) || same_grantor(kept, gone));
     let kept = every.iter().map(|(key, _, kept)| (key, kept)).chain(aside).filter(|(key, kept)| !past.removed.contains(*key) && shares(kept));
     Some(kept.map(|(key, kept)| (key.clone(), told_by(kept))).filter(|told| !past.stuck.contains(told)).collect())
+}
+
+/// Whether revoking `gone` now is known to end no sign-in kept here, but for
+/// those of `past`: for one let go long after its removal was asked for
+/// ([`crate::remote_mcp_oauth::sweep_removed_profiles`]), where a brokered one
+/// is held back as a hosted server's always is ([`revoke`], which sees to
+/// those). Read at once, as [`kept_to`] is.
+pub(crate) fn ends_no_other(way: &WayIn, gone: &RemoteMcpTokens, past: &PassedOver) -> bool {
+    let alone = gone.confidential.is_none() || kept_to(way, gone, past).is_some_and(|kept| kept.is_empty());
+    if !alone {
+        eprintln!("pill-hub: a sign-in a removed profile left is let go here and not revoked at its vendor: another to the same company is kept, or that could not be told");
+    }
+    alone
 }
 
 /// A sign-in as [`KeptTo`] tells it: a hash of both its tokens.
@@ -695,8 +709,9 @@ pub(crate) fn spawn_revokes_past(way: &WayIn, gone: Vec<RemoteMcpTokens>, past: 
 ///
 /// A hosted MCP server's is revoked only while no other kept is by the same
 /// client at the same authorization server: that one could end with it. A
-/// brokered one is revoked whatever else is kept, but a later try is called
-/// off once its company is signed in to anew, or that cannot be told.
+/// brokered one is revoked whatever else is kept (but by a start of the hub,
+/// [`ends_no_other`]), but a later try is called off once its company is signed
+/// in to anew, or that cannot be told.
 ///
 /// A token another sign-in let go shares is sent once for both
 /// ([`Revocations`]).
