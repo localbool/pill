@@ -84,6 +84,10 @@ const CONFIG_MOST: u64 = 1 << 20;
 const ENTRIES_MOST: usize = 1_000_000;
 const DEPTH_MOST: usize = 64;
 
+/// The most folders of a working tree that are held open at a time, as other
+/// repositories are looked for in it ([`Walk`]).
+const HELD_MOST: usize = 32;
+
 /// The most remotes that may each have the branch a `checkout` names: one of
 /// more is refused.
 const REMOTES_MOST: usize = 256;
@@ -546,7 +550,7 @@ pub const MADE_WITH: [(&str, Option<&str>); 2] = [("GIT_DEFAULT_REF_FORMAT", Som
 /// through a link as if what it leads to were there. `common` and `git_dir`
 /// are its two folders, held open.
 fn contained(repo: &Repo, common: &Folder, git_dir: &Folder) -> Result<(), String> {
-    looked_through(repo, common, git_dir, false)?;
+    looked_through(repo, common, git_dir, None)?;
     // (git finds none of those other folders in ours: said here all the same.)
     head_in_refs(common, git_dir)?;
     borrows_none(common)
@@ -587,7 +591,8 @@ fn unfit(at: &Path, why: &str) -> String {
 
 /// Refuses a repository with a link out of it, a pipe, or a reftable, among
 /// the files its refs and the rest are read from. (`nested`: one in another's
-/// working tree, none of whose objects are read.)
+/// working tree, none of whose objects are read: until when it may be looked
+/// through.)
 ///
 /// A folder that was listed may be gone as it is opened: git's own upkeep,
 /// which 2.54 may leave running after a commit or a fetch, takes away each
@@ -601,7 +606,7 @@ fn unfit(at: &Path, why: &str) -> String {
 /// for its own folders too, held open all along: a look at one that was taken
 /// away meets nothing, whatever was put in its place. So each is to be the one
 /// at its path still ([`in_place`]) once a look is done.
-fn looked_through(repo: &Repo, common: &Folder, git_dir: &Folder, nested: bool) -> Result<(), String> {
+fn looked_through(repo: &Repo, common: &Folder, git_dir: &Folder, nested: Option<Instant>) -> Result<(), String> {
     let mut own = vec![common];
     if repo.git_dir != repo.common_dir {
         own.push(git_dir);
@@ -657,7 +662,7 @@ impl Unlooked {
 struct Look<'a> {
     /// Its common folder, and its git folder where that is another.
     own: &'a [&'a Folder],
-    nested: bool,
+    nested: Option<Instant>,
     /// How many entries were looked at.
     looked: usize,
 }
@@ -671,6 +676,9 @@ impl Look<'_> {
     fn through(&mut self, folder: &Folder, depth: usize, no_links: bool) -> Result<(), Unlooked> {
         #[cfg(test)]
         tests::met(folder.path(), false);
+        if self.nested.is_some_and(|until| Instant::now() >= until) {
+            return Err(too_long(self.own[0].path()).into());
+        }
         let mut folders: Vec<(OsString, bool)> = Vec::new();
         // (One more than may be looked at: it is refused for that one.)
         for (name, kind) in folder.entries(ENTRIES_MOST + 1 - self.looked).map_err(|e| Unlooked::at(folder.path(), &e))? {
@@ -685,7 +693,7 @@ impl Look<'_> {
             // Its hooks are not run; a submodule's own git folder is looked
             // through when git is run in that one. (Nor do a nested one's refs
             // lead into any of these: [`head_in_refs`].)
-            if named("hooks") || (named("modules") && kind == Kind::Folder) || (self.nested && named("objects") && kind == Kind::Folder) {
+            if named("hooks") || (named("modules") && kind == Kind::Folder) || (self.nested.is_some() && named("objects") && kind == Kind::Folder) {
                 continue;
             }
             match kind {
@@ -799,6 +807,67 @@ fn kept_at(spec: &str, branch: &str) -> Option<String> {
 
 fn not_told(at: &Path, why: &dyn std::fmt::Display) -> String {
     format!("{}: {why}, so {REFUSED}", at.display())
+}
+
+fn too_long(at: &Path) -> String {
+    not_told(at, &format!("it took more than {} s to look through", LISTED_WAIT.as_secs()))
+}
+
+/// A look for other repositories in a working tree, from one path listed there
+/// to the next ([`Confined::nested`]).
+struct Walk<'a> {
+    /// The working tree, held open.
+    top: &'a Folder,
+    /// Folders on the way to the last path, held open, each in one before it:
+    /// the next path, in a listing in order, goes by most of them too. There
+    /// are no more than [`HELD_MOST`], however deep a path is, as a process may
+    /// only have so many open: the first ones, and the last one gone through.
+    ///
+    /// (One moved since is still the one looked in, as it is for a path looked
+    /// at before it was. Windows holds none, and tells the whole way anew as
+    /// the folder at its end is opened.)
+    held: Vec<Folder>,
+    /// When it is given up: how long a path takes is up to whoever wrote the
+    /// folders it is in.
+    until: Instant,
+}
+
+impl<'a> Walk<'a> {
+    fn new(top: &'a Folder, until: Instant) -> Walk<'a> {
+        Walk { top, held: Vec::new(), until }
+    }
+
+    /// What `listed` gives: git's time to list is bounded by itself, and is
+    /// not taken from what is left to look at what it lists.
+    fn beside<T>(&mut self, listed: impl FnOnce() -> T) -> T {
+        let from = Instant::now();
+        let given = listed();
+        self.until += from.elapsed();
+        given
+    }
+
+    /// Goes back to the last folder held that `path` is in, and gives what is
+    /// left of `path` from there.
+    fn back_to<'p>(&mut self, path: &'p Path) -> &'p Path {
+        while let Some(last) = self.held.last() {
+            if let Some(left) = last.path().strip_prefix(self.top.path()).ok().and_then(|way| path.strip_prefix(way).ok()) {
+                return left;
+            }
+            self.held.pop();
+        }
+        path
+    }
+
+    /// The folder that was come to.
+    fn at(&self) -> &Folder {
+        self.held.last().unwrap_or(self.top)
+    }
+
+    /// Goes on into `inner`, a folder in the one that was come to.
+    fn go_in(&mut self, inner: Folder) {
+        self.held.truncate(HELD_MOST - 1);
+        self.held.push(inner);
+    }
 }
 
 /// The most names git follows from a `HEAD` to a commit.
@@ -1693,18 +1762,19 @@ impl Confined {
         let mut tracked: Vec<&[u8]> = names_in(&index).collect();
         tracked.sort_unstable();
         tracked.dedup();
-        tracked.iter().try_for_each(|path| self.nested_at(held, path))?;
+        let mut walk = Walk::new(held, Instant::now() + LISTED_WAIT);
+        tracked.iter().try_for_each(|path| self.nested_at(&mut walk, path))?;
         // Of a commit, only what the index does not track is left to look at:
         // little, but where a tree is written to have no end of paths, by
         // folders that are each the same few objects. (One listing is kept at
         // a time, and no path of it on its own.)
         let mut left = ENTRIES_MOST;
-        for commit in self.commits(top, looks, env)? {
-            let listed = self.listed(top, &["ls-tree", "-r", "-z", "--full-tree", "--name-only", &commit], env)?;
+        for commit in walk.beside(|| self.commits(top, looks, env))? {
+            let listed = walk.beside(|| self.listed(top, &["ls-tree", "-r", "-z", "--full-tree", "--name-only", &commit], env))?;
             let more = || names_in(&listed).filter(|path| tracked.binary_search(path).is_err());
             // (Told before any is looked at: that takes far longer.)
             left = left.checked_sub(more().take(left + 1).count()).ok_or_else(|| not_told(top, &format!("what it goes to has more than {ENTRIES_MOST} files that are not in the index")))?;
-            more().try_for_each(|path| self.nested_at(held, path))?;
+            more().try_for_each(|path| self.nested_at(&mut walk, path))?;
         }
         let others: &[&str] = match looks {
             Looks::Everywhere { ignored: true } | Looks::Moves { .. } => &["ls-files", "-z", "--others"],
@@ -1714,12 +1784,14 @@ impl Confined {
                 if let Some(folder) = paths.split(|b| *b == 0).map(|path| top.join(path_of(path))).find(|at| at != top && at.symlink_metadata().is_ok_and(|meta| meta.is_dir())) {
                     return Err(format!("{} is a folder, not a file to be added, so {REFUSED}", folder.display()));
                 }
-                return names_in(paths).try_for_each(|path| self.nested_at(held, path));
+                return names_in(paths).try_for_each(|path| self.nested_at(&mut walk, path));
             }
             Looks::Tracked | Looks::Source(_) | Looks::Nowhere => return Ok(()),
         };
         // (A repository among them is said by its folder, `at/`.)
-        names_in(&self.listed(top, others, env)?).filter(|path| path.ends_with(b"/")).try_for_each(|path| self.nested_at(held, path))
+        let listed = walk.beside(|| self.listed(top, others, env))?;
+        let mut others = names_in(&listed).filter(|path| path.ends_with(b"/"));
+        others.try_for_each(|path| self.nested_at(&mut walk, path))
     }
 
     /// The commits whose paths are looked at too, as `looks` says: those a
@@ -1815,7 +1887,7 @@ impl Confined {
     }
 
     /// The repository whose `.git` is in the folder `path` of the working tree
-    /// at `top`, if there is one. What git takes for one is not asked here
+    /// `walk` is in, if there is one. What git takes for one is not asked here
     /// ([`is_git_dir`] asks more than it does, as it finds `refs` and
     /// `objects` in the common folder it was given: ours). So there is none
     /// only where nothing is there ([`is_gone`]): anything else that cannot be
@@ -1823,26 +1895,39 @@ impl Confined {
     ///
     /// git lists `path` by the working tree's own path, where another
     /// repository's may be by then. So it is gone to a part at a time from the
-    /// folder held open, and never told: only what is found there is.
-    fn nested_at(&self, top: &Folder, path: &[u8]) -> Result<(), String> {
+    /// folder held open, and never told: only what is found there is. Refused
+    /// once `walk` has taken too long.
+    fn nested_at(&self, walk: &mut Walk<'_>, path: &[u8]) -> Result<(), String> {
+        if Instant::now() >= walk.until {
+            return Err(too_long(walk.top.path()));
+        }
         let path = path_of(path);
         // (An index may be written with any name in it: git checks none.)
         if !path.components().all(|part| matches!(part, std::path::Component::Normal(_))) {
-            return Err(not_told(top.path(), &"a name listed as a file of it is out of it"));
+            return Err(not_told(walk.top.path(), &"a name listed as a file of it is out of it"));
         }
-        self.nested_by(top, &path, false)
+        self.nested_by(walk, &path, false)
     }
 
     /// [`Confined::nested_at`], by a path of names alone. `followed`: it is
     /// where one with a link on the way led, and is to have none.
-    fn nested_by(&self, top: &Folder, path: &Path, followed: bool) -> Result<(), String> {
+    fn nested_by(&self, walk: &mut Walk<'_>, path: &Path, followed: bool) -> Result<(), String> {
         let open = |at: &Path| Folder::open(at).map_err(|e| not_told(at, &e));
         let again = |held: &Folder| held.try_clone().map_err(|e| not_told(held.path(), &e));
-        let mut at = again(top)?;
-        let mut parts = path.iter().peekable();
-        while let Some(part) = parts.next() {
+        let (top, until) = (walk.top, walk.until);
+        let mut parts = walk.back_to(path).iter().peekable();
+        let at = loop {
+            let at = walk.at();
+            let Some(part) = parts.next() else { break again(at)? };
             match at.kind(part) {
-                Ok(Kind::Folder) => at = at.inner(part).map_err(|e| not_told(&at.path().join(part), &e))?,
+                Ok(Kind::Folder) => {
+                    let inner = at.inner(part).map_err(|e| not_told(&at.path().join(part), &e))?;
+                    // (Not held: the next path is beside it, not in it.)
+                    if parts.peek().is_none() {
+                        break inner;
+                    }
+                    walk.go_in(inner);
+                }
                 // A link is one to git, whatever it leads to. (Not so on
                 // Windows, where git takes a junction for the folder it leads
                 // to.)
@@ -1853,7 +1938,7 @@ impl Confined {
                 Ok(Kind::Link) if followed || may_be_one(&top.path().join(path)) => {
                     let led = top.path().join(path).canonicalize().ok().filter(|_| !followed);
                     return match led.as_deref().and_then(|led| led.strip_prefix(top.path()).ok()) {
-                        Some(led) => self.nested_by(top, led, true),
+                        Some(led) => self.nested_by(&mut Walk::new(top, until), led, true),
                         None => Err(not_told(&at.path().join(part), &"is the way to a repository a link in the working tree leads to")),
                     };
                 }
@@ -1861,7 +1946,7 @@ impl Confined {
                 Err(e) if is_gone(&e) => return Ok(()),
                 Err(e) => return Err(not_told(at.path(), &e)),
             }
-        }
+        };
         let Some((kind, led)) = dot_git_in(&at).map_err(|e| format!("{e}, so {REFUSED}"))? else { return Ok(()) };
         let git_dir = match git_folder(&at, kind, &led)? {
             Err(e) if is_gone(&e) => return Ok(()),
@@ -1873,7 +1958,7 @@ impl Confined {
             names_back(&repo, held, Some(top.path()))?;
         }
         let common = if repo.git_dir == repo.common_dir { again(&git_dir)? } else { open(&repo.common_dir)? };
-        looked_through(&repo, &common, &git_dir, true)?;
+        looked_through(&repo, &common, &git_dir, Some(until))?;
         head_in_refs(&common, &git_dir)?;
         let config = repo.common_dir.join("config");
         let bytes = match common.read(OsStr::new("config"), CONFIG_MOST) {
@@ -2967,7 +3052,8 @@ struct Keep<'a> {
 /// that looks at the working tree, about as long as a `git status` there. Where
 /// folders of a repository go as it is looked through, it is looked through up
 /// to [`LOOKS_MOST`] times, with 0.62 s of waiting in all: for each repository
-/// that is looked at.
+/// that is looked at. Refused where those in the working tree take more than
+/// [`LISTED_WAIT`] in all to be looked for, git's own listings apart.
 ///
 /// `config` is only asked one setting (`--get`), and is answered without the
 /// repository's includes.

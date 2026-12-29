@@ -634,6 +634,21 @@ mod real_git {
         at
     }
 
+    fn soon() -> Instant {
+        Instant::now() + LISTED_WAIT
+    }
+
+    fn walk(confined: &Confined) -> Walk<'_> {
+        Walk::new(confined.work_tree.as_ref().unwrap(), soon())
+    }
+
+    /// A repository at `name` in `own` that is unfit to be come upon.
+    fn unfit_at(own: &Path, name: &str) {
+        std::fs::create_dir_all(own.join(name)).unwrap();
+        good(&own.join(name), &["init", "-q"]);
+        symlink("/", own.join(name).join(".git/refs/out")).unwrap();
+    }
+
     use std::os::unix::fs::{symlink, PermissionsExt};
 
     /// Each command runs its programs as plain git (so the test would see
@@ -2436,7 +2451,7 @@ mod real_git {
         let git_dir = own.join(".git");
         std::fs::set_permissions(&git_dir, std::fs::Permissions::from_mode(0o600)).unwrap();
         let untold = git_dir.join("modules").symlink_metadata().is_err_and(|e| !is_gone(&e));
-        let looked = confined.nested_at(confined.work_tree.as_ref().unwrap(), b"sub");
+        let looked = confined.nested_at(&mut walk(&confined), b"sub");
         std::fs::set_permissions(&git_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         if !untold {
             eprintln!("skipped: this user may enter any folder");
@@ -3653,9 +3668,9 @@ mod real_git {
         symlink(git_dir.join("file"), common.join("x")).unwrap();
         let at = Repo { git_dir: git_dir.clone(), common_dir: common.clone(), work_tree: None };
         let (common, held) = (Folder::open(&common).unwrap(), Folder::open(&git_dir).unwrap());
-        looked_through(&at, &common, &held, false).unwrap();
+        looked_through(&at, &common, &held, None).unwrap();
         symlink("../own/f", git_dir.join("y")).unwrap();
-        assert!(looked_through(&at, &common, &held, false).unwrap_err().contains("git-dir/y is a link"));
+        assert!(looked_through(&at, &common, &held, None).unwrap_err().contains("git-dir/y is a link"));
     }
 
     #[test]
@@ -3800,7 +3815,7 @@ mod real_git {
                     }
                 }
             };
-            let looked = as_met(change, || looked_through(&at, &held_common, &held, false));
+            let looked = as_met(change, || looked_through(&at, &held_common, &held, None));
             if planted {
                 assert!(looked.unwrap_err().contains("planted is a link that leads out of"));
                 assert_eq!(*met.borrow(), ["common", "git-dir"], "the second look ends in the common one");
@@ -3884,7 +3899,7 @@ mod real_git {
             // (A fit one for not being at its path alone, an unfit one for
             // what is in it.)
             let gone = Folder::open(&git_dir).unwrap_err();
-            for why in [looked_through(&found, &held, &held, false), looked_through(&found, &held, &held, true), contained(&found, &held, &held)] {
+            for why in [looked_through(&found, &held, &held, None), looked_through(&found, &held, &held, Some(soon())), contained(&found, &held, &held)] {
                 let why = why.unwrap_err();
                 assert_eq!(why == not_told(&git_dir, &gone), fit, "{why}");
                 assert_eq!(why.contains("leads out of"), !fit, "{why}");
@@ -4053,7 +4068,6 @@ mod real_git {
         symlink(&out, at.join("way")).unwrap();
         let run = hold(Path::new("git"), &at, &["log"]).unwrap();
         let confined = run.confined.as_ref().unwrap();
-        let top = confined.work_tree.as_ref().unwrap();
         let aside = own.join("aside");
         for swapped in [false, true] {
             if swapped {
@@ -4062,18 +4076,18 @@ mod real_git {
                 assert!(at.join("hidden-sub/.git").exists());
             }
             for none in ["hidden-sub", "hidden-sub/", "f-too/hidden-sub", "f", "f/x", "way", "way/none"] {
-                confined.nested_at(top, none.as_bytes()).unwrap_or_else(|why| panic!("{none}: {why}"));
+                confined.nested_at(&mut walk(confined), none.as_bytes()).unwrap_or_else(|why| panic!("{none}: {why}"));
             }
-            assert!(confined.nested_at(top, b"sub").unwrap_err().contains(REFUSED), "its own is found all the same");
+            assert!(confined.nested_at(&mut walk(confined), b"sub").unwrap_err().contains(REFUSED), "its own is found all the same");
             // What is wrong is told of what is there, never by the name listed.
             for name in [format!("f-too/{}", "hidden".repeat(50)), "../hidden".into()] {
-                let why = confined.nested_at(top, name.as_bytes()).unwrap_err();
+                let why = confined.nested_at(&mut walk(confined), name.as_bytes()).unwrap_err();
                 assert!(why.contains(REFUSED) && !why.contains("hidden"), "{why}");
             }
         }
         std::fs::remove_file(&at).unwrap();
         std::fs::rename(&aside, &at).unwrap();
-        let why = confined.nested_at(top, b"way/hidden-sub").unwrap_err();
+        let why = confined.nested_at(&mut walk(confined), b"way/hidden-sub").unwrap_err();
         assert!(why.contains("repo/way: ") && why.contains("link in the working tree leads to") && !why.contains("hidden"), "{why}");
 
         // The same by a git in whose way the folder is swapped as it lists.
@@ -4282,13 +4296,100 @@ mod real_git {
         symlink("third/sub", own.join("last")).unwrap();
         let run = hold(Path::new("git"), &own, &["log"]).unwrap();
         let confined = run.confined.as_ref().unwrap();
-        let top = confined.work_tree.as_ref().unwrap();
         for (path, link) in [("third/sub", None), ("vendor/sub", Some("vendor")), ("last", Some("last"))] {
-            assert_eq!(confined.nested_by(top, Path::new(path), false), Ok(()), "{path}");
-            let again = confined.nested_by(top, Path::new(path), true);
+            assert_eq!(confined.nested_by(&mut walk(confined), Path::new(path), false), Ok(()), "{path}");
+            let again = confined.nested_by(&mut walk(confined), Path::new(path), true);
             let why = link.map(|link| format!("{}: is the way to a repository a link in the working tree leads to, so {REFUSED}", own.join(link).display()));
             assert_eq!(again.err(), why, "{path}");
         }
+    }
+
+    /// As many paths as take over half a minute where each is gone to from the
+    /// top: by the folders held open, they are looked at well in time.
+    #[test]
+    fn many_paths_deep_in_the_same_folders_are_looked_at_in_time() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        let deep = vec!["d"; 100].join("/");
+        std::fs::create_dir_all(own.join(&deep)).unwrap();
+        let blob = good(&own, &["rev-parse", "HEAD:f"]);
+        let listed: String = (0..100_000).map(|n| format!("100644 {}\t{deep}/{n}\n", blob.trim())).collect();
+        let mut command = Command::new("git");
+        let mut child = command.args(["update-index", "--index-info"]).current_dir(&own).stdin(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(listed.as_bytes()).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(held(&own, &["status"]).map(drop), Ok(()));
+        // One among them is found as ever.
+        unfit_at(&own, &format!("{deep}/77777"));
+        let why = held(&own, &["status"]).map(drop).unwrap_err();
+        assert!(why.contains("/d/77777/.git/refs/out is a link"), "{why}");
+    }
+
+    /// What is found at a path is the same whichever was looked at before it,
+    /// also deeper than folders are held open: never more than so many.
+    #[test]
+    fn what_is_found_at_a_path_does_not_go_by_the_one_before() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        let deep = |depth: usize| vec!["d"; depth].join("/");
+        let mut paths: Vec<String> = ["f", "f/x", "none", "none/x", "way", "way/sub", "way/none", "dd", "dd/sub", "d/dd/sub"].map(String::from).into();
+        for depth in [1, 2, HELD_MOST - 1, HELD_MOST, HELD_MOST + 1, HELD_MOST + 8] {
+            unfit_at(&own, &format!("{}/sub", deep(depth)));
+            paths.extend(["", "/sub", "/sub/", "/sub/x", "/none", "/none/sub"].map(|more| deep(depth) + more));
+        }
+        unfit_at(&own, "dd/sub");
+        symlink(deep(2), own.join("way")).unwrap();
+        let run = hold(Path::new("git"), &own, &["log"]).unwrap();
+        let confined = run.confined.as_ref().unwrap();
+        let alone: Vec<_> = paths.iter().map(|path| confined.nested_at(&mut walk(confined), path.as_bytes())).collect();
+        assert_eq!(alone.iter().filter(|found| found.is_err()).count(), 2 * 6 + 2, "{alone:?}");
+        let mut most = 0;
+        for before in &paths {
+            for (path, alone) in paths.iter().zip(&alone) {
+                let mut walk = walk(confined);
+                let _ = confined.nested_at(&mut walk, before.as_bytes());
+                assert_eq!(&confined.nested_at(&mut walk, path.as_bytes()), alone, "{path}, after {before}");
+                most = most.max(walk.held.len());
+            }
+        }
+        assert_eq!(most, HELD_MOST);
+        // Nor by all of them.
+        let mut walk = walk(confined);
+        for (path, alone) in paths.iter().zip(&alone).chain(paths.iter().zip(&alone).rev()) {
+            assert_eq!(&confined.nested_at(&mut walk, path.as_bytes()), alone, "{path}");
+        }
+    }
+
+    /// Looking for other repositories ends in time, or git is not run: between
+    /// two paths, and in the midst of a repository. What git takes to list
+    /// them is not counted.
+    #[test]
+    fn other_repositories_are_not_looked_for_without_end() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        track_a_submodule(&own);
+        repo(&own, "sub");
+        let run = held(&own, &["log"]).unwrap();
+        let confined = run.confined.as_ref().unwrap();
+        let late = |at: &Path| Err(format!("{}: it took more than {} s to look through, so {REFUSED}", at.display(), LISTED_WAIT.as_secs()));
+        let mut walk = walk(confined);
+        assert_eq!(confined.nested_at(&mut walk, b"sub"), Ok(()));
+        let until = walk.until;
+        walk.beside(|| std::thread::sleep(Duration::from_millis(20)));
+        assert!(walk.until >= until + Duration::from_millis(20));
+        walk.until = Instant::now();
+        assert_eq!(confined.nested_at(&mut walk, b"f"), late(&own));
+        assert_eq!(confined.nested_by(&mut walk, Path::new("sub"), false), late(&own.join("sub/.git")));
+
+        // So it is for a run, by a repository that takes that long.
+        let refs = own.join("sub/.git/refs");
+        let slow = move |at: &Path, listed: bool| {
+            if at == refs && listed {
+                std::thread::sleep(LISTED_WAIT);
+            }
+        };
+        assert_eq!(as_met(slow, || held(&own, &["status"]).map(drop)), late(&own.join("sub/.git")));
+        assert_eq!(held(&own, &["status"]).map(drop), Ok(()));
     }
 
     /// Of git's words, those on another place are not told, nor what is said
