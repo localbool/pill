@@ -11,7 +11,7 @@
 // `store.subscribe`, or pushed with `syncLocalStorage`) is sent to the frame (`{ t: "ls_sync" }`), never its own
 // writes coming back.
 
-import { AUTH_KINDS, BADGE_MOST, CALLS, CLIPBOARD_BYTES_MOST, CONTRACT_CODES, CONTRACT_FEEDS_MOST, CONTRACT_INPUT_MOST, CONTRACT_KEY_MOST, CONTRACT_OP, CONTRACT_READS_MOST, CONTRACT_RETRY_MS, CONTRACT_SLOT, DATA_FIELDS_MOST, DISCUSS_MOST, FEEDS, LS_PREFIX } from "./types";
+import { AUTH_KINDS, BADGE_MOST, CALLS, CLIPBOARD_BYTES_MOST, CONTRACT_CODES, CONTRACT_FEEDS_MOST, CONTRACT_INPUT_MOST, CONTRACT_KEY_MOST, CONTRACT_OP, CONTRACT_READS_MOST, CONTRACT_RETRY_MS, CONTRACT_SLOT, DATA_FIELDS_MOST, DISCUSS_MOST, FEEDS, LS_PREFIX, OPEN_URL, OPEN_URL_MOST, PRESS_MS } from "./types";
 import type { AuthKind, AuthScope, AuthStatus, BadgeOpts, CallName, ContractCallOpts, ContractCode, ContractEvent, ContractResult, DataQuery, DiscussBrief, FeedName, Fault, HostApi, LsOp, MenuAnchor, MenuLine, PageError, Picked, StoreChange, StoreScope } from "./types";
 import { ICON_NAMES } from "./icons";
 
@@ -289,6 +289,31 @@ export function httpsUrl(v: unknown): string {
   return url.href;
 }
 
+/** What no address may hold as given: space, a backslash, or a character that is not seen (control, format, unassigned). */
+const UNSEEN = /[\s\\\p{C}]/u;
+
+/**
+ * A web page a View asks to open (`pill.open({ kind: "url" })`), as the browser reads it: `https://` alone, no name or
+ * password in it, `OPEN_URL_MOST` characters at most. What the member is asked about and what is opened is this answer,
+ * all of it ASCII: a host in another script is its `xn--` form, never the letters it is drawn with. The hub's smoke check
+ * (`sidebar_page_smoke.rs`) refuses the same in the same words.
+ */
+export function linkUrl(v: unknown): string {
+  const what = `\`id\` as an https:// address of at most ${OPEN_URL_MOST} characters, with no space, name or password in it`;
+  if (typeof v !== "string" || v.length > OPEN_URL_MOST || UNSEEN.test(v) || !/^https:\/\/[^/?#]/i.test(v) || /^https:\/\/[^/?#]*@/i.test(v)) return bad(what);
+  let url: URL;
+  try {
+    url = new URL(v);
+  } catch {
+    return bad(what);
+  }
+  if (url.protocol !== "https:" || !url.hostname || url.username || url.password || url.href.length > OPEN_URL_MOST) return bad(what);
+  return url.href;
+}
+
+/** The refusal of a web page with no press in the View behind it, or a second for one press. */
+export const OPEN_NEEDS_PRESS = "a tap or a key press in the View behind each web page it opens";
+
 /**
  * How a sign-in stands, as a View may be told it: only these fields, each checked, whatever the app answered (a token
  * in it, a field it added): `{ connected, provider, scope, kind?, account_label?, updated_at?, expires_at?, expired, version? }`.
@@ -381,7 +406,7 @@ export function contractEvent(v: unknown): ContractEvent {
 /** The store's own tools, by either name, as `pill.call` reaches them. */
 const STORE_TOOLS: readonly string[] = ["sidebar_page.store_set", "sidebar_page_store_set", "sidebar_page.store_get", "sidebar_page_store_get"];
 
-function route(host: HostApi, m: CallName, a: unknown[], memberStore: boolean, pageAuth: boolean): () => unknown {
+function route(host: HostApi, m: CallName, a: unknown[], memberStore: boolean, pageAuth: boolean, pressed: () => boolean): () => unknown {
   const need = <F>(f: F | undefined, name: string): F => {
     if (!f) throw new Refusal("unsupported", `this app does not offer pill.${name}`);
     return f;
@@ -498,8 +523,11 @@ function route(host: HostApi, m: CallName, a: unknown[], memberStore: boolean, p
     }
     case "open": {
       const t = isObj(a[0]) ? a[0] : bad("{ kind, id }");
-      const target = { kind: str(t.kind, "a kind", 40), id: str(t.id, "an id", 200) };
+      const kind = str(t.kind, "a kind", 40);
+      const target = { kind, id: kind === OPEN_URL ? linkUrl(t.id) : str(t.id, "an id", 200) };
       const f = need(host.open, m);
+      // Never on its own: one web page for each press in the View, whatever else the app then holds it to.
+      if (kind === OPEN_URL && !pressed()) bad(OPEN_NEEDS_PRESS);
       return () => f.call(host, target);
     }
     case "menu": {
@@ -778,6 +806,8 @@ export class Bridge {
   /** Contract reads under way (`CONTRACT_READS_MOST`), and the slots with a write under way (one each). */
   private contractReads = 0;
   private readonly contractWrites = new Set<string>();
+  /** When the member last pressed in the View, until a web page is opened for it; null: no press, or that one is spent. */
+  private pressedAt: number | null = null;
 
   constructor(private readonly o: BridgeOpts) {
     this.clock = o.clock ?? realClock;
@@ -900,6 +930,9 @@ export class Bridge {
         break;
       case "leave":
         this.o.onLeave?.();
+        break;
+      case "press":
+        this.pressedAt = this.clock.now();
         break;
       case "loaded":
         // Only an answer to the app's own ask: a Page cannot make one up, and the bootstrap says it only when asked.
@@ -1241,13 +1274,20 @@ export class Bridge {
     this.send({ t: "reply", id, ok: false, error: { code: r.code, message: r.message } });
   }
 
+  /** Whether the member pressed in the View just now, and nothing was opened for that press yet: asked once, it is spent. */
+  private spendPress(): boolean {
+    const at = this.pressedAt;
+    this.pressedAt = null;
+    return at !== null && this.clock.now() - at <= PRESS_MS;
+  }
+
   private call(id: unknown, m: unknown, a: unknown): void {
     if (typeof id !== "number" || !Number.isInteger(id)) return;
     if (typeof m !== "string" || !(CALLS as readonly string[]).includes(m)) return this.reply(id, { ok: false, code: "unknown_call", message: `pill has no ${String(m)}` });
     if (m === "contract.call") return this.contractCall(id, Array.isArray(a) ? a : []);
     let run: () => unknown;
     try {
-      run = route(this.o.host, m as CallName, Array.isArray(a) ? a : [], this.memberStore, this.pageAuth);
+      run = route(this.o.host, m as CallName, Array.isArray(a) ? a : [], this.memberStore, this.pageAuth, () => this.spendPress());
     } catch (err) {
       return this.reply(id, refusal(err, m));
     }

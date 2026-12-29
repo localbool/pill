@@ -19,6 +19,10 @@
 // phone's swipe down and another sheet over it are `away` too: the sheet keeps the page (the Dock, the sidebar) inert,
 // so closing it is how the member reaches Inbox at all. Only its Cancel button lets it go. A write confirmed here is
 // let go (`cancel`) by any of the member's own ways out, as before, and by another sheet over it.
+//
+// A web page a View opens for the first time on its site (`links.ts`) is asked about here too: the site as the title, the
+// whole address under it, never cut. Its actions wait a moment as a write's do, and one asked for while another shows is
+// answered dismissed, so what is under a press is what was read.
 
 import { For, Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -28,17 +32,19 @@ import { Ic } from "../ui";
 import type { ConfirmOpts, SelectOpts } from "../sidebar-pages/types";
 import type { HostMenuItem, MenuAnchor, MenuLine } from "../sidebar-pages/bridge";
 import type { CtxLine, CtxOpenSpec } from "../kit/ContextMenu";
+import type { LinkAsk, LinkChoice } from "./links";
 import { effectWord, humanLabel, mutationFields, mutationSummary, type MutationChoice, type MutationConfirm, type MutationPrompt } from "./contracts";
 import "../i18n/catalogs/en/views";
 import { t } from "../i18n/t";
 
-/** How long a write's sheet waits before its actions answer a press (a press meant for what it replaced). */
+/** How long a write's sheet, or a web page's, waits before its actions answer a press (a press meant for what it replaced). */
 const ARM_MS = 500;
 
 type Ask =
   | { kind: "menu"; lines: MenuLine[]; done: (v: string | null) => void }
   | { kind: "confirm"; opts: ConfirmOpts; done: (v: boolean) => void }
   | { kind: "select"; opts: SelectOpts; done: (v: unknown) => void }
+  | { kind: "link"; link: LinkAsk; go: (choice: LinkChoice) => boolean; done: (opened: boolean) => void }
   | { kind: "mutation"; c: MutationConfirm; press: (v: MutationChoice) => void };
 
 /** A write's sheet now: its actions armed yet, a commit out, the Inbox Ask still unanswered after a check. */
@@ -120,6 +126,8 @@ export interface Overlays {
   menu(lines: MenuLine[], anchor?: MenuAnchor): Promise<string | null>;
   confirm(opts: ConfirmOpts): Promise<boolean>;
   select(opts: SelectOpts): Promise<unknown>;
+  /** Asks whether a web page may be opened; `go` runs in the member's own press. Answers whether it opened. */
+  link(link: LinkAsk, go: (choice: LinkChoice) => boolean): Promise<boolean>;
   /** The host's own sheet for a prepared write (F3): never asked for by the frame. */
   mutation(c: MutationConfirm): MutationPrompt;
   /** What the frame itself asked for answered as dismissed (its document is replaced, the App lock came up); a write's sheet is not its. */
@@ -164,7 +172,7 @@ export function makeOverlays(at?: MenuAt): Overlays {
     setAsk(null);
     if (!a) return;
     if (a.kind === "menu") a.done(null);
-    else if (a.kind === "confirm") a.done(false);
+    else if (a.kind === "confirm" || a.kind === "link") a.done(false);
     else if (a.kind === "mutation") a.press(why);
     else a.done(a.opts.multiple ? [] : null);
   };
@@ -189,6 +197,7 @@ export function makeOverlays(at?: MenuAt): Overlays {
   const menuOf = () => (ask()?.kind === "menu" ? (ask() as Extract<Ask, { kind: "menu" }>) : null);
   const confirmOf = () => (ask()?.kind === "confirm" ? (ask() as Extract<Ask, { kind: "confirm" }>) : null);
   const selectOf = () => (ask()?.kind === "select" ? (ask() as Extract<Ask, { kind: "select" }>) : null);
+  const linkOf = () => (ask()?.kind === "link" ? (ask() as Extract<Ask, { kind: "link" }>) : null);
   const mutationOf = () => (ask()?.kind === "mutation" ? (ask() as Extract<Ask, { kind: "mutation" }>) : null);
   /** Lines as groups, parted where a "-" was. */
   const groups = (lines: MenuLine[]) => {
@@ -250,6 +259,33 @@ export function makeOverlays(at?: MenuAt): Overlays {
   const writing = () => ask()?.kind === "mutation";
   /** The frame's own asks never draw over a write's sheet, nor over the App lock: each is answered dismissed. */
   const held = () => writing() || !!at?.locked();
+
+  // The web page asked about whose actions answer a press by now.
+  const [linkArmed, setLinkArmed] = createSignal<Ask | null>(null, { ownedWrite: true });
+  const link = (asked: LinkAsk, go: (choice: LinkChoice) => boolean): Promise<boolean> =>
+    held() || linkOf()
+      ? Promise.resolve(false)
+      : new Promise((done) => {
+          const a: Ask = { kind: "link", link: asked, go, done };
+          open(a);
+          setTimeout(() => ask() === a && setLinkArmed(a), ARM_MS);
+        });
+  const linkReady = () => !!linkOf() && linkArmed() === linkOf();
+  const openLink = (choice: LinkChoice) => {
+    const a = linkOf();
+    if (!a || !linkReady()) return;
+    // In the press itself, before the sheet goes: a browser opens a window for that press alone.
+    const opened = a.go(choice);
+    setAsk(null);
+    a.done(opened);
+  };
+  /** An address in three: what stands before its host, the host, and the rest. */
+  const linkParts = () => {
+    const l = linkOf()?.link;
+    if (!l) return ["", "", ""] as const;
+    const at = l.url.indexOf(l.host);
+    return [l.url.slice(0, at), l.host, l.url.slice(at + l.host.length)] as const;
+  };
 
   const mutation = (c: MutationConfirm): MutationPrompt => {
     let over = false;
@@ -327,6 +363,7 @@ export function makeOverlays(at?: MenuAt): Overlays {
     menu: (lines, anchor) => (held() ? Promise.resolve(null) : new Promise((done) => void ((anchor && openUnder(lines, anchor, done)) || open({ kind: "menu", lines, done })))),
     confirm: (opts) => (held() ? Promise.resolve(false) : new Promise((done) => open({ kind: "confirm", opts, done }))),
     select: (opts) => (held() ? Promise.resolve(opts.multiple ? [] : null) : new Promise((done) => open({ kind: "select", opts, done }))),
+    link,
     mutation,
     closeAsks: () => void (writing() || dismiss()),
     menuOver: over,
@@ -418,6 +455,31 @@ export function makeOverlays(at?: MenuAt): Overlays {
               )}
             </For>
           </ul>
+        </Sheet>
+        <Sheet
+          open={!!linkOf()}
+          title={t("views.link.openHost", { host: linkOf()?.link.host ?? "" })}
+          onClose={dismiss}
+          class="vw-sheet vw-ov-link"
+          foot={
+            <>
+              <Btn onClick={dismiss}>{t("views.cancel")}</Btn>
+              <Show when={linkOf()?.link.keep}>
+                <Btn aria-disabled={linkReady() ? undefined : "true"} onClick={() => openLink("always")}>
+                  {t("views.link.always")}
+                </Btn>
+              </Show>
+              <Btn kind="pri" aria-disabled={linkReady() ? undefined : "true"} onClick={() => openLink("once")}>
+                {t("views.link.open")}
+              </Btn>
+            </>
+          }
+        >
+          <div class="vw-url" dir="ltr" translate="no" role="group" tabindex="0" aria-label={t("views.link.address")}>
+            {linkParts()[0]}
+            <b>{linkParts()[1]}</b>
+            {linkParts()[2]}
+          </div>
         </Sheet>
         <Sheet
           open={!!mutationOf()}

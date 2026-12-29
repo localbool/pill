@@ -803,7 +803,8 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
         "sidebar_page.guide" => {
             let _: pill_proto::SidebarPageGuideArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
             let kit = with.way.map_or(pill_proto::SIDEBAR_PAGE_KIT_LEAST, |way| way.sidebar_pages.kit());
-            Ok(guide(with.way.is_none_or(|way| way.offers_feature(VIEW_BADGES_FEATURE)), kit))
+            let links = with.way.is_some_and(|way| way.offers_feature(VIEW_OPEN_LINKS_FEATURE));
+            Ok(guide(with.way.is_none_or(|way| way.offers_feature(VIEW_BADGES_FEATURE)), links, kit))
         }
         "sidebar_page.list" => {
             let asked: SidebarPageListArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
@@ -942,6 +943,10 @@ pub const VIEW_BADGES_FEATURE: &str = "sidebar_view_badges";
 /// 2's. One made before still opens.
 pub const VIEWS_KIT_3_FEATURE: &str = "views_kit_3";
 
+/// Web pages opened from a View (`pill_proto::features`): where the hub does
+/// not offer it the app opens none, and the guide has a View copy the address.
+pub const VIEW_OPEN_LINKS_FEATURE: &str = "view_open_links";
+
 /// The brands a View's icon may be, sorted: each built-in integration's own
 /// mark, by its folder, and the few no integration carries
 /// ([`pill_proto::PAGE_ICON_BRAND_EXTRAS`]). Read from what this hub was
@@ -966,15 +971,15 @@ pub fn is_svg_file(name: &str, bytes: &[u8]) -> bool {
 }
 
 /// `sidebar_page.guide`: how to build a page, whole (`badges`: whether this
-/// hub offers Views' badges and icons of their own; `kit`: the newest kit it
-/// offers).
-fn guide(badges: bool, kit: u32) -> Value {
+/// hub offers Views' badges and icons of their own; `links`: whether it has
+/// them open web pages; `kit`: the newest kit it offers).
+fn guide(badges: bool, links: bool, kit: u32) -> Value {
     let rules: Vec<Value> = crate::sidebar_page_lint::RULES
         .iter()
         .map(|rule| json!({ "rule": rule, "fix": crate::sidebar_page_lint::fix_of(rule, kit) }))
         .collect();
     let mut said = json!({
-        "guide": guide_said(badges, kit),
+        "guide": guide_said(badges, links, kit),
         "kit": kit,
         "icons": pill_proto::SIDEBAR_PAGE_ICONS,
         "layouts": ["reading", "wide", "full"],
@@ -1013,10 +1018,26 @@ const BADGES_SAID: [&str; 3] = [
     "  badge: {\n    set(badge: Badge): Promise<null>;\n    clear(): Promise<null>;\n  };",
 ];
 
+/// What [`GUIDE`] says under kit 3 of a web page: that a View opens none, and
+/// what is said instead where the hub has them opened
+/// ([`VIEW_OPEN_LINKS_FEATURE`]).
+const WEB_PAGE_SAID: [&str; 2] = [
+    " (never a web page: copy its address with `pill.clipboard.write`, under a `link` icon)",
+    ", or in a press a web page (`kind: \"url\"`, `id` its `https://` address; answers whether it opened)",
+];
+
+/// [`guide_text`] where the hub has Views open web pages. Kit 2's says
+/// nothing of them, so it is the same.
+pub fn guide_text_with_links(kit: u32) -> String {
+    let [never, opened] = WEB_PAGE_SAID;
+    guide_text(kit).replacen(never, opened, 1)
+}
+
 /// The guide as this hub gives it, for the newest `kit` it offers: whole, or
-/// without a word of badges and icons of a View's own.
-fn guide_said(badges: bool, kit: u32) -> String {
-    let whole = guide_text(kit);
+/// without a word of badges and icons of a View's own; `links`: with how a
+/// View opens a web page.
+fn guide_said(badges: bool, links: bool, kit: u32) -> String {
+    let whole = if links { guide_text_with_links(kit) } else { guide_text(kit) };
     if badges {
         return whole;
     }
@@ -1412,7 +1433,7 @@ mod tests {
     /// either, and the rest just as it was.
     #[test]
     fn the_guide_says_badges_and_icons_only_where_they_are_offered() {
-        let (on, off) = (guide(true, 2), guide(false, 2));
+        let (on, off) = (guide(true, false, 2), guide(false, false, 2));
         let (text, less) = (on["guide"].as_str().unwrap(), off["guide"].as_str().unwrap());
         for said in ["`custom_icon: { kind: \"brand\", brand: \"github\" }`", "the standard `icon` that fits", "`custom_icon: { kind: \"file\", path: \"icon.svg\" }`", "`sidebar_page_badge_set`", "`pill.badge?.set({ … }).catch(() => {})`", "`pill.badge?.clear().catch(() => {})`", "clear it at 0"] {
             assert!(text.contains(said), "{said}");
@@ -1435,7 +1456,7 @@ mod tests {
     /// its icons, and rules whose words name nothing of kit 3's.
     #[test]
     fn a_sidebar_page_guide_says_the_kit_its_hub_offers() {
-        let (two, three) = (guide(true, 2), guide(true, 3));
+        let (two, three) = (guide(true, false, 2), guide(true, false, 3));
         assert_eq!((&two["kit"], &three["kit"]), (&json!(2), &json!(3)));
         assert!(two.get("kit_icons").is_none());
         assert_eq!(three["kit_icons"], json!(pill_proto::SIDEBAR_PAGE_KIT_ICONS));
@@ -1457,10 +1478,10 @@ mod tests {
         // Kit 2's words, before `pill.call`'s are written in. Changed on
         // purpose? Say the new hash. By a kit 3 edit? Put it in `{{3}}`.
         assert_eq!(Pages::blob_of(&two), "sha256:4214c85d25e4bed98bcc318e2cca56812cc51fc28422fc9f5f1f17f4288cb031");
-        assert_eq!(guide_said(true, 2), guide_text(2));
+        assert_eq!(guide_said(true, false, 2), guide_text(2));
         let words = |text: &str, name: &str| text.match_indices(name).any(|(at, _)| !text[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-'));
         for badges in [true, false] {
-            let (old, new) = (guide_said(badges, 2), guide_said(badges, 3));
+            let (old, new) = (guide_said(badges, false, 2), guide_said(badges, false, 3));
             for helper in KIT3_HELPERS {
                 assert!(!old.contains(&format!("{helper}(")) && new.contains(&format!("    {helper}(")) && new.contains(&format!("`{helper}`")), "{helper}");
             }
@@ -1566,6 +1587,20 @@ mod tests {
             for said in ["`.u-list` of `.u-row`s", "`.u-table` with `data-prio=\"1|2|3\"` on each `<th>` and `<td>`", "`3` shows only in `layout: \"full\"` past 960px, `2` past 720px, neither on a phone", "at 560px or less, or on a phone, rows become stacked cards unless 2+ `.u-num` columns show", "never a plain `<table>`"] {
                 assert!(primitives.contains(said), "kit {kit}: {said}");
             }
+        }
+    }
+
+    /// A web page is said to be opened only where the hub has Views open them,
+    /// in kit 3's guide alone: kit 2's is the same to the letter.
+    #[test]
+    fn the_guide_says_a_view_opens_a_web_page_only_where_that_is_offered() {
+        let [never, opened] = WEB_PAGE_SAID;
+        for badges in [true, false] {
+            assert_eq!(guide_said(badges, true, 2), guide_said(badges, false, 2));
+            let (off, on) = (guide_said(badges, false, 3), guide_said(badges, true, 3));
+            assert_eq!((off.matches(never).count(), off.contains("kind: \"url\"")), (1, false));
+            assert_eq!(on, off.replace(never, opened));
+            assert!(!on.contains("never a web page") && on.contains("kind: \"url\""));
         }
     }
 
@@ -2295,7 +2330,7 @@ mod tests {
 
     #[test]
     fn the_guide_names_every_rule_icon_and_api() {
-        let guide = guide(true, 2);
+        let guide = guide(true, false, 2);
         let text = guide["guide"].as_str().unwrap();
         for rule in guide["lint_rules"].as_array().unwrap() {
             assert!(text.contains(rule["rule"].as_str().unwrap()), "{rule}");

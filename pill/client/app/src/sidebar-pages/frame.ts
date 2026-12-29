@@ -533,6 +533,25 @@ export function bootFrame(
     }
   }
 
+  // The member's own press, said as it is heard: what the app opens a web page for (`pill.open` of kind `url`), one each.
+  // The browser's own word that a press is under way (`navigator.userActivation`) counts one on Pill's bars and sheets
+  // too, so the app also asks for this. A capture listener on the window, added before any of the Page's, and only what
+  // the browser itself made (`isTrusted`, which no script sets): a Page can neither make one nor be ahead of it. A click
+  // is one only with no pointer or key just before it (a screen reader's), else a press would count twice.
+  let downAt = 0;
+  const press = (e: Event) => {
+    if (!e.isTrusted || picking || (e as KeyboardEvent).repeat) return;
+    const t = now();
+    if (e.type === "click" && t - downAt < 1000) return;
+    if (e.type !== "click") downAt = t;
+    try {
+      send({ t: "press" });
+    } catch {
+      /* the app is gone */
+    }
+  };
+  for (const type of ["pointerdown", "keydown", "click"]) listen(win, type, press, { capture: true, passive: true });
+
   // Pick: asked for by the app (Edit with agent), one element, never by the Page. While it is on, every press and
   // click is the app's: the Page's own listeners never see them.
   let picking = false;

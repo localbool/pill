@@ -750,8 +750,8 @@ fn every_tool_fits_its_budget() {
 fn the_view_guide_fits_its_budget_on_either_kit() {
     const WRITTEN_MOST: usize = 40 * 1024;
     const WHOLE_MOST: usize = 46 * 1024;
-    for kit in [2, 3] {
-        let whole = pill_hub::sidebar_pages::guide_text(kit);
+    use pill_hub::sidebar_pages::{guide_text, guide_text_with_links};
+    for (kit, whole) in [(2, guide_text(2)), (3, guide_text(3)), (3, guide_text_with_links(3))] {
         let (before, rest) = whole.split_once("\n- `pill.call(tool, args)`: ").expect("what a View may call");
         let (call, after) = rest.split_once("\n- `pill.data.list(").expect("what follows it");
         let written = before.len() + after.len();

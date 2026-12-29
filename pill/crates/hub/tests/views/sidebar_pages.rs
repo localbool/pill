@@ -2341,6 +2341,27 @@ async fn a_sidebar_page_is_stamped_with_the_kit_it_needs_where_kit_3_is_offered(
     assert_eq!((now.kit_version, now.versions.iter().map(|v| v.kit_version).collect::<Vec<_>>()), (2, vec![Some(2), Some(3), Some(3), Some(2)]));
 }
 
+/// A web page opened from a View: said in the welcome and the guide only by a
+/// hub told to offer it, by its own name; and every screen reads who publishes
+/// the View, which is what a site allowed for good is held to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_view_opens_web_pages_only_where_the_hub_says_so() {
+    for (told, offered) in [("views_kit_3", false), ("views_kit_3,view_open_links", true)] {
+        let Started { _scratch, hub, mut member, owner } = start_with("sidebar-page-links", 1_900_000_000_000, Some(told)).await;
+        assert_eq!(hub.way.offers_feature("view_open_links"), offered, "{told}");
+        let me = Actor::Member { member: owner.clone() };
+        let launch = ProjectId::parse(&member.created("project.create", json!({ "name": "Spring launch" }))).unwrap();
+        let worker: ThreadId = made(&apply(&hub, "worker", me, Command::ThreadCreate(thread_in(&launch, "Builds the board"))).await);
+        let mut client = as_thread(&hub, &worker, 1_900_000_000_000);
+        let guide = read(&mut client, "sidebar_page.guide", json!({}))["guide"].as_str().unwrap().to_owned();
+        assert_eq!((guide.contains("kind: \"url\""), guide.contains("never a web page")), (offered, !offered), "{told}");
+        let published = command(&mut client, "sidebar_page.upsert", json!({ "slug": "board", "title": "Board", "html": PAGE }));
+        let page = id_in(&published, "spg_");
+        let row = read(&mut client, "sidebar_page.read", json!({ "page": page }));
+        assert_eq!(row["author"], json!({ "by": { "kind": "thread", "thread": worker }, "since": 1 }), "{row}");
+    }
+}
+
 /// Hidden until it is finished: a hub told nothing offers kit 2, says so in
 /// its guide, and publishes no page that surely needs kit 3. One that only
 /// may is a kit 2 page there.

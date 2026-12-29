@@ -82,6 +82,11 @@ export const views: Translated<typeof en> = {
   "change.empty": "空白",
   "change.alsoOnThisItem": "此項目的其他內容",
 
+  "link.openHost": "要開啟{host}嗎？",
+  "link.open": "開啟",
+  "link.always": "此檢視一律允許",
+  "link.address": "位址",
+
   "icon.icons": "圖示",
   "icon.brands": "品牌",
   "icon.custom": "自訂",

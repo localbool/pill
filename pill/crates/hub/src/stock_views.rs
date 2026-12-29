@@ -481,6 +481,7 @@ mod tests {
             read_grants: Vec::new(),
             origin: Some(SidebarPageOrigin { state, ..spec.origin() }),
             contracts: spec.contracts(),
+            author: None,
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         }

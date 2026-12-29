@@ -137,6 +137,12 @@ export interface ViewRow {
   approved: ViewApproval[];
   /** Its Data Contract slots (F2): none for most Views. */
   contracts: ViewContractSlot[];
+  /**
+   * The first of the versions, up to the live one, that one author published without a break (the hub's `author`): what a
+   * member allowed the View for good holds for them alone. Null where nobody is known to have (a pin, a View last
+   * published before the hub kept it).
+   */
+  author_since: number | null;
   rev: number;
 }
 
@@ -146,6 +152,12 @@ const n = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ?
 const sn = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
 const nn = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const arr = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? (v.filter((x) => x && typeof x === "object") as Record<string, unknown>[]) : []);
+
+/** Where a View's author's run starts (`{ by, since }`), or null where the row does not say both. */
+function sinceOf(v: unknown): number | null {
+  const a = v && typeof v === "object" ? (v as Record<string, unknown>) : null;
+  return a?.by && typeof a.since === "number" && Number.isInteger(a.since) && a.since > 0 ? a.since : null;
+}
 
 /** The datasets a list of actions fills, by name. */
 const filledBy = (actions: unknown): string[] => arr(actions).map((a) => s(a.dataset)).filter(Boolean);
@@ -255,6 +267,7 @@ export function viewOf(row: Loose): ViewRow | null {
           fallback: fallback === "none" || fallback === "member_store" || fallback === "project_store" ? fallback : null,
         };
       }),
+    author_since: sinceOf(row.author),
     rev: n(row.rev),
   };
 }

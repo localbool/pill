@@ -81,6 +81,11 @@ export const views = english("views", {
   "change.empty": "Empty",
   "change.alsoOnThisItem": "Also on this item",
 
+  "link.openHost": "Open {host}?",
+  "link.open": "Open",
+  "link.always": "Always from this view",
+  "link.address": "Address",
+
   "icon.icons": "Icons",
   "icon.brands": "Brands",
   "icon.custom": "Custom",

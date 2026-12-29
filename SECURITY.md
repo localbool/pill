@@ -751,6 +751,22 @@ What this does not do: a thread on your machine itself runs as your user, so the
 Pill's tools do, not what a shell there can. Use an Isolated VM or a cloud sandbox for work you
 don't trust with your machines.
 
+## Web pages a View opens
+
+A View runs in a sandboxed frame with no network, so it cannot send what it reads anywhere. Opening a web page
+is a way round that, as an address carries whatever the View puts in it. On a hub that offers it
+(`view_open_links`, off unless the hub is told to), a View may ask Pill to open one, held to this:
+
+- **Your press.** One page for each press or key inside the View itself, never on its own, and never for a press on
+  Pill's own bars or sheets.
+- **`https` alone**, with no name or password in the address, 2,000 characters at most.
+- **You are asked first.** `Open <site>?`, with the whole address and the site as it is really spelled (`xn--…` for one
+  in another script). `Open` is for once. `Always from this view` is kept on that device, for you, that View and that
+  site, where no View can read or write it, and lasts only while the same author publishes the View: a version by
+  anyone else, a thread or a person, and you are asked again.
+
+It opens in your own browser, with no link back to Pill (`noopener`, `noreferrer`). Pill itself sends nothing.
+
 ## Other sites inside the desktop app
 
 The desktop app shows the hub's page in the system's own web view. A few sites are framed inside that

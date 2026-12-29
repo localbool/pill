@@ -374,6 +374,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // needs kit 3, and its guide and its lint are kit 2's
     // (`sidebar_pages::SidebarPages::with_kit`).
     hidden("views_kit_3", "Views: the workbench kit, its colours and icons, and the Workbench shape"),
+    // The app opens the page, once the person has pressed for it and said
+    // yes to the site; the hub keeps who publishes a View
+    // (`SidebarPage::author`) whatever is said here. Unsaid, the app refuses
+    // `pill.open` an address, and the guide has a View copy it.
+    hidden("view_open_links", "Views: a web page opened from a press, asked about the first time for each site"),
     // The app's alone: nothing new is asked of the hub. The rest of the redesign
     // (the answers at an ask's head, its figures and money first, one foot to
     // answer in) is drawn whatever is said here. Unsaid, files stand under each
@@ -679,6 +684,20 @@ mod tests {
         for channel in [Stable, Redpill] {
             assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")), "{channel:?}");
             assert!(says(channel, Some("views_kit_3")) && !says(channel, Some("all,-views_kit_3")), "{channel:?}");
+        }
+    }
+
+    /// An address is a way out of a View's sandbox: on neither track until the
+    /// owner has seen it, and only where a hub is told to by name, never by
+    /// the kit's.
+    #[test]
+    fn view_open_links_is_a_hidden_feature_on_every_track_until_named() {
+        let at = PRODUCT_FEATURES.iter().find(|feature| feature.id == "view_open_links").expect("in the table");
+        assert_eq!(at.stage, FeatureStage::Hidden);
+        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:view_open_links");
+        for channel in [Stable, Redpill] {
+            assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")) && !says(channel, Some("views_kit_3")), "{channel:?}");
+            assert!(says(channel, Some("view_open_links")) && !says(channel, Some("all,-view_open_links")), "{channel:?}");
         }
     }
 
