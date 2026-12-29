@@ -6071,8 +6071,23 @@ impl JobRollbackJournal {
                 notes.jobs.len() - 1
             });
             let job = &mut notes.jobs[at];
-            job.kept = None;
+            // One it made since, which its row does not name yet, is kept on.
+            let same = |kept: &JournaledKept| row.sandbox_id.as_ref() == Some(&kept.sandbox) && row.placement.as_ref().is_none_or(|placed| placed.provider.as_str() == kept.provider);
+            job.kept.take_if(|kept| same(kept));
             job.destroyed = row.sandbox_id.clone().map(|sandbox| JournaledDestroyed { sandbox, at_ms: now_ms });
+        });
+    }
+
+    /// `gone`, a sandbox made for `job` to keep, was destroyed, and the job's
+    /// row does not say it keeps it: no rollback is to have it kept. Only
+    /// where it is the very one noted as kept: one that broke before its job
+    /// failed over is not the one it keeps by then.
+    pub fn note_unnamed_destroyed(&self, job: &str, gone: &JournaledKept, now_ms: i64) {
+        self.note(now_ms, |notes| {
+            if let Some(job) = notes.jobs.iter_mut().find(|noted| noted.job == job && noted.kept.as_ref() == Some(gone)) {
+                job.kept = None;
+                job.destroyed = Some(JournaledDestroyed { sandbox: gone.sandbox.clone(), at_ms: now_ms });
+            }
         });
     }
 
@@ -6111,6 +6126,14 @@ impl JobRollbackJournal {
             read => read?,
         };
         Ok(notes.jobs.into_iter().map(|job| (job.job.clone(), job)).collect())
+    }
+
+    /// Whether a job noted made `sandbox` on `provider` and keeps it, as far
+    /// as is known: whatever its row says, which a rollback may have put back
+    /// to before. Err where that could not be read, never taken for no.
+    pub fn keeps(&self, provider: &str, sandbox: &str) -> Result<bool, String> {
+        let keeps = |job: &JournaledJob| job.kept.as_ref().is_some_and(|kept| kept.provider == provider && kept.sandbox == sandbox);
+        Ok(self.jobs_to_begin_with()?.values().any(|job| keeps(job) && !job.ended.as_ref().is_some_and(|end| end.sandbox_destroyed)))
     }
 
     /// The hub starts after `restore`: noted, before anything is done for
@@ -17177,6 +17200,39 @@ esac
         assert_eq!(journal.jobs().unwrap().len(), 1, "left as it was");
         assert!(journal.begin(&r1, &[], later).unwrap().is_none());
         assert!(journal.jobs().unwrap().is_empty(), "written the next time");
+    }
+
+    /// A sandbox destroyed that its job's row does not name is kept no more
+    /// only where it is the very one the journal has it keep; one its row
+    /// names, never in place of another made since.
+    #[test]
+    fn a_sandbox_destroyed_is_let_go_of_only_where_it_is_the_one_kept() {
+        let dir = tempdir::Dir::new("rollback-journal-unnamed");
+        let journal = JobRollbackJournal::new(dir.0.join("journal.json"));
+        let id = "job_01JD0000000000000000000001";
+        let kept = |provider: &str, sandbox: &str| JournaledKept { provider: provider.into(), sandbox: sandbox.into() };
+        assert_eq!(journal.keeps("sbx_b", "sb-1"), Ok(false), "none yet");
+        journal.note_started(&row_at(id, 10), 10);
+        journal.note_kept(id, kept("sbx_a", "sb-1"), 11);
+        // It failed over: the one that broke is not the one it keeps.
+        journal.note_kept(id, kept("sbx_b", "sb-1"), 12);
+        journal.note_unnamed_destroyed(id, &kept("sbx_a", "sb-1"), 13);
+        journal.note_unnamed_destroyed(id, &kept("sbx_b", "sb-2"), 13);
+        journal.note_unnamed_destroyed("job_01JD0000000000000000000002", &kept("sbx_b", "sb-1"), 13);
+        journal.note_kept_destroyed(&pill_proto::Job { sandbox_id: Some("sb-0".into()), ..row_at(id, 10) }, 13);
+        assert_eq!(journal.jobs().unwrap()[id].kept, Some(kept("sbx_b", "sb-1")));
+        assert_eq!((journal.keeps("sbx_b", "sb-1"), journal.keeps("sbx_a", "sb-1"), journal.keeps("sbx_b", "sb-2")), (Ok(true), Ok(false), Ok(false)));
+        journal.note_unnamed_destroyed(id, &kept("sbx_b", "sb-1"), 14);
+        let noted = &journal.jobs().unwrap()[id];
+        assert_eq!((&noted.kept, noted.destroyed.as_ref().map(|gone| (gone.sandbox.as_str(), gone.at_ms))), (&None, Some(("sb-1", 14))));
+        assert_eq!(journal.keeps("sbx_b", "sb-1"), Ok(false));
+        assert_eq!(journal.jobs().unwrap().len(), 1, "none noted for it");
+        // Destroyed with its job's end, it is kept by nobody.
+        journal.note_ended(&row_at(id, 10), pill_proto::JobState::Failed, None, None, true, Some(kept("sbx_b", "sb-3")), 15);
+        assert_eq!(journal.keeps("sbx_b", "sb-3"), Ok(false));
+        // Not read is never no.
+        let unread = JobRollbackJournal::new(dir.0.clone());
+        assert!(unread.keeps("sbx_b", "sb-1").is_err());
     }
 
     /// A file named with no folder is one in the working folder.

@@ -852,6 +852,21 @@ pub(super) fn takes_steer(speaks: &Speaks, order: &Order) -> bool {
     !is_hub_durable_steer(order) || speaks.durable_steer
 }
 
+/// How `order` goes to the turn a node whose connection reads `speaks` runs
+/// (`only_running`); None where it may not be sent. `may_be_over`: that turn
+/// may have ended there, its end on its way. A steer then goes only so that
+/// the node never begins a turn with it: a durable one marked `only_running`,
+/// one only for its turn to a node that reads that it is (`durable_steer`).
+pub(super) fn steer_mode(speaks: &Speaks, order: &Order, may_be_over: bool) -> Option<bool> {
+    let marked = may_be_over && is_durable_steer(order);
+    let reads = match order {
+        Order::Interrupt { .. } => true,
+        Order::Steer { .. } if marked => speaks.steer_only_running,
+        Order::Steer { .. } => !may_be_over || speaks.durable_steer,
+    };
+    (reads && takes_steer(speaks, order)).then_some(marked)
+}
+
 /// Whether `message` holds what only some nodes read, so was made for what
 /// one connection of its node's does: a project tag, a message of the hub's
 /// own said as one, its files' descriptors apart, a PDF sent natively, a
@@ -1484,6 +1499,12 @@ impl Runner {
     /// on it since, and begun, runs there too): once that is
     /// the node's no longer, what is left stays kept as it is for the
     /// `NodeUp` of the one after it.
+    ///
+    /// A turn handed before that and begun since it said `live` (`open`: what
+    /// was open there then) may be over there by now, its end on its way: a
+    /// stop goes to it all the same, but a durable steer only marked
+    /// `only_running`, as the node may begin a turn with any other. To a node
+    /// that does not read that, it is folded.
     pub(super) async fn send_kept(&mut self, node: &NodeId, conn: u64, live: &[ThreadId], open: &HashMap<ThreadId, u64>) {
         let threads: Vec<ThreadId> = self
             .kept
@@ -1519,7 +1540,16 @@ impl Runner {
             // at after `unanswered`, so one begun between the two is never
             // neither.
             let handed_here = self.handed.get(&thread).is_some_and(|(to, on, _, turn)| to == node && *on == conn && handed_for(turn.as_deref(), running.as_deref()));
-            let begun_here = unanswered.is_none() && self.transcripts.view(&thread).is_some_and(|view| view.turn_open && (handed_here || (view.cut_seq == 0 && !was_open(&view, open.get(&thread).copied()))));
+            let shown = self.transcripts.view(&thread).filter(|view| view.turn_open);
+            let begun_here = unanswered.is_none() && shown.as_ref().is_some_and(|view| handed_here || (view.cut_seq == 0 && !was_open(view, open.get(&thread).copied())));
+            let named = live.contains(&thread);
+            let may_be_over = !named && !handed_here;
+            // A compaction this hub does not hold (it restarted since it was
+            // handed) is held again before anything is sent or folded, as the
+            // reconcile that follows would hold it.
+            if let Some(row) = row.as_ref().filter(|_| shown.is_some() && (named || begun_here)) {
+                self.adopt_compaction(&thread, row);
+            }
             let mut stopped_here = false;
             let mut late = Vec::new();
             // What stays kept, in the order it came: `Some(only_running)`
@@ -1567,12 +1597,12 @@ impl Runner {
                     stopped_here = true;
                     continue;
                 }
-                // A compaction handed there takes a stop, never a steer.
-                let begun_here = begun_here && (matches!(kept.order, Order::Interrupt { .. }) || !self.compacting.contains_key(&thread));
-                let live = (live.contains(&thread) || begun_here) && running.is_some() && (kept.turn.is_none() || kept.turn == running);
-                if live && takes_steer(&speaks, &kept.order) {
+                // A compaction there takes a stop, never a steer.
+                let takes = matches!(kept.order, Order::Interrupt { .. }) || !self.compacting.contains_key(&thread);
+                let live = takes && (named || begun_here) && running.is_some() && (kept.turn.is_none() || kept.turn == running);
+                if let Some(only_running) = steer_mode(&speaks, &kept.order, may_be_over).filter(|_| live) {
                     behind_resent |= is_durable_steer(&kept.order);
-                    again.push((kept, Some(false)));
+                    again.push((kept, Some(only_running)));
                     continue;
                 }
                 // A durable steer of the hub's own sent and never answered
