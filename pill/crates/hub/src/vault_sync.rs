@@ -2889,10 +2889,12 @@ impl WayIn {
             WritebackOp::Delete => (item, v::ItemField::ALL.into()),
             WritebackOp::Upsert => as_sent(&opened.salt, item, &prov)?,
         };
+        // Told only where it says which urls are Pill's to take out.
+        let given = if op == WritebackOp::Upsert && !create && changed.contains(&v::ItemField::Urls) { urls_given(prov.field_hashes.as_deref()) } else { None };
         let push = Push {
             op,
             changed,
-            given: if create { None } else { urls_given(prov.field_hashes.as_deref()) },
+            given,
             item: if create { item.with(|i| i.external_id.clear()) } else { item },
             base: if create { None } else { prov.external_hash.clone() },
         };

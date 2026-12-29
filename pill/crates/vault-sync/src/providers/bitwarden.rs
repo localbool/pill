@@ -929,7 +929,7 @@ fn merged_uris(old: Option<&Value>, urls: &[String], had: UrlsHad<'_>) -> Value 
     }
     loop {
         let there: Vec<&str> = out.iter().map(|uri| str_at(uri, "uri").trim()).collect();
-        let Some((past, spare)) = url_to_move_up(&there, &held) else { break };
+        let Some((past, spare)) = url_to_move_up(&there, &held, None) else { break };
         out.swap(past, spare);
     }
     Value::Array(out)

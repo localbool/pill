@@ -620,7 +620,8 @@ fn remove_field(entry: &mut Entry, key: &str) {
 /// [`URL_BYTES_MOST`], one past the first [`URLS_MOST`] a pull carries. An
 /// extra field that is no text is left too.
 ///
-/// A url Pill added goes where one went, `URL` first, then as a new
+/// A url Pill added that a field left says already, in whatever way, is that
+/// one. Any other goes where one went, `URL` first, then as a new
 /// `KP2A_URL_n`. With none to put there, an entry whose `URL` went has the next
 /// url Pill holds as its own. One left past what a pull carries changes fields
 /// with one Pill does not hold ([`move_held_up`]).
@@ -647,11 +648,13 @@ fn set_urls(entry: &mut Entry, urls: &[String], protect: bool, had: UrlsHad<'_>)
             continue;
         }
         there.insert(url.to_owned());
-        if had {
+        // Written another way, it is the same url, whether Pill had it or not.
+        // One too long to be carried stands for none Pill holds.
+        if crate::url_fits(url) {
             there.insert(form(url));
-            if key != URL {
-                next.get_or_insert(key);
-            }
+        }
+        if had && key != URL {
+            next.get_or_insert(key);
         }
     }
     let url_went = had_url && free.first().is_some_and(|key| key == URL);
@@ -686,16 +689,14 @@ fn set_urls(entry: &mut Entry, urls: &[String], protect: bool, had: UrlsHad<'_>)
 
 /// Has each url Pill holds (`held`, normalized) in a field among those a pull
 /// carries, by changing fields with one it does not hold
-/// ([`url_to_move_up`]), every value kept as it was. Never with `URL`, the
-/// entry's own, which KeePassXC opens.
+/// ([`url_to_move_up`]) or one said twice, every value kept as it was. Never
+/// with `URL`, the entry's own, which KeePassXC opens.
 fn move_held_up(entry: &mut Entry, held: &BTreeSet<String>) {
     loop {
         let there = url_fields(entry);
-        let Some((past, spare)) = url_to_move_up(&there.iter().map(|(_, url)| url.as_str()).collect::<Vec<_>>(), held) else { return };
+        let own = there.iter().position(|(key, _)| key == URL);
+        let Some((past, spare)) = url_to_move_up(&there.iter().map(|(_, url)| url.as_str()).collect::<Vec<_>>(), held, own) else { return };
         let (past, spare) = (&there[past].0, &there[spare].0);
-        if spare == URL {
-            return;
-        }
         if let (Some(up), Some(down)) = (entry.fields.remove(past), entry.fields.remove(spare)) {
             entry.fields.insert(spare.clone(), up);
             entry.fields.insert(past.clone(), down);
@@ -804,8 +805,9 @@ fn update(db: &mut Database, req: &PushRequest, salt: &[u8], bin: Option<&str>) 
     let fields: Vec<ItemField> = req.changed.iter().copied().collect();
     patch_entry(entry, &req.item, &fields, protect, req.urls_had());
     // Unchanged as Pill reads it (an absent field written empty): nothing
-    // to save, no version to keep.
-    if entry_item(entry, found.vault.as_deref(), salt).external_hash == current.external_hash {
+    // to save, no version to keep. The fingerprint takes urls in any order, but
+    // a pull carries the first alone: one moved up among them is a change.
+    if entry_item(entry, found.vault.as_deref(), salt).external_hash == current.external_hash && entry_urls(entry) == entry_urls(&before) {
         return Ok(Step::Answer(applied(&current)));
     }
     keep_in_history(entry, before, history_most);
@@ -1634,6 +1636,92 @@ mod tests {
         let urls = urls.into_iter().filter(|url| url != "https://new3.example/").collect();
         urls_pushed(&path, &jira, urls).await;
         assert_eq!(sorted(jira_urls(&path)), sorted(there.into_iter().filter(|url| url != "https://new3.example/").collect()));
+    }
+
+    /// #90443, #90485: a url added that the entry has already, past what a pull
+    /// carries, moves up among those: saved, though its urls are the same.
+    #[tokio::test]
+    async fn a_url_added_that_is_past_the_window_already_is_in_the_next_pull() {
+        let web = |n: usize| format!("https://h{n}.example/");
+        let extra = |count: usize, apps: usize| -> Vec<(String, String)> { (1..=count).map(|n| (format!("KP2A_URL_{n}"), if n <= apps { format!("androidapp://com.example.a{n}") } else { web(n) })).collect() };
+        let sorted = |mut urls: Vec<String>| {
+            urls.sort();
+            urls
+        };
+        // App links among the first, which Pill does not hold.
+        let scratch = Scratch::new();
+        let path = jira_with(&scratch, &extra(URLS_MOST + 3, 3));
+        let before = jira_urls(&path);
+        let jira = jira_pulled(&path).await;
+        let back = web(URLS_MOST + 3);
+        assert!(!jira.urls.contains(&back) && before.contains(&back), "the premise");
+        let urls = [&jira.urls[..], &[back]].concat();
+        let pushed = urls_pushed(&path, &jira, urls.clone()).await;
+        let pulled = jira_pulled(&path).await;
+        assert_eq!((sorted(pulled.urls.clone()), &pulled.external_hash), (sorted(urls), &pushed.external_hash));
+        assert_eq!(sorted(jira_urls(&path)), sorted(before), "nothing lost, nothing said twice");
+
+        // Every one a website, and two let go with no pull since.
+        let scratch = Scratch::new();
+        let path = jira_with(&scratch, &extra(URLS_MOST + 2, 0));
+        let jira = jira_pulled(&path).await;
+        let jira = urls_pushed(&path, &jira, jira.urls.iter().filter(|url| **url != web(1) && **url != web(2)).cloned().collect()).await;
+        let (before, back) = (jira_urls(&path), web(URLS_MOST + 2));
+        assert_eq!(before.iter().position(|url| *url == back), Some(URLS_MOST), "the premise: still past them");
+        let urls = [&jira.urls[..], &[back]].concat();
+        urls_pushed(&path, &jira, urls.clone()).await;
+        let pulled = jira_pulled(&path).await.urls.clone();
+        assert!(urls.iter().all(|url| pulled.contains(url)), "{pulled:?}");
+        assert_eq!(sorted(jira_urls(&path)), sorted(before));
+    }
+
+    /// #90485: a url added that the entry has past what a pull carries, written
+    /// another way, is that one, moved up as it is written: none is made beside
+    /// it. Let go before the next pull, it goes.
+    #[tokio::test]
+    async fn a_url_added_that_is_there_written_another_way_is_that_one() {
+        let scratch = Scratch::new();
+        let theirs = ["https://GitHub.com/login?tenant=acme", "example.com/auth"];
+        let more: Vec<(String, String)> = (1..=URLS_MOST + 1)
+            .map(|n| (format!("KP2A_URL_{n}"), if n <= 2 { format!("androidapp://com.example.a{n}") } else if n < URLS_MOST { format!("https://h{n}.example/") } else { theirs[n - URLS_MOST].to_owned() }))
+            .collect();
+        let path = jira_with(&scratch, &more);
+        let before = jira_urls(&path);
+        let jira = jira_pulled(&path).await;
+        let added = theirs.map(|url| crate::normalize_url(url).unwrap());
+        assert!(added.iter().zip(theirs).all(|(url, there)| url != there && !jira.urls.contains(url)), "the premise: {added:?}");
+        let pushed = urls_pushed(&path, &jira, [&jira.urls[..], &added[..]].concat()).await;
+        let sorted = |mut urls: Vec<String>| {
+            urls.sort();
+            urls
+        };
+        let there = jira_urls(&path);
+        assert_eq!(sorted(there.clone()), sorted(before.clone()), "each as it was written, and none beside it");
+        assert!(theirs.iter().all(|url| there[..URLS_MOST].iter().any(|carried| carried == url)), "{there:?}");
+        assert_eq!(sorted(jira_pulled(&path).await.urls.clone()), sorted(pushed.urls.clone()));
+        urls_pushed(&path, &pushed, jira.urls.clone()).await;
+        assert_eq!(sorted(jira_urls(&path)), sorted(before.into_iter().filter(|url| !theirs.contains(&url.as_str())).collect()));
+    }
+
+    /// #90485: the entry's own url, which Pill cannot read, keeps its place, and
+    /// a url said twice among the first gives way instead.
+    #[test]
+    fn an_added_url_moves_up_to_where_one_is_said_again() {
+        let mut db = Database::with_config(quick_config());
+        let mut root = db.root_mut();
+        let id = login(&mut root, "One", "alice", "pw", "cmd://ssh host", &[]);
+        let mut entry = root.entry_mut(id).unwrap();
+        let had: Vec<String> = (1..=URLS_MOST - 2).map(|n| format!("https://h{n}.example/")).collect();
+        for (n, url) in had.iter().map(String::as_str).chain(["https://H1.example/"]).enumerate() {
+            put(&mut entry, &format!("KP2A_URL_{}", n + 1), url);
+        }
+        assert_eq!(entry_urls(&entry).len(), URLS_MOST, "the premise: as many as a pull carries");
+        let urls = [&had[..], &["https://new.example/".to_owned()]].concat();
+        set_urls(&mut entry, &urls, false, UrlsHad { salt: SALT, given: Some(&url_fingerprints(SALT, &had)) });
+        assert_eq!((entry.get(URL), entry.get("KP2A_URL_31"), entry.get("KP2A_URL_32")), (Some("cmd://ssh host"), Some("https://new.example/"), Some("https://H1.example/")));
+        let there = entry_urls(&entry);
+        let carried: BTreeSet<String> = urls_kept(&there).collect();
+        assert_eq!(carried, urls.into_iter().collect(), "the next pull carries every one");
     }
 
     /// The entry's own url is never moved, though it is one Pill cannot read

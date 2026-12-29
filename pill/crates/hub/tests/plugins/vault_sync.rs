@@ -731,10 +731,15 @@ async fn a_machines_timed_out_writeback_is_counted_and_backed_off() {
     });
     mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: true, items: vec![item], complete: true, supports_writeback: true, truncated: false, error: None, detail: None })).await;
     pulling.await.unwrap().expect("pulled");
-    let local = json!({ "username": "me", "password": "local-0123", "urls": ["https://bank.example.com"] }).to_string();
+    let local = json!({ "username": "me", "password": "local-0123", "urls": ["https://bank.example.com", "https://pay.example.com"] }).to_string();
     h.send("secret.save", json!({ "name": "kpx/bank", "kind": "password", "value": local, "replace": true })).await.expect("owed");
     let pushing = sync("push");
-    let push_id = mac.until("the write-back", |frame| if let HubFrame::VaultSyncPush(order) = frame { Some(order.id.clone()) } else { None }).await;
+    let order = mac.until("the write-back", |frame| if let HubFrame::VaultSyncPush(order) = frame { Some(order.clone()) } else { None }).await;
+    // #89617: told which urls the item had here, not those it is sent.
+    let salt = pill_vault_sync::hash::unhex(&order.salt).unwrap();
+    assert!(order.changed.contains(&pill_proto::vault::ItemField::Urls) && order.item.urls.len() == 2, "the premise");
+    assert_eq!(order.urls_given, Some(pill_vault_sync::url_fingerprints(&salt, &["https://bank.example.com".to_owned()])));
+    let push_id = order.id.clone();
     mac.send(&NodeFrame::VaultSyncPushed(VaultSyncPushed { id: push_id, ok: false, result: None, error: Some("timed_out".into()), detail: None })).await;
     let pushed = serde_json::to_value(&pushing.await.unwrap().expect("ran").output).unwrap();
     assert_eq!(pushed["error"], json!("timed_out"), "{pushed}");

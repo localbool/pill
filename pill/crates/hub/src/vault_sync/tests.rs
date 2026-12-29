@@ -6187,6 +6187,37 @@ async fn websites_let_go_push_after_push_take_none_that_was_never_here() {
     assert_eq!(sorted(there_now(external).urls.clone()), urls[4..8]);
 }
 
+/// A write-back is told the urls noted only as it changes them: none for
+/// another field's, nor for a delete. They stay noted all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_push_is_told_the_urls_here_only_as_it_changes_them() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let h = Hub::start("push-urls-told").await;
+    let keys = &h.hub.way.keys;
+    let (id, _) = synced_vault(&h, "UrlsTold", &[]).await;
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    let external = "UrlsTold-Bank";
+    let urls = ["https://one.example.com/", "https://two.example.com/"];
+    adapters().onepassword.put_upstream(&salt, with_urls(external, "Bank", "one", &urls).with(|i| i.vault = Some("UrlsTold".into())));
+    sync(&h, &id, "pull").await;
+    let name = &keys.synced_name_of(&id, external).unwrap();
+    let told = || {
+        let vault = adapters().onepassword.vault.lock().unwrap();
+        (vault.pushes, vault.push_urls_given.last().cloned().unwrap())
+    };
+    save(&h, name, "Bank", value_with("two", &urls)).await.unwrap();
+    sync(&h, &id, "push").await;
+    let (first, given) = told();
+    assert_eq!((there_now(external).password.as_str(), given), ("two", None), "its password alone");
+    save(&h, name, "Bank", value_with("two", &urls[..1])).await.unwrap();
+    sync(&h, &id, "push").await;
+    let noted = vs::url_fingerprints(&salt, &urls.map(str::to_owned));
+    assert_eq!((told(), there_now(external).urls.clone()), ((first + 1, Some(noted)), vec![urls[0].to_owned()]));
+    h.owner("secret.delete", json!({ "name": name })).await.unwrap();
+    sync(&h, &id, "push").await;
+    assert_eq!(told(), (first + 2, None), "its delete");
+}
+
 /// What was noted before the urls were ([`URLS_GIVEN`]) reads as it did, and
 /// tells of none.
 #[test]

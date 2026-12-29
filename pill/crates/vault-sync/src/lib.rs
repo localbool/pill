@@ -245,11 +245,12 @@ pub(crate) fn url_fits(url: &str) -> bool {
 /// of `there` a pull carries: its place, and that of the last among them that
 /// is none Pill holds (else one that says again what one before it does), to
 /// change places with. The next pull would else leave out here what was just
-/// written there. None once every one is among them.
+/// written there. None once every one is among them. The one at `immovable`
+/// keeps its place: what it says counts, but none takes it.
 ///
 /// Each change of places brings one Pill holds nearer the front, and puts back
 /// none it needs: asked again until none is left, it ends.
-pub(crate) fn url_to_move_up(there: &[&str], held: &BTreeSet<String>) -> Option<(usize, usize)> {
+pub(crate) fn url_to_move_up(there: &[&str], held: &BTreeSet<String>, immovable: Option<usize>) -> Option<(usize, usize)> {
     let fits: Vec<usize> = (0..there.len()).filter(|at| url_fits(there[*at])).collect();
     let (carried, past) = fits.split_at_checked(URLS_MOST)?;
     let held_at = |at: usize| normalize_url(there[at]).filter(|form| held.contains(form));
@@ -257,6 +258,7 @@ pub(crate) fn url_to_move_up(there: &[&str], held: &BTreeSet<String>) -> Option<
     let (mut spare, mut again) = (None, None);
     for at in carried {
         match held_at(*at).map(|form| first.insert(form)) {
+            _ if immovable == Some(*at) => {}
             None => spare = Some(*at),
             Some(false) => again = Some(*at),
             Some(true) => {}
@@ -849,6 +851,24 @@ mod tests {
         // Not noted: those a pull carries.
         let had = UrlsHad::default().among(&there);
         assert!(had[..URLS_MOST].iter().all(Option::is_some) && had[URLS_MOST..].iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_url_moves_up_to_no_immovable_place() {
+        let mut urls: Vec<String> = (0..=URLS_MOST).map(|n| format!("https://h{n}.example/")).collect();
+        let held: BTreeSet<String> = urls.iter().cloned().collect();
+        let up = |urls: &[String], immovable| url_to_move_up(&urls.iter().map(String::as_str).collect::<Vec<_>>(), &held, immovable);
+        assert_eq!(up(&urls, None), None, "every one carried is held, each once: none to give way");
+        // One said again gives way, whether the immovable one is Pill's or not.
+        urls[7] = "https://H0.example/".into();
+        assert_eq!(up(&urls, Some(0)), Some((URLS_MOST, 7)), "what the immovable one says counts");
+        urls[7] = "https://H1.example/".into();
+        urls[0] = "cmd://ssh host".into();
+        assert_eq!(up(&urls, Some(0)), Some((URLS_MOST, 7)));
+        assert_eq!(up(&urls, None), Some((URLS_MOST, 0)), "one Pill does not hold first, where any may move");
+        // None but the immovable one to give way.
+        urls[7] = "https://h7.example/".into();
+        assert_eq!(up(&urls, Some(0)), None);
     }
 
     #[test]
