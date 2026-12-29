@@ -353,6 +353,7 @@ function SandboxList(props: {
         title={t("settings.sandboxes.stop", { name: stopping()?.name ?? "" })}
         lead={stopping() ? stopLead(stopping()!.s, resumes()) : ""}
         ok={t("settingsInline.projectPage.stop2")}
+        strong={stopping() ? stopErases(stopping()!.s) : false}
         busy={rowBusy()}
         onOk={() => {
           const x = stopping();
@@ -1434,10 +1435,15 @@ export function providerResumes(p: Row | null | undefined): boolean {
 }
 
 /**
- * What stopping a sandbox costs (spec 7.12): a job's ends; a thread's on a provider that resumes sleeps until its
- * thread needs it (and is stopped unasked); one on a provider that does not is gone for good.
+ * What stopping a sandbox costs (spec 7.12): a job's ends, and is erased when it was made without background snapshots;
+ * a thread's on a provider that resumes sleeps until its thread needs it (and is stopped unasked); one on a provider
+ * that does not is gone for good.
  */
-export const stopLead = (s: Row, resumes: boolean): string => (str(s.kind) === "job" ? t("settings.sandboxes.jobEnds") : resumes ? t("settings.sandboxes.sleepsUntilThreadNeeds") : t("settings.sandboxes.cantWokenAgain"));
+export const stopLead = (s: Row, resumes: boolean): string =>
+  str(s.kind) === "job" ? (stopErases(s) ? t("settings.sandboxes.jobNoSnapshotsStop") : t("settings.sandboxes.jobEnds")) : resumes ? t("settings.sandboxes.sleepsUntilThreadNeeds") : t("settings.sandboxes.cantWokenAgain");
+
+/** Whether Stop erases it, as Destroy does: a job's sandbox kept with its background snapshots off (`snapshots: false`). */
+export const stopErases = (s: Row): boolean => str(s.kind) === "job" && s.snapshots === false;
 
 /** Whether Stop asks first: only a thread's sandbox on a provider that resumes it goes to sleep unasked. */
 export const stopAsks = (s: Row, resumes: boolean): boolean => !(str(s.kind) === "thread" && resumes);
@@ -2381,6 +2387,7 @@ function SandboxPage(props: { provider: Row; id: string; go: GoTo }): JSX.Elemen
         [t("settings.devices.lastActive"), agoWords(s().last_active_at)],
         [t("settings.sandboxes.cpu"), F().resources ? cpuCell(s()) : ""],
         [t("settings.sandboxes.ram"), F().resources ? ramCell(s()) : ""],
+        [t("settings.sandboxes.snapshots"), s().snapshots === false ? t("settings.sandboxes.snapshotsOff") : ""],
       ] as Array<[string, string]>
     ).filter(([, v]) => !!v);
   return (
@@ -2438,7 +2445,7 @@ function SandboxPage(props: { provider: Row; id: string; go: GoTo }): JSX.Elemen
         <Show when={F().stop_action && !gone()}>
           <LDanger label={t("settings.sandboxes.destroySandbox")} disabled={!!pending()} onPress={() => setAsking("destroy")} />
         </Show>
-        <Confirm open={asking() === "stop"} title={t("settings.sandboxes.stop", { name: name() })} lead={stopLead(s(), resumes())} ok={t("settingsInline.projectPage.stop2")} busy={!!pending()} onOk={() => void act("stop")} onCancel={() => setAsking("")} />
+        <Confirm open={asking() === "stop"} title={t("settings.sandboxes.stop", { name: name() })} lead={stopLead(s(), resumes())} ok={t("settingsInline.projectPage.stop2")} strong={stopErases(s())} busy={!!pending()} onOk={() => void act("stop")} onCancel={() => setAsking("")} />
         <Confirm open={asking() === "destroy"} title={t("settings.sandboxes.destroy", { name: name() })} lead={destroyLead(s())} ok={t("settings.sandboxes.destroy2")} strong busy={!!pending()} onOk={() => void act("destroy")} onCancel={() => setAsking("")} />
       </LPage>
     </Show>

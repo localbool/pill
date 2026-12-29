@@ -438,6 +438,35 @@ test("P2-5: Stop is decided by whether the provider resumes a thread's sandbox, 
   assert.match(S, /lead=\{stopLead\(s\(\), resumes\(\)\)\}/);
 });
 
+test("itm_01MAZH3BJTYZ07K8HA73SCPC59: stopping a kept sandbox with no snapshots says it is erased, in both Stop dialogs", () => {
+  const off = { kind: "job", state: "running", snapshots: false };
+  const ERASES = "Background snapshots are off. Stopping erases this sandbox — any job in it ends and unsynced work is lost.";
+  for (const resumes of [true, false]) {
+    assert.equal(sb.stopLead(off, resumes), ERASES);
+    assert.equal(sb.stopAsks(off, resumes), true, "never stopped unasked");
+  }
+  assert.equal(sb.stopErases(off), true);
+  // Said only when the hub says `false`: an older hub, or one with its snapshots on, reads as before.
+  for (const snapshots of [undefined, null, true, "false", 0]) {
+    assert.equal(sb.stopErases({ kind: "job", snapshots }), false, String(snapshots));
+    assert.equal(sb.stopLead({ kind: "job", snapshots }, true), "The job in it ends.", String(snapshots));
+  }
+  // A thread's sandbox is checkpointed as it sleeps, whatever it says; one of no kind is not known to be a job's.
+  for (const kind of ["thread", undefined]) {
+    assert.equal(sb.stopErases({ kind, snapshots: false }), false);
+    assert.equal(sb.stopLead({ kind, snapshots: false }, true), "It sleeps until its thread needs it.");
+  }
+  // Both Stop dialogs, the phone row's and the page's, press as Destroy's does when it erases.
+  const list = S.slice(S.indexOf("function SandboxList("), S.indexOf("export const rankWords"));
+  const page = S.slice(S.indexOf("function SandboxPage("));
+  const dialogs = (src) => (src.match(/<Confirm\b[\s\S]*?\/>/g) ?? []).filter((c) => c.includes("stopLead("));
+  assert.equal(dialogs(S).length, 2);
+  assert.match(dialogs(list)[0], /lead=\{stopping\(\) \? stopLead\(stopping\(\)!\.s, resumes\(\)\) : ""\}[\s\S]*strong=\{stopping\(\) \? stopErases\(stopping\(\)!\.s\) : false\}/);
+  assert.match(dialogs(page)[0], /lead=\{stopLead\(s\(\), resumes\(\)\)\}[^>]*strong=\{stopErases\(s\(\)\)\}/);
+  // The page's fact: a label and a word, and no row at all otherwise.
+  assert.match(page, /\["Snapshots", s\(\)\.snapshots === false \? "Off" : ""\]/);
+});
+
 test("P1-6: a write from a row answers in the ledger's words, and a refused one puts the row back to what is saved", async () => {
   answer = { ok: true };
   assert.equal(await sb.wrote("sandbox_provider.update", {}, "Not saved"), true);

@@ -1928,6 +1928,23 @@ impl Sandboxes {
         }
     }
 
+    /// Whether a provider's `create` takes `ephemeral`, so a sandbox asked for
+    /// with `snapshots: false` really went without them: as its `describe`
+    /// says (read now if not yet; not read: false, for one that offers no such
+    /// switch keeps its sandboxes as it always does).
+    pub async fn takes_ephemeral(&self, provider: &SandboxProvider) -> bool {
+        let Ok(program) = program_of(provider) else { return false };
+        let known = self.described.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&program).cloned();
+        let create = match known {
+            Some(d) => d.create,
+            None => match self.describe_at(&program, &self.watched(provider.credential.as_deref()), DESCRIBE_AT_WORK).await {
+                Ok(d) => d.create,
+                Err(_) => return false,
+            },
+        };
+        create.iter().any(|o| o == "ephemeral")
+    }
+
     /// Wakes a stopped sandbox (v1.1 `resume`). The plugin is told its time.
     pub async fn resume(&self, provider: &SandboxProvider, sandbox: &str) -> Result<ResumeOutcome, String> {
         self.resume_within(provider, sandbox, RESUME_WITHIN).await.map(|(outcome, _)| outcome)
@@ -2035,8 +2052,11 @@ impl Sandboxes {
         answer(called, args.first().copied().unwrap_or(""))
     }
 
-    /// Stops a sandbox: synced back first, or with `kill` now. What the
-    /// provider said became of it; one it says is gone (`not_found`) is
+    /// Stops a sandbox at its provider, or with `kill` destroys it now.
+    /// Nothing is synced back here: a thread's sandbox is checkpointed first
+    /// by [`crate::sandbox_links::SandboxLinks::stop_sandbox`], and a job's
+    /// is not (one made without background snapshots is erased by it). What
+    /// the provider said became of it; one it says is gone (`not_found`) is
     /// [`StopOutcome::NotFound`], never a failure to try again.
     pub async fn stop(&self, provider: &SandboxProvider, sandbox: &str, kill: bool) -> Result<StopOutcome, String> {
         let sandbox = sandbox_id(sandbox)?;
@@ -2282,6 +2302,10 @@ pub struct MemberBindings {
     pub jobs: Vec<BoundJob>,
     /// Threads the provider's items name, by id.
     pub named: std::collections::HashMap<String, ThreadFacts>,
+    /// The sandboxes a job kept and made without background snapshots
+    /// (`snapshots: false`), by id: a stop erases each. Empty for a provider
+    /// that offers no such switch ([`Sandboxes::takes_ephemeral`]).
+    pub snapshots_off: std::collections::HashSet<String>,
 }
 
 /// The thread a provider's item names: its `thread`, else a name
@@ -2571,10 +2595,12 @@ fn state_rank(state: &str) -> u8 {
 /// (`thread_title`) and its project as the record has it. A thread's says
 /// its link (`node_id`) where the reader may open a terminal by it; each
 /// says whether one can be opened there now (`terminal_pty`), a job's or a
-/// provider's own never. Running ones first, then starting, then asleep;
-/// each the most recently active first.
+/// provider's own never. A job's made without background snapshots says so
+/// (`snapshots: false`: a stop erases it); no other says anything of them.
+/// Running ones first, then starting, then asleep; each the most recently
+/// active first.
 pub fn merged(mut items: Vec<Value>, bindings: MemberBindings, resume: bool) -> Vec<Value> {
-    let MemberBindings { threads: bound, jobs, named } = bindings;
+    let MemberBindings { threads: bound, jobs, named, snapshots_off } = bindings;
     let state_of = |item: &Value| item["state"].as_str().unwrap_or("running").to_owned();
     let titled = |map: &mut serde_json::Map<String, Value>, title: Option<String>, project: Option<String>| {
         if let Some(title) = title.filter(|t| !t.trim().is_empty()) {
@@ -2616,6 +2642,11 @@ pub fn merged(mut items: Vec<Value>, bindings: MemberBindings, resume: bool) -> 
         }
         titled(map, None, j.project);
     }
+    for item in items.iter_mut().filter(|i| i["id"].as_str().is_some_and(|id| snapshots_off.contains(id))) {
+        let Some(map) = item.as_object_mut() else { continue };
+        map.insert("snapshots".into(), json!(false));
+        map.entry("kind").or_insert(json!("job"));
+    }
     for b in bound {
         let at = items.iter().position(|i| i["id"].as_str() == Some(b.id.as_str()));
         let item = match at {
@@ -2631,6 +2662,7 @@ pub fn merged(mut items: Vec<Value>, bindings: MemberBindings, resume: bool) -> 
         map.insert("thread".into(), json!(b.thread));
         map.remove("job");
         map.remove("job_name");
+        map.remove("snapshots");
         match b.thread_title.filter(|t| !t.trim().is_empty()) {
             Some(title) => map.insert("thread_title".into(), json!(title.trim())),
             None => map.remove("thread_title"),
@@ -2970,6 +3002,7 @@ mod page_of_tests {
             threads: vec![BoundSandbox { thread_title: Some("  Build the landing page ".into()), ..bound("sb-t", "running") }],
             jobs: vec![BoundJob { sandbox: "sb-j".into(), job: "job_1".into(), job_name: Some("cargo test -p pill-hub".into()), thread: Some(T1.into()), thread_title: Some("Fix the hub".into()), project: Some("prj_1".into()), last_active_at: Some(9) }],
             named,
+            ..MemberBindings::default()
         };
         let items = merged(vec![json!({ "id": "sb-t", "name": "pill-thr_sbt" }), json!({ "id": "sb-j", "name": format!("pill-{T1}") }), json!({ "id": "sb-n", "name": format!("pill-{T2}") }), json!({ "id": "sb-x", "name": "nightly-build" })], bindings, true);
         let t = by_id(&items, "sb-t");
@@ -3022,6 +3055,34 @@ mod page_of_tests {
         let fields = SandboxFields { live_sandboxes: true, ..SandboxFields::default() };
         let page = page_of(vec![json!({ "id": "a", "kind": "job" }), json!({ "id": "b", "kind": "vm" })], &live(None), fields);
         assert_eq!(page["items"], json!([{ "id": "a", "kind": "job" }, { "id": "b" }]));
+    }
+
+    /// A job's sandbox made without background snapshots says so
+    /// (`snapshots: false`) and that it is a job's, even with no other
+    /// evidence of it; no other sandbox says anything of snapshots, and a
+    /// thread's never does.
+    #[test]
+    fn only_a_jobs_sandbox_without_snapshots_says_so() {
+        let off = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<std::collections::HashSet<_>>();
+        let bindings = MemberBindings {
+            jobs: vec![BoundJob { sandbox: "led".into(), job: "job_1".into(), ..BoundJob::default() }, BoundJob { sandbox: "snaps".into(), job: "job_2".into(), ..BoundJob::default() }],
+            // `gone` is not listed: nothing is added for it.
+            snapshots_off: off(&["led", "bare", "ours", "gone"]),
+            ..threads(vec![bound("ours", "running")])
+        };
+        let items = merged(vec![json!({ "id": "led" }), json!({ "id": "bare" }), json!({ "id": "snaps" }), json!({ "id": "plain" }), json!({ "id": "ours" })], bindings, true);
+        assert_eq!(items.len(), 5, "{items:?}");
+        for id in ["led", "bare"] {
+            let item = by_id(&items, id);
+            assert_eq!((item["snapshots"].as_bool(), item["kind"].as_str()), (Some(false), Some("job")), "{item}");
+        }
+        for (id, kind) in [("snaps", Some("job")), ("plain", None), ("ours", Some("thread"))] {
+            let item = by_id(&items, id);
+            assert_eq!((item.get("snapshots"), item["kind"].as_str()), (None, kind), "{item}");
+        }
+        // A provider's own word of it is never taken.
+        let said = kept_items(&[json!({ "id": "x", "kind": "job", "snapshots": false })], false, SandboxFields { live_sandboxes: true, ..Default::default() });
+        assert_eq!(by_id(&merged(said, MemberBindings::default(), true), "x").get("snapshots"), None);
     }
 
     /// The member's page says how many of the whole list run, whatever page
