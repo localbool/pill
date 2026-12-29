@@ -8,7 +8,8 @@
 // never reads or sends the sidebar model at all. A test holds this file to it (`sidebar-views-s4-host.test.mjs`): no
 // import of the views list, no `postMessage` of its own (the runtime's channel is the only wire into the frame).
 
-import type { BadgeOpts, HostApi, MenuItem, ConfirmOpts, SelectOpts, OpenTarget, DataQuery, DiscussBrief } from "../sidebar-pages/types";
+import type { BadgeOpts, HostApi, ConfirmOpts, SelectOpts, OpenTarget, DataQuery, DiscussBrief } from "../sidebar-pages/types";
+import type { MenuAnchor, MenuLine } from "../sidebar-pages/bridge";
 import { read, send, the } from "../sync";
 import { toast } from "../kit/Toast";
 import { saveFileData } from "../files/download";
@@ -31,7 +32,8 @@ export interface HostDeps {
     set(params: Record<string, string>): void;
     subscribe(emit: (params: Record<string, string>) => void): () => void;
   };
-  menu(items: MenuItem[]): Promise<string | null>;
+  /** `anchor`: the box in the View it was asked for from, where the View gave one. */
+  menu(lines: MenuLine[], anchor?: MenuAnchor): Promise<string | null>;
   confirm(opts: ConfirmOpts): Promise<boolean>;
   select(opts: SelectOpts): Promise<unknown>;
   open(target: OpenTarget): void;
@@ -149,7 +151,7 @@ const FIELDS_REFUSED = "`fields`: ";
 
 /** What of a View's query the hub answers (`ask`, to send with every page), and what is left to do over the rows (`rest`). */
 interface Split {
-  ask: { project?: string; fields?: string[] };
+  ask: { project?: string; id?: string; view?: "brief"; fields?: string[] };
   /** The states to ask for, one read each, in the order listed: the hub takes one at a time. `undefined`: none named. */
   states: (string | undefined)[];
   rest: DataQuery;
@@ -166,11 +168,13 @@ function statesOf(list: unknown[]): string[] {
 /**
  * Splits a query between the hub and here. The hub answers a `filter`'s `state` and `project` over the whole
  * collection, not only the pages read, and by what a row is about: a brief rule or routine names no `project`, a notice
- * no `state`, and asks and notices are only the open ones unless `state` says. With `fields`, the keys the rest of the
- * query reads are asked for too, then left off the rows given.
+ * no `state`, and asks and notices are only the open ones unless `state` says. An `id` is `record.rows`'s own: one row,
+ * found wherever it lies in the collection and whatever its state, never looked for in the pages read. The hub gives one
+ * row whole where a list's are brief, so with no `fields` it is asked for brief: the same row a list would hold. With
+ * `fields`, the keys the rest of the query reads are asked for too, then left off the rows given.
  */
 function split(q: DataQuery): Split {
-  const { state, project, ...filter } = q.filter ?? {};
+  const { state, project, id, ...filter } = q.filter ?? {};
   const ask: Split["ask"] = {};
   let states: Split["states"] = [undefined];
   if (Array.isArray(state)) states = statesOf(state);
@@ -178,13 +182,15 @@ function split(q: DataQuery): Split {
   else if (state !== undefined) filter.state = state;
   if (typeof project === "string" && PROJECT_ID.test(project)) ask.project = project;
   else if (project !== undefined) filter.project = project;
+  if (typeof id === "string" && id) ask.id = id;
+  else if (id !== undefined) filter.id = id;
   const rest: DataQuery = { filter, ...(q.sort !== undefined ? { sort: q.sort } : {}), ...(q.limit !== undefined ? { limit: q.limit } : {}) };
   if (q.fields?.length) {
     const sorts = q.sort === undefined ? [] : Array.isArray(q.sort) ? q.sort : [q.sort];
     const used = [...Object.keys(filter), ...sorts.map((s) => s.replace(/^-/, ""))].map((path) => path.split(".")[0]!);
     // Rows of several reads are told apart by `id`.
     ask.fields = [...new Set([...q.fields, ...used, ...(states.length > 1 ? ["id"] : [])])];
-  }
+  } else if (ask.id) ask.view = "brief";
   return { ask, states, rest };
 }
 
@@ -440,7 +446,7 @@ export function makeHost(d: HostDeps): HostApi {
     clipboard: { write: (text) => (userActive() ? copyText(text) : Promise.resolve(false)) },
     route: { get: () => d.route.get(), set: (p) => d.route.set(p), subscribe: (emit) => keep(d.route.subscribe(emit)) },
     open: (target) => d.open(target),
-    menu: (items) => d.menu(items),
+    menu: (lines: MenuLine[], anchor?: MenuAnchor) => d.menu(lines, anchor),
     confirm: (opts) => d.confirm(opts),
     select: (opts) => d.select(opts),
     toast: (message, action) => {

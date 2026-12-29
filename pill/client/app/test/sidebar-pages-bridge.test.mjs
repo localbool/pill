@@ -1077,6 +1077,63 @@ test("pill.auth: a feed the app refuses after it opened ends, and a View's words
   ]);
 });
 
+test("pill.menu: a tick, a quiet word and rules between groups go on to the host, with the box it was pressed in when that is whole", async () => {
+  const got = [];
+  const { say, replies } = rig({ menu: (...a) => (got.push(a), "a") });
+  const one = [{ id: "a", label: "Archive" }];
+  const calls = [
+    // Every field named goes on, anything else is left off; a rule that parts nothing is dropped.
+    [{ items: ["-", { id: "a", label: "Squash", checked: true, hint: " Default\u202e ", icon: "x" }, "-", "-", { id: "b", label: "Rebase", checked: false }, "-"], anchor: { x: 10, y: 20, w: 90, h: 28, top: 1 } }],
+    // `checked` and `hint` only as what they are said to be; a long hint is cut, never refused.
+    [[{ id: "a", label: "Archive", checked: "yes", hint: 4 }, { id: "b", label: "Bin", hint: "x".repeat(60) }]],
+    // No whole box: the menu still opens, with none.
+    ...[undefined, null, {}, { x: 1, y: 2 }, { x: 1, y: 2, w: 3, h: NaN }, { x: Infinity, y: 2, w: 3, h: 4 }, { x: "1", y: 2, w: 3, h: 4 }, [1, 2, 3, 4]].map((anchor) => [{ items: one, anchor }]),
+    [{ items: one, anchor: { x: -5.5, y: 0, w: -3, h: 0 } }],
+    // Nothing to choose, or a line that is no item.
+    [["-", "-"]],
+    [["--"]],
+    [Array.from({ length: 41 }, () => "-")],
+  ];
+  calls.forEach((a, i) => say({ t: "call", id: i + 1, m: "menu", a }));
+  await flush();
+  await flush();
+  const r = (id) => replies().find((x) => x.id === id);
+  assert.deepEqual(got[0], [[{ id: "a", label: "Squash", checked: true, hint: "Default" }, "-", { id: "b", label: "Rebase", checked: false }], { x: 10, y: 20, w: 90, h: 28 }]);
+  assert.deepEqual(got[1], [[{ id: "a", label: "Archive" }, { id: "b", label: "Bin", hint: "x".repeat(40) }]]);
+  for (let i = 2; i < 10; i++) assert.deepEqual(got[i], [one], `no anchor for ${JSON.stringify(calls[i][0].anchor)}`);
+  assert.deepEqual(got[10], [one, { x: -5.5, y: 0, w: 0, h: 0 }], "where it is held is the host's to say");
+  assert.equal(got.length, 11);
+  for (const id of [12, 13, 14]) assert.equal(r(id).error?.code, "bad_args", `${id}: ${JSON.stringify(r(id))}`);
+  assert.equal(r(1).value, "a");
+});
+
+test("pill.badge.set takes the 27 icons a sidebar row does, and says so; one kit 3 draws inside a View alone is refused", async () => {
+  const { ICON_NAMES, KIT_ICON_NAMES } = await load("sidebar-pages/icons");
+  assert.equal(ICON_NAMES.length, 27);
+  assert.equal(KIT_ICON_NAMES.length, 81);
+  const got = [];
+  const { say, replies } = rig({ badge: { set: (b) => (got.push(b.icon), null), clear: () => null } });
+  const inside = KIT_ICON_NAMES.filter((n) => !ICON_NAMES.includes(n));
+  const tried = [...ICON_NAMES, ...inside, "no-such-icon"];
+  tried.forEach((icon, i) => say({ t: "call", id: i + 1, m: "badge.set", a: [{ count: 1, icon }] }));
+  await flush();
+  await flush();
+  assert.deepEqual(got, [...ICON_NAMES], "each of the 27, and no other");
+  const refused = replies().filter((r) => !r.ok);
+  assert.equal(refused.length, inside.length + 1);
+  for (const r of refused) {
+    assert.equal(r.error.code, "bad_args");
+    assert.ok(r.error.message.startsWith("pill.badge.set: expected `icon` as one of the 27 sidebar icons (") && r.error.message.includes("git-pull-request"), r.error.message);
+    assert.doesNotMatch(r.error.message, /pill\.icons/, "never the 81 of pill.icons");
+  }
+  // No name at all: refused too (in the smoke check's words, held by the parity test).
+  for (const [i, icon] of ["", 4, null].entries()) say({ t: "call", id: 200 + i, m: "badge.set", a: [{ count: 1, icon }] });
+  await flush();
+  await flush();
+  for (const id of [200, 201, 202]) assert.equal(replies().find((r) => r.id === id)?.error?.code, "bad_args");
+  assert.equal(got.length, 27);
+});
+
 test("forgiving forms: menu({ items }), confirm({ confirmLabel }), export.csv rows as objects, and pill.clipboard.write", async () => {
   const got = [];
   const rec = (name, v) => (...a) => (got.push([name, ...a]), v);
@@ -1112,7 +1169,7 @@ test("forgiving forms: menu({ items }), confirm({ confirmLabel }), export.csv ro
   for (const id of [5, 6, 8, 11, 12]) assert.equal(r(id).ok, true, String(id));
   assert.equal(r(12).value, false, "the host's answer is copied only when it says true");
   const by = got.map(([n, ...a]) => [n, a]);
-  assert.deepEqual(by[0], ["menu", [[{ id: "a", label: "Archive" }]]], "the items alone; the anchor is the host's to place");
+  assert.deepEqual(by[0], ["menu", [[{ id: "a", label: "Archive" }]]], "the items alone: half a box is no anchor");
   assert.deepEqual(by[1], ["confirm", [{ title: "Delete?", confirm: "Delete" }]]);
   assert.deepEqual(by[2], ["confirm", [{ title: "Delete?", confirm: "Remove" }]], "confirm wins over confirmLabel");
   assert.deepEqual(by[3], ["csv", [{ filename: "links.csv", rows: [["url", "n", "tag"], ["a", 1, null], ["b", null, "=x"]], csv: "url,n,tag\r\na,1,\r\nb,,'=x\r\n" }]]);

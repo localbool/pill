@@ -2,6 +2,13 @@
 // as the app's own sheet and confirm, never drawn inside the frame. One at a time: a second ask while one is open
 // answers the first as dismissed. Each resolves the View's promise once (Escape, a press outside and Close dismiss).
 //
+// A menu asked for with the box it was pressed in (`anchor`) opens there on a desktop or a tablet: the app's one context
+// menu (`kit/ContextMenu.tsx`), under the box and held whole inside the View's frame (`menuInFrame`), so no View puts
+// Pill's own menu over Pill's own chrome. On a phone, with no anchor, or in a frame too small for one, it is the sheet.
+// The screen hands the menu in (`MenuAt`). Any way it closes (Escape, a press elsewhere, the address moving, another
+// menu, a new version of the View) answers null. Behind the App lock the frame is still running: whatever it asks for is
+// answered dismissed, and what it had open goes as the lock comes up (the screen's `closeAsks`).
+//
 // A write to a Data Contract slot (F3) is the host's own sheet (`mutation`): one card of what the hub prepared, headed by
 // the item's own name, what changes as old → new, the rest of the item quietly under it, and a strip only for a write
 // that does more than change data or waits on Inbox. Confirm (or, for one sent to Inbox, Check again) is the only way a write is
@@ -18,7 +25,9 @@ import type { JSX } from "@solidjs/web";
 import { Sheet, Confirm } from "../kit/Sheet";
 import { Btn } from "../kit/Button";
 import { Ic } from "../ui";
-import type { ConfirmOpts, MenuItem, SelectOpts } from "../sidebar-pages/types";
+import type { ConfirmOpts, SelectOpts } from "../sidebar-pages/types";
+import type { HostMenuItem, MenuAnchor, MenuLine } from "../sidebar-pages/bridge";
+import type { CtxLine, CtxOpenSpec } from "../kit/ContextMenu";
 import { effectWord, humanLabel, mutationFields, mutationSummary, type MutationChoice, type MutationConfirm, type MutationPrompt } from "./contracts";
 import "../i18n/catalogs/en/views";
 import { t } from "../i18n/t";
@@ -27,7 +36,7 @@ import { t } from "../i18n/t";
 const ARM_MS = 500;
 
 type Ask =
-  | { kind: "menu"; items: MenuItem[]; done: (v: string | null) => void }
+  | { kind: "menu"; lines: MenuLine[]; done: (v: string | null) => void }
   | { kind: "confirm"; opts: ConfirmOpts; done: (v: boolean) => void }
   | { kind: "select"; opts: SelectOpts; done: (v: unknown) => void }
   | { kind: "mutation"; c: MutationConfirm; press: (v: MutationChoice) => void };
@@ -39,21 +48,110 @@ interface MutationState {
   checked: boolean;
 }
 
+/** A box in the window, in CSS pixels. */
+export interface FrameBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** The least room a menu keeps from its frame's edges, and from the box it opens under (px). */
+const MENU_INSET = 8;
+const MENU_GAP = 4;
+/** The most a menu is wide (`.cxm`), and the smallest frame one opens in: under it, the sheet. */
+const MENU_WIDE = 320;
+const FRAME_LEAST = { width: 240, height: 160 };
+/** How long a menu is waited for to be drawn (the app's menu may still be on its way just after launch): then, the sheet. */
+const DRAWN_MOST_MS = 2_000;
+
+const within = (v: number, lo: number, hi: number) => (hi < lo ? lo : Math.min(hi, Math.max(lo, v)));
+
+/** A View's frame in the window: what is seen of it, and where its own corner is, off the window's edge or not. */
+export interface MenuFrame {
+  seen: FrameBox;
+  /** What an anchor is measured from. */
+  corner: { left: number; top: number };
+}
+
+/**
+ * Where a menu of this size stands in the window: 4px under the box it was asked for from, its leading edges in line, or
+ * its trailing ones where that would run past the frame's side; over the box where there is no room under it; and always
+ * whole inside what is seen of the frame, wherever the View said the box is.
+ */
+export function menuInFrame(p: { frame: MenuFrame; anchor: MenuAnchor; width: number; height: number; rtl?: boolean }): { left: number; top: number } {
+  const { anchor: a } = p;
+  const { seen: f, corner } = p.frame;
+  const [lo, hi] = [f.left + MENU_INSET, f.left + f.width - MENU_INSET - p.width];
+  const fits = (left: number) => left >= lo && left <= hi;
+  const sides = [corner.left + a.x, corner.left + a.x + a.w - p.width] as const;
+  const [leading, trailing] = p.rtl ? [sides[1], sides[0]] : sides;
+  const under = corner.top + a.y + a.h + MENU_GAP;
+  const over = corner.top + a.y - MENU_GAP - p.height;
+  const first = f.top + MENU_INSET;
+  const last = f.top + f.height - MENU_INSET - p.height;
+  return {
+    left: within(!fits(leading) && fits(trailing) ? trailing : leading, lo, hi),
+    top: within(under > last && over >= first ? over : under, first, last),
+  };
+}
+
+/** The app's own context menu, as the screen hands it in. Left out, every menu is a sheet. */
+export interface MenuAt {
+  /** The View's frame, or null where a menu is always a sheet (a phone, no frame). */
+  frame(): MenuFrame | null;
+  /** Whether the App lock is up: nothing a frame asks for is drawn, and each is answered dismissed. */
+  locked(): boolean;
+  rtl(): boolean;
+  /**
+   * Calls `then` once the frame has the focus, at once if it has it, and soon in any case. A first press in a View gives
+   * its frame the focus too, and a browser that runs the frame apart says so a moment after the View has asked: a menu
+   * open by then would lose the focus to the frame, and close as if the window had been left.
+   */
+  settled(then: () => void): void;
+  open(spec: CtxOpenSpec): unknown;
+  /** Closes the menu whose rows are `lines`, if it is the one open. */
+  close(lines: CtxLine[]): void;
+  /** Hears the rows of the menu open in the app, or null, each time that changes. */
+  watch(heard: (lines: CtxLine[] | null) => void): void;
+}
+
 export interface Overlays {
-  menu(items: MenuItem[]): Promise<string | null>;
+  menu(lines: MenuLine[], anchor?: MenuAnchor): Promise<string | null>;
   confirm(opts: ConfirmOpts): Promise<boolean>;
   select(opts: SelectOpts): Promise<unknown>;
   /** The host's own sheet for a prepared write (F3): never asked for by the frame. */
   mutation(c: MutationConfirm): MutationPrompt;
+  /** What the frame itself asked for answered as dismissed (its document is replaced, the App lock came up); a write's sheet is not its. */
+  closeAsks(): void;
+  /** Whether a menu stands over the frame: a press there is then to close it, never the View's. */
+  menuOver(): boolean;
   /** Everything open answered as dismissed (the View went away): a write's sheet as `away`, never Cancel. */
   close(): void;
   view(): JSX.Element;
 }
 
-export function makeOverlays(): Overlays {
+export function makeOverlays(at?: MenuAt): Overlays {
   const [ask, setAsk] = createSignal<Ask | null>(null, { ownedWrite: true });
   const [picked, setPicked] = createSignal<string[]>([], { ownedWrite: true });
   const [mut, setMut] = createSignal<MutationState>({ armed: false, busy: false, checked: false }, { ownedWrite: true });
+  // The menu open where it was pressed, and whether one is.
+  let under: { lines: CtxLine[]; done: (v: string | null) => void; shown: boolean } | null = null;
+  const [over, setOver] = createSignal(false, { ownedWrite: true });
+  const endUnder = (v: string | null) => {
+    const u = under;
+    if (!u) return;
+    under = null;
+    setOver(false);
+    at?.close(u.lines);
+    u.done(v);
+  };
+  at?.watch((lines) => {
+    const u = under;
+    // Closed, or another menu in its place. A row chosen closes it first and says which right after: that comes first.
+    // Not open yet (`settled`), only another menu ends it: the one before it closing does not.
+    if (u && lines !== u.lines && (u.shown || lines)) setTimeout(() => under === u && endUnder(null));
+  });
   /**
    * Closed by the member (`cancel`: Cancel; for a write confirmed on the sheet, and any other sheet, Close, Escape, a
    * press outside, a swipe and another sheet over it too), or left (`away`): taken down with the View, Back, or for a
@@ -61,6 +159,7 @@ export function makeOverlays(): Overlays {
    * Inbox write go.
    */
   const dismissAs = (why: "cancel" | "away") => {
+    endUnder(null);
     const a = ask();
     setAsk(null);
     if (!a) return;
@@ -91,8 +190,65 @@ export function makeOverlays(): Overlays {
   const confirmOf = () => (ask()?.kind === "confirm" ? (ask() as Extract<Ask, { kind: "confirm" }>) : null);
   const selectOf = () => (ask()?.kind === "select" ? (ask() as Extract<Ask, { kind: "select" }>) : null);
   const mutationOf = () => (ask()?.kind === "mutation" ? (ask() as Extract<Ask, { kind: "mutation" }>) : null);
-  /** The frame's own asks never draw over a write's sheet: each is answered dismissed while it shows. */
-  const held = () => ask()?.kind === "mutation";
+  /** Lines as groups, parted where a "-" was. */
+  const groups = (lines: MenuLine[]) => {
+    const out: HostMenuItem[][] = [[]];
+    for (const l of lines) l === "-" ? out.push([]) : out[out.length - 1]!.push(l);
+    return out;
+  };
+
+  /**
+   * Holds the menu just opened inside the frame, before it is first painted: its size is known only once it is drawn.
+   * One never drawn (its chunk did not come) is `never`'s: the frame is not left under a menu no one can see.
+   */
+  const hold = (lines: CtxLine[], frame: MenuFrame, anchor: MenuAnchor, never: () => void) => {
+    const until = Date.now() + DRAWN_MOST_MS;
+    const place = () => {
+      if (under?.lines !== lines) return;
+      const el = document.querySelector<HTMLElement>(".cxm-layer:not([data-u-leave]) > .cxm");
+      if (!el) return void (Date.now() < until ? requestAnimationFrame(place) : never());
+      // A View's hint may be long: it gives way before the action's own name (`.vw-cxm`, design/views.css).
+      el.classList.add("vw-cxm");
+      el.style.maxWidth = `${Math.min(MENU_WIDE, frame.seen.width - 2 * MENU_INSET)}px`;
+      el.style.maxHeight = `${frame.seen.height - 2 * MENU_INSET}px`;
+      const to = menuInFrame({ frame, anchor, width: el.offsetWidth, height: el.offsetHeight, rtl: at!.rtl() });
+      el.style.left = `${to.left}px`;
+      el.style.top = `${to.top}px`;
+    };
+    requestAnimationFrame(place);
+  };
+  /** Opens a menu where it was pressed; false where it is to be a sheet. */
+  const openUnder = (lines: MenuLine[], anchor: MenuAnchor, done: (v: string | null) => void): boolean => {
+    const frame = at?.frame();
+    if (!at || !frame || frame.seen.width < FRAME_LEAST.width || frame.seen.height < FRAME_LEAST.height) return false;
+    dismiss();
+    const rows: CtxLine[] = lines.map((l) =>
+      l === "-" ? l : { id: l.id, label: l.label, hint: l.hint, danger: l.danger, disabled: l.disabled, checked: l.checked, run: () => under?.lines === rows && endUnder(l.id) },
+    );
+    under = { lines: rows, done, shown: false };
+    setOver(true);
+    const rtl = at.rtl();
+    const point = menuInFrame({ frame, anchor, width: 0, height: 0, rtl });
+    at.settled(() => {
+      // Dismissed while it waited: answered already.
+      if (under?.lines !== rows) return;
+      under.shown = true;
+      // A View does not say whether a key opened it: the menu itself takes the focus, and Down goes to its first row.
+      at.open({ label: t("views.change.choose"), lines: rows, x: point.left, y: point.top, keyboard: false });
+      hold(rows, frame, anchor, () => {
+        under = null;
+        setOver(false);
+        at.close(rows);
+        open({ kind: "menu", lines, done });
+      });
+    });
+    return true;
+  };
+
+  /** A write's sheet shows: the host's own, never the frame's to take down. */
+  const writing = () => ask()?.kind === "mutation";
+  /** The frame's own asks never draw over a write's sheet, nor over the App lock: each is answered dismissed. */
+  const held = () => writing() || !!at?.locked();
 
   const mutation = (c: MutationConfirm): MutationPrompt => {
     let over = false;
@@ -167,27 +323,51 @@ export function makeOverlays(): Overlays {
   const context = () => fields().filter((f) => !f.changed && f.field !== summary().headingField);
 
   return {
-    menu: (items) => (held() ? Promise.resolve(null) : new Promise((done) => open({ kind: "menu", items, done }))),
+    menu: (lines, anchor) => (held() ? Promise.resolve(null) : new Promise((done) => void ((anchor && openUnder(lines, anchor, done)) || open({ kind: "menu", lines, done })))),
     confirm: (opts) => (held() ? Promise.resolve(false) : new Promise((done) => open({ kind: "confirm", opts, done }))),
     select: (opts) => (held() ? Promise.resolve(opts.multiple ? [] : null) : new Promise((done) => open({ kind: "select", opts, done }))),
     mutation,
+    closeAsks: () => void (writing() || dismiss()),
+    menuOver: over,
     close: () => dismissAs("away"),
     view: () => (
       <>
         <Sheet open={!!menuOf()} title={t("views.change.choose")} onClose={dismiss} class="vw-sheet vw-ov-menu">
-          <ul class="u-list vw-ledger" aria-label={t("views.change.choices")}>
-            <For each={menuOf()?.items ?? []}>
-              {(it) => (
-                <li>
-                  <button type="button" class={it.danger ? "vw-lrow vw-pick danger" : "vw-lrow vw-pick"} disabled={it.disabled} onClick={() => answer((a) => (a as Extract<Ask, { kind: "menu" }>).done(it.id))}>
-                    <span class="vw-lt">
-                      <span class="vw-ln">{it.label}</span>
-                    </span>
-                  </button>
-                </li>
+          <div role="group" aria-label={t("views.change.choices")}>
+            <For each={groups(menuOf()?.lines ?? [])}>
+              {(items, n) => (
+                <ul class="u-list vw-ledger" style={n() ? { "margin-top": "8px", "padding-top": "8px", "border-top": "1px solid var(--u-rule)" } : undefined}>
+                  <For each={items}>
+                    {(it) => (
+                      <li>
+                        <button
+                          type="button"
+                          class={it.danger ? "vw-lrow vw-pick danger" : "vw-lrow vw-pick"}
+                          disabled={it.disabled}
+                          aria-pressed={it.checked === undefined ? undefined : it.checked ? "true" : "false"}
+                          onClick={() => answer((a) => (a as Extract<Ask, { kind: "menu" }>).done(it.id))}
+                        >
+                          <span class="vw-lt">
+                            <span class="vw-ln">{it.label}</span>
+                          </span>
+                          <Show when={it.hint || it.checked}>
+                            <span class="vw-le">
+                              <Show when={it.hint}>
+                                <span class="vw-tag num">{it.hint}</span>
+                              </Show>
+                              <Show when={it.checked}>
+                                <Ic i="i-check" class="u-ic" />
+                              </Show>
+                            </span>
+                          </Show>
+                        </button>
+                      </li>
+                    )}
+                  </For>
+                </ul>
               )}
             </For>
-          </ul>
+          </div>
         </Sheet>
         <Confirm
           open={!!confirmOf()}
