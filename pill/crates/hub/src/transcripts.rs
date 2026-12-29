@@ -10055,6 +10055,22 @@ pub mod said {
         /// The most entries a page reads, of a scan or of the index's
         /// candidates: [`FIND_SCAN_MOST`] when left out.
         pub scan_most: Option<usize>,
+        pub times: FindTimes,
+    }
+
+    /// The longest a page of Find reads for (`scan`) and its totals count for
+    /// (`count`): [`FIND_SCAN_TIME`] and [`FIND_COUNT_TIME`] unless a test
+    /// says otherwise, so that what it checks is not the machine's speed.
+    #[derive(Clone, Copy, Debug)]
+    pub struct FindTimes {
+        pub scan: std::time::Duration,
+        pub count: std::time::Duration,
+    }
+
+    impl Default for FindTimes {
+        fn default() -> FindTimes {
+            FindTimes { scan: FIND_SCAN_TIME, count: FIND_COUNT_TIME }
+        }
     }
 
     /// One entry Find found.
@@ -10568,7 +10584,7 @@ pub mod said {
     /// Whether the totals have counted as far as is cheap: `read`
     /// candidates, or the matches counted, or since `started`.
     fn counted_enough(read: usize, query: &FindQuery, page: &FindPage, started: std::time::Instant) -> bool {
-        read >= FIND_COUNT_MOST + query.limit || page.total_matches >= FIND_COUNT_MATCHES || started.elapsed() >= FIND_COUNT_TIME
+        read >= FIND_COUNT_MOST + query.limit || page.total_matches >= FIND_COUNT_MATCHES || started.elapsed() >= query.times.count
     }
 
     /// Find through the index ([`find`]): whether its totals read every
@@ -10607,7 +10623,7 @@ pub mod said {
                     // Many candidates the needle is not in (common words, a
                     // rare phrase of them): the page ends, and the next goes
                     // on from this one. At least one is read each page.
-                    if read > 0 && (read >= most || started.elapsed() >= FIND_SCAN_TIME) {
+                    if read > 0 && (read >= most || started.elapsed() >= query.times.scan) {
                         (page.has_more, page.total_exact) = (true, false);
                         page.next = Some(FindCursor { scope: n, id: candidate.id + 1, scan: false, unfound: false });
                         if !first_page {
@@ -10705,7 +10721,7 @@ pub mod said {
             let mut rows = stmt.query(params![t, below])?;
             while let Some(row) = rows.next()? {
                 let id: i64 = row.get(0)?;
-                if read > 0 && (read >= most || started.elapsed() >= FIND_SCAN_TIME) {
+                if read > 0 && (read >= most || started.elapsed() >= query.times.scan) {
                     // The next page reads this one on.
                     (page.has_more, whole) = (true, false);
                     page.next = Some(FindCursor { scope: n, id: id + 1, scan: true, unfound: false });
@@ -16253,11 +16269,30 @@ mod tests {
     /// across compactions, an index of an older shape read again.
     mod find {
         use super::*;
+        use crate::usage::tests::budgets_held;
         use pill_proto::ThreadVersion;
         use said::{FindQuery, FindScope};
 
+        /// The most pages of the database ([`pages_read`]) that may be read
+        /// over the 250,000-piece thread by a write with nothing due (it
+        /// reads none), by a page of Find (2,093; 6,059 were the busy thread
+        /// beside it read too), and by a page for a word so common that every
+        /// entry holds it (1,648 for `a`, 6,139 for `th`).
+        const WRITE_PAGES: i64 = 100;
+        const FIND_PAGES: i64 = 4_000;
+        const COMMON_PAGES: i64 = 12_000;
+
+        /// Never cut short by the clock, only by what is counted, so a busy
+        /// machine gives the same pages as an idle one. The clock's own cut:
+        /// [`a_page_the_clock_ends_goes_on_from_there`].
         fn query(needle: &str, threads: &[&ThreadId]) -> FindQuery {
-            FindQuery { needle: needle.into(), scopes: threads.iter().map(|t| FindScope { thread: Some((*t).clone()), ..FindScope::default() }).collect(), limit: 50, ..FindQuery::default() }
+            FindQuery {
+                needle: needle.into(),
+                scopes: threads.iter().map(|t| FindScope { thread: Some((*t).clone()), ..FindScope::default() }).collect(),
+                limit: 50,
+                times: said::FindTimes { scan: Duration::MAX, count: Duration::MAX },
+                ..FindQuery::default()
+            }
         }
 
         /// A long message, its words in the middle; a block streamed in
@@ -16327,6 +16362,28 @@ mod tests {
         fn cpu_time() -> Duration {
             static FIRST: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
             FIRST.get_or_init(Instant::now).elapsed()
+        }
+
+        /// What `ask` gives, and how many pages of the database it read (from
+        /// `conn`'s cache or the disk): its cost, the same however busy the
+        /// machine is.
+        fn pages_read<T>(conn: &Connection, ask: impl FnOnce() -> T) -> (T, i64) {
+            // Both counts since they were last asked for.
+            let taken = || {
+                [rusqlite::ffi::SQLITE_DBSTATUS_CACHE_HIT, rusqlite::ffi::SQLITE_DBSTATUS_CACHE_MISS]
+                    .into_iter()
+                    .map(|op| {
+                        let (mut current, mut highest) = (0, 0);
+                        // SAFETY: `conn`'s open handle, used by this thread alone, and two integers for the call to fill.
+                        let ok = unsafe { rusqlite::ffi::sqlite3_db_status(conn.handle(), op, &mut current, &mut highest, 1) };
+                        assert_eq!(ok, rusqlite::ffi::SQLITE_OK, "the connection's page counts");
+                        i64::from(current)
+                    })
+                    .sum::<i64>()
+            };
+            taken();
+            let given = ask();
+            (given, taken())
         }
 
         /// Memory's entries for `words` ([`said::entry_ids`]), timed against
@@ -16457,8 +16514,18 @@ mod tests {
 
         /// A six-month thread of 250,000 pieces beside a busy one: a page
         /// of it, with its totals, in under 50 ms, never reading the other.
+        ///
+        /// Its cost is held in every run by the pages of the database read,
+        /// which load does not change. The times are held only where the
+        /// hub's other time budgets are ([`budgets_held`]), and printed
+        /// elsewhere:
+        ///
+        /// ```text
+        /// cd pill && cargo test --release -p pill-hub --lib transcripts::tests::find::a_page_of
+        /// ```
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_page_of_a_quarter_million_piece_thread_takes_under_50_ms() {
+            let held = budgets_held();
             let dir = scratch("find-250k");
             let mut ids = IdGen::new();
             let node: NodeId = ids.id(1);
@@ -16477,35 +16544,27 @@ mod tests {
                 let due = said::Due::load(&conn).unwrap();
                 let t: i64 = conn.query_row("SELECT id FROM thread WHERE thread = ?1", [origin.as_str()], |row| row.get(0)).unwrap();
                 assert!(!due.has(t));
-                let mut best = Duration::MAX;
+                let (mut best, mut most_pages) = (Duration::MAX, 0);
                 for _ in 0..5 {
                     let mut index = said::Indexer::default();
                     index.touch(t);
                     let started = Instant::now();
-                    let flushed = index.flush(&conn, &due).unwrap();
+                    let (flushed, pages) = pages_read(&conn, || index.flush(&conn, &due).unwrap());
                     best = best.min(started.elapsed());
+                    most_pages = most_pages.max(pages);
                     assert!(flushed.due.is_empty() && flushed.later.is_empty());
                 }
-                eprintln!("a write touching the 250,000-entry thread, nothing due: {best:?}");
-                assert!(best < Duration::from_millis(1), "{best:?}");
+                eprintln!("a write touching the 250,000-entry thread, nothing due: {best:?}, {most_pages} pages");
+                assert!(most_pages <= WRITE_PAGES, "{most_pages} pages");
+                assert!(!held || best < Duration::from_millis(1), "{best:?}");
                 conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
             }
             let (store, _out, _marks) = store(&dir, &node);
             let ask = query("kingfisher_7f", &[&origin]);
-            // The totals stop counting at `FIND_COUNT_TIME`, which a busy
-            // machine can pass: then they are short, never more, and say so.
-            let totals = |page: &said::FindPage| {
-                if page.total_exact {
-                    assert_eq!(page.total_matches, 250);
-                } else {
-                    assert!(page.total_matches <= 250, "{}", page.total_matches);
-                }
-                page.total_exact
-            };
             let first = store.find(&ask).unwrap();
             assert_eq!(first.hits.len(), 50);
             assert!(first.has_more && !first.scanned && first.other_versions_hits == 0, "{:?}", (first.has_more, first.scanned, first.other_versions_hits));
-            let mut saw_exact = totals(&first);
+            assert_eq!((first.total_matches, first.total_exact), (250, true));
             assert!(first.hits.iter().all(|hit| hit.scope == 0 && hit.seq % 1_000 == 0));
             assert_eq!(first.hits[0].seq, 250_000, "newest first");
             assert!(first.hits.windows(2).all(|pair| pair[0].seq > pair[1].seq));
@@ -16514,17 +16573,19 @@ mod tests {
                 let started = Instant::now();
                 let page = store.find(&ask).unwrap();
                 best = best.min(started.elapsed());
-                assert_eq!((&page.hits, page.has_more, page.next, page.scanned, page.other_versions_hits), (&first.hits, first.has_more, first.next, first.scanned, first.other_versions_hits));
-                saw_exact |= totals(&page);
+                assert_eq!(page, first);
             }
-            assert!(saw_exact, "at least one page counted all 250 matches");
-            eprintln!("thread.find over 250,000 pieces: {best:?}");
-            assert!(best < Duration::from_millis(50), "a page took {best:?}");
+            let conn = open_for_reading(&dir.join("transcripts.db")).unwrap();
+            let (page, pages) = pages_read(&conn, || said::find(&conn, &ask).unwrap());
+            assert_eq!(page, first);
+            eprintln!("thread.find over 250,000 pieces: {best:?}, {pages} pages");
+            assert!(pages <= FIND_PAGES, "a page read {pages} pages");
+            assert!(!held || best < Duration::from_millis(50), "a page took {best:?}");
             // Paged on: the next 50, after the last.
             let next = store.find(&FindQuery { cursor: first.next, ..ask.clone() }).unwrap();
             assert_eq!(first.next.map(|next| (next.scope, next.id, next.scan)), Some((0, first.hits[49].id, false)));
             assert_eq!(next.hits[0].seq, first.hits[49].seq - 1_000);
-            totals(&next);
+            assert_eq!((next.total_matches, next.total_exact), (250, true));
             // Short and common: every entry of both threads holds them.
             for common in ["a", "th"] {
                 let ask = query(common, &[&origin]);
@@ -16536,12 +16597,14 @@ mod tests {
                     best = best.min(started.elapsed());
                 }
                 let page = page.unwrap();
-                eprintln!("thread.find `{common}` over 250,000 pieces: {best:?}");
+                let (_, pages) = pages_read(&conn, || said::find(&conn, &ask).unwrap());
+                eprintln!("thread.find `{common}` over 250,000 pieces: {best:?}, {pages} pages");
                 assert!(page.hits.len() == 50 && page.has_more && !page.scanned && !page.total_exact, "{common}");
                 // The newest entry with a word starting so (the one before
                 // the last, whose words do not).
                 assert!(page.hits.iter().all(|hit| hit.scope == 0) && page.hits[0].seq == 249_999, "{common}: {}", page.hits[0].seq);
-                assert!(best < Duration::from_millis(100), "`{common}` took {best:?}");
+                assert!(pages <= COMMON_PAGES, "`{common}` read {pages} pages");
+                assert!(!held || best < Duration::from_millis(100), "`{common}` took {best:?}");
             }
             // Memory's words all wanted: matched by the index itself, chunk by
             // chunk, and in the long entries' words whole, each by one cursor
@@ -16563,7 +16626,6 @@ mod tests {
             // prefixes merge long lists), which Memory must stay close to:
             // taken in turn, the best of five each, so a loaded moment
             // slows both rather than one.
-            let conn = open_for_reading(&dir.join("transcripts.db")).unwrap();
             let all = said::match_all("message routine 123457").unwrap();
             let words = format!("text : ({all})");
             let mut index_and = conn.prepare("SELECT count(*) FROM piece_fts2 WHERE piece_fts2 MATCH ?1").unwrap();
@@ -16597,11 +16659,13 @@ mod tests {
             // Close to the index's own AND (within three times it); where the
             // machine makes Memory's grouping of the entries itself slower
             // than that (a loaded sandbox), within twice that grouping as it
-            // was before long entries' words whole.
-            assert!(rare <= (native * 3).max(alone * 2) + Duration::from_millis(25), "Memory took {rare:?}, the index alone {native:?}, the chunks alone {alone:?}");
+            // was before long entries' words whole. Times by the clock, taken
+            // at different moments, so held only where the others are; the
+            // entries' own cost is held in every run, by `shapes` above.
+            assert!(!held || rare <= (native * 3).max(alone * 2) + Duration::from_millis(25), "Memory took {rare:?}, the index alone {native:?}, the chunks alone {alone:?}");
             let (far, found) = timed("kestrel osprey");
             assert!((20..=40).contains(&found), "the 20 best and the 20 newest: {found}");
-            assert!(far < Duration::from_millis(1_000), "{far:?}");
+            assert!(!held || far < Duration::from_millis(1_000), "{far:?}");
             // Every one of 20,250 entries holds all three: each is scored.
             let (_, found) = timed("mentions kingfisher passing");
             assert!(found >= 20, "{found}");
@@ -16698,49 +16762,56 @@ mod tests {
                 assert!(!page.scanned && !page.has_more && page.next.is_none() && page.total_exact, "earlier={earlier}: {page:?}");
                 assert_eq!((seqs(&page), page.total_matches, page.other_versions_hits), (all.clone(), total, 2), "earlier={earlier}");
                 assert_eq!(page.total_matches, on_page(&page), "earlier={earlier}");
-                // The totals stop counting at `FIND_COUNT_TIME`, which a
-                // busy machine can pass: then they are short (never fewer
-                // than the page's own), never more, and say so.
-                let totals = |page: &said::FindPage| {
-                    if page.total_exact {
-                        assert_eq!((page.total_matches, page.other_versions_hits), (total, 2), "earlier={earlier}: {page:?}");
-                    } else {
-                        let superseded = page.hits.iter().filter(|hit| hit.superseded).count() as u32;
-                        assert!((on_page(page)..=total).contains(&page.total_matches), "earlier={earlier}: {page:?}");
-                        assert!((superseded..=2).contains(&page.other_versions_hits), "earlier={earlier}: {page:?}");
-                    }
-                    page.total_exact
-                };
-                // Two a page: the first full, its totals still exact. A busy
-                // machine may cut one read's count short, so the first page
-                // is read again (the same page each time) until one counts
-                // every match: only the first page's own reads pin it, so a
-                // full first page marked inexact never passes on a later
-                // page's count.
+                // Two a page: the first full, its totals still exact.
                 ask.limit = 2;
                 let first = store.find(&ask).unwrap();
                 assert_eq!(seqs(&first), all[..2].to_vec(), "earlier={earlier}");
                 assert!(first.has_more, "earlier={earlier}: {first:?}");
                 assert_eq!(first.next.map(|next| (next.scope, next.id, next.scan, next.unfound)), Some((0, first.hits[1].id, false, false)), "earlier={earlier}");
-                let mut first_exact = totals(&first);
-                for _ in 0..5 {
-                    if first_exact {
-                        break;
-                    }
-                    let again = store.find(&ask).unwrap();
-                    assert_eq!((&again.hits, again.has_more, again.next), (&first.hits, first.has_more, first.next), "earlier={earlier}");
-                    first_exact = totals(&again);
-                }
-                assert!(first_exact, "earlier={earlier}: a full first page counted every match on its own walk");
-                // On from there, to the last: the same totals where counted.
+                let totals = |page: &said::FindPage| (page.total_exact, page.total_matches, page.other_versions_hits);
+                assert_eq!(totals(&first), (true, total, 2), "earlier={earlier}: {first:?}");
+                // On from there, to the last: the same totals.
                 let (mut seen, mut cursor) = (seqs(&first), first.next);
                 while let Some(next) = cursor {
                     let page = store.find(&FindQuery { cursor: Some(next), ..ask.clone() }).unwrap();
-                    totals(&page);
+                    assert_eq!(totals(&page), (true, total, 2), "earlier={earlier}: {page:?}");
                     seen.extend(seqs(&page));
                     cursor = page.next.filter(|_| page.has_more);
                 }
                 assert_eq!(seen, all, "earlier={earlier}");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A page whose time is up as it starts still reads one entry, through
+        /// the index or one by one, and says it goes on; the pages after give
+        /// each hit once, and totals the time cut short say so.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_page_the_clock_ends_goes_on_from_there() {
+            assert_eq!((said::FindTimes::default().scan, said::FindTimes::default().count), (Duration::from_millis(40), Duration::from_millis(20)));
+            let dir = scratch("find-clock");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (thread, member): (ThreadId, pill_proto::MemberId) = (ids.id(1), ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            hand(&store, &node, (1..=5).map(|seq| message(&thread, seq, 2_000 + seq as i64, &member, "plover 検索")).collect()).await;
+            store.flush().await;
+            for (needle, scanned) in [("plover", false), ("検索", true)] {
+                let mut ask = query(needle, &[&thread]);
+                ask.times = said::FindTimes { scan: Duration::ZERO, count: Duration::ZERO };
+                let mut seen = Vec::new();
+                loop {
+                    let page = store.find(&ask).unwrap();
+                    assert_eq!((page.hits.len(), page.scanned, page.total_exact, page.total_matches), (1, scanned, false, 1), "{needle}: {page:?}");
+                    seen.push(page.hits[0].seq);
+                    assert_eq!(page.has_more, page.next.is_some(), "{needle}: {page:?}");
+                    if !page.has_more {
+                        break;
+                    }
+                    assert!(seen.len() < 5, "{needle}: never ends: {page:?}");
+                    ask.cursor = page.next;
+                }
+                assert_eq!(seen, vec![5, 4, 3, 2, 1], "{needle}");
             }
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -20890,24 +20961,10 @@ mod tests {
             hand(&store, &node, vec![message(&many, 6_001, 9_000, &member, "the restore routine ran")]).await;
             store.flush().await;
             // 100 candidates, all counted: the first page reads each entry.
-            // The totals stop counting at `FIND_COUNT_TIME` (20 ms), which a
-            // busy machine can pass: then the page says it goes on, nothing
-            // found yet, and is asked again until one counts them all. Only
-            // a page that took that long may stop short.
             let mut ask = query("store routine", &[&few]);
             ask.scan_most = Some(30);
-            let began = Instant::now();
-            let page = loop {
-                let asked = Instant::now();
-                let page = store.find(&ask).unwrap();
-                let took = asked.elapsed();
-                if page.scanned {
-                    break page;
-                }
-                assert!(took >= Duration::from_millis(20), "100 candidates not all counted, after only {took:?}: {page:?}");
-                assert!(page.hits.is_empty() && page.has_more && !page.total_exact && page.next.is_some_and(|next| next.unfound && !next.scan), "{page:?}");
-                assert!(began.elapsed() < Duration::from_secs(60), "no first page counted all 100 candidates: {page:?}");
-            };
+            let page = store.find(&ask).unwrap();
+            assert!(page.scanned, "{page:?}");
             assert_eq!(page.hits.iter().map(|hit| hit.seq).collect::<Vec<_>>(), vec![101], "{page:?}");
             // 6,000, more than the totals read: on through the candidates,
             // nothing found yet, then each entry from the start.
@@ -20919,8 +20976,7 @@ mod tests {
                 seen.extend(page.hits.iter().map(|hit| hit.seq));
                 if !page.scanned {
                     assert!(page.hits.is_empty() && page.has_more && page.next.is_some_and(|next| next.unfound && !next.scan), "{page:?}");
-                    // Below the page before, so the pages end, however many
-                    // a busy machine's time splits them into.
+                    // Below the page before, so the pages end.
                     assert!(ask.cursor.is_none_or(|before| page.next.is_some_and(|next| next.id < before.id)), "it goes on: {page:?}");
                     carried += 1;
                 }

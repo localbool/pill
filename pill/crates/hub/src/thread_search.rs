@@ -789,6 +789,7 @@ pub async fn find(record: &Record, with: &ReadWith<'_>, actor: &Actor, args: Val
         cursor,
         limit,
         scan_most: None,
+        times: said::FindTimes::default(),
     };
     let page = {
         let store = transcripts.clone();
