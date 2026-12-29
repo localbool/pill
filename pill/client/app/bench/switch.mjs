@@ -14,7 +14,8 @@
 // its first entry (frame times, and how many turns are drawn at most).
 // `--back N`: last, going back and forth N times, each move from a page at
 // rest: two threads, two long ones, a thread and Agent Activity, Home and a
-// project; from asking to the frame that shows it, painted.
+// project; from asking to the frame that shows it, painted (a page of a
+// list: its first row).
 
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -202,7 +203,9 @@ try {
     await back("back_threads", [thread(a), thread(b)]);
     if ((world.long ?? []).length > 1) await back("back_long_threads", world.long.slice(0, 2).map(thread));
     await back("back_activity", [{ name: "activity", at: ".ags-r", to: { project, screen: { kind: "agent-discussions" } } }, thread(a)]);
-    await back("back_home", [{ name: "home", at: ".home-th", to: { project: null, screen: { kind: "none" } } }, { name: "project", at: ".main.pjo", to: { project, screen: { kind: "none" } } }]);
+    // Each at a row of what it lists, never at the page alone: one drawn empty first, its rows a moment after, is not there
+    // any sooner than one drawn whole.
+    await back("back_home", [{ name: "home", at: ".home-th .htr, .home-th .nil", to: { project: null, screen: { kind: "none" } } }, { name: "project", at: ".main.pjo .gl-r, .main.pjo .pj-none", to: { project, screen: { kind: "none" } } }]);
   }
   console.log(JSON.stringify(results));
 } finally {
