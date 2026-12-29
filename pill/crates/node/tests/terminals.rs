@@ -3,9 +3,9 @@
 //!
 //! The node says `terminal_pty`; opens a login shell only while remote
 //! commands are on (in the folder named, else home); its shell keeps its
-//! folder and environment from one command to the next; Ctrl+C stops a
-//! program; a resize reaches the PTY; input numbered by a viewer is
-//! written once; output goes to the hub only while it subscribes, and a
+//! folder and environment from one command to the next, and its folder and
+//! title are told as they change; Ctrl+C stops a program; a resize reaches
+//! the PTY; input numbered by a viewer is written once; output goes to the hub only while it subscribes, and a
 //! viewer that comes back is replayed what it lacks from the last 1 MiB, or
 //! told it lacks too much; the shell outlives the line to the hub; and a
 //! close or an exit ends it.
@@ -264,6 +264,20 @@ async fn a_real_shell_on_a_pty_from_open_to_close() {
     let sub = std::fs::canonicalize(work.join("sub")).unwrap();
     let shown = text.rsplit("at:").next().unwrap();
     assert!(shown.starts_with(&format!("{} kept", sub.display())) || shown.contains("/work/sub kept"), "{text}");
+
+    // Its viewers are told the folder it is in now and the title it set, by
+    // the tick alone, and a look at it says the same.
+    keys.type_in(&hub, &id, "printf '\\033]2;a title\\007'\r");
+    let id_for = id.clone();
+    hub.wait("its folder and title said", SOON, move |seen| {
+        events(seen, &id_for)
+            .iter()
+            .any(|event| matches!(event, TerminalEventKind::Status { cwd: Some(cwd), title: Some(title), .. } if cwd.ends_with("/work/sub") && title == "a title"))
+            .then_some(())
+    })
+    .await;
+    let status = status_of(&hub, &id).await;
+    assert_eq!((std::fs::canonicalize(&status.cwd).unwrap(), status.title.as_deref()), (sub.clone(), Some("a title")));
 
     // Input sent twice under one number is written once.
     let twice = keys.frame(&id, "echo dup-$((40+2))\r");

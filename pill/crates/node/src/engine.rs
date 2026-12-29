@@ -1317,13 +1317,20 @@ impl TerminalStream {
 }
 
 /// How a terminal stands ([`Engine::terminal_status`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PtyStatus {
     /// A program other than its shell is in its foreground.
     pub busy: bool,
     pub exited: bool,
     /// That program's process (Unix), when there is one.
     pub foreground: Option<u32>,
+    /// Its shell's process (Unix), while it runs.
+    pub shell: Option<u32>,
+    /// The title its programs last set, as they said it.
+    pub title: Option<String>,
+    /// The folder of this machine a program last said it is in: only said,
+    /// where the shell's process can be asked.
+    pub folder: Option<String>,
 }
 
 /// Told of a viewer's input that was taken at once and then not written
@@ -1376,7 +1383,8 @@ impl Engine {
         let terminals = &self.runtime.core().terminals;
         let status = terminals.status(id).map_err(terminal_error)?;
         let foreground = if status.busy { terminals.foreground_process(id).map_err(terminal_error)? } else { None };
-        Ok(PtyStatus { busy: status.busy, exited: status.exited, foreground })
+        let zeron_engine::terminals::Described { shell, title, folder } = terminals.described(id).map_err(terminal_error)?;
+        Ok(PtyStatus { busy: status.busy, exited: status.exited, foreground, shell, title, folder })
     }
 
     /// End the shell and let go of its output.

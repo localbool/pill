@@ -38,12 +38,52 @@ pub(super) struct ProgramTracker {
     oversized: bool,
     records: BTreeMap<String, Record>,
     clock: u64,
+    /// The folder last said (OSC 7), of this machine's ([`said_folder`]).
+    folder: Option<String>,
 }
 
 #[derive(Default)]
 pub(super) struct Update {
     pub changed: bool,
     pub queries: usize,
+}
+
+/// The folder an OSC 7 says (`file://host/path`, percent-encoded), when it is
+/// one of this machine's, `here`: a shell on another (over ssh) says its own.
+/// On `windows` a drive's alone: a share's (`//server/x`) would be asked of
+/// whatever server the output names.
+fn said_folder(said: &[u8], here: &str, windows: bool) -> Option<String> {
+    let rest = std::str::from_utf8(said).ok()?.strip_prefix("file://")?;
+    let (host, path) = rest.split_at(rest.find('/')?);
+    let first = |name: &str| name.split('.').next().unwrap_or_default().to_ascii_lowercase();
+    if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") && first(host) != first(here) {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut left = path.as_bytes();
+    while let [byte, after @ ..] = left {
+        let (byte, after) = match (byte, after) {
+            (b'%', [high, low, after @ ..]) => {
+                let digit = |digit: &u8| char::from(*digit).to_digit(16);
+                ((digit(high)? * 16 + digit(low)?) as u8, after)
+            }
+            (byte, after) => (*byte, after),
+        };
+        bytes.push(byte);
+        left = after;
+    }
+    let path = String::from_utf8(bytes).ok()?;
+    if path.chars().any(char::is_control) {
+        return None;
+    }
+    if !windows {
+        return Some(path);
+    }
+    let path = path.strip_prefix('/')?;
+    let [drive, b':', b'/', ..] = path.as_bytes() else {
+        return None;
+    };
+    drive.is_ascii_alphabetic().then(|| path.replace('/', "\\"))
 }
 
 impl ProgramTracker {
@@ -125,6 +165,11 @@ impl ProgramTracker {
             update.queries += 1;
         } else if self.osc == b"133;A" || self.osc.starts_with(b"133;A;") {
             update.changed |= self.end_command();
+        } else if let Some(said) = self.osc.strip_prefix(b"7;") {
+            let host = gethostname::gethostname();
+            if let Some(folder) = said_folder(said, &host.to_string_lossy(), cfg!(windows)) {
+                self.folder = Some(folder);
+            }
         } else if let Some(body) = self.osc.strip_prefix(b"7501;") {
             // Validate the entire report before changing any record.
             if let Some(report) = parse(body) {
@@ -172,6 +217,11 @@ impl ProgramTracker {
                 }
             }
         }
+    }
+
+    /// The folder a program here last said it is in.
+    pub fn folder(&self) -> Option<&str> {
+        self.folder.as_deref()
     }
 
     /// Process exit and OSC 133 A end live records, never invent success.
@@ -370,6 +420,28 @@ mod tests {
 
     fn report(body: &str) -> Vec<u8> {
         format!("\x1b]7501;{body}\x1b\\").into_bytes()
+    }
+
+    #[test]
+    fn a_folder_said_is_this_machines_and_read_as_it_was_written() {
+        let unix = |said: &str| said_folder(said.as_bytes(), "Studio.local", false);
+        assert_eq!(unix("file:///home/me/a%20b%C3%A9").as_deref(), Some("/home/me/a bé"));
+        assert_eq!(unix("file://studio/srv").as_deref(), Some("/srv"));
+        assert_eq!(unix("file://localhost/srv").as_deref(), Some("/srv"));
+        // Another machine's (over ssh), no address of a file's, or none a
+        // folder can have.
+        for said in ["file://elsewhere/srv", "file://studio", "/srv", "https://studio/srv", "file:///a%0Ab", "file:///a%zz", "file:///%FF"] {
+            assert_eq!(unix(said), None, "{said}");
+        }
+        let windows = |said: &str| said_folder(said.as_bytes(), "studio", true);
+        assert_eq!(windows("file:///C:/Users/me").as_deref(), Some(r"C:\Users\me"));
+        for said in ["file:////server/share", "file:///srv", "file:///C:", "file://server/share"] {
+            assert_eq!(windows(said), None, "{said}");
+        }
+        let mut tracker = ProgramTracker::default();
+        tracker.feed(b"\x1b]7;file:///one\x07");
+        tracker.feed(b"\x1b]7;file://elsewhere/two\x1b\\");
+        assert_eq!(tracker.folder(), Some("/one"));
     }
 
     #[test]

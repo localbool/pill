@@ -35,17 +35,22 @@ impl Dimensions for Size {
     }
 }
 
-/// Collects the emulator's answers (its `PtyWrite` events).
+/// Collects the emulator's answers (its `PtyWrite` events), and the title
+/// it was last given.
 #[derive(Clone, Default)]
-struct Answers(Arc<Mutex<Vec<u8>>>);
+struct Answers(Arc<Mutex<Vec<u8>>>, Arc<Mutex<Option<String>>>);
 
 impl EventListener for Answers {
     fn send_event(&self, event: Event) {
-        if let Event::PtyWrite(text) = event {
-            self.0
+        match event {
+            Event::PtyWrite(text) => self
+                .0
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .extend_from_slice(text.as_bytes());
+                .extend_from_slice(text.as_bytes()),
+            Event::Title(title) => *self.1.lock().unwrap_or_else(PoisonError::into_inner) = Some(title),
+            Event::ResetTitle => *self.1.lock().unwrap_or_else(PoisonError::into_inner) = None,
+            _ => {}
         }
     }
 }
@@ -87,6 +92,11 @@ impl HostReplies {
         )
     }
 
+    /// The title last set (OSC 0 or 2), as it was said.
+    pub fn title(&self) -> Option<String> {
+        self.answers.1.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     pub fn resize(&mut self, cols: u16, rows: u16) {
         self.term.resize(size(cols, rows));
     }
@@ -112,6 +122,21 @@ mod tests {
         assert_eq!(host.feed(b"hello\x1b[6n"), b"\x1b[1;6R");
         // Plain output asks nothing.
         assert!(host.feed(b"just text\r\n").is_empty());
+    }
+
+    #[test]
+    fn the_title_is_the_one_last_set() {
+        let mut host = HostReplies::new(80, 24);
+        assert_eq!(host.title(), None);
+        host.feed(b"\x1b]0;first\x07");
+        assert_eq!(host.title().as_deref(), Some("first"));
+        // In two reads, and ended either way.
+        host.feed(b"\x1b]2;sec");
+        host.feed(b"ond\x1b\\$ ");
+        assert_eq!(host.title().as_deref(), Some("second"));
+        // The icon's name alone is no title.
+        host.feed(b"\x1b]1;icon\x07");
+        assert_eq!(host.title().as_deref(), Some("second"));
     }
 
     /// End to end in a real PTY: a program asking for the cursor position

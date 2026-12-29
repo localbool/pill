@@ -739,6 +739,54 @@ async fn an_unsubscribe_while_a_subscribe_is_taken_up_still_wins() {
     assert!(super::locked(&terminals.state).arrivals.is_empty(), "a stamp was left behind");
 }
 
+/// The same, landing just there: after the subscribe's first look at the
+/// router, before its viewer is made. Its stamp still stands then, so the
+/// unsubscribe sees what it undoes.
+#[tokio::test]
+async fn an_unsubscribe_as_a_subscribes_node_is_looked_at_still_wins() {
+    let studio = node(1);
+    let (terminals, _lines, mut sent) = router(&[(studio.clone(), true)]);
+    terminals.arrived(1, 60, &Wanted::TerminalSubscribe { node: studio.clone(), terminal_id: "t1".into(), after_seq: None });
+    let unsubscribe = Wanted::TerminalUnsubscribe { node: studio.clone(), terminal_id: "t1".into() };
+    let ran = Arc::new(Mutex::new(false));
+    let told = ran.clone();
+    *super::locked(&terminals.taking_up) = Some(Box::new(move |terminals| {
+        assert!(terminals.now(1, 61, &unsubscribe).unwrap().is_ok());
+        *told.lock().unwrap() = true;
+    }));
+    let subscribed = tokio::time::timeout(Duration::from_secs(5), terminals.subscribe(1, 60, studio.clone(), "t1".into(), None)).await;
+    assert_eq!(subscribed.expect("it went on to ask the node").unwrap_err(), UNSUBSCRIBED_SINCE);
+    assert!(*ran.lock().unwrap(), "nothing landed in between");
+    assert!(none_sent(&mut sent[0]));
+    assert!(terminals.viewers(&studio, "t1").is_empty());
+    assert!(super::locked(&terminals.state).arrivals.is_empty(), "a stamp was left behind");
+}
+
+/// What is held for a viewer while its subscribe is answered is bounded in
+/// bytes as well as in events: a burst of large ones is told it lagged, and
+/// as many as fit are all sent.
+#[tokio::test]
+async fn what_waits_for_a_viewer_is_bounded_in_bytes() {
+    let studio = node(1);
+    let (terminals, lines, mut sent) = router(&[(studio.clone(), true)]);
+    let large = |seq: u64| TerminalEventKind::Data { seq, data_b64: "A".repeat(64 * 1024) };
+    let fit = (super::PENDING_BYTES_MOST / (64 * 1024)) as u64;
+    subscribe(&terminals, &mut sent[0], &studio, 1, "t1", None, vec![data(1)], || {
+        for seq in 2..2 + fit {
+            live(&terminals, &studio, "t1", large(seq));
+        }
+    })
+    .await;
+    assert_eq!(lines.seqs(1), (1..2 + fit).collect::<Vec<_>>());
+    subscribe(&terminals, &mut sent[0], &studio, 2, "t1", None, vec![data(1)], || {
+        for seq in 100..100 + fit + 1 {
+            live(&terminals, &studio, "t1", large(seq));
+        }
+    })
+    .await;
+    assert_eq!(lines.events(2), [TerminalEventKind::Lagged { earliest_seq: 1 }]);
+}
+
 /// Whether a node holds an open shell is what the node itself lists: one
 /// that has exited is none, nor is any of a node away or from before. One
 /// that answers nothing is taken to hold one, only for so long, however

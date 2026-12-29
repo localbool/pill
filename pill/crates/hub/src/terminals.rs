@@ -84,6 +84,12 @@ pub const SHELLS_UNHEARD_MOST: Duration = Duration::from_secs(5 * 60);
 /// past it, it is told it lagged.
 const PENDING_MOST: usize = 4096;
 
+/// The most base64 of output held for a viewer meanwhile, past which it is
+/// told it lagged too: as much as its line holds of terminals' output. A
+/// burst's events are up to 64 KiB each, and [`PENDING_MOST`] of those
+/// would be hundreds of megabytes.
+const PENDING_BYTES_MOST: usize = 2 * 1024 * 1024;
+
 /// How long one piece of a replay waits for room on its line: past it, the
 /// viewer is told it lagged.
 pub const REPLAY_WAIT: Duration = Duration::from_secs(5);
@@ -217,6 +223,36 @@ struct Asked {
     overflow: bool,
 }
 
+/// Live events held for a viewer while its subscribe is answered.
+#[derive(Debug, Default)]
+struct Pending {
+    events: Vec<TerminalEventKind>,
+    /// The bytes they hold ([`event_bytes`]).
+    bytes: usize,
+}
+
+impl Pending {
+    /// Holds `event` too: false, and nothing held, when there is no room
+    /// ([`PENDING_MOST`], [`PENDING_BYTES_MOST`]).
+    fn hold(&mut self, event: &TerminalEventKind) -> bool {
+        let bytes = event_bytes(event);
+        if self.events.len() >= PENDING_MOST || self.bytes + bytes > PENDING_BYTES_MOST {
+            return false;
+        }
+        self.bytes += bytes;
+        self.events.push(event.clone());
+        true
+    }
+}
+
+/// About the bytes an event holds: its output's.
+fn event_bytes(event: &TerminalEventKind) -> usize {
+    match event {
+        TerminalEventKind::Data { data_b64, .. } => data_b64.len(),
+        _ => 16,
+    }
+}
+
 /// One line watching one terminal.
 #[derive(Debug, Default)]
 struct Viewer {
@@ -224,7 +260,7 @@ struct Viewer {
     last: u64,
     /// Its subscribe is still being answered (or its replay sent): live
     /// events wait here.
-    pending: Option<Vec<TerminalEventKind>>,
+    pending: Option<Pending>,
     /// Told [`TerminalEventKind::Lagged`]: nothing more until it
     /// subscribes again.
     lagged: bool,
@@ -261,12 +297,19 @@ impl State {
     }
 }
 
+#[cfg(test)]
+type TakingUp = Box<dyn FnOnce(&Terminals) + Send>;
+
 /// The hub's standalone terminals.
 pub struct Terminals {
     outbox: Outbox,
     lines: OnceLock<Box<dyn ToLines>>,
     next: AtomicU64,
     state: Mutex<State>,
+    /// A test's own, run once by a subscribe between its two looks at the
+    /// router (while it looks whether its node is ready).
+    #[cfg(test)]
+    taking_up: Mutex<Option<TakingUp>>,
 }
 
 fn event_frame(key: &Key, event: TerminalEventKind) -> FeedFrame {
@@ -275,7 +318,14 @@ fn event_frame(key: &Key, event: TerminalEventKind) -> FeedFrame {
 
 impl Terminals {
     pub fn new(outbox: Outbox) -> Terminals {
-        Terminals { outbox, lines: OnceLock::new(), next: AtomicU64::new(first_req()), state: Mutex::new(State::default()) }
+        Terminals {
+            outbox,
+            lines: OnceLock::new(),
+            next: AtomicU64::new(first_req()),
+            state: Mutex::new(State::default()),
+            #[cfg(test)]
+            taking_up: Mutex::new(None),
+        }
     }
 
     /// Where frames to client lines go, from the feed's start on.
@@ -449,10 +499,7 @@ impl Terminals {
                 if &asked.node != node || asked.expect != Expect::Subscribe(terminal_id) || event.seq().is_none() {
                     return;
                 }
-                let size = match &event {
-                    TerminalEventKind::Data { data_b64, .. } => data_b64.len(),
-                    _ => 16,
-                };
+                let size = event_bytes(&event);
                 if asked.replay_bytes + size > REPLAY_HELD_MOST {
                     asked.overflow = true;
                 } else {
@@ -484,8 +531,9 @@ impl Terminals {
         let live = {
             let mut state = locked(&self.state);
             let Some(viewers) = state.viewers.get_mut(&key) else {
-                // Nobody watches it: the node is told to stop sending.
-                drop(state);
+                // Nobody watches it: the node is told to stop sending. Under
+                // the lock, as in `forget_viewer`: a subscribe made meanwhile
+                // is sent after it, never undone by it.
                 self.outbox.send(node, &HubFrame::Terminal(HubTerminalFrame::Unsubscribe { terminal_id: key.1 }));
                 return;
             };
@@ -510,12 +558,10 @@ impl Terminals {
                     continue;
                 }
                 if let Some(pending) = viewer.pending.as_mut() {
-                    if pending.len() >= PENDING_MOST {
+                    if !pending.hold(&event) {
                         viewer.pending = None;
                         viewer.lagged = true;
                         lag.push((*line, viewer.last + 1));
-                    } else {
-                        pending.push(event.clone());
                     }
                     continue;
                 }
@@ -694,6 +740,10 @@ impl Terminals {
             }
             generation
         };
+        #[cfg(test)]
+        if let Some(meanwhile) = locked(&self.taking_up).take() {
+            meanwhile(self);
+        }
         if let Err(why) = self.ready(&node) {
             locked(&self.state).arrivals.remove(&(line, req));
             return Err(why);
@@ -704,7 +754,7 @@ impl Terminals {
             if state.let_go_since(line, &key, generation) {
                 return Err(UNSUBSCRIBED_SINCE.into());
             }
-            state.viewers.entry(key.clone()).or_default().insert(line, Viewer { last: after_seq.unwrap_or(0), pending: Some(Vec::new()), lagged: false, generation });
+            state.viewers.entry(key.clone()).or_default().insert(line, Viewer { last: after_seq.unwrap_or(0), pending: Some(Pending::default()), lagged: false, generation });
             state.by_line.entry(line).or_default().insert(key.clone());
         }
         let answer = self.ask(&node, Expect::Subscribe(terminal_id.clone()), |req| HubTerminalFrame::Subscribe { req, terminal_id: terminal_id.clone(), after_seq }, ANSWER).await;
@@ -792,7 +842,7 @@ impl Terminals {
                 return Ok(subscribed);
             };
             let pending = viewer.pending.as_mut().map(std::mem::take).unwrap_or_default();
-            for event in pending {
+            for event in pending.events {
                 if let Some(seq) = event.seq() {
                     if seq <= viewer.last {
                         continue;
