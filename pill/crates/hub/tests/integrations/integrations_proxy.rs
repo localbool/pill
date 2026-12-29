@@ -5958,6 +5958,23 @@ impl AskBusy {
     }
 }
 
+/// While it is held, another writer has the whole record: it is read as
+/// always, and takes no write of anyone's, whether or not they may make it.
+struct RecordHeld(rusqlite::Connection);
+
+impl RecordHeld {
+    fn of(w: &World) -> Self {
+        let db = rusqlite::Connection::open(w.hub.data.join("record.db")).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        RecordHeld(db)
+    }
+
+    fn over(self) {
+        self.0.execute_batch("ROLLBACK").unwrap();
+    }
+}
+
 /// Link writes an amount in Stripe's units, and the ask keeps it in the
 /// currency's own (ISO 4217): its title, its part and Link's yes are of the
 /// same amount, for the currencies Stripe counts another way too. An
@@ -7424,11 +7441,62 @@ async fn a_thread_refused_a_link_payment_never_takes_it_from_the_one_it_is_owed_
     link_left_alone(&mut w, "nothing more is owed").await;
 }
 
+/// The same, the thread that asked bringing the request's end while the record
+/// takes no write at all: it is not known from that whether it may write the
+/// payment, which stays owed as the thread's whose it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_whose_word_the_record_could_not_weigh_never_takes_a_link_payment_owed_to_another() {
+    let mut w = link_world("integrations-proxy-link-payment-owed-held").await;
+    let [first, second] = link_two_projects(&mut w).await;
+    let id = "lsrq_573";
+    w.thread = second.clone();
+    let recorded = w.call("outward_record", json!({ "kind": "payment", "counterparty": "B's own shop", "references": [id], "summary": "B's own words" })).await;
+    assert!(w.result(&recorded).await.error.is_none());
+    let own = link_payments(&mut w, id).remove(0);
+    w.thread = first.clone();
+    let (asked, look) = link_followed(&mut w, id).await;
+
+    // The ask is answered, and its payment is owed its end as the second's.
+    let yes = json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" });
+    w.thread = second.clone();
+    let busy = AskBusy::action(&w, &own["id"]);
+    let told = link_call_with(&mut w, "work", "retrieve", id, yes.clone()).await;
+    assert_eq!((&told["pill_ask_id"], &told["pill_outward_id"]), (&asked["pill_ask_id"], &own["id"]), "{told}");
+    assert_eq!(link_row(&mut w, "ask", &asked["pill_ask_id"])["parts"][0]["answer"]["value"]["kind"], "yes");
+
+    // A yes told while an end is owed is looked into: the record is held from
+    // then until the thread is answered.
+    w.thread = first;
+    let call = w.call(EXEC_TOOL, json!({ "integration": "stripe-link", "profile": "personal", "args": ["spend-request", "retrieve", id, "--format", "json"] })).await;
+    w.studio_runs_for(&call, &json!([yes]).to_string()).await;
+    let again = link_looks(&mut w, id, "the call's yes is looked into").await;
+    let held = RecordHeld::of(&w);
+    link_ran(&mut w, &again, &yes).await;
+    let told: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+    held.over();
+    assert_eq!((&told["pill_ask_id"], told.get("pill_outward_id")), (&asked["pill_ask_id"], None), "{told}");
+    assert_eq!(link_row(&mut w, "outward_action", &own["id"]), own, "not taken");
+    busy.over();
+
+    link_ran(&mut w, &look, &yes).await;
+    let look = link_looks(&mut w, id, "its payment is owed its end").await;
+    link_ran(&mut w, &look, &yes).await;
+    let paid = wait("its payment", QUICK, || link_payments(&mut w, id).into_iter().find(|row| row["status"] == "resolved"));
+    assert_eq!((&paid["id"], &paid["thread"], &paid["counterparty"]), (&own["id"], &json!(second), &json!("B's own shop")), "{paid}");
+    assert!(paid["references"].to_string().contains("Link account Work"), "{paid}");
+    assert_eq!(link_payments(&mut w, id).len(), 1, "none for the thread that asked");
+    link_left_alone(&mut w, "nothing more is owed").await;
+}
+
 /// The merchant another thread's word gives a request, printed short or whole,
 /// in the same project or another, is none for the payment it did not make:
 /// what is said of that later with no merchant goes on with its own thread's.
+/// Nor is the merchant or the card the hub's own look prints, while it asks
+/// with that other's account, though its own thread called since it asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_merchant_another_threads_link_call_names_is_never_put_on_the_payment() {
+    // All that was put there, each with what brought it.
+    let put = std::cell::RefCell::new(Vec::<String>::new());
     for (id, across) in [("lsrq_571", false), ("lsrq_572", true)] {
         let mut w = link_world(if across { "integrations-proxy-link-merchant-across" } else { "integrations-proxy-link-merchant-beside" }).await;
         let [first, second] = if across {
@@ -7442,9 +7510,13 @@ async fn a_merchant_another_threads_link_call_names_is_never_put_on_the_payment(
         let (asked, look) = link_followed(&mut w, id).await;
         let before = link_row(&mut w, "outward_action", &asked["pill_outward_id"]);
         assert!(before["counterparty"] == "Example Shop" && before["references"].to_string().contains("Link account Personal"), "{before}");
-        let kept = |w: &mut World, says: &str| {
+        let kept = |w: &mut World, says: &str, why: &str| {
             let action = wait(says, QUICK, || Some(link_row(w, "outward_action", &before["id"])).filter(|row| row["summary"].as_str().is_some_and(|s| s.contains(says))));
-            assert_eq!((&action["references"], &action["counterparty"], &action["thread"]), (&before["references"], &before["counterparty"], &json!(first)), "{id}: {action}");
+            assert_eq!((&action["id"], &action["thread"]), (&before["id"], &json!(first)), "{id}: {action}");
+            if (&action["references"], &action["counterparty"]) != (&before["references"], &before["counterparty"]) {
+                put.borrow_mut().push(format!("{id}, {why}: {} {}", action["counterparty"], action["references"]));
+            }
+            action["summary"].as_str().unwrap().to_owned()
         };
         // As Link says it with no merchant.
         let says = |status: &str| {
@@ -7455,26 +7527,53 @@ async fn a_merchant_another_threads_link_call_names_is_never_put_on_the_payment(
             }
             printed
         };
+        // As the hub's own look with the other's account finds it.
+        let theirs = |status: &str, merchant: Option<&str>| {
+            let mut printed = says(status);
+            printed["payment_method_id"] = json!("csmrpd_work_other");
+            printed["approval_url"] = json!("https://app.link.com/approve/another");
+            if let Some(name) = merchant {
+                printed["merchant_name"] = json!(name);
+            }
+            printed
+        };
+        let asked_with = |order: &IntegrationOrder| match &order.op {
+            IntegrationOp::Exec { run, .. } => run.profile.clone(),
+            other => panic!("{other:?}"),
+        };
 
         w.thread = second.clone();
         let short = json!({ "id": id, "status": "pending_approval", "merchant_name": "Another Shop" });
         let told = link_call_with(&mut w, "work", "retrieve", id, short).await;
         assert_eq!(told["pill_ask_id"], asked["pill_ask_id"], "{told}");
         link_ran(&mut w, &look, &says("requires_action")).await;
-        kept(&mut w, "requires action");
+        kept(&mut w, "requires action", "a look sent out before the other's short word");
+        for (status, stands, merchant, why) in [("pending_approval", "pending approval", None, "a look's other card"), ("requires_action", "requires action", Some("Another Shop"), "a look's other merchant")] {
+            let look = link_looks(&mut w, id, "it is followed on").await;
+            assert_eq!(asked_with(&look), "work", "with the other's account");
+            link_ran(&mut w, &look, &theirs(status, merchant)).await;
+            let summary = kept(&mut w, stands, why);
+            if summary.contains("Another Shop") {
+                put.borrow_mut().push(format!("{id}, {why}: {summary}"));
+            }
+        }
 
-        // Told whole, then by the thread whose payment it is, and by a look.
+        // Told whole, then by the thread whose payment it is, and by a look
+        // sent out with the other's account before that.
         let look = link_looks(&mut w, id, "it is followed on").await;
+        assert_eq!(asked_with(&look), "work", "with the other's account");
         let mut whole = says("pending_approval");
         whole["merchant_name"] = json!("Another Shop");
         link_call_with(&mut w, "work", "retrieve", id, whole).await;
-        kept(&mut w, "pending approval");
+        kept(&mut w, "pending approval", "the other's whole word");
         w.thread = first.clone();
         link_call(&mut w, "retrieve", id, says("requires_action")).await;
-        kept(&mut w, "requires action");
-        link_ran(&mut w, &look, &says("expired")).await;
-        kept(&mut w, "expired");
+        kept(&mut w, "requires action", "its own thread's word");
+        link_ran(&mut w, &look, &theirs("expired", Some("Another Shop"))).await;
+        kept(&mut w, "expired", "a look from before its own thread's word");
     }
+    let put = put.into_inner();
+    assert!(put.is_empty(), "{put:#?}");
 }
 
 /// Another thread that may write a request's payment, and pays with another
