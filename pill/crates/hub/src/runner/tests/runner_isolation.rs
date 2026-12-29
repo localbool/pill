@@ -5614,6 +5614,71 @@ async fn the_marks_of_a_lost_turn_sent_again_never_touch_the_one_that_runs() {
     stopped(hub, dir).await;
 }
 
+/// A turn stopped before its node began it is over for the record, and the
+/// next runs: its run's refusal, come late under its own name, ends that one
+/// neither as it is still being handed nor once its node has it, and queues
+/// nothing. The turn that runs begins and ends with its own marks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_turns_late_refusal_leaves_the_next_turn_running() {
+    let (hub, owner, dir) = hub_that_runs("late-refusal").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for (title, taken) in [("As it is handed", false), ("Once it is taken", true)] {
+        let thread = resting_thread(&hub, &owner, title).await;
+        say(&hub, &owner, &thread, "First").await;
+        let start = node.started(&thread, 1).await;
+        let made = node.frames.lock().unwrap().iter().find_map(|frame| match frame {
+            HubFrame::CreateThread(create) if create.thread == thread => Some(create.id.clone()),
+            _ => None,
+        });
+        node.answers(&hub, &made.expect("made on its node first"), None);
+        let first = row_of(&hub, &thread).await.turn.expect("it runs");
+        stop(&hub, &owner, &thread).await;
+        let order = node.stop_of(&thread).await;
+        let applied = wire::Applied { id: start, ok: false, error: Some(wire::STOPPED_BEFORE_BEGAN.into()), stopped: true, rotated: false };
+        tell(&hub, Msg::Applied { node: node.node.clone(), applied });
+        node.answers(&hub, &order, None);
+        over_with(&hub, &thread, first.as_str(), &[]).await;
+        say(&hub, &owner, &thread, "Second").await;
+        let start = node.started(&thread, 2).await;
+        let second = row_of(&hub, &thread).await.turn.expect("the next runs");
+        assert_ne!(first, second, "the premise: {title}");
+        if taken {
+            node.answers(&hub, &start, None);
+        }
+        node.caught_up(&hub).await;
+        let told = node.told(&thread);
+
+        let still = |what: &'static str| {
+            let (hub, node, thread, first, second, told) = (&hub, &node, &thread, &first, &second, &told);
+            async move {
+                node.caught_up(hub).await;
+                let row = row_of(hub, thread).await;
+                assert_eq!((row.state, row.turn.as_ref(), row.last_turn.as_ref().map(|last| &last.turn)), (ThreadState::Running, Some(second), Some(first)), "{title}, {what}");
+                assert!(hub.transcripts.view(thread).unwrap().retry.is_none(), "{title}, {what}: not held");
+                assert_eq!(&node.told(thread), told, "{title}, {what}: nothing more is told of it");
+                heads(&row).into_iter().map(str::to_owned).collect::<Vec<_>>()
+            }
+        };
+        let queued = still("before").await;
+        marks(&hub, &node, &thread, 1, begun_of(&first)).await;
+        assert_eq!(still("begun").await, queued, "{title}");
+        marks(&hub, &node, &thread, 2, ended_of(Some(&first), Some("the engine did not start the turn (rejected): no reason given"))).await;
+        assert_eq!(still("refused").await, queued, "{title}: nothing is queued again");
+        assert_eq!(hub.transcripts.view(&thread).unwrap().told_seq, 2, "{title}: accounted for");
+
+        if !taken {
+            node.answers(&hub, &start, None);
+        }
+        marks(&hub, &node, &thread, 3, begun_of(&second)).await;
+        still("its own start").await;
+        marks(&hub, &node, &thread, 4, ended_of(Some(&second), None)).await;
+        let last = within("its own end ends it", || async { row_of(&hub, &thread).await.last_turn.filter(|last| last.turn != first) }).await;
+        assert_eq!((last.turn, last.how), (second, HowEnded::Completed), "{title}");
+        assert!(row_of(&hub, &thread).await.queued.is_empty(), "{title}");
+    }
+    stopped(hub, dir).await;
+}
+
 /// The same marks where the thread runs nothing: no turn is begun for them,
 /// told as they come or found open by a reconcile. A turn asked for while
 /// one of them shows open is held back, and handed as that one's end comes.

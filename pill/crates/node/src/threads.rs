@@ -190,8 +190,9 @@ pub enum Note {
     /// A turn the hub asked for with this message never began: the node
     /// stopped first (`why` is `None`), and it is ended as cut; or the
     /// engine refused its run, and it is ended as failed, with why.
-    /// `turn_id`: the record's turn it was asked for in, if one.
-    NeverBegan { message: String, why: Option<String>, turn_id: Option<TurnId> },
+    /// `turn_id`: the record's turn it was asked for in, if one. `let_go`:
+    /// that turn was let go before the refusal, and the hub ended it then.
+    NeverBegan { message: String, why: Option<String>, turn_id: Option<TurnId>, let_go: bool },
     /// The hub asked again for a turn whose message a turn had answered:
     /// nothing is run again, and that turn (`turn_id`, the one asked for
     /// now, never the one that answered it) ends at once.
@@ -3300,7 +3301,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                         holding = true;
                         channel_bypass = true;
                     }
-                    Some(Note::NeverBegan { message, why, turn_id }) => {
+                    Some(Note::NeverBegan { message, why, turn_id, let_go }) => {
                         // Not while the engine runs a turn, or events of one
                         // are still waiting to be read: that turn ends itself.
                         if hold_until.is_none() && unmerged.events.is_empty() && !node.engine.turn_running(&chat) {
@@ -3308,11 +3309,18 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                                 Some(why) => (why, TurnEnd::Failed),
                                 None => (NEVER_BEGAN.to_owned(), TurnEnd::Cut),
                             };
-                            if merge.never_began(&message, &why, how, now_ms(), &who, turn_id) {
+                            let ended = if let_go {
+                                merge.let_go_refused(&message, &why, now_ms(), &who, turn_id)
+                            } else {
+                                merge.never_began(&message, &why, how, now_ms(), &who, turn_id)
+                            };
+                            if ended {
                                 tracing::warn!(%thread, %message, ?how, "a turn that was asked for never began: ended");
                             }
                         } else if why.is_some() {
-                            merge.refused_behind(&message, turn_id);
+                            // Let go, it is over already: the turn that
+                            // runs never ends in its name.
+                            merge.refused_behind(&message, turn_id.filter(|_| !let_go));
                         }
                     }
                     Some(Note::AnsweredAlready { message, turn_id }) => {
