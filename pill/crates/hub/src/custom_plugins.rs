@@ -1116,8 +1116,9 @@ fn hosts_of(run: &PluginExecution) -> Vec<String> {
 }
 
 /// What a member's ask to add or approve a plugin says of it, as the hub
-/// read it: its name, where its file is and what it runs, and the level and
-/// the network the owner's list says of it ([`plugin_row`]).
+/// read it: its name, where its file is, the level the owner's list says of
+/// it ([`plugin_row`]), its hosts, and what it runs, with whether it reaches
+/// no network (`PluginExecution.offline`).
 pub fn ask_preview(entry: &Entry, node: NodeId, file: String, manifest_sha256: String) -> PluginAskPreview {
     let execution = execution_of(&entry.manifest);
     PluginAskPreview {
@@ -2619,8 +2620,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A member's ask says the level and the network the owner's list says,
-    /// and the hosts a hosted server's addresses are called at.
+    /// A member's ask says the hosts a hosted server's addresses are called
+    /// at.
     #[test]
     fn an_asks_preview_says_what_the_owners_list_does() {
         let hosted = |url: Option<&str>, servers: &[&str]| hosts_of(&PluginExecution { remote_mcp_url: url.map(Into::into), remote_mcp_servers: servers.iter().map(|url| (*url).to_owned()).collect(), ..PluginExecution::default() });

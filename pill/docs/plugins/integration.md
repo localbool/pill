@@ -3932,9 +3932,8 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   allowed: **Helper programs**, what else it may start
   (`runtime.exec_helpers`); **Network**, the hosts it may reach
   (`permissions.network`), plus the site or server a profile names, or
-  that alone where the manifest lists no host, or **None** on the
-  plugin's page for a program that reaches no network; and **Extra
-  ports**, those
+  that alone where the manifest lists no host, or **None** for a
+  program that reaches no network; and **Extra ports**, those
   besides 443 (`runtime.egress_ports`), each with how it is held to TLS.
   A port a profile gives (`port_field`) is said by its field's name, with
   every port the manifest itself may fill it with (its default, a
