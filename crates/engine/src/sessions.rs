@@ -8947,6 +8947,17 @@ fn is_crash_error(harness: HarnessId, error: &str) -> bool {
         .any(|said| lower.contains(said))
 }
 
+/// The name a person knows `harness` by, as the harnesses' own errors say it:
+/// `registered`, the registry's, but for the three Pill shows by another.
+fn person_name(harness: HarnessId, registered: &str) -> &str {
+    match harness {
+        HarnessId::ClaudeCode => "Claude",
+        HarnessId::Codex => "ChatGPT",
+        HarnessId::Muse => "Muse",
+        _ => registered,
+    }
+}
+
 /// What a crash that tripped the guard adds to the turn's error.
 fn crash_loop_diagnostic(name: &str, record: &CrashRecord, config: &CrashLoopConfig, retired: bool) -> String {
     let minutes = |window: std::time::Duration| window.as_secs().div_ceil(60);
@@ -9877,7 +9888,7 @@ async fn drive_run(
     let device_id = inner.device_id.clone();
     // Captured for post-run auto-titling (the request moves into the harness).
     let harness_id = harness.id();
-    let harness_name = harness.display_name().to_owned();
+    let harness_name = person_name(harness_id, harness.display_name()).to_owned();
     // This run crashed past the crash-loop guard's limits (see
     // `CrashLoopGuard`): nothing automatic starts it again.
     let mut crash_looped = false;
@@ -24914,6 +24925,20 @@ mod crash_loop_tests {
     }
 
     #[test]
+    fn a_crash_names_the_harness_as_a_person_knows_it() {
+        let registry = crate::registry::default_registry();
+        for (id, name) in [
+            (HarnessId::ClaudeCode, "Claude"),
+            (HarnessId::Codex, "ChatGPT"),
+            (HarnessId::CodexSecurity, "Codex Security"),
+            (HarnessId::Muse, "Muse"),
+            (HarnessId::Opencode, "OpenCode"),
+        ] {
+            assert_eq!(person_name(id, registry.resolve(id).unwrap().display_name()), name);
+        }
+    }
+
+    #[test]
     fn the_diagnostic_says_what_tripped() {
         let config = CrashLoopConfig::default();
         let session = CrashRecord {
@@ -24933,8 +24958,8 @@ mod crash_loop_tests {
             session_limit: false,
             global_limit: true,
         };
-        let said = crash_loop_diagnostic("Codex", &global, &config, false);
-        assert!(said.contains("Codex crashed 5 times within 5 min across chats"), "{said}");
+        let said = crash_loop_diagnostic("ChatGPT", &global, &config, false);
+        assert!(said.contains("ChatGPT crashed 5 times within 5 min across chats"), "{said}");
         assert!(!said.contains("in this chat"), "{said}");
     }
 

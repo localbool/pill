@@ -1208,7 +1208,7 @@ mod tests {
             let said = refused("/review", true).await.err().unwrap().to_string();
             assert!(said.contains(&format!("{name} commands cannot include attachments")), "{said}");
             let said = refused("/model", false).await.err().unwrap().to_string();
-            assert!(said.contains(&format!("not mapped in Pill's {name} integration")), "{said}");
+            assert!(said.contains(&format!("/model isn't available with {name} in Pill.")), "{said}");
         }
         for (engine, name) in [(CodexHarness::new().with_asker(NAME), NAME), (CodexHarness::new(), "ChatGPT")] {
             let engine = engine.with_executable(fake("fake-codex.sh"));

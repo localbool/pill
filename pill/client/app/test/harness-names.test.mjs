@@ -83,15 +83,22 @@ function functionsOf(s) {
   return out;
 }
 
+/** What a string's own method gives back is still its words (`str(x.harness).trim()`), but for one that asks or splits. */
+const SAME_WORDS = /^(?:trim(?:Start|End)?|to(?:Locale)?(?:Lower|Upper)Case|toString|normalize|slice|substring|charAt|at|concat|replace(?:All)?|pad(?:Start|End))$/;
+
 /**
- * Whether an expression's words are a harness as the record keeps it: `x.harness`, through `str(…)`, a choice of several,
- * a template, or a helper of `raw`'s names. Any other call makes words of its own of it (`harnessName(x.harness)`).
+ * Whether an expression's words are a harness as the record keeps it: `x.harness`, through `str(…)`, a string's method, a
+ * choice of several, a template, or a helper of `raw`'s names. Any other call makes words of its own of it
+ * (`harnessName(x.harness)`).
  */
 function isRaw(e, raw) {
+  // A helper drawn uncalled (`{on}`), or what a keyed `Show` hands on.
+  if (ts.isIdentifier(e)) return raw.has(e.text);
   if (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e)) return isRaw(e.expression, raw);
   // A table of words (`W.harness`) is no row.
   if (ts.isPropertyAccessExpression(e)) return e.name.text === "harness" && !(ts.isIdentifier(e.expression) && /^[A-Z]/.test(e.expression.text));
   if (ts.isCallExpression(e) && ts.isIdentifier(e.expression)) return raw.has(e.expression.text) || (["str", "String"].includes(e.expression.text) && e.arguments.some((a) => isRaw(a, raw)));
+  if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) return SAME_WORDS.test(e.expression.name.text) && isRaw(e.expression.expression, raw);
   if (ts.isConditionalExpression(e)) return isRaw(e.whenTrue, raw) || isRaw(e.whenFalse, raw);
   if (ts.isTemplateExpression(e)) return e.templateSpans.some((t) => isRaw(t.expression, raw));
   if (ts.isBinaryExpression(e)) {
@@ -106,7 +113,17 @@ function isRaw(e, raw) {
 /** The picker's rows say the name they were made with (`kitRows`, which the test below holds to `harnessLabel`'s). */
 const NAMED_ROW = "kit/modelPick harnessName";
 
-/** The names, in each module, of the helpers that give a harness back as the record keeps it: its own, and those it imports. */
+/** The module an import or a re-export of `s` names, a folder's `index` among them; none of a package's, nor a type's. */
+function moduleOf(s, n, modules) {
+  if (!n.moduleSpecifier?.text.startsWith(".")) return undefined;
+  const at = posix.join(posix.dirname(s.path), n.moduleSpecifier.text).replace(/\/$/, "");
+  return [at, at.replace(/\.[jt]sx?$/, ""), posix.join(at, "index")].map((path) => modules.get(path)).find(Boolean);
+}
+
+/**
+ * The names, in each module, of the helpers that give a harness back as the record keeps it: its own, those it imports,
+ * and those it exports again.
+ */
 function rawHelpers(sources) {
   const raw = new Map(sources.map((s) => [s.path, new Set()]));
   const functions = new Map(sources.map((s) => [s.path, functionsOf(s)]));
@@ -116,26 +133,47 @@ function rawHelpers(sources) {
     for (const s of sources) {
       for (const [name, fn] of functions.get(s.path)) if (givenBack(fn).some((e) => isRaw(e, raw.get(s.path)))) add(s.path, name);
       for (const n of s.tree.statements) {
-        if (!ts.isImportDeclaration(n) || !n.moduleSpecifier.text.startsWith(".")) continue;
-        const from = raw.get(posix.join(posix.dirname(s.path), n.moduleSpecifier.text));
-        const names = n.importClause?.namedBindings;
-        if (from && names && ts.isNamedImports(names)) for (const i of names.elements) if (from.has((i.propertyName ?? i.name).text)) add(s.path, i.name.text);
+        if (!ts.isImportDeclaration(n) && !ts.isExportDeclaration(n)) continue;
+        // `export { a as b }` of its own names has no module to look in but this one.
+        const from = n.moduleSpecifier ? moduleOf(s, n, raw) : raw.get(s.path);
+        if (!from) continue;
+        const names = ts.isImportDeclaration(n) ? n.importClause?.namedBindings : n.exportClause;
+        if (ts.isExportDeclaration(n) && !names) for (const name of [...from]) add(s.path, name);
+        if (names && (ts.isNamedImports(names) || ts.isNamedExports(names))) for (const i of names.elements) if (from.has((i.propertyName ?? i.name).text)) add(s.path, i.name.text);
       }
     }
   }
   return raw;
 }
 
+/** What a `<Show when={x.harness}>` (or a `Match`) hands its child's function is that harness: the function, and its name for it. */
+function handedOn(n, raw, tree) {
+  if (!ts.isJsxElement(n) || !["Show", "Match"].includes(n.openingElement.tagName.getText(tree))) return [];
+  const when = n.openingElement.attributes.properties.find((a) => ts.isJsxAttribute(a) && a.name.getText(tree) === "when")?.initializer;
+  if (!when || !ts.isJsxExpression(when) || !when.expression || !isRaw(when.expression, raw)) return [];
+  return n.children
+    .map((c) => ts.isJsxExpression(c) && c.expression)
+    .filter((fn) => fn && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && fn.parameters[0] && ts.isIdentifier(fn.parameters[0].name))
+    .map((fn) => [fn, fn.parameters[0].name.text]);
+}
+
 /** Where a screen draws one: an element's words, or what it is called. */
 function drawnRaw(sources) {
-  const raw = rawHelpers(sources);
+  const helpers = rawHelpers(sources);
   const out = [];
   for (const s of sources) {
-    walk(s.tree, (n) => {
-      if (!ts.isJsxExpression(n) || !n.expression || !isRaw(n.expression, raw.get(s.path))) return;
-      const words = ts.isJsxAttribute(n.parent) ? ["aria-label", "title", "label", "alt", "placeholder"].includes(n.parent.name.getText(s.tree)) : true;
-      if (words) out.push(`${lineOf(s, n)} ${n.getText(s.tree)}`);
-    });
+    const look = (n, raw, handed) => {
+      for (const [fn, name] of handedOn(n, raw, s.tree)) handed = new Map(handed).set(fn, name);
+      if (handed.has(n)) raw = new Set(raw).add(handed.get(n));
+      if (ts.isJsxExpression(n) && n.expression) {
+        const words = ts.isJsxAttribute(n.parent) ? ["aria-label", "title", "label", "alt", "placeholder"].includes(n.parent.name.getText(s.tree)) : true;
+        const fn = handed.get(n.expression);
+        const drawn = fn ? givenBack(n.expression).some((e) => isRaw(e, new Set(raw).add(fn))) : isRaw(n.expression, raw);
+        if (words && drawn) out.push(`${lineOf(s, n)} ${n.getText(s.tree)}`);
+      }
+      ts.forEachChild(n, (child) => look(child, raw, handed));
+    };
+    look(s.tree, helpers.get(s.path), new Map());
   }
   return out;
 }
@@ -151,15 +189,46 @@ test("no screen draws a harness as the record keeps it, itself or by a helper", 
     "<b title={said(r)} />",
     "<b>{ranOn(r)}</b>",
     "<b>{r.name || r.harness}</b>",
+    "<b>{str(r.harness).trim()}</b>",
+    "<b title={r.harness?.toUpperCase()} />",
+    "<b>{on}</b>",
+    "<Show when={r.harness}>{(h) => h()}</Show>",
+    "<Show when={str(r.harness)}>{(h) => <b>{h().trim()}</b>}</Show>",
+    "<Show when={r.harness} keyed>{(h) => <b>{h}</b>}</Show>",
+    "<Match when={on()}>{(h) => { return <b title={h()} />; }}</Match>",
+    "<b>{again(r)}</b>",
+    "<b>{everyOne(r)}</b>",
+    "<b>{ofFolder(r)}</b>",
+    "<b>{ofOwn(r)}</b>",
   ]) {
     const screen = `import { ranOn } from "../bad/helper";
+      import { again } from "./again";
+      import { ranOn as everyOne } from "./every";
+      import { ranOn as ofFolder } from "../kit";
+      import { own as ofOwn } from "../kit/";
       const on = () => str(row()?.harness) || props.detail?.harness || "";
       const memo = createMemo(() => { if (!row()) return ""; return row().harness; });
       function said(r: Row) { return \`Runs on \${on()}\`; }
       const X = () => ${bad};`;
-    assert.equal(drawnRaw([parsed("bad/helper.ts", helper), parsed("bad/Screen.tsx", screen)]).length, 1, bad);
+    const between = [
+      parsed("bad/again.ts", 'export { ranOn as again } from "./helper";'),
+      parsed("bad/every.ts", 'export * from "./helper";'),
+      parsed("kit/index.ts", 'import { ranOn } from "../bad/helper"; export { ranOn, ranOn as own };'),
+    ];
+    assert.equal(drawnRaw([parsed("bad/helper.ts", helper), ...between, parsed("bad/Screen.tsx", screen)]).length, 1, bad);
   }
-  for (const good of ["<b>{harnessName(str(r.harness))}</b>", "<Pg harness={str(r.harness)} />", "<b aria-label={W.harness} />", "<Show when={str(r.harness)}>x</Show>"]) {
+  for (const good of [
+    "<b>{harnessName(str(r.harness))}</b>",
+    "<Pg harness={str(r.harness)} />",
+    "<b aria-label={W.harness} />",
+    "<Show when={str(r.harness)}>x</Show>",
+    "<b>{harnessName(str(r.harness).trim())}</b>",
+    '<b>{r.harness.startsWith("acp.") ? "Registry" : ""}</b>',
+    "<Show when={r.harness}>{(h) => <b>{harnessName(h())}</b>}</Show>",
+    "<Show when={r.harness}>{(h) => <Pg harness={h()} />}</Show>",
+    // The name is the harness only in that `Show`.
+    "<><Show when={r.harness}>{(h) => <Pg harness={h()} />}</Show><Show when={r.name}>{(h) => <b>{h()}</b>}</Show></>",
+  ]) {
     assert.deepEqual(drawnRaw([parsed("good/Screen.tsx", `const X = () => ${good};`)]), [], good);
   }
   assert.ok(SOURCES.length > 300, `${SOURCES.length} files`);
