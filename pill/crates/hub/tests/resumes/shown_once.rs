@@ -11,7 +11,7 @@
 
 use crate::common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::*;
 use pill_proto::transcript::EntryBody;
@@ -109,6 +109,27 @@ impl Shown {
 
     async fn refuses(&mut self, turn: &StartTurn, why: &str) {
         self.node.send(&NodeFrame::Applied(Applied { id: turn.id.clone(), ok: false, error: Some(why.into()), stopped: false, rotated: false })).await;
+    }
+
+    /// What the hub asks its node to write into the thread, up to a moment
+    /// after its turn is over. No turn is sent meanwhile.
+    async fn said_by_the_hub(&mut self) -> Vec<String> {
+        let (mut said, deadline) = (Vec::new(), Instant::now() + QUICK);
+        let mut over: Option<Instant> = None;
+        while over.is_none_or(|at| at.elapsed() < Duration::from_millis(1_500)) {
+            assert!(Instant::now() < deadline, "never over");
+            match self.node.next(Duration::from_millis(250)).await {
+                Ok(HubFrame::StartTurn(turn)) => panic!("sent again: {}", turn.id),
+                Ok(HubFrame::ThreadEntry(order)) if order.thread == self.tid => said.push(order.key),
+                Ok(_) => {}
+                Err(why) if why.contains("no frame in time") => {}
+                Err(why) => panic!("the line: {why}"),
+            }
+            if over.is_none() && self.row()["last_turn"]["how"] == "interrupted" {
+                over = Some(Instant::now());
+            }
+        }
+        said
     }
 
     fn row(&mut self) -> Value {
@@ -274,5 +295,44 @@ async fn a_held_run_again_refused_is_put_back_as_the_transcript_has_it() {
         s.refuses(&second, "the thread's folder is gone").await;
         let (text, shown) = s.put_back();
         assert_eq!((text.contains("Skip the docs"), shown), (steered, !steered), "{text:?}");
+    }
+}
+
+/// A message run again and stopped before that run began, however its node
+/// answers the start: the thread shows it already, so the hub does not say
+/// it there a second time, and it waits in no queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_again_stopped_before_it_begins_is_not_said_a_second_time() {
+    for answer in ["refused", "never", "taken"] {
+        let scratch = Scratch::new(&format!("shown-once-stopped-{answer}"));
+        let mut s = Shown::start(&scratch).await;
+        s.node = match StandIn::hello_full(&s.hub.address(), &s.node_id, &s.key, None, false, &["durable_steer", pill_proto::wire::THREAD_ENTRY_FEATURE]).await {
+            Greeted::Welcomed(node, _) => node,
+            Greeted::Refused(why) => panic!("not welcomed: {why}"),
+        };
+        s.says("Count the links");
+        let first = s.turn().await;
+        s.runs(&first, failed(PASSING)).await;
+        let again = s.turn().await;
+        assert!(again.message.silent, "{answer}");
+        if answer == "taken" {
+            s.node.applied(&again.id).await;
+            wait("the message taken", QUICK, || s.row()["queued"].as_array().is_none_or(|queued| queued.is_empty()).then_some(()));
+        }
+        s.client.done("thread.interrupt", json!({ "thread": s.thread }));
+        let tid = s.tid.clone();
+        let stop = s.node.until("the stop", |frame| match frame {
+            HubFrame::Interrupt(order) if order.thread == tid => Some(order.id.clone()),
+            _ => None,
+        });
+        let stop = tokio::time::timeout(QUICK, stop).await.expect("the stop in time");
+        if answer == "refused" {
+            s.refuses(&again, "the run was refused").await;
+        }
+        s.node.applied(&stop).await;
+        assert_eq!(s.said_by_the_hub().await, Vec::<String>::new(), "{answer}: said again");
+        let row = s.row();
+        assert!(row["queued"].as_array().is_none_or(|queued| queued.is_empty()), "{answer}: {row}");
+        assert_eq!(s.shown(), ["Count the links"], "{answer}");
     }
 }

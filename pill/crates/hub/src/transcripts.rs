@@ -166,6 +166,11 @@ pub struct ThreadView {
     pub opening_at: u64,
     /// The queued message last handed to the thread's node, by its id.
     pub sent: String,
+    /// What `sent` was when the message handed was one the transcript shows
+    /// already (`TurnMessage::silent`): while the two are the same, the turn
+    /// was handed so, and its node writes no message of its own to open it.
+    /// Kept on disk, so a restarted hub reads the turn's pieces the same.
+    pub sent_silent: Option<Box<str>>,
     /// The start of the hub's own compaction turn of this thread while it
     /// was idle, handed as `sent` ([`Derived::of_idle_compaction`]): kept
     /// past its end and past `sent` being let go of, so what its node says
@@ -487,6 +492,8 @@ pub enum Meta {
     /// after `at` has been written: that compaction forgot it.
     Opening { digest: String, at: u64 },
     Sent(String),
+    /// [`ThreadView::sent_silent`].
+    SentSilent(Option<String>),
     /// The thread's node has this list of tools for it.
     Tools(String),
     /// The hub itself says how the turn ended: its node went away, or the
@@ -1751,6 +1758,7 @@ CREATE TABLE IF NOT EXISTS thread (\
     rotation_sent TEXT NOT NULL DEFAULT '',\
     sent_to_vm TEXT NOT NULL DEFAULT '',\
     handoff_swept INTEGER NOT NULL DEFAULT 0,\
+    sent_silent TEXT NOT NULL DEFAULT '',\
     last_line_at INTEGER);\
 CREATE TABLE IF NOT EXISTS piece (\
     t INTEGER NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL,\
@@ -2810,7 +2818,7 @@ fn add_left_generation(conn: &Connection) -> rusqlite::Result<()> {
 /// The columns of `thread` added after it was first made, as a store made
 /// before each gains it. [`SCHEMA`] makes a new store with every one, the
 /// same, so a new store is made with no `ALTER TABLE`.
-const THREAD_COLUMNS_ADDED: [(&str, &str); 17] = [
+const THREAD_COLUMNS_ADDED: [(&str, &str); 18] = [
     ("cut_seq", "INTEGER NOT NULL DEFAULT 0"),
     ("tools", "TEXT NOT NULL DEFAULT ''"),
     ("compacted_seq", "INTEGER NOT NULL DEFAULT 0"),
@@ -2828,6 +2836,7 @@ const THREAD_COLUMNS_ADDED: [(&str, &str); 17] = [
     ("ended_turn_id", "TEXT NOT NULL DEFAULT ''"),
     ("ended_turn_seq", "INTEGER NOT NULL DEFAULT 0"),
     ("adopted_turn", "TEXT NOT NULL DEFAULT ''"),
+    ("sent_silent", "TEXT NOT NULL DEFAULT ''"),
 ];
 
 /// Runs `sql` under a savepoint of the transaction open: if it fails, what
@@ -3067,7 +3076,7 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
         .prepare(
             "SELECT id, thread, node, created, last_seq, last_line, last_at, turn_open, started_seq, ended_seq, \
              outcome, error, live, nudged_seq, stuck_seq, opening, gap_at, sent, cut_seq, tools, compacted_seq, retry, resumed, told_seq, \
-             user_stopped_turn, ended_how, pending_recovery, handoff_owed, last_host, fork_carry, rotation_sent, last_line_at, sent_to_vm, handoff_swept, ended_turn_id, ended_turn_seq, adopted_turn FROM thread",
+             user_stopped_turn, ended_how, pending_recovery, handoff_owed, last_host, fork_carry, rotation_sent, last_line_at, sent_to_vm, handoff_swept, ended_turn_id, ended_turn_seq, adopted_turn, sent_silent FROM thread",
         )
         .map_err(|err| err.to_string())?;
     let mut rows = stmt.query([]).map_err(|err| err.to_string())?;
@@ -3120,6 +3129,7 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
                     gap_at: row.get::<_, i64>(16)? as u64,
                     idle_turn: if row.get::<_, i64>(7)? != 0 && crate::runner::compaction::standalone_message(&row.get::<_, String>(17)?).is_some() { row.get::<_, i64>(8)? as u64 } else { 0 },
                     sent: row.get(17)?,
+                    sent_silent: Some(row.get::<_, String>(37)?).filter(|sent| !sent.is_empty()).map(String::into_boxed_str),
                     cut_seq: row.get::<_, i64>(18)? as u64,
                     tools: row.get(19)?,
                     context_used: None,
@@ -3862,6 +3872,7 @@ impl Transcripts {
                 }
                 view.sent = message.clone();
             }
+            Meta::SentSilent(sent) => view.sent_silent = sent.as_deref().map(Into::into),
             Meta::Outcome { outcome, error } => {
                 view.outcome = Some(*outcome);
                 view.error = error.clone();
@@ -6648,6 +6659,7 @@ impl Writer {
                             continue;
                         }
                         Meta::Sent(message) => ("UPDATE thread SET sent = ?1 WHERE id = ?2", message.clone().into()),
+                        Meta::SentSilent(sent) => ("UPDATE thread SET sent_silent = ?1 WHERE id = ?2", sent.clone().unwrap_or_default().into()),
                         Meta::Tools(digest) => ("UPDATE thread SET tools = ?1 WHERE id = ?2", digest.clone().into()),
                         Meta::Gap(at) => ("UPDATE thread SET gap_at = ?1 WHERE id = ?2", (*at as i64).into()),
                         Meta::Retry(kept) => {

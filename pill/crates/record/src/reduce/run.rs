@@ -7457,6 +7457,8 @@ const PEER_LABEL_CHARS: usize = 80;
 /// - a channel's, a routine's run's, or a cut turn's carry-on;
 /// - the message a version of the thread starts with;
 /// - one that already holds several (its turn failed before it was handed);
+/// - one the transcript shows already ([`QueuedMessage::in_transcript`]):
+///   its turn shows no message, so what joined it would be shown nowhere;
 /// - the word that a file was opened, the hub's whoever it is posted as.
 ///
 /// Nor any in a contact's conversation, whose messages are each told under
@@ -7475,6 +7477,7 @@ fn eligible_peer_coalesce(row: &Thread, m: &QueuedMessage) -> bool {
         && !row.versions.iter().any(|v| v.message.as_deref() == Some(m.id.as_str()))
         && m.job_ended.is_empty()
         && m.coalesced_ids.is_empty()
+        && !m.in_transcript
         && !m.tells_opened_file()
 }
 
@@ -13335,6 +13338,7 @@ mod peer_coalesce_tests {
                 ("a channel's, by its id", json!({ "via_id": "m1" })),
                 ("a group's", json!({ "via_group": "g1" })),
                 ("one that holds several", json!({ "coalesced_ids": ["01JD0000000000000000000009"] })),
+                ("one the transcript shows already", json!({ "in_transcript": true })),
                 ("one that tells a file was opened", json!({ "opened_file": true })),
             ] {
                 assert!(!eligible_peer_coalesce(&row, &message(1, extra)), "{what}");

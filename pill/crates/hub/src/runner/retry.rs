@@ -317,9 +317,10 @@ pub(crate) struct InFlight {
     pub held: bool,
     /// How many times it was put back already after a failed turn.
     pub requeues: u8,
-    /// The last piece of the thread's transcript as it was first handed: its
-    /// own `message` entry, where its node wrote one, comes after it, and an
-    /// earlier turn's of the same words never does ([`message_shown`]).
+    /// The last piece of the thread's transcript as it was last handed (the
+    /// end it is held after, until it is handed again): its own `message`
+    /// entry, where its node wrote one, comes after it, and an earlier
+    /// turn's, or an earlier run's of it, never does ([`message_shown`]).
     pub since_seq: u64,
 }
 

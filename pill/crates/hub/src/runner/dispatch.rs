@@ -4072,7 +4072,13 @@ impl Runner {
             self.slots_moved_away(thread);
         }
         if !handed {
-            self.transcripts.set(thread, Meta::Sent(sent_value(row.turn.as_ref(), &message.id)));
+            let sent = sent_value(row.turn.as_ref(), &message.id);
+            // Whether its node writes no message to open the turn: what tells
+            // a steer from its opener once it ends ([`silent_untouched`]).
+            if message.in_transcript || view.sent_silent.as_deref() == Some(sent.as_str()) {
+                self.transcripts.set(thread, Meta::SentSilent(message.in_transcript.then(|| sent.clone())));
+            }
+            self.transcripts.set(thread, Meta::Sent(sent));
             // What its node begins from here on is this message's.
             self.compacting_let_go.remove(thread);
         }
@@ -4907,6 +4913,15 @@ impl Runner {
                 self.carry_on_flight.insert(thread.clone(), (message.id.clone(), after));
             } else {
                 self.carry_on_flight.remove(thread);
+                // What this run writes comes after here, never what the run
+                // before it wrote of the message. Sent again, it may have
+                // written already: left as it was.
+                if !handed {
+                    let since_seq = self.transcripts.view(thread).map_or(0, |view| view.last_seq);
+                    if let Some(flight) = self.in_flight.get_mut(thread) {
+                        flight.since_seq = since_seq;
+                    }
+                }
             }
         } else if self.in_flight.get(thread).is_none_or(|flight| flight.message.id != message.id || (flight.turn.is_some() && flight.turn != row.turn)) {
             let requeues = self.requeue_tries.remove(&message.id).map_or(0, |(_, tries)| tries);
@@ -5436,8 +5451,13 @@ impl Runner {
     /// thread as it was sent, under a key of its own: no turn wrote it, and
     /// it has left the queue. Only where the thread's node takes the hub's
     /// entries ([`pill_proto::wire::THREAD_ENTRY_FEATURE`]); an older one
-    /// shows it nowhere, as before.
+    /// shows it nowhere, as before. Nothing where the thread shows it
+    /// already, by an earlier turn that failed on it
+    /// ([`QueuedMessage::in_transcript`]).
     pub(super) fn say_stopped_message(&self, thread: &ThreadId, queued: &QueuedMessage) {
+        if queued.in_transcript {
+            return;
+        }
         let system = self.transcripts.view(thread).and_then(|view| view.runner()).is_some_and(|node| self.outbox.speaks(&node).system_message);
         let (via_from, sender_name) = turn_sender(queued.via_from.as_ref(), queued.via_from_name.as_deref(), queued.via_unproven);
         // Its files are drawn as chips beside its words, as a turn's are.

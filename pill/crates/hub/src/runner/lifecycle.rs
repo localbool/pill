@@ -102,26 +102,29 @@ const TAKEN_READ_MOST: usize = 500;
 
 /// Whether `piece` is a message that says `text`: the hub's carry-on (one of
 /// `prompts`) as it was handed too, which names its thread's jobs in the
-/// turn's frame alone ([`Runner::words_handed`]).
-pub(super) fn wrote_message(piece: &wire::EntryFrame, text: &str, prompts: &[String]) -> bool {
+/// turn's frame alone ([`Runner::words_handed`]). `carried`: the message's
+/// files, where it has any: the same words written without those very files
+/// are not it, so files that joined it later are never taken for shown.
+pub(super) fn wrote_message(piece: &wire::EntryFrame, text: &str, carried: &[pill_proto::AttachmentMeta], prompts: &[String]) -> bool {
     let plain = |said: &str| with_active_jobs(said, prompts, None);
-    matches!(&piece.entry, Some(pill_proto::transcript::EntryBody::Message { text: said, .. }) if said == text || plain(said) == plain(text))
+    let with_its_files = |files: &[pill_proto::transcript::MessageFile]| carried.is_empty() || carried.iter().map(|att| &att.id).eq(files.iter().map(|file| &file.id));
+    matches!(&piece.entry, Some(pill_proto::transcript::EntryBody::Message { text: said, files, .. }) if with_its_files(files) && (said == text || plain(said) == plain(text)))
 }
 
 /// Whether the pieces of `thread`'s transcript after `since`, up to `upto`,
-/// show a message that says `text` ([`wrote_message`]): what a turn handed
+/// show `message` ([`wrote_message`]): what a turn handed
 /// it as the transcript stood at `since` wrote of it, before its start mark
 /// or with none at all (refused by its node before it began). Not known (it
 /// could not be read, or is not among the first [`TAKEN_READ_MOST`]) reads
 /// as not shown: a message is shown twice rather than never. This reads the
 /// disk: call it off the async threads.
-pub(super) fn message_shown(transcripts: &Transcripts, thread: &ThreadId, since: u64, upto: u64, text: &str, prompts: &[String]) -> bool {
-    transcripts.read(thread, since, TAKEN_READ_MOST, false).is_ok_and(|pieces| shows_message(&pieces, upto, text, prompts))
+pub(super) fn message_shown(transcripts: &Transcripts, thread: &ThreadId, since: u64, upto: u64, message: &QueuedMessage, prompts: &[String]) -> bool {
+    transcripts.read(thread, since, TAKEN_READ_MOST, false).is_ok_and(|pieces| shows_message(&pieces, upto, message, prompts))
 }
 
 /// [`message_shown`] over the pieces read.
-pub(super) fn shows_message(pieces: &[wire::EntryFrame], upto: u64, text: &str, prompts: &[String]) -> bool {
-    pieces.iter().take_while(|piece| piece.seq <= upto).any(|piece| !piece.retract && wrote_message(piece, text, prompts))
+pub(super) fn shows_message(pieces: &[wire::EntryFrame], upto: u64, message: &QueuedMessage, prompts: &[String]) -> bool {
+    pieces.iter().take_while(|piece| piece.seq <= upto).any(|piece| !piece.retract && wrote_message(piece, &message.text, &message.attachments, prompts))
 }
 
 /// [`turn_has_harness_output`] over the pieces read. Words and thinking a
@@ -180,8 +183,10 @@ const OPENER_WITHIN: u64 = 32;
 /// from [`OPENER_WITHIN`] before its start: its harness wrote nothing
 /// ([`harness_wrote`]), and at most one message (the one that opened it) is
 /// there since the turn before it ended. A second one is a steer, which the
-/// node's engine sends again itself where its harness never took it.
-pub(super) fn silent_untouched(pieces: &[wire::EntryFrame], started: u64, ended: u64, error: Option<&str>) -> bool {
+/// node's engine sends again itself where its harness never took it. So is
+/// the first in a turn whose own message was shown before it
+/// (`shown_before`, [`ThreadView::sent_silent`]): its node writes none.
+pub(super) fn silent_untouched(pieces: &[wire::EntryFrame], started: u64, ended: u64, error: Option<&str>, shown_before: bool) -> bool {
     use pill_proto::transcript::EntryBody;
     let mut messages = 0;
     for piece in pieces.iter().take_while(|piece| piece.seq < ended) {
@@ -192,7 +197,7 @@ pub(super) fn silent_untouched(pieces: &[wire::EntryFrame], started: u64, ended:
             messages += 1;
         }
     }
-    messages <= 1 && !harness_wrote(pieces, ended, error)
+    messages <= usize::from(!shown_before) && !harness_wrote(pieces, ended, error)
 }
 
 /// `more` added to `tags`: each tag once, and no more than a message carries.
@@ -1479,6 +1484,9 @@ impl Runner {
                     if let Some(message) = &unanswered {
                         if let Some(flight) = self.in_flight.get_mut(&thread) {
                             flight.held = true;
+                            // As one held over a restart
+                            // ([`Runner::restore_unread`]).
+                            flight.since_seq = seq;
                         }
                         self.keep_unread(&thread);
                         // Its harness never read what it was told of its
@@ -2391,10 +2399,10 @@ impl Runner {
         let (transcripts, id) = (self.transcripts.clone(), thread.clone());
         let error = error.map(str::to_owned);
         let mut message = flight.message;
-        let (since, text, prompts, known) = (flight.since_seq, message.text.clone(), self.carry_ons(), message.in_transcript);
+        let (since, asked, prompts) = (flight.since_seq, message.clone(), self.carry_ons());
         let (wrote, shown) = tokio::task::spawn_blocking(move || {
             let wrote = turn_has_harness_output(&transcripts, &id, started, seq, error.as_deref());
-            (wrote, known || (!wrote && message_shown(&transcripts, &id, since, seq, &text, &prompts)))
+            (wrote, asked.in_transcript || (!wrote && message_shown(&transcripts, &id, since, seq, &asked, &prompts)))
         })
         .await
         .unwrap_or((true, false));
@@ -2418,8 +2426,8 @@ impl Runner {
         if message.in_transcript {
             return;
         }
-        let (transcripts, id, text, prompts) = (self.transcripts.clone(), thread.clone(), message.text.clone(), self.carry_ons());
-        message.in_transcript = tokio::task::spawn_blocking(move || message_shown(&transcripts, &id, since, u64::MAX, &text, &prompts)).await.unwrap_or(false);
+        let (transcripts, id, asked, prompts) = (self.transcripts.clone(), thread.clone(), message.clone(), self.carry_ons());
+        message.in_transcript = tokio::task::spawn_blocking(move || message_shown(&transcripts, &id, since, u64::MAX, &asked, &prompts)).await.unwrap_or(false);
     }
 
     /// The message a turn cut under it at `seq` was handed from its queue
@@ -3103,9 +3111,10 @@ impl Runner {
         if started == 0 || started > seq || seq - started > dead_turns::MOST_PIECES {
             return false;
         }
+        let shown_before = view.sent_silent.as_deref() == Some(view.sent.as_str());
         let after = started.saturating_sub(OPENER_WITHIN + 1);
         let (transcripts, id, error) = (self.transcripts.clone(), thread.clone(), error.to_owned());
-        tokio::task::spawn_blocking(move || transcripts.read(&id, after, (seq - after) as usize, false).is_ok_and(|pieces| silent_untouched(&pieces, started, seq, Some(&error)))).await.unwrap_or(false)
+        tokio::task::spawn_blocking(move || transcripts.read(&id, after, (seq - after) as usize, false).is_ok_and(|pieces| silent_untouched(&pieces, started, seq, Some(&error), shown_before))).await.unwrap_or(false)
     }
 
     /// Watches the end, at piece `seq`, of a turn of a project's Hive or an
@@ -3969,8 +3978,8 @@ impl Runner {
         if began_handed_turn(view, turn.as_deref(), &message.id) || row.queued.iter().any(|queued| queued.id == message.id) {
             return;
         }
-        let (transcripts, id, after, text, prompts) = (self.transcripts.clone(), row.id.clone(), view.told_seq, message.text.clone(), self.carry_ons());
-        let wrote = tokio::task::spawn_blocking(move || transcripts.read(&id, after, TAKEN_READ_MOST, false).map(|pieces| pieces.len() >= TAKEN_READ_MOST || pieces.iter().any(|piece| wrote_message(piece, &text, &prompts)))).await;
+        let (transcripts, id, after, asked, prompts) = (self.transcripts.clone(), row.id.clone(), view.told_seq, message.clone(), self.carry_ons());
+        let wrote = tokio::task::spawn_blocking(move || transcripts.read(&id, after, TAKEN_READ_MOST, false).map(|pieces| pieces.len() >= TAKEN_READ_MOST || pieces.iter().any(|piece| wrote_message(piece, &asked.text, &asked.attachments, &prompts)))).await;
         // Not known: taken as written, never said twice.
         if matches!(wrote, Ok(Ok(false))) {
             self.say_stopped_message(&row.id, &message);

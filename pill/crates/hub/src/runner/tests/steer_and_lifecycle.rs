@@ -1506,7 +1506,7 @@ fn a_carry_on_written_with_its_jobs_is_the_one_stopped() {
     let wrote = |said: &str, text: &str| {
         let entry = serde_json::from_value(serde_json::json!({ "kind": "message", "from": { "kind": "thread", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV" }, "text": said })).unwrap_or_else(|err| panic!("a message: {err}"));
         let piece = wire::EntryFrame { thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(), seq: 1, at: 0, block: 1, open: false, entry: Some(entry), detail: None, turn: None, ask: None, retract: false };
-        wrote_message(&piece, text, &prompts)
+        wrote_message(&piece, text, &[], &prompts)
     };
     assert!(wrote("Carry on.", "Carry on."));
     assert!(wrote(&format!("Carry on.\n\n{jobs}"), "Carry on."), "with its jobs");
@@ -1525,7 +1525,8 @@ fn a_message_is_shown_where_its_words_are_written_up_to_its_turns_end() {
         let entry = said.map(|said| serde_json::from_value(serde_json::json!({ "kind": "message", "from": { "kind": "thread", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV" }, "text": said })).unwrap_or_else(|err| panic!("a message: {err}")));
         wire::EntryFrame { thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(), seq, at: 0, block: 1, open: false, entry, detail: None, turn: None, ask: None, retract }
     };
-    let shows = |pieces: &[wire::EntryFrame], upto: u64| shows_message(pieces, upto, "Ship it", &[]);
+    let message = recovery_message("m1".into(), "Ship it".into(), 1);
+    let shows = |pieces: &[wire::EntryFrame], upto: u64| shows_message(pieces, upto, &message, &[]);
     assert!(shows(&[piece(4, Some("Ship it"), false), piece(5, None, false)], 5));
     assert!(shows(&[piece(5, Some("Ship it"), false)], 5), "at the end itself");
     assert!(!shows(&[piece(5, None, false), piece(6, Some("Ship it"), false)], 5), "after it");

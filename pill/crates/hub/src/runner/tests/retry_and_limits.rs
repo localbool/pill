@@ -2481,7 +2481,8 @@ fn a_silent_turn_is_untouched_only_with_no_work_and_no_steer() {
     let words = |seq: u64| piece(seq, Some(EntryBody::Text { text: "Done.".into() }), None);
     let start = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }));
     let end = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: None, how: None, grant: None, prompt_persisted: true, turn_id: None }));
-    let untouched = |pieces: &[EntryFrame], started: u64, ended: u64| silent_untouched(pieces, started, ended, Some("Antigravity didn't respond for 10 min, so the turn was ended."));
+    let read = |pieces: &[EntryFrame], started: u64, ended: u64, shown_before: bool| silent_untouched(pieces, started, ended, Some("Antigravity didn't respond for 10 min, so the turn was ended."), shown_before);
+    let untouched = |pieces: &[EntryFrame], started: u64, ended: u64| read(pieces, started, ended, false);
 
     assert!(untouched(&[start(1), end(2)], 1, 2), "its opener not shown");
     assert!(untouched(&[message(1), start(2), end(3)], 2, 3), "opened above its start");
@@ -2492,6 +2493,14 @@ fn a_silent_turn_is_untouched_only_with_no_work_and_no_steer() {
     assert!(!untouched(&[message(1), start(2), words(3), message(4), end(5)], 2, 5), "worked, then steered");
     assert!(!untouched(&[message(1), start(2), message(3), end(4)], 2, 4), "steered before anything came");
     assert!(!untouched(&[message(1), start(2), words(3), end(4)], 2, 4), "worked");
+
+    // One whose message was shown before it writes none: any there is a
+    // steer, wherever it stands. The failed turn's own copy is not its.
+    let shown_before = |pieces: &[EntryFrame], started: u64, ended: u64| read(pieces, started, ended, true);
+    assert!(shown_before(&[message(1), start(2), end(3), start(4), end(5)], 4, 5), "nothing in it");
+    assert!(!shown_before(&[message(1), start(2), end(3), start(4), message(5), end(6)], 4, 6), "steered");
+    assert!(!shown_before(&[end(3), message(4), start(5), end(6)], 5, 6), "steered above its start");
+    assert!(!shown_before(&[end(3), start(4), words(5), end(6)], 4, 6), "worked");
 }
 
 /// Review 1 M1: the prompt of a turn never answered is one of the hub's
@@ -4230,6 +4239,38 @@ fn an_unread_message_is_shown_already_only_in_the_words_it_was_shown_in() {
     let gone = QueuedMessage { text: "Carry on.\n\nSkip the docs".into(), ..again };
     let (words, _) = parked_run_again_words(&["Carry on.".to_owned()], &gone, &Folded::of([&owner()])).expect("the steer's words");
     assert_eq!((words.text.as_str(), words.in_transcript), ("Skip the docs", false));
+}
+
+/// A held turn's message joined by a file and no words, its run again failed
+/// before anything was written: the first run's copy, of the same words
+/// without the file, never says it is shown, neither by where the run again
+/// began nor by what that copy carried. Written with its file, it is.
+#[test]
+fn a_file_that_joined_a_held_message_is_never_taken_for_shown_by_the_copy_without_it() {
+    use pill_proto::transcript::EntryBody;
+    let me = b133_thread(1);
+    let piece = |seq: u64, files: &[pill_proto::AttachmentMeta]| {
+        let entry = EntryBody::Message { from: pill_proto::transcript::MessageFrom::System { summary: None }, text: "Count the links".into(), mentions: Vec::new(), files: message_files(files), via: None, in_app: false, via_from: None, sender_name: None, attached: None };
+        pill_proto::wire::EntryFrame { thread: me.clone(), seq, at: 0, block: 0, open: false, entry: Some(entry), detail: None, turn: None, ask: None, retract: false }
+    };
+    let (plan, notes) = (kept("plan.pdf", "application/pdf", 10, None), kept("notes.pdf", "application/pdf", 10, None));
+    let unread = QueuedMessage { text: "Count the links".into(), in_transcript: true, ..queued("m1", owner(), None) };
+    // Held at the end of the run that wrote it, at piece 3.
+    let held = KeptRetry { turn: "trn_1".into(), seq: 3, attempts: 1, unread: Some(unread.clone()), ..KeptRetry::default() };
+    let mut flight = parked_unread(Some(&held), Some("trn_1")).expect("its own turn");
+    let again = QueuedMessage { id: format!("{AGAIN}retry-t-1-1"), attachments: vec![plan.clone()], in_transcript: false, ..unread };
+    unread_with_run_again(&mut SteeredIds::new(), &me, &mut flight.message, &again);
+    assert!(!flight.message.in_transcript, "the file is shown nowhere");
+    let shown = |since: u64, pieces: &[pill_proto::wire::EntryFrame]| {
+        let read: Vec<_> = pieces.iter().filter(|piece| piece.seq > since).cloned().collect();
+        shows_message(&read, u64::MAX, &flight.message, &[])
+    };
+    let first = piece(1, &[]);
+    assert!(!shown(flight.since_seq, std::slice::from_ref(&first)), "written before the run again");
+    assert!(!shown(0, std::slice::from_ref(&first)), "nor by its words, read from the start");
+    assert!(!shown(0, &[first.clone(), piece(5, std::slice::from_ref(&notes))]), "another file");
+    assert!(!shown(0, &[first.clone(), piece(5, &[plan.clone(), notes])]), "one file more");
+    assert!(shown(flight.since_seq, &[first, piece(5, std::slice::from_ref(&plan))]), "written with its file");
 }
 
 /// A peer's message a worker's harness never read, held at a limit; a

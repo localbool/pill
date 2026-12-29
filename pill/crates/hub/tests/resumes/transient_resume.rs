@@ -296,6 +296,56 @@ async fn a_turn_silent_after_a_steer_is_left_to_the_engine() {
     }
 }
 
+/// A turn whose message was shown by the one that failed on it before writes
+/// none of its own: the first one in it is a steer. Steered and then silent,
+/// it is left to the engine as any other; never steered, it carries on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_again_shown_before_and_silent_after_a_steer_is_left_to_the_engine() {
+    for steered in [true, false] {
+        let scratch = Scratch::new(&format!("silence-shown-before-{steered}"));
+        let (_hub, mut client, mut node, thread, tid, _, _) = a_thread(&scratch).await;
+        client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+        let (again, seq) = run_again_shown_before(&mut node, &tid).await;
+        node.applied(&again.id).await;
+        silent_run_again(&mut node, &tid, seq, steered).await;
+        if steered {
+            let row = at_rest(&mut client, &thread);
+            assert_eq!(row["last_turn"]["how"], "failed", "{row}");
+            no_turn(&mut node).await;
+        } else {
+            let carry_on = a_turn(&mut node).await;
+            assert!(carries_on_after_silence(&carry_on), "{:?}", carry_on.message.text);
+        }
+    }
+}
+
+/// The first turn shows its message and fails on a passing fault with
+/// nothing else written. Answers its run again, told that the message is
+/// shown, and the next seq.
+async fn run_again_shown_before(node: &mut StandIn, tid: &ThreadId) -> (StartTurn, u64) {
+    let first = a_turn(node).await;
+    node.applied(&first.id).await;
+    node.send(&NodeFrame::Entry(message_piece(tid, 1, "Build the release"))).await;
+    shown(node, tid, 2, failed(INVALID)).await;
+    let again = a_turn(node).await;
+    assert_eq!((again.message.text.as_str(), again.message.silent), ("Build the release", true));
+    (again, 4)
+}
+
+/// The pieces from `seq` of a run again that shows no message of its own:
+/// its start, the steer it was sent where `steered`, and a silent end, its
+/// prompt persisted.
+async fn silent_run_again(node: &mut StandIn, tid: &ThreadId, seq: u64, steered: bool) {
+    node.send(&NodeFrame::Entry(mark_piece(tid, seq, started()))).await;
+    let mut end = seq + 1;
+    if steered {
+        node.send(&NodeFrame::Entry(message_piece(tid, end, "Skip the docs"))).await;
+        end += 1;
+    }
+    node.send(&NodeFrame::Entry(mark_piece(tid, end, silent(true)))).await;
+    node.until("the end, acknowledged", |frame| acked(frame, tid, end)).await;
+}
+
 /// Review 1 P2-1 (b): the hub's own carry-on, never answered, runs again;
 /// one that worked and was steered first does not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -350,7 +400,12 @@ enum Untold {
     Persisted,
     CarryOn,
     SteeredAfterWork,
+    /// Run again with a message shown before, then steered or not.
+    ShownBefore,
+    ShownBeforeSteered,
 }
+
+const UNTOLD: [Untold; 6] = [Untold::Unanswered, Untold::Persisted, Untold::CarryOn, Untold::SteeredAfterWork, Untold::ShownBefore, Untold::ShownBeforeSteered];
 
 /// A silent end that never reaches the runner
 /// (`PILL_HUB_TEST_DROP_END_MARKS`), read first by a reconcile
@@ -362,9 +417,9 @@ async fn untold_silence(name: &str, how: Untold, restart: bool) {
     let dropped_env = dropped.display().to_string();
     let (mut hub, mut client, mut node, thread, tid, node_id, key) = a_thread_with(&scratch, &[LEAST[0], ("PILL_HUB_TEST_DROP_END_MARKS", dropped_env.as_str())]).await;
     client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
-    let mut turn = a_turn(&mut node).await;
+    let shown_before = matches!(how, Untold::ShownBefore | Untold::ShownBeforeSteered);
+    let (mut turn, mut seq) = if shown_before { run_again_shown_before(&mut node, &tid).await } else { (a_turn(&mut node).await, 1) };
     node.applied(&turn.id).await;
-    let mut seq = 1;
     if how == Untold::CarryOn {
         shown_writing(&mut node, &tid, seq, failed("502 Bad Gateway")).await;
         seq += 3;
@@ -377,6 +432,8 @@ async fn untold_silence(name: &str, how: Untold, restart: bool) {
         let end = begun_and_steered(&mut node, &tid, seq, true).await;
         node.send(&NodeFrame::Entry(mark_piece(&tid, end, silent(true)))).await;
         node.until("the end, acknowledged", |frame| acked(frame, &tid, end)).await;
+    } else if shown_before {
+        silent_run_again(&mut node, &tid, seq, how == Untold::ShownBeforeSteered).await;
     } else {
         shown(&mut node, &tid, seq, silent(how == Untold::Persisted)).await;
     }
@@ -387,7 +444,7 @@ async fn untold_silence(name: &str, how: Untold, restart: bool) {
         client = hub.client();
     }
     let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
-    if how == Untold::SteeredAfterWork {
+    if matches!(how, Untold::SteeredAfterWork | Untold::ShownBeforeSteered) {
         let row = at_rest(&mut client, &thread);
         assert_eq!(row["last_turn"]["how"], "failed", "{how:?} restart {restart}: {row}");
         no_turn(&mut node).await;
@@ -402,7 +459,7 @@ async fn untold_silence(name: &str, how: Untold, restart: bool) {
 /// again on the same terms as when its end is told.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_untold_silence_runs_again_on_the_same_terms_as_a_told_one() {
-    for how in [Untold::Unanswered, Untold::Persisted, Untold::CarryOn, Untold::SteeredAfterWork] {
+    for how in UNTOLD {
         untold_silence(&format!("silence-untold-{how:?}"), how, false).await;
     }
 }
@@ -410,7 +467,7 @@ async fn an_untold_silence_runs_again_on_the_same_terms_as_a_told_one() {
 /// The same read by a hub that started again, with nothing left in memory.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_silence_untold_as_the_hub_restarted_runs_again_on_the_same_terms() {
-    for how in [Untold::Unanswered, Untold::Persisted, Untold::CarryOn, Untold::SteeredAfterWork] {
+    for how in UNTOLD {
         untold_silence(&format!("silence-restart-{how:?}"), how, true).await;
     }
 }
