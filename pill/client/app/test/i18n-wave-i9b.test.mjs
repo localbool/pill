@@ -1,0 +1,91 @@
+// Chinese that still read as English does (Wave I9B): a mid-dot of the transcript's drawn as a half-width comma, a time
+// past with no 前, and a list of reasons said half in each language. What a line is read by stays English throughout.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { SRC, load } from "./appearance-lib.mjs";
+import { inLocale } from "./i18n-switch.mjs";
+
+const { t } = await load("i18n/t.ts");
+const ZH = ["zh-CN", "zh-TW"];
+const src = (f) => readFileSync(join(SRC, f), "utf8");
+/** What `say` gives in English, Simplified and Traditional Chinese. */
+const each = async (say) => [say(), await inLocale("zh-CN", say), await inLocale("zh-TW", say)];
+
+test("who asked and the thread it is in, by one name, are said once; two names, both", async () => {
+  const L = await load("asks/lead.ts");
+  assert.ok(L.sameName(" PR review ", "pr Review") && !L.sameName("PR review", "PR reviews"));
+  assert.deepEqual(await each(() => L.provenance({ role: "PR review", thread: " pr review " })), ["pr review", "pr review", "pr review"]);
+  assert.deepEqual(await each(() => L.provenance({ role: "PR 审查", thread: "PR 审查", item: "发布" })), ["PR 审查, about 发布", "PR 审查，关于发布", "PR 审查，關於发布"]);
+  assert.deepEqual(await each(() => L.provenance({ hive: true, thread: "Hive" })), ["Hive", "Hive", "Hive"]);
+  assert.deepEqual(await each(() => L.provenance({ role: "Reviewer", thread: "PR 88" })), ["Reviewer in PR 88", "Reviewer（PR 88）", "Reviewer（PR 88）"]);
+  assert.equal(L.provenance({ role: "PR review", thread: "PR review", inThread: true }), "PR review", "in its own thread, who asked is still said");
+});
+
+test("a mid-dot is drawn as the language's own comma, and read as English's", async () => {
+  const A = await load("thread/actionLanguage.ts");
+  const line = (text, more = {}) => ({ kind: "action", text, state: "done", ...more });
+  assert.deepEqual(await each(() => A.saidLabel(line("已读取知识库 · 账单导出"))), ["已读取知识库, 账单导出", "已读取知识库，账单导出", "已读取知识库，账单导出"]);
+  assert.deepEqual(await each(() => A.saidStep("已讀取知識庫 · 帳單匯出", "done")), ["已讀取知識庫, 帳單匯出", "已讀取知識庫，帳單匯出", "已讀取知識庫，帳單匯出"]);
+  // One the app has words for: they are found as they were, and what it quotes has the same mark.
+  assert.deepEqual(await each(() => A.saidStep("Searched the web for 天气 · 北京", "done", { toolId: "web_search" })), ["Searched the web for 天气, 北京", "已在网上搜索“天气，北京”", "已在網路上搜尋「天气，北京」"]);
+  // A file's one word is one word: a comma never makes two of them one.
+  assert.equal(await inLocale("zh-CN", () => A.saidStep("Read a.ts · b.ts")), "Read a.ts，b.ts");
+  assert.deepEqual(await each(() => A.saidLabel(line("Checked · "))), ["Checked,", "Checked，", "Checked，"]);
+  // A comma the agent wrote is its own, and so is a line the node narrated.
+  for (const l of ZH) assert.equal(await inLocale(l, () => A.saidLabel(line("Checked the logs, then the disk"))), "Checked the logs, then the disk");
+  for (const l of ZH) assert.equal(await inLocale(l, () => A.saidLabel(line(" kept as is ", { category: "run", toolId: "exec" }))), " kept as is ");
+  // What reads a line has the English, whatever the app speaks.
+  const read = "Read 知识库, 账单导出";
+  assert.deepEqual(await each(() => A.cleanActionLabel("Read 知识库 · 账单导出")), [read, read, read]);
+  assert.deepEqual(await each(() => A.shownLabel(line("Read 知识库 · 账单导出"))), [read, read, read]);
+  // The Thought sheet's rows hand over the line as it was kept, not one already cleaned.
+  assert.match(src("thread/Thread.tsx"), /return c \? saidStep\(c\.label, waiting\(\)/);
+});
+
+test("the Desk's line has the language's own comma between, and none at either end", async () => {
+  const D = await load("thread/deskState.ts");
+  const turn = (item) => ({ live: true, blocks: [{ kind: "work", items: [item] }] });
+  const tool = (text) => D.deskStatus("tool", turn({ kind: "action", state: "running", text }));
+  const thought = (text) => D.deskStatus("thinking", turn({ kind: "thought", text }));
+  assert.deepEqual(await each(() => tool("读取知识库 · 账单导出")), ["读取知识库, 账单导出", "读取知识库，账单导出", "读取知识库，账单导出"]);
+  assert.deepEqual(await each(() => thought("Reading \u2014 then writing")), ["Reading, then writing", "Reading，then writing", "Reading，then writing"]);
+  assert.deepEqual(await each(() => thought("· 先看日志 ·")), ["先看日志", "先看日志", "先看日志"]);
+  assert.deepEqual(await each(() => thought("，先看日志， ")), ["先看日志", "先看日志", "先看日志"]);
+  // Chinese writes a dash as two: one comma, not two.
+  assert.equal(await inLocale("zh-CN", () => thought("先看日志\u2014\u2014再修复")), "先看日志，再修复");
+});
+
+test("a time past says it is, from either of the app's short forms", async () => {
+  const [Ago, Order] = [await load("hive/agoSaid.ts"), await load("shell/threadOrder.ts")];
+  const now = Date.UTC(2026, 11, 29, 12);
+  const short = (ms) => Order.shortAgo(now - ms, now);
+  const [MIN, DAY] = [60_000, 86_400_000];
+  assert.deepEqual(await each(() => Ago.agoSaid(short(0))), ["just now", "刚刚", "剛剛"]);
+  assert.deepEqual(await each(() => Ago.agoSaid(short(5 * MIN))), ["5m ago", "5 分钟前", "5 分鐘前"]);
+  assert.deepEqual(await each(() => Ago.agoSaid(short(60 * DAY))), ["2mo ago", "2 个月前", "2 個月前"]);
+  // The boards' form is whole in Chinese already: never 前前.
+  assert.deepEqual([Ago.agoSaid("9 min"), await inLocale("zh-CN", () => Ago.agoSaid("9 分钟前")), await inLocale("zh-TW", () => Ago.agoSaid("9 分鐘前"))], ["9 min ago", "9 分钟前", "9 分鐘前"]);
+  assert.deepEqual(await each(() => Ago.agoSaid("")), ["", "", ""]);
+
+  // pill-router's page: English as it was.
+  await load("i18n/catalogs/en/settings.ts");
+  const synced = (ms) => t("settings.pillRouter.synced", { shortAgo: Ago.agoTight(short(ms)) });
+  assert.deepEqual(await each(() => synced(0)), ["Synced now", "同步于刚刚", "同步於剛剛"]);
+  assert.deepEqual(await each(() => synced(5 * MIN)), ["Synced 5m", "同步于 5 分钟前", "同步於 5 分鐘前"]);
+  assert.match(src("settings/PillRouter.tsx"), /t\("settings\.pillRouter\.synced", \{ shortAgo: agoTight\(shortAgo\(at, now\(\)\)\) \}\)/);
+});
+
+test("providers' reasons are said all in Chinese or all as the hub wrote them, whatever an operator put in brackets", async () => {
+  const R = await load("settings/targetReason.ts");
+  const nested = "Lab: Lab is paused by its operator (quota (org 1); retry later); Cloud: Cloud is offline";
+  const twice = "Lab: Lab is paused by its operator (a (b); c (d); e); Cloud: Cloud is off";
+  for (const l of ZH) for (const words of [nested, twice]) assert.equal(await inLocale(l, () => R.reasonSaid(words)), words, "no name goes past a `; `");
+  await inLocale("zh-CN", () => {
+    assert.equal(R.reasonSaid("Lab: Lab is paused by its operator (quota (org 1)); Cloud: Cloud is offline"), "Lab：Lab 已被运营方暂停；Cloud：Cloud 已离线");
+    assert.equal(R.reasonSaid("Lab: Lab is paused by its operator (quota; back at 5); Cloud: Cloud is offline"), "Lab：Lab 已被运营方暂停；Cloud：Cloud 已离线");
+  });
+  assert.equal(R.reasonSaid(nested), nested);
+});

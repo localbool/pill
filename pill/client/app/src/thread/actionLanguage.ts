@@ -3,13 +3,14 @@
 // tests"), which steps are the harness's own plumbing (`visibility: "internal"`), and the display-side cleanup for an
 // older transcript whose actions carry none of that (`cleanActionLabel`), and for a background command's title
 // (`humanizeJobCommand`). Pure: no
-// module of the app is imported but a tool's bare name (`toolId.ts`) and an action's words in the app's own language
-// (`actionWords.ts`), so `blocks.ts` and the tests read it as it is.
+// module of the app is imported but a tool's bare name (`toolId.ts`), an action's words in the app's own language
+// (`actionWords.ts`) and the mark between two facts in it (`i18n/join.ts`), so `blocks.ts` and the tests read it as it is.
 //
 // All that reads a line (its kind, how many files, whether it ran tests, its settling) reads the English the transcript
 // keeps. Only what is drawn is said in the app's language: `saidLabel`, `saidStep`, `saidVerb`, `saidJob` and the lines
 // that sum up a run. Never hand one of those back to anything here.
 
+import { factGap } from "../i18n/join";
 import { actionWord, fileVerbSaid, jobTitleSaid, lineSaid, rollupSaid } from "./actionWords";
 import { bareToolId } from "./toolId";
 
@@ -388,9 +389,10 @@ const usedServer = (server: string, tool: string): string =>
  * An action's label from before the node narrated it, cleaned for a line: a stale "Running " on a step that ended is
  * taken off; a thread's folder, a worktree's or the checkout's is left out of a path, the path shown by its last one or
  * two segments; a raw tool name (`mcp__pill__item_file`, `server: tool_name`, `board_read`) is said in words; mid-dots
- * become commas and backticks go. A label already clean comes back as it was.
+ * become commas and backticks go. A label already clean comes back as it was. `gap` is what a mid-dot becomes: left
+ * out by all that reads the line.
  */
-export function cleanActionLabel(label: string | null | undefined, state?: string | null): string {
+export function cleanActionLabel(label: string | null | undefined, state?: string | null, gap = ", "): string {
   let t = String(label ?? "").trim();
   if (!t) return "";
   if (state !== "running") t = t.replace(/^Running\s+(?=\S)/, "");
@@ -415,7 +417,7 @@ export function cleanActionLabel(label: string | null | undefined, state?: strin
   // A bare tool name at the start (`board_read`, `item_file: …`).
   t = t.replace(/^([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b/, (_, tool: string) => snakeWords(tool));
   t = t
-    .replace(/\s*·\s*/g, ", ")
+    .replace(/\s*·\s*/g, gap)
     .replace(/`+/g, "")
     .replace(/\s{2,}/g, " ")
     .trim();
@@ -426,9 +428,16 @@ export function cleanActionLabel(label: string | null | undefined, state?: strin
  * An action's line in the transcript's English: as the node narrated it, or, for one from before it did, cleaned
  * (`cleanActionLabel`). It is what a line is read by (`fileActionParts`); `saidLabel` is what is drawn.
  */
-export function shownLabel(item: { text: string; state?: string; category?: ActionCategory; toolId?: string }): string {
-  return item.category || item.toolId ? item.text : cleanActionLabel(item.text, item.state);
+export function shownLabel(item: { text: string; state?: string; category?: ActionCategory; toolId?: string }, gap?: string): string {
+  return item.category || item.toolId ? item.text : cleanActionLabel(item.text, item.state, gap);
 }
+
+/**
+ * What a mid-dot is while a line is put in the app's language: a character no line has, and a space, so its words are
+ * told as they are beside a comma. The mark the language writes takes its place once they are said (`gapped`).
+ */
+const GAP = "\ufdd0 ";
+const gapped = (said: string): string => (said.includes("\ufdd0") ? said.replace(/\ufdd0 ?/g, factGap()).trim() : said);
 
 /** An action's line as it is drawn, in the app's language: `shownLabel` in English, and for words of the agent's own. */
 export function saidLabel(item: { text: string; state?: string; category?: ActionCategory; toolId?: string; more?: number }): string {
@@ -436,14 +445,14 @@ export function saidLabel(item: { text: string; state?: string; category?: Actio
     const more = actionWord("moreSteps", { n: item.more });
     if (more) return more;
   }
-  const label = shownLabel(item);
-  return lineSaid(label, settleProgressiveLabel, { toolId: item.toolId, category: item.category }) ?? label;
+  const label = shownLabel(item, GAP);
+  return gapped(lineSaid(label, settleProgressiveLabel, { toolId: item.toolId, category: item.category }) ?? label);
 }
 
 /** A sub-agent's step, kept as its line alone, as it is drawn: cleaned (`cleanActionLabel`), in the app's language. */
 export function saidStep(label: string | null | undefined, state?: string | null, facts: { category?: ActionCategory; toolId?: string } = {}): string {
-  const clean = cleanActionLabel(label, state);
-  return lineSaid(clean, settleProgressiveLabel, facts) ?? clean;
+  const clean = cleanActionLabel(label, state, GAP);
+  return gapped(lineSaid(clean, settleProgressiveLabel, facts) ?? clean);
 }
 
 /** The verb of a line whose file is a chip of its own (`fileActionParts`), and what is drawn after the chip. */

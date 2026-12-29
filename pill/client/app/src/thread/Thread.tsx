@@ -2156,7 +2156,7 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
   /** The same line as it is drawn, in the app's language: never what the line is read by (`label`). */
   const saidRow = () => {
     const c = call();
-    return c ? saidStep(label(), waiting() ? "running" : "done", { category: c.category, toolId: c.tool || undefined }) : t("thread.pane.thought");
+    return c ? saidStep(c.label, waiting() ? "running" : "done", { category: c.category, toolId: c.tool || undefined }) : t("thread.pane.thought");
   };
   const icon = () => {
     const c = call();

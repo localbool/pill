@@ -150,13 +150,15 @@ export function Join(props: { take: Take; host: JoinHost; onLanded: (landed: boo
     input.setSelectionRange(0, 0);
     input.scrollLeft = 0;
   });
-  // Each new heading takes the focus, as a move does; the field's own again when it was called off.
-  let was = "";
+  // Each new stage takes the focus to its heading, as a move does; the field's own again when it was called off. Never
+  // for its words alone: they change with the language too, which the other Pill's word turns while it is being reached.
+  let first = true;
+  const stage = createMemo(() => (at() === "confirm" || at() === "waiting" || at() === "paired" ? at() : unsaved() ? fault() : "form"));
   const heading = createMemo(() => (at() === "confirm" ? t("panels.relay.check") : at() === "waiting" ? t("onboarding.join.approve") : at() === "paired" ? t("onboarding.join.connected") : unsaved() ? unsaved()!.head : t("onboarding.join.title")));
-  createEffect(heading, (h) => {
-    const first = !was;
-    was = h;
-    if (first || at() === "confirm") return;
+  createEffect(stage, (now) => {
+    const opened = first;
+    first = false;
+    if (opened || now === "confirm") return;
     requestAnimationFrame(() => (at() === "fault" && form() ? input : document.getElementById("onb-h"))?.focus({ preventScroll: true }));
   });
 

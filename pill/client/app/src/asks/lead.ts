@@ -8,11 +8,14 @@ import "../i18n/catalogs/en/inbox";
 /** Where an ask comes from, as the card has it: the role that asked (or Hive), its thread, the task it is about. */
 export type From = { role?: string; hive?: boolean; thread?: string; item?: string; inThread?: boolean };
 
+/** Whether two names read as one: a thread is often called what its role is ("PR review"), and is then said once. */
+export const sameName = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+
 /** Where an ask comes from, in one line: who asked in which thread, then the task it is about. */
 export function provenance(f: From): string {
   const who = (f.role ?? "").trim() || (f.hive ? "Hive" : "");
   const where = f.inThread ? "" : (f.thread ?? "").trim();
-  const head = who && where ? t("inbox.lead.in", { who, where }) : who || where;
+  const head = who && where && !sameName(who, where) ? t("inbox.lead.in", { who, where }) : where || who;
   const item = (f.item ?? "").trim();
   return head && item ? t("inbox.lead.about", { head, item }) : head || item;
 }

@@ -116,12 +116,20 @@ test("the desktop app with no Pill chosen: connecting to one that offers it is i
   try {
     await page.until(`!!document.querySelector('.ofl-link input')`, 20_000);
     assert.deepEqual(await page.run(STANDS), REST);
+    // The keyboard in the field: the heading said in another language on either side of a Cancel does not take it.
+    await page.run(`(() => { window.__focus = []; document.addEventListener('focusin', (e) => __focus.push(e.target.id || e.target.tagName)); document.querySelector('.ofl-link input').focus(); return true; })()`);
+    const FIELD = `document.activeElement === document.querySelector('.ofl-link input')`;
     await connect("pd_one");
     // Later than a second click on Connect would be.
     await new Promise((r) => setTimeout(r, 700));
-    await page.run(`([...document.querySelectorAll('.ofl button')].find((b) => b.textContent.trim() === '取消').click(), true)`);
+    assert.equal(await page.run(FIELD), true, "still in the field as it connects, in Chinese");
+    await page.run(`(() => { const b = [...document.querySelectorAll('.ofl button')].find((b) => b.textContent.trim() === '取消'); b.focus(); b.click(); return true; })()`);
     await page.until(`document.documentElement.lang === 'en'`, 20_000);
     assert.deepEqual(await page.run(STANDS), REST, "called off");
+    await page.until(FIELD, 5_000);
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(await page.run(FIELD), true, "back in the field, and it stays there");
+    assert.deepEqual(await page.run(`__focus.filter((on) => on === 'onb-h')`), [], "the heading never had it");
     await connect("pd_two");
     await page.run(`(__lines.at(-1).onerror({}), true)`);
     await page.until(`document.documentElement.lang === 'en' && document.querySelector('#ofl-join-s')?.textContent.startsWith('No answer')`, 20_000);

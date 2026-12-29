@@ -8,7 +8,7 @@ import type { Row } from "@pill/sync";
 import { go, hashOf, openThread, type Place } from "../route";
 import { warm } from "../sync";
 import { Ic, cap, str } from "../ui";
-import { linkedTask, originOf, sourceThread } from "./lead";
+import { linkedTask, originOf, sameName, sourceThread } from "./lead";
 import { useViews, viewPlace } from "../views/data";
 import { pageAttribution, viaWords } from "../views/model";
 import "./ask-origin.css";
@@ -46,6 +46,8 @@ export function AskOrigin(props: { ask: Row; thread?: Row | null; role?: Row | n
   // Who asked: the role of the thread that raised it, or Hive in a project.
   const o = () => originOf({ who: cap(str(props.role?.name)) || (props.thread?.project ? "Hive" : ""), thread: src()?.id, item: str(props.item?.title), inThread: props.inThread });
   const threadName = () => str(props.thread?.title).trim() || t("inbox.from.itsThread");
+  // Who asked, unless the thread beside it goes by the same name: that is said once, as the link.
+  const who = () => (o().thread && src() && sameName(o().who, threadName()) ? "" : o().who);
   const near = () => {
     const s = src();
     if (s) warm(s.id);
@@ -73,13 +75,13 @@ export function AskOrigin(props: { ask: Row; thread?: Row | null; role?: Row | n
             </Show>
           )}
         </Show>
-        <Show when={!viaPage() && o().who}>
-          <span class="ask-from-w">{o().who}</span>
+        <Show when={!viaPage() && who()}>
+          <span class="ask-from-w">{who()}</span>
         </Show>
         <Show when={!viaPage() && o().thread && src()}>
           {(s) => (
             <>
-              <span>{o().who ? `${nameGap(o().who, t("inbox.from.in"))}${t("inbox.from.in")}${nameGap(t("inbox.from.in"), threadName())}` : ""}</span>
+              <span>{who() ? `${nameGap(who(), t("inbox.from.in"))}${t("inbox.from.in")}${nameGap(t("inbox.from.in"), threadName())}` : ""}</span>
               <To to={{ project: s().project, screen: { kind: "thread", id: s().id } }} onNear={near}>
                 {threadName()}
               </To>

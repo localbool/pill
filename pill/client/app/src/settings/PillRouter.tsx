@@ -20,6 +20,7 @@ import { useModel } from "../model";
 import { the } from "../sync";
 import { Pg, now, str } from "../ui";
 import { shortAgo } from "../shell/threadOrder";
+import { agoTight } from "../hive/agoSaid";
 import { FormRow, Sheet, TextIn, Why, uid, useAct } from "./Form";
 import { SwitchSays, createModelSwitches } from "./modelSwitches";
 import { Confirm } from "./Overlay";
@@ -96,7 +97,7 @@ function connectionLine(pr: Row): { words: string; bad: boolean; facts?: string[
   if (state === "checking" || !status) return { words: t("settingsInline.updates.checking"), bad: false };
   if (state === "key" || state === "down") return { words: causeWords(status.cause), bad: true };
   const at = Number(status.checked_at ?? 0);
-  const facts = [at ? t("settings.pillRouter.synced", { shortAgo: shortAgo(at, now()) }) : t("settings.pillRouter.synced2"), ...pillRouterTraits(status, pillRouterModels(pr).length)];
+  const facts = [at ? t("settings.pillRouter.synced", { shortAgo: agoTight(shortAgo(at, now())) }) : t("settings.pillRouter.synced2"), ...pillRouterTraits(status, pillRouterModels(pr).length)];
   return { words: facts.join(factComma()), bad: false, facts };
 }
 

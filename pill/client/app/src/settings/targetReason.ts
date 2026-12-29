@@ -66,8 +66,8 @@ function each(reason: string): string | undefined {
   let held = "";
   for (const part of reason.split("; ")) {
     held = held ? `${held}; ${part}` : part;
-    // Nor is a `: ` within them the end of a name.
-    const m = /^((?:(?! is paused by its operator \()[^:])+): (.+)$/s.exec(held);
+    // Nor is a `: ` within them the end of a name, and no name goes past a `; `: what is left of an operator's words is none.
+    const m = /^((?:(?! is paused by its operator \(|; )[^:])+): (.+)$/s.exec(held);
     const why = m ? one(m[2]!) : undefined;
     if (why === undefined) continue;
     out.push(t("settingsInline.target.of", { name: m![1]!, why }));
