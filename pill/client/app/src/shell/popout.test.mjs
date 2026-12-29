@@ -119,17 +119,26 @@ test("canOpenNewWindowIn: the desktop app with windows of its own, a browser or 
 
 // ------------------------------------------------------------------------------------------------- opening
 
-test("openInNewWindow on the desktop: the shell is asked with the target and the theme chosen", async () => {
+test("openInNewWindow on the desktop: the shell is asked with the target and the title bar the page has", async () => {
   const d = shell();
   const t = P.askPopoutTarget("ask_1", "prj_1", "Approve");
   assert.equal(await P.openInNewWindow(t, env({ kind: "desktop", desktop: d })), true);
   assert.deepEqual(d.calls, [["openWindow", { kind: "ask", targetKey: "ask:ask_1", hash: "#/p/prj_1/inbox/ask_1", title: "Approve", theme: "dark", ground: null }]]);
-  // On the ground the page shows, as theme.ts last said it.
-  D.syncDesktopWindowTheme("dark", "#1E1E2E", null);
-  d.calls.length = 0;
-  await P.openInNewWindow(t, env({ kind: "desktop", desktop: d }));
-  assert.equal(d.calls[0][1].ground, "#1E1E2E");
-  D.syncDesktopWindowTheme("dark", null, null);
+  // On the ground the page shows, its title in the tone that reads there, both as theme.ts last said them: never the
+  // theme chosen (Light here, on a member's own dark page for it, #87872), which only the loaded pop-out would put right.
+  const was = globalThis.localStorage;
+  globalThis.localStorage = { getItem: (k) => (k === "pill.theme" ? "light" : null) };
+  try {
+    for (const [said, theme] of [["dark", "dark"], ["light", "light"], ["system", null]]) {
+      D.syncDesktopWindowTheme(said, "#1E1E2E", null);
+      d.calls.length = 0;
+      await P.openInNewWindow(t, env({ kind: "desktop", desktop: d }));
+      assert.deepEqual([d.calls[0][1].theme, d.calls[0][1].ground], [theme, "#1E1E2E"], said);
+    }
+  } finally {
+    globalThis.localStorage = was;
+    D.syncDesktopWindowTheme("dark", null, null);
+  }
 });
 
 test("openInNewWindow: a refusal is said in one line (the cap in its own words), never thrown", async () => {

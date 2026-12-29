@@ -40,9 +40,9 @@
 // The page itself can be left taller than the window with no keyboard at all: a home-screen app on an iPad come back to
 // from another app, turned, or resized (Stage Manager) keeps the layout viewport, and `100dvh` with it, at the height it
 // had. The shell is then clamped to what can be seen (`--app-h` alone: no `data-u-kb`, no `--kb`, no `--vv-top`, no
-// slide), until the page is as tall as the window again (`clampOf`). `body` is pinned to the page, never sized by
-// `--app-h`, so the clamp cannot undo what it was measured from. Looked for only as the window or the page says it
-// changed (`checkLayout`), never as a desktop's field takes or loses the focus.
+// slide), until the page is as tall as the window again (`clampOf`). What says how tall the page is (`pageHeight`) is
+// never sized by `--app-h`, so the clamp cannot undo what it was measured from. Looked for only as the window or the
+// page says it changed (`checkLayout`), never as a desktop's field takes or loses the focus.
 //
 // Or everything is said too tall at once: Safari 27.3 grows the layout viewport, the window and the visual viewport of a
 // home-screen app past the screen itself as a field takes the focus with a hardware keyboard, and may leave them so. A
@@ -459,11 +459,29 @@ function wholeNow(vv: VisualViewport): boolean {
 /** The visual viewport and the window as they read now: the same while iOS says nothing new. */
 const vvKey = (vv: VisualViewport) => `${vv.height}|${window.innerHeight}`;
 
-/** How tall the page is laid out, what is fixed to its foot included: the root, or `body` (pinned to the page, its top
- * carried down by `--vv-top`), whichever was left the taller. Never sized by `--app-h`. */
+/** An unseen element of no size, fixed to the window's foot: where all that is fixed there stands. `body` cannot say (it
+ * is laid out in the root, `design/app.css`), and WebKit sizes the two apart. Never as large as the window: Safari 26 and
+ * later would draw its bar from it. */
+let footMark: HTMLElement | null = null;
+
+function markFoot(): () => void {
+  // A page that makes no elements (a unit test's stand-in) is measured by its root alone.
+  if (typeof document.createElement !== "function" || !document.body?.append) return () => {};
+  const mark = document.createElement("div");
+  mark.setAttribute("aria-hidden", "true");
+  mark.style.cssText = "position:fixed;left:0;bottom:0;width:0;height:0;visibility:hidden;pointer-events:none";
+  document.body.append(mark);
+  footMark = mark;
+  return () => {
+    mark.remove();
+    if (footMark === mark) footMark = null;
+  };
+}
+
+/** How tall the page is laid out, what is fixed to its foot included: the root, or where the foot's mark stands,
+ * whichever was left the taller. Never sized by `--app-h`. */
 function pageHeight(): number {
-  const body = document.body?.getBoundingClientRect?.().height || 0;
-  return Math.max(root.clientHeight || 0, body && body + (parseFloat(root.style.getPropertyValue("--vv-top")) || 0));
+  return Math.max(root.clientHeight || 0, footMark?.getBoundingClientRect().bottom || 0);
 }
 
 /** The screen's height the way it is held now (iOS says its screen upright whichever way that is); 0: not known. */
@@ -1107,8 +1125,8 @@ export function startViewport(): () => void {
   keysFramed = false;
   homedPan = 0;
   checkLayout = true;
+  const offs: (() => void)[] = [markFoot()];
   measure();
-  const offs: (() => void)[] = [];
   const on = (target: EventTarget | undefined | null, type: string, fn: (e: Event) => void, opts?: AddEventListenerOptions) => {
     if (!target) return;
     target.addEventListener(type, fn, opts);

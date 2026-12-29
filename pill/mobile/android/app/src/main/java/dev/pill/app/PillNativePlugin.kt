@@ -74,6 +74,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import org.json.JSONObject
 
@@ -136,6 +137,26 @@ internal fun appearanceIsLight(mode: String?, followsSystem: Boolean, systemNigh
     else -> mode == "paper"
 }
 
+/** WCAG's relative luminance of an opaque color, 0 to 1. */
+private fun luminance(color: Int): Double {
+    fun linear(shift: Int): Double {
+        val c = ((color shr shift) and 0xFF) / 255.0
+        return if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
+    }
+    return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+}
+
+/**
+ * Whether the bars' icons are the dark ones over `ground`: the theme's own (dark on Light, white on Dark), unless they
+ * would not read there (under 3:1, as `theme.ts`'s `wordsMode`): a member's own theme can be dark for Light. The page
+ * says the readable mode itself, except on System, where it says the phone's scheme. iOS must leave the bar to that
+ * scheme then, as pinning it would hide it from the page; these icons are apart from the web view's.
+ */
+internal fun barIconsDark(light: Boolean, ground: Int): Boolean {
+    val l = luminance(ground) + 0.05
+    return if (light) l / 0.05 >= 3.0 else 1.05 / l < 3.0
+}
+
 /**
  * The status and navigation bars' icons, and the window and web view behind the page, for a Light or Dark theme, on the
  * ground kept (`chromeBackground`). Main thread only.
@@ -143,9 +164,10 @@ internal fun appearanceIsLight(mode: String?, followsSystem: Boolean, systemNigh
 internal fun paintChrome(activity: Activity, webView: WebView?, light: Boolean) {
     val win = activity.window
     val controller = WindowCompat.getInsetsController(win, win.decorView)
-    controller.isAppearanceLightStatusBars = light
-    controller.isAppearanceLightNavigationBars = light
     val bg = chromeBackground(activity, light)
+    val darkIcons = barIconsDark(light, bg)
+    controller.isAppearanceLightStatusBars = darkIcons
+    controller.isAppearanceLightNavigationBars = darkIcons
     win.setBackgroundDrawable(ColorDrawable(bg))
     win.decorView.setBackgroundColor(bg)
     webView?.setBackgroundColor(bg)

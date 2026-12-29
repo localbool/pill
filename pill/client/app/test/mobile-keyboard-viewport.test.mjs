@@ -151,7 +151,34 @@ async function page({ innerHeight = 844, innerWidth = 390, touch = true, reduce 
     addEventListener: (type, fn) => vvListeners.set(type, [...(vvListeners.get(type) ?? []), fn]),
     removeEventListener: (type, fn) => vvListeners.set(type, (vvListeners.get(type) ?? []).filter((f) => f !== fn)),
   };
-  const body = { matches: () => false, closest: () => null };
+  // As `design/app.css` lays the page out: `body` in the root (never taller than it), what is `fixed` in an area of its
+  // own, which WebKit can leave at another height (`win.fixedH`; the root's when not said).
+  const rootH = () => win.layoutH ?? win.innerHeight;
+  const marks = [];
+  const body = {
+    matches: () => false,
+    closest: () => null,
+    getBoundingClientRect: () => {
+      const top = parseFloat(root.style.getPropertyValue("--vv-top")) || 0;
+      return { top, bottom: rootH(), height: rootH() - top };
+    },
+    append: (el) => void marks.push(el),
+  };
+  const createElement = () => {
+    const el = {
+      style: { cssText: "" },
+      setAttribute: () => undefined,
+      remove: () => void marks.splice(marks.indexOf(el), 1),
+      getBoundingClientRect() {
+        assert.ok(marks.includes(el), "measured in the page");
+        const said = Object.fromEntries(el.style.cssText.split(";").map((d) => d.split(":")));
+        assert.deepEqual([said.position, said.bottom, said.width, said.height], ["fixed", "0", "0", "0"], "of no size, fixed to the foot");
+        const foot = win.fixedH ?? rootH();
+        return { top: foot, bottom: foot, height: 0 };
+      },
+    };
+    return el;
+  };
   win.visualViewport = vv;
   win.scrollTo = () => ((win.scrolled++, (win.scrollX = 0)), (win.scrollY = 0));
   win.addEventListener = on;
@@ -161,6 +188,7 @@ async function page({ innerHeight = 844, innerWidth = 390, touch = true, reduce 
   const doc = {
     documentElement: root,
     body,
+    createElement,
     activeElement: body,
     visibilityState: "visible",
     addEventListener: on,
@@ -256,6 +284,7 @@ async function page({ innerHeight = 844, innerWidth = 390, touch = true, reduce 
     vv,
     root,
     doc,
+    marks,
     feet,
     frame,
     tick,
@@ -1912,13 +1941,10 @@ test("pointer-sheet parity (Review 2 residual P2): a clamped pointer sheet its d
   });
 });
 
-/** An iPad on its side, 1376x1032, its page `page` px tall (the layout viewport and `body`, pinned to it). */
+/** An iPad on its side, 1376x1032, its page `page` px tall (the layout viewport, and what is fixed in it). */
 async function ipad({ page: tall = 1032, innerWidth = 1376, innerHeight = 1032, ...more } = {}) {
   const p = await page({ innerWidth, innerHeight, screen: [1032, 1376], ...more });
-  p.pageH = (h) => {
-    p.win.layoutH = h;
-    p.doc.body.getBoundingClientRect = () => ({ height: h });
-  };
+  p.pageH = (h) => void (p.win.layoutH = h);
   p.pageH(tall);
   return p;
 }
@@ -1954,20 +1980,33 @@ test("#59804: a page left taller than its window (1376 > 1032, no field): clampe
   }
 });
 
-test("#59804: body alone left too tall, and a page too tall as the app starts, are clamped too; 1px of rounding is not", async () => {
+test("#59804: what is fixed alone left too tall, and a page too tall as the app starts, are clamped too; 1px of rounding is not", async () => {
   const p = await ipad();
-  p.doc.body.getBoundingClientRect = () => ({ height: 1376 });
+  p.win.fixedH = 1376;
   p.fire("resize");
   p.frame();
-  clampedTo(p, "1032px", "body alone");
-  p.doc.body.getBoundingClientRect = () => ({ height: 1033 });
+  clampedTo(p, "1032px", "what is fixed alone");
+  p.win.fixedH = 1033;
   p.fire("resize");
   p.frame();
   clampedTo(p, "", "1px");
+  p.win.fixedH = undefined;
   // The app started in it: the engine started again over the same page.
   p.pageH(1376);
   p.mod.startViewport()();
   clampedTo(p, "1032px", "as it starts");
+});
+
+test("#87872: one mark at the foot, gone with the engine", async () => {
+  const p = await page();
+  assert.equal(p.marks.length, 1);
+  const again = p.mod.startViewport();
+  assert.equal(p.marks.length, 2);
+  again();
+  assert.equal(p.marks.length, 1);
+  stopLast();
+  stopLast = null;
+  assert.equal(p.marks.length, 0);
 });
 
 test("#59804: a turn that leaves the page at the upright height is clamped; turned back, it is whole", async () => {
@@ -2411,7 +2450,6 @@ test("#59804 Review 2 Minor 5: made shorter with a field focused, the window and
 
 test("#59804 Minor 1: a pinch zoom writes nothing, from its first step on; a clamp stays as it was through one", async () => {
   const d = await page({ innerHeight: 900, innerWidth: 1440, touch: false });
-  d.doc.body.getBoundingClientRect = () => ({ height: 900 });
   const w = d.root.writes;
   for (const scale of [1.004, 1.5, 3, 1.004, 1]) {
     d.vv.scale = scale;
@@ -2434,9 +2472,9 @@ test("#59804 Minor 1: a pinch zoom writes nothing, from its first step on; a cla
   }
 });
 
-test("#59804 Minor 2: body alone left too tall: --kb is from its foot, where what is fixed stands", async () => {
+test("#59804 Minor 2: what is fixed alone left too tall: --kb is from its foot, where what is fixed stands", async () => {
   const p = await ipad();
-  p.doc.body.getBoundingClientRect = () => ({ height: 1376 });
+  p.win.fixedH = 1376;
   p.fire("resize");
   p.frame();
   clampedTo(p, "1032px", "clamped");
@@ -2451,7 +2489,6 @@ test("#59804 Minor 2: body alone left too tall: --kb is from its foot, where wha
 
 test("#59804: a desktop: focus and blur still read no layout, and a window's resize or focus writes nothing", async () => {
   const p = await page({ innerHeight: 900, innerWidth: 1440, touch: false });
-  p.doc.body.getBoundingClientRect = () => ({ height: p.win.innerHeight });
   const w = p.root.writes;
   p.fire("focus");
   p.win.innerHeight = 700;

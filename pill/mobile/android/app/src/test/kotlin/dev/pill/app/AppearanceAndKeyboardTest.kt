@@ -97,6 +97,39 @@ class AppearanceAndKeyboardTest {
         assertEquals("kept by something else: read as not there", dark, appearanceBackground(false, "#12", null, dark, light))
     }
 
+    /** The bars' icons at a cold launch or a repaint, from what one call left kept: true, the dark ones. */
+    private fun darkIcons(mode: String, follows: Boolean, night: Boolean, kept: Pair<String?, String?>): Boolean =
+        barIconsDark(appearanceIsLight(mode, follows, night), painted(mode, follows, night, kept))
+
+    @Test
+    fun theBarsIconsAreTheThemesOwnWhereTheyRead() {
+        val none: Pair<String?, String?> = null to null
+        val dusk: Pair<String?, String?> = "#1E1E2E" to "#EFF1F5"
+        for (kept in listOf(none, dusk)) for (follows in listOf(false, true)) {
+            assertFalse(darkIcons("ink", follows, night = true, kept = kept))
+            assertTrue(darkIcons("paper", follows, night = false, kept = kept))
+        }
+        // A middle ground both read on (3:1 or more) keeps the theme's own.
+        val middle = parseHexColor("#777777")!!
+        assertTrue(barIconsDark(true, middle))
+        assertFalse(barIconsDark(false, middle))
+    }
+
+    @Test
+    fun onSystemTheBarsIconsReadOnAThemeDarkForLightOrLightForDark() {
+        val swapped: Pair<String?, String?> = "#F4F4F1" to "#121311"
+        assertFalse("white on a dark page for Light", darkIcons("paper", follows = true, night = false, kept = swapped))
+        assertTrue("dark on a light page for Dark", darkIcons("ink", follows = true, night = true, kept = swapped))
+        assertFalse("the phone went Light since", darkIcons("ink", follows = true, night = false, kept = swapped))
+    }
+
+    @Test
+    fun aModeThePageAlreadyTurnedIsNotTurnedBack() {
+        // Light chosen on a dark page for it: `theme.ts` says `ink`, on that ground.
+        val kept = appearanceGrounds("ink", "#121311", "#F4F4F1", "#121311")
+        assertFalse(darkIcons("ink", follows = false, night = false, kept = kept))
+    }
+
     // ------------------------------------------------------------------ the keys over the WebView (Wave C2)
 
     @Test

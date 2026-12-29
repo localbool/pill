@@ -66,9 +66,9 @@ class MainActivity : BridgeActivity() {
         // was System) dresses the bars and the ground, its palette's own, as iOS does from UserDefaults: a Light theme
         // never opens on Dark bars, and nothing flashes before the page paints.
         val light = savedAppearanceIsLight()
-        val bars = if (light) SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT) else SystemBarStyle.dark(Color.TRANSPARENT)
-        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
         val ground = chromeBackground(this, light)
+        val bars = if (barIconsDark(light, ground)) SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT) else SystemBarStyle.dark(Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
         window.setBackgroundDrawable(ColorDrawable(ground))
         window.decorView.setBackgroundColor(ground)
         getBridge()?.webView?.setBackgroundColor(ground)

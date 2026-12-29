@@ -25,19 +25,22 @@ export const shellTheme = (t: string): "dark" | "light" | null => (t === "dark" 
 /** The page's ground as the shell takes it, for the title bar over it: `#RRGGBB`, or null (the system's own). */
 export const shellGround = (g: string | null | undefined): string | null => (typeof g === "string" && /^#[0-9a-f]{6}$/i.test(g) ? g : null);
 
-let onShow: string | null = null;
-/** The page's ground as `theme.ts` last gave it, for a window opened now (this module and `popout.ts` reach no theme). */
-export const groundOnShow = (): string | null => onShow;
+let onShow: { theme: "dark" | "light" | null; ground: string | null } = { theme: "dark", ground: null };
+/**
+ * The title bar as `theme.ts` last gave it, for a window opened now (this module and `popout.ts` reach no theme): the
+ * tone its words read in on the page's ground, not the theme chosen, which on a theme of the member's own can be the other.
+ */
+export const chromeOnShow = (): Readonly<typeof onShow> => onShow;
 
 /**
  * The shell's windows follow the theme chosen here (`theme.ts`): their title bars, in every window at once, on the
  * page's `ground`. A shell from before the ground takes the theme alone.
  */
 export function syncDesktopWindowTheme(theme: string, ground: string | null = null, d: DesktopWindows | null = desktopOf(globalThis)): void {
-  onShow = shellGround(ground);
+  onShow = { theme: shellTheme(theme), ground: shellGround(ground) };
   if (!d?.setWindowTheme) return;
   try {
-    void Promise.resolve(d.setWindowTheme(shellTheme(theme), onShow)).catch(() => undefined);
+    void Promise.resolve(d.setWindowTheme(onShow.theme, onShow.ground)).catch(() => undefined);
   } catch {
     // An older shell, or one with no windows of its own: its title bars follow the system.
   }

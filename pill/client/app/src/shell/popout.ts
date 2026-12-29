@@ -15,7 +15,7 @@ import { getPlatform, isConnectOnly } from "../platform";
 import { phone } from "../route";
 import { toast } from "../kit/Toast";
 import { isApplePlatform } from "./newShortcut";
-import { desktopOf, groundOnShow, isPopoutSearch, isPopoutWindow, setPopoutMenu, shellTheme, type DesktopWindows, type PopoutKind } from "./popoutDesktop";
+import { chromeOnShow, desktopOf, isPopoutSearch, isPopoutWindow, setPopoutMenu, type DesktopWindows, type PopoutKind } from "./popoutDesktop";
 
 export { syncDesktopWindowTheme } from "./popoutDesktop";
 export type { DesktopWindows, PopoutKind };
@@ -137,16 +137,6 @@ export function popoutUrl(target: Pick<PopoutTarget, "hash">, origin: string, pa
   return `${origin}${pathname || "/"}?popout=1${target.hash}`;
 }
 
-/** The theme the shell's windows take: the member's choice, or the system's. */
-const storedTheme = (): "dark" | "light" | "system" => {
-  try {
-    const v = localStorage.getItem("pill.theme");
-    return v === "light" || v === "system" ? v : "dark";
-  } catch {
-    return "dark";
-  }
-};
-
 /** What a refusal from the shell says: the cap in its own words, anything else as one line. */
 export function popoutRefusal(err: unknown): string {
   const said = err instanceof Error ? err.message : typeof err === "string" ? err : "";
@@ -162,7 +152,7 @@ export async function openInNewWindow(target: PopoutTarget, env: PopoutEnv = pop
   const d = env.desktop;
   if (env.kind === "desktop" && d?.openWindow) {
     try {
-      await d.openWindow({ kind: target.kind, targetKey: target.key, hash: target.hash, title: target.title, theme: shellTheme(storedTheme()), ground: groundOnShow() });
+      await d.openWindow({ kind: target.kind, targetKey: target.key, hash: target.hash, title: target.title, ...chromeOnShow() });
       return true;
     } catch (e) {
       toast(popoutRefusal(e));

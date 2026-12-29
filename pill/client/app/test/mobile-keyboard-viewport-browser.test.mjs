@@ -159,6 +159,9 @@ test("the visual viewport slid down (iOS offsetTop): the page follows it, the co
   await app.until(`!document.getAnimations().some((a) => a.id === 'pill-kb')`, 2_000);
   const at = await app.run(`({ body: Math.round(document.body.getBoundingClientRect().top), cmp: Math.round(${CMP}.getBoundingClientRect().bottom) })`);
   assert.equal(at.body, 200, "the page starts where the visual viewport does");
+  // The foot's mark (`markFoot`): fixed to the window, not to the page carried down, and with no size to draw a bar from.
+  const marks = await app.run(`[...document.body.children].filter((e) => getComputedStyle(e).position === 'fixed' && e.style.cssText.includes('bottom: 0')).map((e) => { const r = e.getBoundingClientRect(); return [r.width, r.height, r.bottom - innerHeight]; })`);
+  assert.deepEqual(marks, [[0, 0, 0]], J(marks));
   assert.ok(at.cmp <= 200 + VV && at.cmp > 200 + VV - 200, J(at));
   await reset();
   assert.equal(await app.run(prop("--vv-top")), "");
