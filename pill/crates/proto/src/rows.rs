@@ -4012,7 +4012,8 @@ pub struct Notice {
     /// provider did not cancel (`spend-not-cancelled:`). Set by the record alone, from
     /// the hub's key. It stays the hub's, so no thread but the owner's
     /// assistant withdraws or supersedes it (not even that one, one of the
-    /// Vault password: [`notice_members_alone`]) and *Can notify you* off never
+    /// Vault password or of a payment not cancelled:
+    /// [`notice_members_alone`]) and *Can notify you* off never
     /// skips it; but it is listed in the Inbox and never ages, as an
     /// agent's notice. False on every other notice, and on a row written
     /// before it was kept.
@@ -4075,9 +4076,11 @@ pub const VAULT_PASSWORD_NOTICE: &str = "vault-password:";
 
 /// Whether a notice is the member's alone to dismiss or withdraw, never the
 /// owner's assistant's: one of the hub's that says the Vault password was
-/// changed ([`VAULT_PASSWORD_NOTICE`]), so no thread hides one from him.
+/// changed ([`VAULT_PASSWORD_NOTICE`]), or that a payment the member denied
+/// was not cancelled ([`SPEND_NOT_CANCELLED_NOTICE`], said once and never
+/// again), so no thread hides one from them.
 pub fn notice_members_alone(from: &Actor, key: Option<&str>) -> bool {
-    matches!(from, Actor::Hub) && key.is_some_and(|key| key.starts_with(VAULT_PASSWORD_NOTICE))
+    matches!(from, Actor::Hub) && key.is_some_and(|key| [VAULT_PASSWORD_NOTICE, SPEND_NOT_CANCELLED_NOTICE].iter().any(|start| key.starts_with(start)))
 }
 
 /// How long one of the hub's operational alerts (`Actor::Hub`, not

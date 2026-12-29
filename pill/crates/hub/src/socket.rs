@@ -1579,7 +1579,7 @@ impl Socket {
                     return Err(Rejected::not_allowed(format!("the hub's seat never raises a `{kind}` part: a thread's own ask does")));
                 }
             }
-            _ => return Err(Rejected::not_allowed(format!("the hub's seat raises a payment provider's ask or says what a profile's check found, never `{name}`"))),
+            _ => return Err(Rejected::not_allowed(format!("the hub's seat raises a payment provider's ask, says what a profile's check found, marks an approved draft sent (`hub.answer_used`) or says what became of a payment the member said no to (`hub.ask_spend_status`), never `{name}`"))),
         }
         self.record.hub(format!("demo-hub-seat:{}", self.way.fresh_ulid()), command).await
     }

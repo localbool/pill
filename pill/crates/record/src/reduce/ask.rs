@@ -4945,6 +4945,12 @@ pub(crate) fn take_back(ctx: &mut Ctx, a: &AskTakeBack) -> R<Output> {
     if acted && matches!(given.value, AnswerValue::Yes) {
         return conflict("that yes was acted on at once (an outward action recorded, or a secret lent): revoke a lease in Inbox, or settle the outward action");
     }
+    // Nor any answer to a payment provider's request: a yes is the
+    // provider's own, and a no was carried out there as it was given (its
+    // request cancelled), so an ask opened again would say it still waits.
+    if matches!(&slot.spec, PartSpec::Spend { spend_request_id: Some(_), .. }) {
+        return conflict("a payment handled in its provider cannot be taken back in Inbox");
+    }
     let denied_lease = matches!(given.value, AnswerValue::No) && matches!(&slot.spec, PartSpec::SecretLease { lease_status: Some(SecretLeaseStatus::Denied), .. });
     let always = given
         .by
@@ -5526,15 +5532,33 @@ fn put_notice(
     Ok(notice)
 }
 
+/// What the notice of a payment not cancelled says ([`denied_spend_notice`]):
+/// how much was asked for and for whom, else the ask's title. The payee, and
+/// the title that names it, are in words the asker gave: said as they are on
+/// one line, never read as markdown in the hub's own notice.
+fn not_cancelled_words(title: &str, amount: Option<i64>, currency: &str, vendor: &str) -> String {
+    let said = |words: &str| pill_proto::plain_markdown::escaped(&words.split_whitespace().collect::<Vec<_>>().join(" "));
+    let what = match amount {
+        Some(minor) if minor > 0 && SpendLink::currency_ok(currency) && !vendor.trim().is_empty() => {
+            format!("{} {} requested for {}", pill_proto::currency::minor_decimal(minor, currency), currency.trim().to_ascii_uppercase(), said(vendor))
+        }
+        _ => said(title),
+    };
+    format!("Payment not cancelled in Link\n\n{what}. You denied it, but Link approved a payment. Check the amount in Link.")
+}
+
 /// The Inbox's word of a payment the member denied that its provider let
 /// through and did not cancel ([`SPEND_NOT_CANCELLED`]): the answered ask
 /// has left the Inbox, so nothing else would tell them. One notice an ask,
 /// posted as its part comes to say so and never again once dismissed; taken
 /// back as stale once the provider says the request ended with no payment
-/// (or it was approved after all, their no taken back).
+/// (or it was approved, the member having said no such thing).
+///
+/// The amount is said as what was asked for: the provider may have approved
+/// another, which the ask never keeps, so the member is sent to look.
 fn denied_spend_notice(ctx: &mut Ctx, ask: &Ask, index: usize) -> R<()> {
     let part = &ask.parts[index];
-    let PartSpec::Spend { approval_status, next_action, approval_url, .. } = &part.spec else { return Ok(()) };
+    let PartSpec::Spend { approval_status, next_action, approval_url, amount, currency, vendor, .. } = &part.spec else { return Ok(()) };
     let key = format!("{SPEND_NOT_CANCELLED_NOTICE}{}", ask.id);
     let denied = part.answer.as_ref().is_some_and(|a| a.value == AnswerValue::No && a.through != SPEND_PROVIDER_THROUGH);
     if approval_status.as_deref().and_then(spend_settles).is_some_and(|paid| !(paid && denied)) {
@@ -5547,14 +5571,11 @@ fn denied_spend_notice(ctx: &mut Ctx, ask: &Ask, index: usize) -> R<()> {
         }
         return Ok(());
     }
-    let through = next_action.as_ref().is_some_and(|next| next.kind == SPEND_NOT_CANCELLED);
+    let through = approval_status.as_deref() == Some("requires_action") && next_action.as_ref().is_some_and(|next| next.kind == SPEND_NOT_CANCELLED);
     if !denied || !through || ctx.count(RowKind::Notice, "key = ?", &[Sql::Text(key.clone())])? > 0 {
         return Ok(());
     }
-    // The ask's title names the payee, in words the asker gave: said as they
-    // are, never read as markdown in the hub's own notice.
-    let title = pill_proto::plain_markdown::escaped(ask.title.trim());
-    let text = format!("Payment not cancelled in Link\n\nYou denied \u{201c}{title}\u{201d}, but Link let it through. Check the payment there.");
+    let text = not_cancelled_words(&ask.title, *amount, currency, vendor);
     // Its page, where the notice can carry it: never a reason to lose the word.
     let page = approval_url.iter().map(|url| ReviewLink { url: url.clone(), title: "Open in Link".to_owned(), note: String::new() }).collect::<Vec<_>>();
     let links = notice_links(&page).unwrap_or_default();
@@ -5780,17 +5801,25 @@ const NOTICE_WITHDRAW_REFUSED: &str =
 /// notice that the Vault password was changed.
 const VAULT_NOTICE_REFUSED: &str = "a notice that the Vault password was changed is the member's alone to dismiss, in Inbox";
 
+/// The same, of a notice that a denied payment was not cancelled.
+const SPEND_NOTICE_REFUSED: &str = "a notice that a denied payment was not cancelled is the member's alone to dismiss, in Inbox";
+
+/// Why a thread is refused putting this notice away, where it is the
+/// member's alone ([`pill_proto::notice_members_alone`]); none where it is
+/// not.
+fn members_alone_refused(notice: &Notice) -> Option<&'static str> {
+    let key = notice.key.as_deref();
+    pill_proto::notice_members_alone(&notice.from, key).then(|| if key.is_some_and(|key| key.starts_with(SPEND_NOT_CANCELLED_NOTICE)) { SPEND_NOTICE_REFUSED } else { VAULT_NOTICE_REFUSED })
+}
+
 fn notice_withdraw_refused(notice: &Notice) -> &'static str {
-    if pill_proto::notice_members_alone(&notice.from, notice.key.as_deref()) {
-        return VAULT_NOTICE_REFUSED;
-    }
-    NOTICE_WITHDRAW_REFUSED
+    members_alone_refused(notice).unwrap_or(NOTICE_WITHDRAW_REFUSED)
 }
 
 /// Whether the one acting may withdraw this notice (`notice.withdraw`, or
 /// superseded by `notice.post`): a member, or the hub, always; the owner's
-/// own assistant thread on any notice it sees but one of the Vault
-/// password's ([`pill_proto::notice_members_alone`]); a thread when it posted
+/// own assistant thread on any notice it sees but one that is the member's
+/// alone ([`pill_proto::notice_members_alone`]); a thread when it posted
 /// the notice, started the thread that did, or is the writing Hive of that
 /// thread's own project ([`super::registry::thread_answers_for`], as
 /// `ask.withdraw` judges an ask's raiser: a thread that only reads, for
@@ -5867,13 +5896,14 @@ pub(crate) fn notice_withdraw(ctx: &mut Ctx, a: &NoticeWithdraw) -> R<Output> {
 /// A notice dismissed by the member, or by the owner's own assistant
 /// thread for them: marked past, as an aged one is, so it leaves what
 /// clients hold. One already past is left as it is. One of the Vault
-/// password's is the member's alone ([`pill_proto::notice_members_alone`]).
+/// password's, or of a payment not cancelled, is the member's alone
+/// ([`pill_proto::notice_members_alone`]).
 pub(crate) fn notice_dismiss(ctx: &mut Ctx, a: &NoticeDismiss) -> R<Output> {
     // The caller first, so nothing is said of a notice to one refused.
     members_or_assistants(ctx, "notice.dismiss", None)?;
     let mut notice: Notice = ctx.need(a.notice.as_str())?;
-    if !matches!(ctx.actor, Actor::Member { .. }) && pill_proto::notice_members_alone(&notice.from, notice.key.as_deref()) {
-        return not_allowed(VAULT_NOTICE_REFUSED);
+    if let Some(refused) = members_alone_refused(&notice).filter(|_| !matches!(ctx.actor, Actor::Member { .. })) {
+        return not_allowed(refused);
     }
     if notice.past {
         return Ok(Output::Done);
@@ -7981,5 +8011,24 @@ mod command_line_tests {
         let line = command_line(&format!("{} https://h/?_token=s3cr3ts3cr3ts3cr3t", "x".repeat(75)));
         assert!(!line.contains("s3c") && line.ends_with('\u{2026}'), "{line}");
         assert_eq!(command_line("make `all`"), "make 'all'");
+    }
+}
+
+#[cfg(test)]
+mod not_cancelled_words_tests {
+    use super::not_cancelled_words;
+
+    /// How much was asked for and for whom, in the currency's own decimals;
+    /// with any of it missing, the ask's title in its place. Either way one
+    /// line, and only words.
+    #[test]
+    fn it_says_what_was_asked_for_else_the_asks_title() {
+        let said = |what: &str| format!("Payment not cancelled in Link\n\n{what}. You denied it, but Link approved a payment. Check the amount in Link.");
+        let title = " Pay\r\n*now* ";
+        assert_eq!(not_cancelled_words(title, Some(14_000), "usd", "Corner Catering"), said("140.00 USD requested for Corner Catering"));
+        assert_eq!(not_cancelled_words(title, Some(5_000), " JPY ", " Corner\n\n# Catering "), said("5000 JPY requested for Corner \\# Catering"));
+        for (amount, currency, vendor) in [(None, "USD", "Shop"), (Some(0), "USD", "Shop"), (Some(14_000), "", "Shop"), (Some(14_000), "US dollars", "Shop"), (Some(14_000), "USD", " \n ")] {
+            assert_eq!(not_cancelled_words(title, amount, currency, vendor), said("Pay \\*now\\*"), "{amount:?} {currency:?} {vendor:?}");
+        }
     }
 }

@@ -454,6 +454,59 @@ async fn a_demo_hubs_seat_raises_no_vaults_part() {
     seat.done("ask.raise", ask(json!([spend])));
 }
 
+/// The hub's seat on a demo's hub says what became of a payment provider's
+/// request once the member said no to it, and never that it was paid: not of
+/// one not answered yet, nor of an ask no provider settles.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_demo_hubs_seat_says_only_what_became_of_a_denied_payment() {
+    let scratch = Scratch::new("demo-seat-spend-status");
+    let mut env = HUB.to_vec();
+    env.push(("PILL_HUB_DEMO_SEATS", "1"));
+    let hub = HubProcess::start(&scratch.dir, &env);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let project = client.created("project.create", json!({ "name": "Lunch" }));
+    let thread = client.created("thread.create", json!({ "title": "Pay for lunch", "harness": "a-harness", "project": project }));
+    let key = std::fs::read_to_string(hub.data.join("local.key")).expect("the hub's local key");
+    let mut seat = Client::connect(&hub.socket(), json!({ "kind": "hub_seat", "key": key.trim() }));
+    let plain = json!({ "id": "spend", "kind": "spend", "vendor": "Corner Catering", "item": "Lunch for ten", "amount": 14000, "currency": "usd", "how_often": "once" });
+    let mut linked = plain.clone();
+    for (field, value) in [("integration_id", "stripe-link"), ("approval_url", "https://app.link.com/spend-requests/lsrq_1"), ("spend_request_id", "lsrq_1"), ("approval_status", "pending_approval")] {
+        linked[field] = value.into();
+    }
+    let raise = |title: &str, part: &Value| json!({ "thread": thread, "title": title, "context": "This thread asked to pay.", "blocking": false, "parts": [part] });
+    seat.done("ask.raise", raise("Pay with Link?", &linked));
+    client.done("ask.raise", raise("Pay by hand?", &plain));
+    let ask = |client: &mut Client, title: &str| -> Value { client.get("rows", json!({ "kind": "ask" })).as_array().unwrap().iter().map(|r| r["row"].clone()).find(|a| a["title"] == title).expect("raised") };
+    let (link, by_hand) = (ask(&mut client, "Pay with Link?")["id"].clone(), ask(&mut client, "Pay by hand?")["id"].clone());
+    let not_cancelled = |ask: &Value| json!({ "ask": ask, "spend_request_id": "lsrq_1", "approval_status": "requires_action", "next_action": { "kind": "not_cancelled" } });
+    let ended = |ask: &Value, status: &str| json!({ "ask": ask, "spend_request_id": "lsrq_1", "approval_status": status });
+    let mut refuses = |args: Value| {
+        let refused = seat.cmd("hub.ask_spend_status", args.clone()).expect_err("refused");
+        assert!(refused["error"].as_str().unwrap_or_default().contains("only what became of a payment the member said no to"), "{args}: {refused}");
+    };
+
+    // Not answered yet: neither that it was let through nor that it ended.
+    refuses(not_cancelled(&link));
+    refuses(ended(&link, "canceled"));
+    for ask in [&link, &by_hand] {
+        client.done("ask.answer", json!({ "ask": ask, "part": "spend", "value": { "kind": "no" }, "through": "the app" }));
+    }
+    // Denied: never that it was paid, and nothing of an ask that is no provider's.
+    for paid in ["approved", "completed", "succeeded", " Approved "] {
+        refuses(ended(&link, paid));
+    }
+    refuses(not_cancelled(&by_hand));
+    seat.done("hub.ask_spend_status", not_cancelled(&link));
+    let told = ask(&mut client, "Pay with Link?");
+    assert_eq!((told["state"].as_str(), told["parts"][0]["answer"]["value"]["kind"].as_str(), told["parts"][0]["spec"]["next_action"]["kind"].as_str()), (Some("answered"), Some("no"), Some("not_cancelled")), "{told}");
+
+    // Any other command is refused, in words that name what is taken.
+    let refused = seat.cmd("project.create", json!({ "name": "Not the hub's" })).expect_err("refused");
+    let said = refused["error"].as_str().unwrap_or_default();
+    assert!(said.contains("hub.ask_spend_status") && said.contains("never `project.create`"), "{refused}");
+}
+
 /// `pill-hub reset-devices` does nothing while the hub runs, whatever became
 /// of its socket's file, nor while a watchdog is there to start it; with the
 /// hub stopped it signs every device out, and the first is paired anew.

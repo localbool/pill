@@ -6326,6 +6326,11 @@ async fn a_held_link_yes_waits_and_a_no_to_it_says_what_link_did() {
         link_marked_cancelled(&mut w, &action).await;
         link_deny(&mut w, &ask, id, &[Value::Null, approved(id, 3_000)]).await;
         link_denied(&mut w, &ask, &action, Some("not_cancelled"), "open");
+        // Asked for 25.00, approved for 30.00: the notice says what was asked
+        // as what was asked, never as what Link approved.
+        let key = format!("spend-not-cancelled:{}", ask.as_str().unwrap());
+        let told = w.client.get("rows", json!({ "kind": "notice" })).as_array().unwrap().iter().map(|r| r["row"].clone()).find(|n| n["key"] == key.as_str()).expect("told");
+        assert_eq!(told["text"], "Payment not cancelled in Link\n\n25.00 USD requested for Example Shop. You denied it, but Link approved a payment. Check the amount in Link.", "{told}");
         assert_eq!(link_checked(&mut w, &ask, &[json!({ "id": id, "status": "canceled" })]).await, ("canceled".to_owned(), true));
         link_denied(&mut w, &ask, &action, None, "cancelled");
     }

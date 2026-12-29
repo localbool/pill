@@ -220,12 +220,15 @@ fn a_denied_payment_link_did_not_cancel_is_told_in_the_inbox_until_it_is_over() 
     assert!(not_cancelled_notices(&w).is_empty());
 
     member_says(&mut w, &ask, AnswerValue::No);
+    // Only a request that waits on something at its provider was let through.
+    w.hub(status(&ask, "pending_approval", Some(step("Not yet.")))).unwrap();
+    assert!(not_cancelled_notices(&w).is_empty());
     let told = w.hub(status(&ask, "requires_action", Some(step("Check the payment in Link.")))).unwrap();
     assert!(told.events.iter().any(|e| e.kind == EventKind::AskSpendStatus) && told.events.iter().any(|e| e.kind == EventKind::NoticePosted), "one step: {:?}", told.events);
     let [notice] = &not_cancelled_notices(&w)[..] else { panic!("one notice") };
     assert!(notice.from.is_hub() && notice.for_member && !notice.past, "{notice:?}");
     assert_eq!((notice.thread.as_ref(), notice.project.as_ref()), (Some(&thread), Some(&project)));
-    assert_eq!(plain_markdown::plain_body(&notice.text), "Payment not cancelled in Link\nYou denied \u{201c}Approve 25.00 USD to Example Shop\u{201d}, but Link let it through. Check the payment there.");
+    assert_eq!(plain_markdown::plain_body(&notice.text), "Payment not cancelled in Link\n25.00 USD requested for Example Shop. You denied it, but Link approved a payment. Check the amount in Link.");
     assert_eq!(notice.links.iter().map(|l| (l.url.as_str(), l.title.as_str())).collect::<Vec<_>>(), [("https://app.link.com/approve/lsrq_001", "Open in Link")]);
     assert_eq!(w.ask(&ask).parts[0].answer.as_ref().map(|a| a.value.clone()), Some(AnswerValue::No), "their no stands");
 
@@ -252,6 +255,123 @@ fn a_denied_payment_link_did_not_cancel_is_told_in_the_inbox_until_it_is_over() 
     assert!(not_cancelled_notices(&w)[0].past);
 }
 
+fn take_back(ask: &AskId) -> Command {
+    Command::AskTakeBack(AskTakeBack { ask: ask.clone(), part: "p1".into() })
+}
+
+/// An answer to a payment provider's request is not taken back, by the
+/// member or their assistant: the no was carried out at the provider, and the
+/// yes is the provider's own. The notice that one was not cancelled stays. A
+/// spend with no provider's request is taken back as any answer is.
+#[test]
+fn an_answer_to_a_providers_payment_is_not_taken_back() {
+    let mut w = World::new();
+    let assistant = owners_assistant(&mut w);
+    let thread = w.thread(None, "Buy");
+    let ask = spend_ask(&mut w, &thread);
+    member_says(&mut w, &ask, AnswerValue::No);
+    w.hub(status(&ask, "requires_action", Some(SpendNextAction { kind: SPEND_NOT_CANCELLED.into(), ..Default::default() }))).unwrap();
+    let (kept, told) = (w.ask(&ask), not_cancelled_notices(&w));
+    assert!(told.len() == 1 && !told[0].past);
+    for who in [w.member(), World::agent(&assistant)] {
+        let refused = w.refused(who, take_back(&ask));
+        assert!(matches!(&refused, Rejected::Conflict { reason } if reason.contains("cannot be taken back in Inbox")), "{refused:?}");
+    }
+    assert_eq!((w.ask(&ask), not_cancelled_notices(&w)), (kept, told), "both as they were");
+
+    let mut w = World::new();
+    let thread = w.thread(None, "Buy");
+    let ask = spend_ask(&mut w, &thread);
+    w.hub(status(&ask, "approved", None)).unwrap();
+    assert!(matches!(w.refused(w.member(), take_back(&ask)), Rejected::Conflict { .. }), "the provider's yes");
+    assert_eq!(w.ask(&ask).state, AskState::Answered);
+
+    let mut plain = serde_json::to_value(spend_raise(&thread)).unwrap();
+    for field in SPEND_PROVIDER_FIELDS {
+        plain["parts"][0].as_object_mut().unwrap().remove(*field);
+    }
+    let plain: AskId = made(&w.ok(World::agent(&thread), Command::AskRaise(serde_json::from_value(plain).unwrap())));
+    member_says(&mut w, &plain, AnswerValue::No);
+    w.ok(w.member(), take_back(&plain));
+    assert_eq!(w.ask(&plain).state, AskState::Open);
+}
+
+/// The owner's assistant thread, by an iMessage channel the assistant
+/// answers on: its id.
+fn owners_assistant(w: &mut World) -> ThreadId {
+    const SENDBLUE: &str = "dev.pill.sendblue";
+    let plugin = PluginInstall {
+        id: SENDBLUE.into(),
+        name: "iMessage".into(),
+        version: "1.0.0".into(),
+        kind: "channel".into(),
+        manifest_hash: "sha256:9009".into(),
+        source: PluginSource::BuiltIn,
+        package: format!("/hub/plugins/{SENDBLUE}"),
+        permissions: PluginPermissions::default(),
+        offers: PluginOffers { audience: Audience::Groups, addresses: vec!["phone".into()], voices: false, ..PluginOffers::default() },
+    };
+    w.hub(Command::HubPluginBuiltIn(plugin)).unwrap();
+    w.ok(
+        w.member(),
+        Command::ChannelAdd(ChannelAdd {
+            name: "imessage".into(),
+            plugin: Some(SENDBLUE.into()),
+            assistant: true,
+            member_address: Some(ChannelAddress { kind: "phone".into(), address: "+15550100".into() }),
+            ..ChannelAdd::default()
+        }),
+    );
+    w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.expect("the owner's assistant thread")
+}
+
+/// The notice of a payment not cancelled is said once, so it is the member's
+/// alone to put away: the owner's assistant thread neither dismisses,
+/// withdraws nor supersedes it. The member dismisses it, and the hub takes it
+/// back once the request ended.
+#[test]
+fn a_notice_of_a_payment_not_cancelled_is_put_away_by_the_member_or_its_end_alone() {
+    let mut w = World::new();
+    let assistant = owners_assistant(&mut w);
+    let thread = w.thread(None, "Buy");
+    let denied = |w: &mut World, request: &str| {
+        let mut raise = serde_json::to_value(spend_raise(&thread)).unwrap();
+        raise["parts"][0]["spend_request_id"] = request.into();
+        let ask: AskId = made(&w.hub(Command::AskRaise(serde_json::from_value(raise).unwrap())).unwrap());
+        member_says(w, &ask, AnswerValue::No);
+        let said = |status_word: &str, next: Option<SpendNextAction>| {
+            let mut command = status(&ask, status_word, next);
+            if let Command::HubAskSpendStatus(a) = &mut command {
+                a.spend_request_id = request.into();
+            }
+            command
+        };
+        w.hub(said("requires_action", Some(SpendNextAction { kind: SPEND_NOT_CANCELLED.into(), ..Default::default() }))).unwrap();
+        let key = format!("{SPEND_NOT_CANCELLED_NOTICE}{ask}");
+        let notice = not_cancelled_notices(w).into_iter().find(|n| n.key.as_deref() == Some(key.as_str())).expect("told").id;
+        (notice, said("canceled", None))
+    };
+    let past = |w: &World, notice: &NoticeId| w.store.find::<Notice>(notice.as_str()).unwrap().expect("the notice").past;
+    let (first, _) = denied(&mut w, "lsrq_001");
+    let (second, over) = denied(&mut w, "lsrq_002");
+
+    let supersede: Command = serde_json::from_value(serde_json::json!({ "name": "notice.post", "args": { "text": "All is well.", "supersedes": [first] } })).unwrap();
+    for command in [
+        Command::NoticeDismiss(NoticeDismiss { notice: first.clone() }),
+        Command::NoticeWithdraw(NoticeWithdraw { notice: first.clone(), note: "Old".into() }),
+        supersede,
+    ] {
+        let refused = w.refused(World::agent(&assistant), command);
+        assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("a denied payment was not cancelled is the member's alone to dismiss")), "{refused:?}");
+    }
+    assert!(!past(&w, &first) && !past(&w, &second));
+
+    w.ok(w.member(), Command::NoticeDismiss(NoticeDismiss { notice: first.clone() }));
+    assert!(past(&w, &first) && !past(&w, &second));
+    let ended = w.hub(over).unwrap();
+    assert!(ended.events.iter().any(|e| e.kind == EventKind::NoticeWithdrawn) && past(&w, &second));
+}
+
 /// The payee is in words the asker gave: the hub's notice says them as they
 /// are, and never draws a link or a picture of theirs. A payment denied and
 /// cancelled, or one Link settled itself, is told of nowhere.
@@ -259,15 +379,23 @@ fn a_denied_payment_link_did_not_cancel_is_told_in_the_inbox_until_it_is_over() 
 fn a_payees_markdown_is_only_words_in_the_notice_and_a_cancelled_payment_has_none() {
     let mut w = World::new();
     let thread = w.thread(None, "Buy");
-    let title = "Pay 25.00 USD to [refund](https://evil.example) ![x](https://evil.example/p.png)";
-    let mut raise = spend_raise(&thread);
-    raise.title = title.into();
-    let ask: AskId = made(&w.hub(Command::AskRaise(raise)).unwrap());
+    let mut raise = serde_json::to_value(spend_raise(&thread)).unwrap();
+    raise["title"] = "Pay 25.00 USD to [refund](https://evil.example)".into();
+    raise["parts"][0]["vendor"] = "[refund](https://evil.example)\r\n\n# Paid **in full**\n\n![x](https://evil.example/p.png)".into();
+    let ask: AskId = made(&w.hub(Command::AskRaise(serde_json::from_value(raise).unwrap())).unwrap());
     member_says(&mut w, &ask, AnswerValue::No);
-    w.hub(status(&ask, "requires_action", Some(SpendNextAction { kind: SPEND_NOT_CANCELLED.into(), ..Default::default() }))).unwrap();
+    let mut not_cancelled = status(&ask, "requires_action", Some(SpendNextAction { kind: SPEND_NOT_CANCELLED.into(), ..Default::default() }));
+    if let Command::HubAskSpendStatus(a) = &mut not_cancelled {
+        a.vendor = None;
+    }
+    w.hub(not_cancelled).unwrap();
     let notice = not_cancelled_notices(&w).remove(0);
-    assert!(plain_markdown::plain_body(&notice.text).contains(title), "read back word for word: {}", notice.text);
-    assert!(!notice.text.contains("](https://evil"), "{}", notice.text);
+    assert_eq!(
+        plain_markdown::plain_body(&notice.text),
+        "Payment not cancelled in Link\n25.00 USD requested for [refund](https://evil.example) # Paid **in full** ![x](https://evil.example/p.png). You denied it, but Link approved a payment. Check the amount in Link.",
+        "read back word for word, on one line"
+    );
+    assert!(!notice.text.contains("](https://evil") && notice.text.lines().count() == 3, "{}", notice.text);
 
     for (no, ended) in [(true, "canceled"), (false, "denied")] {
         let mut w = World::new();
@@ -493,9 +621,9 @@ fn a_providers_request_is_asked_about_once() {
     assert!(w.store.spend_request_asks("lsrq_001").unwrap().is_empty());
     let again = spend_ask(&mut w, &thread);
     assert_ne!(again, ask);
-    // An answer taken back is asked again by its own ask, never by another.
+    // A no is not taken back, and is still the request's one ask.
     no(&mut w, &again);
-    w.ok(w.member(), Command::AskTakeBack(AskTakeBack { ask: again.clone(), part: "p1".into() }));
-    assert_eq!(w.ask(&again).state, AskState::Open);
+    assert!(matches!(w.refused(w.member(), take_back(&again)), Rejected::Conflict { .. }));
+    assert_eq!(w.ask(&again).state, AskState::Answered);
     assert!(matches!(w.hub(Command::AskRaise(spend_raise(&thread))), Err(Rejected::Conflict { .. })));
 }
