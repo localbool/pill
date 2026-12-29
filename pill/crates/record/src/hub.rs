@@ -8677,9 +8677,10 @@ fn held_by_settled(ctx: &Ctx, ask: &str) -> R<Option<ItemId>> {
 /// Only a claim that sweep governs, and only for an ask the project's
 /// digest sees, as the sweep itself weighs it: one across a sealed wall, or
 /// of one of the assistant's conversations, moves no clock, so none tells of
-/// it. One withdrawn as its thread was removed is weighed as the digest saw
-/// it just before (`Ctx::removed_seen_asks`): the thread is gone by now, and
-/// whose it was can no longer be told. A lease already run out is not
+/// it. One withdrawn as its thread was removed is weighed only as the digest
+/// saw it before that thread, or any that went with it, was gone
+/// (`Ctx::removed_ask_sight`): what is left no longer tells whose it was, nor
+/// of a wall one of them stood behind. A lease already run out is not
 /// brought back: unlike a blocked thread's, nothing kept it. Nor is anything
 /// done for the claim of a thread whose last turn failed, as in
 /// [`restart_unblocked_clock`]: the answer wakes no turn in it.
@@ -8696,11 +8697,14 @@ fn top_up_held_claim(ctx: &mut Ctx, ask: &str, item: Option<ItemId>) -> R<()> {
         return Ok(());
     }
     let Some(thread) = ctx.get::<Thread>(claim.thread.as_str())? else { return Ok(()) };
-    let seen_before_removal = ctx.removed_seen_asks.iter().any(|(id, of)| *id == ask.id && *of == project);
+    let before_removal = ctx.removed_ask_sight.iter().find(|(id, of, _)| *id == ask.id && *of == project).map(|(_, _, seen)| *seen);
     if crate::check_in_ops::failed_turn(&thread).is_some()
         || !keeps_claim_for_ask(ctx, &item, ask.raised.at)?
         || !crate::check_in_ops::claim_governed_by_project(ctx, &project, &item, &thread)?
-        || !(seen_before_removal || crate::check_in::AskSight::new(&project, None).sees(ctx, &ask)?)
+        || !match before_removal {
+            Some(seen) => seen,
+            None => crate::check_in::AskSight::new(&project, None).sees(ctx, &ask)?,
+        }
         || crate::check_in_ops::waits_on_member(ctx, &project, &item)?
     {
         return Ok(());
@@ -17234,7 +17238,7 @@ pub(crate) struct Mark {
     unblock_wakes: usize,
     project_check_in_told: usize,
     askers_told: usize,
-    removed_seen_asks: usize,
+    removed_ask_sight: usize,
 }
 
 const MARK: &str = "pill_auto_dispatch";
@@ -17250,7 +17254,7 @@ impl Mark {
             unblock_wakes: ctx.pending_unblock_wakes.len(),
             project_check_in_told: ctx.project_check_in_told.len(),
             askers_told: ctx.askers_told.len(),
-            removed_seen_asks: ctx.removed_seen_asks.len(),
+            removed_ask_sight: ctx.removed_ask_sight.len(),
         })
     }
 
@@ -17268,7 +17272,7 @@ impl Mark {
         ctx.pending_unblock_wakes.truncate(self.unblock_wakes);
         ctx.project_check_in_told.truncate(self.project_check_in_told);
         ctx.askers_told.truncate(self.askers_told);
-        ctx.removed_seen_asks.truncate(self.removed_seen_asks);
+        ctx.removed_ask_sight.truncate(self.removed_ask_sight);
         Ok(())
     }
 }
@@ -24272,15 +24276,15 @@ mod unblock_flush_tests {
                 ctx.pending_unblock_wakes.push(wake_a.clone());
                 ctx.project_check_in_told.push(project.clone());
                 ctx.askers_told.push((hive.clone(), hive.clone()));
-                ctx.removed_seen_asks.push((ask.clone(), project.clone()));
+                ctx.removed_ask_sight.push((ask.clone(), project.clone(), true));
                 let mark = Mark::take(ctx)?;
                 ctx.pending_unblock_wakes.push(wake_b.clone());
                 ctx.project_check_in_told.push(project.clone());
                 ctx.askers_told.push((hive.clone(), hive.clone()));
-                ctx.removed_seen_asks.push((ask.clone(), project.clone()));
+                ctx.removed_ask_sight.push((ask.clone(), project.clone(), true));
                 mark.undo(ctx)?;
                 assert_eq!(ctx.askers_told.len(), 1);
-                assert_eq!(ctx.removed_seen_asks.len(), 1);
+                assert_eq!(ctx.removed_ask_sight.len(), 1);
                 assert_eq!(ctx.pending_unblock_wakes.len(), 1);
                 assert_eq!(ctx.pending_unblock_wakes[0].item, a);
                 assert_eq!(ctx.project_check_in_told, vec![project.clone()]);

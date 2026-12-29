@@ -902,12 +902,13 @@ pub(crate) struct Ctx<'a> {
     /// this change told in its place (`hub::tell_ask_thread`): what the
     /// answer sets off after knows who heard it already.
     pub askers_told: Vec<(ThreadId, ThreadId)>,
-    /// Asks this change withdrew as the thread that raised them was removed,
-    /// each with the project of the item it held, whose digest saw it while
-    /// that thread was still there (`run::remove_alone`): once the thread is
-    /// gone nothing tells whose the ask was, and `hub::top_up_held_claim`
-    /// weighs it only then. Never written nor said on an event.
-    pub removed_seen_asks: Vec<(AskId, ProjectId)>,
+    /// Asks this change withdraws as their threads are removed, each with
+    /// the project of the item it held and whether that project's digest saw
+    /// it, read before any thread of the removal was gone
+    /// (`run::note_ask_sight`): after, what tells whose an ask was is gone
+    /// with them, and `hub::top_up_held_claim` weighs it only then. Never
+    /// written nor said on an event.
+    pub removed_ask_sight: Vec<(AskId, ProjectId, bool)>,
 }
 
 impl Ctx<'_> {

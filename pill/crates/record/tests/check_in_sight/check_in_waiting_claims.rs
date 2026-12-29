@@ -113,12 +113,17 @@ impl Lab {
 
     /// `by` asks the member, or its Hive.
     fn asks(&mut self, by: &ThreadId, about: Option<&ItemId>, blocking: bool, of_member: bool) -> AskId {
+        self.asks_on(by, None, about, blocking, of_member)
+    }
+
+    /// The same, on another thread `by` answers for.
+    fn asks_on(&mut self, by: &ThreadId, on: Option<&ThreadId>, about: Option<&ItemId>, blocking: bool, of_member: bool) -> AskId {
         let to = match self.w.member() {
             Actor::Member { member } if of_member => Some(member),
             _ => None,
         };
         let args = json!({
-            "title": "Which stock?", "to": to, "item": about, "blocking": blocking,
+            "title": "Which stock?", "to": to, "thread": on, "item": about, "blocking": blocking,
             "context": "The kit goes to print on one of two stocks, and the printer needs to know which.",
             "parts": [{ "id": "p1", "kind": "choice", "question": "Which stock?", "options": [
                 { "id": "matte", "label": "Matte", "consequence": "It prints on matte." },
@@ -761,6 +766,116 @@ fn removing_a_lead_restarts_the_claim_its_helpers_ask_held_only_when_seen() {
         }
         let taken = if sealed { vec![item.to_string()] } else { Vec::new() };
         assert_eq!(lab.sweep().1, taken, "sealed {sealed}");
+    }
+}
+
+/// An ask raised on a lead by a helper in the project's Hive role is the
+/// helper's too: moved behind a sealed wall, it takes the ask out of the
+/// project's sight. The helper goes before its lead does, and its wall with
+/// it, yet the lead's removal leaves the claim that ask names as it was: for
+/// a lead in the open and for a hidden check-in, whose kept row still says
+/// whose it was. Never moved, the ask was seen, and the claim is idle from
+/// then.
+#[test]
+fn removing_a_lead_never_tells_of_an_ask_its_sealed_helper_raised_on_it() {
+    for (hidden, sealed) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("hidden {hidden}, sealed {sealed}");
+        let mut lab = lab();
+        let (vault, _) = lab.vault();
+        let project = lab.project.clone();
+        let (item, _) = lab.claimed("Print the flyers", LONGEST);
+        let lead = if hidden {
+            lab.settle();
+            assert!(lab.beat(), "{what}: the premise: a check-in opens");
+            let threads = lab.w.store.all::<Thread>().unwrap();
+            threads.into_iter().find(|t| t.project.as_ref() == Some(&project) && t.origin.is_hidden_hub() && t.state != ThreadState::Archived).expect("a check-in").id
+        } else {
+            lab.w.discussion(&project, "Lead")
+        };
+        let mut create = new_thread(Some(&project), "Side helper");
+        create.parent = Some(ThreadParent { thread: lead.clone(), parent_as: ParentAs::Helper });
+        let helper: ThreadId = made(&lab.w.ok(lab.w.member(), Command::ThreadCreate(create)));
+        assert_eq!(lab.row(&helper).role, Some(lab.w.project_role(&project, ProjectRole::Hive)), "{what}: the premise: in the Hive role");
+        let ask = lab.asks_on(&helper, Some(&lead), Some(&item), true, true);
+        let row = lab.w.ask(&ask);
+        assert!(row.thread.as_ref() == Some(&lead) && row.raised.by == World::agent(&helper), "{what}: the premise: the helper's, on its lead: {row:?}");
+        assert!(lab.waiting(&item).0, "{what}: the premise: seen");
+        if sealed {
+            lab.w.ok(lab.w.member(), Command::ThreadMove(ThreadMove { thread: helper.clone(), project: Some(vault) }));
+            assert!(lab.w.ask(&ask).state == AskState::Open && !lab.waiting(&item).0, "{what}: the premise: open, unseen");
+        }
+        let before = lab.held_claim(&item);
+
+        lab.w.pass(HOUR);
+        lab.removes(&lead, &ask);
+        assert!(lab.w.store.find::<Thread>(helper.as_str()).unwrap().is_none(), "{what}: the premise: its helper went too");
+        if sealed {
+            assert_eq!(lab.held_claim(&item), before, "{what}: an unseen ask moved its clock");
+        } else {
+            assert_eq!(lab.held_claim(&item).active_at, Some(lab.w.now), "{what}");
+        }
+    }
+}
+
+/// An ask that holds a gated item without blocking its thread is weighed
+/// the same as the thread goes. So is one a helper's draft was merged into,
+/// the helper going with its lead: seen while both were there, it restarts
+/// the clock; with the helper behind a sealed wall, it does not.
+#[test]
+fn removing_a_thread_whose_open_ask_held_a_gated_item_restarts_the_claim_only_when_seen() {
+    #[derive(Debug, PartialEq)]
+    enum Case {
+        Own,
+        Merged,
+        MergedSealed,
+    }
+    for case in [Case::Own, Case::Merged, Case::MergedSealed] {
+        let (mut lab, dir) = lab_on_disk(&format!("gated-removal-{case:?}"));
+        let (vault, _) = lab.vault();
+        let project = lab.project.clone();
+        let lead = lab.w.discussion(&project, "Lead");
+        let mut create = new_thread(Some(&project), "Side helper");
+        create.parent = Some(ThreadParent { thread: lead.clone(), parent_as: ParentAs::Helper });
+        let helper: ThreadId = made(&lab.w.ok(lab.w.member(), Command::ThreadCreate(create)));
+        let (item, _) = lab.claimed("Post the kit", LONGEST);
+        gate(&lab, &dir, &item);
+        let ask = if case == Case::Own {
+            lab.asks(&lead, Some(&item), false, true)
+        } else {
+            let mut asks = Vec::new();
+            for (thread, about) in [(&lead, Some(&item)), (&helper, None)] {
+                let args = json!({
+                    "title": "To send", "thread": thread, "item": about, "context": "The kit is announced by letter: a test fixture.",
+                    "parts": [{ "kind": "draft", "recipient": "Robin", "text": "The kit is ready." }],
+                });
+                match lab.w.ok(lab.w.member(), command("ask.raise", args)).output {
+                    Output::Raised { ask } => asks.push(ask.id.clone()),
+                    other => panic!("nothing asked: {other:?}"),
+                }
+            }
+            assert_eq!(asks[0], asks[1], "the premise: the drafts are one ask");
+            assert_eq!(lab.w.ask(&asks[0]).merged[1].thread.as_ref(), Some(&helper), "the premise: the helper's among them");
+            asks.remove(0)
+        };
+        let row = lab.w.ask(&ask);
+        assert!(!row.blocking && row.thread.as_ref() == Some(&lead) && row.item.as_ref() == Some(&item), "{case:?}: the premise: {row:?}");
+        assert!(lab.waiting(&item).0, "{case:?}: the premise: seen");
+        if case == Case::MergedSealed {
+            lab.w.ok(lab.w.member(), Command::ThreadMove(ThreadMove { thread: helper.clone(), project: Some(vault) }));
+            assert!(lab.w.ask(&ask).state == AskState::Open && !lab.waiting(&item).0, "{case:?}: the premise: open, unseen");
+        }
+        let before = lab.held_claim(&item);
+
+        lab.w.pass(DAY + HOUR);
+        lab.removes(&lead, &ask);
+        if case == Case::MergedSealed {
+            assert_eq!(lab.held_claim(&item), before, "an unseen ask moved its clock");
+        } else {
+            assert_eq!(lab.held_claim(&item).active_at, Some(lab.w.now), "{case:?}");
+            assert_eq!(lab.sweep(), (Vec::new(), Vec::new()), "{case:?}: kept");
+        }
+        drop(lab);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

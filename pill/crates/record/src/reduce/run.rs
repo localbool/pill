@@ -11025,17 +11025,23 @@ fn children_of(ctx: &Ctx, parent: &ThreadId) -> R<Vec<Thread>> {
 pub(crate) const CHILDREN_OF: &str = "json_extract(body, '$.parent.thread') = ?";
 
 /// Removes a thread and what it holds, as `thread.remove` does: its helpers
-/// with it, what it held let go, what waits on it told.
+/// with it, what it held let go, what waits on it told. What the projects
+/// see of their asks is read first, over all that go ([`note_ask_sight`]).
 pub(crate) fn remove_one(ctx: &mut Ctx, row: Thread, why: &str) -> R<()> {
+    note_ask_sight(ctx, &row.id, |ctx, child| Ok(goes_with_parent(ctx, child)?.is_some()))?;
+    remove_one_inner(ctx, row, why)
+}
+
+/// [`remove_one`], for the thread and each that goes with it, its asks'
+/// sight read already.
+fn remove_one_inner(ctx: &mut Ctx, row: Thread, why: &str) -> R<()> {
     // Its helpers go with it; a thread handed off from it stays, as its
     // own, unless standing alone would take it out of a sealed
     // compartment it works in, or its wall could not be told
     // (`detaching_unseals`): that one goes too, saying which.
     for mut child in children_of(ctx, &row.id)? {
-        if child.parent.as_ref().map(|p| p.parent_as) == Some(ParentAs::Helper) {
-            remove_one(ctx, child, "the thread that started it was removed")?;
-        } else if let Some(why) = detaching_unseals(ctx, &child)? {
-            remove_one(ctx, child, why)?;
+        if let Some(why) = goes_with_parent(ctx, &child)? {
+            remove_one_inner(ctx, child, why)?;
         } else {
             // Whose it is kept on its own row first, while its parent is
             // still there to tell it: an untagged hand-off of the owner's
@@ -11055,18 +11061,27 @@ pub(crate) fn remove_one(ctx: &mut Ctx, row: Thread, why: &str) -> R<()> {
 /// member or an agent could still look into stays as it is, its `parent`
 /// still naming the removed row (lineage reads it, kept as a gone row).
 /// A hidden helper under it goes with it, as a helper does. The caller has
-/// checked nothing holds it, nor any hidden helper under it.
+/// checked nothing holds it, nor any hidden helper under it. What the
+/// projects see of their asks is read first, as [`remove_one`] does.
 pub(crate) fn remove_hidden_worker(ctx: &mut Ctx, row: Thread, why: &str) -> R<()> {
+    note_ask_sight(ctx, &row.id, |_, child| Ok(goes_with_hidden(child)))?;
+    remove_hidden_worker_inner(ctx, row, why)
+}
+
+/// [`remove_hidden_worker`], for the worker and each hidden helper that
+/// goes with it, their asks' sight read already.
+fn remove_hidden_worker_inner(ctx: &mut Ctx, row: Thread, why: &str) -> R<()> {
     for child in children_of(ctx, &row.id)? {
-        if child.origin.is_hidden_hub() && child.parent.as_ref().map(|p| p.parent_as) == Some(ParentAs::Helper) {
-            remove_hidden_worker(ctx, child, "the thread that started it was removed")?;
+        if goes_with_hidden(&child) {
+            remove_hidden_worker_inner(ctx, child, STARTER_GONE)?;
         }
     }
     remove_alone(ctx, row, why)
 }
 
 /// Removes a thread whose children are seen to: what it held let go, what
-/// waits on it told.
+/// waits on it told. What the projects saw of its asks was read before any
+/// thread of the removal went ([`note_ask_sight`]), never here.
 fn remove_alone(ctx: &mut Ctx, mut row: Thread, why: &str) -> R<()> {
     let_go(ctx, &row.id, why)?;
     let turn = row.turn.clone();
@@ -11079,7 +11094,6 @@ fn remove_alone(ctx: &mut Ctx, mut row: Thread, why: &str) -> R<()> {
         &[Sql::Text(row.id.to_string())],
     )?;
     for mut ask in raised {
-        note_seen_before_removal(ctx, &ask)?;
         hub::withdraw_ask(ctx, &mut ask, why, None)?;
     }
     for mut wake in ctx.list::<Wake>("target_id = ? AND state = 'pending'", &[Sql::Text(row.id.to_string())])? {
@@ -11126,18 +11140,53 @@ fn remove_alone(ctx: &mut Ctx, mut row: Thread, why: &str) -> R<()> {
     Ok(())
 }
 
-/// Keeps, for the rest of this change alone (`Ctx::removed_seen_asks`),
-/// that an open ask about to be withdrawn with its thread held an item of a
-/// project whose digest sees it: read while the thread, and whoever it was
-/// started under, are still there to say whose it is. The claim that waited
-/// on it is idle afresh by this (`hub::top_up_held_claim`); an ask the
-/// project does not see is not kept, so none tells of it.
-fn note_seen_before_removal(ctx: &mut Ctx, ask: &Ask) -> R<()> {
-    let Some(id) = &ask.item else { return Ok(()) };
-    let Some(item) = ctx.get::<Item>(id.as_str())?.filter(|item| item.state == ItemState::Open) else { return Ok(()) };
-    let Some(project) = &item.project else { return Ok(()) };
-    if crate::check_in_ops::holds_for_member(ask, &item) && crate::check_in::AskSight::new(project, None).sees(ctx, ask)? {
-        ctx.removed_seen_asks.push((ask.id.clone(), project.clone()));
+/// Why a child of a thread `thread.remove` removes goes with it: it is its
+/// helper, or a hand-off that may not stand alone ([`detaching_unseals`]).
+/// None for a hand-off that stays.
+fn goes_with_parent(ctx: &Ctx, child: &Thread) -> R<Option<&'static str>> {
+    if child.parent.as_ref().map(|p| p.parent_as) == Some(ParentAs::Helper) {
+        return Ok(Some(STARTER_GONE));
+    }
+    detaching_unseals(ctx, child)
+}
+
+/// Whether a child of a hidden hub worker goes with it as the hub's sweep
+/// removes it ([`remove_hidden_worker`]): a hidden helper alone.
+fn goes_with_hidden(child: &Thread) -> bool {
+    child.origin.is_hidden_hub() && child.parent.as_ref().map(|p| p.parent_as) == Some(ParentAs::Helper)
+}
+
+/// Why a helper goes with the thread that started it.
+const STARTER_GONE: &str = "the thread that started it was removed";
+
+/// Reads, for `top` and every thread that `goes` with it, whether the
+/// project of the item each of their open asks holds for the member sees
+/// that ask, and keeps it for the rest of this change
+/// (`Ctx::removed_ask_sight`). Once, over the whole removal, before any of
+/// them is removed or stands alone: an ask names more threads than the one
+/// it is on (who raised it, whose draft was merged into it, who owes an
+/// item), and one of those gone first would take the wall it stood behind
+/// with it. The claim an ask held is idle afresh as it is withdrawn only
+/// when it was seen here (`hub::top_up_held_claim`).
+fn note_ask_sight(ctx: &mut Ctx, top: &ThreadId, goes: impl Fn(&Ctx, &Thread) -> R<bool>) -> R<()> {
+    let mut sights: std::collections::HashMap<ProjectId, crate::check_in::AskSight<'_>> = std::collections::HashMap::new();
+    let mut met = std::collections::HashSet::from([top.clone()]);
+    let mut left = vec![top.clone()];
+    while let Some(thread) = left.pop() {
+        for ask in ctx.list::<Ask>("thread = ? AND state = 'open'", &[Sql::Text(thread.to_string())])? {
+            let Some(id) = &ask.item else { continue };
+            let Some(item) = ctx.get::<Item>(id.as_str())?.filter(|item| item.state == ItemState::Open) else { continue };
+            let Some(project) = item.project.clone().filter(|_| crate::check_in_ops::holds_for_member(&ask, &item)) else { continue };
+            let sight = sights.entry(project.clone()).or_insert_with(|| crate::check_in::AskSight::new(&project, None));
+            let seen = sight.sees(ctx, &ask)?;
+            ctx.removed_ask_sight.push((ask.id, project, seen));
+        }
+        for child in children_of(ctx, &thread)? {
+            if !met.contains(&child.id) && goes(ctx, &child)? {
+                met.insert(child.id.clone());
+                left.push(child.id);
+            }
+        }
     }
     Ok(())
 }
