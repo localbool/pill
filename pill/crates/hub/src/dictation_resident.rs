@@ -1097,16 +1097,24 @@ mod tests {
         let data = scratch.clone();
         let test = runtime.spawn(async move {
             // SAFETY: gettid cannot fail.
-            let worker = PathBuf::from(format!("/proc/self/task/{}", unsafe { libc::gettid() }));
+            let on_thread = || PathBuf::from(format!("/proc/self/task/{}", unsafe { libc::gettid() }));
+            let worker = on_thread();
             let mut starting = std::pin::pin!(WhisperServer::start(&server, &data, 1, &data, 1));
             // Its first poll starts the server, on this worker.
             assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(starting.as_mut().poll(cx).is_pending())).await);
             assert!(worker.exists());
-            // Long enough for another thread to take this worker's tasks.
-            tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(200)));
             let gone_by = Instant::now() + Duration::from_secs(10);
             while worker.exists() {
                 assert!(Instant::now() < gone_by, "the worker that started the server never ended");
+                // Still on this worker: blocked until another thread has
+                // taken its tasks, which one of them running shows, and again
+                // should none have in time (a loaded machine). Never blocked
+                // on another thread: that could hand the tasks back to it.
+                if on_thread() == worker {
+                    let (taken, by_another) = std::sync::mpsc::channel();
+                    tokio::spawn(async move { taken.send(()) });
+                    let _ = tokio::task::block_in_place(|| by_another.recv_timeout(Duration::from_secs(2)));
+                }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             // A server that ended says so here.
@@ -1117,6 +1125,80 @@ mod tests {
         let tested = runtime.block_on(test);
         let _ = std::fs::remove_dir_all(&scratch);
         tested.unwrap();
+    }
+
+    /// A start that panics on the spawner thread is the caller's error, its
+    /// command given back: the thread lives on, and with it every server it
+    /// started, and starts the next one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_spawner_survives_a_panicking_spawn() {
+        let spawner = death_signal::spawner().unwrap();
+        // Tokio panics as it starts a child on a runtime with no IO.
+        let no_io = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let mut command = tokio::process::Command::new("true");
+        let panicked = no_io.block_on(async { death_signal::spawn_on(spawner, &mut command) }).unwrap_err();
+        assert_eq!(panicked.to_string(), "starting it panicked");
+        assert_eq!(command.as_std().get_program(), "true");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let ended = runtime.block_on(async { death_signal::spawn_on(spawner, &mut command).unwrap().wait().await }).unwrap();
+        assert!(ended.success(), "{ended}");
+    }
+
+    /// A program busy as it is first run (`ETXTBSY`) is tried again on the
+    /// spawner thread with the same command, its death signal set each time.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_busy_server_is_tried_again_with_its_death_signal() {
+        use std::io::{Read as _, Write as _};
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = std::env::temp_dir().join(format!("pill-res-retried-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let server = scratch.join("whisper-server");
+        std::fs::write(&server, "#!/bin/sh\necho \"$1\"\n").unwrap();
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut busy = Some(std::fs::OpenOptions::new().append(true).open(&server).unwrap());
+
+        let mut command = tokio::process::Command::new(&server);
+        command.arg("kept").stdout(std::process::Stdio::piped()).kill_on_drop(true);
+        death_signal::arm(&mut command);
+        // Each try's child says the death signal it has, just before exec.
+        let (mut signals, mut say) = std::io::pipe().unwrap();
+        // SAFETY: only async-signal-safe calls (prctl, write) between fork
+        // and exec.
+        unsafe {
+            command.pre_exec(move || {
+                let mut signal: libc::c_int = 0;
+                if libc::prctl(libc::PR_GET_PDEATHSIG, &mut signal as *mut libc::c_int) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                say.write_all(&[signal as u8])
+            });
+        }
+
+        let spawner = death_signal::spawner().unwrap();
+        let mut tries = 0;
+        let try_it = || {
+            let spawned = death_signal::spawn_on(spawner, &mut command);
+            tries += 1;
+            // Let go of after the second try: a retry is busy too.
+            if tries == 2 {
+                drop(busy.take());
+            }
+            spawned
+        };
+        let child = runners::retrying_busy(try_it, None).await.unwrap();
+        let ran = child.wait_with_output().await.unwrap();
+        assert!(ran.status.success(), "{}", ran.status);
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), "kept\n");
+        // Its end of the pipe goes with it.
+        drop(command);
+        let mut said = Vec::new();
+        signals.read_to_end(&mut said).unwrap();
+        assert!(tries >= 3, "{tries} tries");
+        assert_eq!(said, vec![libc::SIGTERM as u8; tries]);
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     /// A `whisper-server` still ends with a hub that is killed: this test run
