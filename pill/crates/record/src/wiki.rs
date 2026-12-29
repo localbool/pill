@@ -1166,12 +1166,31 @@ fn recall_terms(query: &str) -> Vec<String> {
     out
 }
 
+/// Whether the search indexes (`unicode61`) keep `c` in a word: a letter or
+/// a digit, but for a circled or squared letter (`Ⓐ`, `🅰`), which Rust
+/// counts as a letter and they drop.
+pub(crate) fn in_word(c: char) -> bool {
+    c.is_alphanumeric() && !matches!(c, '\u{24B6}'..='\u{24E9}' | '\u{1F130}'..='\u{1F149}' | '\u{1F150}'..='\u{1F169}' | '\u{1F170}'..='\u{1F189}')
+}
+
+/// Whether a word is long enough to be matched as the start of a longer
+/// one: [`RECALL_PREFIX_FEWEST`] characters, or two where it has a Chinese,
+/// Japanese or Korean one. An index keeps a run of those as one word, so
+/// `部署` is found in `部署计划` only as its start.
+pub(crate) fn long_enough(word: &str) -> bool {
+    let dense = |c: char| {
+        matches!(c, '\u{3040}'..='\u{30FF}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{AC00}'..='\u{D7A3}'
+            | '\u{F900}'..='\u{FAFF}' | '\u{FF66}'..='\u{FF9F}' | '\u{20000}'..='\u{323AF}')
+    };
+    word.chars().count() >= if word.chars().any(dense) { 2 } else { RECALL_PREFIX_FEWEST }
+}
+
 /// Whether a word's last part (`v1.2`: `2`) is matched as the start of a
-/// longer one: at least [`RECALL_PREFIX_FEWEST`] characters, and never a
-/// number (`731` never finds `7311`, nor `2026` every timestamp in it).
+/// longer one: [`long_enough`], and never a number (`731` never finds
+/// `7311`, nor `2026` every timestamp in it).
 pub(crate) fn prefixes(term: &str) -> bool {
-    let last = term.rsplit(|c: char| !c.is_alphanumeric()).find(|part| !part.is_empty()).unwrap_or("");
-    last.chars().count() >= RECALL_PREFIX_FEWEST && !last.chars().all(|c| c.is_ascii_digit())
+    let last = term.rsplit(|c: char| !in_word(c)).find(|part| !part.is_empty()).unwrap_or("");
+    long_enough(last) && !last.chars().all(|c| c.is_ascii_digit())
 }
 
 /// The fewest characters a word's inflectional stem ([`fetch_stem`]) has
@@ -1822,9 +1841,11 @@ mod tests {
         assert_eq!(recall_clause("s3"), "\"s3\"");
         assert_eq!(recall_clause("acme.test"), "\"acme.test\"*");
         // A number, or a last part that is one or short, is matched whole.
-        for whole in ["2026", "443", "731", "v1.2", "a-b", "a.b"] {
+        for whole in ["2026", "443", "731", "v1.2", "a-b", "a.b", "部", "11ⓐ"] {
             assert_eq!(recall_clause(whole), format!("\"{whole}\""), "{whole}");
         }
+        assert_eq!(recall_clause("部署"), "\"部署\"*");
+        assert_eq!(said_terms("部署计划", &recall_terms("部署 计划")), [true, false], "the start of a run, never inside one");
         assert_eq!(said_terms("port 7311 since 20260114, v1.20 and a-bc", &recall_terms("731 2026 v1.2 a-b")), [false, false, false, false]);
         assert_eq!(said_terms("port 731 in 2026, v1.2 and a-b", &recall_terms("731 2026 v1.2 a-b")), [true, true, true, true]);
         assert_eq!(said_terms("the data.base and a.b", &recall_terms("a.b")), [true]);
@@ -1832,6 +1853,25 @@ mod tests {
         let terms = recall_terms("go webhooks acme.test");
         assert_eq!(said_terms("We go to the webhook relay on acme.test", &terms), [true, true, true]);
         assert_eq!(said_terms("Going nowhere; the hooks", &terms), [false, false, false], "a short word whole only");
+    }
+
+    /// Asked of the bundled SQLite itself, one character a row.
+    #[test]
+    fn the_index_keeps_and_drops_the_characters_in_word_says_it_does() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE VIRTUAL TABLE t USING fts5 (b, tokenize = 'unicode61 remove_diacritics 2'); CREATE VIRTUAL TABLE v USING fts5vocab (t, 'instance');").unwrap();
+        let symbols = ('\u{24B6}'..='\u{24E9}').chain('\u{1F130}'..='\u{1F149}').chain('\u{1F150}'..='\u{1F169}').chain('\u{1F170}'..='\u{1F189}');
+        for c in symbols {
+            assert!(c.is_alphanumeric() && !in_word(c), "{c}");
+            conn.execute("INSERT INTO t VALUES (?1)", [c.to_string()]).unwrap();
+        }
+        let words = || conn.query_row("SELECT count(*) FROM v", [], |row| row.get::<_, i64>(0)).unwrap();
+        assert_eq!(words(), 0, "a symbol is no word");
+        for word in ["部署计划", "デプロイ", "ひらがな", "배포를", "ﾃｽﾄ", "11"] {
+            assert!(word.chars().all(in_word) && long_enough(word) != (word == "11"), "{word}");
+            conn.execute("INSERT INTO t VALUES (?1)", [word]).unwrap();
+        }
+        assert_eq!(words(), 6, "a run is one word");
     }
 
     #[test]

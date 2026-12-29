@@ -2016,14 +2016,28 @@ fn project_reads(store: &pill_record::SqliteStore, actor: &Actor, filter: &Recal
 }
 
 /// The words of a search as the Board's and the Wiki's indexes take them:
-/// words only, never a mark that reads as a query's syntax.
+/// words only, never a mark that reads as a query's syntax. A place in a
+/// file (`store.rs:3237`) stays one word, so the Board's search finds a
+/// range that starts there (`store.rs:3237-3286`), where a bare `3237` is
+/// matched whole; any other `:` parts words (`12:30`, `status:ready`). The
+/// Wiki's search parts it there itself.
 fn index_words(words: &str) -> String {
-    words
-        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/')))
-        .map(|word| word.trim_matches(|c: char| matches!(c, '-' | '.' | '/')))
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+    let file = |word: &str| word.contains(['.', '/']) && word.chars().any(char::is_alphabetic);
+    let lines = |word: &str| word.starts_with(|c: char| c.is_ascii_digit()) && word.chars().all(|c| c.is_ascii_digit() || c == '-');
+    let mut out = String::new();
+    for run in words.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':'))) {
+        let mut before = "";
+        for word in run.split(':').map(|word| word.trim_matches(['-', '.', '/'])) {
+            if !word.is_empty() {
+                if !out.is_empty() {
+                    out.push(if file(before) && lines(word) { ':' } else { ' ' });
+                }
+                out.push_str(word);
+            }
+            before = word;
+        }
+    }
+    out
 }
 
 /// A board post as a hit.
@@ -7783,7 +7797,14 @@ mod tests {
     #[test]
     fn board_and_wiki_searches_take_words_only() {
         assert_eq!(index_words("boat.dev? \"quoted\" (wave) h3-recall NOT*"), "boat.dev quoted wave h3-recall NOT");
-        assert_eq!(index_words("?? -- ..."), "");
+        assert_eq!(index_words("?? -- ... : ::"), "");
+        // A place in a file is one word; any other `:` parts words.
+        for whole in ["store.rs:3237", "store.rs:3237-3286", "crates/hub/src/registry.rs:1986"] {
+            assert_eq!(index_words(whole), whole);
+            assert_eq!(index_words(&format!("see (`{whole}`): next")), format!("see {whole} next"));
+        }
+        assert_eq!(index_words("store.rs:3237:let x, store.rs: 3237"), "store.rs:3237 let x store.rs 3237");
+        assert_eq!(index_words("12:30 status:ready pr:467 wiki::prefixes https://boat.dev"), "12 30 status ready pr 467 wiki prefixes https boat.dev");
         let source = board_source(&"prj_01JD0000000000000000000001".parse().unwrap(), "Pill [core]", "waves/active", 442);
         assert_eq!(source.label, "[Board: waves/active #442 | Project: Pill (core)]");
         assert_eq!(wiki_source(&"prj_01JD0000000000000000000001".parse().unwrap(), "Pill", "rules").label, "[Wiki: rules | Project: Pill]");

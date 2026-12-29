@@ -900,18 +900,18 @@ pub struct CuratedHit {
 /// A search's words as `curated_fts` takes them: each split as its
 /// tokenizer splits text (`unicode61`: at anything but a letter or a digit,
 /// so `job_start` is `job` and `start`, `registry.rs` is `registry` and
-/// `rs`, and `42.` at a sentence's end is `42`), quoted, a word of three or
-/// more characters that is not a number matched as the start of a word
-/// (a shorter one or a number whole), any of them (`OR`): BM25 puts the
-/// documents that hold more of them first.
+/// `rs`, and `42.` at a sentence's end is `42`), quoted, a word
+/// [`crate::wiki::long_enough`] that is not a number matched as the start
+/// of a word (a shorter one or a number whole), any of them (`OR`): BM25
+/// puts the documents that hold more of them first.
 pub fn match_query(terms: &[String]) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     for term in terms {
-        for word in term.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+        for word in term.split(|c: char| !crate::wiki::in_word(c)).filter(|w| !w.is_empty()) {
             let word = word.to_lowercase();
-            // A prefix only for a word of three or more characters that is
-            // not a number: `"2"*` or `"b"*` would match nearly everything.
-            let prefix = word.chars().count() >= 3 && !word.chars().all(|c| c.is_ascii_digit());
+            // Never a prefix of a short word or a number: `"2"*` or `"b"*`
+            // would match nearly everything.
+            let prefix = crate::wiki::long_enough(&word) && !word.chars().all(|c| c.is_ascii_digit());
             let word = if prefix { format!("\"{word}\"*") } else { format!("\"{word}\"") };
             if !parts.contains(&word) {
                 parts.push(word);
@@ -2511,6 +2511,7 @@ mod tests {
         assert_eq!(match_query(&["job_start".into(), "registry.rs".into(), "42.".into()]).unwrap(), "\"job\"* OR \"start\"* OR \"registry\"* OR \"rs\" OR \"42\"");
         assert_eq!(match_query(&["\"x\" OR y".into()]).unwrap(), "\"x\" OR \"or\" OR \"y\"");
         assert_eq!(match_query(&["2".into(), "b".into(), "M4".into(), "deploy".into()]).unwrap(), "\"2\" OR \"b\" OR \"m4\" OR \"deploy\"*");
+        assert_eq!(match_query(&["部署".into(), "部".into(), "11Ⓐ".into()]).unwrap(), "\"部署\"* OR \"部\" OR \"11\"");
         assert!(match_query(&["--".into()]).is_none());
     }
 

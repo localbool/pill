@@ -1957,6 +1957,33 @@ async fn board_posts_and_wiki_pages_are_recalled_by_project_and_never_reach_a_co
     hub.stop().await;
 }
 
+/// A place in a file finds the range that starts there, a Chinese word the
+/// run it starts, and a symbol the index drops costs the search nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_line_reference_a_chinese_word_and_a_symbol_find_their_board_posts() {
+    let t0 = 1_900_000_000_000;
+    let Started { scratch: _scratch, hub, mut member, owner } = start("recall-v2-board-words", t0).await;
+    let pill = member.created("project.create", json!({ "name": "Pill" }));
+    let worker = member.created("thread.create", json!({ "title": "Worker", "project": pill }));
+    board_post(&hub, "range", &worker, "reviews", "The guard is at store.rs:3237-3286.").await;
+    board_post(&hub, "apart", &worker, "reviews", "store.rs grew to 32370 lines").await;
+    board_post(&hub, "plan", &worker, "reviews", "部署计划 is ready").await;
+
+    let me = Actor::Member { member: owner.clone() };
+    for (query, board) in [
+        ("store.rs:3237", vec!["The guard is at store.rs:3237-3286."]),
+        ("guard (`store.rs:3237`):", vec!["The guard is at store.rs:3237-3286."]),
+        ("store.rs 3237", vec![]),
+        ("部署", vec!["部署计划 is ready"]),
+        ("部署 Ⓐ", vec!["部署计划 is ready"]),
+    ] {
+        let found = registry_read(&hub.record, &with(&hub, None, None, t0 + MINUTE), &me, "recall.search", json!({ "query": query, "project": "all" })).await.unwrap();
+        let said: Vec<&str> = found["board"].as_array().unwrap().iter().map(|hit| hit["text"].as_str().unwrap()).collect();
+        assert_eq!(said, board, "{query}: {found}");
+    }
+    hub.stop().await;
+}
+
 /// Thirty-day-old past sessions (`changed`) that say the question's words.
 fn archives(past: &Past, node: &NodeId, count: usize, changed: i64, words: &str) {
     for n in 0..count {

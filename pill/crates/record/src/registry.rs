@@ -1129,10 +1129,10 @@ mod tests {
 
     #[test]
     fn a_short_last_word_or_a_number_is_never_the_start_of_a_word() {
-        for whole in ["1", "42", "2026", "a", "go", "step_1"] {
+        for whole in ["1", "42", "2026", "a", "go", "step_1", "部", "11Ⓐ", "Ⓐ"] {
             assert_eq!(fts_query(&format!("phase {whole}")), Some(format!("\"phase\" \"{whole}\"")));
         }
-        for start in ["queued", "api", "q3x", "job_start"] {
+        for start in ["queued", "api", "q3x", "job_start", "部署", "배포"] {
             assert_eq!(fts_query(&format!("1 {start}")), Some(format!("\"1\" \"{start}\"*")));
         }
     }

@@ -5617,10 +5617,10 @@ fn recall_reader(conn: &Connection, actor: &Actor, filter: &RecallFilter) -> Res
 }
 
 /// Words as [`SqliteStore::board_search_prefix`] asks the board's index for
-/// them, all of them wanted: each as the start of a word, but for one under
-/// three characters or a bare number (`1`, `go`, `2026`), whose `*` would
-/// read every timestamp, version and address on the board. Such a one is
-/// matched whole, or with the full stop of a sentence's end.
+/// them, all of them wanted: each as the start of a word, but for a short
+/// one ([`crate::wiki::long_enough`]) or a bare number (`1`, `go`, `2026`),
+/// whose `*` would read every timestamp, version and address on the board.
+/// Such a one is matched whole, or with the full stop of a sentence's end.
 ///
 /// That index keeps `-`, `.`, `/`, `_` and `=` in a word, so `check-in`,
 /// `1.0.3` and `2026-12-28` are one each, and the start of `check-ins`,
@@ -5628,17 +5628,18 @@ fn recall_reader(conn: &Connection, actor: &Actor, filter: &RecallFilter) -> Res
 /// goes by a word's last part instead, for an index that splits there). At
 /// any other mark it splits a word: one around the word (`(a)`, `467,`) is
 /// dropped, and one inside it (`store.rs:3237`) makes a phrase, whose `*`
-/// is its last part's alone, so that part must be three characters long.
+/// is its last part's alone, so that part must be long enough. A word of
+/// nothing the index keeps (`Ⓐ`) is left out: wanted, it would match nothing.
 fn board_prefix_query(words: &str) -> Option<String> {
-    let splits = |c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '='));
+    let splits = |c: char| !(crate::wiki::in_word(c) || matches!(c, '_' | '-' | '.' | '/' | '='));
     let starts = |word: &str| {
         let last = word.rsplit(splits).next().unwrap_or(word);
-        last.chars().count() >= 3 && !word.chars().all(|c| c.is_ascii_digit())
+        crate::wiki::long_enough(last) && !word.chars().all(|c| c.is_ascii_digit())
     };
     let terms: Vec<String> = words
         .split_whitespace()
         .map(|w| w.replace('"', "").trim_matches(splits).to_lowercase())
-        .filter(|w| w.chars().any(char::is_alphanumeric))
+        .filter(|w| w.chars().any(crate::wiki::in_word))
         .map(|w| if starts(&w) { format!("\"{w}\"*") } else { format!("(\"{w}\" OR \"{w}.\")") })
         .collect();
     (!terms.is_empty()).then(|| terms.join(" AND "))
@@ -6012,11 +6013,11 @@ mod recall_scale_tests {
     #[test]
     fn a_word_is_the_start_of_one_unless_it_is_short_or_a_number() {
         let query = |words: &str| board_prefix_query(words);
-        for whole in ["1", "a", "go", "rs", "467", "2026"] {
+        for whole in ["1", "a", "go", "rs", "467", "2026", "部"] {
             let lower = whole.to_lowercase();
             assert_eq!(query(whole), Some(format!("(\"{lower}\" OR \"{lower}.\")")));
         }
-        for start in ["queued", "api", "edge-api", "check-in", "boat.dev", "v1.2", "1.0.3", "2026-12-28", "crp-13927", "store.rs:3237"] {
+        for start in ["queued", "api", "edge-api", "check-in", "boat.dev", "v1.2", "1.0.3", "2026-12-28", "crp-13927", "store.rs:3237", "部署", "배포"] {
             assert_eq!(query(start), Some(format!("\"{start}\"*")));
         }
         // A mark the index drops never lengthens a word, or parts it from
@@ -6027,6 +6028,10 @@ mod recall_scale_tests {
         assert_eq!(query("a,b"), Some("(\"a,b\" OR \"a,b.\")".into()));
         assert_eq!(query("store.rs:3"), Some("(\"store.rs:3\" OR \"store.rs:3.\")".into()));
         assert_eq!(query(NUMBERED).unwrap(), "(\"1\" OR \"1.\") AND \"check-in\"* AND \"left\"* AND \"edge-api\"*");
+        // A symbol Rust counts as a letter and the index drops.
+        assert_eq!(query("11Ⓐ"), query("11"));
+        assert_eq!(query("Ⓐ queued 🅰"), query("queued"));
+        assert_eq!(query("Ⓐ"), None);
         assert_eq!(query(" -- \" "), None);
     }
 
@@ -6055,6 +6060,10 @@ mod recall_scale_tests {
         say("See store.rs:3237-3286 (rs)");
         say("Nothing from rsync");
         for (words, seqs) in [("1.0.3", vec![6]), ("2026-12-28", vec![6]), ("store.rs:3237", vec![7]), ("(rs)", vec![7]), ("1", vec![])] {
+            assert_eq!(found(words), seqs, "{words}");
+        }
+        say("部署计划 is ready, 11 of 110");
+        for (words, seqs) in [("部署", vec![9]), ("部署 Ⓐ", vec![9]), ("计划", vec![]), ("部", vec![]), ("11Ⓐ", vec![9])] {
             assert_eq!(found(words), seqs, "{words}");
         }
     }
