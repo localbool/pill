@@ -394,6 +394,19 @@ pub trait CuaHost: Send + Sync + 'static {
     }
 }
 
+/// Where a thread's agent works, as its calls say.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Works {
+    /// Nowhere it has said, or the desktop as a whole: its frames are the
+    /// desktop's when no window is named.
+    #[default]
+    Desktop,
+    /// In an app or a browser of its own choosing, by its process once that is
+    /// known: its frames are that app's window or none, never the person's
+    /// desktop, which the agent is not at.
+    App(Option<u32>),
+}
+
 /// What one thread's live frames carry.
 #[derive(Default)]
 struct ThreadPip {
@@ -403,12 +416,30 @@ struct ThreadPip {
     app: Option<String>,
     /// The window the agent works in (`pid`, `window_id`), as its calls
     /// last said: its frames are that window's, captured by the OS even
-    /// behind others. None: the desktop.
+    /// behind others. None: as `works` has it.
     target: Option<(u32, u32)>,
+    works: Works,
+    /// The browser the agent's last `browser` call was in, as that named it
+    /// ([`actions::browser_named`]; empty: the driver's choice): the next one
+    /// in it keeps the window found. None once the agent works elsewhere.
+    browser: Option<String>,
+    /// The window whose owner was last asked after ([`CuaRuntime::owner_of`]):
+    /// one whose app has no name is not asked after at every look.
+    asked: Option<(u32, u32)>,
     /// The app selected for `computer` (by `apps`, or by a `browser` call that
     /// names its browser), whose calls name a window of it but neither its
     /// process nor its name. None, or no name: found by the window.
     selected: Option<(u32, Option<String>)>,
+}
+
+impl ThreadPip {
+    /// The agent works in the app of process `pid`, in its window `window`:
+    /// either none while it is not known.
+    fn enter(&mut self, pid: Option<u32>, window: Option<u32>, app: Option<String>) {
+        self.works = Works::App(pid);
+        self.target = pid.zip(window);
+        self.app = app;
+    }
 }
 
 #[derive(Default)]
@@ -1671,8 +1702,21 @@ impl CuaRuntime {
         self.take_frame(&holder).await;
     }
 
-    /// One live frame of the window `holder`'s agent works in, or none: the
-    /// desktop's is taken instead. A window that is gone is forgotten.
+    /// The window of the app `holder`'s agent works in, where only its process
+    /// `pid` is known: kept for the frames after this one.
+    async fn find_window(&self, observer: &mcp::McpClient, holder: &ThreadId, pid: u32) -> Option<(u32, u32)> {
+        let listed = observer.request("tools/call", json!({ "name": "list_windows", "arguments": { "pid": pid } }), OWNER_WAIT).await.ok()?;
+        let (window, app) = actions::front_window(&listed, pid)?;
+        let mut pip = locked(&self.pip);
+        // Its agent went elsewhere meanwhile, or named the window itself.
+        let of = pip.threads.get_mut(holder).filter(|of| of.works == Works::App(Some(pid)) && of.target.is_none())?;
+        of.target = Some((pid, window));
+        of.app = of.app.take().or(app);
+        of.target
+    }
+
+    /// One live frame of the window `holder`'s agent works in, or none. A
+    /// window that is gone is forgotten.
     async fn window_frame(&self, observer: &mcp::McpClient, holder: &ThreadId, (pid, window_id): (u32, u32)) -> Option<actions::Frame> {
         let arguments = json!({
             "pid": pid,
@@ -1691,7 +1735,7 @@ impl CuaRuntime {
             Ok(result) => result.to_string().chars().take(600).collect(),
             Err(err) => err.to_string(),
         };
-        tracing::debug!(why = %why, "no live frame of the window; the desktop's instead");
+        tracing::debug!(why = %why, "no live frame of the window");
         if window_gone(&why) {
             let mut pip = locked(&self.pip);
             if let Some(of) = pip.threads.get_mut(holder).filter(|of| of.target == Some((pid, window_id))) {
@@ -1703,8 +1747,9 @@ impl CuaRuntime {
 
     /// One live frame, for `holder` alone, while it drives the desktop and
     /// a screen has it open: none is taken otherwise. The frame is the
-    /// window its agent works in, where its calls named one; else (or once
-    /// that window is gone) the whole desktop.
+    /// window its agent works in, where that is known. Without one, it is the
+    /// whole desktop, but none at all while the agent works in an app or a
+    /// browser ([`Works::App`]): the person's desktop is not where it is.
     pub async fn take_frame(&self, holder: &ThreadId) -> bool {
         if self.lease.holder().as_ref() != Some(holder) || !self.watched(holder) || !self.settings().streams_pip() {
             return false;
@@ -1713,10 +1758,14 @@ impl CuaRuntime {
         // The node asks the driver how it stands, or a permission's question
         // waits for the person: no frame this time.
         let Some(_one) = self.supervisor.try_observe() else { return false };
-        let target = {
+        let (target, works) = {
             let mut pip = locked(&self.pip);
             pip.last_frame = Some(Instant::now());
-            pip.threads.get(holder).and_then(|of| of.target)
+            pip.threads.get(holder).map(|of| (of.target, of.works)).unwrap_or_default()
+        };
+        let target = match (target, works) {
+            (None, Works::App(Some(pid))) => self.find_window(&observer, holder, pid).await,
+            (target, _) => target,
         };
         // The window the agent works in, as the OS draws it, even behind
         // the person's own windows; never the person's front desktop while
@@ -1728,6 +1777,7 @@ impl CuaRuntime {
         };
         let frame = match window_frame {
             Some(frame) => frame,
+            None if works != Works::Desktop => return false,
             None => {
                 // For a screen alone, as the window's: the agent's own points
                 // on the desktop stay those of its last look.
@@ -1951,7 +2001,14 @@ impl CuaRuntime {
             let of = pip.threads.entry(thread.clone()).or_default();
             of.active_until = Some(Instant::now() + PIP_ACTIVE);
             of.label = Some(summary);
-            if let Some(app) = actions::app_of(&arguments) {
+            if packed_tool(&tool) {
+                // The app it asks for is named once the call was in it: until
+                // then the frames are still the last one's. With no window
+                // yet, there are none of the desktop while it runs.
+                if of.works == Works::Desktop && of.target.is_none() && actions::enters_app(&tool, &arguments) {
+                    of.works = Works::App(None);
+                }
+            } else if let Some(app) = actions::app_of(&arguments) {
                 of.app = Some(app);
             }
         }
@@ -2069,7 +2126,7 @@ impl CuaRuntime {
         let result = match answer {
             Ok(result) => {
                 // Where the agent works now: its live frames follow it.
-                self.follow_selection(thread, hold, &tool, &arguments, &result).await;
+                self.follow_selection(thread, hold, &stop, &tool, &arguments, &result).await;
                 if let Some(target) = actions::target_of(&tool, &arguments, &result) {
                     let target = match target {
                         actions::Target::Window { pid, window_id } => Some((pid, window_id)),
@@ -2088,6 +2145,9 @@ impl CuaRuntime {
                             of.app = None;
                         }
                         of.target = target;
+                        if target.is_none() {
+                            of.works = Works::Desktop;
+                        }
                         if app.is_some() {
                             of.app = app;
                         }
@@ -2179,22 +2239,102 @@ impl CuaRuntime {
         tokio::time::timeout(OWNER_WAIT, look).await.ok().flatten()
     }
 
+    /// Where the driver has the agent of `thread`'s `hold`, asked with
+    /// `apps({})`, which only reads. On that hold's own connection, the one
+    /// that knows; never starting one. None when it does not say in time.
+    async fn whereabouts(&self, thread: &ThreadId, hold: u64, stop: &watch::Receiver<u64>) -> Option<actions::Whereabouts> {
+        // As for the agent's own calls: no reset meanwhile, and one given up
+        // on is known as such.
+        let _gate = self.driver_gate.read().await;
+        let (generation, client) = self.supervisor.agent_serving(&[(thread.clone(), hold)]).await?;
+        let mut sent = Sent { abandoned: &self.abandoned_generation, generation, answered: false };
+        let answer = client.request_until("tools/call", json!({ "name": "apps", "arguments": {} }), OWNER_WAIT, stopped(stop.clone())).await;
+        sent.answered = matches!(answer, Ok(_) | Err(McpError::Server { .. } | McpError::TooLong { .. }));
+        actions::whereabouts(&answer.ok()?)
+    }
+
+    /// Whether `thread` still has the desktop by its `hold`.
+    fn hold_lasts(&self, thread: &ThreadId, hold: u64) -> bool {
+        self.lease.holds(thread) && locked(&self.holds).get(thread) == Some(&hold)
+    }
+
+    /// Takes in where a `browser` call of `thread`'s `hold` left the agent. Its
+    /// result never says which window that is, so one in another browser than
+    /// the call before is asked after ([`Self::whereabouts`]); one in the same
+    /// keeps the window found, whether or not its steps went well. A window
+    /// that is not found is unknown, never the one before.
+    async fn follow_browser(&self, thread: &ThreadId, hold: u64, stop: &watch::Receiver<u64>, arguments: &Value, failed: bool) {
+        let named = actions::browser_named(arguments);
+        // Named by its process, its app or a profile of the driver's own, it
+        // is selected for `computer` too; one the driver chose is not.
+        let selects = actions::selects_app("browser", arguments);
+        let pid = actions::id_of(arguments, &["pid"]);
+        let window = actions::id_of(arguments, &["window_id"]).filter(|_| !failed);
+        let at = |of: &ThreadPip| (of.works, of.selected.clone(), of.browser.clone());
+        let (same, before) = {
+            let mut pip = locked(&self.pip);
+            let Some(of) = pip.threads.get_mut(thread).filter(|_| self.hold_lasts(thread, hold)) else { return };
+            let same = match &named {
+                Some(_) if pid.is_some() && of.works == Works::App(pid) && of.selected.as_ref().map(|(pid, _)| *pid) == pid => true,
+                Some(_) => of.browser == named,
+                None => of.browser.is_some(),
+            };
+            if selects && !same {
+                // A failed one may have selected its browser first.
+                let pid = pid.filter(|_| !failed);
+                of.enter(pid, None, actions::app_of(arguments).filter(|_| !failed));
+                of.selected = pid.map(|pid| (pid, None));
+                of.browser = named.clone().filter(|_| !failed);
+            }
+            if let (Some(window), Works::App(Some(pid))) = (window, of.works) {
+                of.target = Some((pid, window));
+            }
+            // By its process alone, its window is found as a frame is due.
+            let known = of.target.is_some() || selects && !failed && pid.is_some();
+            if known && (same || selects) {
+                return;
+            }
+            (same, at(of))
+        };
+        let found = self.whereabouts(thread, hold, stop).await;
+        let mut pip = locked(&self.pip);
+        let Some(of) = pip.threads.get_mut(thread).filter(|_| self.hold_lasts(thread, hold)) else { return };
+        // Another call went elsewhere while this one was asked after.
+        if before != at(of) {
+            return;
+        }
+        let found = found.unwrap_or_default();
+        if selects {
+            if let Some(at) = found.selected {
+                let app = at.app.or_else(|| of.app.take());
+                of.enter(Some(at.pid), window.or(at.window), app.clone());
+                of.selected = Some((at.pid, app));
+            }
+        } else if found.browser.is_some() || !(failed || same) {
+            let at = found.browser;
+            of.enter(at.as_ref().map(|at| at.pid), at.as_ref().and_then(|at| at.window), at.and_then(|at| at.app));
+            of.browser = named.or_else(|| of.browser.take()).or_else(|| Some(String::new()));
+        }
+    }
+
     /// Takes in what a packed call of `thread`'s `hold` says of where the
     /// agent works: `apps`, and a `browser` call that names its browser,
     /// select an app; `computer` names only the window it looks at. The two
     /// together are the window the live frames follow, never a window with
     /// another app's process: one whose app is not known for sure is asked
-    /// after ([`Self::owner_of`]).
-    async fn follow_selection(&self, thread: &ThreadId, hold: u64, tool: &str, arguments: &Value, result: &Value) {
+    /// after ([`Self::owner_of`], [`Self::follow_browser`]).
+    async fn follow_selection(&self, thread: &ThreadId, hold: u64, stop: &watch::Receiver<u64>, tool: &str, arguments: &Value, result: &Value) {
         // Only while the hold lasts, as below for the other tools.
-        let lasts = || self.lease.holds(thread) && locked(&self.holds).get(thread) == Some(&hold);
+        let lasts = || self.hold_lasts(thread, hold);
         let failed = result.get("isError").and_then(Value::as_bool).unwrap_or(false);
         let tool = tool.trim().to_ascii_lowercase();
         if tool == "computer" && !actions::stops(arguments) {
             let Some(window_id) = actions::live_window(arguments, result) else { return };
-            let known = locked(&self.pip).threads.get(thread).and_then(|of| of.selected.clone());
+            let (known, asked) = locked(&self.pip).threads.get(thread).map(|of| (of.selected.clone(), of.asked)).unwrap_or_default();
             let selected = match &known {
                 Some((_, Some(_))) => known.clone(),
+                // Asked after already, and it has no name.
+                Some((pid, None)) if asked == Some((*pid, window_id)) => known.clone(),
                 _ => self.owner_of(window_id).await.or_else(|| known.clone()),
             };
             let mut pip = locked(&self.pip);
@@ -2203,20 +2343,28 @@ impl CuaRuntime {
             if of.selected != known {
                 return;
             }
-            of.target = selected.as_ref().map(|(pid, _)| (*pid, window_id));
-            of.app = selected.as_ref().and_then(|(_, app)| app.clone());
+            let (pid, app) = selected.clone().unzip();
+            if of.works != Works::App(pid) {
+                of.browser = None;
+            }
+            of.enter(pid, Some(window_id), app.flatten());
+            of.asked = of.target;
             of.selected = selected;
             return;
+        }
+        if tool == "browser" {
+            return self.follow_browser(thread, hold, stop, arguments, failed).await;
         }
         let mut pip = locked(&self.pip);
         let Some(of) = pip.threads.get_mut(thread).filter(|_| lasts()) else { return };
         match tool.as_str() {
             "apps" => match actions::selected_app(arguments, result) {
                 Some((pid, app)) => {
-                    if of.target.is_some_and(|(at, _)| at != pid) {
-                        of.target = None;
+                    let window = of.target.filter(|(at, _)| *at == pid).map(|(_, window)| window);
+                    if of.works != Works::App(Some(pid)) {
+                        of.browser = None;
                     }
-                    of.app = app.or_else(|| actions::app_of(arguments));
+                    of.enter(Some(pid), window, app.or_else(|| actions::app_of(arguments)));
                     of.selected = Some((pid, of.app.clone()));
                 }
                 // It may have selected the app and then failed to bring it
@@ -2224,16 +2372,12 @@ impl CuaRuntime {
                 None if failed && actions::selects_app(&tool, arguments) => of.selected = None,
                 None => {}
             },
-            "browser" if actions::selects_app(&tool, arguments) => {
-                let pid = arguments.get("pid").and_then(Value::as_u64).and_then(|pid| u32::try_from(pid).ok());
-                of.target = None;
-                of.app = actions::app_of(arguments).filter(|_| !failed);
-                of.selected = pid.filter(|_| !failed).map(|pid| (pid, None));
-            }
+            // It let go of the app: it works in none.
             "computer" if !failed => {
-                of.target = None;
+                of.enter(None, None, None);
+                of.works = Works::Desktop;
                 of.selected = None;
-                of.app = None;
+                of.browser = None;
             }
             _ => {}
         }
