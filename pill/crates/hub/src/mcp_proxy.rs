@@ -1836,8 +1836,7 @@ impl McpHub {
     /// [`McpHub::hosts_on`], under the hub's lock already held. The outbox's
     /// own is only ever taken inside it, never the other way round.
     fn hosts_in(&self, state: &State, node: &NodeId) -> Option<LinkSpeaks> {
-        let speaks = state.speaks.get(node).copied().filter(|speaks| !speaks.sandbox && speaks.ready)?;
-        (self.outbox.connection(node) == Some(speaks.conn)).then_some(speaks)
+        self.said_in(state, node).filter(|speaks| !speaks.sandbox && speaks.ready)
     }
 
     /// Sends a host a message for one of its servers (`integration`'s, or
@@ -2025,7 +2024,13 @@ impl McpHub {
     /// or back and not welcomed yet ([`McpHub::link_up`]), when what is kept
     /// is still what it said on the one before.
     fn said_now(&self, node: &NodeId) -> Option<LinkSpeaks> {
-        let speaks = self.state().speaks.get(node).copied()?;
+        self.said_in(&self.state(), node)
+    }
+
+    /// [`McpHub::said_now`], under the hub's lock already held
+    /// ([`McpHub::hosts_in`]).
+    fn said_in(&self, state: &State, node: &NodeId) -> Option<LinkSpeaks> {
+        let speaks = state.speaks.get(node).copied()?;
         (self.outbox.connection(node) == Some(speaks.conn)).then_some(speaks)
     }
 
@@ -2690,7 +2695,8 @@ impl McpHub {
             // cancel, a sweep, a link's drop, its answer): one ended before
             // is never sent, and one ended after was, and is told so. A
             // host back on a newer connection that cannot hold it is found
-            // there too, so its approval and its caller are told the same.
+            // there too, its catalog queued yet or not, so its approval and
+            // its caller are told the same.
             enum Unsent {
                 Stopped,
                 Refused(&'static str),
@@ -2698,8 +2704,10 @@ impl McpHub {
             }
             let unsent = {
                 let mut state = self.state();
-                let on = self.hosts_in(&state, host);
-                let refused = on.and_then(|on| needs.refused_by(on));
+                let said = self.said_in(&state, host);
+                // Sent to only once its catalog is queued.
+                let on = said.filter(|speaks| !speaks.sandbox && speaks.ready);
+                let refused = said.and_then(|said| needs.refused_by(said));
                 if !state.pending.contains_key(&hub_id) {
                     Some((settle, Unsent::Stopped))
                 } else if refused.is_none() && on.is_some_and(|on| self.outbox.send_text_on(host, on.conn, text)) {
@@ -2725,7 +2733,8 @@ impl McpHub {
                 }
                 Unsent::Away => {
                     not_sent(Some(settle), "its machine went away before it was sent").await;
-                    Err(self.why_unsent(host, integration))
+                    // As found above, whatever its host has said since.
+                    Err((MCP_HOST_OFFLINE, HOST_AWAY))
                 }
             };
         }
@@ -17872,6 +17881,86 @@ mod tests {
             let (used, status, summary) = at.settled(&ask).await;
             assert!(used && status == "cancelled", "{how}: {status}");
             assert_eq!(summary, format!("Not sent: {why}"), "{how}");
+            let sent = frames(&mut back);
+            assert!(!sent.iter().any(|frame| matches!(frame, HubFrame::McpProxyReq(_))), "{how}: {sent:?}");
+            at.never_asked();
+            let state = at.mail.state();
+            assert_eq!((state.pending.len(), state.internal.len(), state.waiting_host.len()), (0, 0, 0), "{how}: nothing left behind");
+            // Opened before the call, never by it: its thread's still.
+            assert_eq!(state.sessions.keys().collect::<Vec<_>>(), [&at.key()], "{how}");
+        }
+    }
+
+    /// `itm_01MAZCZDWX1DJ7XHZT263TKZSC`: a machine back on a newer connection
+    /// as the yes was spent, its catalog not queued there yet, is sent nothing.
+    /// One that says it cannot hold the server is why the call was not sent;
+    /// one that can is said to have gone away. The approval and the caller are
+    /// told the same either way.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_outward_call_is_told_the_same_way_of_a_host_back_but_not_ready_as_its_yes_is_spent() {
+        use pill_proto::integrations_exec::{
+            INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_SANDBOX_FEATURE,
+        };
+        use serde_json::json;
+        let shipped = HostNeeds { sandbox: true, ..HostNeeds::default() };
+        let every = HostNeeds { sandbox: true, egress_cidrs: true, isolate_home: true };
+        let all = [INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE];
+        let cases = [
+            ("home", HostNeeds { isolate_home: true, ..shipped }, vec![INTEGRATION_EGRESS_CIDRS_FEATURE], Some(HOST_NEEDS_ISOLATE_HOME)),
+            ("cidrs", HostNeeds { egress_cidrs: true, ..shipped }, vec![INTEGRATION_ISOLATE_HOME_FEATURE], Some(HOST_NEEDS_CIDRS)),
+            ("windows", shipped, vec![INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE], Some(HOST_CANNOT_HOLD)),
+            ("capable", every, all.to_vec(), None),
+        ];
+        let saying = |more: &[&str]| -> Vec<String> { [HUB_MCP_PROXY_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE].iter().chain(more).map(|&said| said.to_owned()).collect() };
+        for (how, needs, back_saying, refused) in cases {
+            let mut at = Outlook::new(&format!("m365-unready-{how}")).await;
+            if how != "windows" {
+                at.mail.needs_instead.lock().unwrap().insert("microsoft-365".into(), needs);
+            }
+            at.mail.link_up(&at.host, 1, &saying(&all), false).await;
+            assert!(at.mail.reaches(&at.host, Some("microsoft-365")), "{how}");
+            let ask = at.approve(json!({})).await;
+            let (claimed, send) = at.mail.outbox.pause_at(OUTWARD_CLAIMED);
+            at.send("c-1", &ask);
+            let ping = at.asked("ping").await;
+            at.answer(&ping, json!({}));
+            tokio::time::timeout(Duration::from_secs(10), claimed.notified()).await.expect("its yes spent");
+            assert!(at.stands(&ask).await.0, "{how}");
+
+            // Back on a newer connection, held as its catalog is read: what it
+            // can hold is said, and it hosts nothing yet.
+            let (line, mut back) = at.mail.outbox.line();
+            assert!(at.mail.outbox.put(&at.host, 2, line).installed());
+            let (read, queue) = at.mail.outbox.pause_at(CATALOGS_READ);
+            let linking = {
+                let (mail, host, features) = (at.mail.clone(), at.host.clone(), saying(&back_saying));
+                tokio::spawn(async move { mail.link_up(&host, 2, &features, false).await })
+            };
+            tokio::time::timeout(Duration::from_secs(10), read.notified()).await.expect("its catalog is read");
+            assert!(at.mail.hosts_on(&at.host).is_none(), "{how}: not ready");
+            let said = at.mail.said_now(&at.host).expect("said on the connection it has");
+            assert_eq!((said.conn, said.ready, at.mail.host_needs("microsoft-365").refused_by(said)), (2, false, refused), "{how}");
+            assert_eq!(at.mail.state().pending.len(), 1, "{how}: still under way");
+            send.notify_one();
+
+            let (code, why, settled) = match refused {
+                Some(why) => (MCP_ACCESS_DENIED, why, why),
+                None => (MCP_HOST_OFFLINE, HOST_AWAY, "its machine went away before it was sent"),
+            };
+            let told = reply_to(&mut at.at_caller, "c-1").await;
+            assert_eq!(told.error.as_deref(), Some(why), "{how}");
+            assert_eq!(told.message.unwrap()["error"]["code"], json!(code), "{how}");
+            let (used, status, summary) = at.settled(&ask).await;
+            assert!(used && status == "cancelled", "{how}: {status}");
+            assert_eq!(summary, format!("Not sent: {settled}"), "{how}");
+            assert!(!linking.is_finished() && at.mail.hosts_on(&at.host).is_none(), "{how}: not ready all along");
+            let early = frames(&mut back);
+            assert!(early.is_empty(), "{how}: nothing ahead of its catalog: {early:?}");
+
+            // Ready, it is sent its catalog, and never the call.
+            queue.notify_one();
+            tokio::time::timeout(Duration::from_secs(10), linking).await.expect("welcomed").unwrap();
+            assert_eq!(at.mail.hosts_on(&at.host).map(|on| on.conn), Some(2), "{how}");
             let sent = frames(&mut back);
             assert!(!sent.iter().any(|frame| matches!(frame, HubFrame::McpProxyReq(_))), "{how}: {sent:?}");
             at.never_asked();
