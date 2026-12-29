@@ -11,7 +11,7 @@ import type { Row } from "@pill/sync";
 import { Words } from "../md/Words";
 import { ago, cap, str } from "../ui";
 import type { Sink } from "../review/Review";
-import { Evidence } from "./AskAttached";
+import { Evidence, attachedWalk } from "./AskAttached";
 import { Figures } from "./Figures";
 import { AnswerGlance, type Glance } from "./AnswerGlance";
 import { KeyFigures, isKeyFigures } from "./KeyFigures";
@@ -138,6 +138,8 @@ export function Backing(props: { ask: Row; id: string; thread: string | null; on
   const plan = () => (brief().plan as Row[] | undefined) ?? [];
   const unmeasured = () => (brief().not_measured as Row[] | undefined) ?? [];
   const attached = () => (props.ask.attachments as Row[] | undefined) ?? [];
+  /** Those that open over the ask are stepped through from any one of them. */
+  const walk = attachedWalk();
   return (
     <Show when={figures().length || plan().length || unmeasured().length || attached().length}>
       <dl class="akl akl-bk" aria-label={t("asks.led.rests")}>
@@ -198,7 +200,7 @@ export function Backing(props: { ask: Row; id: string; thread: string | null; on
             <dd>
               <ul class="lge akl-at">
                 <For each={attachmentKeys(attached())} keyed={(e) => e.key}>
-                  {(e) => <Evidence item={e().item} thread={props.thread} onPage={props.onPage} to={props.to} n={e().n} of={attached().length} />}
+                  {(e) => <Evidence item={e().item} thread={props.thread} onPage={props.onPage} to={props.to} n={e().n} of={attached().length} walk={walk} />}
                 </For>
               </ul>
             </dd>

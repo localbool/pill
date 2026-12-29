@@ -13,7 +13,7 @@ const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 /** The documented sites that navigate nowhere (inventory, "Kept: not navigation"): how many in each file, and why. */
 const KEPT = {
   "asks/ReviewQueueBar.tsx": [1, "the previous ask: a step along a queue"],
-  "deliverables/CompareView.tsx": [1, "the previous change: a step through changes"],
+  "deliverables/FileSteps.tsx": [1, "the previous file: a step along the files it stands among"],
   "deliverables/adapters/PdfAdapter.tsx": [1, "the previous page"],
   "settings/Overlay.tsx": [1, "the previous page of a table"],
   "thread/Versions.tsx": [2, "the previous and the next version (one glyph, turned)"],
@@ -42,7 +42,6 @@ const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => 
 const code = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/[^\n]*/g, "$1");
 /** The plain arrow the same way (`i-arrow-l`), which would read as a Back in a header: each a step or a move, never one. */
 const ARROWS = {
-  "deliverables/DeliverableOverlay.tsx": [1, "the previous file of a gallery"],
   "deliverables/office/PresentationEditor.tsx": [3, "a slide or a shape moved a step left"],
   "terminal/deck.ts": [1, "the left arrow key on a phone's key row"],
   "turns.ts": [1, "the marks that turn"],

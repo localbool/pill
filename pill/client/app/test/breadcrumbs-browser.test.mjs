@@ -185,23 +185,18 @@ test("live, a desktop: threads, runs, asks and files, each a press or two from a
       await go(s.project, { kind: "needs", ask });
       await until(`!!document.querySelector(".akpin .dlv-expand") && !!document.querySelector('.akpin .dlv-grid td[data-cell="1:1"]')`, "the pinned file", 30_000);
       await app.run(`(document.querySelector(".akpin section.dlv").__mount = 1, document.querySelector(".akpin .dlv-expand").click(), true)`);
-      await until(`!!document.querySelector(${J(`${FILE} nav.u-cr`)})`, "expanded");
+      await until(`!!document.querySelector(${J(`${FILE} .dlv-close`)})`, "expanded");
     };
-    await t.test("a file expanded in an ask of a helper's: one press to the ask, the same mount; the thread and the project within two", async () => {
+    const leave = () => app.run(`(location.hash = ${J(`#/p/${s.project}/`)}, true)`);
+    await t.test("a file expanded in an ask of a helper's has no trail: Close is one press to the ask, the same mount", async () => {
       await expand();
-      assert.deepEqual(await trail(`${FILE} nav.u-cr`), ["\u2026", "Visual sign-off: the new headers"]);
-      assert.deepEqual(await app.run(`[...document.querySelectorAll(${J(`${FILE} [aria-current=page]`)})].map((e) => e.className)`), ["dlv-title"], "the file's own name is the current page");
-      await crumb("Visual sign-off: the new headers", `${FILE} nav.u-cr`);
+      assert.equal(await app.run(`document.querySelectorAll(${J(`${FILE} nav.u-cr`)}).length`), 0, "no trail in a file's bar");
+      await app.run(`(document.querySelector(${J(`${FILE} .dlv-close`)}).click(), true)`);
       await until(`!document.querySelector(${J(FILE)}) && location.hash.endsWith(${J(s.ask)})`, "the ask");
       assert.equal(await app.run(`document.querySelector(".akpin section.dlv")?.__mount ?? null`), 1, "nothing is mounted again");
-      for (const [label, want] of [[TITLES[4], T(4)], [s.name, `#/p/${s.project}/`]]) {
-        await expand();
-        await path(label);
-        await until(`location.hash === ${J(want)} && !document.querySelector(${J(FILE)})`, label);
-      }
     });
 
-    await t.test("with unsaved work a crumb above the ask runs the save steps, once, then leaves", async () => {
+    await t.test("with unsaved work leaving the ask runs the file's save steps, once, then leaves", async () => {
       await expand();
       const INPUT = `${FILE} .dlv-formula input[aria-label="Cell contents"]`;
       const revisions = () => hubRead(app.hub, "deliverables.revisions", { deliverable: s.deliverable }).revisions.length;
@@ -212,7 +207,7 @@ test("live, a desktop: threads, runs, asks and files, each a press or two from a
       await app.run(`(document.querySelector(${J(INPUT)}).focus(), document.querySelector(${J(INPUT)}).select(), true)`);
       await app.send("Input.insertText", { text: "54321" });
       for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
-      await path(s.name);
+      await leave();
       await until(`location.hash === ${J(`#/p/${s.project}/`)} && !document.querySelector(${J(FILE)})`, "left for the project", 30_000);
       await sleep(400);
       assert.equal(revisions(), before + 1, "saved once");
@@ -238,15 +233,15 @@ test("live, a desktop: threads, runs, asks and files, each a press or two from a
       for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
       await until(`document.querySelector(${J(CELL)})?.textContent.replace(/\\D/g, "") === "67890"`, "typed");
       const url = await at();
-      await path(s.name);
+      await leave();
       await until(`__save.asked === 1`, "asked", 30_000);
       await sleep(500);
-      assert.deepEqual(await app.run(`({ asked: __save.asked, full: !!document.querySelector(${J(FILE)}), cell: document.querySelector(${J(CELL)})?.textContent.replace(/\\D/g, ""), up: document.querySelector(${J(`${FILE} nav.u-cr`)})?.getClientRects().length > 0 })`), { asked: 1, full: true, cell: "67890", up: true });
+      assert.deepEqual(await app.run(`({ asked: __save.asked, full: !!document.querySelector(${J(FILE)}), cell: document.querySelector(${J(CELL)})?.textContent.replace(/\\D/g, ""), up: document.querySelector(${J(`${FILE} .dlv-close`)})?.getClientRects().length > 0 })`), { asked: 1, full: true, cell: "67890", up: true });
       assert.equal(await at(), url, "the address stays");
       assert.equal(revisions(), before, "nothing saved");
-      // The hub takes it now: the same press saves, closes and climbs, with no question.
+      // The hub takes it now: the same press saves, closes and leaves, with no question.
       await app.run(`(__save.fail = false, true)`);
-      await path(s.name);
+      await leave();
       await until(`location.hash === ${J(`#/p/${s.project}/`)} && !document.querySelector(${J(FILE)})`, "left for the project", 30_000);
       await sleep(600);
       assert.equal(revisions(), before + 1, "saved once");
@@ -264,8 +259,8 @@ test("live, a desktop: threads, runs, asks and files, each a press or two from a
       await until(`!!document.querySelector('.main.akv[data-ask="${s.ask}"]') && !!document.querySelector(".akpin .dlv-expand")`, "the ask", 30_000);
       await trailIs([s.name, "\u2026", TITLES[4]], "the ask stands under the helper");
       await app.run(`(document.querySelector(".akpin .dlv-expand").click(), true)`);
-      await until(`JSON.stringify(${TRAIL(`${FILE} nav.u-cr`)}) === ${J(J(["\u2026", "Visual sign-off: the new headers"]))}`, "the file stands under the ask");
-      await crumb("Visual sign-off: the new headers", `${FILE} nav.u-cr`);
+      await until(`!!document.querySelector(${J(`${FILE} .dlv-close`)})`, "the file over the ask");
+      await app.run(`(document.querySelector(${J(`${FILE} .dlv-close`)}).click(), true)`);
       await until(`!document.querySelector(${J(FILE)})`, "the ask again");
       await crumb(TITLES[4]);
       await until(`location.hash === ${J(T(4))}`, "the helper");
@@ -273,7 +268,11 @@ test("live, a desktop: threads, runs, asks and files, each a press or two from a
 
     await t.test("a deliverable's own page stands under its thread; a sub-outcome and its task, a wiki doc and a folder under theirs", async () => {
       await cold(`#/deliverable/${s.deliverable}`);
-      await until(`(${TRAIL(".dlv-page nav.u-cr")} ?? []).at(-1) === ${J(TITLES[4])}`, "its thread, from outside");
+      await until(`!!document.querySelector(".dlv-page .dlv-close")`, "a file's page", 30_000);
+      assert.equal(await app.run(`document.querySelectorAll(".dlv-page nav.u-cr").length`), 0);
+      await until(`!!document.querySelector(".dlv-page section.dlv")`, "drawn", 30_000);
+      await app.run(`(document.querySelector(".dlv-page .dlv-close").click(), true)`);
+      await until(`location.hash === ${J(T(4))}`, "from outside, Close goes to its thread");
       await go(s.project, { kind: "outcome", id: s.part });
       await trailIs([s.name, "Unified navigation"], "a sub-outcome");
       assert.ok(!(await app.run(`document.querySelector(".main.s10e").textContent`)).includes("Part of"));
@@ -413,19 +412,16 @@ test("live, a phone: the parent a tap away, everything above in `\u2026`; asks, 
       await crumb("Inbox");
       await until(`location.hash === "#/inbox/home"`, "Home's own Inbox, not every place's");
     });
-    await t.test("a file from an ask, over the phone: `\u2026` alone, so its name has the room; the ask is in the full path", async () => {
+    await t.test("a file from an ask, over the phone: no trail, so its name has the room; Close is the ask", async () => {
       await thread(s.deep, TITLES[4]);
       await go(s.project, { kind: "needs", ask: s.ask });
       await until(`!!document.querySelector(".akpin .dlv-expand, .akpin .akp-file .dlv-expand")`, "the pinned file", 30_000);
       await app.run(`(document.querySelector(".akpin .dlv-expand, .akpin .akp-file .dlv-expand").click(), true)`);
       const BAR = `[...document.querySelectorAll("section.dlv[data-placement=mobile] .dlv-bar")].find((e) => e.getClientRects().length)`;
-      await until(`!!${BAR}?.querySelector("nav.u-cr")`, "over the phone", 20_000);
-      const read = await app.run(`(() => { const b = ${BAR}, n = b.querySelector("nav.u-cr"), w = b.querySelector(".dlv-title-stem") ?? b.querySelector(".dlv-title"); return { crumbs: [...n.querySelectorAll(".u-cr-it")].map((li) => li.querySelector(".u-cr-l")?.textContent ?? "\u2026"), whole: w.scrollWidth <= w.clientWidth + 1 || w.getBoundingClientRect().width >= 72, says: w.textContent }; })()`);
-      assert.deepEqual([read.crumbs, read.whole], [["\u2026"], true], J(read));
-      await app.run(`(${BAR}.querySelector(".u-cr-more").click(), true)`);
-      const row = `[...document.querySelectorAll(".u-cr-menu [role=menuitem]")].find((e) => e.textContent.trim() === "Visual sign-off: the new headers")`;
-      await until(`!!${row}`, "the ask in the full path");
-      await app.run(`(${row}.click(), true)`);
+      await until(`!!${BAR}?.querySelector(".dlv-close")`, "over the phone", 20_000);
+      const read = await app.run(`(() => { const b = ${BAR}, w = b.querySelector(".dlv-title-stem") ?? b.querySelector(".dlv-title"); return { trail: b.querySelectorAll("nav.u-cr").length, whole: w.scrollWidth <= w.clientWidth + 1 || w.getBoundingClientRect().width >= 72 }; })()`);
+      assert.deepEqual(read, { trail: 0, whole: true }, J(read));
+      await app.run(`(${BAR}.querySelector(".dlv-close").click(), true)`);
       await until(`!${BAR} && location.hash.endsWith(${J(s.ask)})`, "the ask");
     });
     await t.test("Find in a thread on a short phone: the sheet of results starts below the bar, however tall the head over it", async () => {

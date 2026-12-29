@@ -469,12 +469,6 @@ test("what folds: 0 to 8 screens above in each room; the parent always named but
   assert.deepEqual([0, 559, 560, 879, 880, 2000].map(B.roomOf), ["tight", "tight", "mid", "mid", "wide", "wide"]);
 });
 
-test("a file open in place: its screen's trail, then the screen, which says its kind when the file has its name", () => {
-  const rs = rowsOf({ ...NAMES, ...NEST });
-  assert.deepEqual(labels(B.trailThrough(ask("ask_b"), { at: thr("b") }, rs, "shots.pdf")), ["Pill", "A", "B", "Sign-off"]);
-  assert.deepEqual(labels(B.trailThrough(ask("ask_b"), null, rs, "Sign-off")), ["Pill", "Inbox", "Ask"]);
-});
-
 // ------------------------------------------------------------------ the wiring
 
 test("the resolver registers itself with the router, which never imports it; the app loads it", () => {

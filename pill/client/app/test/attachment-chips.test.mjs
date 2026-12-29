@@ -65,7 +65,7 @@ const caretAfterChip = (type) => `(() => { const t = ${FIELD}; t.focus(); const 
 const REVIEW = `document.querySelector('.dlo')`;
 const review = `(() => { const r = ${REVIEW}; if (!r || !r.querySelector('section.dlv') || document.querySelector('.rvx')) return false; const img = r.querySelector('img.dla-img'), pages = r.querySelector('.dla-pdf .dla-readout')?.textContent ?? '', audio = r.querySelector('audio.dla-audio'); const shown = { title: r.querySelector('.dlv-title')?.textContent ?? '', img: img && img.complete && img.naturalWidth ? img.getAttribute('src') : null, pdf: /of \\d/.test(pages) ? pages : null, audio: audio?.getAttribute('src') ?? null, notes: !!r.querySelector('.dlo-count') }; return shown.img || shown.pdf || shown.audio ? shown : false; })()`;
 const closeReview = async (app) => {
-  await app.run(`(${REVIEW}.querySelector('.dlo-done').click(), true)`);
+  await app.run(`((${REVIEW}.querySelector('.dlo-done') ?? ${REVIEW}.querySelector('.dlv-bar .dlv-close')).click(), true)`);
   await app.until(`!${REVIEW}`);
 };
 // Words open in the Deliverable Surface, never a popup (2.5): a file the draft carries beside its thread, a file on a
@@ -395,14 +395,14 @@ test("a recording in the Deliverable Overlay fits a phone in both modes: inside 
         await app.run(FILES);
         await app.run(`(async () => { const f = window.__files['memo.wav'](); const b = new Uint8Array(await f.arrayBuffer()); let s = ''; for (const x of b) s += String.fromCharCode(x); await __pill.canvas.overlay({ bytes: btoa(s), mime: 'audio/wav', name: 'A recording of the morning call.wav' }); return true; })()`);
         await app.until(`!!document.querySelector('.dlo audio.dla-audio')`, 15_000);
-        const fit = await app.run(`(() => { const o = document.querySelector('.dlo'), c = o.querySelector('.dla').getBoundingClientRect(), v = o.querySelector('.dlv'); const t = o.querySelector('.dlv-title'); const done = o.querySelector('.dlo-done').getBoundingClientRect(); return { left: c.left, right: c.right, vw: innerWidth, done: Math.round(done.height), scroll: v.scrollWidth - v.clientWidth, name: getComputedStyle(t).color, ground: getComputedStyle(o).backgroundColor, notes: !!o.querySelector('.dlo-count'), rvx: !!document.querySelector('.rvx') }; })()`);
+        const fit = await app.run(`(() => { const o = document.querySelector('.dlo'), c = o.querySelector('.dla').getBoundingClientRect(), v = o.querySelector('.dlv'); const t = o.querySelector('.dlv-title'); const done = o.querySelector('.dlv-bar .dlv-close').getBoundingClientRect(); return { left: c.left, right: c.right, vw: innerWidth, done: Math.round(done.height), scroll: v.scrollWidth - v.clientWidth, name: getComputedStyle(t).color, ground: getComputedStyle(o).backgroundColor, notes: !!o.querySelector('.dlo-count'), rvx: !!document.querySelector('.rvx') }; })()`);
         assert.ok(fit.left >= 0 && fit.right <= fit.vw, `inside the screen at ${width} in ${mode}: ${J(fit)}`);
         assert.equal(fit.scroll, 0, `no sideways scroll: ${J(fit)}`);
         assert.notEqual(fit.name, fit.ground, J(fit));
         assert.equal(fit.notes, false, "with nowhere for notes, only played");
         assert.equal(fit.rvx, false, "never the legacy Review");
         if (process.env.PILL_SHOTS) await app.shot(join(process.env.PILL_SHOTS, `overlay-audio-${width}-${mode}.png`));
-        await app.run(`(document.querySelector('.dlo .dlo-done').click(), true)`);
+        await app.run(`(document.querySelector('.dlo .dlv-bar .dlv-close').click(), true)`);
         await app.until(`!document.querySelector('.dlo')`);
       }
     } finally {

@@ -1,5 +1,5 @@
-// Up one from a screen, as a person goes: its parent's crumb where the trail names it; where `…` stands alone (a file's bar
-// on a phone, `deliverables/fileTrail.tsx`), `…` and then the last of the screens it lists.
+// Up one from a screen, as a person goes: its parent's crumb where the trail names it; where `…` stands alone (a crowded
+// bar), `…` and then the last of the screens it lists. A file's bar has no trail: `outOf`.
 
 const J = JSON.stringify;
 const ROWS = `[...document.querySelectorAll(".u-cr-menu [role=menuitem]")].filter((e) => e.getClientRects().length)`;
@@ -28,4 +28,14 @@ export async function upFrom(app, bar, press = (el) => app.run(`(${el}.click(), 
   // The list is up before it is still: pressed where it stands.
   await app.run(`new Promise((r) => setTimeout(r, 300)).then(() => true)`);
   return press(`${ROWS}.at(-1)`);
+}
+
+/**
+ * Out of a file's bar (`bar`), which has no trail (wiki ux/deliverable-navigation): back beside what it was opened from by
+ * `i-beside` where that is drawn, else by its Close. `press` as `upFrom` takes it.
+ */
+export async function outOf(app, bar, press = (el) => app.run(`(${el}.click(), true)`)) {
+  const drawn = (sel) => `[...document.querySelectorAll(${J(`${bar} ${sel}`)})].find((e) => e.getClientRects().length)`;
+  await app.until(`!!${drawn(".dlv-close")}`, 15_000);
+  return press((await app.run(`!!${drawn(".dlv-beside")}`)) ? drawn(".dlv-beside") : drawn(".dlv-close"));
 }

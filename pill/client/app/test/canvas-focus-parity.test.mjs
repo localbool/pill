@@ -88,7 +88,7 @@ describe("1 · the app's sidebar folds for focus while a file is Expanded", () =
     assert.match(surface, /aria-pressed=\{props\.appSidebar!\.open \? "true" : "false"\}/);
     assert.match(surface, /<Ic i="i-sidebar" \/>/, "the sprite's icon");
     assert.match(readFileSync(resolve(SRC, "design/sprite.svg"), "utf8"), /<symbol id="i-sidebar" viewBox="0 0 24 24">/);
-    assert.ok(surface.indexOf("dlv-sb-toggle") < surface.indexOf('chrome().left.includes("trail")'), "first in the bar's start");
+    assert.ok(surface.indexOf("dlv-sb-toggle") < surface.indexOf("<FileLead"), "first in the bar's start");
   });
 });
 
@@ -397,9 +397,10 @@ test("measured on a desktop, an iPad on its side and upright, and a phone: sideb
         assert.ok(m.toggle?.shown && m.toggle.inLeft && m.toggle.pressed === "false", at(`the bar's toggle: ${J(m.toggle)}`));
       } else assert.equal(m.toggle, null, at("a phone keeps its drawer, no toggle"));
       assert.equal(m.sidebar.kept, before.kept, at("the kept fold is untouched"));
-      assert.ok(m.pill?.shown && m.pill.inLeft, at(`the proposal pill beside Rev N: ${J(m.pill)}`));
-      assert.match(m.pill.text, m.narrow ? /^Review$/ : /^Review proposal$/, at(`a token, never a sentence: ${J(m.pill.text)}`));
-      if (d.touch) assert.ok(m.pill.target >= 44 && m.pill.plate <= 32.5, at(`a 44px target, a 32px plate: ${J(m.pill)}`));
+      // (A phone with files to step through has the proposal in `Rev N ▾` alone.)
+      assert.ok(d.mobile ? !m.pill?.shown : m.pill?.shown && m.pill.inLeft, at(`the proposal pill beside Rev N: ${J(m.pill)}`));
+      if (m.pill?.shown) assert.match(m.pill.text, m.narrow ? /^Review$/ : /^Review proposal$/, at(`a token, never a sentence: ${J(m.pill.text)}`));
+      if (d.touch && !d.mobile) assert.ok(m.pill.target >= 44 && m.pill.plate <= 32.5, at(`a 44px target, a 32px plate: ${J(m.pill)}`));
       assert.deepEqual(m.banners, [], at("no banner over the canvas"));
       assert.ok(m.grid && m.grid.voidRight <= 1 && m.grid.gridW >= m.grid.wrapW - 1, at(`the paper meets the right edge: ${J(m.grid)}`));
       assert.ok(m.grid.gridH >= m.grid.wrapH - 1 && m.grid.cols >= 18 && m.grid.rows >= 40, at(`and the bottom: ${J(m.grid)}`));
@@ -440,13 +441,15 @@ test("measured on a desktop, an iPad on its side and upright, and a phone: sideb
       await app.until(`!document.querySelector(${J(`${P.MAIN} [data-readonly-chrome="true"]`)}) && !!document.querySelector(${J(`${P.MAIN} .dlv-grid td`)})`, 30_000);
       await sleep(600);
       m = await app.run(P.PROBE16);
-      assert.ok(m.pill?.shown && m.banners.length === 0 && !m.readonly, at(`back on the editable head: ${J(m)}`));
+      assert.ok(m.pill?.shown === !d.mobile && m.banners.length === 0 && !m.readonly, at(`back on the editable head: ${J(m)}`));
 
       // 4 · An older revision: Edit Rev 2 in the bar.
       await P.pickRevision(app, "Rev 1");
       m = await app.run(P.PROBE16);
       console.log(`  ${at("xlsx rev 1")}: ${J(m.head)}`);
-      assert.ok(m.head?.inBar && m.head.text === "Edit Rev 2", at(`Edit Rev 2 in the bar: ${J(m.head)}`));
+      // (On a phone with files to step through, Version history has it.)
+      if (d.mobile) assert.equal(m.head, null, at("one way back to the head, in Version history"));
+      else assert.ok(m.head?.inBar && m.head.text === "Edit Rev 2", at(`Edit Rev 2 in the bar: ${J(m.head)}`));
 
       // 2 · 3 · The document: outline put away at every width, its tool in the strip; the menu bar folded under a finger.
       await P.openFile(app, w, "docx");

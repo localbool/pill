@@ -11,13 +11,10 @@ import { Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Btn } from "../kit/Button";
-import { Page } from "../kit/Page";
 import { Empty } from "../kit/States";
 import { toast } from "../kit/Toast";
 import { copyText } from "../clipboard";
 import { back, go, hashOf, phone } from "../route";
-import type { Room } from "../shell/breadcrumbs";
-import { ScreenTrail } from "../shell/ScreenTrail";
 import { sidebarOff } from "../shell/SidebarResize";
 import { isPopoutWindow } from "../shell/popoutDesktop";
 import { SharedSurface } from "../deliverables/sharedSurface";
@@ -58,7 +55,6 @@ export function PinnedDeliverableScreen(props: { view: Accessor<ViewRow> }): JSX
     },
     { defer: true },
   );
-  const trail = (room: () => Room) => <ScreenTrail room={room()} />;
   const openThread = () => {
     const r = record();
     if (r?.thread) go({ project: r.project ?? v().project ?? null, screen: { kind: "thread", id: r.thread } });
@@ -95,9 +91,9 @@ export function PinnedDeliverableScreen(props: { view: Accessor<ViewRow> }): JSX
         onPickRevision={(r, opts) => setRev(opts?.latest ? null : String(r.seq))}
         placement={phone() ? "mobile" : "fullpage"}
         context="page"
-        // Escape goes back as it does from a file's own page, where no sidebar stands beside it.
-        onClose={phone() || sidebarOff() || isPopoutWindow() ? () => void back() : undefined}
-        trail={trail}
+        // With the sidebar beside it, it is a place in the app, not a file opened over one; a pop-out's window has its own Close.
+        onClose={!isPopoutWindow() && (phone() || sidebarOff()) ? () => void back() : undefined}
+        nameHint={titleOf(v())}
         canShowBeside={false}
         onCopyLink={() => void copyLink()}
         onSaid={(w) => toast(w)}
@@ -111,7 +107,6 @@ export function PinnedDeliverableScreen(props: { view: Accessor<ViewRow> }): JSX
         sidebarActions={PIN_ACTIONS}
         onSidebarAction={(a) => setSheet(a === "move" ? "move" : a === "rename" ? "rename" : null)}
         fallback={(why, retry, file) => (
-          <Page class="vw-unavail-page" layout="full" title={titleOf(v())} trail={<ScreenTrail />}>
           <div class="vw-unavail" role="alert">
             <Show
               when={tooLargeHere(why)}
@@ -157,7 +152,6 @@ export function PinnedDeliverableScreen(props: { view: Accessor<ViewRow> }): JSX
               />
             </Show>
           </div>
-          </Page>
         )}
       />
       <Show when={sheet() === "rename"}>

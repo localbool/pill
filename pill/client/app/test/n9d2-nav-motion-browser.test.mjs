@@ -593,9 +593,8 @@ test("an ask handed on, a file carried (N9e): that is the motion, and the screen
       const button = (re) => `[...document.querySelectorAll('section.dlv .dlv-bar button')].find((b) => ${re}.test(b.getAttribute('aria-label') ?? b.title ?? ''))`;
       await press(app, `${POSTER}.querySelector('img')`);
       await app.until(at("panel"), 20_000);
-      for (const [what, re, to] of [["a file to Full screen", /^Expand/, "fullpage"], ["to Compare", /^Compare/, "compare"], ["back to Full screen", /^Compare/, "fullpage"], ["back beside its thread", null, "panel"]])
-        // Back beside it by the thread's own crumb, the nearest in the file's bar.
-        await alone(app, what, () => press(app, re ? button(re) : `[...document.querySelectorAll('section.dlv .dlv-bar nav.u-cr a.u-cr-a')].at(-1)`), `${at(to)} && !document.documentElement.hasAttribute('data-morph')`);
+      for (const [what, re, to] of [["a file to Full screen", /^Expand/, "fullpage"], ["to Compare", /^Compare/, "compare"], ["back to Full screen", /^Compare/, "fullpage"], ["back beside its thread", /^Show beside/, "panel"]])
+        await alone(app, what, () => press(app, button(re)), `${at(to)} && !document.documentElement.hasAttribute('data-morph')`);
     } finally {
       await app.close();
     }

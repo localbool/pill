@@ -131,7 +131,7 @@ for (const touch of [false, true]) {
         }
         const middle = (await facts()).middle;
         await shot("c-ask-expanded-zoomed", await zoomedTo("195%"));
-        await press(`${S} .dlv-bar .u-cr-it[data-parent]>.u-cr-a`);
+        await press(`${S} .dlv-bar .dlv-close`);
         await wait(`document.querySelector(${J(S)})?.dataset.placement === "panel"`, 8_000);
         await sleep(300);
         const back = (await facts()).middle;

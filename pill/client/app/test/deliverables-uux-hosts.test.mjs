@@ -94,12 +94,15 @@ describe("a pinned file over the window", () => {
       assert.match(v, /const back = \(\) => \{\s*props\.onOpen\("panel"\);\s*setMount\(\(n\) => n \+ 1\);/, `${f}: mounted again after Compare's close steps, no frame latched to a released session`);
       // Expanded and back is the one mount (#59658): no close step, and nothing mounted again.
       assert.match(v, /const collapse = \(\) => props\.onOpen\("panel"\);/, f);
-      assert.match(v, /const escape = async \(\) => \{\s*stayOver\(shownScreenOf\(\)\);\s*if \(expanded\(\)\) return collapse\(\);\s*if \(check && /, `${f}: Escape from Expanded`);
-      // The nearest crumb, what it is open over, is that same way back; one further up runs the close steps and leaves.
-      assert.match(v, /if \(isCrumbOf\(c, self\)\) return void escape\(\);\s*void leaveInPlace\(c, \{ check: \(\) => check, close: \(\) => \(expanded\(\) \? collapse\(\) : back\(\)\), self \}\);/, `${f}: a crumb from Expanded`);
-      assert.match(v, /trail=\{/, f);
+      assert.match(v, /const escape = async \(\) => \{\s*if \(expanded\(\)\) return collapse\(\);\s*if \(check && /, `${f}: Escape from Expanded`);
+      // Close is that same way back, and runs no close step where nothing closes; a step along the files keeps each mounted.
+      assert.match(v, /onClose=\{[^\n]*\? \(\) => \(expanded\(\) \? collapse\(\) : back\(\)\) : undefined\}\s*closeKeeps=\{expanded\(\)\}/, `${f}: Close from Expanded`);
+      assert.match(v, /keeps: expanded\(\),/, f);
+      assert.doesNotMatch(v, /trail=\{/, f);
+      // One frame lets go, and the focus with it, before the next covers the page, with nothing painted between.
+      assert.match(v, /setTab\(next\);\s*setOpen\(null\);\s*flush\(\);\s*letFocusGo\(\);\s*setOpen\(\{ deliverable: next, placement: "fullpage" \}\);\s*flush\(\);/, f);
       assert.match(v, /if \(placementCloses\(from, pl\)\) setMount\(\(n\) => n \+ 1\);/, f);
-      assert.equal((v.match(/setMount\(/g) ?? []).length, 2, `${f}: nothing else mounts it again`);
+      assert.equal((v.match(/setMount\(/g) ?? []).length, 3, `${f}: Back from Compare, a placement that closes, a step from Compare; nothing else mounts it again`);
     }
   });
 });
@@ -177,7 +180,7 @@ describe("the file beside a thread", () => {
   test("the thread closes and replaces its file through those steps; a phone shows Full screen; Expand works for any file", () => {
     const thread = code(read("thread/Thread.tsx"));
     assert.match(thread, /closeFile: \(\) => leaveBeside\(props\.id\)/);
-    assert.match(thread, /<FileFrame[^>]*onClose=\{\(\) => \(stayOver\(shownScreenOf\(\)\), leaveBeside\(props\.id\)\)\}/);
+    assert.match(thread, /<FileFrame[^>]*onClose=\{\(\) => leaveBeside\(props\.id\)\}/);
     assert.match(thread, /closeCheck=\{\(c\) => setBesideCheck\(props\.id, c\)\}/);
     assert.match(thread, /const surfacePlacement = \(\): DeliverablePlacement => \(phone\(\) \? "mobile" :/);
     assert.match(thread, /placement=\{surfacePlacement\(\)\}/);
@@ -450,10 +453,10 @@ describe("Files: what went wrong, said, with Try again", () => {
     assert.equal(explorer.readerTrouble("weird").title, "This file did not load");
     for (const why of ["nod_1 is offline", "offline", "the line dropped", "/w/a: Permission denied", "weird"]) assert.equal(explorer.readerTrouble(why).gone, false, why);
   });
-  test("the reader and a deliverable's page draw it, with Retry and a way back; the reader's file closes through its steps", () => {
+  test("the reader and a deliverable's page draw it, with Retry; the way back is the bar's Close; the reader's file closes through its steps", () => {
     const files = code(read("files/Files.tsx"));
-    // #17508 Minor 2: no surface means no bar, so the trouble holds the way back to its folder (on a phone, the only one).
-    assert.match(files, /fallback=\{\(why, retry, file\) => <ReaderTrouble why=\{why\} machine=\{nameOfNode\(s\.node\)\} file=\{file\} onRetry=\{retry\} back=\{\{ label: `Back to \$\{folderName\(\)\}`, run: leaveTrouble \}\} \/>\}/);
+    // #17508 Minor 2: the bar over it has the way back to its folder, on a phone too.
+    assert.match(files, /fallback=\{\(why, retry, file\) => <ReaderTrouble why=\{why\} machine=\{nameOfNode\(s\.node\)\} file=\{file\} onRetry=\{retry\} \/>\}/);
     assert.match(files, /onClose=\{closeReader\}/);
     assert.match(files, /closeCheck=\{\(c\) => \(readerCheck = c\)\}/);
     assert.match(files, /void leaveFile\(\)/);
@@ -622,14 +625,15 @@ describe("DL-3B-UI #3: one surface beside the thread and Expanded (#16411, 2.2, 
     // Expanded in place goes back to the panel as it is (#59658), and at its own address it is the same mount too; only
     // a move in place that ran the close steps (Compare) mounts it again.
     assert.match(thread, /const backToPanel = \(\) => \(b\(\)\.view === "expanded" && !phone\(\) \? \(\) => setBesideView\(props\.id, undefined\) : undefined\);/);
-    assert.match(thread, /const same = backToPanel\(\);\s*if \(same\) same\(\);\s*else if \(await mayLeaveBeside\(props\.id\)\) close\(\);/, "the thread's own crumb");
+    // Its Close closes it, however it is shown; the steps walk the thread's files in the place this one has.
+    assert.match(thread, /onClose=\{\(\) => closeBeside\(props\.id\)\}\s*siblings=\{besideFiles\(\)\}/);
     // Escape from Expanded in place is that same way back; from Compare it runs the close steps first.
     assert.match(thread, /onCollapse=\{collapse\}/);
     assert.match(thread, /if \(back\) return back\(\);\s*if \(await mayLeaveBeside\(props\.id\)\) toPanel\(\);/);
-    assert.match(code(read("deliverables/sharedSurface.tsx")), /trail=\{p\(\)\.trail\}/, "the trail handed on by the shared surface");
+    assert.match(code(read("deliverables/sharedSurface.tsx")), /closeKeeps=\{p\(\)\.closeKeeps\}\s*nameHint=\{p\(\)\.nameHint\}[\s\S]*besideLabel=\{p\(\)\.besideLabel\}[\s\S]*siblings=\{p\(\)\.siblings\}/, "each handed on by the shared surface");
     assert.match(thread, /if \(inPlace\) movedInPlace\(from, p\);/);
     assert.match(thread, /if \(placementCloses\(from, to\)\) remountSurface\(\);/);
-    assert.match(code(read("deliverables/DeliverablePage.tsx")), /if \(!t\) return;\s*void openBeside/);
+    assert.match(code(read("deliverables/DeliverablePage.tsx")), /if \(!t\) return;[\s\S]*?void openBeside\(t, \{ target: file, rev: props\.rev \?\? null \}\)/, "its revision said once, or Back to latest there would do nothing");
   });
 
   test("the shared surface: kept by its file, moved with its state, handed on, and let go only when no host holds it", () => {
@@ -654,9 +658,9 @@ describe("DL-3B-UI #3: one surface beside the thread and Expanded (#16411, 2.2, 
     const thread = code(read("thread/Thread.tsx"));
     assert.match(thread, /const b = \(\): Beside => \(was = beside\(\) \?\? was\)!;/, "never a read of a file that is gone");
     assert.match(thread, /held=\{!!beside\(\)\}/);
-    // Review 1 P2-1: Back from Expanded runs the close steps (unsaved Office edits saved), then goes back.
+    // Review 1 P2-1: Close from Expanded runs the close steps (unsaved Office edits saved), then goes back.
     // A pop-out (Wave N3) has no Back out of itself: no close step there.
-    assert.match(code(read("deliverables/DeliverablePage.tsx")), /onClose=\{(?:pop \? undefined : )?back\}/);
+    assert.match(code(read("deliverables/DeliverablePage.tsx")), /onClose=\{pop \? undefined : close\}/);
     const css = read("deliverables/sharedSurface.css");
     assert.match(css, /\.dlv-host-slot,\.dlv-shared\{display:contents\}/);
     assert.match(css, /\.dlv-park\{[^}]*visibility:hidden/);
@@ -679,11 +683,12 @@ describe("DL-3B-UI #1, #2, #5: the boxes that drew nothing", () => {
     // The reader beside the list is the one Expanded (#59658): the page's class turns, never a second reader.
     assert.match(files, /<section class=\{whole\(\) \? "fx-page dlv-page" : "u-page fx-page"\} data-layout="full">/);
     assert.equal((files.match(/reader\(s, false\)/g) ?? []).length, 1, "one desktop reader");
-    assert.match(files, /if \(fileView\(\) === "expanded"\) return showFileAs\(null\);\s*if \(await readerLeaves\(\)\) closeReader\(\);/, "its folder's crumb: the same mount back beside the list; from Compare, by the close steps");
+    assert.match(files, /if \(fileView\(\) === "expanded" && !phone\(\)\) return showFileAs\(null\);\s*if \(!\(await readerLeaves\(\)\)\) return;/, "Escape: the same mount back beside the list; from Compare, by the close steps");
+    assert.match(files, /const closeReader = \(\) => \(phone\(\) \? closePhoneFile\(\) : closeFile\(\)\);/, "Close: the file closed, however it is shown");
     // A move that ran the close steps, Back from Compare among them, mounts the file again (#14990 P2-N1); no other does.
     assert.match(files, /if \(placementCloses\(from, p\)\) setReaderMount\(\(n\) => n \+ 1\);/);
-    assert.match(files, /when=\{readerAs\(s\) \? `\$\{readerAs\(s\)!\.key\}#\$\{readerMount\(\)\}` : null\} keyed/);
-    assert.equal((files.match(/setReaderMount\(/g) ?? []).length, 2);
+    assert.match(files, /when=\{readerAs\(s\) \? `\$\{readerAs\(s\)!\.key\}#\$\{readerMount\(\)\}` : null\}\s*keyed/);
+    assert.equal((files.match(/setReaderMount\(/g) ?? []).length, 1);
     assert.doesNotMatch(files, /class="u-page fx-page dlv-page"/);
     assert.match(read("design/files-explorer.css"), /\.u-page\.fx-page\.dlv-page,\s*\.fx-page\.dlv-page \{[^}]*grid-template-rows: minmax\(0, 1fr\);[^}]*height: 100%;/);
   });

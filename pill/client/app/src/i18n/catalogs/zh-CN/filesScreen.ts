@@ -49,7 +49,6 @@ export const filesScreen: Translated<typeof en> = {
   reading: "正在读取",
   showMore: "显示更多",
   readBefore: "{machine}已离线，这是之前读取的内容。",
-  backTo: "返回{where}",
   closeFile: "关闭文件",
   noMachineIsPairedYet: "尚未配对机器",
   pairOne: "在“设置”的“运行位置”中配对机器。",

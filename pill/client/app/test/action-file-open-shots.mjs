@@ -207,7 +207,7 @@ async function closeOverlay() {
     await sleep(500);
     return true;
   }
-  await app.run(`(() => { const b = [...document.querySelectorAll('.dlo .dlv-bar nav.u-cr :is(a, button).u-cr-a')].at(-1); b?.click(); return !!b; })()`);
+  await app.run(`(() => { const b = document.querySelector('.dlo .dlv-bar .dlv-close'); b?.click(); return !!b; })()`);
   return app.until(`!document.querySelector('.dlo')`, 6_000).then(() => true, () => false);
 }
 

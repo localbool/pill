@@ -185,7 +185,7 @@ for (const mode of MODES) {
       await press(q(`#msg .ich[title^="broken.heic"] .icht`), f.finger);
       await opened(`${SURFACE}?.querySelector('.dlv-title')?.textContent === 'broken.heic' && !!${SURFACE}.querySelector('.dla-notice, .dlv-fallback')`);
       await shot(L("damaged-surface"));
-      await app.run(`(${SURFACE}?.querySelector('.dlv-bar button[aria-label^="Close"], .dlv-bar .u-cr-it[data-parent]>.u-cr-a')?.click(), true)`);
+      await app.run(`(${SURFACE}?.querySelector('.dlv-bar button[aria-label^="Close"], .dlv-bar .dlv-close')?.click(), true)`);
       await app.until(`!${SURFACE}`, 10_000);
     });
     await app.run(setMsg(""));

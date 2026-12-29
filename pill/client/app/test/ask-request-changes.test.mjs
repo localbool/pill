@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 import { load } from "./ts.mjs";
 import { asEnglish } from "./i18n-english.mjs";
-import { upFrom } from "./crumbs-up.mjs";
+import { outOf } from "./crumbs-up.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
@@ -589,7 +589,7 @@ for (const [width, height] of [
           await check("Expanded foot, open", foot);
           await shoot(app, `${tag}-expanded-composer`);
           await app.run(clickText(`${foot}`, ".akp-req-acts > button", "Cancel"));
-          await upFrom(app, ".akp-file .dlv-bar");
+          await outOf(app, ".akp-file .dlv-bar");
           await sleep(400);
         }
 
@@ -603,7 +603,7 @@ for (const [width, height] of [
             await app.until(`!!${foot}.querySelector('.akp-req textarea')`, 5_000);
             await check("Expanded foot, open", foot);
             await shoot(app, `${tag}-expanded-composer`);
-            await upFrom(app, ".akp-file .dlv-bar");
+            await outOf(app, ".akp-file .dlv-bar");
           } else console.log(`${tag}: no Expand on the phone's pin; Expanded shot skipped`);
           // A page ask's bar: What changes? unfolded.
           const pg = await seedPageAsk(app.hub, tag);

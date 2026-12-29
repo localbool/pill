@@ -1749,7 +1749,7 @@ const DOTTED_FACTS = ".tm-start-q, .u-menu-gp .u-menu-s, .sbxl .us-rows .us-row-
  * - `crumb-current`: the title a trail leads to says it is the page the reader is on (`aria-current="page"`; in Files' path
  *   bar the last item), one for each trail, and no heading says so without one;
  * - `header-back`: no header, bar or file bar draws a back glyph, the sprite's, a plain arrow the same way, or the boards'
- *   own (a stepper's Previous, a revision's way back, a shape's step and the setup guide's previous step are none).
+ *   own (a file bar's Previous file, a stepper's Previous, a revision's way back, a shape's step and the setup guide's previous step are none).
  */
 export const CRUMBS_EXPR = (finger) => `(() => {
   const out = [];
@@ -1825,7 +1825,7 @@ export const CRUMBS_EXPR = (finger) => `(() => {
   }
   for (const use of document.querySelectorAll('use:is([href="#i-back"], [href="#bi-back"], [href="#i-arrow-l"]), svg[i="back"]')) {
     const at = use.closest('button, a, [role=button]') ?? use.closest('svg');
-    if (!at || !drawn(at) || !at.closest(HEAD) || at.closest('.dlv-stepper, .rq-bar, .dlv-head-btn, .srw, .ofl-bar, [role=menu]')) continue;
+    if (!at || !drawn(at) || !at.closest(HEAD) || at.closest('.dlv-sibs, .rq-bar, .dlv-head-btn, .srw, .ofl-bar, [role=menu]')) continue;
     // The plain arrow is a step along what the bar is of, where it says so.
     if (use.matches('[href="#i-arrow-l"]') && /^(Previous|Move)\\b/.test(at.getAttribute('aria-label') || at.textContent.trim())) continue;
     bad('header-back', 'a header draws a back glyph: ' + (at.getAttribute('aria-label') || at.textContent.trim() || at.className));
@@ -3235,7 +3235,7 @@ async function filesViews(app, vp, findings, shot) {
     n++;
     await auditView(app, "Files > a file", vp, findings, shot && `${shot}-file`, { hash: /^#\/files\/./, el: FILE });
   }
-  await app.run(`([...document.querySelectorAll('.main .dlv .dlv-bar nav.u-cr a.u-cr-a')].at(-1) ?? document.querySelector('.main .dlv .dlv-bar [aria-label="Close file"]'))?.click()`);
+  await app.run(`document.querySelector('.main .dlv .dlv-bar .dlv-close')?.click()`);
   await sleep(200);
   return n;
 }

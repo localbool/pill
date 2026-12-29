@@ -173,15 +173,16 @@ const threadFiles = threadCache<ThreadFiles>();
  * a file returns): kept as the same list while nothing in it changed. With no thread nothing is read, and no timer or
  * listener is kept. `seed`: the list as another page of the same thread last read it, drawn until this one's own read
  * lands; else the list this page last read of the thread (`threadFiles`). `of`: the thread the list is of, null until it
- * has one. `parked`: the thread's pane is kept out of sight: nothing is read and no timer runs, and back on screen the
+ * has one; `readOf`: the thread read here, so a file missing from the list is known to be none of its. `parked`: the thread's pane is kept out of sight: nothing is read and no timer runs, and back on screen the
  * list is read again. What a pane reads as it comes on screen waits for its first frame (`afterPaint`).
  */
-export function useThreadDeliverables(thread: () => string | null, settle: () => unknown, seed?: ThreadFiles, parked: () => boolean = () => false): { list: Accessor<readonly DeliverableRecord[]>; more: Accessor<boolean>; of: Accessor<string | null> } {
+export function useThreadDeliverables(thread: () => string | null, settle: () => unknown, seed?: ThreadFiles, parked: () => boolean = () => false): { list: Accessor<readonly DeliverableRecord[]>; more: Accessor<boolean>; of: Accessor<string | null>; readOf: Accessor<string | null> } {
   const kept = (id: string | null) => (id ? threadFiles.get(id) : undefined);
   const first = seed ?? untrack(() => kept(thread()));
   const [list, setList] = createSignal<readonly DeliverableRecord[]>(first?.list ?? [], { ownedWrite: true });
   const [more, setMore] = createSignal(first?.more ?? false, { ownedWrite: true });
   const [of, setOf] = createSignal<string | null>(first?.of ?? null, { ownedWrite: true });
+  const [readOf, setReadOf] = createSignal<string | null>(null, { ownedWrite: true });
   let asked = 0;
   const read = async () => {
     const id = untrack(thread);
@@ -200,6 +201,7 @@ export function useThreadDeliverables(thread: () => string | null, settle: () =>
       setList(() => now);
       setMore(!!got.more);
       setOf(id);
+      setReadOf(id);
       threadFiles.set(id, { list: now, more: !!got.more, of: id });
     } catch {
       // A hub with no deliverables yet, or none to see: no cards.
@@ -249,7 +251,7 @@ export function useThreadDeliverables(thread: () => string | null, settle: () =>
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", seen);
     };
   });
-  return { list, more, of };
+  return { list, more, of, readOf };
 }
 
 /** The cards a turn holds, after its blocks: each file's live card, and a quiet line where an earlier revision was made. */

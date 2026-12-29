@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { openAppWithRoom as openApp, synced } from "./browser.mjs";
 import { reportPdf } from "./pdf-fixture.mjs";
 import { forcedColors } from "./ring.mjs";
-import { upFrom } from "./crumbs-up.mjs";
+import { outOf } from "./crumbs-up.mjs";
 
 const CANVAS_ASK = "Show me the canvas";
 const th = `document.querySelector('.th')`;
@@ -499,7 +499,7 @@ test("Phone at 390: the Deliverable Overlay stays on screen, Back and Done in re
     const fixed = `document.querySelector('meta[name=viewport]').content.includes('user-scalable=no')`;
     /** Whether a control is wholly in the window and is what a tap at its middle reaches. */
     const reachable = (el) => `(() => { const b = ${el}; if (!b) return 'missing'; const r = b.getBoundingClientRect(); if (!(r.width > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth + 0.5 && r.bottom <= innerHeight + 0.5)) return [r.left, r.top, r.right, r.bottom].map(Math.round).join(','); return b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) || 'covered'; })()`;
-    const back = `document.querySelector('.dlo .dlv-bar nav.u-cr .u-cr-a')`;
+    const back = `document.querySelector('.dlo .dlv-bar .dlv-close')`;
     const done = `document.querySelector('.dlo .dlo-done')`;
     const open = async (extra = {}) => {
       await app.run(`__pill.canvas.overlay(${JSON.stringify({ bytes: Buffer.from(svgText).toString("base64"), mime: "image/svg+xml", name, noteSink: { kind: "draft", thread, subjectName: path, title: name }, ...extra })})`);
@@ -522,10 +522,10 @@ test("Phone at 390: the Deliverable Overlay stays on screen, Back and Done in re
       };
     })()`);
     assert.deepEqual(seen, { frame: true, size: [390, 844], view: true, placement: "mobile", title: name, inner: true, zoom: true, rvx: false });
-    assert.equal(await app.run(reachable(back)), true, "Back out of reach");
+    assert.equal(await app.run(reachable(back)), true, "Close out of reach");
     assert.equal(await app.run(reachable(done)), true, "Done out of reach");
-    // Back lets it go, and the page can no longer be pinched; so does Escape, and so does Done.
-    await upFrom(app, ".dlo .dlv-bar");
+    // Close lets it go, and the page can no longer be pinched; so does Escape, and so does Done.
+    await outOf(app, ".dlo .dlv-bar");
     await app.until(`!document.querySelector('.dlo') && ${fixed}`);
     await open();
     await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
@@ -543,7 +543,7 @@ test("Phone at 390: the Deliverable Overlay stays on screen, Back and Done in re
     await app.until(`document.getAnimations().every((a) => { const t = a.effect?.target; return a.playState !== "running" || !(t instanceof Element) || !t.matches(".dlv-notes"); })`, 5_000);
     assert.equal(await app.run(reachable(`document.querySelector('.dlo .dlv-notes-field textarea')`)), true, "the note's field out of reach");
     assert.equal(await app.run(reachable(`document.querySelector('.dlo .dlv-notes-field button[type=submit]')`)), true, "Add note out of reach");
-    await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .u-cr-it[data-parent]>.u-cr-a')).click()`);
+    await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .dlv-close')).click()`);
     await app.until(`!document.querySelector('.dlo')`);
 
     // A picture attached to a message: called by its words, its attachment address nowhere, not even a tooltip.

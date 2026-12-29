@@ -12,11 +12,9 @@
 .dlo>.akp-file:is([data-placement="compare"],[data-placement="fullpage"]){box-sizing:border-box;padding:var(--u-safe-t,0px) var(--u-safe-r,0px) 0 var(--u-safe-l,0px)}
 .dlo>.akp-file:is([data-placement="compare"],[data-placement="fullpage"]):has([data-placement="mobile"]){padding:0}
 
-/* The foot: the notes' count and the gallery's place as tokens, Done at the end. One row, never wrapping into prose. */
+/* The foot: the notes' count as a token, Done at the end. One row, never wrapping into prose. */
 .dlo-foot{display:flex;align-items:center;gap:8px;min-height:var(--u-tap);min-width:0}
-.dlo-nav{display:inline-flex;align-items:center;gap:2px;flex:none}
 .dlo-tok{display:inline-flex;align-items:center;min-height:28px;padding:0 10px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;font-variant-numeric:tabular-nums}
-.dlo-nav .dlo-tok{background:none;padding:0 6px;color:var(--u-text-2)}
 .dlo-count[data-zero]{background:none;color:var(--u-text-2)}
 .dlo-gap{flex:1 1 auto;min-width:0}
 .dlo-done{flex:none}

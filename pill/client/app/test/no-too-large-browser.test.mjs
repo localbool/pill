@@ -263,7 +263,7 @@ test("a file still coming in before its surface can mount has its name and its w
   await go({ kind: "deliverable", id: FILES.archive.id });
   const SHELL = ".dlv-state-shell";
   await app.until(`!!document.querySelector(${J(`${SHELL} .u-stream-track`)})`, 30_000);
-  const said = `({ title: document.querySelector(${J(`${SHELL} .dlv-title`)})?.textContent.trim(), up: !!document.querySelector(${J(`${SHELL} .dlv-bar .u-cr-it[data-parent]>.u-cr-a`)})?.getClientRects().length })`;
+  const said = `({ title: document.querySelector(${J(`${SHELL} .dlv-title`)})?.textContent.trim(), up: !!document.querySelector(${J(`${SHELL} .dlv-bar .dlv-close`)})?.getClientRects().length })`;
   assert.deepEqual(await app.run(said), { title: "Backup.zip", up: true });
   await app.run(`(document.querySelector(${J(`${SHELL} [data-cancel]`)}).click(), true)`);
   await app.until(`document.querySelector(${J(`${SHELL} .dla-tile`)})?.innerText.replace(/\\s+/g, " ").includes("ZIP 9 MB")`, 5_000);

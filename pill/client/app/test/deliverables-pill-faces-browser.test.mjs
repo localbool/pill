@@ -240,14 +240,15 @@ const STEP = (part) => `(() => {
   return [...pen.getImageData(0, 0, 1, 1).data].slice(0, 3);
 })()`;
 /** In the page, a phone's bar with a proposal waiting, its state word made each one that needs the member: how far the word
- *  stands from the proposals' pill, in the way the page reads, and whether it is drawn whole. */
+ *  stands from `Rev N ▾` before it on the name's second line, in the way the page reads, and whether it is drawn whole. */
 const WORDS = `(() => {
-  const save = document.querySelector(${J(`${MAIN} .dlv-bar .dlv-save`)}), pill = document.querySelector(${J(`${MAIN} .dlv-bar .dlv-proposal-pill`)}), was = save.className, held = [...save.childNodes].map((n) => n.data);
+  const save = document.querySelector(${J(`${MAIN} .dlv-bar .dlv-save`)}), rev = document.querySelector(${J(`${MAIN} .dlv-bar .dlv-rev-btn`)}), was = save.className, held = [...save.childNodes].map((n) => n.data);
   const out = [["is-error", "Save failed"], ["is-conflict", "Conflict"]].map(([cls, word]) => {
     save.className = "dlv-save " + cls;
-    const text = save.appendChild(document.createTextNode(word)), s = save.getBoundingClientRect(), p = pill.getBoundingClientRect(), rtl = getComputedStyle(save).direction === "rtl", bar = save.closest(".dlv-bar").getBoundingClientRect();
+    const text = save.appendChild(document.createTextNode(word)), s = save.getBoundingClientRect(), p = rev.getBoundingClientRect(), rtl = getComputedStyle(save).direction === "rtl", bar = save.closest(".dlv-bar").getBoundingClientRect();
+    const whole = save.scrollWidth <= save.clientWidth + 1;
     text.remove();
-    return { word, rtl, gap: Math.round((rtl ? p.left - s.right : s.left - p.right) * 10) / 10, drawn: s.width > 20 && s.left >= bar.left && s.right <= bar.right };
+    return { word, rtl, gap: Math.round((rtl ? p.left - s.right : s.left - p.right) * 10) / 10, drawn: whole && s.width > 20 && s.left >= bar.left && s.right <= bar.right };
   });
   save.className = was;
   return { out, same: held.join("|") === [...save.childNodes].map((n) => n.data).join("|") };
@@ -295,7 +296,7 @@ const NAMED = `(() => {
   let letters = 0;
   for (let i = 0; i < t.length; i++) { const r = document.createRange(); r.setStart(t, i); r.setEnd(t, i + 1); const b = r.getBoundingClientRect(); if (rtl ? b.left >= own.left + dots - 0.5 : b.right <= own.right - dots + 0.5) letters++; else break; }
   const at = [...document.querySelectorAll(${J(`${MAIN} .dlv-bar :is(button, .dlv-title)`)})].filter((e) => e.getClientRects().length).map((e) => ({ e, b: e.getBoundingClientRect() })), over = [];
-  for (const [i, x] of at.entries()) for (const y of at.slice(i + 1)) if (x.b.left < y.b.right - 0.5 && y.b.left < x.b.right - 0.5) over.push((x.e.getAttribute("aria-label") ?? x.e.textContent) + " over " + (y.e.getAttribute("aria-label") ?? y.e.textContent));
+  for (const [i, x] of at.entries()) for (const y of at.slice(i + 1)) if (x.b.left < y.b.right - 0.5 && y.b.left < x.b.right - 0.5 && x.b.top < y.b.bottom - 0.5 && y.b.top < x.b.bottom - 0.5) over.push((x.e.getAttribute("aria-label") ?? x.e.textContent) + " over " + (y.e.getAttribute("aria-label") ?? y.e.textContent));
   return { letters, of: t.length, width: Math.round(box.width), over };
 })()`;
 /** In the page, a phone's bar as it is drawn: each part of it (the name, the revision, the pill, a word, every button), which
@@ -303,15 +304,15 @@ const NAMED = `(() => {
 const BARE = `(() => {
   const s = document.querySelector(${J(MAIN)}), bar = s.querySelector(":scope > .dlv-bar"), R = (v) => Math.round(v * 10) / 10;
   const drawn = (e) => !!e && e.getClientRects().length > 0 && e.getBoundingClientRect().width > 2, name = (e) => e.getAttribute("aria-label") ?? e.className.split(" ").find((c) => c !== "dlv-btn") ?? e.className;
-  const parts = [...bar.querySelectorAll(".dlv-bar-slot[data-slot=left] > *, .dlv-bar-slot:not([data-slot=left]) button")].filter(drawn).map((e) => { const b = e.getBoundingClientRect(), c = getComputedStyle(e), k = c.backgroundClip === "padding-box" ? parseFloat(c.borderLeftWidth) : 0; return { is: name(e), words: e.matches("nav.u-cr"), press: e.matches("button"), l: b.left, r: b.right, t: b.top, b: b.bottom, fl: b.left + k, fr: b.right - k }; }).sort((x, y) => x.l - y.l);
+  const parts = [...bar.querySelectorAll(".dlv-bar-slot[data-slot=left] > *, .dlv-bar-slot:not([data-slot=left]) button")].filter(drawn).map((e) => { const b = e.getBoundingClientRect(), c = getComputedStyle(e), k = c.backgroundClip === "padding-box" ? parseFloat(c.borderLeftWidth) : 0; return { is: name(e), words: e.matches(".dlv-lead, .dlv-at") || (bar.dataset.steps === "2" && innerWidth < 600 && e.matches(".dlv-rev, .dlv-save")), press: e.matches("button:not(.dlv-rev-btn)"), l: b.left, r: b.right, t: b.top, b: b.bottom, fl: b.left + k, fr: b.right - k }; }).sort((x, y) => x.l - y.l);
   const face = (e) => { const x = e.getBoundingClientRect(), c = getComputedStyle(e), k = (v) => (c.backgroundClip === "padding-box" ? parseFloat(v) || 0 : 0); return { l: x.left + k(c.borderLeftWidth), r: x.right - k(c.borderRightWidth), t: x.top + k(c.borderTopWidth), b: x.bottom - k(c.borderBottomWidth), tall: x.height, wide: x.width }; };
   const over = [], b = bar.getBoundingClientRect(), save = bar.querySelector(".dlv-save"), pill = bar.querySelector(".dlv-proposal-pill"), marked = s.querySelector(".dlv-save-notice"), rev = bar.querySelector(".dlv-rev");
   parts.forEach((x, i) => parts.slice(i + 1).forEach((y) => { if (x.l < y.r - 0.5 && y.l < x.r - 0.5 && x.t < y.b - 0.5 && y.t < x.b - 0.5) over.push(x.is + " over " + y.is + " by " + R(Math.min(x.r, y.r) - Math.max(x.l, y.l))); }));
   return {
     rtl: getComputedStyle(bar).direction === "rtl", parts: parts.map((x) => [x.is, R(x.l), R(x.r)]), over, out: parts.filter((x) => x.l < b.left - 0.5 || x.r > b.right + 0.5).map((x) => x.is),
-    small: parts.filter((x) => x.press && Math.min(x.r - x.l, x.b - x.t) < 43.9).map((x) => x.is), faces: R(Math.min(...parts.slice(1).map((x, i) => (x.words || parts[i].words ? Infinity : x.fl - parts[i].fr)))),
-    trail: ((c, t) => (c ? R(Math.max(t.left - c.right, c.left - t.right)) : null))(bar.querySelector("nav.u-cr li:last-child .u-cr-c")?.getBoundingClientRect(), bar.querySelector(".dlv-title").getBoundingClientRect()),
-    up: R(Math.min(...[...bar.querySelectorAll("nav.u-cr .u-cr-a")].map((e) => { const r = e.getBoundingClientRect(); return Math.min(r.width, r.height); }))),
+    small: parts.filter((x) => x.press && Math.min(x.r - x.l, x.b - x.t) < 43.9).map((x) => x.is), faces: R(Math.min(...parts.slice(1).map((x, i) => (x.words || parts[i].words || x.t >= parts[i].b - 0.5 || parts[i].t >= x.b - 0.5 ? Infinity : x.fl - parts[i].fr)))),
+    trail: ((c, t) => (c ? R(Math.max(t.left - c.right, c.left - t.right)) : null))(bar.querySelector(".dlv-lead")?.getBoundingClientRect(), bar.querySelector(".dlv-title").getBoundingClientRect()),
+    up: R(Math.min(...[...bar.querySelectorAll(".dlv-lead button")].map((e) => { const r = e.getBoundingClientRect(); return Math.min(r.width, r.height); }))),
     name: R(bar.querySelector(".dlv-title").getBoundingClientRect().width), save: { said: save.textContent.trim(), drawn: drawn(save), live: save.getAttribute("role") + " " + save.getAttribute("aria-live") }, pill: drawn(pill), listed: !!pill?.hasAttribute("data-listed"),
     rev: rev?.getAttribute("aria-label") ?? rev?.textContent.trim() ?? null, history: [...bar.querySelectorAll(".dlv-nav-tools .dlv-tool-group button")].filter(drawn).length, edit: drawn(bar.querySelector(".dlv-nav-tools .pdfe-toggle")),
     end: R(getComputedStyle(bar).direction === "rtl" ? parts[0].l - b.left : b.right - parts.at(-1).r),
@@ -374,10 +375,10 @@ const SCROLLED = `(async () => {
   for (let e = line.parentElement; e && e !== s; e = e.parentElement) if (/auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 1) { e.scrollTop = 500; moved.push(e.className); }
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   const foot = bar.getBoundingClientRect().bottom, save = bar.querySelector(".dlv-save"), R = (v) => Math.round(v * 10) / 10, drawn = (e) => e.getClientRects().length > 0 && e.getBoundingClientRect().width > 2;
-  const held = [...bar.querySelector("[data-slot=left]").children].filter(drawn).map((e) => ({ is: e.className, l: e.getBoundingClientRect().left, r: e.getBoundingClientRect().right })).sort((a, b) => a.l - b.l), center = bar.querySelector("[data-slot=center]"), rtl = getComputedStyle(bar).direction === "rtl";
+  const held = [...bar.querySelector("[data-slot=left]").children].filter(drawn).map((e) => ({ is: e.className, l: e.getBoundingClientRect().left, r: e.getBoundingClientRect().right, t: e.getBoundingClientRect().top, b: e.getBoundingClientRect().bottom })).sort((a, b) => a.l - b.l), center = bar.querySelector("[data-slot=center]"), rtl = getComputedStyle(bar).direction === "rtl";
   const seen = (all) => [...all].filter((e) => { const b = e.getBoundingClientRect(); return (b.top + b.bottom) / 2 > foot; }).map((e) => e.textContent.trim());
   return { moved, words: seen(line.querySelectorAll(":scope > span:first-child")), acts: seen(line.querySelectorAll("button")), save: { said: save.textContent.trim(), drawn: drawn(save), whole: save.scrollWidth <= save.clientWidth + 1 },
-    over: held.filter((x, i) => i && x.l < held[i - 1].r - 0.6).map((x) => x.is), clear: !center.querySelector("button") || (rtl ? held[0].l >= center.getBoundingClientRect().right - 0.6 : held.at(-1).r <= center.getBoundingClientRect().left + 0.6), name: R(bar.querySelector(".dlv-title").getBoundingClientRect().width), overflowX: Math.max(document.documentElement.scrollWidth - innerWidth, bar.scrollWidth - bar.clientWidth) };
+    over: held.filter((x, i) => held.slice(0, i).some((y) => x.l < y.r - 0.6 && x.t < y.b - 0.6 && y.t < x.b - 0.6)).map((x) => x.is), clear: !center.querySelector("button") || (rtl ? held[0].l >= center.getBoundingClientRect().right - 0.6 : Math.max(...held.map((x) => x.r)) <= center.getBoundingClientRect().left + 0.6), name: R(bar.querySelector(".dlv-title").getBoundingClientRect().width), overflowX: Math.max(document.documentElement.scrollWidth - innerWidth, bar.scrollWidth - bar.clientWidth) };
 })()`;
 /** In the page: an upload held open for good, none of it sent to the hub. */
 const HOLD_UPLOADS = `(() => {
@@ -435,7 +436,7 @@ const HELD = { "pptx-colour": /^Present$/, "docx-find": /^Toggle replace$/, "xls
 /** With PILL_SHOTS, the keys' place close up: each one's row, the keys on it. */
 const CLOSE = {
   docx: { find: `${BAR}[aria-label="Find in file"]`, notes: `${MAIN} .dlv-notes-btn` },
-  xlsx: { back: `${MAIN} .dlv-bar .u-cr-it[data-parent]>.u-cr-a`, download: `${MAIN} .dlv-download-btn`, compare: `${MAIN} .dlv-compare-btn`, more: `${MAIN} [aria-label="More"]` },
+  xlsx: { back: `${MAIN} .dlv-bar .dlv-close`, download: `${MAIN} .dlv-download-btn`, compare: `${MAIN} .dlv-compare-btn`, more: `${MAIN} [aria-label="More"]` },
   "pptx-colour": { present: `${MAIN} .dlv-sp-present-btn` },
   "xlsx-rev-1": { edit: `${MAIN} .dlv-bar .dlv-head-btn` },
   "pdf-page-chosen": { turn: `${MAIN} .pdfe-thumb[data-chosen] .pdfe-mini` },
@@ -528,8 +529,8 @@ for (const d of DEVICES) {
         if (more) await click(shown(more));
         await matched(words);
       };
-      /** The workbook's proposal in view, by the bar's one pill: its decisions in the strip under the bar. */
-      const proposal = async () => { await open(files.xlsx, ".dlv-grid td"); await click(shown(`${MAIN} .dlv-bar .dlv-proposal-pill`)); await app.until(`!!(${shown(`${MAIN} .dlv-banner.dlv-proposal .dlv-btn.is-primary`)}) && !!(${shown(`${MAIN} .dlv-grid td`)})`, 30_000); };
+      /** The workbook's proposal in view, by the bar's one pill (a phone's Version history): its decisions in the strip under the bar. */
+      const proposal = async () => { await open(files.xlsx, ".dlv-grid td"); if (d.id.startsWith("phone")) await pickRevision(app, "Proposed"); else await click(shown(`${MAIN} .dlv-bar .dlv-proposal-pill`)); await app.until(`!!(${shown(`${MAIN} .dlv-banner.dlv-proposal .dlv-btn.is-primary`)}) && !!(${shown(`${MAIN} .dlv-grid td`)})`, 30_000); };
       const NOTE = `${MAIN} .dlv-notes .dlv-compose-box textarea`;
       const VIEWS = [
         ["docx", () => open(files.docx, ".dlv-office-doc .dlv-para")],
@@ -555,7 +556,7 @@ for (const d of DEVICES) {
         ["film-note-chosen", async () => { await open(files.mp4, ".dla-review-chip"); await click(shown(".dla-review-chip")); await app.until(`!!document.querySelector(".dla-review-chip[data-selected]")`, 8_000); }],
         ["docx-link", async () => { await open(files.docx, ".dlv-office-doc .dlv-para"); await press(`document.querySelectorAll(${J(`${MAIN} .dlv-office-doc .dlv-para`)})[2]`); await app.until(`!!document.querySelector("textarea.dlv-office-edit")`, 4_000).catch(async () => { await press(`document.querySelectorAll(${J(`${MAIN} .dlv-office-doc .dlv-para`)})[2]`); await app.until(`!!document.querySelector("textarea.dlv-office-edit")`, 8_000); }); await app.run(`(() => { const t = document.querySelector("textarea.dlv-office-edit"); t.focus(); t.setSelectionRange(0, 7); t.dispatchEvent(new Event("select", { bubbles: true })); return true; })()`); await click(`document.querySelector(${J(`${MAIN} .dlv-docs-linktool`)})`); await app.until(`!!(${shown(".dlv-doclink-input")})`, 8_000); await app.run(`(document.querySelector(".dlv-doclink-input").focus(), true)`); await app.send("Input.insertText", { text: "not a link" }); await app.until(`document.querySelector(".dlv-doclink-input").getAttribute("aria-invalid") === "true"`, 5_000); }, "desktop phone"],
         ["pptx-colour", async () => { await open(files.pptx, ".dlv-od-film .dlv-film"); await app.run(`document.querySelectorAll(${J(`${MAIN} .dlv-od-film .dlv-film`)})[2].click(), true`); await click(`[...document.querySelectorAll(${J(`${MAIN} .dlv-od-hit`)})].at(-1)`); await app.until(`!!(${shown(".dlv-od-panel .dlv-od-hex")})`, 10_000); await app.run(`(() => { const e = ${shown(".dlv-od-panel .dlv-od-hex")}; e.scrollIntoView({ block: "center", inline: "center" }); e.focus(); e.value = "NOTRED"; e.dispatchEvent(new Event("input", { bubbles: true })); e.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`); await app.until(`(${shown(".dlv-od-panel .dlv-od-hex")}).getAttribute("aria-invalid") === "true"`, 5_000); }],
-        ["xlsx-rev-1", async () => { await open(files.xlsx, ".dlv-grid td"); await pickRevision(app, "Rev 1"); await app.until(`!!(${shown(`${MAIN} .dlv-bar .dlv-head-btn`)})`, 10_000); }],
+        ["xlsx-rev-1", async () => { await open(files.xlsx, ".dlv-grid td"); await pickRevision(app, "Rev 1"); await app.until(d.id.startsWith("phone") ? `/^Rev 1 of /.test(document.querySelector(${J(`${MAIN} .dlv-bar .dlv-rev`)})?.textContent ?? "")` : `!!(${shown(`${MAIN} .dlv-bar .dlv-head-btn`)})`, 10_000); }],
         ["xlsx-proposal", () => proposal()],
         ["xlsx-decide", async () => { await proposal(); await click(named(`${MAIN} .dlv-proposal-actions .dlv-btn`, "Compare")); await app.until(`!!(${shown(`${MAIN} .dlv-decide .dlv-btn.is-primary`)}) && !!(${shown(`${MAIN} .dlv-grid td`)})`, 30_000); }, "desktop tablet"],
         ["md-archived", () => open(files.archived, ".dlv-banner.dlv-archived .dlv-btn")],
@@ -610,23 +611,22 @@ for (const d of DEVICES) {
             counts += read.seen;
             for (const b of read.bad) wrong.push(`${view}, ${mode}: ${b}`);
           }
-          // A phone's bar beside Edit Rev H, a proposal waiting too: the pill is folded into Version history, whose button
-          // says one waits, and the name is read by how it starts (`Q4 bud…`). Beside the proposal's pill alone there is
-          // room for all of the stem.
+          // A phone's bar with a proposal waiting: the pill is folded into Version history, whose button says one waits,
+          // and there is room for all of the stem over it; an older revision's longer words are under it.
           if (opened && d.id === "phone" && (view === "xlsx-rev-1" || view === "xlsx")) {
             const n = await app.run(NAMED);
             t.diagnostic(`${view}, ${mode}: ${n.letters} of ${n.of} letters of the name, in ${n.width}px`);
             if (n.letters < (view === "xlsx" ? n.of : 6)) wrong.push(`${view}, ${mode}: the name shows ${n.letters} of its first letters, in ${n.width}px`);
             for (const o of n.over) wrong.push(`${view}, ${mode}: ${o}`);
             const p = await app.run(BARE);
-            if (p.pill !== (view === "xlsx") || !p.listed) wrong.push(`${view}, ${mode}: the proposal's pill, listed in Version history, is ${p.pill ? "" : "not "}drawn: ${J(p)}`);
+            if (p.pill || !p.listed) wrong.push(`${view}, ${mode}: the proposal's pill, listed in Version history, is drawn too: ${J(p)}`);
             if (!/, 1 proposal waiting$/.test(p.rev ?? "")) wrong.push(`${view}, ${mode}: the revision's button does not say a proposal waits: ${p.rev}`);
           }
           if (opened && d.id.startsWith("phone") && view === "xlsx") {
             const w = await app.run(WORDS);
-            t.diagnostic(`${d.id}, ${mode}: ${w.out.map((x) => `${x.word} ${x.gap}px from the proposal's pill`).join(", ")}`);
+            t.diagnostic(`${d.id}, ${mode}: ${w.out.map((x) => `${x.word} ${x.gap}px from what is before it`).join(", ")}`);
             if (!w.same) wrong.push(`${view}, ${mode}: the state word was not put back`);
-            for (const x of w.out) if (x.rtl !== !!d.rtl || !x.drawn || Math.abs(x.gap - 8) > 0.5) wrong.push(`${view}, ${mode}: ${x.word} beside the proposal's pill: ${J(x)}`);
+            for (const x of w.out) if (x.rtl !== !!d.rtl || !x.drawn || x.gap < 1.9 || x.gap > 8.5) wrong.push(`${view}, ${mode}: ${x.word} on the second line, whole, right after what is before it: ${J(x)}`);
           }
           if (opened && mode === "light") for (const [what, sel, part] of STEPS[`${view} ${d.id}`] ?? []) {
             await app.run("new Promise((r) => setTimeout(() => r(true), 200))");
@@ -721,7 +721,8 @@ for (const d of DEVICES) {
             await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
             await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
             const k = { bad: [], seen: 0, held: [] };
-            for (const what of [WALKED[view]].flat()) {
+            // (A phone upright with files to step through has the way back in `Rev N ▾` alone.)
+            for (const what of [d.id === "phone" && view === "xlsx-rev-1" ? `${MAIN} .dlv-bar .dlv-rev-btn` : WALKED[view]].flat()) {
               const one = await app.run(KEYED(what));
               if (!one.seen) wrong.push(`${view}, ${mode}: the keys reached none of ${what}`);
               k.bad.push(...one.bad), (k.seen += one.seen), k.held.push(...one.held);
@@ -786,13 +787,13 @@ test("a phone's bar held upright, 390px and 360px, left to right and right to le
     t.diagnostic(`${what}, ${dir}: name ${m.name}px, ${m.letters} of ${m.of} letters; faces ${m.faces}px apart at the least; ${m.parts.map(([is, l, r]) => `${is} ${l}-${r}`).join(" · ")}`);
     assert.equal(m.rtl, dir === "rtl", at("the bar reads that way"));
     assert.deepEqual([m.over, m.out, m.small], [[], [], []], at("nothing over anything else or past the bar, every button a finger's"));
-    // The trail is words, with no face: its last chevron stands 4px before the name, as in every header; a finger's target.
-    assert.ok(m.trail >= 3.9 && m.up >= 43.9, at("the trail clear of the name, a finger's target"));
+    // Close and the steps, edge to edge as a strip's: the group stands 4px before the name, each a finger's target.
+    assert.ok(m.trail >= 3.9 && m.up >= 43.9, at("the group clear of the name, a finger's targets"));
     assert.ok(m.overflowX <= 1, at("nothing sideways"));
     assert.ok(Math.abs(m.end - 8) <= 0.6, at("More's target ends 8px from the edge, its face 14px"));
     assert.ok(m.name > 0 && m.letters >= least, at(`the name read, ${least} letters at the least`));
-    // The trail there is `…` and its chevron, one width in every state: the name starts 4px after it, whatever comes and goes.
-    assert.ok(Math.abs(m.start - 49.5) <= 0.6, at("the name starts 49.5px in, as at rest"));
+    // The group is one width in every state: the name starts 4px after it, whatever comes and goes.
+    assert.ok(Math.abs(m.start - 140) <= 0.6, at("the name starts 140px in, as at rest"));
     return { m, at };
   };
   /** The word read out and not drawn while the line under the bar says it; drawn, clear of the rest, where there is no such line. */
@@ -862,10 +863,10 @@ test("a phone's bar held upright, 390px and 360px, left to right and right to le
             else assert.deepEqual([r.m.pill, r.m.listed, /, 1 proposal waiting$/.test(r.m.rev)], [false, true, true], r.at("the pill folded into Version history, which says so"));
             await once(r, "Save failed", ["Retry"]);
           });
-          // A signed file (its badge stood in for): two lines, the plain `Rev 1` on the gutter as the trail over it, Undo and Redo or not.
+          // A signed file (its badge stood in for): two lines, the plain `Rev 1` on the gutter as Close's glyph over it, Undo and Redo or not.
           if (one) {
-            const lines = await s.app.run(`(() => { const rev = document.querySelector(${J(`${MAIN} .dlv-bar .dlv-rev`)}), b = rev.parentElement.insertBefore(Object.assign(document.createElement("button"), { type: "button", className: "dlv-sig-btn", textContent: "Signed" }), rev.nextSibling), l = (e) => e.getBoundingClientRect().left; const m = { trail: l(document.querySelector(${J(`${MAIN} .dlv-bar nav.u-cr .u-cr-g`)})), rev: l(rev), history: document.querySelectorAll(${J(`${MAIN} .dlv-nav-tools .dlv-tool-group button`)}).length }; b.remove(); return m; })()`);
-            assert.ok(lines.history === 2 && Math.abs(lines.trail - lines.rev) <= 0.6, `${d.name}, a signed file: Rev 1 starts where the trail does: ${J(lines)}`);
+            const lines = await s.app.run(`(() => { const rev = document.querySelector(${J(`${MAIN} .dlv-bar .dlv-rev`)}), b = rev.parentElement.insertBefore(Object.assign(document.createElement("button"), { type: "button", className: "dlv-sig-btn", textContent: "Signed" }), rev.nextSibling), l = (e) => e.getBoundingClientRect().left; const m = { trail: l(document.querySelector(${J(`${MAIN} .dlv-bar .dlv-close .ic`)})), rev: l(rev), history: document.querySelectorAll(${J(`${MAIN} .dlv-nav-tools .dlv-tool-group button`)}).length }; b.remove(); return m; })()`);
+            assert.ok(lines.history === 2 && Math.abs(lines.trail - lines.rev) <= 1.6, `${d.name}, a signed file: Rev 1 starts where Close does: ${J(lines)}`);
             // Its name, too, starts in one place, Undo and Redo there or not.
             const starts = await s.app.run(`(() => { const name = document.querySelector(${J(`${MAIN} .dlv-bar .dlv-title`)}), rev = document.querySelector(${J(`${MAIN} .dlv-bar .dlv-rev`)}), b = rev.parentElement.insertBefore(Object.assign(document.createElement("button"), { type: "button", className: "dlv-sig-btn", textContent: "Signed" }), rev.nextSibling), g = document.querySelector(${J(`${MAIN} .dlv-nav-tools .dlv-tool-group`)}), was = g.nextSibling, home = g.parentNode, l = () => name.getBoundingClientRect().left; const edited = l(); g.remove(); const rest = l(); home.insertBefore(g, was); b.remove(); return { edited, rest }; })()`);
             assert.ok(Math.abs(starts.edited - starts.rest) <= 0.6, `${d.name}, a signed file: the name never moves: ${J(starts)}`);
@@ -881,7 +882,7 @@ test("a phone's bar held upright, 390px and 360px, left to right and right to le
           await ways(async (dir) => {
             const r = await read(`${d.name}, Conflict, ${one ? "no proposal" : "a proposal"}`, dir, 3);
             assert.equal(r.m.history, 0, r.at("no Undo or Redo in a conflict"));
-            assert.equal(r.m.pill, !one, r.at("the proposal's pill"));
+            assert.equal(r.m.pill, false, r.at("a proposal is in Version history"));
             await once(r, "Conflict", ["Download my version", "Discard edits"]);
           });
           await s.letGo(d);
@@ -889,7 +890,7 @@ test("a phone's bar held upright, 390px and 360px, left to right and right to le
           await s.open("sheet");
           await ways(async (dir) => {
             const r = await read(`${d.name}, at rest, ${one ? "no proposal" : "a proposal"}`, dir);
-            assert.deepEqual([r.m.history, r.m.pill], [0, !one], r.at("no Undo or Redo yet"));
+            assert.deepEqual([r.m.history, r.m.pill], [0, false], r.at("no Undo or Redo yet"));
           });
         });
       }
@@ -935,7 +936,7 @@ test("a phone's bar held upright, 390px and 360px, left to right and right to le
         assert.equal(m.pill, true, at("the pill drawn"));
         await s.app.run(`(${PILL}.setAttribute("data-listed", ""), true)`);
       });
-      await t.test(`${d.name}: a PDF at rest with a proposal waiting keeps the pill beside its Edit`, async () => {
+      await t.test(`${d.name}: a PDF at rest with a proposal waiting: Edit in the bar, the proposal in Version history`, async () => {
         if (!s.w.files.pdfProposed) {
           const { showcaseFiles } = await import("../demo/deliverables-showcase.mjs");
           const { mime, revisions } = (await showcaseFiles()).find((f) => f.key === "pdf"), name = "Launch plan.pdf", bytes = Buffer.from(revisions[0].bytes);
@@ -949,7 +950,7 @@ test("a phone's bar held upright, 390px and 360px, left to right and right to le
         await s.app.until(`!!${PILL} && !!document.querySelector(${J(`${MAIN} .dlv-bar .pdfe-toggle`)})`, 20_000);
         await ways(async (dir) => {
           const { m, at } = await read(`${d.name}, a PDF at rest`, dir);
-          assert.deepEqual([m.pill, m.listed, m.edit, m.history], [true, true, true, 0], at("Review beside Edit, and no Undo or Redo"));
+          assert.deepEqual([m.pill, m.listed, m.edit, m.history], [false, true, true, 0], at("Edit, no Undo or Redo, and the proposal in Version history"));
           // (At 360px that row, a page's steps and its zoom, is as wide as the screen: Search stands 4px from its edge.)
           if (d.width !== 390) return;
           const ends = await s.app.run(`(() => { const end = (all) => { const b = [...all].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect()); return ${J(dir)} === "rtl" ? Math.min(...b.map((x) => x.left)) : Math.max(...b.map((x) => x.right)); }; return { more: end(document.querySelectorAll(${J(`${MAIN} > .dlv-bar button`)})), search: end(document.querySelectorAll(${J(`${MAIN} .dla-tools button`)})) }; })()`);
@@ -1036,8 +1037,7 @@ test("a phone's bar held upright, 390px and 360px, left to right and right to le
             assert.ok(m.over.length === 0 && m.clear && m.name > 0 && m.overflowX <= 1, at("clear of the rest, the name read"));
             assert.deepEqual([b.over, b.out, b.small], [[], [], []], at("nothing over anything else or past the bar"));
             if (d === SIDE) return;
-            // (Over 440px the bar keeps its 8px gaps, and has room for more of the name.)
-            const [least, start] = d.width > 440 ? [8, 57.5] : [3, 49.5];
+            const [least, start] = [8, 140];
             assert.ok(b.letters >= least && Math.abs(b.start - start) <= 0.6, at(`${least} letters of the name at the least, from where it starts at rest`));
             assert.equal(b.pill, false, at("a proposal is in Version history, which says one waits"));
             if (proposed) assert.match(b.rev, /, 1 proposal waiting$/, at("its button says so"));
@@ -1186,7 +1186,7 @@ test("a phone's bar held upright, 390px and 360px, left to right and right to le
       await s.device(d);
       await s.saveFailed();
       const rest = await s.app.run(BARE);
-      assert.deepEqual([rest.history, rest.pill, rest.over], [2, true, []], `Undo, Redo and Review in the bar, clear of each other: ${J(rest)}`);
+      assert.deepEqual([rest.history, rest.pill, rest.over], [2, false, []], `Undo and Redo in the bar, clear of each other, the proposal in Version history: ${J(rest)}`);
       await s.app.run(HOLD_UPLOADS);
       await s.app.run(UPLOAD);
       await s.app.until(`/^Uploading \\d+%$/.test(${SAVE}.textContent.trim())`, 15_000);
@@ -1196,7 +1196,7 @@ test("a phone's bar held upright, 390px and 360px, left to right and right to le
           const m = { ...(await s.app.run(BARE)), letters: (await s.app.run(NAMED)).letters }, at = (what) => `448px, ${m.save.said}, ${dir}: ${what} (${J(m)})`;
           t.diagnostic(at("read"));
           assert.ok(m.rtl === (dir === "rtl") && /^Uploading \d+%$/.test(m.save.said) && m.save.drawn, at("the upload drawn"));
-          assert.deepEqual([m.history, m.pill, m.over, m.out, m.small], [0, false, [], [], []], at("Undo, Redo and Review put away, nothing over anything else"));
+          assert.deepEqual([m.history, m.pill, m.over, m.out, m.small], [0, false, [], [], []], at("Undo and Redo put away, nothing over anything else"));
           assert.ok(m.listed && /^Version history, Rev 2, 1 proposal waiting$/.test(m.rev), at("Version history lists the proposal, and its button says one waits"));
           assert.ok(m.letters >= 4 && m.overflowX <= 1, at("the name read, four letters at the least, nothing sideways"));
         });
@@ -1213,6 +1213,8 @@ test("a phone's bar held upright, 390px and 360px, left to right and right to le
           await s.press(`document.querySelector(${J(`${MAIN} .dlv-bar .dlv-beside`)})`);
           await s.app.until(`!!document.querySelector(${J(`${MAIN}[data-placement=panel] .dlv-grid td`)}) && !!${PILL} && !!document.querySelector(${J(`${MAIN} > input[type=file]`)})`, 45_000);
           await s.drawn();
+          // At rest once it has come all the way in.
+          await s.app.until(`((w) => { const was = window.__wide; window.__wide = w; return was === w; })(document.querySelector(${J(MAIN)}).getBoundingClientRect().left)`, 10_000);
           const rest = await s.app.run(BARE);
           assert.ok(Math.abs((await s.app.run(`document.querySelector(${J(MAIN)}).getBoundingClientRect().width`)) - width) <= 2, `the panel is ${width}px wide`);
           await s.app.run(HOLD_UPLOADS);
@@ -1223,7 +1225,9 @@ test("a phone's bar held upright, 390px and 360px, left to right and right to le
             const m = await s.app.run(BARE), at = (what) => `a ${width}px Side Panel, ${m.save.said}: ${what} (${J(m)})`;
             t.diagnostic(at("read"));
             assert.ok(/^Uploading \d+%$/.test(m.save.said) && !m.save.drawn && m.save.live === "status polite", at("read out alone"));
-            assert.deepEqual([m.over, m.out, m.name, m.pill], [[], [], rest.name, true], at("nothing over Notes or Expand, the name and Review as at rest"));
+            assert.deepEqual([m.over, m.out, m.name, m.parts.map(([is]) => is)], [[], [], rest.name, rest.parts.map(([is]) => is)], at("nothing over Notes or Expand, the bar as at rest"));
+            // (The panel may stand a fraction of a pixel along from where it came to rest.)
+            for (const [i, [is, l, r]] of m.parts.entries()) assert.ok(Math.abs(l - rest.parts[i][1]) <= 0.5 && Math.abs(r - rest.parts[i][2]) <= 0.5, at(`${is} where it was, ${J(rest.parts[i])}`));
             assert.ok(m.name > 0 && m.overflowX <= 1, at("the name read"));
           }
         } finally {

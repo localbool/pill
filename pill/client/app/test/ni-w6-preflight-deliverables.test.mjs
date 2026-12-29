@@ -264,12 +264,13 @@ test("a signed file's bar is its own at every width, and never drops its word or
   const narrow = [...ours.matchAll(/@container dlv (?:\(min-width:\d+px\) and )?\(max-width:\d+px\)\{((?:[^{}]*\{[^{}]*\})*)\s*\}/g)].map((m) => m[1]).join("\n");
   const sels = [...narrow.matchAll(/([^{}]+)\{/g)].map((m) => m[1].trim());
   assert.ok(sels.length > 12, `the narrow rules: ${sels.length}`);
-  for (const sel of sels) assert.match(sel, /^(?:\.dlv(?:\[data-placement=panel\])?>)?\.dlv-bar:has\(\.dlv-sig-btn\)/, "a file with no signature keeps its bar");
+  for (const sel of sels) assert.match(sel, /^(?:\.dlv(?:\[data-placement=(?:panel|mobile)\])?>)?\.dlv-bar:has\(\.dlv-sig-btn\)/, "a file with no signature keeps its bar");
   // What gives way for want of room: the signature's mark, and what another place says too (the proposals' words beside
-  // their count, Compare in Version history, the studio in More). Its count only where proposals share the line with a
+  // their count, Compare in Version history, the studio in More, the files' count in its
+  // group's label, and beside steps the way back to the head in Version history). Its count only where proposals share the line with a
   // way back to the head or a word that needs the member. Never its word, the file's name or the sidebar's toggle.
   const goes = [...narrow.matchAll(/([^{}]+)\{[^{}]*display:none/g)].map((m) => m[1].trim());
-  const lone = "\\.dlv-(?:sig-ic|pill-word|pill-review|compare-word|studio-btn|compare-btn\\[aria-pressed=false\\])";
+  const lone = "\\.dlv-(?:sig-ic|pill-word|pill-review|compare-word|studio-btn|compare-btn\\[aria-pressed=false\\]|sibs-n|head-btn)";
   const crowded = ".dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill):has(.dlv-head-btn,.dlv-save:is(.is-conflict,.is-error)) .dlv-sig-n";
   assert.ok(goes.includes(crowded));
   // The count goes in two ranges and no other: under 360px, and from 600 to 759px. Anywhere else it is drawn.

@@ -300,9 +300,9 @@ describe("every host's reader trouble is given the reason", () => {
 
   test("Expanded, Compare and the phone's Full screen (DeliverablePage), the Side Panel and the card (DeliverableView)", () => {
     const page = source("deliverables/DeliverablePage.tsx");
-    assert.match(page, /fallback=\{\(why, retry, file\) => <ReaderTrouble why=\{why\} reason=\{deliverableReason\(why\)\} file=\{file\} onRetry=\{retry\} back=\{toParent\(\)\} \/>\}/);
+    assert.match(page, /fallback=\{\(why, retry, file\) => <ReaderTrouble why=\{why\} reason=\{deliverableReason\(why\)\} file=\{file\} onRetry=\{retry\} \/>\}/);
     const view = source("deliverables/DeliverableView.tsx");
-    assert.match(view, /props\.fallback \? \(\s*props\.fallback\(why\(\), retry, troubleFile\(why\(\), steppedTo\)\)\s*\) : props\.placement !== "inline" \? \(\s*<ReaderTrouble why=\{why\(\)\} machine=\{troubleMachine\(\)\} reason=\{deliverableReason\(why\(\)\)\} file=\{troubleFile\(why\(\), shelled\)\} onRetry=\{retry\} \/>\s*\) : tooLargeHere\(why\(\)\) \? \([^]*?<FileTile kind=\{stateKind\(\)\} icon=\{stateIcon\(\)\} size=\{wanted\(\)\?\.byte_size \?\? null\} inline \/>\s*\) : \(\s*<div class="dlv-state dlv-trouble" role="alert">\s*<p>\{loadErrorMessage\(record\(\)\?\.name, why\(\)\)\}<\/p>/);
+    assert.match(view, /props\.fallback \? \(\s*props\.fallback\(why\(\), retry, troubleFile\(why\(\), props\.placement !== "inline"\)\)\s*\) : props\.placement !== "inline" \? \(\s*<ReaderTrouble why=\{why\(\)\} machine=\{troubleMachine\(\)\} reason=\{deliverableReason\(why\(\)\)\} file=\{troubleFile\(why\(\), true\)\} onRetry=\{retry\} \/>\s*\) : tooLargeHere\(why\(\)\) \? \([^]*?<FileTile kind=\{stateKind\(\)\} icon=\{stateIcon\(\)\} size=\{wanted\(\)\?\.byte_size \?\? null\} inline \/>\s*\) : \(\s*<div class="dlv-state dlv-trouble" role="alert">\s*<p>\{loadErrorMessage\(record\(\)\?\.name, why\(\)\)\}<\/p>/);
     assert.doesNotMatch(view, /did not load`\}/, "no second title under the bar that names the file");
   });
 });

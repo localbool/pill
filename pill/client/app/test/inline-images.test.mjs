@@ -309,7 +309,7 @@ const host = (n = "__iw.mounts.length - 1") => `__iw.mounts[${n}].host`;
 const overlay = `(() => { const o = document.querySelector('.dlo'); if (!o) return null; const i = o.querySelector('img.dla-img'); return { title: (o.querySelector('.dlv-title')?.textContent ?? '').trim(), src: i?.getAttribute('src') ?? null, drawn: !!i && i.complete && i.naturalWidth > 0, notes: !!o.querySelector('.dlo-count'), text: o.innerText, labels: [...o.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label')).join(' ') }; })()`;
 const shownIn = (app) => app.until(`(() => { const o = ${overlay}; return o && o.drawn ? o : null; })()`, 15_000);
 async function closeOverlay(app) {
-  await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .u-cr-it[data-parent]>.u-cr-a')).click()`);
+  await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .dlv-close')).click()`);
   await app.until(`!document.querySelector('.dlo')`);
 }
 /** Pictures drawn in a mount, once each has decoded. */
@@ -1213,7 +1213,7 @@ test("two pictures with the same words in a Markdown deliverable are two: each i
     await poll(() => notesOf()[0]?.status === "resolved", 15_000, "the note resolved from the picture's overlay");
     await closeOverlay(app);
   } finally {
-    await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .u-cr-it[data-parent]>.u-cr-a'))?.click(), __pill.go({ project: null, screen: { kind: "needs" } }), true`).catch(() => {});
+    await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .dlv-close'))?.click(), __pill.go({ project: null, screen: { kind: "needs" } }), true`).catch(() => {});
   }
 });
 
@@ -1290,7 +1290,7 @@ test("a picture's Notes list only its own replies and never send them; the deliv
       await notesIn(".dlo");
       await sleep(300);
       assert.deepEqual(await overlayTray(), { tray: null, send: false, ready: false }, `Shot ${"AB"[n]}`);
-      await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .u-cr-it[data-parent]>.u-cr-a')).click()`);
+      await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .dlv-close')).click()`);
       await app.until(`!document.querySelector('.dlo')`);
     }
 
@@ -1304,7 +1304,7 @@ test("a picture's Notes list only its own replies and never send them; the deliv
     assert.equal(await app.run(`document.querySelector('.dlo .dlv-tray-foot') === null`), true, "no second tray beside the overlay's foot");
     assert.equal(await app.run(`[...document.querySelectorAll('.dlo button')].some((x) => /^(Start thread|Send updates)/.test((x.getAttribute('aria-label') ?? x.textContent).trim()))`), false);
     assert.equal(await app.run(`window.__m2Sent.filter((c) => c.name === 'deliverable.note_send_batch').length`), 0, "nothing sent from the picture");
-    await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .u-cr-it[data-parent]>.u-cr-a')).click()`);
+    await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .dlv-close')).click()`);
     await app.until(`!document.querySelector('.dlo')`);
 
     // The document's tray: both replies, and its Send.
@@ -1331,7 +1331,7 @@ test("a picture's Notes list only its own replies and never send them; the deliv
     }, 20_000, "both replies kept, Shot B's note reopened");
     await app.until(`!document.querySelector('.dlv .dlv-tray-foot')`, 10_000);
   } finally {
-    await app.run(`(window.__m2Send && (__pill.the().send = window.__m2Send), delete window.__m2Send, delete window.__m2Sent, (document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .u-cr-it[data-parent]>.u-cr-a'))?.click(), __pill.go({ project: null, screen: { kind: "needs" } }), true)`).catch(() => {});
+    await app.run(`(window.__m2Send && (__pill.the().send = window.__m2Send), delete window.__m2Send, delete window.__m2Sent, (document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .dlv-close'))?.click(), __pill.go({ project: null, screen: { kind: "needs" } }), true)`).catch(() => {});
   }
 });
 

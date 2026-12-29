@@ -262,7 +262,7 @@ test("a pop-out's Ask and Deliverable have no way out of themselves but back to 
   assert.match(ask, /<Show when=\{!isPopoutWindow\(\)\}>\s*<Show when=\{!singleExpanded\(\)\} fallback=\{singleBar\(\)\}>\s*\{stepper\(\)\}\s*<\/Show>\s*\{queueBar\(\)\}\s*<\/Show>/);
   assert.match(ask, /<Show when=\{rqOn\(\) && !phone\(\) && !isPopoutWindow\(\)\}>/);
   const page = read("../deliverables/DeliverablePage.tsx");
-  assert.match(page, /onClose=\{pop \? undefined : back\}/);
+  assert.match(page, /onClose=\{pop \? undefined : close\}/);
   assert.match(page, /canShowBeside=\{!pop && !phone\(\) && !!thread\(\)\}/);
   assert.match(page, /thread: pop \? null : thread\(\), at: shownPlace\(\)/, "nothing said above it");
   assert.match(page, /copyText\(shareableHref\(location\.href\)\)/);

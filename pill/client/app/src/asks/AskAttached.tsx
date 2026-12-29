@@ -12,8 +12,8 @@ import type { Row } from "@pill/sync";
 import { Ic, cap, str } from "../ui";
 import { reviewShown, reviewsOpened } from "../review/Review";
 import type { Sink } from "../review/Review";
-import { nameOf, openKeptFile, openThreadFile, safeMediaType, showFile } from "../files/threadFile";
-import { blobOfDataUrl, overlayShown, overlaysOpened } from "../deliverables/overlayStore";
+import { extOf, kindOf, nameOf, openKeptFile, openThreadFile, safeMediaType, showFile } from "../files/threadFile";
+import { blobOfDataUrl, overlayShown, overlaysOpened, type OverlayNav } from "../deliverables/overlayStore";
 import { loadPicture } from "../pictures";
 import { announce } from "../shell/Announcer";
 import { usePageText } from "./pageCache";
@@ -42,7 +42,7 @@ export function pictureTitle(at: string): string {
 }
 
 type Media = Extract<Shown, { as: "media" }>;
-type Opens = { item: Row; thread: string | null; to: Sink | string | null; shown: Media; name: string; code: boolean };
+type Opens = { item: Row; thread: string | null; to: Sink | string | null; shown: Media; name: string; code: boolean; nav?: () => OverlayNav | null };
 
 const asMedia = (s: Shown, m: MediaKind): Media | null => (s.as === "media" && s.media === m ? s : null);
 
@@ -77,6 +77,45 @@ export function notesToOne(to: Sink | string | null, item: Row, n?: number, of?:
   return { ...to, noteAs: attachmentNoteName(item, n, of) };
 }
 
+/** The things an ask brings that open over it, in its own order: each is opened with the way to the others. */
+export interface AttachedWalk {
+  /** The way along from the `n`th; null where it is the only one. */
+  nav: (n: number) => OverlayNav | null;
+  /** The `n`th opens over the ask, by `open`; the function returned takes it out. */
+  join: (n: number, open: () => void) => () => void;
+}
+
+export function attachedWalk(): AttachedWalk {
+  const rows = new Map<number, () => void>();
+  return {
+    nav: (n) => {
+      const order = [...rows.keys()].sort((a, b) => a - b);
+      const at = order.indexOf(n);
+      return at < 0 || order.length < 2 ? null : { at, of: order.length, go: (i) => rows.get(order[i]!)?.() };
+    },
+    join: (n, open) => {
+      rows.set(n, open);
+      return () => void (rows.get(n) === open && rows.delete(n));
+    },
+  };
+}
+
+/** Puts a row in its walk while it opens over the ask (`opens`); a web link, a page or words never do. */
+function useWalk(at: { walk?: AttachedWalk; n?: number }, opens: () => boolean, open: () => void): () => OverlayNav | null {
+  createEffect(
+    () => (at.walk && at.n && opens() ? ([at.walk, at.n] as const) : null),
+    (on) => (on ? on[0].join(on[1], open) : undefined),
+  );
+  return () => (at.walk && at.n ? at.walk.nav(at.n) : null);
+}
+
+/**
+ * Whether a file it names opens over the ask, never in Files or beside its thread: any, while notes go with the ask's
+ * answer; else a picture, a PDF, a recording or a clip, by its name (`threadFile.ts`).
+ */
+const opensOver = (to: Sink | string | null, name: string, type?: string): boolean =>
+  (!!to && typeof to === "object" && to.kind === "ask") || (!extOf(name) && !!type && !!safeMediaType(type)) || !["text", "html", "binary"].includes(kindOf(name));
+
 /** How many files and Reviews have been opened so far: a press that waits opens only if none was since. */
 const openedCount = (): number => overlaysOpened() + reviewsOpened();
 
@@ -88,23 +127,24 @@ const openedCount = (): number => overlaysOpened() + reviewsOpened();
  */
 function expand(o: Opens, url: string | null): void {
   const { shown, thread, to, name } = o;
+  const nav = o.nav?.();
   const at = str(o.item.at);
   // A picture already drawn here opens from the bytes that draw it: at once, never read again. Its notes are on its
   // path (or its address), as they always were.
   const read = shown.media === "image" ? askMediaBytes(url) : null;
   // Typed as it was read and drawn (a file whose name has no ending, as its asker said).
   const drawn = read && !read.type ? new Blob([read], { type: mimeOf(shown.path ?? shown.src, "image", shown.type) }) : read;
-  if (drawn) return showFile({ kind: "local", blob: drawn, name: shown.path ? nameOf(shown.path) : name }, to, shown.path ?? (at || shown.src), { title: name });
+  if (drawn) return showFile({ kind: "local", blob: drawn, name: shown.path ? nameOf(shown.path) : name }, to, shown.path ?? (at || shown.src), { title: name, nav });
   // A file where its thread runs: as a reply's file link opens it (a phone's photo by its preview where the browser
   // draws no HEIC), at once, called by its title; a file whose name has no ending that says, by what its asker said.
-  if (shown.path && thread) return void openThreadFile(thread, shown.path, to, { ...saidOf(shown.type), title: name });
+  if (shown.path && thread) return void openThreadFile(thread, shown.path, to, { ...saidOf(shown.type), title: name, nav });
   const att = ATT_SRC.exec(shown.src.trim());
-  if (att) return showFile({ kind: "artifact", attachment: att[1]!, name, thread }, to, at || shown.src, { title: name });
+  if (att) return showFile({ kind: "artifact", attachment: att[1]!, name, thread }, to, at || shown.src, { title: name, nav });
   // A picture the hub keeps (`sha256:`), shown from its own `data:` address: its bytes are already here, or read now
   // when it was pressed before they came (the shared picture cache answers once).
   const open = (u: string | null) => {
     const blob = u ? blobOfDataUrl(u) : null;
-    if (blob) showFile({ kind: "local", blob, name }, to, at || shown.src, { title: name });
+    if (blob) showFile({ kind: "local", blob, name }, to, at || shown.src, { title: name, nav });
   };
   if (url) return open(url);
   if (/^sha256:[0-9a-f]{64}$/i.test(shown.src.trim())) void loadPicture(shown.src.trim()).then(open, () => undefined);
@@ -117,7 +157,7 @@ function expand(o: Opens, url: string | null): void {
  * `file://`) opens there, as a reply's file link does (`files/threadFile.ts`), its notes going to the same place. A
  * reference that is neither an address nor a file is its words, never drawn as a link.
  */
-export function Evidence(props: { item: Row; thread: string | null; onPage: (page: string) => void; to: Sink | string | null; n?: number; of?: number }): JSX.Element {
+export function Evidence(props: { item: Row; thread: string | null; onPage: (page: string) => void; to: Sink | string | null; n?: number; of?: number; walk?: AttachedWalk }): JSX.Element {
   const shown = createMemo(() => shownAs(props.item));
   // Its notes name it by its place among all the ask brings (`notesToOne`).
   const to = () => notesToOne(props.to, props.item, props.n, props.of);
@@ -130,8 +170,22 @@ export function Evidence(props: { item: Row; thread: string | null; onPage: (pag
   const note = () => str(props.item.note);
   const name = () => attachmentName(props.item, shown());
   // Read through the thread it came from: with none, a file is named, not opened.
-  const open = (f: Extract<Shown, { as: "file" }>) => void openThreadFile(props.thread!, f.path, to(), { ...saidOf(f.type), ...(str(props.item.title) ? { title: str(props.item.title) } : {}) });
-  const opens = (m: Media): Opens => ({ item: props.item, thread: props.thread, to: to(), shown: m, name: name(), code: bareName(props.item) && !!m.path });
+  const open = (f: Extract<Shown, { as: "file" }>) => void openThreadFile(props.thread!, f.path, to(), { ...saidOf(f.type), ...(str(props.item.title) ? { title: str(props.item.title) } : {}), nav: nav() });
+  const openKept = (k: Extract<Shown, { as: "kept" }>) => void openKeptFile(props.thread, k.id, name(), typeof to() === "string", askTo(), nav());
+  // A picture, a recording or a clip joins the walk by its own row, which knows what it has read of it.
+  const nav = useWalk(
+    props,
+    () => {
+      const s = shown();
+      return s.as === "kept" ? opensOver(to(), name()) : s.as === "file" && !!props.thread && opensOver(to(), s.path, s.type);
+    },
+    () => {
+      const s = shown();
+      if (s.as === "kept") openKept(s);
+      else if (s.as === "file") open(s);
+    },
+  );
+  const opens = (m: Media): Opens => ({ item: props.item, thread: props.thread, to: to(), shown: m, name: name(), code: bareName(props.item) && !!m.path, nav });
   const words = () => (kind() === "picture" ? pictureTitle(at()) : str(props.item.title) || at());
   const aside = () => (kind() === "picture" ? t("asks.aPicture") : note() || (kind() === "file" ? kindWord(shown()) : ""));
   return (
@@ -158,8 +212,8 @@ export function Evidence(props: { item: Row; thread: string | null; onPage: (pag
           </Show>
         </li>
       </Match>
-      <Match when={props.thread || needsNoThread(shown()) ? asMedia(shown(), "image") : null}>{(m) => <PictureEvidence o={opens(m())} note={note()} legacy={kind() === "picture"} />}</Match>
-      <Match when={props.thread ? (asMedia(shown(), "video") ?? asMedia(shown(), "audio")) : null}>{(m) => <PlayedEvidence o={opens(m())} note={note()} />}</Match>
+      <Match when={props.thread || needsNoThread(shown()) ? asMedia(shown(), "image") : null}>{(m) => <PictureEvidence o={opens(m())} walk={props.walk} n={props.n} note={note()} legacy={kind() === "picture"} />}</Match>
+      <Match when={props.thread ? (asMedia(shown(), "video") ?? asMedia(shown(), "audio")) : null}>{(m) => <PlayedEvidence o={opens(m())} walk={props.walk} n={props.n} note={note()} />}</Match>
       <Match when={props.thread && shown().as === "file" ? (shown() as Extract<Shown, { as: "file" }>) : null}>
         {(f) => (
           <li class="lge-item">
@@ -177,7 +231,7 @@ export function Evidence(props: { item: Row; thread: string | null; onPage: (pag
         {(k) => (
           <li class="lge-item">
             <Mark i="i-clip" />
-            <button type="button" class="ln lge-open lge-t" onClick={() => void openKeptFile(props.thread, k().id, name(), typeof to() === "string", askTo())}>
+            <button type="button" class="ln lge-open lge-t" onClick={() => openKept(k())}>
               {name()}
             </button>
             <Show when={note()}>
@@ -213,11 +267,12 @@ function PageEvidence(props: { page: string; note: string; onPage: (page: string
  * button, opening it full size. Until then, the shape it takes; if it cannot be read, or read but not drawn, its name
  * (a button that opens it where it is) and why.
  */
-function PictureEvidence(props: { o: Opens; note: string; legacy: boolean }): JSX.Element {
+function PictureEvidence(props: { o: Opens; note: string; legacy: boolean; walk?: AttachedWalk; n?: number }): JSX.Element {
   // In low-bandwidth mode it is a row, as a file is: its name opens it, and nothing is read until then. Decided once.
   const spares = decideLowBandwidth();
+  useWalk(props, () => spares() === true, () => expand(props.o, null));
   return (
-    <Show when={spares()} fallback={<PictureDrawn o={props.o} note={props.note} legacy={props.legacy} waits={spares() === null} keep={spares.keep} />}>
+    <Show when={spares()} fallback={<PictureDrawn o={props.o} note={props.note} legacy={props.legacy} walk={props.walk} n={props.n} waits={spares() === null} keep={spares.keep} />}>
       <li class="lge-item">
         <Mark i="i-img" />
         <button type="button" class={`ln lge-open lge-t${props.o.code ? " lge-code" : ""}`} title={props.o.shown.path ?? undefined} onClick={() => expand(props.o, null)}>
@@ -230,7 +285,7 @@ function PictureEvidence(props: { o: Opens; note: string; legacy: boolean }): JS
 }
 
 /** `waits`: whether it may be read is not known yet, so it is not. `keep`: told once it is drawn or asked for, so it stays. */
-function PictureDrawn(props: { o: Opens; note: string; legacy: boolean; waits: boolean; keep: () => void }): JSX.Element {
+function PictureDrawn(props: { o: Opens; note: string; legacy: boolean; walk?: AttachedWalk; n?: number; waits: boolean; keep: () => void }): JSX.Element {
   const { url, why } = useAskMedia(
     () => props.o.thread,
     () => (props.waits ? null : props.o.shown.src),
@@ -244,6 +299,8 @@ function PictureDrawn(props: { o: Opens; note: string; legacy: boolean; waits: b
   createEffect(url, (u) => void (u && props.keep()));
   const path = () => props.o.shown.path;
   const fault = () => why() || (broken() ? t("asks.noPreview") : "");
+  /** It opens full size: drawn or to be, or where it is. */
+  useWalk(props, () => !fault() || !!path() || ATT_SRC.test(props.o.shown.src.trim()), () => expand(props.o, fault() ? null : url()));
   // Pressed while it is still read: opened full size once it is, never a press lost. One that cannot be read lets the
   // press go, its name and why shown in its place (and said); so does any file or Review opened after the press, which
   // it never replaces. A file where its thread runs, or one the hub keeps by its own address, opens at once (the
@@ -435,7 +492,7 @@ function PictureDrawn(props: { o: Opens; note: string; legacy: boolean; waits: b
  * which reads it then and plays it in place: nothing is read before. One that cannot be read or played says why, and
  * opens full size instead (Review, or the file sheet with Download).
  */
-function PlayedEvidence(props: { o: Opens; note: string }): JSX.Element {
+function PlayedEvidence(props: { o: Opens; note: string; walk?: AttachedWalk; n?: number }): JSX.Element {
   const kind = () => props.o.shown.media;
   const [want, setWant] = createSignal(false, { ownedWrite: true });
   const [broken, setBroken] = createSignal(false, { ownedWrite: true });
@@ -451,6 +508,7 @@ function PlayedEvidence(props: { o: Opens; note: string }): JSX.Element {
   const word = () => (kind() === "audio" ? t("asks.recording") : t("asks.clip"));
   const fault = () => why() || (broken() ? t("asks.noPlayback") : "");
   const loading = () => want() && !url() && !fault();
+  useWalk(props, () => true, () => expand(props.o, broken() ? null : url()));
   // Played once read: the press on Play asked for it. A browser that holds it back leaves its own controls to press.
   const play = (el: HTMLMediaElement) => queueMicrotask(() => void el.play?.()?.catch?.(() => {}));
   return (
@@ -513,11 +571,12 @@ export function AttachedStrip(props: { ask: string; items: Row[]; thread: string
   }));
   const strip = () => things().slice(0, STRIP_MOST);
   const more = () => things().length - strip().length;
+  const walk = attachedWalk();
   return (
     <Show when={things().length > 0}>
       <ul class="ask-att" aria-label={t("asks.attached")}>
         <For each={strip()} keyed={(t) => t.key}>
-          {(t) => <StripThing item={t().item} ask={props.ask} thread={props.thread} to={notesToOne(props.to, t().item, t().n, props.items.length)} onMore={props.onMore} />}
+          {(t) => <StripThing item={t().item} ask={props.ask} thread={props.thread} to={notesToOne(props.to, t().item, t().n, props.items.length)} n={t().n} walk={walk} onMore={props.onMore} />}
         </For>
         <Show when={more() > 0}>
           <li>
@@ -531,10 +590,27 @@ export function AttachedStrip(props: { ask: string; items: Row[]; thread: string
   );
 }
 
-function StripThing(props: { item: Row; ask: string; thread: string | null; to: Sink | string | null; onMore: () => void }): JSX.Element {
+function StripThing(props: { item: Row; ask: string; thread: string | null; to: Sink | string | null; n: number; walk: AttachedWalk; onMore: () => void }): JSX.Element {
   const shown = createMemo(() => shownAs(props.item));
   const name = () => attachmentName(props.item, shown());
-  const opens = (m: Media): Opens => ({ item: props.item, thread: props.thread, to: props.to, shown: m, name: name(), code: bareName(props.item) && !!m.path });
+  const openFile = (f: Extract<Shown, { as: "file" }>) => void openThreadFile(props.thread!, f.path, props.to, { ...saidOf(f.type), nav: nav() });
+  const openKept = (k: Extract<Shown, { as: "kept" }>) => void openKeptFile(props.thread, k.id, name(), typeof props.to === "string", typeof props.to === "object" ? props.to : null, nav());
+  // A picture joins by its own button, which knows whether it can be read.
+  const nav = useWalk(
+    props,
+    () => {
+      const s = shown();
+      if (s.as === "media") return s.media !== "image";
+      return s.as === "kept" ? opensOver(props.to, name()) : s.as === "file" && opensOver(props.to, s.path, s.type);
+    },
+    () => {
+      const s = shown();
+      if (s.as === "media") expand(opens(s), null);
+      else if (s.as === "kept") openKept(s);
+      else if (s.as === "file") openFile(s);
+    },
+  );
+  const opens = (m: Media): Opens => ({ item: props.item, thread: props.thread, to: props.to, shown: m, name: name(), code: bareName(props.item) && !!m.path, nav });
   const chip = (onClick: () => void) => (
     <button type="button" class="ask-att-c" title={name()} onClick={onClick}>
       <Ic i={iconOf(shown(), str(props.item.kind))} class="ic s" />
@@ -545,7 +621,7 @@ function StripThing(props: { item: Row; ask: string; thread: string | null; to: 
     <li>
       <Switch fallback={chip(() => props.onMore())}>
         <Match when={shown().as === "page" ? (shown() as Extract<Shown, { as: "page" }>).page : null}>{(page) => <StripPage ask={props.ask} page={page()} title={str(props.item.title)} />}</Match>
-        <Match when={asMedia(shown(), "image")}>{(m) => <StripPicture o={opens(m())} chip={chip} onMore={props.onMore} />}</Match>
+        <Match when={asMedia(shown(), "image")}>{(m) => <StripPicture o={opens(m())} walk={props.walk} n={props.n} chip={chip} onMore={props.onMore} />}</Match>
         <Match when={shown().as === "web" ? (shown() as Extract<Shown, { as: "web" }>) : null}>
           {(w) => (
             <a class="ask-att-c" href={w().href} target="_blank" rel="noreferrer" title={name()}>
@@ -555,9 +631,9 @@ function StripThing(props: { item: Row; ask: string; thread: string | null; to: 
           )}
         </Match>
         <Match when={shown().as === "media" ? (shown() as Media) : null}>{(m) => chip(() => expand(opens(m()), null))}</Match>
-        <Match when={shown().as === "file" ? (shown() as Extract<Shown, { as: "file" }>) : null}>{(f) => chip(() => void openThreadFile(props.thread!, f().path, props.to, saidOf(f().type)))}</Match>
+        <Match when={shown().as === "file" ? (shown() as Extract<Shown, { as: "file" }>) : null}>{(f) => chip(() => openFile(f()))}</Match>
         <Match when={shown().as === "kept" ? (shown() as Extract<Shown, { as: "kept" }>) : null}>
-          {(k) => chip(() => void openKeptFile(props.thread, k().id, name(), typeof props.to === "string", typeof props.to === "object" ? props.to : null))}
+          {(k) => chip(() => openKept(k()))}
         </Match>
       </Switch>
     </li>
@@ -580,7 +656,7 @@ function StripPage(props: { ask: string; page: string; title: string }): JSX.Ele
  * A picture on the card: small and whole, opening full size; by its name when it cannot be read or drawn. Pressed before
  * it is read, or when it cannot be, it opens where it is (a file where its thread runs) or on the ask's own screen.
  */
-function StripPicture(props: { o: Opens; chip: (onClick: () => void) => JSX.Element; onMore: () => void }): JSX.Element {
+function StripPicture(props: { o: Opens; walk: AttachedWalk; n: number; chip: (onClick: () => void) => JSX.Element; onMore: () => void }): JSX.Element {
   // In low-bandwidth mode it is its name, as one that cannot be drawn is, and nothing is read. Decided once.
   const spares = decideLowBandwidth();
   const { url, why } = useAskMedia(
@@ -592,9 +668,12 @@ function StripPicture(props: { o: Opens; chip: (onClick: () => void) => JSX.Elem
   );
   createEffect(url, (u) => void (u && spares.keep()));
   const [broken, setBroken] = createSignal(false, { ownedWrite: true });
+  /** It has an address of its own to be opened at, read here or not. */
+  const placed = () => !!props.o.shown.path || ATT_SRC.test(props.o.shown.src.trim());
+  useWalk(props, () => placed() || !!spares() || (!!url() && !broken()), () => expand(props.o, broken() ? null : url()));
   const go = (u: Accessor<string | null>) => () => {
     const at = broken() ? null : u();
-    if (at || props.o.shown.path || spares() || ATT_SRC.test(props.o.shown.src.trim())) expand(props.o, at);
+    if (at || placed() || spares()) expand(props.o, at);
     else props.onMore();
   };
   return (

@@ -23,8 +23,7 @@ import { useModel } from "../model";
 import { entityOf, openEntity, titleNow } from "../attach/entities";
 import { go, go as goPlace, goBack, marks, onLeave, phone, place, replacePlace, settingsAt } from "../route";
 import { seedPane } from "../shell/viewport";
-import { isCrumbOf, leaveInPlace, stayOver, nameCrumb, sayAbove, type Crumb, type Room } from "../shell/breadcrumbs";
-import { shownScreenOf } from "../shell/useTrail";
+import { nameCrumb, sayAbove } from "../shell/breadcrumbs";
 import { ScreenTrail, SecondPaneTrail } from "../shell/ScreenTrail";
 import { shownPlace, shownScreen } from "../shell/shownPlace";
 import { isThreadId } from "../ids";
@@ -123,7 +122,8 @@ import { targetKey, type DeliverableTarget } from "../deliverables/DeliverableVi
 import { SharedSurface, remountSurface } from "../deliverables/sharedSurface";
 import { useExpandedFocus } from "../deliverables/expandedFocus";
 import { sidebarReturns } from "../shell/SidebarResize";
-import { placementCloses } from "../deliverables/surfaceModel";
+import { filesInOrder, placementCloses } from "../deliverables/surfaceModel";
+import { stepHold, type FileSiblings } from "../deliverables/FileSteps";
 import type { Place } from "../route";
 import { isPopoutWindow, offersPopout, openInNewWindow, popoutShortcutLabel, threadPopoutTarget } from "../shell/popout";
 import type { DeliverablePlacement } from "../deliverables/adapterContract";
@@ -3879,6 +3879,32 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     const r = threadFiles.list().find((d) => d.id === t.id);
     return r ? deliverableRefreshKey(r) : "";
   });
+  /** The thread's files in the order it made them, for the one beside it: Expanded at its own address walks the same. */
+  const fileWalk = createMemo(() => (hasFeature("deliverable_thread_stepper") ? filesInOrder(threadFiles.list()) : []));
+  const fileStep = stepHold();
+  const besideFiles = createMemo((): FileSiblings | null => {
+    const t = beside()?.target;
+    const all = fileWalk();
+    const at = t?.kind === "deliverable" ? all.findIndex((d) => d.id === t.id) : -1;
+    if (at < 0) return null;
+    return {
+      at,
+      total: all.length,
+      counted: !threadFiles.more(),
+      name: all[at]!.name,
+      before: all[at - 1]?.name,
+      after: all[at + 1]?.name,
+      onStep: (dir, by) => {
+        const next = all[at + dir];
+        if (!next) return;
+        fileStep.put(dir, by, next.id);
+        // Shown as this one is; from Compare in place, Expanded.
+        const view = untrack(beside)?.view ? { view: "expanded" as const } : {};
+        void openBeside(props.id, { target: { kind: "deliverable", id: next.id }, ...view }).then((ok) => void (ok || fileStep.drop()));
+      },
+      heldStep: fileStep.heldFor(all[at]!.id),
+    };
+  });
   // Find's linked results in the one side region (wiki engineering/in-thread-search §1.2): the lineage steps aside.
   const [findLinked, setFindLinked] = createSignal(false, { ownedWrite: true });
   // A metered session's screenshots (NI-P4), in the same side region: the session they are of, while it is live here.
@@ -6765,22 +6791,16 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
           const backToPanel = () => (b().view === "expanded" && !phone() ? () => setBesideView(props.id, undefined) : undefined);
           /** Escape's way back, as the bar's: from Compare the close steps come first. */
           const collapse = async () => {
-            stayOver(shownScreenOf());
             const back = backToPanel();
             if (back) return back();
             if (await mayLeaveBeside(props.id)) toPanel();
           };
-          /** A crumb pressed over the thread: the thread is where the file came from (as Escape); any other leaves both. */
-          const goUp = async (c: Crumb) => {
-            const self = shownScreenOf();
-            const close = () => (!b().view || phone() ? void closeBeside(props.id) : toPanel());
-            if (!isCrumbOf(c, self)) return leaveInPlace(c, { check: () => () => mayLeaveBeside(props.id), close, self });
-            stayOver(self);
-            const same = backToPanel();
-            if (same) same();
-            else if (await mayLeaveBeside(props.id)) close();
+          /** What the file is called before it is read: as the thread's list, its message or its path has it. */
+          const hintOf = (t: DeliverableTarget): string | null => {
+            if (t.kind === "deliverable") return threadFiles.list().find((d) => d.id === t.id)?.name ?? null;
+            if (t.kind === "node") return t.path.split(/[\\/]/).pop() || null;
+            return t.kind === "page" ? null : t.name;
           };
-          const trail = (room: () => Room) => <ScreenTrail over={() => shownRecord()?.name ?? ""} room={room()} onGo={(c) => void goUp(c)} />;
           // Pin to sidebar from beside the thread (Sidebar Pages S4, Surface 5), as Expanded and Files offer it: a
           // Deliverable on its own project's sidebar (Home's for one of no project), once read so whether it is archived
           // is known; a machine's file on Home's. A page an agent made before the terms were locked is no Deliverable.
@@ -6812,7 +6832,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
             if (at) void toggleFilePin(views, { node: at.node, path: at.path, name: at.path.split("/").pop() || at.path }, null, pinned);
           };
           return (
-            <FileFrame host={layout.host} phone={phone()} expanded={!!b().view && !phone()} onClose={() => (stayOver(shownScreenOf()), leaveBeside(props.id))} onCollapse={collapse}>
+            <FileFrame host={layout.host} phone={phone()} expanded={!!b().view && !phone()} onClose={() => leaveBeside(props.id)} onCollapse={collapse}>
               {/* The app's one shared surface (sharedSurface.tsx): Expanded at its own address takes the same mount. */}
               <SharedSurface
                 // False once the file was closed (Close, Escape, the lineage): the shared surface lets it go at once.
@@ -6829,12 +6849,10 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
                 placement={surfacePlacement()}
                 context="thread"
                 closeCheck={(c) => setBesideCheck(props.id, c)}
-                trail={b().view || phone() ? trail : undefined}
-                // The surface ran its close steps already: Compare in place goes back to the panel, else the file goes.
-                onClose={() => {
-                  if (!b().view || phone()) return closeBeside(props.id);
-                  toPanel();
-                }}
+                // The surface ran its close steps already: the file goes, however it is shown (`i-beside` puts it back in the panel).
+                onClose={() => closeBeside(props.id)}
+                siblings={besideFiles()}
+                nameHint={hintOf(b().target)}
                 onPlacementChange={(p) => {
                   const from = surfacePlacement();
                   if (p === "panel") {

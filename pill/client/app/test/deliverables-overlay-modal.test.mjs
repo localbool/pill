@@ -13,7 +13,6 @@ import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 import { cmd, rows, uploadKept } from "./deliverables-seed.mjs";
 import { reportPdf } from "./pdf-fixture.mjs";
-import { upFrom } from "./crumbs-up.mjs";
 
 const J = JSON.stringify;
 const step = (what) => console.log(`step: ${what}`);
@@ -45,7 +44,7 @@ async function press(app, expr) {
 const DLO = `document.querySelector('.dlo')`;
 /** The overlay as a modal: its role, and whether the focus is in it. */
 const MODAL = `(() => { const o = ${DLO}; return o ? { role: o.getAttribute('role'), modal: o.getAttribute('aria-modal'), label: o.getAttribute('aria-label'), focusIn: !!document.activeElement?.closest?.('.dlo') } : null; })()`;
-const NAV = `(document.querySelector('.dlo .dlo-nav .dlo-tok')?.textContent ?? '').trim()`;
+const NAV = `(document.querySelector('.dlo .dlv-sibs-n')?.textContent ?? '').trim()`;
 const TITLE = `(document.querySelector('.dlo .dlv-title')?.textContent ?? '').trim()`;
 const view = (id) => `document.querySelector(${J(`.main.akv[data-ask="${id}"]`)})`;
 const li = (id) => `document.querySelector(${J(`.main .akrl > li[data-ask-id="${id}"]`)})`;
@@ -243,27 +242,36 @@ for (const d of [
 
       step(`${d.name}: the first picture opens in the overlay, the focus in it`);
       await app.run(`(${THUMB}.focus({ preventScroll: true }), ${THUMB}.click(), true)`);
-      await app.until(`${NAV} === '1 of 3' && ${TITLE} === 'First take' && ${MODAL}?.focusIn === true`, 15_000).catch(async (e) => {
+      await app.until(`${NAV} === '1 / 3' && ${TITLE} === 'First take' && ${MODAL}?.focusIn === true`, 15_000).catch(async (e) => {
         throw new Error(`${e.message}: ${await dump(app)}`);
       });
 
       step(`${d.name}: the arrow keys step, the overlay (a dialog itself) never taken for one in their way`);
       await key(app, "ArrowRight");
-      await app.until(`${NAV} === '2 of 3' && ${TITLE} === 'Second take'`, 5_000);
+      await app.until(`${NAV} === '2 / 3' && ${TITLE} === 'Second take'`, 5_000);
       await app.until(`${MODAL}?.focusIn === true`, 3_000);
       await key(app, "ArrowLeft");
-      await app.until(`${NAV} === '1 of 3' && ${TITLE} === 'First take'`, 5_000);
+      await app.until(`${NAV} === '1 / 3' && ${TITLE} === 'First take'`, 5_000);
 
-      step(`${d.name}: Next keeps the focus on Next, so it can be pressed again`);
-      const NEXT = `document.querySelector('.dlo .dlo-nav button[aria-label=Next]')`;
+      step(`${d.name}: Next pressed by a pointer puts the focus on the next file's name; by a key it stays on Next, and at the end there is no more`);
+      const NEXT = `document.querySelector('.dlo .dlv-sibs [data-step="1"]')`;
       await app.until(`${MODAL}?.focusIn === true && !!${NEXT}`, 3_000);
       await press(app, NEXT);
-      await app.until(`${NAV} === '2 of 3'`, 5_000);
-      await app.until(`document.activeElement === ${NEXT}`, 3_000).catch(async (e) => {
-        throw new Error(`${e.message}: focus left Next: ${await dump(app)}`);
+      await app.until(`${NAV} === '2 / 3'`, 5_000);
+      const NAME = `document.querySelector('.dlo .dlv-title')`;
+      await app.until(`document.activeElement === ${NAME}`, 3_000).catch(async (e) => {
+        throw new Error(`${e.message}: focus not on the name: ${await dump(app)}`);
       });
+      await key(app, "ArrowLeft");
+      await app.until(`${NAV} === '1 / 3' && document.activeElement === ${NEXT}`, 5_000);
       await app.run(`(${NEXT}.click(), true)`);
-      await app.until(`${NAV} === '3 of 3' && ${TITLE} === 'Third take'`, 5_000);
+      await app.until(`${NAV} === '2 / 3' && document.activeElement === ${NEXT}`, 5_000);
+      await app.run(`(${NEXT}.click(), true)`);
+      await app.until(`${NAV} === '3 / 3' && ${TITLE} === 'Third take' && ${NEXT}.disabled`, 5_000);
+      await app.until(`document.activeElement === document.querySelector('.dlo .dlv-sibs [data-step="-1"]')`, 3_000);
+      await key(app, "ArrowRight");
+      await sleep(400);
+      assert.equal(await app.run(NAV), "3 / 3", "the end is the end: no wrap");
 
       step(`${d.name}: Escape closes the overlay alone: the ask stays, focus back on the first picture`);
       await key(app, "Escape");
@@ -315,7 +323,7 @@ test("an ask's Markdown file, real bytes: drawn in the overlay over the ask, a n
     const FILE = `[...document.querySelectorAll('.main.akv .lge li button.ln')].find((b) => b.textContent.trim() === ${J(NAME)})`;
     await app.until(`!!${FILE}`, 20_000);
     await app.run(`(${FILE}.focus({ preventScroll: true }), ${FILE}.click(), true)`);
-    const DRAWN = `(() => { const o = ${DLO}; const v = o?.querySelector('.dlv[data-context]'); return o && v ? { over: o.dataset.context, ctx: v.dataset.context, back: o.querySelector('.dlv-bar .u-cr-it[data-parent]>.u-cr-a')?.textContent.trim() ?? null, heading: [...o.querySelectorAll('h1, h2, h3')].some((h) => h.textContent.trim() === 'Release notes'), words: o.textContent.includes(${J(WORDS)}), raw: o.textContent.includes('# Release notes') } : null; })()`;
+    const DRAWN = `(() => { const o = ${DLO}; const v = o?.querySelector('.dlv[data-context]'); return o && v ? { over: o.dataset.context, ctx: v.dataset.context, back: o.querySelector('.dlv-bar .dlv-close')?.getAttribute('aria-label') ?? null, heading: [...o.querySelectorAll('h1, h2, h3')].some((h) => h.textContent.trim() === 'Release notes'), words: o.textContent.includes(${J(WORDS)}), raw: o.textContent.includes('# Release notes') } : null; })()`;
     const shown = await app.until(`(() => { const d = ${DRAWN}; return d && d.words ? d : null; })()`, 20_000).catch(async (e) => {
       throw new Error(`${e.message}: never drawn: ${await app.run(`JSON.stringify({ dlo: ${MODAL}, title: document.querySelector('.dlo .dlv-title')?.textContent ?? null, opening: !!document.querySelector('.dlo .dlv-skel'), trouble: document.querySelector('.dlo .dlv-trouble, .dlo [role=alert]')?.textContent ?? null })`)}`);
     });
@@ -382,11 +390,11 @@ test("phone 390: a gallery on the ask's own screen steps by Previous, Next and t
     const zoomable = (z) => /user-scalable=yes/.test(z) && /maximum-scale=5/.test(z);
     const fixed = (z) => /user-scalable=no/.test(z) && /maximum-scale=1\b/.test(z);
     assert.ok(fixed(await app.run(ZOOM)), `the ask's screen never zooms: ${await app.run(ZOOM)}`);
-    const NEXT = `document.querySelector('.dlo .dlo-nav button[aria-label=Next]')`;
-    const PREV = `document.querySelector('.dlo .dlo-nav button[aria-label=Previous]')`;
+    const NEXT = `document.querySelector('.dlo .dlv-sibs [data-step="1"]')`;
+    const PREV = `document.querySelector('.dlo .dlv-sibs [data-step="-1"]')`;
     const open = async () => {
       await app.run(`(${THUMB}.focus({ preventScroll: true }), ${THUMB}.click(), true)`);
-      await app.until(`${NAV} === '1 of 3' && ${TITLE} === 'First take' && ${MODAL}?.focusIn === true`, 15_000).catch(async (e) => {
+      await app.until(`${NAV} === '1 / 3' && ${TITLE} === 'First take' && ${MODAL}?.focusIn === true`, 15_000).catch(async (e) => {
         throw new Error(`${e.message}: ${await dump(app)}`);
       });
       const z = await app.run(ZOOM);
@@ -403,36 +411,41 @@ test("phone 390: a gallery on the ask's own screen steps by Previous, Next and t
       });
     };
 
-    step("phone: Next, then Previous, keep the focus on the one pressed");
+    step("phone: Next, then Previous: the focus goes to the name of the file come to");
     await open();
     await app.until(`!!${NEXT} && !!${PREV}`, 5_000);
     const box = await app.run(`[${NEXT}, ${PREV}, document.querySelector('.dlo .dlo-done')].map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height), r.bottom <= innerHeight]; })`);
     for (const [w, h, inside] of box) assert.ok(w >= 44 && h >= 44 && inside, `a finger's target, on screen: ${J(box)}`);
     await press(app, NEXT);
-    await app.until(`${NAV} === '2 of 3' && ${TITLE} === 'Second take'`, 5_000);
-    await app.until(`document.activeElement === ${NEXT}`, 3_000);
+    await app.until(`${NAV} === '2 / 3' && ${TITLE} === 'Second take'`, 5_000);
+    const NAME = `document.querySelector('.dlo .dlv-title')`;
+    await app.until(`document.activeElement === ${NAME}`, 3_000);
     await press(app, PREV);
-    await app.until(`${NAV} === '1 of 3' && ${TITLE} === 'First take'`, 5_000);
-    await app.until(`document.activeElement === ${PREV}`, 3_000);
+    await app.until(`${NAV} === '1 / 3' && ${TITLE} === 'First take'`, 5_000);
+    await app.until(`document.activeElement === ${NAME}`, 3_000);
 
-    step("phone: the arrows step from the overlay itself, round the ends");
+    step("phone: the arrows step from the overlay itself, and stop at the ends");
     await app.run(`(${DLO}.focus({ preventScroll: true }), true)`);
     await key(app, "ArrowLeft");
-    await app.until(`${NAV} === '3 of 3' && ${TITLE} === 'Third take'`, 5_000);
-    await app.until(`${MODAL}?.focusIn === true`, 3_000);
+    await sleep(400);
+    assert.equal(await app.run(NAV), "1 / 3", "nothing before the first");
     await app.run(`(${DLO}.focus({ preventScroll: true }), true)`);
     await key(app, "ArrowRight");
-    await app.until(`${NAV} === '1 of 3'`, 5_000);
+    await app.until(`${NAV} === '2 / 3' && ${TITLE} === 'Second take'`, 5_000);
+    await app.until(`${MODAL}?.focusIn === true`, 3_000);
+    await app.run(`(${DLO}.focus({ preventScroll: true }), true)`);
+    await key(app, "ArrowLeft");
+    await app.until(`${NAV} === '1 / 3'`, 5_000);
     assert.ok(zoomable(await app.run(ZOOM)), "still zoomable while stepping");
 
     step("phone: Done closes it, pinch-zoom taken back, focus on the first picture");
     await press(app, `document.querySelector('.dlo .dlo-done')`);
     await closed("Done");
 
-    step("phone: Back closes it the same way");
+    step("phone: Close closes it the same way");
     await open();
-    await upFrom(app, ".dlo .dlv-bar", (el) => press(app, el));
-    await closed("Back");
+    await press(app, `document.querySelector('.dlo .dlv-bar .dlv-close')`);
+    await closed("Close");
 
     step("phone: Escape (a keyboard's, or a system Back's) closes it the same way");
     await open();

@@ -171,6 +171,6 @@ test("the slider is gated by its own word: unsaid, Compare's adapter is told of 
 
 test("the stepper is gated by its own word: unsaid, nothing of the thread is read for it", () => {
   const page = src("deliverables/DeliverablePage.tsx");
-  assert.match(page, /const steps = \(\) => !pop && !props\.page && hasFeature\("deliverable_thread_stepper"\);/);
-  assert.match(page, /useThreadDeliverables\(\(\) => \(steps\(\) \? \(from\(\) \?\? thread\(\)\) : null\), \(\) => null, came\?\.files\)/);
+  assert.match(page, /const steps = \(\) => !pop && !props\.page && !came\?\.index && hasFeature\("deliverable_thread_stepper"\);/);
+  assert.match(page, /useThreadDeliverables\(\(\) => \(steps\(\) \? \(from\(\) \?\? thread\(\)\) : null\), \(\) => null, came\?\.thread\)/);
 });

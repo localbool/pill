@@ -309,12 +309,12 @@ for (const [width, height] of [
 
       step(`${width} a gallery stepped through in the Deliverable Overlay, over the ask`);
       await app.run(`${pane}.querySelector('.rbk-grid li button').click()`);
-      const nav = `(document.querySelector('.dlo .dlo-nav .dlo-tok')?.textContent ?? '').trim()`;
+      const nav = `(document.querySelector('.dlo .dlv-sibs-n')?.textContent ?? '').trim()`;
       const titled = `(document.querySelector('.dlo .dlv-title')?.textContent ?? '').trim()`;
-      await app.until(`${nav} === '1 of 2' && ${titled} === 'First take' && !!document.querySelector('.dlo .dla-img')`, 15_000);
+      await app.until(`${nav} === '1 / 2' && ${titled} === 'First take' && !!document.querySelector('.dlo .dla-img')`, 15_000);
       assert.equal(await app.run(`!!document.querySelector('.rvx')`), false, "never the legacy Review");
-      await app.run(`document.querySelector('.dlo .dlo-nav button[aria-label=Next]').click()`);
-      await app.until(`${nav} === '2 of 2' && ${titled} === 'Second take'`);
+      await app.run(`document.querySelector('.dlo .dlv-sibs [data-step="1"]').click()`);
+      await app.until(`${nav} === '2 / 2' && ${titled} === 'Second take'`);
       await app.run(`document.querySelector('.dlo .dlo-done').click()`);
       await app.until(`!document.querySelector('.dlo')`);
 
@@ -1082,7 +1082,7 @@ for (const d of [
       step("a bare pill-att:// capture opens full size in the Deliverable Overlay, from the bytes already drawn");
       await app.run(`${pane}.querySelector('.rbk-grid li button').click()`);
       await app.until(`!!document.querySelector('.dlo .dla-img')`, 15_000);
-      assert.equal(await app.run(`(document.querySelector('.dlo .dlo-nav .dlo-tok')?.textContent ?? '').trim()`), "1 of 3");
+      assert.equal(await app.run(`(document.querySelector('.dlo .dlv-sibs-n')?.textContent ?? '').trim()`), "1 / 3");
       await app.run(`document.querySelector('.dlo .dlo-done').click()`);
       await app.until(`!document.querySelector('.dlo')`);
 
@@ -1246,8 +1246,8 @@ for (const d of [
         if (mode === "ink") {
           step(`${d.name}: a kept picture opened full size`);
           await app.run(`${grid}.querySelector('li .rbk-img').click()`);
-          const nav = `(document.querySelector('.dlo .dlo-nav .dlo-tok')?.textContent ?? '').trim()`;
-          await app.until(`${nav} === '1 of 5' && !!document.querySelector('.dlo .dla-img')`, 20_000);
+          const nav = `(document.querySelector('.dlo .dlv-sibs-n')?.textContent ?? '').trim()`;
+          await app.until(`${nav} === '1 / 5' && !!document.querySelector('.dlo .dla-img')`, 20_000);
           if (SHOTS) {
             await sleep(500);
             await app.shot(join(SHOTS, `ask-media-gallery-${d.name}-${look}-open.png`));
@@ -1341,11 +1341,11 @@ for (const d of [
         if (mode === "ink") {
           step(`${d.name}: each opened full size by its own name`);
           await app.run(`${grid}.querySelector('li .rbk-img').click()`);
-          const nav = `(document.querySelector('.dlo .dlo-nav .dlo-tok')?.textContent ?? '').trim()`;
+          const nav = `(document.querySelector('.dlo .dlv-sibs-n')?.textContent ?? '').trim()`;
           const titled = `(document.querySelector('.dlo .dlv-title')?.textContent ?? '').trim()`;
-          await app.until(`${nav} === '1 of 2' && ${titled} === '001-form-card-filled.png'`, 20_000);
-          await app.run(`document.querySelector('.dlo .dlo-nav button[aria-label=Next]').click()`);
-          await app.until(`${nav} === '2 of 2' && ${titled} === '002-hero.png'`, 15_000);
+          await app.until(`${nav} === '1 / 2' && ${titled} === '001-form-card-filled.png'`, 20_000);
+          await app.run(`document.querySelector('.dlo .dlv-sibs [data-step="1"]').click()`);
+          await app.until(`${nav} === '2 / 2' && ${titled} === '002-hero.png'`, 15_000);
           await app.run(`document.querySelector('.dlo .dlo-done').click()`);
           await app.until(`!document.querySelector('.dlo')`);
         }

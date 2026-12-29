@@ -14,7 +14,7 @@ import { dismissToast, toast } from "../kit/Toast";
 import { openBeside } from "../thread/besideStore";
 import type { DeliverableTarget } from "../deliverables/DeliverableView";
 import type { Sink } from "../review/Review";
-import { openDeliverableOverlay, type OverlayContext } from "../deliverables/overlayStore";
+import { openDeliverableOverlay, type OverlayContext, type OverlayNav } from "../deliverables/overlayStore";
 import { imageNoteLabel } from "../deliverables/imageNoteLabel";
 import type { DeliverableImageNotes, DeliverableNoteSink } from "../deliverables/noteSinkBridge";
 import { str } from "../ui";
@@ -408,6 +408,8 @@ interface Open {
   still: () => boolean;
   signal: AbortSignal;
   done: () => void;
+  /** The files it was opened among, for the overlay's steps. */
+  nav?: OverlayNav | null;
 }
 
 /**
@@ -505,9 +507,10 @@ export type PictureNotesTo = string | Sink | DeliverableImageNotes | null;
 
 /**
  * Shows a file in the Deliverable Overlay over the screen it was opened from, at once: the surface reads it by its own
- * way (a PDF by range, a recording from its address), never read whole here first. Notes go where `to` says.
+ * way (a PDF by range, a recording from its address), never read whole here first. Notes go where `to` says. `nav`: the
+ * files it stands among, where its opener lists them.
  */
-export function showFile(target: DeliverableTarget, to: PictureNotesTo, name: string, opts: { title?: string; label?: string; mime?: string | null; onClosed?: () => void; context?: OverlayContext } = {}): void {
+export function showFile(target: DeliverableTarget, to: PictureNotesTo, name: string, opts: { title?: string; label?: string; mime?: string | null; onClosed?: () => void; context?: OverlayContext; nav?: OverlayNav | null } = {}): void {
   const sink = noteSinkOf(to, name, opts.title, opts.label);
   const ask = sink?.kind === "ask";
   openDeliverableOverlay({
@@ -517,6 +520,7 @@ export function showFile(target: DeliverableTarget, to: PictureNotesTo, name: st
     ...(opts.title ? { title: opts.title } : {}),
     ...(opts.mime ? { mime: opts.mime } : {}),
     ...(opts.onClosed ? { onClosed: opts.onClosed } : {}),
+    ...(opts.nav ? { nav: opts.nav } : {}),
   });
 }
 
@@ -586,7 +590,7 @@ function openInSurface(thread: string | null, target: DeliverableTarget, fallbac
  * thread (`null`: a file named in a new discussion's draft), it is read on the node named and only shown. `as`: what a
  * file whose name has no ending is, and its type, as its asker said (`safeMediaType`); a name's own ending always wins.
  */
-export async function openThreadFile(threadOrNone: string | null, path: string, to: NotesTo = true, opts: { wide?: boolean; node?: string | null; as?: { media: MediaAs; mime: string } | null; title?: string } = {}): Promise<void> {
+export async function openThreadFile(threadOrNone: string | null, path: string, to: NotesTo = true, opts: { wide?: boolean; node?: string | null; as?: { media: MediaAs; mime: string } | null; title?: string; nav?: OverlayNav | null } = {}): Promise<void> {
   const thread = threadOrNone || "";
   if (!thread) to = null;
   // Checked again here: never a page or an SVG by what an asker says.
@@ -595,6 +599,7 @@ export async function openThreadFile(threadOrNone: string | null, path: string, 
   const name = nameOf(path);
   const open = begin(openKey.path(thread || null, path, opts.node), name);
   if (!open) return;
+  open.nav = opts.nav;
   try {
     // A thread no view watches (a link opened from an ask, a notice or a deliverable): its row read from the copy, or
     // the hub by id, so its node and folder still place the file in Files. Only when the open reads it: a picture, a
@@ -630,7 +635,7 @@ async function openThread(thread: string, path: string, to: NotesTo, kind: Kind,
   if (HEIF[extOf(path)]) return openHeif(thread, path, notesFor(thread, to), on, open, threadRow);
   if (kind === "text" || kind === "html" || kind === "binary") {
     const notes = notesFor(thread, to);
-    if (toAsk(notes)) return void (still() && showFile({ kind: "node", node: on, path, thread: thread || null }, notes, path, { title: title || name, ...(said ? { mime: said.mime } : {}) }));
+    if (toAsk(notes)) return void (still() && showFile({ kind: "node", node: on, path, thread: thread || null }, notes, path, { title: title || name, nav: open.nav, ...(said ? { mime: said.mime } : {}) }));
     const at = filesPlaceOf(thread || null, path, on, threadRow);
     if (at) return openInFiles(at.node, at.path);
     return openInSurface(thread || null, { kind: "node", node: on, path, thread: thread || null });
@@ -638,7 +643,7 @@ async function openThread(thread: string, path: string, to: NotesTo, kind: Kind,
   if (!still()) return;
   // Shown at once over the screen: the surface reads it (a PDF by range, a recording from its address), and says why
   // it can't when it can't. Its notes are on its path, as they always were.
-  showFile({ kind: "node", node: on, path, thread: thread || null }, notesFor(thread, to), path, { title: title || name, ...(said ? { mime: said.mime } : {}) });
+  showFile({ kind: "node", node: on, path, thread: thread || null }, notesFor(thread, to), path, { title: title || name, nav: open.nav, ...(said ? { mime: said.mime } : {}) });
 }
 
 /** Whether this browser draws a picture of these bytes as `mime` (a HEIC: Safari does, Chrome and Firefox don't). */
@@ -656,9 +661,9 @@ export async function draws(data: Uint8Array | Blob, mime: string): Promise<bool
  * Shows a picture's bytes (a phone's photo drawn, its preview, or decoded here) in the overlay, under `name`: notes on
  * it go to `to` (a thread's draft, or a `Sink`), else nowhere.
  */
-function showPicture(name: string, data: Uint8Array | Blob, mime: string, to: string | Sink | null): void {
+function showPicture(name: string, data: Uint8Array | Blob, mime: string, to: string | Sink | null, nav?: OverlayNav | null): void {
   const blob = data instanceof Blob ? (data.type === mime ? data : new Blob([data], { type: mime })) : new Blob([data as BlobPart], { type: mime });
-  showFile({ kind: "local", blob, name: nameOf(name) }, to, name, { title: nameOf(name) });
+  showFile({ kind: "local", blob, name: nameOf(name) }, to, name, { title: nameOf(name), nav });
 }
 
 /**
@@ -681,7 +686,7 @@ async function openHeif(thread: string, path: string, to: string | Sink | null, 
       if (file === path) photo = data;
       if (await draws(data, mime)) {
         if (!still()) return;
-        return showPicture(path, data, mime, to);
+        return showPicture(path, data, mime, to, open.nav);
       }
     } catch {
       // Not there, or not drawn: the next.
@@ -693,7 +698,7 @@ async function openHeif(thread: string, path: string, to: string | Sink | null, 
     if (!still()) return;
     const decoded = await decodeHeic(photo, { signal });
     if (!still()) return;
-    if (decoded) return showPicture(path, decoded, decoded.type, to);
+    if (decoded) return showPicture(path, decoded, decoded.type, to, open.nav);
   } catch {
     // Not there, or too large: the surface names it, with Download.
   }
@@ -782,11 +787,12 @@ async function keptPreview(thread: string | null, id: string): Promise<{ bytes: 
  * read no further here (the surface reads it by its own way, a PDF by range), but a phone's photo this browser draws.
  * A newer open stops the reading (`stopOpening`).
  */
-export async function openKeptFile(thread: string | null, id: string, name: string, messageable = true, to?: Sink | null): Promise<void> {
+export async function openKeptFile(thread: string | null, id: string, name: string, messageable = true, to?: Sink | null, nav?: OverlayNav | null): Promise<void> {
   // With no thread (a new discussion's draft), only the member's own uploads are read, and comments go nowhere.
   const notes: string | Sink | null = to ?? (messageable && thread ? thread : null);
   const open = begin(openKey.kept(id), name);
   if (!open) return;
+  open.nav = nav;
   try {
     await openKept(thread, id, name, notes, open);
   } finally {
@@ -798,7 +804,7 @@ async function openKept(thread: string | null, id: string, name: string, notes: 
   const { still, signal } = open;
   const beside = (mime?: string) =>
     toAsk(notes)
-      ? showFile({ kind: "artifact", attachment: id, name, ...(mime ? { mime } : {}), thread }, notes, name)
+      ? showFile({ kind: "artifact", attachment: id, name, ...(mime ? { mime } : {}), thread }, notes, name, { nav: open.nav })
       : openInSurface(thread, { kind: "artifact", attachment: id, name, thread }, () => void saveKept(thread, id, name));
   // A phone's photo is read whole only where the browser may draw it: elsewhere its preview stands in. Anything shown
   // in the overlay is read no further than its first piece here: the surface reads the rest by its own way.
@@ -809,23 +815,23 @@ async function openKept(thread: string | null, id: string, name: string, notes: 
     const size = got.complete ? got.blob.size : (got.size ?? got.blob.size);
     if (KEPT_REVIEW[got.mime]) {
       // Typed as its bytes say (the hub's sniff), never as its name says.
-      return showFile({ kind: "artifact", attachment: id, name, mime: got.mime, thread }, notes, name);
+      return showFile({ kind: "artifact", attachment: id, name, mime: got.mime, thread }, notes, name, { nav: open.nav });
     }
     // A phone's photo: drawn where the browser can, else the JPEG preview the hub made of it (`attachment.picture`),
     // else, where the hub made none (no converter where it runs), decoded here from the photo, read whole only now.
     if (KEPT_HEIF.has(got.mime)) {
-      if (got.complete && size <= MOST && (await draws(got.blob, got.mime))) return void (still() && showPicture(name, got.blob, got.mime, notes));
+      if (got.complete && size <= MOST && (await draws(got.blob, got.mime))) return void (still() && showPicture(name, got.blob, got.mime, notes, open.nav));
       if (!still()) return;
       const preview = await keptPreview(thread, id);
       if (!still()) return;
-      if (preview) return showPicture(name, preview.bytes, preview.type, notes);
+      if (preview) return showPicture(name, preview.bytes, preview.type, notes, open.nav);
       if (size <= MOST && decodable(got.mime, name)) {
         try {
           const whole = got.complete ? got.blob : (await readKept(thread, id, { stopped: () => !still() })).blob;
           if (!still()) return;
           const decoded = await decodeHeic(whole, { signal });
           if (!still()) return;
-          if (decoded) return showPicture(name, decoded, decoded.type, notes);
+          if (decoded) return showPicture(name, decoded, decoded.type, notes, open.nav);
         } catch {
           // Not read whole after all: named in the surface, with Download.
         }

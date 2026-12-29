@@ -17,7 +17,7 @@
 // (`+N more` for several), and that file cropped. It opens Notice Focus; nothing opens over the list.
 
 import { inboxBeside, inboxWide } from "../shell/inboxSplit";
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack, type Accessor } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack, type Accessor } from "solid-js";
 import { inboxPlace, inboxScopeOf } from "./inboxScope";
 import { backToList } from "./openAsk";
 import { noticeBeside, noticeSteps } from "./focusQueue";
@@ -33,8 +33,7 @@ import { canMessageThread } from "../thread/messageable";
 import { PAGE_LIMIT, seekPages } from "../paging";
 import type { Row } from "@pill/sync";
 import { discussBrief, go, goBack, phone, place } from "../route";
-import { climb, isCrumbOf, leaveInPlace, stayOver, type Crumb, type Room } from "../shell/breadcrumbs";
-import { shownScreenOf } from "../shell/useTrail";
+import { climb } from "../shell/breadcrumbs";
 import { ScreenTrail } from "../shell/ScreenTrail";
 import { useCrumbName } from "../shell/crumbNames";
 import { toast } from "../kit/Toast";
@@ -61,6 +60,7 @@ import { prCardHidden } from "../deliverables/pullRequest/prFeature";
 import { providerNameOf } from "../deliverables/providerUrl";
 import type { DeliverablePlacement } from "../deliverables/adapterContract";
 import { placementCloses } from "../deliverables/surfaceModel";
+import { stepHold, type FileSiblings, type StepBy, type StepDir } from "../deliverables/FileSteps";
 import { guardInPlace } from "../deliverables/inPlaceLeave";
 import type { DeliverablePinRecord, DeliverableRecord, DeliverableRevisionRecord } from "../deliverables/types";
 import type { DeliverablePending, DeliverableSaveCheck } from "../deliverables/DeliverableSurface";
@@ -70,7 +70,7 @@ import { decideLowBandwidth } from "../lowBandwidth";
 import { useViews } from "../views/data";
 import { deliverablePinState, pinOf } from "../views/model";
 import { toggleDeliverablePin, unpinRow } from "../views/pins";
-import { KEEP_LIVE, PinFrame } from "./PinFrame";
+import { KEEP_LIVE, letFocusGo, PinFrame } from "./PinFrame";
 import { PINS_SLOW_MS, livePinOf, noticePinModel, noticePinsWords, pinsExpected, pinsShown, samePin, type NoticePinModel } from "./askPin";
 import { PinsFailed, PinsWait } from "./PinsWait";
 import { noticeLead } from "./rowAnswer";
@@ -639,6 +639,33 @@ export function NoticeView(props: { id: string }): JSX.Element {
   // ---- Several files: one at a time, by their tabs, as an ask's (`AskPin.tsx`) ----
   const tabbed = () => v2() && many();
   const [tab, setTab] = createSignal<string | null>(null, { ownedWrite: true });
+  /** What a step from one file's bar carries to the next one's. */
+  const fileStep = stepHold();
+  /**
+   * The next file over the window in this one's place, in its tab too (`AskPin`'s, the same): one frame lets go before the
+   * other covers the page, or the first one's undo would leave the notice under the second live. Nothing is painted between.
+   */
+  const stepPin = (id: string, dir: StepDir, by: StepBy) => {
+    const ids = (pins() ?? []).map((p) => p.deliverable);
+    const next = ids[ids.indexOf(id) + dir];
+    if (!next || open()?.deliverable !== id) return;
+    fileStep.put(dir, by, next);
+    setTab(next);
+    setOpen(null);
+    flush();
+    letFocusGo();
+    // From Compare the next file opens Expanded.
+    setOpen({ deliverable: next, placement: "fullpage" });
+    flush();
+  };
+  /** The notice's files, in their tabs' order, for the one open over the window. */
+  const among = (id: string): FileSiblings | null => {
+    if (open()?.deliverable !== id) return null;
+    const all = pins() ?? [];
+    const n = all.findIndex((p) => p.deliverable === id);
+    if (n < 0) return null;
+    return { at: n, total: all.length, counted: true, name: all[n]!.name ?? "", before: all[n - 1]?.name, after: all[n + 1]?.name, onStep: (dir, by) => stepPin(id, dir, by), heldStep: fileStep.heldFor(id) };
+  };
   const fileAt = createMemo(() => ((ids) => [open()?.deliverable, tab()].find((id) => !!id && ids.includes(id)) ?? ids[0] ?? null)((pins() ?? []).map((p) => p.deliverable)));
   const looked = createMemo((was: ReadonlySet<string> = new Set()): ReadonlySet<string> => ((id) => (!id || was.has(id) ? was : new Set([...was, id])))(fileAt()));
   const filePanel = (id: string) => `akn-${props.id}-${id}`;
@@ -911,6 +938,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
                             sidebarPin={placementOf(id) !== "panel" || many() ? sidebarPin(id) : undefined}
                             onToggleSidebarPin={placementOf(id) !== "panel" || many() ? (pinned) => toggleSidebarPin(id, pinned) : undefined}
                             onUnpinSidebar={(placementOf(id) !== "panel" || many()) && sidebarPinRow(id) ? () => void unpinRow(sidebarPinRow(id)!) : undefined}
+                            siblings={among(id)}
                             filesInBar={many()}
                             foot={placementOf(id) !== "panel" ? actions(true) : undefined}
                             trayMount={trayHere(id) ? trayMount() : null}
@@ -983,6 +1011,8 @@ function NoticeFile(props: {
   onUnpinSidebar?: () => void;
   /** Several files: Open in Files on this file's own bar in the column too, as the head names no one file. */
   filesInBar: boolean;
+  /** The notice's other files, while this one is open over the window. */
+  siblings?: FileSiblings | null;
   foot?: JSX.Element;
   trayMount: HTMLElement | null;
   onLoaded: (l: DeliverableLoaded) => void;
@@ -1058,18 +1088,24 @@ function NoticeFile(props: {
   const collapse = () => props.onOpen("panel");
   const expanded = () => !placementCloses(surfacePlacement(), "panel");
   const escape = async () => {
-    stayOver(shownScreenOf());
     if (expanded()) return collapse();
     if (check && !(await check())) return;
     back();
   };
-  /** A crumb pressed over the notice: the notice itself is where the file came from (as Escape); any other leaves both. */
-  const goUp = (c: Crumb) => {
-    const self = shownScreenOf();
-    if (isCrumbOf(c, self)) return void escape();
-    void leaveInPlace(c, { check: () => check, close: () => (expanded() ? collapse() : back()), self });
+  /** Every file stays mounted, so a step closes nothing; from Compare it does, and mounts that file again in the column. */
+  const siblings = (): FileSiblings | null => {
+    const s = props.siblings;
+    if (!s) return null;
+    return {
+      ...s,
+      keeps: expanded(),
+      onStep: (dir, by) => {
+        const kept = expanded();
+        s.onStep(dir, by);
+        if (!kept) setMount((n) => n + 1);
+      },
+    };
   };
-  const trail = (room: () => Room) => <ScreenTrail over={() => props.pin.name ?? ""} room={room()} onGo={goUp} />;
   // Open over the notice, the file is left with it: its close steps run first, whichever way the notice is left.
   onCleanup(guardInPlace({ open: () => props.placement !== "panel", save: () => save, check: () => check }));
   /** The placement the surface is given: a phone keeps Compare, drawn for its width, as an ask's pin does (`AskPin`). */
@@ -1124,9 +1160,11 @@ function NoticeFile(props: {
                     // Only a move that ran the surface's close steps mounts it again, as Back from Compare does.
                     if (placementCloses(from, pl)) setMount((n) => n + 1);
                   }}
-                  // The surface ran its close steps already (Back from Compare): in the column, mounted again.
-                  onClose={props.placement !== "panel" ? back : undefined}
-                  trail={props.placement !== "panel" ? trail : undefined}
+                  // In the column again: the same mount from Expanded, mounted again from Compare (its close steps run first).
+                  onClose={props.placement !== "panel" ? () => (expanded() ? collapse() : back()) : undefined}
+                  closeKeeps={expanded()}
+                  siblings={siblings()}
+                  nameHint={props.pin.name}
                   closeCheck={close}
                   saveCheck={saveHere}
                   pendingCheck={pendingHere}

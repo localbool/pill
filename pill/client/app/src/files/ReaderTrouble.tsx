@@ -12,8 +12,6 @@ import "../i18n/catalogs/en/files";
 import "../i18n/catalogs/en/filesScreen";
 import { t as tr } from "../i18n/t";
 
-let made = 0;
-
 /** The file that did not open, as far as its host knows it. */
 export interface TroubleFile {
   /** Left out where the host's own bar names it. */
@@ -28,10 +26,11 @@ export interface TroubleFile {
 }
 
 /**
+ * Said in an alert, so it is announced as it comes in. It has no way back of its own: the bar over it has `×`.
  * `reason`: what the host knows that the reader's own words would only call the connection (a deliverable's revision
  * read where the hub is reached directly, a snapshot, an address that ran out), said in place of "Check the connection".
  */
-export function ReaderTrouble(props: { why: string; machine?: string | null; reason?: string | null; file?: TroubleFile | null; onRetry?: () => void; back?: { label: string; run: () => void } }): JSX.Element {
+export function ReaderTrouble(props: { why: string; machine?: string | null; reason?: string | null; file?: TroubleFile | null; onRetry?: () => void }): JSX.Element {
   const t = () => {
     const said = readerTrouble(props.why, props.machine, props.file);
     return props.reason && !said.gone && readFault(props.why) === "unknown" ? { ...said, text: props.reason } : said;
@@ -43,17 +42,9 @@ export function ReaderTrouble(props: { why: string; machine?: string | null; rea
   /** What stands under the title: the file's name, or, where that is the title, its kind. */
   const about = () => (whole() ? (props.file?.name ? props.file.kind : null) : props.file?.name);
   const size = () => (typeof props.file?.size === "number" && props.file.size > 0 ? bytes(props.file.size) : "");
-  // A gone file with Back is said in no alert, so the focus on Back is what a screen reader hears: Back is described by
-  // what went wrong ("File not found" and its line), or it is only "Back to notes, button". With no Back (a
-  // deliverable's bar keeps its own Close), nothing would say it: it is an alert then, which screen readers announce on
-  // insertion, where a status inserted with its words is not reliably read (`#18388` M3, Step 3 Minor #2).
-  const id = `rt-${++made}`;
-  const said = () => (t().gone ? [`${id}-t`, t().text && `${id}-d`].filter(Boolean).join(" ") : undefined);
-  const role = () => (t().gone && props.back ? undefined : "alert");
   return (
-    <div class="u-col" role={role()} data-reader-trouble="">
+    <div class="u-col" role="alert" data-reader-trouble="">
       <Empty
-        id={id}
         icon={t().gone || whole() ? "i-doc" : "i-fault"}
         title={t().title}
         facts={
@@ -68,7 +59,7 @@ export function ReaderTrouble(props: { why: string; machine?: string | null; rea
         }
         text={t().text || undefined}
         actions={
-          retry() || save() || props.back ? (
+          retry() || save() ? (
           <>
             <Show when={retry()}>
               <Btn onClick={() => retry()?.()}>{tr("filesScreen.native.tryAgain")}</Btn>
@@ -76,12 +67,6 @@ export function ReaderTrouble(props: { why: string; machine?: string | null; rea
             <Show when={save()}>
               <Btn kind={retry() ? "" : "pri"} icon="i-dl" aria-disabled={props.file?.busy ? "true" : undefined} onClick={() => save()?.()}>
                 {tr("files.save.download")}
-              </Btn>
-            </Show>
-            <Show when={props.back}>
-              {/* Its words end in an ellipsis on a narrow column (a long folder's name), and its tip says them whole. */}
-              <Btn class="rt-back" title={props.back!.label} aria-describedby={said()} onClick={() => props.back!.run()}>
-                {props.back!.label}
               </Btn>
             </Show>
           </>

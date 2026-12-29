@@ -1266,9 +1266,9 @@ const surfaceAt = `(() => {
     checked: tools.filter((x) => x.getAttribute('aria-checked') === 'true').map(named),
     off: tools.filter((x) => x.disabled || x.getAttribute('aria-disabled') === 'true').map(named),
     full: b(t.querySelector('.dla-page-full')), lastAct: b(barActs[barActs.length - 1]), title: b(title),
-    // The bar's own first mark: its first button's glyph (the sidebar's toggle), its trail as drawn (the press
-    // reaches 12px back over the gutter on a phone), or the file's name.
-    lead: b([...bar.querySelectorAll('.dlv-bar-slot[data-slot=left] > button > svg, .dlv-bar-slot[data-slot=left] > nav.u-cr .u-cr-g, .dlv-bar-slot[data-slot=left] > .dlv-title')].find((e) => e.getBoundingClientRect().width > 0)),
+    // The bar's own first mark: its first button's glyph (the sidebar's toggle, or Close, whose press reaches back over
+    // the gutter), or the file's name.
+    lead: b([...bar.querySelectorAll('.dlv-bar-slot[data-slot=left] > button > svg, .dlv-bar-slot[data-slot=left] > .dlv-lead svg, .dlv-bar-slot[data-slot=left] > .dlv-title')].find((e) => e.getBoundingClientRect().width > 0)),
     over: t.scrollWidth > t.clientWidth + 1 || (t.closest('.dlv-tool-row, .dlv-bottom, .dlv-bar-slot')?.scrollWidth ?? 0) > (t.closest('.dlv-tool-row, .dlv-bottom, .dlv-bar-slot')?.clientWidth ?? 0) + 1,
     ownRow: dlv.querySelectorAll('.dla-html .dla-tools').length,
     // Soft and flat here too: each track a pill, its parts and Full screen pills, none ringed.

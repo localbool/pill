@@ -589,20 +589,6 @@ html[data-u-at="phone"] .vw-history .vw-le > .vw-tag {
 .bd .app.r27.phn > .main.vw-pin {
   padding: 0;
 }
-/* Unavailable: its bar exactly as tall as a pinned Deliverable's (`.dlv-bar`: 52px + its rule, 60px on a finger or a
-   phone), so switching between pins never jumps. */
-.vw-unavail-page > .u-bar {
-  height: auto;
-  min-height: calc(52px + 1px);
-}
-@media (pointer: coarse) {
-  .vw-unavail-page > .u-bar {
-    min-height: calc(60px + 1px);
-  }
-}
-html[data-u-at="phone"] .vw-unavail-page > .u-bar {
-  min-height: calc(60px + 1px);
-}
 
 /* ── A finger: every target 44px at least ────────────────────────────────────────────────────────────────────── */
 @media (pointer: coarse) {

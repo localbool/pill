@@ -188,19 +188,20 @@ async function stepper(t) {
   await t.go({ kind: "deliverable", id: w.files.md.deliverable });
   await t.has(`${MAIN} .dla-md-body`);
   const count = `document.querySelector(".dlv-sibs-n")?.textContent`;
-  await app.until(`/^5 of \\d+$/.test(${count})`, 20_000);
-  const total = Number((await app.run(count)).split(" of ")[1]);
+  await app.until(`/^5 \\/ \\d+$/.test(${count})`, 20_000);
+  const total = Number((await app.run(count)).split(" / ")[1]);
   await t.middle('.dlv-sibs button[aria-label="Next file"]');
-  await app.until(`location.hash.includes(${J(w.files.ts.deliverable)}) && ${count} === "6 of ${total}" && !!document.querySelector(${J(`${MAIN} .dla-code`)})`, 20_000);
+  await app.until(`location.hash.includes(${J(w.files.ts.deliverable)}) && ${count} === "6 / ${total}" && !!document.querySelector(${J(`${MAIN} .dla-code`)})`, 20_000);
   await t.middle('.dlv-sibs button[aria-label="Previous file"]');
-  await app.until(`location.hash.includes(${J(w.files.md.deliverable)}) && ${count} === "5 of ${total}"`, 20_000);
-  // Under 880px it is in More.
-  await t.size(700, 900);
-  await app.until(`!document.querySelector(".dlv-sibs")`, 10_000);
-  const items = await more(t);
-  assert.ok(items.includes("Next file") && items.includes("Previous file"), J(items));
+  await app.until(`location.hash.includes(${J(w.files.md.deliverable)}) && ${count} === "5 / ${total}"`, 20_000);
+  // At any width it is in the bar, never in More.
+  for (const [w_, h_, finger] of [[700, 900, false], [390, 844, true]]) {
+    await t.size(w_, h_, finger);
+    await sleep(500);
+    assert.equal(await app.run(`[...document.querySelectorAll(".dlv-bar :is(.dlv-close,.dlv-sibs button)")].filter((b) => b.getClientRects().length > 0).length`), 3, `${w_}: Close and the two steps`);
+    assert.deepEqual((await more(t)).filter((x) => /^(Next|Previous) file/.test(x)), []);
+  }
   await t.size(1440, 900);
-  await t.has(".dlv-sibs");
   await app.run("(history.back(), true)");
   await app.until(`!location.hash.includes("/deliverable/")`, 10_000);
 }
@@ -718,41 +719,40 @@ test("the stepper: a file two threads share keeps the reader's list, the keyboar
     await t.go({ kind: "deliverables" });
     await sleep(400);
     await t.go({ kind: "deliverable", id: a1 });
-    await on(a1, "1 of 4");
+    await on(a1, "1 / 4");
     // Every frame of the walk: whether the way on is drawn.
-    await app.run(`(window.__gaps = 0, window.__frames = 0, window.__xs = [], window.__watch = () => { window.__frames++; const s = document.querySelector(".dlv-sibs"); if (!s || s.getClientRects().length === 0) window.__gaps++; else window.__xs.push(s.getBoundingClientRect().right); window.__raf = requestAnimationFrame(window.__watch); }, window.__watch(), true)`);
+    await app.run(`(window.__focus = [], ["focusin", "focusout"].forEach((k) => document.addEventListener(k, (e) => window.__focus.push(k + " " + (e.target.getAttribute?.("aria-label") ?? e.target.tagName) + (e.target.closest?.(".dlv-state-shell") ? " (opening)" : "")), true)), true)`);
+    await app.run(`(window.__gaps = 0, window.__frames = 0, window.__xs = [], window.__watch = () => { window.__frames++; const s = document.querySelector(".dlv-sibs"); if (!s || s.getClientRects().length === 0) window.__gaps++; else window.__xs.push(s.getBoundingClientRect().left); window.__raf = requestAnimationFrame(window.__watch); }, window.__watch(), true)`);
     await app.run(`(document.querySelector('.dlv-sibs [aria-label="Next file"]').focus(), true)`);
     await t.key("Enter");
-    await on(a2, "2 of 4");
+    await on(a2, "2 / 4");
     await app.until(`${focus} === "Next file"`, 5_000);
     await sleep(800);
     /** Each place the two buttons have stood in since last asked, in order. */
     const stood = () => app.run(`(() => { const xs = window.__xs.splice(0).map(Math.round); return xs.filter((x, i) => i === 0 || Math.abs(x - xs[i - 1]) > 1); })()`);
     assert.equal((await stood()).length, 1, "from one file to another with the same bar: never moved");
     await t.key("Enter");
-    await on(shared, "3 of 4");
+    await on(shared, "3 / 4");
     await app.until(`${focus} === "Next file"`, 5_000);
     await sleep(800);
-    // Two revisions: this one's bar has Compare after them, so they make room for it, once, as the file is drawn.
-    const compare = await t.box(`${MAIN} .dlv-compare-btn`);
-    const made = await stood();
-    assert.equal(made.length, 2, J(made));
-    assert.ok(Math.abs(made[0] - made[1] - compare.w) <= 12, `by Compare's own width: ${J({ made, compare: compare.w })}`);
-    assert.equal(await app.run(count), "3 of 4", "a file B made: still A's list once it is read");
+    // Two revisions: this one's bar has Compare too, at its end. The group at the start never moves for it.
+    assert.ok((await t.box(`${MAIN} .dlv-compare-btn`)).w > 0);
+    assert.equal((await stood()).length, 1, "another bar's tools move nothing at its start");
+    assert.equal(await app.run(count), "3 / 4", "a file B made: still A's list once it is read");
     await t.key("Enter");
-    await on(a3, "4 of 4");
+    await on(a3, "4 / 4");
+    await app.until(`${focus} === "Previous file"`, 5_000).catch(async (e) => assert.fail(`${e.message}: ${await app.run(`document.activeElement?.outerHTML.slice(0, 300)`)}; ${J(await app.run("window.__focus"))}`));
+    await t.key("Enter");
+    await on(shared, "3 / 4");
     await app.until(`${focus} === "Previous file"`, 5_000);
     await t.key("Enter");
-    await on(shared, "3 of 4");
-    await app.until(`${focus} === "Previous file"`, 5_000);
-    await t.key("Enter");
-    await on(a2, "2 of 4");
+    await on(a2, "2 / 4");
     const watched = await app.run(`(cancelAnimationFrame(window.__raf), { gaps: window.__gaps, frames: window.__frames })`);
     assert.ok(watched.frames > 20, J(watched));
     assert.ok(watched.gaps <= 1, `drawn from one file to the next: ${J(watched)}`);
 
     // Opened from A's thread: A's list. From B's: B's. From neither: its maker's. From a thread it is no part of: its maker's.
-    for (const [from, n, what] of [[{ kind: "thread", id: a }, "3 of 4", "from A"], [{ kind: "thread", id: b }, "2 of 2", "from B"], [{ kind: "deliverables" }, "2 of 2", "from no thread"], [{ kind: "thread", id: w.thread }, "2 of 2", "from a thread it is no part of"]]) {
+    for (const [from, n, what] of [[{ kind: "thread", id: a }, "3 / 4", "from A"], [{ kind: "thread", id: b }, "2 / 2", "from B"], [{ kind: "deliverables" }, "2 / 2", "from no thread"], [{ kind: "thread", id: w.thread }, "2 / 2", "from a thread it is no part of"]]) {
       await t.go(from);
       await sleep(500);
       await t.go({ kind: "deliverable", id: shared });
@@ -760,32 +760,31 @@ test("the stepper: a file two threads share keeps the reader's list, the keyboar
     }
     assert.ok(onlyB);
 
-    // Stepped to one that does not open (its machine is away): the bar says its name once, the way on stays, and the
-    // sidebar's one way back is the window's edge.
+    // Stepped to one that does not open (its machine is away): the same bar says its name once, with Close, the way on and
+    // the sidebar's toggle.
     const away = newThread("Stepper away");
     const near = md(away, "Near.md");
     cmd(app.hub, "deliverable.register", { ...(w.project ? { project: w.project } : {}), thread: away, name: "Far.docx", media_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", source: { kind: "node", node: rows(app.hub, "node").find((n) => /home server/i.test(String(n.name ?? ""))).id, path: "/home/user/Far.docx" } });
     await sleep(500);
     await t.go({ kind: "deliverable", id: near });
-    await on(near, "1 of 2");
+    await on(near, "1 / 2");
     await app.run(`(document.querySelector('.dlv-sibs [aria-label="Next file"]').focus(), true)`);
     await t.key("Enter");
     await app.until(`!!document.querySelector(".dlv-page [data-reader-trouble]")`, 60_000);
-    assert.deepEqual(await app.run(`({ said: (document.querySelector(".dlv-page").innerText.match(/Far\\.docx/g) ?? []).length, toggles: document.querySelectorAll(".dlv-page .dlv-sb-toggle").length, edge: document.documentElement.getAttribute("data-u-dlv-edge"), backs: document.querySelectorAll(".dlv-page :is(.dlv-bar .u-cr-it[data-parent]>.u-cr-a,.rt-back)").length, count: ${count} })`), { said: 1, toggles: 0, edge: null, backs: 1, count: "2 of 2" });
+    assert.deepEqual(await app.run(`({ said: (document.querySelector(".dlv-page").innerText.match(/Far\\.docx/g) ?? []).length, toggles: document.querySelectorAll(".dlv-page .dlv-sb-toggle").length, edge: document.documentElement.getAttribute("data-u-dlv-edge"), backs: document.querySelectorAll(".dlv-page :is(.dlv-bar .dlv-close,.rt-back)").length, count: ${count} })`), { said: 1, toggles: 1, edge: "toggle", backs: 1, count: "2 / 2" });
     await app.until(`${focus} === "Previous file"`, 5_000);
     await t.key("Enter");
-    await on(near, "1 of 2");
+    await on(near, "1 / 2");
     await t.go({ kind: "deliverable", id: shared });
-    await on(shared, "2 of 2");
+    await on(shared, "2 / 2");
 
-    // Where the bar has no room the steps are in More: the keyboard is put back on More.
+    // Where the bar is narrow the steps stay in it, and the keyboard on them.
     await t.size(700, 900);
-    await app.until(`!document.querySelector(".dlv-sibs")`, 10_000);
-    await app.run(`(document.querySelector(${J(`${MAIN} .dlv-bar-slot[data-slot=right] [aria-label="More"]`)}).click(), true)`);
-    await app.until(`document.querySelectorAll('[role=menu] [role^=menuitem]').length > 0`, 10_000);
-    await app.run(`([...document.querySelectorAll('[role=menu] [role^=menuitem]')].find((n) => n.textContent.trim().startsWith("Previous file")).click(), true)`);
+    await sleep(400);
+    await app.run(`(document.querySelector('.dlv-sibs [aria-label="Previous file"]').focus(), true)`);
+    await t.key("Enter");
     await app.until(`location.hash.includes(${J(onlyB)}) && !!document.querySelector(${J(`${MAIN} .dla-md-body`)})`, 20_000);
-    await app.until(`${focus} === "More"`, 5_000);
+    await app.until(`${focus} === "Next file"`, 5_000);
     await t.size(1440, 900);
 
     // Over fifty files: the newest fifty are walked, and no place among them is said.

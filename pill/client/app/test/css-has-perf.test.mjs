@@ -534,7 +534,7 @@ test("`data-u-dlv-edge` stands for the frame `:has()` it replaced: the phases, t
   assert.match(page, /const focus = useExpandedFocus\(\);/);
   assert.match(page, /appSidebar=\{focus\.appSidebar\(\)\}/);
   assert.match(page, /const placement = \(\): DeliverablePlacement => \(props\.view === "compare" \? "compare" : phone\(\) \? "mobile" : "fullpage"\);/);
-  assert.match(focus, /const edgeKind = createMemo<DlvEdgeKind \| null>\(\(\) => \(!folds\(\) \? null : viewPhase\(\) === "ready" \? "toggle" : viewPhase\(\) === "opening" \? "opening" : null\)\);/);
+  assert.match(focus, /const edgeKind = createMemo<DlvEdgeKind \| null>\(\(\) => \(!folds\(\) \? null : viewPhase\(\) === "opening" \? "opening" : "toggle"\)\);/);
   assert.match(focus, /createRenderEffect\(edgeKind, \(kind\) => \(kind \? holdDlvEdge\(kind\) : undefined\)\);/);
   assert.match(page, /onPhase=\{focus\.onPhase\}/);
   assert.equal((focus.match(/holdDlvEdge\(/g) ?? []).length, 1);

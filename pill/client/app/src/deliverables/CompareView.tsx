@@ -61,7 +61,7 @@ export function CompareStepper(props: CompareStepperProps) {
   return (
     <div class="dlv-stepper" role="group" aria-label={t("deliverables.pr.changes")}>
       <Show when={total() > 0} fallback={<span class="dlv-tool-word" role="status">{t("deliverables.compare.noDifferences")}</span>}>
-        <IconTool icon="i-back" label={t("deliverables.compare.previousChange")} disabled={total() < 2} onClick={() => props.onStep((props.at - 1 + total()) % total())} />
+        <IconTool icon="i-upc" label={t("deliverables.compare.previousChange")} disabled={total() < 2} onClick={() => props.onStep((props.at - 1 + total()) % total())} />
         <Menu onAction={(v: string) => props.onStep(Number(v))}>
           <MenuTrigger class="dlv-btn dlv-step-pill">
             <span role="status" aria-live="polite">
@@ -83,7 +83,7 @@ export function CompareStepper(props: CompareStepperProps) {
             </For>
           </MenuContent>
         </Menu>
-        <IconTool icon="i-chev" label={t("deliverables.compare.nextChange")} disabled={total() < 2} onClick={() => props.onStep((props.at + 1) % total())} />
+        <IconTool icon="i-down" label={t("deliverables.compare.nextChange")} disabled={total() < 2} onClick={() => props.onStep((props.at + 1) % total())} />
       </Show>
     </div>
   );

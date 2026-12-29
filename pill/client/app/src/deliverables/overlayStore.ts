@@ -18,7 +18,7 @@ export interface OverlayRequest {
   target: DeliverableTarget;
   /** Where notes on it go (an ask's answer, a thread's draft); none: it is only viewed. */
   noteSink?: DeliverableNoteSink | null;
-  /** One of several: `< 1 of N >` in its foot. */
+  /** One of several: the bar steps through them. */
   nav?: OverlayNav | null;
   /** What it is called on screen, when its name is an address or a path. */
   title?: string | null;

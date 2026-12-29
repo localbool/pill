@@ -63,7 +63,7 @@ test("live: an unsaved file open in place is saved before its screen is left; a 
       ["an ask's file, the app's Back", hosts.ask, "__pillRoute.back()"],
       ["a notice's file, the browser's Back", hosts.notice, BACK],
       ["a file in the Overlay, the browser's Back", hosts.overlay, BACK],
-      ["a file in the Overlay, its Done and the browser's Back at once", hosts.overlay, `(document.querySelector(".dlo .dlo-done").click(), ${BACK})`],
+      ["a file in the Overlay, its Close and the browser's Back at once", hosts.overlay, `(document.querySelector(".dlo .dlv-close").click(), ${BACK})`],
     ]) {
       await t.test(name, async () => {
         const w = seedDeliverables(app.hub, { proposal: false });

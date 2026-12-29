@@ -50,7 +50,6 @@ export const filesScreen = english("filesScreen", {
   reading: "Reading",
   showMore: "Show more",
   readBefore: "{machine} is offline. This is what was read before.",
-  backTo: "Back to {where}",
   closeFile: "Close file",
   noMachineIsPairedYet: "No machine is paired yet",
   pairOne: "Pair a machine in Settings, Places.",

@@ -138,7 +138,7 @@ describe("the wiring, read from the source", () => {
   const css = read("deliverables/deliverables.css");
 
   test("the bar's revision pill is a menu trigger with a chevron and a label, falling back to words alone", () => {
-    assert.match(surf, /<MenuTrigger class="dlv-rev dlv-rev-btn" data-more=\{revisionPlain\(props\.revision, props\.deliverable\) \? undefined : ""\} aria-label=\{`Version history, \$\{words\(\)\}\$\{waitingWords\(\)\}`\} title=\{words\(\)\}>/);
+    assert.match(surf, /<MenuTrigger class="dlv-rev dlv-rev-btn" data-more=\{revisionPlain\(props\.revision, props\.deliverable\) \? undefined : ""\} aria-label=\{`Version history, \$\{words\(\)\}\$\{waitingWords\(\)\}`\} title=\{overName\(\) \? props\.deliverable\.name : words\(\)\} data-waits=\{chipWaits\(\) \? "" : undefined\}>/);
     assert.match(surf, /<Ic i="i-down" \/>\s*<\/MenuTrigger>/);
     assert.match(surf, /fallback=\{<span class="dlv-rev" data-more=\{revisionPlain\(props\.revision, props\.deliverable\) \? undefined : ""\} title=\{words\(\)\}>\{words\(\)\}<\/span>\}/);
     assert.match(surf, /<MenuContent class="pop upop dlv-menu dlv-rev-menu"[^>]*aria-label="Version history">/);
@@ -227,10 +227,15 @@ const MENU_READ = `(() => {
 const BAR_READ = `(() => {
   const bar = document.querySelector(${J(`${SURFACE} .dlv-bar`)});
   const b = bar.querySelector(".dlv-rev-btn").getBoundingClientRect();
+  // How far up and down a press at its middle still lands on it: on a phone its face is one short line, its target both.
+  const btn = bar.querySelector(".dlv-rev-btn"), x = b.left + b.width / 2, hit = (y) => btn.contains(document.elementFromPoint(x, y));
+  let up = b.top + b.height / 2, down = up;
+  while (hit(up - 0.5)) up -= 0.5;
+  while (hit(down + 0.5)) down += 0.5;
   const t = bar.querySelector(".dlv-title").getBoundingClientRect();
   const right = bar.querySelector("[data-slot=right]").getBoundingClientRect();
   const ends = [...bar.querySelectorAll("[data-slot=right] > *")].filter((e) => e.getClientRects().length).map((e) => Math.round(e.getBoundingClientRect().right));
-  return { chip: bar.querySelector(".dlv-rev-word").textContent, label: bar.querySelector(".dlv-rev-btn").getAttribute("aria-label"), h: Math.round(b.height), btnRight: Math.round(b.right), titleW: Math.round(t.width), rightLeft: Math.round(right.left), rightEnd: Math.max(...ends), vw: innerWidth };
+  return { chip: bar.querySelector(".dlv-rev-word").textContent, label: bar.querySelector(".dlv-rev-btn").getAttribute("aria-label"), h: Math.round(b.height), tap: Math.round(down - up), btnRight: Math.round(b.right), titleW: Math.round(t.width), rightLeft: Math.round(right.left), rightEnd: Math.max(...ends), vw: innerWidth };
 })()`;
 
 test("Version history in the bar: pressed on a desktop, an older revision opened, back to the latest; on a phone, a finger's size", { timeout: 300_000 }, async (t) => {
@@ -322,7 +327,7 @@ test("Version history in the bar: pressed on a desktop, an older revision opened
     await key(app, "Escape");
     await app.until(`!document.querySelector(${J(MENU)})`, 5_000);
 
-    // A phone under a finger: the trigger is 44px, clear of the name and of the end slot, the list inside the screen.
+    // A phone under a finger: the trigger takes a press 44px high, clear of the name and of the end slot, the list inside the screen.
     await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     await sleep(300);
@@ -330,7 +335,7 @@ test("Version history in the bar: pressed on a desktop, an older revision opened
     assert.equal(await app.run(`document.querySelector(${J(SURFACE)}).dataset.placement`), "mobile");
     bar = await app.run(BAR_READ);
     console.log(`phone bar: ${J(bar)}`);
-    assert.ok(bar.h >= 44, `a finger's trigger: ${J(bar)}`);
+    assert.ok(bar.tap >= 43, `a finger's trigger: ${J(bar)}`);
     assert.ok(bar.btnRight <= bar.rightLeft, `clear of the end slot: ${J(bar)}`);
     assert.ok(bar.rightEnd <= bar.vw, `the end slot's icons are whole on the screen: ${J(bar)}`);
     assert.ok(bar.titleW >= 48, `the name keeps room: ${J(bar)}`);

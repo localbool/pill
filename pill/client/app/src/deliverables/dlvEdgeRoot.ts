@@ -1,6 +1,6 @@
 /**
  * A file Expanded with no room kept for the folded column's strip, said on the document's root (`data-u-dlv-edge`):
- * `toggle` while its bar's own sidebar toggle (`.dlv-sb-toggle`) is drawn (no strip, no room for one), `opening` while
+ * `toggle` while its bar's own sidebar toggle (`.dlv-sb-toggle`) is drawn (no strip, no room for one: a file drawn, or one that could not be read), `opening` while
  * it is still opening (no room, so the file never jumps as it draws; the strip stays over the skeleton). Said by
  * `expandedFocus.ts`, read by `design/sidebar-ux.css` (#42252). A `:has(>.main.dlv-page .dlv-sb-toggle)` on the app's
  * frame did the same, re-tested on every change anywhere in the app (css-has-perf.test.mjs).

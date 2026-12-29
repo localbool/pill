@@ -236,6 +236,9 @@ export const deliverables = english("deliverables", {
   "bar.isOn": "{label}, on",
   "bar.nextFile": "Next file",
   "bar.previousFile": "Previous file",
+  "bar.at": "{at} / {of}",
+  "bar.fileOf": "File {at} of {of}",
+  "bar.files": "Files",
   "bar.dimPaper": "Dim paper",
   "bar.openInFiles": "Open in Files",
   "bar.openThread": "Open thread",
@@ -280,8 +283,6 @@ export const deliverables = english("deliverables", {
 
   "file": "File",
 
-  "overlay.previous": "Previous",
-  "overlay.next": "Next",
 
   "place": "{at} of {of}",
 
@@ -315,7 +316,6 @@ export const deliverables = english("deliverables", {
 
   "open.noPreviewForThisKindOf": "No preview for this kind of file",
 
-  "bar.filesInThisThread": "Files in this thread",
 
   "compare.proposedBy": "Proposed by {who}",
   "compare.compareLayout": "Compare layout",
@@ -353,6 +353,7 @@ export const deliverables = english("deliverables", {
   "place.expanded": "Expanded",
   "place.full": "Full screen",
   "place.beside": "Show beside the thread",
+  "place.besideList": "Show beside the list",
   "place.expand": "Expand",
 
   "rev.viewingOf": "Viewing rev {n}, latest is {latest}",
@@ -657,7 +658,6 @@ export const deliverables = english("deliverables", {
   "viewWord": "View",
 
   "page.one": "Page",
-  "page.backTo": "Back to {place}",
 
   "doc.openingThePage": "Opening the page",
   "doc.thisPageCantBeOpenedHere": "This page can’t be opened here",

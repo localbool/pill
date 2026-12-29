@@ -176,10 +176,9 @@
    starts on the window's start edge (a phone on its side keeps its notch's room, `--u-safe-start`) and the strip never
    lies over the sheet's column A or a document's margin. The page says so on the root (`data-u-dlv-edge`,
    deliverables/dlvEdgeRoot.ts), never a `:has()` on the frame (re-tested on every change in the app, css-has-perf):
-   `toggle` exactly while its bar's toggle is drawn (the file drawn, not on a phone or in a pop-out), `opening` while it
-   is still opening (its skeleton, before its bar and toggle are drawn: the pane starts there too, so the file never
-   jumps as it draws; the strip stays over the skeleton, which holds nothing to press). Neither for a thread, a pinned
-   Deliverable folded by hand, or a file that could not be read (its trouble, no bar): the strip stays, so the column is
+   `toggle` while its bar's toggle is drawn (the file drawn, or not read, not on a phone or in a pop-out), `opening` while it
+   is still opening (the pane starts there too, so the file never jumps as it draws; the strip stays until the file's own
+   bar is drawn). Neither for a thread or a pinned Deliverable folded by hand: the strip stays, so the column is
    never out of reach; and taken off at once as the page goes, even while its surface waits parked for the next host.
    The toggle is always drawn here: a frame that is not a phone's is over 600px wide, and folded the pane is all of it
    (deliverables.css hides the toggle under a 600px surface). Logical, as the strip and the frame's padding are; and

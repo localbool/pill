@@ -22,7 +22,7 @@ export interface ExpandedFocus {
  * no toggle and no edge there. `on` is read as the sidebar is drawn, so the file and the column change in one frame.
  *
  * With it the window's edge (`data-u-dlv-edge`, sidebar-ux.css): folded, no strip and no room for one while the bar's
- * own toggle is drawn, no room while the file opens, the strip as ever once it failed (its trouble has no toggle). Let
+ * own toggle is drawn, no room while the file opens; a file that failed has the toggle too. Let
  * go with the host, at once: never left on the root while the surface waits, parked, for its next host (`HANDOFF_MS`).
  */
 export function useExpandedFocus(on: () => boolean = () => true): ExpandedFocus {
@@ -33,7 +33,7 @@ export function useExpandedFocus(on: () => boolean = () => true): ExpandedFocus 
   // Peeked out, then left: the next time it folds afresh.
   createEffect(folds, (now) => (now ? dropSidebarPeek : undefined));
   const [viewPhase, setViewPhase] = createSignal<DlvViewPhase>("opening", { ownedWrite: true });
-  const edgeKind = createMemo<DlvEdgeKind | null>(() => (!folds() ? null : viewPhase() === "ready" ? "toggle" : viewPhase() === "opening" ? "opening" : null));
+  const edgeKind = createMemo<DlvEdgeKind | null>(() => (!folds() ? null : viewPhase() === "opening" ? "opening" : "toggle"));
   // Said as the page is drawn, before any effect measures it: the file grows into the room it will have (`FileFrame`),
   // never one with the strip's 16px (44px under a finger) still kept beside it.
   createRenderEffect(edgeKind, (kind) => (kind ? holdDlvEdge(kind) : undefined));

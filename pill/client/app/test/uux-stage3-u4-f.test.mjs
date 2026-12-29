@@ -379,15 +379,15 @@ test("F8: a screen reader pass: named controls and live regions across Files", (
   const files = code(read("files/Files.tsx"));
   assert.match(files, /<Crumbs [^>]*label="Path"/);
   assert.match(files, /aria-label="Files and folders"/);
-  assert.match(files, /trail=\{trail\}/, "the reader's bar holds its trail");
-  assert.match(files, /label: `Back to \$\{folderName\(\)\}`, run: leaveTrouble/, "out of a file that did not open: its folder, by name");
+  assert.equal((files.match(/closeLabel="Close file"/g) ?? []).length, 2, "the reader's bar closes the file, and the bar that stands in for it");
   assert.match(files, /<p class="sr" role="status" aria-live="polite">\s*\{slow\(\) && listing\(\)\?\.loading && !listing\(\)\?\.entries\.length \? `Reading \$\{folderName\(\)\}` : ""\}/, "a folder being read is said after 300ms, in a region already on the page");
   const goto = code(read("files/GoTo.tsx"));
   assert.match(goto, /<p class="sr" role="status" aria-live="polite">\s*\{said\(\)\}/, "results counted out loud");
   assert.match(goto, /aria-label=\{`Show \$\{hit\(\)\.name\} in its folder`\}/);
   assert.match(goto, /<DialogTitle class="sr">Go to file<\/DialogTitle>/);
   const surface = code(read("deliverables/DeliverableSurface.tsx"));
-  assert.match(surface, /aria-label=\{props\.closeLabel \?\? "Close"\}/, "Close file, named");
+  assert.match(surface, /<FileLead[\s\S]{0,160}?closeLabel=\{props\.closeLabel\}/, "Close file, named");
+  assert.match(code(read("deliverables/FileSteps.tsx")), /const label = \(\) => props\.label \?\? "Close";/);
   assert.match(surface, /aria-label=\{props\.deliverable\.name\}/, "the file's section is named for it");
   const locs = code(read("files/Locations.tsx"));
   assert.match(locs, /aria-label="Locations"/);

@@ -645,7 +645,7 @@ test("DeliverableSurface: a yes to the close steps stands for its move once; Sta
   assert.match(steps, /if \(closeApproved\) return true;/);
   assert.match(steps, /const dirty = guards\.size > 0 && unsavedNow\(\) !== null;/);
   assert.match(steps, /if \(ok && dirty\) \{\s*closeApproved = true;/);
-  assert.match(s, /const requestClose = async \(\) => \{\s*if \(!\(await closeSteps\(\)\)\) return;/, "Close runs the same steps");
+  assert.match(s, /const requestClose = async \(\) => \{\s*if \(!props\.closeKeeps && !\(await closeSteps\(\)\)\) return;/, "Close runs the same steps, unless it closes nothing");
   assert.match(s, /if \(!detail\?\.reset && isDirty\(state\)\) forgetApproval\(\);/, "new unsaved edits are asked about again");
   assert.match(s, /onCleanup\(\(\) => \{\s*forgetApproval\(\);\s*props\.closeCheck\?\.\(null\);/, "the surface gone");
   const send = s.slice(s.indexOf("const sendAllNow = async"), s.indexOf("const flushEdits = async"));
@@ -1826,17 +1826,15 @@ test("DeliverablePage's Backs, read as source: every one goes through the route'
   assert.doesNotMatch(sidebar, /sh-back|\bgoBack\(/, "the sidebar has no Back");
   const page = strip(source("deliverables/DeliverablePage.tsx"));
   assert.match(page, /const stepBack = \(\) => void goBack\(up\(\)\);/, "the page's own Back is the route's goBack");
-  // Shown as a move into the panel, or into the file's card (Wave N9e), or not at all: each is that same goBack, and the
-  // one a finger or an iPad's Back makes asks the surface's close steps first, since neither went through its Close.
-  assert.match(page, /morph\(from as FilePlace, "panel", stepBack, [^\n]*\);\s*else if \(!\([^\n]*pull\?\.land\(\)\)\) stepBack\(\);/, "every way Back is shown ends in it");
+  // Shown as a move into the file's card (Wave N9e), or not at all: each is that same goBack, and the one a finger or an
+  // iPad's Close makes asks the surface's close steps first, since neither went through its bar.
+  assert.match(page, /const close = \(\) => \{[\s\S]{0,400}?if \(!\([^\n]*pull\?\.land\(\)\)\) stepBack\(\);\s*\};/, "every way it is closed ends in it");
   assert.match(page, /steps: async \(\) => !check \|\| \(await check\(\)\),\s*leave: async \(carried\) => \{[\s\S]{0,900}?stepBack\(\);[\s\S]{0,260}?return left \|\| stepInFlight\(\);/, "a file pulled away: its close steps, then that Back");
   assert.deepEqual([...page.matchAll(/\bgoBack\([^\n;]*/g)].map((m) => m[0]), ["goBack(up())"], "and nothing else steps back");
-  assert.match(page, /onClose=\{pop \? undefined : back\}/, "a close runs the close steps (requestClose), then that Back");
-  // A crumb asks the close steps itself, then steps back to what is behind or climbs past it.
-  assert.match(page, /const goUp = async \(c: Crumb\) => \{\s*if \(check && !\(await check\(\)\)\) return;[\s\S]{0,160}?return back\(\);\s*climb\(c\);\s*\};/, "a crumb asks the close steps first");
-  assert.match(page, /<ScreenTrail room=\{room\(\)\} onGo=\{\(c\) => void goUp\(c\)\} \/>/);
+  assert.match(page, /onClose=\{pop \? undefined : close\}/, "a close runs the close steps (requestClose), then that Back");
+  assert.doesNotMatch(page, /ScreenTrail|\bclimb\(/, "no trail in a file's bar");
   const surface = strip(source("deliverables/DeliverableSurface.tsx"));
-  assert.doesNotMatch(surface, /dlv-back|onBack/, "the surface has no Back of its own: its host's trail is the way up");
+  assert.doesNotMatch(surface, /dlv-back|onBack/, "the surface has no Back of its own: its host's Close is the way out");
   // Nothing steps the browser's history, writes an entry or sets the address on its own, past the guards.
   for (const [name, s] of [["Sidebar.tsx", sidebar], ["DeliverablePage.tsx", page], ["DeliverableSurface.tsx", surface], ["sharedSurface.tsx", strip(source("deliverables/sharedSurface.tsx"))]]) {
     assert.ok(!/\bhistory\.(back|go|forward)\(/.test(s), `${name} never steps the history past the guards`);

@@ -4,23 +4,21 @@
 // and Escape (or Back, or Done) goes back to it, through the file's close steps first (`PinFrame`).
 //
 // Notes made on it go where its opener says (`noteSinkBridge.ts`): with an ask's answer, whose `Send notes (N)` counts
-// them at once, or on a thread's draft. Its foot says how many there are, steps through a gallery (`< 1 of N >`), and
-// Done goes back.
+// them at once, or on a thread's draft. Its foot says how many there are, and Done goes back; with nowhere for notes to
+// go there is no foot. The bar has `×`, and the steps through a gallery.
 
 import { Show, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { onLeave, phone } from "../route";
 import { toast } from "../kit/Toast";
-import { Btn, IconBtn } from "../kit/Button";
+import { Btn } from "../kit/Button";
 import { PinFrame } from "../asks/PinFrame";
 import { allowZoom } from "../shell/viewport";
 import { DeliverableView } from "./DeliverableView";
 import type { DeliverablePlacement } from "./adapterContract";
 import type { DeliverableSaveCheck } from "./DeliverableSurface";
 import { guardInPlace } from "./inPlaceLeave";
-import { isCrumbOf, leaveInPlace, stayOver, type Crumb, type Room } from "../shell/breadcrumbs";
-import { ScreenTrail } from "../shell/ScreenTrail";
-import { shownScreenOf } from "../shell/useTrail";
+import { stepHold, type FileSiblings } from "./FileSteps";
 import { noteCount } from "./noteSinkBridge";
 import { closeDeliverableOverlay, overlayOpen, overlayShown, type OverlayOpen } from "./overlayStore";
 import { giveFocusBack } from "../shell/focusBack";
@@ -43,8 +41,8 @@ function targetName(t: OverlayOpen["target"]): string | null {
   return null;
 }
 
-/** The foot's button a gallery was stepped with: the next file's foot takes focus on it, so Next can be pressed again. */
-let steppedWith: "Previous" | "Next" | null = null;
+/** The step a gallery was moved on with: each file is an overlay of its own, and the next one's bar takes the focus as it says. */
+const fileStep = stepHold();
 
 /** Where the overlay is drawn, once in the app. */
 export function DeliverableOverlayHost(): JSX.Element {
@@ -72,7 +70,6 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
   let left = false;
   let leaving = false;
   const leave = async (done: boolean) => {
-    stayOver(shownScreenOf());
     if (leaving) return;
     leaving = true;
     try {
@@ -101,35 +98,22 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
   );
   /** The surface ran its close steps already. */
   const back = () => closeDeliverableOverlay(o);
-  /** A crumb pressed: the screen under it is what it was opened from; any other leaves that screen with the file. */
-  const goUp = (c: Crumb) => {
-    const self = shownScreenOf();
-    if (isCrumbOf(c, self)) return void leave(false);
-    void leaveInPlace(c, { check: () => check, close: () => closeDeliverableOverlay(o, { landed: true }), self });
-  };
-  const trail = (room: () => Room) => <ScreenTrail over={() => label} room={room()} onGo={goUp} />;
-  const step = (by: number, from?: "Previous" | "Next") => {
-    if (!nav) return;
-    steppedWith = from ?? null;
-    nav.go((nav.at + by + nav.of) % nav.of);
-  };
+  /** The gallery's files, for the bar's steps: this one's close steps run first, then the next opens in its place. */
+  const siblings = (): FileSiblings | null =>
+    nav && {
+      at: nav.at,
+      total: nav.of,
+      counted: true,
+      name: label,
+      onStep: (dir, by) => {
+        fileStep.put(dir, by, String(nav.at + dir));
+        nav.go(nav.at + dir);
+      },
+      heldStep: fileStep.heldFor(String(nav.at)),
+    };
   let root: HTMLDivElement | undefined;
   // What the overlay is called for a screen reader: its title, else the file's own name, else "File".
   const label = o.title || targetName(o.target) || t("deliverables.file");
-  // The button it was stepped with, taken as it is made: its foot is drawn once the file's surface is, so the button
-  // takes focus as it comes, never looked for before it is there.
-  const want = steppedWith;
-  steppedWith = null;
-  const focusAs = (name: "Previous" | "Next") => (el: HTMLButtonElement) => {
-    el.dataset.step = name;
-    if (want !== name) return;
-    let tries = 0;
-    const go = () => {
-      if (el.isConnected) return el.focus({ preventScroll: true });
-      if (++tries < 30) requestAnimationFrame(go);
-    };
-    queueMicrotask(go);
-  };
   // Opened afresh from a chip, a picture or a card, it grows out of it (Wave N9b): its clip opens from there as it is
   // drawn, its controls never scaled. Mounted at once either way; a gallery's step takes no origin.
   const from = takeOrigin();
@@ -155,64 +139,35 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
     allowZoom(true);
     return () => allowZoom(false);
   });
-  // Focus comes into it as it opens (keys land on it, never on the screen gone inert behind): on Previous or Next when a
-  // gallery was stepped with one, else on the overlay, unless the file took it already.
+  // Focus comes into it as it opens (keys land on it, never on the screen gone inert behind), unless the file took it
+  // already; stepped to, the bar's step or the file's name takes it from there (`focusStep`).
   onSettled(() => {
-    if (!root) return;
-    const btn = want ? root.querySelector<HTMLElement>(`.dlo-nav [data-step="${want}"]`) : null;
-    if (btn) btn.focus({ preventScroll: true });
-    else if (!root.contains(document.activeElement)) root.focus({ preventScroll: true });
+    if (root && !root.contains(document.activeElement)) root.focus({ preventScroll: true });
   });
   // Focus goes back to what opened the first of them (a chip, a picture, a row) once it closes, as a dialog's does;
   // never while another file is opened in its place (a gallery's step), nor to a composer's words where that raises the
   // software keyboard (a chip pressed leaves the focus in the words, so they are its opener).
   onSettled(() => () => {
-    if (left || overlayOpen()) return;
+    if (overlayOpen()) return;
+    fileStep.drop();
+    if (left) return;
     queueMicrotask(() => giveFocusBack(o.back));
   });
-  // The arrow keys step through a gallery, never out of a field, a control or the file itself (a PDF's pages).
-  onSettled(() => {
-    if (!nav) return;
-    const keys = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey) return;
-      const t = e.target;
-      if (t instanceof HTMLElement) {
-        if (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(t.tagName) || t.closest(".dla, [role=menu]")) return;
-        // A dialog inside the file's (its own menus' sheets) keeps them; the overlay, a dialog itself, does not.
-        const dlg = t.closest("[role=dialog]");
-        if (dlg && dlg !== root) return;
-      }
-      if (e.key === "ArrowLeft") step(-1);
-      else if (e.key === "ArrowRight") step(1);
-      else return;
-      e.preventDefault();
-    };
-    window.addEventListener("keydown", keys);
-    return () => window.removeEventListener("keydown", keys);
-  });
   const count = createMemo(() => (sink ? noteCount(sink) : 0));
-  // Always a foot of its own: Done goes back, never a steer bar sending from here (the opener's answer or draft does).
-  const foot = (
+  // Its foot is for notes that go somewhere: Done goes back, never a steer bar sending from here (the opener's answer or
+  // draft does). With no such place there is none, nor the file's own tray (`false`).
+  const foot = sink ? (
     <div class="dlo-foot" role="group" aria-label={t("deliverables.file")}>
-      <Show when={nav}>
-        {(n) => (
-          <span class="dlo-nav">
-            <IconBtn icon="i-arrow-l" label={t("deliverables.overlay.previous")} ref={focusAs("Previous")} onClick={() => step(-1, "Previous")} />
-            <span class="dlo-tok num" aria-live="polite">{t("deliverables.place", { at: String(n().at + 1), of: String(n().of) })}</span>
-            <IconBtn icon="i-go" label={t("deliverables.overlay.next")} ref={focusAs("Next")} onClick={() => step(1, "Next")} />
-          </span>
-        )}
-      </Show>
-      <Show when={sink}>
-        <span class="dlo-tok dlo-count num" aria-live="polite" data-zero={count() === 0 ? "" : undefined}>
-          {notesToken(count())}
-        </span>
-      </Show>
+      <span class="dlo-tok dlo-count num" aria-live="polite" data-zero={count() === 0 ? "" : undefined}>
+        {notesToken(count())}
+      </span>
       <span class="dlo-gap" />
       <Btn kind="pri" class="dlo-done" onClick={() => void leave(true)}>
         {t("deliverables.overlay.done")}
       </Btn>
     </div>
+  ) : (
+    false
   );
   return (
     <div
@@ -233,7 +188,8 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
           onPickRevision={o.target.kind === "deliverable" ? (r, opts) => setPickedRev(opts?.latest && !namedRev ? null : r.id) : undefined}
           placement={placement()}
           context={o.context ?? "thread"}
-          trail={trail}
+          siblings={siblings()}
+          nameHint={o.title || targetName(o.target)}
           onClose={back}
           closeCheck={(c) => (check = c)}
           saveCheck={(c) => (save = c)}

@@ -33,7 +33,7 @@ const read = (p) => asEnglish(readFileSync(join(SRC, p), "utf8"), { tr: "" });
 test("the bar's name takes its own direction, figures are isolated left to right, a person's words lay out by paragraph", () => {
   const surface = read("DeliverableSurface.tsx");
   assert.match(surface, /<h2 class="dlv-title" dir="auto" title=\{props\.deliverable\.name\}/, "the Surface's name: its own direction");
-  assert.match(read("DeliverableView.tsx"), /<h2 class="dlv-title" dir="auto" title=\{stateName\(\)\}>/, "the opening/failed bar's name: its own direction");
+  assert.match(read("DeliverableView.tsx"), /<h2 class="dlv-title" dir="auto" title=\{props\.name\} tabindex=\{-1\}>/, "the opening/failed bar's name: its own direction");
 
   const image = read("adapters/ImageAdapter.tsx");
   assert.match(image, /<span class="dla-readout dla-tools-end">\s*<bdi dir="ltr">\{`\$\{n\(\)\.w\} × \$\{n\(\)\.h\}`\}<\/bdi>/, "width × height isolated, the readout itself not turned");

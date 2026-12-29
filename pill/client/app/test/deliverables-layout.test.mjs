@@ -114,12 +114,13 @@ const BAR = `(() => {
       label: (el.getAttribute("aria-label") || el.textContent || el.tagName).trim().slice(0, 40),
       icon: el.classList.contains("dlv-icon-btn"),
       title: el.classList.contains("dlv-title"),
+      rev: el.classList.contains("dlv-rev-btn"),
       glyph: el.classList.contains("dlv-icon-btn") ? el.textContent.trim() : "",
       sprite: !!el.querySelector(":scope > svg.ic > use"),
       top: Math.round(r.top - br.top), bottom: Math.round(br.bottom - r.bottom), cy: r.top + r.height / 2, w: Math.round(r.width), h: Math.round(r.height),
     };
   });
-  return { h: Math.round(br.height), slots, finds, controls, stale: document.querySelectorAll(".dlv-slot").length, coarse: matchMedia("(pointer: coarse)").matches };
+  return { w: br.width, two: bar.dataset.steps === "2", h: Math.round(br.height), slots, finds, controls, stale: document.querySelectorAll(".dlv-slot").length, coarse: matchMedia("(pointer: coarse)").matches };
 })()`;
 
 function assertBar(b, where) {
@@ -135,9 +136,13 @@ function assertBar(b, where) {
     assert.equal(f.display, "none", `${where}: an empty Find mount draws nothing (${J(f)})`);
     assert.equal(f.rects, 0, `${where}: an empty Find mount has no box (${J(f)})`);
   }
+  // Among other files, under 600px of surface, the name stands over the revision, in the bar's own height.
+  const rev = b.controls.find((k) => k.rev);
+  const two = !!rev && b.two && b.w < 600;
   for (const x of b.slots) {
     assert.match(x.cls, /\bdlv-bar-slot\b/, `${where}: the ${x.slot} slot is a .dlv-bar-slot (${J(x)})`);
     if (x.slot === "center" && x.empty) assert.equal(x.display, "none", `${where}: an empty middle draws nothing (${J(x)})`);
+    else if (x.slot === "left" && two) assert.equal(x.display, "grid", `${where}: the name's two lines are the left slot's own grid (${J(x)})`);
     else assert.equal(x.display, "flex", `${where}: the ${x.slot} slot is a flex row, never dissolved (${J(x)})`);
   }
   assert.ok(b.controls.length >= 2, `${where}: the name and the bar's actions are drawn (${J(b.controls)})`);
@@ -146,7 +151,12 @@ function assertBar(b, where) {
   assert.ok(title && title.w >= 40, `${where}: the name has room to be read (${J(b.controls)})`);
   const tallest = Math.max(...b.controls.map((k) => k.h));
   assert.ok(b.h <= tallest + 30, `${where}: the bar is one row, ${b.h}px for ${tallest}px controls (${J(b)})`);
-  const cys = b.controls.map((k) => k.cy);
+  // On two lines the name and the revision are centred as one, on the line every other control is on, and neither lies
+  // over the other.
+  if (two) assert.ok(title.cy + title.h / 2 <= rev.cy - rev.h / 2 + 1, `${where}: the name stands over the revision (${J([title, rev])})`);
+  const cys = two
+    ? [...b.controls.filter((k) => k !== title && k !== rev).map((k) => k.cy), (title.cy - title.h / 2 + rev.cy + rev.h / 2) / 2]
+    : b.controls.map((k) => k.cy);
   assert.ok(Math.max(...cys) - Math.min(...cys) <= 6, `${where}: every control on one centre line (${J(b.controls)})`);
   for (const k of b.controls) {
     // Iter 1.5: a slim bar, 6px clear under a mouse; under a finger a 44px target stands 3px clear and paints its face

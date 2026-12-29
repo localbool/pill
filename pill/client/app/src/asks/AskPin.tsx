@@ -32,13 +32,11 @@ import { OWN_DRAFTS_MOST, ownDrafts } from "../deliverables/startFacts";
 import type { DeliverablePlacement } from "../deliverables/adapterContract";
 import { placementCloses } from "../deliverables/surfaceModel";
 import { guardInPlace } from "../deliverables/inPlaceLeave";
-import { isCrumbOf, leaveInPlace, stayOver, type Crumb, type Room } from "../shell/breadcrumbs";
-import { ScreenTrail } from "../shell/ScreenTrail";
-import { shownScreenOf } from "../shell/useTrail";
+import { stepHold, type FileSiblings, type StepBy, type StepDir } from "../deliverables/FileSteps";
 import type { Actor, DeliverablePinRecord, DeliverableRevisionRecord, NoteBatchReplyArgs } from "../deliverables/types";
 import type { DeliverableSaveCheck } from "../deliverables/DeliverableSurface";
 import { PINS_SLOW_MS, SETTLE_PINS_MS, approvalCheck, askPinModel, askPinsWords, carryPlan, livePinOf, pinCarries, pinDraftIds, pinsHoldAnswers, pinsShown, pinsUnsaved, samePin, settlePins, type AskPinModel } from "./askPin";
-import { PinFrame } from "./PinFrame";
+import { letFocusGo, PinFrame } from "./PinFrame";
 import { heldNow, heldOf, hold } from "./held";
 import { commentHeld } from "./commentFold";
 import { forgetRequest, recallRequest, rememberRequest, shouldPromptForChanges, type RequestComposerProps } from "./requestChanges";
@@ -616,6 +614,34 @@ export function AskPin(props: {
   // offered, they stand under each other ----
   const tabbed = createMemo(() => pins().length > 1 && hasFeature("asks_notices_ux_v2"));
   const [tab, setTab] = createSignal<string | null>(null, { ownedWrite: true });
+  /** What a step from one pin's bar carries to the next one's. */
+  const fileStep = stepHold();
+  /**
+   * The next pin over the window in this one's place, in its tab too, so closing lands on the file last shown. One frame
+   * lets go before the other covers the page (`PinFrame`): taken over in one go, the first one's undo would leave the ask
+   * under the second live. All in one task: nothing is painted between.
+   */
+  const stepPin = (id: string, dir: StepDir, by: StepBy) => {
+    const ids = pins().map((p) => p.deliverable);
+    const next = ids[ids.indexOf(id) + dir];
+    if (!next || open()?.deliverable !== id) return;
+    fileStep.put(dir, by, next);
+    setTab(next);
+    setOpen(null);
+    flush();
+    letFocusGo();
+    // From Compare the next file opens Expanded.
+    setOpen({ deliverable: next, placement: "fullpage" });
+    flush();
+  };
+  /** The pins, in their tabs' order, for the one open over the window. One pin has no steps, but its arrows are its own. */
+  const among = (id: string): FileSiblings | null => {
+    if (open()?.deliverable !== id) return null;
+    const all = pins();
+    const n = all.findIndex((p) => p.deliverable === id);
+    if (n < 0) return null;
+    return { at: n, total: all.length, counted: true, name: all[n]!.name ?? "", before: all[n - 1]?.name, after: all[n + 1]?.name, onStep: (dir, by) => stepPin(id, dir, by), heldStep: fileStep.heldFor(id) };
+  };
   /** The file in view: the one open over the window, else the tab picked, else the one pressed on its card, else the first. */
   const at = createMemo(() => ((ids) => [open()?.deliverable, tab(), expandedFile(props.ask)].find((id) => !!id && ids.includes(id)) ?? ids[0] ?? null)(pins().map((p) => p.deliverable)));
   const panel = (id: string) => `akp-${props.ask}-${id}`;
@@ -699,6 +725,7 @@ export function AskPin(props: {
                   open={open()?.deliverable === id ? open()!.placement : "panel"}
                   onOpen={(pl) => setOpen(pl === "panel" ? null : { deliverable: id, placement: pl })}
                   onSaveCheck={(c) => void (c ? saves.set(id, c) : saves.delete(id))}
+                  siblings={among(id)}
                   foot={answerable() ? answers(true) : undefined}
                   onLoaded={(l) => {
                     const head = l.head?.id ?? null;
@@ -736,6 +763,8 @@ function PinnedFile(props: {
   head?: string | null;
   open: DeliverablePlacement;
   onOpen: (p: DeliverablePlacement) => void;
+  /** The ask's other pins, while this one is open over the window. */
+  siblings?: FileSiblings | null;
   foot?: JSX.Element;
   onLoaded: (l: DeliverableLoaded) => void;
   /** Hands the ask this file's save state (`saveCheck`): null once no surface of it is mounted. */
@@ -769,18 +798,24 @@ function PinnedFile(props: {
   const collapse = () => props.onOpen("panel");
   const expanded = () => !placementCloses(shown(), "panel");
   const escape = async () => {
-    stayOver(shownScreenOf());
     if (expanded()) return collapse();
     if (check && !(await check())) return;
     back();
   };
-  /** A crumb pressed over the ask: the ask itself is where the file came from (as Escape); any other leaves both. */
-  const goUp = (c: Crumb) => {
-    const self = shownScreenOf();
-    if (isCrumbOf(c, self)) return void escape();
-    void leaveInPlace(c, { check: () => check, close: () => (expanded() ? collapse() : back()), self });
+  /** Every pin stays mounted, so a step closes nothing; from Compare it does, and mounts that file again in the column. */
+  const siblings = (): FileSiblings | null => {
+    const s = props.siblings;
+    if (!s) return null;
+    return {
+      ...s,
+      keeps: expanded(),
+      onStep: (dir, by) => {
+        const kept = expanded();
+        s.onStep(dir, by);
+        if (!kept) setMount((n) => n + 1);
+      },
+    };
   };
-  const trail = (room: () => Room) => <ScreenTrail over={() => props.pin.name ?? ""} room={room()} onGo={goUp} />;
   // Open over the ask, the file is left with it: its close steps run first, whichever way the ask is left.
   onCleanup(guardInPlace({ open: () => props.open !== "panel", save: () => save, check: () => check }));
   /** The placement the surface is given. */
@@ -815,9 +850,11 @@ function PinnedFile(props: {
                 // Only a move that ran the surface's close steps mounts it again, as Back from Compare does.
                 if (placementCloses(from, pl)) setMount((n) => n + 1);
               }}
-              // The surface ran its close steps already (Back from Compare): in the column, mounted again.
-              onClose={props.open !== "panel" ? back : undefined}
-              trail={props.open !== "panel" ? trail : undefined}
+              // In the column again: the same mount from Expanded, mounted again from Compare (its close steps run first).
+              onClose={props.open !== "panel" ? () => (expanded() ? collapse() : back()) : undefined}
+              closeKeeps={expanded()}
+              siblings={siblings()}
+              nameHint={props.pin.name}
               closeCheck={closeCheck}
               saveCheck={saveCheck}
               // Expanded and Compare carry the ask's answers in one line; nothing when there are none to give.

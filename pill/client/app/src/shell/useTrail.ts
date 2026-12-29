@@ -14,7 +14,7 @@ import { link, the, threadsAbove, useRows } from "../sync";
 import { threadOrFetched } from "../paging";
 import { indexThread, lineageUp } from "../thread/lineage";
 import { useParked } from "../thread/parked";
-import { aboveOf, crumbAt, hubNow, isCrumbOf, learnAbove, liveRows, nameCrumb, pinnedPage, stepsHere, trailDrawn, trailIn, trailOf, trailThrough, type Above, type Crumb, type Frame, type Rows } from "./breadcrumbs";
+import { aboveOf, crumbAt, hubNow, isCrumbOf, learnAbove, liveRows, nameCrumb, pinnedPage, stepsHere, trailDrawn, trailIn, trailOf, type Above, type Crumb, type Frame, type Rows } from "./breadcrumbs";
 import { docked } from "./dock";
 import { inboxBeside } from "./inboxSplit";
 import { isPopoutWindow } from "./popoutDesktop";
@@ -33,8 +33,6 @@ export interface TrailOptions {
    * run, its form, a file attached to a new channel): root first, the shown address's own screen the first of them.
    */
   here?: () => readonly Above[];
-  /** A file open in place over the screen shown (Expanded or in Compare), by its name: that screen's trail, then the screen. */
-  over?: () => string;
 }
 
 export interface Trail {
@@ -44,8 +42,8 @@ export interface Trail {
   drawn: Accessor<Crumb[]>;
 }
 
-/** The screen shown, as a trail names it: what a file open in place stands over. */
-export const shownScreenOf = (): Place => screenOf(shownPlace());
+/** The screen shown, as a trail names it. */
+const shownScreenOf = (): Place => screenOf(shownPlace());
 
 /** Off a phone `/lineage` opens a panel beside its thread, and Compare is a way to see a file: neither is a screen of its own. */
 function screenOf(p: Place): Place {
@@ -166,7 +164,6 @@ export function useTrail(opts: TrailOptions = {}): Trail {
   };
   /** With nothing above it in any case: the screen a pop-out was opened on, and on a phone one of Home's own with the dock under it. */
   const top = (): boolean => {
-    if (opts.over) return false;
     const first = isPopoutWindow() ? firstPlace() : null;
     return (!!first && hashOf(first) === hashOf(at())) || (phone() && !isPopoutWindow() && !at().project && docked(at()));
   };
@@ -175,14 +172,12 @@ export function useTrail(opts: TrailOptions = {}): Trail {
       if (was && parked()) return was;
       if (top() && !opts.here?.().length) return [];
       const steps = opts.here?.() ?? [];
-      const above = opts.over ? trailThrough(at(), under(), rows, opts.over()) : trailOf(at(), under(), rows);
+      const above = trailOf(at(), under(), rows);
       return trailIn(steps.length ? [...above, ...stepsHere(steps, rows)] : above, frame());
     },
     { equals: sameTrail },
   );
-  // A file open in place covers what stands beside the screen under it, so its trail is always there: a way out of one
-  // still opening, or that failed.
-  const drawn = createMemo<Crumb[]>((was) => (was && parked() ? was : opts.over || trailDrawn(all(), frame()) ? all() : []), { equals: sameTrail });
+  const drawn = createMemo<Crumb[]>((was) => (was && parked() ? was : trailDrawn(all(), frame()) ? all() : []), { equals: sameTrail });
   // One read for each lineage, again only on a new line to the hub: one that failed is asked for then.
   const wanted = createMemo(
     () => {

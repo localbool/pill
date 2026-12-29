@@ -12,7 +12,6 @@ export interface ScreenTrailProps extends Pick<CrumbsProps, "shape" | "label" | 
   frame?: TrailOptions["frame"];
   at?: TrailOptions["at"];
   here?: TrailOptions["here"];
-  over?: TrailOptions["over"];
 }
 
 export function ScreenTrail(props: ScreenTrailProps): JSX.Element {
@@ -21,7 +20,6 @@ export function ScreenTrail(props: ScreenTrailProps): JSX.Element {
     frame: () => props.frame?.() ?? {},
     ...(props.at ? { at: () => props.at!() } : {}),
     here: () => props.here?.() ?? [],
-    ...(props.over ? { over: () => props.over!() } : {}),
   });
   return <Crumbs trail={trail.drawn()} shape={props.shape} label={props.label} room={props.room} crowded={props.crowded} leaf={props.leaf} onGo={props.onGo} onMore={props.onMore} />;
 }

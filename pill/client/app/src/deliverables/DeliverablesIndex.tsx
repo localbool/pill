@@ -33,6 +33,7 @@ import { Ic, ProjectIcon, now, str } from "../ui";
 import { sizeWords } from "./adapters/shared";
 import { onAnyDeliverableChanged } from "./deliverableBus";
 import { getDeliverable, listDeliverables } from "./hubBridge";
+import { walkFrom } from "./pageWalk";
 import { KINDS, inOrder, joinOlder, keepLibraryView, listingOf, named, partialNote, readLibraryView, refreshTop, spans, standingTokens, type Delivered, type Kind, type LibraryView, type Listing, type Standing } from "./library";
 import type { DeliverableDetail } from "./types";
 import { useNear } from "./library/near";
@@ -625,7 +626,11 @@ export function DeliverablesIndex(props: { project: string | null }): JSX.Elemen
   const note = createMemo(() => partialNote(most(), narrowed(), shown().length > 0));
   const none = () => note() || (behind() && !failed() ? t("deliverables.library.searching") : t("deliverables.library.noMatch"));
   const projects = createMemo(() => new Map(m.projects().map((p) => [str(p.id), p])));
-  const open = (d: Delivered) => go({ project: d.project, screen: { kind: "deliverable", id: d.id, ...(d.page ? { page: true } : {}) } }, { via: "jump" });
+  const open = (d: Delivered) => {
+    // The rows as they stand here go with it, so the next one opens from the file itself.
+    walkFrom(d.id, { rows: shown().flatMap((s) => s.items).map((r) => ({ id: r.id, name: r.name, project: r.project, page: r.page })), more: !!list()?.cursor });
+    go({ project: d.project, screen: { kind: "deliverable", id: d.id, ...(d.page ? { page: true } : {}) } }, { via: "jump" });
+  };
   /** Its project, said only where the list holds every project's. */
   const mark = (d: Delivered) => (
     <Show when={project ? undefined : projects().get(d.project ?? "")}>

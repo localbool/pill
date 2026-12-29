@@ -31,18 +31,18 @@ async function opensInSurface(app, name, press) {
     .until(`(() => {
     const o = document.querySelector('.dlo');
     if (!o || o.dataset.context !== 'ask' || !o.querySelector('.dlv-title')) return null;
-    return { title: (o.querySelector('.dlv-title')?.textContent ?? '').trim(), back: o.querySelector('.dlv-bar .u-cr-it[data-parent]>.u-cr-a')?.textContent.trim() ?? null, drawn: !!o.querySelector('.dlv[data-context]'), notes: !!o.querySelector('.dlo-count'), hash: location.hash };
+    return { title: (o.querySelector('.dlv-title')?.textContent ?? '').trim(), back: o.querySelector('.dlv-bar .dlv-close')?.getAttribute('aria-label') ?? null, drawn: !!o.querySelector('.dlv[data-context]'), notes: !!o.querySelector('.dlo-count'), hash: location.hash };
   })()`, 15_000)
     .catch(async (e) => {
       throw new Error(`${e.message}: ${await app.run(`JSON.stringify({ hash: location.hash, dlo: !!document.querySelector('.dlo'), title: document.querySelector('.dlo .dlv-title')?.textContent ?? null, ctx: document.querySelector('.dlo .dlv')?.dataset.context ?? null, dlp: !!document.querySelector('.dlp') })`)}`);
     });
   assert.ok(at.title.includes(name.replace(/\.[^.]+$/, "")), `${name} named in the overlay: ${JSON.stringify(at)}`);
-  assert.ok(at.back, "over the ask, named in its trail, its notes for the answer");
+  assert.ok(at.back, "over the ask, with a way to close it, its notes for the answer");
   if (at.drawn) assert.equal(at.notes, true, "its notes go with the answer");
   assert.equal(at.hash, ask, "the ask stays where it is");
   assert.equal(await app.run(`!!document.querySelector('.rvx') || !!document.querySelector('.dlp')`), false, "no popup, never beside the thread");
   // Done once drawn; while it still opens, its Back (the same way out).
-  await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .u-cr-it[data-parent]>.u-cr-a')).click()`);
+  await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .dlv-close')).click()`);
   await app.until(`!document.querySelector('.dlo') && !!document.querySelector('.main.akv .lge')`, 15_000);
 }
 
@@ -159,7 +159,7 @@ const ROW = (text) => `[...document.querySelectorAll('.main.akv .lge li')].find(
 const typeAt = (src) => `fetch(${src}).then((r) => r.blob()).then((b) => b.type)`;
 
 async function closeReview(app) {
-  await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .u-cr-it[data-parent]>.u-cr-a')).click()`);
+  await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .dlv-close')).click()`);
   await app.until(`!document.querySelector('.dlo')`);
 }
 

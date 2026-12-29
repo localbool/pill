@@ -414,9 +414,11 @@ export function SharedSurfaceHost(): JSX.Element {
               }}
               fallback={p().fallback}
               onClose={p().onClose}
-              trail={p().trail}
+              closeKeeps={p().closeKeeps}
+              nameHint={p().nameHint}
               context={p().context}
               closeLabel={p().closeLabel}
+              besideLabel={p().besideLabel}
               pinned={p().pinned}
               delivered={p().delivered}
               standalone={p().standalone}

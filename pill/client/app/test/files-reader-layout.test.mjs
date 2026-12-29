@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
-import { upFrom } from "./crumbs-up.mjs";
+import { outOf } from "./crumbs-up.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
@@ -196,19 +196,19 @@ test("a link to a file opened from the keyboard on a narrow pane takes the focus
   }
 });
 
-// The phone's reader: its Back button gives the folder back with the focus on the row (#16639 Minor 4). (Escape in the
+// The phone's reader: its Close gives the folder back with the focus on the row (#16639 Minor 4). (Escape in the
 // words typed to the file, #16639 P2-1, went with the Steer field: the reader has no field of its own now, #38561.)
-test("on a phone, the reader's Back gives the row the focus, and the reader draws no Steer field", async (t) => {
+test("on a phone, the reader's Close gives the row the focus, and the reader draws no Steer field", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pill-reader-phone-"));
   notes(dir);
   try {
     const app = await filesAt(t, dir, "notes.log", { width: 390, height: 844 });
     try {
       await enterReader(app, "phone");
-      await app.until(`(() => { const b = document.querySelector('.main.fx .dlv-bar nav.u-cr .u-cr-a'); return !!b && b.getClientRects().length > 0; })()`, 15_000);
+      await app.until(`(() => { const b = document.querySelector('.main.fx .dlv-bar .dlv-close'); return !!b && b.getClientRects().length > 0; })()`, 15_000);
       assert.equal(await app.run(`!!document.querySelector('.main.fx :is(.dlv-steer-foot, .dlv-steer, .dlv-steer-input)')`), false, "no Steer field");
-      await upFrom(app, ".main.fx .dlv-bar");
-      await backOnRow(app, "phone, Back");
+      await outOf(app, ".main.fx .dlv-bar");
+      await backOnRow(app, "phone, Close");
     } finally {
       await app.close();
     }
@@ -245,7 +245,7 @@ test("a file opened from the keyboard on a wide pane leaves the focus on its row
 // Files' reach); pressing it gives the folder back. Back says where it goes, and a folder's name has no length: in a
 // folder named past 45 characters (#17708 Minor 1) it ends in an ellipsis inside the 358px column, never cut by the pane,
 // and a screen reader landing on it hears why the file did not open (#17708 Minor 2).
-test("on a phone, a file that is gone says so with a Back that has the focus and gives the folder back", async (t) => {
+test("on a phone, a file that is gone says so under its own bar, whose Close gives the folder back", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "Quarterly board pack and investor appendices, final "));
   notes(dir);
   writeFileSync(join(dir, "gone.log"), "soon gone\n");
@@ -257,34 +257,24 @@ test("on a phone, a file that is gone says so with a Back that has the focus and
       const AT = `(() => {
         const a = document.activeElement;
         const box = document.querySelector('.main.fx [data-reader-trouble]');
-        return { box: !!box, words: box ? box.textContent : null, back: !!a && !!a.closest('.main.fx [data-reader-trouble]') && a.matches('button'), label: a ? a.textContent : null, list: !!document.querySelector('.fx-list') && document.querySelector('.fx-list').getClientRects().length > 0 };
+        return { box: !!box, words: box ? box.textContent : null, bar: !!a && a.matches('.main.fx .dlv-state-shell .dlv-title'), label: a ? a.textContent : null, list: !!document.querySelector('.fx-list') && document.querySelector('.fx-list').getClientRects().length > 0 };
       })()`;
-      const on = await app.until(`(() => { const f = ${AT}; return f.back && f; })()`, 45_000).catch(async () => app.run(AT));
+      const on = await app.until(`(() => { const f = ${AT}; return f.box && f.bar && f; })()`, 45_000).catch(async () => app.run(AT));
       const said = JSON.stringify(on);
       assert.ok(on.box && /File not found/.test(on.words ?? ""), `the reader says the file is gone: ${said}`);
-      assert.ok(on.back && /^Back to /.test(on.label ?? ""), `the focus is on its Back: ${said}`);
+      assert.ok(on.bar && on.label === "gone.log", `the focus is on its name, in its bar: ${said}`);
       assert.ok(!on.list, `the reader has the list's place: ${said}`);
       const fit = await app.run(`(() => {
-        const b = document.activeElement, w = b.querySelector('span'), r = b.getBoundingClientRect();
-        const ids = (b.getAttribute('aria-describedby') ?? '').split(/\\s+/).filter(Boolean);
-        return {
-          label: b.textContent, chars: b.textContent.length, title: b.title, left: r.left, right: r.right, h: r.height,
-          cut: w.scrollWidth > w.clientWidth + 1, ellipsis: getComputedStyle(w).textOverflow,
-          sideways: document.documentElement.scrollWidth > innerWidth || document.querySelector('.main.fx').scrollWidth > document.querySelector('.main.fx').clientWidth,
-          described: ids.map((i) => document.getElementById(i)?.textContent ?? null).join(' | '),
-        };
+        const r = document.querySelector('.main.fx .dlv-state-shell .dlv-close').getBoundingClientRect(), fx = document.querySelector('.main.fx');
+        return { w: r.width, h: r.height, left: r.left, sideways: document.documentElement.scrollWidth > innerWidth || fx.scrollWidth > fx.clientWidth, back: [...document.querySelectorAll('.main.fx [data-reader-trouble] button')].some((b) => /^Back/.test(b.textContent)) };
       })()`);
       const fits = JSON.stringify(fit);
-      assert.ok(fit.chars >= 53, `the folder's name is a long one: ${fits}`);
-      assert.ok(fit.left >= 8 && fit.right <= 382, `Back stays inside the column, 8px or more off each edge: ${fits}`);
-      assert.ok(fit.cut && fit.ellipsis === "ellipsis", `its words end in an ellipsis, not cut by the pane: ${fits}`);
-      assert.equal(fit.title, fit.label, `its tip says the words whole: ${fits}`);
-      assert.ok(fit.h >= 44, `a finger's height: ${fits}`);
+      assert.ok(fit.w >= 44 && fit.h >= 44 && fit.left >= 0, `its Close is a finger's: ${fits}`);
       assert.ok(!fit.sideways, `nothing scrolls sideways: ${fits}`);
-      assert.match(fit.described, /^File not found \| It may have been moved or removed\.$/, `Back is described by why the file did not open: ${fits}`);
-      await press(app, "Enter");
+      assert.ok(!fit.back, `one way out, the bar's: ${fits}`);
+      await outOf(app, ".main.fx .dlv-bar");
       const out = await app.until(`(() => { const f = ${AT}; return f.list && !f.box && f; })()`, 15_000).catch(async () => app.run(AT));
-      assert.ok(out.list && !out.box, `Back gives the folder back: ${JSON.stringify(out)}`);
+      assert.ok(out.list && !out.box, `Close gives the folder back: ${JSON.stringify(out)}`);
     } finally {
       await app.close();
     }

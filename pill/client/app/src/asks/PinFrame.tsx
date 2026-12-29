@@ -42,6 +42,15 @@ export function inertAround(el: HTMLElement): () => void {
   };
 }
 
+/**
+ * A step from one pinned file to the next leaves the first mounted, and what had the focus in it (its name, `×`) with it:
+ * let go before the next one covers the page, or its bar takes that for a reader who moved on and never takes the focus.
+ */
+export function letFocusGo(): void {
+  const on = document.activeElement;
+  if (on instanceof HTMLElement && on.closest(".akp-file")) on.blur();
+}
+
 /** What takes Escape before a file under it: a menu, a modal, a confirm, or a popover (never the toasts' own host). */
 const OVER = '[role="menu"], [role="dialog"][aria-modal="true"], [role="alertdialog"], dialog[open], [data-slot="popover-content"][data-open]';
 

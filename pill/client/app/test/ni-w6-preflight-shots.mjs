@@ -395,7 +395,7 @@ const BAR = `(() => {
     }
   }
   // The narrow rule names the left slot's parts one by one (never every child: css-has-perf.test.mjs): each takes its order.
-  if (bar.closest(".dlv").clientWidth < 600) for (const c of bar.querySelector(".dlv-bar-slot[data-slot=left]").children) if (getComputedStyle(c).order === "0" && !c.matches(".u-cr, .dlv-drag-handle")) out.push("bar: a part the narrow bar does not name: " + (c.className || c.tagName));
+  if (bar.closest(".dlv").clientWidth < 600) for (const c of bar.querySelector(".dlv-bar-slot[data-slot=left]").children) if (getComputedStyle(c).order === "0" && !c.matches(".dlv-lead, .dlv-drag-handle")) out.push("bar: a part the narrow bar does not name: " + (c.className || c.tagName));
   const br = bar.getBoundingClientRect();
   for (const [a, r] of parts) if (r.left < br.left - 1 || r.right > br.right + 1 || r.top < br.top - 1 || r.bottom > br.bottom + 1) out.push("bar: " + a + " runs past it");
   // What is true of the file stands on one line: none of it falls to a line of its own.
@@ -695,7 +695,7 @@ for (const finger of [false, true]) {
     // pill in its 44px target, starting on Back's edge. A file with no signature has the one line over it.
     const find = (signed) => `(() => {
       const out = [], bar = document.querySelector('.dlv > .dlv-bar'), at = (q) => bar.querySelector(q)?.getBoundingClientRect();
-      const b = bar.getBoundingClientRect(), row = at('.dlv-find-row'), back = at('nav.u-cr .u-cr-a'), name = at('.dlv-title'), more = at('[aria-label="More"]'), sig = at('.dlv-sig-face'), field = at('.dlv-find-input');
+      const b = bar.getBoundingClientRect(), row = at('.dlv-find-row'), back = at('.dlv-close'), name = at('.dlv-title'), more = at('[aria-label="More"]'), sig = at('.dlv-sig-face'), field = at('.dlv-find-input');
       if (!row || !back || !name || !more || !field || !sig === ${signed}) return ['find: a part of the bar is not drawn'];
       const mid = (r) => (r.top + r.bottom) / 2;
       if (Math.abs(mid(back) - mid(name)) > 12 || Math.abs(mid(name) - mid(more)) > 12) out.push('find: Back, the name and More are not one line');

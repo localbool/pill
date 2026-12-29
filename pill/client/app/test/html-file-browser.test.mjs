@@ -23,7 +23,7 @@ import { networkInterfaces, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { PROTOTYPE, SHOWN } from "./html-file-fixture.mjs";
-import { upFrom } from "./crumbs-up.mjs";
+import { outOf } from "./crumbs-up.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const J = JSON.stringify;
@@ -304,7 +304,7 @@ test("an index.html by the thread's own path, its folder not known: Expand draws
           await sleep(400);
           await fills(`${as} Full screen`);
           await app.shot(join(shots, `${name}-${look}-own-path-fullscreen.png`));
-          await upFrom(app, `${SURFACE} .dlv-bar`);
+          await outOf(app, `${SURFACE} .dlv-bar`);
           await app.until(`!${DLP} && !!${LINK}`, 10_000);
         } else {
           await panel(`${as} beside`);
@@ -336,16 +336,18 @@ test("an index.html by the thread's own path, its folder not known: Expand draws
           const PAGE = `document.querySelector('${SURFACE} .dla-html-live iframe.vfr')`;
           await app.run(`(() => { const f = ${PAGE}; window.__page = { f, loads: 0 }; f.addEventListener("load", () => window.__page.loads++); return true; })()`);
           const samePage = async (way) => assert.deepEqual(await app.run(`({ same: ${PAGE} === window.__page.f, loads: window.__page.loads })`), { same: true, loads: 0 }, `${as}, ${way}: the page as it was`);
-          await (name === "desktop" ? press(app, ".dlv-beside") : upFrom(app, `${SURFACE} .dlv-bar`));
+          // (On an iPad the file lies over the thread, so there is no Show beside: Escape is the way back.)
+          const beside = async () => (name === "desktop" ? press(app, ".dlv-beside") : (await app.run(`(document.activeElement?.blur?.(), true)`), await escape(app)));
+          await beside();
           await panel(`${as} beside again`);
           await samePage("beside again");
           const items = await more(app);
           assert.ok(!items.some((i) => /Open in Files|sidebar|new window|Dim paper/.test(i)), `${as}: no way to an address it has not, and nothing that does nothing: ${J(items)}`);
           await panel(`${as} beside, More closed`);
           await expanded(`${as} Expanded again`);
-          await upFrom(app, `${SURFACE} .dlv-bar`);
-          await panel(`${as} Back to the thread`);
-          await samePage("Back to the thread");
+          await beside();
+          await panel(`${as} beside once more`);
+          await samePage("beside once more");
           await expanded(`${as} Expanded a third time`);
           await app.run(`(document.activeElement?.blur?.(), true)`);
           await escape(app);
@@ -479,8 +481,9 @@ test("a file Expanded, over its thread or in Files, takes the window: the sideba
           // Left with the sidebar peeked out: as it was, and the next time folded afresh.
           await button();
           await frame();
-          await upFrom(app, `${SURFACE} .dlv-bar`);
-          await back("Back");
+          if (name === "desktop") await press(app, ".dlv-beside");
+          else await blur().then(() => escape(app));
+          await back("beside again");
           const after = await app.run(READ);
           console.log(`${as} reading ${J({ line, after })}`);
           assert.ok(line !== null && after !== null && Math.abs(after - line) <= 40, `${as}: the thread is where it was read: ${J({ line, after })}`);
@@ -516,7 +519,7 @@ test("a file Expanded, over its thread or in Files, takes the window: the sideba
           assert.equal((await frame()).off, false, `${as} Files: the keys`);
           await button();
           whole(await frame(), `${as} Files: the button`);
-          await upFrom(app, `${SURFACE} .dlv-bar`);
+          await outOf(app, `${SURFACE} .dlv-bar`);
           await app.until(`${PLACED} === 'panel' || !document.querySelector('${SURFACE}')`, 10_000);
           const list = await frame();
           assert.ok(list.off === folded && list.kept === was.kept && list.edge === null && list.button === null, `${as} Files: back to the list: ${J(list)}`);
@@ -524,7 +527,7 @@ test("a file Expanded, over its thread or in Files, takes the window: the sideba
       }
     }
 
-    // What can't be read has no bar, so no button: the strip on the window's edge stays, and the keys.
+    // What can't be read has its bar all the same (Close, its name, the Sidebar button), and the keys.
     await app.run(`(localStorage.removeItem(${J(KEPT)}), true)`);
     for (const [name, w, h, touch] of SIZES_AND_SIDE.slice(0, 3)) {
       await size(app, w, h, touch);
@@ -541,7 +544,7 @@ test("a file Expanded, over its thread or in Files, takes the window: the sideba
       const LOST = `!document.querySelector('${SURFACE}') && ${DLP}?.dataset.mode === 'expanded' && !document.querySelector('.dlv-state[aria-label="Opening"]')`;
       await app.until(LOST, 30_000);
       let at = await frame();
-      assert.ok(at.off && at.strip && at.button === null && at.edge === null, `${name}: not read, the strip stays: ${J(at)}`);
+      assert.ok(at.off && !at.strip && at.button === "false" && at.edge === "toggle", `${name}: not read, its bar has the button: ${J(at)}`);
       await keys();
       at = await frame();
       assert.equal(at.off, false, `${name}: and the keys work: ${J(at)}`);
@@ -556,7 +559,7 @@ test("a file Expanded, over its thread or in Files, takes the window: the sideba
       await app.run(`(__pill.go(${J(gone)}), true)`);
       await app.until(`/not found|did not load/i.test(document.querySelector('.main.fx')?.innerText ?? '')`, 30_000);
       at = await frame();
-      assert.ok(at.off && at.strip && at.button === null && at.edge === null, `${name} Files: not read, the strip stays: ${J(at)}`);
+      assert.ok(at.off && !at.strip && at.button === "false" && at.edge === "toggle", `${name} Files: not read, its bar has the button: ${J(at)}`);
     }
 
     // Two threads side by side: the file takes its own pane alone, and the sidebar is let be.

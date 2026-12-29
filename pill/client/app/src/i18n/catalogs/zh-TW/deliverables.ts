@@ -237,6 +237,9 @@ export const deliverables: Translated<typeof en> = {
   "bar.isOn": "{label}，已開啟",
   "bar.nextFile": "下一個檔案",
   "bar.previousFile": "上一個檔案",
+  "bar.at": "{at} / {of}",
+  "bar.fileOf": "第{at}個檔案，共{of}個",
+  "bar.files": "檔案",
   "bar.dimPaper": "調暗紙張",
   "bar.openInFiles": "在「檔案」中開啟",
   "bar.openThread": "開啟對話串",
@@ -281,8 +284,6 @@ export const deliverables: Translated<typeof en> = {
 
   "file": "檔案",
 
-  "overlay.previous": "上一個",
-  "overlay.next": "下一個",
 
   "place": "{at}/{of}",
 
@@ -316,7 +317,6 @@ export const deliverables: Translated<typeof en> = {
 
   "open.noPreviewForThisKindOf": "此類檔案無法預覽",
 
-  "bar.filesInThisThread": "此對話串中的檔案",
 
   "compare.proposedBy": "由{who}提議",
   "compare.compareLayout": "比較方式",
@@ -354,6 +354,7 @@ export const deliverables: Translated<typeof en> = {
   "place.expanded": "展開",
   "place.full": "全螢幕",
   "place.beside": "在對話串旁顯示",
+  "place.besideList": "在清單旁顯示",
   "place.expand": "展開",
 
   "rev.viewingOf": "正在查看第{n}版，最新為第{latest}版",
@@ -658,7 +659,6 @@ export const deliverables: Translated<typeof en> = {
   "viewWord": "檢視",
 
   "page.one": "頁面",
-  "page.backTo": "返回{place}",
 
   "doc.openingThePage": "正在開啟頁面",
   "doc.thisPageCantBeOpenedHere": "此頁面無法在這裡開啟",

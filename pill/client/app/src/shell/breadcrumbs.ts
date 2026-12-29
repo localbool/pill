@@ -484,12 +484,6 @@ function crumbOf(x: Above, i: number, rows: Rows): Crumb {
   };
 }
 
-/** The trail of what is open over `p` in place (a file an ask or a notice brings): `p`'s own, then `p`. `title`: the file's name. */
-export function trailThrough(p: Place, under: Under | null, rows: Rows, title = ""): Crumb[] {
-  const trail = [...trailOf(p, under, rows), crumbOf({ to: p }, 0, rows)];
-  return sayKinds(trail, title);
-}
-
 /**
  * Two in a row that read the same: the one before says its kind ("Assistant › Contact › Mara"). From the title up, each
  * against the next as it is drawn.
@@ -739,40 +733,4 @@ export function climb(to: Crumb | Place, how: { focus?: boolean } = {}): void {
     closeTo(behind && same(behind, place) ? behind : place, owns);
     if (how.focus !== false) focusLanded(() => untrack(() => same(shownPlace(), place)));
   });
-}
-
-/**
- * A crumb pressed on a file open in place over `self` (an ask's or a notice's, or the Deliverable Overlay's): the file's
- * close steps, then the file closed as Escape closes it, then up to the crumb, unless that is the screen under the file. A
- * no, or a step that failed, changes nothing. The steps' yes stands for the climb too, so its leave guard
- * (`deliverables/inPlaceLeave.ts`) never asks again. One at a time over a screen: a crumb pressed while the steps of an
- * earlier press still run (a double click, another crumb) is dropped, as a move is while a leave guard is asked. Gone back
- * to the screen under the file meanwhile (`stayOver`), the climb is off.
- */
-export async function leaveInPlace(to: Crumb, file: { check: () => (() => Promise<boolean>) | null; close: () => void; self: Place }): Promise<void> {
-  const over = hashOf(file.self);
-  if (leavingInPlace.has(over)) return;
-  const mine = {};
-  leavingInPlace.set(over, mine);
-  try {
-    try {
-      const check = file.check();
-      if (check && !(await check())) return;
-    } catch {
-      return;
-    }
-    if (leavingInPlace.get(over) !== mine) return;
-    file.close();
-    if (to.to && same(to.to, file.self)) return;
-    climb(to);
-  } finally {
-    if (leavingInPlace.get(over) === mine) leavingInPlace.delete(over);
-  }
-}
-/** The screens a file open in place over them is being left from, its close steps still running: the press each is for. */
-const leavingInPlace = new Map<string, object>();
-
-/** Escape, or the crumb of the screen under the file, while an earlier crumb's close steps run: the last word is to stay. */
-export function stayOver(self: Place): void {
-  leavingInPlace.delete(hashOf(self));
 }

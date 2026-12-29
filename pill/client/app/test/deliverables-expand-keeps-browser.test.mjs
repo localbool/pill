@@ -20,7 +20,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
-import { upFrom } from "./crumbs-up.mjs";
+import { outOf } from "./crumbs-up.mjs";
 import { NOTES_TEXT, seedHtml, seedNotes } from "./deliverables-html-seed.mjs";
 
 const J = JSON.stringify;
@@ -218,7 +218,7 @@ async function expandAndBack(app, name, { big, reads = true, escape = true }) {
     assert.ok(wide.room > was.room, `${name}: more room Expanded ${J({ was, wide })}`);
     await lineFits(app, `${name}, Expanded`);
     assert.equal(await h.zoom(), 195, `${name}: its zoom Expanded`);
-    if (way === "Back") await upFrom(app, `${S} .dlv-bar`, h.press);
+    if (way === "Back") await outOf(app, `${S} .dlv-bar`, h.press);
     else await h.key("Escape", "Escape", 27);
     await app.until(`document.querySelector(${J(S)})?.dataset.placement === "panel"`, 10_000);
     await sleep(700);
@@ -267,7 +267,7 @@ test("Expand and Back keep the loaded file: the same frame, nothing read, no ske
             await sleep(500);
             const there = await onPage(app);
             assert.ok(Math.abs(there.long - was.long) <= 1, `${way}: the page behind is as long as it was ${J({ was, there })}`);
-            if (way === "Back") await upFrom(app, `${S} .dlv-bar`, h.press);
+            if (way === "Back") await outOf(app, `${S} .dlv-bar`, h.press);
             else await h.key("Escape", "Escape", 27);
             await app.until(`${$(S)}?.dataset.placement === "panel"`, 10_000);
             await sleep(500);
@@ -284,7 +284,7 @@ test("Expand and Back keep the loaded file: the same frame, nothing read, no ske
       assert.equal(await notes(), false);
       await h.press($(`${S} .dlv-expand`));
       await app.until(`!!document.querySelector(${J(`${S} .dlv-notes`)})?.getClientRects().length`, 5_000);
-      await upFrom(app, `${S} .dlv-bar`, h.press);
+      await outOf(app, `${S} .dlv-bar`, h.press);
       await app.until(`document.querySelector(${J(S)})?.dataset.placement === "panel"`, 5_000);
       await sleep(300);
       assert.equal(await notes(), false, "back in the column, Notes is not left over the file");
@@ -333,7 +333,7 @@ test("Expand and Back keep the loaded file: the same frame, nothing read, no ske
           await sleep(500);
           const there = await said();
           assert.ok(there.text?.startsWith("Mine: ") && there.asked === 0, `Expanded ${J(there)}`);
-          if (way === "Back") await upFrom(app, `${S} .dlv-bar`, h.press);
+          if (way === "Back") await outOf(app, `${S} .dlv-bar`, h.press);
           else {
             await app.run(`(${$(`${S} .dlv-title`)}.focus(), true)`);
             await h.key("Escape", "Escape", 27);
@@ -358,7 +358,10 @@ test("Expand and Back keep the loaded file: the same frame, nothing read, no ske
         assert.equal(there.asked, 1, "asked once, before Compare");
         assert.deepEqual([there.notice, there.failed], [null, false], `in Compare ${J(there)}`);
         assert.ok(!there.body.includes("Mine: "), "the edits are gone");
-        await upFrom(app, `${S} .dlv-bar`, h.press);
+        // Compare's own toggle is the way back to Expanded, and from there beside the list.
+        await h.press($(`${S} .dlv-compare-btn`));
+        await place("fullpage");
+        await outOf(app, `${S} .dlv-bar`, h.press);
         await place("panel");
         await app.until(`!!(${button("Edit")})`, 15_000);
         await sleep(800);
@@ -424,7 +427,7 @@ test("a finger pulls an Expanded file back to its ask or notice: the same file, 
       await h.press(link);
       await app.until(`${$(S)}?.dataset.placement === "compare" && document.querySelectorAll(${J(`${S} .dlv-cmp-head`)}).length === 2`, 15_000);
       await sleep(500);
-      await upFrom(app, `${S} .dlv-bar`, h.press);
+      await outOf(app, `${S} .dlv-bar`, h.press);
       await app.until(`${$(S)}?.dataset.placement === "panel" && ${$(S)} !== window.__was`, 15_000);
       await app.until(`${words($(S))}.includes("Doors at nine.")`, 15_000).catch(async () => assert.fail(`the delivered revision is drawn again: ${J((await app.run(words($(S)))).slice(0, 600))}`));
     });

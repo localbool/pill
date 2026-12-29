@@ -38,7 +38,7 @@ export interface CrumbsProps {
   leaf?: string;
   /** What `…` opens in place of its own menu, where the screen has the whole path in a sheet already (Files on a phone). */
   onMore?: () => void;
-  /** What a press does in place of `climb`: a file open in place runs its close steps first (`leaveInPlace`). */
+  /** What a press does in place of `climb`: a screen with a way of its own there. */
   onGo?: (to: Crumb) => void;
 }
 

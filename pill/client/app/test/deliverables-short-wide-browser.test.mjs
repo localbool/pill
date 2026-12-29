@@ -61,7 +61,7 @@ const SLOT = `(() => {
   return {
     shortWide: s.dataset.shortWide ?? null, title: box(s.querySelector(".dlv-title")), cut: stem.scrollWidth > stem.clientWidth + 1, bar: box(bar), center: box(center), first: tools[0] ? box(tools[0]) : null, tools: tools.length,
     held: [...left.children].filter(drawn).map((e) => ({ is: e.className.split(" ").at(-1), press: e.matches("button"), ...box(e) })),
-    rev: s.querySelector(".dlv-rev")?.textContent.trim() ?? null, revCut: (() => { const e = s.querySelector(".dlv-rev"); return !!e && e.scrollWidth > e.clientWidth + 1; })(),
+    rev: s.querySelector(".dlv-rev")?.innerText.trim() ?? null, revCut: (() => { const e = s.querySelector(".dlv-rev"); return !!e && e.scrollWidth > e.clientWidth + 1; })(),
     head: head && { label: head.getAttribute("aria-label"), words: head.querySelector(".dlv-head-word").getBoundingClientRect().width > 2 }, save: { said: save.textContent.trim(), drawn: drawn(save) },
     eye: (() => { const e = center.querySelector(".dlv-cap-pill"); return e && { label: e.getAttribute("aria-label"), words: drawn(e.querySelector(".dlv-cap-word")), scope: e.dataset.capScope ?? null, ...box(e) }; })(),
     history: [...s.querySelectorAll(".dlv-nav-history button")].filter(drawn).map((e) => ({ is: e.getAttribute("aria-label"), ...box(e) })), saveBox: box(save), saveCut: save.scrollWidth > save.clientWidth + 1,
@@ -366,7 +366,9 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
             near(m.bar.w, d.width - 2 * d.inset, at("the notch's insets are kept"));
             holds(m, at, want.eye);
             assert.ok(typeof want.rev === "string" ? m.rev === want.rev : want.rev.test(m.rev), at("the revision said"));
-            assert.equal(m.held.length, want.held, at("Back, the name, the revision, and what goes with it"));
+            // (On the smallest, beside the way back to the head, the proposals' pill gives its room to the tools: Version history lists it.)
+            const folds = want.head && want.held === 5 && m.bar.w <= 720;
+            assert.equal(m.held.length, want.held - (folds ? 1 : 0), at("Close and the steps, the name, the revision, and what goes with it"));
             assert.deepEqual(m.head, want.head ? { label: m.head?.label, words: false } : null, at("Edit Rev H is its glyph"));
             if (want.head) assert.match(m.head.label, /Rev 2/, at("and its words its name"));
             if (rev) assert.deepEqual(m.save, { said: "Read-only", drawn: false }, at("the word at rest is read out, not drawn"));
@@ -505,7 +507,7 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
       }
     });
 
-    await t.test("the trail's chevron points along the way the page reads, left to right and right to left", async () => {
+    await t.test("Close stands on the gutter at the bar's start, left to right and right to left, and no trail beside it", async () => {
       for (const d of [DEVICES.phone, DEVICES.upright, DEVICES.desk]) {
         await s.device(d);
         await s.open("md");
@@ -513,10 +515,9 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
           for (const dir of ["ltr", "rtl"]) {
             await s.app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
             await s.drawn();
-            // Whichever property turns it (`transform`, or `scale` as design/rtl-chevrons.css does), once and no more.
-            const m = await s.app.run(`(() => { const e = document.querySelector(".dlv-bar .u-cr .u-cr-c"), c = getComputedStyle(e), b = e.getBoundingClientRect(); return { mark: e.querySelector("use").getAttribute("href"), turned: new DOMMatrix(c.transform).a * (c.scale === "none" ? 1 : parseFloat(c.scale)), w: b.width }; })()`);
-            console.log(`# trail ${d.name} ${dir} ${J(m)}`);
-            assert.ok(m.mark === "#i-chev" && m.w > 0 && m.turned === (dir === "rtl" ? -1 : 1), `${d.name}, ${dir}: ${J(m)}`);
+            const m = await s.app.run(`(() => { const bar = document.querySelector(".dlv-bar"), b = bar.getBoundingClientRect(), g = bar.querySelector(".dlv-close .ic").getBoundingClientRect(), t = bar.querySelector(".dlv-title").getBoundingClientRect(), rtl = getComputedStyle(bar).direction === "rtl"; return { trail: bar.querySelectorAll(".u-cr").length, first: !bar.querySelector(".dlv-sb-toggle")?.getClientRects().length, inset: Math.round(rtl ? b.right - g.right : g.left - b.left), before: rtl ? g.left >= t.right : g.right <= t.left }; })()`);
+            console.log(`# close ${d.name} ${dir} ${J(m)}`);
+            assert.ok(m.trail === 0 && m.before && (!m.first || (m.inset >= 14 && m.inset <= 18)), `${d.name}, ${dir}: ${J(m)}`);
           }
         } finally {
           await s.app.run(`(document.documentElement.removeAttribute("dir"), true)`);

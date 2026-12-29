@@ -8,14 +8,11 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
 import { go, goBack, leaveCheckInFlight, onLeave, parentOf, phone, place, previousPlace, replacePlace, stepInFlight, type Place } from "../route";
-import { climb, isCrumbOf, sayAbove, type Crumb, type Room } from "../shell/breadcrumbs";
-import { ScreenTrail } from "../shell/ScreenTrail";
-import { parentCrumb } from "../shell/useTrail";
+import { sayAbove } from "../shell/breadcrumbs";
 import { shownPlace, shownPreviousPlace } from "../shell/shownPlace";
 import { toast } from "../kit/Toast";
 import { copyText } from "../clipboard";
-import { besideOf, openBeside, sameTarget } from "../thread/besideStore";
-import { morph, type FilePlace } from "../shell/morph";
+import { besideOf, closeBeside, openBeside, sameTarget } from "../thread/besideStore";
 import { behind, cardIn, coverUntilDrawn, dropBehind, landed } from "../shell/behind";
 import { pullAway, type Puller } from "../kit/pullAway";
 import { markSwipeBackCommitted } from "../shell/spatialTransition";
@@ -27,9 +24,10 @@ import type { DeliverableTarget } from "./DeliverableView";
 import { useExpandedFocus } from "./expandedFocus";
 import { SharedSurface } from "./sharedSurface";
 import type { DeliverableSaveCheck } from "./DeliverableSurface";
-import { useThreadDeliverables, type ThreadFiles } from "../thread/DeliverableCard";
+import { useThreadDeliverables } from "../thread/DeliverableCard";
 import { isThreadId } from "../ids";
-import type { FileSiblings, StepDir } from "./FileSteps";
+import { stepHold, type FileSiblings } from "./FileSteps";
+import { takeWalk, walkOn, type WalkRow } from "./pageWalk";
 import type { DeliverableRecord } from "./types";
 import { useViews } from "../views/data";
 import { deliverablePinState, pinOf } from "../views/model";
@@ -42,24 +40,8 @@ import { t } from "../i18n/t";
 /** How long a landed file waits, out of sight, for the screen to say it may be left: past it, it is seen again while it asks. */
 const LEAVE_MS = 60;
 
-/**
- * A step to another of the thread's files, handed from the page left to the page it opens (each file is a page of its
- * own): the list being walked, so it is the same list on a file two threads share, and drawn with no read to wait for;
- * the button the keyboard pressed, and where the two stood in the bar.
- */
-interface Stepped {
-  id: string;
-  files: ThreadFiles;
-  held: StepDir | null;
-  end: number;
-}
-let stepped: Stepped | null = null;
-/** The step that opened `id`, taken by its page alone: any other page opened lets go of it. */
-function takeStep(id: string): Stepped | null {
-  const s = stepped;
-  stepped = null;
-  return s?.id === id ? s : null;
-}
+/** The step a page was opened by, for the focus in its bar. */
+const fileStep = stepHold();
 
 export function DeliverablePage(props: { id: string; page?: boolean; rev?: string; compare?: string; view?: "compare"; note?: string }): JSX.Element {
   // A pop-out window (Wave N3) is this file alone: no Back out of it, no thread beside it, no screen above it.
@@ -92,63 +74,77 @@ export function DeliverablePage(props: { id: string; page?: boolean; rev?: strin
   // is read where the hub does not say the stepper.
   // Whose files: the thread being walked, else the one it was opened from, else the one that made it. A file another
   // thread made and this one revised is in both threads' lists, and is read among those the reader came from.
-  const steps = () => !pop && !props.page && hasFeature("deliverable_thread_stepper");
-  const came = takeStep(props.id);
+  // Opened from the Deliverables index, it is read among the rows there, and its thread's are not read.
+  const steps = () => !pop && !props.page && !came?.index && hasFeature("deliverable_thread_stepper");
+  const came = takeWalk(props.id);
   const openedFrom = () => {
     const s = shownPreviousPlace()?.screen;
     return s?.kind === "thread" && isThreadId(s.id) ? s.id : null;
   };
-  const [from, setFrom] = createSignal<string | null>(came?.files.of ?? untrack(openedFrom), { ownedWrite: true });
-  const pack = useThreadDeliverables(() => (steps() ? (from() ?? thread()) : null), () => null, came?.files);
+  const [from, setFrom] = createSignal<string | null>(came?.thread?.of ?? untrack(openedFrom), { ownedWrite: true });
+  // Expanded from its thread, the steps are there from the first frame: the thread's list as it was last read, which the
+  // hook starts from.
+  const pack = useThreadDeliverables(() => (steps() ? (from() ?? thread()) : null), () => null, came?.thread);
   // Opened from a thread that has nothing to do with it (a link in its words): its maker's files, as from anywhere else.
-  // A long walk's list cut before it stays the walk's.
+  // Judged by a list read here, never by the one it starts from, which a file made since is not in yet. A long walk's
+  // list cut before it stays the walk's.
   createEffect(
-    () => pack.of() !== null && pack.of() === from() && !pack.list().some((d) => d.id === props.id) && !(came && pack.more()),
+    () => pack.readOf() !== null && pack.readOf() === from() && !pack.list().some((d) => d.id === props.id) && !(came?.thread && pack.more()),
     (stranger) => void (stranger && setFrom(null)),
   );
-  const files = createMemo(() => filesInOrder(pack.list()));
-  let held = came?.held ?? null;
+  /** What is walked: the index's rows, where it was opened from them; else its thread's files. */
+  const walk = createMemo((): { rows: readonly WalkRow[]; more: boolean } => {
+    if (came?.index) return came.index;
+    return { rows: filesInOrder(pack.list()).map((d) => ({ id: d.id, name: d.name, project: place().project })), more: pack.more() };
+  });
   const siblings = createMemo((): FileSiblings | null => {
-    const all = files();
-    const at = all.findIndex((d) => d.id === props.id);
-    if (props.view === "compare" || at < 0 || all.length < 2) return null;
+    if (pop) return null;
+    const { rows, more } = walk();
+    const at = rows.findIndex((d) => d.id === props.id);
+    if (at < 0) return null;
     return {
       at,
-      total: all.length,
-      counted: !pack.more(),
-      name: all[at]!.name,
-      stepped: !!came,
-      end: came?.end ?? 0,
+      total: rows.length,
+      counted: !more,
+      name: rows[at]!.name,
+      before: rows[at - 1]?.name,
+      after: rows[at + 1]?.name,
       onStep: (dir, by) => {
-        const next = all[at + dir];
+        const next = rows[at + dir];
         const of = untrack(pack.of);
-        if (!next || !of) return;
-        stepped = { id: next.id, files: { list: untrack(pack.list), more: untrack(pack.more), of }, held: by.held ? dir : null, end: by.end };
-        replacePlace({ project: place().project, screen: { kind: "deliverable", id: next.id } });
+        if (!next || (!came?.index && !of)) return;
+        fileStep.put(dir, by, next.id);
+        if (came?.index) walkOn(next.id, { index: came.index });
+        else {
+          walkOn(next.id, { thread: { list: untrack(pack.list), more: untrack(pack.more), of: of! } });
+        }
+        // A thread that has this one beside it goes on with the file last shown, as its panel does: the one walked, and the
+        // one this was opened from, which may have another thread's file beside it.
+        const opener = previousPlace()?.screen;
+        for (const t of new Set([of, opener?.kind === "thread" ? opener.id : null]))
+          if (t && sameTarget(besideOf(t)?.target, untrack(target))) void openBeside(t, { target: { kind: "deliverable", id: next.id } });
+        replacePlace({ project: next.project, screen: { kind: "deliverable", id: next.id, ...(next.page ? { page: true } : {}) } });
       },
-      heldStep: (done) => {
-        const was = held;
-        if (done) held = null;
-        return was;
-      },
+      heldStep: came?.stepped ? fileStep.heldFor(props.id) : undefined,
     };
   });
   /** Up from a Deliverable opened from outside (a link, a reload): its thread when it has one, else the screen above. */
   const up = (): Place | null => {
     const t = thread();
-    return t ? { project: shownPlace().project, screen: { kind: "thread", id: t } } : parentOf(shownPlace());
+    return t ? { project: shownPlace().project ?? record()?.project ?? null, screen: { kind: "thread", id: t } } : parentOf(shownPlace());
   };
   let pull: Puller | null = null;
   const stepBack = () => void goBack(up());
-  /** Back goes where it was opened from (a thread, Files, a notice, an ask), else up. */
-  const back = () => {
+  /**
+   * `×`, its close steps run: the file is closed for good, and the screen is where it was opened from (a thread, the index,
+   * Files, a notice), else the one above. A thread that has it beside lets go of it too; `i-beside` and Back keep it there.
+   */
+  const close = () => {
     const to = previousPlace() ?? up();
-    // Back to the thread that has it beside: the file goes back into its panel, as one move (`shell/morph.ts`).
-    const from = placement();
     const t = to?.screen.kind === "thread" ? to.screen.id : null;
-    if (t && from !== "mobile" && sameTarget(besideOf(t)?.target, target())) morph(from as FilePlace, "panel", stepBack, page?.querySelector<HTMLElement>("section.dlv"));
-    // An iPad has no room for it beside: it goes back into its card there, as a finger takes it (a phone's Back slides).
-    else if (!(t && from === "fullpage" && behind(props.id) && pull?.land())) stepBack();
+    if (t && sameTarget(besideOf(t)?.target, target())) closeBeside(t);
+    // An iPad's goes back into its card there, as a finger takes it (a phone's Back slides).
+    if (!(t && placement() === "fullpage" && behind(props.id) && pull?.land())) stepBack();
   };
   // Its thread stands above it, which only its record knows: its trail and every Back with nothing behind it (a swipe,
   // Android's, the keys) go there. A pop-out has no screen above it.
@@ -156,27 +152,16 @@ export function DeliverablePage(props: { id: string; page?: boolean; rev?: strin
     () => ({ thread: pop ? null : thread(), at: shownPlace() }),
     ({ thread, at }) => (thread ? sayAbove(at, [{ to: { project: at.project, screen: { kind: "thread", id: thread } } }]) : undefined),
   );
-  /** A crumb pressed. The one the file was opened from (or its thread, opened from outside) is Back's own way there. */
-  const goUp = async (c: Crumb) => {
-    if (check && !(await check())) return;
-    const from = previousPlace() ?? up();
-    if (from && isCrumbOf(c, from)) return back();
-    climb(c);
-  };
-  const trail = (room: () => Room) => <ScreenTrail room={room()} onGo={(c) => void goUp(c)} />;
-  /** Out of a file that could not be read: the screen above it, by name. */
-  const toParent = () => {
-    const c = parentCrumb();
-    return c ? { label: t("deliverables.page.backTo", { place: c.label }), run: () => void goUp(c) } : undefined;
-  };
   // Expanded and Compare turned into each other replace the entry: Back never walks through views (2.2).
   const onPlacement = (p: DeliverablePlacement) => {
     if (p === "compare" || p === "fullpage") return replacePlace({ project: place().project, screen: { ...here(), ...(p === "compare" ? { view: "compare" as const } : { view: undefined }) } });
     if (p === "panel") {
       const t = thread();
       if (!t) return;
-      // Beside its thread it is the same shared surface (2.3): the same mount.
-      void openBeside(t, { target: target(), rev: props.rev ?? null }).then((ok) => ok && go({ project: place().project, screen: { kind: "thread", id: t } }, { replace: true }));
+      // Beside its thread it is the same shared surface (2.3): the same mount. Its revision is said once, where the thread
+      // changes it: in the target too, Back to latest there would leave it as it was.
+      const file: DeliverableTarget = props.page ? target() : { kind: "deliverable", id: props.id, compare: props.compare ?? null };
+      void openBeside(t, { target: file, rev: props.rev ?? null }).then((ok) => ok && go({ project: place().project, screen: { kind: "thread", id: t } }, { replace: true }));
     }
   };
   // A finger can pull it away, on a phone and an iPad, back to where it stood on the screen it was opened from, which is
@@ -224,11 +209,10 @@ export function DeliverablePage(props: { id: string; page?: boolean; rev?: strin
         target={target()}
         placement={placement()}
         onPlacementChange={onPlacement}
-        // Back runs the surface's close steps first (unsaved Office edits saved): the thread's panel takes the file.
-        onClose={pop ? undefined : back}
+        // The surface runs its close steps first (unsaved Office edits saved).
+        onClose={pop ? undefined : close}
         closeCheck={(c) => (check = c)}
         saveCheck={(c) => (save = c)}
-        trail={trail}
         context="page"
         note={props.note ?? null}
         notesOpen={!!props.note}
@@ -246,7 +230,7 @@ export function DeliverablePage(props: { id: string; page?: boolean; rev?: strin
         onUnpinSidebar={pin() ? () => void unpinRow(pin()!) : undefined}
         // What went wrong, in its own words, with Try again; a file that is gone says so, with Back (13). A reason only a
         // deliverable has (a revision read where the hub is reached directly, a snapshot) is said, not the connection.
-        fallback={(why, retry, file) => <ReaderTrouble why={why} reason={deliverableReason(why)} file={file} onRetry={retry} back={toParent()} />}
+        fallback={(why, retry, file) => <ReaderTrouble why={why} reason={deliverableReason(why)} file={file} onRetry={retry} />}
       />
     </section>
   );

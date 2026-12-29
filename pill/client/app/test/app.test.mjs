@@ -9,7 +9,6 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp, openComposer } from "./browser.mjs";
 import { withHubEnv } from "./integrations-live-node.mjs";
-import { aboveIn } from "./crumbs-up.mjs";
 import { load } from "./ts.mjs";
 import { bareControls, internals, surface } from "./controls.mjs";
 import { settle as comeToRest } from "./model-picker-ui.mjs";
@@ -1265,7 +1264,7 @@ test("Files: every machine's files from the rail, one folder at a time, a file b
       const FP = "section.dlv[data-placement=mobile][data-context=files]";
       await app.run(`${phoneRow("Shot list.txt")}.click()`);
       await app.until(`document.querySelector(${J(`${FP} .dlv-title`)})?.textContent === 'Shot list.txt'`, 15_000);
-      assert.equal(await aboveIn(app, `${FP} .dlv-bar`), "Film");
+      assert.equal(await app.run(`document.querySelector(${J(`${FP} .dlv-bar .dlv-close`)})?.getAttribute("aria-label")`), "Close file");
       const sheetLines = `[...(document.querySelector(${J(`${FP} .pz-c diffs-container`)})?.shadowRoot?.querySelectorAll('[data-line]') ?? [])]`;
       await app.until(`${sheetLines}.map((l) => l.textContent).join('\\n').startsWith('HARBOR, FILM CUT 3')`, 15_000);
       assert.equal(await app.run(`!!document.querySelector('.main .fx-read')`), false, "its own page, not beside the rows");

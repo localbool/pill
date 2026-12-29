@@ -145,7 +145,7 @@ export const FILM = `(() => {
  * as a command the hub does not know, so the hub refuses it before anything is committed (instant-autosave-shots.mjs
  * does so once).
  */
-const REFUSE_SAVES = `(() => {
+export const REFUSE_SAVES = `(() => {
   const P = Worker.prototype, post = P.postMessage;
   const walk = (o, seen, depth) => {
     if (!o || typeof o !== "object" || depth > 8 || seen.has(o) || ArrayBuffer.isView(o) || o instanceof ArrayBuffer || o instanceof Blob) return;

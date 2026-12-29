@@ -252,8 +252,7 @@ test("nothing is found by its label or its title: they are the app's words, in i
     ["deliverables/adapters/adapters.css", "deliverables/adapters/PdfAdapter.tsx", '[data-does="fit-width"]', 'does="fit-width"'],
     ["deliverables/deliverables.css", "deliverables/DeliverableSurface.tsx", ".dlv-rev[data-more]", 'class="dlv-rev dlv-rev-btn" data-more={revisionPlain('],
     ["deliverables/pdf/PdfEditToolbar.tsx", "deliverables/pdf/PdfEditToolbar.tsx", '[data-cluster="tools"] [aria-pressed="true"]', '<div class="pdfe-cluster" data-cluster="tools"'],
-    ["deliverables/FileSteps.tsx", "deliverables/DeliverableSurface.tsx", "[data-does=more]", '<MenuTrigger class="dlv-icon-btn" data-does="more"'],
-    ["deliverables/DeliverableOverlay.tsx", "deliverables/DeliverableOverlay.tsx", '[data-step="${want}"]', "el.dataset.step = name;"],
+    ["deliverables/FileSteps.tsx", "deliverables/FileSteps.tsx", '[data-step="${dir}"]', 'class="dlv-icon-btn" data-step="1"'],
   ]) {
     assert.ok(source(looks).includes(hook), `${looks}: ${hook}`);
     assert.ok(source(has).includes(on), `${has}: ${on}`);

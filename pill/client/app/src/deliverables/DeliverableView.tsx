@@ -9,7 +9,6 @@
 
 import { Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { fileTrail, fileTrailRoom } from "./fileTrail";
 import { link, read, status, the, useRow } from "../sync";
 import { useReveal } from "../files/reveal";
 import { desktopFilesAvailable, isLocalAbsolutePath, mintedStage, localNodeOr, openDefaultLocalFile } from "../files/desktopNative";
@@ -74,7 +73,7 @@ import { UPLOADED_REVISION_SUMMARY, heldEditsSummary, type UnreturnedEditsSummar
 import { markEditsReturned, returnedRevision } from "./returnedEdits";
 import type { Actor, DeliverableCommandName, HeldEditsRecord, DeliverableNoteRecord, DeliverablePinRecord, DeliverableRecord, DeliverableRevisionRecord, DeliverableSelector, ThreadId } from "./types";
 import { DELIVERABLE_COMMANDS, aboutPlace } from "./types";
-import { FileSteps, focusStep } from "./FileSteps";
+import { FileClose, FileLead, FileCount, focusStep, placeAmong, stepsDrawn, useStepKeys } from "./FileSteps";
 import { deliverableBrief, fileBrief, seedNewDraft } from "./threadBrief";
 import { OWN_DRAFTS_MOST, mergeRevisions, ownDrafts, withOwnDrafts } from "./startFacts";
 import { LOCAL_AUTHOR, bridgeSendCommand, bridgedNotes, noteSinkKey, replyKeyOf, type DeliverableNoteSink } from "./noteSinkBridge";
@@ -132,9 +131,10 @@ export interface DeliverableViewProps
   extends Pick<
     DeliverableSurfaceProps,
     | "onClose"
-    | "trail"
+    | "closeKeeps"
     | "context"
     | "closeLabel"
+    | "besideLabel"
     | "pinned"
     | "delivered"
     | "standalone"
@@ -200,6 +200,8 @@ export interface DeliverableViewProps
    * Notes drawer and the canvas's pins and boxes then take notes on it as on a deliverable's.
    */
   noteSink?: DeliverableNoteSink | null;
+  /** What the host calls the file (its pin, its row, its view), said by the bar until the file's own record is read. */
+  nameHint?: string | null;
   /** What a file that is no deliverable is called on screen, when its name is a path or an address. */
   titleOverride?: string | null;
   /** Its type, when its name has no ending that says (an untyped file whose asker said what it is). */
@@ -210,6 +212,51 @@ export interface DeliverableViewProps
    * thread's list, so an agent's V2 shows as soon as its turn settles, never frozen on V1.
    */
   refreshKey?: string | number | null;
+}
+
+/**
+ * A file's bar while there is no surface to draw one (it opens, was cancelled, or could not be read; Files, while it looks
+ * up what a file is), over what is said of it: the sidebar's toggle, `×` and the steps, and its name, each where the
+ * surface's own bar has it (wiki ux/deliverable-navigation).
+ */
+export function DeliverableStateShell(props: Pick<DeliverableViewProps, "placement" | "appSidebar" | "onClose" | "closeLabel" | "siblings"> & { name: string; children: JSX.Element }): JSX.Element {
+  const panel = () => props.placement === "panel";
+  let shell: HTMLDivElement | undefined;
+  let bar: HTMLElement | undefined;
+  const step = (dir: 1 | -1, by: "key" | "pointer") => props.siblings?.onStep(dir, by);
+  // Reached by a step: the focus waits here, and goes on to the file's own bar once that is drawn.
+  createEffect(
+    () => !!props.siblings,
+    (on) => {
+      const was = on ? untrack(() => props.siblings?.heldStep?.(false)) : null;
+      if (was) focusStep(bar, was, untrack(() => props.siblings));
+    },
+  );
+  useStepKeys(() => shell, () => (panel() ? null : props.siblings), step);
+  return (
+    <div class="dlv-state-shell" data-placement={props.placement} ref={(el: HTMLDivElement) => (shell = el)}>
+      <header class="dlv-bar" data-steps={stepsDrawn(props.siblings) ? (placeAmong(props.siblings) ? "2" : "1") : undefined} ref={(el: HTMLElement) => (bar = el)}>
+        <div class="dlv-bar-slot" data-slot="left">
+          <Show when={props.appSidebar && !panel() && props.placement !== "mobile"}>
+            <button type="button" class="dlv-icon-btn dlv-sb-toggle" aria-label={tr("deliverables.bar.sidebar")} title={tr("deliverables.bar.sidebar")} aria-pressed={props.appSidebar!.open ? "true" : "false"} onClick={() => props.appSidebar!.onToggle()}>
+              <Ic i="i-sidebar" />
+            </button>
+          </Show>
+          <FileLead onClose={!panel() && props.onClose ? () => props.onClose!() : undefined} closeLabel={props.closeLabel} siblings={props.siblings} onStep={step} />
+          <h2 class="dlv-title" dir="auto" title={props.name} tabindex={-1}>
+            {props.name}
+          </h2>
+          <FileCount siblings={props.siblings} class="dlv-at" />
+        </div>
+        <div class="dlv-bar-slot" data-slot="right">
+          <Show when={panel() && props.onClose}>
+            <FileClose label={props.closeLabel} onClose={() => props.onClose!()} />
+          </Show>
+        </div>
+      </header>
+      {props.children}
+    </div>
+  );
 }
 
 /** Where a shown file is: opening, drawn, or failed to open (its `<Show>` branches below, in their order). */
@@ -1242,14 +1289,11 @@ export function DeliverableView(props: DeliverableViewProps) {
    * What the reader's trouble says of the file, and its Download where one may still land (`troubleDownloads`). `named`:
    * whether the bar over it names the file already.
    */
-  const troubleFile = (why: string, named: () => boolean): TroubleFile | null => {
+  const troubleFile = (why: string, named: boolean): TroubleFile | null => {
     const r = record();
     if (!r) return null;
     return {
-      // Read as it is drawn, as `busy` is: the bar over it may go while the trouble stands.
-      get name() {
-        return named() ? null : r.name;
-      },
+      name: named ? null : r.name,
       kind: stateKind(),
       size: wanted()?.byte_size ?? null,
       // Read as it is drawn: a host's `fallback` is called once, and its Download still dims while the file is read.
@@ -1268,10 +1312,6 @@ export function DeliverableView(props: DeliverableViewProps) {
     const name = untrack(record)?.name ?? tr("deliverables.open.thisFile");
     return download().catch((e: unknown) => didNotDownload(name, e));
   };
-  /** The state shell's bar is drawn over the trouble: it names the file. */
-  const shelled = () => props.placement !== "inline" && !!props.onClose && !props.fallback;
-  /** Reached by a step from another of the thread's files, Expanded: its bar stands over the trouble too (`steppedBar`). */
-  const steppedTo = () => props.placement === "fullpage" && !!props.siblings?.stepped;
 
   /**
    * Opening, or why it did not open: a skeleton, the reader's trouble (outside a card), or a card's compact words. A
@@ -1305,9 +1345,9 @@ export function DeliverableView(props: DeliverableViewProps) {
     >
       {(why) =>
         props.fallback ? (
-          props.fallback(why(), retry, troubleFile(why(), steppedTo))
+          props.fallback(why(), retry, troubleFile(why(), props.placement !== "inline"))
         ) : props.placement !== "inline" ? (
-          <ReaderTrouble why={why()} machine={troubleMachine()} reason={deliverableReason(why())} file={troubleFile(why(), shelled)} onRetry={retry} />
+          <ReaderTrouble why={why()} machine={troubleMachine()} reason={deliverableReason(why())} file={troubleFile(why(), true)} onRetry={retry} />
         ) : tooLargeHere(why()) ? (
           // More than a card reads, or its hub's own limit: what the file is and how large, never an error.
           <FileTile kind={stateKind()} icon={stateIcon()} size={wanted()?.byte_size ?? null} inline />
@@ -1319,15 +1359,13 @@ export function DeliverableView(props: DeliverableViewProps) {
       }
     </Show>
   );
-  const stateName = () => record()?.name ?? props.siblings?.name ?? tr("deliverables.deliverable");
+  const stateName = () => record()?.name ?? (props.nameHint || props.siblings?.name || tr("deliverables.deliverable"));
   /** What the file is, in a word: its extension, else its type. */
   const stateKind = () => {
     const r = record();
     return (r && deliverableExt(r).toUpperCase()) || r?.media_type || tr("deliverables.file");
   };
   const stateIcon = () => iconOf({ name: stateName(), kind: "file" });
-  /** A file coming in before its surface can mount, or cancelled as it did: never a page with no name and no way back. */
-  const comingIn = createMemo(() => !failed() && (opening() !== null || cancelled() !== null));
   /** The branch drawn below, in its order: the surface once read and shown, else its trouble, else its skeleton. */
   const viewPhase = createMemo<DlvViewPhase>(() => (record() && view() ? "ready" : failed() ? "failed" : "opening"));
   createEffect(viewPhase, (ph) => {
@@ -1335,73 +1373,25 @@ export function DeliverableView(props: DeliverableViewProps) {
   });
 
   /**
-   * Stepped to from another of the thread's files: the bar stands while this one opens, or did not, so the way on is
-   * never gone between two files, nor the keyboard's place in it. Once it failed the bar is the file's name and the way on
-   * alone: its way up is the reader's trouble's own, and the sidebar's way back the window's edge (`DlvViewPhase`).
+   * Opening, cancelled or failed: the state under the surface's own bar, so the way out and the way along the files are
+   * where they will be once the file is drawn. A card has no bar: its state alone.
    */
-  const steppedBar = () => (
-    <div class="dlv-state-shell" data-placement={props.placement}>
-      <header
-        class="dlv-bar"
-        ref={(el: HTMLElement) =>
-          queueMicrotask(() => {
-            const dir = untrack(() => props.siblings?.heldStep(false));
-            if (dir && el.isConnected) focusStep(el, dir);
-          })
-        }
-      >
-        <div class="dlv-bar-slot" data-slot="left">
-          <Show when={!failed() && props.appSidebar}>
-            {(side) => (
-              <button type="button" class="dlv-icon-btn dlv-sb-toggle" aria-label={tr("deliverables.bar.sidebar")} title={tr("deliverables.bar.sidebar")} aria-pressed={side().open ? "true" : "false"} onClick={() => side().onToggle()}>
-                <Ic i="i-sidebar" />
-              </button>
-            )}
-          </Show>
-          <Show when={!failed()}>{fileTrail(props, () => fileTrailRoom(props.placement))}</Show>
-          <h2 class="dlv-title" dir="auto" title={stateName()}>
-            {stateName()}
-          </h2>
-        </div>
-        <div class="dlv-bar-slot" data-slot="right">
-          <FileSteps siblings={props.siblings!} end={props.siblings!.end} onStep={(dir, from) => props.siblings?.onStep(dir, from)} />
-        </div>
-      </header>
-      {stateBody()}
-    </div>
-  );
-
   return (
     <Show
       when={record() && view()}
       fallback={
-        <Show when={steppedTo()} fallback={
-        // Until the surface mounts its own bar, a host that can close the file, or has a trail over it (a pinned one beside
-        // the sidebar has no other way up), gets the same bar's way out: never a
-        // pane that is opening for ever, or failed, with nothing to press but Try again. A host with its own words for a
-        // failure (`fallback`) gets it while the file's bytes come in.
-        <Show when={props.placement !== "inline" && (props.onClose || (props.trail && props.placement !== "panel")) && (!props.fallback || comingIn())} fallback={stateBody()}>
-          <div class="dlv-state-shell" data-placement={props.placement}>
-            <header class="dlv-bar">
-              <div class="dlv-bar-slot" data-slot="left">
-                <Show when={props.placement !== "panel"}>{fileTrail(props, () => fileTrailRoom(props.placement))}</Show>
-                <h2 class="dlv-title" dir="auto" title={stateName()}>
-                  {stateName()}
-                </h2>
-              </div>
-              <div class="dlv-bar-slot" data-slot="right">
-                <Show when={props.placement === "panel"}>
-                  <button type="button" class="dlv-icon-btn" aria-label={props.closeLabel ?? tr("deliverables.close")} title={props.closeLabel ?? tr("deliverables.close")} onClick={() => props.onClose!()}>
-                    <Ic i="i-x" />
-                  </button>
-                </Show>
-              </div>
-            </header>
+        <Show when={props.placement !== "inline"} fallback={stateBody()}>
+          <DeliverableStateShell
+            placement={props.placement}
+            name={stateName()}
+            appSidebar={props.appSidebar}
+            // No surface is drawn yet: there is no close step to run.
+            onClose={props.onClose}
+            closeLabel={props.closeLabel}
+            siblings={props.siblings}
+          >
             {stateBody()}
-          </div>
-        </Show>
-        }>
-          {steppedBar()}
+          </DeliverableStateShell>
         </Show>
       }
     >
@@ -1425,7 +1415,7 @@ export function DeliverableView(props: DeliverableViewProps) {
         compare={before()}
         canCompare={isDeliverable() && hasCompare(revisions(), proposedCount())}
         onClose={props.onClose}
-        trail={props.trail}
+        closeKeeps={props.closeKeeps}
         onSteer={thread() ? steer : undefined}
         onOpenThread={props.onOpenThread}
         remintFileUrl={remint}
@@ -1449,6 +1439,7 @@ export function DeliverableView(props: DeliverableViewProps) {
         notesOpen={props.notesOpen}
         context={props.context as SurfaceContext | undefined}
         closeLabel={props.closeLabel}
+        besideLabel={props.besideLabel}
         pinned={props.pinned}
         delivered={props.delivered}
         standalone={props.standalone ?? !thread()}

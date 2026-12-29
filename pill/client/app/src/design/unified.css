@@ -1524,16 +1524,6 @@ html[data-u-at="phone"] {
   min-width: 0;
   max-width: 100%;
 }
-[data-reader-trouble] .u-btn.rt-back {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 100%;
-}
-[data-reader-trouble] .u-btn.rt-back > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .u-fail {
   display: flex;
   align-items: center;

@@ -147,7 +147,7 @@ test("desktop: Attach opens the file chooser, files go up from it and the compos
     await app.until(`!!document.querySelector('.dlo .dlv-title')`, 15_000);
     assert.equal(await app.run(`document.querySelector('.dlo .dlv-title')?.textContent ?? ''`), "q3 plan.pdf");
     assert.equal(await app.run(`!!document.querySelector('.rvx')`), false);
-    await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .u-cr-it[data-parent]>.u-cr-a')).click()`);
+    await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .dlv-close')).click()`);
     await app.until(`!document.querySelector('.dlo')`);
 
     // A zip opens in place; one that isn't really a zip says so, with Download (2.5, 13).

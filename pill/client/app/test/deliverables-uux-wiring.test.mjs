@@ -203,7 +203,7 @@ describe("the locked glossary", () => {
   test("the bar's end slot in the order of 5.6; a card has no bar", () => {
     assert.equal(surface.barModel("inline").bar, false);
     assert.deepEqual(surface.barModel("panel").right, ["notes", "expand", "overflow", "close"]);
-    assert.deepEqual(surface.barModel("mobile").left, ["trail", "title", "revision", "save"]);
+    assert.deepEqual(surface.barModel("mobile").left, ["close", "steps", "title", "revision", "save"]);
   });
 });
 
@@ -665,7 +665,7 @@ export function render(props: any) {
     // browser: deliverables-un1-browser.test.mjs), and the tray's once something waits.
     assert.doesNotMatch(html, /dlv-steer/);
     const s = code(read("deliverables/DeliverableSurface.tsx"));
-    assert.match(s, /const offersStartThread = \(\) => !offersThread\(\) && !props\.foot && \(props\.standalone \|\| !targetThread\(\)\) && !!props\.onStartThread && !props\.deliverable\.archived && context\(\) !== "ask" && !inNoticeHead\(\);/);
+    assert.match(s, /const offersStartThread = \(\) => !offersThread\(\) && !props\.foot && props\.foot !== false && \(props\.standalone \|\| !targetThread\(\)\) && !!props\.onStartThread && !props\.deliverable\.archived && context\(\) !== "ask" && !inNoticeHead\(\);/);
     assert.match(s, /<Show when=\{offersStartThread\(\)\}>\s*<MenuItem class="mi" value="start-thread">\s*Start thread/);
     assert.match(s, /else if \(value === "start-thread"\) void sendAll\("", null\)\.catch\(refuse\);/);
     // The standalone branch comes before anything needs `sendCommand`; with none, only typed words go.
@@ -896,7 +896,9 @@ describe("Step 4 fix round", () => {
     // And for a table's Conflict or Save failed, which a phone's bar always draws: as wide as it draws them (560px).
     assert.match(css, /@container dlv \(max-width:560px\)\{(?:[^{}]*\{[^{}]*\})*\s*(?:\/\*[^*]*\*\/\s*)?\.dlv\[data-placement=mobile\]\[data-adapter="builtin\.data"\]>\.dlv-bar[^{}]* \.dlv-proposal-pill\[data-listed\]\{display:none\}/);
     assert.match(css, /\n {2}\.dlv\[data-placement=mobile\]\[data-adapter="builtin\.data"\]>\.dlv-bar:not\(:has\(\.dlv-sig-btn\)\):has\(\.dlv-save:is\(\.is-error,\.is-conflict\)\) \.dlv-proposal-pill\[data-listed\]\{display:none\}/);
-    assert.equal([...css.matchAll(/\.dlv-proposal-pill(?:\[[^\]]*\]|[.:][\w-]+)*\{display:none\}/g)].length, 3, "nowhere else");
+    // And on a phone on its side, for the same words beside a file's tools and the steps between files.
+    assert.match(css, /\n {2}\.dlv\[data-placement=mobile\]\[data-short-wide=true\]>\.dlv-bar\[data-steps\]:has\(\.dlv-tools>\*\)[^{}]*:has\(\.dlv-save:is\(\.is-error,\.is-conflict\)\) \.dlv-rev-btn~\.dlv-proposal-pill\[data-listed\]\{display:none\}/);
+    assert.equal([...css.matchAll(/\.dlv-proposal-pill(?:\[[^\]]*\]|[.:][\w-]+)*\{display:none\}/g)].length, 5, "nowhere else");
     assert.match(css, /\n\.dlv-save:is\(\.is-conflict,\.is-error\)\{color:var\(--u-text\);font-weight:500\}/);
     assert.doesNotMatch(css, /is-unsaved|dlv-save-tool|dlv-save-busy/);
     // What a rule only asks for (`:has(.dlv-save.is-error) .dlv-sig-n`) is not what it hides.
@@ -914,12 +916,12 @@ describe("Step 4 fix round", () => {
   test("P2-7: every move that unmounts the file runs the close steps; unsaved Office edits are saved first", () => {
     assert.match(surf, /if \(placementCloses\(props\.placement, p\) && !\(await closeSteps\(\)\)\) return;/);
     assert.match(surf, /props\.closeCheck\?\.\(closeSteps\);/);
-    // A crumb of the screen it is open over closes nothing where the host keeps the mount (#59658), and closes through the
-    // steps where it does not; one further up runs them before that screen is left (`leaveInPlace`).
+    // Close and a step close nothing where the host keeps the mount (#59658), and go through the steps where it does not.
+    assert.match(surf, /if \(!props\.closeKeeps && !\(await closeSteps\(\)\)\) return;\s*props\.onClose\?\.\(\);/);
+    assert.match(surf, /if \(!among\?\.keeps && !\(await closeSteps\(\)\)\) return;\s*props\.siblings\?\.onStep\(dir, by\);/);
     for (const host of ["asks/AskPin.tsx", "asks/NoticeView.tsx"]) {
       const s = code(read(host));
-      assert.match(s, /const escape = async \(\) => \{\s*stayOver\(shownScreenOf\(\)\);\s*if \(expanded\(\)\) return collapse\(\);\s*if \(check && !\(await check\(\)\)\) return;\s*back\(\);/, host);
-      assert.match(s, /if \(isCrumbOf\(c, self\)\) return void escape\(\);\s*void leaveInPlace\(c, \{ check: \(\) => check,/, host);
+      assert.match(s, /const escape = async \(\) => \{\s*if \(expanded\(\)\) return collapse\(\);\s*if \(check && !\(await check\(\)\)\) return;\s*back\(\);/, host);
     }
     assert.match(office, /const unguard = host\?\.guardClose\?\.\(guard\);/);
   });

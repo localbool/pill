@@ -10,12 +10,16 @@ import { t } from "../i18n/t";
 export const BAR_SLOTS = ["left", "center", "right"] as const;
 export type BarSlot = (typeof BAR_SLOTS)[number];
 
-export type LeftItem = "trail" | "title" | "revision" | "save";
+/**
+ * The start slot's items (wiki ux/deliverable-navigation): `close`, then `steps` (the files this one stands among), one
+ * group ahead of the name. The Side Panel's own Close stays at the end, as every side panel's does.
+ */
+export type LeftItem = "close" | "steps" | "title" | "revision" | "save";
 /**
  * The end slot's items (DELIVERABLES_UNIFIED_SPEC 5.6). `find` and `download`: Find in file and Download as icons of
  * their own, only where the bar has the room for them (Expanded, from 880px of surface); More keeps both everywhere.
  * `expand`: "Expand" (beside the thread, in Files, an ask or a notice). `placement`: "Show beside the thread"
- * (Expanded, from a thread with room). `close`: "Close" or "Close file".
+ * (Expanded, from a thread with room), or beside Files' list. `close`: the Side Panel's own.
  */
 export type RightItem = "find" | "download" | "expand" | "compare" | "placement" | "notes" | "overflow" | "close";
 
@@ -38,13 +42,13 @@ export function barModel(placement: DeliverablePlacement, shortWide = false): Ba
     case "inline":
       return { bar: false, left: [], center: "tools", right: [] };
     case "panel":
-      return { bar: true, left: ["title", "revision", "save"], center: "tools", right: ["notes", "expand", "overflow", "close"] };
+      return { bar: true, left: ["steps", "title", "revision", "save"], center: "tools", right: ["notes", "expand", "overflow", "close"] };
     case "fullpage":
-      return { bar: true, left: ["trail", "title", "revision", "save"], center: "tools", right: ["find", "download", "compare", "notes", "placement", "overflow"] };
+      return { bar: true, left: ["close", "steps", "title", "revision", "save"], center: "tools", right: ["find", "download", "compare", "notes", "placement", "overflow"] };
     case "compare":
-      return { bar: true, left: ["trail", "title", "revision", "save"], center: "tools", right: ["compare"] };
+      return { bar: true, left: ["close", "steps", "title", "revision", "save"], center: "tools", right: ["compare"] };
     case "mobile":
-      return { bar: true, left: ["trail", "title", "revision", "save"], center: shortWide ? "tools" : "bottom", right: ["notes", "overflow"] };
+      return { bar: true, left: ["close", "steps", "title", "revision", "save"], center: shortWide ? "tools" : "bottom", right: ["notes", "overflow"] };
   }
 }
 

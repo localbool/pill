@@ -14,7 +14,6 @@
 
 import { For, Loading, Show, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
-import { fileTrail, fileTrailRoom, type FileTrail } from "./fileTrail";
 import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from "@ui-sdk/solid/menu";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { Toggle } from "@ui-sdk/solid/toggle";
@@ -131,7 +130,7 @@ import {
   compareLayout,
   type DragLiftClock,
 } from "./surfaceModel";
-import { FileSteps, focusStep, hasAfter, hasBefore, placeAmong, type FileSiblings, type StepDir, type StepFrom } from "./FileSteps";
+import { FileClose, FileLead, FileCount, focusStep, placeAmong, stepsDrawn, useStepKeys, type FileSiblings, type StepBy, type StepDir } from "./FileSteps";
 import {
   DELIVERABLE_COMMANDS,
   aboutPlace,
@@ -229,11 +228,10 @@ export interface DeliverableSurfaceProps {
   /** Closes the surface: run once every close step (Office saves first, R-5) said go on. */
   onClose?: () => void;
   /**
-   * The screens above the file, drawn at the bar's start on Expanded, in Compare and on a phone (`shell/ScreenTrail.tsx`):
-   * the host's own, as it alone knows them and what a press on each does (the one it is open over: the same mount back in
-   * its place, or its close steps and then the way out). `room`: what the bar has for it.
+   * Close leaves the file mounted as it is (an ask's pin, from Expanded back to its column): nothing closes, so no close
+   * step runs, and its scroll, zoom and edits stay.
    */
-  trail?: FileTrail;
+  closeKeeps?: boolean;
   /**
    * Sends words to the file's thread, about the part picked: Ask again's line (a proposal's banner, Compare's decision).
    * Resolves when the thread took it. Without it, a send carries only what waits.
@@ -288,8 +286,10 @@ export interface DeliverableSurfaceProps {
 
   // ------------------------------------------------------------------------- where it is shown (11, 2.2)
   context?: SurfaceContext;
-  /** The end slot's Close: "Close file" in Files. */
+  /** The bar's Close: "Close file" in Files. */
   closeLabel?: string;
+  /** What `i-beside` puts it beside, when that is not its thread: "Show beside the list" in Files. */
+  besideLabel?: string;
   /** Opened from an ask, the revision in view is the pinned one: the state word says Pinned. */
   pinned?: boolean;
   /** Opened from a notice, the revision in view is the delivered one: the state word says Delivered. */
@@ -302,7 +302,7 @@ export interface DeliverableSurfaceProps {
    * host does now) gives null or nothing, and nothing is sent from here.
    */
   onStartThread?: (text: string, about: DeliverableSelector | null, opts?: StartThreadOptions) => Promise<ThreadId | null> | void;
-  /** Replaces the foot: an ask's one-line answer bar, a notice's two actions (11.4, 11.5). */
+  /** Replaces the foot: an ask's one-line answer bar, a notice's two actions (11.4, 11.5). `false`: no foot at all, the tray neither. */
   foot?: JSX.Element;
   /**
    * Where the host keeps its own foot for the file in its column (a phone's Notice Focus, under the file): the tray's
@@ -341,7 +341,7 @@ export interface DeliverableSurfaceProps {
   revisions?: readonly DeliverableRevisionRecord[];
   /** `latest`: the head was chosen (Back to latest, or its own row): the host shows the file as it is, no `?rev=`. */
   onPickRevision?: (revision: DeliverableRevisionRecord, opts?: { latest?: boolean }) => void;
-  /** "Show beside the thread" is offered only where the host has room for it (900px). */
+  /** `i-beside` (Show beside the thread, or `besideLabel`) is offered only where the host has room for it. */
   canShowBeside?: boolean;
   /** Toasts what a send or a decision did ("Rev 13 accepted", "Sent to Q4 board pack"). */
   onSaid?: (words: string) => void;
@@ -349,7 +349,7 @@ export interface DeliverableSurfaceProps {
   // ------------------------------------------------------------------------- the Views seam (S4)
   /** Whether the file is pinned to the sidebar, as a View: More offers Pin to sidebar or Unpin from sidebar. */
   sidebarPin?: { pinned: boolean; disabled?: boolean } | null;
-  /** The files this one was delivered among (its thread's), and a way to the one before or after it: Expanded alone. */
+  /** The files this one stands among (a thread's, an ask's, a folder's, a gallery's), and the way to the one before or after it. */
   siblings?: FileSiblings | null;
   /**
    * Expanded only (`expandedFocus.ts`; never a phone, the Side Panel or a pinned View): the app's sidebar, held folded
@@ -716,7 +716,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   const barFind = () => shortWide() && props.placement !== "compare";
   /** Closes once every close step said go on: unsaved Office edits are saved first (R-5). */
   const requestClose = async () => {
-    if (!(await closeSteps())) return;
+    if (!props.closeKeeps && !(await closeSteps())) return;
     props.onClose?.();
   };
   /**
@@ -747,24 +747,28 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     forgetApproval();
     props.closeCheck?.(null);
   });
+  /** The file before or after this one, once this one's own close steps are done (its edits saved); none where it stays mounted. */
+  const stepFile = async (dir: StepDir, by: StepBy) => {
+    const among = props.siblings;
+    if (!among?.keeps && !(await closeSteps())) return;
+    props.siblings?.onStep(dir, by);
+  };
+  /** `×` and the steps at the bar's start: never folded into More, at any width. */
+  const steps = () => (chrome().left.includes("steps") && stepsDrawn(props.siblings) ? props.siblings : null);
+  // Reached by a step: the focus is put in its bar, once that is measured.
+  createEffect(
+    () => ({ bar: sectionEl(), ready: !!props.siblings && surfaceWidth() > 0 }),
+    ({ bar, ready }) => {
+      const step = ready ? untrack(() => props.siblings?.heldStep?.(true)) : null;
+      if (step) focusStep(bar, step, untrack(() => props.siblings));
+    },
+  );
+  // Over what it was opened from, the arrows step too; beside it they are the screen's.
+  useStepKeys(sectionEl, () => (props.placement === "panel" || props.placement === "inline" ? null : props.siblings), (dir, by) => void stepFile(dir, by));
   /**
    * A placement that unmounts the file here runs the same steps first (`#13256` P2-7): never Expand and back, nor
    * Expanded and Compare turned into each other, which keep the same mount (`placementCloses`).
    */
-  /** The thread's file before or after this one, once this one's own close steps are done (its edits saved). */
-  const stepFile = async (dir: StepDir, from: StepFrom) => {
-    if (!(await closeSteps())) return;
-    props.siblings?.onStep(dir, from);
-  };
-  // Reached by a step the keyboard took: it is put back on the same button, once the bar is measured (its steps are in
-  // More where it has no room for them).
-  createEffect(
-    () => ({ bar: sectionEl(), ready: !!props.siblings && surfaceWidth() > 0, narrow: narrow() }),
-    ({ bar, ready }) => {
-      const dir = ready ? untrack(() => props.siblings?.heldStep(true)) : null;
-      if (dir) focusStep(bar, dir);
-    },
-  );
   const movePlacement = async (p: DeliverablePlacement) => {
     if (p === props.placement) return;
     if (placementCloses(props.placement, p) && !(await closeSteps())) return;
@@ -1822,8 +1826,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   };
   const onMenu = (value: string) => {
     if (value === "close") void requestClose();
-    else if (value === "file-before") void stepFile(-1, { held: true, end: 0 });
-    else if (value === "file-after") void stepFile(1, { held: true, end: 0 });
+    else if (value === "notes") setNotesBy(!notesOpen());
     else if (value === "compare") void movePlacement("compare");
     else if (value === "panel" || value === "fullpage") void movePlacement(value);
     else if (value === "find") openFind();
@@ -1883,11 +1886,14 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
    * Start thread in More: a file of no thread, outside an ask, a notice's head or a host's own foot (whose actions say
    * it), that is not archived. It sends what waits with it, as the tray's Start thread does (`sendAll`).
    */
-  const offersStartThread = () => !offersThread() && !props.foot && (props.standalone || !targetThread()) && !!props.onStartThread && !props.deliverable.archived && context() !== "ask" && !inNoticeHead();
+  const offersStartThread = () => !offersThread() && !props.foot && props.foot !== false && (props.standalone || !targetThread()) && !!props.onStartThread && !props.deliverable.archived && context() !== "ask" && !inNoticeHead();
   /** Compare is offered: the file has something to compare, and a host that can show it. */
   const offersCompare = () => !!(props.canCompare || props.compare) && !!props.onPlacementChange;
   /** Dim paper in More: a web page (and a release's card) keeps its own ground, so nothing in its view dims. */
   const offersDim = () => props.theme === "dark" && adapter().kind !== "html";
+  const besideWords = () => props.besideLabel ?? PLACEMENT_ACTIONS.panel;
+  /** The name over `Rev N ▾`, which then takes a press anywhere on the two: its tip is the name, cut or not. */
+  const overName = () => !!steps() && surfaceWidth() > 0 && surfaceWidth() < PHONE_FIND_MAX;
   /** Show beside in More: where the bar is too narrow for its icon. */
   const offersBesideRow = () => narrow() && chrome().right.includes("placement") && !!props.onPlacementChange && !!props.canShowBeside;
   /**
@@ -1895,6 +1901,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
    * of (a machine's file, an old page): a window has only the id to open it by.
    */
   const offersPopoutRow = () => HUB_DELIVERABLE.test(props.deliverable.id) && popoutMenu.offers(`deliverable:${props.deliverable.id}`);
+  /** Notes in More, on every phone: its button gives way in the bar to Undo and Redo (deliverables.css). */
+  const offersNotesRow = () => props.placement === "mobile" && offersNotes();
   const offersPinRow = () => !!props.sidebarPin && !!props.onToggleSidebarPin;
   const sidebarRows = () => (props.onSidebarAction ? (props.sidebarActions ?? []) : []);
   const offersCopyPath = () => !!props.onCopyPath && context() === "files";
@@ -1902,6 +1910,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   // and with none at all there is no More (a row added to the menu is added here too).
   const moreHasKind = () => adapterMenu().length > 0;
   const moreHasFile = () =>
+    offersNotesRow() ||
     offersDim() ||
     (props.placement === "mobile" && offersCompare()) ||
     offersBesideRow() ||
@@ -1959,8 +1968,16 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   };
   /** Version history lists what waits: only then may a narrow phone's bar put the pill away (deliverables.css `[data-listed]`). */
   const pillListed = () => !!newestProposal() && revMenu();
-  /** What a phone's `Rev N ▾` adds to its name, as the pill may be folded into it. */
-  const waitingWords = () => (props.placement === "mobile" && waitingPill() && newestProposal() ? `${t("deliverables.list.join")}${pillCount() === 1 ? t("deliverables.rev.waitingOne") : t("deliverables.rev.waitingMany", { n: String(pillCount()) })}` : "");
+  /** Where the pill may be folded into `Rev N ▾`: a phone's bar, and any with steps under 600px of surface (deliverables.css). */
+  const pillFolds = () => props.placement === "mobile" || (!!steps() && surfaceWidth() > 0 && surfaceWidth() < 600);
+  /** What `Rev N ▾` adds to its name there. */
+  const waitingWords = () => (pillFolds() && waitingPill() && newestProposal() ? `${t("deliverables.list.join")}${pillCount() === 1 ? t("deliverables.rev.waitingOne") : t("deliverables.rev.waitingMany", { n: String(pillCount()) })}` : "");
+  /**
+   * What `Rev N ▾` says in place of its revision where the pill is folded into it: that a proposal waits, while the head is
+   * in view (an older revision says which it is). Conflict, Save failed and an upload have the room first (deliverables.css).
+   */
+  const chipWaits = () => waitingPill() && pillListed() && !offBehind();
+  const proposalWords = () => (pillCount() === 1 ? t("deliverables.rev.proposal") : t("deliverables.rev.proposals", { n: String(pillCount()) }));
   /** What the pill does: the newest proposal opened in place; else Compare, else the host's own review. */
   const pillAction = (): (() => void) | null => {
     const p = newestProposal();
@@ -2341,6 +2358,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     // Read once: a host's foot may be made fresh on each read (Notice Focus's actions), and one made twice would mount
     // a hidden copy beside the one drawn.
     const foot = props.foot;
+    if (foot === false) return null;
     if (foot)
       return (
         <div class={["dlv-foot dlv-host-foot", { "has-tray": sendsBack() && !!summary() }]}>
@@ -2499,7 +2517,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
         onKeyDown={onKey}
       >
         <Show when={chrome().bar}>
-          <header class="dlv-bar">
+          {/* `data-steps`: under 600px of surface the name stands over the revision and the count, where there is either (deliverables.css). */}
+          <header class="dlv-bar" data-steps={steps() ? (revisionLabel(props.revision, props.deliverable, props.latestSeq) || placeAmong(steps()) ? "2" : "1") : undefined}>
             <div class="dlv-bar-slot" data-slot="left">
               {/* Expanded only: the app's sidebar, folded for focus while the file is Expanded, one press away. */}
               <Show when={props.appSidebar && props.placement !== "mobile" && props.placement !== "panel" && props.placement !== "inline"}>
@@ -2515,7 +2534,12 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                   <Ic i="i-sidebar" />
                 </button>
               </Show>
-              <Show when={chrome().left.includes("trail")}>{fileTrail(props, () => fileTrailRoom(props.placement, surfaceWidth()))}</Show>
+              <FileLead
+                onClose={chrome().left.includes("close") && props.onClose ? () => void requestClose() : undefined}
+                closeLabel={props.closeLabel}
+                siblings={steps()}
+                onStep={(dir, by) => void stepFile(dir, by)}
+              />
               {/* The file itself, dragged out into Finder, Mail or the desktop (the desktop app, a mouse; Wave N4). Not a
                   stop for the keyboard or a reader: Download and Show in… in More say the same. */}
               <Show when={fileDrag.available && props.dragOut && !release() && props.placement !== "inline" && props.placement !== "mobile"}>
@@ -2548,8 +2572,12 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                   <Show when={revMenu()} fallback={<span class="dlv-rev" data-more={revisionPlain(props.revision, props.deliverable) ? undefined : ""} title={words()}>{words()}</span>}>
                     {/* Version history, one press away: every revision, the one in view checked, the latest and Compare at its foot. */}
                     <Menu onAction={(v: string) => onMenu(v)}>
-                      <MenuTrigger class="dlv-rev dlv-rev-btn" data-more={revisionPlain(props.revision, props.deliverable) ? undefined : ""} aria-label={t("deliverables.rev.historyOf", { words: words(), waiting: waitingWords() })} title={words()}>
+                      <MenuTrigger class="dlv-rev dlv-rev-btn" data-more={revisionPlain(props.revision, props.deliverable) ? undefined : ""} aria-label={t("deliverables.rev.historyOf", { words: words(), waiting: waitingWords() })} title={overName() ? props.deliverable.name : words()} data-waits={chipWaits() ? "" : undefined}>
                         <span class="dlv-rev-word">{revisionChip(props.revision, props.deliverable, props.latestSeq)}</span>
+                        {/* Drawn in its place on a narrow bar with steps alone (deliverables.css). */}
+                        <Show when={chipWaits()}>
+                          <span class="dlv-rev-waits">{proposalWords()}</span>
+                        </Show>
                         <Ic i="i-down" />
                       </MenuTrigger>
                       <MenuContent class="pop upop dlv-menu dlv-rev-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.rev.history")}>
@@ -2603,6 +2631,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                   </Show>
                 )}
               </Show>
+              <FileCount siblings={steps()} class="dlv-at" />
               {/* A signature under way or done (NI-W6): its envelope's state pill, right after the revision. */}
               {props.signature}
               {/* Proposals wait (the head or an older revision in view): one compact pill beside `Rev N ▾`, never a banner. */}
@@ -2611,7 +2640,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                   when={pillAction()}
                   fallback={
                     <span class="dlv-proposal-pill is-static" role="status" data-listed={pillListed() ? "" : undefined}>
-                      <span class="dlv-pill-plate">{pillCount() === 1 ? t("deliverables.rev.proposal") : t("deliverables.rev.proposals", { n: String(pillCount()) })}</span>
+                      <span class="dlv-pill-plate">{proposalWords()}</span>
                     </span>
                   }
                 >
@@ -2657,10 +2686,6 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
               <Show when={props.placement === "mobile"}>
                 <span class="dlv-nav-tools" ref={(el) => setNavEl(el)} />
               </Show>
-              {/* The thread's files, one after another, without going back between them; under 880px, in More. */}
-              <Show when={props.placement === "fullpage" && props.siblings && !narrow()}>
-                <FileSteps siblings={props.siblings!} onStep={(dir, from) => void stepFile(dir, from)} />
-              </Show>
               {/* Find and Download stand in the bar only where it has the room (Expanded, from 880px of surface); More keeps both everywhere. */}
               <Show when={chrome().right.includes("find") && findInBar() && !narrow()}>
                 <button type="button" class="dlv-icon-btn dlv-find-btn" aria-label={t("deliverables.bar.findInFile")} title={t("deliverables.bar.findInFile")} aria-pressed={findActive() ? "true" : "false"} onClick={toggleFind}>
@@ -2705,7 +2730,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                 </button>
               </Show>
               <Show when={chrome().right.includes("placement") && props.onPlacementChange && props.canShowBeside && !narrow()}>
-                <button type="button" class="dlv-icon-btn dlv-beside" aria-label={PLACEMENT_ACTIONS.panel} title={PLACEMENT_ACTIONS.panel} onClick={() => void movePlacement("panel")}>
+                <button type="button" class="dlv-icon-btn dlv-beside" aria-label={besideWords()} title={besideWords()} onClick={() => void movePlacement("panel")}>
                   <Ic i="i-beside" />
                 </button>
               </Show>
@@ -2725,17 +2750,13 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                     <Show when={moreHasKind() && moreHasFile()}>
                       <MenuSeparator />
                     </Show>
-                    <Show when={props.siblings && (narrow() || props.placement === "mobile")}>
-                      <MenuItem class="mi" value="file-after" disabled={!hasAfter(props.siblings)}>
-                        <span>{t("deliverables.bar.nextFile")}</span>
-                        <Show when={placeAmong(props.siblings)}>
-                          <span class="mt num">{placeAmong(props.siblings)}</span>
+                    <Show when={offersNotesRow()}>
+                      <MenuItem class="mi" value="notes">
+                        <span>{t("deliverables.note.notes")}</span>
+                        <Show when={notesCount() > 0}>
+                          <span class="mt num">{notesCount()}</span>
                         </Show>
                       </MenuItem>
-                      <MenuItem class="mi" value="file-before" disabled={!hasBefore(props.siblings)}>
-                        {t("deliverables.bar.previousFile")}
-                      </MenuItem>
-                      <MenuSeparator />
                     </Show>
                     <Show when={offersDim()}>
                       <MenuCheckboxItem class="mi" value="dim" checked={dim()} onCheckedChange={(on: boolean) => setDim(on)}>
@@ -2749,7 +2770,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                     </Show>
                     <Show when={offersBesideRow()}>
                       <MenuItem class="mi" value="panel">
-                        {PLACEMENT_ACTIONS.panel}
+                        {besideWords()}
                       </MenuItem>
                     </Show>
                     <Show when={canFind()}>
@@ -2834,9 +2855,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                 </Menu>
               </Show>
               <Show when={chrome().right.includes("close") && props.onClose}>
-                <button type="button" class="dlv-icon-btn" aria-label={props.closeLabel ?? t("deliverables.close")} title={props.closeLabel ?? t("deliverables.close")} onClick={() => void requestClose()}>
-                  <Ic i="i-x" />
-                </button>
+                <FileClose label={props.closeLabel} onClose={() => void requestClose()} />
               </Show>
             </div>
             {/* A phone held upright, or a short, wide surface: an adapter's Find takes the whole bar while it is open

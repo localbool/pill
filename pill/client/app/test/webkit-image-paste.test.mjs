@@ -458,7 +458,7 @@ test("a pasted screenshot's loading chip opens from this device while it uploads
     const got = await app.until(review, 10_000);
     assert.match(got.img ?? "", /^blob:/, `drawn from this device's bytes: ${J(got)}`);
     assert.equal(got.title, "pasted-image.png");
-    await app.run(`(${REVIEW}.querySelector('.dlo-done').click(), true)`);
+    await app.run(`((${REVIEW}.querySelector('.dlo-done') ?? ${REVIEW}.querySelector('.dlv-bar .dlv-close')).click(), true)`);
     await app.until(`!${REVIEW}`);
   };
   try {

@@ -18,7 +18,7 @@
 // Fixed on the way (7.6): a folder that reads again keeps its rows; "No machine is paired yet" never shows before the
 // machines have loaded.
 
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { isMachine } from "@pill/sync";
 import type { Row as SyncRow } from "@pill/sync";
@@ -37,16 +37,18 @@ import { placeIcon } from "../kit/permission";
 import { afterStep, beforeFlow, beforeLeave, closeTo, discussBrief, go, goBack, phone, place, previousPlace, replacePlace, stepInFlight } from "../route";
 import { shownPlace, shownScreen } from "../shell/shownPlace";
 import type { Place } from "../route";
-import { climb, isCrumbOf, sayAbove, type Above, type Crumb, type Room } from "../shell/breadcrumbs";
+import { climb, isCrumbOf, sayAbove, type Above, type Crumb } from "../shell/breadcrumbs";
 import { Crumbs } from "../kit/Crumbs";
 import { ScreenTrail } from "../shell/ScreenTrail";
 import { the, useHealth, useRows, useRowsLoaded } from "../sync";
 import { readFailureOf } from "./filesReads";
+import { sidebarReturns } from "../shell/SidebarResize";
 import { terminalOffered } from "../terminal/offered";
 import { Ic, str } from "../ui";
 import { ReadStopped } from "../attach/transfer";
 import type { DeliverablePlacement } from "../deliverables/adapterContract";
-import { DeliverableView } from "../deliverables/DeliverableView";
+import { DeliverableStateShell, DeliverableView } from "../deliverables/DeliverableView";
+import { stepHold, type FileSiblings, type StepBy, type StepDir } from "../deliverables/FileSteps";
 import type { DeliverableSaveCheck } from "../deliverables/DeliverableSurface";
 import { useExpandedFocus } from "../deliverables/expandedFocus";
 import { placementCloses } from "../deliverables/surfaceModel";
@@ -112,6 +114,7 @@ import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
 import { useViews } from "../views/data";
 import { filePin, toggleFilePin } from "../views/pins";
 import { folderShownOn, projectFolders as sentFoldersOf } from "../settings/projectPage";
+import "../i18n/catalogs/en/deliverables";
 import "../i18n/catalogs/en/files";
 import "../i18n/catalogs/en/filesScreen";
 import { t } from "../i18n/t";
@@ -175,6 +178,9 @@ const entryOf = (e: SyncRow): Entry => ({
 
 const isDot = (e: Entry) => e.hidden === true || e.name.startsWith(".");
 
+/** The least width of the pane that shows a file beside its folder's list (files-explorer.css `@container fx`). */
+const SPLIT_LEAST = 680;
+
 export function Files(): JSX.Element {
   const { rows: nodeRows, loaded: nodesLoaded } = useRowsLoaded("node", () => ({ kind: "node", order: [{ field: "name" }] }));
   const projects = useRows("project", () => ({ kind: "project" }));
@@ -220,7 +226,9 @@ export function Files(): JSX.Element {
   /** Goes to a folder or a file on a machine: the address says both, so a reload or a link opens the same thing. */
   const open = (node: string, path: string | null, opts: { file?: boolean; replace?: boolean } = {}) => {
     if (opts.file && path) markFile(node, path);
-    setQuery("");
+    // The folder on screen keeps its filter while a file in it opens or closes: what is stepped through is what is listed.
+    const dir = opts.file && path ? parentOf(plainPath(path)) : path;
+    if (node !== nodeId() || !dir || plainPath(dir) !== plainPath(here())) setQuery("");
     setMoreError("");
     const to = { project: null, screen: { kind: "files" as const, node, ...(path ? { path: plainPath(path) } : {}) } };
     if (opts.replace) replacePlace(to);
@@ -662,7 +670,8 @@ export function Files(): JSX.Element {
    * screen reader is told where it is. Beside the list the row keeps it.
    */
   const focusReader = (path: string) =>
-    focusOnceDrawn(() => [...(rootEl?.querySelectorAll<HTMLElement>(".dlv-title, [data-reader-trouble] button") ?? [])].find((e) => e.getClientRects().length), {
+    // Never the name in the bar that stands in while the file opens: it goes as the file's own comes.
+    focusOnceDrawn(() => [...(rootEl?.querySelectorAll<HTMLElement>(".dlv .dlv-title, [data-reader-trouble] button, .dlv-state-shell:has([data-reader-trouble]) .dlv-title") ?? [])].find((e) => e.getClientRects().length), {
       ready: () => fileAt() === path,
     });
   /**
@@ -717,6 +726,57 @@ export function Files(): JSX.Element {
     focusReader(path);
   };
   const picked = (e: Entry) => fileAt() === joinPath(here(), e.name);
+
+  // ---------------------------------------------------------------- along the folder's files
+  /** The files in the list as it stands (its sort, its filter, hidden or not): never a folder, a link or a device. */
+  const walk = createMemo(() => rows().filter((e) => e.kind === "file").map((e) => ({ name: e.name, path: joinPath(here(), e.name) })));
+  const fileStep = stepHold();
+  /** The next file in the reader's place, shown as this one is (from Compare, Expanded). Its close steps have run. */
+  const stepFile = async (dir: StepDir, by: StepBy) => {
+    const from = untrack(fileAt);
+    const beyond = () => {
+      const all = untrack(walk);
+      const at = all.findIndex((f) => f.path === from);
+      return at < 0 ? undefined : all[at + dir];
+    };
+    let next = beyond();
+    // Past the last file read, the folder's next page first, until one of them is a file the list shows.
+    while (!next && dir === 1 && listingNow?.after) {
+      const had = listingNow.after;
+      await readMore();
+      flush();
+      if (closed || untrack(fileAt) !== from) return;
+      if (listingNow?.after === had) return void (untrack(moreError) && toast({ text: untrack(moreError), tone: "fault" }));
+      next = beyond();
+    }
+    if (!next) return;
+    const { path } = next;
+    fileStep.put(dir, by, path);
+    lastRow = null;
+    markFile(nodeId(), path);
+    // In the entry it stands on, so Back still goes to the folder.
+    replacePlace({ project: null, screen: { kind: "files", node: nodeId(), path, ...(fileView() ? { view: "expanded" as const } : {}) } });
+    requestAnimationFrame(() => listEl?.querySelector(`[data-path="${CSS.escape(path)}"]`)?.scrollIntoView({ block: "nearest" }));
+  };
+  /** The files the one in the reader stands among: none until its folder is read, or while the filter leaves it out. */
+  const siblings = createMemo((): FileSiblings | null => {
+    const path = fileAt();
+    const all = walk();
+    const at = path ? all.findIndex((f) => f.path === path) : -1;
+    if (at < 0) return null;
+    // A folder with more to read: how many there are is not known, and Next reads on.
+    const more = !!listing()?.after;
+    return {
+      at,
+      total: all.length + (more ? 1 : 0),
+      counted: !more,
+      name: all[at]!.name,
+      before: all[at - 1]?.name,
+      after: all[at + 1]?.name,
+      onStep: (dir, by) => void stepFile(dir, by),
+      heldStep: fileStep.heldFor(all[at]!.path),
+    };
+  });
 
   // ---------------------------------------------------------------- a row's own actions (Files Wave 3b)
   // A file's Download and Show in Finder / Explorer / Files, a folder's Show in…, each from its row without opening it.
@@ -892,18 +952,10 @@ export function Files(): JSX.Element {
     { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
   createEffect(steps, (s) => (s ? sayAbove(s.at, s.steps) : undefined));
-  /**
-   * A crumb pressed. The desktop's file Expanded or in Compare came from beside its folder's list: that folder is the same
-   * file back in its place, or its close steps and then the list. The phone's gives its row the keyboard again.
-   */
-  const goUp = async (c: Crumb) => {
+  /** A crumb pressed. The folder a file is open beside gives its row the keyboard again. */
+  const goUp = (c: Crumb) => {
     const file = fileAt();
     const own = isCrumbOf(c, folderAt(here()));
-    if (own && file && !phone() && fileView()) {
-      if (fileView() === "expanded") return showFileAs(null);
-      if (await readerLeaves()) closeReader();
-      return;
-    }
     climb(c, { focus: !(own && file) });
     if (own && file) focusRow(file);
   };
@@ -952,7 +1004,7 @@ export function Files(): JSX.Element {
           <Show when={path().length > 0}>
             <Ic i="i-chev" class="u-ic fx-loc-c" />
           </Show>
-          <Crumbs trail={pathAbove()} leaf={path().at(-1)?.name} label={t("filesScreen.path")} shape="stacked" onGo={(c) => void goUp(c)} />
+          <Crumbs trail={pathAbove()} leaf={path().at(-1)?.name} label={t("filesScreen.path")} shape="stacked" onGo={(c) => goUp(c)} />
           <Show when={showsFolder()}>
             <button
               type="button"
@@ -1123,7 +1175,6 @@ export function Files(): JSX.Element {
     const path = fileAt();
     if (path && !phone()) focusReader(path);
   };
-  /** The reader's way out, from its own bar or from what it says went wrong: out of Expanded / Compare, else the file closed. */
   /** The desktop's file has the whole pane: Expanded or in Compare. */
   const whole = () => !phone() && !!fileAt() && !!fileView();
   /**
@@ -1132,14 +1183,16 @@ export function Files(): JSX.Element {
    * host (`placementCloses`, `#14990` P2-N1).
    */
   const [readerMount, setReaderMount] = createSignal(0);
-  const closeReader = () => {
-    if (!fileView()) return phone() ? closePhoneFile() : closeFile();
-    showFileAs(null);
-    setReaderMount((n) => n + 1);
-  };
-  /** The way back from what went wrong, where no surface was drawn and so no close step ran. */
-  const leaveTrouble = () => (fileView() && !phone() ? showFileAs(null) : phone() ? climb(folderAt(here())) : closeReader());
-  const trail = (room: () => Room) => <ScreenTrail room={room()} onGo={(c) => void goUp(c)} />;
+  /** The bar's Close, its close steps run: the file closed however it is shown, its folder there, the focus on its row. */
+  const closeReader = () => (phone() ? closePhoneFile() : closeFile());
+  /** The pane's width: beside the list, a file needs the split's (files-explorer.css). */
+  const [paneWidth, setPaneWidth] = createSignal(0, { ownedWrite: true });
+  onSettled(() => {
+    if (!rootEl || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => rootEl && setPaneWidth(rootEl.clientWidth));
+    ro.observe(rootEl);
+    return () => ro.disconnect();
+  });
   /**
    * The deliverable the file in the reader is (11.3), by its machine and path, when there is one not archived: the
    * reader opens it as that deliverable, with its thread (Send, Open thread), never as a file no thread knows. Asked
@@ -1187,7 +1240,15 @@ export function Files(): JSX.Element {
   };
   /** The reader's pane: the Deliverable Surface on the file as it is now, with "Close file" and "Copy path" (11.3). */
   const reader = (s: Shown, onPhone: boolean) => (
-    <Show when={readerAs(s) ? `${readerAs(s)!.key}#${readerMount()}` : null} keyed fallback={<Skeleton lines={5} />}>
+    <Show
+      when={readerAs(s) ? `${readerAs(s)!.key}#${readerMount()}` : null}
+      keyed
+      fallback={
+        <DeliverableStateShell placement={placementIn(onPhone)} name={s.name} appSidebar={focus.appSidebar()} onClose={closeReader} closeLabel={t("filesScreen.closeFile")} siblings={siblings()}>
+          <Skeleton lines={5} />
+        </DeliverableStateShell>
+      }
+    >
       {(_as) => readerOf(s, onPhone, readerAs(s)?.match ?? null)}
     </Show>
   );
@@ -1210,8 +1271,11 @@ export function Files(): JSX.Element {
       appSidebar={focus.appSidebar()}
       context="files"
       closeLabel={t("filesScreen.closeFile")}
-      trail={trail}
       onClose={closeReader}
+      canShowBeside={!!fileView() && !onPhone && paneWidth() - sidebarReturns() >= SPLIT_LEAST}
+      besideLabel={t("deliverables.place.besideList")}
+      siblings={siblings()}
+      nameHint={s.name}
       onCopyPath={() => void copyPath(s.path)}
       sidebarPin={{ pinned: !!filePin(views(), s.node, s.path, null) }}
       onToggleSidebarPin={(pinned) => void toggleFilePin(views, { node: s.node, path: s.path, name: s.name }, null, pinned)}
@@ -1223,8 +1287,7 @@ export function Files(): JSX.Element {
       onStartThread={(text, about) => (startThread(s, text, about), Promise.resolve(null))}
       onSaid={(w) => toast(w)}
       // What went wrong, in its own words: a file that is gone, a machine away, a read refused, a line that dropped (13).
-      // With no surface drawn there is no bar, so it holds the way back too: on a phone the only one in the app.
-      fallback={(why, retry, file) => <ReaderTrouble why={why} machine={nameOfNode(s.node)} file={file} onRetry={retry} back={{ label: t("filesScreen.backTo", { where: folderName() }), run: leaveTrouble }} />}
+      fallback={(why, retry, file) => <ReaderTrouble why={why} machine={nameOfNode(s.node)} file={file} onRetry={retry} />}
       closeCheck={(c) => (readerCheck = c)}
       saveCheck={(c) => (readerSave = c)}
     />
@@ -1319,7 +1382,7 @@ export function Files(): JSX.Element {
                     </div>
                   }
                 >
-                  <ScreenTrail onGo={(c) => void goUp(c)} onMore={() => setWhere(true)} />
+                  <ScreenTrail onGo={(c) => goUp(c)} onMore={() => setWhere(true)} />
                   <div class="u-bar-who fx-who">
                     <h1 class="u-bar-t">
                       <button type="button" class="fx-where-b" aria-haspopup="dialog" onClick={() => setWhere(true)}>
