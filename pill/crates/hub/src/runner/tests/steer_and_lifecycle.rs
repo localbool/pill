@@ -1941,6 +1941,9 @@ fn the_hubs_words_are_zeron_protos() {
     assert_eq!(FILE_DECODE_SIGNIN, protos_list("SIGNIN_SAID"));
     assert_eq!(CONNECTION_LOST_SAID, protos_str("CONNECTION_LOST_SAID"));
     assert_eq!(PROMPT_REFUSED_SAID, protos_str("PROMPT_REFUSED_SAID"));
+    assert_eq!(HARNESS_EXIT_SAID, protos_str("HARNESS_EXIT_SAID"));
+    // Its quotes escaped, as the source writes them.
+    assert!(PROTO_AGENT.contains(&format!("pub const REBUILD_REFUSED_SAID: &str = {REBUILD_REFUSED_SAID:?};")));
     assert_eq!(MISSING_SESSION_SAID, protos_list("MISSING_SESSION_SAID"));
     assert_eq!(PASSING.len(), 18);
     assert_eq!(FILE_DECODE_SIGNIN.len(), 5);
@@ -1968,6 +1971,10 @@ fn the_hubs_request_status_is_zeron_protos() {
     // resumes the session on the words the hub runs the turn again on.
     let proto = body(PROTO, "pub fn is_prompt_session_missing_error(error: &str) -> bool {");
     let hub = body(HUB, "pub(super) fn prompt_session_missing(error: &str) -> bool {");
+    assert!(proto.len() > 200, "read the whole body: {proto}");
+    assert_eq!(hub, proto);
+    let proto = body(PROTO, "pub fn is_connection_lost_error(error: &str) -> bool {");
+    let hub = body(HUB, "pub(super) fn connection_lost(error: &str) -> bool {");
     assert!(proto.len() > 200, "read the whole body: {proto}");
     assert_eq!(hub, proto);
 }

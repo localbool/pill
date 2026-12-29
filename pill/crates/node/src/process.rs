@@ -396,13 +396,31 @@ pub fn of_thread(thread: &str) -> Vec<Started> {
     found
 }
 
+/// The programs a harness runs its sessions in, as processes of its own:
+/// Antigravity's `agy_acp_server` starts one beside it.
+const INNER_RUNTIMES: &[&str] = &["localharness_external"];
+
+/// Whether a process runs one of [`INNER_RUNTIMES`]: by its executable, or by
+/// its command line where the system does not say which that is.
+fn is_inner_runtime(process: &Started) -> bool {
+    let named = |name: &str| INNER_RUNTIMES.contains(&name.strip_suffix(".exe").unwrap_or(name));
+    match process.exe.as_deref().and_then(std::path::Path::file_name) {
+        // Linux says so of one replaced since it started, by an update.
+        Some(exe) => named(exe.to_string_lossy().trim_end_matches(" (deleted)")),
+        None => process.command.split_whitespace().next().is_some_and(|program| named(program.rsplit(['/', '\\']).next().unwrap_or(program))),
+    }
+}
+
 /// What a turn started, among a thread's processes, as far as the node can
 /// tell it from the harness itself.
 ///
-/// The harness is what the engine started (a child of this node) and the
+/// The harness is what the engine started (a child of this node), the runtime
+/// it runs its session in ([`INNER_RUNTIMES`], a child of the harness: ended,
+/// the harness is left without its session) and the
 /// tool servers the harness started for the node (children of the harness
 /// that run the node's own executable, or a command the node carries as a
-/// tool server). Whatever else carries the thread's mark and began no
+/// tool server). What that runtime starts, the turn's commands, is no part of
+/// it. Whatever else carries the thread's mark and began no
 /// earlier than the turn was started in the turn. A harness already warm
 /// when the turn began is older than the turn, and so is all it had running.
 pub fn left_by_turn(all: &[Started], node: i32, turn_started_s: u64, own_exe: Option<&std::path::Path>, servers: &[String]) -> Vec<Started> {
@@ -412,8 +430,9 @@ pub fn left_by_turn(all: &[Started], node: i32, turn_started_s: u64, own_exe: Op
             && (own_exe.is_some_and(|own| process.exe.as_deref() == Some(own))
                 || servers.iter().any(|server| !server.is_empty() && process.command.starts_with(server.as_str())))
     };
+    let runs_a_session = |process: &Started| process.parent.is_some_and(|parent| harnesses.contains(&parent)) && is_inner_runtime(process);
     all.iter()
-        .filter(|process| process.started_s >= turn_started_s && !harnesses.contains(&process.pid) && !serves_tools(process))
+        .filter(|process| process.started_s >= turn_started_s && !harnesses.contains(&process.pid) && !serves_tools(process) && !runs_a_session(process))
         .cloned()
         .collect()
 }
@@ -887,9 +906,29 @@ mod tests {
             started(14, 13, 105, "long", "/bin/long"),
             // Left with no parent of its own, by a command that has gone.
             started(15, 999, 106, "left-behind", "/bin/left-behind"),
+            // Antigravity's own runtime, and a command of the turn's it ran.
+            started(16, 10, 100, "/opt/agy/localharness_external --port 0", "/opt/agy/localharness_external"),
+            started(17, 16, 104, "sh -c build", "/bin/sh"),
+            started(18, 17, 104, "build", "/bin/build"),
         ];
         let left: Vec<i32> = left_by_turn(&cold, 1, 100, Some(own), &servers).iter().map(|process| process.pid).collect();
-        assert_eq!(left, [13, 14, 15]);
+        assert_eq!(left, [13, 14, 15, 17, 18]);
+
+        // It is told by its program, wherever the system says it: never by
+        // words of a command, nor where a command of the turn's started it.
+        let runtime = |exe: Option<&str>, command: &str, parent| Started { exe: exe.map(Into::into), ..started(16, parent, 100, command, "/x") };
+        for (process, kept) in [
+            (runtime(Some("/opt/agy/localharness_external (deleted)"), "x", 10), true),
+            (runtime(Some("/opt/agy/localharness_external.exe"), "x", 10), true),
+            (runtime(None, "/opt/agy/localharness_external --port 0", 10), true),
+            (runtime(None, "cat /opt/agy/localharness_external", 10), false),
+            (runtime(Some("/bin/cat"), "/opt/agy/localharness_external", 10), false),
+            (runtime(Some("/opt/agy/localharness_external"), "x", 13), false),
+        ] {
+            let all = [cold[0].clone(), cold[3].clone(), process];
+            let left = left_by_turn(&all, 1, 100, Some(own), &servers);
+            assert_eq!(!left.iter().any(|left| left.pid == 16), kept, "{:?}", all[2]);
+        }
 
         // A harness warm from before: only what began with this turn.
         let warm = [

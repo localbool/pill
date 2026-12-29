@@ -7901,7 +7901,10 @@ fn stop_outcome(
             ),
         },
         Err(e) => {
+            // agy's rebuild that failed after a model change holds its
+            // harness's stderr: never the turn's words.
             let raw = e.to_string();
+            let raw = zeron_proto::rebuild_refused_headline(&raw).unwrap_or(raw);
             match media_limit_refusal(&raw) {
                 Some(said) => (DoneStatus::Errored, Some(said)),
                 None => (DoneStatus::Errored, Some(raw)),
@@ -11985,7 +11988,8 @@ async fn run_session(session: Session) {
     // the prompt `end_turn`: hold it back from the transcript and settle the
     // turn as the failure it is (see `quota_banner`).
     let mut banner_gate = quota_banner::QuotaBannerGate::new(harness == HarnessId::Antigravity);
-    // agy's words for an MCP server that failed to start, caught unemitted
+    // agy's words for an MCP server that failed to start, or for its harness
+    // lost, caught unemitted
     // as the turn ended on them (`QuotaBannerGate::flush_catching_mcp_init`):
     // the provider-error read (`last_text`) still reads them as the reply's
     // last run of text, so the turn fails on them, while the transcript
@@ -12003,7 +12007,7 @@ async fn run_session(session: Session) {
     // What the turn's end caught (`observe_mcp_init!`, or the preempt
     // deadline's own `take_mcp_init`) goes out as the reply text it was
     // unless the turn fails on it (its provider-error read, `refusal`, is an
-    // MCP start failure): caught text is never dropped unread. False where
+    // MCP start failure or a lost harness): caught text is never dropped unread. False where
     // the event channel closed.
     macro_rules! release_mcp_init {
         ($caught:expr, $refusal:expr) => {{
@@ -12011,7 +12015,10 @@ async fn run_session(session: Session) {
                 Some(text)
                     if !$refusal
                         .as_deref()
-                        .is_some_and(|error: &str| zeron_proto::mcp_init_failure_in_error(error).is_some()) =>
+                        .is_some_and(|error: &str| {
+                            zeron_proto::mcp_init_failure_in_error(error).is_some()
+                                || zeron_proto::is_connection_lost_error(error)
+                        }) =>
                 {
                     emit!(AgentEvent::TextDelta { text })
                 }
@@ -12024,13 +12031,14 @@ async fn run_session(session: Session) {
     // reached that prompt (a steer's preempt, or one left over from the turn
     // before, `stray_watch`), agy's words for the MCP start it aborted are
     // dropped and confirm no steer: whether agy took the prompt is its
-    // transcript's to say (`prompt_persisted_before_done!`).
+    // transcript's to say (`prompt_persisted_before_done!`). So are its words
+    // for its harness lost, cancel or none.
     macro_rules! flush_unanswered {
         () => {
             if preempt_sent || stray_watch.is_watching() {
                 banner_gate.flush_preempted()
             } else {
-                banner_gate.flush()
+                banner_gate.flush_unanswered()
             }
         };
     }
@@ -13368,8 +13376,9 @@ async fn run_session(session: Session) {
                             // The turn fails on the exit, not on caught text:
                             // it goes out as the text it was, unless it is
                             // agy's MCP start our own preempt aborted
-                            // (#31717): no reply, never shown.
-                            let caught = mcp_caught.filter(|said| {
+                            // (#31717) or its harness lost: no reply, never
+                            // shown.
+                            let caught = mcp_caught.filter(|said| !quota_banner::drop_loss(said)).filter(|said| {
                                 let ours = quota_banner::caught_mcp_init_was_cancelled(said);
                                 if ours {
                                     tracing::info!(
@@ -14478,7 +14487,11 @@ async fn run_session(session: Session) {
                         // agy took the prompt and answered it (#32736 D1):
                         // the boundaries it owes go out as for any reply
                         // text, ahead of the words being read as its reply.
-                        let _ = flush_pending_steered!();
+                        // Not where its harness was lost: the prompt may
+                        // never have run.
+                        if !quota_banner::caught_loss(said) {
+                            let _ = flush_pending_steered!();
+                        }
                         last_text.observe(&AgentEvent::TextDelta { text: said.clone() }, &assistant_message_id);
                     }
                     // A usage-limit banner already caught whole, or agy's

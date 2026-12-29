@@ -88,14 +88,12 @@ pub(super) fn streamed_error(error: &str) -> Option<&str> {
     Some(error[at..].trim()).filter(|said| !said.is_empty())
 }
 
-/// Whether `words`, all a turn's harness streamed, are the lost connection
-/// `error` says it failed on ([`CONNECTION_LOST_SAID`]): the error's words
-/// open them. Its harness read them as nothing else before it said so.
-fn lost_connection_streamed(error: &str, words: &str) -> bool {
-    streamed_error(error).is_some_and(|said| {
-        let opens = said.get(..CONNECTION_LOST_SAID.len()).is_some_and(|head| head.eq_ignore_ascii_case(CONNECTION_LOST_SAID));
-        opens && words.trim_start().starts_with(said)
-    })
+/// Whether `words`, all a turn's harness streamed, are the lost harness
+/// process `error` says it failed on ([`super::retry::connection_lost`]): the
+/// error's words open them. Its harness read them as nothing else before it
+/// said so. A node holds them back now; an older one streams them.
+pub(super) fn lost_connection_streamed(error: &str, words: &str) -> bool {
+    super::retry::connection_lost(error) && streamed_error(error).is_some_and(|said| words.trim_start().starts_with(said))
 }
 
 /// The most pieces read for a message its node took and never began a turn
@@ -2757,6 +2755,8 @@ impl Runner {
             (count, (count < most_runs).then(|| transient_resume_kept(kept, count + 1, seq, kind)))
         };
         let said: String = error.chars().take(300).collect();
+        // Its agent's process died on its node: no fault of the provider's.
+        let lost_process = super::retry::session_lost_in_process(error);
         // Pill's own relay to the hub's gateway away for a moment (a hub
         // disconnect or restart) is said as that, never blamed on the
         // provider; so are a sign-in through the gateway refused meanwhile,
@@ -2771,6 +2771,7 @@ impl Runner {
             ResumeKind::LeaseExpired => "its node's Antigravity lease lapsing before renewal",
             ResumeKind::McpInit => "an MCP server failing to start",
             ResumeKind::Silence => "its harness never answering",
+            ResumeKind::Provider if lost_process => "its agent's own process lost on its machine",
             ResumeKind::Provider => "a passing provider error",
         };
         let Some(next) = next else {
@@ -2797,6 +2798,7 @@ impl Runner {
             ResumeKind::LeaseExpired => format!("its node's Antigravity lease lapsed before renewal ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
             ResumeKind::McpInit => format!("an MCP server failed to start ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
             ResumeKind::Silence => format!("its harness never answered ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
+            ResumeKind::Provider if lost_process => format!("its agent's own process on its machine was lost ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
             ResumeKind::Provider => format!("its model's provider hit a passing error ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
         };
         // A handoff its turn carried settles first, so the turn run again is
@@ -2862,6 +2864,7 @@ impl Runner {
                 ResumeKind::LeaseExpired => "ran on an Antigravity lease that lapsed before renewal",
                 ResumeKind::McpInit => "could not start an MCP server",
                 ResumeKind::Silence => "was never answered by its harness",
+                ResumeKind::Provider if lost_process => "lost its agent's own process",
                 ResumeKind::Provider => "failed on a passing provider error",
             };
             let fresh = if kind == ResumeKind::FileDecode { "session" } else { "process" };

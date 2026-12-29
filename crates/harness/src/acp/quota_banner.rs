@@ -121,6 +121,15 @@
 //! answer in the transcript), the process holding the banned token is
 //! retired, and the hub reads it as Google turning the account away.
 //!
+//! agy's words for its own harness process lost
+//! ([`zeron_proto::bare_harness_loss`]: its connection gone for good, or the
+//! process dead under the prompt), that process's stderr below them, are held
+//! and caught the same way as an MCP server's failed start
+//! ([`super::mcp_init_gate`]): never the reply, they are no sign the agent
+//! took the prompt, so they confirm none of the steers it carried. agy closes
+//! the tool calls it gave up on after them, so they are held across those as
+//! a suspect is.
+//!
 //! The gate also carries the run's [`CancelEchoGate`]: Antigravity's echo of
 //! Pill's own `session/cancel` is dropped first (armed by
 //! [`QuotaBannerGate::cancel_sent`]), so the banner logic, the transcript and
@@ -926,8 +935,9 @@ pub(crate) struct QuotaBannerGate {
     /// A quota banner glued onto the text before it ([`glued_banner_at`]),
     /// held until the turn shows whether it ends on it.
     suspect: Option<String>,
-    /// A tool call or result came after the suspect (agy closing the
-    /// calls it gave up on): more text after it means the agent went on.
+    /// A tool call or result came after the suspect, or after a held loss
+    /// ([`Self::ends_on_held`]; agy closing the calls it gave up on): more
+    /// text after it means the agent went on.
     suspect_sealed: bool,
     /// The tool calls seen this turn, open or resolved. After a glued
     /// suspect only theirs seal it (agy closing or refreshing the calls it
@@ -943,8 +953,9 @@ pub(crate) struct QuotaBannerGate {
     echo: CancelEchoGate,
     /// Google sign-in links in the text let through, cut of their query.
     scrub: GoogleLinkScrub,
-    /// agy's words for an MCP server that failed to start, caught as the
-    /// turn ended on them ([`Self::flush_catching_mcp_init`],
+    /// agy's words for an MCP server that failed to start, or for its
+    /// harness process lost ([`zeron_proto::bare_harness_loss`]), caught as
+    /// the turn ended on them ([`Self::flush_catching_mcp_init`],
     /// [`Self::flush_release_catching_mcp_init`]): never emitted by the
     /// gate, read once by the turn's end ([`Self::take_mcp_init`]).
     mcp_init: Option<String>,
@@ -999,6 +1010,23 @@ fn read_verification(banner: &str) -> Option<String> {
 /// the words may follow a line break.
 pub(crate) fn caught_mcp_init_was_cancelled(caught: &str) -> bool {
     zeron_proto::is_cancelled_mcp_init_error(caught.trim())
+}
+
+/// Whether what the gate caught ([`QuotaBannerGate::take_mcp_init`]) is agy's
+/// words for its harness lost ([`zeron_proto::bare_harness_loss`]): they say
+/// nothing of whether agy took the prompt.
+pub(crate) fn caught_loss(caught: &str) -> bool {
+    zeron_proto::bare_harness_loss(caught).is_some()
+}
+
+/// [`caught_loss`], said in the log where such words are dropped: nothing
+/// else says what the turn, ended otherwise, had come to.
+pub(crate) fn drop_loss(caught: &str) -> bool {
+    let headline = zeron_proto::bare_harness_loss(caught);
+    if let Some(said) = headline {
+        tracing::info!(target: "zeron_harness::acp", said, "agy lost its harness as the turn ended otherwise; dropping its words");
+    }
+    headline.is_some()
 }
 
 impl QuotaBannerGate {
@@ -1092,7 +1120,7 @@ impl QuotaBannerGate {
             // session-wide id (`LIVE_PLAN_TOOL_ID`), so the turn's first is
             // no new work and a later one closes nothing.
             AgentEvent::ToolCall { ref id, .. } | AgentEvent::ToolResult { ref id, .. }
-                if self.suspect.is_some()
+                if self.ends_on_held()
                     && (id.starts_with(SPAWN_ID_PREFIX) || id == zeron_proto::LIVE_PLAN_TOOL_ID) =>
             {
                 vec![event]
@@ -1102,7 +1130,7 @@ impl QuotaBannerGate {
             // call new to the turn is the agent going on: it releases the
             // suspect below, like any other event.
             AgentEvent::ToolCall { ref id, .. } | AgentEvent::ToolResult { ref id, .. }
-                if self.suspect.is_some()
+                if self.ends_on_held()
                     && (self.calls.contains(id) || matches!(event, AgentEvent::ToolResult { .. })) =>
             {
                 self.calls.insert(id.clone());
@@ -1113,21 +1141,23 @@ impl QuotaBannerGate {
             // streams it there while the parent's prompt stays open) says
             // nothing of the parent's reply: a glued banner stays held,
             // neither sealed nor released (as `CancelEchoGate` lets it by).
-            AgentEvent::Subagent { .. } if self.suspect.is_some() => {
+            AgentEvent::Subagent { .. } if self.ends_on_held() => {
                 vec![event]
             }
             // Thinking, the commands list and a subagent's traffic never end
             // a run of reply text for the turn's provider-error read
             // (`provider_error::LastTextRun`): held text that is (or can
             // still become) agy's words for an MCP server that failed to
-            // start stays held across them, so what the gate catches is the
-            // run that read sees, never another. So does a verification
-            // banner whose link is still coming in.
+            // start or its harness lost stays held across them, so what the
+            // gate catches is the run that read sees, never another. So does
+            // a verification banner whose link is still coming in.
             AgentEvent::ReasoningDelta { .. } | AgentEvent::AvailableCommands { .. } | AgentEvent::Subagent { .. }
                 if self.suspect.is_none()
                     && self.banner.is_none()
                     && self.segment == Segment::Open
-                    && (super::mcp_init_gate::holds(&self.held) || holds_verification_link(&self.held)) =>
+                    && (super::mcp_init_gate::holds(&self.held)
+                        || zeron_proto::may_be_harness_loss(&self.held)
+                        || holds_verification_link(&self.held)) =>
             {
                 vec![event]
             }
@@ -1143,6 +1173,21 @@ impl QuotaBannerGate {
                 out
             }
         }
+    }
+
+    /// Whether what is held is the turn's failure if the turn ends on it: a
+    /// suspect, or agy's words for its harness lost
+    /// ([`zeron_proto::bare_harness_loss`]).
+    fn ends_on_held(&self) -> bool {
+        self.suspect.is_some() || self.holds_loss()
+    }
+
+    /// Whether the held segment is agy's words for its harness lost.
+    fn holds_loss(&self) -> bool {
+        self.banner.is_none()
+            && self.suspect.is_none()
+            && self.segment == Segment::Open
+            && zeron_proto::bare_harness_loss(&self.held).is_some()
     }
 
     fn text(&mut self, text: String) -> Vec<AgentEvent> {
@@ -1170,6 +1215,9 @@ impl QuotaBannerGate {
                 out = self.release_suspect();
                 out.extend(self.flush_banner(true));
             }
+        } else if std::mem::take(&mut self.suspect_sealed) {
+            // The same after a held loss: prose after all.
+            out = self.flush_banner(true);
         }
         out.extend(self.segment_text(text));
         out
@@ -1213,10 +1261,15 @@ impl QuotaBannerGate {
                         self.catch_or_suspect(&held);
                         Vec::new()
                     }
-                    // agy's words for an MCP server that failed to start,
-                    // or what can still become them: held until the turn
-                    // shows whether it ends on them (`mcp_init_gate`).
-                    Verdict::Prose if super::mcp_init_gate::holds(&self.held) => Vec::new(),
+                    // agy's words for an MCP server that failed to start or
+                    // its harness lost, or what can still become them: held
+                    // until the turn shows whether it ends on them
+                    // (`mcp_init_gate`, `may_be_harness_loss`).
+                    Verdict::Prose
+                        if zeron_proto::may_be_harness_loss(&self.held) || super::mcp_init_gate::holds(&self.held) =>
+                    {
+                        Vec::new()
+                    }
                     Verdict::Prose => {
                         self.segment = Segment::Prose;
                         self.at_line_start = self.held.ends_with('\n');
@@ -1344,8 +1397,9 @@ impl QuotaBannerGate {
     }
 
     /// [`Self::flush`] where the turn's end is also read for agy's words for
-    /// an MCP server that failed to start: a held segment that is nothing
-    /// but them ([`zeron_proto::mcp_init_failure_info`]) is caught instead of
+    /// an MCP server that failed to start, or for its harness lost: a held
+    /// segment that is nothing but them ([`zeron_proto::mcp_init_failure_info`],
+    /// [`zeron_proto::bare_harness_loss`]) is caught instead of
     /// emitted, for [`Self::take_mcp_init`]. Only the arms that read the
     /// turn's provider error call it; anywhere else such words go out as the
     /// text they are, never dropped unread, but for a start Pill's own cancel
@@ -1355,7 +1409,8 @@ impl QuotaBannerGate {
         self.flush_turn(true, true)
     }
 
-    /// agy's words for an MCP server that failed to start, when the turn
+    /// agy's words for an MCP server that failed to start, or for its
+    /// harness lost ([`caught_loss`]), when the turn
     /// ended on them ([`Self::flush_catching_mcp_init`],
     /// [`Self::flush_release_catching_mcp_init`]); taken once.
     pub(crate) fn take_mcp_init(&mut self) -> Option<String> {
@@ -1366,7 +1421,7 @@ impl QuotaBannerGate {
     /// (not a stop or an interrupt, [`Self::flush_stopped`], nor past the
     /// preempt deadline, [`Self::flush_release_catching_mcp_init`], nor once
     /// its Done is out, [`Self::flush_release`]), `catch_mcp` where it is
-    /// read for an MCP start failure (with the banner read,
+    /// read for an MCP start failure or a lost harness (with the banner read,
     /// [`Self::flush_catching_mcp_init`], or without it, on a stop, an
     /// interrupt or past the preempt deadline).
     fn flush_turn(&mut self, read: bool, catch_mcp: bool) -> Vec<AgentEvent> {
@@ -1381,7 +1436,8 @@ impl QuotaBannerGate {
             && self.banner.is_none()
             && self.suspect.is_none()
             && self.segment == Segment::Open
-            && zeron_proto::mcp_init_failure_info(&self.held).is_some()
+            && (zeron_proto::mcp_init_failure_info(&self.held).is_some()
+                || zeron_proto::bare_harness_loss(&self.held).is_some())
         {
             // Cut of any Google sign-in link's query before it is kept: it
             // becomes the turn's error (`Done.error`, an `Error`, the
@@ -1481,7 +1537,8 @@ impl QuotaBannerGate {
     /// the turn's provider-error read, and they confirm no steer. A start
     /// that failed for a cause of its own still goes out as text: a stopped
     /// turn has no error to say it in. A verification banner held as its link
-    /// ends is caught, not let out: it is dropped, and no one is asked.
+    /// ends is caught, not let out: it is dropped, and no one is asked. So
+    /// are agy's words for its harness lost: no reply either.
     pub(crate) fn flush_stopped(&mut self) -> Vec<AgentEvent> {
         let mut out = self.flush_release_catching_mcp_init();
         // A stopped turn fails on nothing: no one is asked to verify.
@@ -1516,11 +1573,26 @@ impl QuotaBannerGate {
         out
     }
 
+    /// [`Self::flush`] for a prompt no cancel of Pill's reached that ends with
+    /// no answer: the agent died on it, or fell silent. agy's words for its
+    /// harness lost go nowhere ([`caught_loss`]): sent as text they would show
+    /// as the reply, and confirm the steers the prompt carried though it never
+    /// ran. Anything else held goes out as there.
+    pub(crate) fn flush_unanswered(&mut self) -> Vec<AgentEvent> {
+        let mut out = self.flush_catching_mcp_init();
+        if let Some(text) = self.take_mcp_init().filter(|text| !drop_loss(text)) {
+            out.push(AgentEvent::TextDelta { text });
+        }
+        out
+    }
+
     /// The caught words for an MCP start ([`Self::take_mcp_init`]) go on to
     /// `out` as the text they were, unless they say a cancel aborted it:
-    /// those are dropped, and true is returned.
+    /// those are dropped, and true is returned. Those for agy's harness lost
+    /// are dropped too.
     fn release_mcp_init_unless_cancelled(&mut self, out: &mut Vec<AgentEvent>) -> bool {
         match self.take_mcp_init() {
+            Some(text) if drop_loss(&text) => false,
             Some(text) if caught_mcp_init_was_cancelled(&text) => true,
             Some(text) => {
                 out.push(AgentEvent::TextDelta { text });
@@ -1713,6 +1785,73 @@ mod tests {
             assert_eq!(texts(&gate.flush_release()), whole);
             assert_eq!(gate.take_mcp_init(), None);
         }
+    }
+
+    /// agy's words for its harness lost, that process's stderr below them:
+    /// held in any split, whatever the stderr says, across what agy streams
+    /// beside them and the calls it closes behind them, and caught where the
+    /// turn ends on them. An end no one reads them at drops them: they are no
+    /// reply, and confirm no steer.
+    #[test]
+    fn a_lost_harness_the_turn_ends_on_is_caught_unemitted() {
+        const DUMP: &str = "\nHarness stderr:\nE1226 server.go:12] permission denied\n\n```\ncontext canceled\n";
+        const LOST: &str = "Agent connection was lost and could not be re-established: ";
+        for whole in [
+            format!("{LOST}Failed to rebuild agent: Harness process exited with code -15.{DUMP}"),
+            format!("{LOST}Failed to rebuild agent: Failed to read length from stdout. Stderr: panic: boom\n\ngoroutine 1 [running]:\n"),
+            format!("{LOST}no close frame received or sent"),
+            format!("Agent execution error: Harness process exited unexpectedly (WS close code 1006).{DUMP}"),
+        ] {
+            for split in (1..=whole.len()).filter(|at| whole.is_char_boundary(*at)) {
+                let mut gate = QuotaBannerGate::new(true);
+                let (a, b) = whole.split_at(split);
+                let mut out = gate.pass(text(a));
+                out.extend(gate.pass(AgentEvent::ReasoningDelta { text: "Hm.".into() }));
+                out.extend(gate.pass(text(b)));
+                let beside = gate.pass(tool_failed("open"));
+                assert_eq!(beside.len(), 1, "a call it gave up on goes out");
+                out.extend(beside);
+                assert_eq!(texts(&out), "", "{whole:?} at {split}");
+                assert_eq!(texts(&gate.flush_catching_mcp_init()), "", "{whole:?} at {split}");
+                assert_eq!(gate.take_mcp_init().as_deref(), Some(whole.as_str()));
+            }
+            for end in [QuotaBannerGate::flush_stopped, QuotaBannerGate::flush_preempted, QuotaBannerGate::flush_unanswered] {
+                let mut gate = QuotaBannerGate::new(true);
+                assert!(gate.pass(text(&whole)).is_empty());
+                assert!(end(&mut gate).is_empty(), "{whole:?}");
+                assert_eq!(gate.take_mcp_init(), None);
+                assert!(!gate.stop_aborted_mcp_init(), "no MCP start of the stop's");
+            }
+        }
+    }
+
+    /// Prose that opens alike goes out the moment it cannot be agy's words
+    /// for its harness lost, and those words go out whole where the agent
+    /// goes on past them.
+    #[test]
+    fn prose_opening_like_a_lost_harness_goes_out() {
+        const EXITED: &str = "Agent execution error: Harness process exited unexpectedly (WS close code 1006).";
+        for prose in [
+            "Agent connections look fine.",
+            "Agent connection was lost and could not be re-established: `agy` prints that.",
+            "Agent connection was lost and could not be re-established: here is why.\nThe harness",
+            "Agent execution error: Harness process exited early",
+            "Agent execution error: Harness process exited unexpectedly (WS close code 1006). That",
+            "Agent execution error: Harness process exited with code -15.\n\nThat",
+        ] {
+            let mut gate = QuotaBannerGate::new(true);
+            let out: String = prose.chars().map(|c| texts(&gate.pass(text(&c.to_string())))).collect();
+            assert_eq!(out, prose);
+        }
+        let mut gate = QuotaBannerGate::new(true);
+        assert!(gate.pass(text(EXITED)).is_empty());
+        let out = gate.pass(tool_call("new"));
+        assert_eq!((texts(&out).as_str(), out.len()), (EXITED, 2), "its words, then the call: {out:?}");
+        assert_eq!(texts(&gate.pass(text("Done."))), "Done.");
+        // The MCP words an unanswered prompt ends on still go out as text.
+        let mut gate = QuotaBannerGate::new(true);
+        assert!(gate.pass(text("MCP load failed for docs: read: EOF")).is_empty());
+        assert_eq!(texts(&gate.flush_unanswered()), "MCP load failed for docs: read: EOF");
     }
 
     /// #25324 Step 4 (P2-4): a Google sign-in link in caught MCP words is

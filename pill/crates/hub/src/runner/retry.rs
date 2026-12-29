@@ -1736,7 +1736,13 @@ pub(crate) fn transient_resume_kind(error: &str) -> Option<ResumeKind> {
     if never_answered(&error) {
         return Some(ResumeKind::Silence);
     }
-    if session_lost_in_process(first) {
+    // Its cause may hold any words (`rpc error: code = Canceled`, a socket
+    // `not found`) and none is this turn's: only our process died. A stop
+    // asked for never gets here.
+    if connection_lost(first) {
+        return Some(ResumeKind::Provider);
+    }
+    if prompt_session_missing(first) {
         let rest = MISSING_SESSION_SAID.iter().fold(error.clone(), |rest, said| rest.replace(said, " "));
         return (!permanent(&rest)).then_some(ResumeKind::Provider);
     }
@@ -1752,6 +1758,27 @@ pub(crate) fn transient_resume_kind(error: &str) -> Option<ResumeKind> {
 /// harness process and could not rebuild it; the error follows.
 /// zeron-proto's `CONNECTION_LOST_SAID` is the same.
 pub(super) const CONNECTION_LOST_SAID: &str = "agent connection was lost and could not be re-established:";
+
+/// How agy's reply opens, lowercase, when its harness process died under a
+/// prompt already sent. zeron-proto's `HARNESS_EXIT_SAID` is the same.
+pub(super) const HARNESS_EXIT_SAID: &str = "agent execution error: harness process exited ";
+
+/// How agy's refusal of a prompt reads, lowercase, from its JSON on, when the
+/// new harness process it starts for a changed model did not come up.
+/// zeron-proto's `REBUILD_REFUSED_SAID` is the same.
+pub(super) const REBUILD_REFUSED_SAID: &str = "{\"details\":\"failed to rebuild agent:";
+
+/// Whether `error` says, in its headline, that agy's harness process was lost
+/// under the turn. zeron-proto's `is_connection_lost_error`, token for token.
+pub(super) fn connection_lost(error: &str) -> bool {
+    let headline = error.lines().next().unwrap_or_default().to_ascii_lowercase();
+    if let Some(said) = headline.strip_prefix(PROMPT_REFUSED_SAID) {
+        return said.contains(REBUILD_REFUSED_SAID);
+    }
+    headline
+        .split_once(" ended the turn on a provider error: ")
+        .is_some_and(|(_, said)| said.starts_with(CONNECTION_LOST_SAID) || said.starts_with(HARNESS_EXIT_SAID))
+}
 
 /// How the error of a `session/prompt` an ACP agent refused opens,
 /// lowercase. zeron-proto's `PROMPT_REFUSED_SAID` is the same.
@@ -1775,16 +1802,15 @@ pub(super) fn prompt_session_missing(error: &str) -> bool {
 }
 
 /// Whether a turn's error says, in its headline, that its agent process lost
-/// the session before the prompt ran: agy's connection to its harness gone
-/// for good ([`CONNECTION_LOST_SAID`], streamed as its reply), or the prompt
+/// the session under it: agy's harness process gone, before the prompt ran or
+/// as it did ([`connection_lost`]), or the prompt
 /// refused for a session the process no longer has
 /// ([`prompt_session_missing`]). The process is gone with it, and the node's
 /// engine takes the conversation up in a fresh one, so the turn runs again
 /// with its message. The process's own fault: never an outage of its
 /// provider ([`outage_stop`]).
 pub(super) fn session_lost_in_process(error: &str) -> bool {
-    let first = error.lines().next().unwrap_or_default().to_ascii_lowercase();
-    prompt_session_missing(&first) || first.split_once(super::lifecycle::STREAMED_ERROR).is_some_and(|(_, said)| said.starts_with(CONNECTION_LOST_SAID))
+    prompt_session_missing(error) || connection_lost(error)
 }
 
 /// Whether `error` (lowercase, `first` its first line) is a passing fault

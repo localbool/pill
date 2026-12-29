@@ -8997,9 +8997,9 @@ impl CrashLoopGuard {
 /// when said beside a crash: a turn-silence timeout (B76), failing or
 /// refused requests (B96), an MCP server failing to start (B97), a restore
 /// timing out (B111), a usage or rate limit, a provider no longer having
-/// the session (a fresh start, not a crash), or agy's harness process found
-/// dead (`process exited`) as a turn began, most often by the stop before it:
-/// the session is sound on disk.
+/// the session (a fresh start, not a crash), or agy's own harness process
+/// lost (`process exited`), found dead as a turn began or dying under it
+/// ([`zeron_proto::is_connection_lost_error`]): the session is sound on disk.
 fn is_crash_error(harness: HarnessId, error: &str) -> bool {
     if zeron_proto::is_turn_silence_error(error)
         || zeron_proto::is_poisoned_session_error_for(harness, error)
@@ -25026,6 +25026,9 @@ mod crash_loop_tests {
             "Claude exited unexpectedly (exit code 1): No conversation found with session ID: abc",
             // B96: a request the provider keeps refusing.
             "400 INVALID_ARGUMENT: Request contains an invalid argument.",
+            // agy's own harness process lost: the session is sound on disk.
+            "Antigravity ended the turn on a provider error: Agent execution error: Harness process exited unexpectedly (WS close code 1006).",
+            r#"harness protocol error: session/prompt: Internal error (code -32603): {"details":"Failed to rebuild agent: Harness process exited with code -15."}"#,
             // Anything else.
             "Claude is not signed in",
             "harness protocol error: bad frame",
@@ -26920,23 +26923,14 @@ esac
         lost.core.sessions.shutdown().await;
     }
 
-    /// The incident through Antigravity's own driver: a stub playing
-    /// agy_acp_server 1.5.2, whose process drops its session with the lost
-    /// connection (`LOSE`) or behind a good answer (`FORGET`, so the next
-    /// prompt is refused), its history kept on disk until `gone` is there.
-    /// The turn fails, never read as answered; the message sent again goes on
-    /// in the same session in a fresh process, or, gone from disk too, in a
-    /// new one told the conversation.
     #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_antigravity_turn_met_by_a_lost_session_fails_and_goes_on_in_a_fresh_process() {
-        use std::os::unix::fs::PermissionsExt;
-        const AGY: &str = r#"#!/usr/bin/env python3
+    const AGY: &str = r#"#!/usr/bin/env python3
 import json, os, sys
 if os.environ.get("STUB_PROBE"):
     sys.exit(0)
 HERE = os.path.dirname(os.path.abspath(__file__))
 live = set()
+waiting = None
 def out(frame):
     sys.stdout.write(json.dumps(frame) + "\n")
     sys.stdout.flush()
@@ -26949,6 +26943,9 @@ OPTIONS = [{"id": "model", "name": "Model", "category": "model", "type": "select
 for line in sys.stdin:
     frame = json.loads(line)
     method, ident, params = frame.get("method"), frame.get("id"), frame.get("params") or {}
+    if method == "session/cancel" and waiting is not None:
+        out({"jsonrpc": "2.0", "id": waiting, "result": {"stopReason": "cancelled"}})
+        waiting = None
     if ident is None or method is None:
         continue
     def answer(result):
@@ -26976,10 +26973,25 @@ for line in sys.stdin:
         if sid not in live:
             refuse(-32603, "Internal error", {"details": "Session not found: " + sid})
             continue
-        if text.endswith("LOSE"):
+        dump = "\nHarness stderr:\n" + "\n".join(["E1226 server.go:12] open /tmp/x: permission denied: context canceled"] * 100)
+        # How the harness is lost under this one prompt, if it is to be.
+        once, how = os.path.join(HERE, "once"), None
+        if os.path.exists(once):
+            how = open(once).read()
+            os.remove(once)
+        if text.endswith("OPEN"):
+            said(sid, "Reading.")
+            waiting = ident
+            continue
+        if how == "rebuild":
             live.discard(sid)
-            dump = "\n".join(["E1226 server.go:12] open /tmp/x: permission denied: context canceled"] * 100)
-            said(sid, "Agent connection was lost and could not be re-established: Failed to rebuild agent: Harness process exited with code -15.\nHarness stderr:\n" + dump)
+            refuse(-32603, "Internal error", {"details": "Failed to rebuild agent: Harness process exited with code -15." + dump})
+            continue
+        if how == "exit":
+            said(sid, "Agent execution error: Harness process exited unexpectedly (WS close code 1006)." + dump)
+        elif how == "lost" or text.endswith("LOSE"):
+            live.discard(sid)
+            said(sid, "Agent connection was lost and could not be re-established: Failed to rebuild agent: Harness process exited with code -15." + dump)
         else:
             if text.endswith("FORGET"):
                 live.discard(sid)
@@ -26988,47 +27000,130 @@ for line in sys.stdin:
     else:
         answer({"configOptions": OPTIONS})
 "#;
+
+    /// An engine whose Antigravity is [`AGY`], all it keeps under `dir`.
+    #[cfg(unix)]
+    fn agy_core(dir: &std::path::Path) -> crate::EngineCore {
+        use std::os::unix::fs::PermissionsExt;
+        for made in ["data", "brain", "work"] {
+            std::fs::create_dir(dir.join(made)).unwrap();
+        }
+        let agy = dir.join("agy-stub");
+        std::fs::write(&agy, AGY).unwrap();
+        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // As for the Claude stub: another test's fork may hold it open.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Err(err) = std::process::Command::new(&agy).env("STUB_PROBE", "1").status() {
+            assert!(err.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < deadline, "{err}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(
+            zeron_harness::AcpHarness::antigravity()
+                .with_executable(&agy)
+                .with_sessions_root(dir.join("brain")),
+        ));
+        let core = crate::EngineCore::assemble(&dir.join("data"), Arc::new(registry), HarnessId::Antigravity, None).unwrap();
+        core.sessions.set_ipc_port(27699);
+        core
+    }
+
+    /// What [`AGY`] was asked, in order: its process, the call, the session
+    /// and the prompt's words.
+    #[cfg(unix)]
+    fn agy_calls(dir: &std::path::Path) -> Vec<(u64, String, String, String)> {
+        std::fs::read_to_string(dir.join("calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| {
+                let call: Vec<serde_json::Value> = serde_json::from_str(line).unwrap();
+                let text = |at: usize| call.get(at).and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+                (call[0].as_u64().unwrap(), text(1), text(2), text(3))
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn agy_request(dir: &std::path::Path, prompt: &str) -> RunRequest {
+        let mut request = request(prompt);
+        request.cwd = dir.join("work").display().to_string();
+        request.model = Some("gemini-4-neon-high".into());
+        request
+    }
+
+    /// A steer that preempts a turn with output, then meets the lost harness,
+    /// however agy says it: nothing confirms the steer, so it is neither lost
+    /// nor run twice, but goes on once, in the same session in a fresh
+    /// process. None of the harness's stderr reaches the journal.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_steer_met_by_a_lost_harness_runs_once_in_a_fresh_process() {
+        for how in ["lost", "exit", "rebuild"] {
+            let dir = tempfile::tempdir().unwrap();
+            let core = agy_core(dir.path());
+            let calls = || agy_calls(dir.path());
+            core.sessions
+                .dispatch(CHAT, HarnessId::Antigravity, agy_request(dir.path(), "OPEN"), Some("msg-open".into()))
+                .await
+                .unwrap();
+            let settled = async |what: &str, done: &dyn Fn() -> bool| {
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while !done() {
+                    assert!(Instant::now() < deadline, "{how}: {what}: {:?}", calls());
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            let last = || core.sessions.inner.journal.last_event(CHAT).unwrap().map(|(_, event)| event);
+            settled("the opener spoke", &|| matches!(last(), Some(AgentEvent::TextDelta { .. }))).await;
+            std::fs::write(dir.path().join("once"), how).unwrap();
+            core.sessions.steer(CHAT, "STEER", Some("msg-steer".into())).await.unwrap();
+            settled("the steer was answered", &|| {
+                matches!(last(), Some(AgentEvent::Done { status: DoneStatus::Completed, .. })) && !core.sessions.turn_in_flight(CHAT)
+            })
+            .await;
+
+            let calls = calls();
+            let (process, session) = (calls[0].0, calls[0].2.clone());
+            let steers: Vec<_> = calls.iter().filter(|call| call.1 == "prompt" && call.3.contains("STEER")).collect();
+            assert_eq!(steers.len(), 2, "{how}: met by the loss, then run once: {calls:?}");
+            assert!(steers[0].0 == process && steers[1].0 != process, "{how}: {calls:?}");
+            assert!(steers.iter().all(|call| call.2 == session), "{how}: {calls:?}");
+            assert!(calls.iter().all(|call| call.1 != "new" || call.0 == process), "{how}: {calls:?}");
+            assert!(!journal_says(&dir.path().join("data"), "permission denied"), "{how}: no stderr is kept");
+            core.shutdown().await;
+        }
+    }
+
+    /// Whether any file under `dir` holds `said`.
+    #[cfg(unix)]
+    fn journal_says(dir: &std::path::Path, said: &str) -> bool {
+        std::fs::read_dir(dir).unwrap().flatten().any(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                return journal_says(&path, said);
+            }
+            std::fs::read(&path).is_ok_and(|bytes| bytes.windows(said.len()).any(|at| at == said.as_bytes()))
+        })
+    }
+
+    /// The incident through Antigravity's own driver: a stub playing
+    /// agy_acp_server 1.5.2, whose process drops its session with the lost
+    /// connection (`LOSE`) or behind a good answer (`FORGET`, so the next
+    /// prompt is refused), its history kept on disk until `gone` is there.
+    /// The turn fails, never read as answered; the message sent again goes on
+    /// in the same session in a fresh process, or, gone from disk too, in a
+    /// new one told the conversation.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_antigravity_turn_met_by_a_lost_session_fails_and_goes_on_in_a_fresh_process() {
         for (loses, gone) in [("LOSE", false), ("FORGET", false), ("LOSE", true), ("FORGET", true)] {
             let dir = tempfile::tempdir().unwrap();
-            for made in ["data", "brain", "work"] {
-                std::fs::create_dir(dir.path().join(made)).unwrap();
-            }
-            let agy = dir.path().join("agy-stub");
-            std::fs::write(&agy, AGY).unwrap();
-            std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
-            // As for the Claude stub: another test's fork may hold it open.
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while let Err(err) = std::process::Command::new(&agy).env("STUB_PROBE", "1").status() {
-                assert!(err.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < deadline, "{err}");
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            let calls = || -> Vec<(u64, String, String, String)> {
-                std::fs::read_to_string(dir.path().join("calls.log"))
-                    .unwrap_or_default()
-                    .lines()
-                    .map(|line| {
-                        let call: Vec<serde_json::Value> = serde_json::from_str(line).unwrap();
-                        let text = |at: usize| call.get(at).and_then(|v| v.as_str()).unwrap_or_default().to_owned();
-                        (call[0].as_u64().unwrap(), text(1), text(2), text(3))
-                    })
-                    .collect()
-            };
-            let registry = HarnessRegistry::new();
-            registry.register(Arc::new(
-                zeron_harness::AcpHarness::antigravity()
-                    .with_executable(&agy)
-                    .with_sessions_root(dir.path().join("brain")),
-            ));
-            let core = crate::EngineCore::assemble(&dir.path().join("data"), Arc::new(registry), HarnessId::Antigravity, None)
-                .unwrap();
-            core.sessions.set_ipc_port(27699);
+            let core = agy_core(dir.path());
+            let calls = || agy_calls(dir.path());
             let send = async |prompt: &str| -> (DoneStatus, Option<String>) {
                 let before = core.sessions.inner.journal.last_event(CHAT).unwrap().map_or(0, |(seq, _)| seq);
-                let mut request = request(prompt);
-                request.cwd = dir.path().join("work").display().to_string();
-                request.model = Some("gemini-4-neon-high".into());
                 core.sessions
-                    .dispatch(CHAT, HarnessId::Antigravity, request, Some(format!("msg-{prompt}")))
+                    .dispatch(CHAT, HarnessId::Antigravity, agy_request(dir.path(), prompt), Some(format!("msg-{prompt}")))
                     .await
                     .unwrap();
                 let deadline = Instant::now() + Duration::from_secs(30);

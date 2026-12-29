@@ -6821,6 +6821,15 @@ fn a_turn_whose_process_lost_its_session_runs_again_and_is_no_outage() {
         format!("{LOST}received 1000 (OK); then sent 1000 (OK)"),
         r#"harness protocol error: session/prompt: Internal error (code -32603): {"details":"Session not found: 020a53b2-f8fb-4ddc-b132-ac363a2fd532"}"#.to_owned(),
         "harness protocol error: session/prompt: Session not found (code -32002)".to_owned(),
+        // The words of its cause are never this turn's, permanent or not.
+        format!("{LOST}rpc error: code = Canceled desc = context canceled"),
+        format!("{LOST}Failed to rebuild agent: dial unix /tmp/agy.sock: socket not found"),
+        // Dead under the prompt.
+        "Antigravity ended the turn on a provider error: Agent execution error: Harness process exited unexpectedly (WS close code 1006).".to_owned(),
+        // Its new harness did not start for a changed model; an older node
+        // hands on the stderr escaped into that line.
+        r#"harness protocol error: session/prompt: Internal error (code -32603): {"details":"Failed to rebuild agent: Harness process exited with code -15."}"#.to_owned(),
+        r#"harness protocol error: session/prompt: Internal error (code -32603): {"details":"Failed to rebuild agent: Harness process exited with code -15.\nHarness stderr:\nopen /tmp/x: permission denied: context canceled"}"#.to_owned(),
     ];
     for error in &runs_again {
         assert!(session_lost_in_process(error), "{error}");
@@ -6829,8 +6838,6 @@ fn a_turn_whose_process_lost_its_session_runs_again_and_is_no_outage() {
         assert!(!retryable(error) && !signin_refused(error) && !context_overflow(error), "{error}");
         assert!(crate::grant_broker::outcome_of(error).is_none(), "no account's fault: {error}");
     }
-    // A cause no fresh process changes stays one.
-    assert!(!transient_resume(&format!("{LOST}Failed to rebuild agent: model not found")));
     for permanent in [
         "harness protocol error: session/prompt: model not found (code -32603)",
         "harness protocol error: session/prompt: Internal error (code -32603): {\"details\":\"404 Not Found\"}",
@@ -6840,6 +6847,9 @@ fn a_turn_whose_process_lost_its_session_runs_again_and_is_no_outage() {
         "Session not found",
         "claude: command not found",
         "Codex exited with code 1\nharness protocol error: session/prompt: Session not found",
+        "harness protocol error: session/load: Internal error (code -32603): {\"details\":\"Failed to rebuild agent: not found\"}",
+        "Antigravity ended the turn on a provider error: 404 Not Found",
+        "Antigravity hit an internal error and ended the turn: Agent execution error: model not found",
         "The tool failed: Agent connection was lost and could not be re-established: file not found",
     ] {
         assert!(!session_lost_in_process(permanent), "{permanent}");

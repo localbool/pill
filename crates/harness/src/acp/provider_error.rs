@@ -202,6 +202,13 @@
 //! [`RUN_CAP`], and never on the dump's own words, which name failures that
 //! are not this turn's. The process is retired; a fresh one resumes the
 //! session from disk.
+//! Where the harness process dies with the prompt already sent, agy streams
+//! `Agent execution error: Harness process exited unexpectedly (WS close code
+//! 1006).` and the same dump, after tool calls too. [`LastTextRun::harness_exit`]
+//! fails the turn on that line alike, never as an execution error of the
+//! session's own, which would count toward retiring it. The usage-limit gate
+//! holds both back ([`super::quota_banner`]): a prompt that never ran confirms
+//! no steer, and that stderr is no one's to read.
 
 use zeron_proto::AgentEvent;
 use zeron_proto::bare_execution_error as execution_error;
@@ -231,9 +238,10 @@ pub(super) struct LastTextRun {
     text: String,
     /// The run took more than [`RUN_CAP`] bytes.
     overflow: bool,
-    /// agy's lost-connection headline ([`zeron_proto::bare_connection_lost`]),
-    /// read off the start of a run as it ran past [`RUN_CAP`].
-    overflow_lost: Option<String>,
+    /// The start of a run that went past [`RUN_CAP`], where it is agy's
+    /// harness lost ([`zeron_proto::bare_harness_loss`]): its stderr alone
+    /// runs past it.
+    overflow_loss: Option<String>,
     /// Whether the next text continues this run.
     open: bool,
     /// Something other than text, thinking or bookkeeping (a tool call or
@@ -274,7 +282,7 @@ impl LastTextRun {
             self.message_id.push_str(message_id);
             self.text.clear();
             self.overflow = false;
-            self.overflow_lost = None;
+            self.overflow_loss = None;
             self.open = false;
             self.acted = false;
             self.new_lines();
@@ -284,7 +292,7 @@ impl LastTextRun {
                 if !self.open {
                     self.text.clear();
                     self.overflow = false;
-                    self.overflow_lost = None;
+                    self.overflow_loss = None;
                     self.open = true;
                     self.new_lines();
                 }
@@ -296,8 +304,8 @@ impl LastTextRun {
                     self.overflow = true;
                     let room = RUN_CAP - self.text.len();
                     self.text.push_str(&text[..text.floor_char_boundary(room)]);
-                    self.overflow_lost = zeron_proto::bare_connection_lost(&self.text).map(str::to_owned);
-                    self.text.clear();
+                    let start = std::mem::take(&mut self.text);
+                    self.overflow_loss = zeron_proto::bare_harness_loss(&start).is_some().then_some(start);
                 } else {
                     self.text.push_str(text);
                 }
@@ -542,7 +550,23 @@ impl LastTextRun {
         if self.acted || self.message_id != message_id {
             return None;
         }
-        if self.overflow { self.overflow_lost.as_deref() } else { zeron_proto::bare_connection_lost(&self.text) }
+        zeron_proto::bare_connection_lost(self.loss_text())
+    }
+
+    /// The headline of agy's reply for a harness process that died under the
+    /// prompt, when the last run of text streamed into `message_id` is
+    /// nothing but one ([`zeron_proto::bare_harness_exit`]), after tool calls
+    /// too, however long its stderr dump.
+    pub(super) fn harness_exit(&self, message_id: &str) -> Option<&str> {
+        if self.message_id != message_id {
+            return None;
+        }
+        zeron_proto::bare_harness_exit(self.loss_text())
+    }
+
+    /// The run, or as much of its start as says agy's harness was lost.
+    fn loss_text(&self) -> &str {
+        if self.overflow { self.overflow_loss.as_deref().unwrap_or_default() } else { &self.text }
     }
 
     /// The upstream model API's refusal, when the message streamed into
@@ -557,7 +581,8 @@ impl LastTextRun {
 
     /// The `Done.error` of a turn whose reply into `message_id` was agy's
     /// own failure, if it was: its harness connection lost for good
-    /// ([`Self::connection_lost`], ahead of what its stderr dump may hold),
+    /// ([`Self::connection_lost`]) or dead under the prompt
+    /// ([`Self::harness_exit`]), ahead of what its stderr dump may hold,
     /// its refusal ([`Self::refusal`], [`refusal_error`]), or a reply stream that failed part-way through
     /// ([`Self::trailing_stream_error`]), else its bare execution error
     /// ([`Self::execution_error`], [`zeron_proto::agent_execution_error`]),
@@ -565,7 +590,8 @@ impl LastTextRun {
     /// [`executor_fault_error`]), else the upstream API's error body
     /// ([`Self::http_error`], [`UpstreamHttpError::turn_error`]).
     pub(super) fn provider_error(&self, message_id: &str, agent_name: &str) -> Option<String> {
-        if let Some(said) = self.connection_lost(message_id).or_else(|| self.refusal(message_id)) {
+        let lost = self.connection_lost(message_id).or_else(|| self.harness_exit(message_id));
+        if let Some(said) = lost.or_else(|| self.refusal(message_id)) {
             return Some(refusal_error(agent_name, said));
         }
         if let Some(said) = self.trailing_stream_error(message_id) {
