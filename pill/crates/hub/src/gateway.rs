@@ -6978,7 +6978,8 @@ mod tests {
         let own = first.addrs()[0];
         assert_eq!(first.addrs(), &[own], "it listens on its own address alone");
         assert_eq!(first.failed_optional().iter().map(|f| f.addr).collect::<Vec<_>>(), vec![aux]);
-        until("the hub never heard the gateway could not have its loopback listener", || kept.tunnel_status().is_err_and(|why| why.contains("could not listen"))).await;
+        // What the links read is told just after the keeper has it.
+        until("the hub never heard the gateway could not have its loopback listener", || live.read().unwrap().as_ref().is_err_and(|why| why.contains("could not listen"))).await;
         let why = kept.tunnel_status().unwrap_err();
         assert!(why.contains(&aux.to_string()), "{why}");
         let view = kept.view();
@@ -7008,7 +7009,7 @@ mod tests {
         let second = start(settings, config).await.unwrap().expect("the gateway starts again");
         assert!(second.failed_optional().is_empty(), "{:?}", second.failed_optional());
         assert!(second.addrs().contains(&aux));
-        until("the hub never heard the gateway has its loopback listener again", || kept.tunnel_status().is_ok()).await;
+        until("the hub never heard the gateway has its loopback listener again", || live.read().unwrap().is_ok()).await;
         assert_eq!(kept.tunnel_status(), Ok(format!("http://{aux}")));
         assert!(kept.view().failed_optional.is_empty() && kept.view().tunnel_error.is_none());
         let status = sandbox_asks(&forwarder, "r2", &out, &mut rx).await.expect("the request reached the gateway");
