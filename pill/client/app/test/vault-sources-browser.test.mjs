@@ -575,11 +575,15 @@ test("a login whose sync the hub could not read says so, never Synced nor typed 
   const row = `.vt-r[data-secret="GITHUB_LOGIN"]`;
   assert.ok(await until(`document.querySelector(${J(`${row} .vt-r-st.fault`)})?.textContent === "Status unknown"`), `in the table: ${await run(`document.querySelector(${J(row)})?.textContent ?? "no such row"`)}`);
   assert.equal(await words(`${row} .vt-src-t`), "1Password", "its manager's name in the table");
-  // Beside the open item the table is narrow: the words go under the name, and neither is cut.
-  await open({ kept: "1", path: "GITHUB_LOGIN" });
-  await unread("GITHUB_LOGIN", false);
-  assert.ok(await until(`document.querySelector(${J(`${row} .vt-r-st`)})?.textContent === "Status unknown"`), "in the narrow table beside the open item");
-  assert.deepEqual(await run(`(() => { const r = document.querySelector(${J(row)}), n = r.querySelector(".vt-name-n"), s = r.querySelector(".vt-r-st"); const cut = (e) => e.scrollWidth > e.clientWidth + 1; return { cut: [cut(n), cut(s)], under: s.getBoundingClientRect().top >= n.getBoundingClientRect().bottom - 1, inside: s.getBoundingClientRect().bottom <= r.getBoundingClientRect().bottom, height: r.offsetHeight }; })()`), { cut: [false, false], under: true, inside: true, height: 44 });
+  // Beside the open item: with room the words stand beside the name; in a narrow table, as the app's own at 1440 with its
+  // sidebars, under it. Neither is ever cut.
+  for (const [width, under] of [[1440, false], [1080, true]]) {
+    await open({ kept: "1", path: "GITHUB_LOGIN" }, width);
+    await unread("GITHUB_LOGIN", false);
+    assert.ok(await until(`document.querySelector(${J(`${row} .vt-r-st`)})?.textContent === "Status unknown"`), `${width}: in the table beside the open item`);
+    const seen = await run(`(() => { const r = document.querySelector(${J(row)}), n = r.querySelector(".vt-name-n"), s = r.querySelector(".vt-r-st"); const cut = (e) => e.scrollWidth > e.clientWidth + 1; return { narrow: document.querySelector(".vt-root").clientWidth < 640, cut: [cut(n), cut(s)], under: s.getBoundingClientRect().top >= n.getBoundingClientRect().bottom - 1, inside: s.getBoundingClientRect().bottom <= r.getBoundingClientRect().bottom, height: r.offsetHeight }; })()`);
+    assert.deepEqual(seen, { narrow: under, cut: [false, false], under, inside: true, height: 44 }, `${width}`);
+  }
   // With sync off it is changed by no one still, and nothing of a source is said.
   await open({ gate: "off", path: "GITHUB_LOGIN" });
   await unread("GITHUB_LOGIN", false);
