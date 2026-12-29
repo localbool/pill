@@ -6,7 +6,8 @@
 // Tablet (834x1194, finger) and Phone (390x844, finger), in Dark (ink) and Light (paper), each
 // `<shot>-<frame>-<dark|light>.png`. Then the same where the machine lets no other in, which a yes may still be given on:
 // one that holds no call from elsewhere (`<shot>-cannot`), and one that is offline (`<shot>-offline`: the stand-in node
-// held until the hub finds it gone). There the opened asks are taken shut, and Notedesk's at its Access and on its card too,
+// held until the hub finds it gone, and one that never said it holds such a call: the hub keeps a machine's last word on
+// that while it is away, and one that said it does still reads "Can use it"). There the opened asks are taken shut, and Notedesk's at its Access and on its card too,
 // each checked for its three lines in their order (`linesMisread`). Every frame is measured: no sideways scroll in the page or the ask, the details shut as they are
 // met and nothing technical said while they are, one line to open and never two, that line at least 44px under a finger,
 // no request header, each fact's label in the second colour and its value in the first, and no tick on a row that asks to
@@ -67,7 +68,7 @@ const connected = (hub, id) => {
 const audit = [];
 let count = 0;
 for (const [machineIs, shutBy] of MACHINES) for (const frame of FRAMES) {
-  process.env.PILL_STAND_IN_PLUGINS = machineIs === "unconfined" ? "unconfined" : "1";
+  process.env.PILL_STAND_IN_PLUGINS = machineIs === "open" ? "1" : "unconfined";
   let held = 0;
   const app = await openApp({ width: frame.width, height: frame.height, webgl: true, chrome: frame.finger ? FINGER : HOVER_FLAGS });
   try {

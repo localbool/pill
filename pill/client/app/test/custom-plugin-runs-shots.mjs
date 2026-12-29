@@ -782,6 +782,8 @@ async function uses(app, tag, mode, conn) {
       for (const w of (await app.run(linesMisread(`document.querySelector('${APPROVE}')`, k, want))) ?? ["not read"]) failed.push(`${name}-${tag}: ${w}`);
     };
     await app.until(`(document.querySelector('.u-sheet ${APPROVE}')?.textContent ?? '').includes(${J(want[1])})`, 12_000).catch(() => {});
+    // Measured at rest: the confirm comes in from 0.985 of its size, and a line in it is under 44px until it has.
+    await app.run(`Promise.all(document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {}))).then(() => true)`);
     await folded(app, APPROVE, name, tag);
     await agreedTo(app, `document.querySelector('${APPROVE}')`, name, tag);
     await lines("Other machines");
