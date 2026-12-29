@@ -5,8 +5,8 @@
 # a line; `#` starts a comment. A line waives that breach in every cell. An id is a manifest's, never `*` (no glob;
 # a line with `*` in its id is refused, exit 2). Only open product bugs belong here, grouped under the item that
 # fixes them: when that item ships, its lines go (gate.json lists `unused_waivers`). Never a check that did not
-# run: harness_crash, profile_row_unreadable, harness, rows-unreadable, what-runs-missing and browser-choice-missing are
-# refused (exit 2).
+# run: harness_crash, profile_row_unreadable, harness, rows-unreadable, what-runs-missing, browser-choice-missing and
+# pairing-not-tried are refused (exit 2).
 #
 # Baseline: job_01MAD05QP7E3145MGAS42YXEN5 (boat.dev, --force, Tier 1 Linux 229 + Tier 2 229 x 6 cells), 463 breaches:
 # Tier 1 167, Tier 2 296.

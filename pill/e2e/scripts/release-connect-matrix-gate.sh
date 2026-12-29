@@ -63,8 +63,10 @@
 #                 The release baseline: lib/integration-matrix/known-waivers.txt.
 #                 A crashed tier, a cell that could not run, or a breach that
 #                 says a check did not run (harness_crash,
-#                 profile_row_unreadable, harness, rows-unreadable) is never
-#                 waived: a file naming one is a bad call.
+#                 profile_row_unreadable, harness, rows-unreadable,
+#                 what-runs-missing, browser-choice-missing,
+#                 pairing-not-tried) is never waived: a file naming one is a
+#                 bad call.
 # How:            both tiers at once, each with a HOME of its own. Tier 2 runs
 #                 --ui-workers N browsers at a time over --ui-shards M parts of
 #                 each cell; by default what the machine's CPUs and memory

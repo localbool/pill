@@ -8,8 +8,8 @@
 // the id `*`, `rows-unreadable`, is never waived): a line with `*` in its id is a bad file. Only a breach a tier's
 // report names can be waived: a tier that crashed (exit 2), wrote no report, or had a cell that could not run fails
 // the gate whatever the file says. A breach that says a check did not run (UNWAIVABLE: `harness_crash`,
-// `profile_row_unreadable`, `harness`, `rows-unreadable`, `what-runs-missing`, `browser-choice-missing`) is never waived
-// either: a waiver line naming one is a bad file (exit 2).
+// `profile_row_unreadable`, `harness`, `rows-unreadable`, `what-runs-missing`, `browser-choice-missing`,
+// `pairing-not-tried`) is never waived either: a waiver line naming one is a bad file (exit 2).
 //
 //   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --out DIR --decision '<json>' \
 //     [--seatbelt-smoke pass|fail] [--tier1 EXIT] [--tier2 EXIT] [--expect all|ID,ID] [--known-waivers FILE] \
@@ -83,11 +83,12 @@ const LINE = /^[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9_.-]+$/;
 
 /**
  * Breaches that say a check did not run, never a known product bug: Tier 1's `harness_crash` and
- * `profile_row_unreadable`, Tier 2's `harness`, `rows-unreadable`, and `what-runs-missing` and `browser-choice-missing`
- * (a parent's page or sheet not read, so whether it offers a child no machine can run is not known). No waiver file may
- * name one, and no verdict subtracts one.
+ * `profile_row_unreadable`, Tier 2's `harness`, `rows-unreadable`, `what-runs-missing` and `browser-choice-missing` (a
+ * parent's page or sheet not read, so whether it offers a child no machine can run is not known), and
+ * `pairing-not-tried` (an extension's pairing, or its refusal, that could not be begun). No waiver file may name one, and
+ * no verdict subtracts one.
  */
-export const UNWAIVABLE = new Set(["harness_crash", "profile_row_unreadable", "harness", "rows-unreadable", "what-runs-missing", "browser-choice-missing"]);
+export const UNWAIVABLE = new Set(["harness_crash", "profile_row_unreadable", "harness", "rows-unreadable", "what-runs-missing", "browser-choice-missing", "pairing-not-tried"]);
 
 /** Whether a breach's kind (Tier 1) or code (Tier 2) can never be waived. */
 export const isUnwaivable = (kind) => UNWAIVABLE.has(String(kind ?? ""));

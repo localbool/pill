@@ -13,7 +13,7 @@ import { SKIP_MESSAGE, TRIGGER_PATHS, changedPaths, decide, main, matchTrigger, 
 import { heldBack, trackOf, unifiedUnder } from "../lib/integration-matrix/catalog.mjs";
 import { builtInHelpers } from "../lib/integration-matrix/probes.mjs";
 import { UNWAIVABLE, checkDist, distDigest, expectedBuiltIns, gateReport, installersOf, isUnwaivable, judgeTier, newBreachLines, parseWaivers, readBinManifest, receiptProblems, releaseManifest, stageBins, tier1Coverage, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
-import { AT_REST, CELLS, CHALLENGE_MS, CUTS, DRAWN_MS, MEASURED, OPTIONS_LOST, OPTIONS_MS, OPTIONS_RETRY_MS, OPTIONS_TRIES, REST_FRAMES, STUB, UNANSWERED, WAITS, blockedSince, challengeShown, challengeTimes, childOffers, chooseChild, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, offerDrawn, openConnect, openingAt, optionsIn, optionsNeverCame, pairSteps, pairsAway, optionsWait, refusalChecks, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, sticksOut, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
+import { AT_REST, CELLS, CHALLENGE_MS, CUTS, DRAWN_MS, MEASURED, OPTIONS_LOST, OPTIONS_MS, OPTIONS_RETRY_MS, OPTIONS_TRIES, REST_FRAMES, INSPECT, STUB, UNANSWERED, WAITS, blockedSince, challengeShown, challengeTimes, childOffers, chooseChild, coverageOf, errorPass, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, offerDrawn, openConnect, openingAt, optionsIn, optionsNeverCame, pairSteps, pairsAway, optionsWait, refusalChecks, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, sticksOut, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const GATE = resolve(here, "../scripts/release-connect-matrix-gate.sh");
@@ -450,7 +450,7 @@ test("gate: every new Tier 1 breach is said with its reason, on one line; Tier 2
 });
 
 test("a check that did not run is never waived: the file is refused (exit 2) and judgeTier never subtracts it", () => {
-  assert.deepEqual([...UNWAIVABLE].sort(), ["browser-choice-missing", "harness", "harness_crash", "profile_row_unreadable", "rows-unreadable", "what-runs-missing"]);
+  assert.deepEqual([...UNWAIVABLE].sort(), ["browser-choice-missing", "harness", "harness_crash", "pairing-not-tried", "profile_row_unreadable", "rows-unreadable", "what-runs-missing"]);
   for (const k of UNWAIVABLE) {
     assert.equal(isUnwaivable(k), true);
     assert.throws(() => parseWaivers(`# known\nok:install_asset_404\nx:${k}\n`), new RegExp(`line 3: "${k}" says a check did not run`));
@@ -690,6 +690,46 @@ test("Tier 2 pairSteps: the store page, then the link, then the wait for it; els
   assert.match((await drive({ store: false })).missing, /store page is never offered/);
   assert.match((await drive({ link: false })).missing, /no "Copy link"/);
   assert.match((await drive({ clock: false })).missing, /no wait for the browser/);
+});
+
+test("Tier 2: an extension's pairing never begun is `pairing-not-tried`, given as long as a sheet to draw, and never waived", async (t) => {
+  t.mock.method(globalThis, "setTimeout", (f) => queueMicrotask(f));
+  const CONTINUE = ".u-btn.pri:not(:disabled)";
+  const m = { id: "your-browser", name: "Your Browser", kind: "extension", flow: "extension_pair", os: ["linux", "macos"], linux: true, samples: [] };
+  /** One refusal check up to where its sheet is read for the refusal: `primary` is what the sheet offers, no pairing row ever. */
+  const refused = async (primary, raw) => {
+    const waits = [];
+    let looks = 0;
+    const app = {
+      until: async (x, ms) => {
+        waits.push([x, ms]);
+        if (x.includes(".um-int-pairrows") || (x.includes(CONTINUE) && !primary)) throw new Error("not in time");
+        return true;
+      },
+      run: async (x) => {
+        if (x !== INSPECT) return false;
+        // The page, the sheet as it opened, the sheet once Continue was waited for: the next look is for the refusal.
+        if (++looks > 3) throw new Error("stopped here");
+        return { open: true, words: "Your Browser", primary, buttons: [], widgets: { notes: ["Open Pill on Studio server to connect its Chrome."], fault: [], fieldErrors: [], wait: [] } };
+      },
+      send: async () => ({}),
+    };
+    const rec = { id: m.id, kind: m.kind, cell: CELLS[0], phase: "linux", checks: {}, findings: [], ux: [], errors: [], shots: [] };
+    const ctx = { app, cell: { viewport: "desktop" }, rows: () => [], opts: {}, shotsDir: "" };
+    await assert.rejects(errorPass(ctx, rec, m, { tag: "raw", reason: "no", leak: /no/, ...raw }), /stopped here/);
+    return { rec, begin: waits.filter(([x]) => x.includes(CONTINUE)).map(([, ms]) => ms) };
+  };
+  const none = await refused(null, {});
+  const store = await refused({ label: "Continue", disabled: false }, { at: "pair" });
+  assert.deepEqual([none.begin, store.begin], [[DRAWN_MS], [DRAWN_MS]], "a crowded machine draws Continue late");
+  assert.match(none.rec.findings[0].what, /no way to begin pairing: "Open Pill on Studio server/);
+  assert.match(store.rec.findings[0].what, /store page is never offered/);
+  for (const { rec } of [none, store]) {
+    assert.deepEqual(rec.findings.map((f) => `${f.sev} ${f.code}`), ["P1 pairing-not-tried"]);
+    // Whatever set of keys came in, the verdict keeps it, as a check that did not run.
+    const v = judgeTier("tier2", 1, { cells: [], records: [rec] }, new Set(["your-browser:pairing-not-tried", "your-browser:challenge-missing"]));
+    assert.deepEqual([v.pass, v.crashed, v.waived, v.new_breaches.map((b) => b.key)], [false, true, [], ["your-browser:pairing-not-tried"]]);
+  }
 });
 
 test("Tier 2 pairsAway: a phone says where to pair, and is a breach where it offers to, or says nothing", () => {
