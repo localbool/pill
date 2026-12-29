@@ -107,7 +107,8 @@ pub struct Report {
 /// The VM slept (saved, where its driver can) with the network on, then
 /// its network was turned off: the next command must find a VM booted
 /// again (its /tmp, a tmpfs, empty) with loopback alone, never the saved
-/// one woken with a network device it should no longer have.
+/// one woken with a network device it should no longer have. One that had no
+/// network to turn off (no network helper here) is woken as it was.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Switched {
     /// Before its network changed: put to sleep and woken as it was, from
@@ -124,6 +125,8 @@ pub struct Switched {
     /// sleep: it must, once restored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restored_kept_tmp: Option<bool>,
+    /// Whether it had a network to turn off: with none, nothing changed for it.
+    pub had_network: bool,
     /// Its state once asleep, as the node reports it.
     pub slept: String,
     /// Whether the guest's /tmp still held what was left there before.
@@ -145,7 +148,7 @@ impl Switched {
         if self.slept != format!("{:?}", VmState::Sleeping) {
             problems.push(format!("the VM was not put to sleep with nothing running in it ({})", self.slept));
         }
-        if self.kept_tmp {
+        if self.kept_tmp && self.had_network {
             problems.push(format!("after its network changed the VM was woken ({}), not booted again", self.slept));
         }
         if self.interfaces != "lo" {
@@ -837,10 +840,11 @@ async fn switch(manager: &Arc<VmManager>, key: &str, id: &str, folder: &Path) ->
     manager.sleep_all().await;
     let before = manager.metrics();
     let started = Instant::now();
-    let (out, _, _) = once(socket.clone(), id, folder, "test -e /tmp/pill-check-mark && echo kept; true".into()).await?;
+    let (out, _, _) = once(socket.clone(), id, folder, "test -e /tmp/pill-check-mark && echo kept; ls /sys/class/net".into()).await?;
     let restore_ms = started.elapsed().as_millis();
     let restored = manager.metrics().restores > before.restores;
     let restored_kept_tmp = out.lines().any(|l| l == "kept");
+    let had_network = out.lines().any(|l| !["kept", "lo"].contains(&l));
     idle(manager, id).await?;
     manager.sleep_all().await;
     let slept = manager.report().active.iter().find(|a| a.id == id).map(|a| format!("{:?}", a.state)).unwrap_or_else(|| "gone".into());
@@ -851,7 +855,7 @@ async fn switch(manager: &Arc<VmManager>, key: &str, id: &str, folder: &Path) ->
     let kept_tmp = out.lines().any(|l| l == "kept");
     let interfaces = out.lines().last().unwrap_or_default().trim().to_owned();
     let network = manager.report().active.iter().find(|a| a.id == id).and_then(|a| a.network);
-    Ok(Switched { restore_ms: Some(restore_ms), can_save: Some(can_save), restored: Some(restored), restored_kept_tmp: Some(restored_kept_tmp), slept, kept_tmp, interfaces, network })
+    Ok(Switched { restore_ms: Some(restore_ms), can_save: Some(can_save), restored: Some(restored), restored_kept_tmp: Some(restored_kept_tmp), had_network, slept, kept_tmp, interfaces, network })
 }
 
 /// The guest's network, from inside: what it reaches and what it must not.
@@ -939,13 +943,15 @@ mod tests {
 
     #[test]
     fn a_wake_that_should_have_restored_and_booted_cold_is_a_problem() {
-        let good = Switched { restore_ms: Some(900), can_save: Some(true), restored: Some(true), restored_kept_tmp: Some(true), slept: "Sleeping".into(), kept_tmp: false, interfaces: "lo".into(), network: None };
+        let good = Switched { restore_ms: Some(900), can_save: Some(true), restored: Some(true), restored_kept_tmp: Some(true), had_network: true, slept: "Sleeping".into(), kept_tmp: false, interfaces: "lo".into(), network: None };
         assert_eq!(good.problems(), Vec::<String>::new());
         let cold = Switched { restore_ms: Some(120_938), restored: Some(false), restored_kept_tmp: Some(false), ..good.clone() };
         let said = cold.problems();
         assert!(said.len() == 1 && said[0].contains("booted cold as it woke (120938 ms)"), "{said:?}");
         // One that is never saved wakes so by design.
         assert_eq!(Switched { can_save: Some(false), ..cold }.problems(), Vec::<String>::new());
+        // Nor is one with no network to turn off booted again for it.
+        assert_eq!(Switched { had_network: false, kept_tmp: true, ..good.clone() }.problems(), Vec::<String>::new());
         let wrong = Switched { restored_kept_tmp: Some(false), slept: "Running".into(), kept_tmp: true, interfaces: "eth0 lo".into(), ..good };
         assert_eq!(wrong.problems().len(), 4, "{:?}", wrong.problems());
     }
