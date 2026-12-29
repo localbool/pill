@@ -2591,6 +2591,12 @@ impl Runner {
         if (view.turn_open || self.compacting.contains_key(thread)) && self.leave_refusing_server(thread).await {
             view = self.transcripts.view(thread).unwrap_or_default();
         }
+        // Or open on none: its start was written as the thread left its
+        // machine, and the hub stopped before it closed it.
+        if open_nowhere(&row, &view) {
+            self.close_left_turn(thread);
+            view = self.transcripts.view(thread).unwrap_or_default();
+        }
         // A turn that was cut runs again first.
         let Some(message) = self.again.get(thread).cloned().or_else(|| row.queued.first().cloned()) else {
             // Started with nothing to say to it. When the hub is looking
@@ -8504,6 +8510,15 @@ pub(super) fn ended_by_park(last: Option<&pill_proto::TurnOver>, frame_turn: Opt
 /// told ([`Runner::note_begun_on_link`]).
 pub(super) fn unplaced(row: &Thread) -> bool {
     !row.turn_in_sandbox || row.turn_sandbox_provider.is_none()
+}
+
+/// Whether the turn `view` shows open is on no machine, so nothing would ever
+/// say its end: the thread last ran on a machine, and is noted on none. Never
+/// one a cloud sandbox may run: its link is kept in memory alone, and a hub
+/// started again knows none until the sandbox is back.
+pub(super) fn open_nowhere(row: &Thread, view: &ThreadView) -> bool {
+    let on_machine = matches!(view.last_host, Some(crate::transcripts::Host::Node(_)));
+    view.turn_open && view.runner().is_none() && on_machine && row.sandbox_provider.is_none() && !row.turn_in_sandbox
 }
 
 /// Whether where `row`'s running turn runs is still to be told

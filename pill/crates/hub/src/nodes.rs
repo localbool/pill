@@ -149,6 +149,16 @@ pub struct NodeNow {
     pub update_report: Option<pill_proto::fleet::UpdateReport>,
 }
 
+/// Whether the record has a thread living anywhere but on the machine `node`:
+/// on another, or in a cloud sandbox of its own (never both,
+/// `Thread::sandbox_provider`). One it names nowhere for lives nowhere yet.
+pub(crate) fn lives_elsewhere(row: &pill_proto::Thread, node: &NodeId) -> bool {
+    match &row.node {
+        Some(named) => named != node,
+        None => row.sandbox_provider.is_some(),
+    }
+}
+
 /// What a read says of a node's update from its last word on it
 /// (`hub.status`, `record.rows` of `nodes`): its state, the version and how
 /// far it is. None unless one is under way or went wrong, so a node with
@@ -5127,6 +5137,22 @@ impl Inner {
         record.read_fast(move |store| crate::runner::server_refuses_in(store, &of, &on)).await
     }
 
+    /// Whether a piece of `thread`'s from the machine `node` may make it the
+    /// thread's: only of one a piece may claim ([`Transcripts::claimable`]),
+    /// which the record has live nowhere else ([`lives_elsewhere`]). One the
+    /// record has not is lived in nowhere. False where it cannot be read: the
+    /// next piece then shows a gap, and the node sends this one again. A
+    /// thread noted anywhere is told by that, and nothing is read for it.
+    async fn may_claim(&self, node: &NodeId, thread: &ThreadId) -> bool {
+        if !self.transcripts.claimable(thread) {
+            return false;
+        }
+        let Some(record) = self.record.get() else { return false };
+        let of = thread.clone();
+        let row = record.read_fast(move |store| store.find::<pill_proto::Thread>(of.as_str())).await;
+        row.is_ok_and(|row| row.is_none_or(|row| !lives_elsewhere(&row, node)))
+    }
+
     /// Takes nothing of `frame`, of a thread whose work the record says
     /// `node`, an Agent-Managed server, does not take, or (`unread`) that it
     /// could not be asked of. A piece is acknowledged where it is refused,
@@ -5593,6 +5619,8 @@ impl Inner {
                 // A secret an agent kept is taken out of what its call says
                 // before anyone hears the piece or it is written.
                 crate::sealed_args::seal_piece(&mut piece);
+                let by_link = self.outbox.is_sandbox_link(node);
+                let may_claim = !by_link && self.may_claim(node, &piece.thread).await;
                 let taken = {
                     // Read on a line a newer one took the place of since (it
                     // waited above, say): let go, as the newer line says it
@@ -5606,7 +5634,7 @@ impl Inner {
                     if conn.is_some_and(|conn| self.outbox.connection(node).is_some_and(|now| now != conn)) {
                         return None;
                     }
-                    self.transcripts.take_from(node, &piece, self.outbox.is_sandbox_link(node))
+                    self.transcripts.take_claiming(node, &piece, by_link, may_claim)
                 };
                 match taken {
                     Taken::Next => {

@@ -627,7 +627,8 @@ pub enum Taken {
     /// that the node sends again from what the hub holds; after that the
     /// thread is marked and its pieces are left with the node.
     Gap { have: u64, times: u32 },
-    /// The thread belongs to another node.
+    /// The thread belongs to another node, or to none and not to the sender
+    /// to take up ([`Transcripts::take_claiming`]).
     Foreign,
     /// The thread's transcript was dropped ([`Transcripts::forget`]).
     /// Nothing of it is kept, and the node is told it may drop the piece:
@@ -665,6 +666,14 @@ struct Mem {
     gaps: u32,
     /// Whoever listens to the thread's pieces as they arrive.
     listeners: Vec<mpsc::Sender<Arc<EntryFrame>>>,
+}
+
+impl Mem {
+    /// See [`Transcripts::claimable`].
+    fn claimable(&self, reclaims: bool) -> bool {
+        let ran = self.view.last_host.is_some() || self.view.last_seq > 0 || self.taken > 0;
+        self.view.runner().is_none() && (reclaims || !ran)
+    }
 }
 
 #[derive(Default)]
@@ -3422,6 +3431,17 @@ impl Transcripts {
         }
     }
 
+    /// Whether a piece from a machine may make it `thread`'s: a thread noted
+    /// nowhere that the hub holds nothing of, or any noted nowhere while a
+    /// restore is recent ([`Transcripts::restored`]). One that ran and is
+    /// noted nowhere has moved off every machine, and a late piece, or one
+    /// sent again, gives it back to none. Where the record has it live is the
+    /// caller's to ask, before [`Transcripts::take_claiming`].
+    pub fn claimable(&self, thread: &ThreadId) -> bool {
+        let reclaims = self.reclaims();
+        self.inner.shared.threads().get(thread).is_none_or(|mem| mem.claimable(reclaims))
+    }
+
     /// Looks at a piece from `node` and says what becomes of it. A piece
     /// that is [`Taken::Next`] must then be handed to [`Transcripts::write`].
     pub fn take(&self, node: &NodeId, piece: &EntryFrame) -> Taken {
@@ -3435,6 +3455,16 @@ impl Transcripts {
     /// run, is [`Taken::Foreign`], with nothing kept of it. A node's piece
     /// of a thread whose transcript was dropped is [`Taken::Gone`].
     pub fn take_from(&self, node: &NodeId, piece: &EntryFrame, sandbox_link: bool) -> Taken {
+        self.take_claiming(node, piece, sandbox_link, true)
+    }
+
+    /// As [`Transcripts::take_from`], saying whether `node` may be made the
+    /// machine of a thread noted nowhere (`may_claim`: the record has it live
+    /// on no other). Where it may not, its piece of one is
+    /// [`Taken::Foreign`], as is one of a thread no piece may claim
+    /// ([`Transcripts::claimable`]).
+    pub fn take_claiming(&self, node: &NodeId, piece: &EntryFrame, sandbox_link: bool, may_claim: bool) -> Taken {
+        let reclaims = self.reclaims();
         let counts = &self.inner.shared.counts;
         let mut threads = self.inner.shared.threads();
         // A thread whose transcript was dropped is no node's any more.
@@ -3468,6 +3498,12 @@ impl Transcripts {
                     return Taken::Foreign;
                 }
                 Some(_) => {}
+                // One that moved off every machine, or that the record has
+                // live elsewhere, is not this machine's to take up.
+                None if !may_claim || !mem.claimable(reclaims) => {
+                    counts.foreign.fetch_add(1, Ordering::Relaxed);
+                    return Taken::Foreign;
+                }
                 // A thread the hub holds nothing of is made the node's by
                 // the piece that begins it. One out of order is a gap of no
                 // node's: never named to it at 0 in a welcome, as if the hub
@@ -3475,7 +3511,7 @@ impl Transcripts {
                 // before the hub kept which, or one never kept here). Only
                 // after a restore ([`Transcripts::restored`]) is it the
                 // node's at once, so it sends again what it keeps.
-                None if mem.view.last_seq == 0 && mem.taken == 0 && piece.seq != 1 && !self.reclaims() => {}
+                None if mem.view.last_seq == 0 && mem.taken == 0 && piece.seq != 1 && !reclaims => {}
                 None => mem.view.node = Some(node.clone()),
             }
             mem
@@ -6200,8 +6236,10 @@ impl Writer {
                             let view = threads.get(&piece.thread).map(|mem| mem.view.clone()).unwrap_or_default();
                             entry.insert(Derived {
                                 id,
-                                // A sandbox link's piece never makes it the thread's node.
-                                node: if view.link.as_ref() == Some(node) { view.node } else { view.node.or_else(|| Some(node.clone())) },
+                                // As noted when the piece was taken, or since: a
+                                // piece written as its thread leaves a machine
+                                // never puts it back there.
+                                node: view.node,
                                 last_seq: view.last_seq,
                                 last_line: view.last_line,
                                 last_at: view.last_at,
@@ -7651,9 +7689,6 @@ impl Writer {
                         if view.opening_at < derived.compacted_seq {
                             view.opening.clear();
                             view.opening_at = 0;
-                        }
-                        if view.node.is_none() {
-                            view.node = derived.node.clone();
                         }
                     }
                 }
@@ -11543,12 +11578,64 @@ mod tests {
         assert_eq!(view.last_host, Some(Host::Sandbox(link.clone())));
         assert!(view.host_changed(&Host::Node(a.clone())), "back to A after a restart");
         assert!(!view.host_changed(&Host::Sandbox(link)), "the same sandbox");
+        // Nor does A take it up again while it is noted nowhere: not by a
+        // piece sent again, nor the next, nor one out of order.
+        assert!(!store.claimable(&thread));
+        for seq in [1, 2, 9] {
+            assert_eq!(store.take(&a, &text(&thread, seq, seq, false, "late")), Taken::Foreign, "piece {seq}");
+        }
+        assert_eq!(store.view(&thread).unwrap().node, None);
         store.set(&thread, Meta::Node(a.clone()));
         store.set(&thread, Meta::LastHost(Host::Node(a.clone())));
         store.flush().await;
         assert!(!store.view(&thread).unwrap().host_changed(&Host::Node(a)));
         assert_eq!(Host::from_text("nonsense"), None);
         assert_eq!(Host::from_text(""), None);
+    }
+
+    /// A piece still being written as its thread leaves the machine never
+    /// puts the thread back there, in memory or on disk, whether it is
+    /// written before the hub notes it gone or after; nor does a piece claim
+    /// a thread the caller says lives elsewhere.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_piece_written_as_its_thread_leaves_never_puts_it_back() {
+        let dir = scratch("late-write");
+        let mut ids = IdGen::new();
+        let a: NodeId = ids.id(1);
+        let (before, after, elsewhere): (ThreadId, ThreadId, ThreadId) = (ids.id(1), ids.id(1), ids.id(1));
+        {
+            let (store, _out, _marks) = store(&dir, &a);
+            let piece = text(&before, 1, 1, false, "hello");
+            assert_eq!(store.take(&a, &piece), Taken::Next);
+            store.write(&a, piece).await;
+            store.set(&before, Meta::NoNode);
+            // Taken, and written only once the thread has left.
+            let piece = text(&after, 1, 1, false, "hello");
+            assert_eq!(store.take(&a, &piece), Taken::Next);
+            store.set(&after, Meta::NoNode);
+            assert!(!store.claimable(&after), "it ran, though nothing of it is written yet");
+            store.write(&a, piece).await;
+            store.flush().await;
+            for thread in [&before, &after] {
+                let view = store.view(thread).unwrap();
+                assert_eq!((view.node, view.last_seq), (None, 1), "kept, and noted nowhere");
+            }
+            assert!(store.claimable(&elsewhere));
+            for seq in [1, 2] {
+                assert_eq!(store.take_claiming(&a, &text(&elsewhere, seq, seq, false, "mine"), false, false), Taken::Foreign);
+            }
+            assert_eq!(store.view(&elsewhere).and_then(|view| view.node), None);
+            let first = text(&elsewhere, 1, 1, false, "mine");
+            assert_eq!(store.take_claiming(&a, &first, false, true), Taken::Next, "one that may is made its machine");
+            assert_eq!(store.view(&elsewhere).unwrap().node, Some(a.clone()));
+            store.write(&a, first).await;
+            store.flush().await;
+        }
+        let (store, _out, _marks) = store(&dir, &a);
+        for thread in [&before, &after] {
+            assert_eq!(store.view(thread).unwrap().node, None, "nor after a restart");
+        }
+        assert_eq!(store.view(&elsewhere).unwrap().node, Some(a));
     }
 
     fn handoff(thread: &ThreadId, seq: u64, generation: u64, state: Progress) -> EntryFrame {
@@ -12380,7 +12467,10 @@ mod tests {
         let hits = store.search(&said::match_all("release notes").unwrap(), 10, 10).unwrap();
         assert!(hits.iter().any(|hit| hit.thread == dest), "{} hits, none the fork's", hits.len());
 
-        // Its node goes on after the copy.
+        // It ran on no machine yet, and is none's to take up by a piece. The
+        // one its first turn is sent to goes on after the copy.
+        assert_eq!(store.take(&node, &text(&dest, 11, 11, false, "mine")), Taken::Foreign);
+        store.set(&dest, Meta::Node(node.clone()));
         assert_eq!(store.take(&node, &text(&dest, 3, 3, false, "late")), Taken::Repeat { have: 10 });
         let next = text(&dest, 11, 11, false, "Here is the outro");
         assert_eq!(store.take(&node, &next), Taken::Next);
@@ -12637,6 +12727,7 @@ mod tests {
             assert_eq!((view.last_seq, view.fork_carry), (25, true));
             let hits = store.search(&said::match_all("line plan").unwrap(), 50, 50).unwrap();
             assert_eq!(hits.iter().filter(|hit| hit.thread == dest).count(), 25, "every part indexed");
+            store.set(&dest, Meta::Node(node.clone()));
             assert_eq!(store.take(&node, &text(&dest, 26, 26, false, "next")), Taken::Next, "its node goes on after the copy");
         }
         // Owed across a restart, until given.
@@ -18594,6 +18685,7 @@ mod tests {
             store.session_cleared(&source, 3_000, false);
             store.flush().await;
             assert_eq!(store.fork_copy(&source, &fork, &[], 1, None).await.unwrap().pieces, 3);
+            store.set(&fork, Meta::Node(node.clone()));
             for thread in [&source, &fork] {
                 hand(
                     &store,
@@ -20794,6 +20886,7 @@ mod tests {
             let mut pieces: Vec<EntryFrame> = (1..=100).map(|seq| message(&few, seq, 2_000 + seq as i64, &member, "a routine visit to the store")).collect();
             pieces.push(message(&few, 101, 3_000, &member, "the restore routine ran"));
             hand(&store, &node, pieces).await;
+            store.set(&many, Meta::Node(node.clone()));
             hand(&store, &node, vec![message(&many, 6_001, 9_000, &member, "the restore routine ran")]).await;
             store.flush().await;
             // 100 candidates, all counted: the first page reads each entry.

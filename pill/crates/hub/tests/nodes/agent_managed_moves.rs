@@ -652,13 +652,14 @@ async fn a_start_written_after_its_thread_left_the_server_runs_nothing() {
         w.say(&thread, "First");
         serve(&w.hub, &mut w.server.1, &[&thread]).await;
         at_rest(&mut w.member, &[&thread]);
-        w.member.done("thread.move", json!({ "thread": thread, "project": other }));
-        w.hub.settle().await;
-        // Past the check of what the server sends, as one let by before the
-        // move is.
+        // Taken as the server still held the thread, and written only once it
+        // had left. One taken after is not the server's at all.
         let at = w.hub.transcripts.view(&thread).unwrap().last_seq + 1;
         let late = mark_piece(&thread, at, started());
         assert_eq!(w.hub.transcripts.take(&w.server.0, &late), Taken::Next);
+        w.member.done("thread.move", json!({ "thread": thread, "project": other }));
+        w.hub.settle().await;
+        assert_eq!(w.hub.transcripts.take(&w.server.0, &mark_piece(&thread, at + 1, started())), Taken::Foreign);
         w.hub.transcripts.write(&w.server.0, late).await;
         if !asked_first {
             wait("the late turn, closed", Duration::from_secs(20), || w.hub.transcripts.view(&thread).filter(|view| view.last_seq == at && !view.turn_open && view.node.is_none()));
@@ -671,6 +672,46 @@ async fn a_start_written_after_its_thread_left_the_server_runs_nothing() {
         assert_eq!(w.lives_on(&thread), Some(w.studio.0.clone()));
     }
     w.hub.stop().await;
+}
+
+/// The hub stopped after it wrote such a start and before it closed it, a
+/// turn of the thread's waiting for a machine: started again, it closes the
+/// one open on no machine, and the turn that waited runs on the studio.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_left_open_on_no_machine_by_a_stop_holds_back_no_turn() {
+    let mut w = World::start("amn-open-nowhere").await;
+    let (shop, other) = (w.shop.clone(), w.other.clone());
+    let thread = w.thread("Left", &shop, json!({ "target": format!("node:{}", w.server.0) }));
+    w.say(&thread, "First");
+    serve(&w.hub, &mut w.server.1, &[&thread]).await;
+    at_rest(&mut w.member, &[&thread]);
+    let at = w.hub.transcripts.view(&thread).unwrap().last_seq + 1;
+    let late = mark_piece(&thread, at, started());
+    assert_eq!(w.hub.transcripts.take(&w.server.0, &late), Taken::Next);
+    w.member.done("thread.move", json!({ "thread": thread, "project": other }));
+    w.hub.settle().await;
+    w.hub.transcripts.write(&w.server.0, late).await;
+    wait("the late turn, closed", Duration::from_secs(20), || w.hub.transcripts.view(&thread).filter(|view| view.last_seq == at && !view.turn_open));
+
+    let World { _scratch, hub, mut member, studio: (studio, on_studio), server: (_, on_server), .. } = w;
+    drop((on_studio, on_server));
+    tokio::time::sleep(QUIET).await;
+    member.done("thread.send", json!({ "thread": thread, "text": "Second" }));
+    hub.settle().await;
+    assert_eq!(member.thread(thread.as_str()).0["state"], "running", "the premise: its turn waits for a machine");
+    let config = Config::clone(&hub.config);
+    hub.stop().await;
+    // As the stop left it, had it come before the close.
+    let raw = rusqlite::Connection::open(config.transcripts_path()).unwrap();
+    let opened = raw.execute("UPDATE thread SET turn_open = 1 WHERE thread = ?1 AND coalesce(node, '') = ''", [thread.as_str()]).unwrap();
+    assert_eq!(opened, 1, "the premise: noted on no machine");
+    drop(raw);
+
+    let hub = Hub::start(config, Arc::new(ManualClock::at(1_900_000_000_000))).await.unwrap();
+    let (mut on_studio, _) = StandIn::welcomed(&format!("ws://{}", hub.node_address()), studio.as_str(), STUDIO_KEY).await;
+    let sent = serve(&hub, &mut on_studio, &[&thread]).await;
+    assert_eq!(sent.turns, [(thread.clone(), "Second".to_owned())]);
+    hub.stop().await;
 }
 
 /// Asks for an idle compaction of `thread` now, after its last turn.

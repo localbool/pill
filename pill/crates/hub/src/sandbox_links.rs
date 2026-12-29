@@ -1829,7 +1829,9 @@ impl SandboxLinks {
             }
         }
         for (helper, link) in store.helpers() {
-            if links.contains(&link) {
+            // One moved to a machine since is that machine's.
+            let moved_off = transcripts.view(&helper).is_some_and(|view| view.node.is_some());
+            if links.contains(&link) && !moved_off {
                 transcripts.set(&helper, Meta::Link(Some(link)));
             }
         }

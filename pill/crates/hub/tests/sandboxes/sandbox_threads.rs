@@ -1891,10 +1891,38 @@ async fn a_sandbox_link_starts_a_fresh_helper_and_keeps_it_across_a_restart() {
     assert_eq!(answered, "c-helper");
     assert_eq!(m.hub.nodes.foreign_link_frames(), 0);
 
+    // While a machine is noted to hold the thread beside the link (as it
+    // moves), the link starts nothing in its name.
+    let machine: pill_proto::NodeId = IdGen::new().id(now_ms());
+    m.hub.transcripts.set(&thread, pill_hub::transcripts::Meta::Node(machine.clone()));
+    let another: ThreadId = IdGen::new().id(now_ms());
+    let asked = pill_proto::wire::HelperFrame { thread: another.clone(), parent: thread.clone(), title: "Look again".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+    conn.send(&NodeFrame::Helper(asked)).await;
+    let refused = conn
+        .until("the other helper's refusal", |f| match f {
+            HubFrame::HelperGranted(g) if g.helper == another || g.thread == another => Some(None),
+            HubFrame::HelperRefused(r) if r.helper == another => Some(Some(r.reason.clone())),
+            _ => None,
+        })
+        .await;
+    assert_eq!(refused.as_deref(), Some("a sandbox starts runs only from the thread it runs"));
+    m.hub.transcripts.set(&thread, pill_hub::transcripts::Meta::NoNode);
+    m.hub.transcripts.flush().await;
+
     let m = m.restart().await;
     drop(conn);
     assert_eq!(m.hub.transcripts.view(&helper).unwrap().link, Some(link.clone()), "the helper is still the link's");
-    assert_eq!(m.hub.transcripts.view(&thread).unwrap().link, Some(link));
+    assert_eq!(m.hub.transcripts.view(&thread).unwrap().link, Some(link.clone()));
+
+    // One moved to a machine since is that machine's after a restart, never
+    // the link's again beside it.
+    m.hub.transcripts.set(&helper, pill_hub::transcripts::Meta::Link(None));
+    m.hub.transcripts.set(&helper, pill_hub::transcripts::Meta::Node(machine.clone()));
+    m.hub.transcripts.flush().await;
+    let m = m.restart().await;
+    let view = m.hub.transcripts.view(&helper).unwrap();
+    assert_eq!((view.node, view.link), (Some(machine), None), "the machine's alone");
+    assert_eq!(m.hub.transcripts.view(&thread).unwrap().link, Some(link), "its parent is the link's still");
 }
 
 /// A job a sandbox thread runs on its own machine is the sandbox's link's
