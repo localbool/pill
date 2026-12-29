@@ -245,6 +245,20 @@ test("a second step the hub gives neither an error nor an exit code was killed, 
   }
 });
 
+test("a one-shot sign-in the hub gives neither an error nor an exit code was killed; a check that says nothing still says nothing", async () => {
+  const answers = { killed: { exit_code: null }, unsaid: {}, wrong: { exit_code: 1 }, away: { exit_code: null, error: "Studio is away" } };
+  globalThis.__osHub = async (_, args) => ({ ok: true, output: { kind: "integration_owner_step", ok: false, ...answers[args.profile_id] } });
+  const reasons = (step) => Promise.all(Object.keys(answers).map(async (profile) => (await api.ownerStep({ integration: "bitwarden", step, profile })).reason));
+  assert.deepEqual(await reasons("login"), ["it was ended by a signal", "it was ended by a signal", "", "Studio is away"]);
+  // The sheet's own look passes over a check with no reason (LocalKind's `probe`): one killed is never a refusal to show.
+  assert.deepEqual(await reasons("probe"), ["", "", "", "Studio is away"]);
+  // A line lost on the way is no program killed; one that passed is handed on as it came.
+  globalThis.__osHub = async () => ({ ok: false, reason: "" });
+  assert.equal(api.killed((await api.ownerStep({ integration: "bitwarden", step: "login" })).reason), false);
+  globalThis.__osHub = async () => ({ ok: true, output: { kind: "integration_owner_step", ok: true, exit_code: 0, stdout: "done" } });
+  assert.deepEqual(await api.ownerStep({ integration: "bitwarden", step: "login" }), { ok: true, output: { kind: "integration_owner_step", ok: true, exit_code: 0, stdout: "done" } });
+});
+
 test("a session's short name reaches the sheet only where it reads as one", () => {
   assert.deepEqual(api.foundOf({ session_hint: "9F3A1", verification_uri: "https://auth.firebase.tools/login" }), { url: "https://auth.firebase.tools/login", session: "9F3A1" });
   for (const bad of ["abc", "A".repeat(17), "<b>9F3A1</b>", "9F 3A1", 9, null]) assert.deepEqual(api.foundOf({ session_hint: bad }), {}, String(bad));
@@ -307,8 +321,8 @@ test("a browser window's login runs live, and a first sign-in that fails takes b
   // Every way the step or the test fails after the profile was made goes through `fell`: never a profile left
   // reading "Connected" behind a failed sheet. Taken back before it says so, so trying again starts clean.
   const run = SHEET.slice(SHEET.indexOf("const run = async (f: Flow)"), SHEET.indexOf("const finish = async"));
-  assert.equal((run.match(/if \(!s\.ok\) return fell\(\(\) => no\(s\.reason\)\);/g) ?? []).length, 3, "the secrets handed over, a sign-in already on the machine, and the one-shot step");
-  assert.match(run, /if \(!s\.ok\) return fell\(\(\) => noEnd\(s\.reason\)\);/, "a pasted code's second step");
+  assert.equal((run.match(/if \(!s\.ok\) return fell\(\(\) => no\(s\.reason\)\);/g) ?? []).length, 2, "the secrets handed over, and a sign-in already on the machine");
+  assert.equal((run.match(/if \(!s\.ok\) return fell\(\(\) => noEnd\(s\.reason\)\);/g) ?? []).length, 2, "a pasted code's second step, and the one-shot step");
   assert.match(run, /const noEnd = \(r: string\) => no\(bareExit\(r\) \? "" : r, killed\(r\) \? cutOff\(\) : undefined\);/);
   assert.match(run, /return fell\(\(\) => no\(one\.reason, testFailWords\(\{ step: f\.step, name: e\.name, fail: failSays\(\) \}\), more\)\);/, "the test");
   // A check that never reached its server is said first, with what the server's tool said kept for Details.

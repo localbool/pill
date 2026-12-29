@@ -1469,10 +1469,10 @@ export interface OwnerStepOutput {
  * sign-in, a device code, a QR, a vault's login); `probe` checks it (a machine's permissions, a test). Its answer is the
  * program's output; `readStepOutput` finds in it what the sheet shows. `ask`: whether macOS may raise its question for
  * it (`ask_permission`): true for the member's press alone, false for a look of the sheet's own. A hub from before
- * passes it over.
+ * passes it over. A `login` whose program was killed is said as a live session says it (`killed`).
  */
-export const ownerStep = (a: { integration: string; step: "login" | "probe"; profile?: string; provider?: string; node?: string; ask?: boolean; verifyToken?: string }) =>
-  owned<OwnerStepOutput>("integration.owner_step", {
+export async function ownerStep(a: { integration: string; step: "login" | "probe"; profile?: string; provider?: string; node?: string; ask?: boolean; verifyToken?: string }): Promise<Answer<OwnerStepOutput>> {
+  const s = await call<OwnerStepOutput>("integration.owner_step", {
     integration_id: a.integration,
     step: a.step,
     ...(a.profile ? { profile_id: a.profile } : {}),
@@ -1483,6 +1483,10 @@ export const ownerStep = (a: { integration: string; step: "login" | "probe"; pro
     // from memory alone (`KEPT_OFF` in the sync engine), never written to the device's outbox.
     ...(a.verifyToken ? { verify_token: a.verifyToken } : {}),
   });
+  if (!s.ok || s.output.ok !== false) return s;
+  // A check that says nothing stays one that says nothing: the sheet's own look passes it over and asks again.
+  return { ok: false, reason: a.step === "login" ? whyEnded(s.output) : str(s.output.error) };
+}
 
 /** A pane of a Mac's Privacy & Security this app may open there: the hub's closed list (`LocalPermissionPane`). */
 export type PrivacyPane = "calendars" | "reminders" | "full_disk_access" | "automation";
@@ -1592,6 +1596,11 @@ export async function ownerStepCode(a: { session: string; code: string }): Promi
 
 /** A program killed, as a live session says it (`killed`). */
 const CUT_OFF = () => t("settingsInline.api.endedBySignal");
+/**
+ * Why a sign-in's program that did not pass ended. The hub gives one that ran no error, only its exit code, and one
+ * killed has none: said as a live session says it.
+ */
+const whyEnded = (o: OwnerStepOutput): string => (!str(o.error) && typeof o.exit_code !== "number" ? CUT_OFF() : str(o.error));
 
 /** Finishes a sign-in whose program takes the code its page showed in a second step. Fails closed, as `ownerStepCode`. */
 export async function ownerStepComplete(a: { integration: string; code: string; profile?: string; provider?: string; node?: string }): Promise<Answer<OwnerStepOutput>> {
@@ -1605,9 +1614,7 @@ export async function ownerStepComplete(a: { integration: string; code: string; 
     code: a.code,
   });
   if (!s.ok || s.output.ok !== false) return s;
-  // The hub gives a program that ran no error, only its exit code, and one killed has none: said as a live session says it.
-  const none = !str(s.output.error) && typeof s.output.exit_code !== "number";
-  return { ok: false, reason: none ? CUT_OFF() : str(s.output.error) };
+  return { ok: false, reason: whyEnded(s.output) };
 }
 
 /** What a sign-in showed, as the sheet draws it: a code, the page to type it on, a QR (and its number), how long it works. */

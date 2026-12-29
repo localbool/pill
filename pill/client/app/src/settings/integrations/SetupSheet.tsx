@@ -1543,7 +1543,7 @@ function Frame(props: FrameProps): JSX.Element {
         const s = await ownerStep({ ...args, step: f.step });
         if (!live(my)) return;
         if (s.ok) f.found?.(readStepOutput(s.output));
-        if (!s.ok) return fell(() => no(s.reason));
+        if (!s.ok) return fell(() => noEnd(s.reason));
       }
     }
     if (id && !f.noTest) {

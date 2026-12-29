@@ -1964,6 +1964,8 @@ const FR = await loadTsx(
     "./api": {
       ...Object.fromEntries(["install", "connect", "profileAdd", "profileUpdate", "profileSecretSet", "profileSecretClear", "profileImport", "removeProfile", "profileTest", "updateConnection", "disconnect", "ownerStepComplete"].map((name) => [name, hubCall(name)])),
       runOwnerStepStream: (...args) => hubNow.runOwnerStepStream(...args),
+      ownerStep: (...args) => hubNow.ownerStep(...args),
+      readStepOutput: () => ({}),
       offersProfileImport: () => hubOffers,
       bareExit: BARE_EXIT_OF,
       killed: KILLED_OF,
@@ -3343,9 +3345,10 @@ test("a hub from before the words keeps the roster's, way by way; one that says 
 
 /**
  * A browser sign-in run on the sheet's own Frame against a hub that keeps its rows: what was called, in order, and the
- * live session, ended by the test (`end`). `took` is what the machine's second step answers to each code.
+ * live session, ended by the test (`end`). `took` is what the machine's second step answers to each code, `oneShot` what
+ * its one-shot step does.
  */
-async function browserSignIn({ entry = "flyctl", provider = "browser", took = () => ({ ok: true, output: {} }), test: tests = () => ({ ok: true, output: {} }) }, fn) {
+async function browserSignIn({ entry = "flyctl", provider = "browser", took = () => ({ ok: true, output: {} }), oneShot = () => ({ ok: true, output: {} }), test: tests = () => ({ ok: true, output: {} }) }, fn) {
   const log = [];
   const kept = new Map();
   let n = 0;
@@ -3364,6 +3367,7 @@ async function browserSignIn({ entry = "flyctl", provider = "browser", took = ()
     removeProfile: says("removeProfile", (_, p) => (kept.delete(p.id), { ok: true, left: false, away: false })),
     profileTest: says("profileTest", (...args) => tests(...args)),
     ownerStepComplete: says("ownerStepComplete", (a) => (s.codes.push(a), took(a))),
+    ownerStep: says("ownerStep", (a) => oneShot(a)),
     runOwnerStepStream: (a) => {
       log.push("start");
       s.started = a;
@@ -3493,6 +3497,49 @@ test("a sign-in whose program was killed blames nobody, whatever its kind says o
         await run;
         assert.deepEqual([r.sheet.stage(), r.sheet.why().replace(/\.$/, "")], ["failed", says.replace(/\.$/, "")], `${entry}: ${reason}`);
       });
+  }
+});
+
+test("a one-shot sign-in whose program was killed blames nobody: a vault's own login, or a machine from before live sign-ins", async () => {
+  // The app's own reading (api.ts) of what the hub gives a program that ran: its exit code, and none for one killed.
+  let ran = {};
+  globalThis.__oneShotHub = async () => ({ ok: true, output: { kind: "integration_owner_step", ok: false, ...ran } });
+  const [there] = await loadMany([`${DIR}/api`], {
+    "../../sync": `const hasFeature = () => true; const status = () => null; const hubTakesSignInCodes = () => true; const link = () => 0; const send = (name, args) => ({ answer: Promise.resolve(globalThis.__oneShotHub(name, args)) }); const read = async () => ({});
+const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => () => true;`,
+    "./sync": "const status = () => null;",
+    "../shared": "const shared = (f) => f;",
+    "@pill/sync": "const keptOffDevice = () => true;",
+  });
+  const endings = (fail, unfinished) => [
+    [{ exit_code: null }, unfinished],
+    [{}, unfinished],
+    [{ exit_code: 1 }, fail],
+    [{ exit_code: null, error: "Mac Studio is away" }, "Mac Studio is away"],
+  ];
+  try {
+    for (const [entry, provider, flow, fail, unfinished] of [
+      // Bitwarden's own login, never live.
+      ["bitwarden", "", {}, "Bitwarden did not accept that sign-in.", "Bitwarden's sign-in could not finish. Try again."],
+      // Live ones on a machine from before: by the integration's name, or as the kind itself says of one killed.
+      ["flyctl", "browser", { stream: true }, "Fly.io's window was closed.", "Fly.io's sign-in could not finish. Try again."],
+      ["vdirsyncer", "google", { stream: true, killed: () => "Google's sign-in could not finish. Try again." }, "Google did not finish the sign-in. Check each step below, then try again.", "Google's sign-in could not finish. Try again."],
+    ])
+      for (const [output, says] of endings(fail, unfinished))
+        await browserSignIn({ entry, provider, oneShot: there.ownerStep }, async (s, r) => {
+          ran = output;
+          const run = r.sheet.run({ step: "login", found: () => {}, fail: () => fail, ...flow });
+          if (flow.stream) {
+            await s.until(() => s.end);
+            s.end("failed", { legacy: true });
+          }
+          await run;
+          await s.until(() => !s.kept.size);
+          assert.deepEqual([r.sheet.stage(), r.sheet.why().replace(/\.$/, "")], ["failed", says.replace(/\.$/, "")], `${entry}: ${JSON.stringify(output)}`);
+          assert.deepEqual([s.log.includes("ownerStep"), s.log.includes("profileTest")], [true, false], entry);
+        });
+  } finally {
+    delete globalThis.__oneShotHub;
   }
 });
 
