@@ -416,6 +416,15 @@ pub(super) fn began_unended(started: Option<&(pill_proto::TurnId, u64, String)>,
     turn == Some(started) && !view.turn_open && view.started_seq >= *seq && view.ended_seq < *seq && view.sent == *sent
 }
 
+/// Whether something else was handed to its node for `turn` since the node
+/// began it, `sent` being what it was handed as it began
+/// ([`Runner::started_turn`]): a turn cut there and run again under the same
+/// id, say. Nothing handed now (let go of since) is no other hand-off, nor
+/// is what names another turn or none.
+pub(super) fn handed_anew(sent: &str, view: &ThreadView, turn: &pill_proto::TurnId) -> bool {
+    view.sent != sent && sent_names_turn(&view.sent, turn)
+}
+
 /// The least a watch of a turn already past the ghost-turn wait waits
 /// before it is looked at: a tenth of the wait, between 50 ms and 10 s,
 /// never more than the wait itself.
@@ -1756,7 +1765,14 @@ impl Runner {
         let Some(row) = self.thread(thread).await else { return };
         let view = self.transcripts.view(thread);
         let of = view.as_ref().map_or(named, |view| view.record_turn(named));
-        let began = self.started_turn.get(thread).is_some_and(|(turn, at, _)| row.turn.as_ref() == Some(turn) && *at < seq);
+        let begun = self.started_turn.get(thread).filter(|(turn, at, _)| row.turn.as_ref() == Some(turn) && *at < seq);
+        // Its node was handed that turn anew since it began there: the end is
+        // the earlier run's, whether it names the turn or not, and the
+        // refusal the later one's, which its node has not begun.
+        if begun.zip(view.as_ref()).is_some_and(|((turn, _, sent), view)| handed_anew(sent, view, turn)) {
+            return;
+        }
+        let began = begun.is_some();
         if late_end_lifts(&row, of, began, compaction) {
             self.tokens.lift_refusal(thread, seq);
         }

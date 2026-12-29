@@ -6102,6 +6102,62 @@ async fn a_cut_turns_late_end_lets_go_of_its_own_refusal() {
     stopped(hub, dir).await;
 }
 
+/// What its node is handed under the turn it began already is another
+/// hand-off of that turn's. What it was handed as it began, nothing, and what
+/// is another turn's or no turn's are not.
+#[test]
+fn a_turn_is_handed_anew_only_by_another_message_under_its_own_name() {
+    use super::super::lifecycle::handed_anew;
+    let mut ids = pill_proto::IdGen::new();
+    let (turn, other): (pill_proto::TurnId, pill_proto::TurnId) = (ids.id(1), ids.id(2));
+    let began = format!("{turn}:m1");
+    for (sent, anew) in [(began.clone(), false), (String::new(), false), (format!("{turn}:again-2"), true), (format!("{other}:again-2"), false), ("compact-9-1".to_owned(), false)] {
+        let view = crate::transcripts::ThreadView { sent: sent.clone(), ..Default::default() };
+        assert_eq!(handed_anew(&began, &view, &turn), anew, "{sent:?}");
+    }
+    // One the node began by itself was handed nothing: what follows is.
+    let view = crate::transcripts::ThreadView { sent: began, ..Default::default() };
+    assert!(handed_anew("", &view, &turn));
+}
+
+/// A turn cut on its node and handed there again under the same id is
+/// stopped before its node begins it: the end of its first run, come late,
+/// lets go of none of that refusal, whether it names the turn or not. With
+/// nothing handed since it began, what it was handed let go of or not, the
+/// end is the refused run's own, and lets go of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_handed_again_keeps_its_refusal_past_its_first_runs_late_end() {
+    use crate::transcripts::Meta;
+    let (hub, owner, dir) = hub_that_runs("cut-end-again").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for since in ["handed again", "nothing", "let go"] {
+        for named in [true, false] {
+            let what = format!("Cut, since then {since}, named: {named}");
+            let (thread, _, turn) = taken_second(&hub, &owner, &node, &what).await;
+            marks(&hub, &node, &thread, 1, if named { begun_of(&turn) } else { begun() }).await;
+            hub.settle().await;
+            cut_at_its_start(&hub, &thread).await;
+            match since {
+                "handed again" => hub.transcripts.set(&thread, Meta::Sent(format!("{turn}:again-2"))),
+                "let go" => hub.transcripts.set(&thread, Meta::Sent(String::new())),
+                _ => {}
+            }
+            // It counts from the first run's start: its node began no other.
+            hub.tokens.refuse_node_turn(&thread, 1);
+            let row = row_of(&hub, &thread).await;
+            assert_eq!((row.state, row.turn.as_ref()), (ThreadState::Running, Some(&turn)), "the premise: {what}");
+            assert!(hub.tokens.is_refused_running(&thread), "the premise: {what}");
+
+            marks(&hub, &node, &thread, 2, ended_of(named.then_some(&turn), None)).await;
+            node.caught_up(&hub).await;
+            let view = hub.transcripts.view(&thread).unwrap();
+            assert_eq!((view.told_seq, view.cut_seq), (2, 0), "it came as a cut turn's: {what}");
+            assert_eq!(hub.tokens.is_refused_running(&thread), since == "handed again", "{what}");
+        }
+    }
+    stopped(hub, dir).await;
+}
+
 /// The end of a compaction lost with its node, come once the turn behind it
 /// was handed and stopped before its node began it: accounted for, and that
 /// turn's refusal stands. So whether the compaction was handed ahead of that
