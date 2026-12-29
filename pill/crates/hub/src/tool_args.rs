@@ -804,6 +804,8 @@ fn reads_as_a_path(text: &str) -> bool {
 /// arguments) for a board `thread` that names a conversation thread or a
 /// board post by its id, for a reply sent `to` something with no
 /// `thread`, for a `job_start` key none of it reads ([`job_start_keys`]),
+/// for an `item_hold` key, or a key of its or `item_file`'s `holder`, that
+/// is not read ([`item_keys`]),
 /// for a `files_grep` `pattern` with no `query` ([`GREP_PATTERN_SAID`]),
 /// and for board `labels` listed as `"key=value"` when any is no label
 /// ([`labels_listed`]). A running sandbox named with `keep: true` is read
@@ -818,6 +820,9 @@ pub(crate) fn normalized(tool: &str, arguments: &mut Value) -> Result<(), String
         named_sandbox_not_kept(fields);
     }
     read_synonyms(tool, fields);
+    if tool == "item_hold" || tool == "item_file" {
+        item_keys(tool, fields)?;
+    }
     if tool == "thread_register" {
         words_not_read(fields)?;
     }
@@ -1051,6 +1056,108 @@ fn job_start_keys(fields: &Map<String, Value>) -> Result<(), String> {
         return Ok(());
     }
     Err(format!("the arguments of `job_start`: {}", why.join("; ")))
+}
+
+// An `item_hold`'s arguments, and the `holder` object it and `item_file`
+// take, held to the keys they read. `ItemHold` and `Holder` stay open too
+// (rows and old commands are read again), so an `auto_dispatch` sent in
+// `holder` was dropped with the call answered done, and a `role_id` handed
+// the item to an agent of any role. Refused here as a `job_start`'s keys
+// are, even sent `null`, all in one refusal. A test holds these lists to
+// the tools' schemas.
+
+/// `item_hold`'s keys: [`pill_proto::command::ItemHold`]'s, then the hub's.
+/// A worker's `auto_dispatch` is read: the record ignores a `true`, and the
+/// answer says so ([`crate::tools::ITEM_HOLD_HIVES_ALONE`]).
+const ITEM_HOLD_KEYS: &[&str] = &["item", "holder", "note", "epoch", "auto_dispatch", "target", "clear_target", "handoff", "handoff_post", crate::tools::IDEMPOTENCY_KEY];
+/// The keys of [`ITEM_HOLD_KEYS`] read but not offered
+/// ([`crate::tools::ITEM_HOLD_OMITTED`], and the hub's), so never listed as
+/// its arguments.
+const ITEM_HOLD_UNOFFERED: &[&str] = &["clear_target", "epoch", crate::tools::IDEMPOTENCY_KEY];
+/// The hub's keys of [`ITEM_HOLD_KEYS`], no field of `ItemHold`'s.
+#[cfg(test)]
+const ITEM_HOLD_HUB_KEYS: &[&str] = &[crate::tools::IDEMPOTENCY_KEY];
+/// `item_file`'s keys, for one sent in its `holder`: all of
+/// [`pill_proto::command::ItemFile`]'s but `id`, which the record mints
+/// ([`crate::tools::CHOSEN_ID_COMMANDS`]).
+const ITEM_FILE_KEYS: &[&str] = &[
+    "project", "outcome", "thread", "title", "body", "rank", "holder", "closes_on", "waits_on", "gate", "things", "source", "claim", "max_runs", "place", "paths", "repo", "auto_dispatch", "lanes",
+    "touches", "target",
+];
+/// The keys of each kind of [`pill_proto::Holder`], by its `kind`.
+const HOLDER_VARIANT_KEYS: &[(&str, &[&str])] = &[
+    ("agent", &["kind", "role"]),
+    ("member", &["kind", "member"]),
+    ("outside", &["kind", "who"]),
+    ("system", &["kind", "name"]),
+    ("time", &["kind", "until"]),
+    ("none", &["kind"]),
+];
+/// The keys of a `holder` that, sent beside it, are said to go in it: not
+/// `name`, which may be meant for the item.
+const HOLDER_KEYS_SENT_BESIDE: &[&str] = &["kind", "role", "member", "who", "until"];
+
+/// The keys of [`ITEM_HOLD_KEYS`] offered: those a refusal lists.
+fn item_hold_offered() -> Vec<&'static str> {
+    ITEM_HOLD_KEYS.iter().copied().filter(|key| !ITEM_HOLD_UNOFFERED.contains(key)).collect()
+}
+
+/// Why `fields` of an `item_hold` or an `item_file` are refused: every key
+/// at `item_hold`'s top, then in either's `holder`, that is not read.
+fn item_keys(tool: &str, fields: &Map<String, Value>) -> Result<(), String> {
+    let mut why = if tool == "item_hold" { item_hold_keys(fields) } else { Vec::new() };
+    why.extend(holder_keys(tool, fields));
+    if why.is_empty() {
+        return Ok(());
+    }
+    Err(format!("the arguments of `{tool}`: {}", why.join("; ")))
+}
+
+/// What is wrong with the keys at the top of an `item_hold`: those that go
+/// in `holder`, then those it does not have, then the ones it does.
+fn item_hold_keys(fields: &Map<String, Value>) -> Vec<String> {
+    let mut why = Vec::new();
+    let (misplaced, unknown): (Vec<&str>, Vec<&str>) = unknown_keys(fields, ITEM_HOLD_KEYS).into_iter().partition(|key| HOLDER_KEYS_SENT_BESIDE.contains(key));
+    if !misplaced.is_empty() {
+        let inside = std::iter::once("kind").chain(misplaced.iter().copied().filter(|key| *key != "kind")).map(|key| format!("{key}: ...")).collect::<Vec<_>>().join(", ");
+        why.push(format!("{} inside `holder` (`holder: {{ {inside} }}`, or `holder` as a string like `\"rol_...\"`), not at the top level of `item_hold`", belong(&misplaced)));
+    }
+    if !unknown.is_empty() {
+        let (what, are) = if unknown.len() == 1 { ("argument", "is") } else { ("arguments", "are") };
+        why.push(format!("{} {are} no {what} of `item_hold`", listed(&unknown, ", ")));
+    }
+    if !why.is_empty() {
+        why.push(format!("its arguments are {}", listed(&item_hold_offered(), ", ")));
+    }
+    why
+}
+
+/// What is wrong with the keys of the `holder` object `tool` was sent:
+/// those that go at its top, then those its `kind` does not have. A holder
+/// said in words, or of no `kind` there is, is left for serde to read or
+/// refuse.
+fn holder_keys(tool: &str, fields: &Map<String, Value>) -> Vec<String> {
+    let mut why = Vec::new();
+    let Some(Value::Object(holder)) = fields.get("holder") else { return why };
+    let Some((kind, known)) = holder.get("kind").and_then(Value::as_str).and_then(|kind| HOLDER_VARIANT_KEYS.iter().find(|(name, _)| *name == kind)) else { return why };
+    let top = if tool == "item_hold" { ITEM_HOLD_KEYS } else { ITEM_FILE_KEYS };
+    let goes_at_top = |key: &str| key != "holder" && key != crate::tools::IDEMPOTENCY_KEY && top.contains(&key);
+    let (misplaced, unknown): (Vec<&str>, Vec<&str>) = unknown_keys(holder, known).into_iter().partition(|key| goes_at_top(key));
+    if !misplaced.is_empty() {
+        // A worker that only moved it to the top would have it ignored.
+        let hives = if tool == "item_hold" && misplaced.contains(&"auto_dispatch") {
+            " (only Hive or the member can set `auto_dispatch: true`, and a worker's is ignored: a worker hands on without `auto_dispatch`, or with `holder` as a string like `\"rol_...\"`)"
+        } else {
+            ""
+        };
+        why.push(format!("{} at the top level of `{tool}`, not inside `holder`{hives}", belong(&misplaced)));
+    }
+    if !unknown.is_empty() {
+        let what = if unknown.len() == 1 { "key" } else { "keys" };
+        let words = crate::tools::ITEM_HOLDER_WORDS.trim_end_matches('.');
+        why.push(format!("`holder` of `kind: \"{kind}\"` has no {what} {}; its keys are {} (or send `holder` as a string: {words})", listed(&unknown, ", "), listed(known, ", ")));
+    }
+    why
 }
 
 /// The keys of `fields` not in `known`, sorted (so a refusal names the
@@ -2880,6 +2987,230 @@ mod tests {
                 assert_eq!(args, sent, "{tool}");
             }
         }
+    }
+
+    const MEMBER: &str = "mem_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const HIVES_ALONE: &str = "`auto_dispatch` belongs at the top level of `item_hold`, not inside `holder` (only Hive or the member can set `auto_dispatch: true`, and a worker's is ignored: a worker hands on without `auto_dispatch`, or with `holder` as a string like `\"rol_...\"`)";
+
+    /// An `item_hold` or `item_file` refused, and left as sent: why.
+    fn item_refused(tool: &str, arguments: Value) -> String {
+        let mut args = arguments.clone();
+        let why = normalized(tool, &mut args).expect_err(&format!("refused: {tool} {arguments}"));
+        assert!(why.starts_with(&format!("the arguments of `{tool}`: ")), "{why}");
+        assert_eq!(args, arguments, "a refused call is left as sent");
+        why
+    }
+
+    /// A call of `tool` naming `holder`, with what else it needs.
+    fn holding(tool: &str, holder: Value) -> Value {
+        if tool == "item_hold" { json!({ "item": ITEM, "holder": holder }) } else { json!({ "title": "t", "holder": holder }) }
+    }
+
+    /// A holder of each kind, whole.
+    fn holders() -> Vec<Value> {
+        vec![
+            json!({ "kind": "agent", "role": ROLE }),
+            json!({ "kind": "member", "member": MEMBER }),
+            json!({ "kind": "outside", "who": "the printer" }),
+            json!({ "kind": "system", "name": "ci" }),
+            json!({ "kind": "time", "until": 1_900_000_000_000_i64 }),
+            json!({ "kind": "none" }),
+        ]
+    }
+
+    /// The keys `item_hold`, `item_file` and each kind of `holder` are held
+    /// to are their schemas': a field added to `ItemHold`, `ItemFile` or
+    /// `Holder` fails here until it is added to them too.
+    #[test]
+    fn item_hold_keys_and_holder_variants_match_schemas() {
+        let schemas = schemas();
+        let hold = schemas.get("item_hold").expect("item_hold has a schema");
+        let own: std::collections::BTreeSet<String> = keys(ITEM_HOLD_KEYS).difference(&keys(ITEM_HOLD_HUB_KEYS)).cloned().collect();
+        assert_eq!(keys_of(&[hold], hold), own, "ItemHold's fields");
+        for hub in ITEM_HOLD_HUB_KEYS {
+            assert!(ITEM_HOLD_KEYS.contains(hub) && !own.contains(*hub), "{hub} is the hub's, no field of ItemHold");
+        }
+        let (offered, _) = crate::tools::offered(None).into_iter().find(|(tool, _)| tool.name == "item_hold").expect("item_hold is offered");
+        let said: std::collections::BTreeSet<String> = offered.input["properties"].as_object().expect("properties").keys().cloned().collect();
+        assert_eq!(said, keys(&item_hold_offered()), "a refusal lists what is offered, no more");
+        for unoffered in ITEM_HOLD_UNOFFERED {
+            assert!(ITEM_HOLD_KEYS.contains(unoffered) && !said.contains(*unoffered), "{unoffered}");
+        }
+
+        let file = schemas.get("item_file").expect("item_file has a schema");
+        let mut own = keys(ITEM_FILE_KEYS);
+        assert!(own.insert("id".to_owned()), "`id` is the record's to mint");
+        assert_eq!(keys_of(&[file], file), own, "ItemFile's fields");
+
+        let known: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = HOLDER_VARIANT_KEYS.iter().map(|(kind, known)| ((*kind).to_owned(), keys(known))).collect();
+        assert_eq!(known.len(), HOLDER_VARIANT_KEYS.len(), "each kind once");
+        for (tool, root) in [("item_hold", hold), ("item_file", file)] {
+            let mut kinds = Vec::new();
+            field_of(&[root], root, "holder").into_iter().for_each(|schema| leaves(schema, root, &mut kinds, &mut Vec::new(), 0));
+            let variants: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = kinds
+                .iter()
+                .filter_map(|variant| variant.get("properties")?.as_object())
+                .map(|properties| {
+                    let kind = properties["kind"].get("const").or_else(|| properties["kind"].pointer("/enum/0")).and_then(Value::as_str).expect("a kind names itself");
+                    (kind.to_owned(), properties.keys().cloned().collect())
+                })
+                .collect();
+            assert_eq!(variants, known, "{tool}: Holder's kinds and their fields");
+        }
+        for key in HOLDER_KEYS_SENT_BESIDE {
+            assert!(known.values().any(|known| known.contains(*key)) && !ITEM_HOLD_KEYS.contains(key), "{key}");
+        }
+    }
+
+    /// A worker's `auto_dispatch: true` sent in `holder` was dropped, and
+    /// the call answered done. It is refused, saying where it goes and whose
+    /// it is, with `holder` an object or the JSON text of one.
+    #[test]
+    fn an_auto_dispatch_sent_in_holder_is_refused_saying_where_it_goes_and_whose_it_is() {
+        let holder = json!({ "kind": "agent", "role": ROLE, "auto_dispatch": true });
+        let said = format!("the arguments of `item_hold`: {HIVES_ALONE}");
+        assert_eq!(item_refused("item_hold", holding("item_hold", holder.clone())), said);
+        let unwrapped = read("item_hold", holding("item_hold", json!(holder.to_string())));
+        assert_eq!(unwrapped["holder"], holder, "read as the object");
+        assert_eq!(item_refused("item_hold", unwrapped), said);
+        for value in [json!(false), Value::Null] {
+            assert_eq!(item_refused("item_hold", holding("item_hold", json!({ "kind": "none", "auto_dispatch": value }))), said);
+        }
+        // On `item_file` it is anyone's to say.
+        let filed = read("item_file", holding("item_file", json!(holder.to_string())));
+        assert_eq!(item_refused("item_file", filed), "the arguments of `item_file`: `auto_dispatch` belongs at the top level of `item_file`, not inside `holder`");
+    }
+
+    /// Any other key of the tool's own sent in `holder` is said to go at its
+    /// top, all of them at once and in order, before a key nothing reads.
+    #[test]
+    fn a_tools_own_key_sent_in_holder_is_refused_saying_it_goes_at_the_top() {
+        for (tool, top) in [("item_hold", ITEM_HOLD_KEYS), ("item_file", ITEM_FILE_KEYS)] {
+            for key in top.iter().filter(|key| !["holder", crate::tools::IDEMPOTENCY_KEY].contains(*key)) {
+                for value in [json!(1), Value::Null] {
+                    let mut holder = json!({ "kind": "agent", "role": ROLE });
+                    holder[*key] = value;
+                    let why = item_refused(tool, holding(tool, holder));
+                    assert!(why.contains(&format!("`{key}` belongs at the top level of `{tool}`, not inside `holder`")), "{why}");
+                    assert_eq!(why.contains("only Hive or the member"), tool == "item_hold" && *key == "auto_dispatch", "{why}");
+                }
+            }
+            // Neither goes at the top: a holder in itself, and a key the
+            // tool's schema never says.
+            for key in ["holder", crate::tools::IDEMPOTENCY_KEY] {
+                let mut holder = json!({ "kind": "none" });
+                holder[key] = json!("x");
+                assert!(item_refused(tool, holding(tool, holder)).contains(&format!("has no key `{key}`; its keys are `kind` (")), "{tool} {key}");
+            }
+        }
+        let why = item_refused("item_hold", holding("item_hold", json!({ "kind": "agent", "role_id": ROLE, "note": "done", "handoff_post": 7 })));
+        assert_eq!(
+            why,
+            "the arguments of `item_hold`: `handoff_post`, `note` belong at the top level of `item_hold`, not inside `holder`; \
+             `holder` of `kind: \"agent\"` has no key `role_id`; its keys are `kind`, `role` (or send `holder` as a string: `rol_…`, `agent`, `none`, `mem_…`, `outside:who`, `time:ms`)"
+        );
+    }
+
+    /// A key a holder's kind does not have (`role_id`, which left the item
+    /// to an agent of any role, or another kind's own) is refused, naming
+    /// the ones it does.
+    #[test]
+    fn a_key_a_holders_kind_does_not_have_is_refused_naming_the_keys_it_does() {
+        for tool in ["item_hold", "item_file"] {
+            for holder in holders() {
+                let kind = holder["kind"].as_str().unwrap();
+                let known = HOLDER_VARIANT_KEYS.iter().find(|(name, _)| *name == kind).unwrap().1;
+                for (key, value) in [("role_id", json!(ROLE)), ("foo", Value::Null), ("role", json!(ROLE)), ("until", json!(1))] {
+                    if known.contains(&key) {
+                        continue;
+                    }
+                    let mut sent = holder.clone();
+                    sent[key] = value;
+                    let why = item_refused(tool, holding(tool, sent));
+                    assert!(why.contains(&format!("`holder` of `kind: \"{kind}\"` has no key `{key}`; its keys are {} (or send `holder` as a string: `rol_…`", listed(known, ", "))), "{why}");
+                }
+                let mut sent = holder.clone();
+                sent["zeta"] = json!(1);
+                sent["alpha"] = json!(2);
+                assert!(item_refused(tool, holding(tool, sent)).contains("has no keys `alpha`, `zeta`; its keys are "), "both, in order");
+            }
+        }
+        // A chosen `id` is refused at `item_file`'s top: never sent there.
+        assert!(item_refused("item_file", holding("item_file", json!({ "kind": "agent", "id": ROLE }))).contains("has no key `id`"));
+    }
+
+    /// Every holder read before is read still, as sent; one with no `kind`,
+    /// or none there is, is left for serde to refuse in its own words.
+    #[test]
+    fn a_holder_that_reads_is_left_as_sent_and_a_wrong_kind_is_serdes_to_refuse() {
+        let words = [ROLE, "agent", "none", MEMBER, "outside:the printer", "system:ci", "time:1900000000000"].map(|words| json!(words));
+        for (tool, name) in [("item_hold", "item.hold"), ("item_file", "item.file")] {
+            for holder in holders().into_iter().chain(words.clone()).chain([json!({ "kind": "agent" }), json!({ "kind": "agent", "role": null })]) {
+                let sent = holding(tool, holder);
+                let mut args = sent.clone();
+                normalized(tool, &mut args).unwrap_or_else(|why| panic!("{sent}: {why}"));
+                assert_eq!(args, sent);
+                command(name, args).unwrap_or_else(|why| panic!("{sent}: {why}"));
+            }
+            for (holder, said) in [(json!({ "role": ROLE, "foo": 1 }), "kind"), (json!({ "kind": "robot", "foo": 1 }), "robot"), (json!({ "kind": 1, "foo": 1 }), ""), (json!([]), "")] {
+                let sent = holding(tool, holder);
+                let mut args = sent.clone();
+                normalized(tool, &mut args).unwrap_or_else(|why| panic!("{sent}: {why}"));
+                assert_eq!(args, sent);
+                let why = command(name, args).expect_err("serde refuses it").to_string();
+                assert!(why.contains(said), "{why}");
+            }
+        }
+        for sent in [json!({ "title": "t", "holder": null }), json!({ "title": "t" })] {
+            let mut args = sent.clone();
+            normalized("item_file", &mut args).unwrap();
+            assert_eq!(args, sent);
+            command("item.file", args).unwrap();
+        }
+        // Another tool's `holder` is its own.
+        normalized("record_rows", &mut json!({ "collection": "items", "holder": { "kind": "none", "foo": 1 } })).unwrap();
+    }
+
+    /// A key `item_hold` does not read is refused at its top, even `null`,
+    /// one of `holder`'s saying it goes in it; every key it reads passes.
+    #[test]
+    fn a_key_item_hold_does_not_read_is_refused_naming_the_keys_it_does() {
+        let arguments = "its arguments are `item`, `holder`, `note`, `auto_dispatch`, `target`, `handoff`, `handoff_post`";
+        for key in ["autoDispatch", "reason", "name", "retention_sources"] {
+            for value in [json!("x"), Value::Null] {
+                let mut args = holding("item_hold", json!(ROLE));
+                args[key] = value;
+                assert_eq!(item_refused("item_hold", args), format!("the arguments of `item_hold`: `{key}` is no argument of `item_hold`; {arguments}"));
+            }
+        }
+        for key in ["role", "member", "who", "until"] {
+            for value in [json!("x"), Value::Null] {
+                let mut args = json!({ "item": ITEM });
+                args[key] = value;
+                assert_eq!(
+                    item_refused("item_hold", args),
+                    format!("the arguments of `item_hold`: `{key}` belongs inside `holder` (`holder: {{ kind: ..., {key}: ... }}`, or `holder` as a string like `\"rol_...\"`), not at the top level of `item_hold`; {arguments}")
+                );
+            }
+        }
+        // Everything refused at once, the top's first.
+        let why = item_refused("item_hold", json!({ "item": ITEM, "kind": "agent", "role": ROLE, "zeta": 1, "alpha": 2, "holder": { "kind": "none", "auto_dispatch": true } }));
+        assert_eq!(
+            why,
+            format!(
+                "the arguments of `item_hold`: `kind`, `role` belong inside `holder` (`holder: {{ kind: ..., role: ... }}`, or `holder` as a string like `\"rol_...\"`), not at the top level of `item_hold`; \
+                 `alpha`, `zeta` are no arguments of `item_hold`; {arguments}; {HIVES_ALONE}"
+            )
+        );
+
+        let whole = json!({
+            "item": ITEM, "holder": ROLE, "note": "n", "epoch": 3, "auto_dispatch": true, "target": null, "clear_target": true,
+            "handoff": null, "handoff_post": 7, "idempotency_key": "retry-1",
+        });
+        assert_eq!(whole.as_object().unwrap().keys().cloned().collect::<std::collections::BTreeSet<_>>(), keys(ITEM_HOLD_KEYS), "every key it reads");
+        let mut args = whole.clone();
+        normalized("item_hold", &mut args).expect("every key it reads");
+        assert_eq!(args, whole);
     }
 
     /// A `job_output` with a `wait` (a number, `0`, `null` or a string; its
