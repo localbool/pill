@@ -36,11 +36,11 @@ const HEAD = `(() => {
   // Cut by less than a pixel is cut all the same: the last letters go for an ellipsis.
   const clipped = (e) => { const g = document.createRange(); g.selectNodeContents(e); return g.getBoundingClientRect().width > e.getBoundingClientRect().width + 0.05; };
   /** Something after the title: how far it stands from the title's words (under 0: over them) and from the page's edge, by the way the page reads. */
-  const endOf = (e) => {
+  const endOf = (e, words = e) => {
     if (!e) return null;
     const b = e.getBoundingClientRect(), w = wordsOf(h);
     const gap = rtl ? Math.min(...w.map((x) => x.left)) - b.right : b.left - Math.max(...w.map((x) => x.right));
-    return { says: e.textContent.trim(), cut: clipped(e), wide: px(b.width), gap: px(gap), edge: px(rtl ? b.left : innerWidth - b.right) };
+    return { says: e.textContent.trim(), cut: clipped(words), wide: px(b.width), gap: px(gap), edge: px(rtl ? b.left : innerWidth - b.right) };
   };
   const lines = new Set(wordsOf(h).map((b) => Math.round(b.top))).size;
   const n = navs[0]?.getBoundingClientRect(), r = h.getBoundingClientRect(), l = navs[0]?.querySelector(".u-cr-l");
@@ -60,7 +60,8 @@ const HEAD = `(() => {
       end: Math.round(innerWidth - r.right),
       // At the bar's end: the sync word, and All projects, which Home's Queue alone has.
       sync: endOf([...bar.querySelectorAll(".sy-st")].find((e) => e.checkVisibility())),
-      all: endOf(bar.querySelector(".pgh-end > .mhs")),
+      // Its words are what could be cut: the switch keeps an unseen input past its own end.
+      all: endOf(bar.querySelector(".pgh-end > .mhs"), bar.querySelector("#q-all-l")),
       level: l ? Math.round(Math.abs(middle(h) - middle(l)) * 10) / 10 : 0,
     },
   };
