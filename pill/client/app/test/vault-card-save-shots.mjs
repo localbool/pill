@@ -10,7 +10,10 @@
 // with its keyboard up, a 360px phone, a member who is not the owner, and both Chinese catalogs on a phone.
 // Chinese needs a font that has it (fonts-noto-cjk): without one, every word is drawn as an empty box.
 //
-//   CHROME=… node test/vault-card-save-shots.mjs --out /tmp/card-save [--frames desk,tablet,phone] [--modes ink,paper] [--extra]
+// `--with asks_notices_ux_v2` (or any features, comma between) draws the same walk on a hub that offers those too; with that
+// one, the receipt its thread keeps once it is allowed as well.
+//
+//   CHROME=… node test/vault-card-save-shots.mjs --out /tmp/card-save [--frames desk,tablet,phone] [--modes ink,paper] [--extra] [--with <features>]
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -24,6 +27,7 @@ const argv = process.argv.slice(2);
 const flag = (name, fallback) => (argv.includes(`--${name}`) ? argv[argv.indexOf(`--${name}`) + 1] : fallback);
 const OUT = flag("out", "/tmp/card-save");
 const EXTRA = argv.includes("--extra");
+const WITH = flag("with", "").split(",").filter(Boolean);
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const FRAMES = [
   { name: "desk", width: 1440, height: 900, finger: false },
@@ -101,7 +105,7 @@ const RUNS = [false, true].map((finger) => ({ frames: FRAMES.filter((f) => f.fin
 if (EXTRA) RUNS.push({ frames: FRAMES.filter((f) => f.name === "phone"), finger: true, locales: ["zh-CN", "zh-TW"] });
 for (const { frames, finger, locales } of RUNS) {
   if (!frames.length) continue;
-  const app = await vaultApp({ features: `vault_sync_ui,vault_card_save${locales[0] === "en" ? "" : ",i18n_chinese"}`, width: frames[0].width, height: frames[0].height, webgl: true, chrome: finger ? FINGER : HOVER_FLAGS });
+  const app = await vaultApp({ features: ["vault_sync_ui", "vault_card_save", ...(locales[0] === "en" ? [] : ["i18n_chinese"]), ...WITH].join(","), width: frames[0].width, height: frames[0].height, webgl: true, chrome: finger ? FINGER : HOVER_FLAGS });
   try {
     await app.listen();
     const { project, thread } = stock(app);
@@ -304,6 +308,21 @@ for (const { frames, finger, locales } of RUNS) {
           await settled(first, "allowed");
           await save(`allowed-${word}`, open);
         });
+        if (WITH.includes("asks_notices_ux_v2"))
+          await stretch(`receipt-${word}`, async () => {
+            const title = "Keep the reporting workspace running";
+            const kept = `[...document.querySelectorAll(".arc")].filter((a) => a.innerText.includes(${J(title)}) && a.innerText.includes("Saving allowed"))`;
+            const card = "article.ask [data-kind=card_save]";
+            await inThread(askCardSave(app, thread, title), title);
+            await sleep(600);
+            const before = await app.run(`${kept}.length`);
+            if (locked) await app.run(type(`${card} .vpf-in`, PASSWORD));
+            await sleep(50);
+            await app.run(press(card, locked ? "Unlock & Allow saving" : "Allow saving"));
+            await app.until(`${kept}.length > ${before}`, 40_000);
+            await app.run(`(${kept}.at(-1).scrollIntoView({ block: "center" }), true)`);
+            await save(`receipt-${word}`, open);
+          });
         if (!locked)
           await stretch("denied", async () => {
             const no = askCardSave(app, thread, "Keep the staging workspace running");
