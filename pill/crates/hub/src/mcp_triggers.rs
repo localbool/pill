@@ -403,7 +403,7 @@ fn renewal_miss(why: Renewal) -> PollRefusal {
     const AWAY: &str = "its sign-in could not be renewed just now";
     match why {
         Renewal::SignedOut(_) => PollRefusal::ours(SIGNED_OUT),
-        Renewal::Away(why) | Renewal::Waiting(why) => PollRefusal::theirs(format!("{AWAY}: {why}"), AWAY),
+        Renewal::Away(why) | Renewal::Waiting { why, .. } => PollRefusal::theirs(format!("{AWAY}: {why}"), AWAY),
     }
 }
 

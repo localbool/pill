@@ -351,6 +351,12 @@ pub fn auth_rejected(message: &Value) -> bool {
 
 /// What a caller is told of a hosted server whose sign-in is gone.
 pub const SIGNED_OUT: &str = "this integration is signed out, or its sign-in expired: the owner signs in again in Settings, Integrations";
+/// [`SIGNED_OUT`], told of a call under way as its sign-in was found ended
+/// ([`McpHub::revoke`]): it was sent, so what it asked for may have been
+/// done. Both of [`SIGNED_OUT`]'s phrases that make a failed start permanent
+/// (`runner::retry`'s `MCP_INIT_PERMANENT`) stay in it word for word.
+pub const SIGNED_OUT_IN_FLIGHT: &str =
+    "this call was stopped because this integration is signed out, or its sign-in expired (the request may already have reached the server): the owner signs in again in Settings, Integrations";
 /// How long opening a `stdio_mcp` server's session waits for its sign-in to
 /// be renewed and handed to its machine ([`McpHub::sign_in_ready`]): within
 /// what a harness waits for a handshake
@@ -1504,9 +1510,16 @@ pub(crate) enum Renewal {
     /// the network, a timeout, no JSON): nothing is said of the sign-in.
     Away(String),
     /// The token endpoint was not asked: it is left alone for a while since
-    /// it did not answer as one ([`McpHub::renew_kept`]), when it said this.
-    /// To a caller it is away; to a health check it is no news.
-    Waiting(String),
+    /// it did not answer as one ([`McpHub::renew_kept`]), when it said `why`.
+    /// To a caller it is away; to a health check it is news only where it was
+    /// said (`at_ms`) since the last one.
+    Waiting {
+        why: String,
+        /// When it may be asked again.
+        until: Instant,
+        /// When it said so, by the record's clock.
+        at_ms: Millis,
+    },
 }
 
 impl Renewal {
@@ -1540,7 +1553,7 @@ impl Renewal {
     fn refusal(&self) -> Refusal {
         match self {
             Renewal::SignedOut(_) => (MCP_ACCESS_DENIED, SIGNED_OUT),
-            Renewal::Away(_) | Renewal::Waiting(_) => (MCP_HOST_OFFLINE, REMOTE_AWAY),
+            Renewal::Away(_) | Renewal::Waiting { .. } => (MCP_HOST_OFFLINE, REMOTE_AWAY),
         }
     }
 
@@ -1548,7 +1561,7 @@ impl Renewal {
         match self {
             Renewal::SignedOut(why) => RemoteHealth::SignedOut(why),
             Renewal::Away(why) => RemoteHealth::Away(why),
-            Renewal::Waiting(why) => RemoteHealth::Waiting(why),
+            Renewal::Waiting { why, until, at_ms } => RemoteHealth::Waiting { why, until, at_ms },
         }
     }
 }
@@ -1579,6 +1592,9 @@ struct RenewalWait {
     /// The times in a row it did not answer.
     failures: u32,
     until: Instant,
+    /// When it last did not answer, by the record's clock: the one a
+    /// profile's `last_tested_at` is kept by, so the two are compared.
+    at_ms: Millis,
     /// What it said ([`Renewal::Away`]), told to who asks meanwhile
     /// ([`Renewal::Waiting`]).
     why: String,
@@ -1639,9 +1655,9 @@ pub(crate) enum RemoteHealth {
     SignedOut(String),
     /// It did not answer as a server does (a 5xx, a timeout, the network).
     Away(String),
-    /// Nothing was asked: its token endpoint is left alone for a while
-    /// ([`Renewal::Waiting`]), for what it said last.
-    Waiting(String),
+    /// Nothing was asked: its token endpoint is left alone until `until`
+    /// ([`Renewal::Waiting`]), for what it said last (`why`, at `at_ms`).
+    Waiting { why: String, until: Instant, at_ms: Millis },
 }
 
 /// The requests a message holds (one, or a batch's): none for a
@@ -4050,10 +4066,10 @@ impl McpHub {
                 None => self.refuse(&call.caller, &call.caller_call, call.session_id.clone(), call.request.as_ref(), MCP_ACCESS_DENIED, NOT_GIVEN),
             }
         }
-        // Its server is still the thread's: told why, its place told of no
-        // close that would answer for it.
+        // Its server is still the thread's: told why, and that it may have
+        // been done, its place told of no close that would answer for it.
         for call in stopped_out {
-            self.refuse(&call.caller, &call.caller_call, call.session_id.clone(), call.request.as_ref(), MCP_ACCESS_DENIED, SIGNED_OUT);
+            self.refuse(&call.caller, &call.caller_call, call.session_id.clone(), call.request.as_ref(), MCP_ACCESS_DENIED, SIGNED_OUT_IN_FLIGHT);
         }
         for (node, frame) in to {
             match frame {
@@ -6272,7 +6288,7 @@ impl McpHub {
             // Renewed ahead of time ([`crate::remote_mcp::REFRESH_SKEW_MS`]):
             // a token endpoint that did not answer takes nothing from a token
             // still good.
-            Err(Renewal::Away(_) | Renewal::Waiting(_)) if good_for().is_some() => Ok(tokens),
+            Err(Renewal::Away(_) | Renewal::Waiting { .. }) if good_for().is_some() => Ok(tokens),
             Err(renewal) => Err(renewal),
         }
     }
@@ -6328,9 +6344,9 @@ impl McpHub {
         }
         // Nothing to renew with: a token about to run out is tried as it is.
         let Some(refresh) = tokens.refresh_token.clone() else { return Ok(tokens) };
-        let waits = self.renewal_waits().get(token_key).filter(|wait| wait.version == version && wait.until > Instant::now()).map(|wait| wait.why.clone());
-        if let Some(why) = waits {
-            return Err(Renewal::Waiting(why));
+        let waits = self.renewal_waits().get(token_key).filter(|wait| wait.version == version && wait.until > Instant::now()).map(|wait| Renewal::Waiting { why: wait.why.clone(), until: wait.until, at_ms: wait.at_ms });
+        if let Some(waiting) = waits {
+            return Err(waiting);
         }
         // Never while a move copies the hub, nor once it has moved: a refresh
         // token may be good once, and the copy holds this one.
@@ -6387,7 +6403,7 @@ impl McpHub {
             Some(asked) => asked.clamp(RENEWAL_WAIT, RENEWAL_ASKED_MOST),
             None => RENEWAL_WAIT.saturating_mul(1 << (failures - 1).min(8)).min(RENEWAL_WAIT_MOST),
         };
-        waits.insert(token_key.to_owned(), RenewalWait { version, failures, until: now + wait, why: why.to_owned() });
+        waits.insert(token_key.to_owned(), RenewalWait { version, failures, until: now + wait, at_ms: self.record.now(), why: why.to_owned() });
     }
 
     /// `kept` over the very sign-in just renewed (`spent`, as its version
@@ -12126,13 +12142,13 @@ mod tests {
         // Asked again at once: told the same as no news, its token endpoint
         // left alone.
         let asked = || script.seen().iter().filter(|request| request.url == TOKENS_AT).count();
-        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Waiting(why) if why.contains("503")));
+        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Waiting { why, .. } if why.contains("503")));
         assert_eq!(asked(), 1);
         // The member's own test asks all the same, once.
         hub.ask_sign_in_anew(&plan.token_key);
         script.on("POST", TOKENS_AT, 502, &[], String::new());
         assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Away(why) if why.contains("502")));
-        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Waiting(why) if why.contains("502")));
+        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Waiting { why, .. } if why.contains("502")));
         assert_eq!((asked(), hub.renewal_waits()[&plan.token_key].failures), (2, 2), "left alone for longer still");
         hub.ask_sign_in_anew(&plan.token_key);
         // Refused with `invalid_grant`: signed out, in its words.
@@ -12346,7 +12362,9 @@ mod tests {
         let first = renew().await.unwrap_err();
         let Renewal::Away(why) = &first else { panic!("{first:?}") };
         assert!(why.ends_with("answered 429"), "{why}");
-        let waiting = Err(Renewal::Waiting(why.clone()));
+        let (until, at_ms) = hub.renewal_waits().get(&plan.token_key).map(|wait| (wait.until, wait.at_ms)).unwrap();
+        assert_eq!(at_ms, hub.record.now(), "when it said so");
+        let waiting = Err(Renewal::Waiting { why: why.clone(), until, at_ms });
         let (a, b) = tokio::join!(renew(), renew());
         assert_eq!((&a, &b, &renew().await), (&waiting, &waiting, &waiting), "told what it said");
         assert_eq!((asked(), left()), (1, Some(15)));
@@ -12368,7 +12386,7 @@ mod tests {
 
         // The profile found good: asked again at once, either way it is said.
         for (n, again) in [McpHub::profile_checked_ok, McpHub::profile_signed_in_again].into_iter().enumerate() {
-            assert!(matches!(renew().await, Err(Renewal::Waiting(_))));
+            assert!(matches!(renew().await, Err(Renewal::Waiting { .. })));
             assert_eq!(asked(), n + 8, "still waiting");
             again(&hub, "better-stack", &profile);
             answers(429, &[]);
@@ -18378,7 +18396,8 @@ mod tests {
 
     /// A hosted server whose profile is found ended: its thread's sessions
     /// with it end on the server, and what is under way in them, or waits on
-    /// a list, is stopped and told it is signed out. The hub's own session
+    /// a list, is stopped and told it is signed out: a call already sent, that
+    /// it may have reached the server; a list never sent, no such thing. The hub's own session
     /// stands, and the server stays the thread's, so what it asks next is
     /// told the same.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -18404,8 +18423,8 @@ mod tests {
             at.found(ended).await;
             assert!(at.hub.recheck.load(Ordering::Acquire), "{ended:?}: looked at at once");
             at.hub.revoke(None).await;
-            for call in [call.as_str(), "waits"] {
-                assert_eq!(reply_to(&mut at.sent, call).await.error.as_deref(), Some(SIGNED_OUT), "{ended:?}: {call}");
+            for (call, told) in [(call.as_str(), SIGNED_OUT_IN_FLIGHT), ("waits", SIGNED_OUT)] {
+                assert_eq!(reply_to(&mut at.sent, call).await.error.as_deref(), Some(told), "{ended:?}: {call}");
             }
             {
                 let mut state = at.hub.state();

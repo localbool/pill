@@ -1937,6 +1937,7 @@ fn the_hubs_words_are_zeron_protos() {
     // client's words around them.
     for said in [
         crate::mcp_proxy::SIGNED_OUT,
+        crate::mcp_proxy::SIGNED_OUT_IN_FLIGHT,
         crate::mcp_proxy::NOT_GIVEN,
         crate::mcp_proxy::NOT_HERE,
         crate::mcp_proxy::HOST_AWAY,

@@ -29,7 +29,9 @@
 //!   broken every [`UNHEALTHY_EVERY`], so a fix made elsewhere is seen and
 //!   its open ask answered. Each ±15% by a stable hash of the profile and
 //!   its cycle ([`jittered`]), so a restart or a failover checks no herd at
-//!   once; [`AT_ONCE`] at a time. `PILL_INTEGRATION_HEALTH_CHECK_MS` sets
+//!   once; [`AT_ONCE`] at a time. One that asked nothing, its token endpoint
+//!   left alone for a moment, is made again as that is over
+//!   ([`WAIT_RETRY_GRACE`]). `PILL_INTEGRATION_HEALTH_CHECK_MS` sets
 //!   one interval for all, unjittered (tests, live E2E).
 //! - **What is kept.** `hub.integration_profile_checked`, as [`classify`]
 //!   reads the check: not found is `missing_binary`; a machine's permission
@@ -94,6 +96,9 @@ pub const JITTER: f64 = 0.15;
 pub const TICK: Duration = Duration::from_secs(60);
 /// How long a check the machine did not answer waits to be tried again.
 pub const RETRY: Duration = Duration::from_secs(60);
+/// How long after a token endpoint may be asked again the check that found it
+/// left alone ([`Found::Waiting`]) is made again.
+pub const WAIT_RETRY_GRACE: Duration = Duration::from_secs(1);
 /// How long a profile whose incident could not be told waits to be tried
 /// again (the owner's assistant thread archived, the record busy).
 pub const TELL_RETRY: Duration = Duration::from_secs(10 * 60);
@@ -222,6 +227,9 @@ pub enum Found {
     },
     /// Nothing is said of it (the machine refused the check itself).
     Unknown(String),
+    /// Nothing was asked of it, and nothing is said: its token endpoint is
+    /// left alone until `retry_at`, for a failure counted already.
+    Waiting { reason: String, retry_at: Instant },
 }
 
 impl Found {
@@ -230,7 +238,17 @@ impl Found {
         match self {
             Found::Ok => Some(IntegrationProfileChecked::found(profile.clone(), ProfileAuthState::Ok, None)),
             Found::Broken { state, transient, reason } => Some(IntegrationProfileChecked { transient: *transient, ..IntegrationProfileChecked::found(profile.clone(), *state, Some(reason.clone())) }),
-            Found::Unknown(_) => None,
+            Found::Unknown(_) | Found::Waiting { .. } => None,
+        }
+    }
+
+    /// Until when a profile whose check kept nothing, ended at `now`, is not
+    /// checked again: its interval (`quiet`), or just past the time its token
+    /// endpoint is left alone where that is sooner.
+    fn quiet_until(&self, now: Instant, quiet: Duration) -> Instant {
+        match self {
+            Found::Waiting { retry_at, .. } => (*retry_at + WAIT_RETRY_GRACE).min(now + quiet),
+            _ => now + quiet,
         }
     }
 
@@ -809,8 +827,28 @@ pub async fn remote_check(way: &WayIn, entry: &Entry, row: &IntegrationProfileRo
             Found::Broken { state: ProfileAuthState::Expired, transient: false, reason }
         }
         crate::mcp_proxy::RemoteHealth::Away(reason) => Found::Broken { state: ProfileAuthState::Unreachable, transient: true, reason },
-        // Nothing was asked of it: what it said before is no second failure.
-        crate::mcp_proxy::RemoteHealth::Waiting(reason) => Found::Unknown(reason),
+        // Nothing was asked of it now. What it told someone else (a turn, a
+        // trigger) since the last check is a failure not counted yet, so an
+        // outage they keep running into is still found; what it said by then
+        // is no second one.
+        crate::mcp_proxy::RemoteHealth::Waiting { why, until, at_ms } => {
+            if background && last_tested_now(&way.record, row).await.is_some_and(|tested| at_ms > tested) {
+                Found::Broken { state: ProfileAuthState::Unreachable, transient: true, reason: why }
+            } else {
+                Found::Waiting { reason: why, retry_at: until }
+            }
+        }
+    }
+}
+
+/// When a profile was last tested, as its check ends: never by the `row` the
+/// check was scheduled with, which a member's own test may have passed by
+/// since (its failure is counted already). `row`'s where it is not read.
+async fn last_tested_now(record: &Record, row: &IntegrationProfileRow) -> Option<Millis> {
+    let id = row.id.clone();
+    match record.read(move |store| store.find::<IntegrationProfileRow>(id.as_str())).await {
+        Ok(Some(now)) => now.last_tested_at,
+        _ => row.last_tested_at,
     }
 }
 
@@ -1335,7 +1373,8 @@ struct Seen {
     /// Profiles whose last check said nothing ([`Found::Unknown`]: a
     /// machine that refused it, a plan that could not be made, a hosted
     /// server with no sign-in), until when they wait: their interval, never
-    /// every pass.
+    /// every pass; or, asked nothing for now ([`Found::Waiting`]), until just
+    /// past that.
     quiet_until: HashMap<IntegrationProfileId, Instant>,
 }
 
@@ -1511,11 +1550,12 @@ impl IntegrationHealth {
                     }
                 }
                 None => {
-                    // Said nothing: not checked again before its interval.
-                    if let Found::Unknown(why) = &found {
+                    // Said nothing: not checked again before its interval, or
+                    // before its token endpoint may be asked again.
+                    if let Found::Unknown(why) | Found::Waiting { reason: why, .. } = &found {
                         eprintln!("pill-hub: profile {}'s health check said nothing: {why}", row.id);
                     }
-                    seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).quiet_until.insert(row.id.clone(), Instant::now() + quiet);
+                    seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).quiet_until.insert(row.id.clone(), found.quiet_until(Instant::now(), quiet));
                 }
             }
             drop(going);
@@ -1582,7 +1622,7 @@ pub async fn manual_remote_test(way: &WayIn, args: &Value, by: Option<&pill_prot
     }
     Ok(Some(match found {
         Found::Ok => Output::IntegrationTested { ok: true, summary: Some(format!("{} answered as {}", entry.name(), row.slug)), error: None },
-        Found::Broken { reason, .. } | Found::Unknown(reason) => Output::IntegrationTested { ok: false, summary: None, error: Some(reason) },
+        Found::Broken { reason, .. } | Found::Unknown(reason) | Found::Waiting { reason, .. } => Output::IntegrationTested { ok: false, summary: None, error: Some(reason) },
     }))
 }
 
@@ -3028,24 +3068,67 @@ mod tests {
         }
     }
 
+    /// A hub with Notion connected, its one profile's token run out, and its
+    /// token endpoint busy.
+    struct Busy {
+        dir: std::path::PathBuf,
+        hub: crate::Hub,
+        clock: Arc<crate::ManualClock>,
+        server: Arc<BusyTokens>,
+        id: IntegrationProfileId,
+        token_key: String,
+    }
+
+    impl Busy {
+        async fn new(name: &str) -> Busy {
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let (dir, hub, actor) = crate::remote_mcp_oauth::tests::a_hub_at(name, None, clock.clone()).await;
+            let add = json!({ "name": "integration.profile_add", "args": { "integration_id": "notion", "name": "Work", "slug": "work", "capability_tier": "standard" } });
+            for (id, command) in [("connect", json!({ "name": "integration.connect", "args": { "integration_id": "notion" } })), ("add", add)] {
+                hub.record.apply(Envelope::new(id, actor.clone(), serde_json::from_value::<Command>(command).unwrap())).await.unwrap_or_else(|why| panic!("{id}: {why:?}"));
+            }
+            let server = Arc::new(BusyTokens::default());
+            server.busy.store(true, Ordering::SeqCst);
+            hub.way.mcp().expect("the hub's MCP servers").set_remote_transport(server.clone());
+            let id = busy_row(&hub).await.id;
+            let token_key = crate::remote_mcp::token_key("notion", Some(id.as_str()));
+            let kept: crate::remote_mcp::RemoteMcpTokens = serde_json::from_value(json!({ "access_token": "at-old", "refresh_token": "rt-1", "expires_at_ms": 1, "resource": "https://mcp.notion.com/mcp", "issuer": "https://auth.example.com", "token_endpoint": BUSY_TOKENS_AT, "client_id": "pill" })).unwrap();
+            crate::remote_mcp::RemoteMcpTokenStore::new(hub.keys.clone()).save(&token_key, &kept, crate::now_ms()).unwrap();
+            Busy { dir, hub, clock, server, id, token_key }
+        }
+
+        /// One background check of `row`, kept as the schedule keeps it.
+        async fn checked(&self, n: &str, row: &IntegrationProfileRow) -> Found {
+            let found = remote_check(&self.hub.way, &entry("notion"), row, true).await;
+            if let Some(checked) = found.command(&self.id) {
+                self.hub.record.hub(format!("found-{n}"), Command::HubIntegrationProfileChecked(checked)).await.unwrap();
+            }
+            found
+        }
+
+        /// Its token endpoint asked by another than a background check (a
+        /// turn, a trigger) once its wait is over, busy still: left alone
+        /// anew, and nothing of it kept in the record.
+        async fn asked_by_a_turn(&self) {
+            let before = self.server.asked.load(Ordering::SeqCst);
+            let said = remote_check(&self.hub.way, &entry("notion"), &busy_row(&self.hub).await, false).await;
+            assert!(matches!(said, Found::Broken { transient: true, .. }), "{said:?}");
+            assert_eq!(self.server.asked.load(Ordering::SeqCst), before + 1);
+        }
+    }
+
+    async fn busy_row(hub: &crate::Hub) -> IntegrationProfileRow {
+        hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.integration_id == "notion").unwrap()
+    }
+
     /// A token endpoint left alone for a while: a background check meanwhile
     /// asks nothing and says nothing, so one failure is never counted twice
     /// (`unreachable` on the second). The member's own test asks it at once,
     /// and finds it back as soon as it is.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_token_endpoint_left_alone_is_no_second_failure_and_the_members_test_asks_it() {
-        let (dir, hub, actor) = crate::remote_mcp_oauth::tests::a_hub("health-token-wait", None).await;
-        let add = json!({ "name": "integration.profile_add", "args": { "integration_id": "notion", "name": "Work", "slug": "work", "capability_tier": "standard" } });
-        for (id, command) in [("connect", json!({ "name": "integration.connect", "args": { "integration_id": "notion" } })), ("add", add)] {
-            hub.record.apply(Envelope::new(id, actor.clone(), serde_json::from_value::<Command>(command).unwrap())).await.unwrap_or_else(|why| panic!("{id}: {why:?}"));
-        }
-        let row = || async { hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.integration_id == "notion").unwrap() };
-        let server = Arc::new(BusyTokens::default());
-        server.busy.store(true, Ordering::SeqCst);
-        hub.way.mcp().expect("the hub's MCP servers").set_remote_transport(server.clone());
-        let id = row().await.id;
-        let kept: crate::remote_mcp::RemoteMcpTokens = serde_json::from_value(json!({ "access_token": "at-old", "refresh_token": "rt-1", "expires_at_ms": 1, "resource": "https://mcp.notion.com/mcp", "issuer": "https://auth.example.com", "token_endpoint": BUSY_TOKENS_AT, "client_id": "pill" })).unwrap();
-        crate::remote_mcp::RemoteMcpTokenStore::new(hub.keys.clone()).save(&crate::remote_mcp::token_key("notion", Some(id.as_str())), &kept, crate::now_ms()).unwrap();
+        let Busy { dir, hub, server, id, .. } = Busy::new("health-token-wait").await;
+        let row = || busy_row(&hub);
         let asked = || server.asked.load(Ordering::SeqCst);
 
         let found = remote_check(&hub.way, &entry("notion"), &row().await, true).await;
@@ -3053,7 +3136,7 @@ mod tests {
         hub.record.hub("found-1".to_owned(), Command::HubIntegrationProfileChecked(found.command(&id).unwrap())).await.unwrap();
         for _ in 0..3 {
             let found = remote_check(&hub.way, &entry("notion"), &row().await, true).await;
-            assert!(matches!(&found, Found::Unknown(why) if why.contains("429")), "{found:?}");
+            assert!(matches!(&found, Found::Waiting { reason, .. } if reason.contains("429")), "{found:?}");
             assert!(found.command(&id).is_none(), "nothing to keep");
         }
         let after = row().await;
@@ -3069,5 +3152,100 @@ mod tests {
         assert_eq!((asked(), row().await.auth_state), (3, ProfileAuthState::Ok));
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An outage turns and triggers keep running into: each failure of
+    /// theirs since the last check is counted by the next one, which asks
+    /// nothing itself, so the profile is still found `unreachable`; and
+    /// counted once, whatever row a check was scheduled with.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_token_endpoint_others_found_away_since_the_last_check_is_a_failure_counted_once() {
+        let busy = Busy::new("health-token-wait-anew").await;
+        let asked = || busy.server.asked.load(Ordering::SeqCst);
+        let stands = || async {
+            let row = busy_row(&busy.hub).await;
+            (row.auth_state, row.health_consecutive_failures)
+        };
+
+        // Never tested: another's failure is no check's to count.
+        busy.asked_by_a_turn().await;
+        assert!(matches!(busy.checked("0", &busy_row(&busy.hub).await).await, Found::Waiting { .. }));
+        // The first failure, a check's own.
+        busy.hub.way.mcp().unwrap().ask_sign_in_anew(&busy.token_key);
+        assert!(matches!(busy.checked("1", &busy_row(&busy.hub).await).await, Found::Broken { transient: true, .. }));
+        assert_eq!((asked(), stands().await), (2, (ProfileAuthState::Ok, 1)));
+
+        // A turn's, since.
+        let scheduled_before = busy_row(&busy.hub).await;
+        busy.clock.advance(1);
+        busy.asked_by_a_turn().await;
+        assert_eq!((asked(), stands().await), (3, (ProfileAuthState::Ok, 1)), "nothing kept of a turn's");
+        busy.clock.advance(1);
+        let found = busy.checked("2", &scheduled_before).await;
+        assert!(matches!(&found, Found::Broken { state: ProfileAuthState::Unreachable, transient: true, reason } if reason.contains("429")), "{found:?}");
+        assert_eq!((asked(), stands().await), (3, (ProfileAuthState::Unreachable, 2)), "the second in a row, nothing asked");
+
+        // The same one again, also by a check scheduled before it was counted.
+        for (n, row) in [("3", busy_row(&busy.hub).await), ("4", scheduled_before)] {
+            let found = busy.checked(n, &row).await;
+            assert!(matches!(&found, Found::Waiting { .. }), "{n}: {found:?}");
+        }
+        assert_eq!((asked(), stands().await), (3, (ProfileAuthState::Unreachable, 2)));
+        busy.hub.stop().await;
+        let _ = std::fs::remove_dir_all(&busy.dir);
+    }
+
+    /// A check that asked nothing waits until just past the time its token
+    /// endpoint is left alone, never past its own interval; one that says
+    /// nothing for any other reason, its interval.
+    #[test]
+    fn a_check_that_asked_nothing_is_quiet_until_its_token_endpoint_may_be_asked() {
+        let now = Instant::now();
+        let waiting = Found::Waiting { reason: "answered 429".into(), retry_at: now + Duration::from_secs(15) };
+        assert_eq!(waiting.quiet_until(now, SERVER_EVERY), now + Duration::from_secs(15) + WAIT_RETRY_GRACE);
+        assert_eq!(waiting.quiet_until(now, Duration::from_secs(5)), now + Duration::from_secs(5));
+        assert_eq!(Found::Unknown("the machine refused it".into()).quiet_until(now, SERVER_EVERY), now + SERVER_EVERY);
+    }
+
+    /// The schedule: a check due while its token endpoint is left alone is
+    /// made again as soon as it may be asked, not an interval later.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_check_due_while_a_token_endpoint_is_left_alone_is_made_again_once_it_may_be_asked() {
+        let busy = Busy::new("health-token-wait-schedule").await;
+        let asked = || busy.server.asked.load(Ordering::SeqCst);
+        busy.checked("1", &busy_row(&busy.hub).await).await;
+        busy.clock.advance(2 * SERVER_EVERY.as_millis() as Millis);
+        let health = IntegrationHealth::new(busy.hub.way.clone(), None);
+        let ended = async || {
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while health.seen().going.contains(&busy.id) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("its check ended")
+        };
+
+        health.pass(true).await;
+        ended().await;
+        let left = health.seen().quiet_until.get(&busy.id).copied().expect("quiet").saturating_duration_since(Instant::now());
+        assert!(left <= Duration::from_secs(16), "15s and the grace, not {SERVER_EVERY:?}: {left:?}");
+        assert_eq!((asked(), busy_row(&busy.hub).await.health_consecutive_failures), (1, 1), "nothing asked, nothing counted");
+
+        // Not before then, whatever else would let it be.
+        health.seen().tried.clear();
+        health.pass(true).await;
+        assert!(!health.seen().tried.contains_key(&busy.id), "still quiet");
+
+        // Its time over, and the endpoint back.
+        busy.server.busy.store(false, Ordering::SeqCst);
+        busy.hub.way.mcp().unwrap().ask_sign_in_anew(&busy.token_key);
+        health.seen().quiet_until.insert(busy.id.clone(), Instant::now());
+        health.pass(true).await;
+        ended().await;
+        let row = busy_row(&busy.hub).await;
+        assert_eq!((asked(), row.auth_state, row.health_consecutive_failures), (2, ProfileAuthState::Ok, 0));
+        busy.hub.stop().await;
+        let _ = std::fs::remove_dir_all(&busy.dir);
     }
 }
