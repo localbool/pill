@@ -89,9 +89,11 @@ for (const finger of [false, true]) {
       for (const [as, name] of [["source-known", known], ["source-unknown", lost]]) {
         await openVault(app, name);
         await app.until(`document.querySelector('.vt-area .vt-nm')?.textContent === ${J(name)}`, 20_000);
+        await app.run(`(() => { for (let s = document.querySelector(".vt-area"); s; s = s.parentElement) s.scrollTop = 0; return true; })()`);
         await is(`${as}: its sync is not known`, `document.querySelector('[data-vault=provenance] .fault')?.textContent === "Status unknown"`);
         await is(`${as}: never Synced`, `!document.querySelector('.vt-detail').innerText.includes("Synced")`);
         await is(`${as}: no Edit`, "!document.querySelector('.vt-edit-b')");
+        await is(`${as}: its name whole in the table`, `(() => { const n = document.querySelector('.vt-r[data-secret=${J(name)}] .vt-name-n'); return !n?.clientWidth || n.scrollWidth <= n.clientWidth + 1; })()`);
         await snap(as);
         await app.run("(document.querySelector('.vt-more-b')?.click(), true)");
         await sleep(400);

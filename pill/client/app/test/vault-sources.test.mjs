@@ -95,7 +95,7 @@ test("what agents keep is drawn, asked for and changed only on a hub that says s
   assert.match(code("settings/vaultParts.tsx"), /export const agentWritesOn = \(\): boolean => hasFeature\("agent_vault_writes"\);/);
   const entry = code("settings/VaultEntry.tsx");
   assert.match(entry, /<Show when=\{agentWritesOn\(\) && entry\(\)\.history_count\}>\s*<HistorySection/);
-  assert.match(entry, /const scope = \(\) => \(agentWritesOn\(\) && !synced\(\) && /, "a key's scope");
+  assert.match(entry, /const scope = \(\) => \(agentWritesOn\(\) && !fromManager\(entry\(\)\) && /, "a key's scope");
   assert.match(code("settings/VaultAuthor.tsx"), /<Show when=\{agentMade\(props\.entry\)\}>\s*<Fact name="Origin"/);
   assert.match(code("settings/VaultAccess.tsx"), /<Show when=\{agentWritesOn\(\)\}>\s*<Grant id="vt-hm" name="Home threads"/);
   // The commands and the read go out from one file, on the line that carries the vault's unlock.
@@ -385,13 +385,13 @@ test("password manager sync is drawn only on the hub's word, and every way to on
   const sends = ALL.filter((f) => /vaultSend\("vault\./.test(code(f))).sort();
   assert.deepEqual(sends, ["settings/VaultConflictSheet.tsx", "settings/VaultSourceWizard.tsx", "settings/VaultSources.tsx", "settings/vaultWrites.ts"]);
   const l = code("settings/VaultList.tsx");
-  assert.match(l, /const columns = createMemo\(\(\) => all\(\)\.some\(\(x\) => agentMade\(x\.e\) \|\| \(vaultSyncEnabled\(\) && !!x\.e\.source_id\)\)\);/, "nor a column of where each came from");
+  assert.match(l, /const columns = createMemo\(\(\) => all\(\)\.some\(\(x\) => agentMade\(x\.e\) \|\| \(vaultSyncEnabled\(\) && fromManager\(x\.e\)\)\)\);/, "nor a column of where each came from");
   assert.match(l, /<Show when=\{vaultSyncEnabled\(\)\}>\s*<VaultSourceWizard[\s\S]*?<VaultConflictSheet[\s\S]*?<CredentialSheet[\s\S]*?<\/Show>/);
   assert.match(l, /vaultSyncEnabled\(\) \? \(\["-", \{ value: "source"/, "Add offers no password manager");
   assert.match(l, /const tab = \(\): TabId => \(vaultTab\(\) === "sources" && !vaultSyncEnabled\(\) \? "all" : vaultTab\(\)\);/, "a remembered Sources tab is All");
   assert.match(l, /when=\{vaultSyncEnabled\(\) && loaded\(\) && sourcesIn\(\) && !sources\(\)\.length\}/, "nor is one offered");
   const e = code("settings/VaultEntry.tsx");
-  assert.match(e, /when=\{vaultSyncEnabled\(\) && synced\(\)\}/);
+  assert.match(e, /when=\{vaultSyncEnabled\(\) && fromManager\(entry\(\)\)\}/);
   assert.match(e, /<Show when=\{hasGrants\(entry\(\)\) && \(!synced\(\) \|\| !!source\(\) \|\| sourcesIn\(\)\)\}>/);
   assert.match(code("settings/VaultAccess.tsx"), /e\.kind === "card" \|\| \(e\.kind === "password" && \(vaultSyncEnabled\(\) \|\| \(agentWritesOn\(\) && !e\.source_id\)\)\) \|\| \(e\.kind === "totp" && agentMade\(e\)\);/, "a login's Access is drawn with it, or, one of the owner's or an agent's, where agents keep logins; with neither, Access is a card's alone");
   assert.match(e, /const conflict = \(\) => vaultSyncEnabled\(\) &&/);

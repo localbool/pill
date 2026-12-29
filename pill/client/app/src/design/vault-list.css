@@ -650,6 +650,21 @@ html[data-u-at="desk"] .vt-table > thead {
   .vt-table .vt-r > .vt-c-alw {
     padding-inline-end: var(--vt-in);
   }
+  /* Its state under its name, in the row's own height: beside it, the name is what would be cut. */
+  .vt-r-b:has(> .vt-name-n + .vt-r-st) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-content: center;
+    row-gap: 0;
+  }
+  .vt-r-b:has(> .vt-name-n + .vt-r-st) > :first-child {
+    grid-row: 1 / span 2;
+  }
+  .vt-name-n + .vt-r-st {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 @container vt-root (max-width: 499px) {
   .vt-table .vt-c-acc {

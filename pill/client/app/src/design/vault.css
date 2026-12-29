@@ -845,6 +845,12 @@ dl.vt-stats.vt-stats {
   font: inherit;
   cursor: pointer;
 }
+/* A manager named with nothing to open: its mark and name as in the press above. */
+.vt-stat-m {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .vt-stat-t {
   min-width: 0;
   overflow: hidden;
@@ -854,7 +860,8 @@ dl.vt-stats.vt-stats {
   flex: none;
   color: var(--u-text-2);
 }
-.vt-stat-b > .vt-gl {
+.vt-stat-b > .vt-gl,
+.vt-stat-m > .vt-gl {
   color: var(--u-text-2);
 }
 @media (hover: hover) {

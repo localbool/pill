@@ -492,7 +492,19 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
       <Show when={vaultSyncEnabled() && fromManager(entry())}>
         <dl class="vt-facts" data-vault="provenance" aria-label={t("settings.vaultSources.sync")}>
           <Fact name={t("settingsInline.harnesses.source")}>
-            <Show when={source()} fallback={entry().provider ? PROVIDER_INFO[entry().provider!].name : t(unread() ? "settings.desktopIntegrationSection.unknown" : "settings.vaultEntry.gone")}>
+            <Show
+              when={source()}
+              fallback={
+                <Show when={entry().provider} fallback={t(unread() ? "settings.desktopIntegrationSection.unknown" : "settings.vaultEntry.gone")}>
+                  {(p) => (
+                    <span class="vt-stat-m">
+                      <ManagerGlyph provider={p()} />
+                      <span>{PROVIDER_INFO[p()].name}</span>
+                    </span>
+                  )}
+                </Show>
+              }
+            >
               {(s) => (
                 <button type="button" class="vt-stat-b" data-detail-key={`vault:src:${s().id}`} onClick={() => props.go("vault", ["sources", s().id])}>
                   <ManagerGlyph provider={s().provider} />
