@@ -36,6 +36,16 @@ async function open(app) {
   const type = (words) => app.run(`(() => { const i = document.querySelector('.term .tri input'); i.value = ${J(words)}; i.dispatchEvent(new Event('input', { bubbles: true })); i.form.requestSubmit(); return true; })()`);
   await type("npm run check");
   await app.until(`[...document.querySelectorAll('.trj')].some((j) => j.textContent.includes('ran npm run check'))`, 20_000);
+  // Before it prints, Stop has no Copy after it: measured the moment it is drawn so, as the first words come 250ms in.
+  await app.run(`(() => {
+    const look = () => {
+      const stop = document.querySelector('.trj .jo[data-state=running] .joa>.btn:only-child');
+      if (stop) (window.__quiet = stop.closest('.jos').getBoundingClientRect().right - stop.getBoundingClientRect().right), seen.disconnect();
+    };
+    const seen = new MutationObserver(look);
+    seen.observe(document.querySelector('.term'), { subtree: true, childList: true, attributes: true, attributeFilter: ['data-state'] });
+    return true;
+  })()`);
   await type("stand-in:stream 600");
   await app.until(`!!document.querySelector('.trj .jo[data-state=running] .joa>.btn') && !!document.querySelector('.trj .jo[data-state=running] .joa>.ib')`, 20_000);
   return block;
@@ -51,7 +61,9 @@ const measure = (app, block) =>
     };
     const all = (root, sel) => [...root.querySelectorAll(sel)].map(own);
     const h = (sel) => document.querySelector(sel).getBoundingClientRect().height;
-    return { reply: all(${block}, '.jos button'), drawer: all(document.querySelector('.term'), 'button, input'), head: h('.term .trh'), line: h('.term .tri'), foot: h('.trj .jos'), wide: document.documentElement.scrollWidth - innerWidth };
+    const copy = document.querySelector('.trj .jo[data-state=running] .joa>.ib'), c = getComputedStyle(copy);
+    const ends = copy.closest('.jos').getBoundingClientRect().right - copy.getBoundingClientRect().right + (c.backgroundClip === 'content-box' ? parseFloat(c.paddingRight) : 0);
+    return { ends, quiet: window.__quiet ?? null, reply: all(${block}, '.jos button'), drawer: all(document.querySelector('.term'), 'button, input'), head: h('.term .trh'), line: h('.term .tri'), foot: h('.trj .jos'), wide: document.documentElement.scrollWidth - innerWidth };
   })()`);
 
 /**
@@ -91,6 +103,9 @@ async function openSheet(app) {
   })()`);
 }
 
+/** Stop, alone at the foot's end while nothing is printed, is painted as far from the edge as Copy's disc is after it. */
+const stopHolds = (m) => assert.ok(near(m.ends, 8) && m.quiet !== null && near(m.quiet, m.ends), `Stop alone ends where Copy does: ${J({ stop: m.quiet, copy: m.ends })}`);
+
 /** Its foot: the state's words level with the copy button's middle, whatever its size, and room above and below them. */
 function footHolds(sheet, press) {
   assert.ok(sheet.name === "Copy output" && near(sheet.w, press) && near(sheet.h, press) && near(sheet.painted, 32), J(sheet));
@@ -125,6 +140,7 @@ for (const [what, width, height, phone] of [
       }
       // 44, and the one line each of the first two has.
       assert.ok(near(m.head, 45) && near(m.line, 45) && near(m.foot, 44), J(m));
+      stopHolds(m);
       assert.ok(m.wide <= 0, "nothing wider than the screen");
       // A clear edge is never a border on an icon's button: High Contrast draws one.
       await forcedColors(app, true);
@@ -148,6 +164,7 @@ test("a desktop with a mouse: the same controls keep their compact 32px; each co
     assert.deepEqual(m.drawer.map((c) => c.name), NAMES);
     for (const c of [...m.reply, ...m.drawer].filter((c) => !c.field)) assert.ok(near(c.h, 32) && near(c.painted, 32), `${c.name}: ${J(c)}`);
     assert.ok(near(m.head, 41) && near(m.line, 41) && near(m.foot, 40), J(m));
+    stopHolds(m);
 
     const said = await app.run(`[...document.querySelectorAll('.term .trc')].map((p) => {
       const s = getSelection(); s.selectAllChildren(p); const copied = s.toString().trim(); s.removeAllRanges();

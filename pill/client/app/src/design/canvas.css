@@ -384,6 +384,8 @@
   .jos{padding-inline-end:2px}
   :is(.jos>.joa,.trh>.tra,.term>.tri)>.ib{width:44px;height:44px;padding:6px;background-clip:content-box;outline-offset:-4px}
   :is(.jos>.joa,.trh>.tra)>.btn{height:44px;border-block:6px solid transparent;border-radius:16px/22px;background-clip:padding-box}
+  /* nothing printed yet, so no Copy after it: Stop is painted where Copy's disc ends, 8px in */
+  .jos>.joa>.btn:last-child{margin-inline-end:6px}
   .tri>input{align-self:stretch}
 }
 
