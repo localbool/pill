@@ -739,8 +739,8 @@ there is not Pill's. What holds them:
   own address is checked besides; on Linux WebKitGTK does not say which frame asked, so there the key
   alone keeps a framed site out. On Windows WebView2 runs the script that carries the key in every
   frame, so there the asking frame's address keeps a framed site out instead: the web view puts it on
-  each request (`Origin`), and only the hub's own is answered. The other way to ask, a message to the
-  app (`WebMessageReceived`), is heard from the page itself and from no frame.
+  each request (`Origin`), and only the hub's own may run Pill's commands. The other way to ask, a
+  message to the app (`WebMessageReceived`), is heard from the page itself and from no frame.
 
 ## Folder access
 
