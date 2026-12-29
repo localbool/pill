@@ -23,6 +23,7 @@
 //! value nested past [`MOST_DEPTH`], more than [`MOST_BRANCHES`] branches,
 //! and a field or item that a branch allowing anything leaves open.
 
+use pill_proto::tool_run::keys_listed;
 use serde_json::{Map, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -804,8 +805,8 @@ fn reads_as_a_path(text: &str) -> bool {
 /// arguments) for a board `thread` that names a conversation thread or a
 /// board post by its id, for a reply sent `to` something with no
 /// `thread`, for a `job_start` key none of it reads ([`job_start_keys`]),
-/// for an `item_hold` key, or a key of its or `item_file`'s `holder`, that
-/// is not read ([`item_keys`]),
+/// for a key of an `item_hold` or an `item_file`, or of its `holder`, that is
+/// not read ([`item_keys`]),
 /// for a `files_grep` `pattern` with no `query` ([`GREP_PATTERN_SAID`]),
 /// and for board `labels` listed as `"key=value"` when any is no label
 /// ([`labels_listed`]). A running sandbox named with `keep: true` is read
@@ -1058,13 +1059,13 @@ fn job_start_keys(fields: &Map<String, Value>) -> Result<(), String> {
     Err(format!("the arguments of `job_start`: {}", why.join("; ")))
 }
 
-// An `item_hold`'s arguments, and the `holder` object it and `item_file`
-// take, held to the keys they read. `ItemHold` and `Holder` stay open too
-// (rows and old commands are read again), so an `auto_dispatch` sent in
-// `holder` was dropped with the call answered done, and a `role_id` handed
-// the item to an agent of any role. Refused here as a `job_start`'s keys
-// are, even sent `null`, all in one refusal. A test holds these lists to
-// the tools' schemas.
+// An `item_hold`'s and an `item_file`'s arguments, and the `holder` object
+// they take, held to the keys they read. `ItemHold`, `ItemFile` and `Holder`
+// stay open too (rows and old commands are read again), so an
+// `auto_dispatch` sent in `holder` was dropped with the call answered done,
+// and a `role_id` handed the item to an agent of any role. Refused here as
+// a `job_start`'s keys are, even sent `null`, all in one refusal. A test
+// holds these lists to the tools' schemas.
 
 /// `item_hold`'s keys: [`pill_proto::command::ItemHold`]'s, then the hub's.
 /// A worker's `auto_dispatch` is read: the record ignores a `true`, and the
@@ -1084,6 +1085,19 @@ const ITEM_FILE_KEYS: &[&str] = &[
     "project", "outcome", "thread", "title", "body", "rank", "holder", "closes_on", "waits_on", "gate", "things", "source", "claim", "max_runs", "place", "paths", "repo", "auto_dispatch", "lanes",
     "touches", "target",
 ];
+/// `item_file`'s keys at its top: [`ITEM_FILE_KEYS`], `id` (a chosen one is
+/// refused later, in words of its own) and the hub's.
+const ITEM_FILE_TOP_KEYS: &[&str] = &[
+    "id", "project", "outcome", "thread", "title", "body", "rank", "holder", "closes_on", "waits_on", "gate", "things", "source", "claim", "max_runs", "place", "paths", "repo", "auto_dispatch",
+    "lanes", "touches", "target", crate::tools::IDEMPOTENCY_KEY,
+];
+/// The keys of [`ITEM_FILE_TOP_KEYS`] read but not offered (`id`,
+/// [`crate::tools::ITEM_FILE_OMITTED`] and the hub's), so never listed as
+/// its arguments.
+const ITEM_FILE_UNOFFERED: &[&str] = &["id", "source", "rank", crate::tools::IDEMPOTENCY_KEY];
+/// The hub's keys of [`ITEM_FILE_TOP_KEYS`], no field of `ItemFile`'s.
+#[cfg(test)]
+const ITEM_FILE_HUB_KEYS: &[&str] = &[crate::tools::IDEMPOTENCY_KEY];
 /// The keys of each kind of [`pill_proto::Holder`], by its `kind`.
 const HOLDER_VARIANT_KEYS: &[(&str, &[&str])] = &[
     ("agent", &["kind", "role"]),
@@ -1097,15 +1111,24 @@ const HOLDER_VARIANT_KEYS: &[(&str, &[&str])] = &[
 /// `name`, which may be meant for the item.
 const HOLDER_KEYS_SENT_BESIDE: &[&str] = &["kind", "role", "member", "who", "until"];
 
-/// The keys of [`ITEM_HOLD_KEYS`] offered: those a refusal lists.
+/// The keys of [`ITEM_HOLD_KEYS`] offered: those a refusal lists. The same
+/// for every caller (`tools::offered(None)`'s, `auto_dispatch` among them):
+/// who calls is not known here, a worker may send `auto_dispatch: false`,
+/// and [`crate::tools::argument_hint`] adds the caller's own `Expected:`
+/// line.
 fn item_hold_offered() -> Vec<&'static str> {
     ITEM_HOLD_KEYS.iter().copied().filter(|key| !ITEM_HOLD_UNOFFERED.contains(key)).collect()
 }
 
+/// The keys of [`ITEM_FILE_TOP_KEYS`] offered: those a refusal lists.
+fn item_file_offered() -> Vec<&'static str> {
+    ITEM_FILE_TOP_KEYS.iter().copied().filter(|key| !ITEM_FILE_UNOFFERED.contains(key)).collect()
+}
+
 /// Why `fields` of an `item_hold` or an `item_file` are refused: every key
-/// at `item_hold`'s top, then in either's `holder`, that is not read.
+/// at its top, then in its `holder`, that is not read.
 fn item_keys(tool: &str, fields: &Map<String, Value>) -> Result<(), String> {
-    let mut why = if tool == "item_hold" { item_hold_keys(fields) } else { Vec::new() };
+    let mut why = if tool == "item_hold" { item_hold_keys(fields) } else { item_file_keys(fields) };
     why.extend(holder_keys(tool, fields));
     if why.is_empty() {
         return Ok(());
@@ -1113,21 +1136,29 @@ fn item_keys(tool: &str, fields: &Map<String, Value>) -> Result<(), String> {
     Err(format!("the arguments of `{tool}`: {}", why.join("; ")))
 }
 
-/// What is wrong with the keys at the top of an `item_hold`: those that go
-/// in `holder`, then those it does not have, then the ones it does.
+/// What is wrong with the keys at the top of an `item_hold`.
 fn item_hold_keys(fields: &Map<String, Value>) -> Vec<String> {
+    item_top_keys("item_hold", fields, ITEM_HOLD_KEYS, &item_hold_offered())
+}
+
+/// What is wrong with the keys at the top of an `item_file`.
+fn item_file_keys(fields: &Map<String, Value>) -> Vec<String> {
+    item_top_keys("item_file", fields, ITEM_FILE_TOP_KEYS, &item_file_offered())
+}
+
+/// What is wrong with the keys at the top of `tool`, which reads `known`:
+/// those that go in `holder`, then those it does not have, with the ones it
+/// is `offered`.
+fn item_top_keys(tool: &str, fields: &Map<String, Value>, known: &[&str], offered: &[&str]) -> Vec<String> {
     let mut why = Vec::new();
-    let (misplaced, unknown): (Vec<&str>, Vec<&str>) = unknown_keys(fields, ITEM_HOLD_KEYS).into_iter().partition(|key| HOLDER_KEYS_SENT_BESIDE.contains(key));
+    let (misplaced, unknown): (Vec<&str>, Vec<&str>) = unknown_keys(fields, known).into_iter().partition(|key| HOLDER_KEYS_SENT_BESIDE.contains(key));
     if !misplaced.is_empty() {
         let inside = std::iter::once("kind").chain(misplaced.iter().copied().filter(|key| *key != "kind")).map(|key| format!("{key}: ...")).collect::<Vec<_>>().join(", ");
-        why.push(format!("{} inside `holder` (`holder: {{ {inside} }}`, or `holder` as a string like `\"rol_...\"`), not at the top level of `item_hold`", belong(&misplaced)));
+        why.push(format!("{} inside `holder` (`holder: {{ {inside} }}`, or `holder` as a string like `\"rol_...\"`), not at the top level of `{tool}`", belong(&misplaced)));
     }
     if !unknown.is_empty() {
         let (what, are) = if unknown.len() == 1 { ("argument", "is") } else { ("arguments", "are") };
-        why.push(format!("{} {are} no {what} of `item_hold`", listed(&unknown, ", ")));
-    }
-    if !why.is_empty() {
-        why.push(format!("its arguments are {}", listed(&item_hold_offered(), ", ")));
+        why.push(format!("{} {are} no {what} of `{tool}`; its arguments are {}", keys_listed(unknown), listed(offered, ", ")));
     }
     why
 }
@@ -1144,9 +1175,10 @@ fn holder_keys(tool: &str, fields: &Map<String, Value>) -> Vec<String> {
     let goes_at_top = |key: &str| key != "holder" && key != crate::tools::IDEMPOTENCY_KEY && top.contains(&key);
     let (misplaced, unknown): (Vec<&str>, Vec<&str>) = unknown_keys(holder, known).into_iter().partition(|key| goes_at_top(key));
     if !misplaced.is_empty() {
-        // A worker that only moved it to the top would have it ignored.
+        // A worker that only moved a `true` to the top would have it
+        // ignored; its `false` is read there.
         let hives = if tool == "item_hold" && misplaced.contains(&"auto_dispatch") {
-            " (only Hive or the member can set `auto_dispatch: true`, and a worker's is ignored: a worker hands on without `auto_dispatch`, or with `holder` as a string like `\"rol_...\"`)"
+            " (only Hive or the member can set `auto_dispatch: true`; a worker's `true` is ignored — pass `auto_dispatch: false` at the top level to hold back, or omit it / pass `holder` as a string like `\"rol_...\"`)"
         } else {
             ""
         };
@@ -1155,7 +1187,9 @@ fn holder_keys(tool: &str, fields: &Map<String, Value>) -> Vec<String> {
     if !unknown.is_empty() {
         let what = if unknown.len() == 1 { "key" } else { "keys" };
         let words = crate::tools::ITEM_HOLDER_WORDS.trim_end_matches('.');
-        why.push(format!("`holder` of `kind: \"{kind}\"` has no {what} {}; its keys are {} (or send `holder` as a string: {words})", listed(&unknown, ", "), listed(known, ", ")));
+        // Read in words too, and said only to a caller that means it.
+        let system = if *kind == "system" { ", `system:<name>`" } else { "" };
+        why.push(format!("`holder` of `kind: \"{kind}\"` has no {what} {}; its keys are {} (or send `holder` as a string: {words}{system})", keys_listed(unknown), listed(known, ", ")));
     }
     why
 }
@@ -1173,9 +1207,19 @@ fn belong(keys: &[&str]) -> String {
     format!("{} {}", listed(keys, ", "), if keys.len() == 1 { "belongs" } else { "belong" })
 }
 
-/// `keys` each in backticks, joined by commas, each followed by its hint.
+/// How many keys a caller sent [`hinted`] says: as many as [`keys_listed`].
+const KEYS_SAID: usize = 6;
+
+/// `keys` a caller sent, sorted, said as [`keys_listed`] says them (the first
+/// [`KEYS_SAID`], each cut and made plain), each followed by its hint, read
+/// from the key as sent.
 fn hinted(keys: &[&str], hint: impl Fn(&str) -> Option<String>) -> String {
-    keys.iter().map(|key| format!("`{key}`{}", hint(key).unwrap_or_default())).collect::<Vec<_>>().join(", ")
+    let said: Vec<String> = keys.iter().take(KEYS_SAID).map(|key| format!("{}{}", keys_listed(vec![key]), hint(key).unwrap_or_default())).collect();
+    let more = match keys.len().saturating_sub(KEYS_SAID) {
+        0 => String::new(),
+        more => format!(" +{more} more"),
+    };
+    format!("{}{more}", said.join(", "))
 }
 
 /// Why `keys` are refused in the object at `at`, naming its keys.
@@ -1204,7 +1248,8 @@ fn in_seconds(key: &str) -> &'static str {
     if key.ends_with("_s") { ", in seconds" } else { "" }
 }
 
-/// `keys` each in backticks, joined by `by`.
+/// `keys` each in backticks, joined by `by`: names of the tools' own, never
+/// a caller's ([`keys_listed`], [`hinted`]).
 fn listed(keys: &[&str], by: &str) -> String {
     keys.iter().map(|key| format!("`{key}`")).collect::<Vec<_>>().join(by)
 }
@@ -2990,7 +3035,7 @@ mod tests {
     }
 
     const MEMBER: &str = "mem_01ARZ3NDEKTSV4RRFFQ69G5FAV";
-    const HIVES_ALONE: &str = "`auto_dispatch` belongs at the top level of `item_hold`, not inside `holder` (only Hive or the member can set `auto_dispatch: true`, and a worker's is ignored: a worker hands on without `auto_dispatch`, or with `holder` as a string like `\"rol_...\"`)";
+    const HIVES_ALONE: &str = "`auto_dispatch` belongs at the top level of `item_hold`, not inside `holder` (only Hive or the member can set `auto_dispatch: true`; a worker's `true` is ignored — pass `auto_dispatch: false` at the top level to hold back, or omit it / pass `holder` as a string like `\"rol_...\"`)";
 
     /// An `item_hold` or `item_file` refused, and left as sent: why.
     fn item_refused(tool: &str, arguments: Value) -> String {
@@ -3041,6 +3086,20 @@ mod tests {
         let mut own = keys(ITEM_FILE_KEYS);
         assert!(own.insert("id".to_owned()), "`id` is the record's to mint");
         assert_eq!(keys_of(&[file], file), own, "ItemFile's fields");
+        let top: std::collections::BTreeSet<String> = keys(ITEM_FILE_TOP_KEYS).difference(&keys(ITEM_FILE_HUB_KEYS)).cloned().collect();
+        assert_eq!(top, own, "ItemFile's fields, at its top");
+        for hub in ITEM_FILE_HUB_KEYS {
+            assert!(ITEM_FILE_TOP_KEYS.contains(hub) && !own.contains(*hub), "{hub} is the hub's, no field of ItemFile");
+        }
+        let (offered, _) = crate::tools::offered(None).into_iter().find(|(tool, _)| tool.name == "item_file").expect("item_file is offered");
+        let said: std::collections::BTreeSet<String> = offered.input["properties"].as_object().expect("properties").keys().cloned().collect();
+        assert_eq!(said, keys(&item_file_offered()), "a refusal lists what is offered, no more");
+        for unoffered in ITEM_FILE_UNOFFERED {
+            assert!(ITEM_FILE_TOP_KEYS.contains(unoffered) && !said.contains(*unoffered), "{unoffered}");
+        }
+        for omitted in crate::tools::ITEM_FILE_OMITTED {
+            assert!(ITEM_FILE_UNOFFERED.contains(omitted), "{omitted}");
+        }
 
         let known: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = HOLDER_VARIANT_KEYS.iter().map(|(kind, known)| ((*kind).to_owned(), keys(known))).collect();
         assert_eq!(known.len(), HOLDER_VARIANT_KEYS.len(), "each kind once");
@@ -3058,7 +3117,7 @@ mod tests {
             assert_eq!(variants, known, "{tool}: Holder's kinds and their fields");
         }
         for key in HOLDER_KEYS_SENT_BESIDE {
-            assert!(known.values().any(|known| known.contains(*key)) && !ITEM_HOLD_KEYS.contains(key), "{key}");
+            assert!(known.values().any(|known| known.contains(*key)) && !ITEM_HOLD_KEYS.contains(key) && !ITEM_FILE_TOP_KEYS.contains(key), "{key}");
         }
     }
 
@@ -3128,6 +3187,7 @@ mod tests {
                     sent[key] = value;
                     let why = item_refused(tool, holding(tool, sent));
                     assert!(why.contains(&format!("`holder` of `kind: \"{kind}\"` has no key `{key}`; its keys are {} (or send `holder` as a string: `rol_…`", listed(known, ", "))), "{why}");
+                    assert!(why.ends_with(if kind == "system" { "`time:ms`, `system:<name>`)" } else { "`time:ms`)" }), "its own words, to a `system` alone: {why}");
                 }
                 let mut sent = holder.clone();
                 sent["zeta"] = json!(1);
@@ -3189,7 +3249,7 @@ mod tests {
                 args[key] = value;
                 assert_eq!(
                     item_refused("item_hold", args),
-                    format!("the arguments of `item_hold`: `{key}` belongs inside `holder` (`holder: {{ kind: ..., {key}: ... }}`, or `holder` as a string like `\"rol_...\"`), not at the top level of `item_hold`; {arguments}")
+                    format!("the arguments of `item_hold`: `{key}` belongs inside `holder` (`holder: {{ kind: ..., {key}: ... }}`, or `holder` as a string like `\"rol_...\"`), not at the top level of `item_hold`")
                 );
             }
         }
@@ -3211,6 +3271,106 @@ mod tests {
         let mut args = whole.clone();
         normalized("item_hold", &mut args).expect("every key it reads");
         assert_eq!(args, whole);
+    }
+
+    /// The same of `item_file`: a key it does not read (`description`, which
+    /// serde dropped as the item was filed without it) is refused at its
+    /// top, even `null`; every key it reads passes, offered or not.
+    #[test]
+    fn a_key_item_file_does_not_read_is_refused_naming_the_keys_it_does() {
+        let arguments = "its arguments are `project`, `outcome`, `thread`, `title`, `body`, `holder`, `closes_on`, `waits_on`, `gate`, `things`, `claim`, `max_runs`, `place`, `paths`, `repo`, `auto_dispatch`, `lanes`, `touches`, `target`";
+        for key in ["autoDispatch", "description", "name", "item", "note"] {
+            for value in [json!("x"), Value::Null] {
+                let mut args = holding("item_file", json!(ROLE));
+                args[key] = value;
+                assert_eq!(item_refused("item_file", args), format!("the arguments of `item_file`: `{key}` is no argument of `item_file`; {arguments}"));
+            }
+        }
+        for key in ["role", "member", "who", "until"] {
+            for value in [json!("x"), Value::Null] {
+                let mut args = json!({ "title": "t" });
+                args[key] = value;
+                assert_eq!(
+                    item_refused("item_file", args),
+                    format!("the arguments of `item_file`: `{key}` belongs inside `holder` (`holder: {{ kind: ..., {key}: ... }}`, or `holder` as a string like `\"rol_...\"`), not at the top level of `item_file`")
+                );
+            }
+        }
+        // Everything refused at once, the top's first.
+        let why = item_refused("item_file", json!({ "title": "t", "kind": "agent", "role": ROLE, "zeta": 1, "alpha": 2, "holder": { "kind": "none", "auto_dispatch": false, "foo": 1 } }));
+        assert_eq!(
+            why,
+            format!(
+                "the arguments of `item_file`: `kind`, `role` belong inside `holder` (`holder: {{ kind: ..., role: ... }}`, or `holder` as a string like `\"rol_...\"`), not at the top level of `item_file`; \
+                 `alpha`, `zeta` are no arguments of `item_file`; {arguments}; \
+                 `auto_dispatch` belongs at the top level of `item_file`, not inside `holder`; \
+                 `holder` of `kind: \"none\"` has no key `foo`; its keys are `kind` (or send `holder` as a string: `rol_…`, `agent`, `none`, `mem_…`, `outside:who`, `time:ms`)"
+            )
+        );
+
+        let whole: Value = ITEM_FILE_TOP_KEYS.iter().map(|key| ((*key).to_owned(), Value::Null)).collect::<Map<_, _>>().into();
+        let mut args = whole.clone();
+        normalized("item_file", &mut args).expect("every key it reads");
+        assert_eq!(args, whole);
+        // One read but not offered passes alone, a chosen `id` for the hub to
+        // refuse in its own words.
+        for (key, value) in [("id", json!(ITEM)), ("source", json!({ "kind": "member", "member": MEMBER })), ("rank", json!("a")), (crate::tools::IDEMPOTENCY_KEY, json!("retry-1"))] {
+            let mut sent = json!({ "title": "t" });
+            sent[key] = value;
+            let mut args = sent.clone();
+            normalized("item_file", &mut args).unwrap_or_else(|why| panic!("{sent}: {why}"));
+            assert_eq!(args, sent);
+        }
+    }
+
+    /// An unknown key's name is the caller's own text: every refusal says at
+    /// most six, each cut to 32 characters and made plain, as `tool_run`'s
+    /// does ([`keys_listed`]), and what a key may have meant is read from it
+    /// as sent.
+    #[test]
+    fn unknown_keys_are_said_at_most_six_each_cut_and_made_plain() {
+        let long = "k".repeat(40);
+        let beside = |mut sent: Value, keys: &[&str]| {
+            keys.iter().for_each(|key| sent[*key] = json!(1));
+            sent
+        };
+        // Each place a key is refused: the call that sends `keys` there, and
+        // what is said right after them (one, and more than one).
+        type Place<'a> = (&'a str, Box<dyn Fn(&[&str]) -> Value + 'a>, &'a str, &'a str);
+        let places: [Place<'_>; 7] = [
+            ("item_hold", Box::new(|keys| beside(holding("item_hold", json!(ROLE)), keys)), " is no argument of `item_hold`; ", " are no arguments of `item_hold`; "),
+            ("item_file", Box::new(|keys| beside(holding("item_file", json!(ROLE)), keys)), " is no argument of `item_file`; ", " are no arguments of `item_file`; "),
+            ("item_hold", Box::new(|keys| holding("item_hold", beside(json!({ "kind": "none" }), keys))), "; its keys are ", "; its keys are "),
+            ("item_file", Box::new(|keys| holding("item_file", beside(json!({ "kind": "none" }), keys))), "; its keys are ", "; its keys are "),
+            ("job_start", Box::new(|keys| beside(json!({ "command": "make" }), keys)), " is no argument of `job_start`; ", " are no arguments of `job_start`; "),
+            ("job_start", Box::new(|keys| json!({ "command": "make", "sandbox": beside(json!({}), keys) })), "; its keys are ", "; its keys are "),
+            ("job_start", Box::new(|keys| json!({ "command": "make", "sandbox": { "pull": beside(json!({}), keys) } })), "; its keys are ", "; its keys are "),
+        ];
+        for (tool, sent, one, many) in &places {
+            let refused = |keys: &[&str]| if *tool == "job_start" { job_refused(sent(keys)) } else { item_refused(tool, sent(keys)) };
+            let why = refused(&["z1", "z2", "z3", "z4", "z5", "z6"]);
+            assert!(why.contains(&format!("`z1`, `z2`, `z3`, `z4`, `z5`, `z6`{many}")), "six, all said: {why}");
+            let why = refused(&["z8", "z7", "z6", "z5", "z4", "z3", "z2", "z1"]);
+            assert!(why.contains(&format!("`z1`, `z2`, `z3`, `z4`, `z5`, `z6` +2 more{many}")), "{why}");
+            assert!(!why.contains("z7") && !why.contains("z8"), "{why}");
+            let why = refused(&[&long]);
+            assert!(why.contains(&format!("`{}`{one}", "k".repeat(32))), "{why}");
+            let why = refused(&["a`b\nc\u{1b}d é"]);
+            assert!(why.contains(&format!("`a?b?c?d??`{one}")), "{why}");
+            assert!(!why.contains(['\n', '\u{1b}', 'é']), "{why}");
+        }
+        // Hinted by the whole key, though it is said cut and made plain.
+        let sent = format!("timeout`\n{long}");
+        let said = format!("`timeout??{}`", "k".repeat(23));
+        let why = job_refused(json!({ "command": "make", &sent: 1 }));
+        assert!(why.contains(&format!("{said} (for `sandbox.timeout_s`, in seconds, send `sandbox: {{ timeout_s: ... }}`) is no argument")), "{why}");
+        let why = job_refused(json!({ "command": "make", "sandbox": { &sent: 1 } }));
+        assert!(why.contains(&format!("has no key {said} (did you mean `timeout_s`, in seconds?); ")), "{why}");
+        // With nothing to hint, the very words of `keys_listed`.
+        let many = ["a", "b", "c", "d", "e", "f", "g", "h`", long.as_str()];
+        for keys in [&many[..1], &many[..6], &many[..7], &many[..], &many[7..]] {
+            assert_eq!(hinted(keys, |_| None), keys_listed(keys.to_vec()));
+        }
     }
 
     /// A `job_output` with a `wait` (a number, `0`, `null` or a string; its
