@@ -3220,6 +3220,12 @@ impl Runner {
         for thread in &held {
             self.slots_moved_away(thread);
         }
+        // Nor does it say any more whether a call made there between turns
+        // has its answer: what such an answer took is told to the thread,
+        // which may be at rest with no turn's end to give it back.
+        for thread in &held {
+            self.tools.ops().node_gone(thread);
+        }
         // Nor is a compaction of the hub's own begun there going on: let go
         // of for every thread it was open on, idle ones too, or the thread
         // would show a turn open for good and never run another message. A

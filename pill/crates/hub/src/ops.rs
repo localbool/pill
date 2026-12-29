@@ -29,8 +29,11 @@
 //! ([`HubOps::answers_with`]), kept until the node took the answer
 //! ([`HubOps::answer_taken`]: let go then), or had nothing waiting for it
 //! or the call's turn ended with no word of it ([`HubOps::answer_dropped`],
-//! [`HubOps::turn_ended`]: the thread is told as it would have been). That
-//! is so of
+//! [`HubOps::turn_ended`]: the thread is told as it would have been). A call
+//! made between turns has no turn to end: what it took goes back too once
+//! its node is gone for good ([`HubOps::node_gone`]) or the work that made
+//! it is done ([`HubOps::work_done`]), so a thread at rest is told then,
+//! never only with its next turn. That is so of
 //! - a job's end, not told yet or waiting in the thread's queue
 //!   (`hub.job_observed`);
 //! - a peer's answer the record queued as a message for its asker (its
@@ -819,17 +822,51 @@ impl HubOps {
                 call.given_up.send_replace(true);
             }
         }
+        self.give_back(thread, |made| made.ended_by(turn), |made| *made == CallTurn::Between);
+    }
+
+    /// What `thread`'s node ran of it is gone with the node, away for as
+    /// long as it may be: no call it made between turns is waited for there
+    /// any more. Those in flight are given up, and what the answers on their
+    /// way took goes back ([`Taken`]). A call made in a turn is left to that
+    /// turn's end, which the runner says itself.
+    pub fn node_gone(&self, thread: &ThreadId) {
+        let not_in_a_turn = |made: &CallTurn| !matches!(made, CallTurn::In(_));
+        for ((of, _), call) in self.calls().iter() {
+            if of == thread && not_in_a_turn(&call.turn) {
+                call.given_up.send_replace(true);
+            }
+        }
+        self.give_back(thread, |_| false, not_in_a_turn);
+    }
+
+    /// The background work `thread` held is done, and with it whoever made
+    /// its calls between turns: the node said so after its word of every
+    /// answer it handed one, so what an answer it said nothing of took goes
+    /// back ([`Taken`]). A call still in flight is left be: its node gives
+    /// it up itself, and it may be the first of a turn the record has not
+    /// started yet.
+    pub fn work_done(&self, thread: &ThreadId) {
+        self.give_back(thread, |_| false, |made| *made == CallTurn::Between);
+    }
+
+    /// Looks through the answers of `thread` on their way: one whose call
+    /// was made in a turn that is `over` is waited on no longer, and what it
+    /// took goes back ([`Taken`]). So does what one `resting` took, which
+    /// still lets go what the record holds should its node have it after all.
+    fn give_back(&self, thread: &ThreadId, over: impl Fn(&CallTurn) -> bool, resting: impl Fn(&CallTurn) -> bool) {
         let mut back = Vec::new();
         self.answered().retain(|(of, _), answered| {
             if of != thread {
                 return true;
             }
-            let over = answered.turn.ended_by(turn);
-            if over || answered.turn == CallTurn::Between {
+            let over = over(&answered.turn);
+            if over || resting(&answered.turn) {
                 back.append(&mut answered.taken);
             }
             !over && !(answered.lets_go.is_empty() && answered.taken.is_empty())
         });
+        // Given back with the answers' lock let go of.
         drop(back);
     }
 
@@ -2465,6 +2502,39 @@ mod tests {
         ops.turn_ended(&thread, Some(turn.as_str()));
         assert_eq!((ops.answers_on_their_way(), back()), (1, vec!["between".to_owned()]));
 
+        // At rest, with no turn to end: its node gone for good, or the work
+        // that made it done, gives it back all the same. Another thread's
+        // stays, and so does one made in a turn, that turn's end's to give
+        // back.
+        let other = ThreadId::parse("thr_01JD0000000000000000000042").unwrap();
+        let made = |call: &str, turn: CallTurn| {
+            let mut held = ops.hold(&thread, call);
+            ops.calls().get_mut(&held.key).expect("kept").turn = turn.clone();
+            held.turn = turn;
+            held
+        };
+        ops.answer_dropped(&thread, "c2");
+        for over in ["node gone", "work done"] {
+            let ends = |of: &ThreadId| if over == "node gone" { ops.node_gone(of) } else { ops.work_done(of) };
+            let question = |what: &str| format!("{over}, {what}");
+            let had = made("had", CallTurn::Between);
+            ops.answers_with(&had, Vec::new(), vec![Taken::Peer(take(&question("had")))]);
+            ops.answer_taken(&thread, "had");
+            let in_turn = made("in a turn", CallTurn::In(turn.clone()));
+            ops.answers_with(&in_turn, Vec::new(), vec![Taken::Peer(take(&question("in a turn")))]);
+            let unsaid = made("unsaid", CallTurn::Between);
+            ops.answers_with(&unsaid, vec![LetGo::Peer("q".into())], vec![Taken::Peer(take(&question("unsaid")))]);
+            ends(&other);
+            assert_eq!((ops.answers_on_their_way(), back()), (2, vec![]), "{over}: another thread's");
+            ends(&thread);
+            assert_eq!((ops.answers_on_their_way(), back()), (2, vec![question("unsaid")]), "what the record holds may still be let go");
+            ends(&thread);
+            assert_eq!(back(), Vec::<String>::new(), "{over}: once");
+            ops.answer_taken(&thread, "in a turn");
+            ops.answer_dropped(&thread, "unsaid");
+            assert_eq!((ops.answers_on_their_way(), back()), (0, vec![]), "{over}: had in its turn");
+        }
+
         // Its turn never read: nothing is let go, what it took is held.
         let unread = ops.hold(&thread, "c3");
         ops.answers_with(&unread, vec![LetGo::Peer("q".into())], vec![Taken::Peer(take("unread"))]);
@@ -2578,10 +2648,20 @@ mod tests {
         assert!(!theirs.given_up(), "another thread's never");
         ops.turn_ended(&thread, Some(turn_2.as_str()));
         assert!(ran_ahead.given_up() && !between.given_up());
+        // The work done leaves a call in flight be; its node gone for good
+        // gives up those of no turn alone.
+        let in_next = in_turn(&ops, &thread, "c5", CallTurn::In(TurnId::parse("trn_01JD0000000000000000000003").unwrap()));
+        ops.work_done(&thread);
+        assert!(!between.given_up(), "its node gives it up itself");
+        let left = in_turn(&ops, &thread, "c6", CallTurn::Between);
+        ops.node_gone(&other);
+        assert!(!left.given_up() && !between.given_up(), "another thread's node");
+        ops.node_gone(&thread);
+        assert!(left.given_up() && between.given_up() && !in_next.given_up(), "nobody waits for them; a turn's own end is its own");
         ops.turn_ended(&thread, None);
-        assert!(between.given_up(), "parked or stopped: every call of the thread");
+        assert!(in_next.given_up(), "parked or stopped: every call of the thread");
         assert!(!theirs.given_up());
-        drop((first, ran_ahead, between, unread, theirs));
+        drop((first, ran_ahead, between, unread, theirs, in_next, left));
         assert_eq!(ops.calls_kept(), 0, "let go with the calls");
     }
 }

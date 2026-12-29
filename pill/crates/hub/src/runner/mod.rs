@@ -3207,7 +3207,11 @@ impl Runner {
                 // (a handoff its node refused while that work ran) is tried
                 // again, never one its worker's fence left queued, nor one
                 // refused for what the thread runs on: neither is for that.
+                // And nobody is left to wait for an answer to a call it made
+                // between turns: what one its node never spoke of took is
+                // told to the thread after all.
                 (EventKind::ThreadHoldsWorkSet, Some(thread)) if event.detail["holds_work"] == false => {
+                    self.tools.ops().work_done(&thread);
                     if !self.fence_holds(&thread) && !self.runs_refusal_holds(&thread) && self.unrefuse(&thread).is_some() {
                         self.want(&thread).await;
                     }
