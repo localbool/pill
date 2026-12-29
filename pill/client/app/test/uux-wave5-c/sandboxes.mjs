@@ -440,7 +440,7 @@ test("P2-5: Stop is decided by whether the provider resumes a thread's sandbox, 
 
 test("itm_01MAZH3BJTYZ07K8HA73SCPC59: stopping a kept sandbox with no snapshots says it is erased, in both Stop dialogs", () => {
   const off = { kind: "job", state: "running", snapshots: false };
-  const ERASES = "Background snapshots are off. Stopping erases this sandbox — any job in it ends and unsynced work is lost.";
+  const ERASES = "Snapshots are off, so stopping erases it. Any job in it ends. Unsynced work is lost.";
   for (const resumes of [true, false]) {
     assert.equal(sb.stopLead(off, resumes), ERASES);
     assert.equal(sb.stopAsks(off, resumes), true, "never stopped unasked");
@@ -465,6 +465,84 @@ test("itm_01MAZH3BJTYZ07K8HA73SCPC59: stopping a kept sandbox with no snapshots 
   assert.match(dialogs(page)[0], /lead=\{stopLead\(s\(\), resumes\(\)\)\}[^>]*strong=\{stopErases\(s\(\)\)\}/);
   // The page's fact: a label and a word, and no row at all otherwise.
   assert.match(page, /\["Snapshots", s\(\)\.snapshots === false \? "Off" : ""\]/);
+});
+
+/** What `const <name> = …` inside a component of `Sandboxes.tsx` is, from its source, with what it closes over given. */
+function inner(within, name, until, closes) {
+  const from = S.indexOf(`const ${name} = `, S.indexOf(`function ${within}(`));
+  const src = S.slice(from, S.indexOf(until, from));
+  assert.ok(from > 0 && src.length > 0 && src.length < 4000, `${within}'s ${name}`);
+  const js = ts.transpileModule(src, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
+  return new Function(...Object.keys(closes), `${js}\nreturn ${name};`)(...Object.values(closes));
+}
+
+test("itm_01MAZH3BJTYZ07K8HA73SCPC59: a phone row read first without `snapshots` asks with the erase words once a read says them", () => {
+  const asked = [], sent = [];
+  const moreOf = inner("SandboxList", "moreOf", "// The live list (7.12)", {
+    str,
+    props: { list: "live" },
+    phone: () => true,
+    terminalOf: () => null,
+    F: () => ({ stop_action: true }),
+    rowBusy: () => false,
+    rowAct: (...a) => sent.push(a),
+    resumes: () => true,
+    setStopping: (x) => asked.push(x),
+    openTerminal: () => assert.fail("no terminal here"),
+    stopErases: sb.stopErases,
+    stopAsks: sb.stopAsks,
+  });
+  const stable = sb.stableRows();
+  const read = (s) => stable([{ key: s.id, cells: ["docker compose up", "Job", "Running"], line: "Job \u00b7 Running", more: moreOf(s, "docker compose up") }])[0];
+  const press = (row) => (row.more.onSelect(row.more.items.find((i) => i.label === "Stop").value), asked.at(-1).s);
+  const s = { id: "bx_1", kind: "job", state: "running" };
+  const first = read({ ...s });
+  assert.equal(sb.stopLead(press(first), true), "The job in it ends.");
+  const second = read({ ...s, snapshots: false });
+  assert.notEqual(second, first, "the same words, and a new row");
+  assert.equal(sb.stopLead(press(second), true), "Snapshots are off, so stopping erases it. Any job in it ends. Unsynced work is lost.");
+  assert.equal(sb.stopErases(press(second)), true);
+  assert.equal(read({ ...s, snapshots: false }), second, "a read that changes nothing keeps the row");
+  assert.deepEqual(sent, [], "never stopped unasked");
+});
+
+test("itm_01MAZH3BJTYZ07K8HA73SCPC59: a Stop that erases leaves the sandbox's page for its provider's list, as Destroy does", async () => {
+  /** What pressing `what` does on the page of `row`, and what the row says once the hub has answered. */
+  const after = async (what, row, { ok = true, left = false } = {}) => {
+    const did = [];
+    let now = row;
+    const act = inner("SandboxPage", "act", "// A thread's sandbox on a provider", {
+      str,
+      hubWords,
+      props: { id: "bx_1", go: "go" },
+      p: () => ({ id: "sbx_1" }),
+      s: () => now,
+      name: () => "docker compose up",
+      n: 0,
+      alive: !left,
+      setAsking: () => {},
+      setPending: () => {},
+      setWhy: (w) => w && did.push(["why", w]),
+      // By the time it is answered a read may have found it gone: what it was is read before the send.
+      send: (command, args) => (did.push([command, !!args.kill]), (now = {}), { answer: Promise.resolve({ ok }) }),
+      toast: (w) => did.push(["toast", w]),
+      load: () => did.push(["load"]),
+      toSandboxes: (...a) => did.push(["to", ...a]),
+      stopErases: sb.stopErases,
+    });
+    await act(what);
+    return did;
+  };
+  const off = { kind: "job", state: "running", snapshots: false };
+  const to = ["to", "go", "sbx_1"];
+  assert.deepEqual(await after("stop", off), [["sandbox.stop", false], ["toast", "docker compose up stopped"], to]);
+  assert.deepEqual(await after("destroy", off), [["sandbox.stop", true], ["toast", "docker compose up destroyed"], to]);
+  // One that is only stopped, or woken, or that the hub refused to stop, keeps its page.
+  assert.deepEqual(await after("stop", { kind: "job", state: "running" }), [["sandbox.stop", false], ["toast", "docker compose up stopped"], ["load"]]);
+  assert.deepEqual(await after("stop", { kind: "thread", state: "running", snapshots: false }), [["sandbox.stop", false], ["toast", "docker compose up stopped"], ["load"]]);
+  assert.deepEqual(await after("wake", off), [["sandbox.wake", false], ["load"]]);
+  assert.deepEqual((await after("stop", off, { ok: false })).map(([w]) => w), ["sandbox.stop", "why"]);
+  assert.deepEqual(await after("stop", off, { left: true }), [["sandbox.stop", false]], "a member who has left is not moved");
 });
 
 test("P1-6: a write from a row answers in the ledger's words, and a refused one puts the row back to what is saved", async () => {

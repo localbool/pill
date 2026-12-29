@@ -2052,9 +2052,10 @@ impl Sandboxes {
         answer(called, args.first().copied().unwrap_or(""))
     }
 
-    /// Stops a sandbox at its provider, or with `kill` destroys it now.
-    /// Nothing is synced back here: a thread's sandbox is checkpointed first
-    /// by [`crate::sandbox_links::SandboxLinks::stop_sandbox`], and a job's
+    /// Stops a sandbox at its provider; with `kill`, now, and unsynced work
+    /// is lost. Nothing is synced back here: a thread's sandbox is
+    /// checkpointed first by
+    /// [`crate::sandbox_links::SandboxLinks::stop_sandbox`], and a job's
     /// is not (one made without background snapshots is erased by it). What
     /// the provider said became of it; one it says is gone (`not_found`) is
     /// [`StopOutcome::NotFound`], never a failure to try again.

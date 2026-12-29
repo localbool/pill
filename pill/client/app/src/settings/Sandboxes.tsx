@@ -266,7 +266,8 @@ function SandboxList(props: {
       // Its value is the link itself: a row whose link changed is another row to `stable`, never an old press.
       ...(node ? [{ value: `terminal:${node}`, label: t("settings.sandboxes.openTerminal") }] : []),
       ...(s.can_wake === true && state === "sleeping" ? [{ value: "wake", label: t("settings.sandboxes.wake") }] : []),
-      ...(F().stop_action && state !== "sleeping" ? [{ value: "stop", label: t("settingsInline.projectPage.stop2"), danger: true }] : []),
+      // Its value says when it erases, as the link's does: a later read that says so is another row, its press never the old one.
+      ...(F().stop_action && state !== "sleeping" ? [{ value: stopErases(s) ? "stop:erases" : "stop", label: t("settingsInline.projectPage.stop2"), danger: true }] : []),
     ];
     if (!items.length) return undefined;
     return {
@@ -2360,6 +2361,7 @@ function SandboxPage(props: { provider: Row; id: string; go: GoTo }): JSX.Elemen
   const term = () => (gone() || pending() ? null : terminalOf(s(), away()));
   const act = async (what: "wake" | "stop" | "destroy") => {
     const was = name();
+    const erases = what === "stop" && stopErases(s());
     setAsking("");
     setWhy("");
     setPending(what);
@@ -2374,6 +2376,8 @@ function SandboxPage(props: { provider: Row; id: string; go: GoTo }): JSX.Elemen
       return toSandboxes(props.go, str(p().id));
     }
     if (what === "stop") toast(t("settings.sandboxes.stopped2", { was }));
+    // Erased, it has no page to come back to: the provider's list, as after Destroy.
+    if (erases) return toSandboxes(props.go, str(p().id));
     void load();
   };
   // A thread's sandbox on a provider that resumes it sleeps unasked; any other Stop asks first (spec 7.12).

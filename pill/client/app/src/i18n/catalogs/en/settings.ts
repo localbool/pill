@@ -969,7 +969,7 @@ export const settings = english("settings", {
   "sandboxes.overHalfUsed": "Over half used",
   "sandboxes.minutes": "{u} of {b} minutes",
   "sandboxes.jobEnds": "The job in it ends.",
-  "sandboxes.jobNoSnapshotsStop": "Background snapshots are off. Stopping erases this sandbox — any job in it ends and unsynced work is lost.",
+  "sandboxes.jobNoSnapshotsStop": "Snapshots are off, so stopping erases it. Any job in it ends. Unsynced work is lost.",
   "sandboxes.snapshots": "Snapshots",
   "sandboxes.snapshotsOff": "Off",
   "sandboxes.sleepsUntilThreadNeeds": "It sleeps until its thread needs it.",
