@@ -22,6 +22,7 @@ import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, un
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { status } from "../sync";
+import { decideLowBandwidth } from "../lowBandwidth";
 import { Ic } from "../ui";
 import { FOLD_SLOT_PAD, TILE_ROOM_WAITING, fitBand, fits, formFor, switchH, tileEnd, usableGutter, viewportEndRoom } from "./cua";
 import type { Band } from "./cua";
@@ -197,8 +198,18 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
   const upright = createMemo(() => (shape() ?? 1) < 1 && (form() === "wide" || (form() === "tile" && props.room >= TILE_ROOM_WAITING + TILE_UPRIGHT)));
   // The live view a frame loads: Browser Use's viewer or a Run Cloud simulator's (the stand-in's own pages under a test
   // harness), while the session runs and the page's policy lets that provider's; none else, and the picture stands alone.
+  // In low-bandwidth mode none is loaded: the newest picture stands, beside `Open live view`. Decided once for each session,
+  // so a view someone watches or drives is never taken from under them as the line slows.
+  const spares = decideLowBandwidth();
+  let sparesOf: string | null = null;
+  const spared = () => {
+    const id = sessionId();
+    if (id !== sparesOf) (sparesOf = id), spares.again();
+    return spares() !== false;
+  };
   const embedSrc = (opts: EmbedOpts): string | null => {
     if (!active()) return null;
+    if (spared()) return null;
     liveMoved();
     const f = fixture();
     const id = sessionId();

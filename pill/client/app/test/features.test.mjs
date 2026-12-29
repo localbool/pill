@@ -714,3 +714,38 @@ test("Answers only: its item in More, the member's choice and the folding each w
   // The helpers' rows are read for the folding only while something may fold.
   assert.match(thread, /const helperRows = useRowsOf\("thread", \(\) => \(foldsWork\(\) \?/);
 });
+
+test("low-bandwidth mode is said by no hub of its own accord, and everything that draws it asks the one leaf", async () => {
+  assert.equal(hubTable().find((f) => f.id === "low_bandwidth_mode").stage, "Hidden");
+  const LINE = "const status = () => globalThis.__low.status, lowBandwidthMode = () => globalThis.__low.mode;";
+  globalThis.__low = { status: null, mode: "auto" };
+  const [, L] = await loadMany(["features", "lowBandwidth"], { "./sync": LINE });
+  const held = (status) => ((globalThis.__low.status = status), L.lowBandwidth());
+  const said = ["feat:low_bandwidth_mode"];
+  assert.equal(held(null), false, "no line yet");
+  assert.equal(held({ line: "open", slowLink: true, features: WIRE }), false, "a hub that does not offer it");
+  assert.equal(held({ line: "open", slowLink: false, features: said }), false, "a line that is not slow");
+  assert.equal(held({ line: "open", slowLink: true, features: said }), true);
+  // What is drawn before the hub has said what it offers waits for it, then keeps what it decided.
+  const decide = L.decideLowBandwidth();
+  globalThis.__low.status = { line: "open", slowLink: true };
+  assert.equal(decide(), null, "open, and no welcome yet");
+  globalThis.__low.status = { line: "open", slowLink: true, features: said };
+  assert.equal(decide(), true);
+  globalThis.__low.status = { line: "open", slowLink: false, features: said };
+  assert.equal(decide(), true, "never turned into something else as the line changes");
+  decide.again();
+  assert.equal(decide(), false, "asked anew");
+  const away = L.decideLowBandwidth();
+  globalThis.__low.status = { line: "offline", slowLink: true };
+  assert.equal(away(), false, "no line: nothing waits on a welcome that is not coming");
+  globalThis.__low.status = { line: "open", slowLink: true };
+  assert.equal(away(), null, "and it is no answer yet: open, it waits for the welcome as any other");
+  globalThis.__low.status = { line: "open", slowLink: true, features: said };
+  assert.equal(away(), true);
+  for (const path of ["settings/DeviceConnections.tsx", "shell/Sidebar.tsx", "md/LocalImage.tsx", "chat/InAppChat.tsx", "asks/ReviewBlocks.tsx", "asks/AskAttached.tsx", "asks/NoticeView.tsx", "thread/DeliverableCard.tsx", "deliverables/DeliverablesIndex.tsx", "thread/LiveSessionPreview.tsx"]) {
+    const src = source(path);
+    assert.match(src, /from "\.\.\/lowBandwidth"/, path);
+    assert.doesNotMatch(src, /slowLink|low_bandwidth_mode/, `${path} reads neither the line nor the hub's word itself`);
+  }
+});

@@ -4,7 +4,7 @@
 // compared side by side or in tabs; a quote; a chart; a table; facts; a link; a page with its notes. Every note made on
 // them goes with the answer to the part they are on (`askNotes.ts`), whatever thread asked.
 
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onSettled, type Accessor } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack, type Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/solid/tabs";
@@ -28,7 +28,7 @@ import { PluginAsk } from "./PluginAsk";
 import { bundleLead } from "./proposalFacts";
 import { createNativeVideo } from "../media/nativeVideo";
 import { addAskNote } from "./askNotes";
-import { ATT_SRC, NOT_SHOWN, mediaFallback, mediaKindOf, mediaLabel, mediaSubject, mediaTarget, mimeOf, saidOrTold, useAskMedia } from "./askMedia";
+import { ATT_SRC, HASH_SRC, NOT_SHOWN, mediaFallback, mediaKindOf, mediaLabel, mediaSubject, mediaTarget, mimeOf, saidOrTold, useAskMedia } from "./askMedia";
 import type { MediaKind } from "./askMedia";
 import { Code as KitCode } from "../kit/Code";
 import { Facts } from "../kit/Row";
@@ -39,10 +39,15 @@ import { midSentence, programsWhere, runsOnWords } from "./rowAnswer";
 import type { Places } from "./rowAnswer";
 import { programName, programTitle } from "./sweepApprove";
 import { LinkCard, safeWeb } from "./LinkCard";
+import { decideLowBandwidth, pressGuard } from "../lowBandwidth";
+import type { HeldFacts } from "../lowBandwidth";
+import { PictureTile, heldLoad, heldName, heldStart, heldWords } from "../md/PictureTile";
 import type { Program } from "./sweepApprove";
 import { sameContent } from "./sameContent";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
+import "../i18n/catalogs/en/inbox";
+import { joinFacts } from "../i18n/join";
 
 export { programTitle };
 
@@ -288,6 +293,7 @@ function Media(props: { media: Row; at: At; thumb?: boolean; onUrl?: (u: Accesso
     mime: resolvedMime,
     why,
     retry,
+    held,
   } = useAskMedia(
     () => props.at.thread,
     () => (staticKind() === "pdf" ? null : str(props.media.src)),
@@ -295,6 +301,7 @@ function Media(props: { media: Row; at: At; thumb?: boolean; onUrl?: (u: Accesso
     () => undefined,
     () => str(props.media.mime).trim() || null,
     () => (near() ? "high" : "low"),
+    decideLowBandwidth(),
   );
   const kind = () => staticKind() ?? resolvedKind();
   const mime = () => saidOrTold(props.media, resolvedMime());
@@ -313,6 +320,62 @@ function Media(props: { media: Row; at: At; thumb?: boolean; onUrl?: (u: Accesso
     if (props.onOpen) return props.onOpen();
     openMedia(props.media, url(), props.at, undefined, kind(), mime());
   };
+  // Held in low-bandwidth mode, or read since a person asked for it: the tile a reply's picture has (`md/PictureTile.tsx`),
+  // its one button Load, Cancel and Retry in turn. Once it is here the focus moves from it to what opens it.
+  const mayPress = pressGuard();
+  const [cue, setCue] = createSignal("", { ownedWrite: true });
+  /** Where the tile stands while it holds the focus: what takes its place there gets it. */
+  let focusedIn: HTMLElement | null = null;
+  const loading = () => held.progress() !== undefined && !why();
+  const word = () => (loading() ? t("common.cancel") : why() ? t("asks.w.retry") : t("inbox.media.load"));
+  /** The tile's name: its file's own, as a reply's tile says it. What the ask calls it is drawn over it or under it already. */
+  const fileName = () => {
+    const src = str(props.media.src).trim();
+    return (ATT_SRC.test(src) || HASH_SRC.test(src) ? held.facts()?.name : src.split("/").pop()) || name();
+  };
+  const pressHeld = () => {
+    if (!mayPress()) return;
+    if (loading()) return setCue(""), held.cancel();
+    setCue(t("asks.w.loading"));
+    held.load();
+  };
+  createEffect(
+    () => ({ failed: why(), here: !!url() }),
+    ({ failed, here }) => {
+      if (failed && untrack(cue)) setCue(failed);
+      if (!here) return;
+      setCue("");
+      const at = focusedIn;
+      focusedIn = null;
+      if (at && (!document.activeElement || document.activeElement === document.body)) at.querySelector<HTMLElement>(".rbk-img, video, audio")?.focus({ preventScroll: true });
+    },
+  );
+  const heldTile = (facts: Accessor<HeldFacts>) => (
+    <>
+      <PictureTile
+        ref={(el) => {
+          watch(el);
+          el.addEventListener("focusin", () => (focusedIn = el.parentElement));
+          // Left by the person, not by being taken off the page with the focus on it.
+          el.addEventListener("focusout", () => el.isConnected && (focusedIn = null));
+        }}
+        name={fileName()}
+        label={why() ? joinFacts([fileName(), why()]) : heldName(fileName(), facts())}
+        why={why() ? "unavailable" : "held"}
+        line={why() || heldWords(facts()).join(" · ")}
+        off={!!why()}
+        icon={kind() === "video" ? "i-play" : kind() === "audio" ? "i-mic" : undefined}
+        spared
+        progress={loading() ? (held.progress() ?? heldStart(facts())) : undefined}
+        word={word()}
+        wordLabel={!loading() && !why() ? heldLoad(fileName(), facts()) : undefined}
+        onPress={pressHeld}
+      />
+      <span class="limg-sr" role="status" aria-live="polite">
+        {cue()}
+      </span>
+    </>
+  );
   // A recording is noted at the moment it is at, here: Review draws on pictures, frames and pages.
   let audio: HTMLAudioElement | undefined;
   const [at, setAt] = createSignal<number | null>(null);
@@ -328,30 +391,37 @@ function Media(props: { media: Row; at: At; thumb?: boolean; onUrl?: (u: Accesso
     <Show
       when={url()}
       fallback={
-        <p
-          class="q rbk-w"
-          role="status"
-          tabindex="-1"
-          ref={(el) => {
-            statusEl = el;
-            watch(el);
-          }}
-        >
-          {why() || t("asks.w.loading")}
-          <Show when={why() && why() !== NOT_SHOWN()}>
-            {" "}
-            <button
-              type="button"
-              class="lk"
-              onClick={() => {
-                statusEl?.focus();
-                retry();
+        <Show
+          when={held.facts()}
+          fallback={
+            <p
+              class="q rbk-w"
+              role="status"
+              tabindex="-1"
+              ref={(el) => {
+                statusEl = el;
+                watch(el);
               }}
             >
-              {t("asks.w.tryAgain")}
-            </button>
-          </Show>
-        </p>
+              {why() || t("asks.w.loading")}
+              <Show when={why() && why() !== NOT_SHOWN()}>
+                {" "}
+                <button
+                  type="button"
+                  class="lk"
+                  onClick={() => {
+                    statusEl?.focus();
+                    retry();
+                  }}
+                >
+                  {t("asks.w.tryAgain")}
+                </button>
+              </Show>
+            </p>
+          }
+        >
+          {(facts) => heldTile(facts)}
+        </Show>
       }
     >
       {(u) => (

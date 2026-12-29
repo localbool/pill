@@ -13,26 +13,35 @@
 // Pictures are kept in a small shared cache (`acquire`): one read and one address for a source however often it is
 // shown, read again by no list that draws it again, a few reads at once at most, and an address let go only once
 // nothing shows it and it has left the cache.
+//
+// In low-bandwidth mode (`lowBandwidth.ts`) a picture over `HELD_OVER` is held: its first `HELD_PROBE` bytes say how large
+// it is, its tile says so, and Load reads it. Decided once, as the picture is first drawn; a load asked for says how far it
+// has got, goes ahead of what loads by itself, and goes on while its place is scrolled away, until Cancel or the thread is left.
 
 import { Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, runWithOwner, untrack } from "solid-js";
 import type { Accessor, Owner } from "solid-js";
 import { render } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
 import { lineDown, link, read } from "../sync";
-import { nodeFor, openThreadFile, readKept, readWholeBlob } from "../files/threadFile";
+import { nodeFor, openThreadFile, readKept, readStart, readWholeBlob } from "../files/threadFile";
 import { directOrigin, streamBlob } from "../files/stream";
-import { sizeWords, throttled, untilAborted } from "../files/progress";
+import { aborted, isStop, sizeWords, throttled, untilAborted } from "../files/progress";
 import type { OnProgress, StreamProgress } from "../files/progress";
 import { StreamProgressBar } from "../kit/StreamProgressBar";
 import { showFile } from "../files/threadFile";
 import type { PictureNotesTo } from "../files/threadFile";
 import { imageNoteLabel } from "../deliverables/imageNoteLabel";
 import { blobOfDataUrl } from "../deliverables/overlayStore";
-import { SOURCE_OFFLINE, mediaErrorText } from "../asks/askMedia";
+import { SOURCE_OFFLINE, mediaErrorText } from "../asks/mediaWords";
 import { IMG_HOST, INLINE_AUTO_MOST, INLINE_MOST, SVG, WIKI_ASSET_SCHEME, dropUrl, imageRef, inlineAutoMost, pictureCaption, pictureLabel, pictureType, readWikiAsset, srcOfMarker, svgUrl } from "./imageRef";
 import type { ImageRef, WikiAssetRead } from "./imageRef";
+import { pictureSize } from "../deliverables/library/pictureSize";
+import { HELD_OVER, HELD_PROBE, HeldBack, askedLoad, decideLowBandwidth, pressGuard } from "../lowBandwidth";
+import type { HeldFacts } from "../lowBandwidth";
+import { PictureTile, heldLoad, heldName, heldStart, heldWords } from "./PictureTile";
 import { Ic } from "../ui";
 import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 import "../i18n/catalogs/en/threadBoot";
 import type { Key } from "../i18n/types";
 
@@ -122,7 +131,17 @@ interface Entry {
   progress: Accessor<StreamProgress | null>;
   /** Nothing shows it any more, its read still under way: let go of, unless a place shows it again within `LEFT_MS`. */
   left: () => void;
+  /** Asked for by a person while pictures are held: stops it, for every place that waits on it. Null once it has ended. */
+  stop: (() => void) | null;
+  /** It has ended by itself: the asking lets go of it. */
+  ended?: () => void;
 }
+
+/**
+ * How a picture is read: by itself (`read`); only its start, and the rest where it is small, any other thrown as
+ * `HeldBack` (`start`); or as a person asked (`asked`): ahead of the rest, how far it has got said, let go only by `stop`.
+ */
+type How = "read" | "start" | "asked";
 
 /** At most this many pictures kept, of at most this many bytes in all; and this many read at once. */
 const KEEP_MOST = 32;
@@ -150,22 +169,27 @@ function trim(): void {
 }
 
 // Reads waiting for a turn: one that ends hands its turn to the next, as does one no longer `wanted` when its turn comes.
-let reading = 0;
-const queue: Array<() => void> = [];
-async function inTurn<T>(work: () => Promise<T>, wanted: () => boolean): Promise<T> {
+interface Lane {
+  reading: number;
+  queue: Array<() => void>;
+}
+const lane: Lane = { reading: 0, queue: [] };
+/** Those a person asked for have turns of their own: one never waits on what loads by itself. */
+const askedLane: Lane = { reading: 0, queue: [] };
+async function inTurn<T>(work: () => Promise<T>, wanted: () => boolean, on: Lane = lane): Promise<T> {
   let waited = false;
-  if (reading < READS_AT_ONCE) reading++;
+  if (on.reading < READS_AT_ONCE) on.reading++;
   else {
     waited = true;
-    await new Promise<void>((go) => queue.push(go));
+    await new Promise<void>((go) => on.queue.push(go));
   }
   try {
     if (waited && !wanted()) throw new Error("No longer shown");
     return await work();
   } finally {
-    const next = queue.shift();
+    const next = on.queue.shift();
     if (next) next();
-    else reading--;
+    else on.reading--;
   }
 }
 
@@ -196,6 +220,9 @@ interface Follow {
   signal: AbortSignal;
   /** The picture's own bytes are being read, not the hub's small copy of it. */
   whole: () => void;
+  how: How;
+  /** Known to be a phone's photo (`HeldFacts.heic`): asked for as the hub draws it at once. */
+  heic: boolean;
 }
 
 /** A read's `most` met before it was done: how large the file is. */
@@ -222,7 +249,7 @@ async function fileBytes(scope: string, path: string, node: string | null, follo
       onProgress: (p) => {
         if (p.total !== null && p.total > most) throw new Unread(p.total);
         if (p.total !== null && p.total > INLINE_MOST && directOrigin()) throw new Past(p.total);
-        if (p.total !== null && p.total > INLINE_MOST) follow.onProgress(p);
+        if (follow.how === "asked" || (p.total !== null && p.total > INLINE_MOST)) follow.onProgress(p);
       },
     });
     return new Uint8Array(await blob.arrayBuffer());
@@ -252,11 +279,69 @@ async function keptBytes(scope: string, id: string, follow: Follow): Promise<Uin
   return new Uint8Array(await got.blob.arrayBuffer());
 }
 
+/** A phone's photo, by its type: a browser draws it only as the JPEG the hub makes of it (`attachment.picture`). */
+const HEIC = /^image\/hei[cf]/i;
+/** A type of a kept file that may be drawn (`pictureType`): any picture's but an SVG. */
+const drawable = (mime: string) => /^image\//i.test(mime) && mime !== SVG;
+
+/** What is known of a picture held: its size, and its dimensions where its first bytes say them. */
+function factsOf(size: number | null, head: Uint8Array): HeldFacts {
+  const px = pictureSize(head);
+  return { size, ...(px ? { w: px.w, h: px.h } : {}) };
+}
+
+/** A machine's picture for low-bandwidth mode: small, all of it; else held, by its first bytes alone. */
+async function fileStart(scope: string, ref: Extract<ImageRef, { kind: "file" }>, node: string | null, follow: Follow): Promise<Uint8Array> {
+  const got = await readStart(scope, ref.path, { node, probe: HELD_PROBE, most: HELD_OVER, stopped: () => !follow.wanted(), signal: follow.signal });
+  if (got.all) return got.all;
+  // Told by its first bytes, so one that is no picture is never offered. An SVG's `<svg` may come after a longer start.
+  if (!/\.svg$/i.test(ref.path) && !pictureType(ref, got.head)) throw new Error("Not a picture");
+  if (got.size > inlineAutoMost(ref.path)) throw new Unread(got.size);
+  throw new HeldBack(factsOf(got.size, got.head));
+}
+
+/** The JPEG the hub makes of a phone's photo it keeps, else the picture as it draws it. */
+const hubPicture = (scope: string, id: string) => attachments(scope, id, { maxPx: INLINE_PX, fit: "contain" });
+
+/** A kept picture for low-bandwidth mode, as `fileStart`. */
+async function keptStart(scope: string, id: string, follow: Follow): Promise<Uint8Array> {
+  const got = await untilAborted(
+    readKept(scope || null, id, { stopped: () => !follow.wanted(), probeLength: HELD_PROBE, more: (h) => drawable(h.mime) && !HEIC.test(h.mime) && h.size !== null && h.size <= HELD_OVER }),
+    follow.signal,
+  );
+  if (!drawable(got.mime)) throw new Error("Not a picture");
+  const heic = HEIC.test(got.mime);
+  if (heic && got.size !== null && got.size <= HELD_OVER) return hubPicture(scope, id);
+  const bytes = new Uint8Array(await got.blob.arrayBuffer());
+  if (got.complete && !heic) return bytes;
+  if (got.size !== null && got.size > INLINE_AUTO_MOST) throw new Unread(got.size);
+  throw new HeldBack({ ...factsOf(got.size, bytes), ...(heic ? { heic } : {}) });
+}
+
+/** A kept picture a person asked for: its own bytes, how far they have got said; a phone's photo as the hub draws it. */
+async function keptAsked(scope: string, id: string, follow: Follow): Promise<Uint8Array> {
+  let heic = false;
+  const got = await untilAborted(
+    readKept(scope || null, id, {
+      stopped: () => !follow.wanted(),
+      onProgress: follow.onProgress,
+      more: (h) => !(heic = HEIC.test(h.mime)) && drawable(h.mime) && (h.size === null || h.size <= INLINE_AUTO_MOST),
+    }),
+    follow.signal,
+  );
+  if (heic || HEIC.test(got.mime)) return hubPicture(scope, id);
+  if (!drawable(got.mime)) throw new Error("Not a picture");
+  if (!got.complete) throw new Unread(got.size ?? got.blob.size);
+  return new Uint8Array(await got.blob.arrayBuffer());
+}
+
 /** `scope`: the thread a file or an attachment is read with, or the wiki a wiki's picture belongs to. */
 async function load(scope: string, ref: ImageRef, node: string | null, thumb: Thumb | undefined, follow: Follow): Promise<Pic> {
   let meta: Pic["meta"];
   let data: Uint8Array;
-  if (ref.kind === "wikiAsset") {
+  if (ref.kind !== "wikiAsset" && follow.how === "start") data = ref.kind === "file" ? await fileStart(scope, ref, node, follow) : await keptStart(scope, ref.id, follow);
+  else if (ref.kind === "att" && follow.how === "asked") data = follow.heic ? await hubPicture(scope, ref.id) : await keptAsked(scope, ref.id, follow);
+  else if (ref.kind === "wikiAsset") {
     if (!scope) throw new Error("Picture unavailable");
     const got = await wikiAssets(scope, ref.asset);
     data = got.bytes;
@@ -281,18 +366,37 @@ async function load(scope: string, ref: ImageRef, node: string | null, thumb: Th
     const url = svgUrl(data);
     return { mime, url, blob: null, size: url.length, ...(meta ? { meta } : {}) };
   }
+  // Stopped, and here all the same (it came in one answer): no address is made that nobody would let go of.
+  if (follow.signal.aborted) throw aborted();
   const blob = new Blob([data as BlobPart], { type: mime });
-  return { mime, url: URL.createObjectURL(blob), blob, size: data.length, ...(ref.kind === "att" && atMostSide(data) ? { scaled: true } : {}), ...(meta ? { meta } : {}) };
+  return { mime, url: URL.createObjectURL(blob), blob, size: data.length, ...(ref.kind === "att" && follow.how === "read" && atMostSide(data) ? { scaled: true } : {}), ...(meta ? { meta } : {}) };
+}
+
+/**
+ * What a picture is kept by. A wiki's picture never changes (`immutable`): kept by its wiki and its id, however the page
+ * names it. A thumbnail is kept apart from the picture whole, and a square one (`cover`) apart from one whole (`contain`).
+ */
+function cacheKey(thread: string, src: string, ref: ImageRef, node: string | null, thumb?: Thumb): string {
+  return ref.kind === "wikiAsset" ? `wiki\u0000${thread}\u0000${ref.asset}` : `${thread}\u0000${src}\u0000${node ?? ""}${thumb ? `\u0000${thumb.px}\u0000${thumb.fit}` : ""}`;
+}
+
+/** What the first bytes of those held said, so one scrolled back is not read again to say it: the newest, at most this many. */
+const HELD_KNOWN_MOST = 256;
+const heldKnown = new Map<string, HeldFacts>();
+function knowHeld(key: string, facts: HeldFacts): void {
+  heldKnown.delete(key);
+  heldKnown.set(key, facts);
+  if (heldKnown.size > HELD_KNOWN_MOST) heldKnown.delete(heldKnown.keys().next().value!);
 }
 
 /**
  * A picture for one place on screen: read once however many places show it (and while it is still being read), and
  * held until `release`. Its address is let go only once it is out of the cache and nothing holds it.
  */
-function acquire(thread: string, src: string, ref: ImageRef, node: string | null, thumb?: Thumb, fresh = false): { ready: Promise<Pic>; progress: Accessor<StreamProgress | null>; release: () => void } {
-  // A wiki's picture never changes (`immutable`): kept by its wiki and its id, however the page names it. A
-  // thumbnail is kept apart from the picture whole, and a square one (`cover`) apart from one whole (`contain`).
-  const key = ref.kind === "wikiAsset" ? `wiki\u0000${thread}\u0000${ref.asset}` : `${thread}\u0000${src}\u0000${node ?? ""}${thumb ? `\u0000${thumb.px}\u0000${thumb.fit}` : ""}`;
+function acquire(thread: string, src: string, ref: ImageRef, node: string | null, thumb?: Thumb, fresh = false, how: How = "read"): { ready: Promise<Pic>; progress: Accessor<StreamProgress | null>; release: () => void } {
+  const whole = cacheKey(thread, src, ref, node, thumb);
+  // A read of its start alone is kept apart from one of all of it, unless that one is there or on its way: then it is that.
+  const key = how === "start" && !kept.has(whole) ? `${whole}\u0000start` : whole;
   let e = kept.get(key);
   // Tried again (`fresh`): a picture read already is read once more (its bytes may not draw), its address let go once
   // nothing shows it; a read still on its way is joined. A failed read is never kept, so it is read again anyway.
@@ -308,11 +412,11 @@ function acquire(thread: string, src: string, ref: ImageRef, node: string | null
     kept.set(key, e);
   } else {
     const [progress, setProgress] = createSignal<StreamProgress | null>(null, { ownedWrite: true });
-    const entry: Entry = { key, refs: 0, pic: null, gone: false, ready: undefined as unknown as Promise<Pic>, progress, left: () => {} };
+    const entry: Entry = { key, refs: 0, pic: null, gone: false, ready: undefined as unknown as Promise<Pic>, progress, left: () => {}, stop: null };
     // Its turn come with nothing showing it any more: not read, and out of the cache at once, so a place that shows it
     // later reads it again.
     const wanted = () => {
-      if (entry.refs > 0) return true;
+      if (entry.refs > 0 && !ctl.signal.aborted) return true;
       if (kept.get(key) === entry) kept.delete(key);
       entry.gone = true;
       return false;
@@ -320,19 +424,49 @@ function acquire(thread: string, src: string, ref: ImageRef, node: string | null
     const said = throttled((p) => void setProgress(p));
     const ctl = new AbortController();
     // The hub's small copy of a kept picture comes in one piece and is kept for the next place: never let go of.
-    let whole = ref.kind === "file";
-    const follow: Follow = { onProgress: said, wanted: () => entry.refs > 0, signal: ctl.signal, whole: () => void (whole = true) };
+    let own = ref.kind === "file" || how === "start";
+    const follow: Follow = { onProgress: said, wanted: () => entry.refs > 0 && !ctl.signal.aborted, signal: ctl.signal, whole: () => void (own = true), how, heic: heldKnown.get(whole)?.heic === true };
     entry.left = () =>
       void setTimeout(() => {
-        if (!whole || entry.refs > 0 || entry.pic || entry.gone) return;
+        if (!own || entry.refs > 0 || entry.pic || entry.gone) return;
         // Out of the cache first: a place that shows it from here on reads it anew, never joins a read let go.
         if (kept.get(key) === entry) kept.delete(key);
         entry.gone = true;
         ctl.abort();
       }, LEFT_MS);
-    entry.ready = inTurn(() => load(thread, ref, node, thumb, follow), wanted).then(
+    if (how === "asked") {
+      // Held by the asking itself, not only by the places that show it: one scrolled away takes nothing with it.
+      entry.refs++;
+      let over = false;
+      const end = () => {
+        if (over) return false;
+        over = true;
+        forget();
+        entry.stop = null;
+        entry.refs--;
+        return true;
+      };
+      entry.stop = () => {
+        if (!end()) return;
+        if (kept.get(key) === entry) kept.delete(key);
+        entry.gone = true;
+        ctl.abort();
+      };
+      const forget = askedLoad(entry.stop);
+      entry.ended = () => void end();
+    }
+    const bytes = () => load(thread, ref, node, thumb, follow);
+    // Stopped, it gives its turn back at once, never at its next piece.
+    entry.ready = (how === "asked" ? untilAborted(inTurn(() => untilAborted(bytes(), ctl.signal, letGo), wanted, askedLane), ctl.signal, letGo) : inTurn(bytes, wanted)).then(
       (pic) => {
         said.stop();
+        entry.ended?.();
+        // Read whole as its start was asked for: kept as the picture it is.
+        if (key !== whole && kept.get(key) === entry) {
+          kept.delete(key);
+          if (kept.has(whole)) entry.gone = true;
+          else kept.set((entry.key = whole), entry);
+        }
         entry.pic = pic;
         // Read for a place no longer here, and out of the cache meanwhile: its address is let go at once.
         if (entry.gone && entry.refs === 0) letGo(pic);
@@ -341,6 +475,8 @@ function acquire(thread: string, src: string, ref: ImageRef, node: string | null
       },
       (err: unknown) => {
         said.stop();
+        entry.ended?.();
+        if (err instanceof HeldBack) knowHeld(whole, err.facts);
         // Not kept: shown again, it is read again.
         if (kept.get(key) === entry) kept.delete(key);
         entry.gone = true;
@@ -370,16 +506,18 @@ function acquire(thread: string, src: string, ref: ImageRef, node: string | null
 
 /** Empties the cache, letting go of every address nothing shows (one still shown goes when it leaves). For tests. */
 export function resetImageCache(): void {
-  for (const e of kept.values()) {
+  for (const e of [...kept.values()]) {
+    e.stop?.();
     e.gone = true;
     if (e.refs === 0) letGo(e.pic);
   }
   kept.clear();
+  heldKnown.clear();
 }
 
 /** What the cache holds and is reading, for tests. */
 export function imageCacheState(): { kept: number; reading: number; waiting: number } {
-  return { kept: kept.size, reading, waiting: queue.length };
+  return { kept: kept.size, reading: lane.reading, waiting: lane.queue.length };
 }
 
 /**
@@ -425,13 +563,14 @@ export const CHIP_PX = 96;
 /**
  * Why a picture is not shown: its machine or sandbox away, or this device's line to the hub down a moment (`away`),
  * larger than is read by itself here (`large`: its size is said, and a tap opens it), any other read, decode or missing file (`unavailable`), or never read at all
- * (`none`: a file that is no picture, a wiki's picture outside its wiki).
+ * (`none`: a file that is no picture, a wiki's picture outside its wiki); or, in low-bandwidth mode, waiting to be asked
+ * for (`held`).
  */
-type Why = "away" | "large" | "unavailable" | "none";
+type Why = "away" | "large" | "unavailable" | "none" | "held";
 type State = { s: "wait" } | { s: "ok"; pic: Pic } | { s: "no"; why: Why; size?: number };
 
 /** Why a read failed, as the tile says it: never the words the machine or the hub said. */
-function whyFailed(err: unknown): Exclude<Why, "none"> {
+function whyFailed(err: unknown): Exclude<Why, "none" | "held"> {
   const said = err instanceof Error ? err.message : typeof err === "string" ? err : "";
   if (err instanceof Unread) return "large";
   // This device's line down a moment (`offline`, `the line dropped`): the source is out of reach, not broken, and it
@@ -441,28 +580,38 @@ function whyFailed(err: unknown): Exclude<Why, "none"> {
   return mediaErrorText(err, "image") === SOURCE_OFFLINE() ? "away" : "unavailable";
 }
 
-/** The tile's status token for each reason: two words at most, never a sentence. */
+/** The tile's status token for each reason: two words at most, never a sentence. One held says what is known of it instead (`heldWords`). */
 const WHY_WORDS = {
   away: "threadBoot.md.sourceOffline",
   large: "threadBoot.md.picture",
   unavailable: "threadBoot.md.noPreview",
   none: "threadBoot.md.noPreview",
-} as const satisfies Record<Why, Key>;
+} as const satisfies Record<Exclude<Why, "held">, Key>;
+
+/** The word on its button for what a press does. */
+const DOES = { cancel: "common.cancel", open: "threadBoot.md.open", load: "inbox.media.load", retry: "threadBoot.md.retry" } as const;
 
 /** A Retry that fails at once stays busy at least this long, so the tap is seen to have done something. */
 const RETRY_HOLD_MS = 380;
 /** What the picture's polite status says while a tapped Retry reads it again; once that fails, the tile's status token. */
 const RETRYING = "threadBoot.md.retrying";
+/** What it says while one held is read as asked. */
+const LOADING = "common.loading";
+/** What a picture is keyed by until the hub has said whether pictures are held on its line: nothing is read before. */
+const UNDECIDED = "\u0001";
 
 /** A picture with no name of its own: called so where its notes go, which tell it from a name; drawn in the app's language. */
 const PICTURE = "Picture";
 const drawnName = (name: string): string => (name === PICTURE ? t("threadBoot.md.picture") : name);
 
-/** A picture with a stroke through it: what the tile shows in place of the picture. */
-const PictureOff = (): JSX.Element => <Ic i="i-img-off" class="limg-err-i" />;
-
-/** A picture, whole: one that is only not read by itself here. */
-const PictureMark = (): JSX.Element => <Ic i="i-img" class="limg-err-i" />;
+/** What a place that draws a picture its own way is given: its address, how it opens, and what to say if it does not draw. */
+export interface Drawn {
+  url: Accessor<string>;
+  /** Its button, which the focus moves to from the tile it takes the place of. */
+  ref: (el: HTMLButtonElement) => void;
+  open: () => void;
+  failed: () => void;
+}
 
 /**
  * One picture.
@@ -475,8 +624,9 @@ const PictureMark = (): JSX.Element => <Ic i="i-img" class="limg-err-i" />;
  *   notes, a Markdown deliverable's own notes, a thread's draft; null: only shown). Left out, a thread's reply's
  *   picture takes notes on the thread's draft where it takes messages, as it always has.
  * - `title`: what it is called where it opens, for a file whose own name says nothing (a picture an action returned).
+ * - `drawn`: how it is drawn once it is here, where its place has a look of its own (a chat's bubble).
  */
-export function LocalImage(props: { thread: string; src: string; alt: string; title?: string; messageable?: boolean; linked?: boolean; node?: string | null; wiki?: string; caption?: string; noteTo?: PictureNotesTo }): JSX.Element {
+export function LocalImage(props: { thread: string; src: string; alt: string; title?: string; messageable?: boolean; linked?: boolean; node?: string | null; wiki?: string; caption?: string; noteTo?: PictureNotesTo; drawn?: (d: Drawn) => JSX.Element }): JSX.Element {
   const [state, setState] = createSignal<State>({ s: "wait" }, { ownedWrite: true });
   // Each Retry reads the picture again (`fresh`), the tile kept in place, busy, until the read settles.
   const [tries, setTries] = createSignal(0, { ownedWrite: true });
@@ -485,7 +635,7 @@ export function LocalImage(props: { thread: string; src: string; alt: string; ti
   const [lastWhy, setLastWhy] = createSignal<Why>("none", { ownedWrite: true });
   // What the picture's polite status says to a screen reader: empty until a tapped Retry, then `Retrying`, then why it
   // failed; emptied once the picture is back. A read again by itself (a line come back) says nothing.
-  const [cue, setCue] = createSignal<(typeof WHY_WORDS)[Why] | typeof RETRYING | "">("", { ownedWrite: true });
+  const [cue, setCue] = createSignal<(typeof WHY_WORDS)[keyof typeof WHY_WORDS] | typeof RETRYING | typeof LOADING | "">("", { ownedWrite: true });
   const cueSaid = () => {
     const words = cue();
     return words && t(words);
@@ -493,6 +643,18 @@ export function LocalImage(props: { thread: string; src: string; alt: string; ti
   /** How far the read under way has got, where it is a large one: every place that shows it follows the one read. */
   const [reading, setReading] = createSignal<Accessor<StreamProgress | null> | null>(null, { ownedWrite: true });
   const coming = () => reading()?.() ?? null;
+  // Low-bandwidth mode: whether this picture is held until asked for, decided once as it is first drawn (`decide`); what is
+  // known of it (`facts`); and whether the read under way, or the one that failed, is one a person asked for (`asked`).
+  const decide = decideLowBandwidth();
+  let decidedOf = "";
+  const [holds, setHolds] = createSignal(false, { ownedWrite: true });
+  const [facts, setFacts] = createSignal<HeldFacts | null>(null, { ownedWrite: true });
+  let asked = false;
+  /** The load asked for that this picture waits on, by what it is kept by: stopped if the picture becomes another. */
+  let askedOf = "";
+  const mayPress = pressGuard();
+  /** It is read as asked: its tile says how far, and its button is Cancel. */
+  const loading = () => holds() && retrying();
   const ref = () => imageRef(props.src);
   const wiki = () => ref()?.kind === "wikiAsset";
   /** What a picture is read with: its wiki for a wiki's picture, else the thread. */
@@ -509,6 +671,14 @@ export function LocalImage(props: { thread: string; src: string; alt: string; ti
   const key = createMemo(() => {
     const r = imageRef(props.src);
     if (!r || (r.kind === "file" && !r.picture) || (r.kind === "wikiAsset" && !props.wiki)) return "";
+    // Another picture in this place is decided for itself, and nobody asked for it.
+    const of = `${scope()}\u0000${props.src}`;
+    if (of !== decidedOf) {
+      decidedOf = of;
+      asked = false;
+      decide.again();
+    }
+    if (!asked && decide() === null) return UNDECIDED;
     return `${scope()}\u0000${props.src}\u0000${r.kind === "file" ? (node() ?? "") : readers()}\u0000${tries()}`;
   });
   let triedAt = 0;
@@ -531,6 +701,23 @@ export function LocalImage(props: { thread: string; src: string; alt: string; ti
     hold = undefined;
   };
   onCleanup(letHoldGo);
+  /** Whether the next read asked for goes past the cache (Retry), or may take the picture from it (Load). */
+  let pastCache = true;
+  /** The read this picture waits on, waited on no more. */
+  let letLoadGo = () => {};
+  const stopAsked = (at: string) => kept.get(at)?.stop?.();
+  /** Held again, its load let go of: nothing of it is said. */
+  const heldAgain = () => {
+    letHoldGo();
+    asked = false;
+    askedOf = "";
+    voiced = false;
+    transient = false;
+    setLastWhy("held");
+    setState({ s: "no", why: "held" });
+    setRetrying(false);
+    setCue("");
+  };
   createEffect(
     () => key(),
     (k) => {
@@ -540,19 +727,53 @@ export function LocalImage(props: { thread: string; src: string; alt: string; ti
         setState({ s: "no", why: "none" });
         return void setRetrying(false);
       }
+      if (k === UNDECIDED) return void setState({ s: "wait" });
       const r = imageRef(props.src)!;
-      // A new count of Retry reads the picture again, past the cache.
-      const t = untrack(tries);
-      const fresh = t !== triedAt;
-      triedAt = t;
-      setState({ s: "wait" });
-      const { ready, progress, release } = acquire(scope(), props.src, r, r.kind === "file" ? node() : null, undefined, fresh);
+      const on = r.kind === "file" ? node() : null;
+      // A new count of Retry reads the picture again, past the cache; Load takes one already there.
+      const nth = untrack(tries);
+      const fresh = nth !== triedAt && pastCache;
+      triedAt = nth;
+      const at = cacheKey(scope(), props.src, r, on);
+      if (askedOf && askedOf !== at) {
+        stopAsked(askedOf);
+        // Another picture, and nobody asked for it: it starts as any other does.
+        if (!asked) setRetrying(false);
+      }
+      askedOf = "";
+      const there = kept.get(at);
+      // Asked for already, here or where it is shown too, and still on its way: it says how far, as it did.
+      if (there?.stop && !asked) {
+        asked = true;
+        setRetrying(true);
+      }
+      const held = !asked && untrack(decide) === true && !(there && !fresh);
+      setHolds(held || asked);
+      if (held || asked) {
+        setLastWhy("held");
+        setFacts(heldKnown.get(at) ?? null);
+      }
+      if (held) {
+        // A line come back reads one again that was not asked for: it is held as any other, busy with nothing.
+        transient = false;
+        voiced = false;
+        setState({ s: "no", why: "held" });
+        setRetrying(false);
+        // All there is to know of it is known, or there is no reading only its start (a wiki's).
+        if (heldKnown.has(at) || r.kind === "wikiAsset") return;
+      } else setState({ s: "wait" });
+      if (asked) askedOf = at;
+      const { ready, progress, release } = acquire(scope(), props.src, r, on, undefined, fresh, asked ? "asked" : held ? "start" : "read");
       setReading(() => progress);
       let live = true;
+      letLoadGo = () => void (live = false);
       ready.then(
         (pic) => {
           if (!live) return;
           transient = false;
+          decide.keep();
+          asked = false;
+          askedOf = "";
           letHoldGo();
           okVoiced = voiced;
           voiced = false;
@@ -563,8 +784,15 @@ export function LocalImage(props: { thread: string; src: string; alt: string; ti
         },
         (err: unknown) => {
           if (!live) return;
+          // Its start is in, and it is held: what is known of it is said.
+          if (err instanceof HeldBack) return void setFacts(err.facts);
+          // Cancelled where else it is shown: held again here too.
+          if (asked && isStop(err)) return heldAgain();
           const w = whyFailed(err);
           transient = lineDown(err);
+          // Down for the line alone, one asked for is read again as it comes back; any other decides again on that line.
+          if (!transient) (asked = false), (askedOf = "");
+          else if (!asked) decide.again();
           setLastWhy(w);
           setState({ s: "no", why: w, ...(err instanceof Unread ? { size: err.size } : {}) });
           // A tapped Retry that failed at once stays busy a moment, so the tap is seen; then its status says why,
@@ -687,6 +915,15 @@ export function LocalImage(props: { thread: string; src: string; alt: string; ti
     const label = shown?.dataset.noteLabel || noteLabel();
     showFile({ kind: "artifact", attachment: r.id, name: subject.title || "Picture", ...(s.s === "ok" ? { mime: s.pic.mime } : {}), thread: props.thread || null }, notesTo(), subject.name, { title: subject.title, ...(label ? { label } : {}) });
   };
+  /** Its bytes are here and do not draw. */
+  const undrawn = () => {
+    transient = false;
+    setLastWhy("unavailable");
+    setState({ s: "no", why: "unavailable" });
+    // Read again on a tap, its bytes did not draw: said, as a failed Retry is.
+    if (okVoiced) setCue(WHY_WORDS.unavailable);
+    okVoiced = false;
+  };
   const picture = (url: string) => (
     <img
       class="limg-i"
@@ -694,14 +931,7 @@ export function LocalImage(props: { thread: string; src: string; alt: string; ti
       alt={drawnName(label())}
       decoding="async"
       draggable="false"
-      onError={() => {
-        transient = false;
-        setLastWhy("unavailable");
-        setState({ s: "no", why: "unavailable" });
-        // Read again on a tap, its bytes did not draw: said, as a failed Retry is.
-        if (okVoiced) setCue(WHY_WORDS.unavailable);
-        okVoiced = false;
-      }}
+      onError={undrawn}
     />
   );
   /** Why it is not shown: while it is read again, why it last failed. */
@@ -714,16 +944,20 @@ export function LocalImage(props: { thread: string; src: string; alt: string; ti
   /** Why, in a word or two; one not read by itself, what it is and how large. */
   const status = () => {
     const s = state();
-    return why() === "large" && s.s === "no" && s.size ? sizeWords(s.size) : t(WHY_WORDS[why()]);
+    const w = why();
+    if (w === "held") return "";
+    return w === "large" && s.s === "no" && s.size ? sizeWords(s.size) : t(WHY_WORDS[w]);
   };
   /**
    * Reads the picture again past the cache, the tile kept in place, busy. `tap`: a person's Retry, whose hold starts now
-   * and whose status says `Retrying`; `voice`: its outcome is said (a tap's, or a read that takes a tap's place).
+   * and whose status says `Retrying` (`Loading`, for one held); `voice`: its outcome is said (a tap's, or a read that takes
+   * a tap's place); `past`: past the cache, or taken from it where it is there by now.
    */
-  const readAgain = (tap: boolean, voice = tap) => {
+  const readAgain = (tap: boolean, voice = tap, past = true) => {
+    pastCache = past;
     if (tap) {
       retriedAt = performance.now();
-      setCue(RETRYING);
+      setCue(asked ? LOADING : RETRYING);
     }
     voiced = voice;
     setRetrying(true);
@@ -734,52 +968,58 @@ export function LocalImage(props: { thread: string; src: string; alt: string; ti
     if (untrack(retrying)) return;
     readAgain(true);
   };
-  /** A tile in place of a picture that could not be shown: its name, why in a word or two, and what can be done. */
+  /** Load, and Retry of one held: read as asked, how far it has got said in the tile. */
+  const loadHeld = (again: boolean) => {
+    asked = true;
+    readAgain(true, true, again);
+  };
+  /** What a press on its one button does now. */
+  const does = (): keyof typeof DOES | undefined => (!draws() ? undefined : loading() ? "cancel" : why() === "large" ? "open" : why() === "held" ? "load" : "retry");
+  /** Its word. */
+  const word = (): string | undefined => {
+    const d = does();
+    return d && t(DOES[d]);
+  };
+  const press = () => {
+    const now = untrack(does);
+    if (now === "open") {
+      const r = ref();
+      if (r?.kind === "file") void openThreadFile(props.thread, r.path, props.messageable !== false, { node: node() });
+      else if (r?.kind === "att") openWhole(r);
+      return;
+    }
+    if (!untrack(holds)) return retry();
+    // A double tap is one press: it never cancels what it asked for, nor asks again for what it cancelled.
+    if (!mayPress()) return;
+    if (now !== "cancel") return loadHeld(now === "retry");
+    const at = askedOf;
+    // Its size came with the load, before it was known: it is said from here on.
+    const total = untrack(coming)?.total ?? null;
+    if (at && total !== null && !untrack(facts)) {
+      knowHeld(at, { size: total });
+      setFacts({ size: total });
+    }
+    letLoadGo();
+    heldAgain();
+    if (at) stopAsked(at);
+  };
+  /** A tile in place of a picture that is not shown: its name, why in a word or two or what is known of it, and what can be done. */
   const tile = () => (
-    <span ref={tileEl} class="limg-err" data-note-base={noteLabel()} role="group" aria-label={t("threadBoot.md.nameStatus", { name: tileName(), status: status() })} data-why={why()} aria-busy={retrying() ? "true" : undefined}>
-      <Show when={why() === "large"} fallback={<PictureOff />}>
-        <PictureMark />
-      </Show>
-      <span class="limg-err-t">
-        <span class="limg-err-n" title={tileName()}>
-          {tileName()}
-        </span>
-        <span class="limg-err-s">{status()}</span>
-      </span>
-      <Show when={draws()}>
-        <span class="limg-err-a">
-          <Show when={why() === "large"}>
-            <button
-              type="button"
-              class="limg-err-b"
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                const r = ref();
-                if (r?.kind === "file") void openThreadFile(props.thread, r.path, props.messageable !== false, { node: node() });
-                else if (r?.kind === "att") openWhole(r);
-              }}
-            >
-              {t("threadBoot.md.open")}
-            </button>
-          </Show>
-          <Show when={why() !== "large"}>
-          <button
-            type="button"
-            class="limg-err-b"
-            aria-disabled={retrying() ? "true" : undefined}
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              retry();
-            }}
-          >
-            {t("threadBoot.md.retry")}
-          </button>
-          </Show>
-        </span>
-      </Show>
-    </span>
+    <PictureTile
+      ref={(el) => (tileEl = el)}
+      name={tileName()}
+      label={loading() || why() === "held" ? heldName(tileName(), facts()) : t("threadBoot.md.nameStatus", { name: tileName(), status: status() })}
+      why={why()}
+      line={why() === "held" ? heldWords(facts()).join(" · ") : status()}
+      off={!loading() && why() !== "large" && why() !== "held"}
+      spared={holds()}
+      progress={loading() ? (coming() ?? heldStart(facts())) : undefined}
+      busy={retrying() && !loading()}
+      word={word()}
+      wordLabel={does() === "load" ? heldLoad(tileName(), facts()) : undefined}
+      onPress={press}
+      noteBase={noteLabel()}
+    />
   );
   const words = () => (
     <Show when={caption()}>
@@ -795,7 +1035,7 @@ export function LocalImage(props: { thread: string; src: string; alt: string; ti
     <>
       <Switch>
         <Match when={state().s === "ok" && (state() as Extract<State, { s: "ok" }>)}>
-          {(ok) => (
+          {(ok) => props.drawn ? props.drawn({ url: () => ok().pic.url, ref: (el) => (openEl = el), open, failed: undrawn }) : (
             <Show
               when={!props.linked}
               fallback={
@@ -852,10 +1092,12 @@ export function LocalImage(props: { thread: string; src: string; alt: string; ti
         </Match>
         <Match when={!!ref()}>
           {/* Inside a link: only words, no button of its own (the link's tap is the link's). */}
-          <span class="limg-x limg-xl" data-note-base={noteLabel()} role="img" aria-label={t("threadBoot.md.nameStatus", { name: tileName(), status: status() })}>
-            <PictureOff />
+          <span class="limg-x limg-xl" data-note-base={noteLabel()} role="img" aria-label={why() === "held" ? heldName(tileName(), facts()) : t("threadBoot.md.nameStatus", { name: tileName(), status: status() })}>
+            <Ic i={why() === "held" ? "i-img" : "i-img-off"} class="limg-err-i" />
             <span class="limg-err-n">{tileName()}</span>
-            <span class="limg-err-s">{status()}</span>
+            <Show when={why() !== "held" || heldWords(facts()).length}>
+              <span class="limg-err-s">{why() === "held" ? <bdi dir="ltr">{heldWords(facts()).join(" · ")}</bdi> : status()}</span>
+            </Show>
           </span>
         </Match>
       </Switch>

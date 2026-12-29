@@ -130,6 +130,7 @@ import { DesktopCompanionSync } from "./tray/CompanionSync";
 import { companionApi, shouldMountTray } from "./shell/desktopCompanion";
 import { back, brief, go, marks, navTransition, place, replaceAddress, setBrief } from "./route";
 import type { Brief } from "./route";
+import { showLowBandwidth as putUpLowBandwidth } from "./lowBandwidth";
 import { askPlainThrough, changeHub, editHub, hubConfig, readPageSecureWith, start, started, status, the, warm } from "./sync";
 import { loadWords } from "./md/Words";
 import { lateSheets } from "./kit/lateSheets";
@@ -616,6 +617,9 @@ async function begin(c: Config, mode: "ink" | "paper") {
     // A sync state put up by hand (`shell/InitialSync.tsx`): the first sync's screen, the rest behind the app, the
     // health mark's words. Null takes it down.
     const showSync = async (p: unknown) => (await import("./shell/InitialSync")).showSyncState(p as never);
+    // Low-bandwidth mode put up by hand (`lowBandwidth.ts`): `{ mode, slowLink, rttMs }`, drawn as a hub that offers it
+    // would have it. Null takes it down.
+    const showLowBandwidth = (p: unknown) => putUpLowBandwidth(p as never);
     // The setup guide: opened, closed and read by the tests and the layout lint; and the way a pairing link goes by default.
     type Guide = typeof import("./onboarding/Onboarding").onboardingDebug;
     const onboarding = {
@@ -668,7 +672,7 @@ async function begin(c: Config, mode: "ink" | "paper") {
     // for it (test/browser.mjs); a measured launch does not.
     const hooks = { whole: false };
     void screensReady.then(() => (hooks.whole = true));
-    (window as unknown as { __pill: unknown }).__pill = Object.assign(hooks, { go, nav, tips: { tipFor, isIconControl }, marks, warm, the, openSystem, showUpdate, showMobileOta, showUpdating, showSync, openWhatsNew, closeWhatsNew, whatsNew, update: { minAway: setMinAway, hold: holdReload }, assistant, canvas, drafts, fleet, sandboxJobs, briefs, onboarding, toast, toasts, dictation, integrations, hub, inApp, line });
+    (window as unknown as { __pill: unknown }).__pill = Object.assign(hooks, { go, nav, tips: { tipFor, isIconControl }, marks, warm, the, openSystem, showUpdate, showMobileOta, showUpdating, showSync, showLowBandwidth, openWhatsNew, closeWhatsNew, whatsNew, update: { minAway: setMinAway, hold: holdReload }, assistant, canvas, drafts, fleet, sandboxJobs, briefs, onboarding, toast, toasts, dictation, integrations, hub, inApp, line });
   }
 }
 

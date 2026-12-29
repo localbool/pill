@@ -337,9 +337,13 @@ const ATT_CARD = (afterExpr, keep = false) => `(async () => {
       const ur = ul.getBoundingClientRect();
       const chips = [...ul.querySelectorAll(':scope > li > :is(a, button)')].map((c) => {
         const r = c.getBoundingClientRect();
-        const xs = [r.left + 8, r.left + r.width / 2, r.right - 8];
+        // A pill's edge curves away from its box: its ends are tapped where its round begins, never out past it.
+        const end = Math.max(8, Math.min(parseFloat(getComputedStyle(c).borderTopLeftRadius) || 0, r.height / 2, r.width / 2));
+        const xs = [r.left + end, r.left + r.width / 2, r.right - end];
         const miss = xs.filter((x) => !on(c, x, r.top + 2)).map((x) => [Math.round(x), name(document.elementFromPoint(x, r.top + 2))]);
-        return { el: name(c), h: Math.round(r.height * 10) / 10, top: Math.round(r.top * 10) / 10, own: miss.length === 0, miss };
+        // Out past the round, 8px in, the tap is the list's own: never the reach of the link over it.
+        const corners = [r.left + 8, r.right - 8].every((x) => on(ul, x, r.top + 2));
+        return { el: name(c), h: Math.round(r.height * 10) / 10, top: Math.round(r.top * 10) / 10, own: miss.length === 0 && corners, corners, miss };
       });
       return {
         placed,

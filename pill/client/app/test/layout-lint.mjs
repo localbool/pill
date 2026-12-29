@@ -32,8 +32,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DSF_FLAGS, HOVER_FLAGS, PHONE_MAX, WAKE_ROOM, asSent, cdpError, evalInSession, openApp } from "./browser.mjs";
 import { FOUR, LAYER } from "./resets.mjs";
 import { LAYER as ACCOUNT_LAYER, signedOpenCode } from "./account-layer.mjs";
-import { cmd as hubCmd, hubRead, shipped } from "./deliverables-seed.mjs";
+import { cmd as hubCmd, hubRead, rows as hubRows, seedTextDeliverable, shipped } from "./deliverables-seed.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
+import { HEALTH_WELL, homeServerUp } from "./home-server-up.mjs";
 import { liveNode, missing as noLiveNode, withHubEnv } from "./integrations-live-node.mjs";
 import { keptAway, liveSandbox, withSandboxHub } from "./live-sandbox.mjs";
 import { reload as onMac, setRow as setMacRow, standIn as standInMac } from "./mac-layer.mjs";
@@ -307,7 +308,7 @@ export function planUuxWrite(base, result, { grow = false, missingModes = [], pa
 }
 
 /** The flags that walk one area alone, of a demo of its own (main). */
-const ONE_AREA = ["--wave-b-only", "--terminal-only", "--permissions-only", "--past-sessions-only", "--mobile-ota-only"];
+const ONE_AREA = ["--wave-b-only", "--terminal-only", "--permissions-only", "--past-sessions-only", "--mobile-ota-only", "--low-bandwidth-only"];
 
 /** The UUX debt said, per rule, every run: its entries and views by width, and how many findings they took. */
 export function uuxSummary(debt, seen) {
@@ -1730,10 +1731,12 @@ async function backToInbox(app) {
 
 /** Where a mid-dot may part two facts of a row's metadata (design-system-and-ux §1, dec_01MAKQ0SYQGXTGWN81XQRSBY6R): what
  *  tells a place to start a terminal from another (its pill, its line in the grouped menu), and a phone's row of a
- *  provider's sandboxes. Named one by one, so one anywhere else, or one that parts nothing, is still a finding.
+ *  provider's sandboxes; and in low-bandwidth mode (wiki design/low-bandwidth-mode §4, §5) Health's row, its mode and the
+ *  line's figure, and a held picture's tile, its dimensions and its size.
+ *  Named one by one, so one anywhere else, or one that parts nothing, is still a finding.
  *  A past sessions' row in the setup guide has them too (wiki design/onboarding-memory-import), drawn after each fact
  *  as text of its own, so COPY_FLOOR takes `.ofl-fact` by itself; Settings' same rows never have one. */
-const DOTTED_FACTS = ".tm-start-q, .u-menu-gp .u-menu-s, .sbxl .us-rows .us-row-s, .sbxl .us-rows .us-row-v";
+const DOTTED_FACTS = ".tm-start-q, .u-menu-gp .u-menu-s, .sbxl .us-rows .us-row-s, .sbxl .us-rows .us-row-v, [data-low-bandwidth] > .v, .limg-err[data-spared] .limg-err-s";
 
 /**
  * The trails on screen (kit/Crumbs.tsx; wiki ux/structured-breadcrumbs), each finding `{ rule, detail }`, never known debt:
@@ -2620,6 +2623,33 @@ async function themeBuilder(app, vp, findings, shot) {
   return 1;
 }
 
+/** What low-bandwidth mode says of the line as it is walked: slow, and measured so. */
+const SLOW_LINE = { mode: "auto", slowLink: true, rttMs: 918 };
+
+// Devices' page Connections (`#/settings/devices/connections`): this screen's ways to its hub, low-bandwidth mode's choice
+// as Auto says Active (the foot then says Low bandwidth beside Health, on the same frame) and in On, whose row has no
+// second line. Left by Back.
+async function connectionsPage(app, vp, findings, shot) {
+  const view = "Settings > Devices > Connections";
+  const at = { hash: /^#\/settings\/devices\/connections$/, el: ".us-page .dcx-lb .us-segrow" };
+  await app.run(`(__pill.showLowBandwidth(${JSON.stringify(SLOW_LINE)}), true)`);
+  if (!(await openSettings(app, "devices/connections", "Connections")) || !(await app.until(`document.querySelector('.us-page .dcx-lb .us-row-s')?.textContent === 'Active'`, 10_000).then(() => true, () => false))) {
+    findings.push({ view: `${view} [${vp} ${MODE}]`, rule: "missing-view", detail: "Connections did not open with low-bandwidth mode's choice" });
+    await app.run(`(__pill.showLowBandwidth(null), true)`);
+    return 0;
+  }
+  await sleep(400);
+  await auditView(app, view, vp, findings, shot, at);
+  await app.run(`(__pill.showLowBandwidth({ mode: "on", rttMs: 918 }), true)`);
+  await app.until(`!document.querySelector('.us-page .dcx-lb .us-row-s')`, 5_000).catch(() => {});
+  await sleep(250);
+  await auditView(app, `${view}, On`, vp, findings, shot && `${shot}-on`, at);
+  await app.run(`(__pill.showLowBandwidth(null), true)`);
+  if (!(await settingsBack(app, "Devices"))) await openSettings(app, "devices", "Devices");
+  await app.until(`${usTitle} === 'Devices'`, 5_000).catch(() => {});
+  return 2;
+}
+
 // Each area's name whose text starts left of its row's padding, ends past its right edge, or is cut off.
 const NAV_CLIPS = `(() => {
   const out = [];
@@ -2684,6 +2714,8 @@ async function systemParts(app, vp, findings, shot) {
     if (name === "Appearance") n += await themeBuilder(app, vp, findings, shot && `${shot}-${i}-builder`);
     // Notifications' device and project pages, at this width.
     if (name === "Notifications") n += await notificationsPages(app, vp, findings, shot && `${shot}-${i}-notify`);
+    // The ways to the hub and low-bandwidth mode's choice, at this width.
+    if (name === "Devices" && !externalUrl) n += await connectionsPage(app, vp, findings, shot && `${shot}-${i}-connections`);
     // Each machine's Isolated VMs and Where new runs start, at this width.
     if (name === "Places") n += await placesTargets(app, vp, findings, shot && `${shot}-${i}-places-vm`);
     // Cloud sandboxes' live jobs: the summary, each provider's line and a provider's job settings, at this width.
@@ -4776,6 +4808,106 @@ async function permissionsWalk(findings) {
 }
 
 /**
+ * Low-bandwidth mode (src/lowBandwidth.ts) on a line said slow: Connections (connectionsPage), a reply whose pictures are
+ * held beside one that could not be read, Health open with its row, where the foot says Low bandwidth or, on a phone, in
+ * More's sheet, an ask whose gallery and two compared are held (their tiles stacked where a cell is narrow; a phone shows
+ * one of the two at a time, in an ask already answered), its card in the thread naming its pictures, and the library's grid, no file of it read.
+ * With a mouse at 1440, and with a finger at an iPad's 834 and a phone's 390.
+ */
+async function lowBandwidthWalk(findings) {
+  const J = JSON.stringify;
+  const app = guarded(await withHubEnv({ PILL_HUB_FEATURES: "low_bandwidth_mode,deliverables_library_v2" }, () => openApp({ hover: true })), 10_000);
+  let n = 0;
+  const NAME = "Low-bandwidth mode";
+  let homeDown;
+  try {
+    // No fault to say first: the foot then says Low bandwidth.
+    homeDown = await homeServerUp(app);
+    await stillCapsules(app);
+    const made = await app.run(`__pill.the().send("thread.create", { project: null, title: "Pricing page captures", harness: "claude-code" }).answer`);
+    const id = made.output.row.id;
+    const text = "The new page:\n\n![](shots/pricing-desktop.png)\n\n![Checkout on an iPad, second round](shots/checkout-ipad.png)\n\n![](shots/homepage-hero-second-round-with-the-warmer-ground-and-larger-type.png)\n\n![](gone.png)";
+    await fetch(`http://127.0.0.1:${app.port}/__demo/say`, { method: "POST", body: J({ thread: id, entries: [{ kind: "text", text }] }) });
+    const two = [["Round two", "shots/checkout-ipad.png"], ["Round one", "shots/checkout-ipad-first-round.png"]];
+    const raise = (thread, title) => {
+      hubCmd(app.hub, "ask.raise", {
+        thread,
+        title,
+        context: "Both are built and pass checks.",
+        blocks: [
+          { kind: "gallery", title: "On an iPad", items: two.map(([title, src]) => ({ src, title })) },
+          { kind: "compare", title: "Side by side", items: two.map(([label, src]) => ({ label, block: { kind: "media", src } })) },
+        ],
+        attachments: two.map(([title, at]) => ({ kind: "file", at, title })),
+        parts: [{ kind: "approve", action: "Ship round two", does: "Puts it on the checkout page.", where: "The checkout page", undo: "Round one stays on file." }],
+      });
+      return hubRows(app.hub, "ask").find((a) => a.title === title);
+    };
+    const open = raise(id, "Which checkout ships?").id;
+    // The phone opens one already answered: its pictures are the same, and it has no answer bar. That bar ends an open ask
+    // edge to edge by design (asks-focus.css `.phn .akv .akb`), which rule 2 says of it, and it is no part of the mode:
+    // ask-answer-bar.test.mjs measures it.
+    const past = await app.run(`__pill.the().send("thread.create", { project: null, title: "Checkout captures", harness: "claude-code" }).answer`);
+    const done = raise(past.output.row.id, "Which checkout did we ship?");
+    hubCmd(app.hub, "ask.answer", { ask: done.id, part: done.parts[0].id, value: { kind: "yes" } });
+    seedTextDeliverable(app.hub, { name: "Launch plan.md", mime: "text/markdown", text: "# Launch plan\n\nShip it on Friday.", title: "Launch pack" });
+    for (const mode of modes) {
+      MODE = mode;
+      clearModeShots(mode, "10f-low-");
+      for (const [w, h] of [[1440, 900], [834, 1194], [390, 844]]) {
+        await setViewport(app, w, h);
+        await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}` });
+        await app.until(`typeof __pill !== 'undefined' && __pill.whole !== false && document.documentElement.dataset.mode === ${J(mode)} && __pill.the().status.caughtUp`, 30_000);
+        const vp = vpOf(w, h);
+        const shot = (name) => shotsDir && `10f-low-${w}-${name}`;
+        await app.until(HEALTH_WELL, 15_000);
+        n += await connectionsPage(app, vp, findings, shot("connections"));
+        // The pictures' first bytes as a PNG of their own size says them; the last is not there.
+        await app.run(`(() => { const p = __pill.the(), real = p.files; p.files = async (a) => {
+          if (a?.what !== 'file' || !/^(shots\\/|gone)/.test(String(a.path))) return real.call(p, a);
+          if (a.path === 'gone.png') return { piece: { error: 'No such file' } };
+          const b = new Uint8Array(4096); b.set([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x0b, 0x40, 0, 0, 7, 8]);
+          return { piece: { size: 3565158, bytes: b } };
+        }; __pill.showLowBandwidth(${J(SLOW_LINE)}); __pill.go({ project: null, screen: { kind: 'thread', id: ${J(id)} } }); return true; })()`);
+        const view = async (name, ready, slug, el, hash = new RegExp(`${reEsc(id)}`)) => {
+          if (!(await app.until(ready, 15_000).then(() => true, () => false))) return void missingView(findings, `${NAME}, ${name} [${vp} ${MODE}]`, `never drew: ${await app.run("location.hash")}`, shot(slug));
+          await sleep(500);
+          n++;
+          await auditView(app, `${NAME}, ${name}`, vp, findings, shot(slug), { hash, el });
+        };
+        await view("held pictures", `document.querySelectorAll('.th .limg-err[data-why=held] .limg-err-s bdi').length === 3 && !!document.querySelector('.th .limg-err[data-why=unavailable]')`, "held", ".th .limg-err[data-why=held]");
+        if (w <= PHONE_MAX) {
+          // A phone has no foot: Health is in More's sheet, over Home.
+          await app.run(`(__pill.go({ project: null, screen: { kind: 'none' } }), true)`);
+          await app.until(`!!document.querySelector('.u-dock-b[data-tab=more]')`, 10_000);
+          await app.run(`(document.querySelector('.u-dock-b[data-tab=more]').click(), true)`);
+          await app.until(`!!document.querySelector('.u-more .u-more-health')`, 10_000);
+          await app.run(`(document.querySelector('.u-more .u-more-health').click(), true)`);
+          await app.until(`!!document.querySelector('.u-more-hp [data-low-bandwidth]')`, 10_000);
+          await sleep(500);
+          n++;
+          await auditView(app, `${NAME}, Health`, vp, findings, shot("health"), { hash: /./, el: ".u-more-hp [data-low-bandwidth]" });
+        } else {
+          await app.run(`(document.querySelector('.sft .hm').click(), true)`);
+          await view("Health", `!!document.querySelector('.hp [data-low-bandwidth]')`, "health", ".hp [data-low-bandwidth]");
+          await app.run(`(document.querySelector('.sft .hm').click(), true)`);
+        }
+        const ask = w <= PHONE_MAX ? done.id : open;
+        await app.run(`(__pill.go({ project: null, screen: { kind: 'needs', ask: ${J(ask)} } }), true)`);
+        await view("ask", `document.querySelectorAll('.main.akv .limg-err[data-why=held] .limg-err-s bdi').length === ${w <= PHONE_MAX ? 3 : 4}`, "ask", ".main.akv .rbk-grid .limg-err", new RegExp(reEsc(ask)));
+        await app.run(`(__pill.go({ project: null, screen: { kind: 'deliverables' } }), true)`);
+        await view("library", `!!document.querySelector('.dlx-c .dlx-mark') && !!document.querySelector('.dlx-c .dlx-size')`, "library", ".dlx-c .dlx-mark", /deliverables/);
+      }
+    }
+  } catch (e) {
+    findings.push({ view: NAME, rule: "missing-view", detail: `the walk stopped: ${String(e?.message ?? e).slice(0, 300)}` });
+  } finally {
+    await app.close();
+  }
+  return n;
+}
+
+/**
  * The rebuilt setup guide's Memory step (src/onboarding/flow/Memory.tsx), its past sessions stood in (memory-layer.mjs)
  * as a demo's machine looks for none: every kind of row on two machines, then one importing, one read, one that could
  * not be and one not taken; and the same rows in Settings, Memory. With a mouse at 1440 and made narrow (760, 601), and
@@ -4981,9 +5113,9 @@ async function main() {
     return report(findings, await waveBWalk(findings), { partial: true });
   }
   // The demo's hub is told to offer Inbox History, a project's folders by machine, folder access, Routines' new parts,
-  // the redesigned Roles, Appearance, Views' badges and icons, Views as references and when devices were last active by name (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted
+  // the redesigned Roles, Appearance, Views' badges and icons, Views as references, when devices were last active and low-bandwidth mode by name (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted
   // by its address offers it or not, and is walked as it is.
-  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy,routines_ux_v2,roles_ux_v2,appearance_customization,sidebar_view_badges,device_last_active,view_references", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
+  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy,routines_ux_v2,roles_ux_v2,appearance_customization,sidebar_view_badges,device_last_active,view_references,low_bandwidth_mode", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
   // --mobile-ota-only: the iOS / Android app's own update alone (mobileOtaWalk).
   if (args.includes("--mobile-ota-only")) {
     const findings = [];
@@ -4993,6 +5125,11 @@ async function main() {
   if (args.includes("--permissions-only")) {
     const findings = [];
     return report(findings, await permissionsWalk(findings), { partial: true });
+  }
+  // --low-bandwidth-only: low-bandwidth mode alone (lowBandwidthWalk).
+  if (args.includes("--low-bandwidth-only")) {
+    const findings = [];
+    return report(findings, await lowBandwidthWalk(findings), { partial: true });
   }
   // --past-sessions-only: the setup guide's Memory step, and its rows in Settings, alone (pastSessionsWalk).
   if (args.includes("--past-sessions-only")) {
@@ -5830,6 +5967,7 @@ async function main() {
   // The Terminal, on a demo of its own whose hub offers it.
   if (!externalUrl) checked += await terminalWalk(findings);
   if (!externalUrl) checked += await permissionsWalk(findings);
+  if (!externalUrl) checked += await lowBandwidthWalk(findings);
   if (!externalUrl) checked += await pastSessionsWalk(findings);
   report(findings, checked);
 }

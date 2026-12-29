@@ -8,14 +8,22 @@
 // this client, and one scrolled away before its turn is never read.
 
 import { createEffect, createSignal, onCleanup, untrack, type Accessor } from "solid-js";
-import { awaitPicture, detectPictureMediaType, loadPicture, pictureInMemory, picturesOnline } from "../pictures";
+import { awaitPicture, detectPictureMediaType, loadPicture, pictureInMemory, pictureOnDevice, picturesOnline } from "../pictures";
 import { link, read } from "../sync";
-import { readKept, readWhole, readWholeBlob, nodeFor, extOf, PICTURE, MEDIA, safeMediaType, KEPT_PROBE } from "../files/threadFile";
+import { readKept, readStart, readWhole, readWholeBlob, nodeFor, extOf, PICTURE, MEDIA, safeMediaType, KEPT_PROBE } from "../files/threadFile";
 import { SVG, SVG_MOST, blobUrl, dropUrl, fileUrl, pictureType } from "../md/imageRef";
 import { blobOfDataUrl } from "../deliverables/overlayStore";
+import { pictureSize } from "../deliverables/library/pictureSize";
+import { aborted, isStop, throttled, untilAborted } from "../files/progress";
+import type { OnProgress, StreamProgress } from "../files/progress";
+import { HELD_OVER, HELD_PROBE, HeldBack, askedLoad } from "../lowBandwidth";
+import type { HeldFacts, LowBandwidthDecision } from "../lowBandwidth";
 import type { DeliverableTarget } from "../deliverables/DeliverableView";
+import { mediaErrorText, unavailable } from "./mediaWords";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/inbox";
+
+export { SOURCE_OFFLINE, mediaErrorText, unavailable } from "./mediaWords";
 
 export type MediaKind = "image" | "video" | "pdf" | "audio";
 
@@ -62,27 +70,6 @@ export function mediaKindFromMime(mime: string | null | undefined): MediaKind | 
 
 /** Why a `src` is not read at all (`mayShow`): asking again changes nothing. Two words, as a row's own faults. */
 export const NOT_SHOWN = (): string => t("inbox.media.unsupported");
-
-/** Why a `src` that may be shown could not be read, in a row's two words (`AskAttached.tsx`): played, or looked at. */
-export function unavailable(kind: MediaKind | null): string {
-  return kind === "audio" || kind === "video" ? t("inbox.media.noPlayback") : t("inbox.media.noPreview");
-}
-
-/** Why a source could not be read when its machine or sandbox is away, not the file: the person can try again later. */
-export const SOURCE_OFFLINE = (): string => t("inbox.media.offline");
-
-const AWAY = /sandbox is away|\bis away\b|went away|did not answer|\bis offline\b|no machine is connected|not connected/i;
-
-/**
- * Why media could not be read, in a row's two words: never the words a machine or the hub said, which may name a
- * folder (`/workspace/…`, `/Users/…`) or end in an OS error (`(os error 2)`). Its machine or sandbox away: Source
- * offline. Anything else (a file gone, nothing kept under its id, a read that failed): its kind's own
- * (`unavailable`).
- */
-export function mediaErrorText(err: unknown, kind: MediaKind | null): string {
-  const said = err instanceof Error ? err.message : typeof err === "string" ? err : "";
-  return AWAY.test(said) ? SOURCE_OFFLINE() : unavailable(kind);
-}
 
 /** Whether a `src` is one an ask may show: a kept picture, an attachment or a path; never a web address or a script. */
 export function mayShow(src: string): boolean {
@@ -228,6 +215,17 @@ interface Shared {
   priority: MediaPriority;
   /** Starts its read: set while it waits its turn (`waiting`), gone once it has it. */
   start: (() => void) | null;
+  /** Asked for by a person while media is held: how far it has got, and how to stop it. Null for any other, and once it ends. */
+  asked: Asked | null;
+}
+interface Asked {
+  progress: Accessor<StreamProgress | null>;
+  stop: () => void;
+}
+/** How a read asked for is followed. */
+interface Following {
+  onProgress: OnProgress;
+  signal: AbortSignal;
 }
 const shared = new Map<string, Shared>();
 /** Reads waiting their turn, by how soon they are wanted, oldest first; and how many run now. */
@@ -277,6 +275,22 @@ export function askMediaBytes(url: string | null | undefined): Blob | null {
   return bytesByUrl.get(url) ?? (url.startsWith("data:") ? blobOfDataUrl(url) : null);
 }
 
+/**
+ * An address a read made, kept with the bytes behind it. A read stopped meanwhile (`follow`) makes none: an answer that
+ * comes in one piece comes all the same, and nobody would let go of its address.
+ */
+function addressOf(follow: Following | undefined, make: () => string, bytes: Blob | null): string {
+  if (follow?.signal.aborted) throw aborted();
+  const url = make();
+  bytesByUrl.set(url, bytes);
+  return url;
+}
+/** Lets go of an address this module made, and of the bytes behind it. */
+function dropAddress(url: string): void {
+  bytesByUrl.delete(url);
+  dropUrl(url);
+}
+
 /** How many addresses this module made are held now (shown or kept): for the tests. */
 let held = 0;
 export const heldUrls = () => held;
@@ -291,9 +305,8 @@ function drop(e: Shared): void {
     keptBytes -= e.bytes;
   }
   if (e.url) {
-    bytesByUrl.delete(e.url);
     if (e.url.startsWith("blob:")) held -= 1;
-    dropUrl(e.url);
+    dropAddress(e.url);
     e.url = null;
   }
 }
@@ -318,6 +331,7 @@ function cancel(e: Shared): void {
  * and for a client that signs out.
  */
 export function flushAskMedia(): void {
+  heldKnown.clear();
   for (const e of [...kept.values()]) drop(e);
   for (const e of [...waiting.high, ...waiting.low]) if (e.refs <= 0) cancel(e);
 }
@@ -332,7 +346,7 @@ export function flushAskMedia(): void {
  */
 type Got = { url: string | null; bytes: number; kind?: MediaKind | null; mime?: string | null; cached?: boolean };
 
-function take(key: string, load: () => Promise<Got | null>, priority: MediaPriority = "high"): Shared {
+function take(key: string, load: (follow?: Following) => Promise<Got | null>, priority: MediaPriority = "high", asks = false): Shared {
   let e = shared.get(key);
   if (e && kept.get(key) === e) {
     kept.delete(key);
@@ -340,8 +354,26 @@ function take(key: string, load: () => Promise<Got | null>, priority: MediaPrior
   }
   if (e) {
     if (priority === "high") promote(e);
+    // Asked for while it waited its turn: it waits no more.
+    if (asks && e.start && unqueue(e)) e.start();
   } else {
-    const entry: Shared = { key, refs: 0, url: null, bytes: 0, kind: null, mime: null, cached: false, wait: Promise.resolve(""), priority, start: null };
+    let ended = () => {};
+    const entry: Shared = { key, refs: 0, url: null, bytes: 0, kind: null, mime: null, cached: false, wait: Promise.resolve(""), priority, start: null, asked: null };
+    let follow: Following | undefined;
+    if (asks) {
+      const [progress, setProgress] = createSignal<StreamProgress | null>(null, { ownedWrite: true });
+      const said = throttled((p) => void setProgress(p));
+      const ctl = new AbortController();
+      follow = { onProgress: said, signal: ctl.signal };
+      const stop = () => {
+        if (shared.get(key) === entry) shared.delete(key);
+        ctl.abort();
+      };
+      const forget = askedLoad(stop);
+      entry.asked = { progress, stop };
+      ctl.signal.addEventListener("abort", () => (said.stop(), forget()), { once: true });
+      ended = () => (said.stop(), forget(), (entry.asked = null));
+    }
     // A read let go before its turn (`cancel`) never settles: no view waits for it any more.
     entry.wait = new Promise<string>((resolve, reject) => {
       entry.start = () => {
@@ -351,7 +383,7 @@ function take(key: string, load: () => Promise<Got | null>, priority: MediaPrior
         // once, not a tick later, so a read asked for is on its way as soon as it has its turn.
         let read: Promise<Got | null>;
         try {
-          read = Promise.resolve(load());
+          read = Promise.resolve(follow ? untilAborted(load(follow), follow.signal, (got) => void (got?.url && !got.cached && dropAddress(got.url))) : load());
         } catch (err) {
           read = Promise.reject(err);
         }
@@ -381,13 +413,16 @@ function take(key: string, load: () => Promise<Got | null>, priority: MediaPrior
           )
           .finally(() => {
             running -= 1;
+            ended();
             pump();
           })
           .then(resolve, reject);
       };
     });
     shared.set(key, entry);
-    waiting[priority].push(entry);
+    // One asked for starts at once, never behind what loads by itself.
+    if (asks) entry.start?.();
+    else waiting[priority].push(entry);
     e = entry;
   }
   e.refs += 1;
@@ -406,6 +441,21 @@ function give(e: Shared): void {
   else cancel(e);
 }
 
+/** What `useAskMedia` says of media held in low-bandwidth mode (`lowBandwidth.ts`). */
+export interface HeldMedia {
+  /** Held until asked for, or being read as asked: what is known of it (`size` null: nothing yet). Null when it is neither. */
+  facts: Accessor<HeldFacts | null>;
+  /** It is being read as asked: how far it has got, null while nothing is known. Undefined when it is not. */
+  progress: Accessor<StreamProgress | null | undefined>;
+  /** A person asked for it (Load, and Retry of one that failed). */
+  load: () => void;
+  /** Held again, its read stopped. */
+  cancel: () => void;
+}
+const UNKNOWN: HeldFacts = { size: null };
+/** What the first bytes of those held said, by what they name, so a view drawn again does not read them again. */
+const heldKnown = new Map<string, HeldFacts & { kind: MediaKind | null; mime: string | null }>();
+
 /**
  * Reads media an ask shows, for the thread that asked: its address once read (an address this view shares is given
  * back when the source changes or the view goes), or why not. `most`: the most bytes a file is read for; left out, as
@@ -416,6 +466,10 @@ function give(e: Shared): void {
  * reads again what could not be read, at once, without waiting for the line to open again. `kind` and `mime`: what it
  * was read as, once read; a kept file a block says nothing of (`pill-att://` alone) is told by its bytes, a PDF by its
  * first piece and never read further (`kind` `pdf`, `url` null). Null before then, and for what is not read so.
+ *
+ * `spares`: in low-bandwidth mode, whether what is over `HELD_OVER` is held until asked for (`held`): only its first bytes
+ * are read, which say what it is and how large. Null: not known yet, and nothing is read. One the hub keeps by its hash has
+ * no part of it to read: it is drawn where this device has it, else held with nothing known of it.
  *
  * A picture the hub keeps by its hash is read the same way, through the shared picture cache: drawn from the device
  * with no line; not there and no line, Source offline until the line opens; and one whose read was given up on is
@@ -428,13 +482,19 @@ export function useAskMedia(
   most: Accessor<number | undefined> = () => undefined,
   type: Accessor<string | null | undefined> = () => null,
   priority: Accessor<MediaPriority> = () => "high",
-): { url: Accessor<string | null>; kind: Accessor<MediaKind | null>; mime: Accessor<string | null>; why: Accessor<string>; hold: () => () => void; retry: () => void } {
+  spares: LowBandwidthDecision = NEVER_SPARES,
+): { held: HeldMedia; url: Accessor<string | null>; kind: Accessor<MediaKind | null>; mime: Accessor<string | null>; why: Accessor<string>; hold: () => () => void; retry: () => void } {
   const [url, setUrl] = createSignal<string | null>(null, { ownedWrite: true });
   const [resolvedKind, setResolvedKind] = createSignal<MediaKind | null>(null, { ownedWrite: true });
   const [resolvedMime, setResolvedMime] = createSignal<string | null>(null, { ownedWrite: true });
   const [why, setWhy] = createSignal("", { ownedWrite: true });
   // Asked again by the person (`retry`): read again, as when the line opens again.
   const [again, setAgain] = createSignal(0, { ownedWrite: true });
+  // Low-bandwidth mode: what is held, and whether a person asked for what this view shows (`askedFor`).
+  const [facts, setFacts] = createSignal<HeldFacts | null>(null, { ownedWrite: true });
+  const [following, setFollowing] = createSignal<Accessor<StreamProgress | null> | null>(null, { ownedWrite: true });
+  let askedFor = false;
+  let sourceOf = "";
   // The share this view holds, to give back; a kept picture's address belongs to the shared picture cache.
   let owned: Shared | null = null;
   let asked = 0;
@@ -489,9 +549,19 @@ export function useAskMedia(
   createEffect(
     // `up`: for a picture the hub keeps by its hash alone, which is asked for only while the status says the line is
     // open; that may be said a moment after `link` counts it.
-    () => [thread(), src(), kind(), most(), type(), link(), again(), HASH.test((src() ?? "").trim()) ? picturesOnline() : true] as const,
+    () => [thread(), src(), kind(), most(), type(), link(), again(), HASH.test((src() ?? "").trim()) ? picturesOnline() : true, spares()] as const,
     ([t, s, k, m, said, line, n, up]) => {
-      const key = JSON.stringify([t, s, k, m ?? null, said ?? null]);
+      // Something else shown here is decided for itself, and nobody asked for it.
+      const source = JSON.stringify([t, s]);
+      if (source !== sourceOf) {
+        if (sourceOf) spares.again();
+        sourceOf = source;
+        askedFor = false;
+      }
+      const decided = askedFor ? true : untrack(spares);
+      // Whether this line holds things back is not known yet: nothing is read until it is.
+      if (decided === null) return;
+      const key = JSON.stringify([t, s, k, m ?? null, said ?? null, ...(decided ? [askedFor ? "asked" : "held"] : [])]);
       if (key === shown && (got || (line === tried && n === triedAgain && (triedUp || !up)))) {
         // The line went while it was read, which fails the read a moment before the status says so: not the picture's
         // fault, and read again once the line is back.
@@ -514,21 +584,57 @@ export function useAskMedia(
       setResolvedKind(null);
       setResolvedMime(null);
       setWhy("");
+      setFacts(null);
+      setFollowing(null);
       if (!s) return;
       const at = s.trim();
       if (!mayShow(at)) return void setWhy(NOT_SHOWN());
-      const fail = (e: unknown) => mine === asked && setWhy(mediaErrorText(e, k));
+      const holds = decided && !askedFor;
+      const heldKey = JSON.stringify([t, at]);
+      const fail = (e: unknown) => {
+        if (mine !== asked) return;
+        // Stopped where else it is shown: held again here too.
+        if (askedFor && isStop(e)) return void heldAgain();
+        setFollowing(null);
+        // Down for the line alone, one nobody asked for decides again on the next.
+        if (!askedFor && lineWent(e)) spares.again();
+        setWhy(mediaErrorText(e, k));
+      };
+      /** Held: what is known of it said, what it is told beside it. */
+      const keepBack = (known: (HeldFacts & { kind: MediaKind | null; mime: string | null }) | null) => {
+        got = true;
+        setFacts(known ?? UNKNOWN);
+        if (known) (setResolvedKind(known.kind), setResolvedMime(known.mime));
+      };
+      if (decided && askedFor) {
+        setFacts(heldKnown.get(heldKey) ?? UNKNOWN);
+        setFollowing(() => NOTHING_YET);
+      }
       if (HASH.test(at)) {
         // Kept by the shared picture cache, which holds its address.
         const show = (u: string) => {
           if (mine !== asked || got) return;
           got = true;
+          spares.keep();
           unwait();
           setWhy("");
+          setFacts(null);
+          setFollowing(null);
           setUrl(u);
         };
         const now = pictureInMemory(at);
         if (now) return show(now);
+        if (holds) {
+          setFacts(UNKNOWN);
+          // This device may have it all the same: then nothing is asked of the hub.
+          void pictureOnDevice(at).then((u) => {
+            if (mine !== asked) return;
+            if (!u) return keepBack(null);
+            setFacts(null);
+            show(u);
+          });
+          return;
+        }
         // Read by another surface, or after its own read was given up on: drawn all the same. A read of it still
         // waiting its turn here is then not needed.
         stopWaiting = awaitPicture(at, (u) => {
@@ -562,8 +668,8 @@ export function useAskMedia(
       const mime = mimeOf(at, k, said);
       // The thread's node when the copy holds its row; else none, and the hub reads it where the thread runs.
       const node = t ? nodeFor(t) : null;
-      const load: () => Promise<Got | null> = att
-        ? () => {
+      const load: (follow?: Following) => Promise<Got | null> = att
+        ? (follow) => {
             const id = att[1]!;
             const on = t ? { thread: t } : {};
             // A picture (or a kept file a block says nothing of): its drawable copy first, its bytes telling its type.
@@ -577,8 +683,7 @@ export function useAskMedia(
                 const bytes = Uint8Array.from(atob(res.bytes_b64), (c) => c.charCodeAt(0));
                 // One copy of the picture: the Blob it is drawn from is the one kept for whoever opens it.
                 const blob = new Blob([bytes as BlobPart], { type });
-                const url = type === SVG ? fileUrl(bytes, type) : blobUrl(blob, type);
-                bytesByUrl.set(url, blob);
+                const url = addressOf(follow, () => (type === SVG ? fileUrl(bytes, type) : blobUrl(blob, type)), blob);
                 return { url, bytes: bytes.length, kind: "image", mime: type };
               });
             // A clip, a recording, a PDF, or a kept file with no drawable copy: its first piece says what it is (the hub
@@ -602,7 +707,7 @@ export function useAskMedia(
                 return [null, k === "video" || k === "audio" ? k : null];
               };
               return readKept(t, id, {
-                probeLength: KEPT_PROBE,
+                ...(follow ? { onProgress: follow.onProgress, stopped: () => follow.signal.aborted } : { probeLength: KEPT_PROBE }),
                 more: (head) => {
                   [type, as] = tell(head.mime);
                   const fits = (most: number) => head.size === null || head.size <= most;
@@ -622,51 +727,75 @@ export function useAskMedia(
                     if (got.blob.size > SVG_MOST) return null;
                     const data = new Uint8Array(await got.blob.arrayBuffer());
                     // An SVG's address is `data:`, never `blob:` (`md/imageRef.ts`).
-                    const url = fileUrl(data, SVG);
-                    bytesByUrl.set(url, null);
+                    const url = addressOf(follow, () => fileUrl(data, SVG), null);
                     return { url, bytes: data.length, kind: "image", mime: SVG };
                   }
                   const head = new Uint8Array(await got.blob.slice(0, PICTURE_HEAD).arrayBuffer());
                   const sniffed = pictureType({ kind: "att", id, name: "" }, head);
                   if (!sniffed || sniffed === SVG || /^image\/hei[cf]/.test(sniffed)) return null;
-                  const url = blobUrl(got.blob, sniffed);
-                  bytesByUrl.set(url, got.blob.type === sniffed ? got.blob : got.blob.slice(0, got.blob.size, sniffed));
+                  const url = addressOf(follow, () => blobUrl(got.blob, sniffed), got.blob.type === sniffed ? got.blob : got.blob.slice(0, got.blob.size, sniffed));
                   return { url, bytes: got.blob.size, kind: "image", mime: sniffed };
                 }
                 const typed = type ?? "application/octet-stream";
-                const url = blobUrl(got.blob, typed);
-                bytesByUrl.set(url, got.blob.type === typed ? got.blob : got.blob.slice(0, got.blob.size, typed));
+                const url = addressOf(follow, () => blobUrl(got.blob, typed), got.blob.type === typed ? got.blob : got.blob.slice(0, got.blob.size, typed));
                 return { url, bytes: got.blob.size, kind: told, mime: typed };
               });
             };
             if (k === "video" || k === "audio" || k === "pdf") return file();
+            // Asked for: its own bytes, how far they have got said; what a browser draws only from the hub's copy (a phone's
+            // photo, known to be one from its first bytes or told so here), from that. Stopped, nothing more is asked for.
+            if (follow && heldKnown.get(heldKey)?.heic) return picture();
+            if (follow)
+              return file().then((got) => {
+                if (!got && follow.signal.aborted) throw aborted();
+                return got ?? picture();
+              });
             // Its drawable copy first; one the hub does not serve so (an SVG, a picture it made no preview of, one larger
             // than it serves), or a kept file a block says nothing of: its bytes, read as the file it is.
             return picture().catch(() => file());
           }
         : mime === SVG
           ? // An SVG's address is `data:`, never `blob:` (`md/imageRef.ts`).
-            () =>
-              readWhole(t!, at, Math.min(SVG_MOST, m ?? SVG_MOST), node).then(({ data }) => {
-                const url = fileUrl(data, mime);
-                bytesByUrl.set(url, null);
+            (follow) =>
+              (follow ? bytesFollowed(t!, at, node, Math.min(SVG_MOST, m ?? SVG_MOST), follow) : readWhole(t!, at, Math.min(SVG_MOST, m ?? SVG_MOST), node)).then(({ data }) => {
+                const url = addressOf(follow, () => fileUrl(data, mime), null);
                 return { url, bytes: data.length };
               })
           : // Read a piece at a time into a Blob, typed as it is shown: never a second copy of it in the page.
-            () =>
-              readWholeBlob(t!, at, { node, most: m ?? READ_MOST }).then(({ blob }) => {
-                const url = blobUrl(blob, mime);
+            (follow) =>
+              readWholeBlob(t!, at, { node, most: m ?? READ_MOST, ...(follow ?? {}) }).then(({ blob }) => {
                 // As read: whoever opens it types it by its name (`holdLocalFile`), as the overlay does.
-                bytesByUrl.set(url, blob);
+                const url = addressOf(follow, () => blobUrl(blob, mime), blob);
                 return { url, bytes: blob.size };
               });
       // An attachment read as the block says it is (a picture, a clip, a recording, or nothing said): each its own read.
-      const share = take(JSON.stringify([t, node, at, att ? ["att", k] : mime, att && k !== "video" && k !== "audio" ? null : (m ?? null)]), load, untrack(priority));
+      const whole = JSON.stringify([t, node, at, att ? ["att", k] : mime, att && k !== "video" && k !== "audio" ? null : (m ?? null)]);
+      const there = shared.get(whole);
+      if (holds && there?.asked) {
+        // Asked for already, here or where it is shown too, and still on its way: it says how far, as it did.
+        askedFor = true;
+        shown = JSON.stringify([...(JSON.parse(key) as unknown[]).slice(0, -1), "asked"]);
+        setFacts(heldKnown.get(heldKey) ?? UNKNOWN);
+      }
+      const starts = holds && !there;
+      if (starts) {
+        const known = heldKnown.get(heldKey);
+        if (known) return keepBack(known);
+        setFacts(UNKNOWN);
+      }
+      const share = starts ? take(JSON.stringify(["start", whole]), () => startOf(t, at, att?.[1] ?? null, node, k, mime, said ?? null), untrack(priority)) : take(whole, load, untrack(priority), askedFor);
       owned = share;
+      if (share.asked) {
+        const { progress } = share.asked;
+        setFollowing(() => progress);
+      }
       share.wait
         .then((u) => {
           if (mine !== asked) return;
           got = true;
+          spares.keep();
+          setFacts(null);
+          setFollowing(null);
           setResolvedKind(share.kind);
           setResolvedMime(share.mime);
           setUrl(u || null);
@@ -675,11 +804,101 @@ export function useAskMedia(
           if (mine !== asked) return;
           // Failed: given back, so a read again (`link`) asks anew.
           letGo();
+          if (e instanceof HeldBack) {
+            const known = heldKnown.get(heldKey);
+            return keepBack(known ?? { ...e.facts, kind: null, mime: null });
+          }
+          if (!askedFor) setFacts(null);
           fail(e);
         });
     },
   );
-  return { url, kind: resolvedKind, mime: resolvedMime, why, hold, retry };
+  const heldAgain = () => {
+    asked += 1;
+    askedFor = false;
+    got = true;
+    // As a view that held it from the start keeps it: nothing reads it until it is asked for.
+    shown = shown.replace(/"asked"\]$/, '"held"]');
+    letGo();
+    unwait();
+    setWhy("");
+    setFollowing(null);
+    if (!untrack(facts)) setFacts(UNKNOWN);
+  };
+  const held: HeldMedia = {
+    facts,
+    progress: () => {
+      const f = following();
+      return f ? f() : undefined;
+    },
+    load: () => {
+      askedFor = true;
+      got = false;
+      setWhy("");
+      setFollowing(() => NOTHING_YET);
+      setAgain((n) => n + 1);
+    },
+    cancel: () => {
+      const share = owned;
+      heldAgain();
+      share?.asked?.stop();
+    },
+  };
+  return { held, url, kind: resolvedKind, mime: resolvedMime, why, hold, retry };
+}
+
+const NOTHING_YET = () => null;
+const NEVER_SPARES: LowBandwidthDecision = Object.assign(() => false, { keep: () => {}, again: () => {} });
+/** Whether a read failed because this device's line went, not for the file (`sync.ts` `lineDown`). */
+const lineWent = (e: unknown): boolean => ["offline", "the line dropped", "not connected"].includes(e instanceof Error ? e.message : "");
+
+/** A machine's file read as asked, how far it has got said: all its bytes in one piece. */
+async function bytesFollowed(thread: string, path: string, node: string | null, most: number, follow: Following): Promise<{ data: Uint8Array }> {
+  const { blob } = await readWholeBlob(thread, path, { node, most, ...follow });
+  return { data: new Uint8Array(await blob.arrayBuffer()) };
+}
+
+/**
+ * The start of a piece of media, for low-bandwidth mode: all of it where it is at most `HELD_OVER`, a PDF told and read no
+ * further (it opens in the overlay), else held by what its first `HELD_PROBE` bytes say of it.
+ */
+async function startOf(thread: string | null, at: string, att: string | null, node: string | null, kind: MediaKind | null, mime: string, said: string | null): Promise<Got | null> {
+  const id = JSON.stringify([thread, at]);
+  const back = (size: number | null, head: Uint8Array, as: MediaKind | null, type: string | null, name = "", heic = false): never => {
+    const px = as === "image" ? pictureSize(head) : null;
+    const facts: HeldFacts = { size, ...(px ? { w: px.w, h: px.h } : {}), ...(name ? { name } : {}), ...(heic ? { heic } : {}) };
+    heldKnown.delete(id);
+    heldKnown.set(id, { ...facts, kind: as, mime: type });
+    if (heldKnown.size > 256) heldKnown.delete(heldKnown.keys().next().value!);
+    throw new HeldBack(facts);
+  };
+  if (!att) {
+    const got = await readStart(thread, at, { node, probe: HELD_PROBE, most: HELD_OVER });
+    if (!got.all) return back(got.size, got.head, kind, null);
+    if (mime === SVG) {
+      const url = fileUrl(got.all, mime);
+      bytesByUrl.set(url, null);
+      return { url, bytes: got.all.length };
+    }
+    const blob = new Blob([got.all as BlobPart]);
+    const url = blobUrl(blob, mime);
+    bytesByUrl.set(url, blob);
+    return { url, bytes: blob.size };
+  }
+  const got = await readKept(thread, att, { probeLength: HELD_PROBE, more: (h) => h.size !== null && h.size <= HELD_OVER && !/^image\/hei[cf]/i.test(h.mime) && h.mime !== "application/pdf" });
+  const own = got.mime.toLowerCase().split(";")[0]!.trim();
+  const type = own === SVG ? SVG : (safeMediaType(own)?.mime ?? (own && own !== "application/octet-stream" ? null : (safeMediaType(said)?.mime ?? null)));
+  const as = type ? mediaKindFromMime(type) : own === "application/octet-stream" && (kind === "video" || kind === "audio") ? kind : null;
+  if (as === "pdf") return { url: null, bytes: 0, kind: "pdf", mime: "application/pdf" };
+  const heic = /^image\/hei[cf]/i.test(own);
+  if (!as && !heic) return null;
+  const head = new Uint8Array(await got.blob.arrayBuffer());
+  if (!got.complete || heic) return back(got.size, head, as ?? "image", type, got.name, heic);
+  const typed = as === "image" && type !== SVG ? pictureType({ kind: "att", id: att, name: "" }, head) : type;
+  if (as === "image" && !typed) return null;
+  const url = typed === SVG ? fileUrl(head, SVG) : blobUrl(got.blob, typed ?? "application/octet-stream");
+  bytesByUrl.set(url, typed === SVG ? null : got.blob);
+  return { url, bytes: head.length, kind: as, mime: typed ?? "application/octet-stream" };
 }
 
 /** The largest kept picture read for a preview of its own (a sent file of an answer or its comment). */

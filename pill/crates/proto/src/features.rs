@@ -374,6 +374,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // other, a card in a thread asks every question whole and leaves once it is
     // answered, and a notice is answered through Comment.
     redpill("asks_notices_ux_v2", "Asks and notices: files in tabs, beside the decision once expanded, short cards and receipts in threads, and a reply line on every notice"),
+    // The line is measured and paced for a slow link whatever is said here:
+    // unsaid, the app has no control of it, holds no picture back, and keeps
+    // the line on `auto`.
+    hidden("low_bandwidth_mode", "Low-bandwidth mode: its choice in Connections, its word beside Health, and pictures held until asked for"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -771,6 +775,18 @@ mod tests {
         assert!(says("1.0.2-redpill.1", None) && !says("1.0.2-redpill.1", Some("-integration_remote_browser_calls")));
         for public in ["0.1.1", "1.0.0", "1.0.2", "0.1.0-0123456789ab"] {
             assert!(!says(public, None) && says(public, Some(id)), "{public}");
+        }
+    }
+
+    /// Unfinished: no build of its own accord has the app hold a picture
+    /// back, and one told to by name does.
+    #[test]
+    fn low_bandwidth_mode_is_offered_only_where_told() {
+        let id = "low_bandwidth_mode";
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Hidden));
+        for channel in [Stable, Redpill] {
+            let says = |told: Option<&str>| resolve_features(channel, told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));
+            assert!(!says(None) && says(Some(id)), "{channel:?}");
         }
     }
 

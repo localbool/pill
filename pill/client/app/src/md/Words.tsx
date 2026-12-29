@@ -843,13 +843,13 @@ export function Words(props: {
 // outside; and how attachments are read.
 if ((globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__) {
   (globalThis as { __pillWords?: unknown }).__pillWords = {
-    mount(el: HTMLElement, first: { text: string; live?: boolean; thread?: string; messageable?: boolean; class?: string; hubImages?: boolean; project?: string; stillImages?: boolean; noteTo?: PictureNotesTo }) {
+    mount(el: HTMLElement, first: { text: string; live?: boolean; thread?: string; messageable?: boolean; class?: string; hubImages?: boolean; project?: string; wiki?: string; stillImages?: boolean; noteTo?: PictureNotesTo }) {
       let set: ((p: typeof first) => void) | null = null;
       let cur = first;
       const stop = render(() => {
         const [p, setP] = createSignal(first, { ownedWrite: true });
         set = setP;
-        return <Words text={p().text} live={p().live} thread={p().thread} messageable={p().messageable} class={first.class} hubImages={first.hubImages} project={p().project} stillImages={first.stillImages} noteTo={p().noteTo} />;
+        return <Words text={p().text} live={p().live} thread={p().thread} messageable={p().messageable} class={first.class} hubImages={first.hubImages} project={p().project} wiki={first.wiki} stillImages={first.stillImages} noteTo={p().noteTo} />;
       }, el);
       return {
         set: (next: Partial<typeof first>) => {

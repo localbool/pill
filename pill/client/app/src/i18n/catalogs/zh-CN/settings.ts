@@ -2467,4 +2467,11 @@ export const settings: Translated<typeof en> = {
   "agentDiscussions.state": "状态",
   "agentDiscussions.lastActive": "上次活跃",
   "harnessAuth.pillRouter": "Pill Router",
+
+  "lowBandwidth.name": "低带宽模式",
+  "lowBandwidth.auto": "自动",
+  "lowBandwidth.on": "开启",
+  "lowBandwidth.off": "关闭",
+  "lowBandwidth.active": "生效中",
+  "lowBandwidth.inactive": "未生效",
 };

@@ -71,7 +71,7 @@ const HOSTILE = (at) => ({
 
 /** `still.ts` and what it is made of, as one script that leaves it on `window.__still`. */
 function stillScript() {
-  const mods = ["bounds", "inert", "still"].map((name) => {
+  const mods = ["pictureSize", "bounds", "inert", "still"].map((name) => {
     const source = readFileSync(resolve(HERE, `../src/deliverables/library/${name}.ts`), "utf8");
     const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } });
     return `${J(`./${name}`)}: (exports, require) => {${outputText}\n}`;

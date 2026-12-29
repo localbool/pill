@@ -24,6 +24,7 @@ import { shortAgo } from "../shell/threadOrder";
 import { fullTime } from "../times";
 import { titleOf } from "../agents/agents";
 import { hasFeature } from "../features";
+import { decideLowBandwidth } from "../lowBandwidth";
 import { clearShift } from "../hive/focusClear";
 import { moreEnds } from "../hive/moreEnds";
 import { cutQuery } from "../search/order";
@@ -152,15 +153,24 @@ const sitting = (ask: (m: Sittings) => () => void): (() => void) => {
   };
 };
 
+/** What a tile draws, and whether its file was `reached` for it: until then, its kind alone. */
+interface Drawn {
+  s: Specimen;
+  fresh: boolean;
+  reached: boolean;
+}
+
 interface Shown {
   standing: () => Standing | null;
-  specimen: () => { s: Specimen; fresh: boolean } | null;
+  /** The live revision's bytes, as its record says them: 0 until it is read, and for a page. */
+  bytes: () => number;
+  specimen: () => Drawn | null;
 }
 
 /** A page an agent wrote (no deliverable: all there is to know of it is in the list), drawn from its words while its tile is near the screen. */
-function usePage(d: () => Delivered, near: () => boolean, draw: boolean): Shown {
-  const [specimen, setSpecimen] = createSignal<{ s: Specimen; fresh: boolean } | null>(null, { ownedWrite: true });
-  const keyed = createMemo(() => (draw && near() ? `${d().id}|${d().revs}` : ""));
+function usePage(d: () => Delivered, near: () => boolean, draw: () => boolean | null): Shown {
+  const [specimen, setSpecimen] = createSignal<Drawn | null>(null, { ownedWrite: true });
+  const keyed = createMemo(() => (draw() && near() ? `${d().id}|${d().revs}` : ""));
   let drawn = "";
   createEffect(
     () => keyed(),
@@ -171,7 +181,7 @@ function usePage(d: () => Delivered, near: () => boolean, draw: boolean): Shown 
       let letGo: (() => void) | undefined;
       const show = () => {
         const words = () => the().page(id, revs).then((read) => read.content);
-        letGo = sitting((m) => m.askPage({ id, name, ext, revs }, words, (s, fresh) => void (gone || ((drawn = key), setSpecimen({ s, fresh }))), missedBy));
+        letGo = sitting((m) => m.askPage({ id, name, ext, revs }, words, (s, fresh, reached) => void (gone || ((drawn = key), setSpecimen({ s, fresh, reached }))), missedBy));
       };
       const rest = drawn === key ? void show() : setTimeout(show, NEAR_MS);
       return () => {
@@ -183,18 +193,19 @@ function usePage(d: () => Delivered, near: () => boolean, draw: boolean): Shown 
       };
     },
   );
-  return { standing: () => ({ rev: d().revs, proposals: 0, notes: 0 }), specimen };
+  return { standing: () => ({ rev: d().revs, proposals: 0, notes: 0 }), bytes: () => 0, specimen };
 }
 
 /**
- * What is read of a file while its tile or row is near the screen: where it stands, and (`draw`) its specimen. Where it
- * stands is asked again when its record moves, and now and then while it is looked at (`STALE_MS`); the file itself only
- * once its live revision is another. Let go as it leaves. One read already is drawn again at once from what
- * `sittings.ts` kept.
+ * What is read of a file while its tile or row is near the screen: where it stands, and (`draw`; null: not known yet,
+ * so nothing) its specimen. Where it stands is asked again when its record moves, and now and then while it is looked at
+ * (`STALE_MS`); the file itself only once its live revision is another. Let go as it leaves. One read already is drawn
+ * again at once from what `sittings.ts` kept.
  */
-function useFile(d: () => Delivered, near: () => boolean, draw: boolean): Shown {
+function useFile(d: () => Delivered, near: () => boolean, draw: () => boolean | null): Shown {
   const [standing, setStanding] = createSignal<Standing | null>(null, { ownedWrite: true });
-  const [specimen, setSpecimen] = createSignal<{ s: Specimen; fresh: boolean } | null>(null, { ownedWrite: true });
+  const [bytes, setBytes] = createSignal(0, { ownedWrite: true });
+  const [specimen, setSpecimen] = createSignal<Drawn | null>(null, { ownedWrite: true });
   let known: { key: string; at: number; got: DeliverableDetail } | null = null;
   /** Said changed since it was last asked for: what is known of it is old. */
   let moved = false;
@@ -202,7 +213,7 @@ function useFile(d: () => Delivered, near: () => boolean, draw: boolean): Shown 
   listed.add(hear);
   onCleanup(() => listed.delete(hear));
   // A memo: an effect runs again whenever what it reads was written, the same or not, and each list read writes them all.
-  const keyed = createMemo(() => (near() ? `${d().id}|${d().at}|${d().revs}` : ""));
+  const keyed = createMemo(() => (near() && draw() !== null ? `${d().id}|${d().at}|${d().revs}|${draw()}` : ""));
   createEffect(
     () => keyed(),
     (key) => {
@@ -212,10 +223,10 @@ function useFile(d: () => Delivered, near: () => boolean, draw: boolean): Shown 
       let forget: (() => void) | undefined;
       const show = (got: DeliverableDetail) => {
         letGo?.();
-        letGo = sitting((m) => m.askSpecimen(got, (s, fresh) => void (gone || setSpecimen({ s, fresh })), missedBy));
+        letGo = sitting((m) => m.askSpecimen(got, (s, fresh, reached) => void (gone || setSpecimen({ s, fresh, reached })), missedBy));
       };
       const was = known?.key === key ? known : null;
-      if (was && draw) show(was.got);
+      if (was && untrack(draw)) show(was.got);
       let drawn = was?.got;
       let asking = false;
       const ask = (): void => {
@@ -231,7 +242,8 @@ function useFile(d: () => Delivered, near: () => boolean, draw: boolean): Shown 
               if (gone) return void (said && !untrack(near) && (moved = true));
               known = { key, at: Date.now(), got };
               setStanding({ rev: got.head?.seq ?? 0, proposals: got.proposed_count ?? 0, notes: got.notes?.open ?? 0 });
-              if (draw && (!drawn || drawn.head?.id !== got.head?.id)) show(got);
+              setBytes(got.head?.byte_size ?? 0);
+              if (untrack(draw) && (!drawn || drawn.head?.id !== got.head?.id)) show(got);
               drawn = got;
               // Said changed while this was read: it may be from before.
               if (moved) ask();
@@ -258,7 +270,7 @@ function useFile(d: () => Delivered, near: () => boolean, draw: boolean): Shown 
       };
     },
   );
-  return { standing, specimen };
+  return { standing, bytes, specimen };
 }
 
 function Tokens(props: { standing: Standing | null }): JSX.Element {
@@ -286,11 +298,19 @@ function Tile(props: EntryProps): JSX.Element {
   let tile: HTMLLIElement | undefined;
   const [show, setShow] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
   const near = useNear(show);
-  const { standing, specimen } = (untrack(() => props.d.page) ? usePage : useFile)(() => props.d, near, true);
+  // In low-bandwidth mode no file is read to be shown: its tile says what kind of file it is by its mark, and its plate its
+  // ending and how large it is, from its record alone. Decided once.
+  const spares = decideLowBandwidth();
+  const spared = () => spares() === true;
+  const draw = () => (spares() === null ? null : !spared());
+  const { standing, bytes, specimen } = (untrack(() => props.d.page) ? usePage : useFile)(() => props.d, near, draw);
+  // Its kind alone, drawn as its file could not be reached (no line yet), settles nothing.
+  createEffect(specimen, (got) => void (got?.reached && spares.keep()));
   const measure = createMemo(() => {
     const got = specimen();
     return got ? measureOf(got.s, sizeWords) : "";
   });
+  const size = () => (spared() && bytes() > 0 ? sizeWords(bytes()) : "");
   return (
     <li class="dlx-c" data-deliverable={props.d.id} data-family={props.d.family} ref={(el) => (tile = el)}>
       <div class="dlx-show" data-family={props.d.family} data-drawn={specimen() ? "" : undefined} aria-hidden="true" ref={(el) => setShow(el)}>
@@ -301,9 +321,17 @@ function Tile(props: EntryProps): JSX.Element {
             </div>
           )}
         </Show>
+        <Show when={spared()}>
+          <Ic i={props.d.glyph} class="ic dlx-mark" />
+        </Show>
         <span class="dlx-plate">
-          <Ic i={specimen()?.s.k === "code" ? "i-code" : props.d.glyph} class="ic" />
+          <Show when={!spared()}>
+            <Ic i={specimen()?.s.k === "code" ? "i-code" : props.d.glyph} class="ic" />
+          </Show>
           <span>{measure() || props.d.ext.toUpperCase() || t("deliverables.file")}</span>
+          <Show when={size()}>
+            <span class="dlx-size">{size()}</span>
+          </Show>
         </span>
       </div>
       <button
@@ -328,8 +356,8 @@ function Tile(props: EntryProps): JSX.Element {
           </span>
           <Tokens standing={standing()} />
         </span>
-        <Show when={measure()}>
-          <span class="sr">{measure()}</span>
+        <Show when={measure() || size()}>
+          <span class="sr">{measure() || size()}</span>
         </Show>
       </button>
     </li>
@@ -338,7 +366,7 @@ function Tile(props: EntryProps): JSX.Element {
 
 function Row(props: EntryProps): JSX.Element {
   const [row, setRow] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
-  const read = (untrack(() => props.d.page) ? usePage : useFile)(() => props.d, useNear(row), false);
+  const read = (untrack(() => props.d.page) ? usePage : useFile)(() => props.d, useNear(row), () => false);
   /** Until its own record is read, or where it can't be, what the list says of it: how many revisions it has had. */
   const standing = () => read.standing() ?? { rev: props.d.revs, proposals: 0, notes: 0 };
   return (

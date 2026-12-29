@@ -436,7 +436,7 @@ describe("addresses", async () => {
     const app = code(read("App.tsx"));
     // A file is drawn by a later screen alone: each waits for the adapters with its own chunk.
     assert.match(read("kit/later.tsx"), /Promise\.all\(\[load\(\), adaptersReady\(\), lateSheets\(\)\]\)\.then\(\s*\(\[m\]\) => \{\s*got = /);
-    assert.match(read("deliverables/ready.ts"), /import\("\.\/boot"\)\.then\(\s*\(m\) => m\.bootDeliverables\(\),/);
+    assert.match(read("deliverables/ready.ts"), /import\("\.\/boot"\), import\("\.\/notes\/noteAttachRegistry"\)\]\)\.then\(\s*\(\[m, notes\]\) => \{\s*m\.bootDeliverables\(\);/);
     assert.match(app, /<DeliverablePage /);
     assert.match(app, /<NoticeView id=\{id\} \/>/);
     assert.match(read("deliverables/boot.ts"), /registerDeliverableAdapters\(\.\.\.BUILTIN_MEDIA_ADAPTERS\)/);

@@ -12,6 +12,30 @@
 .rbk-a{display:flex;flex-wrap:wrap;gap:12px;margin:0}
 .rbk-a .lk{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0;border:0;background:none;color:var(--u-text);font:var(--u-t-ui);cursor:pointer}
 
+/* A picture held in low-bandwidth mode, in a cell too narrow for its one row (a gallery's, one of two compared on a
+   phone): its mark and its button on the first line, its name and its facts at its foot, its bar in the room between them
+   while it loads. Each has its own place, so nothing in it moves from Load to Cancel to Retry. */
+:is(.rbk-grid li,.rbk-ci):has(.limg-err[data-spared]){container:rbk-cell/inline-size}
+@container rbk-cell (max-width:279px){
+  .rbk .limg-err[data-spared]{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto minmax(14px,1fr) auto auto;gap:0 10px;width:100%;min-height:auto;padding-block-end:10px}
+  .rbk .limg-err[data-spared] :is(.limg-err-t,.limg-err-p){display:contents}
+  .rbk .limg-err[data-spared] .limg-err-i{grid-area:1/1}
+  .rbk .limg-err[data-spared] .limg-err-a{grid-area:1/2;justify-self:end}
+  .rbk .limg-err[data-spared] .limg-err-p>.u-stream-track{grid-area:2/1/auto/-1;align-self:center;margin-inline-end:var(--rbk-end,4px)}
+  .rbk .limg-err[data-spared] .limg-err-n{grid-area:3/1/auto/-1;margin-inline-end:var(--rbk-end,4px)}
+  .rbk .limg-err[data-spared] .limg-err-s{grid-area:4/1/auto/-1;margin-inline-end:var(--rbk-end,4px);white-space:nowrap}
+  /* The narrowest (142px) holds a big picture's facts whole. */
+  .rbk .limg-err[data-spared] .limg-err-s>bdi{word-spacing:.02em}
+  /* A finger's 44px runs past the 32px face into the room round it, so the face keeps the tile's corner as a mouse's does. */
+  @media (pointer:coarse){.rbk .limg-err[data-spared] .limg-err-a{margin-block:-6px}}
+}
+/* A gallery's stands in the frame its picture will fill (`.rbk-img.thumb`), so the page holds still as it comes. */
+.rbk-grid .limg-err[data-spared]{width:100%;aspect-ratio:4/3}
+/* One of two compared is already in a card of its own: it stands on that, no second one drawn in it. */
+.rbk-ci .limg-err[data-spared]{--rbk-end:0px;width:100%;min-height:auto;padding:4px 0 0;border-radius:0;background:none}
+/* In Tabs its label is the tab, so nothing stands over it. */
+[data-slot=tabs]>.rbk-ci .limg-err[data-spared]{padding-top:0}
+@media (pointer:coarse){.rbk-ci .limg-err[data-spared] .limg-err-a{margin-block:-6px}}
 /* A picture: as wide as it may be, opened full size on a tap. */
 .rbk-img{position:relative;display:block;justify-self:start;max-width:100%;padding:0;border:0;border-radius:10px;overflow:hidden;background:var(--step);cursor:zoom-in}
 .rbk-img img{display:block;max-width:100%;max-height:min(520px,70vh);object-fit:contain}
@@ -167,7 +191,7 @@
 .ask-att-pic img{display:block;width:100%;height:100%;object-fit:contain}
 .ask-att-pic .lge-sk{width:100%;height:100%;border-radius:0}
 .ask-att-pic[aria-busy=true] .lge-sk{animation:lge-sk 1.2s ease-in-out infinite alternate}
-.ask-att-c{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:240px;min-height:32px;padding:0 10px;border:0;border-radius:8px;background:var(--step);color:var(--u-text);font:var(--u-t-ui);text-decoration:none;cursor:pointer}
+.ask-att-c{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:240px;min-height:32px;padding:0 12px;border:0;border-radius:var(--u-r-pill);background:var(--step);color:var(--u-text);font:var(--u-t-ui);text-decoration:none;cursor:pointer}
 .ask-att-c>.ic{flex:none;color:var(--u-text-2)}
 .ask-att-c>.one{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ask-att-more{justify-content:center;min-width:44px;color:var(--u-text-2)}
@@ -228,7 +252,7 @@
 
 /* B66: a coarse pointer takes the card's attachments at full size. */
 @media (pointer:coarse){
-  .ask-att-c,.lge-item>.lge-go{min-height:44px}
+  .ask-att-c,.rbk-sum,.lge-item>.lge-go{min-height:44px}
   .rbk-tabs [data-slot=tabs-tab],.rbk-h .aseg>[data-slot=segmented-control-item]{min-height:44px}
   .ask-att-pic{width:96px;height:72px}
   .rbk-w .lk{min-height:44px;padding:0 8px}

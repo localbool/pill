@@ -20,6 +20,7 @@ import { usePageText } from "./pageCache";
 import { askMediaBytes, mimeOf, useAskMedia } from "./askMedia";
 import { openAskPage } from "./askPage";
 import { createNativeVideo } from "../media/nativeVideo";
+import { decideLowBandwidth } from "../lowBandwidth";
 import { attachmentKeys, attachmentName, attachmentNoteName, iconOf, kindWord, needsNoThread, shownAs } from "./attachmentKind";
 import type { MediaKind, Shown } from "./attachmentKind";
 import { t } from "../i18n/t";
@@ -213,9 +214,26 @@ function PageEvidence(props: { page: string; note: string; onPage: (page: string
  * (a button that opens it where it is) and why.
  */
 function PictureEvidence(props: { o: Opens; note: string; legacy: boolean }): JSX.Element {
+  // In low-bandwidth mode it is a row, as a file is: its name opens it, and nothing is read until then. Decided once.
+  const spares = decideLowBandwidth();
+  return (
+    <Show when={spares()} fallback={<PictureDrawn o={props.o} note={props.note} legacy={props.legacy} waits={spares() === null} keep={spares.keep} />}>
+      <li class="lge-item">
+        <Mark i="i-img" />
+        <button type="button" class={`ln lge-open lge-t${props.o.code ? " lge-code" : ""}`} title={props.o.shown.path ?? undefined} onClick={() => expand(props.o, null)}>
+          {props.o.name}
+        </button>
+        <span class="q">{props.note || kindWord(props.o.shown)}</span>
+      </li>
+    </Show>
+  );
+}
+
+/** `waits`: whether it may be read is not known yet, so it is not. `keep`: told once it is drawn or asked for, so it stays. */
+function PictureDrawn(props: { o: Opens; note: string; legacy: boolean; waits: boolean; keep: () => void }): JSX.Element {
   const { url, why } = useAskMedia(
     () => props.o.thread,
-    () => props.o.shown.src,
+    () => (props.waits ? null : props.o.shown.src),
     () => "image",
     () => PICTURE_MOST,
     () => props.o.shown.type ?? null,
@@ -223,6 +241,7 @@ function PictureEvidence(props: { o: Opens; note: string; legacy: boolean }): JS
   // Read, but this browser draws no picture of it: asked again of each picture read (another src, or read again).
   const [broken, setBroken] = createSignal(false, { ownedWrite: true });
   createEffect(url, () => void setBroken(false));
+  createEffect(url, (u) => void (u && props.keep()));
   const path = () => props.o.shown.path;
   const fault = () => why() || (broken() ? t("asks.noPreview") : "");
   // Pressed while it is still read: opened full size once it is, never a press lost. One that cannot be read lets the
@@ -237,6 +256,7 @@ function PictureEvidence(props: { o: Opens; note: string; legacy: boolean }): JS
   const want = (on: boolean) => {
     waiting = on;
     setWanted(on);
+    if (on) props.keep();
   };
   let pressedAt = 0;
   const press = () => {
@@ -561,21 +581,24 @@ function StripPage(props: { ask: string; page: string; title: string }): JSX.Ele
  * it is read, or when it cannot be, it opens where it is (a file where its thread runs) or on the ask's own screen.
  */
 function StripPicture(props: { o: Opens; chip: (onClick: () => void) => JSX.Element; onMore: () => void }): JSX.Element {
+  // In low-bandwidth mode it is its name, as one that cannot be drawn is, and nothing is read. Decided once.
+  const spares = decideLowBandwidth();
   const { url, why } = useAskMedia(
     () => props.o.thread,
-    () => props.o.shown.src,
+    () => (spares() === false ? props.o.shown.src : null),
     () => "image",
     () => PICTURE_MOST,
     () => props.o.shown.type ?? null,
   );
+  createEffect(url, (u) => void (u && spares.keep()));
   const [broken, setBroken] = createSignal(false, { ownedWrite: true });
   const go = (u: Accessor<string | null>) => () => {
     const at = broken() ? null : u();
-    if (at || props.o.shown.path || ATT_SRC.test(props.o.shown.src.trim())) expand(props.o, at);
+    if (at || props.o.shown.path || spares() || ATT_SRC.test(props.o.shown.src.trim())) expand(props.o, at);
     else props.onMore();
   };
   return (
-    <Show when={!why() && !broken()} fallback={props.chip(go(url))}>
+    <Show when={!why() && !broken() && !spares()} fallback={props.chip(go(url))}>
       <button type="button" class="ask-att-pic" aria-label={t("asks.openWhat", { name: props.o.name })} title={props.o.name} aria-busy={!url() ? "true" : undefined} onClick={go(url)}>
         <Show when={url()} fallback={<span class="lge-sk" aria-hidden="true" />}>
           {(u) => <img src={u()} alt="" draggable="false" onError={() => setBroken(true)} />}

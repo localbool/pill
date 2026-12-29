@@ -1,7 +1,7 @@
 // What a deliverable's note fields carry besides their words: files and references (Add a note, a reply, a draft's
 // edit), kept per field outside any surface, by the deliverable and the field (`noteSlot`: `add`, `reply:<note>`,
 // `edit:<note>`), so moving the file between places (the Side Panel, Expanded, a phone's sheet) loses nothing. Files
-// picked, dropped or pasted go up through the app's own upload, handed in at startup with the rest of what needs the
+// picked, dropped or pasted go up through the app's own upload, handed in before a file is drawn, with the rest of what needs the
 // hub's line (`registerNoteAttach`, `noteAttachRegistry.tsx`): this module, and Notes, stay free of it, so they draw on
 // the server, in a page of their own and in a test with a stand-in uploader. Each file on its way can be stopped; one
 // that failed stays, with why, to be tried again or taken off; references go in once each. The limits are the hub's
@@ -60,7 +60,7 @@ export interface NoteHeld {
 /** Uploads one file: resolves with what the hub kept of it, rejects with why (in plain words) or once `stopped`. */
 export type NoteUploader = (file: File, o: { name: string; mime: string; onProgress: (sent: number) => void; stopped: () => boolean }) => Promise<{ id: string; name?: string; mime?: string }>;
 
-/** The app's own parts a field's attachments need, handed in once at startup (`noteAttachRegistry.tsx`). */
+/** The app's own parts a field's attachments need, handed in once, before a file is drawn (`noteAttachRegistry.tsx`). */
 export interface NoteAttachHost {
   upload: NoteUploader;
   /**

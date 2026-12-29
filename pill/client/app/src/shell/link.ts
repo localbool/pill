@@ -70,6 +70,28 @@ export function lineNote(word: LinkWord, progress?: SyncProgress | null): string
   return pct === null ? linkWordSaid(word) : t("shell.link.syncingPct", { pct });
 }
 
+/**
+ * The one calm thing said of the hub's health, never beside a fault: the line settling, else Pill updating its machines,
+ * else a slow line spared, which can hold for hours and so gives way to whatever passes.
+ */
+export function healthNote(s: { well: boolean; syncing: string | null; updating: string | null; low: string | null }): string | null {
+  return s.well ? (s.syncing ?? s.updating ?? s.low) : null;
+}
+
+/**
+ * The words beside the health mark while what loads by itself is held (`lowBandwidth.ts`): only on an open line, of a hub
+ * that offers it, taken as a slow one. It can hold for as long as the line is slow, so whatever passes is said before it.
+ */
+export function lowBandwidthNote(r: { offered: boolean; open: boolean; slow: boolean }): string | null {
+  return r.offered && r.open && r.slow ? t("shell.health.lowBandwidth") : null;
+}
+
+/** What the Health panel says beside it: why it is on, and the line's round trip once measured (`Auto · 920 ms`). */
+export function lowBandwidthFacts(mode: string, ms: number | null): string {
+  const why = mode === "auto" ? t("shell.health.lowAuto") : t("shell.health.lowOn");
+  return ms === null ? why : `${why} · ${t("shell.health.lineMs", { ms: String(ms) })}`;
+}
+
 // ---------------------------------------------------------------------------------------------------------- syncing
 
 /**

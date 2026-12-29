@@ -43,7 +43,8 @@ test("N2: a picture row's keyboard focus tints the row as every other row's does
 });
 
 test("N3: askMedia says why in two words, never a sentence", () => {
-  const src = asEnglish(readFileSync(resolve(SRC, "asks/askMedia.ts"), "utf8"));
+  // Its words (`mediaWords.ts`) sit apart from what reads it, so the first screen carries them alone.
+  const src = ["asks/askMedia.ts", "asks/mediaWords.ts"].map((p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"))).join("\n");
   assert.ok(!src.includes('"Not available."') && !src.includes("can't be shown here"), "no sentence left");
   assert.ok(src.includes('export const NOT_SHOWN = (): string => "Preview unsupported";'));
   assert.ok(src.includes('"Playback unavailable" : "Preview unavailable"'));
@@ -169,7 +170,7 @@ test("#47112 Note-G: a picture and a recording or clip each ask again whether it
     const next = src.slice(at + 1).search(/\n(export )?function /);
     return next < 0 ? src.slice(at) : src.slice(at, at + 1 + next);
   };
-  for (const name of ["PictureEvidence", "PlayedEvidence"]) {
+  for (const name of ["PictureDrawn", "PlayedEvidence"]) {
     const b = body(name);
     assert.ok(b.includes("const [broken, setBroken] = createSignal(false"), `${name} keeps whether it plays`);
     assert.ok(b.includes("createEffect(url, () => void setBroken(false));"), `${name} asks again of each one read`);

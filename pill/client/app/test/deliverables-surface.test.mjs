@@ -1139,7 +1139,7 @@ describe("the Office adapter takes modern OOXML files only", () => {
     assert.match(read("thread/DeliverableCard.tsx"), /const drawn = \(\) => previewable\(props\.deliverable\.name, props\.deliverable\.media_type, props\.deliverable\.source\);/);
     assert.match(read("thread/DeliverableCard.tsx"), /data-compact=\{hasCrop\(\) \? undefined : "true"\}/);
     // The strip is for a file a card draws, too large for one: it says its size alone, never a file nothing draws.
-    assert.match(read("thread/DeliverableCard.tsx"), /const bare = createMemo\(\(\) => props\.deliverable\.source\.kind !== "provider" && !release\(\) && drawn\(\) && cardSaysSize\(props\.deliverable, cropBytes\(\)\)\)/);
+    assert.match(read("thread/DeliverableCard.tsx"), /const bare = createMemo\(\(\) => props\.deliverable\.source\.kind !== "provider" && !release\(\) && !spared\(\) && drawn\(\) && cardSaysSize\(props\.deliverable, cropBytes\(\)\)\)/);
     assert.match(read("thread/thread-lineage.css"), /\.dlc\[data-bare\] \.dlc-crop\{height:72px\}/);
   });
 

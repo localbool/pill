@@ -733,7 +733,7 @@ test("Settings' search finds a device by its name and what it runs: \"mac\" is n
   const { runsOf } = deviceSays();
   const js = ts.transpileModule(tsx.Devices.match(/export function devicesIndex[\s\S]*?\n\}/)[0].replace("export ", ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const devices = [{ name: "iPhone", os: "iOS 26", client: "pill.dev app" }, { name: "Studio screen", os: "Ubuntu 24.04", client: "Firefox" }, { name: "MacBook Air", os: "macOS 26", client: "Safari" }];
-  const index = new Function("deviceNames", "activityKept", "deviceNodeOffered", `${js}\nreturn devicesIndex;`)(() => devices.map((d) => ({ id: d.name, name: d.name, runs: runsOf(d) })), () => true, () => true)();
+  const index = new Function("deviceNames", "activityKept", "deviceNodeOffered", "lowBandwidthOffered", `${js}\nreturn devicesIndex;`)(() => devices.map((d) => ({ id: d.name, name: d.name, runs: runsOf(d) })), () => true, () => true, () => true)();
   const found = (typed) => index.filter((e) => wordsFound(`${e.name} ${e.words}`, typed)).map((e) => e.name);
   assert.deepEqual(found("mac"), ["MacBook Air"]);
   assert.deepEqual(found("ios"), ["iPhone"]);

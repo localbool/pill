@@ -1,5 +1,5 @@
-// The app's own parts a deliverable's note fields need to carry files and references, handed to Notes once at
-// startup (App.tsx, right after `bootDeliverables()`), as the mic is (`deliverables/mic.tsx`): the upload over the
+// The app's own parts a deliverable's note fields need to carry files and references, handed to Notes once,
+// with the adapters and before anything draws a file (`deliverables/ready.ts`), as the mic is at startup (`deliverables/mic.tsx`): the upload over the
 // hub's line (`attach/transfer.ts`, in its turn, relay-paced), the Attach window (`RefPicker`), the app's titles and
 // drags of references, opening one, and a kept file's preview and download. Notes and the surface stay free of the
 // hub's line and the router: drawn on the server or in a page of its own, they simply have no Attach.
@@ -14,9 +14,9 @@ import { carriesOurs, carriesRef, clearOwnDrag, readRef } from "../../attach/dra
 import { openEntity, rememberTitle, titleNow } from "../../attach/entities";
 import { RefMark } from "../../attach/RefMark";
 import { useKeptPicture } from "../../asks/askMedia";
-import { later, nothing } from "../../kit/later";
 import { readKept } from "../../files/threadFile";
 import { saveFileData } from "../../files/download";
+import { NoteRefPicker } from "./noteRefPicker";
 import { registerNoteAttach, type NoteAttachHost, type NoteRef, type NoteUploader } from "./noteAttach";
 import "../../i18n/catalogs/en/files";
 import { t } from "../../i18n/t";
@@ -36,9 +36,6 @@ export const hubUpload: NoteUploader = (file, o) =>
       onProgress: o.onProgress,
     }),
   );
-
-/** The Attach window, fetched after the first screen (App.tsx, `SOON`): this module comes with the app, and draws none there. */
-export const NoteRefPicker = later(() => import("../../attach/RefPicker"), "RefPicker", nothing);
 
 /** The Attach window over the file's thread: only what the hub lets that thread be handed. */
 function Picker(props: { draft: string; open: boolean; onOpenChange: (open: boolean) => void; thread?: string | null; project?: string | null; onPick: (r: NoteRef) => void; onFiles: (files: File[]) => void }): JSX.Element {
@@ -76,7 +73,7 @@ export function makeNoteAttachHost(over: Partial<NoteAttachHost> = {}): NoteAtta
   };
 }
 
-/** Hands Notes the app's attachments (App.tsx, once, right after `bootDeliverables()`). */
+/** Hands Notes the app's attachments (`deliverables/ready.ts`, once, right after `bootDeliverables()`). */
 export function bootNoteAttach(): void {
   registerNoteAttach(makeNoteAttachHost());
 }

@@ -72,9 +72,10 @@ import "./sidebar-reorder.css";
 import "./health.css";
 import "../design/r5b-ops.css";
 import { useSync } from "./hub";
+import { lineMs, lowBandwidthRead } from "../lowBandwidth";
 import { leaveOther } from "./leave";
 import { desktopMode } from "./workspace";
-import { hubIsThisComputer, hubLines, lineFault, lineNote, showSignInAgain, signInAgain } from "./link";
+import { hubIsThisComputer, hubLines, lineFault, healthNote, lineNote, lowBandwidthFacts, lowBandwidthNote, showSignInAgain, signInAgain } from "./link";
 import { getPlatform } from "../platform";
 import { newKeys, searchKeys } from "./keyHints";
 import { takePopoutClick, threadPopoutTarget } from "./popout";
@@ -3232,6 +3233,17 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
               <span class="v">{via()}</span>
             </li>
           </Show>
+          <Show when={lowBandwidthNote(lowBandwidthRead())}>
+            {(said) => (
+              <li class="hl hfl" data-low-bandwidth="">
+                <span class="n">{said()}</span>
+                <span class="v num">{lowBandwidthFacts(lowBandwidthRead().mode, lineMs())}</span>
+                <button type="button" class="btn hup" aria-label={t("shell.health.changeLowBandwidth")} onClick={() => (props.onReview?.(), go(settingsAt("devices", "connections")))}>
+                  {t("common.change")}
+                </button>
+              </li>
+            )}
+          </Show>
           <Show when={status()?.hubKeyChanged}>
             <li class="hl bad">
               <span class="n">{t("shell.health.hubKey")}</span>
@@ -3370,7 +3382,8 @@ const updatingNote = (r: FleetRollout | null): string | null => {
 /**
  * The health and the member, as the sidebar's foot, the phone's dock (More's dot) and the More sheet all say them: one
  * source, so the three never disagree. `well` is false while the line is down or the hub says a part is not working;
- * `faultText` is what is wrong in a few words; `note` the calm words while the line is settling, else while Pill updates.
+ * `faultText` is what is wrong in a few words; `note` the calm words while the line is settling, else while Pill updates,
+ * else while a slow line is spared (`low`, those words alone).
  */
 export function useHealthSummary() {
   const health = useHealth();
@@ -3394,8 +3407,11 @@ export function useHealthSummary() {
   const model = useModel();
   // Pill rolls out to its machines, with no fault and no line to say first: the foot's icon says so too.
   const updating = () => (well() && !sync().lingering ? updatingNote(rollingOut(model.workspace())) : null);
-  const note = () => (well() && sync().lingering ? lineNote(sync().word, sync().progress) : updating());
-  return { health, sync, line, well, faultText, note, updating, memberName };
+  // What loads by itself is held on a slow line: never a fault (`well`), and said only where nothing else is.
+  const spared = () => (sync().lingering ? null : lowBandwidthNote(lowBandwidthRead()));
+  const note = () => healthNote({ well: well(), syncing: sync().lingering ? lineNote(sync().word, sync().progress) : null, updating: updating(), low: spared() });
+  const low = () => (note() !== null && note() === spared() ? note() : null);
+  return { health, sync, line, well, faultText, note, updating, low, memberName };
 }
 
 /** The listed routines that are on and whose last runs failed: what marks the Routines row (16a). */
@@ -3417,7 +3433,7 @@ export function useHomeRoutinesFailed(): Accessor<number> {
 export type HealthSummary = ReturnType<typeof useHealthSummary>;
 
 export function Foot(): JSX.Element {
-  const { health, sync, line, well, faultText, note, updating, memberName: name } = useHealthSummary();
+  const { health, sync, line, well, faultText, note, updating, low, memberName: name } = useHealthSummary();
   const [open, setOpen] = createSignal(false);
   return (
     <div class="sft">
@@ -3430,9 +3446,11 @@ export function Foot(): JSX.Element {
         <span class="one">{name()}</span>
       </button>
       <Popover open={open()} onOpenChange={(o: boolean) => setOpen(o)}>
-        {/* Icon-only, inline beside the member: never a row of words above it. A fault turns the pulse red; its words,
-            and the sync's calm ones, are in the title and the label (the active header says the sync, once). */}
+        {/* An icon, inline beside the member: never a row of words above it. A fault turns the pulse red; its words,
+            and the sync's calm ones, are in the title and the label (the active header says the sync, once). Low
+            bandwidth alone is said beside it: no header says it, and it can hold for hours. */}
         <PopoverTrigger class={!well() ? "hm bad" : note() ? "hm sync" : "hm"} aria-label={!well() ? t("shell.health.said", { what: faultText() }) : note() ? t("shell.health.said", { what: note()! }) : t("shell.health.saidWell")} title={!well() ? faultText() : note() ? note()! : t("shell.health.allWell")}>
+          <Show when={low()}>{(said) => <span class="fw2">{said()}</span>}</Show>
           <Ic i={updating() ? "i-dl" : "i-pulse"} class={!well() ? "ic fi" : undefined} />
         </PopoverTrigger>
         <PopoverContent class={phone() ? "hp upop pksh" : "hp upop"} aria-label={t("shell.health.health")} anchor=".sft" side="top" align="start" sideOffset={4} alignOffset={8} collisionPadding={8}>

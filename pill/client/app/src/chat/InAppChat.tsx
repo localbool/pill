@@ -32,6 +32,9 @@ import { useVoiceHost } from "../dictation/voiceHost";
 import { cancel as cancelDictation, detach as detachDictation, stopAndDetach } from "../dictation/record";
 import { WaveMark } from "../dictation/DictatedBadge";
 import { readKept } from "../files/threadFile";
+import { decideLowBandwidth } from "../lowBandwidth";
+import { LocalImage } from "../md/LocalImage";
+import { imageRef } from "../md/imageRef";
 import { uploadFile } from "../attach/transfer";
 import { appendDraft, consumeInAppDraft, onShareHandoff } from "../platform/shareHandoff";
 import { InAppCard } from "./InAppCard";
@@ -110,8 +113,50 @@ function Avatar(props: { big?: boolean }): JSX.Element {
 
 // ------------------------------------------------------------------ a picture
 
-/** A picture a message carries: read from the hub as the thread's are, drawn edge to edge; a file chip until then. */
-function Picture(props: { id?: string; thread: string | null; file: FeedFile & { local?: string }; onOpen: () => void; onLoad?: () => void }): JSX.Element {
+type PictureProps = { id?: string; thread: string | null; file: FeedFile & { local?: string }; onOpen: () => void; onLoad?: () => void };
+
+/**
+ * A picture a message carries. In low-bandwidth mode one the hub keeps is held until asked for, as a reply's is
+ * (`md/LocalImage.tsx`), then drawn as any other here. Decided once.
+ */
+function Picture(props: PictureProps): JSX.Element {
+  const holds = decideLowBandwidth();
+  const mine = untrack(() => !!props.file.src || !!props.file.local || !imageRef(`pill-att://${props.file.id}`));
+  return (
+    <Show when={!mine && holds() !== false} fallback={<PlainPicture {...props} />}>
+      <span class="iac-held" id={props.id}>
+        <Show
+          when={holds()}
+          fallback={
+            <span class="iac-photo">
+              <span class="iac-photo-wait" aria-hidden="true">
+                <Ic i="i-img" class="ic s" />
+              </span>
+            </span>
+          }
+        >
+          <LocalImage
+            thread={props.thread ?? ""}
+            src={`pill-att://${props.file.id}`}
+            alt={props.file.name || t("assistant.photo")}
+            noteTo={null}
+            drawn={(d) => (
+              // Opened from the bytes that draw it: never read a second time over a slow line.
+              <button type="button" class="iac-photo" data-tips="off" ref={d.ref} aria-label={photoLabel(props.file)} onClick={d.open}>
+                <img src={d.url()} alt="" draggable="false" onLoad={() => props.onLoad?.()} onError={d.failed} />
+              </button>
+            )}
+          />
+        </Show>
+      </span>
+    </Show>
+  );
+}
+
+const photoLabel = (file: FeedFile): string => (file.name ? t("assistant.chat.photoNamed", { name: file.name }) : t("assistant.photo"));
+
+/** A picture read from the hub as the thread's are, drawn edge to edge; a file chip until then. */
+function PlainPicture(props: PictureProps): JSX.Element {
   const [url, setUrl] = createSignal<string | null>(props.file.src ?? props.file.local ?? null, { ownedWrite: true });
   const [gone, setGone] = createSignal(false, { ownedWrite: true });
   createEffect(
@@ -136,7 +181,7 @@ function Picture(props: { id?: string; thread: string | null; file: FeedFile & {
   );
   return (
     <Show when={!gone()} fallback={<FileChip id={props.id} file={props.file} thread={props.thread} />}>
-      <button type="button" class="iac-photo" id={props.id} data-tips="off" aria-label={props.file.name ? t("assistant.chat.photoNamed", { name: props.file.name }) : t("assistant.photo")} onClick={() => props.onOpen()}>
+      <button type="button" class="iac-photo" id={props.id} data-tips="off" aria-label={photoLabel(props.file)} onClick={() => props.onOpen()}>
         <Show when={url()} fallback={<span class="iac-photo-wait" aria-hidden="true"><Ic i="i-img" class="ic s" /></span>}>
           {(u) => <img src={u()} alt="" draggable="false" onLoad={() => props.onLoad?.()} />}
         </Show>

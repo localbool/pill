@@ -65,10 +65,10 @@ test("one source for the health and the member: the foot, the dock and More read
   assert.match(hook, /const keyChanged = \(\) => !!status\(\)\?\.hubKeyChanged;/);
   assert.match(hook, /const well = \(\) => \{\s*if \(keyChanged\(\)\) return false;\s*const down = lineFault\(line\(\)\);\s*if \(down !== null\) return down === "";/, "the key first, then the line's fault");
   assert.match(hook, /const faultText = \(\) => \(keyChanged\(\) \? "Hub key changed" : fault\(health\(\), line\(\)\)\);/);
-  assert.match(hook, /well\(\) && sync\(\)\.lingering \? lineNote\(/, "calm words only while well");
+  assert.match(hook, /const note = \(\) => healthNote\(\{ well: well\(\), syncing: sync\(\)\.lingering \? lineNote\(/, "calm words only while well (`healthNote`)");
   assert.match(hook, /useRow\("member", \(\) => status\(\)\?\.member \?\? null\)/, "the member is the signed-in one");
   assert.match(hook, /\|\| "You"/);
-  assert.match(hook, /return \{ health, sync, line, well, faultText, note, updating, memberName \};/);
+  assert.match(hook, /return \{ health, sync, line, well, faultText, note, updating, low, memberName \};/);
   const foot = side.slice(side.indexOf("export function Foot()"));
   assert.match(foot, /= useHealthSummary\(\);/, "the foot reads the summary");
   // The dock reads it once, only while it is on screen (never on the desktop), and hands it to its sheet.

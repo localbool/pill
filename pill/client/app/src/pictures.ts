@@ -544,6 +544,18 @@ export function loadPicture(at: string): Promise<string | null> {
   return p;
 }
 
+/** The picture kept at `at` where this device has it, in memory or in its store; null otherwise, the hub never asked. */
+export async function pictureOnDevice(at: string): Promise<string | null> {
+  if (!AT.test(at)) return null;
+  const hit = loaded.get(at);
+  if (hit) return hit;
+  const from = epoch;
+  const kept = await readKept(at).catch(() => null);
+  if (!kept || from !== epoch) return null;
+  learned(at, kept);
+  return kept;
+}
+
 /**
  * What the hub answered, asked in the session `from`: given out and kept if it is a picture, and that session is still
  * on. One read or sent meanwhile stands instead, and is not written again.

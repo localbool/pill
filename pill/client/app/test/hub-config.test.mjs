@@ -294,6 +294,7 @@ test("the engine starts with the ways in order, the pin, the keys and the copy's
   const spared = await syncOver(store2);
   spared.e.pill.setLowBandwidth = (m) => spared.e.calls.push(["setLowBandwidth", m]);
   await spared.sync.start(on, null);
+  assert.equal(spared.e.opts.lowBandwidth, "on", "the engine starts on it");
   assert.deepEqual([spared.sync.lowBandwidthMode(), spared.sync.isSlowRelay()], ["on", true]);
   const set = (mode) => {
     const out = spared.sync.setLowBandwidthMode(mode);
@@ -305,7 +306,7 @@ test("the engine starts with the ways in order, the pin, the keys and the copy's
   assert.deepEqual(set("auto"), [true, undefined, "auto", false]);
   spared.otherTab({ ...twoWays(), lowBandwidth: "on" });
   assert.equal(spared.sync.isSlowRelay(), true, "set in another tab");
-  assert.deepEqual(spared.e.calls.map((c) => c[1]), ["on", "off", "auto", "on"]);
+  assert.deepEqual(spared.e.calls.map((c) => c[1]), ["off", "auto", "on"], "told each change, and none twice");
   assert.ok(spared.e.calls.every((c) => c[0] === "setLowBandwidth"));
   spared.otherTab(null);
   assert.ok("why" in spared.sync.setLowBandwidthMode("off"), "signed out in another tab: refused");
@@ -317,6 +318,36 @@ test("the engine starts with the ways in order, the pin, the keys and the copy's
   await plain.sync.start("wss://hub.test/", "token", null);
   assert.equal(plain.sync.pairedRelay(), false);
   assert.equal(plain.e.opts.relay, undefined);
+});
+
+test("low-bandwidth mode kept on this device holds only on a hub that offers the choice: elsewhere the line stays on auto", async () => {
+  const on = { ...twoWays(), lowBandwidth: "on" };
+  const store = storage({ "pill.hub": JSON.stringify(on) });
+  const { sync, e } = await syncOver(store);
+  e.pill.setLowBandwidth = (m) => e.calls.push(["setLowBandwidth", m]);
+  await sync.start(on, null);
+  const told = () => e.calls.filter(([c]) => c === "setLowBandwidth").map(([, m]) => m);
+  const welcome = (features) => {
+    e.say({ slowLink: true, ...(features ? { features } : {}) });
+    flush();
+    return [sync.lowBandwidthMode(), sync.isSlowRelay()];
+  };
+  assert.deepEqual(welcome(null), ["on", true], "as it was set, until the hub has said what it offers");
+  assert.deepEqual(told(), []);
+  // A hub that does not offer it: nothing on screen could undo it.
+  e.say({ slowLink: false, features: ["binary_bytes"] });
+  flush();
+  assert.deepEqual([sync.lowBandwidthMode(), sync.isSlowRelay()], ["auto", false]);
+  assert.deepEqual(told(), ["auto"]);
+  assert.equal(JSON.parse(store.getItem("pill.hub")).lowBandwidth, "on", "kept all the same");
+  welcome(["binary_bytes"]);
+  sync.setLowBandwidthMode("off");
+  sync.setLowBandwidthMode("on");
+  flush();
+  assert.deepEqual(told(), ["auto"], "nor told of a change to it there");
+  // The hub updated to one that does.
+  assert.deepEqual(welcome(["binary_bytes", "feat:low_bandwidth_mode"]), ["on", true]);
+  assert.deepEqual(told(), ["auto", "on"]);
 });
 
 test("a change is written to what is kept now and handed to the engine; refused in plain words once another tab signed out or in again", async () => {

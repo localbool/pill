@@ -11,7 +11,9 @@ import { mixedContentBlocked, routesOf, wayOf } from "@pill/sync";
 import type { Route, RouteStatus } from "@pill/sync";
 import { Switch } from "@ui-sdk/solid/switch";
 import { useModel } from "../model";
-import { editHub, hubConfig, pageSecure, status, the, trustHubKey, useRouteNow } from "../sync";
+import { lineMs, lowBandwidthRead } from "../lowBandwidth";
+import type { LowBandwidthMode } from "../lowBandwidth";
+import { editHub, hubConfig, pageSecure, setLowBandwidthMode, status, the, trustHubKey, useRouteNow } from "../sync";
 import { KIND_NAME, addRoute, moveRoute, pinRoute, removeRoute, savedOf, setRouteOn, viaWords, wayOfSaved } from "../hubConfig";
 import type { HubConfig, SavedRoute } from "../hubConfig";
 import { onHubsComputer, signInAgain } from "../shell/link";
@@ -23,17 +25,23 @@ import { Sec } from "../kit/Row";
 import { toast } from "../kit/Toast";
 import { Ic } from "../ui";
 import { LMore } from "./DetailParts";
-import { Why, uid } from "./Form";
+import { LChoice, Why, uid } from "./Form";
 import { typedRoute, typedWay } from "./manualRoute";
 import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
 import { bracketed } from "../i18n/join";
 
-/** How a way stands, in a word or two; the one in use says so. */
-export function stateWords(s: RouteStatus | undefined, inUse: boolean, on: boolean): string {
+/**
+ * How a way stands, in a word or two; the one in use says so, with the open line's own round trip (`live`, in ms) once one
+ * was measured, else how long it took to open.
+ */
+export function stateWords(s: RouteStatus | undefined, inUse: boolean, on: boolean, live: number | null = null): string {
   if (!on) return t("settingsInline.advancedWords.off");
-  if (inUse) return s?.rttMs !== undefined ? t("settings.deviceConnections.useMs", { rttMs: String(s.rttMs) }) : t("settingsInline.deviceConnections.use");
+  if (inUse) {
+    const ms = live ?? s?.rttMs;
+    return ms !== undefined ? t("settings.deviceConnections.useMs", { rttMs: String(ms) }) : t("settingsInline.deviceConnections.use");
+  }
   switch (s?.state) {
     case "ok":
       return s.rttMs !== undefined ? t("settings.deviceConnections.readyMs", { rttMs: String(s.rttMs) }) : t("settings.deviceConnections.ready");
@@ -156,7 +164,7 @@ function WayRow(props: {
   const r = () => props.r;
   const name = () => KIND_NAME[r().kind];
   // Off, the switch says it: no word beside the name.
-  const state = () => (r().on ? stateWords(props.st, props.inUse, true) : "");
+  const state = () => (r().on ? stateWords(props.st, props.inUse, true, props.inUse ? lineMs() : null) : "");
   // What its switch is described by: how this screen is held to it, then how it stands, each only while it is drawn.
   const described = () => [props.held && `${id}-p`, state() && `${id}-s`].filter(Boolean).join(" ") || undefined;
   // The paired way alone has nothing to do with it but Test all.
@@ -244,6 +252,37 @@ function KeyChanged(): JSX.Element {
           <Btn onClick={() => void signInAgain(undefined, undefined, getPlatform())}>{t("settingsInline.deviceConnections.signAgain")}</Btn>
         </div>
       </div>
+    </Sec>
+  );
+}
+
+/**
+ * Low-bandwidth mode on this device: as the line is measured, or as the person says. Only Auto says what came of it, under
+ * its name, while the line is open; the row keeps that line's room in every choice, so none moves under a finger.
+ */
+function LowBandwidthRow(): JSX.Element {
+  const read = () => lowBandwidthRead();
+  const choices = createMemo(() => [
+    { value: "auto", name: t("settings.lowBandwidth.auto") },
+    { value: "on", name: t("settings.lowBandwidth.on") },
+    { value: "off", name: t("settings.lowBandwidth.off") },
+  ]);
+  return (
+    <Sec class="u-set-sec dcx-lb">
+      <ul class="us-rows">
+        <LChoice
+          seg
+          find="Low-bandwidth mode"
+          name={t("settings.lowBandwidth.name")}
+          line={read().mode === "auto" && read().open ? (read().slow ? t("settings.lowBandwidth.active") : t("settings.lowBandwidth.inactive")) : undefined}
+          value={read().mode}
+          options={choices()}
+          onChange={(v) => {
+            const out = setLowBandwidthMode(v as LowBandwidthMode);
+            return "why" in out ? out.why : true;
+          }}
+        />
+      </ul>
     </Sec>
   );
 }
@@ -381,6 +420,9 @@ export function DeviceConnections(): JSX.Element {
         </div>
         <Why why={why()} />
       </Sec>
+      <Show when={lowBandwidthRead().offered}>
+        <LowBandwidthRow />
+      </Show>
       {/* One way more: those the hub offers, a press away each, then any other typed in. */}
       <Sec title={t("settings.deviceConnections.addAnotherWay")} id={ids.add} class="u-set-sec dcx">
         <Show when={offered().length}>

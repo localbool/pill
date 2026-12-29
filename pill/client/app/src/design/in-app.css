@@ -383,6 +383,21 @@ html[data-mode="paper"] {
   background: var(--u-panel);
   cursor: zoom-in;
 }
+/* One held in low-bandwidth mode (`LocalImage`): as wide as its photo once that is here, so it ends on its run's own side.
+   Until then its tile is a bubble of its own, wide enough for its name, how far it has got and its button on one line. */
+.iac-held {
+  display: block;
+  position: relative;
+  max-width: 100%;
+}
+.iac-held:has(> .limg-err) {
+  width: 296px;
+}
+.iac-held > .limg-err {
+  width: 100%;
+  padding-inline-start: 14px;
+  border-radius: 18px;
+}
 .iac-photo img {
   display: block;
   width: 100%;

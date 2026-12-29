@@ -219,7 +219,7 @@ function outage(t) {
     for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
   };
   const L = { down: true, asked: 0, missed: 0, kept: new Set(), given: [] };
-  L.on = (s, isNew) => L.given.push([s.k, isNew]);
+  L.on = (s, isNew, reached) => L.given.push([s.k, isNew, reached]);
   L.missedBy = (ask) => (L.missed++, L.kept.add(ask), () => void L.kept.delete(ask));
   L.reach = async (what) => (L.asked++, L.down ? Promise.reject(new Error("offline")) : what);
   L.wait = async (ms) => (t.mock.timers.tick(ms), await settle());
@@ -251,10 +251,10 @@ test("a file or a page the line fails through every try is asked for once more a
       // The list was read, the file still was not.
       await L.back();
       assert.deepEqual([L.asked, L.missed, L.kept.size], [5, 2, 1], "kept for the next time");
-      assert.deepEqual(L.given, [["plain", true]], "its kind is drawn once, however often it is tried");
+      assert.deepEqual(L.given, [["plain", true, false]], "its kind is drawn once, however often it is tried");
       L.down = false;
       await L.back();
-      assert.deepEqual(L.given, [["plain", true], [k, true]]);
+      assert.deepEqual(L.given, [["plain", true, false], [k, true, true]], "and it is told from its file");
       assert.deepEqual([L.asked, L.missed, L.kept.size], [6, 2, 0], "nothing left to ask for");
       leave();
     });
@@ -311,7 +311,7 @@ test("a file refused, or out of time in its engine, through every try is never l
         await L.wait(30_000);
       }
       assert.equal(T.sat.length, 4, "not opened again, however often the list is read");
-      assert.deepEqual(L.given, [["plain", true]], "said by its kind");
+      assert.deepEqual(L.given, [["plain", true, false]], "said by its kind");
       leave();
     });
   }

@@ -62,7 +62,7 @@ import { CopyToast } from "./CopyId";
 import { UndoToast } from "./asks/UndoToast";
 import { Announcer } from "./shell/Announcer";
 import { registerDeliverableMic, registerDeliverableVoiceHost } from "./deliverables/mic";
-import { NoteRefPicker, bootNoteAttach } from "./deliverables/notes/noteAttachRegistry";
+import { NoteRefPicker } from "./deliverables/notes/noteRefPicker";
 import { overlayShown } from "./deliverables/overlayStore";
 import { VoiceButton } from "./dictation/VoiceButton";
 import { VoiceBar, VoiceNotice, useVoiceHost } from "./dictation/voiceHost";
@@ -518,8 +518,6 @@ function exposeSessionHooks(): void {
 export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   // Which models take pictures, files and sound, read with the settings record whoever asks for it (`settings/Auth.tsx`).
   onSettingsRecord(readSettingsRecord);
-  // A deliverable's note fields carry files and references through the app's own upload and Attach window.
-  bootNoteAttach();
   // A deliverable's note fields speak through the app's own mic (Open point 12), and take spoken words as the
   // composer does: the live waveform bar across the field while its mic records (waves/active #32206).
   registerDeliverableMic(VoiceButton);

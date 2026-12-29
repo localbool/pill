@@ -165,6 +165,11 @@ html[data-mode=paper] .sp-picture[data-mat=ink]{background:#1d1e1b}
 /* Light's paper is the plate's own tone: over a sheet, a page or a site it takes the step under it, and stays a pill. */
 html[data-mode=paper] .dlx-show:has(.sp-prose,.sp-folio,.sp-site)>.dlx-plate{background:var(--u-paper-3)}
 :is(.dlx-plate,.sp-count)>.ic{flex:none;width:13px;height:13px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2)}
+/* One not read (low-bandwidth mode): its kind's mark in the middle of the tile, and beside its ending how large it is. The
+   mark says the kind, so the plate has none. */
+.dlx-show>.dlx-mark{position:absolute;inset:0;width:28px;height:28px;margin:auto;stroke-width:var(--ic-w,2);color:var(--u-text-2)}
+.dlx-show:has(>.dlx-mark)>.dlx-plate{padding-inline:9px}
+.dlx-plate>.dlx-size{color:var(--u-text-2)}
 /* A deck's strip ends with its own, in the row with its slides: no slide is laid under it. */
 .sp-count{grid-column:-2/-1}
 .dlx-show:has(.sp-count)>.dlx-plate{display:none}

@@ -777,6 +777,8 @@ export function waysInUse(c: ReturnType<typeof connectionOf>): string {
 const first = (name: string) => name.trim().split(/\s+/)[0] ?? "";
 /** Whether the hub this screen is on says when its devices were last active (`deviceState.ts`, `kept`). */
 const activityKept = (): boolean => hasFeature("device_last_active");
+/** Whether it offers low-bandwidth mode, so Connections has the choice (`DeviceConnections.tsx`). */
+const lowBandwidthOffered = (): boolean => hasFeature("low_bandwidth_mode");
 
 // The devices' names, as the area last read them: the bar's title and the search read them with no hook of their own.
 const [deviceNames, setDeviceNames] = createSignal<Array<{ id: string; name: string; runs: string }>>([], { ownedWrite: true });
@@ -794,7 +796,7 @@ export function devicesIndex(): Array<{ words: string; name: string; path: strin
   return [
     { name: "Pair a device", path: ["pair"], words: "pairing link code scan qr add phone tablet sign in tailscale relay pill.link" },
     { name: "Signed in", path: [], words: `devices sessions screens${activityKept() ? " last active" : ""}` },
-    { name: "Connections", path: ["connections"], words: "ways to reach your hub this device route address pill.link tailscale local network lan pin hub key trust" },
+    { name: "Connections", path: ["connections"], words: `ways to reach your hub this device route address pill.link tailscale local network lan pin hub key trust${lowBandwidthOffered() ? " low bandwidth slow data" : ""}` },
     ...deviceNames().map((d) => ({ name: d.name, path: [d.id], words: `${d.runs} rename` })),
     { name: "Sign out a device", path: [], words: "revoke remove log out" },
   ];

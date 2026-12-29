@@ -67,4 +67,14 @@
    stroke-drawn path) in the fault's red, and it stays red under a hover and while the panel is open. Under `.scr`:
    board 9c's own rule is scoped (`@scope (.bd)`), and a scoped rule beats an unscoped one of the same weight ---------- */
 .scr .sft .hm>.ic.fi{fill:none}
+/* Low-bandwidth mode holds for as long as the line is slow, so it alone is said in words beside the mark, at its start and
+   in the same button. The mark then takes their width. A foot too narrow for them and the member's name keeps the name. */
+.bd .sft:has(>.hm>.fw2){container-type:inline-size}
+.sft .hm>.fw2{display:none;color:var(--u-text-2);font:var(--u-t-small)}
+@container (min-width:232px){
+  .bd .sft .hm>.fw2{display:inline}
+  .bd .sft .hm:has(>.fw2){width:auto;padding-inline:8px}
+}
+/* Its two facts in the panel (`Auto · 920 ms`): the type's own space is 2px, and the dot ran into both. */
+.hl[data-low-bandwidth]>.v{word-spacing:.14em}
 .scr .sft .hm.bad>.fi,.scr .sft .hm.bad:hover>.fi,.scr .sft .hm.bad[aria-expanded=true]>.fi{color:var(--u-fault,var(--fault))}

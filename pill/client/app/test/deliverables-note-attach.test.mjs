@@ -420,15 +420,17 @@ test("source: Notes stays free of the hub's line, the router and the recorder; t
     assert.doesNotMatch(s, /from\s*["'][^"']*asks\/(held|fileUploads|FileUpload|NoteAttach|noteAttach)["']/, `${f}: never the asks' own store`);
   }
   const app = flat("App.tsx");
-  const attach = app.indexOf("bootNoteAttach();");
   const mic = app.indexOf("registerDeliverableMic(VoiceButton);");
   const host = app.indexOf("registerDeliverableVoiceHost({useVoiceHost,VoiceBar,VoiceNotice});");
-  assert.ok(attach >= 0, "Attach handed in at startup");
+  has("deliverables/ready.ts", 'import("./notes/noteAttachRegistry")');
+  has("deliverables/ready.ts", "m.bootDeliverables(); notes.bootNoteAttach();");
+  assert.ok(!app.includes("bootNoteAttach"), "Attach is handed in with the adapters, before anything draws a file: no part of the first screen");
   assert.ok(!app.includes("bootDeliverables"), "the adapters come with the first screen that may draw a file, never with the app (deliverables/ready.ts)");
-  assert.ok(mic > attach && host > mic && host - mic < 60, "the composer's parts right beside the mic");
+  assert.ok(mic >= 0 && host > mic && host - mic < 60, "the composer's parts right beside the mic");
   // The registry is the one that holds the hub's parts.
   const reg = "deliverables/notes/noteAttachRegistry.tsx";
-  for (const part of ["uploadFile(", "<NoteRefPicker", 'later(() => import("../../attach/RefPicker"), "RefPicker", nothing)', "openEntity(kind, id)", "useKeptPicture(id, mime, size)", "readKept(null, id, {})", "registerNoteAttach(makeNoteAttachHost());"]) has(reg, part);
+  for (const part of ["uploadFile(", "<NoteRefPicker", "openEntity(kind, id)", "useKeptPicture(id, mime, size)", "readKept(null, id, {})", "registerNoteAttach(makeNoteAttachHost());"]) has(reg, part);
+  has("deliverables/notes/noteRefPicker.ts", 'later(() => import("../../attach/RefPicker"), "RefPicker", nothing)');
   // Only a deliverable the hub keeps: a bridged file (an ask's answer, a thread's draft) has no Attach.
   has("deliverables/DeliverableView.tsx", "attachmentsEnabled={isDeliverable()}");
   has("deliverables/DeliverableView.tsx", "sendCommand={isDeliverable() ? sendNoting : bridgedSend()}");

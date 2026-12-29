@@ -442,9 +442,11 @@ test("only a picture is counted by the document: a file that is no picture has n
   assert.match(img, /<span class="limg-x">\{drawnName\(label\(\)\)\}<\/span>/);
   assert.doesNotMatch(img, /class="lk limg-f"[^>]*data-note-base/);
   // Every state of a picture is counted where it stands: shown, linked, still read, failed, refused inside a link.
-  assert.equal((img.match(/data-note-base=\{noteLabel\(\)\}/g) ?? []).length, 5);
+  assert.equal((img.match(/data-note-base=\{noteLabel\(\)\}/g) ?? []).length, 4);
   assert.match(img, /<span class="limg-x limg-xl" data-note-base=\{noteLabel\(\)\}/);
-  assert.match(img, /<span ref=\{tileEl\} class="limg-err" data-note-base=\{noteLabel\(\)\}/);
+  // Its tile, held, loading or failed, is drawn by `PictureTile`, which marks it with what it is given.
+  assert.match(img, /<PictureTile[^/]*noteBase=\{noteLabel\(\)\}\s*\/>/);
+  assert.match(src("md/PictureTile.tsx"), /class="limg-err"\s*data-note-base=\{props\.noteBase\}/);
   assert.match(img, /<span class="limg-v limg-l" data-note-base=\{noteLabel\(\)\}>/);
   // One doc comment on the component, no orphan before it (M5).
   assert.doesNotMatch(img, /An attachment's id, or a wiki picture's, is never words on screen/);

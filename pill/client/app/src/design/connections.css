@@ -117,6 +117,14 @@ html[data-u-at="phone"] .u-set-col .dcx-r > .us-more {
 .u-set-col .dcx-kw > .u-set-lead {
   color: var(--u-text);
 }
+/* Low-bandwidth mode: its second line comes and goes with the choice, its room does not, at any density or text size. */
+.u-set-col .dcx-lb .us-row {
+  min-height: var(--u-row-2);
+}
+.u-set-col .dcx-lb .us-row-t {
+  align-content: center;
+  min-height: calc(var(--u-ls-20, 20px) + var(--u-ls-16, 16px));
+}
 .u-set-col .dcx-key > h2 {
   color: var(--u-fault);
 }

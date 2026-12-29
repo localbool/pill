@@ -12,8 +12,9 @@ import { viewRefOfferedBy } from "./attach/viewRef";
 import { capsulesSaidBy } from "./craft/which";
 import { archivesOfferedBy } from "./deliverables/archive/offered";
 import { chineseOfferedBy } from "./i18n/offered";
+import { lowBandwidthReadBy } from "./lowBandwidth";
 import { REMOTE_THREADS_FEATURE, remoteThreadsSaidBy } from "./settings/remoteCommands";
-import { status } from "./sync";
+import { lowBandwidthMode, status } from "./sync";
 import { terminalOfferedBy } from "./terminal/offered";
 import { kit3OfferedBy } from "./views/kit3Offered";
 
@@ -99,6 +100,7 @@ export const PRODUCT_FEATURE_IDS = [
   "antigravity_verification",
   "views_kit_3",
   "asks_notices_ux_v2",
+  "low_bandwidth_mode",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];
@@ -130,6 +132,12 @@ remoteThreadsSaidBy(() => status()?.features?.includes(REMOTE_THREADS_FEATURE) =
 terminalOfferedBy(() => hasFeature("terminal"));
 // And what words a View's briefs: the kit an agent makes it with, and the shapes it may start from.
 kit3OfferedBy(() => hasFeature("views_kit_3"));
+// And every screen that holds what would load by itself on a slow line, with what that line says of itself.
+lowBandwidthReadBy(() => {
+  const s = status();
+  const open = s?.line === "open";
+  return { offered: hasFeatureIn(s, "low_bandwidth_mode"), known: !!s?.features, waiting: open && !s?.features, open, slow: s?.slowLink === true, mode: lowBandwidthMode(), rttMs: s?.rttMs ?? null };
+});
 // And whether a message may name a notice: a feature of the frames, not a part of the app (`@pill/sync` `NOTICE_REF`).
 export const NOTICE_REF_FEATURE = "notice_ref";
 noticeRefOfferedBy(() => status()?.features?.includes(NOTICE_REF_FEATURE) === true);

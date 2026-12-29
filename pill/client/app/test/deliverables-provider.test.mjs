@@ -630,7 +630,7 @@ describe("a provider's file in a thread's card and a notice's", () => {
     assert.match(lineage, /\.phn \.dlc-sum\{display:none\}/);
   });
   test("a provider's file never pulled is one compact row: no crop, opened by a press anywhere, Open pressed once", () => {
-    assert.match(card, /const hasCrop = \(\) => release\(\) \|\| \(props\.deliverable\.source\.kind === "provider" \? Boolean\(props\.deliverable\.head_revision \|\| shownRev\(\)\) : drawn\(\)\);/);
+    assert.match(card, /const hasCrop = \(\) => release\(\) \|\| \(!spared\(\) && \(props\.deliverable\.source\.kind === "provider" \? Boolean\(props\.deliverable\.head_revision \|\| shownRev\(\)\) : drawn\(\)\)\);/);
     assert.match(card, /data-compact=\{hasCrop\(\) \? undefined : "true"\}/);
     // A press anywhere opens it here; a pop-out click (`takePopoutClick`) is taken first, into a window of its own.
     assert.match(card, /onClick=\{\(e: MouseEvent\) => !hasCrop\(\) && !takePopoutClick\(e, popout\) && open\(false\)\}/);

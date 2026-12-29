@@ -37,6 +37,7 @@ import { WIDEST_FRAGMENT } from "../../../sync/src/pace.js";
 import type { KeptHead, KeptRead } from "../attach/transfer";
 import { saveFileData, transfer } from "./download";
 import { isStop } from "./progress";
+import { stopAskedLoads } from "../lowBandwidth";
 import type { OnProgress } from "./progress";
 import { relayFragment } from "./stream";
 export { mintStreamUrl } from "./stream";
@@ -291,6 +292,34 @@ export async function readWhole(thread: string | null, path: string, most = MOST
   return { data: out.subarray(0, at), size: first.size, ...(from ? { node: from } : {}) };
 }
 
+/**
+ * How a file starts: how large it is and its first bytes (at most `probe` asked for), and all of it (`all`) where it is no
+ * larger than `most`, read on from there. Nothing past the first is read of a larger one. `node`: as `readWhole`.
+ */
+export async function readStart(thread: string | null, path: string, opts: { probe: number; most: number; node?: string | null } & ReadStop): Promise<{ size: number; head: Uint8Array; all: Uint8Array | null }> {
+  thread ||= null;
+  const on = nodeFor(thread, opts.node);
+  if (opts.signal?.aborted) throw new ReadStopped();
+  const ask = piece(thread, path, 0, opts.probe, on);
+  const first = await (opts.signal ? raceStop(ask, opts.signal) : ask);
+  if (first.error) throw new Error(first.error);
+  const got = bytesOfPiece(first);
+  const head = got.length > first.size ? got.subarray(0, first.size) : got;
+  if (first.size > opts.most) return { size: first.size, head, all: null };
+  if (head.length >= first.size) return { size: first.size, head, all: head };
+  const all = new Uint8Array(first.size);
+  all.set(head, 0);
+  let at = head.length;
+  const from = first.node ?? on;
+  if (head.length) {
+    at = await readPieces((offset, length) => piece(thread, path, offset, length, from), at, first.size, (bytes) => {
+      all.set(bytes, at);
+      at += bytes.length;
+    }, opts);
+  }
+  return { size: first.size, head, all: all.subarray(0, at) };
+}
+
 /** A piece's bytes: as they came (`bytes`, a binary line), its words as UTF-8, else its base64 decoded. */
 function bytesOfPiece(p: Piece): Uint8Array {
   if (p.bytes) return p.bytes;
@@ -427,6 +456,13 @@ export function isOpening(key?: unknown): boolean {
 
 // Leaving the screen for another stops what was being opened: a slow open never pops up over where the member went.
 onLeave(() => stopOpening());
+// So does what a person asked to load while pictures are held (`lowBandwidth.ts`), once the thread it is in is left: a file
+// opened beside that thread is still that thread.
+onLeave((next) => {
+  const [was, to] = [place().screen, next.screen];
+  if (was.kind === "thread" && to.kind === "thread" && was.id === to.id) return;
+  stopAskedLoads();
+});
 
 /**
  * Where notes on a picture, a PDF or a video a thread named go: `true`, on that thread's draft (sent with its next

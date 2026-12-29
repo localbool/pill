@@ -107,13 +107,16 @@ export function isStop(e: unknown): boolean {
 /** A read let go. */
 export const aborted = (): Error => new DOMException("Aborted", "AbortError");
 
-/** `work`, or `aborted` as soon as `signal` is: what waits on a stalled read is free at once, never at its next piece. */
-export function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+/**
+ * `work`, or `aborted` as soon as `signal` is: what waits on a stalled read is free at once, never at its next piece.
+ * `late` is given what comes after all, which nobody waits for any more, to let go of what it holds.
+ */
+export function untilAborted<T>(work: Promise<T>, signal: AbortSignal, late?: (value: T) => void): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const off = () => reject(aborted());
     if (signal.aborted) off();
     else signal.addEventListener("abort", off, { once: true });
-    void work.then(resolve, reject).finally(() => signal.removeEventListener("abort", off));
+    void work.then((value) => (signal.aborted ? late?.(value) : resolve(value)), reject).finally(() => signal.removeEventListener("abort", off));
   });
 }
 

@@ -127,9 +127,16 @@ export function mayCrossRelay(): boolean {
 /** How this device spares a slow line: as the line is found (`auto`), always (`on`), or never (`off`). */
 export type LowBandwidth = "auto" | "on" | "off";
 
-/** What this device keeps of it, beside its ways to the hub (`HubConfig.lowBandwidth`): `auto` where nothing is. */
+/**
+ * Whether what this device keeps of it holds on a hub that said `features`: not where the hub does not offer the choice
+ * (`features.ts`, which reads this file, so the word is written out here), or an `on` kept from before would hold with
+ * nothing on screen to undo it. Before the first welcome it holds: it was made here, on this hub.
+ */
+const lowBandwidthHolds = (features: readonly string[] | null | undefined): boolean => !features || features.includes("feat:low_bandwidth_mode");
+
+/** How this device spares a slow line now, as it keeps it (`HubConfig.lowBandwidth`): `auto` where nothing is, or where it does not hold. */
 export function lowBandwidthMode(): LowBandwidth {
-  return hub()?.lowBandwidth ?? "auto";
+  return lowBandwidthHolds(status()?.features) ? (hub()?.lowBandwidth ?? "auto") : "auto";
 }
 
 /** Keeps it, and hands it to the engine (`applyWays`), in every tab. Refused as any change to what is kept is (`editHub`). */
@@ -141,8 +148,14 @@ export function setLowBandwidthMode(mode: LowBandwidth): HubEdit {
   });
 }
 
-/** Told to the engine, where it takes it (`setLowBandwidth`): one without it paces the line as ever. */
-function tellLowBandwidth(mode: LowBandwidth): void {
+/** What the engine was last told of it: told again only when that changes. */
+let toldLowBandwidth: LowBandwidth = "auto";
+
+/** Told to the engine as `c` keeps it and the hub lets it hold, where it takes it (`setLowBandwidth`): one without it paces the line as ever. */
+function tellLowBandwidth(c: HubConfig | null, features: readonly string[] | null | undefined): void {
+  const mode = lowBandwidthHolds(features) ? (c?.lowBandwidth ?? "auto") : "auto";
+  if (mode === toldLowBandwidth) return;
+  toldLowBandwidth = mode;
   (pill as { setLowBandwidth?: (m: string) => void } | null)?.setLowBandwidth?.(mode);
 }
 
@@ -317,7 +330,7 @@ function applyWays(c: HubConfig, was: HubConfig | null) {
   if (!pill) return;
   if (waysOf(c) !== waysOf(was)) pill.setRoutes(routesFor(c));
   if ((was?.pinned ?? null) !== c.pinned) pill.selectRoute(c.pinned);
-  if (was?.lowBandwidth !== c.lowBandwidth) tellLowBandwidth(c.lowBandwidth ?? "auto");
+  tellLowBandwidth(c, untrack(status)?.features);
 }
 
 /** What a change to the kept ways came to: the config now, or why nothing was changed, in plain words. */
@@ -441,12 +454,12 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
     ...(races ? { routes: routesFor(c) } : {}),
     ...(c.keys.hub ? { hubKey: c.keys.hub } : {}),
     ...(c.keys.e2e ? { e2eKey: c.keys.e2e } : {}),
+    ...(c.lowBandwidth ? { lowBandwidth: c.lowBandwidth } : {}),
     ...(builtAs ? { appVersion: builtAs } : {}),
   });
   fresh(pill.status);
+  toldLowBandwidth = c.lowBandwidth ?? "auto";
   if (c.pinned && races) pill.selectRoute(c.pinned);
-  // What this device keeps of it: an engine starts on `auto`.
-  if (c.lowBandwidth) tellLowBandwidth(c.lowBandwidth);
   // The keys the engine was given, then the ones it last said: what it learns or is told to trust is kept when it
   // says something new, never because the kept config changed under it (another tab), and never while the hub's key
   // changed undecided.
@@ -454,6 +467,7 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
   // The changed key this screen trusted by itself (kept already): trusted once, never again in a loop.
   let trustedKept = "";
   setStatus(pill.status);
+  tellLowBandwidth(c, pill.status?.features);
   lines++;
   setLink((n) => n + 1);
   // Each line that opens again, as it opens: the status the page draws may hold a quick reconnect back after a resume
@@ -470,6 +484,8 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
   pill.onStatus((s) => {
     if (fresh(s)) resetWriteLanes();
     setStatus(s);
+    // As the welcome says whether the choice is offered: what is kept holds only there.
+    tellLowBandwidth(hub(), s.features);
     if (s.hubKeyChanged) {
       // Said late, after another tab trusted that very key (or this device kept it before): trusted here too, once.
       const changed = s.hubKeyChanged;

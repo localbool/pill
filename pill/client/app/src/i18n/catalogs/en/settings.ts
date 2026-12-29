@@ -2466,4 +2466,11 @@ export const settings = english("settings", {
   "agentDiscussions.state": "State",
   "agentDiscussions.lastActive": "Last active",
   "harnessAuth.pillRouter": "pill-router",
+
+  "lowBandwidth.name": "Low-bandwidth mode",
+  "lowBandwidth.auto": "Auto",
+  "lowBandwidth.on": "On",
+  "lowBandwidth.off": "Off",
+  "lowBandwidth.active": "Active",
+  "lowBandwidth.inactive": "Inactive",
 });

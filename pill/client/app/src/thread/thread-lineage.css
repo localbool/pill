@@ -175,6 +175,15 @@ button.lnr-x:hover{background:var(--u-hover,var(--control));color:var(--u-text,v
 /* On that panel its Open keeps a face, a step on, as every other card's has on the ground. */
 .dlc[data-compact]{--step:var(--u-control);--u-step:var(--u-control)}
 .dlc-ic{flex:none;color:var(--u-text-2)}
+/* In low-bandwidth mode a card also says how large its file is. Its words are one box: no box at all where one line holds
+   them; on a phone the name has the first line whole, as a held picture's has, and its facts the second, in the same
+   52px. A finger's button is its 44px to press and a smaller face to see, as the picture's Load beside it. */
+.dlc-t{display:contents}
+.dlc-t>.dlc-prov{flex:0 1 auto;min-width:0;height:auto;padding:0;border-radius:0;background-color:transparent;box-shadow:none;color:var(--u-text-2);font:var(--u-t-small);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.phn .dlc-t{display:flex;flex:1 1 auto;flex-wrap:wrap;align-items:baseline;gap:0 8px;min-width:0}
+.phn .dlc-t>.dlc-name{flex:1 0 100%;max-width:100%}
+.phn .dlc-t>.dlc-rev.is-proposed{font:var(--u-t-small);font-weight:600}
+@media (any-hover:none),(pointer:coarse){.dlc[data-spared] .dlc-act.dlc-act{border:6px solid transparent;background-clip:padding-box}}
 @media (hover:hover){.dlc[data-compact]:hover{background-color:color-mix(in srgb,var(--u-text) 5%,var(--u-panel))}}
 .dlc-act{flex:none;margin-inline-start:auto}
 /* A finger's Open: 44px each way, wherever the pointer is a finger. */

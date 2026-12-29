@@ -11,6 +11,8 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack }
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { link } from "../sync";
+import { sizeWords } from "../files/progress";
+import { decideLowBandwidth } from "../lowBandwidth";
 import { go, phone, place } from "../route";
 import { cardSaysSize, fileAddressOf, getDeliverable, listDeliverables, notifyDeliverableChanged, onDeliverableChanged, stagesForDrag } from "../deliverables/hubBridge";
 import { isLocalAbsolutePath, localNodeOr, mintedStage, useNativeFileDrag } from "../files/desktopNative";
@@ -414,10 +416,18 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
   const providerName = () => (release() ? null : providerNameOf(props.deliverable));
   /** Whether anything here draws this kind of file: one nothing opens keeps its head alone, never an empty tile under it. */
   const drawn = () => previewable(props.deliverable.name, props.deliverable.media_type, props.deliverable.source);
+  // In low-bandwidth mode no file is read to crop it: the card is its head alone, with the revision's size. Decided once.
+  const spares = decideLowBandwidth();
+  const spared = () => !release() && spares() === true;
+  /** What reading its file would take, said where it is not read: the revision's own bytes, which the card has. */
+  const spareSize = () => {
+    const bytes = spared() ? cropBytes() : null;
+    return bytes === null ? "" : sizeWords(bytes);
+  };
   /** Whether there is a file to crop: a provider's document never pulled into Pill has none, nor a kind with no preview. */
-  const hasCrop = () => release() || (props.deliverable.source.kind === "provider" ? Boolean(props.deliverable.head_revision || shownRev()) : drawn());
+  const hasCrop = () => release() || (!spared() && (props.deliverable.source.kind === "provider" ? Boolean(props.deliverable.head_revision || shownRev()) : drawn()));
   /** Its crop says the file's size alone (`cardSaysSize`): a strip as tall as those words. One nothing draws has no crop. */
-  const bare = createMemo(() => props.deliverable.source.kind !== "provider" && !release() && drawn() && cardSaysSize(props.deliverable, cropBytes()));
+  const bare = createMemo(() => props.deliverable.source.kind !== "provider" && !release() && !spared() && drawn() && cardSaysSize(props.deliverable, cropBytes()));
   // Its file dragged out into Finder, Mail or the desktop from the head's grip (the desktop app, a mouse; Wave N4): the
   // file where it is on this computer, else its latest revision staged from the hub first. Never a release.
   const drag = useNativeFileDrag();
@@ -444,6 +454,32 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
   };
   /** The file in a window of its own (Wave N3): ⌘⇧Click on the card's button or its crop, or the icon beside it. */
   const popout = () => deliverablePopoutTarget(props.deliverable.id, props.deliverable.project ?? null, props.deliverable.name);
+  /** What the head says of the file, after its mark. */
+  const said = () => (
+    <>
+      <span class="dlc-name">{props.deliverable.name}</span>
+      <Show when={providerName()}>{(p) => <span class="dlc-prov dlv-prov-badge">{p()}</span>}</Show>
+      <Show when={cardStatus(shownRev())}>
+        <span class={["dlc-rev", { "is-proposed": shownRev()?.state === "proposed" }]}>{cardStatus(shownRev())}</span>
+      </Show>
+      <Show when={spareSize()}>
+        {(size) => (
+          <span class="dlc-rev dlc-size num">
+            <bdi dir="ltr">{size()}</bdi>
+          </span>
+        )}
+      </Show>
+      <Show when={signature()}>{(st) => <SignatureToken status={st()} />}</Show>
+      <Show when={summary()}>
+        <span class="dlc-sum">{summary()}</span>
+      </Show>
+    </>
+  );
+  const noted = () => (
+    <Show when={notes()}>
+      <span class="dlc-notes">{notes()}</span>
+    </Show>
+  );
   return (
     <article
       ref={(el: HTMLElement) => (card = el)}
@@ -453,6 +489,7 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
       data-release={release() && !pr() ? "true" : undefined}
       data-pr={pr() ? "true" : undefined}
       data-compact={hasCrop() ? undefined : "true"}
+      data-spared={spared() ? "" : undefined}
       data-bare={bare() ? "true" : undefined}
       onClick={(e: MouseEvent) => !hasCrop() && !takePopoutClick(e, popout) && open(false)}
     >
@@ -477,20 +514,16 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
             <Show when={!hasCrop()}>
               <Ic i={glyphFor(props.deliverable.name, props.deliverable.media_type, props.deliverable.source)} class="ic s dlc-ic" />
             </Show>
-            <span class="dlc-name">{props.deliverable.name}</span>
-            <Show when={providerName()}>{(p) => <span class="dlc-prov dlv-prov-badge">{p()}</span>}</Show>
-            <Show when={cardStatus(shownRev())}>
-              <span class={["dlc-rev", { "is-proposed": shownRev()?.state === "proposed" }]}>{cardStatus(shownRev())}</span>
-            </Show>
-            <Show when={signature()}>{(st) => <SignatureToken status={st()} />}</Show>
-            <Show when={summary()}>
-              <span class="dlc-sum">{summary()}</span>
+            {/* In low-bandwidth mode its words are one box, so a phone sets the name over its facts (`.dlc-t`). */}
+            <Show when={spared()} fallback={said()}>
+              <span class="dlc-t">
+                {said()}
+                {noted()}
+              </span>
             </Show>
           </Show>
         </Show>
-        <Show when={notes()}>
-          <span class="dlc-notes">{notes()}</span>
-        </Show>
+        <Show when={!spared()}>{noted()}</Show>
         <Show when={!release() && canOpenNewWindow()}>
           <button type="button" class="ib dlc-pop" aria-label={t("thread.deliverable.newWindowNamed", { name: props.deliverable.name })} title={t("thread.deliverable.newWindow")} onClick={(e: MouseEvent) => {
               // A compact card opens on a press anywhere in it: this one opens the file's own window alone.
@@ -524,8 +557,8 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
         <div class={["dlc-crop", { "dlc-live": release() }]} aria-hidden={release() ? undefined : "true"} onClick={(e: MouseEvent) => !release() && !takePopoutClick(e, popout) && open(false)} ref={(el) => setCrop(el)}>
           <div class="dlc-crop-in" inert={!release()}>
             <Show
-              when={near()}
-              fallback={<CropWait far />}
+              when={near() && (release() || spares() !== null)}
+              fallback={<CropWait far={!near()} />}
             >
               <DeliverableView
                 target={{ kind: "deliverable", id: props.deliverable.id }}

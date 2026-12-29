@@ -17,7 +17,7 @@
 // (`+N more` for several), and that file cropped. It opens Notice Focus; nothing opens over the list.
 
 import { inboxBeside, inboxWide } from "../shell/inboxSplit";
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack, type Accessor } from "solid-js";
 import { inboxPlace, inboxScopeOf } from "./inboxScope";
 import { backToList } from "./openAsk";
 import { noticeBeside, noticeSteps } from "./focusQueue";
@@ -45,7 +45,8 @@ import { CopyIdButton } from "../CopyId";
 import { copyEntityId } from "../clipboard";
 import { Ic, str } from "../ui";
 import { Menu, type MenuLine } from "../kit/Menu";
-import { onDeliverableChanged, readManyPins, readPins } from "../deliverables/hubBridge";
+import { getDeliverable, listRevisions, onDeliverableChanged, readManyPins, readPins } from "../deliverables/hubBridge";
+import { glyphFor } from "../deliverables/library";
 import { readStartFacts } from "../deliverables/readStartFacts";
 import type { StartFacts } from "../deliverables/startFacts";
 import { queuedReplies, repliesToSend } from "../deliverables/replyQueue";
@@ -61,9 +62,11 @@ import { providerNameOf } from "../deliverables/providerUrl";
 import type { DeliverablePlacement } from "../deliverables/adapterContract";
 import { placementCloses } from "../deliverables/surfaceModel";
 import { guardInPlace } from "../deliverables/inPlaceLeave";
-import type { DeliverablePinRecord, DeliverableRevisionRecord } from "../deliverables/types";
+import type { DeliverablePinRecord, DeliverableRecord, DeliverableRevisionRecord } from "../deliverables/types";
 import type { DeliverablePending, DeliverableSaveCheck } from "../deliverables/DeliverableSurface";
 import { filesPlaceAt } from "../files/threadFile";
+import { sizeWords } from "../files/progress";
+import { decideLowBandwidth } from "../lowBandwidth";
 import { useViews } from "../views/data";
 import { deliverablePinState, pinOf } from "../views/model";
 import { toggleDeliverablePin, unpinRow } from "../views/pins";
@@ -1159,15 +1162,50 @@ export function NoticeCard(props: { notice: string; project: string | null }): J
   const [loaded, setLoaded] = createSignal<DeliverableLoaded | null>(null, { ownedWrite: true });
   // The file opens once its crop comes near the screen: a list of video notices never mints and fetches them all at once.
   const [crop, setCrop] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
-  const near = useNearViewport(crop);
+  // In low-bandwidth mode there is no crop, and the card itself says so.
+  const [card, setCard] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
   const open = () => go({ project: props.project, screen: { kind: "needs", notice: props.notice } });
   const pin = () => pins()?.[0] ?? null;
+  // In low-bandwidth mode the file is not read to crop it (a release is live, and stays): its head alone, one row that opens
+  // the notice, from what the hub says of the file. Decided once.
+  const spares = decideLowBandwidth();
+  const spared = () => spares() === true && !isReleaseDeliverable(pin());
+  const near = useNearViewport(() => (spared() ? card() : crop()));
+  const [said, setSaid] = createSignal<{ deliverable: DeliverableRecord; revisions: readonly DeliverableRevisionRecord[] } | null>(null, { ownedWrite: true });
+  createEffect(
+    () => {
+      const p = spared() && near() ? pin() : null;
+      return p && (!isPullRequestDeliverable(p) || prCardHidden()) ? `${p.deliverable}|${p.revision ?? ""}|${link()}` : "";
+    },
+    (key) => {
+      if (!key) return;
+      const [id = "", rev = ""] = key.split("|");
+      let gone = false;
+      const read = async () => {
+        const d = await getDeliverable(id);
+        const known = [...(d.head ? [d.head] : []), ...(d.proposed ?? [])];
+        // One delivered before the newest is in the file's history alone.
+        const older = rev && !known.some((r) => r.id === rev) ? await listRevisions(id).catch(() => null) : null;
+        if (!gone) setSaid({ deliverable: d.deliverable, revisions: [...known, ...(older?.revisions ?? [])] });
+      };
+      void read().catch(() => undefined);
+      return () => void (gone = true);
+    },
+  );
+  /** What reading the file delivered would take, once the hub has said it. */
+  const spareSize = () => {
+    const p = spared() ? pin() : null;
+    const d = said();
+    const r = p && d ? d.revisions.find((x) => x.id === (p.revision ?? d.deliverable.head_revision)) : null;
+    const bytes = Number(r?.byte_size) || 0;
+    return bytes ? sizeWords(bytes) : "";
+  };
   const more = () => Math.max(0, (pins()?.length ?? 0) - 1);
   const word = () => {
     const p = pin();
     if (!p) return "";
     if (more() > 0) return t("asks.nMore", { n: more() });
-    const seq = p.revision ? loaded()?.revisions.find((r) => r.id === p.revision)?.seq : undefined;
+    const seq = p.revision ? (loaded() ?? said())?.revisions.find((r) => r.id === p.revision)?.seq : undefined;
     return noticePinModel({ pin: p, pinnedSeq: seq }).cardWord;
   };
   // A release (NI-P2, an app build) is live in its card: its QR code, Install and Copy share link are pressed here, and
@@ -1175,9 +1213,24 @@ export function NoticeCard(props: { notice: string; project: string | null }): J
   const release = () => isReleaseDeliverable(pin());
   /** A cloud provider's product (`Google Sheets`), said in the head as quiet metadata once the file is read. */
   const providerName = () => {
-    const d = loaded()?.deliverable;
+    const d = (loaded() ?? said())?.deliverable;
     return d && !release() ? providerNameOf(d) : null;
   };
+  /** What the head says of the file, after its mark. */
+  const headWords = (p: Accessor<DeliverablePinRecord>) => (
+    <>
+      <span class="dlc-name">{release() ? releaseCardWord(loaded()?.deliverable ?? {}) : p().name}</span>
+      <Show when={providerName()}>{(name) => <span class="dlc-prov dlv-prov-badge">{name()}</span>}</Show>
+      <span class="dlc-rev">{word()}</span>
+      <Show when={spareSize()}>
+        {(size) => (
+          <span class="dlc-rev dlc-size num">
+            <bdi dir="ltr">{size()}</bdi>
+          </span>
+        )}
+      </Show>
+    </>
+  );
   return (
     <Show when={pin()}>
       {(p) => (
@@ -1187,22 +1240,28 @@ export function NoticeCard(props: { notice: string; project: string | null }): J
           when={!isPullRequestDeliverable(p()) || prCardHidden()}
           fallback={<PrLiveCard class="akn-card" deliverable={p().deliverable} rev={p().revision ?? null} word={prCardWord(p())} status={word()} onOpen={open} onLoaded={setLoaded} />}
         >
-          <article class="ue-card dlc akn-card" data-release={release() ? "true" : undefined}>
+          <article class="ue-card dlc akn-card" data-release={release() ? "true" : undefined} data-compact={spared() ? "true" : undefined} data-spared={spared() ? "" : undefined} onClick={() => spared() && open()} ref={(el) => setCard(el)}>
             <header class="dlc-head">
-              <span class="dlc-name">{release() ? releaseCardWord(loaded()?.deliverable ?? {}) : p().name}</span>
-              <Show when={providerName()}>{(name) => <span class="dlc-prov dlv-prov-badge">{name()}</span>}</Show>
-              <span class="dlc-rev">{word()}</span>
-              <button type="button" class="btn dlc-act" onClick={open}>
+              <Show when={spared()}>
+                <Ic i={glyphFor(p().name, said()?.deliverable.media_type, said()?.deliverable.source)} class="ic s dlc-ic" />
+              </Show>
+              {/* In low-bandwidth mode its words are one box, so a phone sets the name over its facts (`.dlc-t`). */}
+              <Show when={spared()} fallback={headWords(p)}>
+                <span class="dlc-t">{headWords(p)}</span>
+              </Show>
+              <button type="button" class="btn dlc-act" onClick={(e: MouseEvent) => (e.stopPropagation(), open())}>
                 {t("asks.w.open")}
               </button>
             </header>
-            <div class={["dlc-crop", { "dlc-live": release() }]} aria-hidden={release() ? undefined : "true"} onClick={() => !release() && open()} ref={(el) => setCrop(el)}>
-              <div class="dlc-crop-in" inert={!release()}>
-                <Show when={near()} fallback={<CropWait />}>
-                  <DeliverableView target={{ kind: "deliverable", id: p().deliverable }} rev={p().revision ?? null} placement="inline" onLoaded={setLoaded} />
-                </Show>
+            <Show when={!spared()}>
+              <div class={["dlc-crop", { "dlc-live": release() }]} aria-hidden={release() ? undefined : "true"} onClick={() => !release() && open()} ref={(el) => setCrop(el)}>
+                <div class="dlc-crop-in" inert={!release()}>
+                  <Show when={near() && (release() || spares() !== null)} fallback={<CropWait />}>
+                    <DeliverableView target={{ kind: "deliverable", id: p().deliverable }} rev={p().revision ?? null} placement="inline" onLoaded={setLoaded} />
+                  </Show>
+                </div>
               </div>
-            </div>
+            </Show>
           </article>
         </Show>
       )}

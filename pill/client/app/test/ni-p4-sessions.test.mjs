@@ -193,17 +193,19 @@ test("Step 4 (#38702): a muted Stopping in the timer's place; no vault on the ch
   assert.match(css, /\.scp-foot\{[^}]*padding-block:6px 2px;padding-inline:8px 4px;/, "logical padding");
 });
 
-test("the sidebar's Health is one icon inline beside the member: red on a fault, words only in its title and label", () => {
+test("the sidebar's Health is one icon inline beside the member: red on a fault, its words in its title and label, and Low bandwidth alone said beside it", () => {
   const side = source("shell/Sidebar.tsx");
   const foot = side.slice(side.indexOf("export function Foot()"));
-  assert.doesNotMatch(foot, /fw2/, "never a row of words above the member");
+  // The one state that can hold for hours (design/low-bandwidth-mode, 4): in the mark's own button, never a row above the member.
+  assert.equal((foot.match(/fw2/g) ?? []).length, 1);
+  assert.match(foot, /<Show when=\{low\(\)\}>\{\(said\) => <span class="fw2">\{said\(\)\}<\/span>\}<\/Show>\s*<Ic i=\{updating\(\)/);
   assert.match(foot, /title=\{!well\(\) \? faultText\(\) : note\(\) \? note\(\)! : "All well"\}/);
   assert.match(foot, /aria-label=\{!well\(\) \? `Health: \$\{faultText\(\)\}` : note\(\) \? `Health: \$\{note\(\)!\}` : "Health: all well"\}/);
   assert.match(foot, /<Ic i=\{updating\(\) \? "i-dl" : "i-pulse"\} class=\{!well\(\) \? "ic fi" : undefined\} \/>/);
   const health = code(source("shell/health.css"));
   assert.match(health, /\.scr \.sft \.hm>\.ic\.fi\{fill:none\}/, "the pulse an outline, never a filled wedge");
   assert.match(health, /\.scr \.sft \.hm\.bad>\.fi,\.scr \.sft \.hm\.bad:hover>\.fi,\.scr \.sft \.hm\.bad\[aria-expanded=true\]>\.fi\{color:var\(--u-fault,var\(--fault\)\)\}/, "red, under a hover and open too");
-  for (const f of ["shell/health.css", "design/board9c.css", "design/board9a.css", "design/screens.css", "shell/sync.css"]) assert.doesNotMatch(source(f), /fw2/, f);
+  for (const f of ["design/board9c.css", "design/board9a.css", "design/screens.css", "shell/sync.css"]) assert.doesNotMatch(source(f), /fw2/, f);
   assert.match(source("App.tsx"), /bindSyncChrome\(\{ side, overlay: searching, footSays: \(\) => false \}\);/, "the header says the sync, once");
 });
 

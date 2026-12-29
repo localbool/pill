@@ -1823,6 +1823,17 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 @media (hover:hover){.limg-err-b.limg-err-b:not([aria-disabled=true]):hover{background:color-mix(in srgb,var(--u-text) 8%,var(--limg-face,var(--u-control)))}}
 /* Under a finger, 44px to press and a 32px face, as every tool's. */
 @media (pointer:coarse){.limg-err-b.limg-err-b{min-width:44px;min-height:44px;margin-inline-end:-6px;border:6px solid transparent;background-clip:padding-box}}
+/* One held in low-bandwidth mode, loading as asked, or failed since: its second line keeps its height before its size is
+   known, its figures keep their width as they count, and its button keeps its own as Load becomes Cancel or Retry, so no
+   word moves. A little more between its words parts the two facts: the type's own space is 2px, and the dot ran into both.
+   Where the bar and its figures do not fit on one line the figures drop under it, never under the button. */
+.limg-err[data-spared] .limg-err-s{min-height:16px;font-variant-numeric:tabular-nums}
+.limg-err[data-spared] .limg-err-s>bdi,.limg-xl .limg-err-s>bdi{word-spacing:.14em}
+.limg-err-p{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px;min-height:16px}
+.limg-err-p>.limg-err-s{white-space:nowrap}
+.limg-err-p>.u-stream-track{--u-stream-track:color-mix(in srgb,var(--u-text) 10%,transparent);flex:1 1 56px;width:auto;min-width:56px}
+.limg-err[data-spared] .limg-err-b.limg-err-b{min-width:72px}
+@media (pointer:coarse){.limg-err[data-spared] .limg-err-b.limg-err-b{min-width:84px}}
 /* High Contrast paints every ground one colour: the tile and its button keep an edge. */
 @media (forced-colors:active){.limg-err,.limg-err-b.limg-err-b{outline:1px solid CanvasText;outline-offset:-1px}}
 /* Inside a link: only its words, the link's to tap, in the link's own ink and its own underline. An inline-flex box
