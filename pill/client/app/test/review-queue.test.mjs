@@ -242,7 +242,7 @@ test("AskView: the queue's keys run only in a session, after every guard the ask
   // The stepper and its keys give way to the bar in a session alone.
   assert.match(v, /<Show when=\{queued\(\) && pos\(\) >= 0 && !phone\(\) && !rqOn\(\)\}>\s*<p class="kh q akv-kh">/);
   assert.match(v, /<Show when=\{queued\(\) && pos\(\) >= 0 && !rqOn\(\)\}>\s*<span class="akv-sp"/);
-  assert.match(v, /data-review-queue=\{rqOn\(\) \? "" : undefined\}/);
+  assert.match(v, /data-review-queue=\{rqRow\(\) \? "" : undefined\}/, "never in a pop-out, which has no bar for it");
   assert.match(v, /class="main nar akv" data-ask=\{props\.id\}/, "the view's classes kept");
   // No trail in a session but in a pop-out, which has no bar; the keys at the row's end.
   assert.match(v, /const rqRow = \(\) => rqOn\(\) && !isPopoutWindow\(\);/);
@@ -751,6 +751,7 @@ test("Quick review in ⌘K: registered by the model, disposed with it; zero Revi
 
 const { openApp } = await import("./browser.mjs");
 const { cmd, rows, registerKept, uploadKept, hubRead } = await import("./deliverables-seed.mjs");
+const { withHubEnv } = await import("./integrations-live-node.mjs");
 
 const step = (what) => console.log(`step: ${what}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1837,3 +1838,45 @@ test("P2-1: an answer that waits while the member steps on with → counts in th
     await app.close();
   }
 });
+
+for (const at of [{ name: "a desktop", width: 1440, height: 900 }, { name: "an iPad on its side", width: 1366, height: 1024, touch: true }]) {
+  test(`a file beside the decision on ${at.name} ends over the answer bar: a yes or no's, and a choice's, taller by its comment's line`, async (t) => {
+    const app = await withHubEnv({ PILL_HUB_FEATURES: "redpill" }, () => openApp({ width: at.width, height: at.height, hover: !at.touch, signal: t.signal }));
+    try {
+      if (at.touch) {
+        await app.send("Emulation.setDeviceMetricsOverride", { width: at.width, height: at.height, deviceScaleFactor: 1, mobile: true });
+        await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+        await app.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 24, topMax: 24, left: 0, leftMax: 0, right: 0, rightMax: 0, bottom: 20, bottomMax: 20 } });
+      }
+      const { project, thread } = world(app, "Files beside");
+      const yes = pinnedAsk(app, project, thread, "Launch note");
+      const choice = raise(app, thread, "Pick the day from the note");
+      const pin = rows(app.hub, "deliverable").find((d) => d.name === "Launch note.md" || J(d).includes("Launch note.md"));
+      const d0 = hubRead(app.hub, "deliverables.get", { deliverable: pin.id });
+      cmd(app.hub, "deliverable.pin", { ask: choice, deliverables: [{ deliverable: pin.id, revision: d0?.head?.id ?? d0?.deliverable?.head_revision }] });
+      await inbox(app, project);
+      const bars = [];
+      for (const [id, line] of [[yes, false], [choice, true]]) {
+        await app.run(`__pillReviewQueue.startReviewQueue(${J(project)}, ${J([id])})`);
+        await app.until(`${SHOWN} === ${J(id)} && /Launch note/.test(${view(id)}.querySelector('.akpin')?.textContent ?? '') && !!${view(id)}.querySelector('.akb .btn.pri')`, 40_000);
+        await sleep(800);
+        const m = await app.run(`(() => {
+          const v = ${view(id)}, box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; };
+          const seen = (sel) => [...v.querySelectorAll(sel)].find((e) => e.getClientRects().length > 0);
+          return { stage: v.hasAttribute('data-stage'), file: box(seen('.akpin')), decision: box(seen('.akv-b > :not(.akpin)')), bar: box(seen('.akb')), line: !!seen('.akb > .akb-row > .akf-w') };
+        })()`);
+        console.log(`  beside ${at.name} ${J(m)}`);
+        assert.ok(m.stage && m.file.r <= m.decision.l, `the file beside the decision: ${J(m)}`);
+        assert.equal(m.line, line, `the comment's line over the bar's buttons: ${J(m)}`);
+        assert.ok(m.bar.t - m.file.b >= 8 && m.bar.t - m.file.b <= 40, `the file ends just over the bar: ${J(m)}`);
+        bars.push(m.bar.b - m.bar.t);
+        await app.run(`__pillReviewQueue.exitReviewQueue()`);
+        await inbox(app, project);
+      }
+      assert.ok(bars[1] > bars[0] + 40, `a choice's bar is the taller: ${J(bars)}`);
+      assert.deepEqual(errorsOf(app), [], "no errors on the console");
+    } finally {
+      await app.close();
+    }
+  });
+}

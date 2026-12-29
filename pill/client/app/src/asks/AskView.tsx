@@ -1612,7 +1612,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
 
   /**
    * A Quick review's row: its bar alone, with no trail before it. Close and the trail's Inbox would end the session in the
-   * same place, and the project is named under the title. A pop-out has no bar, so it keeps its trail.
+   * same place, and the project is named under the title. A pop-out has no bar, so it keeps its trail, and nothing in it is
+   * laid out as a Quick review (`data-review-queue`).
    */
   const rqRow = () => rqOn() && !isPopoutWindow();
   // The Review queue's bar, in the trail's and the stepper's place: Close, Previous and Next, where the session stands, Snooze.
@@ -2148,7 +2149,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   };
 
   return (
-    <div ref={(el: HTMLDivElement) => (rootEl = el)} class="main nar akv" data-ask={props.id} data-state={state() || undefined} data-review-queue={rqOn() ? "" : undefined} data-single-expand={singleExpanded() ? "" : undefined} data-stage={sideBySide() ? "" : undefined} data-glanced={glanced() ? "" : undefined} aria-busy={got.loading() ? "true" : undefined}>
+    <div ref={(el: HTMLDivElement) => (rootEl = el)} class="main nar akv" data-ask={props.id} data-state={state() || undefined} data-review-queue={rqRow() ? "" : undefined} data-single-expand={singleExpanded() ? "" : undefined} data-stage={sideBySide() ? "" : undefined} data-glanced={glanced() ? "" : undefined} aria-busy={got.loading() ? "true" : undefined}>
       {/* A pop-out window (Wave N3) is this ask alone under its own bar: no stepper through the Inbox, no queue. Its
           sync's words stay; narrow, its title stays too. Its trail starts at the screen it was opened on. */}
       <Show
@@ -2236,7 +2237,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                     <Show when={categoryOf(a())}>{(c) => <span class="ntc">{c()}</span>}</Show>
                     <AskOrigin ask={a()} thread={src.thread()} role={src.role()} item={src.item()} inThread={underThread()} class="q akv-from" tag={<ProjectTag project={project()} />} />
                     {/* While the queue runs its bar has a phone's top row, so what is done with the ask is here. */}
-                    <Show when={phone() && rqOn()}>{actions()}</Show>
+                    <Show when={phone() && rqRow()}>{actions()}</Show>
                   </div>
                   {/* An update its asker made while it was open here: one line, and nothing moves until it is looked at. */}
                   <Show when={waiting()}>

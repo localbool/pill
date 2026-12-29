@@ -271,6 +271,8 @@ test("a pop-out's Ask and Deliverable have no way out of themselves but back to 
   assert.match(ask, /<Show when=\{!isPopoutWindow\(\)\}>\s*<Show when=\{!singleExpanded\(\)\} fallback=\{singleBar\(\)\}>\s*\{stepper\(\)\}\s*<\/Show>\s*\{queueBar\(\)\}\s*<\/Show>/);
   assert.match(ask, /const rqRow = \(\) => rqOn\(\) && !isPopoutWindow\(\);/);
   assert.match(ask, /<Show when=\{!rqRow\(\)\}>\s*<ScreenTrail shape="stacked" onGo=\{goUp\} \/>/, "a pop-out keeps its trail");
+  assert.match(ask, /data-review-queue=\{rqRow\(\) \? "" : undefined\}/, "nor is it laid out as a Quick review");
+  assert.match(ask, /<Show when=\{phone\(\) && rqRow\(\)\}>\{actions\(\)\}<\/Show>/, "narrow, its actions stand once, in its head");
   assert.match(ask, /<Show when=\{!isPopoutWindow\(\)\}>\s*<span class="akv-end">[^]*?<ReviewQueueKeys /);
   const page = read("../deliverables/DeliverablePage.tsx");
   assert.match(page, /onClose=\{pop \? undefined : close\}/);

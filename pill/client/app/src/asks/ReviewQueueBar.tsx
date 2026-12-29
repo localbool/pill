@@ -86,7 +86,7 @@ export function ReviewQueueBar(props: {
   return (
     <span class="rq-bar" role="group" aria-label={t("asks.queue.quick")} data-phone={props.phone ? "" : undefined}>
       <button type="button" class="ib rq-exit" aria-label={t("asks.rq.exitName")} title={t("asks.rq.exitKey")} onClick={() => props.onExit()}>
-        <Ic i="i-x" class="ic s" />
+        <Ic i="i-x" />
       </button>
       <span class="rq-step">
         <button type="button" class="ib rq-prev" aria-label={t("asks.view.previous")} title={t("asks.rq.previous")} disabled={!props.canPrev} onClick={() => props.onStep(-1)}>
