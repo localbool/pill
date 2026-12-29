@@ -153,6 +153,11 @@ test("discussions and projects are put in order by drag and by Alt+Up and Down",
     // the list for Working or bringing one back, so an order read before a move was not the order the move was made in.
     const project = madeId(cmd(app.hub, "project.create", { name: "Put in order" }));
     assert.ok(project, "a project made");
+    // Its own Project setup discussion, whose Hive runs a turn, is settled first: the four below are its list alone.
+    const setup = rows(app.hub, "project").find((p) => p.id === project)?.setup_thread;
+    assert.ok(setup, "its Project setup discussion");
+    const settled = cmd(app.hub, "thread.archive", { thread: setup });
+    assert.ok(settled.ok !== false, J(settled));
     const made = ["First", "Second", "Third", "Fourth"].map((title) => madeId(cmd(app.hub, "thread.create", { project, title, harness: "claude-code" })));
     assert.ok(made.every(Boolean), "its discussions made");
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);

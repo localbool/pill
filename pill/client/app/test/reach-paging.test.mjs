@@ -84,7 +84,8 @@ test("Load more under each thread list: the page's label, busy while read, a 44p
   const css = source("shell/sync.css");
   assert.match(css, /@media \(pointer:coarse\)\{\.pgm\{height:44px\}\}/);
   assert.match(css, /\.pgm\[aria-busy=true\]\{/);
-  for (const text of [reach, form]) assert.doesNotMatch(text, /Showing \d|more threads|older threads/, "a count, never a sentence");
+  // "3 or more threads" is what a row says of a resource only so many threads may hold, never of a page: that alone is let by.
+  for (const text of [reach, form]) assert.doesNotMatch(text, /Showing \d|(?<!\bor )more threads|older threads/, "a count, never a sentence");
 });
 
 test("a thread chosen long ago that the working set lacks is asked for by id, so it is named, never Untitled", () => {
