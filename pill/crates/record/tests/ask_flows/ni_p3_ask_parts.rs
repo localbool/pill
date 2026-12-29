@@ -446,6 +446,47 @@ fn the_owners_assistant_never_approves_a_preflight() {
     assert_eq!(pill_record::ask_answer_members_own(given), Some(&w.owner));
 }
 
+/// Every kind of part that acts only on the member's own yes
+/// (`PartSpec::members_own_acting`), one added later too, refuses the
+/// owner's assistant's yes, whoever raised it, by one answer or several at
+/// once, and is never swept by "Take all"; it waits for his own. The other
+/// kinds that act take the assistant's yes, so the refusal is the part's.
+#[test]
+fn the_owners_assistant_never_says_yes_to_any_part_that_is_the_members_own() {
+    let mut w = World::new();
+    let assistant = imessage(&mut w);
+    let helper = helper_of(&mut w, &assistant, "Look up hours");
+    let worker = drafter(&mut w, "Errands");
+    let (mut own, mut others) = (0, 0);
+    for kind in PartKind::ALL {
+        let spec = serde_json::from_value::<NewPart>(kind.example()).unwrap().spec;
+        let name = kind.as_str();
+        if spec.members_own_acting() {
+            own += 1;
+            for (who, thread) in [("its own", &assistant), ("its helper's", &helper), ("a project thread's", &worker)] {
+                let ask = raised(&mut w, thread, json!([kind.example()]));
+                assert!(w.ask(&ask).outside_or_deleting(), "`{name}`, {who}: never taken by Take all");
+                let refused = w.refused(World::agent(&assistant), answer(&ask, AnswerValue::Yes));
+                assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("approved by the member alone, in Inbox")), "`{name}`, {who}: {refused:?}");
+                // Among several it is refused or left as it was.
+                let _ = w.send(World::agent(&assistant), answer_parts(&ask, &[("p1", AnswerValue::Yes)]));
+                let row = w.ask(&ask);
+                assert!(row.state == AskState::Open && row.parts[0].answer.is_none(), "`{name}`, {who}: waits for the member");
+            }
+        } else if spec.acts() {
+            others += 1;
+            // Addressed to him: an approval alone would be its Hive's.
+            let mut raise = raise_of(&worker, json!([kind.example()]));
+            raise.to = Some(w.owner.clone());
+            let ask = made(&w.ok(World::agent(&worker), Command::AskRaise(raise)));
+            w.ok(World::agent(&assistant), answer(&ask, AnswerValue::Yes));
+            assert_eq!(w.ask(&ask).parts[0].answer.as_ref().unwrap().through, "assistant", "`{name}`: said for him");
+        }
+    }
+    assert!(own > 0 && others > 0, "both sides were tried: {own}, {others}");
+    assert!(outward_actions(&w).is_empty(), "nothing recorded to go out");
+}
+
 /// Told of its helper's pre-flight or secret's lease, the owner's assistant
 /// is told it is the owner's own to approve, never invited to answer it,
 /// also where the ask holds something else too.

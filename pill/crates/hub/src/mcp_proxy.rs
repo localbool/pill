@@ -10853,6 +10853,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The owner's assistant answering an elicitation the hub waits on, a
+    /// thread's or its own call's, is refused, yes or no: the server is told
+    /// nothing and the wait goes on, until the owner's own yes is its
+    /// `accept`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_assistants_answer_to_a_waiting_elicitation_is_refused_and_the_owners_yes_accepted() {
+        use pill_proto::command::{ChannelAdd, ChannelInAppSend};
+        use pill_proto::{Actor, AnswerValue, AskState, Command, Envelope, Rejected, Workspace, WORKSPACE_KEY};
+        let (dir, record, owner, hub, me, plan, _script, _node) = eliciting("mcp-proxy-elicit-assistant").await;
+        // His assistant's thread, opened by his first message in the app.
+        crate::in_app::install_built_in(&record).await.unwrap();
+        let channel = ChannelAdd { name: "In-app".into(), plugin: Some(crate::in_app::install().id), ..ChannelAdd::default() };
+        record.apply(Envelope::new("in-app", me.clone(), Command::ChannelAdd(channel))).await.unwrap();
+        let hi = ChannelInAppSend { channel: "In-app".into(), text: "hi".into(), attachments: Vec::new(), reply_to: None, client_msg_id: None, stored: Vec::new() };
+        record.apply(Envelope::new("in-app-hi", me.clone(), Command::ChannelInAppSend(hi))).await.unwrap();
+        let assistant = record.read(|store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.assistant_thread))).await.unwrap().expect("his assistant's thread");
+        let thread: ThreadId = made(&record, "t-1", me.clone(), Command::ThreadCreate(serde_json::from_value(serde_json::json!({ "title": "mail" })).unwrap())).await.parse().unwrap();
+
+        for (who, on) in [("a thread's", &thread), ("its own", &assistant)] {
+            let request = elicitation("e1");
+            let asking = hub.elicit(on, &plan, &request, &[], Instant::now() + Duration::from_secs(20));
+            tokio::pin!(asking);
+            let ask = waited_on(&hub, &mut asking).await;
+            for value in ["yes", "no"] {
+                let answer = Command::AskAnswer(serde_json::from_value(serde_json::json!({ "ask": ask, "part": crate::remote_mcp_elicit::APPROVE, "value": { "kind": value } })).unwrap());
+                let refused = record.apply(Envelope::new(format!("assistant-{value}-{on}"), Actor::Thread { thread: assistant.clone() }, answer)).await;
+                assert!(matches!(&refused, Err(Rejected::NotAllowed { reason }) if reason.contains("the member's own to answer")), "{who}, {value}: {refused:?}");
+                // Polled on: neither ended nor let go of.
+                assert_eq!(waited_on(&hub, &mut asking).await, ask, "{who}, {value}: still waited on");
+                let row = ask_now(&record, &ask).await;
+                assert!(row.state == AskState::Open && row.parts[0].answer.is_none(), "{who}, {value}: waits for the owner");
+            }
+
+            record.apply(Envelope::new(format!("owner-yes-{on}"), me.clone(), yes_to(&ask))).await.unwrap();
+            let said = tokio::time::timeout(Duration::from_secs(5), asking).await.expect("answered in time");
+            assert_eq!(said["result"], serde_json::json!({ "action": "accept", "content": {} }), "{who}");
+            let given = ask_now(&record, &ask).await.parts[0].answer.clone().expect("his answer");
+            assert_eq!((&given.value, pill_record::ask_answer_members_own(&given)), (&AnswerValue::Yes, Some(&owner)), "{who}: his own yes");
+            assert!(given.used.is_some(), "{who}: used once the server is told");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Step 3 N2: a harness never answers a hosted server's elicitation:
     /// a response from it saying an elicitation's `action`, or naming one
     /// the hub is answering in that session, alone or in a batch, is

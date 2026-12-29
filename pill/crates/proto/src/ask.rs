@@ -3541,12 +3541,8 @@ impl Ask {
     pub fn outside_or_deleting(&self) -> bool {
         self.all_gates().iter().any(|gate| matches!(*gate, "outside" | "irreversible"))
             || self.parts.iter().any(|p| match &p.spec {
-                PartSpec::Draft { .. }
-                | PartSpec::ComputerUse { .. }
-                | PartSpec::OutwardDraft { .. }
-                | PartSpec::PreflightApproval { .. }
-                | PartSpec::SecretLease { .. }
-                | PartSpec::VaultUnlock { .. } => true,
+                PartSpec::Draft { .. } | PartSpec::ComputerUse { .. } => true,
+                spec if spec.members_own_acting() => true,
                 PartSpec::Approve { action, .. } => action
                     .split_whitespace()
                     .next()

@@ -3505,7 +3505,8 @@ fn answer_part(
     // What goes outside, money and standing approvals are the member's:
     // Hive raises its own ask for them.
     if member.is_none()
-        && (matches!(slot.spec, PartSpec::Draft { .. } | PartSpec::Spend { .. } | PartSpec::OutwardDraft { .. } | PartSpec::PreflightApproval { .. } | PartSpec::SecretLease { .. } | PartSpec::VaultUnlock { .. })
+        && (slot.spec.members_own_acting()
+            || matches!(slot.spec, PartSpec::Draft { .. } | PartSpec::Spend { .. })
             || matches!(value, AnswerValue::Always { .. }))
     {
         return invalid("a draft, a spend or a standing approval is the member's to answer: raise your own ask to the member");
