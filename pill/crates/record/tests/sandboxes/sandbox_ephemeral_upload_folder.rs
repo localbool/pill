@@ -115,7 +115,7 @@ impl Bench {
 
     /// A helper the parent's harness starts in its running turn.
     fn starts_helper(&mut self, parent: &ThreadId) -> ThreadId {
-        let wanted = Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: "Scout".into(), role: None, role_name: None, harness: None, model: Some(MODEL.into()), item: None, no_queue: false, wait_mode: None });
+        let wanted = Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: "Scout".into(), role: None, role_name: None, harness: None, model: Some(MODEL.into()), item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None });
         let helper: ThreadId = made(&self.w.hub(wanted).unwrap());
         let row = self.row(&helper);
         assert!(row.helper_of_turn.is_some() && row.helper_of_turn == self.row(parent).turn, "asked for in its parent's turn: {row:?}");

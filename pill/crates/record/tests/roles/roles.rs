@@ -953,6 +953,8 @@ fn helper(parent: &ThreadId) -> HelperWanted {
         item: None,
         no_queue: false,
         wait_mode: None,
+        caller_in_vm: None,
+        caller_node: None,
     }
 }
 

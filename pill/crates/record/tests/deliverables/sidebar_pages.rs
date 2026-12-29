@@ -1017,7 +1017,7 @@ fn thread_row(w: &World, thread: &ThreadId) -> Thread {
 /// a later task), in `role` or its parent's own, its turn running.
 fn helper_runs(w: &mut World, parent: &ThreadId, role: Option<&RoleId>, again: Option<&ThreadId>) -> ThreadId {
     let before: Vec<ThreadId> = w.store.all::<Thread>().unwrap().into_iter().map(|t| t.id).collect();
-    w.hub(Command::HubHelperWanted(HelperWanted { id: again.cloned(), parent: parent.clone(), title: "Helps".into(), role: role.cloned(), role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None })).unwrap();
+    w.hub(Command::HubHelperWanted(HelperWanted { id: again.cloned(), parent: parent.clone(), title: "Helps".into(), role: role.cloned(), role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None })).unwrap();
     let helper = again.cloned().unwrap_or_else(|| w.store.all::<Thread>().unwrap().into_iter().find(|t| !before.contains(&t.id)).expect("a helper").id);
     assert_eq!(thread_row(w, &helper).state, ThreadState::Running, "the premise: it runs");
     helper

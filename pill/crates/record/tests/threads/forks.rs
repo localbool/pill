@@ -344,7 +344,7 @@ fn a_queued_fork_is_never_listed_as_its_sources_queued_helper() {
     let waits = w.hub(wants(&f)).unwrap().output;
     assert!(matches!(waits, Output::Queued { .. }), "the premise: the fork waits for room: {waits:?}");
     assert_eq!(row(&w, &f).state, ThreadState::Queued);
-    let asked = HelperWanted { id: None, parent: notes.clone(), title: "Look up the changelog".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None };
+    let asked = HelperWanted { id: None, parent: notes.clone(), title: "Look up the changelog".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None };
     let helper = match w.hub(Command::HubHelperWanted(asked)).unwrap_or_else(|err| panic!("the premise: the running source asks for a helper: {err:?}")).output {
         Output::Queued { who: Runner::Thread { thread }, .. } => thread,
         other => panic!("the premise: the helper waits for room: {other:?}"),

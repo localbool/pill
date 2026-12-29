@@ -59,7 +59,7 @@ async fn a_helpers_answer_waits_for_its_parents_resource_and_then_runs_as_a_turn
 
     // The parent: a workhorse Hive starts.
     let mut ids = IdGen::new();
-    let made = HelperFrame { thread: ids.id(now_ms()), parent: hid.clone(), title: "The one that prints".into(), harness: "a-harness".into(), model: None, at: 0, role: Some("workhorse".into()) };
+    let made = HelperFrame { thread: ids.id(now_ms()), parent: hid.clone(), title: "The one that prints".into(), harness: "a-harness".into(), model: None, at: 0, role: Some("workhorse".into()), in_vm: None };
     node.send(&NodeFrame::Helper(made)).await;
     let grant = node.until("the leave for the parent", grant_of).await;
     node.applied(&grant.id).await;
@@ -79,7 +79,7 @@ async fn a_helpers_answer_waits_for_its_parents_resource_and_then_runs_as_a_turn
     assert_eq!(took["output"]["who"]["thread"], parent.as_str(), "the parent itself waits: {took}");
 
     // It hands work to a helper and ends its turn, still waiting.
-    let asked = HelperFrame { thread: ids.id(now_ms()), parent: pid.clone(), title: "The review".into(), harness: "a-harness".into(), model: None, at: 1, role: None };
+    let asked = HelperFrame { thread: ids.id(now_ms()), parent: pid.clone(), title: "The review".into(), harness: "a-harness".into(), model: None, at: 1, role: None, in_vm: None };
     node.send(&NodeFrame::Helper(asked.clone())).await;
     let review = node.until("the leave for the review", grant_of).await;
     node.applied(&review.id).await;

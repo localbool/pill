@@ -170,7 +170,7 @@ async fn the_owners_own_untagged_or_tagged_is_his_to_every_check_and_absent_to_w
     let home = ThreadId::parse(&member.created("thread.create", json!({ "title": "Home plans", "harness": "a-harness" }))).unwrap();
 
     apply(&hub, "mine-turn", Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: mine.clone(), person_waiting: false, move_up_only_if_queued: false })).await;
-    let helper: ThreadId = made(&apply(&hub, "helper", Actor::Hub, Command::HubHelperWanted(HelperWanted { id: None, parent: mine.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None })).await);
+    let helper: ThreadId = made(&apply(&hub, "helper", Actor::Hub, Command::HubHelperWanted(HelperWanted { id: None, parent: mine.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None })).await);
     let bills = RoutineUpsert { routine: None, name: "Bill reminder".into(), owner: None, line: "imessage".into(), when: RoutineWhen::Manual, text: "Remind me to pay the bill".into(), on: true, model: None, harness: None, effort: None, target: None, to: None, speed: None };
     let routine: RoutineId = made(&apply(&hub, "routine", me.clone(), Command::AssistantRoutineUpsert(bills)).await);
     apply(&hub, "run", Actor::Hub, Command::HubRunStarted(RunStart { id: None, routine: routine.clone(), asked: true, cause: None })).await;

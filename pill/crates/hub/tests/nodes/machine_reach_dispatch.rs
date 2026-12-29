@@ -661,7 +661,7 @@ async fn a_pool_sandboxs_helper_runs_there_and_one_that_waited_is_judged_again_b
     on_pool.until("the start, acknowledged", |frame| acked(frame, &pid, 1)).await;
 
     // Its role sends its threads to the laptop: started here, it runs here.
-    let first = HelperFrame { thread: pill_proto::IdGen::new().id(now_ms()), parent: pid.clone(), title: "Looks it up".into(), harness: "a-harness".into(), model: None, at: 1, role: Some("workhorse".into()) };
+    let first = HelperFrame { thread: pill_proto::IdGen::new().id(now_ms()), parent: pid.clone(), title: "Looks it up".into(), harness: "a-harness".into(), model: None, at: 1, role: Some("workhorse".into()), in_vm: None };
     on_pool.send(&NodeFrame::Helper(first.clone())).await;
     let grant = tokio::time::timeout(QUICK, on_pool.until("the hub's leave", |frame| match frame {
         HubFrame::HelperGranted(grant) => Some(grant.clone()),

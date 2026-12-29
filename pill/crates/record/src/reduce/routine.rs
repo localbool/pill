@@ -9442,6 +9442,8 @@ mod tests {
                 item: None,
                 no_queue: false,
                 wait_mode: None,
+                caller_in_vm: None,
+                caller_node: None,
             });
             let made = store.apply(&Envelope::new("helper".to_string(), Actor::Hub, wanted), t0 + 1_500).expect("a helper starts");
             let Output::Created { row } = made.output else { panic!("no helper: {:?}", made.output) };

@@ -365,6 +365,8 @@ fn helper(parent: &ThreadId, harness: Option<&str>, model: Option<&str>) -> Comm
         item: None,
         no_queue: false,
         wait_mode: None,
+        caller_in_vm: None,
+        caller_node: None,
     })
 }
 
@@ -381,6 +383,8 @@ fn again(parent: &ThreadId, id: &ThreadId) -> Command {
         item: None,
         no_queue: false,
         wait_mode: None,
+        caller_in_vm: None,
+        caller_node: None,
     })
 }
 

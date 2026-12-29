@@ -6830,17 +6830,20 @@ pub struct Thread {
     /// parent's VM, on another machine than the one its own row names, or on
     /// none known. None where `node` is that machine, and on a row written before
     /// it was kept. Read before `node`, whatever `turn_in_vm` says: one in a VM by
-    /// a turn before, or by work it holds there yet (`holds_work`), that is given a
-    /// task from another machine's may be in either, so on none known, until the
-    /// hub places its next turn. Gone with that mark ([`Thread::placed_vm_host`]).
+    /// a turn before, by the turn it runs yet, or by work it holds there yet
+    /// (`holds_work`), that is given a task from another machine's may be in
+    /// either, so on none known, until the hub places its next turn. Gone with that
+    /// mark ([`Thread::placed_vm_host`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_vm_host: Option<PlacedVmHost>,
     /// Whether `turn_placed_in_vm` was written of a helper known to run in an
     /// Isolated VM, as the thread it helps stopped saying so for it: a word of
     /// the hub's that it placed that very turn on a machine, come only since,
     /// does not take it out. Or of one a turn before left in one, given a task by
-    /// a parent in one. Never of one marked as it was given its task alone, whose
-    /// parent may only be set to run in a VM next. Gone with that mark.
+    /// a parent in one; or of one started, or given a task, by a parent the hub
+    /// said is in one ([`crate::command::HelperWanted::caller_in_vm`]). Never of
+    /// one marked as it was given its task alone, whose parent may only be set to
+    /// run in a VM next. Gone with that mark.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub turn_vm_marked: bool,
     /// The node the hub said it placed the turn running now, or the last

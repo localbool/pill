@@ -1928,3 +1928,143 @@ async fn a_message_waits_only_so_long_for_what_its_node_never_sends() {
     world.failed(&thread, 0, "held, never failed").await;
     world.end().await;
 }
+
+/// Reads the question whether a thread that asks for a run is in its VM, and runs
+/// one.
+const READS_IN_VM: &[&str] = &["durable_steer", PROJECT_MENTIONS_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE, THREAD_ENTRY_FEATURE, "microvm", "microvm_network", pill_proto::wire::HELPER_IN_VM_FEATURE];
+/// The same, from before that question.
+const RUNS_VMS: &[&str] = &["durable_steer", PROJECT_MENTIONS_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE, THREAD_ENTRY_FEATURE, "microvm", "microvm_network"];
+
+impl World {
+    /// The row of `helper`.
+    async fn helper_row(&self, helper: &ThreadId) -> Thread {
+        let id = helper.clone();
+        self.hub.record.read(move |store| store.find::<Thread>(id.as_str())).await.unwrap().expect("the helper")
+    }
+
+    /// The thread, its turn running on `line`'s machine itself and set to run in its
+    /// VM next, and a helper of its at rest: whether the machine's word that the
+    /// thread is in no VM was taken shows on the helper's row as it is given a task.
+    async fn with_helper(&self, line: &mut Dialled) -> ThreadId {
+        self.running(line).await;
+        let until = tokio::time::Instant::now() + SOON;
+        loop {
+            let id = self.node.clone();
+            let row = self.hub.record.read(move |store| store.find::<pill_proto::Node>(id.as_str())).await.unwrap().unwrap();
+            if row.microvm.is_some_and(|vm| vm.available) {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < until, "its VM is in the record");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let helper: ThreadId = pill_proto::IdGen::new().id(1);
+        line.asks(&self.thread, &helper, 1, None).await;
+        assert_eq!(line.leave(&helper).await, Ok(()), "a new one");
+        self.hub.record.hub("helper-over", Command::HubTurnEnded(OnThread { thread: helper.clone() })).await.unwrap();
+        self.command("target", "thread.set_target", json!({ "thread": self.thread, "target": format!("vm:{}", self.node) })).await;
+        self.hub.settle().await;
+        assert!(self.helper_row(&helper).await.state != ThreadState::Running, "the premise: at rest");
+        helper
+    }
+}
+
+impl Dialled {
+    /// The node asks, at `at`, whether `parent` may give `helper` a task, saying
+    /// whether `parent` is in its VM.
+    async fn asks(&mut self, parent: &ThreadId, helper: &ThreadId, at: Millis, in_vm: Option<bool>) {
+        self.say(NodeFrame::Helper(HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Helps".into(), harness: "a-harness".into(), model: None, at, role: None, in_vm })).await;
+    }
+
+    /// The answer about `helper`: its leave, or why not.
+    async fn leave(&mut self, helper: &ThreadId) -> Result<(), String> {
+        tokio::time::timeout(SOON, async {
+            while let Some(Ok(message)) = self.socket.next().await {
+                let Message::Text(text) = message else { continue };
+                match serde_json::from_str::<HubFrame>(&text) {
+                    Ok(HubFrame::HelperGranted(given)) if given.helper == *helper => return Ok(()),
+                    Ok(HubFrame::HelperRefused(no)) if no.helper == *helper => return Err(no.reason),
+                    _ => {}
+                }
+            }
+            panic!("the line ended");
+        })
+        .await
+        .expect("an answer")
+    }
+}
+
+/// A task asked for on a line that is gone by the time the runner takes the
+/// question is weighed by what that line said it reads: the machine's word that the
+/// thread that asks is in no VM is taken. Asked again on the next line, as a node
+/// does, it is the same question: leave is given, of the turn started at first.
+/// So too where the next line is of a node put back to before the question.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helpers_task_whose_line_ended_unanswered_is_given_leave_asked_again() {
+    for (name, is, says) in [("again", READS_IN_VM, Some(false)), ("put-back", RUNS_VMS, None)] {
+        let world = World::start(&format!("helper-asked-{name}")).await;
+        let (mut line, go) = world.dial_into_the_window(READS_IN_VM).await;
+        world.up(&go).await;
+        let helper = world.with_helper(&mut line).await;
+        let other = world.hub.record.apply(Envelope::new("other", world.owner.clone(), serde_json::from_value(json!({ "name": "thread.create", "args": { "title": "Another", "harness": "a-harness" } })).unwrap())).await.unwrap();
+        let Output::Created { row: other } = other.output else { panic!("{other:?}") };
+
+        // The runner is at another's turn as the question comes and its line ends.
+        let on = world.stopped_at("dispatch:linked", world.command("keeps-it", "thread.send", json!({ "thread": other.id, "text": "Go" }))).await;
+        line.asks(&world.thread, &helper, 7, Some(false)).await;
+        line.socket.close(None).await.unwrap();
+        drop(line);
+        let until = tokio::time::Instant::now() + SOON;
+        while world.hub.nodes.outbox().connection(&world.node).is_some() {
+            assert!(tokio::time::Instant::now() < until, "its line is gone");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        on.notify_one();
+        let until = tokio::time::Instant::now() + SOON;
+        while world.helper_row(&helper).await.state != ThreadState::Running {
+            assert!(tokio::time::Instant::now() < until, "{name}: the premise: its task is started, its leave heard by no one");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        world.hub.settle().await;
+        let first = world.helper_row(&helper).await;
+        assert!(first.turn_placed_in_vm.is_none(), "{name}: that its parent is in no VM is taken: {first:?}");
+
+        let (mut line, go) = world.dial_running_into_the_window(is, std::slice::from_ref(&world.thread)).await;
+        world.up(&go).await;
+        line.asks(&world.thread, &helper, 7, says).await;
+        assert_eq!(line.leave(&helper).await, Ok(()), "{name}: asked again");
+        world.hub.settle().await;
+        let again = world.helper_row(&helper).await;
+        assert_eq!((again.state, &again.turn), (ThreadState::Running, &first.turn), "{name}: the one turn");
+        world.end().await;
+    }
+}
+
+/// A task a hub from before the question took, its leave lost as the hub was
+/// upgraded: asked again, of a node that says nothing of a VM or that its thread is
+/// in none, leave is given of that same turn. Said to be asked from the VM, it is
+/// refused: what was started was weighed as outside one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helpers_task_an_older_hub_took_is_given_leave_asked_again_but_from_a_vm() {
+    for (name, reads, says) in [("older", RUNS_VMS, None), ("silent", READS_IN_VM, None), ("in-none", READS_IN_VM, Some(false)), ("in-the-vm", READS_IN_VM, Some(true))] {
+        let world = World::start(&format!("helper-upgraded-{name}")).await;
+        let (mut line, go) = world.dial_into_the_window(reads).await;
+        world.up(&go).await;
+        let helper = world.with_helper(&mut line).await;
+        let wanted = json!({ "id": helper, "parent": world.thread, "title": "Helps" });
+        let took = world.hub.record.hub(format!("helper:{helper}:7"), Command::HubHelperWanted(serde_json::from_value(wanted).unwrap())).await.unwrap();
+        assert_eq!(took.output, Output::Started, "{name}: the premise");
+        let first = world.helper_row(&helper).await;
+
+        line.asks(&world.thread, &helper, 7, says).await;
+        let answer = line.leave(&helper).await;
+        world.hub.settle().await;
+        let again = world.helper_row(&helper).await;
+        if says == Some(true) {
+            assert!(matches!(&answer, Err(why) if why.contains("already used")), "{name}: {answer:?}");
+        } else {
+            assert_eq!(answer, Ok(()), "{name}");
+        }
+        assert_eq!((again.state, &again.turn), (ThreadState::Running, &first.turn), "{name}: nothing started twice");
+        world.end().await;
+    }
+}

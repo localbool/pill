@@ -611,6 +611,8 @@ fn nothing_is_sent_or_asked_into_an_archived_project() {
             item: None,
             no_queue: false,
             wait_mode: None,
+            caller_in_vm: None,
+            caller_node: None,
         })
     };
     w.hub(wants(&parent)).unwrap();
@@ -674,6 +676,8 @@ fn an_archived_project_never_strands_a_parent_or_a_helper_elsewhere() {
             item: None,
             no_queue: false,
             wait_mode: None,
+            caller_in_vm: None,
+            caller_node: None,
         })
     };
     let ended = |id: &ThreadId| Command::HubTurnEnded(OnThread { thread: id.clone() });

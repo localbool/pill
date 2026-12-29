@@ -145,7 +145,7 @@ fn a_helpers_turn_and_an_agents_are_no_members() {
     sends(&mut w, member, &parent, "What is left?");
     started(&w.hub(wants(&parent, true)).unwrap(), &parent, &Actor::Hub, true);
 
-    let wanted = HelperWanted { id: None, parent: parent.clone(), title: "A helper".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None };
+    let wanted = HelperWanted { id: None, parent: parent.clone(), title: "A helper".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None };
     let helped = w.hub(Command::HubHelperWanted(wanted)).unwrap();
     let helper: ThreadId = made(&helped);
     started(&helped, &helper, &Actor::Hub, false);

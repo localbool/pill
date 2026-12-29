@@ -63,7 +63,7 @@ fn member_of(hub: &Hub, owner: &MemberId) -> Client {
 
 /// `node` asks, in `parent`'s name, for a run in `helper`.
 async fn asks(node: &mut StandIn, parent: &ThreadId, helper: &ThreadId, at: i64) -> Told {
-    let asked = HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Looks it up".into(), harness: "a-harness".into(), model: None, at, role: None };
+    let asked = HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Looks it up".into(), harness: "a-harness".into(), model: None, at, role: None, in_vm: None };
     node.send(&NodeFrame::Helper(asked)).await;
     told(node, helper).await
 }

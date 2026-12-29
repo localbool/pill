@@ -4570,7 +4570,7 @@ fn told_to(w: &World, thread: &ThreadId) -> String {
 /// so what either is told waits in its queue.
 fn helper_of(w: &mut World, parent: &ThreadId, title: &str) -> ThreadId {
     wake(w, parent);
-    let helper = made(&w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: title.into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None })).unwrap());
+    let helper = made(&w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: title.into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None })).unwrap());
     turn_ends(w, &helper);
     if thread(w, parent).state == ThreadState::Running {
         turn_ends(w, parent);
@@ -4729,7 +4729,7 @@ fn a_contacts_conversation_never_raises_an_ask() {
     w.refused(World::agent(&talk), send(Some("Bot"), Some("Maya"), &["Hi Maya"]));
     // A helper of the conversation, where it may have one, is the
     // contact's too.
-    let wanted = HelperWanted { id: None, parent: talk.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None };
+    let wanted = HelperWanted { id: None, parent: talk.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None };
     if let Ok(applied) = w.hub(Command::HubHelperWanted(wanted)) {
         let helper: ThreadId = made(&applied);
         assert!(matches!(w.refused(World::agent(&helper), asking(&helper, vec![text_part()])), Rejected::NotAllowed { .. }));
@@ -7460,7 +7460,7 @@ fn a_helper_writes_the_member_where_its_parents_turn_answers() {
     w.hub(received_as("Telegram", at("phone", "+1 555 0177"), "Look up the flight", "tg-1")).unwrap();
     turn_running(&mut w, &assistant);
     assert_eq!(thread(&w, &assistant).turn_reply_on.map(|on| on.channel).as_deref(), Some("Telegram"), "the premise: his turn answers on Telegram");
-    let helper: ThreadId = made(&w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: assistant.clone(), title: "Flight".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None })).unwrap());
+    let helper: ThreadId = made(&w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: assistant.clone(), title: "Flight".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None })).unwrap());
     let row = thread(&w, &helper);
     assert_eq!((row.reply_on.is_none(), row.turn_reply_on.map(|on| on.channel).as_deref()), (true, Some("Telegram")), "the premise: it answers where its parent's turn does");
     assert_eq!(members_line(&mut w, World::agent(&helper)), "Telegram", "where its parent's turn answers, over his chosen line");

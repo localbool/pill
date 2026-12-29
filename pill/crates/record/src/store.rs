@@ -4954,6 +4954,16 @@ impl SqliteStore {
         self.reading(wall_clock(), |ctx| reduce::containment::kept_with_helped(ctx, thread))
     }
 
+    /// Whether `parent`, whose harness asks for a run, asks from an Isolated VM,
+    /// or may, the hub saying `in_vm` of it and that `node` asks
+    /// (`HelperWanted::caller_in_vm`): by its own row and by whom it helps, as a
+    /// helper it asked for is weighed (`run::asks_from_vm`). So too where the
+    /// record has no such thread.
+    pub fn asks_from_vm(&self, parent: &ThreadId, in_vm: Option<bool>, node: Option<&NodeId>) -> Result<bool, StoreError> {
+        let Some(parent) = self.find::<Thread>(parent.as_str())? else { return Ok(true) };
+        self.reading(wall_clock(), |ctx| reduce::run::asks_from_vm(ctx, &parent, in_vm, node))
+    }
+
     /// Where a publish by `actor` lands, as `sidebar_page.upsert` places
     /// it: the project and the actions the page has now (none for a new
     /// page), or `None` wherever the record refuses who sends it or where

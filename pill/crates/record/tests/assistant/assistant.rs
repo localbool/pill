@@ -2844,7 +2844,7 @@ fn text_to(thread: &ThreadId, text: &str) -> Command {
 }
 
 fn helper_of(parent: &ThreadId) -> Command {
-    Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None })
+    Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None })
 }
 
 /// A Trusted contact's conversation, which runs tools, still never leaves

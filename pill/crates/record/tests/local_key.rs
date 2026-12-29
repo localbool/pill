@@ -364,7 +364,7 @@ fn whatever_the_local_key_has_said_to_the_assistant_lets_no_device_in() {
         }),
         ("a helper it set to work, once he has written since", |w, mine, phone| {
             told(w, &Shown::LocalKey, mine, "Have a helper look at the screens");
-            let made = w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: mine.clone(), title: "Look at the screens".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None }));
+            let made = w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: mine.clone(), title: "Look at the screens".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None }));
             let helper: ThreadId = common::made(&made.unwrap());
             assert!(row(w, &helper).local_key);
             as_him(w, phone, command("thread.steer", json!({ "thread": mine, "text": "Good morning" })));

@@ -939,7 +939,7 @@ async fn the_owners_assistant_dismisses_and_answers_many_and_its_helper_is_refus
     // Its helper outside projects: offered the owner's tools, refused by
     // the record.
     w.hub.record.apply(pill_proto::Envelope::new("assistant-turn", pill_proto::Actor::Hub, pill_proto::Command::HubTurnWanted(TurnWanted { thread: assistant.clone(), person_waiting: false, move_up_only_if_queued: false }))).await.expect("a turn of the assistant's");
-    let wanted = HelperWanted { id: None, parent: assistant.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None };
+    let wanted = HelperWanted { id: None, parent: assistant.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None };
     let helper: ThreadId = match w.hub.record.apply(pill_proto::Envelope::new("assistant-helper", pill_proto::Actor::Hub, pill_proto::Command::HubHelperWanted(wanted))).await.expect("its helper").output {
         pill_proto::Output::Created { row } => row.id.parse().unwrap(),
         other => panic!("{other:?}"),

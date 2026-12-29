@@ -846,7 +846,7 @@ async fn a_helper_is_granted_with_a_token_of_its_own_or_refused_with_the_reason(
     piece(&mut node, mark_piece(&hid, 1, started())).await;
     node.until("Hive's start, acknowledged", |frame| acked(frame, &hid, 1)).await;
     let mut ids = IdGen::new();
-    let made = HelperFrame { thread: ids.id(now_ms()), parent: hid.clone(), title: "The one that asks".into(), harness: "a-harness".into(), model: None, at: 0, role: Some("workhorse".into()) };
+    let made = HelperFrame { thread: ids.id(now_ms()), parent: hid.clone(), title: "The one that asks".into(), harness: "a-harness".into(), model: None, at: 0, role: Some("workhorse".into()), in_vm: None };
     node.send(&NodeFrame::Helper(made.clone())).await;
     let turn = node.until("the leave for the one that asks", grant_of).await;
     node.applied(&turn.id).await;
@@ -862,6 +862,7 @@ async fn a_helper_is_granted_with_a_token_of_its_own_or_refused_with_the_reason(
         model: None,
         at,
         role: role.map(str::to_owned),
+        in_vm: None,
     };
 
     // Granted: a row of its own under its parent, in its parent's role,
@@ -2804,7 +2805,7 @@ async fn a_helpers_leave_says_whether_its_own_role_only_reads_now() {
     node.until("the Hive's start, acknowledged", |frame| acked(frame, &hid, 1)).await;
 
     let mut ids = IdGen::new();
-    let helper = HelperFrame { thread: ids.id(now_ms()), parent: hid.clone(), title: "Reads it".into(), harness: "a-harness".into(), model: None, at: 1, role: Some("Auditor".into()) };
+    let helper = HelperFrame { thread: ids.id(now_ms()), parent: hid.clone(), title: "Reads it".into(), harness: "a-harness".into(), model: None, at: 1, role: Some("Auditor".into()), in_vm: None };
     let hth = helper.thread.clone();
     let mut seq = 0;
     // Its role edits, then only reads, then edits again: every leave for a

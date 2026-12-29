@@ -283,6 +283,8 @@ pub const BULK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// built-in needs, as Pill Node, and opens a pane of Privacy & Security
 /// ([`crate::integrations_exec::INTEGRATION_LOCAL_PERMISSION_NATIVE_FEATURE`]).
 /// Said on every system: one that is no Mac asks nothing and opens none.
+/// `helper_in_vm`: the node says whether the thread that asks for a run is
+/// in one of its Isolated VMs ([`HELPER_IN_VM_FEATURE`]).
 /// `integration_sandbox` and `integration_egress_confinement` are not
 /// among them: a node says them only where it can hold a call from
 /// elsewhere in the OS's own sandbox, its network included
@@ -388,7 +390,14 @@ pub const WIRE_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_HOME_SECRET_FILES_FEATURE,
     crate::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE,
     crate::verification::VERIFICATION_REQUIRED_FEATURE,
+    HELPER_IN_VM_FEATURE,
 ];
+
+/// `helper_in_vm`: the node says in [`HelperFrame::in_vm`] whether the thread
+/// that asks for a run is in one of its Isolated VMs, and the hub reads it. A
+/// node says it only to a hub whose welcome names this. A hub takes a node
+/// without it to have said nothing, and goes by what it knows itself.
+pub const HELPER_IN_VM_FEATURE: &str = "helper_in_vm";
 
 /// `tool_result_images`: the node reads [`ToolResult::images`] and gives
 /// each to the harness as an MCP image content block
@@ -2104,6 +2113,13 @@ pub struct HelperFrame {
     /// The role asked for, when the tool that started the helper gave one.
     #[serde(default)]
     pub role: Option<String>,
+    /// Whether `parent` is in one of this node's Isolated VMs, itself or by a
+    /// thread above it, as the node found it when it asked. Left out by a node
+    /// from before it, by one in a cloud sandbox, and to a hub that does not
+    /// read it ([`HELPER_IN_VM_FEATURE`]). Which machine that is is never said
+    /// here: it is the one whose connection this came on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_vm: Option<bool>,
 }
 
 /// A helper's question is asked no longer: the hub queued it, or the turn
@@ -9220,6 +9236,24 @@ mod tests {
     use super::*;
     use crate::ids::TypedId;
 
+    /// Where the thread that asks for a run is: left out where nothing is said,
+    /// so a hub from before reads the frame it always did, and none in the frame
+    /// of a node from before.
+    #[test]
+    fn a_helpers_frame_says_where_its_asker_is_only_where_known() {
+        assert!(WIRE_FEATURES.contains(&HELPER_IN_VM_FEATURE) && known_features().contains(&HELPER_IN_VM_FEATURE));
+        let id = ThreadId::from_ulid(ulid::Ulid::from_parts(1, 2));
+        let frame = |in_vm| HelperFrame { thread: id.clone(), parent: id.clone(), title: "t".into(), harness: "p".into(), model: None, at: 2, role: None, in_vm };
+        let old = serde_json::json!({ "thread": id, "parent": id, "title": "t", "harness": "p", "model": null, "at": 2, "role": null });
+        assert_eq!(serde_json::to_value(frame(None)).unwrap(), old);
+        assert_eq!(serde_json::from_value::<HelperFrame>(old.clone()).unwrap(), frame(None));
+        for said in [true, false] {
+            let wire = serde_json::to_value(frame(Some(said))).unwrap();
+            assert_eq!(wire["in_vm"], said);
+            assert_eq!(serde_json::from_value::<HelperFrame>(wire).unwrap(), frame(Some(said)));
+        }
+    }
+
     /// Itm 01MA16NM P2: only words saying the resumed session itself is gone
     /// count; a passing failure beside them never does.
     #[test]
@@ -10272,7 +10306,10 @@ mod tests {
                 model: None,
                 at: 2,
                 role: Some("r".into()),
+                in_vm: None,
             }),
+            NodeFrame::Helper(HelperFrame { thread: thread(), parent: thread(), title: "t".into(), harness: "p".into(), model: None, at: 2, role: None, in_vm: Some(false) }),
+            NodeFrame::Helper(HelperFrame { thread: thread(), parent: thread(), title: "t".into(), harness: "p".into(), model: None, at: 2, role: None, in_vm: Some(true) }),
             NodeFrame::Context(ContextFrame { thread: thread(), used: Some(7), limit: None, at: 3 }),
             NodeFrame::Quiet(QuietFrame { thread: thread(), since: 1, quiet_ms: 2, last_seq: 3 }),
             NodeFrame::Heartbeat(Heartbeat { at: 4, ..Heartbeat::default() }),

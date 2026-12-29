@@ -672,7 +672,7 @@ async fn a_projects_sandbox_is_seeded_with_no_key_ever_leaving_the_hub() {
     conn.send(&NodeFrame::Entry(mark_piece(&thread, 1, started()))).await;
     wait_for("the turn to be open", || s.hub.transcripts.view(&thread).is_some_and(|v| v.turn_open)).await;
     let helper: ThreadId = IdGen::new().id(now_ms());
-    conn.send(&NodeFrame::Helper(pill_proto::wire::HelperFrame { thread: helper.clone(), parent: thread.clone(), title: "Look".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None })).await;
+    conn.send(&NodeFrame::Helper(pill_proto::wire::HelperFrame { thread: helper.clone(), parent: thread.clone(), title: "Look".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None })).await;
     conn.until("the helper's leave", |f| matches!(f, HubFrame::HelperGranted(g) if g.helper == helper || g.thread == helper).then_some(())).await;
     assert_eq!(s.hub.sandbox_links.workspace_of(&helper), s.hub.sandbox_links.workspace_of(&thread));
 

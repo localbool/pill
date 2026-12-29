@@ -89,7 +89,7 @@ fn project_role(w: &mut World, project: &ProjectId, name: &str, to: Option<ExecT
 fn helpers_target(w: &mut World, parent: &ThreadId, title: &str) -> Option<ExecTarget> {
     w.hub(Command::HubTurnWanted(TurnWanted { thread: parent.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let helper: ThreadId = made(
-        &w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: title.into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None }))
+        &w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: title.into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None }))
             .unwrap(),
     );
     thread_row(w, &helper).target
@@ -407,7 +407,7 @@ fn a_hive_helper_or_a_reading_hive_keeps_a_pinned_role_isolated() {
     // A helper of the Hive, in the Hive's role.
     w.hub(Command::HubTurnWanted(TurnWanted { thread: hive.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let helper: ThreadId = made(
-        &w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: hive.clone(), title: "Look around".into(), role: Some(hive_role.clone()), role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None }))
+        &w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: hive.clone(), title: "Look around".into(), role: Some(hive_role.clone()), role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None }))
             .unwrap(),
     );
     let by_helper: ThreadId = made(&w.ok(World::agent(&helper), in_operator("From the helper")));

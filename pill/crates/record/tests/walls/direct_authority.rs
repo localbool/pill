@@ -217,7 +217,7 @@ fn the_word_is_carried_to_helpers_and_back_and_to_an_askers_answer_but_never_to_
     // A helper of the instructed turn acts on the same word, one deeper.
     let helper: ThreadId = made(&w.ok(
         Actor::Hub,
-        Command::HubHelperWanted(HelperWanted { id: None, parent: lead.clone(), title: "Do the settings".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None }),
+        Command::HubHelperWanted(HelperWanted { id: None, parent: lead.clone(), title: "Do the settings".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None }),
     ));
     let by_helper = w.ok(World::agent(&helper), timezone("Europe/Paris"));
     assert!(!asked(&by_helper), "{:?}", by_helper.output);
@@ -885,7 +885,7 @@ fn a_helpers_word_goes_up_only_from_below_and_a_retask_resets_it() {
     let helper_of = |w: &mut World, id: Option<ThreadId>| -> ThreadId {
         made(&w.ok(
             Actor::Hub,
-            Command::HubHelperWanted(HelperWanted { id, parent: lead.clone(), title: "Do the settings".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None }),
+            Command::HubHelperWanted(HelperWanted { id, parent: lead.clone(), title: "Do the settings".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None }),
         ))
     };
 
@@ -901,7 +901,7 @@ fn a_helpers_word_goes_up_only_from_below_and_a_retask_resets_it() {
     assert_eq!(row(&w, &lead).directed_by, None, "the premise: uninstructed");
     let again = w.send(
         Actor::Hub,
-        Command::HubHelperWanted(HelperWanted { id: Some(helper.clone()), parent: lead.clone(), title: "Look again".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None }),
+        Command::HubHelperWanted(HelperWanted { id: Some(helper.clone()), parent: lead.clone(), title: "Look again".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None }),
     );
     assert!(again.is_ok(), "{again:?}");
     assert_eq!(row(&w, &helper).directed_by, None, "a re-task by an uninstructed parent keeps no earlier word");
@@ -1450,7 +1450,7 @@ fn a_hub_continuation_cut_while_waiting_for_a_resource_goes_on_with_his_word() {
 fn helper_of(w: &mut World, parent: &ThreadId, title: &str) -> ThreadId {
     made(&w.ok(
         Actor::Hub,
-        Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: title.into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: Some(HelperWaitMode::All) }),
+        Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: title.into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: Some(HelperWaitMode::All), caller_in_vm: None, caller_node: None }),
     ))
 }
 

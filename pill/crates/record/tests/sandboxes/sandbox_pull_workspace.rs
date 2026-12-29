@@ -393,7 +393,7 @@ fn hives_yes_on_a_kept_sandbox_fails_closed_once_the_worker_leaves_it() {
 
 /// A helper the parent's harness starts in its running turn.
 fn helper_of(b: &mut Bench, parent: &ThreadId) -> ThreadId {
-    let wanted = Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: "Scout".into(), role: None, role_name: None, harness: None, model: Some(CAREFUL.into()), item: None, no_queue: false, wait_mode: None });
+    let wanted = Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: "Scout".into(), role: None, role_name: None, harness: None, model: Some(CAREFUL.into()), item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None });
     let helper: ThreadId = made(&b.w.hub(wanted).unwrap());
     let row = b.row(&helper);
     assert_eq!(row.helper_of_turn, b.row(parent).turn, "asked for in its parent's turn: {row:?}");

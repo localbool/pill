@@ -549,7 +549,7 @@ async fn a_contacts_conversation_reads_no_file_on_any_machine_nor_the_hub() {
     // Her harness's helper, as the hub starts one while her turn runs.
     let wanted = pill_proto::command::TurnWanted { thread: maya_thread.clone(), person_waiting: false, move_up_only_if_queued: false };
     apply(&hub, "maya-turn", Actor::Hub, pill_proto::Command::HubTurnWanted(wanted)).await;
-    let helper_wanted = pill_proto::command::HelperWanted { id: None, parent: maya_thread.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None };
+    let helper_wanted = pill_proto::command::HelperWanted { id: None, parent: maya_thread.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None };
     apply(&hub, "maya-helper", Actor::Hub, pill_proto::Command::HubHelperWanted(helper_wanted)).await;
     let parent = maya_thread.clone();
     let helper: ThreadId = hub

@@ -2743,6 +2743,8 @@ impl Lab {
                     item: None,
                     no_queue: false,
                     wait_mode: None,
+                    caller_in_vm: None,
+                    caller_node: None,
                 }),
             ),
             Op::Archive { thread } => plain(

@@ -1009,12 +1009,17 @@ struct Lanes {
     /// They are a sandbox's link's: only what a link may say
     /// ([`Inner::said_by_link`]) is ever handed to them.
     of_link: bool,
+    /// The other end of this very connection said it reads whether a thread
+    /// that asks for a run is in its Isolated VM ([`Speaks::helper_in_vm`]):
+    /// kept here, as the connection may be gone once the runner takes what was
+    /// asked on it.
+    helper_in_vm: bool,
 }
 
 impl Lanes {
     /// The lanes of one connection of `node`'s (`conn`), or of a sandbox's
-    /// link (`of_link`).
-    fn start(inner: &Arc<Inner>, node: &NodeId, sent: &SentCatalogs, conn: u64, of_link: bool) -> Lanes {
+    /// link (`of_link`), whose other end reads what `speaks` says.
+    fn start(inner: &Arc<Inner>, node: &NodeId, sent: &SentCatalogs, conn: u64, of_link: bool, speaks: Speaks) -> Lanes {
         // The jobs lane is open, for the node's next hello to wait on,
         // until its task took the last frame it was given
         // ([`crate::jobs::Jobs::lanes_open`]).
@@ -1036,7 +1041,7 @@ impl Lanes {
         };
         let (stores, stores_task) = start(STORES_WAITING, Some(STORES_WAITING_BYTES), None);
         let (jobs, jobs_task) = start(JOBS_WAITING, None, jobs_open);
-        Lanes { stores, jobs, tasks: vec![stores_task, jobs_task], of_link }
+        Lanes { stores, jobs, tasks: vec![stores_task, jobs_task], of_link, helper_in_vm: speaks.helper_in_vm }
     }
 
     /// The lane `frame` goes to, if any.
@@ -1139,7 +1144,7 @@ impl Lanes {
     /// No more frames: each lane takes what it was given and ends, within
     /// `within` when that is waited on.
     async fn close(self, within: Option<Duration>) {
-        let Lanes { stores, jobs, tasks, of_link: _ } = self;
+        let Lanes { stores, jobs, tasks, of_link: _, helper_in_vm: _ } = self;
         drop((stores, jobs));
         let Some(within) = within else { return };
         let all = futures_util::future::join_all(tasks);
@@ -3896,7 +3901,7 @@ impl Inner {
             }
         }
 
-        let lanes = Lanes::start(&self, &node, &sent, conn, false);
+        let lanes = Lanes::start(&self, &node, &sent, conn, false, speaks);
         // Frames read while the one before them was still being taken, and
         // how long the reader has been behind.
         let mut ahead = Ahead::default();
@@ -4367,7 +4372,7 @@ impl Inner {
         };
         // What waits on the record or a store is taken beside the reader,
         // and the link read on while a frame is taken, as a node's line.
-        let lanes = Lanes::start(&self, &link, &sent, conn, true);
+        let lanes = Lanes::start(&self, &link, &sent, conn, true, speaks);
         let mut ahead = Ahead::default();
         let (told_stop, stop) = tokio::sync::watch::channel(false);
         let mut stall = Stall::every(self.stalled_ping());
@@ -5422,6 +5427,11 @@ impl Inner {
         if lanes.of_link {
             let Some(said) = self.said_by_link(node, frame) else { return Ok(None) };
             frame = said;
+        }
+        // That a thread is in no VM is no word of one that does not read the
+        // question; that it is in one is always taken (`Runner::caller_of`).
+        if let NodeFrame::Helper(asked) = &mut frame {
+            asked.in_vm = asked.in_vm.filter(|in_vm| *in_vm || lanes.helper_in_vm);
         }
         match lanes.hand(self, node, frame, bytes, until, stop).await {
             Hand::Queued | Hand::LetGo => Ok(None),
@@ -11671,7 +11681,7 @@ mod silent_cut_tests {
     async fn wedged_lanes(stores: usize, jobs: usize) -> (Lanes, Untaken, Untaken) {
         let (stores, stores_rx) = lane::<NodeFrame>(stores, None);
         let (jobs, jobs_rx) = lane::<NodeFrame>(jobs, None);
-        let lanes = Lanes { stores, jobs, tasks: Vec::new(), of_link: false };
+        let lanes = Lanes { stores, jobs, tasks: Vec::new(), of_link: false, helper_in_vm: false };
         lanes.stores.send(usage(1), 0).await.expect("its receiver is kept");
         (lanes, stores_rx, jobs_rx)
     }

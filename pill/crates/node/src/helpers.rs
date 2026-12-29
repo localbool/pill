@@ -217,7 +217,8 @@ fn asked(node: &Arc<Node>, question: Question) {
         return;
     };
     // Never asked of the hub: no leave of its would let it run here.
-    if let Some(why) = node.shared.start_refusal(&parent, known.as_ref()) {
+    let isolated = node.shared.isolated_or_under_isolated(&parent);
+    if let Some(why) = node.shared.start_refusal_as(&isolated, known.as_ref()) {
         tracing::info!(asked_by = %parent, reason = %why, "a run one thread starts in another is refused before the hub is asked");
         let _ = reply.send(Err(refuse(&why)));
         return;
@@ -232,6 +233,10 @@ fn asked(node: &Arc<Node>, question: Question) {
         at: now_ms(),
         // The engine's tool for starting a thread has no word for a role.
         role: None,
+        // A cloud sandbox runs none, and is no machine the hub could place one
+        // on. The line leaves it out to a hub that does not read it
+        // ([`crate::link::Link::hub_reads_helper_in_vm`]).
+        in_vm: isolated.ok().filter(|_| !node.shared.in_sandbox()),
     };
     let n = node.helpers.asked.fetch_add(1, Ordering::AcqRel) + 1;
     {
@@ -585,6 +590,42 @@ mod tests {
 
     fn grant(thread: &ThreadId) -> HelperGrant {
         HelperGrant { id: "leave-1".into(), helper: thread.clone(), thread: thread.clone(), token: "a-token-of-its-own".into(), model: None, harness: None, quiet_after_ms: None, reads_only: Some(true) }
+    }
+
+    /// What the hub is asked says where the thread that asks is, as the node
+    /// found it when it let the question by: on the machine. Nothing is said in
+    /// a cloud sandbox, and one in a VM, under one, or whose line does not read
+    /// is refused here, the hub asked nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_question_says_its_asker_is_on_the_machine_and_none_is_asked_from_a_vm() {
+        let place = crate::node::test_node::Place::new("helper-in-vm");
+        let node = place.node().await;
+        let asker = place.thread(node.store(), "asker", None);
+        let under = place.thread(node.store(), "under", Some(&asker));
+        let put = |chat: &str, asking: &str| {
+            let (reply, answer) = oneshot::channel();
+            asked(&node, Question { ask: StartAsk { chat: chat.into(), asking: asking.into(), ..ask() }, reply });
+            answer
+        };
+        let _bare = put("bare", &asker.chat);
+        assert_eq!(node.helpers.waiting().iter().map(|frame| (&frame.parent, frame.in_vm)).collect::<Vec<_>>(), [(&asker.thread, Some(false))]);
+
+        node.shared.vm.keep_in(asker.thread.as_str()).unwrap();
+        for row in [&asker, &under] {
+            let refused = put("from-a-vm", &row.chat).await.unwrap().unwrap_err();
+            assert!(refused.reason.contains("Isolated VM"), "{}: {}", row.title, refused.reason);
+        }
+        node.shared.vm.let_out(asker.thread.as_str()).unwrap();
+        assert_eq!(node.store().hold_db_for_test().execute("UPDATE threads SET parent = thread WHERE thread = ?1", [under.thread.as_str()]).unwrap(), 1);
+        put("not-told", &under.chat).await.unwrap().unwrap_err();
+        assert_eq!(node.helpers.waiting().len(), 1, "the hub is asked nothing of those");
+
+        node.shared.set_gateway_override(Some("http://127.0.0.1:9".into()));
+        let _sandboxed = put("sandboxed", &asker.chat);
+        let mut said: Vec<_> = node.helpers.waiting().into_iter().map(|frame| frame.in_vm).collect();
+        said.sort();
+        assert_eq!(said, [None, Some(false)], "nothing is said in a cloud sandbox");
+        node.engine.shutdown().await;
     }
 
     /// A helper the engine starts works in its parent's folder: it may use

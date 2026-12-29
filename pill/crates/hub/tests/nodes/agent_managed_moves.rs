@@ -452,7 +452,7 @@ async fn a_run_waiting_as_its_line_leaves_the_server_is_given_no_leave_there() {
     // offers a helper of a thread at no place none.)
     let helper = w.thread("Looks it up", &shop, json!({ "parent": { "thread": parent, "as": "helper" } }));
     let ask = |thread: &ThreadId, at: i64| {
-        NodeFrame::Helper(HelperFrame { thread: thread.clone(), parent: parent.clone(), title: "Looks it up".into(), harness: "a-harness".into(), model: None, at, role: None })
+        NodeFrame::Helper(HelperFrame { thread: thread.clone(), parent: parent.clone(), title: "Looks it up".into(), harness: "a-harness".into(), model: None, at, role: None, in_vm: None })
     };
     w.server.1.send(&ask(&helper, 1)).await;
     assert_eq!(leave_of(&mut w.server.1, &helper).await, Ok(()), "its project's own runs there");

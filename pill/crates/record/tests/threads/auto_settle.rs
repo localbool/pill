@@ -1576,7 +1576,7 @@ fn a_new_task_brings_back_a_helper_settled_with_its_parent() {
     // Its parent running again (back on a record from before helpers came
     // back with it), with its helper left settled.
     r.set_state(&parent, "running");
-    let wanted = HelperWanted { id: Some(helper.clone()), parent: parent.clone(), title: String::new(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None };
+    let wanted = HelperWanted { id: Some(helper.clone()), parent: parent.clone(), title: String::new(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None };
     let applied = r.w.hub(Command::HubHelperWanted(wanted.clone())).expect("a later task for it");
     assert_ne!(r.row(&helper).state, ThreadState::Archived, "back for the task");
     let back = events_of(&applied.events, EventKind::ThreadUnarchived);
@@ -1590,7 +1590,7 @@ fn a_new_task_brings_back_a_helper_settled_with_its_parent() {
     let member = r.w.member();
     r.w.ok(member, Command::ThreadArchive(OnThread { thread: helper.clone() }));
     r.set_state(&parent, "running");
-    let wanted = HelperWanted { id: Some(helper.clone()), parent: parent.clone(), title: String::new(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None };
+    let wanted = HelperWanted { id: Some(helper.clone()), parent: parent.clone(), title: String::new(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None };
     assert!(r.w.hub(Command::HubHelperWanted(wanted)).is_err(), "it stays settled");
     assert!(r.settled(&helper));
 }
@@ -1638,7 +1638,7 @@ fn a_helper_in_an_archived_project_is_not_brought_back() {
     r.set_json(&helper, "$.project", json!(project));
     archive_project(&r, &project);
     r.set_state(&parent, "running");
-    let wanted = HelperWanted { id: Some(helper.clone()), parent: parent.clone(), title: String::new(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None };
+    let wanted = HelperWanted { id: Some(helper.clone()), parent: parent.clone(), title: String::new(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None };
     assert!(r.w.hub(Command::HubHelperWanted(wanted)).is_err(), "not brought back into an archived project");
     assert!(r.settled(&helper));
     let back = r.raw().query_row(

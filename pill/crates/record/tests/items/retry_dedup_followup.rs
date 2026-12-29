@@ -523,7 +523,7 @@ fn a_send_or_question_on_another_word_of_the_members_is_new() {
     next_turn(&mut w, &kit, member);
     let helper: ThreadId = made(&w.ok(
         Actor::Hub,
-        Command::HubHelperWanted(HelperWanted { id: None, parent: kit.clone(), title: "Gather the photos".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None }),
+        Command::HubHelperWanted(HelperWanted { id: None, parent: kit.clone(), title: "Gather the photos".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None }),
     ));
     assert!(queued(&w, &helper).is_empty(), "the premise: nothing waits for it yet");
     sent_anew(&mut w, World::agent(&kit), says(&helper, "Start now."), &helper);

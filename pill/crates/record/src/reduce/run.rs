@@ -7744,8 +7744,17 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
     // its role names where its threads run: there it runs, a machine
     // included.
     let of_contact = super::assistant::is_contact_thread(&parent);
-    let its_vm = super::targets::caller_vm_of(ctx, &parent)?;
+    let from = asked_from(ctx, &parent, a.caller_in_vm, a.caller_node.as_ref())?;
+    let its_vm = match &from {
+        AskedFrom::Vm(PlacedVmHost::On(node)) => Some(ExecTarget::Vm { node: node.clone() }),
+        // Which machine's is not known: refused, never taken for another's.
+        AskedFrom::Vm(PlacedVmHost::Unknown) => return not_allowed(super::targets::VM_CONFINED),
+        AskedFrom::Bare | AskedFrom::Unsaid => super::targets::caller_vm_of(ctx, &parent)?,
+    };
     let in_vm = its_vm.is_some();
+    // Its first run is in that VM too, unless its parent is on the machine yet,
+    // only set to run in one: then its later turns alone go there.
+    let runs_in_vm = in_vm && !matches!(from, AskedFrom::Bare);
     let server = if of_contact { None } else { super::containment::server_of(ctx, &parent)? };
     let confined = of_contact || in_vm || server.is_some();
     // Its parent lives in a provider's pool sandbox: the harness there runs
@@ -7903,10 +7912,10 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         // In its parent's VM from its first run, which the hub places nowhere:
         // marked as one given a later task there is ([`helper_again`]), for
         // where its target or its parent goes while it runs.
-        turn_placed_in_vm: in_vm.then(|| of_turn.unwrap_or_else(no_turn_known)),
+        turn_placed_in_vm: runs_in_vm.then(|| of_turn.unwrap_or_else(no_turn_known)),
         // Said below, once the machine its row names is.
         turn_vm_host: None,
-        turn_vm_marked: false,
+        turn_vm_marked: matches!(from, AskedFrom::Vm(_)),
         turn_node: None,
         turn_routine: helper_mark.clone(),
         turn_routine_run: None,
@@ -7943,8 +7952,12 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
     if let Some(only) = super::assistant::contain_helper(ctx, &parent, &mut row)? {
         beside = only;
     }
-    if in_vm {
-        row.turn_vm_host = placed_vm_host_for(row.node.as_ref(), caller_vm_host(ctx, &parent)?);
+    if runs_in_vm {
+        let host = match from {
+            AskedFrom::Vm(host) => host,
+            AskedFrom::Bare | AskedFrom::Unsaid => caller_vm_host(ctx, &parent)?,
+        };
+        row.turn_vm_host = placed_vm_host_for(row.node.as_ref(), host);
     }
     // The member's word its parent's turn acts on, one deeper: weighed
     // again as the helper's own row whenever it is used.
@@ -8706,8 +8719,12 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     // or a VM, or on a pool sandbox or a server (it may wait in the queue as
     // its parent moves to a machine, or run where that parent is), it stays
     // held (`containment::starts_off_machines`).
+    // Nor where the machine that asks says that parent is in a VM of its
+    // ([`asked_from`]), whatever the record has of it.
+    let from = asked_from(ctx, parent, a.caller_in_vm, a.caller_node.as_ref())?;
+    let certain = matches!(from, AskedFrom::Vm(_));
     let held_there = super::containment::left_off_machines(&helper) || super::containment::left_in_vm(&helper);
-    let leaves = held_there && helper.state != ThreadState::Running && !helper.holds_work && !super::containment::starts_off_machines(ctx, parent)?;
+    let leaves = held_there && !certain && helper.state != ThreadState::Running && !helper.holds_work && !super::containment::starts_off_machines(ctx, parent)?;
     // What it asked for in the VM and runs yet stays there, as when the hub
     // places its next outside ([`marked_anew`]).
     let mut left_behind = None;
@@ -8728,7 +8745,14 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     // turn the hub places, or, idle, by a task from a parent on the machine.
     // Said before its turn is wanted, so whatever weighs that finds it held: by
     // the turn it has, or its parent's while it has none.
-    let parent_in_vm = super::targets::caller_in_vm(ctx, parent)?;
+    //
+    // Not where that parent is on the machine yet, only set to run in a VM: this
+    // task runs there with it, and nothing of it is in the VM.
+    let parent_in_vm = match from {
+        AskedFrom::Vm(_) => true,
+        AskedFrom::Bare => false,
+        AskedFrom::Unsaid => super::targets::caller_in_vm(ctx, parent)?,
+    };
     let stamps = parent_in_vm && helper.turn_placed_in_vm.is_none();
     if stamps {
         helper.turn_placed_in_vm = Some(helper.turn.clone().or_else(|| of_turn.clone()).unwrap_or_else(no_turn_known));
@@ -8736,12 +8760,16 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     // Whether its mark is of a turn before the task it is at: left in a VM by that
     // one, not marked by a task alone, this one's or one it still waits with.
     let left_before = !stamps && helper.turn_placed_in_vm.as_ref().is_some_and(|by| helper.turn.as_ref() != Some(by) && helper.helper_of_turn.as_ref() != Some(by) && *by != no_turn_known());
-    let parents_vm = parent_active_vm_host(ctx, parent)?;
+    let parents_vm = match &from {
+        AskedFrom::Vm(host) => Some(host.clone()),
+        AskedFrom::Bare | AskedFrom::Unsaid => parent_active_vm_host(ctx, parent)?,
+    };
     // On that parent's VM's machine, whichever its own row names, and by this
-    // task alone (`Thread::turn_vm_marked`). But one that runs yet goes on in the
-    // VM it is marked as in, for certain or not, or that the hub placed its turn
-    // in. What it asked for in the turn it was marked with, or in the one it
-    // has, and runs yet, goes on where that turn was.
+    // task alone (`Thread::turn_vm_marked`). But one that runs yet in the VM it is
+    // marked as in, for certain or not, or that the hub placed its turn in, is not
+    // taken for there: it stays as it is if that is the same machine's, and is on
+    // none known if it is another's (below). What it asked for in the turn it was
+    // marked with, or in the one it has, and runs yet, goes on where that turn was.
     //
     // And one marked already stays as it is where that parent is only set to run
     // in a VM: that says nothing of where this one was left. Its mark of a turn
@@ -8750,7 +8778,11 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     let runs_in_one = helper.state == ThreadState::Running && (helper.turn_in_vm || !stamps);
     let its_turn = helper.turn.clone();
     if stamps && !runs_in_one {
-        helper.turn_vm_host = placed_vm_host_for(helper.node.as_ref(), caller_vm_host(ctx, parent)?);
+        let host = match from {
+            AskedFrom::Vm(host) => host,
+            AskedFrom::Bare | AskedFrom::Unsaid => caller_vm_host(ctx, parent)?,
+        };
+        helper.turn_vm_host = placed_vm_host_for(helper.node.as_ref(), host);
     }
     // One marked already as in another machine's VM than its parent is in may be
     // in either from here: this task runs where its parent's harness is, and what
@@ -8758,21 +8790,26 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     // the harness on the other would begin its next out of any VM ([`run_begun`]):
     // so which is not known, and neither machine's is taken for it, though it is
     // work of its own that holds it there (`Thread::holds_work`), and however
-    // surely its parent is in the other's.
-    if let Some(host) = parents_vm.clone().filter(|_| parent_in_vm && !stamps && (!runs_in_one || left_before)) {
+    // surely its parent is in the other's. So is one that runs yet, whether by a
+    // mark or as the hub placed its turn: this task may run beside what it is at.
+    let mut in_either = false;
+    if let Some(host) = parents_vm.clone().filter(|_| parent_in_vm && (!stamps || runs_in_one)) {
         let was_in = current_placed_vm_host(ctx, &helper)?;
         if was_in != host {
             left_behind = left_behind.or(helper.turn_placed_in_vm.clone().map(|by| (by, was_in)));
             helper.turn_vm_host = Some(PlacedVmHost::Unknown);
+            in_either = true;
         }
     }
     // Marked by this task from here (below), one left in a VM before is in one
-    // whatever its parent turns out to be in: for certain, as that mark goes.
+    // whatever its parent turns out to be in: for certain, as that mark goes. So
+    // is one whose parent is known to be in one, and not only set to it.
     let restamps = parent_in_vm && (!left_before || parents_vm.is_some());
-    if restamps && left_before {
+    let marks = certain || (restamps && left_before);
+    if marks {
         helper.turn_vm_marked = true;
     }
-    if (parent_in_vm && !runs_in_one) || (restamps && left_before) || stamps || leaves || helper.turn_reply_on != on || helper.helper_of_turn != of_turn || helper.directed_by != directed || helper.turn_node.is_some() {
+    if (parent_in_vm && !runs_in_one) || in_either || marks || stamps || leaves || helper.turn_reply_on != on || helper.helper_of_turn != of_turn || helper.directed_by != directed || helper.turn_node.is_some() {
         helper.turn_reply_on = on;
         helper.helper_of_turn = of_turn;
         helper.directed_by = directed;
@@ -8885,6 +8922,50 @@ fn parent_active_vm_host(ctx: &Ctx, parent: &Thread) -> R<Option<PlacedVmHost>> 
     Ok(said_in(super::containment::helps_one_in_vm_by(ctx, parent)?))
 }
 
+/// Where the harness that asks for a helper's run is, as the hub said it
+/// (`HelperWanted::caller_in_vm`) and the record takes it ([`asked_from`]).
+enum AskedFrom {
+    /// Not said, or not taken: the record's own rows say.
+    Unsaid,
+    /// In the Isolated VM on this machine, for certain.
+    Vm(PlacedVmHost),
+    /// On the machine itself: its thread is in no VM, though it, or one it
+    /// helps, may be set to run in one next.
+    Bare,
+}
+
+/// Where the harness of `parent`, which asks for a run, is, the hub saying
+/// `in_vm` of it and that `node` asks. In a VM where the hub says so, on the
+/// machine that asked: on none known where the hub names none, or the record has
+/// `parent` in another machine's. Outside one, only where the record does not
+/// have `parent` in one ([`parent_active_vm_host`]), nor in a cloud sandbox or
+/// left in one, until it is placed on a machine: none speaks for it there. The
+/// machine's word takes no thread out of where the record has it.
+fn asked_from(ctx: &Ctx, parent: &Thread, in_vm: Option<bool>, node: Option<&NodeId>) -> R<AskedFrom> {
+    let Some(in_vm) = in_vm else { return Ok(AskedFrom::Unsaid) };
+    let has = parent_active_vm_host(ctx, parent)?;
+    if in_vm {
+        let said = node.cloned().map_or(PlacedVmHost::Unknown, PlacedVmHost::On);
+        let agree = has.is_none_or(|has| has == said);
+        return Ok(AskedFrom::Vm(if agree { said } else { PlacedVmHost::Unknown }));
+    }
+    let bare = has.is_none() && !super::containment::left_off_machines(parent);
+    Ok(if bare { AskedFrom::Bare } else { AskedFrom::Unsaid })
+}
+
+/// Whether the harness of `parent`, which asks for a run, is in an Isolated VM,
+/// or may be, as [`helper_wanted`] and [`helper_again`] weigh it ([`asked_from`]):
+/// for a run in a thread that is no helper of its, which nothing would hold
+/// there. A machine's word that it is in none takes it for one on the machine
+/// where it is only set to run in a VM, never where the record has it in one.
+pub(crate) fn asks_from_vm(ctx: &Ctx, parent: &Thread, in_vm: Option<bool>, node: Option<&NodeId>) -> R<bool> {
+    match asked_from(ctx, parent, in_vm, node)? {
+        AskedFrom::Vm(_) => Ok(true),
+        AskedFrom::Bare => Ok(false),
+        AskedFrom::Unsaid => super::targets::caller_in_vm(ctx, parent),
+    }
+}
+
 /// The machine of the Isolated VM a helper is held to by `parent`, itself held
 /// to one (`targets::caller_in_vm`): the one it is in, else the one whom it helps
 /// is set to run in, else the one it is itself.
@@ -8899,11 +8980,11 @@ fn caller_vm_host(ctx: &Ctx, parent: &Thread) -> R<PlacedVmHost> {
 }
 
 /// The machine of the VM `helper`, marked as in one, is in, as `parent`, in the
-/// one on `parents`, comes to say it for certain: the one its row says, which a
-/// task from another VM does not change while it runs ([`helper_again`]). Only
-/// one whose row says none and names no machine, written before
-/// `Thread::turn_vm_host` was kept, is in `parents`, if it was asked for in the
-/// turn `parent` is there by.
+/// one on `parents`, comes to say it for certain: the one its row says, none
+/// known once it was given a task from another machine's VM, while it ran too
+/// ([`helper_again`]). Only one whose row says none and names no machine, written
+/// before `Thread::turn_vm_host` was kept, is in `parents`, if it was asked for in
+/// the turn `parent` is there by.
 fn helpers_vm_host(ctx: &Ctx, parent: &Thread, parents: &PlacedVmHost, helper: &Thread) -> R<PlacedVmHost> {
     let asked_there = helper.helper_of_turn.is_some() && (helper.helper_of_turn == parent.turn || helper.helper_of_turn == parent.turn_placed_in_vm);
     let says_none = helper.turn_vm_host.is_none() && helper.node.is_none() && !helper.turn_vm_marked;

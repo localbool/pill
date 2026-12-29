@@ -1323,7 +1323,7 @@ fn who_may_register_a_thread_still_does_sealed_or_assistant() {
     // The owner's assistant registers a helper it started.
     w.ok(w.member(), Command::ThreadSend(ThreadText { thread: mine.clone(), text: "look into the bill".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.hub(Command::HubTurnWanted(TurnWanted { thread: mine.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
-    let wanted = HelperWanted { id: None, parent: mine.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None };
+    let wanted = HelperWanted { id: None, parent: mine.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None };
     let his_helper: ThreadId = made(&w.hub(Command::HubHelperWanted(wanted)).unwrap());
     w.ok(World::agent(&mine), register(&his_helper, "Bill helper", "By the owner's assistant.", &[]));
     none_tell(&mut w, &[("a Home thread", &home), ("an open project's worker", &worker)], &[("the owner's assistant's helper", &his_helper)]);

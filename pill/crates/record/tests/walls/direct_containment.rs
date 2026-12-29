@@ -331,7 +331,7 @@ fn his_word_never_gives_a_thread_or_a_project_folders() {
                 r.w.ok(r.w.member(), command("workspace.set_folder_access", json!({ "mode": mode })));
                 let helper: ThreadId = made(&r.w.ok(
                     Actor::Hub,
-                    Command::HubHelperWanted(HelperWanted { id: None, parent: r.talk.clone(), title: "Look there".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None }),
+                    Command::HubHelperWanted(HelperWanted { id: None, parent: r.talk.clone(), title: "Look there".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None }),
                 ));
                 let lead = r.talk.clone();
                 for by in [lead, helper] {
@@ -1023,7 +1023,7 @@ fn a_helper_is_held_to_its_parents_machine_whatever_its_row_names_from_before() 
         starts_on(&mut r, &helps, Some(&studio));
         if !placed {
             turn_ends(&mut r, &helps);
-            r.w.hub(Command::HubHelperWanted(HelperWanted { id: Some(helps.clone()), parent: worker.clone(), title: "Helps".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None })).unwrap();
+            r.w.hub(Command::HubHelperWanted(HelperWanted { id: Some(helps.clone()), parent: worker.clone(), title: "Helps".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None })).unwrap();
             r.w.ok(World::agent(&worker), Command::ThreadWaitHelpers(ThreadWaitHelpers { thread: None, mode: None, indefinite: None, helpers: vec![helps.clone()], clear: false, wake_on_blocked: false, timeout_ms: None }));
         }
         let now = row(&r, &helps);
@@ -1343,7 +1343,7 @@ fn helper(r: &mut Rig, role: Option<&RoleId>) -> ThreadId {
 
 /// A helper `parent`'s harness starts in its turn, in `role`.
 fn helper_of(r: &mut Rig, parent: &ThreadId, role: Option<&RoleId>) -> ThreadId {
-    let wanted = HelperWanted { id: None, parent: parent.clone(), title: "Helps".into(), role: role.cloned(), role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None };
+    let wanted = HelperWanted { id: None, parent: parent.clone(), title: "Helps".into(), role: role.cloned(), role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None };
     let before: Vec<ThreadId> = r.w.store.all::<Thread>().unwrap().into_iter().map(|t| t.id).collect();
     // Said as made, or as started where it first waited for room.
     r.w.ok(Actor::Hub, Command::HubHelperWanted(wanted));
@@ -3249,7 +3249,7 @@ fn helper_tasked(how: Tasked, name: &str) -> Rig {
     turn_wanted(&mut r, &talk);
     let turn = row(&r, &talk).turn.expect("a turn");
     r.w.hub(Command::HubTurnStarted(TurnStart { thread: talk.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm, node_begun: false })).unwrap();
-    let wanted = HelperWanted { id: Some(helps.clone()), parent: talk.clone(), title: "Helps".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None };
+    let wanted = HelperWanted { id: Some(helps.clone()), parent: talk.clone(), title: "Helps".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None };
     r.w.ok(Actor::Hub, Command::HubHelperWanted(wanted));
 
     let raw = rusqlite::Connection::open(&path).unwrap();
@@ -3330,7 +3330,7 @@ fn a_helper_given_a_task_from_a_vm_applies_nothing_past_it_on_his_word() {
         assert!(row(&r, &helps).directed_by.is_some(), "{how:?}, the premise: his word");
         let under = helper_of(&mut r, &helps, None);
         r.w.ok(r.w.member(), set_target(&under, ExecTarget::Node { node: mac.clone() }));
-        r.w.ok(Actor::Hub, Command::HubHelperWanted(HelperWanted { id: Some(under.clone()), parent: helps.clone(), title: "Helps".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None }));
+        r.w.ok(Actor::Hub, Command::HubHelperWanted(HelperWanted { id: Some(under.clone()), parent: helps.clone(), title: "Helps".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None }));
         assert_eq!(row(&r, &under).directed_by.is_some(), how == Tasked::Bare, "{how:?}: his word, on the machine");
         for (project, makes) in [(&web, true), (&r.other.clone(), how == Tasked::Bare)] {
             let made = r.w.send(World::agent(&helps), command("outcome.create", json!({ "project": project, "title": "Ship it" })));

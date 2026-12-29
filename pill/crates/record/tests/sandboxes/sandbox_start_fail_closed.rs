@@ -435,6 +435,8 @@ fn a_straddlers_helper_never_starts_in_a_cloud_sandbox() {
             item: None,
             no_queue,
             wait_mode: None,
+            caller_in_vm: None,
+            caller_node: None,
         })
     };
     let before = lab.threads();

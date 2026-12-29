@@ -529,6 +529,8 @@ fn a_projects_thread_unregistered_at_its_first_turn_is_registered_as_it_starts()
             item: None,
             no_queue: false,
             wait_mode: None,
+            caller_in_vm: None,
+            caller_node: None,
         }))
         .unwrap();
     let helper: ThreadId = made(&helped);

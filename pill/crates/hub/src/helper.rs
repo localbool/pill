@@ -62,9 +62,17 @@ pub struct HelperAsk {
     /// When the node asked. It names the question: asked again after a
     /// reconnect, it is the same question.
     pub at: Millis,
+    /// Whether `parent` is in an Isolated VM of `caller_node`'s, as the hub
+    /// weighs what it sent there and what that machine says
+    /// (`Runner::caller_of`): [`HelperWanted::caller_in_vm`].
+    pub caller_in_vm: Option<bool>,
+    /// The paired machine that asks: [`HelperWanted::caller_node`].
+    pub caller_node: Option<NodeId>,
 }
 
 impl HelperAsk {
+    /// What `frame` asks. Nothing it says of an Isolated VM is taken here:
+    /// that is the runner's to weigh.
     pub fn from_frame(node: &NodeId, frame: &HelperFrame) -> HelperAsk {
         HelperAsk {
             node: node.clone(),
@@ -75,6 +83,8 @@ impl HelperAsk {
             model: frame.model.clone(),
             role: frame.role.clone(),
             at: frame.at,
+            caller_in_vm: None,
+            caller_node: None,
         }
     }
 }
@@ -101,6 +111,10 @@ fn waits_for(capacity: &Capacity) -> String {
         _ => "what it needs has no room".to_owned(),
     }
 }
+
+/// Why a thread in an Isolated VM is refused a run in one that is no helper of
+/// its own.
+const VM_STARTS_ITS_OWN: &str = "the thread that asked runs in an Isolated VM: it starts runs only in helpers of its own";
 
 /// Why the record refused a helper run, in words for the thread that asked.
 /// Keeps `Capacity::Reach` refusals free of compartment and project names,
@@ -236,6 +250,16 @@ impl ByRecord<'_> {
         let id = thread.clone();
         self.record.read(move |store| store.find::<Thread>(id.as_str())).await.map_err(|err| err.to_string())
     }
+
+    /// Whether `ask.parent` asks from an Isolated VM, or may, as the hub says it
+    /// and the record has it ([`pill_record::SqliteStore::asks_from_vm`]).
+    async fn asks_from_vm(&self, ask: &HelperAsk) -> Result<bool, String> {
+        let (parent, in_vm, node) = (ask.parent.clone(), ask.caller_in_vm, ask.caller_node.clone());
+        self.record
+            .read(move |store| store.asks_from_vm(&parent, in_vm, node.as_ref()))
+            .await
+            .map_err(|err| format!("whether the thread that asked runs in an Isolated VM could not be read: {err}"))
+    }
 }
 
 impl Decides for ByRecord<'_> {
@@ -255,6 +279,8 @@ impl Decides for ByRecord<'_> {
                 item: None,
                 no_queue: true,
                 wait_mode: None,
+                caller_in_vm: ask.caller_in_vm,
+                caller_node: ask.caller_node.clone(),
             });
             let made = self.record.hub(format!("helper:{}", ask.thread), wanted).await.map_err(refusal_reason)?;
             let thread = match made.output {
@@ -274,6 +300,13 @@ impl Decides for ByRecord<'_> {
         };
         // A thread there is already: this run asks for room, like any turn.
         let its_helper = known.parent.as_ref().is_some_and(|under| under.thread == ask.parent && under.parent_as == ParentAs::Helper);
+        // Nothing would hold a thread that is not its helper in the VM its
+        // harness would run it in, and the turn wanted for one names no parent
+        // for the record to weigh: so it is asked here, whatever the machine
+        // says or leaves unsaid.
+        if !its_helper && self.asks_from_vm(ask).await? {
+            return Err(VM_STARTS_ITS_OWN.into());
+        }
         // An archived one is refused here, unless it is the asking thread's
         // own helper: the record brings that one back if it was settled
         // with its parent, and refuses one settled any other way.
@@ -296,6 +329,8 @@ impl Decides for ByRecord<'_> {
                 item: None,
                 no_queue: false,
                 wait_mode: None,
+                caller_in_vm: ask.caller_in_vm,
+                caller_node: ask.caller_node.clone(),
             });
             self.record.hub(format!("helper:{}:{}", ask.thread, ask.at), wanted).await
         } else {
@@ -489,6 +524,8 @@ mod tests {
             model: Some("a-model".into()),
             role: None,
             at: 2,
+            caller_in_vm: None,
+            caller_node: None,
         };
         let answer = answer(&ask, &StandIn(Ok(())), &tokens, 3, Some(90_000)).await;
         let HelperAnswer::Granted { asked, thread, token, model, quiet_after_ms } = answer.clone() else {
@@ -531,6 +568,8 @@ mod tests {
             model: None,
             role: Some("a role that may do more".into()),
             at: 2,
+            caller_in_vm: None,
+            caller_node: None,
         };
         let why = "its role may do more than the role of the thread that asks";
         let answer = answer(&ask, &StandIn(Err(why)), &tokens, 3, None).await;
@@ -691,6 +730,8 @@ mod by_record_tests {
             model: None,
             role: None,
             at: 2,
+            caller_in_vm: None,
+            caller_node: None,
         };
         let first = decides.decide(&ask).await.unwrap();
         assert_eq!((first.thread.clone(), first.model.clone()), (helper.clone(), None));
@@ -775,6 +816,8 @@ mod by_record_tests {
             model: None,
             role: None,
             at: 2,
+            caller_in_vm: None,
+            caller_node: None,
         };
         let first = ByRecord { record: &w.record }.decide(&ask).await.unwrap();
         assert_eq!(first.thread, helper);
@@ -845,6 +888,31 @@ mod by_record_tests {
         let refused = decides.decide(&HelperAsk { thread: other.clone(), at: 4, ..ask }).await.expect_err("an archived thread");
         assert_eq!(refused, "the thread is archived");
         assert_eq!(w.thread(&parent).await.state, ThreadState::Running);
+        let _ = std::fs::remove_dir_all(&w.dir);
+    }
+
+    /// A thread in an Isolated VM starts nothing in a thread that is no helper
+    /// of its: refused here, no turn wanted. With nothing said of a VM, or said
+    /// to be in none, room is asked for as ever.
+    #[tokio::test]
+    async fn one_in_a_vm_starts_nothing_in_a_thread_that_is_no_helper_of_its() {
+        let w = World::new("vm-not-its-helper");
+        let (_, _, ask) = parent_and_helper(&w).await;
+        let other = made(w.member(create("Not its helper", Some("claude-code"), Some("claude-zeta"))).await);
+        let decides = ByRecord { record: &w.record };
+        let asks = |at, caller_in_vm| HelperAsk { thread: other.clone(), at, caller_in_vm, caller_node: Some(ask.node.clone()), ..ask.clone() };
+        let before = w.thread(&other).await;
+        assert_eq!(decides.decide(&asks(3, Some(true))).await.expect_err("from a VM"), VM_STARTS_ITS_OWN);
+        assert_eq!(w.thread(&other).await.rev, before.rev, "nothing is written of it");
+        for (at, said) in [(4, Some(false)), (5, None)] {
+            assert_eq!(decides.decide(&asks(at, said)).await.expect("as ever").thread, other, "{said:?}");
+            assert_eq!(w.thread(&other).await.state, ThreadState::Running, "{said:?}");
+        }
+        // One that asks which the record does not have may be in a VM.
+        for (at, said) in [(6, Some(false)), (7, None)] {
+            let gone = HelperAsk { parent: pill_proto::IdGen::new().id(9), ..asks(at, said) };
+            assert_eq!(decides.decide(&gone).await.expect_err("one not there"), VM_STARTS_ITS_OWN, "{said:?}");
+        }
         let _ = std::fs::remove_dir_all(&w.dir);
     }
 
@@ -921,6 +989,8 @@ mod by_record_tests {
             model: model.map(str::to_owned),
             role: None,
             at: 2,
+            caller_in_vm: None,
+            caller_node: None,
         };
         let expected = format!("no {needs} reaches its project or compartment");
         let decides = ByRecord { record: &w.record };

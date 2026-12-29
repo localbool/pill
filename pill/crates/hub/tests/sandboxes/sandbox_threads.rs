@@ -1028,12 +1028,12 @@ async fn a_sandbox_link_never_speaks_for_another_thread() {
         conn.send(&NodeFrame::Entry(text_piece(victim, 2, 1, false, "forged"))).await;
         conn.send(&NodeFrame::ToolCall(pill_proto::wire::ToolCallFrame { call: format!("c-{victim}"), thread: victim.clone(), tool: "thread_send".into(), arguments: json!({}), at: now_ms() })).await;
         conn.send(&NodeFrame::Context(pill_proto::wire::ContextFrame { thread: victim.clone(), used: Some(1), limit: Some(2), at: now_ms() })).await;
-        let helper = pill_proto::wire::HelperFrame { thread: IdGen::new().id(now_ms()), parent: victim.clone(), title: "Forged".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+        let helper = pill_proto::wire::HelperFrame { thread: IdGen::new().id(now_ms()), parent: victim.clone(), title: "Forged".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None };
         conn.send(&NodeFrame::Helper(helper)).await;
     }
     // Its own thread named as the parent, another thread as the "helper":
     // refused, and that thread is never given to the link.
-    let takeover = pill_proto::wire::HelperFrame { thread: other.clone(), parent: mine.clone(), title: "Not a helper".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+    let takeover = pill_proto::wire::HelperFrame { thread: other.clone(), parent: mine.clone(), title: "Not a helper".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None };
     conn.send(&NodeFrame::Helper(takeover)).await;
     let refused = conn.until("the refusal", |f| if let HubFrame::HelperRefused(r) = f { Some(r.clone()) } else { None }).await;
     assert_eq!(refused.helper, other);
@@ -1873,7 +1873,7 @@ async fn a_sandbox_link_starts_a_fresh_helper_and_keeps_it_across_a_restart() {
     let link = m.hub.sandbox_links.binding(&thread).unwrap().link;
 
     let helper: ThreadId = IdGen::new().id(now_ms());
-    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: thread.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: thread.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: Some(true) };
     conn.send(&NodeFrame::Helper(asked)).await;
     let granted = conn
         .until("the helper's leave", |f| match f {
@@ -1884,6 +1884,11 @@ async fn a_sandbox_link_starts_a_fresh_helper_and_keeps_it_across_a_restart() {
         .await;
     assert!(granted.is_ok(), "refused: {granted:?}");
     assert_eq!(m.hub.transcripts.view(&helper).unwrap().link, Some(link.clone()));
+    // The link's word of an Isolated VM is no machine's: none is taken.
+    let id = helper.clone();
+    let row = m.hub.record.read(move |store| store.find::<pill_proto::Thread>(id.as_str())).await.unwrap().unwrap();
+    assert!(row.turn_placed_in_vm.is_none() && !row.turn_vm_marked && !matches!(row.target, Some(pill_proto::targets::ExecTarget::Vm { .. })), "{row:?}");
+    assert_eq!(m.hub.transcripts.view(&helper).unwrap().sent_to_vm, None);
     conn.send(&NodeFrame::Entry(mark_piece(&helper, 1, started()))).await;
     wait_for("the helper's piece", || m.hub.transcripts.view(&helper).is_some_and(|v| v.last_seq >= 1)).await;
     conn.send(&NodeFrame::ToolCall(pill_proto::wire::ToolCallFrame { call: "c-helper".into(), thread: helper.clone(), tool: "thread_register".into(), arguments: json!({}), at: now_ms() })).await;
@@ -1896,7 +1901,7 @@ async fn a_sandbox_link_starts_a_fresh_helper_and_keeps_it_across_a_restart() {
     let machine: pill_proto::NodeId = IdGen::new().id(now_ms());
     m.hub.transcripts.set(&thread, pill_hub::transcripts::Meta::Node(machine.clone()));
     let another: ThreadId = IdGen::new().id(now_ms());
-    let asked = pill_proto::wire::HelperFrame { thread: another.clone(), parent: thread.clone(), title: "Look again".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+    let asked = pill_proto::wire::HelperFrame { thread: another.clone(), parent: thread.clone(), title: "Look again".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None };
     conn.send(&NodeFrame::Helper(asked)).await;
     let refused = conn
         .until("the other helper's refusal", |f| match f {
@@ -4410,7 +4415,7 @@ async fn a_turn_open_on_an_older_sandbox_server_when_the_hub_restarts_ends_uncut
 /// there (piece 1). The helper.
 async fn helper_with_open_turn(conn: &mut Conn, hub: &Hub, thread: &ThreadId) -> ThreadId {
     let helper: ThreadId = IdGen::new().id(now_ms());
-    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: thread.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: thread.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None };
     conn.send(&NodeFrame::Helper(asked)).await;
     let granted = conn
         .until("the helper's leave", |f| match f {
@@ -5919,7 +5924,7 @@ async fn turns_a_sandbox_link_begins_itself_are_placed_at_its_provider_and_reach
     // (a) A helper the sandbox's agent starts: its first run is begun over
     // the parent's link, never sent by the hub.
     let helper: ThreadId = IdGen::new().id(now_ms());
-    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None };
     conn.send(&NodeFrame::Helper(asked)).await;
     let granted = conn
         .until("the helper's leave", |f| match f {
@@ -6011,7 +6016,7 @@ async fn turns_a_sandbox_link_begins_itself_keep_sandbox_workspace_for_unasked_p
     // (b) A helper the sandbox's agent starts: its first run is begun over
     // the parent's link, and works in the parent's sandbox's workspace.
     let helper: ThreadId = IdGen::new().id(now_ms());
-    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None };
     conn.send(&NodeFrame::Helper(asked)).await;
     let granted = conn
         .until("the helper's leave", |f| match f {
@@ -6403,7 +6408,7 @@ async fn a_machine_gives_no_task_to_a_helper_a_sandboxs_link_still_runs() {
     let before = row_of(&m.hub, &helper).await;
     assert!(before.turn_off_machines.is_some() && before.turn.is_none(), "the premise: idle, left in its sandbox: {before:?}");
 
-    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Helps".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Helps".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None };
     node.send(&NodeFrame::Helper(asked)).await;
     let refused = node.until("the refusal", |f| if let HubFrame::HelperRefused(r) = f { Some(r.clone()) } else { None }).await;
     assert_eq!((&refused.helper, refused.reason.as_str()), (&helper, "that thread lives on another machine"));
@@ -6603,7 +6608,7 @@ async fn a_helper_of_a_parent_given_a_folder_is_never_told_the_sandbox_workspace
 
     // A helper its agent starts over its link, in that running turn.
     let helper: ThreadId = IdGen::new().id(now_ms());
-    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None };
     conn.send(&NodeFrame::Helper(asked)).await;
     let granted = conn
         .until("the helper's leave", |f| match f {
@@ -6665,7 +6670,7 @@ async fn later_and_queued_helper_runs_over_a_sandbox_link_are_placed_at_its_prov
     start_turn(&mut conn, &parent).await;
     placed_at_provider(&m.hub, &parent, &lab, "the parent").await;
 
-    let ask = |thread: &ThreadId| pill_proto::wire::HelperFrame { thread: thread.clone(), parent: parent.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+    let ask = |thread: &ThreadId| pill_proto::wire::HelperFrame { thread: thread.clone(), parent: parent.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None };
     async fn leave(conn: &mut Conn, helper: &ThreadId) -> Result<pill_proto::wire::HelperGrant, String> {
         conn.until("the helper's leave", |f| match f {
             HubFrame::HelperGranted(g) if &g.helper == helper => Some(Ok(g.clone())),
@@ -6762,7 +6767,7 @@ async fn a_helpers_sandbox_workspace_ends_with_its_parents_turn_queued_or_runnin
     let row = placed_at_provider(&m.hub, &parent, &lab, "the self-woken parent").await;
     assert_eq!(row.turn_sandbox_workspace.as_deref(), Some(WS), "the self-woken parent: {row:?}");
 
-    let ask = |thread: &ThreadId| pill_proto::wire::HelperFrame { thread: thread.clone(), parent: parent.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+    let ask = |thread: &ThreadId| pill_proto::wire::HelperFrame { thread: thread.clone(), parent: parent.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None };
     async fn leave(conn: &mut Conn, helper: &ThreadId) -> Result<pill_proto::wire::HelperGrant, String> {
         conn.until("the helper's leave", |f| match f {
             HubFrame::HelperGranted(g) if &g.helper == helper => Some(Ok(g.clone())),

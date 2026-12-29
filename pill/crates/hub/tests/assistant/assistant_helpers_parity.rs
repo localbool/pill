@@ -185,7 +185,7 @@ async fn the_owners_helpers_routine_runs_and_untagged_thread_are_held_from_work_
     // His assistant, at work: a helper outside any project, and a
     // discussion it opens in a project.
     apply(&hub, "mine-turn", Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: mine.clone(), person_waiting: false, move_up_only_if_queued: false })).await;
-    let helper: ThreadId = made(&apply(&hub, "helper", Actor::Hub, Command::HubHelperWanted(HelperWanted { id: None, parent: mine.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None })).await);
+    let helper: ThreadId = made(&apply(&hub, "helper", Actor::Hub, Command::HubHelperWanted(HelperWanted { id: None, parent: mine.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None })).await);
     let opened = DiscussionCreate { project: ProjectId::parse(&books).unwrap(), title: "Ship the release".into(), first_message: "ship it".into(), mentions: Vec::new(), from_thread: Some(mine.clone()) };
     let shipped: ThreadId = made(&apply(&hub, "discussion", Actor::Thread { thread: mine.clone() }, Command::DiscussionCreate(opened)).await);
     // A routine of his on his line, and its run.

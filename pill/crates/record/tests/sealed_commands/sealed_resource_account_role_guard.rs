@@ -1136,6 +1136,8 @@ fn a_sealed_parent_never_starts_a_helper_in_a_workspace_role() {
             item: None,
             no_queue: false,
             wait_mode: None,
+            caller_in_vm: None,
+            caller_node: None,
         })
     };
     running(&mut w, &walls.inside);

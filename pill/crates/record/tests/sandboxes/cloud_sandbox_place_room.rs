@@ -294,7 +294,7 @@ impl Lab {
     }
 
     fn helper(&mut self, parent: &ThreadId, role: Option<&RoleId>, title: &str) -> Result<Thread, Rejected> {
-        let asked = self.w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: title.into(), role: role.cloned(), role_name: None, harness: None, model: None, item: None, no_queue: true, wait_mode: None }))?;
+        let asked = self.w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: title.into(), role: role.cloned(), role_name: None, harness: None, model: None, item: None, no_queue: true, wait_mode: None, caller_in_vm: None, caller_node: None }))?;
         Ok(self.row(&made(&asked)))
     }
 }

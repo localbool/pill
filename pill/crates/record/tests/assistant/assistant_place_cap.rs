@@ -136,7 +136,7 @@ fn ends(thread: &ThreadId) -> Command {
 }
 
 fn helper_of(parent: &ThreadId, title: &str) -> Command {
-    Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: title.into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None })
+    Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: title.into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None })
 }
 
 fn row(w: &World, thread: &ThreadId) -> Thread {

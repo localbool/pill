@@ -59,7 +59,8 @@ impl Runner {
     /// go ahead. The record decides; the node is told, with the thread's
     /// own token when it may.
     pub(super) async fn on_helper(&mut self, node: NodeId, frame: HelperFrame) {
-        let ask = HelperAsk::from_frame(&node, &frame);
+        let (caller_node, caller_in_vm) = self.caller_of(&node, &frame);
+        let ask = HelperAsk { caller_node, caller_in_vm, ..HelperAsk::from_frame(&node, &frame) };
         let refused = if self.held_elsewhere(&node, &frame.thread) {
             Some(LIVES_ELSEWHERE.to_owned())
         } else if self.outbox.is_sandbox_link(&node) {
@@ -81,7 +82,7 @@ impl Runner {
         // turn ended failed, and never told it may go (`#19755` P2-1).
         if let HelperAnswer::Granted { thread, .. } = &answer {
             let thread = thread.clone();
-            if let Err(reason) = self.given_leave(&node, &thread, &frame.parent).await {
+            if let Err(reason) = self.given_leave(&thread, &ask).await {
                 self.end_turn(&thread, format!("turn-ended:{thread}:refused-leave:{}", ask.at), HowEnded::Failed, Some(reason.clone())).await;
                 answer = HelperAnswer::Refused { asked: frame.thread.clone(), reason };
             }
@@ -105,6 +106,26 @@ impl Runner {
         if let HelperAnswer::Granted { thread, .. } = &answer {
             self.offer_tools(&node, thread).await;
         }
+    }
+
+    /// Which paired machine asks, and whether the thread it asks for is in an
+    /// Isolated VM there. The hub's own word first, of where it last sent that
+    /// thread: a machine that says otherwise, or nothing, takes it out of no VM.
+    /// Its word that the thread is in one is always taken; that it is in none,
+    /// only from one that says it reads the question
+    /// ([`wire::HELPER_IN_VM_FEATURE`]): taken off as it is read on any other's
+    /// line (`nodes::Lanes::helper_in_vm`), which may be gone by now. Neither of a
+    /// cloud sandbox's link, whose id is no machine's.
+    fn caller_of(&self, node: &NodeId, frame: &HelperFrame) -> (Option<NodeId>, Option<bool>) {
+        if self.outbox.is_sandbox_link(node) {
+            return (None, None);
+        }
+        let in_vm = if frame.in_vm == Some(true) || self.sent_to_vm_of(&frame.parent, node) {
+            Some(true)
+        } else {
+            frame.in_vm
+        };
+        (Some(node.clone()), in_vm)
     }
 
     /// Whether another than `node` holds `thread`. For a machine, a sandbox's
@@ -266,7 +287,14 @@ impl Runner {
     /// VM as its node begins it, and all it calls with it. Never while `parent`
     /// was itself sent there, nor unless the record says the helper runs on the
     /// bare machine ([`runs_bare`]).
-    pub(super) async fn given_leave(&mut self, node: &NodeId, thread: &ThreadId, parent: &ThreadId) -> Result<(), String> {
+    ///
+    /// Asked for from that machine's VM (`HelperAsk::caller_in_vm`), it runs
+    /// there: noted as sent to it, so that what its node begins of it by itself
+    /// is said to be in the VM too, until a turn is sent elsewhere or a later
+    /// task runs it on the bare machine. So too where `parent` was sent there
+    /// since it asked, this run having waited in the queue.
+    pub(super) async fn given_leave(&mut self, thread: &ThreadId, ask: &HelperAsk) -> Result<(), String> {
+        let (node, parent) = (&ask.node, &ask.parent);
         // An Agent-Managed server that does not take its work is given
         // neither its token nor the thread: one that waited in the queue may
         // have left the server's project, or the thread over it, since. Noted
@@ -308,7 +336,9 @@ impl Runner {
         if self.outbox.is_sandbox_link(node) {
             return self.note_begun_on_link(thread).await;
         }
-        if self.sent_to_vm_of(thread, node) && !self.sent_to_vm_of(parent, node) && runs_bare(&self.record, thread, parent).await {
+        if ask.caller_in_vm == Some(true) || self.sent_to_vm_of(parent, node) {
+            self.note_sent_to_vm(thread, Some(node));
+        } else if self.sent_to_vm_of(thread, node) && runs_bare(&self.record, thread, parent).await {
             self.note_sent_to_vm(thread, None);
         }
         Ok(())
@@ -327,7 +357,7 @@ impl Runner {
             None
         };
         match granted.as_ref().and_then(|answer| answer.frame(ask.at)) {
-            Some(frame) => match self.given_leave(&ask.node, thread, &ask.parent).await {
+            Some(frame) => match self.given_leave(thread, &ask).await {
                 Ok(()) => {
                     let frame = self.said_reads_only(frame).await;
                     self.transcripts.send_after(&ask.node, &frame);

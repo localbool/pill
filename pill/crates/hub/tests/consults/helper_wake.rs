@@ -82,7 +82,7 @@ async fn each_helpers_answer_wakes_its_parent_as_a_real_turn() {
 
     // The parent: a workhorse Hive starts.
     let mut ids = IdGen::new();
-    let made = HelperFrame { thread: ids.id(now_ms()), parent: hid.clone(), title: "The one that ships".into(), harness: "a-harness".into(), model: None, at: 0, role: Some("workhorse".into()) };
+    let made = HelperFrame { thread: ids.id(now_ms()), parent: hid.clone(), title: "The one that ships".into(), harness: "a-harness".into(), model: None, at: 0, role: Some("workhorse".into()), in_vm: None };
     node.send(&NodeFrame::Helper(made)).await;
     let grant = node.until("the leave for the parent", grant_of).await;
     node.applied(&grant.id).await;
@@ -94,7 +94,7 @@ async fn each_helpers_answer_wakes_its_parent_as_a_real_turn() {
     // It hands work to two helpers and ends its turn, parked on both.
     let mut helpers = Vec::new();
     for (at, title) in [(1, "The audit"), (2, "The benchmark")] {
-        let asked = HelperFrame { thread: ids.id(now_ms()), parent: pid.clone(), title: title.into(), harness: "a-harness".into(), model: None, at, role: None };
+        let asked = HelperFrame { thread: ids.id(now_ms()), parent: pid.clone(), title: title.into(), harness: "a-harness".into(), model: None, at, role: None, in_vm: None };
         node.send(&NodeFrame::Helper(asked)).await;
         let leave = node.until(&format!("the leave for {title}"), grant_of).await;
         node.applied(&leave.id).await;

@@ -59,6 +59,8 @@ fn helper(parent: &ThreadId, role: &RoleId, title: &str, wait_mode: Option<Helpe
         item: None,
         no_queue: false,
         wait_mode,
+        caller_in_vm: None,
+        caller_node: None,
     })
 }
 
@@ -718,6 +720,8 @@ fn again(parent: &ThreadId, id: &ThreadId, wait_mode: Option<HelperWaitMode>) ->
         item: None,
         no_queue: false,
         wait_mode,
+        caller_in_vm: None,
+        caller_node: None,
     })
 }
 

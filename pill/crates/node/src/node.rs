@@ -2049,10 +2049,17 @@ impl Shared {
     /// under one. A VM takes one run at a time, so a helper is never run in
     /// its parent's; and never on the machine in its place.
     pub(crate) fn start_refusal(&self, asker: &pill_proto::ThreadId, target: Option<&pill_proto::ThreadId>) -> Option<String> {
-        match self.isolated_or_under_isolated(asker) {
+        self.start_refusal_as(&self.isolated_or_under_isolated(asker), target)
+    }
+
+    /// [`Shared::start_refusal`], where `asker` is as
+    /// [`Shared::isolated_or_under_isolated`] said it (`asker_isolated`): for
+    /// one that tells the hub that very word, never one read again since.
+    pub(crate) fn start_refusal_as(&self, asker_isolated: &Result<bool, String>, target: Option<&pill_proto::ThreadId>) -> Option<String> {
+        match asker_isolated {
             Ok(false) => {}
             Ok(true) => return Some("the thread that asked runs in an Isolated VM, or under one that does: it starts no run on this machine".to_owned()),
-            Err(why) => return Some(why),
+            Err(why) => return Some(why.clone()),
         }
         let target = target.filter(|target| !self.is_vm_isolated(target))?;
         match self.isolated_ancestor(target) {

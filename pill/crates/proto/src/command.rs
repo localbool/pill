@@ -7585,6 +7585,11 @@ impl Command {
             // bundle sent, the one the View had then, which a replay may
             // find another of.
             Command::SidebarPageUpsert(a) if a.kit.is_some() => self.clone(),
+            // Where the thread that asks is, as the hub weighed it then: asked
+            // again after a reconnect, or of an upgraded hub, it may be weighed
+            // otherwise. Never one in an Isolated VM: what was let start outside
+            // one is not the answer to it.
+            Command::HubHelperWanted(a) if a.caller_in_vm != Some(true) && (a.caller_in_vm.is_some() || a.caller_node.is_some()) => self.clone(),
             _ => return Cow::Borrowed(self),
         };
         match &mut sent {
@@ -7613,6 +7618,10 @@ impl Command {
                 a.copied = None;
             }
             Command::SidebarPageUpsert(a) => a.kit = None,
+            Command::HubHelperWanted(a) => {
+                a.caller_in_vm = None;
+                a.caller_node = None;
+            }
             Command::ChannelInAppSend(a) => a.stored.clear(),
             Command::AskAnswer(a) => {
                 a.value.clear_hub_filled();
@@ -7917,6 +7926,17 @@ pub struct HelperWanted {
     /// ends; `all`: once all it waits on have). Left out: as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_mode: Option<HelperWaitMode>,
+    /// Whether the thread that starts it is in an Isolated VM of the machine
+    /// that asks: true, as the hub sent it there or that machine says so;
+    /// false, only where that machine says it is not and the hub sent it to
+    /// none. Left out: not known, and the record goes by its own rows. False
+    /// never takes out of a VM one the record has in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_in_vm: Option<bool>,
+    /// The paired machine that asks, by the connection it asked on, never by
+    /// its own word. Left out for a cloud sandbox's link, which is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_node: Option<NodeId>,
 }
 
 /// The draft as it is about to be sent.
@@ -12092,5 +12112,49 @@ mod kept_ask_media {
         assert_eq!(serde_json::from_value::<AskRaise>(wire).unwrap().project, Some(project));
         let command = Command::AskRaise(raise);
         assert!(matches!(command.as_sent(), std::borrow::Cow::Borrowed(_)), "the hub's same intent each try: kept as sent");
+    }
+
+    /// Where the harness that asks for a helper is, and on which machine: left
+    /// out where not known, so a command kept from before reads, and is written,
+    /// as it was.
+    #[test]
+    fn a_helper_wanted_from_before_says_nothing_of_where_it_was_asked_from() {
+        let parent = "thr_01JD0000000000000000000001";
+        let old = json!({ "parent": parent, "title": "Helps" });
+        let wanted: HelperWanted = serde_json::from_value(old).unwrap();
+        assert_eq!((wanted.caller_in_vm, &wanted.caller_node), (None, &None));
+        let written = serde_json::to_value(&wanted).unwrap();
+        assert!(written.get("caller_in_vm").is_none() && written.get("caller_node").is_none(), "{written}");
+        let node: NodeId = "nod_01JD0000000000000000000001".parse().unwrap();
+        for in_vm in [true, false] {
+            let said = HelperWanted { caller_in_vm: Some(in_vm), caller_node: Some(node.clone()), ..wanted.clone() };
+            let written = serde_json::to_value(&said).unwrap();
+            assert_eq!((&written["caller_in_vm"], &written["caller_node"]), (&json!(in_vm), &json!(node)));
+            assert_eq!(serde_json::from_value::<HelperWanted>(written).unwrap(), said);
+        }
+    }
+
+    /// Where a run was asked for from is the hub's weighing of it then, another
+    /// maybe when it is asked again: left out as sent, and the question is the same
+    /// as one a hub from before this kept. Never where that is an Isolated VM: that
+    /// and its machine stay, so nothing let start outside one answers for it.
+    #[test]
+    fn a_helper_wanted_is_as_sent_without_where_it_was_asked_from_but_from_a_vm() {
+        let node = |n: u8| -> NodeId { format!("nod_01JD000000000000000000000{n}").parse().unwrap() };
+        let wanted = |caller_in_vm: Option<bool>, caller_node: Option<NodeId>| {
+            let old: HelperWanted = serde_json::from_value(json!({ "parent": "thr_01JD0000000000000000000001", "title": "Helps" })).unwrap();
+            Command::HubHelperWanted(HelperWanted { caller_in_vm, caller_node, ..old })
+        };
+        let before = wanted(None, None);
+        assert!(matches!(before.as_sent(), std::borrow::Cow::Borrowed(_)));
+        for (in_vm, on) in [(None, Some(node(1))), (Some(false), Some(node(1))), (Some(false), Some(node(2))), (Some(false), None)] {
+            assert_eq!(*wanted(in_vm, on.clone()).as_sent(), before, "{in_vm:?} on {on:?}");
+        }
+        for on in [Some(node(1)), Some(node(2)), None] {
+            let from_vm = wanted(Some(true), on);
+            assert!(matches!(from_vm.as_sent(), std::borrow::Cow::Borrowed(_)), "kept whole: {from_vm:?}");
+            assert_ne!(*from_vm.as_sent(), before);
+        }
+        assert_ne!(*wanted(Some(true), Some(node(1))).as_sent(), *wanted(Some(true), Some(node(2))).as_sent());
     }
 }

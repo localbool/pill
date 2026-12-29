@@ -608,7 +608,7 @@ async fn a_helpers_turn_keeps_the_link_up_and_the_sandbox_awake() {
     let (mut conn, seq) = s.turn_open(&thread, "Start").await;
     let (sandbox, link) = (conn.sandbox.clone(), s.link(&thread));
     let helper: ThreadId = IdGen::new().id(now_ms());
-    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: thread.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: thread.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None };
     conn.send(&NodeFrame::Helper(asked)).await;
     let granted = conn
         .until("the helper's leave", |f| match f {
@@ -1303,7 +1303,7 @@ async fn link_helper(s: &Setup, conn: &mut Conn, thread: &ThreadId) -> ThreadId 
 /// it begun.
 async fn grant_helper(conn: &mut Conn, thread: &ThreadId) -> ThreadId {
     let helper: ThreadId = IdGen::new().id(now_ms());
-    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: thread.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: thread.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None };
     conn.send(&NodeFrame::Helper(asked)).await;
     let granted = conn
         .until("the helper's leave", |f| match f {

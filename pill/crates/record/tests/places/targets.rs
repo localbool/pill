@@ -585,7 +585,7 @@ fn a_helper_of_an_isolated_thread_runs_isolated() {
     w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: parent.clone(), target: Some(target(format!("vm:{mac}"))), continue_with: None }));
     w.hub(Command::HubTurnWanted(TurnWanted { thread: parent.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let helper: ThreadId = made(
-        &w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: "The review".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None }))
+        &w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: "The review".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None }))
             .unwrap(),
     );
     assert_eq!(w.store.find::<Thread>(helper.as_str()).unwrap().unwrap().target, Some(target(format!("vm:{mac}"))));
@@ -593,7 +593,7 @@ fn a_helper_of_an_isolated_thread_runs_isolated() {
     let ws_parent = w.thread(None, "Default work");
     w.ok(w.member(), set_default(Some(target(format!("vm:{mac}")))));
     w.hub(Command::HubTurnWanted(TurnWanted { thread: ws_parent.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
-    let want = |title: &str| Command::HubHelperWanted(HelperWanted { id: None, parent: ws_parent.clone(), title: title.into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None });
+    let want = |title: &str| Command::HubHelperWanted(HelperWanted { id: None, parent: ws_parent.clone(), title: title.into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None });
     let pinned: ThreadId = made(&w.hub(want("Pinned")).unwrap());
     assert_eq!(w.store.find::<Thread>(pinned.as_str()).unwrap().unwrap().target, Some(target(format!("vm:{mac}"))));
     // Directly on the machine: a helper of a thread that is not isolated
@@ -790,7 +790,7 @@ fn a_thread_narrows_its_own_network_and_the_threads_under_it() {
     assert_eq!(network_of(&w, &child), Some(OFF));
     w.hub(Command::HubTurnWanted(TurnWanted { thread: parent.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let wanted: ThreadId = made(
-        &w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: "The review".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None }))
+        &w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: parent.clone(), title: "The review".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None }))
             .unwrap(),
     );
     assert_eq!(network_of(&w, &wanted), Some(OFF));

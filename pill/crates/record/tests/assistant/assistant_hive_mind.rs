@@ -514,7 +514,7 @@ fn the_owners_side_of_the_circle_is_his_assistant_thread_alone() {
     let mut s = setup();
     let (tara, mine) = (talk(&s.w, &s.tara), owners_assistant(&s.w));
     running(&mut s.w, &mine);
-    let helper: ThreadId = made(&s.w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: mine.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None })).unwrap());
+    let helper: ThreadId = made(&s.w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: mine.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None })).unwrap());
     let his: RoutineId = made(&s.w.ok(
         s.w.member(),
         Command::AssistantRoutineUpsert(RoutineUpsert { routine: None, name: "Bill reminder".into(), owner: None, line: "imessage".into(), when: RoutineWhen::Manual, text: "Remind me to pay the bill".into(), on: true, model: None, harness: None, effort: None, target: None, to: None, speed: None }),

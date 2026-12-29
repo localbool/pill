@@ -569,6 +569,8 @@ fn wanted(parent: &ThreadId, id: Option<&ThreadId>, role: Option<&str>, name: Op
         item: None,
         no_queue: false,
         wait_mode: None,
+        caller_in_vm: None,
+        caller_node: None,
     })
 }
 

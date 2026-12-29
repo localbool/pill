@@ -22,7 +22,7 @@ use pill_proto::integrations_exec::{
     INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SANDBOX_FEATURE,
 };
 use pill_proto::vm::{VmDriverKind, VmReport, VmSettings};
-use pill_proto::wire::{CAP_PAGE_ACTIONS, FilePiece, FoundFrame, HarnessSignInAction, HarnessSignInStateFrame, HarnessUpdatesAction, HarnessUpdatesState, HubFrame, NodeFrame, ReadFile, FILES_AGENT_READS_FEATURE, FILES_REVEAL_FEATURE, FILES_V2_FEATURE, HARNESS_SIGN_IN_FEATURE, HARNESS_UPDATES_FEATURE};
+use pill_proto::wire::{CAP_PAGE_ACTIONS, FilePiece, FoundFrame, HarnessSignInAction, HarnessSignInStateFrame, HarnessUpdatesAction, HarnessUpdatesState, HubFrame, NodeFrame, ReadFile, FILES_AGENT_READS_FEATURE, FILES_REVEAL_FEATURE, FILES_V2_FEATURE, HARNESS_SIGN_IN_FEATURE, HARNESS_UPDATES_FEATURE, HELPER_IN_VM_FEATURE};
 use pill_proto::{Actor, Command, Envelope, IdGen, NodeId, ThreadId};
 use serde_json::{json, Value};
 
@@ -50,9 +50,14 @@ struct World {
 
 /// The studio's line to `hub`, welcomed.
 async fn line_of(hub: &Hub, node_id: &NodeId) -> StandIn {
+    line_saying(hub, node_id, &[]).await
+}
+
+/// [`line_of`], its node saying `more` too.
+async fn line_saying(hub: &Hub, node_id: &NodeId, more: &[&str]) -> StandIn {
     // It runs integrations, signs harnesses in and updates them too, so an
     // order for one would be sent to it.
-    let features = [
+    let mut features = vec![
         "durable_steer",
         "microvm",
         FILES_V2_FEATURE,
@@ -70,6 +75,7 @@ async fn line_of(hub: &Hub, node_id: &NodeId) -> StandIn {
         HARNESS_UPDATES_FEATURE,
         CAP_PAGE_ACTIONS,
     ];
+    features.extend(more);
     match StandIn::hello_full(&format!("ws://{}", hub.node_address()), node_id.as_str(), KEY, None, false, &features).await {
         Greeted::Welcomed(node, _) => node,
         Greeted::Refused(why) => panic!("not welcomed: {why}"),
@@ -595,7 +601,12 @@ async fn helps_from_now(w: &World, helper: &ThreadId, parent: &ThreadId) {
 /// `parent`'s harness asks to give `helper` a task: leave, no leave, or a wait
 /// (`None`).
 async fn asks_for(w: &mut World, parent: &ThreadId, helper: &ThreadId) -> Option<Result<(), String>> {
-    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Moves out".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+    asks_saying(w, parent, helper, None).await
+}
+
+/// [`asks_for`], the machine saying whether `parent` is in its VM.
+async fn asks_saying(w: &mut World, parent: &ThreadId, helper: &ThreadId, in_vm: Option<bool>) -> Option<Result<(), String>> {
+    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Moves out".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm };
     w.node.send(&NodeFrame::Helper(asked)).await;
     leave_of(w, helper).await
 }
@@ -739,6 +750,189 @@ async fn a_helper_let_go_of_the_queue_is_out_of_the_vm_beside_a_parent_on_the_ma
     }
 }
 
+/// A helper asked for beside a parent on the machine, which waits in the queue
+/// while that parent is sent into the VM there, is noted as sent there too as it
+/// is let go of, though asked for from outside one: what its node begins of it by
+/// itself is taken for in the VM.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_let_go_of_the_queue_is_in_the_vm_its_parent_was_sent_to_since() {
+    for says in [None, Some(false)] {
+        let mut w = world(&format!("vm-parent-sent-since-{}", says.is_some())).await;
+        w.node = line_saying(&w.hub, &w.node_id, &[HELPER_IN_VM_FEATURE]).await;
+        let (mac, project) = (w.node_id.clone(), w.project.clone());
+        let helper = ran_at(&mut w, "node", Some(&project)).await;
+        let parent = running_at(&mut w, "node", Some(&project)).await;
+        helps_from_now(&w, &helper, &parent).await;
+        w.member.done("project.pause", json!({ "project": project, "reason": "On hold" }));
+        assert_eq!(asks_saying(&mut w, &parent, &helper, says).await, None, "{says:?}: it waits");
+        let sent_to_vm = |w: &World| w.hub.transcripts.view(&helper).and_then(|view| view.sent_to_vm).map(|node| *node);
+        assert_eq!(sent_to_vm(&w), None, "{says:?}: the premise");
+
+        w.hub.transcripts.set(&parent, pill_hub::transcripts::Meta::SentToVm(Some(mac.clone())));
+        w.member.done("project.resume", json!({ "project": project }));
+        assert_eq!(leave_of(&mut w, &helper).await, Some(Ok(())), "{says:?}: let go of");
+        w.hub.settle().await;
+        assert_eq!(sent_to_vm(&w), Some(mac), "{says:?}");
+        w.node.send(&NodeFrame::Entry(mark_piece(&helper, 3, started()))).await;
+        row_until(&w.hub, &helper, "its run, in the VM", |row| row.turn_in_vm).await;
+    }
+}
+
+/// A thread the record has in the VM, of which the hub kept no note that it sent
+/// it there (from before it did, or its transcripts put back), starts nothing in a
+/// thread that is no helper of its, whatever its machine says or leaves unsaid.
+/// One on the machine, only set to run in the VM next, does where its machine says
+/// it is in none, and not where nothing is said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_the_record_alone_has_in_the_vm_starts_nothing_in_a_thread_not_its_helper() {
+    for (at, reads, says, starts) in [
+        ("vm", true, Some(false), false),
+        ("vm", true, None, false),
+        ("vm", false, None, false),
+        ("vm", false, Some(false), false),
+        ("set to it", true, Some(false), true),
+        ("set to it", true, None, false),
+        ("set to it", false, Some(false), false),
+        ("node", false, None, true),
+    ] {
+        let what = |when: &str| format!("{at}, reads {reads}, says {says:?}: {when}");
+        let mut w = world(&format!("vm-record-alone-{}-{reads}-{}", at.replace(' ', "-"), says.is_some())).await;
+        if reads {
+            w.node = line_saying(&w.hub, &w.node_id, &[HELPER_IN_VM_FEATURE]).await;
+        }
+        let other = ran_at(&mut w, "node", None).await;
+        let parent = running_at(&mut w, if at == "vm" { "vm" } else { "node" }, None).await;
+        if at == "set to it" {
+            w.member.done("thread.set_target", json!({ "thread": parent, "target": format!("vm:{}", w.node_id) }));
+        }
+        w.hub.transcripts.set(&parent, pill_hub::transcripts::Meta::SentToVm(None));
+        w.hub.settle().await;
+        assert!(w.hub.transcripts.view(&parent).is_some_and(|view| view.sent_to_vm.is_none()), "{}", what("the premise: no note of it"));
+
+        let before = row_until(&w.hub, &other, "it", |_| true).await;
+        let answer = asks_saying(&mut w, &parent, &other, says).await;
+        let after = row_until(&w.hub, &other, "it", |_| true).await;
+        if starts {
+            assert_eq!((answer, after.state), (Some(Ok(())), pill_proto::ThreadState::Running), "{}", what("as ever"));
+        } else {
+            assert!(matches!(&answer, Some(Err(why)) if why.contains("only in helpers of its own")), "{}: {answer:?}", what("refused"));
+            assert_eq!((after.rev, after.state), (before.rev, before.state), "{}", what("nothing is written of it"));
+        }
+    }
+}
+
+/// Where `helper` is, as the record and the hub's own note have it: set to run in
+/// a VM, marked as in one and for certain, and noted as sent to one.
+async fn in_vm_as_said(w: &World, helper: &ThreadId) -> (bool, bool, bool, bool) {
+    w.hub.settle().await;
+    let row = row_until(&w.hub, helper, "it", |_| true).await;
+    let vm = pill_proto::targets::ExecTarget::Vm { node: w.node_id.clone() };
+    let sent = w.hub.transcripts.view(helper).and_then(|view| view.sent_to_vm);
+    assert!(row.turn_vm_host.is_none() && sent.as_deref().is_none_or(|node| node == &w.node_id), "on another machine: {row:?} {sent:?}");
+    (row.target == Some(vm), row.turn_placed_in_vm.is_some(), row.turn_vm_marked, sent.is_some())
+}
+
+/// The machine's word that a thread the hub sent to its VM is not in it is not
+/// taken, nor is it missed where nothing is said: what that thread starts is in
+/// the VM for certain, new or there already, and it starts nothing in a thread
+/// that is no helper of its.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machines_word_takes_nothing_out_of_the_vm_the_hub_sent_it_to() {
+    for (n, (reads, says)) in [(true, Some(false)), (true, Some(true)), (true, None), (false, None), (false, Some(false))].into_iter().enumerate() {
+        let what = |when: &str| format!("reads {reads}, says {says:?}: {when}");
+        let mut w = world(&format!("vm-word-not-taken-{n}")).await;
+        if reads {
+            w.node = line_saying(&w.hub, &w.node_id, &[HELPER_IN_VM_FEATURE]).await;
+        }
+        let helper = ran_at(&mut w, "node", None).await;
+        let other = ran_at(&mut w, "node", None).await;
+        let parent = running_at(&mut w, "vm", None).await;
+        helps_from_now(&w, &helper, &parent).await;
+
+        let new: ThreadId = IdGen::new().id(now_ms());
+        assert_eq!(asks_saying(&mut w, &parent, &new, says).await, Some(Ok(())), "{}", what("a new one"));
+        assert_eq!(in_vm_as_said(&w, &new).await, (true, true, true, true), "{}", what("a new one"));
+        assert_eq!(asks_saying(&mut w, &parent, &helper, says).await, Some(Ok(())), "{}", what("one there already"));
+        assert_eq!(in_vm_as_said(&w, &helper).await, (false, true, true, true), "{}", what("one there already"));
+
+        let before = row_until(&w.hub, &other, "it", |_| true).await;
+        let refused = asks_saying(&mut w, &parent, &other, says).await;
+        assert!(matches!(&refused, Some(Err(why)) if why.contains("only in helpers of its own")), "{}: {refused:?}", what("no helper of its"));
+        let after = row_until(&w.hub, &other, "it", |_| true).await;
+        assert_eq!((after.rev, after.state), (before.rev, before.state), "{}", what("nothing is written of it"));
+
+        // Its node begins the new one's run, which the hub sent nowhere.
+        w.node.send(&NodeFrame::Entry(mark_piece(&new, 1, started()))).await;
+        let row = row_until(&w.hub, &new, "its run", |row| row.turn_in_vm).await;
+        assert_eq!(row.node.as_ref(), Some(&w.node_id), "{}", what("begun in the VM"));
+    }
+}
+
+/// The machine's word that a thread is in its VM is always taken, though the hub
+/// sent it to none: a new helper is pinned to that machine's VM, and one there
+/// already is held in it until a later task runs it on the bare machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machines_word_that_a_thread_is_in_its_vm_is_taken_until_a_later_task_outside() {
+    for reads in [true, false] {
+        let what = |when: &str| format!("reads {reads}: {when}");
+        let mut w = world(&format!("vm-word-taken-{reads}")).await;
+        if reads {
+            w.node = line_saying(&w.hub, &w.node_id, &[HELPER_IN_VM_FEATURE]).await;
+        }
+        let helper = ran_at(&mut w, "node", None).await;
+        let parent = running_at(&mut w, "node", None).await;
+        helps_from_now(&w, &helper, &parent).await;
+        assert_eq!(in_vm_as_said(&w, &helper).await, (false, false, false, false), "{}", what("the premise"));
+
+        let new: ThreadId = IdGen::new().id(now_ms());
+        assert_eq!(asks_saying(&mut w, &parent, &new, Some(true)).await, Some(Ok(())), "{}", what("a new one"));
+        assert_eq!(in_vm_as_said(&w, &new).await, (true, true, true, true), "{}", what("a new one"));
+
+        assert_eq!(asks_saying(&mut w, &parent, &helper, Some(true)).await, Some(Ok(())), "{}", what("one there already"));
+        assert_eq!(in_vm_as_said(&w, &helper).await, (false, true, true, true), "{}", what("one there already"));
+        w.node.send(&NodeFrame::Entry(mark_piece(&helper, 3, started()))).await;
+        row_until(&w.hub, &helper, "its run, in the VM", |row| row.turn_in_vm).await;
+        w.node.send(&NodeFrame::Entry(mark_piece(&helper, 4, ended(pill_proto::wire::TurnOutcome::Completed)))).await;
+        row_until(&w.hub, &helper, "its run over", |row| row.state != pill_proto::ThreadState::Running && !row.turn_in_vm).await;
+
+        assert_eq!(asks_saying(&mut w, &parent, &helper, Some(false)).await, Some(Ok(())), "{}", what("a later task"));
+        assert_eq!(in_vm_as_said(&w, &helper).await, (false, false, false, false), "{}", what("out of the VM"));
+        w.node.send(&NodeFrame::Entry(mark_piece(&helper, 5, started()))).await;
+        let until = tokio::time::Instant::now() + Duration::from_secs(20);
+        while !w.hub.transcripts.view(&helper).is_some_and(|view| view.turn_open && view.started_seq == 5) {
+            assert!(tokio::time::Instant::now() < until, "its start is written");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(in_vm_as_said(&w, &helper).await, (false, false, false, false), "{}", what("begun on the machine"));
+    }
+}
+
+/// A thread on the machine, only set to run in its VM next: its machine's word
+/// that it is in none is taken from a node that reads the question, and what it
+/// starts is marked as in no VM. From any other, or with nothing said, it is held
+/// as in the VM, as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machines_word_that_a_thread_is_in_no_vm_is_taken_only_from_one_that_reads_the_question() {
+    for (reads, says) in [(true, Some(false)), (true, None), (false, Some(false)), (false, None)] {
+        let held = !(reads && says.is_some());
+        let what = |when: &str| format!("reads {reads}, says {says:?}: {when}");
+        let mut w = world(&format!("vm-word-bare-{reads}-{}", says.is_some())).await;
+        if reads {
+            w.node = line_saying(&w.hub, &w.node_id, &[HELPER_IN_VM_FEATURE]).await;
+        }
+        let helper = ran_at(&mut w, "node", None).await;
+        let parent = running_at(&mut w, "node", None).await;
+        helps_from_now(&w, &helper, &parent).await;
+        w.member.done("thread.set_target", json!({ "thread": parent, "target": format!("vm:{}", w.node_id) }));
+
+        let new: ThreadId = IdGen::new().id(now_ms());
+        assert_eq!(asks_saying(&mut w, &parent, &new, says).await, Some(Ok(())), "{}", what("a new one"));
+        assert_eq!(in_vm_as_said(&w, &new).await, (true, held, false, false), "{}", what("a new one"));
+        assert_eq!(asks_saying(&mut w, &parent, &helper, says).await, Some(Ok(())), "{}", what("one there already"));
+        assert_eq!(in_vm_as_said(&w, &helper).await, (false, held, false, false), "{}", what("one there already"));
+    }
+}
+
 /// The VM's harness begins a turn by itself while the record already runs one
 /// for a message that waits, not placed yet: the record is told the turn runs
 /// in the VM, though the thread is set to run on the machine itself.
@@ -853,7 +1047,7 @@ async fn a_helper_left_in_the_vm_is_out_of_it_once_given_a_task_on_the_machine_a
         assert!(before.turn.is_none() && before.turn_placed_in_vm.is_some(), "{what}, the premise: idle, left in the VM: {before:?}");
         assert_eq!(sent_to_vm(&w, &helper), Some(mac.clone()), "{what}, the premise");
 
-        let asked = HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Moves out".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+        let asked = HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Moves out".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None };
         w.node.send(&NodeFrame::Helper(asked)).await;
         let leave = w
             .node

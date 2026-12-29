@@ -619,7 +619,7 @@ fn a_contacts_helper_keeps_notes_as_its_contact_and_none_once_read_only() {
     let tara = conversation(&s.w, &s.tara);
     let Actor::Thread { thread: hers } = &tara else { unreachable!() };
     assert_eq!(s.w.hub(Command::HubTurnWanted(TurnWanted { thread: hers.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap().output, Output::Started);
-    let helper: ThreadId = made(&s.w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: hers.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None })).unwrap());
+    let helper: ThreadId = made(&s.w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: hers.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None })).unwrap());
     let as_helper = World::agent(&helper);
     let kept = note_of(&s.w.ok(as_helper.clone(), note(AssistantNoteScope::TrustedCircle, None, "Found a table", "At Nobu, 8pm.")));
     let kept = row(&s.w, &kept);
