@@ -20,8 +20,9 @@
 //   - Resend's and Stripe's at Read-only and Standard (Stripe's Read-only with its sign-in's own line under it), Microsoft
 //     365's, Stripe Link's, WhatsApp's and Replicate's: a key, a device code and a QR, each with words of its own.
 //   - DefectDojo's, and Stripe Link's with Financial insights alone: a list short enough to look thin.
-//   - Heroku's, Netlify's, Airtable's, Vercel's and QuickBooks' at Read-only: the most blank space under a short list,
-//     the room its longest level takes. What each picture leaves blank is said, and more than BLANK of it is missed.
+//   - Heroku's, Netlify's, Airtable's and Vercel's at Read-only: the most blank space under a short list, the room its
+//     longest level takes. What each picture leaves blank is said, and more than BLANK of it is missed. Not QuickBooks',
+//     held back from the catalog (HIDDEN_CATALOG_IDS), nor Helm's, which keeps no profile, so its sheet asks no level.
 //   - GitHub's, Buildkite's, Docker's, Hetzner Cloud's, Forgejo's, Grafana's, Replicate's, Telegram's and Stripe Link's
 //     profile page, "Can do": connected first through the hub's own commands.
 //
@@ -219,12 +220,10 @@ for (const [view, width, height, finger] of VIEWS) {
       };
       await connectSheet(app, "stripe-link", "Stripe Link", [RO, ST, AD], tag, "", "stripe-link-insights", insightsAlone);
       await connectSheet(app, "defectdojo", "DefectDojo", [RO, ST], tag);
-      await connectSheet(app, "helm", "Helm", [RO, ST], tag);
       await connectSheet(app, "heroku", "Heroku", [RO, ST], tag, "Browser sign-in");
       await connectSheet(app, "netlify", "Netlify", [RO, ST], tag, "Browser sign-in");
       await connectSheet(app, "airtable", "Airtable", [RO, ST], tag);
       await connectSheet(app, "vercel", "Vercel", [RO, ST], tag);
-      await connectSheet(app, "quickbooks", "QuickBooks", [RO, AD], tag);
       await connectSheet(app, "uber", "Uber", [RO, ST], tag);
       await connectSheet(app, "wacli", "WhatsApp", [RO, ST], tag);
       await connectSheet(app, "replicate", "Replicate", [RO, ST, AD], tag);
