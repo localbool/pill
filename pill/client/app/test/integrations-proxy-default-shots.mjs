@@ -149,6 +149,7 @@ const HOST = "section[aria-labelledby=int-host]";
 const RUNS = "section[aria-labelledby=int-runs]";
 const SWITCH = `document.querySelector('${HOST} [role=switch], ${HOST} .u-switch')`;
 const switchOn = `(() => { const s = ${SWITCH}; return !!s && (s.getAttribute('aria-checked') === 'true' || s.dataset.state === 'checked' || s.hasAttribute('data-checked')); })()`;
+const switchShut = `(() => { const s = ${SWITCH}; return !s || s.disabled === true || s.getAttribute('aria-disabled') === 'true' || s.hasAttribute('data-disabled'); })()`;
 const caption = `(document.querySelector('${HOST} .um-int-say')?.textContent ?? '')`;
 const SHEET_TEXT = `(document.querySelector('.u-sheet')?.textContent ?? '')`;
 
@@ -311,7 +312,9 @@ async function walkTriggers(app, tag, mode, w) {
     }
     cmd(app.hub, "integration.update", { connection: w.conn[id], proxy_allowed: false });
     await runsOn(app, id);
-    await app.until(`!!${SWITCH} && !${switchOn} && ${SWITCH}.getAttribute('aria-busy') !== 'true'`, 12_000).catch(() => {});
+    // Off, it cannot be turned on until its machine says its sandbox holds a call from elsewhere: the first page after a
+    // load may show before that is heard, and a press then does nothing.
+    await app.until(`!!${SWITCH} && !${switchOn} && ${SWITCH}.getAttribute('aria-busy') !== 'true' && !${switchShut}`, 12_000).catch((e) => console.log(`${tag} ${id}: ${String(e.message ?? e).slice(0, 200)}`));
     await app.run(`${SWITCH}?.click()`);
     await shot(app, `detail-${id}-confirm`, `${SHEET_TEXT}.includes(${J(want)})`, tag);
     await closeSheets(app);
