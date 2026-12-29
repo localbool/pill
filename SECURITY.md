@@ -1257,7 +1257,7 @@ owner's. The hub refuses these to anyone else, whatever they are sent by:
   from a machine or brings files back to it (`job.start`); adding, changing, trying or removing an MCP server;
   adding, changing, ordering or removing a sandbox provider; and attaching a plugin or checking one. Each is
   refused before a pasted key is kept or anything is run. A job in a cloud sandbox that touches no machine is
-  any member's;
+  any member's when it names a sandbox;
 - a machine's own files and what is found on it: every read of a file or folder by its path, every `files.`
   read, a stream ticket or a download link for one, a past session kept there, and what is installed, signed in
   or kept there (`git.detect`, `memory.detect`, `node.detect_local_skills`). So is making a deliverable of a
@@ -1269,8 +1269,13 @@ owner's. The hub refuses these to anyone else, whatever they are sent by:
 
 This is about what a member does themselves. A thread is held to its own walls (its folders, its project, what
 asks first), whoever started it, so a thread another member starts on a machine still runs commands there, and
-so does a job such a thread asks for and they say yes to. A routine or a connection that runs a script is any
-member's to make.
+so does a job such a thread asks for and they say yes to.
+
+For now three things above are still open to any member: making a routine or a connection that runs a script;
+setting which folders a project's threads reach on a machine (`project.set_folder_access` with a machine named),
+which goes before what the owner set there; and installing or updating a plugin whose package is already on the
+hub (`plugin.install`, `plugin.update`), whose program the hub then runs for its channel (`channel.check`), held to
+the permissions they gave it.
 
 ## The hub's local socket, and paired devices
 

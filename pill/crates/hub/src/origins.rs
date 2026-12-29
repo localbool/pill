@@ -69,7 +69,7 @@ fn host_of(at: &str) -> Option<&str> {
         Some(v6) => v6.split_once(']').filter(|(host, _)| host.parse::<std::net::Ipv6Addr>().is_ok())?,
         None => at.split_at(at.find(':').unwrap_or(at.len())),
     };
-    (rest.is_empty() || rest.strip_prefix(':').is_some_and(|port| port.parse::<u16>().is_ok())).then_some(host)
+    (rest.is_empty() || rest.strip_prefix(':').is_some_and(|port| port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok())).then_some(host)
 }
 
 /// Whether an origin (`plain`) is a page on this machine: `http://` or
@@ -208,6 +208,8 @@ mod tests {
             "http://[::1].evil.example:80",
             "http://[localhost]",
             "http://localhost:80:evil",
+            "http://localhost:+80",
+            "http://[::1]:+80",
         ] {
             assert!(!allowed(origin, "hub.example.com").await, "{origin}");
         }
