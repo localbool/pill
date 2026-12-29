@@ -371,7 +371,8 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
           const L = states.list, Q = states.rtlList;
           assert.ok(L.padEnd >= 24 - 0.01, `${m}: a noted list number keeps the button's corner: ${J(L)}`);
           assert.ok(L.words.right <= L.btn.left + 0.5 && L.words.left >= L.marker.right, `${m}: the digits clear of the list button and the marker: ${J(L)}`);
-          assert.ok(Q.rtl && Q.btn.left - Q.cell.left <= 2, `${m}: right to left, the list button at the left: ${J(Q)}`);
+          // 3px in (sheet-po2b.css), clear of the selection's ring, and the gridline's 1px where the cell draws it there.
+          assert.ok(Q.rtl && Q.btn.left - Q.cell.left >= 2.99 && Q.btn.left - Q.cell.left <= 4.01, `${m}: right to left, the list button at the left: ${J(Q)}`);
           assert.ok(Q.marker.left >= Q.btn.right + 2 && Q.words.left >= Q.marker.right && Q.words.right <= Q.cell.right, `${m}: right to left, marker past the list button, the digits clear of both: ${J(Q)}`);
         }
         // A draft alone: hollow, its own inset ring (1.5px as written; Chrome snaps a computed outline width under 2px to
