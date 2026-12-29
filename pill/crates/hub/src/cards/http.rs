@@ -496,8 +496,9 @@ pub fn rewrite_html(html: &str, card: &Card, tags: &str, base: &str, cap: Option
         put.push_str(&helper_script(base, cap, key, !actions.is_empty()));
         if card.payload.has_kit() {
             // At its link it is a page of its own, on a phone at the phone's
-            // width; one it gives itself comes later, and wins.
-            put.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
+            // width, which iOS does not zoom in on as a field is typed in; one
+            // it gives itself comes later, and wins.
+            put.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, maximum-scale=1\">\n");
             put.push_str(super::app::KIT);
         }
     }

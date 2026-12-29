@@ -1923,7 +1923,7 @@ async fn at_its_link_the_kit_goes_in_after_the_helper_and_into_no_other_page() {
     let (helper, kit) = (page.find("window.pillCard=").unwrap(), page.find(app::KIT).unwrap());
     assert!(helper < kit && kit < page.find("<title>Loan").unwrap(), "the helper, the kit, then the page's own");
     assert!(!page.contains("http-equiv"), "no second policy, which would stop the helper's post");
-    let viewport = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n";
+    let viewport = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, maximum-scale=1\">\n";
     assert_eq!(page.replacen(&format!("{viewport}{}", app::KIT), "", 1), bare, "and nothing else changed");
     // Locked, its form is Pill's own page and has none.
     c.password_hash = Some(secret::hash_password("hunter22".into()).await.unwrap());

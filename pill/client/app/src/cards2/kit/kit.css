@@ -72,7 +72,7 @@ input:not([type="range"], [type="checkbox"], [type="radio"], [type="color"], [ty
 :is(input:not([type="range"], [type="checkbox"], [type="radio"]), select, textarea):focus-visible { background: color-mix(in srgb, var(--text) 8%, var(--raised)); }
 textarea { padding-block: 8px; border-radius: 16px; resize: vertical; }
 ::placeholder { color: var(--soft); opacity: 1; }
-select { appearance: none; -webkit-appearance: none; padding-inline-end: 34px; background-image: linear-gradient(45deg, transparent 50%, var(--soft) 0), linear-gradient(-45deg, transparent 50%, var(--soft) 0); background-position: calc(100% - 19px) 55%, calc(100% - 14px) 55%; background-size: 5px 5px; background-repeat: no-repeat; }
+select { appearance: none; -webkit-appearance: none; padding-inline-end: 34px; background-image: linear-gradient(45deg, transparent calc(50% - 1.1px), var(--soft) calc(50% - 0.6px) calc(50% + 0.6px), transparent calc(50% + 1.1px)), linear-gradient(-45deg, transparent calc(50% - 1.1px), var(--soft) calc(50% - 0.6px) calc(50% + 0.6px), transparent calc(50% + 1.1px)); background-position: calc(100% - 19px) 55%, calc(100% - 14px) 55%; background-size: 5px 5px; background-repeat: no-repeat; }
 :root[dir="rtl"] select { background-position: 14px 55%, 19px 55%; }
 option { background: var(--raised); color: var(--text); }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
@@ -88,10 +88,9 @@ th.num { font-weight: 500; }
   button.primary:hover { background: color-mix(in srgb, var(--text) 88%, var(--card)); }
   pill-tabs button:hover { background: none; color: var(--text); }
 }
-/* A finger's targets; and type a phone does not zoom in on. */
+/* A finger's targets. A field keeps its size: the page's viewport is what stops a phone zooming in on it. */
 @media (pointer: coarse) {
   button, select, input:not([type="range"], [type="checkbox"], [type="radio"]) { min-height: 44px; }
-  :is(input, select, textarea) { font-size: 16px !important; }
   pill-tabs button { height: 38px; min-height: 0; line-height: 38px; }
   input[type="range"] { height: 44px; margin: -12px 0; }
   label:has(> input:is([type="checkbox"], [type="radio"])) { min-height: 44px; }
