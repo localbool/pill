@@ -150,6 +150,8 @@ const size = async (app, width, height) => {
   await app.until(`innerWidth === ${width} && innerHeight === ${height}`, 5_000);
   await app.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
 };
+/** Past `n` frames, however long the machine takes to draw them. */
+const drawn = (app, n) => app.run(`new Promise((r) => { let n = ${n}; const f = () => (n-- ? requestAnimationFrame(f) : r(true)); f(); })`);
 const LIST = `document.querySelector('.main.akn')`;
 /** Made narrower: what was open beside the list has the page, no Close, its trail's Inbox the way up. */
 const ALONE = (id) => `(!!${VIEW(id)} && !${VIEW(id)}.querySelector('.akv-x') && !!${LIST}?.hidden && ${WAY(id)}?.textContent.trim() === 'Inbox')`;
@@ -266,7 +268,7 @@ test("the last ask answered while the list is kept out of sight: the list comes 
     await app.until(`document.querySelectorAll('.main.akn li.akno').length === 14`, 10_000);
     await app.run(`${FACE(ask)}.click()`);
     await app.until(`!!${VIEW(ask)}?.querySelector('.akv-x') && !!${SCROLLER}`, 15_000);
-    await app.run(`new Promise((r) => setTimeout(r, 300))`);
+    await drawn(app, 6);
     const middle = `(() => { const s = ${SCROLLER}; s.scrollTop = Math.round((s.scrollHeight - s.clientHeight) / 2); return s.scrollTop; })()`;
     const before = await app.run(middle);
     assert.ok(before > 100, `the list beside the ask scrolls: ${before}`);
@@ -275,28 +277,44 @@ test("the last ask answered while the list is kept out of sight: the list comes 
 
     const send = `[...${VIEW(ask)}.querySelectorAll('button.pri')].find((b) => b.textContent.trim() === 'Send')`;
     await app.until(`!!${send} && !${send}.disabled`, 10_000);
-    await app.run(`${send}.click()`);
     const CLEAR = `document.querySelector('.main.akn .aclr')`;
+    // Where All clear stood in each frame drawn with it, as the browser measured it after that frame's last layout: read by a
+    // script it may stand elsewhere until the first, as the list finds its width only then. Watched anew in each frame: one
+    // watch says nothing of what comes on out of view and stays there.
+    await app.run(`(() => {
+      const seen = window.__clear = [];
+      const each = () => {
+        const c = ${CLEAR};
+        if (c) new IntersectionObserver((es, io) => { io.disconnect(); for (const { boundingClientRect: r } of es) if (r.height > 0) seen.push([Math.round(r.top), Math.round(r.bottom)]); }).observe(c);
+        requestAnimationFrame(each);
+      };
+      each();
+      return true;
+    })()`);
+    await app.run(`${send}.click()`);
     await app.until(`!document.querySelector('.main.akv') && ${LIST}?.getClientRects().length > 0 && !!${CLEAR} && !${ROW(ask)}`, 15_000);
-    // Past the frames a list is still put back in.
-    await app.run(`new Promise((r) => setTimeout(r, 400))`);
+    // Past the frames a list is still put back in, counted as they are drawn: on a busy machine none may be for a while.
+    await drawn(app, 10);
     const at = await app.run(`(() => { const s = ${SCROLLER}, c = ${CLEAR}.getBoundingClientRect(); return { top: s?.scrollTop ?? null, more: s ? s.scrollHeight - s.clientHeight : 0, clear: [Math.round(c.top), Math.round(c.bottom)], high: innerHeight }; })()`);
     assert.ok(at.more > 100, `still long enough to be scrolled past it: ${J(at)}`);
     assert.ok(at.top > 0 && at.clear[0] >= 0 && Math.abs(at.clear[1] - at.high) <= 2, `under its notices, All clear in view and no further: ${J(at)}`);
+    const seen = await app.run(`window.__clear`);
+    assert.ok(seen.length >= 6, `seen in the frames drawn: ${J(seen)}`);
+    assert.ok(seen.every(([top, bottom]) => top >= 0 && bottom <= at.high + 2), `never drawn out of view first: ${J(seen)}`);
     await shot(app, "split-cleared-narrow");
 
     // Seen once, it moves the list no more: hidden and back, the list is where it was scrolled since.
     await size(app, 1440, 520);
     await app.run(`${FACE(notes[7])}.click()`);
     await app.until(`!!${VIEW(notes[7])}?.querySelector('.akv-x') && !!${SCROLLER}`, 15_000);
-    await app.run(`new Promise((r) => setTimeout(r, 300))`);
+    await drawn(app, 6);
     const since = await app.run(middle);
     assert.ok(since > 100 && (await app.run(`!!${CLEAR}`)), `scrolled, All clear still said: ${since}`);
     await size(app, 1200, 520);
     await app.until(ALONE(notes[7]), 5_000);
     await size(app, 1440, 520);
     await app.until(`!!${VIEW(notes[7])}?.querySelector('.akv-x')`, 5_000);
-    await app.run(`new Promise((r) => setTimeout(r, 300))`);
+    await drawn(app, 6);
     const back = await app.run(`${SCROLLER}?.scrollTop ?? 0`);
     assert.ok(Math.abs(back - since) <= 2, `as it was left (${since}): ${back}`);
   } finally {
