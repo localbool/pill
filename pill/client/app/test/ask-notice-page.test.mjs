@@ -158,7 +158,10 @@ test("an ask and a notice are one kind of page on a desktop, a tablet and a phon
       const g = await holds(notice, ["Open thread", "Copy notice ID"], `a notice beside the list, ${theme}`);
       assert.ok(Math.abs(g.title.t - f.title.t) <= 1, `one title line, an ask's or a notice's: ${J([f.title, g.title])}`);
       const foot = await app.run(MIDDLE(notice, ".akn-actions > button"));
-      assert.ok(foot.n >= 2 && foot.off <= 2, `the notice's buttons in the middle: ${J(foot)}`);
+      // With a reply line in it (asks_notices_ux_v2) the foot runs from the column's start to its end, its actions last.
+      const line = await app.run(`(() => { const v = ${VIEW(notice)}, l = v.querySelector('.akn-foot .nc-line')?.getBoundingClientRect(), c = v.querySelector('.akv-a .akn-words').getBoundingClientRect(), b = [...v.querySelectorAll('.akn-foot .akn-actions > button')].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect()); return l ? { start: Math.abs(l.left - c.left), end: Math.abs(Math.max(...b.map((r) => r.right)) - c.right), after: Math.min(...b.map((r) => r.left)) >= l.right - 1 } : null; })()`);
+      if (line) assert.ok(foot.n >= 1 && line.start <= 1 && line.end <= 1 && line.after, `the reply line and the notice's actions from end to end: ${J(line)}`);
+      else assert.ok(foot.n >= 2 && foot.off <= 2, `the notice's buttons in the middle: ${J(foot)}`);
       await shot(`notice-split-1440-${theme}`);
 
       // ---- The page alone (opened from the thread), then a tablet and a phone.
@@ -227,7 +230,7 @@ const ROW = (id) => `(() => {
   const mids = names.map((e) => { const b = box(e); return (b.t + b.b) / 2; });
   if (Math.max(...mids) - Math.min(...mids) > 1) bad.push('its words are not on one line: ' + mids.join(', '));
   const narrow = names.filter((e) => e.matches('.akp, .ask-from-l, .ask-from-i')).map((e) => [e.textContent.trim(), box(e).w]).filter(([, w]) => w < 24);
-  const hit = [...from.querySelectorAll('a'), ...m.querySelectorAll('.akv-sp > button')].filter((e) => { const r = e.getBoundingClientRect(), h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !(h && (e === h || e.contains(h))); }).map((e) => e.textContent.trim() || e.getAttribute('aria-label'));
+  const hit = [...from.querySelectorAll('a'), ...${VIEW(id)}.querySelectorAll('.akv-sp > button')].filter((e) => { const r = e.getBoundingClientRect(), h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !(h && (e === h || e.contains(h))); }).map((e) => e.textContent.trim() || e.getAttribute('aria-label'));
   return { bad, narrow, hit, own: under.every((u) => u.t >= F.b - 0.5), oneLine: under.length < 2 || Math.max(...under.map((u) => (u.t + u.b) / 2)) - Math.min(...under.map((u) => (u.t + u.b) / 2)) <= 1, under: rest.map((e) => e.textContent.trim()), says: from.textContent.replace(/\\s+/g, ' ').trim() };
 })()`;
 
@@ -279,7 +282,7 @@ test("on a phone where an ask or a notice came from never runs into what follows
       await app.run(`__pill.go({ project: null, screen: { kind: "needs" } })`);
       await app.until(`!!document.querySelector(${J(`.main.mbi .mbi-r[data-ask-id="${id}"] .mbi-face`)})`, 20_000);
       await app.run(`document.querySelector(${J(`.main.mbi .mbi-r[data-ask-id="${id}"] .mbi-face`)}).click()`);
-      await app.until(`/\\d+ of \\d+/.test(${VIEW(id)}?.querySelector('.akv-m .akv-pos')?.textContent ?? '')`, 15_000);
+      await app.until(`/\\d+ of \\d+/.test(${VIEW(id)}?.querySelector('.pgh .akv-pos')?.textContent ?? '')`, 15_000);
       await sleep(350);
     };
     const go = async (kind, id, ready) => {
@@ -308,7 +311,7 @@ test("on a phone where an ask or a notice came from never runs into what follows
         const at = `${width} ${theme}`;
         await device(width, theme);
         await fromList(linked);
-        await clean(linked, `an ask of ${NAME}, its task a link, ${at}`, [NAME, TASK, " of "]);
+        await clean(linked, `an ask of ${NAME}, its task a link, ${at}`, [NAME, TASK]);
         await shot(`row-ask-linked-${width}-${theme}`);
         if (width === 390 && theme === "dark") {
           // The check sees what it is for: the row as it was, on one line with nothing giving way.
@@ -318,7 +321,7 @@ test("on a phone where an ask or a notice came from never runs into what follows
         }
         await fromList(unlinked);
         assert.equal(await app.run(`${VIEW(unlinked)}.querySelector('.akv-from > .ask-from-i')?.textContent`), TASK, "the task's title, no link");
-        await clean(unlinked, `a Home ask, its task no link, ${at}`, ["Home", TASK, " of "]);
+        await clean(unlinked, `a Home ask, its task no link, ${at}`, ["Home", TASK]);
         assert.ok(await app.run(`(() => { const n = ${VIEW(unlinked)}.querySelector('.akv-from .akp-n'); return n.scrollWidth <= n.clientWidth; })()`), `a short place is said whole, ${at}`);
         await shot(`row-ask-unlinked-${width}-${theme}`);
         await go("ask", closed, `!!${VIEW(closed)}.querySelector('.akv-m > .akv-st')`);

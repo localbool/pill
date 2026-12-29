@@ -156,12 +156,13 @@ export function NoticeCommentBox(props: {
     c.setDictated(kept.spoken);
     setError(kept.why);
   };
+  // This field still drawn: a file opened over the notice puts its foot away, the notice itself still there.
+  let here = true;
+  onCleanup(() => void (here = false));
   if (!line) untrack(takeKept);
   else {
     // Once what drew it has settled: a sheet that goes on to another notice empties the state as this line is made
     // (`reset`), and words given back before that would go with it.
-    let here = true;
-    onCleanup(() => void (here = false));
     createEffect(
       () => [keptAt(), !c.draft().trim()] as const,
       () => queueMicrotask(() => here && untrack(takeKept)),
@@ -204,8 +205,9 @@ export function NoticeCommentBox(props: {
       if (c.alive() && c.epoch() === epoch && !c.draft().trim()) {
         c.setDraft(typed);
         c.setDictated(spoken);
-        // The line is there already: open only while it is spoken into.
-        if (!line) c.setOpen(true);
+        // The line is there already, open only while it is spoken into; gone from view, Comment stands in its place, and
+        // opens with the words and why.
+        if (!line || !here) c.setOpen(true);
         setError(why);
         toast({ text: t("asks.not.commentNot"), tone: "fault" });
         return;

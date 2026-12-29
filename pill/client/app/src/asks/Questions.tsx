@@ -25,13 +25,11 @@ import type { BeforeSend, EnsureActive } from "./AskCard";
 import { AskNoteChips } from "./AskNotes";
 import { DraftEditor } from "./Draft";
 import { heldOf, hold } from "./held";
-import type { HeldFile } from "./held";
 import { FileUpload } from "./FileUpload";
-import { filesLabel } from "./fileWords";
 import { takesNote } from "./lead";
 import { NoteChips, NoteClip, noteZone } from "./NoteAttach";
 import { carriesNote } from "./noteWords";
-import { changeQuestion, nativeStructured, pluginPart, primaryLabel } from "./native";
+import { changeQuestion, nativeStructured, pluginPart } from "./native";
 import { Options } from "./Options";
 import { PageReview } from "./PageReview";
 import { NOTES_NEXT, VERDICT_KINDS, sendNotesLabel } from "./askReviewNotes";
@@ -42,7 +40,7 @@ import { commentFold, commentHeld } from "./commentFold";
 import { shouldPromptForChanges, type RequestComposerProps } from "./requestChanges";
 import { HOLD, clickStart } from "./focusQueue";
 import type { CommentFold } from "./commentFold";
-import { createProjectLabel, editedByMember, initialOf, isProjectSetup, modelAnswerWords } from "./askEdits";
+import { initialOf, isProjectSetup } from "./askEdits";
 import { ModelChoice } from "./ModelPart";
 import { ProposalEditor, ProposalText, blocksBeside, editorShown, editsInPlace } from "./ProposalEditor";
 import { OWN } from "./ownParts";
@@ -65,12 +63,12 @@ import { vaultLabel } from "../settings/vaultParts";
 import { AskItem } from "../settings/vaultItem";
 import { SKIP, WORDS, fileSendLabel, pickedOf, stagedValue } from "./rowAnswer";
 import { sameContent } from "./sameContent";
-import { chosenHere, sendLabel } from "./AnswerGlance";
+import { readBack, sendWords, verdictLabels } from "./answerWords";
+import type { QState } from "./answerWords";
 import { Money } from "./Money";
-import type { Value } from "./when";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
-import { joinList, labelled } from "../i18n/join";
+import { labelled } from "../i18n/join";
 
 const spec = (p: Row) => (p.spec ?? {}) as Row;
 const kindOf = (p: Row) => str(spec(p).kind);
@@ -123,40 +121,6 @@ export function headingOf(p: Row): string {
   }
 }
 
-/**
- * What a yes and a no read as for a part that acts, as its buttons name them. With notes of the member's waiting
- * (`notes`, `askReviewNotes.ts`), the no sends them back: "Send notes", "Send notes (3)".
- */
-export function verdictLabels(p: Row, notes = 0, ask?: string): { yes: string; no: string } {
-  const l = verdictWords(p, ask);
-  return notes > 0 ? { yes: l.yes, no: sendNotesLabel(notes) } : l;
-}
-
-function verdictWords(p: Row, ask?: string): { yes: string; no: string } {
-  const k = kindOf(p);
-  if (k === "approve") return { yes: primaryLabel(p, t("asks.w.approve")), no: t("asks.w.decline") };
-  // A proposed project says whether the member edited it: "Create project (edited)".
-  if (k === "change" && isProjectSetup(p)) return { yes: createProjectLabel(editedByMember(p, ask ? heldOf(ask, str(p.id)).edit : undefined)), no: t("asks.w.notNow") };
-  if (k === "change") return { yes: primaryLabel(p, t("asks.makeIt")), no: t("asks.w.notNow") };
-  if (k === "sign_off") return { yes: t("asks.signOff"), no: t("asks.w.notNow") };
-  if (k === "draft") return { yes: t("asks.w.send"), no: t("asks.w.notNow") };
-  if (k === "page") return { yes: t("asks.w.approve"), no: t("asks.requestChanges") };
-  return { yes: t("asks.w.approve"), no: t("asks.w.notNow") };
-}
-
-/**
- * One question's state as the bar reads it: its value, whether it was skipped, whether it is written in words; for a
- * `file` part, the files uploaded for it and how many are still on their way; the member's notes that go with its
- * answer (`notes`), and whether, with nothing picked by the member, it sends them back (`sendsNotes`).
- */
-export type QState = { part: Row; value: Value | null; skipped: boolean; words: boolean; files: HeldFile[]; uploading: number; noteUploading: number; notes: number; sendsNotes: boolean };
-
-export function stateOf(ask: string, part: Row, notes = 0): QState {
-  const h = heldOf(ask, part.id as string);
-  const st = stagedValue(part, h, notes);
-  return { part, ...st, files: h.files ?? [], uploading: h.uploading ?? 0, noteUploading: h.noteUploading ?? 0, notes };
-}
-
 /** What Send found missing on a question: an option to pick, its words, or a file to upload. */
 export type Missing = "pick" | "words" | "file";
 
@@ -167,24 +131,6 @@ export function missingOf(q: QState): Missing | null {
   if (OWN.has(k)) return null;
   if (k === "file" && !q.words) return "file";
   return q.words || k === "text" ? "words" : "pick";
-}
-
-/** How one answer reads back in the bar: the option, the verdict, the words, Skipped, or No answer yet. */
-export function readBack(q: QState): string {
-  if (q.skipped) return t("asks.skipped");
-  if (q.sendsNotes) return sendNotesLabel(q.notes);
-  const v = q.value;
-  if (!v) return t("asks.ques.none");
-  // On one line: a draft's paragraphs read as one run of words.
-  if (v.kind === "text") return str(v.text).replace(/\s+/g, " ").trim();
-  if (v.kind === "model") return modelAnswerWords(v as Row);
-  if (v.kind === "files") return filesLabel(q.files.map((f) => f.name), ((v.files as unknown[] | undefined) ?? []).length);
-  if (v.kind === "chosen") {
-    const cs = choicesOf(q.part);
-    return joinList(((v.options as string[] | undefined) ?? []).map((id) => cs.find((c) => c.id === id)?.label ?? id));
-  }
-  const l = verdictLabels(q.part, q.notes);
-  return v.kind === "no" ? l.no : l.yes;
 }
 
 /**
@@ -729,13 +675,6 @@ const clearChip = (chip: HTMLElement) => {
   const line = chip.parentElement!;
   bringClear(line, chip, { fade: parseFloat(getComputedStyle(line).scrollPaddingInlineStart) || 0, to: "centre", behavior: "instant" });
 };
-
-/** What sending several answers says: that they are the asker's own recommendations, until the member picks any. */
-export function sendWords(ask: string, qs: readonly QState[]): string {
-  const n = qs.filter((q) => q.value).length;
-  const untouched = qs.every((q) => !q.value || (!q.sendsNotes && !!str(q.part.recommended) && !chosenHere(ask, q.part)));
-  return sendLabel(n, untouched);
-}
 
 /** The answer bar, docked at the ask's foot. */
 export function AnswerBar(props: {

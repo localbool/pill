@@ -18,7 +18,7 @@ import { hapticNotify } from "../platform/haptics";
 import { CopyIdButton } from "../CopyId";
 import { AskMoreMenu, Dismissed, askerName, dismissAbout, dismissOpenIn, dismissedHere, inTurn, isDismissal, isSettledAskThread, openDismiss, stateWord } from "./DismissAsk";
 import { DraftEditor, isSending, sendDraft } from "./Draft";
-import { fetchAsk, onAnswerTaken } from "./askRow";
+import { fetchAsk, forgetAsk, onAnswerTaken } from "./askRow";
 import { PlayAloud } from "../voice/PlayAloud";
 import { askSpoken } from "../voice/speak";
 import { Options } from "./Options";
@@ -46,7 +46,8 @@ import { AskReceipt } from "./AskReceipt";
 import { AskFiles } from "./AskFiles";
 import { sameContent } from "./sameContent";
 import { hasFeature } from "../features";
-import { AnswerGlance, chosenHere, saysItAll, sendLabel, type Glance } from "./AnswerGlance";
+import { AnswerGlance, saysItAll, type Glance } from "./AnswerGlance";
+import { allAskers, glanceOf, sendLabel, stateOf } from "./answerWords";
 import { NoteChips, NoteClip, NotePicker, noteZone } from "./NoteAttach";
 import { PageReview } from "./PageReview";
 import { openNotesOf, revalidatePages } from "./pageCache";
@@ -1366,6 +1367,10 @@ function Part(props: { ask: string; askRow?: Row; title: string; part: Row; firs
                 </For>
               </dl>
             </Match>
+            {/* What a yes spends, before who and what for: nothing else it says ever stands in for the amount. */}
+            <Match when={s().kind === "spend"}>
+              <Money amount={typeof s().amount === "number" ? minorWords(s().amount as number, currencyCode(s().currency)) : ""} to={str(s().vendor)} often={str(s().how_often)} item={str(s().item)} />
+            </Match>
             <Match when={question(props.part)}>
               <Show when={!echoes(props.title, question(props.part))}>
                 <MdWords text={question(props.part)} id={`q-${props.ask}-${id()}`} class={props.big ? "lq akm" : "akm"} />
@@ -1382,10 +1387,6 @@ function Part(props: { ask: string; askRow?: Row; title: string; part: Row; firs
             </Match>
             <Match when={s().kind === "page" && str(s().page)}>
               <PageReview page={str(s().page)} id={`pg-${props.ask}-${id()}`} live watch={props.watch} ask={props.ask} noteTo={{ kind: "ask", ask: props.ask, part: id() }} />
-            </Match>
-            {/* What a yes spends, before who and what for. */}
-            <Match when={s().kind === "spend"}>
-              <Money amount={typeof s().amount === "number" ? minorWords(s().amount as number, currencyCode(s().currency)) : ""} to={str(s().vendor)} often={str(s().how_often)} item={str(s().item)} />
             </Match>
             <Match when={card()}>
               <ProposalCard ask={props.ask} row={props.askRow} part={props.part} id={`pe-${props.ask}-${id()}`} thread={props.thread ?? null} live disabled={!!props.pending} head={4} placing={props.placing} />
@@ -1611,6 +1612,8 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
     (row) => {
       stopReads();
       if (row) {
+        // Open again (its answer taken back): what was read of how it ended is no receipt of how it will.
+        forgetAsk(str(row.id));
         setLastLive(() => row);
         if (untrack(ended)) setEnded(undefined);
         if (untrack(holding)) setHolding(false);
@@ -1871,17 +1874,13 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
   // Only questions whose answer says it all (an option, words, a model). With one that would do, spend, change or send
   // something the card is drawn as before, each part with its own buttons: never a yes in the summary's one press.
   const summed = createMemo(() => shortCard() && !bundled.bundle() && ask()?.state === "open" && parts().length > 1 && parts().every((p) => saysItAll(p)));
+  const qState = (p: Row) => stateOf(props.id, p, cardNotes(props.id, ask() ?? undefined, p));
   const glance = createMemo((): Glance[] => {
     if (!summed()) return [];
     return parts().map((p, i): Glance => {
       const of = { part: str(p.id), n: i + 1, question: question(p) || str(ask()?.title) };
       if (p.answer) return { ...of, answer: decision(p).line, state: "answered" };
-      const q = stagedValue(p, heldOf(props.id, str(p.id)), cardNotes(props.id, ask() ?? undefined, p));
-      if (!q.value && !q.skipped) return { ...of, answer: p.required === false ? t("asks.gl.optional") : t("asks.ques.none"), state: p.required === false ? "optional" : "open" };
-      const v = (q.value ?? {}) as Row;
-      const ids = (v.options as string[] | undefined) ?? [];
-      const said = q.skipped ? t("asks.skipped") : v.kind === "chosen" ? joinList(ids.map((id) => choicesOf(p).find((c) => c.id === id)?.label ?? id)) : v.kind === "text" ? str(v.text) : v.kind === "yes" ? t("asks.w.approve") : v.kind === "no" ? t("asks.w.decline") : t("asks.gl.ready");
-      return { ...of, answer: said, state: chosenHere(props.id, p) || !str(p.recommended) ? "yours" : "recommended" };
+      return { ...of, ...glanceOf(props.id, qState(p)) };
     });
   }, { equals: sameContent });
   /** What one press would send: every question's answer, as the Inbox's tick does. None while one still needs the member. */
@@ -2032,7 +2031,7 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
                 <div class="acts">
                   <Show when={sendsAll() > 0}>
                     <button type="button" class="btn pri" data-hold="" disabled={answeringRows().has(props.id)} onClick={() => void answerRows([a()])}>
-                      {sendLabel(sendsAll(), !glance().some((g) => g.state === "yours"))}
+                      {sendLabel(sendsAll(), allAskers(props.id, parts().filter((p) => !p.answer).map(qState)))}
                     </button>
                   </Show>
                   <button type="button" class={sendsAll() > 0 ? "btn" : "btn pri"} onClick={() => openAskExpanded(props.id)}>

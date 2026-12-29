@@ -8,7 +8,8 @@
 //
 // `--off`: a hub that does not offer the second layout (`asks_notices_ux_v2`), all else the same.
 //
-// Frames: Desktop 1440x900 (a mouse), Tablet 834x1194 and Phone 390x844 (a finger), Dark (ink) and Light (paper).
+// Frames: Desktop 1440x900 (a mouse), Tablet 834x1194 and Phone 390x844 (a finger), Dark (ink) and Light (paper); and by
+// name alone (`--frames phone360,phone320`), a narrower phone's.
 // Each shot is measured: nothing wider than the window, nothing said in error on the console, every control 44px under a
 // finger, no answer or notice action past its pane. Findings go to manifest.json beside the pictures. `--strict` makes any
 // finding a failure.
@@ -17,7 +18,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HOVER_FLAGS, openApp } from "./browser.mjs";
-import { HUB } from "./deliverables-seed.mjs";
+import { askOf, madeId } from "./asks-interactive-world.mjs";
+import { HUB, cmd } from "./deliverables-seed.mjs";
 import { pictures, seedWorld } from "./asks-notices-world.mjs";
 
 process.env.PILL_HUB_BIN = HUB;
@@ -39,6 +41,8 @@ const FRAMES = [
   { name: "desk", width: 1440, height: 900, finger: false },
   { name: "tablet", width: 834, height: 1194, finger: true },
   { name: "phone", width: 390, height: 844, finger: true },
+  { name: "phone360", width: 360, height: 780, finger: true },
+  { name: "phone320", width: 320, height: 568, finger: true },
 ].filter((f) => FRAME_NAMES.includes(f.name));
 const FINGER = ["--blink-settings=primaryHoverType=1,availableHoverTypes=1,primaryPointerType=2,availablePointerTypes=2"];
 
@@ -59,6 +63,8 @@ const AUDIT = `(() => {
   return {
     wide: document.documentElement.scrollWidth > innerWidth + 1,
     short: finger ? own.filter((b) => { const r = b.getBoundingClientRect(); return r.height < 43.5 && !b.closest('.akl-qi'); }).map((b) => name(b) + ' ' + Math.round(b.getBoundingClientRect().height)) : [],
+    // A phone's ask of several questions: its Send, whole, in the first screen (never scrolled).
+    send: ((b) => (b && pane.scrollTop < 1 && innerWidth < 500 ? { foot: Math.round(b.getBoundingClientRect().bottom), of: innerHeight } : null))(pane?.querySelector('.agl-send')),
     past: p ? own.filter((b) => { const r = b.getBoundingClientRect(); return (r.right > p.right + 1 || r.left < p.left - 1) && !b.closest('[data-scroll-x]'); }).map(name) : [],
   };
 })()`;
@@ -137,15 +143,41 @@ for (const finger of [false, true]) {
     };
 
     const kinds = ["spend", "draft", "rule", "preflight", "secret", "file", "cua", "gate"];
-    const DESK = ["desk"], ALL = ["desk", "tablet", "phone"];
+    const DESK = ["desk"], ALL = ["desk", "tablet", "phone"], NARROW = ["phone360", "phone320"];
+    /** An ask of its own, on its card in a thread that shows it waiting, then answered elsewhere: the receipt the thread keeps. */
+    const settled = async (title, body, answers) => {
+      const thread = madeId(cmd(app.hub, "thread.create", { project: w.project, title, harness: "claude-code" }));
+      const id = askOf(cmd(app.hub, "ask.raise", { thread, title, ...body }, thread)).id;
+      await go({ project: w.project, screen: { kind: "thread", id: thread } });
+      await app.until(`!!${card(title)}`, 20_000);
+      await sleep(600);
+      for (const a of answers) cmd(app.hub, "ask.answer", { ask: id, ...a });
+      await app.until(`!${card(title)}`, 20_000);
+      await app.until(`document.querySelectorAll('.th .arc').length > 0`, 6_000).catch(() => {});
+      await sleep(900);
+    };
+    const options = (id, question, list) => ({ id, kind: "choice", question, options: list.map(([oid, label, consequence]) => ({ id: oid, label, consequence })), recommended: list[0][0] });
     /** name, frames, modes, what it opens. */
     const SHOTS = [
-      ["big", ALL, null, async (f) => (await fromInbox(w.big, f), await ready(w.big))],
+      ["big", [...ALL, ...NARROW], null, async (f) => (await fromInbox(w.big, f), await ready(w.big))],
       ["big-files", ALL, null, async (f) => (await fromInbox(w.big, f), await ready(w.big), await scrollTo(w.big, `v.querySelector('.akpin')`))],
       ["big-questions", ALL, null, async (f) => (await fromInbox(w.big, f), await ready(w.big), await scrollTo(w.big, `v.querySelector('.akv-parts')`))],
-      ["big-end", ["desk", "phone"], ["ink"], async (f) => (await fromInbox(w.big, f), await ready(w.big), await scrollTo(w.big, `v.querySelector('.akv-parts > :last-child')`, 200))],
+      ["big-end", ["desk", "phone"], null, async (f) => (await fromInbox(w.big, f), await ready(w.big), await scrollTo(w.big, `v.querySelector('.akv-parts > :last-child')`, 200))],
       ["big-expanded", DESK, null, async (f) => (await fromInbox(w.big, f), await expand(w.big), await ready(w.big))],
       ["big-expanded-questions", DESK, null, async (f) => (await fromInbox(w.big, f), await expand(w.big), await ready(w.big), await scrollTo(w.big, `v.querySelector('.akv-parts')`))],
+      // An answer of the member's own among them: whose each is, and what the button says it sends.
+      [
+        "big-mine",
+        ALL,
+        null,
+        async (f) => {
+          await fromInbox(w.big, f);
+          await ready(w.big);
+          const pick = (value) => app.run(`(${view(w.big.id)}.querySelector('[data-part="old"] .aop-o input[value="${value}"]').closest('label').click(), true)`);
+          await pick("drop");
+          await scrollTo(w.big, `v.querySelector('.akl-gl')`, f.name === "phone" ? 160 : 120);
+        },
+      ],
       ["signoff", ALL, null, async (f) => (await fromInbox(w.approve, f), await ready(w.approve))],
       ["signoff-expanded", DESK, null, async (f) => (await fromInbox(w.approve, f), await expand(w.approve), await ready(w.approve))],
       ...kinds.map((k) => [`kind-${k}`, k === "spend" || k === "draft" ? ALL : ["desk", "phone"], null, async (f) => (w[k] ? (await fromInbox(w[k], f), await ready(w[k])) : null)]),
@@ -183,6 +215,8 @@ for (const finger of [false, true]) {
           await sleep(900);
         },
       ],
+      ["receipt-no", ["desk", "phone"], null, (f, mode) => settled(`Buy a second label printer, ${f.name} ${mode === "ink" ? 1 : 2}`, { context: "The first one keeps up until the sale.", parts: [{ id: "buy", kind: "spend", vendor: "Paperline", item: "Label printer", amount: 21900, currency: "EUR", how_often: "once" }] }, [{ part: "buy", value: { kind: "no" }, note: "The old one is fine until March." }])],
+      ["receipt-several", ALL, null, (f, mode) => settled(`Plan the stock count, ${f.name} ${mode === "ink" ? 1 : 2}`, { context: "The shelves are counted once before the spring range.", parts: [options("day", "Which day?", [["sun", "Sunday morning", "The store is shut."], ["mon", "Monday night", "After closing."]]), options("who", "Who counts?", [["two", "Two people from the store", "Half a day."], ["all", "Everyone", "Two hours."]])] }, [{ part: "day", value: { kind: "chosen", options: ["mon"] }, note: "Start with the glass, it breaks when shelves are full." }, { part: "who", value: { kind: "chosen", options: ["two"] } }])],
       ["rich", ALL, null, async (f) => (await fromInbox(w.rich, f, "notice"), await ready(w.rich))],
       ["rich-files", ALL, null, async (f) => (await fromInbox(w.rich, f, "notice"), await ready(w.rich), await scrollTo(w.rich, `v.querySelector('.akpin')`))],
       ["rich-expanded", DESK, null, async (f) => (await fromInbox(w.rich, f, "notice"), (await expand(w.rich)) ? await ready(w.rich) : null)],
@@ -200,6 +234,22 @@ for (const finger of [false, true]) {
           await app.until(`document.activeElement?.tagName === 'TEXTAREA'`, 5_000);
           await app.send("Input.insertText", { text: "Good. Run it again on Friday, before the sale prices load." });
           await sleep(400);
+        },
+      ],
+      // The same with a phone's keys up: 336px of the screen are theirs.
+      [
+        "plain-keys",
+        ["phone"],
+        null,
+        async (f) => {
+          await fromInbox(w.plain, f, "notice");
+          await ready(w.plain);
+          const S = "document.querySelector('.u-sheet.mbi-sheet')";
+          await app.run(`(${S}?.querySelector('.nc-line textarea')?.focus() ?? [...(${S}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Comment')?.click(), true)`);
+          await app.until(`document.activeElement?.tagName === 'TEXTAREA'`, 5_000);
+          await app.send("Input.insertText", { text: "Good. Run it again on Friday." });
+          await app.run(`(Object.defineProperty(visualViewport, 'height', { configurable: true, get: () => innerHeight - 336 }), visualViewport.dispatchEvent(new Event('resize')), true)`);
+          await sleep(900);
         },
       ],
       [
@@ -241,7 +291,8 @@ for (const finger of [false, true]) {
             const errors = app.said.slice(said).filter((s) => s.level === "error" && !s.text.startsWith("[network]")).map((s) => s.text.slice(0, 300));
             said = app.said.length;
             const fails = [...(a.wide ? ["wider than the window"] : []), ...(a.short.length ? [`short: ${J(a.short)}`] : []), ...(a.past.length ? [`past its pane: ${J(a.past)}`] : []), ...(errors.length ? [`console: ${J(errors)}`] : [])];
-            manifest.shots.push({ file, fails });
+            manifest.shots.push({ file, fails, ...(a.send ? { send: a.send } : {}) });
+            if (a.send) console.log(`send: ${file} ends at ${a.send.foot} of ${a.send.of}`);
             for (const x of fails) manifest.failures.push(`${file}: ${x}`);
             console.log(`shot: ${file}${fails.length ? `  ${fails.join("; ")}` : ""}`);
           } catch (e) {
@@ -250,6 +301,9 @@ for (const finger of [false, true]) {
             console.log(`  the page last said: ${J(app.said.slice(-4).map((s) => `${s.level} ${s.text.slice(0, 200)}`))}`);
             await app.shot(join(OUT, `error--${file}`)).catch(() => {});
           }
+          await app.run(`(delete visualViewport.height, visualViewport.dispatchEvent(new Event('resize')), true)`).catch(() => {});
+          // What was picked for a picture is the asker's again for the next.
+          if (name === "big-mine") await load(mode);
           // An expanded ask or a review goes back to the list before the next.
           await app.run(`(document.querySelector('.akv-col, .rq-exit')?.click(), true)`).catch(() => {});
           await app.run(`(document.querySelector('[role=dialog] .u-sheet-x, [role=dialog] button[aria-label=Close]')?.click(), true)`).catch(() => {});

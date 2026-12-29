@@ -119,6 +119,8 @@ export const measure = (app, id, bar = BAR) =>
       // The pane is whole at the bar's two foot corners: a frame round it that rounds them off leaves what is behind the
       // app there. The pane itself, not the bar alone: a phone's scrollbar lies over the bar's end and answers as the pane.
       corners: [[r.left + 1, r.bottom - 1], [r.right - 1, r.bottom - 1]].map(([x, y]) => { const e = document.elementFromPoint(x, y); return !!e && v.contains(e); }),
+      // A notice's reply line, its actions after it (asks_notices_ux_v2): the two fill the column, end to end.
+      line: ((e) => (e ? box(e) : null))(b.querySelector('.nc-line')),
       folded: !!icon && icon.getClientRects().length > 0 && !field?.getClientRects().length,
       atEnd: v.scrollTop >= v.scrollHeight - v.clientHeight - 0.5, scrolls: v.scrollHeight > v.clientHeight + 1,
     };

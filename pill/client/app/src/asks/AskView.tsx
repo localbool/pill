@@ -29,7 +29,9 @@ import { Decided, decision, PartControls, RewriteWatch, answerEach, answerStart,
 import { confirms, flushEdits } from "./askEditSend";
 import { SecretPart, focusSecretIn, isSecretPart } from "./SecretPart";
 import { hasFeature } from "../features";
-import { chosenHere, saysItAll, type Glance } from "./AnswerGlance";
+import { saysItAll, type Glance } from "./AnswerGlance";
+import { glanceOf, sendWords, stateOf } from "./answerWords";
+import type { QState } from "./answerWords";
 import { sameContent } from "./sameContent";
 import { CUA_PART_HEADING, ComputerUsePart, isComputerUsePart } from "./ComputerUsePart";
 import { SpendApprovalPart, VaultSpendPart, isLinkSpendPart, spendHeading } from "./SpendApprovalPart";
@@ -77,8 +79,8 @@ import type { Placing } from "./proposalFacts";
 import { BundleActs, BundleStrip, ScopeHead, stageAll, useBulk, useBundle } from "./BundleReview";
 import { pickedAny } from "./bundleScope";
 import { stopAt, stopSeen, stoppedIn } from "./stopped";
-import { AnswerBar, CommentField, CommentIcon, PartLead, Question, RequestComposer, VERDICTS, carded, headingOf, missingOf, readBack, sendWords, spendAmount, stateOf } from "./Questions";
-import type { Missing, QState } from "./Questions";
+import { AnswerBar, CommentField, CommentIcon, PartLead, Question, RequestComposer, VERDICTS, carded, headingOf, missingOf, spendAmount } from "./Questions";
+import type { Missing } from "./Questions";
 import { Backing, Ledger } from "./Ledger";
 import { OpenSource, ProjectTag, useSource } from "./Provenance";
 import { AskOrigin, fromChannel } from "./AskOrigin";
@@ -1663,8 +1665,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       const q = at.get(of.part);
       if (!open()) return { ...of, answer: t("asks.notAnswered"), state: "none" };
       if (!q) return { ...of, answer: t("asks.gl.toFill"), state: "below" };
-      if (!q.value && !q.skipped) return { ...of, answer: p.required === false ? t("asks.gl.optional") : t("asks.ques.none"), state: p.required === false ? "optional" : "open" };
-      return { ...of, answer: readBack(q), state: q.skipped || q.sendsNotes || chosenHere(props.id, p) || !str(p.recommended) ? "yours" : "recommended" };
+      return { ...of, ...glanceOf(props.id, q) };
     });
   }, { equals: sameContent });
   /** With the column to itself, its files stand beside the decision (`asks_notices_ux_v2`, ask-stage.css). */
@@ -1730,7 +1731,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       <Ledger ask={ask()!} id={`akv-${props.id}-l`} questions={shown().length > 1 && !bundled.bundle() ? shown().map((p) => ({ part: str(p.id), n: numbers().get(str(p.id))!, heading: headingOf(p) })) : []} onJump={jump} told={shareTold() || (shareAnswered() && answeredTold())} changesOpen={changesOpen()} noteTo={noteTo()} glance={glance()} decided={state() === "answered"} onGlance={setGlanced}
         // A phone's answer bar ends the ask, screens below: the same send, where the answers are read.
         send={
-          <Show when={phone() && answerable() && shown().length > 1 && shown().every((p) => saysItAll(p)) && qs().every((q) => !missingOf(q))}>
+          <Show when={phone() && answerable() && shown().length > 1 && shown().every((p) => saysItAll(p)) && qs().every((q) => !missingOf(q)) && qs().some((q) => !!q.value)}>
             <button type="button" class="btn pri agl-send" data-hold="" disabled={busy() || uploading() || dictating()} onClick={(e) => void submit(e)}>
               {sendWords(props.id, qs())}
             </button>
@@ -2142,7 +2143,16 @@ function AskOfRecord(props: { id: string }): JSX.Element {
           <SyncChromeStatus />
           {/* The review queue's bar takes the row's end while it runs; what else is done with the ask goes to the line under
               it. Expanded, the row is as ever: the trail is the way out. */}
-          <Show when={rqOn() && !isPopoutWindow()} fallback={<Show when={ask()}>{actions()}</Show>}>
+          <Show
+            when={rqOn() && !isPopoutWindow()}
+            fallback={
+              <Show when={ask()}>
+                {/* On the trail's row, the title having its own: a phone's first screen keeps the answers and their Send. */}
+                <Show when={!singleExpanded()}>{stepper()}</Show>
+                {actions()}
+              </Show>
+            }
+          >
             {queueBar()}
           </Show>
         </header>
@@ -2170,13 +2180,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                     {/* The record's own asks: a quiet word for what it is about. */}
                     <Show when={categoryOf(a())}>{(c) => <span class="ntc">{c()}</span>}</Show>
                     <AskOrigin ask={a()} thread={src.thread()} role={src.role()} item={src.item()} inThread={underThread()} class="q akv-from" tag={<ProjectTag project={project()} />} />
-                    {/* A phone keeps the stepper here, its title's row being the actions' (and theirs while the queue runs).
-                        Expanded, neither. */}
-                    <Show when={phone()}>
-                      <Show when={rqOn()} fallback={<Show when={!singleExpanded()}>{stepper()}</Show>}>
-                        {actions()}
-                      </Show>
-                    </Show>
+                    {/* While the queue runs its bar has a phone's top row, so what is done with the ask is here. */}
+                    <Show when={phone() && rqOn()}>{actions()}</Show>
                   </div>
                   {/* An update its asker made while it was open here: one line, and nothing moves until it is looked at. */}
                   <Show when={waiting()}>

@@ -38,9 +38,14 @@ export function AskReceipt(props: { id: string; decided: (part: Row) => string; 
   const [row, setRow] = createSignal<Row | null>(null, { ownedWrite: true });
   const [place, setPlace] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
   const near = useNearViewport(place, NEAR);
+  /** Read, or given up on for now: until then its place is held, as tall as a receipt, so nothing above it moves. */
+  const [settled, setSettled] = createSignal(false, { ownedWrite: true });
   let unread = false;
   let look: (after: boolean) => void = () => {};
-  createEffect(id, (ask) => void setRow(() => decidedOf(keptAsk(ask))));
+  createEffect(id, (ask) => {
+    setRow(() => decidedOf(keptAsk(ask)));
+    setSettled(false);
+  });
   createEffect(
     () => (near() ? id() : ""),
     (ask) => {
@@ -48,17 +53,21 @@ export function AskReceipt(props: { id: string; decided: (part: Row) => string; 
       let gone = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let looks = 0;
+      // Its reads still waiting their turn are let go with it (`askReceipts.ts`).
+      const here = new AbortController();
       const again = () => {
         if (looks < AGAIN_MS.length) timer = setTimeout(() => look(true), AGAIN_MS[looks++]);
+        else setSettled(true);
       };
       look = (after) => {
         clearTimeout(timer);
-        receiptRow(ask, after).then(
+        receiptRow(ask, after, here.signal).then(
           (r) => {
             if (gone) return;
             unread = false;
             if (r && str(r.state) === "open") return again();
             setRow(() => decidedOf(r));
+            setSettled(true);
           },
           () => {
             if (gone) return;
@@ -71,6 +80,7 @@ export function AskReceipt(props: { id: string; decided: (part: Row) => string; 
       look(false);
       return () => {
         gone = true;
+        here.abort();
         clearTimeout(timer);
         untold();
         look = () => {};
@@ -93,17 +103,18 @@ export function AskReceipt(props: { id: string; decided: (part: Row) => string; 
       return { n: i + 1, line: joinFacts([props.decided(p), sum].filter(Boolean)), no: v === "no" };
     }),
   );
+  const shown = () => !!row() && said().length > 0;
   const last = () => parts().at(-1)?.answer as Row | undefined;
-  const by = () => ((a) => joinFacts([a?.by && a.by === status()?.member ? t("asks.w.you") : a?.hive ? "Hive" : "", props.at(a?.at)].filter(Boolean)))(last());
+  const by = () => ((a) => joinFacts([a?.by && a.by === status()?.member ? t("asks.w.you") : a?.hive ? t("asks.who.hive") : "", props.at(a?.at)].filter(Boolean)))(last());
   const note = () => parts().map((p) => readDictationSignature(str((p.answer as Row).note)).text.trim()).find(Boolean) ?? "";
   return (
     <>
-      {/* Its place in the thread, unseen (ask-stage.css), until it is near enough to read. */}
-      <Show when={!near()}>
+      {/* Its place in the thread, unseen (ask-stage.css), until it is near enough to read and has been. */}
+      <Show when={!shown() && !(near() && settled())}>
         <span class="arc-at" aria-hidden="true" ref={(el: HTMLElement) => setPlace(el)} />
       </Show>
-      <Show when={row() && said().length > 0}>
-        <button type="button" class="arc" aria-label={t("asks.openTheAsk", { title: titleOf(row()!) })} onClick={() => openAsk(props.id)}>
+      <Show when={shown()}>
+        <button type="button" class="arc" ref={(el: HTMLElement) => setPlace(el)} aria-label={t("asks.openTheAsk", { title: titleOf(row()!) })} onClick={() => openAsk(props.id)}>
           <Ic i={said().every((s) => s.no) ? "i-minus" : "i-check"} class="ic s arc-i" />
           <span class="arc-t">{titleOf(row()!)}</span>
           <span class="arc-w num">{by()}</span>

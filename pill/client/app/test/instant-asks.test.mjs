@@ -402,9 +402,17 @@ test("a dismissal the hub refuses while the ask stays open: a fault says so, and
 test("a notice comment refused after another notice was opened: kept for its own notice, never put in the other's field (P2-2)", { skip }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const app = await openApp({ hover: true, width: 1200, signal: t.signal });
-  const typeIn = (text) => `(() => { const f = document.querySelector('.u-sheet .nc-input'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(f, ${J(text)}); f.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`;
+  const typeIn = (text) => `(() => { const f = document.querySelector('.u-sheet :is(.nc-input, .nc-line textarea)'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(f, ${J(text)}); f.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`;
   const COMMENT = `[...document.querySelectorAll('.u-sheet button')].find((b) => b.textContent.trim() === 'Comment')`;
-  const SEND = `[...document.querySelectorAll('.u-sheet .nc-box button')].find((b) => /^Send/.test(b.textContent.trim()))`;
+  // A hub that offers the reply line (`asks_notices_ux_v2`): it is there from the start, with no Comment to press.
+  const LINE = `document.querySelector('.u-sheet .nc-line textarea')`;
+  const FIELD = `document.querySelector('.u-sheet :is(.nc-input, .nc-line textarea)')`;
+  const write = async () => {
+    await app.until(`!!${COMMENT} || !!${LINE}`, 10_000);
+    await app.run(`${COMMENT}?.click()`);
+    await app.until(`!!${FIELD}`, 5_000);
+  };
+  const SEND = `[...document.querySelectorAll('.u-sheet .nc-box button')].find((b) => /^Send/.test(b.textContent.trim() || b.getAttribute('aria-label') || ''))`;
   const face = (n) => `document.querySelector(${J(`.akno-face[data-notice="${n}"], button[data-notice="${n}"]`)})`;
   const escape = async () => {
     for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
@@ -425,24 +433,21 @@ test("a notice comment refused after another notice was opened: kept for its own
 
     step("comment on A, its answer held and refused; B opened meanwhile");
     await app.run(`${face(a)}.click()`);
-    await app.until(`!!${COMMENT}`, 10_000);
-    await app.run(`${COMMENT}.click()`);
-    await app.until(`!!document.querySelector('.u-sheet .nc-input')`, 5_000);
+    await write();
     await app.run(typeIn("Split A by region."));
     await app.run(HOLD(["thread.send"]));
     await app.run(MISROUTE("thread.send", thread, "thr_00000000000000000000000000"));
     await app.run(`${SEND}.click()`);
-    await app.until(`!document.querySelector('.nc-box')`, 5_000);
+    await app.until(`!document.querySelector('.nc-box:not(.nc-line)') && !${FIELD}?.value`, 5_000);
     await escape();
     await app.until(`!document.querySelector('.u-sheet.mbi-sheet')`, 10_000);
     await app.run(`${face(b)}.click()`);
-    await app.until(`!!${COMMENT}`, 10_000);
+    await app.until(`!!${COMMENT} || !!${LINE}`, 10_000);
     await app.run(`window.__letGo()`);
     await app.until(`[...document.querySelectorAll('.u-toast-item:not([data-leaving]) .u-toast-t')].some((t) => t.textContent.trim() === 'Comment not sent')`, 15_000);
-    assert.equal(await app.run(`!!document.querySelector('.nc-box')`), false, "B's field is not opened with A's words");
-    await app.run(`${COMMENT}.click()`);
-    await app.until(`!!document.querySelector('.u-sheet .nc-input')`, 5_000);
-    assert.deepEqual(await app.run(`({ words: document.querySelector('.u-sheet .nc-input').value, error: !!document.querySelector('.u-sheet .nc-error') })`), { words: "", error: false }, "B's field starts empty, nothing said under it");
+    assert.equal(await app.run(`!!document.querySelector('.nc-box:not(.nc-line)')`), false, "B's field is not opened with A's words");
+    await write();
+    assert.deepEqual(await app.run(`({ words: ${FIELD}.value, error: !!document.querySelector('.u-sheet .nc-error') })`), { words: "", error: false }, "B's field starts empty, nothing said under it");
     await escape();
 
     step("back on A: its Comment opens with the refused words and why");
@@ -450,10 +455,8 @@ test("a notice comment refused after another notice was opened: kept for its own
     await app.until(`!document.querySelector('.u-sheet.mbi-sheet')`, 10_000);
     await app.run(`window.__unroute()`);
     await app.run(`${face(a)}.click()`);
-    await app.until(`!!${COMMENT}`, 10_000);
-    await app.run(`${COMMENT}.click()`);
-    await app.until(`!!document.querySelector('.u-sheet .nc-input')`, 5_000);
-    assert.equal(await app.run(`document.querySelector('.u-sheet .nc-input').value`), "Split A by region.", "never lost");
+    await write();
+    assert.equal(await app.run(`${FIELD}.value`), "Split A by region.", "never lost");
     assert.equal(await app.run(`!!document.querySelector('.u-sheet .nc-error')`), true, "why is said");
     assert.deepEqual(pageErrors(app), [], "nothing went wrong on the page");
   } finally {

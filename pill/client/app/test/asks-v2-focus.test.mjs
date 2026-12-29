@@ -1326,11 +1326,12 @@ for (const [width, height, name] of [
         const draft = (who) => LONGER(who).replace(/\s+/g, " ");
         assert.ok(DRAFT("Morgan").length <= 400 && LONGER("Morgan").length > 500, "a draft of over 500 characters");
         const none = "No answer yet";
-        const said = ["The second date", draft("Morgan"), "Round tables", draft("Robin"), none, none, none, none];
+        // The last need not be answered: Optional, as the summary at the ask's head says it, never as if it were missing.
+        const said = ["The second date", draft("Morgan"), "Round tables", draft("Robin"), none, none, none, "Optional"];
         assert.deepEqual(m.chips.map((c) => c.text), said.map((x, i) => `${i + 1}${x}`), `${tag}: each answer whole in its chip's words`);
         assert.deepEqual(m.chips.map((c) => c.title), said, `${tag}: and whole on a hover`);
         assert.deepEqual(m.chips.map((c) => c.cut), said.map((x) => x.length > 100), `${at}: only the drafts end in an ellipsis`);
-        assert.deepEqual(m.chips.map((c) => c.empty), said.map((x) => x === none), `${tag}: the unanswered ones said quietly`);
+        assert.deepEqual(m.chips.map((c) => c.empty), said.map((x) => x === none || x === "Optional"), `${tag}: the unanswered ones said quietly`);
         assert.deepEqual(await app.run(bareControls), [], `${tag}: a bare control`);
         const issues = [...(await app.run(lint.audit)), ...(await app.run(lint.floors(phone))).issues];
         assert.deepEqual(issues.filter((x) => /akv|akq|akl|akb|akf/.test(J(x))), [], `${tag}: layout-lint`);

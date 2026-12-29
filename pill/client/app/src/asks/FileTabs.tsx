@@ -1,6 +1,6 @@
 // The files an ask pins or a notice delivers, one at a time: a line of tabs over one viewer, in place of every file under
-// the last at its full height. A file is read once its tab is first opened and stays as it was left (its scroll, its notes,
-// an edit not saved yet). One file has no tabs.
+// the last at its full height. Every file is read as the ask opens (`AskPin.tsx`), so a tab shows its file at once, and stays
+// as it was left (its scroll, its notes, an edit not saved yet). One file has no tabs.
 
 import { For } from "solid-js";
 import type { JSX } from "@solidjs/web";

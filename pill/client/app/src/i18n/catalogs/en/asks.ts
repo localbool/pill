@@ -1018,6 +1018,7 @@ export const asks = english("asks", {
   "saved": "Saved",
   "secret.use": "Use {name}",
   "secret.replaceName": "Replace {name}",
+  "who.hive": "Hive",
   "who.assistant": "The assistant",
   "who.routine": "A routine",
   "who.outside": "Someone outside",

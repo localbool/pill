@@ -368,10 +368,11 @@ export function rqMatters(m: Pick<MutationRecord, "target">, root?: Node | null)
 
 /**
  * The ask's filled answer, the one Enter (and A) presses: never What changes?'s send while it is open (`.is-req`,
- * bugs/triage #41004). The view's keys (`AskView.tsx`) and the queue's Enter hint (`ReviewQueueKeys`) read this one, so
+ * bugs/triage #41004), wherever it is drawn: the foot a pinned file's answers stand in (`.akb-slot`) says nothing of what is
+ * open in it, so the answers in it say it themselves. The view's keys (`AskView.tsx`) and the queue's Enter hint (`ReviewQueueKeys`) read this one, so
  * the hint says what Enter does.
  */
-export const RQ_PRIMARY = ":is(.akb:not(.is-req), .akp-answers:not(.is-req)) .btn.pri";
+export const RQ_PRIMARY = ":is(.akb:not(.is-req, .akb-slot), .akp-answers:not(.is-req)) .btn.pri";
 
 /** The options 1 to 9 pick from in a question's `set`, in order: those drawn and not held. */
 export function rqOptionInputs(set: ParentNode | null | undefined): HTMLInputElement[] {

@@ -7,8 +7,8 @@
 //    `.dlv-marker`), and the cell keeps the marker's corner so the marker never sits over the cell's words. A number's
 //    marker rides the left corner, so a noted number stays on its column's right edge; a selected marker's ring is drawn
 //    inside the badge, clear of the cell's gridlines (follow-up, Layer 3 craft).
-// 3. A toast with an action (seven seconds) the moment an ask is answered: on the phone it stands below the bar, never
-//    over the next ask's Back, and over its stepper, which is on the lines under the bar there; on a tablet and the desktop it stays in the top right corner, never dropped
+// 3. A toast with an action (seven seconds) the moment an ask is answered: on the phone it stands below the bar,
+//    clear of the next ask's Back and its stepper, both in the bar there; on a tablet and the desktop it stays in the top right corner, never dropped
 //    over the ask's words (the owner's call, 23 Dec 2026), clear of Close or Back and the stepper beside it on the
 //    desktop; on an iPad upright Back and Previous stay clear and Next lies under it, the one step with no room.
 // 4. The ask stepper: Previous and Next are a pair of chevrons (`i-upc`, `i-down`), never a shafted arrow and a chevron.
@@ -122,7 +122,7 @@ for (const [width, height, touch] of [[1440, 900, false], [834, 1194, true], [39
   const beside = width >= 1240;
   const pad = !phone && !beside;
   const [away, awayName] = beside ? ["akv-x", "Close"] : ["u-cr-a", "The trail"];
-  test(`at ${width}${touch ? " (a finger)" : ""}, Ink and Paper: the origin chip on its line, the stepper's chevrons, and the answer's toast ${phone ? "clear of the trail, over the stepper" : "in the top right corner"}`, { timeout: 300_000 }, async (t) => {
+  test(`at ${width}${touch ? " (a finger)" : ""}, Ink and Paper: the origin chip on its line, the stepper's chevrons, and the answer's toast ${phone ? "clear of the trail and the stepper" : "in the top right corner"}`, { timeout: 300_000 }, async (t) => {
     const app = await openApp({ width, height, signal: t.signal });
     const view_ = width >= 1024 ? "desktop" : phone ? "phone" : "tablet";
     try {
@@ -205,10 +205,8 @@ for (const [width, height, touch] of [[1440, 900, false], [834, 1194, true], [39
           assert.equal(at.act, "1", `${tag}: the stack says it holds an action`);
           assert.ok(at.heads.some((h) => new RegExp(`\\b${away}\\b`).test(h.cls)) && at.heads.some((h) => /akv-t/.test(h.cls)) && at.heads.some((h) => /akv-sp/.test(h.cls)), `${tag}: ${awayName}, the title and the stepper drawn: ${J(at.heads)}`);
           if (phone) {
-            // The title and its actions are the phone's bar, and the stepper stands on the lines under it, where an answer's
-            // toast is: under it for its few seconds, as said (toast-touch-browser.test.mjs). The trail takes its tap.
-            assert.ok(at.heads.filter((x) => /akv-sp/.test(x.cls)).every((h) => meets(at.card, h)), `${tag}: the stepper under the toast, as said: ${J(at)}`);
-            for (const h of at.heads.filter((x) => /u-cr-a/.test(x.cls))) {
+            // The trail and the stepper are both in the phone's bar, over where an answer's toast stands: each takes its tap.
+            for (const h of at.heads.filter((x) => /u-cr-a|akv-sp/.test(x.cls) || / ask$/.test(x.label))) {
               assert.ok(!meets(at.card, h), `${tag}: the toast over ${h.cls}: ${J({ card: at.card, h })}`);
               assert.ok(h.hit, `${tag}: ${h.cls} takes a tap with the toast up: ${J(h)}`);
             }

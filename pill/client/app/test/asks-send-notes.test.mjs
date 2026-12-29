@@ -123,7 +123,7 @@ test("the screens are wired to the one count", () => {
   assert.match(pin, /modelOf\(l\.pin, pinNotes\(\) \+ Math\.max\(0, props\.extraNotes \?\? 0\)\)/);
   const view = read("asks/AskView.tsx");
   assert.match(view, /const PRIMARY = RQ_PRIMARY;/);
-  assert.match(read("asks/reviewQueue.ts"), /export const RQ_PRIMARY = ":is\(\.akb:not\(\.is-req\), \.akp-answers:not\(\.is-req\)\) \.btn\.pri";/, "A presses a pinned file's filled answer too");
+  assert.match(read("asks/reviewQueue.ts"), /export const RQ_PRIMARY = ":is\(\.akb:not\(\.is-req, \.akb-slot\), \.akp-answers:not\(\.is-req\)\) \.btn\.pri";/, "A presses a pinned file's filled answer too");
   assert.match(view, /querySelector<HTMLButtonElement>\(PRIMARY\)/);
   assert.match(view, /onNotesCount=\{setPinNotes\}/);
   assert.match(view, /stateOf\(props\.id, p, notesFor\(p\)\)/);

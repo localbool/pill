@@ -3,7 +3,7 @@
 
 import { Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { cap, str } from "../ui";
+import { howOften } from "./spendApproval";
 
 export function Money(props: { amount: string; to?: string; often?: string; item?: string }): JSX.Element {
   return (
@@ -11,7 +11,7 @@ export function Money(props: { amount: string; to?: string; often?: string; item
       <p class="amn-a num">
         <b>{props.amount}</b>
         <Show when={props.often}>
-          <span class="amn-o">{cap(str(props.often).replace(/_/g, " "))}</span>
+          <span class="amn-o">{howOften(props.often!)}</span>
         </Show>
       </p>
       <Show when={props.to}>

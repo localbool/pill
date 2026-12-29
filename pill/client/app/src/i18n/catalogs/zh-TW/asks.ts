@@ -1019,6 +1019,7 @@ export const asks: Translated<typeof en> = {
   "saved": "已儲存",
   "secret.use": "使用{name}",
   "secret.replaceName": "取代{name}",
+  "who.hive": "Hive",
   "who.assistant": "助理",
   "who.routine": "一項自動化",
   "who.outside": "外部人員",

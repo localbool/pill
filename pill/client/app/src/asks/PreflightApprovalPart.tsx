@@ -155,11 +155,12 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
 
   /** Money it moves, with a total: said first, at its own size (`Money`), over who it is for. */
   const stake = () => ((t) => (x().category === "finance" && !ledger() && t && t.total !== null ? money(t.total, t.currency) : ""))(x().totals);
-  /** One plain line that comes to the total: the lead has said its amount, so its words are a fact and no table is drawn. */
+  /** One plain line that comes to the total, with nothing else to say of it (an account, a subtotal that differs): the lead has
+   *  said its amount, so its words are a fact and it is drawn in no table. */
   const oneLine = createMemo(() => {
     const [l] = x().lineItems;
     const t = x().totals;
-    return !!stake() && x().lineItems.length === 1 && l!.amount === t!.total && !l!.quantity && l!.tax === null && t!.tax === null ? l! : null;
+    return !!stake() && x().lineItems.length === 1 && l!.amount === t!.total && !l!.quantity && !l!.account && l!.tax === null && t!.tax === null && (t!.subtotal === null || t!.subtotal === t!.total) ? l! : null;
   });
   const facts = createMemo((): Fact[] => {
     const p = x();
@@ -336,7 +337,7 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
               </Show>
             </div>
           </Show>
-          <For each={x().lineItems}>
+          <For each={oneLine() ? [] : x().lineItems}>
             {(l) => (
               <div class="nip-led-r" role="row">
                 <span class="nip-led-d" role="cell">
@@ -432,18 +433,20 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
           when={!prActs()}
           fallback={<PrPreflightActions ask={props.ask} part={props.part} pin={prPin()!} intent={prIntent(x())} live={props.live} trail={props.trail} beforeSend={props.beforeSend} ensureActive={props.ensureActive} declineLabel={x().declineLabel} decline={declinePr} />}
         >
-          <InFoot foot={props.foot} when={props.live || !!props.trail}>
-            <div class="nip-acts">
-              <Show when={props.live && !prWait()}>
-                <Btn kind="pri" aria-busy={busy() === "yes" ? "true" : undefined} disabled={busy() !== "" || blocked()} onClick={(e) => void act("yes", e)}>
-                  {x().approveLabel}
-                </Btn>
-                <Btn aria-busy={busy() === "no" ? "true" : undefined} disabled={busy() !== ""} onClick={(e) => void act("no", e)}>
-                  {x().declineLabel}
-                </Btn>
-              </Show>
-              {props.trail}
-            </div>
+          <InFoot foot={props.foot} when={props.live || !!props.trail || !!why()}>
+            <Show when={props.live || props.trail}>
+              <div class="nip-acts">
+                <Show when={props.live && !prWait()}>
+                  <Btn kind="pri" aria-busy={busy() === "yes" ? "true" : undefined} disabled={busy() !== "" || blocked()} onClick={(e) => void act("yes", e)}>
+                    {x().approveLabel}
+                  </Btn>
+                  <Btn aria-busy={busy() === "no" ? "true" : undefined} disabled={busy() !== ""} onClick={(e) => void act("no", e)}>
+                    {x().declineLabel}
+                  </Btn>
+                </Show>
+                {props.trail}
+              </div>
+            </Show>
             <Show when={why()}>
               <p class="nip-why" role="alert">
                 {why()}

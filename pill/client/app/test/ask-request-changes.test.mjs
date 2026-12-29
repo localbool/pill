@@ -93,7 +93,7 @@ test("the wiring: AskView hands the pin its part, AskPin asks first, the bar and
   assert.match(view, /composer=\{RequestComposer\}/);
   // A and the Review queue's Enter never press What changes?'s send; with it open they put the caret in it.
   assert.match(view, /const PRIMARY = RQ_PRIMARY;/);
-  assert.match(read("asks/reviewQueue.ts"), /export const RQ_PRIMARY = ":is\(\.akb:not\(\.is-req\), \.akp-answers:not\(\.is-req\)\) \.btn\.pri";/);
+  assert.match(read("asks/reviewQueue.ts"), /export const RQ_PRIMARY = ":is\(\.akb:not\(\.is-req, \.akb-slot\), \.akp-answers:not\(\.is-req\)\) \.btn\.pri";/);
   assert.equal((view.match(/:is\(\.akb, \.akp-answers\) \.btn\.pri/g) ?? []).length, 0, "no primary lookup left that can reach an open composer");
   assert.equal((view.match(/focusOpenRequest\(/g) ?? []).length, 3, "declared, and used by the queue's Enter and by A");
   const pin = read("asks/AskPin.tsx");

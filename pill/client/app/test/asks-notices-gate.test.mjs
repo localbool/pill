@@ -13,7 +13,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HOVER_FLAGS, openApp } from "./browser.mjs";
-import { HUB, cmd, rows } from "./deliverables-seed.mjs";
+import { HUB, cmd, hubRead, rows } from "./deliverables-seed.mjs";
 import { askOf, madeId } from "./asks-interactive-world.mjs";
 import { asEnglish } from "./i18n-english.mjs";
 import { pictures, seedWorld } from "./asks-notices-world.mjs";
@@ -50,6 +50,8 @@ const kept = async (what, get) => {
   }
   assert.fail(`not kept: ${what}`);
 };
+/** Whether the hub keeps `words` as said in `thread`: in its record, or waiting its turn behind one that runs. */
+const inThread = (hub, thread, words) => hubRead(hub, "thread.find", { thread, query: words }).hits.some((h) => h.message_kind === "message") || (rows(hub, "thread").find((t) => t.id === thread)?.queued ?? []).some((q) => String(q?.text ?? "").includes(words));
 const view = (id) => `document.querySelector(${J(`.main.akv:is([data-ask="${id}"],[data-notice="${id}"])`)})`;
 const card = (title) => `[...document.querySelectorAll('.th article.ask')].find((c) => c.getAttribute('aria-label') === ${J(title)})`;
 const button = (scope, words) => `[...(${scope}?.querySelectorAll('button') ?? [])].find((b) => b.getClientRects().length && b.textContent.trim() === ${J(words)})`;
@@ -150,6 +152,10 @@ for (const h of HUBS) {
         await app.until(`${v}?.querySelectorAll('.akpin .akp-slot').length === 2 && ${v}.querySelectorAll('.akl .agl-r').length === 4`, 30_000);
         assert.equal(await app.run(`${v}.querySelector('.akb .btn.pri').textContent.trim()`), "Send 3 recommended", "whose answers they are, on either");
         assert.deepEqual(await app.run(`[${v}.querySelectorAll('[role="tab"]').length, ${v}.querySelectorAll('[role="tabpanel"]').length, ${shownFiles(w.big.id)}]`), h.on ? [2, 2, 1] : [0, 0, 2]);
+        if (h.on) {
+          const [picked, other] = await app.run(`['true', 'false'].map((on) => getComputedStyle(${v}.querySelector('.aft-t[aria-selected="' + on + '"]')).color)`);
+          assert.notEqual(other, picked, "a tab not picked reads quieter than the one that is");
+        }
         // The bar's chips stand down while the answers are read at the head, and are back once they are scrolled past.
         const chips = `[...${v}.querySelectorAll('.akb-rb > .akb-i')].some((c) => c.getClientRects().length > 0)`;
         await app.until(`!${chips}`, 5_000);
@@ -161,6 +167,81 @@ for (const h of HUBS) {
         const at = await app.run(`(() => { const v = ${v}, f = v.querySelector('.akpin').getBoundingClientRect(), q = v.querySelector('.akv-parts').getBoundingClientRect(); return { stage: v.hasAttribute('data-stage'), beside: f.right <= q.left, over: f.bottom <= q.top, wide: document.documentElement.scrollWidth > innerWidth }; })()`);
         assert.deepEqual(at, { stage: h.on, beside: h.on, over: !h.on, wide: false });
       });
+
+      const raise = (body, thread) => askOf(cmd(app.hub, "ask.raise", { thread, context: "It goes out on Friday.", ...body }, thread)).id;
+      const threadOf = (title) => madeId(cmd(app.hub, "thread.create", { project: w.project, title, harness: "claude-code" }));
+      const answersOf = (id) => ((r) => (r?.state === "answered" ? r.parts.map((p) => p.answer.value) : null))(rows(app.hub, "ask").find((a) => a.id === id));
+
+      await t.test("what the asker filled in is said as theirs, by the words that are sent, until the member changes it", async () => {
+        const thread = threadOf("Spring letter");
+        const letter = `Hello from Atlas Store. ${"The spring range is here, and it ships from Monday. ".repeat(6)}`.trim();
+        const title = "Settle the spring letter";
+        const id = raise({ title, parts: [
+          { id: "when", kind: "choice", question: "When does it go out?", options: [{ id: "fri", label: "On Friday", consequence: "With the range." }, { id: "mon", label: "On Monday", consequence: "After it." }], recommended: "fri" },
+          { id: "who", kind: "model", question: "Which model writes the replies?", suggested: { model: "claude-opus-5-6", effort: "high" } },
+          { id: "body", kind: "text", question: "What does it say?", initial: letter },
+        ] }, thread);
+        const says = (scope) => app.run(`[...${scope}.querySelectorAll('.agl-r')].map((r) => [r.dataset.state, r.querySelector('.agl-a').textContent])`);
+        await go({ kind: "needs", ask: id });
+        const v = view(id);
+        await app.until(`${v}?.querySelectorAll('.agl-r').length === 3 && !!${v}.querySelector('.akb .btn.pri')`, 20_000);
+        const read = await says(v);
+        assert.deepEqual(read.map(([s]) => s), ["recommended", "recommended", "recommended"], J(read));
+        assert.equal(read[1][1], "claude-opus-5-6, high");
+        assert.ok(read[2][1].length <= 120 && read[2][1].endsWith("…") && letter.startsWith(read[2][1].slice(0, -1)), `a letter on one line: ${read[2][1]}`);
+        assert.equal(await app.run(`${v}.querySelector('.akb .btn.pri').textContent.trim()`), "Send 3 recommended");
+        if (!h.on) return;
+        await go({ kind: "thread", id: thread });
+        const c = card(title);
+        await app.until(`${c}?.querySelectorAll('.agl-r').length === 3`, 20_000);
+        assert.deepEqual(await says(c), read, "the card says what the page says");
+        await click(button(c, "Send 3 recommended"));
+        const sent = await kept("the three", () => answersOf(id));
+        assert.deepEqual(sent[0].options, ["fri"]);
+        assert.equal([sent[1].model.model, sent[1].model.effort].join(", "), read[1][1], "the model sent is the one its row named");
+        assert.equal(sent[2].text, letter, "sent whole");
+      });
+
+      await t.test("a refund's and an invoice's card say the amount over Approve, each line once, and nothing a line says is left out", async () => {
+        const thread = threadOf("Refunds and bills");
+        const bill = (title, more) => (raise({ title, parts: [{ id: "pay", kind: "preflight_approval", category: "finance", integration_id: "stripe", outward_kind: "payment", undo: "Charge again.", ...more }] }, thread), title);
+        const refund = bill("Refund the Linden order", { action: "Refund charge", target: "Linden Stores", line_items: [{ description: "Linen throw", amount: 6400 }], totals: { currency: "EUR", total: 6400 } });
+        const invoice = bill("Send the Alder invoice", { action: "Send invoice", target: "Alder Studio", line_items: [{ description: "Shelving", amount: 40000 }, { description: "Delivery", amount: 5000 }], totals: { currency: "EUR", subtotal: 45000, tax: 9000, total: 54000 } });
+        const account = bill("Pay the hosting bill", { action: "Pay bill", target: "Birch Hosting", line_items: [{ description: "Hosting, March", account: "6100", amount: 18000 }], totals: { currency: "EUR", total: 18000 } });
+        const reduced = bill("Refund part of the Maple order", { action: "Refund charge", target: "Maple House", line_items: [{ description: "Stoneware mugs", amount: 9000 }], totals: { currency: "EUR", subtotal: 10000, total: 9000 } });
+        await go({ kind: "thread", id: thread });
+        const read = async (title) => {
+          const c = card(title);
+          await app.until(`!!${c}?.querySelector('.amn-a > b') && !!${button(c, "Approve")}`, 20_000);
+          return app.run(`(() => {
+            const c = ${c}, a = c.querySelector('.amn-a > b'), b = ${button(c, "Approve")};
+            return { amount: a.textContent.trim(), over: a.getBoundingClientRect().bottom <= b.getBoundingClientRect().top, lines: [...c.querySelectorAll('.nip-led-r:not(.nip-led-hd, .nip-led-t) .nip-led-d')].map((e) => [...e.children].map((x) => x.textContent.trim()).filter(Boolean).join(' ')), sums: [...c.querySelectorAll('.nip-led-t .nip-led-d')].map((e) => e.textContent.trim()), facts: [...c.querySelectorAll('.nip-kv dt')].map((e) => e.textContent.trim()) };
+          })()`);
+        };
+        const at = { over: true };
+        assert.deepEqual(await read(refund), { ...at, amount: "€64.00", lines: [], sums: [], facts: ["For", "Undo"] });
+        assert.deepEqual(await read(invoice), { ...at, amount: "€540.00", lines: ["Shelving", "Delivery"], sums: ["Subtotal", "Tax", "Total"], facts: ["Undo"] });
+        assert.deepEqual(await read(account), { ...at, amount: "€180.00", lines: ["Hosting, March 6100"], sums: ["Total"], facts: ["Undo"] }, "its account is said");
+        assert.deepEqual(await read(reduced), { ...at, amount: "€90.00", lines: ["Stoneware mugs"], sums: ["Subtotal", "Total"], facts: ["Undo"] }, "a subtotal that differs is said");
+      });
+
+      if (h.on)
+        await t.test("an answer taken back and given again elsewhere: the thread's receipt says the last one", async () => {
+          const thread = threadOf("Box sizes");
+          const title = "Pick the box size";
+          const id = raise({ title, parts: [{ id: "box", kind: "choice", question: "Which box?", options: [{ id: "s", label: "Small box", consequence: "One set." }, { id: "m", label: "Medium box", consequence: "Two sets." }], recommended: "s" }] }, thread);
+          const give = (option) => cmd(app.hub, "ask.answer", { ask: id, part: "box", value: { kind: "chosen", options: [option] } });
+          const receipt = `[...document.querySelectorAll('.th .arc')].map((r) => r.textContent).join()`;
+          await go({ kind: "thread", id: thread });
+          await app.until(`!!${card(title)}`, 20_000);
+          give("s");
+          await app.until(`/Small box/.test(${receipt})`, 20_000);
+          cmd(app.hub, "ask.take_back", { ask: id, part: "box" });
+          await app.until(`!!${card(title)} && !document.querySelector('.th .arc')`, 20_000);
+          give("m");
+          await app.until(`/box/.test(${receipt})`, 20_000);
+          assert.match(await app.run(receipt), /Medium box/, "never the answer taken back, read less than a minute ago");
+        });
 
       await t.test("an ask dismissed unanswered is never said to be decided", async () => {
         const title = "Name the spring range";
@@ -261,8 +342,9 @@ for (const h of HUBS)
           await app.until(`document.activeElement?.matches('.u-sheet-b .nc-box:not(.nc-line) .nc-input')`, 5_000);
           await app.send("Input.insertText", { text: "Thanks." });
           await app.run(`(${button(S, "Send")}.click(), true)`);
-          await kept("the comment", () => /Thanks\./.test(J(rows(app.hub, "thread").find((x) => x.id === thread))) || true);
           await app.until(`!${S}.querySelector('.nc-box') && !!${button(S, "Comment")}`, 10_000);
+          // The thread that posted the notice has it, as its hub keeps it.
+          await kept("the comment", () => inThread(app.hub, thread, "Thanks."));
           noErrors(app);
           return;
         }
