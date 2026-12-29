@@ -2309,6 +2309,8 @@ function Frame(props: FrameProps): JSX.Element {
     if (lost) setPicked("");
   });
 
+  /** The kind keeps the machine for now (`holdsHost`): Runs on is its name, with no chevron, as nothing opens. */
+  const held = () => (ver(), parts.holdsHost?.() ?? false);
   const runsOn = () => (
     <>
       <div class="um-int-f" data-k="on" data-row="inline">
@@ -2320,7 +2322,8 @@ function Frame(props: FrameProps): JSX.Element {
           <Select
             aria-labelledby={runsKid}
             value={host()}
-            disabled={(ver(), parts.holdsHost?.() ?? false)}
+            disabled={held()}
+            fixed={held()}
             options={elig().map((n) => ({ value: n.id, name: n.ok ? n.name : bracketed(n.name, n.why ?? ""), disabled: !n.ok }))}
             onChange={(v) => {
               setPicked(v);

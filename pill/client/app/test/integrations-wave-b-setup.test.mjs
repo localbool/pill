@@ -4282,6 +4282,162 @@ test("Web Browser's add stays on the machine it was pressed for: installed, conn
   }
 });
 
+test("the machine a companion is added to stays Runs on's while it is offline; one nobody chose moves to a machine that can", async () => {
+  const MINI = { ...MAC, id: "n", name: "Mac mini" };
+  const both = { entry: "uber", machines: [MAC, MINI] };
+  const gone = [{ ...MAC, connected: false }, MINI];
+  await onFrame(async (r) => {
+    assert.equal(r.sheet.host(), "m", "the first that can");
+    await r.setMachines(gone);
+    assert.equal(r.sheet.host(), "n", "nothing begun, nobody's pick: one that can");
+  }, both);
+  await onFrame(async (r) => {
+    const x = r.sheet.makeSetup("");
+    assert.equal(x.stay(), "m", "the machine on show");
+    await r.settle();
+    await r.setMachines(gone);
+    assert.equal(r.sheet.host(), "m", "still the one the add was pressed for");
+    assert.equal(x.hostName(), "Mac Studio");
+  }, both);
+});
+
+/**
+ * Telegram's own sheet by phone number, on a clock of the test's: `pass(ms)` lets time go by, `flow()` is the sign-in
+ * the sheet asked for last (its phases and what the machine shows, called as the frame does), `late()` what the sheet
+ * says of a slow code, if anything.
+ */
+async function telegramRig(run) {
+  const was = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = () => 0;
+  let field;
+  let seg;
+  const kit = {
+    phone: () => true,
+    Note: (p) => ({ t: "p", p: {}, kids: [{ __lazy: () => p.children }] }),
+    Field: (p) => ((field = p), null),
+    Seg: (p) => ((seg = p), null),
+  };
+  const KW = await loadTsx(`${DIR}/SetupKinds`, { ...drawnWith, "../../kit": kit }, { ...DRAWS, tail: "export { TelegramKind };" });
+  const entry = shipped("telegram");
+  const way = waysOf(entry).find((w) => w.telegram_auth);
+  const [stage, setStage] = SOLID.createSignal("idle", { ownedWrite: true });
+  let now = 0;
+  let timers = [];
+  let parts;
+  let flow;
+  let tree;
+  let dispose;
+  const answers = [];
+  // As the frame has it: every timer of a stage ends with it.
+  const to = (s) => ((timers = []), setStage(s));
+  const x = {
+    entry, way, who: "Telegram", provider: way.id, again: undefined, catalog: () => CAT, open: () => [], pick: () => {},
+    stage, to, fall: () => {}, say: () => {}, now: () => now, gen: () => 0, live: () => true,
+    after: (ms, fn) => timers.push({ at: now + ms, fn }),
+    host: () => "m", hostName: () => "Mac Studio", here: () => false, machine: () => MAC,
+    installing: () => false, installSlow: () => false, answer: async (kind, value) => (answers.push([kind, value]), ""),
+    run: async (f) => ((flow = f), to("working")), use: (p) => (parts = p), Can: () => null,
+  };
+  const draw = () => (SOLID.flush(), drawn(tree));
+  const r = {
+    answers,
+    flow: () => flow,
+    begins: () => (flow.phase("login"), SOLID.flush()),
+    shows: (found) => (flow.found(found), SOLID.flush()),
+    /** The number typed, and its button pressed. */
+    sends: (number) => {
+      draw();
+      field.onInput(number);
+      SOLID.flush();
+      parts.act().on();
+      SOLID.flush();
+    },
+    swaps: (mode) => (draw(), seg.onChange(mode), SOLID.flush()),
+    pass: (ms) => {
+      const end = now + ms;
+      for (let due; (due = timers.filter((t) => t.at <= end).sort((a, b) => a.at - b.at)[0]); ) {
+        timers = timers.filter((t) => t !== due);
+        now = due.at;
+        due.fn();
+        SOLID.flush();
+      }
+      now = end;
+    },
+    late: () => draw().find((k) => /slow to reach/.test(k.say ?? ""))?.say ?? "",
+  };
+  try {
+    SOLID.createRoot((d) => {
+      dispose = d;
+      tree = KW.TelegramKind({ x });
+    });
+    SOLID.flush();
+    await run(r);
+  } finally {
+    dispose?.();
+    globalThis.requestAnimationFrame = was;
+  }
+}
+const LATE = "Mac Studio may be slow to reach Telegram. Keep waiting, or stop and try again.";
+const ASKS = (seq, error) => ({ prompt: { kind: "phone", seq, ...(error ? { error } : {}) } });
+
+test("Telegram by phone number: the number handed over is not the code come, so a code slow to be sent is said to be", async () => {
+  await telegramRig(async (r) => {
+    r.sends("+1 555 555 0100");
+    r.begins();
+    r.shows(ASKS(1));
+    assert.deepEqual(r.answers, [["phone", "+1 555 555 0100"]], "asked for once the machine is there, and handed over at once");
+    r.pass(44_999);
+    assert.equal(r.late(), "");
+    r.pass(1);
+    assert.equal(r.late(), LATE);
+    r.shows({ prompt: { kind: "code", seq: 2 } });
+    assert.equal(r.late(), "", "the code is there to be typed");
+    r.pass(200_000);
+    assert.equal(r.late(), "", "and the member's typing is no wait");
+  });
+});
+
+test("Telegram by phone number: a number put right is waited on for as long again, whenever the first wait's time runs out", async () => {
+  // The first wait's 45s come while the new number's code is on its way, then while the member is still typing it.
+  for (const typing of [20_000, 90_000])
+    await telegramRig(async (r) => {
+      r.sends("+1 555 555 0199");
+      r.begins();
+      r.shows(ASKS(1));
+      r.pass(10_000);
+      r.shows(ASKS(2, "Telegram does not know that phone number."));
+      r.pass(typing);
+      assert.equal(r.late(), "", "the sheet waits on the member, not on a code");
+      r.sends("+1 555 555 0100");
+      assert.deepEqual(r.answers.at(-1), ["phone", "+1 555 555 0100"]);
+      r.pass(44_999);
+      assert.equal(r.late(), "", `not late before its own 45s (typed for ${typing}ms)`);
+      r.pass(1);
+      assert.equal(r.late(), LATE);
+    });
+});
+
+test("Telegram: a late phone number's note is not carried into the QR chosen instead, while that is set up", async () => {
+  await telegramRig(async (r) => {
+    r.sends("+1 555 555 0100");
+    r.begins();
+    r.shows(ASKS(1));
+    r.pass(45_000);
+    assert.equal(r.late(), LATE);
+    const first = r.flow();
+    r.swaps("qr");
+    assert.notEqual(r.flow(), first, "a QR comes at once");
+    assert.equal(r.late(), "", "its tool is being put on the machine: no code is late");
+    r.pass(100_000);
+    assert.equal(r.late(), "");
+    r.begins();
+    r.pass(44_999);
+    assert.equal(r.late(), "");
+    r.pass(1);
+    assert.equal(r.late(), LATE, "said again only once this one is late too");
+  });
+});
+
 test("Docker: nothing to sign in to, but a profile is made for its machine, so its level is asked, never Admin unseen", () => {
   const e = byId("docker");
   assert.deepEqual([S.kindOf(e.setup), !!e.setup.fields?.length, !!e.setup.secrets?.length, C.eachMachine(e)], ["none", false, false, true]);

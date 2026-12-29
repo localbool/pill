@@ -97,14 +97,18 @@ esac
   });
   /** What the next sign-ins meet. `approve`: the file that, once there, is a scan. */
   const scenario = (s) => {
-    rmSync(join(node.dir, "approve-tg"), { force: true });
-    writeFileSync(join(node.dir, "scenario.json"), JSON.stringify({ approve: join(node.dir, "approve-tg"), ...s }));
+    for (const file of ["approve-tg", "hold-send"]) rmSync(join(node.dir, file), { force: true });
+    writeFileSync(join(node.dir, "scenario.json"), JSON.stringify({ approve: join(node.dir, "approve-tg"), hold_send: join(node.dir, "hold-send"), ...s }));
   };
   scenario({});
   return {
     ...node,
     scenario,
     scan: () => writeFileSync(join(node.dir, "approve-tg"), "yes"),
+    /** While on, Telegram takes a phone number and does not send its code (nor refuse the number) yet. */
+    holdCode: (on) => (on ? writeFileSync(join(node.dir, "hold-send"), "yes") : rmSync(join(node.dir, "hold-send"), { force: true })),
+    /** How many times a code was asked of Telegram. */
+    codesAsked: () => (existsSync(join(node.dir, "telethon.log")) ? readFileSync(join(node.dir, "telethon.log"), "utf8").split("\n").filter((l) => l === "send").length : 0),
     /** How long the server's `get_me` takes, in seconds. */
     slow: (secs) => writeFileSync(join(node.dir, "slow"), String(secs)),
     /** While on, the server's `get_me` answers no user, as for a session Telegram no longer knows. */

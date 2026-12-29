@@ -9,9 +9,9 @@
 //   telegram-3-qr        the QR
 //   telegram-4-number    the same setup, by phone number
 //   telegram-5-late      the tool there, the code late (LONG_WAIT_MS, made short)
-//   telegram-6-late-number  the same, by phone number
+//   telegram-6-late-number  the number handed over, and Telegram slow to send its code
 //   <kind>-setup         github, wacli, helm, resend, uber (its companion), your-browser, contabo (its longest form)
-//   uber-free, uber-held its companion before and while it is added, with another machine to choose: Runs on is held
+//   uber-free, uber-held its companion before and while it is added, with another machine to choose: Runs on is held, a value with no chevron
 //   dictation-list, dictation-page, dictation-percent
 //   harness-updating, harness-install
 //
@@ -24,7 +24,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
 import { liveNode, missing } from "./integrations-live-node.mjs";
-import { PHONE, offerInAppLogin, openSheet, press as pressIn, telegramNode, type, until } from "./integrations-telegram-live.mjs";
+import { CODE, PHONE, offerInAppLogin, openSheet, press as pressIn, telegramNode, type, until } from "./integrations-telegram-live.mjs";
 import { HOLD, KINDS, SHORT, closeSheet, load, openKind, press, sleep, standIn, telegramSheet, unseed, waitAt } from "./integrations-setup-wait-lib.mjs";
 
 const lack = missing();
@@ -119,17 +119,23 @@ async function telegram(app, node, tag, finger) {
   await app.run("(__release(), true)");
   await pressIn(app, /^Stop waiting$/);
   await closeSheet(app);
+  node.scenario({ phone: "15555550100", code: CODE, qr: ["approve"], ttl: 30 });
   for (const [name, way, begin, waits] of [["telegram-5-late", /^QR code$/, /^Show a QR code$/, "Getting a code…"], ["telegram-6-late-number", /^Phone & code$/, /^Send code$/, "Asking for a code…"]]) {
     await telegramSheet(app, openSheet, { node: node.id });
     await pressIn(app, way);
-    if (name.endsWith("number")) await type(app, "Phone number", PHONE);
-    await app.run(`(globalThis.__long = 1500, __held.add("integration.owner_step_start"), true)`);
+    const number = name.endsWith("number");
+    const sent = node.codesAsked();
+    if (number) await type(app, "Phone number", PHONE);
+    if (number) node.holdCode(true);
+    await app.run(`(globalThis.__long = 1500, ${number ? "" : `__held.add("integration.owner_step_start"), `}true)`);
     await pressIn(app, begin);
+    if (number && !(await until(() => node.codesAsked() > sent, 30_000))) missed.push(`${name}-${tag}: the number never reached Telegram`);
     await until(() => app.run(`!!document.querySelector('.u-sheet .um-int-tg .u-note')`), 30_000);
-    await shot(app, name, tag, { finger, must: ["Still getting a code.", "may be slow to reach Telegram", waits, "Stop waiting"], never: ["Setting up", "own screen"] });
+    await shot(app, name, tag, { finger, must: ["Live studio may be slow to reach Telegram.", waits, "Stop waiting"], never: ["Setting up", "own screen", "Still getting"] });
     // All of the note is in the sheet's view, and none of it under the foot.
     const seen = await app.run(`(() => { const n = document.querySelector('.u-sheet .um-int-tg .u-note'), b = n?.closest('.u-sheet-b'); if (!b) return null; const r = n.getBoundingClientRect(), v = b.getBoundingClientRect(); return { inView: r.top >= v.top - 0.5 && r.bottom <= v.bottom + 0.5, under: Math.round(v.bottom - r.bottom) }; })()`);
     if (!seen?.inView) missed.push(`${name}-${tag}: the note is out of view ${J(seen)}`);
+    node.holdCode(false);
     await app.run("(globalThis.__long = 0, __release(), true)");
     await pressIn(app, /^Stop waiting$/);
     await closeSheet(app);
@@ -197,6 +203,8 @@ const MODES = ["ink", "paper"].filter((m) => !process.env.SHOTS_MODES || process
 const coarse = async (app, finger, more = []) => {
   if (!finger) return;
   await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  // A phone or a tablet draws no bar beside the page; the test browser would draw a desktop's.
+  await app.send("Emulation.setScrollbarsHidden", { hidden: true });
   await app.send("Emulation.setEmulatedMedia", { features: ["hover", "any-hover"].map((name) => ({ name, value: "none" })).concat(["pointer", "any-pointer"].map((name) => ({ name, value: "coarse" })), more) });
 };
 /** The longest form of its own: a guide, two fields and two secrets, with the wait under them. */
@@ -254,18 +262,19 @@ for (const [view, width, height, finger] of VIEWS) {
       mini = await liveNode(app, { name: "Mac mini" });
       const k = KINDS.find((k) => k.id === "uber");
       const held = () => app.run(`document.querySelector('.u-sheet .um-int-setup-on [data-k="on"] select')?.disabled ?? null`);
+      const chevron = () => app.run(`!!document.querySelector('.u-sheet .um-int-setup-on [data-k="on"] .sel .ic')`);
       for (const mode of MODES) {
         const tag = `${view}-${mode === "ink" ? "dark" : "light"}`;
         await load(app, mode);
         unseed(app.hub, k.id);
         await openKind(app, k, studio.id);
         await shot(app, "uber-free", tag, { finger, must: ["Runs on", "Add Web Browser"], never: ["Setting up"] });
-        if ((await held()) !== false) missed.push(`uber-free-${tag}: Runs on cannot be changed`);
+        if ((await held()) !== false || !(await chevron())) missed.push(`uber-free-${tag}: Runs on cannot be changed`);
         await app.run(`(globalThis.__wbHold = { "integration.install": 60000 }, true)`);
         await press(app, k.press);
         await until(() => app.run(`!!document.querySelector('.u-setup')`), 10_000);
         await shot(app, "uber-held", tag, { finger, ...SETUP(k.name) });
-        if ((await held()) !== true) missed.push(`uber-held-${tag}: Runs on can be changed`);
+        if ((await held()) !== true || (await chevron())) missed.push(`uber-held-${tag}: Runs on can be changed`);
         await closeSheet(app);
       }
     }

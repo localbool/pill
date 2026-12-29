@@ -626,7 +626,7 @@ export const settingsInline: Translated<typeof en> = {
   "setupKinds.gettingCode2": "正在获取二维码…",
   "setupKinds.newCodeS": "{left}秒后更换二维码",
   "setupKinds.gettingNewCode": "正在获取新的二维码…",
-  "setupKinds.stillGettingCode": "仍在获取。{hostName}连接{app}可能较慢。请继续等待，或停止等待后重试。",
+  "setupKinds.stillGettingCode": "{hostName}连接{app}可能较慢。请继续等待，或停止等待后重试。",
   "setupKinds.phoneNumber": "手机号码",
   "setupKinds.includeCountryCode": "请加上国家或地区代码。",
   "setupKinds.cloudPassword": "云密码",

@@ -253,8 +253,9 @@ test("Telegram, on a real machine: no QR's place nor a scan while its tool insta
 test("Telegram's code late once its tool is there: said so after the wait, never while it installs, and gone as the code comes", { skip: why || false, timeout: 300_000 }, async (t) => {
   offerInAppLogin();
   const app = await openApp({ width: 1440, height: 900, plugins: true, signal: t.signal });
-  const NOTE = /Still getting a code\. .+ may be slow to reach Telegram\. Keep waiting, or stop and try again\./;
+  const NOTE = /Live studio may be slow to reach Telegram\. Keep waiting, or stop and try again\./;
   const hasNote = () => app.run(`!!document.querySelector('.u-sheet .um-int-tg .u-note')`);
+  const noted = async (from) => (await seen(app)).filter((s) => s.t >= from && NOTE.test(s.text ?? ""));
   let node;
   try {
     for (const source of [HOLD, RECORD, SHORT]) await app.send("Page.addScriptToEvaluateOnNewDocument", { source });
@@ -272,7 +273,7 @@ test("Telegram's code late once its tool is there: said so after the wait, never
         // The install outlasts the long wait: it says it is still setting up, and nothing of a code.
         await sleep(3200);
         assert.match(await words(app), /Still setting up Telegram/);
-        for (const s of await seen(app)) assert.doesNotMatch(s.text ?? "", /Still getting a code/);
+        for (const s of await seen(app)) assert.doesNotMatch(s.text ?? "", /slow to reach/);
         // The tool is there; the sign-in's own answer is held.
         await app.run(`(() => { __release(); __held.add("integration.owner_step_start"); return true; })()`);
         assert.ok(await until(() => app.run(`!document.querySelector('.u-setup')`), 10_000), await words(app));
@@ -288,6 +289,68 @@ test("Telegram's code late once its tool is there: said so after the wait, never
         await pressIn(app, /^Stop waiting$/);
         await closeSheet(app);
       });
+
+    /** The sheet by phone number, `number` handed over: the machine asks for it, and it is sent on. */
+    const byNumber = async (number, long) => {
+      await telegramSheet(app, openSheet, { node: node.id });
+      await pressIn(app, /^Phone & code$/);
+      await type(app, "Phone number", number);
+      await app.run(`(__long = ${long}, __seen.length = 0, true)`);
+      const sent = node.codesAsked();
+      assert.ok(await pressIn(app, /^Send code$/));
+      assert.ok(await until(() => node.codesAsked() > sent, 30_000), `the number is with Telegram: ${await words(app)}\n${node.log().slice(-1500)}`);
+    };
+    await t.test("the number handed over, and Telegram slow to send its code", async () => {
+      node.scenario({ phone: "15555550100", code: CODE });
+      node.holdCode(true);
+      await byNumber(PHONE, 3000);
+      assert.equal(await hasNote(), false, "not late yet");
+      assert.ok(await until(hasNote, 10_000), `said once it is late: ${await words(app)}`);
+      assert.match(await words(app), /Asking for a code/);
+      assert.equal((await field(app, "Phone number"))?.disabled, true, "nothing asked of the member meanwhile");
+      node.holdCode(false);
+      assert.ok(await until(() => field(app, "Code"), 30_000), `the code is asked for: ${await words(app)}`);
+      assert.equal(await hasNote(), false, "there is nothing late left to say");
+      await pressIn(app, /^Stop waiting$/);
+      await closeSheet(app);
+    });
+    await t.test("a number put right is waited on from the start again", async () => {
+      node.scenario({ phone: "15555550100", code: CODE });
+      await byNumber("+1 555 555 0199", 8000);
+      const begun = await app.run("Date.now()");
+      assert.ok(await until(async () => (await field(app, "Phone number"))?.bad, 30_000), `Telegram does not know it: ${await words(app)}`);
+      node.holdCode(true);
+      await sleep(2500);
+      await type(app, "Phone number", PHONE);
+      const from = await app.run("Date.now()");
+      assert.ok(from - begun < 7000, "the first wait is not over, so its timer is still to come");
+      assert.ok(await pressIn(app, /^Send code$/));
+      assert.ok(await until(hasNote, 20_000), `said once this one is late: ${await words(app)}`);
+      const [late] = await noted(begun);
+      assert.ok(late.t - from >= 7900, `a whole wait of its own, not ${late.t - from}ms`);
+      node.holdCode(false);
+      assert.ok(await until(() => field(app, "Code"), 30_000), await words(app));
+      await pressIn(app, /^Stop waiting$/);
+      await closeSheet(app);
+    });
+    await t.test("late by phone number, then the QR instead: its own setup says nothing late", async () => {
+      node.scenario({ phone: "15555550100", code: CODE, qr: ["approve"], ttl: 30 });
+      node.holdCode(true);
+      await byNumber(PHONE, 1500);
+      assert.ok(await until(hasNote, 10_000), await words(app));
+      await app.run(`(__held.add("integration.install"), __heldSent = 0, true)`);
+      const from = await app.run("Date.now()");
+      assert.ok(await pressIn(app, /^QR code$/));
+      assert.ok(await until(() => app.run(`__heldSent > 0 && !!document.querySelector('.u-setup')`), 15_000), await words(app));
+      await sleep(600);
+      assert.equal(await hasNote(), false, await words(app));
+      // The press itself is drawn after `from`: what is read is every state of the QR's own setup.
+      for (const s of (await seen(app)).filter((s) => s.t >= from && s.setup)) assert.doesNotMatch(s.text, NOTE, `at ${s.t - from}ms`);
+      await app.run("(__long = 0, __release(), true)");
+      assert.ok(await until(() => app.run(`!!document.querySelector('.um-int-qr svg')`), 60_000), await words(app));
+      await pressIn(app, /^Stop waiting$/);
+      await closeSheet(app);
+    });
   } finally {
     await node?.stop();
     await app.close();
@@ -298,7 +361,7 @@ test("Runs on is held while Web Browser is added to the machine it shows: the me
   const { app, studio } = await world(t);
   let mini;
   const ON = `document.querySelector('.u-sheet .um-int-setup-on [data-k="on"] select')`;
-  const on = () => app.run(`(() => { const s = ${ON}; return s && { value: s.value, name: s.selectedOptions[0]?.textContent, disabled: s.disabled, open: [...s.options].filter((o) => !o.disabled).length }; })()`);
+  const on = () => app.run(`(() => { const s = ${ON}; return s && { value: s.value, name: s.selectedOptions[0]?.textContent, disabled: s.disabled, chevron: !!s.parentElement.querySelector('.ic'), open: [...s.options].filter((o) => !o.disabled).length }; })()`);
   try {
     const k = KINDS.find((k) => k.id === "uber");
     // Another machine that could keep it: with one alone, Runs on is its name, and there is nothing to change.
@@ -307,14 +370,14 @@ test("Runs on is held while Web Browser is added to the machine it shows: the me
     unseed(app.hub, k.id);
     await openKind(app, k, studio.id);
     const before = await on();
-    assert.ok(before && !before.disabled && before.open > 1, `another machine could be chosen: ${J(before)}`);
+    assert.ok(before && !before.disabled && before.chevron && before.open > 1, `another machine could be chosen: ${J(before)}`);
     const added = async () => {
       await hold(app, SLOW);
       await press(app, k.press);
       await sentAt(app);
       assert.ok(await until(() => app.run(`!!document.querySelector('.u-setup')`), 5000), await words(app));
       const during = await on();
-      assert.deepEqual([during?.value, during?.disabled], [before.value, true], J(during));
+      assert.deepEqual([during?.value, during?.disabled, during?.chevron], [before.value, true, false], J(during));
       assert.ok((await app.run(`document.querySelector('.u-setup').textContent`)).replace(/\u00a0/g, " ").includes(before.name), `the wait names the same machine: ${await words(app)}`);
     };
     // Refused: nothing is there, so the machine is the member's to choose again.

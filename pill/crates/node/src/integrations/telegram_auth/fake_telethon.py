@@ -16,6 +16,7 @@ A scenario:
     "phone":     the number Telegram knows; "code": its code
     "expire":    how many right codes run out first
     "delivery":  the SentCodeType's name
+    "hold_send": a file: while it is there, a code asked for is not sent yet
     "raise":     {"connect" | "qr" | "send" | "code" | "password": [error, seconds]}
     "bot", "nobody":  who `get_me` says
     "noise":     prints to stdout, as a library may
@@ -182,6 +183,8 @@ class TelegramClient:
 
     async def send_code_request(self, phone):
         self.tell("send")
+        while os.path.exists(self.scenario.get("hold_send", "")):
+            await asyncio.sleep(0.05)
         self.fail("send")
         if "".join(c for c in phone if c.isdigit()) != self.scenario["phone"]:
             raise errors.PhoneNumberInvalidError()

@@ -628,7 +628,7 @@ export const settingsInline = english("settingsInline", {
   "setupKinds.gettingCode2": "Getting a code…",
   "setupKinds.newCodeS": "New code in {left}s",
   "setupKinds.gettingNewCode": "Getting a new code…",
-  "setupKinds.stillGettingCode": "Still getting a code. {hostName} may be slow to reach {app}. Keep waiting, or stop and try again.",
+  "setupKinds.stillGettingCode": "{hostName} may be slow to reach {app}. Keep waiting, or stop and try again.",
   "setupKinds.phoneNumber": "Phone number",
   "setupKinds.includeCountryCode": "Include your country code.",
   "setupKinds.cloudPassword": "Cloud password",

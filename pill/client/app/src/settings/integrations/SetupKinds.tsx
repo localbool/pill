@@ -101,12 +101,22 @@ export const LONG_WAIT_MS = 45_000;
  * again", "Get a new code") says nothing of it while its own tool is put on the machine. Stopping ends a live sign-in
  * on the machine (the stage moves on, and the frame calls it off), and what the sheet made for a first sign-in goes
  * with it (`Setup.fall`), so no new profile is left behind the idle sheet; the next try waits for that.
+ *
+ * A step that asks again may `begin` its wait again: the time then runs from there alone. `over` ends a long wait at
+ * once, for a try let go and the next begun in one press, which never shows the stage as stopped.
  */
 function useStoppable(x: Setup, has: () => boolean, onStop?: () => void) {
   const [long, setLong] = createSignal(false, { ownedWrite: true });
-  const begin = () => {
+  /** The wait counted now: the timer of one before it, still to come, says nothing. */
+  let nth = 0;
+  const over = () => {
+    nth++;
     setLong(false);
-    x.after(LONG_WAIT_MS, () => !has() && setLong(true));
+  };
+  const begin = () => {
+    over();
+    const mine = nth;
+    x.after(LONG_WAIT_MS, () => mine === nth && !has() && setLong(true));
   };
   createEffect(
     () => working(x),
@@ -124,7 +134,7 @@ function useStoppable(x: Setup, has: () => boolean, onStop?: () => void) {
       x.say(t("settingsInline.setupKinds.stoppedWaitingTryAgainWhen"));
     },
   };
-  return { begin, long: () => long() && working(x) && !has(), stop };
+  return { begin, over, long: () => long() && working(x) && !has(), stop };
 }
 /** The host of an address, for "Waiting for you to approve at accounts.google.com." */
 const siteOf = (url: string | undefined): string => {
@@ -2578,7 +2588,8 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
     const secs = found().expiresIn ?? 0;
     return Math.min(secs, Math.max(0, Math.ceil((born() + secs * 1000 - x.now()) / 1000)));
   };
-  const waits = useStoppable(x, () => !!found().qr || !!found().prompt || checking(), () => {
+  // A number handed over is still a wait: Telegram sends its code only then, and its prompt stands until the next one.
+  const waits = useStoppable(x, () => !!found().qr || (!!found().prompt && !(busy() && prompt()?.kind === "phone")) || checking(), () => {
     setFound({});
     setTyped("");
     setStopped(true);
@@ -2610,6 +2621,8 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
       focus();
       return;
     }
+    // A number put right: its code is waited for from here, however long the one before it took.
+    if (q.kind === "phone") waits.begin();
     void send(q, value);
   };
   const says: Readonly<Record<StepPrompt["kind"], string>> = { get phone() { return t("settingsInline.setupKinds.enterPhoneNumber"); }, get code() { return t("settingsInline.setupKinds.enterCode"); }, get password() { return t("settingsInline.setupKinds.enterCloudPassword"); } };
@@ -2667,6 +2680,7 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
     setStopped(false);
     if (was !== "idle") x.to("idle");
     if (was !== "working") return;
+    waits.over();
     x.fall();
     setFound({});
     setTyped("");
