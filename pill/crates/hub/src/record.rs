@@ -1207,9 +1207,12 @@ impl Record {
     /// close deletes the `-wal` and `-shm` beside the file at some moment
     /// after it. For tests that then copy or move the files, as a watchdog
     /// does once the hub's process has ended. It must be the last handle:
-    /// with another one held, the writer never stops and this never returns.
+    /// with another one held the writer never stops, so this panics rather
+    /// than wait on it.
     #[cfg(test)]
     pub(crate) fn close(self) {
+        // Not `tx`'s count: the check-ins' thread holds that too for a moment.
+        assert_eq!(Arc::strong_count(&self.threads), 1, "Record::close: another handle still holds this record, so its writer would never stop");
         let threads = std::mem::take(&mut *self.threads.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         drop(self);
         for thread in threads {
@@ -2589,6 +2592,28 @@ mod tests {
         let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
         let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
         Record::open(path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap()
+    }
+
+    /// A record another handle still holds is not closed: that fails at
+    /// once, where waiting for its writer would never end. The handle left,
+    /// now the last, closes it.
+    #[tokio::test]
+    async fn closing_a_record_another_handle_holds_fails_at_once() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-record-close-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+        let path = dir.join("record.db");
+        init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let record = open_at(&dir, &path, clock);
+        let holders = record.holders();
+        let held = record.clone();
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| record.close())).unwrap_err();
+        let why = refused.downcast_ref::<String>().unwrap();
+        assert!(why.contains("another handle still holds this record"), "{why}");
+        held.close();
+        assert_eq!(holders(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     async fn claimed(record: &Record, task: &str) -> bool {

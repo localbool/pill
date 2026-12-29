@@ -1118,8 +1118,10 @@ mod tests {
         let grouping = crate::transcripts::Grouping { every: std::time::Duration::from_millis(5), most: 1_000, backlog: 10_000 };
         let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
         let said = transcripts.said().unwrap();
-        // Closed before anything copies the folder: a drop alone leaves its
-        // `-wal` and `-shm` to go at some moment after.
+        // Its `-wal` and `-shm` stay while `said` is open. Were the writer to
+        // outlive `said`, it would be the last to close and delete them at
+        // some moment after, under whatever copies the folder: so it is
+        // waited for here, while `said` is still open.
         transcripts.close();
         Record::open(&dir.join("record.db"), said, clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap()
     }
@@ -2696,15 +2698,18 @@ mod tests {
     #[tokio::test]
     async fn a_world_stopped_holds_none_of_its_databases_open() {
         let mut w = World::new("closed").await;
+        // As `/proc` names what is in it, wherever the temporary folder's
+        // own path goes through a link.
+        let dir = w.dir.canonicalize().unwrap();
         let open = |dir: &Path| -> Vec<PathBuf> {
             let held = std::fs::read_dir("/proc/self/fd").unwrap().flatten().filter_map(|fd| std::fs::read_link(fd.path()).ok());
             held.filter(|file| file.starts_with(dir)).collect()
         };
-        assert!(!open(&w.dir).is_empty(), "the premise: the record is open");
+        assert!(!open(&dir).is_empty(), "the premise: the record is open");
         w.stop();
-        assert_eq!(open(&w.dir), Vec::<PathBuf>::new());
+        assert_eq!(open(&dir), Vec::<PathBuf>::new());
         w.restart();
-        assert!(!open(&w.dir).is_empty());
+        assert!(!open(&dir).is_empty());
     }
 
     /// A rollback whose copy back of the record failed: the hub that starts

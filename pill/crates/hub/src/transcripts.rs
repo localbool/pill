@@ -3393,9 +3393,10 @@ impl Transcripts {
     /// handed and closed its connection, as [`crate::record::Record::close`]
     /// does for the record. A reader handed out ([`Transcripts::said`]) is
     /// its holder's to close. It must be the last handle: with another one
-    /// held, the writer never stops and this never returns.
+    /// held the writer never stops, so this panics rather than wait on it.
     #[cfg(test)]
     pub(crate) fn close(self) {
+        assert_eq!(Arc::strong_count(&self.inner), 1, "Transcripts::close: another handle still holds this store, so its writer would never stop");
         let writing = self.inner.writing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         drop(self);
         if let Some(writing) = writing {
@@ -11708,6 +11709,23 @@ mod tests {
         let (marks_tx, marks_rx) = mpsc::unbounded_channel();
         let transcripts = Transcripts::open(&dir.join("transcripts.db"), quick(), outbox, marks_tx).unwrap();
         (transcripts, (line, out_rx), marks_rx)
+    }
+
+    /// A store another handle still holds is not closed: that fails at
+    /// once, where waiting for its writer would never end. The handle left,
+    /// now the last, closes it.
+    #[test]
+    fn closing_a_store_another_handle_holds_fails_at_once() {
+        let dir = scratch("close-held");
+        let (store, _out, _marks) = store(&dir, &IdGen::new().id(1));
+        let holders = store.holders();
+        let held = store.clone();
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.close())).unwrap_err();
+        let why = refused.downcast_ref::<String>().unwrap();
+        assert!(why.contains("another handle still holds this store"), "{why}");
+        held.close();
+        assert_eq!(holders(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The latest piece acknowledged per thread since the last look.
