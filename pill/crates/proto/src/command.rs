@@ -9206,6 +9206,13 @@ pub enum Shown {
     /// it was sent. `on`: the sandbox's or server's node it lived on then,
     /// whose actions alone it may approve by itself.
     KeptOff { on: Option<NodeId> },
+    /// The job by which the hub itself makes the sandbox of a screen a thread
+    /// starts (`sandbox_screen_start`), and destroys with that screen: kept
+    /// for a bounded time, it is not asked for where only its built-in
+    /// provider's stopping it, not destroying it, as that time runs out would
+    /// have it asked. A thread's own `job.start` never says so, whatever its
+    /// words are.
+    ForScreen,
 }
 
 impl Envelope {

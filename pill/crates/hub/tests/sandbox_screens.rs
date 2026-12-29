@@ -174,9 +174,7 @@ impl World {
         (started["session_id"].as_str().unwrap().parse().unwrap(), started)
     }
 
-    /// A start, the member's yes and the start after it where they are asked
-    /// (each sandbox made at instabox.sh, which stops one whose time runs
-    /// out and never destroys it).
+    /// A start, the member's yes and the start after it where they are asked.
     async fn start(&mut self, mut args: Value) -> Result<Value, String> {
         let answer = self.call("sandbox_screen_start", args.clone()).await?;
         if answer["status"] != "asked" {
@@ -301,16 +299,14 @@ async fn provider_vnc(w: &World) -> Arc<Mutex<Vec<http::HeaderMap>>> {
     seen
 }
 
-/// A screen with no sandbox named: the member is asked, a job of the
-/// thread's own makes one and keeps it a bounded time, its screen is started
-/// and pictured, driven, and destroyed with it, the record told.
+/// A screen with no sandbox named: nobody asked, one is made by a job of the
+/// thread's own that keeps it a bounded time, its screen started and
+/// pictured, driven, and destroyed with it, the record told.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_screen_is_made_driven_and_gone_with_its_sandbox() {
     let mut w = world("screens-whole").await;
-    let asked = w.call("sandbox_screen_start", json!({ "label": "Not said yes to" })).await.unwrap();
-    assert!(asked["status"] == "asked" && asked["note"].as_str().unwrap().contains("`sandbox`"), "{asked}");
-    assert!(w.lines("created").is_empty() && w.jobs().await.is_empty(), "nothing made before the member's yes");
-    let (id, started) = w.screen(json!({})).await;
+    let started = w.call("sandbox_screen_start", json!({})).await.expect("started, nobody asked");
+    let id: IntegrationSessionId = started["session_id"].as_str().unwrap().parse().unwrap();
     let sandbox = started["sandbox"].as_str().unwrap().to_owned();
     assert_eq!((&started["os"], &started["live_stream_mode"], &started["controller"], &started["sandbox_made"]), (&json!("linux"), &json!("vnc"), &json!("agent"), &json!(true)), "{started}");
     assert_eq!((&started["media_type"], &started["bytes_b64"], &started["screenshot"]), (&json!("image/png"), &json!(PNG), &json!({ "width": 1, "height": 1 })));
@@ -346,9 +342,31 @@ async fn a_screen_is_made_driven_and_gone_with_its_sandbox() {
     let row = w.session(&id).await;
     assert_eq!((row.state, row.stop_reason), (IntegrationSessionState::Stopped, Some(IntegrationSessionStopReason::Manual)));
     let jobs = w.jobs().await;
-    assert!(jobs.len() == 1 && jobs[0].sandbox_destroyed && jobs[0].notify_thread.as_ref() == Some(&w.thread), "made, and its end told: {jobs:?}");
+    assert!(jobs.len() == 1 && jobs[0].sandbox_destroyed && jobs[0].notify_thread.is_none(), "{jobs:?}");
     let refused = w.call("sandbox_screen_action", json!({ "session_id": id, "action": "screenshot" })).await.unwrap_err();
     assert!(refused.contains("no longer running"), "{refused}");
+    w.hub.stop().await;
+}
+
+/// Only the hub's own start of a screen goes unasked: a job of the thread's
+/// that keeps a sandbox there is asked, whatever its words. A thread whose
+/// approvals ask first is asked for a screen too, and the sandbox the
+/// member's yes makes is the screen's own: gone with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_screen_goes_unasked_by_the_hubs_word_alone_and_never_past_a_threads_approvals() {
+    let mut w = world("screens-asked").await;
+    let kept = json!({ "command": ": make a cloud sandbox for a screen, call 1", "sandbox": { "keep": true, "ttl_s": 4500, "upload": false } });
+    let asked = w.call("job_start", kept).await.unwrap();
+    assert_eq!(asked["output"]["kind"], "raised", "{asked}");
+    w.client.done("workspace.set_asks_first", json!({ "asks_first": "commands" }));
+    let asked = w.call("sandbox_screen_start", json!({})).await.unwrap();
+    assert!(asked["status"] == "asked" && asked["note"].as_str().unwrap().contains("`sandbox`"), "{asked}");
+    assert!(w.lines("created").is_empty() && w.jobs().await.is_empty(), "nothing made before the member's yes");
+    let sandbox = w.approved(asked["ask"].as_str().unwrap()).await.sandbox_id.expect("made");
+    let (id, started) = w.screen(json!({ "sandbox": sandbox })).await;
+    assert_eq!(started["sandbox_made"], true, "{started}");
+    w.call("sandbox_screen_stop", json!({ "session_id": id })).await.unwrap();
+    assert_eq!(w.lines("destroyed"), [sandbox]);
     w.hub.stop().await;
 }
 

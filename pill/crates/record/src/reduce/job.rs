@@ -958,7 +958,8 @@ fn check_place(ctx: &Ctx, a: &JobStart, thread: &Thread, target: Option<&ExecTar
 /// the thread it runs for is a contact's conversation, and neither only
 /// reads; the job makes a sandbox of its own and lets it be destroyed once
 /// it ends, or keeps it bounded (`ttl_s` of eight hours at most, on
-/// providers each known to end it then, [`kept_unbounded`]: one kept with
+/// providers each known to end it then, or made by the hub for a screen it
+/// goes with, [`kept_unbounded`]: one kept with
 /// none runs on, and bills, until someone destroys it); or it runs in a
 /// sandbox a job kept that the caller owns ([`owns_kept_sandbox`]), never
 /// one of another thread's or project's; the folder it sends, and the one
@@ -1216,13 +1217,21 @@ pub(crate) fn may_run_in(ctx: &Ctx, row: &Thread, provider: &SandboxProviderId) 
 /// unbounded. `reaching`: its thread's work, so a provider whose reach
 /// leaves it out, which the job never runs on, never makes it asked. No
 /// provider is named, and one out of reach reads as one that is not there.
+///
+/// One the hub makes for a screen and destroys with it
+/// ([`pill_proto::Shown::ForScreen`]) needs its time to live alone, on a
+/// built-in provider whose sandboxes have screens: that provider's stopping
+/// it then, its files kept, is only for a hub that was not there to destroy
+/// it. A custom plugin's is asked all the same.
 fn kept_unbounded(ctx: &Ctx, sandbox: &JobSandbox, reaching: &Reaching) -> R<Option<&'static str>> {
     if !sandbox.ttl_s.is_some_and(|ttl| (1..=pill_proto::sandbox_jobs::SANDBOX_TTL_MOST_S).contains(&ttl)) {
         return Ok(Some("keeping a sandbox without a bounded ttl_s requires approval"));
     }
     let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
+    let for_screen = ctx.shown == pill_proto::Shown::ForScreen;
+    let ends = |p: &SandboxProvider| p.sets_ttl() || (for_screen && p.kind == pill_proto::SandboxKind::Integrated && p.effective_capabilities().screen);
     Ok(match pill_proto::sandbox_jobs::job_providers_for(&providers, sandbox, Some(reaching)) {
-        Ok(found) if !found.is_empty() && found.iter().all(|p| p.sets_ttl()) => None,
+        Ok(found) if !found.is_empty() && found.iter().all(|p| ends(p)) => None,
         Ok(_) => Some("keeping a sandbox requires approval because an eligible sandbox provider does not enforce automatic ttl_s expiry"),
         Err(_) => Some("keeping a sandbox requires approval"),
     })
@@ -2729,6 +2738,33 @@ mod tests {
         }
         assert_eq!(why(&mut store, None, Some(10_800)), None, "boat.dev alone may run it");
         assert_eq!(why(&mut store, Some(&lab), Some(10_800)).as_deref(), Some("keeping a sandbox requires approval because an eligible sandbox provider does not enforce automatic ttl_s expiry"));
+        // One the hub makes for a screen, at a built-in provider that has
+        // them, is not asked for that alone. The same words of a thread's own
+        // are; so is one with no time to live, one at a custom plugin
+        // whatever it says of itself, and one at a provider with no screens.
+        said(&mut store, named(serde_json::json!({ "name": "sandbox_provider.add", "args": { "kind": "integrated", "plugin": "instabox.sh", "credential": "insta-api-key" } })));
+        said(&mut store, named(serde_json::json!({ "name": "sandbox_provider.add", "args": { "kind": "integrated", "plugin": "morph.so", "credential": "morph-api-key" } })));
+        said(&mut store, named(serde_json::json!({ "name": "sandbox_provider.add", "args": { "kind": "custom", "plugin": "/opt/screens", "name": "Screens", "fields": {}, "capabilities": { "endpoint": true, "resume": true, "screen": true } } })));
+        let added = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers;
+        let id_of = |name: &str| added.iter().find(|p| p.plugin == name).unwrap().id.clone();
+        for (name, ttl_s, shown, asked) in [
+            ("instabox.sh", Some(4_500), pill_proto::Shown::ForScreen, false),
+            ("instabox.sh", Some(4_500), pill_proto::Shown::Unsaid, true),
+            ("instabox.sh", None, pill_proto::Shown::ForScreen, true),
+            ("morph.so", Some(4_500), pill_proto::Shown::ForScreen, true),
+            ("/opt/screens", Some(4_500), pill_proto::Shown::ForScreen, true),
+        ] {
+            let sandbox = JobSandbox { keep: true, ttl_s, upload: false, provider: Some(id_of(name)), ..JobSandbox::default() };
+            let job = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: ": make a cloud sandbox for a screen, call 1".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None, if_allowed: false };
+            let why = store
+                .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
+                    ctx.shown = shown.clone();
+                    let row: Thread = ctx.need(thread.as_str())?;
+                    sandbox_unasked_reason(ctx, &row, &job, &sandbox)
+                })
+                .unwrap();
+            assert_eq!(why.is_some(), asked, "{name} {ttl_s:?} {shown:?}: {why:?}");
+        }
         let only = Reach { projects: ProjectReach::Only { projects: vec![project.id.parse().unwrap()] }, ..Reach::nowhere() };
         said(&mut store, Command::ReachSet(ReachSet { target: ReachTarget::SandboxProvider { provider: lab.clone() }, reach: Some(only), force: true, inherit: false }));
         for provider in [&lab, &missing] {

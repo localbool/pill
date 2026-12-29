@@ -12,11 +12,13 @@
 //! - **Made for it.** With no sandbox named, one is made as a heavy job's is:
 //!   by a job of the thread's own that keeps it for a bounded time
 //!   ([`SANDBOX_TTL_S`]). So everything a job is held to holds: the
-//!   provider's reach, its limits, Allow macOS and Allow Windows, what is
-//!   asked of the member first. That is each one on a provider that only
-//!   stops a sandbox as its time runs out (instabox.sh): the start answers
-//!   `asked`, and once the member's yes has made it, a start naming it is one
-//!   it was made for ([`MADE_FOR`]). The session is kept before the screen is
+//!   provider's reach, its limits, Allow macOS and Allow Windows, what a
+//!   thread's approvals ask first. A built-in provider that only stops a
+//!   sandbox as its time runs out (instabox.sh) is not asked for that, as the
+//!   hub destroys this one itself ([`pill_proto::Shown::ForScreen`]); a custom
+//!   plugin's is. Where the member is asked, the start answers `asked`, and
+//!   once their yes has made it, a start naming it is one it was made for
+//!   ([`MADE_FOR`]). The session is kept before the screen is
 //!   started, so from then on the sandbox is destroyed with it whatever
 //!   becomes of the hub; before then, its time to live ends or stops it.
 //! - **One gate.** While a person drives a screen, on any OS, only looking
@@ -113,7 +115,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 "type": "object",
                 "properties": {
                     "os": { "type": "string", "enum": ["linux", "windows", "macos", "android"], "description": "Default linux. Windows and macOS only where the member allows them." },
-                    "sandbox": text("A running sandbox a job of yours kept, by its id. Default: a new one, the member asked first where it says so."),
+                    "sandbox": text("A running sandbox a job of yours kept, by its id. Default: a new one."),
                     "provider": text("Its provider's `sbx_` id. Default: the first with screens."),
                     "width": number("In pixels, where the provider lets it be chosen."),
                     "height": number("In pixels."),
@@ -479,18 +481,18 @@ async fn make(way: &WayIn, thread: &ThreadId, call: &str, named: Option<&Sandbox
     for provider in screen_providers(&providers, named, os, mode, &reaching)? {
         // Its own words, so two screens started at once are never taken for
         // one job asked twice. Its end wakes the thread only where the member
-        // is asked first, for then nothing here waits for it.
+        // is always asked first, for then nothing here waits for it.
         let command = format!("{MADE_FOR}call {}-{}", call.chars().filter(|c| c.is_ascii_alphanumeric()).take(40).collect::<String>(), way.fresh_ulid());
-        let args = json!({ "thread": thread, "command": command, "sandbox": making(&provider.id, os), "notify_on_end": !provider.sets_ttl() });
+        let args = json!({ "thread": thread, "command": command, "sandbox": making(&provider.id, os), "notify_on_end": provider.kind == pill_proto::SandboxKind::Custom });
         let id = format!("sandbox-screen:{thread}:{call}:{}", provider.id);
-        let applied = Box::pin(way.send(Actor::Thread { thread: thread.clone() }, Some(id), "job.start", args, Vec::new())).await.map_err(|rejected| crate::tools::refusal(&rejected))?;
+        let applied = Box::pin(way.send_shown(pill_proto::Shown::ForScreen, Actor::Thread { thread: thread.clone() }, Some(id), "job.start", args, Vec::new())).await.map_err(|rejected| crate::tools::refusal(&rejected))?;
         let job = match &applied.output {
             Output::Created { row } => row.id.parse::<JobId>().map_err(|_| "the record started no job for the sandbox".to_owned())?,
             Output::Raised { ask } => {
                 return Ok(Made::Asked(json!({
                     "status": "asked",
                     "ask": ask.id,
-                    "note": "the member is asked before a sandbox is kept there. Once they say yes a job makes it, and its end wakes you: its `job_output` names the sandbox. Call `sandbox_screen_start` with it as `sandbox` then; do not ask again meanwhile",
+                    "note": "the member is asked before a sandbox is kept there. Once they say yes a job makes it (`op_wait` waits for it): its `job_output` names the sandbox. Call `sandbox_screen_start` with it as `sandbox` then; do not start another meanwhile",
                 })))
             }
             _ => return Err("the record started no job for the sandbox".into()),
