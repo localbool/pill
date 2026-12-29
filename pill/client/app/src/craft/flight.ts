@@ -3,9 +3,9 @@
 // drawn at every size it passes through.
 
 import type { Finish } from "./finishes";
-import { canDraw } from "./engine";
+import { canDraw, lags } from "./engine";
 import { Stage } from "./stage";
-import { drawn, ease, less, springy } from "./clock";
+import { drawn, ease, filmed, less, springy } from "./clock";
 import { axis, clamp, mix, mul, slerp } from "./math";
 import type { Q } from "./math";
 import { LIE } from "./ring";
@@ -46,9 +46,10 @@ export interface Flying {
   /** It has landed, or was called off: nothing is on its way any more. */
   over: () => boolean;
 }
-/** Sends it. It always lands, or is called off: where it cannot be drawn, at once. */
+/** Sends it. It always lands, or is called off: where it cannot be drawn, or not without holding the page up, at once. It
+ *  is sent from the tap that answers or makes what it stands for, and that never waits for a picture. */
 export function sendCapsule(o: Flight): Flying {
-  if (less() || !canDraw()) return o.landed(), { off: () => {}, over: () => true };
+  if (less() || !canDraw() || (lags() && !filmed())) return o.landed(), { off: () => {}, over: () => true };
   // The rail may not have its button yet: it is asked again as the capsule goes.
   let end: Leg | null = null;
   const box = Math.ceil(Math.max(o.from.len, o.most ?? o.to()?.len ?? 0) * 1.5);

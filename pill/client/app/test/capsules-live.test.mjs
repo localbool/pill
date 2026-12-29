@@ -4,7 +4,8 @@
 // takes for a device too slow for capsules: only what is about that has them drawn (`drawn`).
 //
 //   1. A yes to a proposed project: its place on the rail and the head of its Project setup discussion are both shown
-//      in the end; so too with less motion, and with the drawing taken away on the way.
+//      in the end; so too with less motion, with the drawing taken away on the way, and with the graphics chip behind,
+//      where no capsule is sent (capsule-behind).
 //   2. The first sync: the app is on screen once it is over; so too in a browser that knows no `linear()` easing
 //      (Safari before 17.2 throws at one), and with the drawing taken away. With less motion there is no capsule.
 //   3. New project: a capsule picked from the icons after another icon is the one it is made with.
@@ -38,8 +39,19 @@ const DRAWS = `(() => {
   globalThis.requestIdleCallback = () => 0;
   globalThis.__takeGl = () => { globalThis.__noGl = true; for (const gl of globalThis.__gls ?? []) gl.getExtension("WEBGL_lose_context")?.loseContext(); return (globalThis.__gls ?? []).length; };
 })()`;
-// Nothing is drawn, so each frame is in time whatever the machine.
-const UNDRAWN = `WebGL2RenderingContext.prototype.drawArrays = function () {}`;
+// Nothing is drawn, so each frame is in time whatever the machine; and the chip is done with it at once, or never (`BEHIND`).
+const UNDRAWN = `(() => {
+  const P = WebGL2RenderingContext.prototype;
+  P.drawArrays = function () {};
+  const own = P.getSyncParameter;
+  P.getSyncParameter = function (s, what) { return what === this.SYNC_STATUS ? (globalThis.__behind ? this.UNSIGNALED : this.SIGNALED) : own.call(this, s, what); };
+})()`;
+/** The chip never gets done with what it is asked for; and each capsule that goes over the page is counted. */
+const BEHIND = `(() => {
+  globalThis.__behind = true;
+  globalThis.__flown = 0;
+  new MutationObserver((all) => { for (const m of all) for (const n of m.addedNodes) if (n.classList?.contains("cft-flight")) globalThis.__flown++; }).observe(document, { childList: true, subtree: true });
+})()`;
 const NO_LINEAR = `(() => {
   const says = CSS.supports;
   CSS.supports = (...a) => (a.join(" ").includes("linear(") ? false : says.apply(CSS, a));
@@ -72,7 +84,7 @@ const keyboardUp = (h) => `(Object.defineProperty(visualViewport, "height", { co
 const AT_REST = `!document.querySelector(".cft-flight") && !document.querySelector("[data-away]")`;
 
 test("a proposed project said yes to is on show, on the rail and in its setup discussion", { timeout: 300_000 }, async (t) => {
-  for (const [how, opts, taken] of [["as it is", {}, false], ["with less motion", { less: true }, false], ["with the drawing taken away on the way", {}, true]]) {
+  for (const [how, opts, taken] of [["as it is", {}, false], ["with less motion", { less: true }, false], ["with the drawing taken away on the way", {}, true], ["with the graphics chip behind", { also: BEHIND }, false]]) {
     await t.test(how, async (t) => {
       const app = await opened(t, opts);
       try {
@@ -86,6 +98,7 @@ test("a proposed project said yes to is on show, on the rail and in its setup di
           await app.until(`!!document.querySelector(".cft-flight")`, 20_000);
           assert.ok(await app.run(`__takeGl()`), "it was being drawn");
         }
+        if (opts.also === BEHIND) assert.equal(await app.run(`globalThis.__flown`), 0, "none is sent");
         // Wherever the yes leaves the member: nothing is on its way any more, and its place on the rail is seen.
         const made = await waitFor("Harbour made", () => rows(app.hub, "project").find((p) => p.name === "Harbour"));
         const on = `document.querySelector('.rail button[data-project="${made.id}"] .pic.cap')`;

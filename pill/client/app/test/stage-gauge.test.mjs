@@ -25,7 +25,7 @@ async function on(per, lag = 0, held = 0) {
     return ms;
   };
   const stage = await load("craft/stage", {
-    "./engine": "const C = globalThis.__chip, draw = C.draw, drained = C.drained, ready = () => true, canDraw = () => !C.slow, share = () => 1, tooSlow = () => void C.slow++, warm = (then) => then();",
+    "./engine": "const C = globalThis.__chip, draw = C.draw, drained = C.drained, ready = () => true, canDraw = () => !C.slow, behind = () => false, share = () => 1, tooSlow = () => void C.slow++, warm = (then) => then();",
     "./ring": "class Ring { rise = { set() {} }; play() { return { scene: { caps: [] } }; } }",
   });
   return { ...stage, chip };
