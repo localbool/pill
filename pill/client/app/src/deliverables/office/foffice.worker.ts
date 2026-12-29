@@ -29,6 +29,7 @@ import intosCfBold from "./fonts/IntosCF-Bold.ttf?url";
 import intosCf from "./fonts/IntosCF-Regular.ttf?url";
 import intosDisplayCf from "./fonts/IntosDisplayCF-Regular.ttf?url";
 import liberationMono from "./fonts/LiberationMono-Regular.woff2?url";
+import notoSymbolsCf from "./fonts/NotoSymbolsCF-Regular.ttf?url";
 import tinosCf from "./fonts/TinosCF-Regular.ttf?url";
 import { clampDpi, fontGaps, isWasmTrap, serveFoffice, STALE_DOC, type FofficeEngine, type FofficeOpened, type FofficeRendered, type FofficeScope } from "./fofficeProtocol";
 import { createOfficeFontSource, officeFontPlan, sameOrigin, workerOrigin, type OfficeFontNeed } from "./officeFonts";
@@ -55,6 +56,7 @@ const FONT_URLS: Readonly<Record<string, string>> = {
   "IntosCF-Regular.ttf": intosCf,
   "IntosDisplayCF-Regular.ttf": intosDisplayCf,
   "LiberationMono-Regular.woff2": liberationMono,
+  "NotoSymbolsCF-Regular.ttf": notoSymbolsCf,
   "TinosCF-Regular.ttf": tinosCf,
 };
 

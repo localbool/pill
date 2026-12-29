@@ -18,7 +18,7 @@ const text = (name) => readFileSync(join(LICENSES, name), "utf8");
 const OFL = [
   "OFL-ArimoCF.txt", "OFL-AtkinsonHyperlegibleNext.txt", "OFL-Caladea.txt", "OFL-Carlito.txt", "OFL-CelebornCF.txt", "OFL-FiraCode.txt",
   "OFL-IBMPlexMono.txt", "OFL-InstrumentSans.txt", "OFL-Inter.txt", "OFL-IntosCF.txt", "OFL-IntosDisplayCF.txt", "OFL-JetBrainsMono.txt",
-  "OFL-Liberation.txt", "OFL-Newsreader.txt", "OFL-TinosCF.txt",
+  "OFL-Liberation.txt", "OFL-Newsreader.txt", "OFL-NotoSymbolsCF.txt", "OFL-TinosCF.txt",
   "LICENSE-Caladea.txt", "LICENSE-Carlito.txt", "LICENSE-Liberation.txt", "LICENSE-Vazirmatn.txt",
 ];
 const OTHERS = ["LICENSE-Apache-2.0.txt", "LICENSE-GPL-3.0.txt", "LICENSE-LGPL-3.0.txt", "LICENSE-Unicode-3.0.txt", "LICENSE-cmaps.txt", "LICENSE-standard-fonts.txt", "NOTICE", "NOTICE.txt", "THIRD_PARTY_NOTICES.md"];

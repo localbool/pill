@@ -103,6 +103,13 @@
   .dlv-pages{gap:8px;padding:8px}
 }
 
+/* A symbol (Word's Insert Symbol, a character of Symbol, Webdings or Wingdings): drawn as text, never an emoji, with the
+   font Pages draws it with, and no taller than the line it is in. One no table knows is a quiet mark in its place. */
+@font-face{font-family:"Pill Office Symbols";src:url(../fonts/NotoSymbolsCF-Regular.ttf) format("truetype");font-display:swap}
+.dlv-doc-sym{font-family:"Pill Office Symbols";line-height:1;font-variant-emoji:text}
+.dlv-doc-sym::before{content:attr(data-sym) "\FE0E"}
+.dlv-doc-sym.is-unknown::before{content:"";display:inline-block;inline-size:.7em;block-size:.7em;border-radius:999px;background:currentColor;opacity:.25}
+
 /* The page. Arabic and Hebrew take the Noto faces when the system has them. `start`, not the physical `left` the app's
    screen hands down (`.scr`, board9c.css): each paragraph and cell stands at its own direction's start edge, a
    right-to-left one's at the right. */

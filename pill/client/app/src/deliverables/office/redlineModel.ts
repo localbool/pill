@@ -630,7 +630,8 @@ const faceOf = (css: string): string => css.split(";").filter((d) => /^\s*font-(
 /**
  * A paragraph's pieces (its runs, cut at its links) cut again where a mark starts or ends, the words struck put where
  * they were, in the face of the run they stood before (else after; `face` in a paragraph with no other words). The text
- * of the pieces that are no strike is always `text`, whole and in order.
+ * of the pieces that are no strike is always `text`, whole and in order. A symbol among them has no text: it is marked
+ * only with words on both sides of it, and words struck beside it stand after it.
  */
 export function redlinePieces(pieces: readonly LinkedPiece[], text: string, marks: readonly Mark[], face = ""): RedlinePiece[] {
   const from = pieces.length && pieces.map((p) => p.text).join("") === text ? pieces : text ? [{ text, css: "" }] : [];
@@ -645,6 +646,12 @@ export function redlinePieces(pieces: readonly LinkedPiece[], text: string, mark
   let at = 0;
   let done = -1;
   for (const p of from) {
+    if (p.sym) {
+      const round = spans.filter((m) => m.from < at && at < m.to);
+      const ins = round.find((m) => m.what !== "comment");
+      out.push({ ...p, ...(ins ? { added: ins } : {}), comments: round.filter((m) => m.what === "comment").map((m) => m.key) });
+      continue;
+    }
     const end = at + p.text.length;
     let start = at;
     for (const c of [...cuts.filter((x) => x > at && x < end), end]) {
@@ -658,7 +665,7 @@ export function redlinePieces(pieces: readonly LinkedPiece[], text: string, mark
     }
     at = end;
   }
-  if (at !== done) strike(at, from[from.length - 1]?.css ?? face);
+  if (at !== done) strike(at, from.filter((p) => !p.sym).at(-1)?.css ?? face);
   return out;
 }
 

@@ -1331,6 +1331,7 @@ export const deliverables: Translated<typeof en> = {
   "picture.notAdded": "未新增圖片，請再試一次。",
   "picture.sideways": "無法將此照片轉正",
 
+  "doc.symbol": "符號",
   "doc.moreRowOne": "另有{n}列",
   "doc.moreRowMany": "另有{n}列",
   "doc.moreColumnOne": "另有{n}欄",

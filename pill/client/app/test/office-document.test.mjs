@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadMany } from "./ts.mjs";
 import { asEnglish } from "./i18n-english.mjs";
 
-const [M] = await loadMany(["deliverables/office/docModel"]);
+const [M, SF, RL] = await loadMany(["deliverables/office/docModel", "deliverables/office/symbolFonts", "deliverables/office/redlineModel"]);
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OFFICE = resolve(HERE, "../src/deliverables/office");
@@ -369,14 +369,58 @@ test("the real engines: a Word symbol (`w:sym`) is a mark of its own, never a le
   const marks = aligned.map((b) => b.runs.filter((r) => r.t !== "text"));
   assert.deepEqual(marks.map((m) => m.map((r) => [r.t, r.sym])), [[["ref", { font: "Wingdings", char: "F0FC" }]], [["ref", { font: "Symbol", char: "F0B7" }]], []]);
   assert.equal(marks[0][0].s.color, "#1f7a3d");
-  // Edit does not draw it yet: only the words.
-  assert.deepEqual(aligned.map((b) => M.shownRuns(b).map((r) => r.text)), [["Shipped ", " on Friday"], [], ["After"]]);
+  // Edit draws it where it stands, in its own colour and never its font, and it adds nothing to the words.
+  const tick = { text: "", css: "color:#1f7a3d", sym: { char: "\u2713" } };
+  const shown = aligned.map((b) => M.shownRuns(b));
+  assert.deepEqual(shown, [[{ text: "Shipped ", css: "" }, tick, { text: " on Friday", css: "" }], [{ text: "", css: "", sym: { char: "\u2022" } }], [{ text: "After", css: "" }]]);
+  assert.deepEqual(shown.map((r) => r.map((x) => x.text).join("")), blocks.map((b) => b.text));
   // Typed on either side of it, or formatted across it: still there, as written. Never deleted along with words.
   const xml = (b) => zipEntries(b).find((e) => e.name === "word/document.xml").data.toString("utf8");
   const range = (start, end, expect_text, new_text) => ({ op: "docx_replace_text_range", block_index: 0, start, end, expect_text, new_text });
   for (const op of [range(0, 7, "Shipped", "Sent"), range(8, 8, "", "it"), range(18, 18, "", " noon"), { op: "docx_set_run_format", block_index: 0, expect_text: "Shipped  on Friday", format: { italic: true } }])
     assert.ok(xml(glue.apply_operations(bytes, JSON.stringify([op]))).includes('<w:sym w:font="Wingdings" w:char="F0FC"/>'), JSON.stringify(op));
   assert.throws(() => glue.apply_operations(bytes, JSON.stringify([range(4, 12, "ped  on ", "")])), (e) => e.code === "unsupported");
+});
+
+test("a symbol's character: a symbol font's by its code, any other font's as it is, none for a code nothing knows", () => {
+  assert.equal(SF.symbolChar("Wingdings", "F0FC"), "\u2713");
+  assert.equal(SF.symbolChar("wingdings ", "00fc"), "\u2713", "a code some writers leave without its F000");
+  assert.equal(SF.symbolChar("Wingdings", "F0FE"), "\u{1F5F9}");
+  assert.equal(SF.symbolChar("Wingdings 2", "F052"), "\u2611");
+  assert.equal(SF.symbolChar("Wingdings 3", "F022"), "\u2B62");
+  assert.equal(SF.symbolChar("Webdings", "F061"), "\u2714");
+  assert.equal(SF.symbolChar("Symbol", "F061"), "\u03B1");
+  assert.equal(SF.symbolChar("Symbol", "F0E1"), "\u27E8", "the angle bracket Noto Symbols CF draws");
+  assert.equal(SF.symbolChar("Wingdings", "F020"), " ");
+  assert.equal(SF.symbolChar("Segoe UI Symbol", "2611"), "\u2611");
+  for (const [font, char] of [["Wingdings", "F0FF"], ["Symbol", "F0F0"], ["Symbol", "F080"], ["Wingdings", "2713"], ["Marlett", "F061"], ["Arial", "D800"], ["Arial", "0007"], ["Wingdings", "zz"], ["Wingdings", undefined], [undefined, "F0FC"]])
+    assert.equal(SF.symbolChar(font, char), null, `${font} ${char}`);
+});
+
+test("symbols among links, tracked changes and a cell's words: each where it stands, the words' text whole", () => {
+  const sym = (char = "F0FC", more = {}) => ({ t: "ref", text: "\u00FC", s: { font: '"Wingdings", serif' }, sym: { font: "Wingdings", char }, ...more });
+  const t = (text) => ({ t: "text", text, s: {} });
+  const TICK = { text: "", css: "", sym: { char: "\u2713" } };
+  // One struck is not the document's; one no table knows keeps its place.
+  assert.deepEqual(M.shownRuns({ t: "p", runs: [sym("F0FC", { tc: { k: "del" } }), sym("F0FF"), t("a")] }), [{ text: "", css: "", sym: { char: null } }, { text: "a", css: "" }]);
+  const runs = M.shownRuns({ t: "p", runs: [t("see "), t("our"), sym(), t(" site"), sym()] });
+  const link = [{ from: 4, to: 12, safe: "https://example.com/" }];
+  const linked = M.linkedPieces(runs, "see our site", link);
+  assert.deepEqual(linked.map((p) => [p.text, p.sym?.char, !!p.link]), [["see ", undefined, false], ["our", undefined, true], ["", "\u2713", true], [" site", undefined, true], ["", "\u2713", false]]);
+  assert.deepEqual(M.linkedPieces([TICK], "", link), [TICK], "a paragraph that is nothing else");
+  const mark = (what, from, to, key, text = "") => ({ what, from, to, key, text, colour: 0 });
+  const pieces = RL.redlinePieces(linked, "see our site", [mark("ins", 4, 12, "i"), mark("comment", 0, 7, "c"), mark("del", 7, 7, "d", "old")]);
+  assert.equal(pieces.filter((p) => !p.struck).map((p) => p.text).join(""), "see our site");
+  assert.deepEqual(pieces.filter((p) => p.sym).map((p) => [p.added?.key, p.comments]), [["i", []], [undefined, []]]);
+  assert.equal(pieces.filter((p) => p.struck).length, 1, "words struck beside a symbol are drawn once");
+  // A cell: its paragraphs' words and symbols, only where they read as the cell does.
+  const cell = (...paras) => ({ blocks: paras.map((runs) => ({ t: "p", runs })) });
+  const table = { t: "tbl", rows: [{ cells: [cell([sym()]), cell([t("Done "), sym()], [t("next")]), cell([t("plain")])] }] };
+  assert.deepEqual(M.cellSymbols(table, 0, 0, 3, ""), [TICK]);
+  assert.deepEqual(M.cellSymbols(table, 0, 1, 3, "Done \nnext").map((p) => p.sym?.char ?? p.text), ["Done ", "\u2713", "\n", "next"]);
+  assert.deepEqual(M.cellSymbols(table, 0, 1, 3, "Done it\nnext"), [], "ahead of the engine: its words alone");
+  assert.deepEqual(M.cellSymbols(table, 0, 1, 2, "Done \nnext"), [], "a merged row's cells stand at other places");
+  assert.deepEqual([M.cellSymbols(table, 0, 2, 3, "plain"), M.cellSymbols(null, 0, 0, 1, "")], [[], []]);
 });
 
 test("an edit draws again only what it changed: every block that reads as it did is the same object, in both engines' answers", async () => {

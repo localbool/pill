@@ -54,6 +54,7 @@ const KNOWN: Readonly<Record<string, Partial<Pick<LicenseText, "name" | "group" 
   "OFL-IntosCF.txt": OFFICE,
   "OFL-IntosDisplayCF.txt": OFFICE,
   "OFL-Liberation.txt": OFFICE,
+  "OFL-NotoSymbolsCF.txt": OFFICE,
   "OFL-TinosCF.txt": OFFICE,
   "LICENSE-Caladea.txt": PDF,
   "LICENSE-Carlito.txt": PDF,

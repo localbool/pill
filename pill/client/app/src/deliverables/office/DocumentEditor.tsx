@@ -53,6 +53,7 @@ import {
   bodyFontCss,
   bodySizePt,
   cellBidi,
+  cellSymbols,
   columnsRtl,
   countWord,
   countWords,
@@ -129,6 +130,8 @@ import {
   readyOnceSettled,
   sidewaysWords,
   type DocMatch,
+  type DrawnRun,
+  type DrawnSymbol,
   type DocPlace,
   type DrawnOf,
   type DocStyleKey,
@@ -3952,6 +3955,22 @@ export default function DocumentEditor(props: OfficeEditorProps) {
 
   // ------------------------------------------------------------------------------------------------ drawing
 
+  /**
+   * A symbol among the words (Word's Insert Symbol). It holds no text of its own (the stylesheet draws `data-sym`), so
+   * the words' offsets, copies and Find never meet it; a screen reader says its character.
+   */
+  const symbol = (s: DrawnSymbol, css: string, link?: LinkedPiece["link"]) => (
+    <span
+      class={{ "dlv-doc-sym": true, "is-unknown": s.char === null, "dlv-doc-link": !!link }}
+      style={css || undefined}
+      data-sym={s.char ?? ""}
+      data-link={link?.safe ?? undefined}
+      role="img"
+      aria-label={s.char?.trim() || t("deliverables.doc.symbol")}
+      title={s.char === null ? t("deliverables.doc.symbol") : link?.safe ?? undefined}
+    />
+  );
+
   const paragraph = (b: DocBlock) => {
     // One memo each: a drawing that says the same of this paragraph draws nothing of it again.
     const engine = createMemo(() => shownOf().get(b.block_index) ?? null);
@@ -3970,7 +3989,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     const struckWhole = () => !b.text && !!redline()?.struck && !isEditing();
     /** The document's body text, for a paragraph with no words left but struck ones; a heading keeps its style's own. */
     const bodyFace = () => (level ? "" : [bodyFont() && `font-family:${bodyFont()}`, bodySize() && `font-size:${bodySize()}pt`].filter(Boolean).join(";"));
-    const drawnRun = (r: LinkedPiece) => (
+    const drawnRun = (r: LinkedPiece) => r.sym ? symbol(r.sym, r.css, r.link) : (
             <span
               style={r.css}
               class={r.link ? "dlv-doc-link" : undefined}
@@ -4112,10 +4131,13 @@ export default function DocumentEditor(props: OfficeEditorProps) {
                       const look = createMemo(() => textDirection(bidiAt(r, c), on() ? cellDraft() : cell().text, columns()[c] ?? numbersRtl()));
                       const redlined = createMemo(() => redline()?.cells.get(`${r}:${c}`) ?? null, { equals: sameMarks });
                       const inline = () => (markup() === "all" && redlined()?.marks.length ? redlined() : null);
+                      /** Its words and symbols, where it holds a symbol. */
+                      const symbols = createMemo(() => cellSymbols(engine(), r, c, row().length, cell().text), { equals: sameMarks });
+                      const drawn = (p: DrawnRun) => (p.sym ? symbol(p.sym, p.css) : p.text);
                       /** Its text, with what was put in, struck or commented on in it marked. */
                       const said = () => (
-                        <Show when={inline()} fallback={cell().text}>
-                          {(m) => <For each={redlinePieces([], cell().text, m().marks)}>{(p) => marked(p, () => p.text)}</For>}
+                        <Show when={inline()} fallback={<Show when={symbols().length} fallback={cell().text}><For each={symbols()}>{drawn}</For></Show>}>
+                          {(m) => <For each={redlinePieces(symbols(), cell().text, m().marks)}>{(p) => marked(p, () => drawn(p))}</For>}
                         </Show>
                       );
                       // The cell's words as the page draws them: at rest, and unseen under its open box.

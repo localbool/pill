@@ -256,7 +256,7 @@ const TRAP = `(() => {
 })();`;
 
 /** The pack's hashed files. */
-const FONT_ASSET = /\/assets\/(Carlito-Regular|Caladea-Regular|Caladea-Bold|LiberationMono-Regular|ArimoCF-Regular|TinosCF-Regular|IntosCF-Regular|IntosCF-Bold|IntosDisplayCF-Regular|CelebornCF-Regular|CelebornCF-Bold)-[\w-]+\.(woff2|ttf)$/;
+const FONT_ASSET = /\/assets\/(Carlito-Regular|Caladea-Regular|Caladea-Bold|LiberationMono-Regular|ArimoCF-Regular|TinosCF-Regular|IntosCF-Regular|IntosCF-Bold|IntosDisplayCF-Regular|CelebornCF-Regular|CelebornCF-Bold|NotoSymbolsCF-Regular)-[\w-]+\.(woff2|ttf)$/;
 /** A pack file's name before the build's content hash (`Carlito-Regular` for `/assets/Carlito-Regular-a1B2.woff2`). */
 const fontStem = (u) => FONT_ASSET.exec(u)[1];
 const PAGES_ASSET = new RegExp(`${FONT_ASSET.source}|f_office_wasm|foffice\\.worker|fofficeClient`);
