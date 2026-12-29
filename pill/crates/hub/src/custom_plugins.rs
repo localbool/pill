@@ -807,6 +807,15 @@ impl CustomPlugins {
         inner.kept.broken.iter().find(|broken| broken.id.as_deref() == Some(id.as_str())).map(|broken| Err(broken.error.clone()))
     }
 
+    /// The machine a kept plugin that is not used ([`Self::kept_as`] says
+    /// why) is on, as it was written: none where that no longer reads as one.
+    pub fn broken_node(&self, id: &str) -> Option<NodeId> {
+        let inner = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = key(id);
+        let broken = inner.kept.broken.iter().find(|broken| broken.id.as_deref() == Some(id.as_str()))?;
+        broken.raw.get("node").and_then(Value::as_str)?.parse().ok()
+    }
+
     /// What agents see: the built-ins and the approved plugins alone. A
     /// plugin in test is never run, found, asked for or set a routine off.
     pub fn for_agents(&self) -> Known {
@@ -1566,6 +1575,13 @@ mod tests {
         assert!(rows[0]["error"].as_str().unwrap().contains("hash"));
         assert!(tampered.rows(false).is_empty());
         assert!(matches!(tampered.kept_as("COM.example.weatherdesk "), Some(Err(_))));
+        // Its machine is still told, while that reads as one.
+        assert_eq!(tampered.broken_node("COM.example.weatherdesk ").as_ref(), Some(&plugins.list()[0].node));
+        assert_eq!((tampered.broken_node("com.example.missing"), plugins.broken_node("com.example.weatherdesk")), (None, None), "only of one that is broken");
+        kept["plugins"][0]["node"] = json!("not a machine");
+        std::fs::write(&path, kept.to_string()).unwrap();
+        let unplaced = CustomPlugins::open(&dir);
+        assert!(matches!(unplaced.kept_as("com.example.weatherdesk"), Some(Err(_))) && unplaced.broken_node("com.example.weatherdesk").is_none());
         // A file that does not read at all: none is used.
         std::fs::write(&path, "{not json").unwrap();
         assert!(CustomPlugins::open(&dir).list().is_empty());

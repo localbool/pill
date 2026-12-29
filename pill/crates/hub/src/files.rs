@@ -3527,28 +3527,41 @@ impl Files {
         }
     }
 
-    /// Holds `thread` to the folders it may use on `node`, where it is held
-    /// to any ([`crate::folder_access`]), for `file`, which an order that
-    /// carries no folders is to read there (a plugin's file, checked by its
-    /// machine): refused as a read of it is, at once where it lies outside
-    /// them, else by the machine, which opens it held to them by where it
-    /// truly leads. `led_to`: the file that order read in the end, looked at
-    /// in its place, and never named where it lies outside.
-    pub(crate) async fn file_held(&self, record: &Record, thread: &ThreadId, node: &NodeId, file: &str, led_to: Option<&str>) -> Result<(), String> {
+    /// Holds `thread` to what it may read on `node`, for `file`, which an
+    /// order that carries no folders and no walls is to read there (a
+    /// plugin's file, checked by its machine): to the folders it may use
+    /// there, where it is held to any ([`crate::folder_access`]), and always
+    /// to the walls of sealed compartments ([`Files::walls_for`]). Refused as
+    /// a read of it is, at once where the path alone says so, else by the
+    /// machine, which opens it by where it truly leads. `led_to`: the file
+    /// that order read in the end, looked at in its place, and never named
+    /// where it may not be read. Whether the thread is held to folders there.
+    ///
+    /// A thread held to none, on a machine from before agent reads, which
+    /// would not look past a link for a wall: by both paths' shape alone.
+    pub(crate) async fn file_held(&self, record: &Record, thread: &ThreadId, node: &NodeId, file: &str, led_to: Option<&str>) -> Result<bool, String> {
         let actor = Actor::Thread { thread: thread.clone() };
-        let Some(held) = Box::pin(self.held_to(record, &actor, node, &[file])).await? else { return Ok(()) };
+        let held = Box::pin(self.held_to(record, &actor, node, &[file])).await?;
         let path = led_to.map_or_else(|| file.to_owned(), plain_path);
-        let outside = |why: String| if led_to.is_some() { held.refusal(file) } else { held.said(file, why) };
+        let refused = |why: String| match (&held, led_to) {
+            (Some(held), Some(_)) => held.refusal(file),
+            (Some(held), None) => held.said(file, why),
+            (None, Some(_)) => thread_dir_missing(file),
+            (None, None) => why,
+        };
         // The walls ride along, as on every read of a thread's: without them
         // the machine takes the folder it works in for one it was given.
-        let allowed = Box::pin(self.walls_for(record, &actor, thread, &path, false)).await.map_err(outside)?;
+        let allowed = Box::pin(self.walls_for(record, &actor, thread, &path, false)).await.map_err(refused)?;
+        if held.is_none() && !self.takes_agent_reads(node) {
+            return Ok(false);
+        }
         let id = self.order_id("files");
         let mut order = read_order(id.clone(), path, 0, 1, None, Some(allowed));
-        hold_read(&mut order, Some(&held));
+        hold_read(&mut order, held.as_ref());
         match self.ask(node, id, HubFrame::ReadFile(order)).await? {
             NodeFrame::FilePiece(piece) => match &piece.error {
-                Some(why) => Err(outside(with_hint(why, piece.failure.hint.as_deref()))),
-                None => Ok(()),
+                Some(why) => Err(refused(with_hint(why, piece.failure.hint.as_deref()))),
+                None => Ok(held.is_some()),
             },
             _ => Err("the machine answered something else".into()),
         }

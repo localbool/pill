@@ -1653,7 +1653,12 @@ impl WayIn {
         if let Command::IntegrationProfileAdd(add) = &mut envelope.command {
             let integration = add.integration_id.trim().to_lowercase();
             let provider = add.provider.as_deref().map(str::trim).filter(|p| !p.is_empty());
-            add.start_unchecked |= crate::integrations::starts_unchecked(&self.custom_plugins.for_owner(), &integration, provider);
+            // By what a thread sees of the owner's plugins, for its own: the
+            // ask it raises keeps this and it may read that, so one in test
+            // is as an id nothing has. No such one takes a profile (it has no
+            // connection), and the member's yes works it out again as him.
+            let known = crate::remote_mcp_oauth::known_to(self, envelope.actor.thread());
+            add.start_unchecked |= crate::integrations::starts_unchecked(&known, &integration, provider);
         }
         // Who says how an approved email or invite went: the thread that sent
         // it, where this hub sends none itself, or not through the draft's
@@ -1911,6 +1916,9 @@ impl WayIn {
     /// integration that is not there is.
     async fn check_profile_values(&self, actor: &Actor, command: &Command) -> Result<(), Rejected> {
         use pill_proto::IntegrationProfileField;
+        // The owner's own setup: the built-ins and every plugin of the
+        // owner's, in test or approved; for a thread, those approved alone.
+        let known = crate::remote_mcp_oauth::known_to(self, actor.thread());
         // The way in this command moves the profile to, where it names one.
         let (integration, provider, fields, chosen) = match command {
             Command::IntegrationProfileAdd(add) => (add.integration_id.trim().to_lowercase(), add.provider.clone(), add.fields.clone(), add.provider.is_some()),
@@ -1927,7 +1935,7 @@ impl WayIn {
                 let chosen = update.provider.is_some() && update.provider != row.provider;
                 let provider = if clears(IntegrationProfileField::Provider) { None } else { update.provider.clone().or_else(|| row.provider.clone()) };
                 let fields = if clears(IntegrationProfileField::Fields) { std::collections::BTreeMap::new() } else { update.fields.clone().unwrap_or_else(|| row.fields.clone()) };
-                if let Some(entry) = self.custom_plugins.for_owner().get(&row.integration_id) {
+                if let Some(entry) = known.get(&row.integration_id) {
                     crate::integrations::seeded_profile_update_ok(entry, &row, provider.as_deref(), &fields).map_err(Rejected::invalid)?;
                 }
                 (row.integration_id, provider, fields, chosen)
@@ -1935,13 +1943,6 @@ impl WayIn {
             _ => return Ok(()),
         };
         let provider = provider.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
-        // The owner's own setup: the built-ins and every plugin of the
-        // owner's, in test or approved; for a thread, those approved alone.
-        let by = match actor {
-            Actor::Thread { thread } => Some(thread),
-            _ => None,
-        };
-        let known = crate::remote_mcp_oauth::known_to(self, by);
         if let Some(entry) = known.get(&integration).filter(|_| chosen) {
             crate::integrations::way_offered(self.offers_feature(crate::integrations::IN_APP_LOGIN), entry, provider.as_deref()).map_err(Rejected::invalid)?;
         }
@@ -3481,7 +3482,7 @@ impl WayIn {
         // the owner's own assistant thread, the record's to refuse from any
         // other, with nothing of the catalog said.
         if matches!(envelope.actor, Actor::Member { .. }) || self.thread_checks_integration(&envelope).await {
-            built_on_heap(|| crate::integrations::check_member_command(self, &mut envelope.command)).await?;
+            built_on_heap(|| crate::integrations::check_member_command(self, &envelope.actor, &mut envelope.command)).await?;
         }
         // A routine's integration trigger or gate call is held to the
         // catalog's manifest, whoever sends it: a trigger of its own, a

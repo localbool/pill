@@ -982,6 +982,14 @@ fn setup_calls(node: &NodeId) -> Vec<(&'static str, Value)> {
     ]
 }
 
+/// The machine is asked to open `path`, before a plugin's file is read there
+/// for a thread or once it was, and does.
+async fn looked_at(node: &mut StandIn, path: &str) {
+    let order = node.until("a look at the plugin's file", |frame| if let HubFrame::ReadFile(order) = frame { Some(order.clone()) } else { None }).await;
+    assert_eq!(order.path, path);
+    node.send(&NodeFrame::FilePiece(FilePiece { id: order.id, path: order.path, size: 2, length: 1, text: Some("{".into()), ..FilePiece::default() })).await;
+}
+
 /// The setup steps the record asks the member about, as typed commands.
 fn setup_command(tool: &str, args: &Value) -> Option<(&'static str, Command)> {
     let name = pill_proto::INTEGRATION_SETUP_ASKED.into_iter().find(|name| name.replacen('.', "_", 1) == tool)?;
@@ -1103,6 +1111,8 @@ async fn a_thread_in_a_vm_sets_no_integration_up() {
         // A plugin to add is read on its machine as it is asked about.
         let checked = if *tool == "integration_plugin_add" {
             let reads = async {
+                // Looked at first, held to the walls, and again where it led.
+                looked_at(&mut w.node, args["file"].as_str().unwrap()).await;
                 let order = w.node.until("the plugin's file read", |frame| if let HubFrame::Integration(order) = frame { Some(order.clone()) } else { None }).await;
                 assert!(matches!(order.op, IntegrationOp::PluginCheck { .. }), "{:?}", order.op);
                 let template = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/template-integration/pill-plugin.json");
@@ -1111,6 +1121,7 @@ async fn a_thread_in_a_vm_sets_no_integration_up() {
                 manifest.as_object_mut().unwrap().remove("icon");
                 let result = IntegrationResult::PluginChecked { manifest_json: manifest.to_string(), canonical_file: "/home/sam/weatherdesk/pill-plugin.json".into(), icon_svg: None };
                 w.node.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result })).await;
+                looked_at(&mut w.node, "/home/sam/weatherdesk/pill-plugin.json").await;
             };
             tokio::join!(check, reads).0
         } else {

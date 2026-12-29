@@ -6613,9 +6613,13 @@ pub fn connect_tiers_in(catalog: &Catalog, connect: &mut pill_proto::Integration
 /// manifest offers, before the record reads it: a connection is kept with
 /// the manifest's levels (never a client's), and a profile, a place's
 /// access or a granted request at a level it does not offer is refused.
-/// Called for a member's command alone: anyone else's is the record's to
-/// refuse (`MembersOnly`), with nothing of the catalog said.
-pub async fn check_member_command(way: &WayIn, command: &mut Command) -> Result<(), Rejected> {
+/// Called for a member's command, and for a thread's that the record asks
+/// him about or applies on his word (`WayIn::thread_checks_integration`),
+/// which is told nothing of a plugin agents do not see: one in test, or no
+/// longer passing its checks, is refused it as an id nothing has is. Anyone
+/// else's is the record's to refuse (`MembersOnly`), with nothing of the
+/// catalog said.
+pub async fn check_member_command(way: &WayIn, actor: &Actor, command: &mut Command) -> Result<(), Rejected> {
     // The built-ins and the owner's approved plugins.
     let known = way.custom_plugins.for_agents();
     let catalog = &*known;
@@ -6625,6 +6629,15 @@ pub async fn check_member_command(way: &WayIn, command: &mut Command) -> Result<
             // A built-in held back until its sign-in is ready.
             if is_withheld_built_in(&connect.integration_id, |feature| way.offers_feature(feature)) {
                 return Err(Rejected::invalid(format!("{} is temporarily disabled while its sign-in flow is being upgraded", connect.integration_id.trim())));
+            }
+            // A thread connects only what agents see. Refused here, never
+            // left to the member's yes: on his direct word the record
+            // applies it at once, and nothing looks at it again.
+            if matches!(actor, Actor::Thread { .. }) {
+                let id = connect.integration_id.trim().to_lowercase();
+                if catalog.get(&id).is_none() {
+                    return Err(Rejected::invalid(format!("no integration `{id}` in the catalog")));
+                }
             }
             // One of the owner's plugins is connected once it is approved
             // (`integration.plugin_approve`), never while it is in test, and
@@ -8145,9 +8158,12 @@ fn orphaned(way: &WayIn, connection: &IntegrationConnectionRow) -> bool {
 /// is not paired, is away or runs a pill.dev from before plugins of one's
 /// own, and for a file that machine or the hub refuses. `of`: the plugin it
 /// must be the file of (an update's). `by`: the thread it is read for, held
-/// to the folders it may use there, as `files_read_from_node` is
-/// ([`crate::files::Files::file_held`]); none for the owner's own.
-async fn plugin_read(way: &WayIn, args: &Value, of: Option<&str>, by: Option<&ThreadId>) -> Result<PluginRead, pill_proto::Rejected> {
+/// to the folders it may use there and to the walls of sealed compartments,
+/// as `files_read_from_node` is ([`crate::files::Files::file_held`]); none
+/// for the owner's own. `shown`: where the file led as a thread asked for it
+/// to be added, read again on the owner's yes or his direct word, whose
+/// answer that thread may be given: led elsewhere now, nothing is said of it.
+async fn plugin_read(way: &WayIn, args: &Value, of: Option<&str>, by: Option<&ThreadId>, shown: Option<&str>) -> Result<PluginRead, pill_proto::Rejected> {
     use pill_proto::integrations_exec::plugin_path_check;
     use pill_proto::Rejected;
     let file = opt_text(args, "file")?.ok_or_else(|| Rejected::invalid("name the plugin's `file`"))?;
@@ -8170,19 +8186,31 @@ async fn plugin_read(way: &WayIn, args: &Value, of: Option<&str>, by: Option<&Th
     let files = way.files().ok_or_else(|| Rejected::Failed { error: "the hub is still starting: retry".into() })?;
     // Before the machine is asked what the file is, so nothing it says of one
     // outside the thread's folders is told, by a link in them either.
-    if let Some(thread) = by {
-        built_on_heap(|| files.file_held(&way.record, thread, &node, &file, None)).await.map_err(Rejected::invalid)?;
-    }
+    let held = match by {
+        Some(thread) => built_on_heap(|| files.file_held(&way.record, thread, &node, &file, None)).await.map_err(Rejected::invalid)?,
+        None => false,
+    };
     let op = IntegrationOp::PluginCheck { file: file.clone() };
     let (manifest_json, canonical_file, icon_svg) = match files.integration(&node, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await.map_err(Rejected::invalid)? {
         IntegrationResult::PluginChecked { manifest_json, canonical_file, icon_svg } => (manifest_json, canonical_file, icon_svg),
+        // Its words may quote the file (its icon's name), and say nothing of
+        // where it led: a link pointed elsewhere since it was looked at would
+        // tell of one outside the thread's folders. So what a file must be is
+        // said instead, whatever was wrong with this one.
+        IntegrationResult::Refused { .. } if held || shown.is_some() => return Err(Rejected::invalid(plugin_file_rules(&file))),
         IntegrationResult::Refused { reason } => return Err(Rejected::invalid(reason)),
         other => return Err(Rejected::invalid(format!("the machine answered something else: {}", kind(&other)))),
     };
     // What the machine answered is held to the same rules again.
     plugin_path_check(&canonical_file).map_err(|_| Rejected::invalid("the machine read a file not named pill-plugin.json"))?;
-    // And the very file it read is one of the thread's folders': a link
-    // pointed elsewhere since it was looked at tells nothing.
+    // Nor another folder's than the ask showed, the same text or not: the
+    // scripts it runs are the ones beside its file.
+    if shown.is_some_and(|shown| shown != canonical_file) {
+        return Err(Rejected::conflict(format!("{file} leads to another file now, not the one asked about: check it again, then add it")));
+    }
+    // And the very file it read is one the thread may read: of one a link
+    // was pointed at since it was looked at, neither what it holds nor where
+    // it is gets told.
     if let Some(thread) = by {
         built_on_heap(|| files.file_held(&way.record, thread, &node, &file, Some(&canonical_file))).await.map_err(Rejected::invalid)?;
     }
@@ -8203,6 +8231,16 @@ async fn plugin_read(way: &WayIn, args: &Value, of: Option<&str>, by: Option<&Th
         pill_proto::integrations_exec::plugin_icon_svg_check(svg).map_err(|why| Rejected::invalid(format!("the plugin's icon: {why}")))?;
     }
     Ok(PluginRead { entry, manifest_json, canonical_file, icon_svg, node })
+}
+
+/// What a plugin's file must be, in place of what its machine said was wrong
+/// with `file`, where that may tell of a file the thread may not read.
+fn plugin_file_rules(file: &str) -> String {
+    use pill_proto::integrations_exec::{MAX_PLUGIN_MANIFEST_BYTES, PLUGIN_FILE};
+    format!(
+        "{file} did not pass its machine's checks: it must be a regular file named {PLUGIN_FILE} of at most {} KiB, a JSON object whose `kind` is \"integration\", with an `id` of your own, no `built_in`, and an `icon` only where it names an SVG file in its folder",
+        MAX_PLUGIN_MANIFEST_BYTES / 1024
+    )
 }
 
 /// The plugin a command names (`plugin`, by its id).
@@ -8261,10 +8299,11 @@ fn plugin_command<'a>(way: &'a WayIn, actor: &'a Actor, name: &'a str, args: &'a
 /// `integration.plugin_check`'s answer: what the plugin's file at `args` is.
 /// To a thread (`by`) nothing of the owner's other plugins: none in test is
 /// named to it, nor what an update of one kept would change; nor of a file
-/// outside the folders it may use there ([`plugin_read`]).
+/// outside the folders it may use there, or behind a sealed wall
+/// ([`plugin_read`]).
 async fn plugin_checked(way: &WayIn, args: &Value, by: Option<&ThreadId>) -> Result<pill_proto::Output, pill_proto::Rejected> {
     use crate::custom_plugins::{execution_of, plugin_kind, sha256_of};
-    let read = plugin_read(way, args, None, by).await?;
+    let read = plugin_read(way, args, None, by, None).await?;
     // What an update of a plugin a thread may not use would change, and
     // whether profiles it may not see stand in its way, is the owner's to
     // know: he alone may update it.
@@ -8296,7 +8335,10 @@ async fn plugin_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Re
             let from = plugin_said(args, "from")?.unwrap_or_else(|| "file".to_owned());
             let written_by = plugin_said(args, "written_by")?;
             let pinned = plugin_pin(args)?;
-            let read = plugin_read(way, args, None, None).await?;
+            // A thread's says where its file led as it asked: a link pointed
+            // elsewhere since is refused.
+            let shown = opt_text(args, "canonical_file")?;
+            let read = plugin_read(way, args, None, None, shown.as_deref()).await?;
             // What was checked is what is added: a file changed on its
             // machine since `integration.plugin_check` read it is refused,
             // never added unseen.
@@ -8304,12 +8346,6 @@ async fn plugin_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Re
                 if !pin_matches(pinned, &read.manifest_json) {
                     return Err(Rejected::conflict(format!("{} changed since it was checked: check it again, then add it", read.canonical_file)));
                 }
-            }
-            // Nor the same text from another folder: a link pointed
-            // elsewhere since the ask showed where it led. The scripts it
-            // runs are the ones beside its file.
-            if opt_text(args, "canonical_file")?.is_some_and(|shown| shown != read.canonical_file) {
-                return Err(Rejected::conflict(format!("the plugin's file is {} now, not the one asked about: check it again, then add it", read.canonical_file)));
             }
             // One owner's step at a time, from here to its write.
             let _step = way.custom_plugins.steps.lock().await;
@@ -8508,7 +8544,7 @@ async fn plugin_update(way: &WayIn, args: &Value) -> Result<pill_proto::Output, 
     if !(node && file) {
         return Err(Rejected::invalid(format!("{} is updated from its own file, {}: to use another, remove it, then add that one", was.id, was.file)));
     }
-    let read = plugin_read(way, &json!({ "file": was.file, "node": was.node }), Some(&was.id), None).await?;
+    let read = plugin_read(way, &json!({ "file": was.file, "node": was.node }), Some(&was.id), None, None).await?;
     if !pin_matches(&pinned, &read.manifest_json) {
         return Err(Rejected::conflict(format!("{} changed since it was checked: check it again, then update", read.canonical_file)));
     }
@@ -10525,6 +10561,16 @@ async fn node_for_thread(way: &WayIn, thread: &ThreadId, node: &NodeId) -> Resul
     Ok(())
 }
 
+/// Whether `thread` may be told of a kept plugin that no longer passes its
+/// checks: on a machine it may see ([`node_visible_to_thread`]), never one
+/// whose machine no longer reads.
+async fn broken_seen(way: &WayIn, thread: &ThreadId, id: &str) -> Result<bool, Rejected> {
+    match way.custom_plugins.broken_node(id) {
+        Some(node) => node_visible_to_thread(way, thread, &node).await,
+        None => Ok(false),
+    }
+}
+
 /// Whether `node` is a machine `thread` may set an integration up on, as
 /// [`node_for_thread`] says, connected now or not. None is, on a turn that
 /// goes back to the hub's local key: it may have come to since
@@ -10836,7 +10882,7 @@ pub async fn check_thread_setup_step(way: &WayIn, thread: &ThreadId, command: &m
             // Read now, so the member's ask says what it runs, and pinned to
             // what was read: his yes adds that file or none
             // (`plugin_step`).
-            let read = plugin_read(way, &args, None, Some(thread)).await?;
+            let read = plugin_read(way, &args, None, Some(thread), None).await?;
             if pinned.is_some_and(|pinned| !pin_matches(&pinned, &read.manifest_json)) {
                 return Err(Rejected::conflict(format!("{} changed since it was checked: check it again, then add it", read.canonical_file)));
             }
@@ -10865,14 +10911,17 @@ pub async fn check_thread_setup_step(way: &WayIn, thread: &ThreadId, command: &m
                 named.file = Some(plugin.file.clone());
                 named.preview = Some(Box::new(ask_preview(&entry, plugin.node, plugin.file, plugin.manifest_sha256)));
             }
+            Err((id, _)) if !broken_seen(way, thread, &id).await? => return Err(Rejected::invalid(format!("no plugin `{id}` is added"))),
             Err((id, why)) => return Err(Rejected::invalid(format!("{id} no longer passes its checks ({why}): remove it, then add it again"))),
         },
         Command::IntegrationPluginRemove(named) => {
             let id = named.plugin.trim().to_lowercase();
             let kept = match way.custom_plugins.kept_as(&id) {
-                // In test, on a machine this thread may not see: as one that
-                // is not added, as its approval is asked for.
+                // In test, or no longer passing its checks, on a machine this
+                // thread may not see: as one that is not added, as its
+                // approval is asked for.
                 Some(Ok(plugin)) if plugin.state == CustomPluginState::Test => node_visible_to_thread(way, thread, &plugin.node).await?,
+                Some(Err(_)) => broken_seen(way, thread, &id).await?,
                 kept => kept.is_some(),
             };
             if !kept && !connection_for(way, &id).await?.is_some_and(|connection| orphaned(way, &connection)) {

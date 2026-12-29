@@ -3354,7 +3354,17 @@ async fn a_yes_to_a_plugin_holds_for_its_file_and_machine_alone() {
     let answered = cmd(&w, "ask.answer", yes(&ask));
     w.studio_answers(at(ELSEWHERE)).await;
     let refused = refusal(answered.await.unwrap().unwrap_err());
-    assert!(refused.contains("not the one asked about"), "{refused}");
+    assert!(refused.contains("not the one asked about") && !refused.contains(ELSEWHERE), "never where it leads now, which the thread may be told: {refused}");
+    assert_eq!(plugins(&w), json!([]));
+
+    // Nor what the machine says is wrong with the file it leads to now.
+    let call = w.call("integration_plugin_add", add.clone()).await;
+    w.studio_answers(at(PLUGIN_FILE)).await;
+    let ask = raised(w.result(&call).await);
+    let answered = cmd(&w, "ask.answer", yes(&ask));
+    w.studio_answers(IntegrationResult::Refused { reason: "icon private-notes.svg is not in the plugin's folder".into() }).await;
+    let refused = refusal(answered.await.unwrap().unwrap_err());
+    assert!(refused.contains("did not pass its machine's checks") && !refused.contains("private-notes"), "{refused}");
     assert_eq!(plugins(&w), json!([]));
 
     // Asked again and still there: added.
@@ -3437,6 +3447,13 @@ const WEATHER_FOLDER: &str = "/home/sam/weatherdesk";
 /// (its home folder looked up first, where it is not known yet), and answers
 /// `error`, or that it did.
 async fn studio_opens(w: &mut World, path: &str, error: Option<&str>) {
+    studio_looks(w, path, &[WEATHER_FOLDER], error).await;
+}
+
+/// The studio is asked to open `path` held to the thread's walls, and to the
+/// folders `within` (none: anywhere there), and answers `error`, or that it
+/// did.
+async fn studio_looks(w: &mut World, path: &str, within: &[&str], error: Option<&str>) {
     let thread = w.thread.clone();
     let order = tokio::time::timeout(QUICK, async {
         loop {
@@ -3448,7 +3465,9 @@ async fn studio_opens(w: &mut World, path: &str, error: Option<&str>) {
         }
     });
     let order = order.await.expect("the studio is asked");
-    assert_eq!((order.path.as_str(), order.unrestricted, order.within.as_slice(), order.thread.as_ref()), (path, false, &[WEATHER_FOLDER.to_owned()][..], Some(&thread)));
+    let held = !within.is_empty();
+    assert_eq!((order.path.as_str(), order.unrestricted, order.thread.as_ref()), (path, !held, held.then_some(&thread)));
+    assert_eq!(order.within, within);
     assert!(order.allowed_threads.is_some_and(|seen| seen == [thread.to_string()]), "the walls hold as well");
     let piece = FilePiece { id: order.id, path: order.path, size: 2, length: u64::from(error.is_none()), text: error.is_none().then(|| "{".into()), error: error.map(str::to_owned), ..FilePiece::default() };
     w.studio.send(&NodeFrame::FilePiece(piece)).await;
@@ -3503,6 +3522,14 @@ async fn a_threads_plugin_file_is_held_to_its_folders() {
         studio_opens(&mut w, OUTSIDE, Some(LEADS_OUT)).await;
         let why = w.result(&call).await.error.expect("refused");
         assert!(why.contains(ALLOWED) && !why.contains(OUTSIDE) && !why.contains(WEATHERDESK) && !why.contains("Weatherdesk"), "{tool}: {why}");
+
+        // One that fails the studio's own checks by then: what is wrong with
+        // it is not told either, only what such a file must be.
+        let call = w.call(tool, at(PLUGIN_FILE)).await;
+        studio_opens(&mut w, PLUGIN_FILE, None).await;
+        w.studio_answers(IntegrationResult::Refused { reason: "icon private-notes.svg is not in the plugin's folder".into() }).await;
+        let why = w.result(&call).await.error.expect("refused");
+        assert!(why.contains("did not pass its machine's checks") && why.contains(PLUGIN_FILE) && !why.contains("private-notes"), "{tool}: {why}");
     }
     assert_eq!(w.client.get("rows", json!({ "kind": "ask" })), json!([]), "nothing asked of the owner");
 
@@ -3536,9 +3563,133 @@ async fn a_threads_plugin_file_is_held_to_its_folders() {
     assert!(tokio::time::timeout(Duration::from_millis(400), old.studio.until("an order", order_of)).await.is_err(), "never sent it");
 }
 
-/// A plugin still in test is the owner's alone: every setup tool and ask of a
-/// thread's that names one is answered word for word as for an id nothing has,
-/// and asks nothing of him or of any machine. Approved, it is told of.
+/// With no folders to be held to, a thread's check of a plugin's file, and its
+/// ask to add one, are still held to the walls of sealed work, as its reads
+/// there are: a sealed thread's own folder is as one that is not there, named
+/// outright or led to by a link, and nothing of the file is told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_plugin_file_is_held_to_sealed_walls_in_any_folder() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_CUSTOM_PLUGINS_FEATURE, FILES_V2_FEATURE, FILES_AGENT_READS_FEATURE];
+    let mut w = World::open("integrations-own-plugins-sealed", &features, Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    let project = w.client.created("project.create", json!({ "name": "Client A" }));
+    let compartment = w.client.created("compartment.create", json!({ "name": "Client A work", "sealed": true }));
+    w.client.done("project.set_compartment", json!({ "project": project, "compartment": compartment }));
+    let sealed = w.client.created("thread.create", json!({ "project": project, "title": "Client A work" }));
+    let behind = format!("/home/sam/.pill/node/threads/{sealed}/weatherdesk/pill-plugin.json");
+    let at = |file: &str| json!({ "file": file, "node": studio });
+    let missing = |file: &str| format!("{file}: No such file or directory");
+    const NOT_SEEN: &str = "/home/sam/weatherdesk/pill-plugin.json: No such file or directory";
+
+    for tool in ["integration_plugin_check", "integration_plugin_add"] {
+        // Named outright: the studio is asked nothing.
+        let why = w.refused(tool, at(&behind)).await;
+        assert!(why.contains(&missing(&behind)), "{tool}: {why}");
+        let asked = tokio::time::timeout(Duration::from_millis(400), w.studio.until("anything of a file", |f| matches!(f, HubFrame::ReadFile(_) | HubFrame::Integration(_)).then(|| f.clone()))).await;
+        assert!(asked.is_err(), "{tool}: asked {asked:?}");
+
+        // By a link the studio finds leads there: never read.
+        let call = w.call(tool, at(PLUGIN_FILE)).await;
+        studio_looks(&mut w, PLUGIN_FILE, &[], Some(NOT_SEEN)).await;
+        let why = w.result(&call).await.error.expect("refused");
+        assert!(why.contains(NOT_SEEN), "{tool}: {why}");
+
+        // By one pointed there once it was looked at: neither what it holds
+        // nor where it is, and the studio is not asked for it again.
+        let call = w.call(tool, at(PLUGIN_FILE)).await;
+        studio_looks(&mut w, PLUGIN_FILE, &[], None).await;
+        w.studio_answers(IntegrationResult::PluginChecked { manifest_json: own_plugin(WEATHERDESK).to_string(), canonical_file: behind.clone(), icon_svg: Some(ICON.into()) }).await;
+        let why = w.result(&call).await.error.expect("refused");
+        assert!(why.contains(NOT_SEEN) && !why.contains(&sealed) && !why.contains(WEATHERDESK), "{tool}: {why}");
+    }
+    assert_eq!(w.client.get("rows", json!({ "kind": "ask" })), json!([]), "nothing asked of the owner");
+
+    // Anywhere else, its folder given or not: read, and told what its
+    // machine finds wrong with it.
+    let call = w.call("integration_plugin_check", at(PLUGIN_FILE)).await;
+    studio_looks(&mut w, PLUGIN_FILE, &[], None).await;
+    w.studio_answers(read_as(&own_plugin(WEATHERDESK))).await;
+    studio_looks(&mut w, PLUGIN_FILE, &[], None).await;
+    let said = w.result(&call).await;
+    assert!(said.error.is_none() && said.content.contains(WEATHERDESK), "{said:?}");
+    let call = w.call("integration_plugin_check", at(PLUGIN_FILE)).await;
+    studio_looks(&mut w, PLUGIN_FILE, &[], None).await;
+    w.studio_answers(IntegrationResult::Refused { reason: "pill-plugin.json is not JSON: EOF while parsing".into() }).await;
+    assert!(w.result(&call).await.error.is_some_and(|why| why.contains("is not JSON")));
+    drop(w);
+
+    // A machine from before agent reads looks past no link for a wall: what
+    // it found is held to them by where it lies.
+    let mut old = World::open("integrations-own-plugins-sealed-old", &features[..4], Runs::Laptop).await;
+    let studio = old.studio_id.clone();
+    let gone = format!("/home/sam/.pill/node/threads/{sealed}/pill-plugin.json");
+    let why = old.refused("integration_plugin_check", json!({ "file": gone, "node": studio })).await;
+    assert!(why.contains(&missing(&gone)), "{why}");
+    let call = old.call("integration_plugin_check", json!({ "file": PLUGIN_FILE, "node": studio })).await;
+    old.studio_answers(IntegrationResult::PluginChecked { manifest_json: own_plugin(WEATHERDESK).to_string(), canonical_file: gone, icon_svg: None }).await;
+    let why = old.result(&call).await.error.expect("refused");
+    assert!(why.contains(NOT_SEEN) && !why.contains(&sealed) && !why.contains(WEATHERDESK), "{why}");
+}
+
+/// A kept plugin that no longer passes its checks is told of to a thread that
+/// may see its machine; on one it may not see, or one that no longer reads,
+/// it is as one that is not added. It is connected for none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_broken_plugin_is_none_to_a_thread_that_may_not_see_its_machine() {
+    const MISSING: &str = "com.example.missing";
+    const UNPLACED: &str = "com.example.unplaced";
+    let broken = |hub: &mut HubProcess, _: &Path, studio: &str| {
+        hub.stop();
+        let one = |id: &str, node: &str| json!({ "id": id, "node": node, "file": PLUGIN_FILE, "state": "test", "from": "file", "manifest_sha256": "sha256:00", "manifest_json": own_plugin(id).to_string(), "added_at": 1 });
+        let folder = hub.data.join("integrations");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("custom_plugins.json"), json!({ "version": 1, "plugins": [one(WEATHERDESK, studio), one(UNPLACED, "not a machine")] }).to_string()).unwrap();
+        hub.start_again();
+    };
+    let mut w = World::open_with("integrations-own-plugins-broken", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_CUSTOM_PLUGINS_FEATURE], Runs::Laptop, broken).await;
+    let studio = w.studio_id.clone();
+    let listed = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }))["plugins"].clone();
+    assert!(listed.as_array().is_some_and(|rows| rows.len() == 2 && rows.iter().all(|row| row["state"] == "error")), "the owner is shown both: {listed}");
+    w.client.done("workspace.set_asks_first", json!({ "asks_first": "everything" }));
+
+    let connect = |id: &str| json!({ "integration_id": id, "default_node": studio });
+    let named = |id: &str| json!({ "plugin": id });
+    let absent = w.refused("integration_connect", connect(MISSING)).await;
+    for id in [WEATHERDESK, UNPLACED] {
+        assert_eq!(w.refused("integration_connect", connect(id)).await.replace(id, MISSING), absent);
+    }
+    let (approve, remove) = (w.refused("integration_plugin_approve", named(MISSING)).await, w.refused("integration_plugin_remove", named(MISSING)).await);
+    // Its machine seen: said to be broken, so it can be put right.
+    let why = w.refused("integration_plugin_approve", named(WEATHERDESK)).await;
+    assert!(why.contains("no longer passes its checks"), "{why}");
+    // Its machine not known: none.
+    assert_eq!(w.refused("integration_plugin_approve", named(UNPLACED)).await.replace(UNPLACED, MISSING), approve);
+    assert_eq!(w.refused("integration_plugin_remove", named(UNPLACED)).await.replace(UNPLACED, MISSING), remove);
+
+    // Its machine kept for sealed work: none.
+    let places = w.client.get("rows", json!({ "kind": "place" }));
+    let place = places.as_array().unwrap().iter().find(|row| row["row"]["node"] == studio.as_str()).unwrap_or_else(|| panic!("the studio's place: {places}"))["row"]["id"].clone();
+    let sealed = w.client.created("compartment.create", json!({ "name": "Client A", "sealed": true }));
+    let target = json!({ "kind": "place", "place": place });
+    w.client.done("reach.set", json!({ "target": target, "reach": { "projects": { "kind": "compartments", "compartments": [sealed] }, "threads": { "kind": "none" } } }));
+    assert_eq!(w.refused("integration_plugin_approve", named(WEATHERDESK)).await.replace(WEATHERDESK, MISSING), approve);
+    assert_eq!(w.refused("integration_plugin_remove", named(WEATHERDESK)).await.replace(WEATHERDESK, MISSING), remove);
+    assert_eq!(w.client.get("rows", json!({ "kind": "ask" })), json!([]), "nothing asked");
+
+    // Seen again, its removal is asked for.
+    w.client.done("reach.set", json!({ "target": target, "reach": {} }));
+    let call = w.call("integration_plugin_remove", named(WEATHERDESK)).await;
+    let said = w.result(&call).await;
+    assert!(said.error.is_none() && said.content.contains("\"ask\""), "{said:?}");
+}
+
+/// A plugin still in test is the owner's alone: a setup tool or ask of a
+/// thread's that names it by its id as an integration is answered word for
+/// word as for an id nothing has, and asks nothing of any machine. Approved,
+/// it is told of. Not so what is about the plugin itself, on a machine the
+/// thread may see: its approval and its removal
+/// ([`a_yes_to_a_plugin_holds_for_its_file_and_machine_alone`]), and an add of
+/// a file of its id, refused as added already.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_plugin_in_test_is_no_integration_to_a_threads_setup_tools() {
     const HOSTED: &str = "com.example.hosteddesk";
@@ -3579,6 +3730,8 @@ async fn a_plugin_in_test_is_no_integration_to_a_threads_setup_tools() {
             ("integration_profile_secret_set", json!({ "integration_id": id, "profile_id": "work", "field": "token" })),
             ("integration_profile_secret_clear", json!({ "integration_id": id, "profile_id": "work", "keys": ["token"] })),
             ("integration_profile_add", json!({ "integration_id": id, "name": "Work", "provider": "no-such-way" })),
+            ("integration_connect", json!({ "integration_id": id })),
+            ("integration_connect", json!({ "integration_id": id, "tier": "custom", "default_node": studio })),
             ("integration_request_access", json!({ "integration": id, "reason": "Read the weather" })),
             ("integration_request_access", json!({ "integration": id, "profile": "work", "tier": "admin", "reason": "Read the weather" })),
         ]
@@ -3593,7 +3746,33 @@ async fn a_plugin_in_test_is_no_integration_to_a_threads_setup_tools() {
     }
     let asks = w.client.get("rows", json!({ "kind": "ask" }));
     assert_eq!(asks, json!([]), "nothing asked");
+    assert_eq!(w.client.get("rows", json!({ "kind": "integration_connection" })), json!([]), "nor connected, on the owner's word or not");
+
+    // A profile of one is asked of the owner in the very words of one of an
+    // id nothing has: what signing in to it takes is not in the ask, which
+    // the thread may read.
+    w.client.done("workspace.set_asks_first", json!({ "asks_first": "everything" }));
+    let profile = |id: &str| json!({ "integration_id": id, "name": "Work" });
+    let mut asked = Vec::new();
+    for id in [MISSING, WEATHERDESK, HOSTED] {
+        let call = w.call("integration_profile_add", profile(id)).await;
+        let said = w.result(&call).await;
+        assert_eq!(said.error, None, "{id}");
+        let answer: Value = serde_json::from_str(&said.content).unwrap();
+        let ask = w.client.ask_row(answer["output"]["ask"]["id"].as_str().unwrap_or_else(|| panic!("asked of the owner: {answer}")));
+        assert!(!ask.to_string().contains("start_unchecked"), "{id}: {ask}");
+        asked.push((ask["title"].to_string().replace(id, MISSING), ask["parts"].to_string().replace(id, MISSING)));
+    }
+    assert_eq!((&asked[1], &asked[2]), (&asked[0], &asked[0]), "told apart from one not there");
     assert!(tokio::time::timeout(Duration::from_millis(400), w.studio.until("an order", order_of)).await.is_err(), "the studio is asked nothing");
+
+    // Approved, it is said to start unchecked, as it will.
+    w.client.done("integration.plugin_approve", json!({ "plugin": HOSTED }));
+    let call = w.call("integration_profile_add", profile(HOSTED)).await;
+    let said = w.result(&call).await;
+    let answer: Value = serde_json::from_str(&said.content).unwrap_or_else(|_| panic!("{said:?}"));
+    let ask = w.client.ask_row(answer["output"]["ask"]["id"].as_str().unwrap_or_else(|| panic!("asked of the owner: {answer}")));
+    assert!(ask.to_string().contains("\"start_unchecked\":true"), "{ask}");
 
     w.client.done("integration.plugin_approve", json!({ "plugin": WEATHERDESK }));
     let said = w.refused("integration_profile_test", json!({ "integration_id": WEATHERDESK, "profile_id": "work" })).await;
