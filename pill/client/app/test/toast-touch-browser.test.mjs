@@ -13,11 +13,13 @@
 //    mouse, on an iPad on its side and upright (14px under its status bar) and the phone under a finger. On the phone it
 //    keeps the top, one with an action under the bar, so Back and the stepper take their taps. What it does not cover
 //    takes its press, and its own buttons keep a finger's 44px.
-//    Quick review, answered at its own pace: the toast each answer leaves stands clear of Previous, Next, Snooze and Exit
-//    (the stepper's Previous and Next on an ask opened from the list), each pressed with it up, at 1440 and on an iPad on
-//    its side; the phone's Snooze and Exit too. The way out is the trail's nearest screen, the only one on screen
-//    (#38479). On an iPad upright (834) there is room for Previous, and Next's centre in Quick review; it says so. On
-//    the phone the trail, the stepper and the actions are the bar, over where an answer's toast stands: each takes its press.
+//    Quick review, answered at its own pace: the toast each answer leaves stands clear of Close, Previous, Next and Snooze
+//    (the way out and the stepper's Previous and Next on an ask opened from the list), each pressed with it up, at 1440
+//    and 1024 under a mouse and on an iPad on its side (1366 and 1194). Quick review's Close is its one way out: it has
+//    no trail. Elsewhere it is the trail's nearest screen, or Close beside the list (#38479). On an iPad upright (834)
+//    Quick review's count and Snooze, and an ordinary ask's stepper, are under the toast while it is up; it says so. On
+//    the phone all of them are the bar, over where an answer's toast stands: each takes its press.
+//    Every button of Quick review's row, and an ordinary ask's trail and stepper, stand on one line at every size.
 // 4. Notice Focus on the phone (390x844): a toast with no action ("Sent to thread") keeps the phone's top, over the bar
 //    (the trail, the title, Open thread) as on every page, and never drops onto the two lines under it: where the notice came
 //    from, its Delivered chip and when, whose link takes its tap (Review 1, M1).
@@ -415,16 +417,21 @@ for (const { name, width, height, touch = false, safe = 0 } of ASK_VIEWS) {
   });
 }
 
+/** Quick review's controls and the stepper's, by `ROW`'s names. */
+const QUEUE = ["leave", "prev", "next", "snooze"];
+const STEPPER = ["leave", "prev", "next"];
 /**
- * Where Quick review and the stepper are pressed under an answer's toast. `clear`: whether all their controls are.
- * `leave`: the way out of an ask opened from the list: Close beside the Inbox's list, else its trail's Inbox. Quick review
- * has no list beside it (`App.tsx`, `inboxSplit`): its trail's.
+ * Where Quick review and the stepper are pressed under an answer's toast. `queue`, `stepper`: which of their controls are
+ * clear of it; the others are under it. `leave`: the way out of an ask opened from the list: Close beside the Inbox's
+ * list, else its trail's Inbox. Quick review's is its own Close, at every size.
  */
 const QUEUE_VIEWS = [
-  { name: "desktop", width: 1440, height: 900, clear: true, leave: "akv-x" },
-  { name: "ipad-landscape", width: 1194, height: 834, touch: true, safe: 24, clear: true, leave: "u-cr-a" },
-  { name: "ipad-portrait", width: 834, height: 1194, touch: true, safe: 24, clear: false, leave: "u-cr-a" },
-  { name: "phone", width: 390, height: 844, touch: true, clear: true, leave: "u-cr-a" },
+  { name: "desktop", width: 1440, height: 900, queue: QUEUE, stepper: STEPPER, leave: "akv-x" },
+  { name: "desktop-narrow", width: 1024, height: 768, queue: QUEUE, stepper: STEPPER, leave: "u-cr-a" },
+  { name: "ipad-pro-landscape", width: 1366, height: 1024, touch: true, safe: 24, queue: QUEUE, stepper: STEPPER, leave: "akv-x" },
+  { name: "ipad-landscape", width: 1194, height: 834, touch: true, safe: 24, queue: QUEUE, stepper: STEPPER, leave: "u-cr-a" },
+  { name: "ipad-portrait", width: 834, height: 1194, touch: true, safe: 24, queue: ["leave", "prev", "next"], stepper: ["leave"], leave: "u-cr-a" },
+  { name: "phone", width: 390, height: 844, touch: true, queue: QUEUE, stepper: STEPPER, leave: "u-cr-a" },
 ];
 /** A real press at a point: a mouse's click, or a finger's tap. */
 async function pressAt(app, touch, { x, y }) {
@@ -440,25 +447,31 @@ async function pressAt(app, touch, { x, y }) {
 const SHOWN_ASK = `([...document.querySelectorAll('.main.akv[data-ask]')].find((e) => e.getClientRects().length > 0)?.dataset.ask ?? null)`;
 /**
  * The answer's toast, every control of the ask's row and the way out of it: each one's box, and whether its centre is its
- * own. `outs`: the trail's nearest screen, a Close and any Back on screen, so two ways out never pass for one.
+ * own. `outs`: the trail's nearest screen, a Close (Quick review's too) and any Back on screen, so two ways out never
+ * pass for one. `tops`: where each button of Quick review's row starts; `line`: the trail's and the stepper's middles.
  */
 const ROW = `(() => { ${R}
   const card = document.querySelector('.u-toast-item[data-toast="asks-undo"]:not([data-leaving]) .u-toast-card');
   const v = [...document.querySelectorAll('.main.akv[data-ask]')].find((e) => e.getClientRects().length > 0);
   const at = {};
-  const outs = [...(v?.querySelectorAll(".u-cr .u-cr-it[data-parent]>.u-cr-a, .akv-x") ?? []), ...document.querySelectorAll(".app.r27 > .sh [aria-label^=Back]")].filter((e) => e.getClientRects().length);
-  for (const [key, el] of [["leave", outs[0]], ["prev", ".rq-prev, .akv-sp > .ib:first-child"], ["next", ".rq-next, .akv-sp > .ib:last-child"], ["snooze", ".rq-snz"], ["exit", ".rq-exit"]]) {
+  const outs = [...(v?.querySelectorAll(".u-cr .u-cr-it[data-parent]>.u-cr-a, .akv-x, .rq-exit") ?? []), ...document.querySelectorAll(".app.r27 > .sh [aria-label^=Back]")].filter((e) => e.getClientRects().length);
+  for (const [key, el] of [["leave", outs[0]], ["prev", ".rq-prev, .akv-sp > .ib:first-child"], ["next", ".rq-next, .akv-sp > .ib:last-child"], ["snooze", ".rq-snz"]]) {
     const e = typeof el === "string" ? v?.querySelector(el) : el; if (!e || !e.getClientRects().length) continue;
     const r = R(e), x = r.left + r.w / 2, y = r.top + r.h / 2, hit = document.elementFromPoint(x, y);
     at[key] = { ...r, x, y, hit: !!hit && e.contains(hit), off: e.disabled };
   }
-  return { ask: v?.dataset.ask ?? null, card: card ? R(card) : null, at, outs: outs.map((e) => String(e.className)), pane: v ? R(v).w : null };
+  const shown = (sel) => [...(v?.querySelectorAll(sel) ?? [])].filter((e) => e.getClientRects().length);
+  const pos = v?.querySelector(".rq-pos");
+  return { ask: v?.dataset.ask ?? null, card: card ? R(card) : null, at, outs: outs.map((e) => String(e.className)), pane: v ? R(v).w : null,
+    trail: shown("nav.u-cr").length, tops: shown(".rq-bar button").map((e) => R(e).top), pos: pos ? { dir: pos.getAttribute("dir"), ...R(pos) } : null,
+    line: shown("nav.u-cr, .akv-sp").map((e) => R(e).top + R(e).h / 2) };
 })()`;
 /** The toast an answer leaves, held up past its seven seconds, so each press below is made with it there. */
 const HOLD_TOAST = raise({ id: "asks-undo", text: "Approved “Send the Q4 ledger”", subtitle: "Release train in Larkspur", icon: "i-check", duration: LONG, actions: [{ label: "Open thread", primary: true, phoneLabel: "Thread" }, { label: "View", quiet: true }, { label: "Undo", undo: true }] });
 
-for (const { name, width, height, touch = false, safe = 0, clear, leave } of QUEUE_VIEWS) {
-  test(`${name} ${width}x${height}${touch ? " (a finger)" : ""}, Ink and Paper: an answer's toast ${clear ? "leaves Quick review's controls and the stepper their presses" : "leaves the way out and Previous their presses, Quick review's end under it"}`, { timeout: 300_000 }, async (t) => {
+for (const { name, width, height, touch = false, safe = 0, queue, stepper, leave } of QUEUE_VIEWS) {
+  const clear = queue.length === QUEUE.length && stepper.length === STEPPER.length;
+  test(`${name} ${width}x${height}${touch ? " (a finger)" : ""}, Ink and Paper: an answer's toast ${clear ? "leaves Quick review's controls and the stepper their presses" : "leaves the way out and Quick review's steps their presses, its Snooze and the stepper under it"}`, { timeout: 300_000 }, async (t) => {
     const app = await openApp({ width, height, hover: !touch, scale: 1, signal: t.signal });
     try {
       if (touch) await finger(app, width, height);
@@ -467,7 +480,9 @@ for (const { name, width, height, touch = false, safe = 0, clear, leave } of QUE
       const phone = width <= 600;
       for (const m of ["ink", "paper"]) {
         const tag = `${name} ${m}`;
-        const project = (() => { cmd(app.hub, "project.create", { name: `Queue ${tag}` }); return idOf("project", (p) => p.name === `Queue ${tag}`, app.hub); })();
+        // (The stepper stands after the trail, so a much longer project's name moves it nearer the toast.)
+        const called = m === "ink" ? "Larkspur" : "Juniper";
+        const project = (() => { cmd(app.hub, "project.create", { name: called }); return idOf("project", (p) => p.name === called, app.hub); })();
         cmd(app.hub, "thread.create", { project, title: `Books ${tag}`, harness: "claude-code" });
         const thread = idOf("thread", (t) => t.title === `Books ${tag}`, app.hub);
         assert.ok(project && thread, "the project and its thread");
@@ -482,12 +497,12 @@ for (const { name, width, height, touch = false, safe = 0, clear, leave } of QUE
           const was = await app.run(SHOWN_ASK);
           await app.until(`__pillFocus.pressCounts(${J(`ask:${was}`)}, performance.now())`, 10_000);
           await app.run(`(document.querySelector(${J(`.main.akv[data-ask="${was}"] .akb .btn.pri`)}).click(), true)`);
-          await app.until(`${SHOWN_ASK} !== ${J(was)} && !!${ROW}.at.leave && !!(${ROW}.at.prev || ${ROW}.at.exit) && !!${ROW}.card`, 15_000);
+          await app.until(`${SHOWN_ASK} !== ${J(was)} && !!${ROW}.at.leave && !!${ROW}.at.prev && !!${ROW}.card`, 15_000);
           await app.until(STILL, 10_000);
           await sleep(300);
         };
-        /** Each control named takes its press: its centre is its own, no part of it under the toast. */
-        const holds = async (where, keys, way = leave) => {
+        /** Each control named takes its press: its centre is its own, no part of it under the toast. The rest of `all` is under it. */
+        const holds = async (where, all, keys, way = leave) => {
           const row = await app.run(ROW);
           console.log(`  row ${tag} ${where} ${J(row)}`);
           assert.ok(row.card, `${tag} ${where}: the toast is up`);
@@ -496,6 +511,7 @@ for (const { name, width, height, touch = false, safe = 0, clear, leave } of QUE
             assert.ok(row.at[k], `${tag} ${where}: ${k} drawn: ${J(row.at)}`);
             assert.ok(!meets(row.card, row.at[k]) && row.at[k].hit, `${tag} ${where}: ${k} clear of the toast: ${J({ card: row.card, [k]: row.at[k] })}`);
           }
+          for (const k of all.filter((x) => !keys.includes(x))) assert.ok(row.at[k] && meets(row.card, row.at[k]), `${tag} ${where}: ${k} under the toast, as said: ${J(row)}`);
           return row;
         };
         const press = async (key) => {
@@ -509,35 +525,38 @@ for (const { name, width, height, touch = false, safe = 0, clear, leave } of QUE
         await app.run(`(document.querySelector(${J(phone ? ".mbi-rq" : ".main.akn .rq-go")}).click(), true)`);
         await app.until(`!!document.querySelector('.main.akv[data-review-queue] .akb .btn.pri')`, 20_000);
         await mode(app, m);
-        const bar = phone ? ["leave", "snooze", "exit"] : clear ? ["leave", "prev", "next", "snooze", "exit"] : ["leave", "prev"];
         for (const n of [1, 2]) {
           await answer();
-          const row = await holds(`Quick review, answer ${n}`, bar, "u-cr-a");
-          if (!clear) assert.ok(row.at.next.hit, `${tag}: Next's centre takes its press on an iPad upright: ${J(row)}`);
-          if (!clear) assert.ok(meets(row.card, row.at.exit) && !row.at.exit.hit, `${tag}: Exit under the toast on an iPad upright, as said: ${J(row)}`);
+          const row = await holds(`Quick review, answer ${n}`, QUEUE, queue, "rq-exit");
+          assert.equal(row.trail, 0, `${tag}: no trail in Quick review: ${J(row)}`);
+          assert.equal(row.tops.length, 4, `${tag}: Close, Previous, Next and Snooze, on the phone too: ${J(row)}`);
+          assert.ok(Math.max(...row.tops) - Math.min(...row.tops) <= 0.5, `${tag}: every button on one line: ${J(row)}`);
+          const across = [row.at.leave, row.at.prev, row.at.next, row.pos, row.at.snooze];
+          for (const [i, e] of across.entries()) if (i) assert.ok(e.left >= across[i - 1].right - 0.5, `${tag}: Close, Previous, Next, the count, Snooze, in that order: ${J(row)}`);
+          assert.equal(row.pos.dir, "ltr", `${tag}: the count reads left to right in every language`);
+          if (touch) for (const k of QUEUE) assert.ok(row.at[k].w >= 44 && row.at[k].h >= 44, `${tag}: ${k} is a finger's 44px: ${J(row.at[k])}`);
         }
         await shoot(app, `toast-touch-queue-${name}-${width}-${m}`);
-        if (clear) {
-          await app.run(HOLD_TOAST);
-          await app.until(STILL, 10_000);
-          if (!phone) {
-            step(`${tag}: Next, Previous, each pressed`);
-            const from = await app.run(SHOWN_ASK);
-            await press((await app.run(ROW)).at.next.off ? "prev" : "next");
-            await app.until(`${SHOWN_ASK} !== ${J(from)}`, 10_000);
-            await sleep(300);
-            await press((await app.run(ROW)).at.prev.off ? "next" : "prev");
-            await app.until(`!!${SHOWN_ASK} && !!${ROW}.at.exit`, 10_000);
-            await sleep(300);
-          }
-          step(`${tag}: Snooze opens, Exit leaves`);
+        await app.run(HOLD_TOAST);
+        await app.until(STILL, 10_000);
+        step(`${tag}: Next, Previous, each pressed`);
+        const at0 = await app.run(SHOWN_ASK);
+        await press((await app.run(ROW)).at.next.off ? "prev" : "next");
+        await app.until(`${SHOWN_ASK} !== ${J(at0)}`, 10_000);
+        await sleep(300);
+        await press((await app.run(ROW)).at.prev.off ? "next" : "prev");
+        await app.until(`${SHOWN_ASK} === ${J(at0)} && !!${ROW}.at.leave`, 10_000);
+        await sleep(300);
+        if (queue.includes("snooze")) {
+          step(`${tag}: Snooze opens`);
           await press("snooze");
           await app.until(`[...document.querySelectorAll('[role="menu"]')].some((e) => e.getClientRects().length > 0)`, 5_000);
           for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-          await app.until(`![...document.querySelectorAll('[role="menu"]')].some((e) => e.getClientRects().length > 0) && ${ROW}.at.exit?.hit`, 5_000);
-          await press("exit");
-          await app.until(`!document.querySelector('.main.akv[data-review-queue]')`, 10_000);
+          await app.until(`![...document.querySelectorAll('[role="menu"]')].some((e) => e.getClientRects().length > 0) && ${ROW}.at.leave?.hit`, 5_000);
         }
+        step(`${tag}: Close leaves`);
+        await press("leave");
+        await app.until(`!document.querySelector('.main.akv[data-review-queue]')`, 10_000);
         await app.run(CLEAR);
         await app.until(NONE, 5_000);
 
@@ -546,10 +565,10 @@ for (const { name, width, height, touch = false, safe = 0, clear, leave } of QUE
         await app.run(`(document.querySelector('.main :is(.akrl, .mbi-l) > li[data-ask-id] > .ar').click(), true)`);
         await app.until(`!!document.querySelector('.main.akv .akv-sp') && !!document.querySelector('.main.akv .akb .btn.pri')`, 20_000);
         await answer();
-        const row = await holds("stepper", clear ? ["leave", "prev", "next"] : ["leave", "prev"]);
-        if (!clear) assert.ok(meets(row.card, row.at.next) && !row.at.next.hit, `${tag}: Next under the toast on an iPad upright, as said: ${J(row)}`);
+        const row = await holds("stepper", STEPPER, stepper);
+        if (leave === "u-cr-a") assert.ok(row.line.length === 2 && Math.abs(row.line[0] - row.line[1]) <= 1, `${tag}: the trail and the stepper on one line: ${J(row)}`);
         const from = await app.run(SHOWN_ASK);
-        if (clear) {
+        if (stepper.includes("next")) {
           const to = row.at.next.off ? "prev" : "next";
           await press(to);
           await app.until(`${SHOWN_ASK} !== ${J(from)}`, 10_000);

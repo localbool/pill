@@ -192,7 +192,7 @@
    the query below falls silent and the keys stay on a narrow pane (test/ask-view-keys-container.test.mjs). */
 .bd .app.r27>.main.akv{container-name:pane mn main akv-pane}
 .bd .akv-nav>.akv-end{display:none;align-items:center;gap:8px;min-width:0;margin-inline-start:auto}
-/* With no keys drawn in it (a finger, a narrow pane, an ask opened on its own or in Quick review) the end is gone, so it
+/* With no keys drawn in it (a finger, a narrow pane, an ask opened on its own) the end is gone, so it
    takes no gap, and what stands last (the sessions' pill, or the sync's words) keeps the column's end rather than 16px
    short of it. */
 .bd .akv-nav>.scp-at:has(+.akv-end)>.scp,.bd .akv-nav>.sy-st:has(+.akv-end){margin-inline-end:0}
@@ -502,6 +502,8 @@ html[data-u-at="phone"] .akp-file[data-placement="panel"] .dlv-banner.dlv-propos
 html[data-u-at="phone"] .bd .main.akv[data-ask]{--akv-lead:calc(50px + 16px)}
 /* A trail over the title (trail-heads.css) makes that bar 78px: the trail's 44 and the title's, 10 of it under the words. */
 html[data-u-at="phone"] .bd .main.akv[data-ask]>.pgh[data-trail=stacked]~:is(.akv-a,.akv-ld,.akv-nf){--akv-lead:calc(78px + 16px)}
+/* A Quick review's bar over the title (review-queue.css) makes it the same 78px, with no trail to say so. */
+html[data-u-at="phone"] .bd .main.akv[data-ask][data-review-queue]{--akv-lead:calc(78px + 16px)}
 /* No row over the ask on a desktop or an iPad (its nav is empty beside the sidebar's own Back, asks-focus.css, or an
    access request draws none): the pane's 12px alone. A pop-out has no nav ever, and its own bar over the pane. */
 .bd .app.r27:not(.phn,.popout)>.main.akv[data-ask]:not(:has(>.akv-nav>:not(.akv-end),>.akv-nav>.akv-end>*,>.akv-nav+.sy-off)){--akv-lead:12px}

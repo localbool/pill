@@ -107,6 +107,10 @@ test("ask-expand.css: tokens alone, hints and keycaps on a mouse's wide pane, 44
   assert.ok(!/box-shadow|outline/.test(rules), "flat");
   const fine = rules.match(/@media \(hover:hover\) and \(pointer:fine\)\{\s*@container akv-pane \(min-width:593px\)\{[\s\S]*?\n\}/)?.[0] ?? "";
   assert.ok(fine.includes(">.akv-nav>.akv-end>.rq-kh{display:flex;flex-wrap:wrap") && fine.includes("font:var(--u-t-small)") && fine.includes("counter(rq-opt)"));
+  // The row's end is a Quick review's too: its place, its keys, and the room what stands before it keeps.
+  const both = ".bd .main.akv:is([data-single-expand],[data-review-queue])>.akv-nav>";
+  for (const r of [".akv-end{display:none}", ".sy-st,", ".scp-at>.scp{margin-inline-end:0}"]) assert.ok(rules.replace(fine, "").includes(both + r), r);
+  for (const r of [".akv-end{display:flex;flex-shrink:99999}", ".sy-st,", ".scp-at>.scp{margin-inline-end:8px}", ".akv-end>.rq-kh{display:flex"]) assert.ok(fine.includes(both + r), r);
   assert.ok(!rules.replace(fine, "").includes("counter(rq-opt)") && !rules.replace(fine, "").includes(".rq-kh"), "nowhere else");
   // The keycaps are a Quick review's own, word for word: one restyled there is restyled here.
   const said = (t) => t.replace(/\s+/g, "");
@@ -242,7 +246,7 @@ test("beside the Inbox, expanded and back: the same view, its pick, its comment 
     assert.equal(await app.run(titleTop(id)), y, "the title never moves");
     await app.until(`document.activeElement?.closest('.akv-t') !== null && document.activeElement !== document.body`, 3_000);
     const seen = await app.run(`(() => { const v = ${view(id)}; const a = v.querySelector('.akv-h').getBoundingClientRect(); return {
-      queue: !!v.querySelector('.rq-pos, .rq-track, .rq-step, .rq-name, .akv-sp, .akv-kh') || v.hasAttribute('data-review-queue'), wide: Math.round(a.width),
+      queue: !!v.querySelector('.rq-pos, .rq-step, .rq-name, .akv-sp, .akv-kh') || v.hasAttribute('data-review-queue'), wide: Math.round(a.width),
       cap: getComputedStyle(v.querySelector('.akq[data-rq-opt-target] label.aop-o'), '::after').content }; })()`);
     assert.deepEqual(await app.run(outs(id)), ["u-cr", "akv-col"], "its trail, then the way back beside the list: no Close, no Exit");
     assert.equal(await aboveIn(app, barOf(id)), "Inbox");
@@ -472,7 +476,7 @@ for (const at of [
       };
       step("Expand: alone, no list and no queue");
       await open(id);
-      const v = await app.run(`(() => { const v = ${view(id)}; return { controls: [...v.querySelectorAll('.u-cr-a, .akv-nav button, .akv-acts :is(a, button)')].filter((b) => b.getClientRects().length).map((b) => ${box("b")}), queue: !!v.querySelector('.rq-pos, .rq-track, .akv-sp, .akv-col'), over: document.documentElement.scrollWidth > innerWidth + 1, cap: getComputedStyle(v.querySelector('.akq[data-rq-opt-target] label.aop-o'), '::after').content }; })()`);
+      const v = await app.run(`(() => { const v = ${view(id)}; return { controls: [...v.querySelectorAll('.u-cr-a, .akv-nav button, .akv-acts :is(a, button)')].filter((b) => b.getClientRects().length).map((b) => ${box("b")}), queue: !!v.querySelector('.rq-pos, .akv-sp, .akv-col'), over: document.documentElement.scrollWidth > innerWidth + 1, cap: getComputedStyle(v.querySelector('.akq[data-rq-opt-target] label.aop-o'), '::after').content }; })()`);
       assert.deepEqual(await app.run(outs(id)), ["u-cr"], "one way out");
       assert.equal(await aboveIn(app, barOf(id)), "Ship it", "the thread it was opened from");
       assert.deepEqual(await app.run(acts(id)), at.phone ? ["ask-src", "akv-sz", "akd-more"] : ["ask-src", "akv-sz", "cpi", "akd-more"]);

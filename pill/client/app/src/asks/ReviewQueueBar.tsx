@@ -1,6 +1,6 @@
-// The Review queue's chrome (Wave N11, `reviewQueue.ts`): on the open ask, the bar in place of the stepper (where the
-// session stands, `2 / 7`, a 2px hairline under the row, Previous and Next, Snooze, Exit), and on a desktop's wide pane
-// the keys it takes; in the Inbox, the calm panel the session leaves when the last ask has gone (Queue cleared).
+// The Review queue's chrome (Wave N11, `reviewQueue.ts`): on the open ask, the bar in place of its trail and stepper
+// (Close, Previous and Next, where the session stands, `2 / 7`, Snooze), and on a desktop's wide pane the keys it takes,
+// at that row's end; in the Inbox, the calm panel the session leaves when the last ask has gone (Queue cleared).
 
 import { For, Show, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -81,47 +81,35 @@ export function ReviewQueueBar(props: {
   onSnoozed: () => void;
   phone: boolean;
 }): JSX.Element {
-  const share = () => (props.total > 0 ? Math.min(1, Math.max(0, props.current / props.total)) : 0);
+  // Drawn in the order it is read and reached by Tab (never CSS `order`): the way out first, so no toast in the top
+  // right corner covers it, then the steps, where the session stands, and Snooze.
   return (
     <span class="rq-bar" role="group" aria-label={t("asks.queue.quick")} data-phone={props.phone ? "" : undefined}>
+      <button type="button" class="ib rq-exit" aria-label={t("asks.rq.exitName")} title={t("asks.rq.exitKey")} onClick={() => props.onExit()}>
+        <Ic i="i-x" class="ic s" />
+      </button>
+      <span class="rq-step">
+        <button type="button" class="ib rq-prev" aria-label={t("asks.view.previous")} title={t("asks.rq.previous")} disabled={!props.canPrev} onClick={() => props.onStep(-1)}>
+          <Ic i="i-back" class="ic s" />
+        </button>
+        <button type="button" class="ib rq-next" aria-label={t("asks.view.next")} title={t("asks.rq.next")} disabled={!props.canNext} onClick={() => props.onStep(1)}>
+          <Ic i="i-forward" class="ic s" />
+        </button>
+      </span>
       <Show when={!props.phone}>
         <span class="rq-name">{t("asks.queue.quick")}</span>
       </Show>
-      <span class="num rq-pos">
+      {/* Left to right in every language: right to left it would read `36 / 12`. */}
+      <span class="num rq-pos" dir="ltr">
         <span class="sr">{t("asks.ask")}{" "}</span>
         {props.current}
         <span aria-hidden="true"> / </span>
         <span class="sr">{" "}{t("asks.rq.of")}{" "}</span>
         {props.total}
       </span>
-      <Show when={!props.phone}>
-        <span class="rq-step">
-          <button type="button" class="ib rq-prev" aria-label={t("asks.view.previous")} title={t("asks.rq.previous")} disabled={!props.canPrev} onClick={() => props.onStep(-1)}>
-            <Ic i="i-back" class="ic s" />
-          </button>
-          <button type="button" class="ib rq-next" aria-label={t("asks.view.next")} title={t("asks.rq.next")} disabled={!props.canNext} onClick={() => props.onStep(1)}>
-            <Ic i="i-forward" class="ic s" />
-          </button>
-        </span>
-      </Show>
       <Show when={props.thread}>
         {(t) => <QueueSnooze thread={t()} name={props.threadName} menu={props.snoozeMenu} onOpen={props.onSnoozeOpen} onSnoozed={props.onSnoozed} phone={props.phone} />}
       </Show>
-      <Show
-        when={props.phone}
-        fallback={
-          <button type="button" class="btn rq-exit" title={t("asks.rq.exitKey")} onClick={() => props.onExit()}>
-            {t("asks.rq.exit")}
-          </button>
-        }
-      >
-        <button type="button" class="ib rq-exit" aria-label={t("asks.rq.exitName")} title={t("asks.rq.exit")} onClick={() => props.onExit()}>
-          <Ic i="i-x" class="ic s" />
-        </button>
-      </Show>
-      <span class="rq-track" aria-hidden="true">
-        <span class="rq-fill" style={{ transform: `scaleX(${share()})` }} />
-      </span>
     </span>
   );
 }
@@ -129,7 +117,7 @@ export function ReviewQueueBar(props: {
 /**
  * One ask expanded (`askExpand.ts`) from beside the Inbox's list, with room for both: the way back beside it, after its
  * trail, which is the way out. What is done with the ask stays in its title's row. Nothing of a queue: no name, no
- * counter, no steps, no hairline.
+ * counter, no steps.
  */
 export function SingleAskFocusBar(props: { onBeside: () => void }): JSX.Element {
   return (

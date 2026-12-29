@@ -98,9 +98,9 @@ for (const { name, width, height, touch = false, safe = 0 } of VIEWS) {
         await app.until(`!!${SHOWN} && ${SHOWN} !== ${J(was)} && !!${TOAST}`, 15_000);
       }
       await sleep(700);
-      const bar = await app.run(`(() => { const c = ${TOAST}.getBoundingClientRect(); return { toast: Math.round(c.left), pos: document.querySelector('.main.akv .rq-pos').textContent, bar: [...document.querySelectorAll('.main.akv .akv-nav button')].map((b) => { const r = b.getBoundingClientRect(), e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { is: b.getAttribute('aria-label') || b.textContent.trim(), left: Math.round(r.left), right: Math.round(r.right), clear: r.right <= c.left && !!e && b.contains(e) }; }) }; })()`);
-      // On an iPad upright the bar's end lies under the toast: pictured as it is. Elsewhere every control is clear.
-      const held = name === "ipad-portrait" || bar.bar.every((b) => b.clear);
+      const bar = await app.run(`(() => { const c = ${TOAST}.getBoundingClientRect(); return { toast: Math.round(c.left), pos: document.querySelector('.main.akv .rq-pos').textContent, bar: [...document.querySelectorAll('.main.akv .akv-nav button')].map((b) => { const r = b.getBoundingClientRect(), e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { is: b.getAttribute('aria-label') || b.textContent.trim(), snooze: b.matches('.rq-snz'), left: Math.round(r.left), right: Math.round(r.right), clear: r.right <= c.left && !!e && b.contains(e) }; }) }; })()`);
+      // On an iPad upright the count and Snooze lie under the toast: pictured as they are. Every other control is clear, there too.
+      const held = bar.bar.length === 4 && bar.bar.every((b) => b.clear || (name === "ipad-portrait" && b.snooze));
       if (!held) bad++;
       await app.shot(join(out, `toast-quick-review-${tag}.png`));
       console.log(`SHOT ${held ? "ok" : "BAD"} quick-review ${tag} ${J(bar)}`);

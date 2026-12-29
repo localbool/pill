@@ -1610,7 +1610,12 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     </Show>
   );
 
-  // The Review queue's bar, in the stepper's place: where the session stands, Previous and Next, Snooze, Exit.
+  /**
+   * A Quick review's row: its bar alone, with no trail before it. Close and the trail's Inbox would end the session in the
+   * same place, and the project is named under the title. A pop-out has no bar, so it keeps its trail.
+   */
+  const rqRow = () => rqOn() && !isPopoutWindow();
+  // The Review queue's bar, in the trail's and the stepper's place: Close, Previous and Next, where the session stands, Snooze.
   const rqAt = () => reviewQueuePosition(props.id, order());
   const queueBar = () => (
     <Show when={rqOn()}>
@@ -2149,7 +2154,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       <Show
         when={phone()}
         fallback={
-          <div class="akv-nav" data-trail-host data-steps={queued() && (rqOn() || pos() >= 0) && !singleExpanded() && !isPopoutWindow() ? "" : undefined}>
+          <div class="akv-nav" data-trail-host>
             {/* Beside the Inbox's list there is nothing to go up to: it closes. */}
             <Show
               when={!inboxBeside()}
@@ -2164,7 +2169,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 </>
               }
             >
-              <ScreenTrail shape="stacked" onGo={goUp} />
+              <Show when={!rqRow()}>
+                <ScreenTrail shape="stacked" onGo={goUp} />
+              </Show>
             </Show>
             {/* Beside the trail, never at the row's end: a toast stands top right over that end for as long as answers come. */}
             <Show when={!isPopoutWindow()}>
@@ -2176,9 +2183,11 @@ function AskOfRecord(props: { id: string }): JSX.Element {
             <SyncChromeStatus />
             <Show when={!isPopoutWindow()}>
               <span class="akv-end">
-                {/* Expanded, its keys stand where J, K and A do beside the list: the title never moves. */}
+                {/* Expanded, or in a Quick review, its keys stand where J, K and A do beside the list: the title never moves. */}
                 <Show when={!singleExpanded()} fallback={<ReviewQueueKeys root={() => rootEl} answerable={answerable()} snoozable={!!snoozeThread()} single beside={besideAgain()} />}>
-                  {keys()}
+                  <Show when={rqOn()} fallback={keys()}>
+                    <ReviewQueueKeys root={() => rootEl} answerable={answerable()} snoozable={open() && !!threadId()} />
+                  </Show>
                 </Show>
               </span>
             </Show>
@@ -2186,29 +2195,25 @@ function AskOfRecord(props: { id: string }): JSX.Element {
         }
       >
         <header class="pgh u-trail-h">
-          <ScreenTrail shape="stacked" onGo={goUp} />
+          {/* In a Quick review its bar has the first row to itself, before the title in the page as on the screen. */}
+          <Show when={rqRow()} fallback={<ScreenTrail shape="stacked" onGo={goUp} />}>
+            {queueBar()}
+            <SyncChromeStatus />
+          </Show>
           <h1 class="tt who one akv-t u-trail-who" id={phone() && ask() ? hid : undefined} tabindex="-1" title={headed()} data-whole={whole() ? "" : undefined} onClick={() => setWhole((w) => !w)}>
             <bdi>{headed()}</bdi>
           </h1>
-          <SyncChromeStatus />
-          {/* The review queue's bar takes the row's end while it runs; what else is done with the ask goes to the line under
-              it. Expanded, the row is as ever: the trail is the way out. */}
-          <Show
-            when={rqOn() && !isPopoutWindow()}
-            fallback={
-              <Show when={ask()}>
-                {/* On the trail's row, the title having its own: a phone's first screen keeps the answers and their Send. */}
-                <Show when={!singleExpanded()}>{stepper()}</Show>
-                {actions()}
-              </Show>
-            }
-          >
-            {queueBar()}
+          {/* While the queue runs what else is done with the ask goes to the line under the title. Expanded, the row is as
+              ever: the trail is the way out. */}
+          <Show when={!rqRow()}>
+            <SyncChromeStatus />
+            <Show when={ask()}>
+              {/* On the trail's row, the title having its own: a phone's first screen keeps the answers and their Send. */}
+              <Show when={!singleExpanded()}>{stepper()}</Show>
+              {actions()}
+            </Show>
           </Show>
         </header>
-      </Show>
-      <Show when={rqOn() && !phone() && !isPopoutWindow()}>
-        <ReviewQueueKeys root={() => rootEl} answerable={answerable()} snoozable={open() && !!threadId()} />
       </Show>
       <SyncOfflineBar />
       <Switch>

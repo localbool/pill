@@ -357,10 +357,10 @@
 :root[data-kbd] .bd .app ul.al.akrl>li.akr.cur>.ar{outline:2px solid var(--u-text);outline-offset:-2px}
 
 /* ---- The open ask: header, stepper, where it comes from ---- */
-/* From its start: the trail or Close, then the stepper or Quick review's bar, clear of a toast in the top right corner on a
-   desktop and an iPad on its side. The sessions' pill, the sync's words and the keys push themselves to its end. */
+/* From its start: the trail or Close, then the stepper; in a Quick review its bar alone. Clear of a toast in the top right
+   corner on a desktop and an iPad on its side. The sessions' pill, the sync's words and the keys push themselves to its end. */
 .bd .akv-nav{gap:8px;justify-content:flex-start}
-/* With no trail (a pop-out's first screen), the stepper or the queue's bar starts the row. A nav with nothing in it (one
+/* With no trail (a pop-out's first screen), the stepper starts the row. A nav with nothing in it (one
    ask, no stepper, no sync words) takes no row above the ask. A sync slot, shown or not, keeps the row: its words are
    only picked into a drawn header (InitialSync.tsx). So does the offline bar's slot after it, which is put in the page's
    flow only under a drawn row. ask-view.css reads the same condition (`--akv-lead`). */

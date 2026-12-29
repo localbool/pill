@@ -244,6 +244,12 @@ test("AskView: the queue's keys run only in a session, after every guard the ask
   assert.match(v, /<Show when=\{queued\(\) && pos\(\) >= 0 && !rqOn\(\)\}>\s*<span class="akv-sp"/);
   assert.match(v, /data-review-queue=\{rqOn\(\) \? "" : undefined\}/);
   assert.match(v, /class="main nar akv" data-ask=\{props\.id\}/, "the view's classes kept");
+  // No trail in a session but in a pop-out, which has no bar; the keys at the row's end.
+  assert.match(v, /const rqRow = \(\) => rqOn\(\) && !isPopoutWindow\(\);/);
+  assert.equal(v.match(/<ScreenTrail /g).length, 2);
+  assert.match(v, /<Show when=\{!rqRow\(\)\}>\s*<ScreenTrail /);
+  assert.match(v, /<Show when=\{rqRow\(\)\} fallback=\{<ScreenTrail shape="stacked" onGo=\{goUp\} \/>\}>/);
+  assert.match(v, /<Show when=\{rqOn\(\)\} fallback=\{keys\(\)\}>\s*<ReviewQueueKeys /);
 
   // Enter: the unseen update shown, the press guard, a secret focused, then the ask's own filled button, never while busy.
   // The filled button is never an open request's (bugs/triage #41004): its bar is focused instead.
@@ -337,12 +343,15 @@ test("review-queue.css: tokens only, no :dir() nor mid-dot nor orange, 44px on a
   // Moves by opacity and transform alone.
   for (const m of rules.matchAll(/transition:\s*([^;}]+)/g)) assert.match(m[1], /^(none$|(transform|opacity) )/, m[0]);
   for (const m of rules.matchAll(/@keyframes [\w-]+\{([\s\S]*?\})\}/g)) assert.ok(!/(?:^|[{;])\s*(?!opacity|transform)[a-z-]+:/.test(m[1].replace(/from\{|to\{|\}/g, ";")), m[0]);
-  assert.match(rules, /@media \(prefers-reduced-motion:reduce\)\{[^}]*\.rq-fill\{transition:none\}[^}]*animation:none\}/);
+  assert.match(rules, /@media \(prefers-reduced-motion:reduce\)\{[^}]*animation:none\}/);
   // The keys and the keycaps: a mouse that hovers and a column over 560px (a 592px pane), never a finger, never the phone.
   assert.match(rules, /\.bd \.rq-kh\{display:none\}/);
   const blocks = [...rules.matchAll(/@media \(hover:hover\) and \(pointer:fine\)\{\s*@container akv-pane \(min-width:593px\)\{([\s\S]*?)\}\s*\}/g)].map((m) => m[0]);
   const fine = blocks.join("\n");
-  assert.ok(fine.includes(".rq-kh{display:flex"), "the keys only there");
+  // Laid out at the row's end by ask-expand.css, for a Quick review and one ask expanded alike.
+  const lay = read("asks/ask-expand.css").replace(/\/\*[\s\S]*?\*\//g, "").match(/@media \(hover:hover\) and \(pointer:fine\)\{\s*@container akv-pane \(min-width:593px\)\{[\s\S]*?\n\}/)?.[0] ?? "";
+  assert.ok(lay.includes(".bd .main.akv:is([data-single-expand],[data-review-queue])>.akv-nav>.akv-end>.rq-kh{display:flex"), "the keys only there");
+  assert.ok(!/\.rq-kh\{[^}]*display:(?!none)/.test(rules), "never drawn by this sheet");
   assert.ok(fine.includes("::after{") && fine.includes("counter(rq-opt)"), "the keycaps only there");
   assert.ok(!blocks.reduce((r, b) => r.replace(b, ""), rules).includes("counter(rq-opt)"), "no keycap anywhere else");
   assert.match(rules, /\.bd \.phn \.rq-kh\{display:none !important\}/);
@@ -356,6 +365,10 @@ test("review-queue.css: tokens only, no :dir() nor mid-dot nor orange, 44px on a
   // A finger: 44px controls.
   assert.match(rules, /@media \(pointer:coarse\),\(any-hover:none\)\{\s*\.bd \.rq-bar :is\(\.ib,\.btn\)\{min-width:44px;min-height:44px\}/);
   assert.match(rules, /\.bd \.phn \.rq-bar \.ib\{width:44px;height:44px;min-width:44px;min-height:44px\}/);
+  // No progress line, and one ask expanded keeps its own bar: what is the queue's alone is not its.
+  assert.ok(!/rq-(?:track|fill)/.test(css + read("asks/ReviewQueueBar.tsx") + read("kit/handoff.ts")), "the count alone says how far along");
+  assert.ok(rules.includes(".rq-bar:not(.akv-one){gap:0}"));
+  assert.ok(!/(?:^|[;{])order:/m.test(rules), "drawn in the page's own order, as Tab goes");
   // The ask view's container names are left alone.
   assert.ok(!rules.includes("container-name"), "akv-pane named by ask-view.css alone");
 });
@@ -862,23 +875,37 @@ test("a session from the Inbox: the bar, 1 to 9 pick, N focuses, Enter answers p
     // The hints are read from the ask as drawn, again a frame after each change of it (`ReviewQueueKeys`): its options,
     // its button and its comment field may be drawn after its title.
     const KEYS_SAID = ["Pick", "Enter", "Snooze", "Comment", "Move", "Esc"];
-    await untilDrawn(app, `${J(KEYS_SAID)}.every((w) => ${view(first)}?.querySelector(':scope > .rq-kh')?.textContent.includes(w))`);
-    const bar = await app.run(`(() => { const v = ${view(first)}; const kh = v.querySelector(':scope > .rq-kh'); const t = v.querySelector('.rq-track'); return {
-      pos: ${POS}, stepper: !!v.querySelector('.akv-sp'), oldKeys: !!v.querySelector('.akv-kh'), track: !!t && t.getBoundingClientRect().height === 2,
+    await untilDrawn(app, `${J(KEYS_SAID)}.every((w) => ${view(first)}?.querySelector('.akv-end > .rq-kh')?.textContent.includes(w))`);
+    const bar = await app.run(`(() => { const v = ${view(first)}; const kh = v.querySelector('.akv-end > .rq-kh'); return {
+      pos: ${POS}, stepper: !!v.querySelector('.akv-sp'), oldKeys: !!v.querySelector('.akv-kh'), trail: !!v.querySelector('.u-cr'),
+      row: [...v.querySelectorAll('.akv-nav :is(button, .rq-name, .rq-pos, .rq-kh)')].map((e) => e.classList.contains('ib') ? e.getAttribute('aria-label') : [...e.classList].at(-1)),
+      dir: v.querySelector('.rq-pos').getAttribute('dir'),
       keys: kh && getComputedStyle(kh).display !== 'none' ? kh.textContent.replace(/\\s+/g, ' ').trim() : null,
       cap: getComputedStyle(v.querySelector('.akq[data-rq-opt-target] fieldset.aop label.aop-o'), '::after').content,
-      exit: v.querySelector('.rq-exit')?.textContent.trim(), snooze: !!v.querySelector('.rq-snz'),
+      exit: v.querySelector('.rq-exit')?.getAttribute('aria-label'), snooze: !!v.querySelector('.rq-snz'),
     }; })()`);
     step(`bar: ${J(bar)}`);
     assert.equal(bar.pos, "1 / 4");
     assert.equal(bar.stepper, false, "the bar in the stepper's place");
     assert.equal(bar.oldKeys, false);
-    assert.equal(bar.track, true, "a 2px hairline");
+    assert.equal(bar.trail, false, "no trail: Close is the way out");
+    assert.deepEqual(bar.row, ["Exit quick review", "Previous ask", "Next ask", "rq-name", "rq-pos", "Snooze", "rq-kh"], "in the order it is read");
+    assert.equal(bar.dir, "ltr");
     assert.ok(bar.keys && KEYS_SAID.every((w) => bar.keys.includes(w)), `the keys: ${bar.keys}`);
     assert.ok(!bar.keys.includes("·"));
     assert.notEqual(bar.cap, "none", "1 to 9 drawn on the options");
-    assert.equal(bar.exit, "Exit");
+    assert.equal(bar.exit, "Exit quick review");
     assert.equal(bar.snooze, true);
+
+    step("right to left: the row mirrors, the count still reads 1 / 4, its room before it");
+    const rtl = await app.run(`(() => { document.documentElement.dir = 'rtl'; const v = ${view(first)}, box = (s) => v.querySelector(s).getBoundingClientRect(), pos = v.querySelector('.rq-pos');
+      const nums = [...pos.childNodes].filter((n) => n.nodeType === 3 && n.textContent.trim()).map((n) => { const r = document.createRange(); r.selectNode(n); return r.getBoundingClientRect().left; });
+      const got = { across: ['.rq-exit', '.rq-prev', '.rq-next', '.rq-name', '.rq-pos', '.rq-snz'].map((s) => box(s).left), nums, room: box('.rq-name').left - box('.rq-pos').right, turned: getComputedStyle(v.querySelector('.rq-prev svg')).transform };
+      document.documentElement.removeAttribute('dir'); return got; })()`);
+    assert.deepEqual(rtl.across, [...rtl.across].sort((a, b) => b - a), `from the right: ${J(rtl)}`);
+    assert.ok(rtl.nums.length === 2 && rtl.nums[0] < rtl.nums[1], `where it stands, then how many: ${J(rtl)}`);
+    assert.ok(Math.abs(rtl.room - 8) <= 0.5, `8px between the name and the count: ${J(rtl)}`);
+    assert.equal(rtl.turned, "matrix(-1, 0, 0, 1, 0, 0)", "the steps' marks turned");
 
     step("2 picks Monday, never sends; 2 again keeps it; 1 picks Friday");
     await settled(app, d);
@@ -936,7 +963,7 @@ test("a session from the Inbox: the bar, 1 to 9 pick, N focuses, Enter answers p
     assert.equal(await app.run(`(__pillFocus.placed.get(${J(`ask:${c}`)}) ?? 0) >= ${pressed}`), true, "the advance itself had the incoming ask wait");
     // A key of a session, once its hints say so. How long after the advance a slow machine presses is its own affair, so
     // the time is set here: the guard's clock reads the very press as begun 399ms after the ask came.
-    await untilDrawn(app, `!!${view(c)}?.querySelector(':scope > .rq-kh')?.textContent.includes('Enter')`);
+    await untilDrawn(app, `!!${view(c)}?.querySelector('.akv-end > .rq-kh')?.textContent.includes('Enter')`);
     await app.run(`(() => {
       window.__held = null;
       addEventListener('keydown', (e) => { if (e.key === 'Enter') __pillFocus.placed.set(${J(`ask:${c}`)}, e.timeStamp - 399); }, { capture: true, once: true });
@@ -1210,7 +1237,7 @@ test("Enter never sends past a gate: a secret ask focuses its field, a pinned fi
     assert.equal(askState(app, secret), "open", "Enter on a secret ask only focuses its field");
     assert.equal(await app.run(`document.activeElement.value`), "", "nothing typed");
     assert.equal(await app.run(SHOWN), secret);
-    const hints = await app.run(`${view(secret)}.querySelector(':scope > .rq-kh')?.textContent.replace(/\\s+/g, ' ') ?? ''`);
+    const hints = await app.run(`${view(secret)}.querySelector('.akv-end > .rq-kh')?.textContent.replace(/\\s+/g, ' ') ?? ''`);
     assert.ok(hints.includes("Snooze") && !hints.includes("Comment") && !hints.includes("Enter"), `a secret ask's keys say neither N nor Enter: ${hints}`);
 
     step("a modal over the ask: 1, Enter, S, N, → and Escape are never the queue's");
@@ -1231,7 +1258,7 @@ test("Enter never sends past a gate: a secret ask focuses its field, a pinned fi
     await app.until(`${SHOWN} === ${J(pinned)}`, 10_000);
     const PRI = `${view(pinned)}?.querySelector('.akp-answers .btn.pri')`;
     await app.until(`/^Compare\\b/.test(${PRI}?.textContent.trim() ?? '')`, 40_000);
-    await app.until(`/Enter Compare/.test(${view(pinned)}.querySelector(':scope > .rq-kh')?.textContent.replace(/\\s+/g, ' ') ?? '')`, 5000);
+    await app.until(`/Enter Compare/.test(${view(pinned)}.querySelector('.akv-end > .rq-kh')?.textContent.replace(/\\s+/g, ' ') ?? '')`, 5000);
     await settled(app, pinned);
     await blur(app);
     await press(app, "Enter");
@@ -1251,7 +1278,7 @@ test("M1: with What changes? open the keys never say Enter Answer; Enter puts th
   try {
     const { project, thread } = world(app, "Queue request hint");
     const pinned = pinnedAsk(app, project, thread, "Release note");
-    const HINT = `(${view(pinned)}?.querySelector(':scope > .rq-kh')?.textContent.replace(/\\s+/g, ' ') ?? '')`;
+    const HINT = `(${view(pinned)}?.querySelector('.akv-end > .rq-kh')?.textContent.replace(/\\s+/g, ' ') ?? '')`;
     const PRI = `${view(pinned)}?.querySelector('.akp-answers .btn.pri')`;
     const FIELD = `${view(pinned)}?.querySelector('.akp-req textarea')`;
     const button = (sel, text) => `[...${view(pinned)}.querySelectorAll(${J(sel)})].find((b) => b.textContent.trim() === ${J(text)}).click()`;
