@@ -1554,6 +1554,7 @@ mod tests {
             via_from: None,
             sender_name: None,
             attached: None,
+            silent: false,
         }
     }
 
@@ -2201,6 +2202,7 @@ mod tests {
             via_from: None,
             sender_name: None,
             attached: None,
+            silent: false,
         };
         not_inline(&mut message, "/x/a.pdf");
         assert!(message.text.contains("path: /x/a.pdf.pdf — shown inline."), "the other path is left alone: {}", message.text);

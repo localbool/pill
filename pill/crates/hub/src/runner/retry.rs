@@ -317,6 +317,10 @@ pub(crate) struct InFlight {
     pub held: bool,
     /// How many times it was put back already after a failed turn.
     pub requeues: u8,
+    /// The last piece of the thread's transcript as it was first handed: its
+    /// own `message` entry, where its node wrote one, comes after it, and an
+    /// earlier turn's of the same words never does ([`message_shown`]).
+    pub since_seq: u64,
 }
 
 /// How many times a message whose turn fails before the harness could
@@ -880,6 +884,9 @@ pub(super) fn unread_with_run_again(steered: &mut SteeredIds, thread: &ThreadId,
     }
     unread.text = again.text.clone();
     unread.attachments = again.attachments.clone();
+    // Shown before without what joined it: these words are not in the
+    // transcript, unless the run again's node wrote them ([`message_shown`]).
+    unread.in_transcript = false;
     // Whether `thread.send_attached` wrote all of it, as the run again
     // joined it (#44299 N6): a plain steer joined on fails it closed.
     unread.attached = again.attached;
@@ -942,11 +949,12 @@ pub(super) fn parked_again(id: &str) -> ParkedAgain {
 /// it from memory (a restart before it was held again,
 /// [`Runner::restore_unread`]): only where the turn it was kept for is the
 /// one the park ended (`last_turn`, the row's last turn now). Else none.
-/// Marked as it was kept ([`note_restored`]).
+/// Marked as it was kept ([`note_restored`]). What its run again wrote
+/// comes after the end it was kept for ([`InFlight::since_seq`]).
 pub(super) fn parked_unread(kept: Option<&KeptRetry>, last_turn: Option<&str>) -> Option<InFlight> {
     let kept = kept?;
     let message = kept.unread.clone()?;
-    (last_turn == Some(kept.turn.as_str())).then_some(InFlight { turn: None, message, requeued: None, held: true, requeues: kept.requeues })
+    (last_turn == Some(kept.turn.as_str())).then_some(InFlight { turn: None, message, requeued: None, held: true, requeues: kept.requeues, since_seq: kept.seq })
 }
 
 /// A held turn's unread message (`message`) taken up again from disk after
@@ -979,7 +987,7 @@ pub(super) fn parked_run_again_words(prompts: &[String], gone: &QueuedMessage, f
     }
     let others = Folded::of(folded.senders.iter().filter(|by| !matches!(by, Actor::Hub)));
     let by = others.senders.first().cloned().unwrap_or_else(|| gone.by.clone());
-    Some((QueuedMessage { text: rest, by, ..gone.clone() }, others))
+    Some((QueuedMessage { text: rest, by, in_transcript: false, ..gone.clone() }, others))
 }
 
 /// How long a held turn waits when its error names no wait: the hub's
@@ -3445,11 +3453,13 @@ impl Runner {
         let turn = row.turn.as_ref().map(|turn| turn.to_string()).unwrap_or_default();
         let id = format!("{AGAIN}retry-{turn}-{seq}-{attempts}");
         self.mark_steered(&thread, &id, steered, senders);
+        // Shown by the try before in these very words: not shown again.
+        let in_transcript = unread.as_ref().is_some_and(|said| said.in_transcript && said.text == text && said.attachments == attachments);
         let mut message = match &unread {
             // Another thread's keeps when it was sent, and several taken
             // together whose they are: its turn is told both again.
-            Some(said) => QueuedMessage { id, text, by, at: if matches!(said.by, Actor::Thread { .. }) { said.at } else { self.clock.now() }, via, via_id: said.via_id.clone(), via_from: said.via_from.clone(), via_group: said.via_group.clone(), via_event: said.via_event, attachments, mentions, via_reply_to: said.via_reply_to.clone(), via_reply_to_text: said.via_reply_to_text.clone(), via_parts: said.via_parts.clone(), from_routine: None, via_unproven: said.via_unproven, via_from_name: said.via_from_name.clone(), job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached, opened_file, coalesced_ids: said.coalesced_ids.clone(), coalesced_from: said.coalesced_from.clone() },
-            None => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached, opened_file, coalesced_ids: Vec::new(), coalesced_from: Vec::new() },
+            Some(said) => QueuedMessage { id, text, by, at: if matches!(said.by, Actor::Thread { .. }) { said.at } else { self.clock.now() }, via, via_id: said.via_id.clone(), via_from: said.via_from.clone(), via_group: said.via_group.clone(), via_event: said.via_event, attachments, mentions, via_reply_to: said.via_reply_to.clone(), via_reply_to_text: said.via_reply_to_text.clone(), via_parts: said.via_parts.clone(), from_routine: None, via_unproven: said.via_unproven, via_from_name: said.via_from_name.clone(), job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached, opened_file, coalesced_ids: said.coalesced_ids.clone(), coalesced_from: said.coalesced_from.clone(), in_transcript },
+            None => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached, opened_file, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), in_transcript: false },
         };
         // Words added to a joined message: its parts no longer tell them.
         if !message.via_parts.is_empty() && unread.as_ref().is_some_and(|said| said.text != message.text) {
@@ -3627,7 +3637,7 @@ impl Runner {
             return;
         }
         note_restored(&mut self.again_steered, thread, &message);
-        self.in_flight.insert(thread.clone(), InFlight { turn: Some(turn), message, requeued: None, held: true, requeues: kept.requeues });
+        self.in_flight.insert(thread.clone(), InFlight { turn: Some(turn), message, requeued: None, held: true, requeues: kept.requeues, since_seq: kept.seq });
     }
 
     /// A held turn's run again `again_id` answered by its node, taken or
@@ -3655,7 +3665,8 @@ impl Runner {
     /// `watched`: its harness's watch waits its failure out and resumes it
     /// with that message ([`Runner::keep_unanswered_as`]).
     pub(super) async fn give_back_unread(&mut self, thread: &ThreadId, key: &str, watched: bool) {
-        if let Some(flight) = self.in_flight.remove(thread).filter(|flight| flight.held) {
+        if let Some(mut flight) = self.in_flight.remove(thread).filter(|flight| flight.held) {
+            Box::pin(self.note_shown(thread, flight.since_seq, &mut flight.message)).await;
             let turn = self.thread(thread).await.and_then(|row| row.turn).map(|turn| turn.to_string()).unwrap_or_default();
             self.keep_unanswered_as(thread, &flight.message, flight.requeues, &format!("{turn}:{key}"), watched).await;
         }
@@ -3758,7 +3769,8 @@ impl Runner {
             self.handed.remove(thread);
         }
         self.end_thread(thread, true).await;
-        if let Some(flight) = flight {
+        if let Some(mut flight) = flight {
+            Box::pin(self.note_shown(thread, flight.since_seq, &mut flight.message)).await;
             self.unsee_project_pulse(thread, &flight.message.id);
             // One put back before keeps a `failed-` id and its count.
             let failed = flight.requeues > 0;

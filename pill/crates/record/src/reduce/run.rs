@@ -1600,6 +1600,7 @@ pub(crate) fn thread_send_carrying(
         opened_file: false,
         coalesced_ids: Vec::new(),
         coalesced_from: Vec::new(),
+        in_transcript: false,
     };
     // A thread's blind retry (its call timed out while the record kept the
     // first) is that message again, still waiting: nothing queued, told or
@@ -4081,7 +4082,9 @@ pub(crate) fn queued_edit(ctx: &mut Ctx, a: &QueuedEdit) -> R<Output> {
     // in them is words, never the hub's own (`QueuedMessage::attached`). An
     // edit of its tags or target alone keeps what it was.
     // Nor are they several threads' messages taken together any more.
+    // Nor does the transcript show these words: the turn that takes them does.
     if reworded {
+        row.queued[at].in_transcript = false;
         row.queued[at].attached = Some(false);
         row.queued[at].coalesced_ids.clear();
         row.queued[at].coalesced_from.clear();
@@ -4411,6 +4414,7 @@ pub(crate) fn steer_folded(ctx: &mut Ctx, a: &SteerFolded) -> R<Output> {
         opened_file: a.opened_file,
         coalesced_ids: a.coalesced_ids.clone(),
         coalesced_from: a.coalesced_from.clone(),
+        in_transcript: a.in_transcript && !version_unbegun(&row),
     };
     // The word that a file of his was opened brings none of his either.
     if message.from_routine.is_none() && !put_back_let_go && !message.tells_opened_file() {
@@ -4436,9 +4440,10 @@ pub(crate) fn steer_folded(ctx: &mut Ctx, a: &SteerFolded) -> R<Output> {
     // `Thread::may_take`). One put back first joins only the head, which
     // came after it; one that failed, or whose turn had let go of the
     // member's word, joins nothing; nor does the word that a file was
-    // opened, which is the hub's and no part of what its sender said.
+    // opened, which is the hub's and no part of what its sender said, nor
+    // one the transcript shows already, whose turn shows nothing of it.
     let joins = |row: &Thread, m: &QueuedMessage| a.after.as_deref() != Some(m.id.as_str()) && super::channel::joinable(row, m) && super::channel::same_provenance(m, &message);
-    let into = if message.via.is_none() || a.failed || put_back_let_go || message.tells_opened_file() {
+    let into = if message.via.is_none() || a.failed || put_back_let_go || message.tells_opened_file() || message.in_transcript {
         None
     } else if !a.front && at > 0 && joins(&row, &row.queued[at - 1]) {
         super::channel::coalesce_after(&mut row.queued[at - 1], message.clone());
@@ -11851,6 +11856,22 @@ pub(crate) fn thread_restore(ctx: &mut Ctx, a: &ThreadRestore) -> R<Output> {
     Ok(Output::Done)
 }
 
+/// Whether the thread's version still waits for its first turn: nothing is
+/// written in it, so it shows no message put back now.
+fn version_unbegun(row: &Thread) -> bool {
+    let current = ThreadVersion::current(&row.versions);
+    row.versions.iter().any(|v| v.n == current && v.parent != 0 && v.from.is_none())
+}
+
+/// A new version leaves out what the one before it wrote from its point on,
+/// the queued messages a failed turn showed there among it: each is shown
+/// again by the turn that takes it ([`QueuedMessage::in_transcript`]).
+fn shown_anew(row: &mut Thread) {
+    for message in &mut row.queued {
+        message.in_transcript = false;
+    }
+}
+
 /// A member edits a message he sent: the thread runs again from it as a new
 /// version. The turn running is stopped (what it wrote stays, under the old
 /// version), the old version's open asks are withdrawn, and the edited
@@ -11933,6 +11954,7 @@ pub(crate) fn thread_edit(ctx: &mut Ctx, a: &ThreadEdit) -> R<Output> {
         opened_file: false,
         coalesced_ids: Vec::new(),
         coalesced_from: Vec::new(),
+        in_transcript: false,
     };
     row.versions.push(ThreadVersion {
         n,
@@ -11945,6 +11967,7 @@ pub(crate) fn thread_edit(ctx: &mut Ctx, a: &ThreadEdit) -> R<Output> {
         by: Some(ctx.actor.clone()),
         at: ctx.now,
     });
+    shown_anew(&mut row);
     // The edited message is the next turn's, before anything queued behind it.
     row.queued.insert(0, message.clone());
     // Whose run a turn that waits is, for its end below: as of before the
@@ -12116,6 +12139,7 @@ pub(crate) fn thread_rewind(ctx: &mut Ctx, a: &ThreadRewind) -> R<Output> {
         by: Some(ctx.actor.clone()),
         at: ctx.now,
     });
+    shown_anew(&mut row);
     let prev_turn_routine = row.turn_routine.clone();
     // A cut turn of the old version is carried on by no one now.
     row.cut_for = None;
@@ -12660,6 +12684,7 @@ pub(crate) fn thread_ask_peer(ctx: &mut Ctx, a: &ThreadAskPeer) -> R<Output> {
             opened_file: false,
             coalesced_ids: Vec::new(),
             coalesced_from: Vec::new(),
+            in_transcript: false,
         });
     }
     row.peer_questions.push(question.clone());
@@ -12926,6 +12951,7 @@ fn back_to_asker(
             opened_file: false,
             coalesced_ids: Vec::new(),
             coalesced_from: Vec::new(),
+            in_transcript: false,
         });
     }
     if !into_turn {

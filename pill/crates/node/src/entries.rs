@@ -8642,6 +8642,28 @@ mod tests {
         assert!(merge.take().is_none_or(|batch| batch.pieces.is_empty() && batch.seen.is_empty()));
     }
 
+    /// A member's message its transcript shows already, run again after its
+    /// turn failed (`TurnMessage::silent`), and refused by the node before
+    /// the turn began: seen, arrived and answered, its turn ended failed by
+    /// its name, and no second copy of it written.
+    #[test]
+    fn a_silent_message_refused_before_its_turn_began_is_ended_but_never_shown() {
+        let [first, _, _] = record_turns();
+        for silent in [true, false] {
+            let id = if silent { "hush1" } else { "m1" };
+            let (mut merge, mut who, _) = setup();
+            who.hub = vec![(id.into(), "Ship it".into())];
+            who.turns.lock().unwrap().insert(id.into(), first.clone());
+            assert!(merge.never_began(id, "refused", TurnEnd::Failed, 1, &who, Some(first.clone())));
+            let batch = merge.take().unwrap();
+            let said = kinds(&batch.pieces);
+            assert_eq!(said.iter().filter(|kind| kind.starts_with("message")).count(), usize::from(!silent), "{said:?}");
+            assert!(said.ends_with(&["started".to_owned(), "ended:Failed".to_owned()]), "{said:?}");
+            assert_eq!((batch.seen.as_slice(), batch.arrived.as_slice(), batch.answered.as_slice()), ([id.to_owned()].as_slice(), [id.to_owned()].as_slice(), [id.to_owned()].as_slice()));
+            assert_eq!(marks_turn(Some(batch)), [("started", Some(first.clone())), ("ended", Some(first.clone()))]);
+        }
+    }
+
     /// A compaction said with no figures (Codex's) is marked from the
     /// context last reported, and the fall reported after it is that one.
     #[test]

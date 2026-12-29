@@ -63,7 +63,7 @@ fn turn(
     let frame = HubFrame::StartTurn(StartTurn {
         id: id.clone(),
         thread: thread.clone(),
-        message: TurnMessage { id: format!("message-{n}"), from: MessageFrom::Member { member: member.clone() }, text: format!("turn {n}"), attachments: Vec::new(), mentions: Vec::new(), context: None, attachment_notes: None, files: Vec::new(), staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None },
+        message: TurnMessage { id: format!("message-{n}"), from: MessageFrom::Member { member: member.clone() }, text: format!("turn {n}"), attachments: Vec::new(), mentions: Vec::new(), context: None, attachment_notes: None, files: Vec::new(), staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None, silent: false },
         opening: None,
         turn_rules: Vec::new(),
         harness: None,

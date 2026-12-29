@@ -186,6 +186,7 @@ impl ChannelSteer {
             opened_file: self.opened_file,
             coalesced_ids: Vec::new(),
             coalesced_from: Vec::new(),
+            in_transcript: false,
         }
     }
 }
@@ -602,6 +603,13 @@ pub(super) fn carried_by(message: &mut QueuedMessage, run: &FoldRun) {
     if matches!(run.by, Actor::Member { .. }) && !run.channel.opened_file && !matches!(message.by, Actor::Member { .. }) && message.via.is_none() {
         message.by = run.by.clone();
     }
+}
+
+/// A run again the transcript shows already
+/// ([`QueuedMessage::in_transcript`]) is shown anew once `run`'s words or
+/// files go into it: they are shown nowhere else.
+pub(super) fn joined_anew(message: &mut QueuedMessage, run: &FoldRun) {
+    message.in_transcript &= run.text.is_empty() && run.channel.attachments.is_empty();
 }
 
 /// What is noted for a queued message ([`Runner::again_steered`]): the
@@ -1447,7 +1455,7 @@ impl Runner {
                 let (via_from, sender_name) = turn_sender(channel.via_from.as_ref(), channel.via_from_name.as_deref(), channel.via_unproven);
                 // A project tag only to a node that reads one.
                 let mentions = crate::mentions::for_node(&mentions, speaks.project_mentions);
-                let message = TurnMessage { id, from, text, attachment_notes, files, attachments, mentions, context, staged, via: entry_via(&by, channel.via.as_deref()), in_app, via_from, sender_name, attached: channel.attached };
+                let message = TurnMessage { id, from, text, attachment_notes, files, attachments, mentions, context, staged, via: entry_via(&by, channel.via.as_deref()), in_app, via_from, sender_name, attached: channel.attached, silent: false };
                 HubFrame::Steer(Steer { id: frame_id.clone(), thread, message, ephemeral: Some(ephemeral), only_running })
             }
             Order::Interrupt { thread, .. } => {
@@ -2227,6 +2235,7 @@ impl Runner {
                 }
                 if let Some(message) = self.again.get_mut(thread) {
                     words_join(&mut message.opened_file, &mut message.by, &run.folded);
+                    joined_anew(message, &run);
                     if !run.text.is_empty() {
                         message.text = if message.text.is_empty() { run.text } else { format!("{}\n\n{}", message.text, run.text) };
                         // Its parts, if it joins several, no longer tell
@@ -2309,6 +2318,7 @@ impl Runner {
                 coalesced_ids: Vec::new(),
                 coalesced_from: Vec::new(),
                 sent_at: channel.sent_at,
+                in_transcript: false,
             });
             // Queued (its event asks for the thread's turn), or the thread
             // is archived and takes nothing more.
@@ -2455,6 +2465,7 @@ impl Runner {
         // longer tell it.
         for (n, run) in runs.into_iter().enumerate() {
             carried_by(message, &run);
+            joined_anew(message, &run);
             if !run.text.is_empty() {
                 message.text = if message.text.is_empty() { run.text } else { format!("{}\n\n{}", message.text, run.text) };
                 if (n > 0 || !made) && !message.via_parts.is_empty() {

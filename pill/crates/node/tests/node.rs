@@ -6535,6 +6535,44 @@ async fn a_messages_tags_are_on_its_entry_and_the_directive_is_not() {
     assert!(!message_texts(&pieces).iter().any(|t| t.contains("Tagged in this message")), "{:?}", message_texts(&pieces));
 }
 
+/// A message the transcript shows already (`TurnMessage::silent`: its turn
+/// failed before its harness answered, and the hub runs it again under an id
+/// of its own) is given to the engine whole, its opening and the hub's note
+/// with it, and its turn runs and ends as any other: only no second copy of
+/// it is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_the_transcript_shows_already_runs_whole_and_is_not_shown_again() {
+    let scratch = Scratch::new("shown-already");
+    let log = scratch.dir.join("prompts.jsonl");
+    let hub = Hub::start().await;
+    let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("ZERON_MOCK_PROMPT_LOG", log.to_str().unwrap()), ("ZERON_MOCK_DELAY_MS", "5")]);
+    hub.hellos(1, SOON).await;
+    let thread = hub.create("Said once", STAND_IN).await;
+    hub.start_turn(&thread, "Count the links").await;
+    assert_eq!(hub.turns_ended(&thread, 1, SOON).await, [TurnOutcome::Completed]);
+    let (id, mut frame) = hub.turn_frame(&thread, "Count the links", None);
+    if let HubFrame::StartTurn(turn) = &mut frame {
+        turn.message.silent = true;
+        turn.message.context = Some("[From Maya (member)]".into());
+        turn.message.attachment_notes = Some("[Attachment att_1 path: /tmp/plan.pdf]".into());
+        turn.turn_rules = vec!["Answer in one line.".into()];
+    }
+    let applied = hub.order(&id, &frame).await;
+    assert!(applied.ok, "{:?}", applied.error);
+    assert_eq!(hub.turns_ended(&thread, 2, SOON).await, [TurnOutcome::Completed; 2]);
+    let pieces = hub.seen(|seen| seen.list(&thread).to_vec());
+    assert_whole(&pieces);
+    assert_eq!(message_texts(&pieces), ["Count the links"], "shown once: {:?}", kinds(&pieces));
+    assert_eq!(turn_starts(&pieces), 2, "{:?}", kinds(&pieces));
+    let given = prompt_log(&log);
+    assert_eq!(given.len(), 2, "{given:?}");
+    let prompt = given[1]["prompt"].as_str().unwrap_or_default();
+    for part in ["Count the links", "[From Maya (member)]", "/tmp/plan.pdf", "Answer in one line."] {
+        assert!(prompt.contains(part), "the engine was not given {part:?}: {prompt}");
+    }
+    node.stop();
+}
+
 /// A turn on a harness the engine has not got (an ACP agent whose adapter
 /// was never added, or a name the engine does not know) is refused with
 /// why, before anything runs, so the hub ends it failed rather than leaving

@@ -4054,6 +4054,48 @@ fn nothing_overtakes_what_its_sender_left_waiting_for_a_reason_of_its_own() {
     }
 }
 
+/// A line's message put back that the transcript shows already is joined by
+/// nothing, whichever id it waits under, and joins nothing: its turn shows
+/// nothing of it, so what was joined to it would be seen nowhere. One not
+/// shown joins its sender's next as before.
+#[test]
+fn a_message_shown_already_is_never_joined_with_one_that_is_not() {
+    for shown in [true, false] {
+        let mut w = with_custom_chat();
+        let home = workspace(&w).assistant_thread.unwrap();
+        let back = |text: &str, shown: bool| {
+            Command::HubSteerFolded(SteerFolded {
+                via: Some("Chat".into()),
+                via_id: Some("c-0".into()),
+                via_from: Some(at("user_id", "me")),
+                front: true,
+                in_transcript: shown,
+                ..SteerFolded::plain(home.clone(), text.into(), w.member(), Vec::new(), None)
+            })
+        };
+        let (first, before) = (back("first", shown), back("before", shown));
+        w.hub(first).unwrap();
+        // What he writes next, on the same line.
+        w.hub(Command::HubChannelReceived(came("Chat", at("user_id", "me"), "then", "c-1"))).unwrap();
+        let queued = thread(&w, &home).queued;
+        let said: Vec<(&str, bool)> = queued.iter().map(|m| (m.text.as_str(), m.in_transcript)).collect();
+        if shown {
+            assert_eq!(said, [("first", true), ("then", false)]);
+        } else {
+            assert_eq!(said, [("first\n\nthen", false)], "the premise: they join");
+        }
+        // Put back ahead of one that waits.
+        w.hub(before).unwrap();
+        let queued = thread(&w, &home).queued;
+        let said: Vec<(&str, bool)> = queued.iter().map(|m| (m.text.as_str(), m.in_transcript)).collect();
+        if shown {
+            assert_eq!(said, [("before", true), ("first", true), ("then", false)]);
+        } else {
+            assert_eq!(said, [("before\n\nfirst\n\nthen", false)]);
+        }
+    }
+}
+
 /// A turn that tries again a message put back after its turn failed takes
 /// nothing else in: a line message that waited apart behind it runs on its
 /// own, never failing with it.

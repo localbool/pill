@@ -188,6 +188,7 @@ async fn a_steers_hub_files_are_copied_onto_the_node_before_it_is_given() {
         via_from: None,
         sender_name: None,
         attached: None,
+        silent: false,
     };
     let applied = hub.order(&id, &HubFrame::Steer(pill_proto::wire::Steer { id: id.clone(), thread: thread.clone(), message, ephemeral: Some(false), only_running: false })).await;
     assert!(applied.ok, "taken: {:?}", applied.error);
@@ -241,6 +242,7 @@ async fn a_stop_while_a_steers_files_are_copied_refuses_it_as_stopped_at_once() 
         via_from: None,
         sender_name: None,
         attached: None,
+        silent: false,
     };
     assert!(hub.send(&HubFrame::Steer(pill_proto::wire::Steer { id: id.clone(), thread: thread.clone(), message, ephemeral: Some(false), only_running: false })));
     hub.wait("the copying, begun", SOON, |seen| (!seen.attachment_reads.is_empty()).then_some(())).await;
@@ -351,6 +353,7 @@ async fn a_steers_notes_sent_apart_reach_the_agent_and_never_the_transcript() {
         via_from: None,
         sender_name: None,
         attached: None,
+        silent: false,
     };
     let applied = hub.order(&id, &HubFrame::Steer(pill_proto::wire::Steer { id: id.clone(), thread: thread.clone(), message, ephemeral: Some(false), only_running: false })).await;
     assert!(applied.ok, "taken: {:?}", applied.error);
@@ -460,6 +463,7 @@ async fn what_was_made_of_a_file_is_told_before_its_frame_is_answered_and_only_t
             via_from: None,
             sender_name: None,
             attached: None,
+            silent: false,
         };
         let applied = hub.order(&steer_id, &HubFrame::Steer(pill_proto::wire::Steer { id: steer_id.clone(), thread: thread.clone(), message, ephemeral: Some(false), only_running: false })).await;
         assert!(applied.ok, "the steer was not taken: {:?}", applied.error);

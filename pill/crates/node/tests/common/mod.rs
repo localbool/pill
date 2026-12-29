@@ -773,7 +773,7 @@ impl Hub {
         let frame = HubFrame::StartTurn(StartTurn {
             id: id.clone(),
             thread: thread.clone(),
-            message: TurnMessage { id: format!("message-{id}"), from: MessageFrom::Member { member }, text: text.to_owned(), attachments: Vec::new(), mentions: Vec::new(), context: None, attachment_notes: None, files: Vec::new(), staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None },
+            message: TurnMessage { id: format!("message-{id}"), from: MessageFrom::Member { member }, text: text.to_owned(), attachments: Vec::new(), mentions: Vec::new(), context: None, attachment_notes: None, files: Vec::new(), staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None, silent: false },
             opening: None,
             turn_rules: Vec::new(),
             harness: None,
@@ -836,7 +836,7 @@ impl Hub {
     pub async fn steer(&self, thread: &ThreadId, text: &str) -> String {
         let id = self.order_id("steer");
         let member: MemberId = self.shared.ids.lock().unwrap().id(now_ms());
-        let message = TurnMessage { id: format!("message-{id}"), from: MessageFrom::Member { member }, text: text.to_owned(), attachments: Vec::new(), mentions: Vec::new(), context: None, attachment_notes: None, files: Vec::new(), staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None };
+        let message = TurnMessage { id: format!("message-{id}"), from: MessageFrom::Member { member }, text: text.to_owned(), attachments: Vec::new(), mentions: Vec::new(), context: None, attachment_notes: None, files: Vec::new(), staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None, silent: false };
         let applied = self.order(&id, &HubFrame::Steer(Steer { id: id.clone(), thread: thread.clone(), message, ephemeral: Some(false), only_running: false })).await;
         assert!(applied.ok, "the message was not taken: {:?}", applied.error);
         format!("message-{id}")
@@ -857,7 +857,7 @@ impl Hub {
     /// turn ([`Hub::answer_to`] waits for it).
     pub async fn hubs_steer(&self, thread: &ThreadId, text: &str, ephemeral: Option<bool>) -> String {
         let id = self.order_id("nudge");
-        let message = TurnMessage { id: format!("message-{id}"), from: MessageFrom::Thread { thread: thread.clone() }, text: text.to_owned(), attachments: Vec::new(), mentions: Vec::new(), context: None, attachment_notes: None, files: Vec::new(), staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None };
+        let message = TurnMessage { id: format!("message-{id}"), from: MessageFrom::Thread { thread: thread.clone() }, text: text.to_owned(), attachments: Vec::new(), mentions: Vec::new(), context: None, attachment_notes: None, files: Vec::new(), staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None, silent: false };
         assert!(self.send(&HubFrame::Steer(Steer { id: id.clone(), thread: thread.clone(), message, ephemeral, only_running: false })), "no node is connected to take {id}");
         format!("message-{id}")
     }
@@ -868,7 +868,7 @@ impl Hub {
     /// message's id; [`Hub::answer_to`] waits for its frame's answer.
     pub async fn peers_steer(&self, thread: &ThreadId, from: &ThreadId, text: &str, ephemeral: Option<bool>) -> String {
         let id = self.order_id("peer");
-        let message = TurnMessage { id: format!("message-{id}"), from: MessageFrom::Thread { thread: from.clone() }, text: text.to_owned(), attachments: Vec::new(), mentions: Vec::new(), context: None, attachment_notes: None, files: Vec::new(), staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None };
+        let message = TurnMessage { id: format!("message-{id}"), from: MessageFrom::Thread { thread: from.clone() }, text: text.to_owned(), attachments: Vec::new(), mentions: Vec::new(), context: None, attachment_notes: None, files: Vec::new(), staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None, silent: false };
         assert!(self.send(&HubFrame::Steer(Steer { id: id.clone(), thread: thread.clone(), message, ephemeral, only_running: false })), "no node is connected to take {id}");
         format!("message-{id}")
     }

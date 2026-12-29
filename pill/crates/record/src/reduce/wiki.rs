@@ -3189,6 +3189,7 @@ fn start_review(ctx: &mut Ctx, project: &Project, kind: ReviewKind, note: Option
         opened_file: false,
         coalesced_ids: Vec::new(),
         coalesced_from: Vec::new(),
+        in_transcript: false,
     };
     row.queued.push(message.clone());
     super::run::put_queue_changed(ctx, &mut row)?;

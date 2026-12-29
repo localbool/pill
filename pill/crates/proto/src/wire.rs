@@ -4444,6 +4444,12 @@ pub struct TurnMessage {
     /// message's transcript entry. None from an older hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attached: Option<bool>,
+    /// The transcript shows it already ([`crate::QueuedMessage::in_transcript`]):
+    /// the node hands it to the harness whole, and notes it seen, arrived and
+    /// answered as any message, but writes no `message` entry for it. False
+    /// from an older hub; an older node passes it over and shows it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub silent: bool,
 }
 
 /// A file a turn's model takes as a native block.
@@ -9860,7 +9866,7 @@ mod tests {
         let turn = StartTurn {
             id: "t".into(),
             thread: thread(),
-            message: TurnMessage { id: "m".into(), from: MessageFrom::Thread { thread: thread() }, text: "hi".into(), attachments: Vec::new(), mentions: Vec::new(), context: None, attachment_notes: None, files: Vec::new(), staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None },
+            message: TurnMessage { id: "m".into(), from: MessageFrom::Thread { thread: thread() }, text: "hi".into(), attachments: Vec::new(), mentions: Vec::new(), context: None, attachment_notes: None, files: Vec::new(), staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None, silent: false },
             opening: None,
             turn_rules: Vec::new(),
             harness: None,
@@ -10008,7 +10014,7 @@ mod tests {
         let turn = serde_json::json!({
             "id": "t",
             "thread": thread(),
-            "message": TurnMessage { id: "m".into(), from: MessageFrom::Thread { thread: thread() }, text: "hi".into(), attachments: Vec::new(), mentions: Vec::new(), context: None, attachment_notes: None, files: Vec::new(), staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None },
+            "message": TurnMessage { id: "m".into(), from: MessageFrom::Thread { thread: thread() }, text: "hi".into(), attachments: Vec::new(), mentions: Vec::new(), context: None, attachment_notes: None, files: Vec::new(), staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None, silent: false },
             "token": "tok",
         });
         let read: StartTurn = serde_json::from_value(turn.clone()).unwrap();
@@ -10661,6 +10667,7 @@ mod tests {
             via_from: None,
             sender_name: None,
             attached: None,
+            silent: false,
         };
         let tool = ToolSpec {
             name: "n".into(),
@@ -11731,7 +11738,7 @@ mod tests {
     /// written as before.
     #[test]
     fn a_steer_says_whether_it_outlives_its_turn() {
-        let message = TurnMessage { id: "m".into(), from: MessageFrom::Thread { thread: thread() }, text: "hi".into(), attachments: vec![], mentions: vec![], context: None, attachment_notes: None, files: Vec::new(), staged: vec![], via: None, in_app: false, via_from: None, sender_name: None, attached: None };
+        let message = TurnMessage { id: "m".into(), from: MessageFrom::Thread { thread: thread() }, text: "hi".into(), attachments: vec![], mentions: vec![], context: None, attachment_notes: None, files: Vec::new(), staged: vec![], via: None, in_app: false, via_from: None, sender_name: None, attached: None, silent: false };
         let old = serde_json::json!({ "id": "s", "thread": thread(), "message": message });
         let read: Steer = serde_json::from_value(old.clone()).unwrap();
         assert_eq!(read.ephemeral, None);
@@ -11947,6 +11954,7 @@ mod tests {
             via_from: None,
             sender_name: None,
             attached: None,
+            silent: false,
         };
         let text = serde_json::to_string(&message).unwrap();
         let back: TurnMessage = serde_json::from_str(&text).unwrap();
@@ -11962,6 +11970,21 @@ mod tests {
         // An older node passes the field over: what it reads is the words.
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["text"], "look");
+    }
+
+    /// A message the transcript shows already says so on the line; one it
+    /// does not says nothing, as from an older hub, whose messages are all
+    /// shown.
+    #[test]
+    fn a_message_shown_already_says_so_on_the_line_and_any_other_nothing() {
+        let older = serde_json::json!({ "id": "m", "from": { "kind": "thread", "thread": thread() }, "text": "hi" });
+        let read: TurnMessage = serde_json::from_value(older.clone()).expect("an older hub's message reads");
+        assert!(!read.silent);
+        assert!(serde_json::to_value(&read).unwrap().get("silent").is_none(), "left out");
+        let shown = TurnMessage { silent: true, ..read };
+        let json = serde_json::to_value(&shown).unwrap();
+        assert_eq!(json["silent"], true);
+        assert_eq!(serde_json::from_value::<TurnMessage>(json).unwrap(), shown);
     }
 
     /// A turn's staged files, the read of one and its answer cross the
@@ -12969,6 +12992,7 @@ mod tests {
             via_from: None,
             sender_name: None,
             attached: None,
+            silent: false,
         };
         let frame = HubFrame::Steer(Steer { id: "nudge:1".into(), thread: thread(), message, ephemeral: Some(true), only_running: false });
         let text = serde_json::to_string(&frame).unwrap();
@@ -13011,6 +13035,7 @@ mod tests {
             via_from: None,
             sender_name: None,
             attached: None,
+            silent: false,
         };
         let plain = HubFrame::Steer(Steer { id: "steer:t:m-2".into(), thread: thread(), message: message.clone(), ephemeral: Some(false), only_running: false });
         let text = serde_json::to_string(&plain).unwrap();

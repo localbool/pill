@@ -3760,8 +3760,11 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
         // came: kept on its transcript entry.
         via_from: order.message.via_from.as_ref().and_then(|from| serde_json::to_string(from).ok()),
         sender_name: order.message.sender_name.clone(),
-        // Never shown in the transcript.
-        silent: compacting.is_some(),
+        // Never shown in the transcript: a compaction's, and a message the
+        // transcript shows already, run again after its turn failed. That
+        // one is given to the engine as any other (all of it above goes by
+        // `compacting` alone).
+        silent: compacting.is_some() || order.message.silent,
         // Whether `thread.send_attached` wrote it: kept on its transcript entry.
         attached: order.message.attached,
         turn_id: turn_id.clone(),
@@ -9077,6 +9080,7 @@ mod tests {
             via_from: None,
             sender_name: None,
             attached: None,
+            silent: false,
         };
         assert_eq!(
             steer_prompt(&message),
@@ -9108,6 +9112,7 @@ mod tests {
             via_from: None,
             sender_name: None,
             attached: None,
+            silent: false,
         };
         assert_eq!(agent_words(&message), format!("Look\n\n{notes}"));
         assert_eq!(steer_prompt(&message), format!("[Tagged]\n\nLook\n\n{notes}\n\nAttached files (local files): /p/photo.png"));
@@ -9139,6 +9144,7 @@ mod tests {
             via_from: None,
             sender_name: None,
             attached: None,
+            silent: false,
         }
     }
 

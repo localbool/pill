@@ -2224,6 +2224,28 @@ test("bounce: its turn failed and the hub put it back: in one place, the head Fa
   forget(t);
 });
 
+test("put back shown already (in_transcript): listed while it waits, no bubble once a turn takes it again", async () => {
+  const now = Date.now();
+  const more = (id, shown) => ({ ...byMe(id, TEXT, now + 32_000), ...(shown ? { in_transcript: true } : {}) });
+  // Its copy, by the turn that failed on it, scrolled out of what is loaded: nothing here to match it to.
+  const turns = [ag(40)];
+  for (const shown of [true, false]) {
+    const t = `t-shown-${shown}`;
+    const back = more("failed-1", shown);
+    assert.deepEqual(await lookAt(t, turns, [back], "warm", now + 40_000), { drawn: [], listed: ["failed-1"] }, "the strip's, to edit, move or remove");
+    await lookAt(t, turns, [back], "running", now + 41_000, { taking: "failed-1", since: now + 40_900 });
+    const taken = await lookAt(t, turns, [], "running", now + 42_000);
+    assert.deepEqual(taken.drawn, shown ? [] : [TEXT], shown ? "its turn writes no copy: no ghost of it" : "one never shown is drawn until its copy comes");
+    await clear(t);
+  }
+  // Reworded, the hub says it is shown no more: drawn as any other once taken.
+  const u = "t-shown-reworded";
+  await lookAt(u, turns, [more("failed-2", true)], "queued", now + 40_000);
+  await lookAt(u, turns, [{ ...more("failed-2", false), text: "plan it twice" }], "queued", now + 41_000);
+  assert.deepEqual((await lookAt(u, turns, [], "running", now + 42_000)).drawn, ["plan it twice"]);
+  await clear(u);
+});
+
 test("lag: two of the same words, both copies in before the row says the first is taken: each keeps its own (n1)", async () => {
   const t = "t-lag-two-copies";
   const S = Date.now();

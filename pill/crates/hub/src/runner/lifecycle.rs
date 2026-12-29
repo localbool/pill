@@ -108,6 +108,22 @@ pub(super) fn wrote_message(piece: &wire::EntryFrame, text: &str, prompts: &[Str
     matches!(&piece.entry, Some(pill_proto::transcript::EntryBody::Message { text: said, .. }) if said == text || plain(said) == plain(text))
 }
 
+/// Whether the pieces of `thread`'s transcript after `since`, up to `upto`,
+/// show a message that says `text` ([`wrote_message`]): what a turn handed
+/// it as the transcript stood at `since` wrote of it, before its start mark
+/// or with none at all (refused by its node before it began). Not known (it
+/// could not be read, or is not among the first [`TAKEN_READ_MOST`]) reads
+/// as not shown: a message is shown twice rather than never. This reads the
+/// disk: call it off the async threads.
+pub(super) fn message_shown(transcripts: &Transcripts, thread: &ThreadId, since: u64, upto: u64, text: &str, prompts: &[String]) -> bool {
+    transcripts.read(thread, since, TAKEN_READ_MOST, false).is_ok_and(|pieces| shows_message(&pieces, upto, text, prompts))
+}
+
+/// [`message_shown`] over the pieces read.
+pub(super) fn shows_message(pieces: &[wire::EntryFrame], upto: u64, text: &str, prompts: &[String]) -> bool {
+    pieces.iter().take_while(|piece| piece.seq <= upto).any(|piece| !piece.retract && wrote_message(piece, text, prompts))
+}
+
 /// [`turn_has_harness_output`] over the pieces read. Words and thinking a
 /// retried request took back are kept as pieces with nothing in them
 /// (`retract`), so a turn whose only words were taken back wrote nothing:
@@ -2346,6 +2362,11 @@ impl Runner {
     /// delta, its stale-work advisories) is taken back, as for a hub
     /// carry-on cut so, so that carry-on is told it again
     /// ([`Runner::in_flight_unwritten_cut`], HM-15b R2).
+    ///
+    /// It says whether the transcript shows the message already
+    /// ([`QueuedMessage::in_transcript`]): this turn wrote it there, or one
+    /// before it did and this one ran it without showing it again. What is
+    /// kept in flight says so too, for a turn held to run again with it.
     pub(super) async fn unanswered(&mut self, thread: &ThreadId, seq: u64, outcome: TurnOutcome, how: Option<wire::TurnEnd>, error: Option<&str>) -> Option<QueuedMessage> {
         if how == Some(wire::TurnEnd::Cut) {
             self.in_flight_unwritten_cut(thread, seq, error).await;
@@ -2369,12 +2390,36 @@ impl Runner {
         let started = self.transcripts.view(thread).map(|view| view.started_seq).unwrap_or(0);
         let (transcripts, id) = (self.transcripts.clone(), thread.clone());
         let error = error.map(str::to_owned);
-        let wrote = tokio::task::spawn_blocking(move || turn_has_harness_output(&transcripts, &id, started, seq, error.as_deref())).await.unwrap_or(true);
+        let mut message = flight.message;
+        let (since, text, prompts, known) = (flight.since_seq, message.text.clone(), self.carry_ons(), message.in_transcript);
+        let (wrote, shown) = tokio::task::spawn_blocking(move || {
+            let wrote = turn_has_harness_output(&transcripts, &id, started, seq, error.as_deref());
+            (wrote, known || (!wrote && message_shown(&transcripts, &id, since, seq, &text, &prompts)))
+        })
+        .await
+        .unwrap_or((true, false));
         if wrote {
             self.in_flight.remove(thread);
             return None;
         }
-        Some(flight.message)
+        message.in_transcript = shown;
+        if let Some(flight) = self.in_flight.get_mut(thread) {
+            flight.message.in_transcript = shown;
+        }
+        Some(message)
+    }
+
+    /// Notes on `message`, about to be put back with no turn's end of its
+    /// own read ([`Runner::unanswered`]), whether the transcript shows it
+    /// already: written since `since` ([`InFlight::since_seq`]), or known to
+    /// be before. One the hub or its sandbox failed before its node had it
+    /// was never written, and is shown by the turn that takes it.
+    pub(super) async fn note_shown(&self, thread: &ThreadId, since: u64, message: &mut QueuedMessage) {
+        if message.in_transcript {
+            return;
+        }
+        let (transcripts, id, text, prompts) = (self.transcripts.clone(), thread.clone(), message.text.clone(), self.carry_ons());
+        message.in_transcript = tokio::task::spawn_blocking(move || message_shown(&transcripts, &id, since, u64::MAX, &text, &prompts)).await.unwrap_or(false);
     }
 
     /// The message a turn cut under it at `seq` was handed from its queue
@@ -2513,6 +2558,9 @@ impl Runner {
             coalesced_ids: message.coalesced_ids.clone(),
             coalesced_from: message.coalesced_from.clone(),
             sent_at: Some(message.at),
+            // Shown already by the turn it is put back from: the turn that
+            // takes it again shows it no second time.
+            in_transcript: message.in_transcript,
         });
         let applied = match self.record.hub(id, folded).await {
             Ok(applied) => applied,
@@ -3173,6 +3221,7 @@ impl Runner {
             coalesced_ids: carry.coalesced_ids.clone(),
             coalesced_from: carry.coalesced_from.clone(),
             sent_at: Some(carry.at),
+            in_transcript: carry.in_transcript,
         });
         match self.record.hub(id, folded).await {
             // Its summary goes with it to the id the record queued it under.
@@ -4052,6 +4101,7 @@ impl Runner {
                 via_from: None,
                 sender_name: None,
                 attached: Some(false),
+                silent: false,
             };
             let id = format!("nudge:{thread}:{turn}:{at}");
             self.transcripts.send_after(&node, &HubFrame::Steer(Steer { id, thread: thread.clone(), message, ephemeral: Some(true), only_running: false }));
@@ -4809,7 +4859,7 @@ impl Runner {
                     let crashed = reconcile_carry_on_is_crash(view.outcome, kept_kind, view.error.as_deref());
                     let kind = reconcile_resume_kind(kept_kind, view.error.as_deref());
                     let text = if crashed { self.config.carry_on.clone() } else { run_again_words(kind, &self.config).to_owned() };
-                    let message = QueuedMessage { id: format!("{AGAIN}{}", view.ended_seq), text, by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new() };
+                    let message = QueuedMessage { id: format!("{AGAIN}{}", view.ended_seq), text, by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), in_transcript: false };
                     self.again.insert(row.id.clone(), message);
                 }
                 // An end its node wrote that the record was never told

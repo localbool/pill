@@ -1988,6 +1988,7 @@ fn deliver(
         opened_file: false,
         coalesced_ids: Vec::new(),
         coalesced_from: Vec::new(),
+        in_transcript: false,
     };
     let mut message = message;
     // The member's own word on his line carries his direct instruction; a
@@ -2097,7 +2098,9 @@ pub(crate) fn same_provenance(a: &QueuedMessage, b: &QueuedMessage) -> bool {
 /// nor a released held message, whose files are still fetched and join it
 /// by its id, nor the word that such a file has been opened (the hub's
 /// words, not the sender's), put back or not, nor one put back after its turn failed (what
-/// comes later must not fail, or be dropped, with it), nor one put back
+/// comes later must not fail, or be dropped, with it), nor one the
+/// transcript shows already (its turn shows nothing of it, so what joined it
+/// would be seen nowhere), nor one put back
 /// from a turn that let go of the member's word (what he writes later says
 /// it anew, `direct::taken_let_go`).
 pub(crate) fn joinable(row: &Thread, message: &QueuedMessage) -> bool {
@@ -2107,6 +2110,7 @@ pub(crate) fn joinable(row: &Thread, message: &QueuedMessage) -> bool {
         && !message.id.starts_with(super::assistant::OPENED)
         && !message.tells_opened_file()
         && !message.id.starts_with(super::run::FAILED)
+        && !message.in_transcript
         && !super::direct::taken_let_go(row, message)
 }
 
@@ -4093,6 +4097,7 @@ mod tests {
             opened_file: false,
             coalesced_ids: Vec::new(),
             coalesced_from: Vec::new(),
+            in_transcript: false,
         }
     }
 

@@ -407,6 +407,32 @@ fn put_back(w: &mut World, worker: &ThreadId) -> (QueuedMessage, QueuedMessage) 
     (took, held)
 }
 
+/// A message put back that the transcript shows already says so, whatever
+/// its target becomes, until it is reworded: the transcript has not those
+/// words. One put back by an older hub says nothing.
+#[test]
+fn a_message_put_back_shown_already_says_so_until_it_is_reworded() {
+    let Team { mut w, worker, .. } = team();
+    let member = w.member();
+    let back = |shown: bool| SteerFolded { front: true, failed: true, in_transcript: shown, ..SteerFolded::plain(worker.clone(), "Ship it".into(), member.clone(), Vec::new(), None) };
+    w.hub(Command::HubSteerFolded(back(false))).unwrap();
+    assert!(!row(&w, &worker).queued[0].in_transcript, "its node never had it");
+    w.hub(Command::HubSteerFolded(back(true))).unwrap();
+    let held = row(&w, &worker).queued[0].clone();
+    assert!(held.in_transcript && held.id.starts_with(pill_record::FAILED), "{held:?}");
+    let edit = |more: Value| {
+        let mut args = json!({ "thread": worker, "message": held.id });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        command("thread.queued_edit", args)
+    };
+    // Its tags or its target alone: the same words, shown already.
+    w.ok(member.clone(), edit(json!({ "text": "Ship it", "mentions": [], "execution_target": null })));
+    assert!(row(&w, &worker).queued[0].in_transcript, "the same words");
+    w.ok(member.clone(), edit(json!({ "text": "Ship it on Monday" })));
+    let queued = row(&w, &worker).queued;
+    assert_eq!((queued[0].text.as_str(), queued[0].in_transcript), ("Ship it on Monday", false), "new words, shown nowhere");
+}
+
 /// Messages taken together and put back, then reworded by the member, are
 /// one message of new words: no longer said to hold several. An edit that
 /// leaves the words as they were leaves that too.

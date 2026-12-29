@@ -71,7 +71,7 @@ async fn start_turn(node: &Arc<Node>, thread: &ThreadId, member: &MemberId, id: 
     let frame = HubFrame::StartTurn(StartTurn {
         id: id.into(),
         thread: thread.clone(),
-        message: TurnMessage { id: format!("message-{id}"), from: MessageFrom::Member { member: member.clone() }, text: text.into(), attachments: Vec::new(), mentions: Vec::new(), context: None, attachment_notes: None, files: Vec::new(), staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None },
+        message: TurnMessage { id: format!("message-{id}"), from: MessageFrom::Member { member: member.clone() }, text: text.into(), attachments: Vec::new(), mentions: Vec::new(), context: None, attachment_notes: None, files: Vec::new(), staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None, silent: false },
         opening: None,
         turn_rules: Vec::new(),
         harness: None,

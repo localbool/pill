@@ -192,6 +192,8 @@ interface Seen {
   sent?: Provenance;
   /** The device's own copy of one sent with what it carries (`carriedCopy`): in the composer's words, not the hub's. */
   carried?: boolean;
+  /** The transcript shows it already, by the turn that failed on it (`in_transcript`): the next writes no copy of it. */
+  inTranscript?: boolean;
   /** A turn was seen to take it, or may have (`taking`). */
   ran?: boolean;
   /** When the hub was first seen to have it, where this device had it alone before (`local`). */
@@ -1315,6 +1317,7 @@ export function pendingFor(
       ...(ran ? { ran } : {}),
       ...(over !== undefined ? { over } : {}),
       ...(carriedCopy(q) ? { carried: true } : {}),
+      ...(q.in_transcript === true ? { inTranscript: true } : {}),
       ...(q.local === true ? { local: true } : last?.local ? { acked: now } : last?.acked ? { acked: last.acked } : {}),
     });
   }
@@ -1348,6 +1351,8 @@ export function pendingFor(
     if (inQueue.has(id) || swapped.has(id) || dropped.has(id) || !q.text || mine.some((x) => x.qid === id)) continue;
     // The hub's, a routine's or another thread's, handed to a turn: its copy is their row, never the member's bubble.
     if (byOther(q.by)) continue;
+    // Shown already by the turn that failed on it: the turn that takes it again writes no copy to wait for.
+    if (q.inTranscript) continue;
     if (alreadyDelivered(thread, id, q.text) || lapsed(q)) continue;
     // Written no earlier than it was queued: it may have been first seen here (the thread opened again, a reconnect) long
     // after its copy came. Nor before the turn seen to take it began, but never by the turn running now alone: one a turn
@@ -1822,7 +1827,9 @@ export function inlinePendingFor(
 
   // What the queue holds now, read once: by id, as each is drawn inline (null for the member's and the like).
   const inQueue = new Set(queued.map((q) => String(q.id)));
-  const live = queued.map((q) => ({ id: String(q.id), text: textOf(q), x: inlineTurn(q, thread, now) }));
+  // One the transcript shows already (`in_transcript`: put back by the hub once the turn that wrote it there failed) is
+  // its row there, never drawn a second time while it waits, nor kept for a copy once a turn takes it: none comes.
+  const live = queued.map((q) => ({ id: String(q.id), text: textOf(q), x: q.in_transcript === true ? null : inlineTurn(q, thread, now) }));
   // The wakes drawn ahead of the hub the queue holds now (`Ahead`), by id.
   const aheadNow = new Map<string, Ahead>();
   // Where the transcript stood when each was first seen (read: only once the transcript is): kept while it is queued.

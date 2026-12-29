@@ -4201,6 +4201,37 @@ fn a_persons_words_anywhere_the_hub_keeps_them_bypass_fencing() {
     assert!(!person_waits_in(&row, &[], Some((&theirs, &Folded::of([&agent]))), Some((&hubs("again-2", "Carry on"), &hub_only)), &[kept]));
 }
 
+/// A held turn's unread message the transcript shows already is so still
+/// once a run again of the same words is let go; not with words or files
+/// that joined it, which no turn has shown.
+#[test]
+fn an_unread_message_is_shown_already_only_in_the_words_it_was_shown_in() {
+    let me = b133_thread(1);
+    let unread = QueuedMessage { text: "Count the links".into(), in_transcript: true, ..queued("m1", owner(), None) };
+    let again = QueuedMessage { id: format!("{AGAIN}retry-t-1-1"), ..unread.clone() };
+    let after = |again: &QueuedMessage| {
+        let mut unread = unread.clone();
+        unread_with_run_again(&mut SteeredIds::new(), &me, &mut unread, again);
+        unread.in_transcript
+    };
+    assert!(after(&again), "the same words");
+    assert!(!after(&QueuedMessage { text: "Count the links\n\nSkip the docs".into(), in_transcript: false, ..again.clone() }), "a steer joined it");
+    assert!(!after(&QueuedMessage { attachments: vec![kept("plan.pdf", "application/pdf", 10, None)], in_transcript: false, ..again.clone() }), "a file did");
+    // Nor once a steer goes into the run again itself, before it is handed.
+    let run = |text: &str, attachments: Vec<pill_proto::AttachmentMeta>| FoldRun { ids: Vec::new(), text: text.into(), by: owner(), mentions: Vec::new(), channel: ChannelSteer { attachments, ..Default::default() }, members: 1, plain: true, others: true, folded: Folded::of([&owner()]), said: Vec::new(), parts: Vec::new() };
+    let joined = |run: &FoldRun| {
+        let mut again = again.clone();
+        joined_anew(&mut again, run);
+        again.in_transcript
+    };
+    assert!(!joined(&run("Skip the docs", Vec::new())) && !joined(&run("", vec![kept("plan.pdf", "application/pdf", 10, None)])));
+    assert!(joined(&run("", Vec::new())), "nothing to show");
+    // Only the hub's prompt taken off it leaves other words too.
+    let gone = QueuedMessage { text: "Carry on.\n\nSkip the docs".into(), ..again };
+    let (words, _) = parked_run_again_words(&["Carry on.".to_owned()], &gone, &Folded::of([&owner()])).expect("the steer's words");
+    assert_eq!((words.text.as_str(), words.in_transcript), ("Skip the docs", false));
+}
+
 /// A peer's message a worker's harness never read, held at a limit; a
 /// person's steer is folded into its run again, which its node takes and
 /// which fails unread again. The run again's words, files and whose words
@@ -4290,7 +4321,7 @@ fn a_parked_held_run_again_leaves_its_folded_steer_on_the_message_put_back() {
     let person = owner();
     let unread = QueuedMessage { text: "Count the links".into(), ..queued("m1", agent.clone(), None) };
     let gone = QueuedMessage { id: format!("{AGAIN}retry-t-1-1"), text: "Count the links\n\nSkip the docs".into(), ..unread.clone() };
-    let flight = |held: bool| InFlight { turn: None, message: unread.clone(), requeued: None, held, requeues: 0 };
+    let flight = |held: bool| InFlight { turn: None, message: unread.clone(), requeued: None, held, requeues: 0, since_seq: 0 };
     let noted = |id: &str| {
         let mut steered = SteeredIds::new();
         steered_put(&mut steered, &me, id, Steered { summary: Some(RESUMED_WITH_QUEUED), folded: Folded::of([&agent, &person]) });

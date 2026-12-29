@@ -312,6 +312,7 @@ fn turn_of(thread: &ThreadId, files: Vec<StagedAttachment>) -> TurnMessage {
         via_from: None,
         sender_name: None,
         attached: None,
+        silent: false,
     }
 }
 

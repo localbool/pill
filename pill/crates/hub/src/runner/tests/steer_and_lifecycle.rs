@@ -1308,7 +1308,7 @@ fn a_steer_of_a_file_only_whose_copy_is_copied_goes_on_its_own_line() {
     let (_, attachments, staged) = with_attachments(&queued, &hears_and_watches(15 << 20), &hub_share(), true);
     assert!(staged[0].original_by_path, "{staged:?}");
     let member = pill_proto::IdGen::new().id(1);
-    let mut message = pill_proto::wire::TurnMessage { id: "m".into(), from: MessageFrom::Member { member }, text: "hi".into(), attachment_notes: None, files: Vec::new(), attachments, mentions: Vec::new(), context: None, staged, via: None, in_app: true, via_from: None, sender_name: None, attached: None };
+    let mut message = pill_proto::wire::TurnMessage { id: "m".into(), from: MessageFrom::Member { member }, text: "hi".into(), attachment_notes: None, files: Vec::new(), attachments, mentions: Vec::new(), context: None, staged, via: None, in_app: true, via_from: None, sender_name: None, attached: None, silent: false };
     assert!(crate::runner::steer::made_for_its_line(&message));
     message.staged[0].original_by_path = false;
     assert!(!crate::runner::steer::made_for_its_line(&message));
@@ -1514,6 +1514,24 @@ fn a_carry_on_written_with_its_jobs_is_the_one_stopped() {
     assert!(!wrote(&format!("Carry on.\n\n{jobs}\n\nShip it"), "Carry on."), "other words folded in");
     assert!(wrote("Count the links", "Count the links") && !wrote("Count the links", "Count the pages"));
     assert!(!wrote(&jobs, "Carry on."), "no carry-on at all");
+}
+
+/// Whether the transcript shows a message is read from its pieces up to the
+/// turn's end: its own words, wherever the start mark stands, never ones
+/// taken back or written after.
+#[test]
+fn a_message_is_shown_where_its_words_are_written_up_to_its_turns_end() {
+    let piece = |seq: u64, said: Option<&str>, retract: bool| {
+        let entry = said.map(|said| serde_json::from_value(serde_json::json!({ "kind": "message", "from": { "kind": "thread", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV" }, "text": said })).unwrap_or_else(|err| panic!("a message: {err}")));
+        wire::EntryFrame { thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(), seq, at: 0, block: 1, open: false, entry, detail: None, turn: None, ask: None, retract }
+    };
+    let shows = |pieces: &[wire::EntryFrame], upto: u64| shows_message(pieces, upto, "Ship it", &[]);
+    assert!(shows(&[piece(4, Some("Ship it"), false), piece(5, None, false)], 5));
+    assert!(shows(&[piece(5, Some("Ship it"), false)], 5), "at the end itself");
+    assert!(!shows(&[piece(5, None, false), piece(6, Some("Ship it"), false)], 5), "after it");
+    assert!(!shows(&[piece(4, Some("Ship it"), true)], 5), "taken back");
+    assert!(!shows(&[piece(4, Some("Ship it now"), false)], 5), "other words");
+    assert!(!shows(&[], 5));
 }
 
 /// itm_01MAC0G2Z1G1C885W7JHTN0JJD: what a stop takes out of the queue is the
@@ -5104,7 +5122,7 @@ fn a_steer_frame_carries_whether_send_attached_wrote_its_message() {
     let thread = ThreadId::parse("thr_01M97WCGQX70WNPKFT326MT4J9").unwrap();
     let member = pill_proto::MemberId::parse("mem_01M90DMF1XHGBMYFXVJ7MR53FB").unwrap();
     for said in [Some(true), Some(false), None] {
-        let message = pill_proto::wire::TurnMessage { id: "m".into(), from: MessageFrom::Member { member: member.clone() }, text: "hi".into(), attachment_notes: None, files: Vec::new(), attachments: Vec::new(), mentions: Vec::new(), context: None, staged: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: said };
+        let message = pill_proto::wire::TurnMessage { id: "m".into(), from: MessageFrom::Member { member: member.clone() }, text: "hi".into(), attachment_notes: None, files: Vec::new(), attachments: Vec::new(), mentions: Vec::new(), context: None, staged: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: said, silent: false };
         let frame = pill_proto::wire::HubFrame::Steer(pill_proto::wire::Steer { id: "s".into(), thread: thread.clone(), message, ephemeral: Some(false), only_running: false });
         let json = serde_json::to_value(&frame).unwrap();
         assert_eq!(json["message"].get("attached").and_then(serde_json::Value::as_bool), said, "{json}");

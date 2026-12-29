@@ -268,3 +268,40 @@ fn who_may_rewind_is_told_ahead_as_the_record_answers_it() {
         w.ok(actor, Command::ThreadRewind(rewind(&notes, 3)));
     }
 }
+
+/// A version leaves out what a failed turn showed after its point: a message
+/// put back from that turn, which the transcript shows in the old version
+/// alone, is shown anew by the turn that takes it, whether the member rewinds
+/// or edits. So is one put back once the version waits for its first turn;
+/// one put back after that turn began is shown already there.
+#[test]
+fn a_message_put_back_is_shown_anew_in_a_version_that_leaves_it_out() {
+    for edits in [false, true] {
+        let sent = Sent::default();
+        let mut w = world(&sent);
+        let notes = w.thread(None, "Release notes");
+        sent.say(&notes, 3, &w.owner, "Draft the notes for 4.2");
+        let back = |w: &mut World, text: &str| {
+            w.hub(Command::HubSteerFolded(SteerFolded { front: true, failed: true, in_transcript: true, ..SteerFolded::plain(notes.clone(), text.into(), Actor::Hub, Vec::new(), None) })).unwrap();
+        };
+        let shown = |w: &World, text: &str| row(w, &notes).queued.iter().find(|m| m.text == text).map(|m| m.in_transcript);
+        back(&mut w, "A job ended");
+        assert_eq!(shown(&w, "A job ended"), Some(true));
+        let member = w.member();
+        if edits {
+            let edit: Command = serde_json::from_value(serde_json::json!({ "name": "thread.edit", "args": { "thread": notes, "message": 3, "text": "Draft the notes for 4.3" } })).unwrap();
+            w.ok(member, edit);
+        } else {
+            w.ok(member, Command::ThreadRewind(rewind(&notes, 3)));
+        }
+        assert_eq!(shown(&w, "A job ended"), Some(false), "edits: {edits}");
+        back(&mut w, "Another ended");
+        assert_eq!(shown(&w, "Another ended"), Some(false), "nothing is written in it yet (edits: {edits})");
+        w.hub(wants(&notes)).unwrap();
+        let turn = row(&w, &notes).turn.expect("its first turn");
+        let head = row(&w, &notes).queued[0].id.clone();
+        w.hub(started(&notes, &turn, 8, Some(&head))).unwrap();
+        back(&mut w, "A third ended");
+        assert_eq!(shown(&w, "A third ended"), Some(true), "its first turn began (edits: {edits})");
+    }
+}

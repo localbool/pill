@@ -13,5 +13,6 @@ mod p1_retry_and_ag_feedback;
 mod prompt_persisted_retry;
 mod relay_disconnect_recovery;
 mod retry;
+mod shown_once;
 mod transient_resume;
 mod turn_signin_unread;

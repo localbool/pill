@@ -6056,6 +6056,16 @@ pub struct QueuedMessage {
     /// Empty for a message on its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub coalesced_from: Vec<Actor>,
+    /// The thread's transcript shows it already, in these very words: a turn
+    /// that took it wrote it there and failed before its harness answered,
+    /// so it was put back. The turn that takes it again is handed it whole
+    /// and shows it no second time ([`crate::wire::TurnMessage::silent`]),
+    /// and no screen draws it as still to come. Never for words the
+    /// transcript does not show: reworded, joined by others, or its thread
+    /// gone on in a version that leaves it out, it is shown anew. Left out
+    /// by an older record.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_transcript: bool,
 }
 
 /// How the id of the word that a released message's file has been opened

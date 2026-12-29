@@ -1,0 +1,271 @@
+//! A message whose turn failed before its harness answered is put back and
+//! run again, and its thread shows it once: the turn that first wrote it
+//! into the transcript is the only one that does, however often it runs
+//! again. One no turn wrote there (its node never had it, or refused it
+//! unwritten) is shown by the turn that takes it.
+//!
+//! The stand-in node writes a turn's message as a node does: not one the
+//! hub says the transcript shows already (`TurnMessage::silent`).
+//!
+//! Run with `cargo test -p pill-hub --test resumes shown_once::`.
+
+use crate::common;
+
+use std::time::Duration;
+
+use common::*;
+use pill_proto::transcript::EntryBody;
+use pill_proto::wire::{Applied, EntryFrame, HubFrame, NodeFrame, StartTurn, TurnEnd, TurnMark, TurnOutcome};
+use pill_proto::ThreadId;
+use serde_json::{json, Value};
+
+const QUICK: Duration = Duration::from_secs(10);
+/// Fails a turn for good: no run again, no hold.
+const REJECTED: &str = "400: This model requires adaptive thinking. Use output_config.effort to control reasoning.";
+/// Runs a turn again on a fresh process.
+const PASSING: &str = "stream error: unexpected EOF";
+/// Holds a turn, to run again.
+const LIMIT: &str = "429 Too Many Requests: rate limit reached. Retry-After: 1";
+
+fn failed(error: &str) -> TurnMark {
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
+}
+
+/// A thread on a stand-in node, and all its node wrote of it.
+struct Shown {
+    hub: HubProcess,
+    client: Client,
+    node: StandIn,
+    node_id: String,
+    key: String,
+    thread: String,
+    tid: ThreadId,
+    pieces: Vec<EntryFrame>,
+}
+
+impl Shown {
+    async fn start(scratch: &Scratch) -> Shown {
+        let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_RETRY_LEAST_MS", "100"), ("PILL_HUB_RETRY_MS", "400")]);
+        let mut client = hub.client();
+        client.harness("a-harness");
+        let (node_id, key) = hub.pair("the laptop");
+        let (node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+        let thread = client.created("thread.create", json!({ "title": "Books", "harness": "a-harness" }));
+        let tid = thread_id(&thread);
+        Shown { hub, client, node, node_id, key, thread, tid, pieces: Vec::new() }
+    }
+
+    fn says(&mut self, text: &str) {
+        self.client.done("thread.send", json!({ "thread": self.thread, "text": text }));
+    }
+
+    async fn turn(&mut self) -> StartTurn {
+        let next = self.node.until("a turn", |frame| match frame {
+            HubFrame::StartTurn(turn) => Some(turn.clone()),
+            _ => None,
+        });
+        tokio::time::timeout(QUICK, next).await.expect("a turn in time")
+    }
+
+    async fn writes(&mut self, entry: Option<EntryBody>, turn: Option<TurnMark>) {
+        let seq = self.pieces.len() as u64 + 1;
+        let piece = EntryFrame { entry, turn, ..text_piece(&self.tid, seq, seq, false, "") };
+        self.node.send(&NodeFrame::Entry(piece.clone())).await;
+        self.pieces.push(piece);
+        let tid = self.tid.clone();
+        self.node.until("the piece, acknowledged", |frame| acked(frame, &tid, seq)).await;
+    }
+
+    /// The turn's message, as a node writes it above the turn's start.
+    async fn opens(&mut self, turn: &StartTurn) {
+        if !turn.message.silent {
+            let m = turn.message.clone();
+            let entry = EntryBody::Message { from: m.from, text: m.text, mentions: m.mentions, files: m.files, via: m.via, in_app: m.in_app, via_from: m.via_from, sender_name: m.sender_name, attached: m.attached };
+            self.writes(Some(entry), None).await;
+        }
+    }
+
+    /// The node runs `turn` to its `end`, its harness writing nothing.
+    async fn runs(&mut self, turn: &StartTurn, end: TurnMark) {
+        self.node.applied(&turn.id).await;
+        self.opens(turn).await;
+        self.writes(None, Some(started())).await;
+        self.writes(None, Some(end)).await;
+    }
+
+    async fn answers(&mut self, turn: &StartTurn) {
+        self.node.applied(&turn.id).await;
+        self.opens(turn).await;
+        self.writes(None, Some(started())).await;
+        self.writes(Some(EntryBody::Text { text: "Done.".into() }), None).await;
+        self.writes(None, Some(ended(TurnOutcome::Completed))).await;
+    }
+
+    async fn refuses(&mut self, turn: &StartTurn, why: &str) {
+        self.node.send(&NodeFrame::Applied(Applied { id: turn.id.clone(), ok: false, error: Some(why.into()), stopped: false, rotated: false })).await;
+    }
+
+    fn row(&mut self) -> Value {
+        self.client.thread(&self.thread).0
+    }
+
+    /// What heads the queue of the thread at rest: its words, and whether
+    /// it says the transcript shows them.
+    fn put_back(&mut self) -> (String, bool) {
+        let row = wait("the message put back", QUICK, || {
+            let row = self.client.thread(&self.thread).0;
+            (row["state"] != "running" && row["queued"][0].is_object()).then_some(row)
+        });
+        let head = &row["queued"][0];
+        assert!(head["id"].as_str().unwrap_or_default().starts_with("failed-"), "{row}");
+        (head["text"].as_str().unwrap_or_default().to_owned(), head["in_transcript"] == true)
+    }
+
+    fn shown(&self) -> Vec<String> {
+        messages(&self.pieces)
+    }
+}
+
+/// Maya's report: a member's message whose turn its provider rejects each
+/// time is shown once in all, through every run again, though the second
+/// ran without writing it anew; then it is answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_rejected_again_and_again_is_shown_once() {
+    let scratch = Scratch::new("shown-once");
+    let mut s = Shown::start(&scratch).await;
+    s.says("Set up my books");
+    let first = s.turn().await;
+    assert!(!first.message.silent, "shown by the turn that first takes it");
+    s.runs(&first, failed(PASSING)).await;
+    // Run again at once, and failed again with nothing written.
+    let second = s.turn().await;
+    assert_ne!(second.message.id, first.message.id);
+    assert_eq!((second.message.text.as_str(), second.message.silent), ("Set up my books", true));
+    s.runs(&second, failed(REJECTED)).await;
+    assert_eq!(s.put_back(), ("Set up my books".into(), true), "still shown, though this turn wrote it not");
+    // Something changes: it goes first, the new message after it.
+    s.says("Any news?");
+    let third = s.turn().await;
+    assert_eq!((third.message.text.as_str(), third.message.silent), ("Set up my books", true));
+    s.answers(&third).await;
+    let next = s.turn().await;
+    assert_eq!((next.message.text.as_str(), next.message.silent), ("Any news?", false));
+    s.answers(&next).await;
+    assert_eq!(s.shown(), ["Set up my books", "Any news?"]);
+}
+
+/// The hub's own message (a project's setup) is shown once too, and its put
+/// back keeps saying so over a restart of the hub.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_system_message_put_back_is_shown_once_over_a_restart() {
+    const SETUP: &str = "Project setup started for Books.\n\nThis discussion is where the member sets it up with you.";
+    let scratch = Scratch::new("shown-once-system");
+    let mut s = Shown::start(&scratch).await;
+    // From another thread's agent: any sender's but the member's.
+    let peer = s.client.created("thread.create", json!({ "title": "Peer", "harness": "a-harness" }));
+    let peer_id = thread_id(&peer);
+    s.client.done("thread.send", json!({ "thread": peer, "text": "Set the project up" }));
+    let theirs = s.turn().await;
+    s.node.applied(&theirs.id).await;
+    s.node.send(&NodeFrame::Entry(mark_piece(&peer_id, 1, started()))).await;
+    s.node.until("the start, acknowledged", |frame| acked(frame, &peer_id, 1)).await;
+    s.node.send(&NodeFrame::ToolCall(pill_proto::wire::ToolCallFrame { call: "c-1".into(), thread: peer_id.clone(), tool: "thread_send".into(), arguments: json!({ "thread": s.thread, "text": SETUP }), at: now_ms() })).await;
+    let first = s.turn().await;
+    assert_eq!((first.thread.clone(), first.message.text.as_str()), (s.tid.clone(), SETUP));
+    s.runs(&first, failed(REJECTED)).await;
+    assert_eq!(s.put_back(), (SETUP.into(), true));
+    s.hub.stop();
+    s.hub.start_again();
+    s.client = s.hub.client();
+    assert_eq!(s.row()["queued"][0]["in_transcript"], true, "kept in the record");
+    s.node = StandIn::welcomed_live(&s.hub.address(), &s.node_id, &s.key, &[]).await.0;
+    s.says("Go on");
+    let again = s.turn().await;
+    assert_eq!((again.message.text.as_str(), again.message.silent), (SETUP, true));
+    s.answers(&again).await;
+    assert_eq!(s.shown(), [SETUP]);
+}
+
+/// A message its node wrote with no start of a turn at all, before its end:
+/// it is shown, all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_written_above_a_turn_with_nothing_else_is_shown_once() {
+    let scratch = Scratch::new("shown-once-unbegun");
+    let mut s = Shown::start(&scratch).await;
+    s.says("Count the links");
+    let first = s.turn().await;
+    s.node.applied(&first.id).await;
+    s.opens(&first).await;
+    s.writes(None, Some(failed(REJECTED))).await;
+    assert_eq!(s.put_back(), ("Count the links".into(), true));
+}
+
+/// The same words again: an earlier turn's, answered, are not this
+/// message's. Failed before its node wrote it, it is not said to be shown,
+/// and the turn that takes it again shows it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_never_written_is_shown_by_its_run_again_whatever_was_said_before() {
+    let scratch = Scratch::new("shown-once-same-words");
+    let mut s = Shown::start(&scratch).await;
+    s.says("continue");
+    let first = s.turn().await;
+    s.answers(&first).await;
+    wait("the first turn's end", QUICK, || (s.client.thread(&s.thread).0["state"] != "running").then_some(()));
+    s.says("continue");
+    let second = s.turn().await;
+    s.node.applied(&second.id).await;
+    // Begun and failed, its message never written.
+    s.writes(None, Some(started())).await;
+    s.writes(None, Some(failed(REJECTED))).await;
+    assert_eq!(s.put_back(), ("continue".into(), false), "the first turn's is not it");
+    s.says("Any news?");
+    let again = s.turn().await;
+    assert_eq!((again.message.text.as_str(), again.message.silent), ("continue", false));
+    s.answers(&again).await;
+    assert_eq!(s.shown(), ["continue", "continue"], "each said once");
+}
+
+/// A turn held at a limit runs again without showing its message anew. With
+/// a member's steer joined to it, the words are new: shown, once, by the run
+/// that writes them, and put back as shown when that run fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_turns_message_is_shown_again_only_with_what_joined_it() {
+    let scratch = Scratch::new("shown-once-held");
+    let mut s = Shown::start(&scratch).await;
+    s.says("Count the links");
+    let first = s.turn().await;
+    s.runs(&first, failed(LIMIT)).await;
+    let second = s.turn().await;
+    assert_eq!((second.message.text.as_str(), second.message.silent), ("Count the links", true));
+    s.runs(&second, failed(LIMIT)).await;
+    s.client.done("thread.steer", json!({ "thread": s.thread, "text": "Skip the docs" }));
+    let third = s.turn().await;
+    let joined = third.message.text.clone();
+    assert!(joined.starts_with("Count the links") && joined.contains("Skip the docs"), "{joined:?}");
+    assert!(!third.message.silent, "these words are shown nowhere yet");
+    s.runs(&third, failed(REJECTED)).await;
+    assert_eq!(s.put_back(), (joined.clone(), true), "shown by the run that failed");
+    assert_eq!(s.shown(), ["Count the links".to_owned(), joined]);
+}
+
+/// A held turn's run again its node refuses before anything is written: the
+/// message, shown by the first run, is put back as shown; joined by a steer
+/// the transcript has not, it is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_run_again_refused_is_put_back_as_the_transcript_has_it() {
+    for steered in [false, true] {
+        let scratch = Scratch::new(if steered { "shown-once-refused-steer" } else { "shown-once-refused" });
+        let mut s = Shown::start(&scratch).await;
+        s.says("Count the links");
+        let first = s.turn().await;
+        s.runs(&first, failed(LIMIT)).await;
+        if steered {
+            s.client.done("thread.steer", json!({ "thread": s.thread, "text": "Skip the docs" }));
+        }
+        let second = s.turn().await;
+        assert_eq!((second.message.text.contains("Skip the docs"), second.message.silent), (steered, !steered));
+        s.refuses(&second, "the thread's folder is gone").await;
+        let (text, shown) = s.put_back();
+        assert_eq!((text.contains("Skip the docs"), shown), (steered, !steered), "{text:?}");
+    }
+}

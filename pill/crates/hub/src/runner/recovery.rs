@@ -364,7 +364,7 @@ pub(super) fn unhandled_cut_end(view: &ThreadView, turn: Option<&pill_proto::Tur
 /// The hub's own message that takes a thread up again: `Actor::Hub`, so
 /// its node and its list read it as the hub's system message.
 pub(super) fn recovery_message(id: String, text: String, at: Millis) -> QueuedMessage {
-    QueuedMessage { id, text, by: Actor::Hub, at, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new() }
+    QueuedMessage { id, text, by: Actor::Hub, at, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), in_transcript: false }
 }
 
 /// A turn the record ended before its node began it, at a member's word
@@ -1354,7 +1354,7 @@ impl Runner {
                     self.clear_steered(thread, &gone.id);
                     if let Some(rest) = hub_prompt_rest(&gone.text, &prompts).filter(|rest| !rest.is_empty()) {
                         let by = sender_of(&senders).or_else(|| kept_by(&gone.id, true)).unwrap_or(Actor::Hub);
-                        carried = Some(QueuedMessage { text: rest, by, ..gone });
+                        carried = Some(QueuedMessage { text: rest, by, in_transcript: false, ..gone });
                     }
                 }
             }
@@ -1382,7 +1382,7 @@ impl Runner {
             ours_queued.push((queued.id.clone(), !rest.is_empty()));
             if !rest.is_empty() {
                 let by = sender_of(&senders).or_else(|| kept_by(&queued.id, false)).unwrap_or(Actor::Hub);
-                kept.push(QueuedMessage { text: rest, by, ..queued.clone() });
+                kept.push(QueuedMessage { text: rest, by, in_transcript: false, ..queued.clone() });
             }
         }
         // The hold is on disk before anything moves, with the words of a

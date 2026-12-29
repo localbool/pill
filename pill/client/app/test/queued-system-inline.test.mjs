@@ -441,6 +441,27 @@ test("R3: a row taken off the queue while the thread waits for a slot goes at on
   forget(u);
 });
 
+test("a row put back that the transcript shows already (in_transcript) is that row alone: waiting, taken again, and after", () => {
+  const SETUP = "Project setup started for Books.\n\nThis discussion is where the member sets it up with you.";
+  for (const [by, copy] of [[byHub, sysCopy], [OTHER, (seq, text, at) => agentCopy(seq, text, PEER, at)]]) {
+    const now = Date.now();
+    const shown = [ag(5, now - 1_000), copy(6, SETUP, now)];
+    const back = q("failed-01S", SETUP, by, now + 300, { in_transcript: true });
+    const t = `t-shown-inline-${by.kind}`;
+    for (const [state, taking] of [["warm", null], ["queued", null], ["running", "failed-01S"]])
+      assert.deepEqual(keys(inlinePendingFor(t, shown, [back], state, now + 60_000, true, 0, taking)), [], `${by.kind}, ${state}`);
+    assert.equal(isInlineQueued(back, ME), true, "nor the composer's to list");
+    // A turn took it: kept for no copy, as none comes.
+    assert.deepEqual(keys(inlinePendingFor(t, shown, [], "running", now + 61_000)), [], `${by.kind}: no ghost`);
+    forget(t);
+    // Never shown (its node never had it): drawn while it waits, as before.
+    const u = `t-unshown-inline-${by.kind}`;
+    const { in_transcript: _, ...unshown } = back;
+    assert.equal(inlinePendingFor(u, [ag(5, now - 1_000)], [unshown], "queued", now + 400).length, 1, `${by.kind}: never shown`);
+    forget(u);
+  }
+});
+
 test("R4: a message the hub puts back (failed-, folded-) lets go of the row its turn took, over passes or in one", () => {
   for (const prefix of ["failed-", "folded-"]) {
     for (const state of ["queued", "running", "warm"]) {

@@ -4700,6 +4700,11 @@ pub struct SteerFolded {
     /// told whenever it is taken. None from an older hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_at: Option<Millis>,
+    /// The transcript shows it already, written by the turn it is put back
+    /// from ([`crate::QueuedMessage::in_transcript`]). False from an older
+    /// hub.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
+    pub in_transcript: bool,
 }
 
 impl SteerFolded {
@@ -4732,6 +4737,7 @@ impl SteerFolded {
             coalesced_ids: Vec::new(),
             coalesced_from: Vec::new(),
             sent_at: None,
+            in_transcript: false,
         }
     }
 }
@@ -9978,6 +9984,12 @@ mod tests {
         let read: SteerFolded = serde_json::from_value(legacy.clone()).expect("an old fold reads");
         assert_eq!(read, SteerFolded::plain(thread.clone(), "Use March".into(), Actor::Hub, Vec::new(), None));
         assert_eq!(serde_json::to_value(&read).unwrap(), legacy, "a plain fold is written as before");
+        // One the transcript shows already says so; an older hub never does.
+        assert!(!read.in_transcript);
+        let shown = SteerFolded { in_transcript: true, ..read.clone() };
+        let json = serde_json::to_value(&shown).unwrap();
+        assert_eq!(json["in_transcript"], true);
+        assert_eq!(serde_json::from_value::<SteerFolded>(json).unwrap(), shown);
 
         let file = crate::assistant::AttachmentMeta { pages: None, encrypted: false,
             id: "att_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),

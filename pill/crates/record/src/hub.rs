@@ -951,6 +951,7 @@ fn deliver_to_thread(ctx: &mut Ctx, thread: &ThreadId, group: &[WakeDelivery], m
                 opened_file: false,
                 coalesced_ids: Vec::new(),
                 coalesced_from: Vec::new(),
+                in_transcript: false,
             };
             row.queued.push(message.clone());
             crate::reduce::run::put_queue_changed(ctx, &mut row)?;
@@ -4863,6 +4864,7 @@ fn queue_job_ended_as(ctx: &mut Ctx, mut row: Thread, entry: JobEndedEntry, mark
                 opened_file: false,
                 coalesced_ids: Vec::new(),
                 coalesced_from: Vec::new(),
+                in_transcript: false,
             };
             let id = message.id.clone();
             row.queued.push(message);
@@ -10331,6 +10333,8 @@ fn correct_waiting(ctx: &mut Ctx, mut row: Thread, of: &dyn Fn(&QueuedMessage) -
         changed |= message.directed_by.take().is_some();
         if joins {
             message.text.push_str(&format!("\n- {line}"));
+            // Not shown yet with what is said now.
+            message.in_transcript = false;
             message.from_routine = message.from_routine.take().or_else(|| mark.clone());
             message.local_key |= local_key;
             joined = true;
@@ -10604,6 +10608,7 @@ fn push_told(ctx: &mut Ctx, row: &mut Thread, text: String, attachments: &[Attac
         opened_file: false,
         coalesced_ids: Vec::new(),
         coalesced_from: Vec::new(),
+        in_transcript: false,
     };
     row.queued.push(message.clone());
     // A Hive thread waiting in the queue: what it was told may
@@ -17597,6 +17602,7 @@ fn start_as_hub(ctx: &mut Ctx, create: &pill_proto::command::ThreadCreate, text:
         opened_file: false,
         coalesced_ids: Vec::new(),
         coalesced_from: Vec::new(),
+        in_transcript: false,
     };
     row.queued.push(message.clone());
     crate::reduce::run::put_queue_changed(ctx, &mut row)?;

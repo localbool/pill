@@ -2031,7 +2031,7 @@ impl Runner {
             attachments.extend(steer.channel.attachments);
         }
         self.mark_steered(thread, &format!("{AGAIN}{seq}"), steered, senders);
-        let message = QueuedMessage { id: format!("{AGAIN}{seq}"), text, by: Actor::Hub, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new() };
+        let message = QueuedMessage { id: format!("{AGAIN}{seq}"), text, by: Actor::Hub, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), in_transcript: false };
         self.again.insert(thread.clone(), message);
         let reason = reason.filter(|why| !why.trim().is_empty()).unwrap_or_else(|| "its harness or its node went down under it".into());
         let reason_kept = reason.clone();
@@ -4910,7 +4910,8 @@ impl Runner {
             }
         } else if self.in_flight.get(thread).is_none_or(|flight| flight.message.id != message.id || (flight.turn.is_some() && flight.turn != row.turn)) {
             let requeues = self.requeue_tries.remove(&message.id).map_or(0, |(_, tries)| tries);
-            self.in_flight.insert(thread.clone(), InFlight { turn: row.turn.clone(), message: message.clone().taken(), requeued: None, held: false, requeues });
+            let since_seq = self.transcripts.view(thread).map_or(0, |view| view.last_seq);
+            self.in_flight.insert(thread.clone(), InFlight { turn: row.turn.clone(), message: message.clone().taken(), requeued: None, held: false, requeues, since_seq });
         }
         if !message.id.starts_with(AGAIN) {
             self.carry_on_flight.remove(thread);
@@ -5065,7 +5066,7 @@ impl Runner {
                 let (text, attachment_notes) = notes_for(words, notes, speaks.attachment_notes);
                 let files = message_files(&message.attachments);
                 let (via_from, sender_name) = turn_sender(message.via_from.as_ref(), message.via_from_name.as_deref(), message.via_unproven);
-                TurnMessage { id: message.id.clone(), from: self.sender_for(speaks.system_message, thread, &message), text, attachment_notes, files, attachments, mentions: crate::mentions::for_node(&tags_sent, speaks.project_mentions), context, staged, via: entry_via(&message.by, message.via.as_deref()), in_app: in_app(&message.by, message.via.as_deref()), via_from, sender_name, attached: message.attached }
+                TurnMessage { id: message.id.clone(), from: self.sender_for(speaks.system_message, thread, &message), text, attachment_notes, files, attachments, mentions: crate::mentions::for_node(&tags_sent, speaks.project_mentions), context, staged, via: entry_via(&message.by, message.via.as_deref()), in_app: in_app(&message.by, message.via.as_deref()), via_from, sender_name, attached: message.attached, silent: message.in_transcript }
             },
             opening,
             // What is said with every turn: nothing now, the static
@@ -5383,7 +5384,7 @@ impl Runner {
             // A held turn's run again, parked before it began: its message
             // left the queue on the first try, so it goes back at the head
             // for when the thread is taken up again.
-            if let Some(flight) = flight.filter(|flight| flight.held && message.starts_with(AGAIN)) {
+            if let Some(mut flight) = flight.filter(|flight| flight.held && message.starts_with(AGAIN)) {
                 // Held no longer: a `ThreadParked` read after this finds
                 // nothing in hand nor kept on disk to put back twice
                 // ([`Runner::park_thread`]).
@@ -5397,6 +5398,7 @@ impl Runner {
                     self.clear_steered(thread, &flight.message.id);
                     return;
                 }
+                Box::pin(self.note_shown(thread, flight.since_seq, &mut flight.message)).await;
                 self.unsee_project_pulse(thread, &flight.message.id);
                 // One put back before keeps a `failed-` id and its count.
                 let failed = flight.requeues > 0;
@@ -6554,10 +6556,11 @@ impl Runner {
             // failure, and nothing said.
             Some(flight) if quiet => {
                 let carried = if self.again.get(thread).is_some_and(|again| again.id == message) { self.again.remove(thread) } else { None };
-                let back = carried.as_ref().unwrap_or(&flight.message);
+                let mut back = carried.unwrap_or(flight.message);
+                Box::pin(self.note_shown(thread, flight.since_seq, &mut back)).await;
                 self.unsee_project_pulse(thread, &back.id);
                 let failed = flight.requeues > 0;
-                if let Some(head) = self.requeue(thread, format!("requeue-stopped-here:{thread}:{message}"), back, true, failed).await {
+                if let Some(head) = self.requeue(thread, format!("requeue-stopped-here:{thread}:{message}"), &back, true, failed).await {
                     if failed {
                         self.requeue_tries.insert(head, (thread.clone(), flight.requeues));
                     }
@@ -6570,7 +6573,11 @@ impl Runner {
                     Some(turn) => turn.to_string(),
                     None => self.record.revision().to_string(),
                 };
-                still_queued = self.keep_unanswered(thread, carried.as_ref().unwrap_or(&flight.message), flight.requeues, &format!("{turn}:{message}")).await;
+                // Refused by its node, it may have been written there all the
+                // same; refused before it was handed, it never was.
+                let mut back = carried.unwrap_or(flight.message);
+                Box::pin(self.note_shown(thread, flight.since_seq, &mut back)).await;
+                still_queued = self.keep_unanswered(thread, &back, flight.requeues, &format!("{turn}:{message}")).await;
                 Some(FAILED_QUEUED)
             }
             // Never handed: it waits where it waited, the queue's head or
@@ -8437,7 +8444,7 @@ impl Runner {
         let mut start = StartTurn {
             id: turn_frame_id(thread, turn_key.as_deref(), &message),
             thread: thread.clone(),
-            message: TurnMessage { id: message.clone(), from, text: "/compact".into(), attachment_notes: None, files: Vec::new(), attachments: Vec::new(), mentions: Vec::new(), context: None, staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: Some(false) },
+            message: TurnMessage { id: message.clone(), from, text: "/compact".into(), attachment_notes: None, files: Vec::new(), attachments: Vec::new(), mentions: Vec::new(), context: None, staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: Some(false), silent: false },
             opening: None,
             turn_rules: Vec::new(),
             harness: Some(harness.clone()),
