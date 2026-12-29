@@ -48,11 +48,32 @@ fn main() -> anyhow::Result<()> {
             #[cfg(target_os = "linux")]
             None | Some("--vsock") => {
                 let port = args.get(1).and_then(|p| p.parse().ok()).unwrap_or(pill_proto::vm::exec::GUEST_PORT);
-                pill_vm_guest::listen_vsock(port, runner).await
+                let (owner, settling) = settle_owner();
+                pill_vm_guest::listen_vsock(port, Runner { default_owner: Some(owner), home_disk: Some("/".into()), settling, ..runner }).await
             }
             _ => anyhow::bail!("pill-vm-guest takes --vsock [port] (Linux) or --unix <path>"),
         }
     })
+}
+
+/// Who every command in this VM runs as: the machine's user, who owns the
+/// folders it shares. Starts to make `/home/pill` theirs, which every command
+/// waits for; a full one takes longer than the node waits for the agent to
+/// answer, so the agent listens meanwhile. What fails is said on the console,
+/// and commands run all the same.
+#[cfg(target_os = "linux")]
+fn settle_owner() -> ((u32, u32), pill_vm_guest::Settling) {
+    use pill_vm_guest::{HOME, HOME_OWNER_MARKER, PILL_UID};
+    use std::path::Path;
+    let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    let (uid, gid) = pill_vm_guest::share_owner_from_cmdline(&cmdline).unwrap_or((PILL_UID, PILL_UID));
+    let settling = pill_vm_guest::Settling::start(move || {
+        let (passwd, group, disk) = (Path::new("/etc/passwd"), Path::new("/etc/group"), Path::new("/"));
+        if let Err(err) = pill_vm_guest::prepare_vm_home(uid, gid, passwd, group, Path::new(HOME), Some(disk), Some(Path::new(HOME_OWNER_MARKER))) {
+            eprintln!("pill-vm-guest: the home of the user {uid}: {err}");
+        }
+    });
+    ((uid, gid), settling)
 }
 
 /// As PID 1: forks the agent, then reaps every child the system hands it,
