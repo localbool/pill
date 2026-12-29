@@ -132,16 +132,16 @@
       "standard": [
         "Deploy, promote, roll back and delete deployments",
         "Create and delete projects, domains, DNS and stored files",
-        "Read and change environment variables, secrets included",
+        "Read and change environment variables and secrets",
         "Buy domains and paid add-ons",
-        "Manage team members, and create and revoke access tokens"
+        "Manage team members and access tokens"
       ],
       "admin": [
         "Deploy, promote, roll back and delete deployments",
         "Create and delete projects, domains, DNS and stored files",
-        "Read and change environment variables, secrets included",
+        "Read and change environment variables and secrets",
         "Buy domains and paid add-ons",
-        "Manage team members, and create and revoke access tokens"
+        "Manage team members and access tokens"
       ]
     }
   },

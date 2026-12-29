@@ -2154,15 +2154,27 @@ function Frame(props: FrameProps): JSX.Element {
    * What the member agrees to with Dia, as with any other browser: Your Browser's own first sentence, then how Dia is
    * worked in, and (Standard alone) the debug mode that page control needs, as Dia's manifest says it (`tips`).
    */
-  const diaSays = (): string[] => {
-    if (!uni || e.id === uni.parent.id || again) return [];
+  const diaSays = (l: Level | undefined): string[] => {
+    if (!uni) return [];
     const first = uni.parent.setup.extension_pair?.trust_disclosure?.[0];
-    return diaConsent({ first, machine: hostName(), standard: level() === "standard" });
+    return diaConsent({ first, machine: hostName(), standard: l === "standard" });
   };
-  /** The same, drawn over Dia's body; nothing for any other sheet, which has no `Unified` to read. */
+  /**
+   * The same, drawn over Dia's body; nothing for any other sheet, which has no `Unified` to read. It stands over the
+   * choice of level and says more at Standard, so it takes the tallest level's room too (`LevelRoom`).
+   */
   const diaAgree = () => {
-    if (!uni || !idle() || gone() || nowhere() || !diaSays().length) return null;
-    return <For each={diaSays()}>{(line, i) => <p class={i() ? "um-int-say" : "um-int-say um-int-now"}>{line}</p>}</For>;
+    if (!uni || e.id === uni.parent.id || again || !idle() || gone() || nowhere()) return null;
+    const at = (l: Level | undefined) => (
+      <div class="um-int-group">
+        <For each={diaSays(l)}>{(line, i) => <p class={i() ? "um-int-say" : "um-int-say um-int-now"}>{line}</p>}</For>
+      </div>
+    );
+    return (
+      <LevelRoom levels={offeredLevels(e)} draw={at}>
+        {at(level())}
+      </LevelRoom>
+    );
   };
   /** Dia already connected on that Mac: said once, over its Allow again. */
   const diaThereSays = () => (uni && e.id !== uni.parent.id && again && !uni.fixed ? t("settingsInline.setupSheet.diaAlreadyConnected", { hostName: hostName() }) : "");

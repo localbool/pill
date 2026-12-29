@@ -325,18 +325,15 @@
         "permissions": {
           "read_only": [
             "See balances, transactions and spending insights",
-            "See the accounts they come from",
-            "Never pay: this sign-in can't buy anything"
+            "See the accounts they come from"
           ],
           "standard": [
             "See balances, transactions and spending insights",
-            "See the accounts they come from",
-            "Never pay: this sign-in can't buy anything"
+            "See the accounts they come from"
           ],
           "admin": [
             "See balances, transactions and spending insights",
-            "See the accounts they come from",
-            "Never pay: this sign-in can't buy anything"
+            "See the accounts they come from"
           ]
         }
       }

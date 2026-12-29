@@ -3307,13 +3307,30 @@ test("every way a person signs in by says what each level lets it do, but a vend
   for (const { at, tiers, way } of signed) assert.deepEqual(LEVELS.filter((l) => way.permissions?.[l]?.length), LEVELS.filter((l) => tiers.includes(l)), `${at}: a list for each level it offers`);
 });
 
-test("a list says a send waits for approval only where Pill holds it", () => {
-  // Microsoft 365's mail and invitations, and Calendar's invitations, are refused without an approved draft; Link's
-  // purchases wait in the Link app; Bitwarden's items and OpenBao's secrets in Inbox. A chat's sends are not held: agents are told to ask.
-  const HELD = ["apple-calendar", "bitwarden", "microsoft-365", "openbao", "stripe-link"];
+test("a way that says what one level lets it do says it for every level it offers", () => {
+  // One left out would fall back to the plain line ("Reads only"), beside lists that say more.
+  const worded = WAYS.filter(({ way }) => Object.values(way.permissions ?? {}).some((lines) => lines.length));
+  assert.ok(worded.length >= 100, `${worded.length} ways`);
+  for (const { at, tiers, way } of worded) assert.deepEqual(LEVELS.filter((l) => way.permissions[l]?.length), LEVELS.filter((l) => tiers.includes(l)), at);
+  // Those with nothing to sign in to as well, which the test above leaves out.
+  for (const at of ["docker", "helm"]) assert.ok(worded.some((w) => w.at === at), at);
+});
+
+test("a list says a send waits for approval only where it is held on every hub", () => {
+  // Link's purchases wait in the Link app; Bitwarden's items and OpenBao's secrets in Inbox. Mail and invitations are held
+  // only on a hub with `outward_email_cal_drafts`, so no list says so. A chat's sends are not held: agents are told to ask.
+  const HELD = ["bitwarden", "openbao", "stripe-link"];
   const says = WAYS.filter(({ way }) => Object.values(way.permissions ?? {}).flat().some((l) => /you approve/.test(l))).map((w) => w.at.split(" ")[0]);
   assert.deepEqual([...new Set(says)].filter((id) => !HELD.includes(id)), []);
-  for (const id of ["telegram", "wacli", "nextcloud-talk"]) for (const w of WAYS.filter((x) => x.at.split(" ")[0] === id)) assert.ok(w.way.permissions.standard.some((l) => /agents are told to ask you first$/.test(l)), w.at);
+  for (const id of ["telegram", "wacli", "nextcloud-talk"]) for (const w of WAYS.filter((x) => x.at.split(" ")[0] === id)) assert.ok(w.way.permissions.standard.some((l) => /: agents are told to ask first$/.test(l)), w.at);
+  // Nor does the page of one whose list says agents are told to ask: its own line and its tips say the same.
+  const told = new Set(WAYS.filter(({ way }) => Object.values(way.permissions ?? {}).flat().some((l) => /agents are told to/.test(l))).map((w) => w.at.split(" ")[0]));
+  for (const id of ["telegram", "wacli", "nextcloud-talk", "uber"]) assert.ok(told.has(id), id);
+  for (const id of ["telegram", "wacli", "nextcloud-talk", "uber"]) {
+    const m = JSON.parse(readFileSync(resolve(SRC, `../../../plugins/integrations/${id}/pill-plugin.json`), "utf8"));
+    assert.match(m.about, /agents are told to .*ask first\.$/, id);
+    for (const said of [m.about, ...(m.tips ?? []).map((t) => t.text)]) assert.doesNotMatch(said, /you approve|your approval|your confirmation/, `${id}: "${said}"`);
+  }
 });
 
 test("a way held the same at Standard and Admin says so in its own words, never the catalog's plain lines", () => {
@@ -3393,7 +3410,9 @@ test("the choice of a level stays where it is: what stands under it takes the ta
   assert.match(css, /\.um-int-room > \.um-int-room-x \{\s*visibility: hidden;/, "it keeps its height: never `display: none`");
   // Only where there is a choice, and Read-only's own note with it: a line that comes with one level moves it as a list does.
   assert.match(SHEET, /const choices = levels\.length > 1 && !again && !p\.raise \? levels : \[\];/);
-  assert.equal(SHEET.match(/<LevelRoom\b/g).length, 2, "under a list, and under one plain line");
+  assert.equal(SHEET.match(/<LevelRoom\b/g).length, 3, "under a list, under one plain line, and over the choice with Dia");
+  // What Dia's sheet has agreed to stands over the choice and says more at Standard: one that grew would move it.
+  assert.match(SHEET, /<LevelRoom levels=\{offeredLevels\(e\)\} draw=\{at\}>\s*\{at\(level\(\)\)\}/);
   assert.doesNotMatch(KINDS, /x\.level\(\) === "read_only"/, "the note is the room's, never beside it");
 });
 

@@ -13,7 +13,7 @@
   "built_in": true,
   "icon": "icon.svg",
   "summary": "Chats and group conversations on your own Nextcloud",
-  "about": "Reads your rooms and drafts replies; nothing is sent, reacted to or invited until you approve it.",
+  "about": "Reads your rooms, and sends, reacts and invites as you: agents are told to ask first.",
   "tags": [
     "nextcloud",
     "talk",
@@ -34,7 +34,7 @@
   "tips": [
     {
       "title": "Sending messages",
-      "text": "Standard sends and replies as you, after you approve each send. The server has no read-only mode, so there is no Read-only level."
+      "text": "Standard sends and replies as you, and agents are told to ask before each send. The server has no read-only mode, so there is no Read-only level."
     },
     {
       "title": "Talk must be on",
@@ -146,7 +146,7 @@
     "permissions": {
       "standard": [
         "Read your conversations, and see who is in them",
-        "Send and react as you, and agents are told to ask you first",
+        "Send and react as you: agents are told to ask first",
         "Start conversations and add people",
         "Mark messages as read"
       ]

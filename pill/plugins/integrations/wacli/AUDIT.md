@@ -35,7 +35,7 @@ The sums match GitHub's published asset digests and were checked against fresh d
 
 ## Access levels: no Admin
 
-Read-only and Standard only, by design: WhatsApp has no level that sends without approval, to keep the member's number safe from bans. Standard is "Send and reply as you, after you approve each send", human-paced, one message at a time.
+Read-only and Standard only, by design: WhatsApp has no level where agents are told they may send without asking, to keep the member's number safe from bans. Standard sends and replies as you, and agents are told to ask before each send (Pill does not hold it), human-paced, one message at a time.
 
 The read-only note names what a read-only grant must not run: `send`, `presence` (typing indicators and online-state), `poll` (voting), `messages delete|revoke|edit|forward|purge`, `groups`, `channels`, `chats archive|pin|mute|cleanup`, `profile`, `contacts save`, `store cleanup` and `auth logout`.
 

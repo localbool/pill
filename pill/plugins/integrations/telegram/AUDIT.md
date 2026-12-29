@@ -199,7 +199,7 @@ Upstream's CLI (`_configure_allowed_roots_from_cli`) is argparse with `parse_kno
 
 There is no webhook, callback or listener tool, and no tool takes a URL, host, proxy or endpoint parameter. Upstream's webhook registrations (`event_webhooks.py`) exist only behind its HTTP transport (`transport/event_http.py`), which stdio never loads.
 
-The tools send and delete, so `capability_tiers` is `["standard"]` only. Pill cannot hold an MCP server's calls to a read-only tier. Sending follows Pill's rule for messaging integrations: Standard sends "as you, after you approve each send", one message at a time.
+The tools send and delete, so `capability_tiers` is `["standard"]` only. Pill cannot hold an MCP server's calls to a read-only tier. Standard sends as you, and agents are told to ask before each send (Pill does not hold it), one message at a time.
 
 ## Setup check: `get_me` with a JSON check
 

@@ -131,8 +131,8 @@
           ],
           "standard": [
             "Read, file and delete mail, and make rules that forward it",
-            "Send new mail and invitations, after you approve each one",
-            "Change calendars, contacts and tasks",
+            "Send mail and invitations as you",
+            "Add calendar events, and change contacts and tasks",
             "Change, share and delete files, Excel sheets and notes"
           ]
         }
@@ -189,9 +189,9 @@
           ],
           "standard": [
             "Read, file and delete mail, and make rules that forward it",
-            "Send new mail and invitations, after you approve each one",
-            "Send Teams messages as you, without waiting for approval",
-            "Change calendars, contacts and tasks",
+            "Send mail and invitations as you",
+            "Send Teams messages as you",
+            "Add calendar events, and change contacts and tasks",
             "Change, share and delete files, SharePoint included"
           ]
         }

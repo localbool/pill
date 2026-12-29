@@ -9,7 +9,7 @@
   "built_in": true,
   "icon": "icon.svg",
   "summary": "Your chats, read and answered at a person's pace",
-  "about": "Searches chats and groups; each message or file sent as you waits for your approval.",
+  "about": "Searches chats and groups, and sends messages and files as you: agents are told to ask first.",
   "tags": ["whatsapp", "messages", "chats", "groups", "messaging", "chat", "texting", "media"],
   "setup_url": "https://faq.whatsapp.com/1317564962315842",
   "setup_note": "On your phone, open WhatsApp, Settings, Linked devices, Link a device, and scan the code Pill shows.",
@@ -21,7 +21,7 @@
   "tips": [
     {
       "title": "What each level can do",
-      "text": "Read-only reads and searches your chats and never sends. Standard sends and replies as you, after you approve each send. WhatsApp has no level that sends without asking, to keep your number safe from bans."
+      "text": "Read-only reads and searches your chats and never sends. Standard sends and replies as you, and agents are told to ask before each send."
     },
     {
       "title": "Always up to date",
@@ -96,7 +96,7 @@
       ],
       "standard": [
         "Read and search your chats, groups and contacts",
-        "Send and reply as you, and agents are told to ask you first",
+        "Send and reply as you: agents are told to ask first",
         "Edit, forward and delete messages",
         "Manage groups, channels, contacts and your profile"
       ]

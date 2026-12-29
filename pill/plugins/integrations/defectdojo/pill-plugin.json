@@ -153,9 +153,8 @@
       ],
       "standard": [
         "See products, engagements, tests and findings",
-        "Import scans, close findings and accept risks",
-        "Add notes, products and engagements",
-        "Change nothing, unless setup chose Allow changes"
+        "With Allow changes: import scans, close findings and accept risks",
+        "With Allow changes: add notes, products and engagements"
       ]
     }
   },

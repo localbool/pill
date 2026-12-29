@@ -112,17 +112,17 @@
           ],
           "standard": [
             "Deploy sites, and roll back to an earlier deploy",
-            "Create and delete sites, and change domains and DNS records",
+            "Create and delete sites, and change domains and DNS",
             "Read, change and delete environment variables",
-            "Read, write and delete stored files, and read and delete form entries",
-            "Manage team members, and change or cancel the account"
+            "Edit stored files, and read or delete form entries",
+            "Manage the team, and change or cancel the account"
           ],
           "admin": [
             "Deploy sites, and roll back to an earlier deploy",
-            "Create and delete sites, and change domains and DNS records",
+            "Create and delete sites, and change domains and DNS",
             "Read, change and delete environment variables",
-            "Read, write and delete stored files, and read and delete form entries",
-            "Manage team members, and change or cancel the account"
+            "Edit stored files, and read or delete form entries",
+            "Manage the team, and change or cancel the account"
           ]
         }
       },
@@ -148,17 +148,17 @@
           ],
           "standard": [
             "Deploy sites, and roll back to an earlier deploy",
-            "Create and delete sites, and change domains and DNS records",
+            "Create and delete sites, and change domains and DNS",
             "Read, change and delete environment variables",
-            "Read, write and delete stored files, and read and delete form entries",
-            "Manage team members, and change or cancel the account"
+            "Edit stored files, and read or delete form entries",
+            "Manage the team, and change or cancel the account"
           ],
           "admin": [
             "Deploy sites, and roll back to an earlier deploy",
-            "Create and delete sites, and change domains and DNS records",
+            "Create and delete sites, and change domains and DNS",
             "Read, change and delete environment variables",
-            "Read, write and delete stored files, and read and delete form entries",
-            "Manage team members, and change or cancel the account"
+            "Edit stored files, and read or delete form entries",
+            "Manage the team, and change or cancel the account"
           ]
         }
       }
