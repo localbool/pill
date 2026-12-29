@@ -324,6 +324,50 @@ test("parked as the turn ends, its live row gone with the screen as tall as befo
   assert.equal(measure(ebb, { view: VIEW, scrollTop: 1998, height: 2120, promptTop: null, topPad: PAD, prevTop: 2000, prevView: VIEW }).scrollTo, null);
 });
 
+test("parked, its turn still running, the turns shorter for a frame (a code block's closing fence no line of code any more): the clamp put back, the reply still parked", () => {
+  // 1440x1200, a reply of 41 lines of code, as WebKit drew it: held at 1552 on a 1021 screen. Its closing fence's first
+  // tick, a 42nd line until the fence is whole, takes the turns 13px past the screen; whole, they end 18px higher.
+  const see = (s, m) => measure(s, { view: 1021, promptTop: null, topPad: PAD, prevTop: 1552, prevView: 1021, ...m });
+  const held = live(see(send(IDLE, "m13"), { scrollTop: 1552, height: 1700, promptTop: 1552 + PAD }).next, true);
+  assert.equal(held.reach, 2573);
+  const parked = see(held, { scrollTop: 1552, height: 2586, promptTop: 1552 + PAD });
+  assert.deepEqual([parked.next.phase, parked.next.reach, parked.parked], ["parked", null, true]);
+  const r = see(parked.next, { scrollTop: 1547, height: 2568 });
+  assert.deepEqual([r.scrollTo, r.next.phase, r.next.reach, r.next.live, r.parked], [1552, "parked", 2573, true, false], "5px up by the end: put back");
+  assert.equal(holds(r.next), true, "the room holds the screen there");
+  const again = see(r.next, { scrollTop: 1552, height: 2568 });
+  assert.deepEqual([again.next, again.scrollTo], [r.next, null], "there: nothing more to do");
+  // Show less comes under the code: the turns hold the screen up themselves again, the reply parked as it was.
+  const grown = see(r.next, { scrollTop: 1552, height: 2608 });
+  assert.deepEqual([grown.next, grown.scrollTo, grown.parked], [parked.next, null, false]);
+  // Its turn over with the room still drawn: it stays, to ebb.
+  const over = live(r.next, false);
+  assert.deepEqual([over.phase, over.reach], ["idle", 2573]);
+  assert.equal(see(over, { scrollTop: 1552, height: 2568 }).scrollTo, null);
+  // The reader scrolling up from there: it ebbs with them, and goes once the turns reach past it or at the top, the
+  // reply still parked.
+  const up = see(r.next, { scrollTop: 1200, height: 2568 });
+  assert.deepEqual([up.next.phase, up.next.reach, up.scrollTo], ["parked", ebbReach(2573, 1200, 1021), null]);
+  assert.deepEqual(see(up.next, { scrollTop: 1200, height: 2568, prevTop: 1200 }).next, parked.next);
+  assert.deepEqual(see(r.next, { scrollTop: 0, height: 900 }).next, parked.next);
+});
+
+test("parked: a scroll of the reader's, or one under their hand, is never put back", () => {
+  const parked = Object.freeze({ phase: "parked", key: "m13", reach: null, live: true });
+  const at = (m) => measure(parked, { view: 1021, scrollTop: 1547, height: 2568, promptTop: null, topPad: PAD, prevTop: 1552, prevView: 1021, ...m });
+  for (const [why, m] of [
+    ["a finger or a held button moving it", { hand: true }],
+    ["up from an end that did not move", { height: 2586 }],
+    ["up past what the end took", { scrollTop: 1500 }],
+    ["the end left where it stood", { height: 2573 }],
+    ["no look before this one", { prevTop: null, prevView: null }],
+    ["the turns shorter, the end still further down", { scrollTop: 1552, height: 2580 }],
+  ]) {
+    const r = at(m);
+    assert.deepEqual([r.next, r.scrollTo, r.parked], [parked, null, false], why);
+  }
+});
+
 test("the turn's end growing the screen while the end is far below: a small move up is not the end clamping, never put back", () => {
   // Parked at 2700 on a 656 screen, the reply ending 2000px further down; the screen grows 44px as the turn ends.
   const done = live(look(live(send(IDLE, "pnd1"), true), { turns: 5400, scrollTop: 2700, promptTop: 2018, view: 656 }).next, false);

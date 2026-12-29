@@ -4166,6 +4166,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     detached: () => !!(untrack(window) as Window | undefined)?.detached,
     // A message just sent held at the top, or the room below it still drawn (promptAnchor.ts): never its end meanwhile.
     held: () => holds(anchor),
+    // Its reply parked just past the fold: shorter for a moment, the end would clamp the scroll for good (`anchorLook`).
+    parked: () => anchor.phase === "parked",
     // The page let go of the end itself (Find revealing a match, a card or a reading walked to, a row kept in place): a
     // prompt held at the top is let go of with it, its room left to ebb, so nothing streaming in puts the screen back.
     onLetGo: () => anchorLetGo(),
@@ -4173,14 +4175,14 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     still: lessMotion,
     onStuckChange: (stuck) => {
       // The reader scrolled away from a prompt held at the top: let go of, the room below left to ebb as they read up.
-      // Back down to the end of a reply parked below the fold: followed again.
+      // Back down to the end of a reply parked below the fold: followed again, once past any room drawn again under it.
       if (!stuck && anchor.phase === "anchored") (anchor = anchorRelease(anchor, "ebb")), markAnchor();
-      else if (stuck && anchor.phase === "parked") (anchor = IDLE), markAnchor();
+      else if (stuck && anchor.phase === "parked") (anchor = anchorRelease(anchor, "ebb")), markAnchor();
       if (away() === stuck) setAway(!stuck);
     },
     onScrolled: () => {
       if (holds(anchor)) anchorSoon();
-      // Parked: where the reader leaves the scroll, what a screen grown as the turn ends puts back to (`anchorLook`).
+      // Parked: where the reader leaves the scroll, what a clamp is put back to (`anchorLook`; one was, by now: `parked`).
       else if (anchor.phase === "parked" && scroller) (anchorPrevTop = scroller.scrollTop), (anchorPrevView = scroller.clientHeight);
       // The reader's own scroll asks for older pieces again, however many were read in on their own. Ahead of the window's
       // top (turns still above those drawn) never for a window already asked from: a line down, or a page that failed,
@@ -4192,7 +4194,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     onResize: () => {
       // Looked at before the frame is drawn: a pane grown taller (the composer cleared as it sends) clamps the scroll
       // short of the room as last drawn, put back here before it is seen. The room is no box the watch sees resize.
-      if (holds(anchor)) anchorLook();
+      // Parked, the turns can clamp it as well, shorter for a moment.
+      if (holds(anchor) || anchor.phase === "parked") anchorLook();
       fill();
     },
   });
@@ -4358,7 +4361,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const anchorLook = () => {
     const el = scroller;
     if (!el?.isConnected) return;
-    if (!holds(anchor)) return;
+    if (!holds(anchor) && anchor.phase !== "parked") return;
     // Let go of the end by a writer that did not say so (`onLetGo` covers those that do): never put back from here.
     if (anchor.phase === "anchored" && !follow.stuck) return anchorLetGo();
     // On its way there: the room (`anchorNear`, asked by the glide), and the screen kept as far from it as it was.

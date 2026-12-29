@@ -11,7 +11,8 @@
 //     keyboard as under the pointer, in a reply and in the cards of a question, a late answer and a second opinion; a
 //     shell block's the same; Wrap that is on, a step further the same way;
 //   - 1440x1200, replies of 36 to 46 lines: each ends at the thread's end or with the way there offered, never short of
-//     it with neither, and the screen never falls back up.
+//     it with neither, and the screen never falls back up. Nor on a tablet, under a finger and a trackpad, and a phone, in
+//     the replies around the one its closing fence alone (a line of code until it is whole) takes past the screen's foot.
 //
 //   CHROME=/path/to/chrome node --test test/code-fold-show-less-browser.test.mjs
 //
@@ -32,6 +33,7 @@ const DIST = process.env.SHOW_LESS_DIST ?? "";
 const DESKTOP = { name: "desktop", width: 1440, height: 900, finger: false };
 const TABLET = { name: "tablet", width: 834, height: 1194, finger: true };
 const PHONE = { name: "phone", width: 390, height: 844, finger: true };
+const TRACKPAD = { ...TABLET, name: "tablet, trackpad", finger: false };
 const TALL = { name: "tall", width: 1440, height: 1200, finger: false };
 
 const code = (n) => Array.from({ length: n }, (_, i) => `const step${i} = ${i};`).join("\n");
@@ -333,11 +335,13 @@ const SENT = `(() => {
   const s = ${MSGS}, t = s.getBoundingClientRect(), me = [...s.querySelectorAll(':scope > article.me')].pop(), b = ${BLOCK};
   return { me: me ? Math.round(me.getBoundingClientRect().top - t.top) : null, anchor: s.dataset.anchor ?? null, reach: s.querySelector(':scope > .th-reach')?.getAttribute('data-reach') ?? null, scroll: Math.round(s.scrollTop), view: s.clientHeight,
     gap: Math.round(s.scrollHeight - s.scrollTop - s.clientHeight), jump: !!document.querySelector('.th .desk-dn'), lines: b?.querySelector('pre code')?.textContent.replace(/\\n$/, '').split('\\n').length ?? 0,
+    foot: (() => { const e = [...s.children].findLast((c) => !['absolute', 'fixed'].includes(getComputedStyle(c).position) && c.getBoundingClientRect().height); return Math.round(t.bottom - e.getBoundingClientRect().bottom - parseFloat(getComputedStyle(s).paddingBottom)); })(),
+    line: b ? parseFloat(getComputedStyle(b.querySelector('pre code')).lineHeight) : 0,
     live: !!b?.closest('[data-markdown=root]').hasAttribute('data-streaming'), says: b?.querySelector(':scope > .pz-more')?.textContent ?? null };
 })()`;
 
-async function nearFoot(page, lines) {
-  const id = await open(page, TALL, "ink", [], `Near the foot ${lines} ${++n}`);
+async function nearFoot(page, lines, size = TALL) {
+  const id = await open(page, size, "ink", [], `Near the foot ${lines} ${++n}`);
   const earlier = Array.from({ length: 40 }, (_, i) => `Host ${i + 1} is on the old release, healthy, with room beside it for the new one.`).join("\n\n");
   await say(id, [{ kind: "message", from: member, text: "Is every host ready?" }, { kind: "text", text: earlier }]);
   await page.until(`(() => { const s = ${MSGS}; return s.textContent.includes('Host 40 ') && s.scrollHeight > s.clientHeight * 1.5 && s.scrollHeight - s.scrollTop - s.clientHeight <= 2; })()`, 30_000);
@@ -351,19 +355,37 @@ async function nearFoot(page, lines) {
   return { frames: await page.run(FRAMES), left: await page.run(SENT) };
 }
 
+/** What went wrong at the foot, if anything, the reply of `lines` lines over. */
+function footed(lines, { frames, left }) {
+  const last = frames.findLastIndex((f) => f.live);
+  const scrolls = frames.slice(last).map((f) => f.scroll);
+  const said = { lines, left, scrolls: scrolls.filter((s, i) => i === 0 || s !== scrolls[i - 1]) };
+  console.log(`near the foot: ${J(said)}`);
+  const wrong = [];
+  // Short of its end with nothing said: the thread's last words out of sight and no way to them.
+  if (left.gap > 2 && !left.jump && !left.reach) wrong.push({ why: "short of its end", ...said });
+  if (left.says && !left.jump && left.gap > 2) wrong.push({ why: "Show less below the fold, no way there", ...said });
+  if (scrolls.some((s, i) => i > 0 && s < scrolls[i - 1] - 1)) wrong.push({ why: "fell back up", ...said });
+  return wrong;
+}
+
 function feet(page) {
+  for (const size of [TABLET, TRACKPAD, PHONE]) {
+    test(`${size.name} (${size.width}x${size.height}), the replies about as long as the screen: the screen never falling back up`, async () => {
+      // The room a short reply leaves as it streams says how many lines would fill it.
+      const short = (await nearFoot(page(), 6, size)).frames.findLast((f) => f.live && f.lines > 1);
+      assert.ok(short?.anchor === "anchored" && short.foot > 0 && short.line > 0, `held, with room below: ${J(short)}`);
+      const full = short.lines + Math.floor(short.foot / short.line);
+      const wrong = [];
+      for (let lines = full - 2; lines <= full + 1; lines++) wrong.push(...footed(lines, await nearFoot(page(), lines, size)));
+      assert.deepEqual(wrong, []);
+    });
+  }
+
   test("1440x1200, replies of 36 to 46 lines: at the thread's end or with the way there offered, the screen never falling back up", async () => {
     const wrong = [];
     for (let lines = 36; lines <= 46; lines++) {
-      const { frames, left } = await nearFoot(page(), lines);
-      const last = frames.findLastIndex((f) => f.live);
-      const scrolls = frames.slice(last).map((f) => f.scroll);
-      const said = { lines, left, scrolls: scrolls.filter((s, i) => i === 0 || s !== scrolls[i - 1]) };
-      console.log(`near the foot: ${J(said)}`);
-      // Short of its end with nothing said: the thread's last words out of sight and no way to them.
-      if (left.gap > 2 && !left.jump && !left.reach) wrong.push({ why: "short of its end", ...said });
-      if (left.says && !left.jump && left.gap > 2) wrong.push({ why: "Show less below the fold, no way there", ...said });
-      if (scrolls.some((s, i) => i > 0 && s < scrolls[i - 1] - 1)) wrong.push({ why: "fell back up", ...said });
+      wrong.push(...footed(lines, await nearFoot(page(), lines)));
     }
     assert.deepEqual(wrong, []);
   });
