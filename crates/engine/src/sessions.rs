@@ -9650,6 +9650,27 @@ fn auto_unavailable(
     })
 }
 
+/// [`auto_unavailable`] for a host's bare system job ([`BareRun`]). A
+/// read-only supervised one is let through on a harness whose bare launch
+/// turns every tool off itself ([`zeron_harness::bare_disables_tools`]: Pi
+/// offers full access alone, since its chats cannot ask): with no tool there
+/// is nothing to ask about. Everything else is refused as a chat's run is:
+/// Auto where it is not offered, and read-only on a harness held to it only by
+/// asking (Antigravity). Never for a chat's run, which has its tools.
+fn bare_auto_unavailable(
+    harness_id: HarnessId,
+    request: &RunRequest,
+    offered: &[zeron_proto::AccessMode],
+) -> Option<zeron_harness::HarnessError> {
+    let read_only_supervised = request.sandbox == zeron_proto::SandboxLevel::ReadOnly
+        && !request.auto_approve
+        && request.access == zeron_proto::AccessMode::Supervised;
+    if read_only_supervised && zeron_harness::bare_disables_tools(harness_id) {
+        return None;
+    }
+    auto_unavailable(request, offered)
+}
+
 /// A reviewer's words as the doc keeps them: their first `max` characters.
 fn cap_review_text(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
@@ -14084,7 +14105,12 @@ impl SessionsEngine {
         request: &mut RunRequest,
     ) -> Result<(Arc<dyn Harness>, Arc<tokio::sync::OwnedRwLockReadGuard<()>>), EngineError> {
         let harness = self.inner.registry.resolve(harness_id)?;
-        if let Some(refused) = auto_unavailable(request, harness.access_modes()) {
+        // Before its lease or its sign-in: a harness that keeps its tools
+        // never gets that far.
+        if !zeron_harness::supports_bare_runs(harness_id) {
+            return Err(zeron_harness::bare_unsupported(harness.display_name()).into());
+        }
+        if let Some(refused) = bare_auto_unavailable(harness_id, request, harness.access_modes()) {
             return Err(refused.into());
         }
         let lease = Arc::new(self.inner.registry.execution_lease(harness_id).await);
@@ -14315,6 +14341,191 @@ mod bare_job_tests {
         // However the stand-in takes a stop, the stream ends.
         let ended = tokio::time::timeout(std::time::Duration::from_secs(5), run.events.collect::<Vec<_>>()).await;
         assert!(ended.is_ok());
+    }
+
+    /// The stand-in under another harness's id, offering `modes` alone and
+    /// never holding read-only by itself, as Pi does. It notes how each bare
+    /// job reached it; with no tool to ask about, it then says its script
+    /// (the stand-in would play asking before a command, supervised).
+    struct Posing {
+        id: HarnessId,
+        modes: &'static [zeron_proto::AccessMode],
+        given: Arc<Mutex<Vec<Given>>>,
+        inner: zeron_harness::mock::MockHarness,
+    }
+
+    /// A run's sandbox, access and whether it is approved outright.
+    type Given = (zeron_proto::SandboxLevel, zeron_proto::AccessMode, bool);
+
+    impl Posing {
+        fn noted(&self, request: RunRequest) -> RunRequest {
+            lock(&self.given).push((request.sandbox, request.access, request.auto_approve));
+            RunRequest { access: zeron_proto::AccessMode::FullAccess, ..request }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Harness for Posing {
+        fn id(&self) -> HarnessId {
+            self.id
+        }
+        fn display_name(&self) -> &str {
+            "Posing"
+        }
+        fn supports_steering(&self) -> bool {
+            self.inner.supports_steering()
+        }
+        fn steering_mode(&self) -> zeron_proto::SteeringMode {
+            self.inner.steering_mode()
+        }
+        fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
+            self.inner.reasoning_levels()
+        }
+        fn access_modes(&self) -> &[zeron_proto::AccessMode] {
+            self.modes
+        }
+        fn holds_read_only(&self) -> bool {
+            false
+        }
+        async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
+            self.inner.models().await
+        }
+        async fn run(
+            &self,
+            request: RunRequest,
+            controls: RunControls,
+        ) -> Result<futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>, zeron_harness::HarnessError> {
+            self.inner.run(self.noted(request), controls).await
+        }
+        async fn open_bare(&self, request: RunRequest) -> Result<Option<Box<dyn zeron_harness::BareStandby>>, zeron_harness::HarnessError> {
+            self.inner.open_bare(self.noted(request)).await
+        }
+    }
+
+    const FULL_ACCESS_ALONE: &[zeron_proto::AccessMode] = &[zeron_proto::AccessMode::FullAccess];
+
+    const READ_ONLY_REFUSED: &str =
+        "This agent can't run read-only: it can't ask before commands and file changes. Choose another agent.";
+
+    fn posing(dir: &std::path::Path, id: HarnessId, bare: bool) -> (SessionsEngine, Arc<Host>, Arc<Mutex<Vec<Given>>>) {
+        let (sessions, host) = engine(dir, bare, answer());
+        let given = Arc::new(Mutex::new(Vec::new()));
+        sessions.inner.registry.register(Arc::new(Posing {
+            id,
+            modes: FULL_ACCESS_ALONE,
+            given: given.clone(),
+            inner: zeron_harness::mock::MockHarness { script: answer() },
+        }));
+        (sessions, host, given)
+    }
+
+    /// A bare job as the node asks for it: read-only, asking before
+    /// everything, nothing approved.
+    fn node_request(prompt: &str) -> RunRequest {
+        RunRequest {
+            sandbox: zeron_proto::SandboxLevel::ReadOnly,
+            access: zeron_proto::AccessMode::Supervised,
+            auto_approve: false,
+            ..request(prompt)
+        }
+    }
+
+    /// Why both ways of starting a bare job of `request` on `id` were
+    /// refused, the same both times.
+    async fn refused(sessions: &SessionsEngine, id: HarnessId, request: RunRequest) -> String {
+        let run = sessions.run_bare(id, "k", request.clone()).await.err().expect("the run is refused").to_string();
+        let standby = sessions.open_bare_standby(id, "k", request).await.err().expect("the standby is refused").to_string();
+        assert_eq!(run, standby);
+        run
+    }
+
+    /// Pi cannot ask, so it offers full access alone; its bare launch has no
+    /// tool to ask about, so a read-only system job runs there, cold or on a
+    /// standby.
+    #[tokio::test]
+    async fn a_read_only_bare_job_runs_on_a_harness_that_turns_its_tools_off() {
+        let pi = zeron_harness::PiHarness::new();
+        assert_eq!((pi.access_modes(), pi.holds_read_only()), (FULL_ACCESS_ALONE, false), "what the stand-in poses as");
+        let dir = tempfile::tempdir().unwrap();
+        let (sessions, host, given) = posing(dir.path(), HarnessId::Pi, true);
+        let said = AgentEvent::TextDelta { text: "clean words".into() };
+
+        let run = sessions.run_bare(HarnessId::Pi, "ask:naming:1", node_request("um words")).await.unwrap();
+        let events: Vec<AgentEvent> = run.events.map(|e| e.unwrap()).collect().await;
+        assert!(events.contains(&said), "{events:?}");
+
+        let standby = sessions.open_bare_standby(HarnessId::Pi, "warm:1", node_request("")).await.unwrap().expect("a standby");
+        let run = standby.ask("um words").await.unwrap();
+        let events: Vec<AgentEvent> = run.events.map(|e| e.unwrap()).collect().await;
+        assert!(events.contains(&said), "{events:?}");
+        assert_eq!(*lock(&host.prepared), vec![Some("ask:naming:1".to_owned()), Some("warm:1".to_owned())]);
+        let read_only = (zeron_proto::SandboxLevel::ReadOnly, zeron_proto::AccessMode::Supervised, false);
+        assert_eq!(*lock(&given), vec![read_only, read_only], "let through as it was asked, never widened");
+    }
+
+    /// The exemption is a bare job's alone: a chat's read-only run on Pi,
+    /// which has its tools, is refused as before.
+    #[test]
+    fn a_chats_read_only_run_on_pi_is_still_refused() {
+        let pi = zeron_harness::PiHarness::new();
+        for access in [zeron_proto::AccessMode::Supervised, zeron_proto::AccessMode::FullAccess] {
+            for auto_approve in [false, true] {
+                let mut chat = RunRequest { access, auto_approve, ..node_request("x") };
+                hold_read_only(&mut chat, pi.holds_read_only());
+                let why = auto_unavailable(&chat, pi.access_modes()).expect("refused").to_string();
+                assert!(why.contains(READ_ONLY_REFUSED), "{access:?} {auto_approve}: {why}");
+            }
+        }
+    }
+
+    /// A harness that keeps its tools is refused before anything is readied
+    /// for it, whatever it was asked with.
+    #[tokio::test]
+    async fn a_harness_that_runs_no_bare_job_is_refused_before_it_is_prepared() {
+        for id in [HarnessId::Cursor, HarnessId::Muse] {
+            let dir = tempfile::tempdir().unwrap();
+            let (sessions, host, given) = posing(dir.path(), id, true);
+            for request in [node_request("x"), request("x")] {
+                let why = refused(&sessions, id, request).await;
+                assert!(why.contains(&zeron_harness::bare_unsupported("Posing").to_string()), "{id:?}: {why}");
+            }
+            assert!(lock(&host.prepared).is_empty() && lock(&given).is_empty(), "{id:?}: never prepared, never started");
+        }
+    }
+
+    /// Antigravity keeps its tools in a bare job, held back by what it asks:
+    /// one that cannot ask is refused, and never prepared.
+    #[tokio::test]
+    async fn a_bare_job_on_antigravity_still_needs_a_mode_that_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sessions, host, given) = posing(dir.path(), HarnessId::Antigravity, true);
+        let why = refused(&sessions, HarnessId::Antigravity, node_request("x")).await;
+        assert!(why.contains(READ_ONLY_REFUSED), "{why}");
+        assert!(lock(&host.prepared).is_empty() && lock(&given).is_empty(), "never prepared, never started");
+    }
+
+    /// Auto on Pi would run with full access: refused for a bare job too.
+    #[tokio::test]
+    async fn a_bare_job_in_auto_is_still_refused_where_auto_is_not_offered() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sessions, host, given) = posing(dir.path(), HarnessId::Pi, true);
+        let auto = RunRequest { access: zeron_proto::AccessMode::Auto, ..node_request("x") };
+        let why = refused(&sessions, HarnessId::Pi, auto).await;
+        assert!(why.contains("can't run in Auto"), "{why}");
+        assert!(lock(&host.prepared).is_empty() && lock(&given).is_empty(), "never prepared, never started");
+    }
+
+    /// Let through read-only, a run its host did not make bare (Pi with its
+    /// tools) still never starts.
+    #[tokio::test]
+    async fn a_read_only_run_on_pi_the_host_did_not_make_bare_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sessions, host, given) = posing(dir.path(), HarnessId::Pi, false);
+        let why = refused(&sessions, HarnessId::Pi, node_request("x")).await;
+        assert!(why.contains("must be a host's bare system job"), "{why}");
+        assert_eq!(lock(&host.prepared).len(), 2, "its host was asked, and did not");
+        assert!(lock(&given).is_empty(), "never started");
+        assert!(sessions.inner.registry.try_update_lease(HarnessId::Pi).is_some(), "nothing holds the harness");
     }
 }
 

@@ -1997,7 +1997,7 @@ pub(crate) fn framed_bare_prompt(system: &str, prompt: &str) -> String {
 
 /// The refusal for a driver that cannot run a bare system job (it has no
 /// way to turn its tools off).
-pub(crate) fn bare_unsupported(agent: &str) -> HarnessError {
+pub fn bare_unsupported(agent: &str) -> HarnessError {
     HarnessError::Protocol(format!(
         "{agent} cannot run a bare system job (it cannot turn its tools off)"
     ))
@@ -2018,6 +2018,24 @@ pub fn supports_bare_runs(id: HarnessId) -> bool {
             | HarnessId::Opencode
             | HarnessId::Pi
             | HarnessId::Antigravity
+            | HarnessId::Mock
+    )
+}
+
+/// The drivers of [`supports_bare_runs`] whose bare launch turns every tool
+/// off itself, so a bare job there has nothing to ask about and needs no mode
+/// that asks ([`AccessMode::Supervised`]) to stay read-only: Claude Code,
+/// Codex, OpenCode and Pi (and the stand-in). Not Antigravity: it keeps its
+/// built-in tools, held back only by the permissions it asks for (each one
+/// refused) and by the cut at its first tool call. An allowlist, of bare runs
+/// alone: a chat's run on any of these has its tools.
+pub fn bare_disables_tools(id: HarnessId) -> bool {
+    matches!(
+        id,
+        HarnessId::ClaudeCode
+            | HarnessId::Codex
+            | HarnessId::Opencode
+            | HarnessId::Pi
             | HarnessId::Mock
     )
 }
@@ -2700,6 +2718,22 @@ mod bare_standby_tests {
         for id in [HarnessId::Muse, HarnessId::Cursor, HarnessId::Grok, HarnessId::Devin, HarnessId::Hermes, HarnessId::Fx, HarnessId::CodexSecurity] {
             assert!(!keeps_bare_standby(id), "{id:?}");
         }
+    }
+
+    /// Only a driver that runs bare jobs is said to turn its tools off for
+    /// one, and exactly those that do: Antigravity runs them but keeps its
+    /// tools, so it still needs a mode that asks.
+    #[test]
+    fn only_the_drivers_that_turn_their_tools_off_say_so() {
+        for id in HarnessId::ALL {
+            assert!(!bare_disables_tools(id) || supports_bare_runs(id), "{id:?}");
+            let expected = matches!(id, HarnessId::ClaudeCode | HarnessId::Codex | HarnessId::Opencode | HarnessId::Pi | HarnessId::Mock);
+            assert_eq!(bare_disables_tools(id), expected, "{id:?}");
+        }
+        for id in [HarnessId::Antigravity, HarnessId::Muse, HarnessId::Cursor, HarnessId::Grok, HarnessId::Devin, HarnessId::Hermes, HarnessId::Fx, HarnessId::CodexSecurity] {
+            assert!(!bare_disables_tools(id), "{id:?}");
+        }
+        assert!(supports_bare_runs(HarnessId::Antigravity), "it runs them, held by its permissions");
     }
 
     /// A driver that keeps no standby says so: its host runs the job cold.
