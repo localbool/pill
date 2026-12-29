@@ -36,9 +36,14 @@
 - **Network.** `uber.com`, `*.uber.com`, `*.ubereats.com`.
 - **Files (`permissions.files`).** `~/Library/Application Support/uber`:
   the CLI keeps each profile's sealed session there
-  (`profiles/<profile>/`), beside its own local files, at a fixed path
-  under the member's home folder that Pill does not move on macOS. Declared
-  since the CLI makes and reads it on every run, `rides status` included.
+  (`profiles/<profile>/`), beside its own local files, and makes and reads
+  it on every run, `rides status` included. The key that opens the session is
+  in the login Keychain, and that is why the trigger has to run outside the
+  sandbox ([Where it runs](#trigger-ridesstatus_changed)): no folder given to
+  the CLI changes it. `UBER_HOME` does move the folder (`dist/main.js` 0.1.0
+  reads it first), and Pill leaves it unset: alone it would leave the Keychain
+  denied, and it would sign out everyone whose session is in the default
+  folder.
 
 ## Keychain guard
 
@@ -83,6 +88,15 @@ included.
   its session key is in, so held there every poll failed. `permissions.files`
   is what says so. It still runs the manifest's words alone, takes no
   parameter, and starts under the Keychain guard above.
+- **It may start a browser.** Where Uber answers 401 or 403, or says the
+  session is not authorized, `rides status` opens `m.uber.com` in a headless
+  `agent-browser` with the profile's own browser folder, waits up to 25 s for
+  it to be signed in, saves the session again and asks once more
+  (`withRefresh`, `Z1`). In the sandbox the poll never got that
+  far; outside it an unattended poll can do this, with whichever
+  `agent-browser` is on `PATH`
+  ([the binding below](#agent-browser-binding)). It opens a visible window for
+  Uber Eats alone, which no trigger reads.
 
 **Not proved live.** Its shape is read from the pinned package; no poll of a
 signed-in account has been read through to an event. The CLI needs the
@@ -114,7 +128,10 @@ opt-out values, not paths.
   `permissions.files` says. It denies both the CLI's state folder and the
   Keychain, so the CLI stops with the `EPERM` above before it reads or
   changes a session. Threads on the Mac itself, and the trigger, are
-  unaffected. A fix needs a platform change, not one to this manifest.
+  unaffected. A way to run it in the sandbox may exist and is untested:
+  `UBER_HOME` for the folder, with a key Pill keeps given as
+  `UBER_SESSION_KEY` (64 hex digits, read before the Keychain). Everyone
+  signed in now would have to sign in again.
 - **No LICENSE file in the repository** (GitHub reports none; the root has
   no LICENSE). MIT is declared in `package.json` and the README only. Ask
   upstream to add one before a public stable release.

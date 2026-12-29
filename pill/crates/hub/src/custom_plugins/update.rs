@@ -6,12 +6,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pill_plugin::integration::{AuthFlow, AuthWay, CapabilityTier, FieldPort, IntegrationManifest, SecretKind};
+use pill_plugin::integration::{AuthFlow, AuthWay, CapabilityTier, ExecutionLocality, FieldPort, IntegrationManifest, RuntimeMode, SecretKind};
 use pill_proto::{IntegrationConnectionRow, IntegrationProfileRow, PluginChange, PluginExecution};
 use serde_json::Value;
 
-use super::execution_of;
-use crate::integrations::Entry;
+use super::{execution_of, word};
+use crate::integrations::{trigger_confined, Entry};
 
 /// Why `new` may not take the place of `old` over what is kept under it,
 /// each part that changed named; none where everything kept still reads as
@@ -171,7 +171,7 @@ fn same_sign_in(was: &AuthWay<'_>, now: &AuthWay<'_>) -> bool {
 /// of thing, empty ones left out. What the lists do not say in full is named
 /// by its place in the manifest under `other`, so no change goes unsaid.
 pub fn changes(old: &Entry, new: &Entry) -> Vec<PluginChange> {
-    let (was, now) = (said(&old.manifest), said(&new.manifest));
+    let (was, now) = (said(old), said(new));
     let mut out: Vec<PluginChange> = was
         .into_iter()
         .zip(now)
@@ -197,7 +197,8 @@ fn line_of<'a>(words: impl IntoIterator<Item = &'a String>) -> String {
 
 /// What a manifest runs, reaches and is held to, as lines by kind, always
 /// the same kinds in the same order.
-fn said(manifest: &IntegrationManifest) -> Vec<(&'static str, Vec<String>)> {
+fn said(entry: &Entry) -> Vec<(&'static str, Vec<String>)> {
+    let manifest = &entry.manifest;
     let runtime = &manifest.runtime;
     // Every field by name: one added later is said here or left out here,
     // never missed.
@@ -214,7 +215,8 @@ fn said(manifest: &IntegrationManifest) -> Vec<(&'static str, Vec<String>)> {
         provider_env_overrides,
         // Always so: the owner's switch on its connection decides it.
         proxy_allowed: _,
-        local_host_only,
+        // One place it may be held to of several: said with them below.
+        local_host_only: _,
         network_hosts,
         egress_ports,
         exec_helpers,
@@ -243,6 +245,7 @@ fn said(manifest: &IntegrationManifest) -> Vec<(&'static str, Vec<String>)> {
     }));
     let mut files = manifest.permissions.files.clone();
     files.extend(seed_files.into_iter().map(|path| format!("profile: {path}")));
+    files.extend(manifest.permissions.os_permissions.iter().map(|permission| format!("macOS permission: {}", word(permission))));
     let installs = install.map(|plan| {
         let mut lines = vec![line_of([Some(plan.strategy), plan.package, plan.version].iter().flatten())];
         lines.extend(plan.downloads.into_iter().map(|file| format!("{} {} {}", file.platform, file.url, file.sha256.unwrap_or_default())));
@@ -258,8 +261,19 @@ fn said(manifest: &IntegrationManifest) -> Vec<(&'static str, Vec<String>)> {
         format!("{}{way}: {}", step.step, line_of(step.mcp_tool.iter().chain(&step.args)))
     });
     let mut other_machines = Vec::new();
-    if local_host_only {
-        other_machines.push("run on its own machine as its own do, not sandboxed".to_owned());
+    match runtime.execution_locality {
+        ExecutionLocality::LocalHostOnly => other_machines.push("runs only on the machine it is set up on".to_owned()),
+        ExecutionLocality::MacosNodeOnly => other_machines.push("runs only on a Mac".to_owned()),
+        ExecutionLocality::AnyNode | ExecutionLocality::HubDirect => {}
+    }
+    // Read by the rule its runs are planned by, whichever part of the
+    // manifest takes it out of the sandbox.
+    if !trigger_confined(entry) {
+        match runtime.mode {
+            RuntimeMode::Cli if !manifest.triggers.is_empty() => other_machines.push("its triggers run on its machine as that machine's own runs do, not sandboxed".to_owned()),
+            RuntimeMode::StdioMcp => other_machines.push("its server runs on its machine not sandboxed, for other machines too".to_owned()),
+            RuntimeMode::Cli | RuntimeMode::RemoteMcp => {}
+        }
     }
     other_machines.extend(runtime.proxy_max_tier.map(|tier| format!("at most {}", tier.as_str())));
     let tiers = &runtime.capability_tiers;
@@ -322,7 +336,7 @@ fn blocked(manifest: &IntegrationManifest) -> Vec<String> {
 const NESTED: [&str; 6] = ["agent_hints", "auth", "install", "permissions", "profiles", "runtime"];
 
 /// What [`said`] says in full, by its place in the manifest.
-const SAID: [&str; 38] = [
+const SAID: [&str; 39] = [
     "auth.login_args",
     "auth.logout_args",
     "auth.test_args",
@@ -336,6 +350,7 @@ const SAID: [&str; 38] = [
     "install.version",
     "permissions.files",
     "permissions.network",
+    "permissions.os_permissions",
     "profiles.config_dir_env",
     "runtime.args",
     "runtime.block_bare_env_vars",
@@ -464,6 +479,56 @@ mod tests {
         // What it may keep of an answer is no word of it, and is named.
         let kept = with(&was, |m| m["triggers"][0]["field_allowlist"] = json!(["id", "state"]));
         assert_eq!(change(&changes(&entry(&was), &entry(&kept)), "other").added, ["triggers"]);
+    }
+
+    /// Whatever takes a plugin's triggers, or its server, out of the
+    /// sandbox is said, and so is what puts them back: held to a Mac or to
+    /// one machine, given a macOS permission or files of the machine's.
+    #[test]
+    fn an_update_that_leaves_the_sandbox_says_so() {
+        const TRIGGERS: &str = "its triggers run on its machine as that machine's own runs do, not sandboxed";
+        const SERVER: &str = "its server runs on its machine not sandboxed, for other machines too";
+        type Change<'a> = &'a dyn Fn(&mut Value);
+        let ways: [(&str, Change<'_>, &str, &str); 4] = [
+            ("macos_node_only", &|m| m["runtime"]["execution_locality"] = json!("macos_node_only"), "other_machines", "runs only on a Mac"),
+            ("local_host_only", &|m| m["runtime"]["execution_locality"] = json!("local_host_only"), "other_machines", "runs only on the machine it is set up on"),
+            ("os_permissions", &|m| m["permissions"]["os_permissions"] = json!(["full_disk_access"]), "files", "macOS permission: full_disk_access"),
+            ("files", &|m| m["permissions"]["files"] = json!(["~/reports"]), "files", "~/reports"),
+        ];
+        // On a Mac alone from the start, as `macos_node_only` asks: nothing
+        // else of the file changes with it.
+        for (base, unheld) in [(manifest(ID), TRIGGERS), (mcp_manifest("com.example.askdesk"), SERVER)] {
+            let was = with(&base, |m| m["runtime"]["os_support"] = json!(["macos"]));
+            let held = entry(&was);
+            assert!(trigger_confined(&held), "{unheld}");
+            for (way, change_to, what, line) in ways {
+                let free = entry(&with(&was, change_to));
+                assert!(!trigger_confined(&free), "{way}");
+                let (out, back) = (changes(&held, &free), changes(&free, &held));
+                for said in [line, unheld] {
+                    let what = if said == unheld { "other_machines" } else { what };
+                    assert!(change(&out, what).added.iter().any(|added| added == said), "{way}: {said}: {out:?}");
+                    assert!(change(&back, what).removed.iter().any(|removed| removed == said), "{way}, taken away: {said}: {back:?}");
+                }
+                assert!(out.iter().chain(&back).all(|change| change.what != "other"), "{way}: said in words, not by its place: {out:?}");
+            }
+        }
+
+        // From one way out of it to another: where it runs is said, and that
+        // it is not sandboxed is no change.
+        let local = with(&manifest(ID), |m| {
+            m["runtime"]["os_support"] = json!(["macos"]);
+            m["runtime"]["execution_locality"] = json!("local_host_only");
+        });
+        let mac = with(&local, |m| m["runtime"]["execution_locality"] = json!("macos_node_only"));
+        let all = changes(&entry(&local), &entry(&mac));
+        assert_eq!((all.len(), &change(&all, "other_machines").added[..], &change(&all, "other_machines").removed[..]), (1, &["runs only on a Mac".to_owned()][..], &["runs only on the machine it is set up on".to_owned()][..]));
+
+        // One with no trigger has none to run outside it, and its first says so.
+        let quiet = with(&mac, |m| m["triggers"] = json!([]));
+        let all = changes(&entry(&with(&quiet, |m| m["runtime"]["execution_locality"] = json!("any_node"))), &entry(&quiet));
+        assert_eq!(change(&all, "other_machines").added, ["runs only on a Mac"]);
+        assert_eq!(change(&changes(&entry(&quiet), &entry(&mac)), "other_machines").added, [TRIGGERS]);
     }
 
     /// A hosted plugin whose region picks its server's host, `tld` Europe's.

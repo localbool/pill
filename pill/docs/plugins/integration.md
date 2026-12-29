@@ -2686,8 +2686,10 @@ to say so, or its trigger fails at every poll: it is `local_host_only` or
 `macos_node_only`, or declares `permissions.files` or
 `permissions.os_permissions`. Its triggers then run as the machine's own runs
 do, still with the manifest's words alone and every check of them kept.
-Declare the folder a CLI keeps its state in when no variable moves it (Uber's
-`~/Library/Application Support/uber`).
+Declare a folder of the person's own that a CLI has to read (iMessage's
+`~/Library/Messages`). A state folder that a variable can move into the
+profile's own need not be declared, unless the CLI also needs something else
+the sandbox denies.
 
 **Scheduled polls and filter scripts.** A routine can also call any
 integration on a schedule and run a filter script over what comes back
@@ -3975,7 +3977,10 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
     `secret_variables`, `setup` and `sign_ins`; anything else is named by
     its place alone, under `other` (`agent_hints.safety_notes`). What a
     setup field gives a hosted server's address is said under `server`, as
-    the address is.
+    the address is; a macOS permission (`permissions.os_permissions`) under
+    `files`; and under `other_machines`, that it runs only on a Mac or on
+    the machine it is set up on, and that its triggers, or its MCP server,
+    run outside the sandbox.
   - **Held to a new plugin's checks**, and refused where what is kept would
     no longer mean what it did: how it runs (`runtime.mode`); and for the
     profiles it has, the way in each uses (its flow, OAuth client,
