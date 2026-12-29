@@ -1219,6 +1219,55 @@ fn an_ask_to_make_or_change_a_routine_with_no_program_names_its_machine_and_neve
     }
 }
 
+/// A sandbox provider is named in a routine's ask only to a thread its
+/// reach covers. One out of its reach is "a provider", as one that is not
+/// there is, alone or in a chain, with a program or none: neither its name
+/// nor any provider's id is in the ask.
+#[test]
+fn an_ask_about_a_routine_names_a_provider_only_where_its_reach_covers_the_thread() {
+    let mut w = World::new();
+    let ops = w.project("Ops");
+    let hive = w.hive(&ops);
+    let vault = w.project("Vault");
+    for (plugin, name) in [("/opt/open", "Open cloud"), ("/opt/kept", "Vault cloud")] {
+        let add = serde_json::json!({ "name": "sandbox_provider.add", "args": { "kind": "custom", "plugin": plugin, "name": name, "fields": {} } });
+        w.ok(w.member(), serde_json::from_value(add).unwrap());
+    }
+    let providers = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers;
+    let of = |name: &str| providers.iter().find(|p| p.name == name).unwrap().id.clone();
+    let (open, kept) = (of("Open cloud"), of("Vault cloud"));
+    for (provider, project) in [(&open, &ops), (&kept, &vault)] {
+        let reach = Reach { projects: ProjectReach::Only { projects: vec![project.clone()] }, ..Reach::nowhere() };
+        w.ok(w.member(), Command::ReachSet(ReachSet { target: ReachTarget::SandboxProvider { provider: provider.clone() }, reach: Some(reach), force: true, inherit: false }));
+    }
+    let gone = SandboxProviderId::parse("sbx_01M9TXHAKJR5DPYQXQCJC9REB1").unwrap();
+    let id: RoutineId = made(&w.ok(w.member(), Command::RoutineCreate(create(in_project(&ops), "Notes", hourly(), turn("Write the notes."), None))));
+    // Not on his word, so each is asked.
+    on_the_hubs_turn(&mut w, &hive);
+
+    for (target, want) in [
+        (ExecTarget::Sandbox { provider: open.clone() }, "in a sandbox at Open cloud"),
+        (ExecTarget::Sandbox { provider: kept.clone() }, "in a sandbox at a provider"),
+        (ExecTarget::Sandbox { provider: gone }, "in a sandbox at a provider"),
+        (ExecTarget::SandboxChain { providers: vec![open, kept] }, "in a sandbox at Open cloud, else at a provider"),
+    ] {
+        let settings = Some(RoutineSettings { target: Some(target), ..RoutineSettings::default() });
+        // With no program, in plain words; with one, by the routine's own.
+        for (change, label) in [
+            (RoutineUpdate { settings: settings.clone(), ..update(&id) }, "target"),
+            (RoutineUpdate { settings, gate: Some(Some(gate())), ..update(&id) }, "Its threads run:"),
+        ] {
+            let ask = raised(&w.ok(World::agent(&hive), Command::RoutineUpdate(change)));
+            let PartSpec::Change { before, after, .. } = &ask.parts[0].spec else { panic!("a change: {ask:?}") };
+            let blocks = serde_json::to_string(&ask.parts[0].blocks).unwrap();
+            assert!(after.contains(want) && blocks.contains(&format!("{label} {want}")), "{label} {want}: {after}\n{blocks}");
+            for words in [&ask.title, before, after, &blocks] {
+                assert!(!words.contains(SandboxProviderId::PREFIX) && !words.contains("Vault cloud"), "{words}");
+            }
+        }
+    }
+}
+
 #[test]
 fn programs_too_long_for_an_asks_blocks_say_so_and_are_never_cut() {
     let mut w = World::new();

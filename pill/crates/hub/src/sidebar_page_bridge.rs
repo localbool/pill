@@ -2118,6 +2118,28 @@ mod tests {
         args
     }
 
+    /// A line of a field's attributes without the `//` comment it may end
+    /// in (`//` in a string is no comment). `depth` and `quoted` say, from
+    /// line to line, how deep in its brackets it is and whether in a string.
+    /// Anything but attributes on it, a field on the same line, fails here.
+    fn attribute_line<'a>(line: &'a str, depth: &mut usize, quoted: &mut bool) -> &'a str {
+        assert!(*quoted || *depth == 0 || !line.starts_with("pub "), "a field inside an attribute: `{line}`");
+        let mut escaped = false;
+        for (at, c) in line.char_indices() {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' if *quoted => escaped = true,
+                '"' => *quoted = !*quoted,
+                _ if *quoted => {}
+                '/' if line[at..].starts_with("//") => return line[..at].trim_end(),
+                '[' | '(' | '{' => *depth += 1,
+                ']' | ')' | '}' => *depth = depth.checked_sub(1).unwrap_or_else(|| panic!("a bracket closed twice: `{line}`")),
+                _ => assert!(*depth > 0 || c == '#' || c.is_whitespace(), "more than attributes on their line: `{line}`"),
+            }
+        }
+        line
+    }
+
     /// The fields serde writes of the struct `name`, read from its source: a
     /// flattened struct's in its place, one never written (`serde(skip)`)
     /// left out, one written and never read (`skip_deserializing`) in. Its
@@ -2134,11 +2156,10 @@ mod tests {
         assert!(container.is_empty(), "`{name}`: read what {container:?} does to its keys");
         let body = source[at + opening.len()..].split("\n}\n").next().unwrap();
         let (mut fields, mut attributes) = (Vec::new(), String::new());
-        let mut open = false;
+        let (mut depth, mut quoted) = (0, false);
         for line in body.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with("//")) {
-            if open || line.starts_with("#[") {
-                attributes.push_str(line);
-                open = !line.ends_with(']');
+            if quoted || depth > 0 || line.starts_with("#[") {
+                attributes.push_str(attribute_line(line, &mut depth, &mut quoted));
                 continue;
             }
             let (field, of) = line.strip_prefix("pub ").unwrap_or(line).strip_suffix(',').and_then(|line| line.split_once(": ")).unwrap_or_else(|| panic!("`{name}`: no field in `{line}`"));
@@ -2204,6 +2225,179 @@ pub struct Renamed {
         assert_eq!(read, want.map(|(key, unsaid)| (key.to_owned(), unsaid)));
         for unknown in ["Renamed", "NotThere"] {
             assert!(std::panic::catch_unwind(|| row_fields(&sources, unknown)).is_err(), "{unknown}");
+        }
+    }
+
+    /// The record's own bookkeeping, taken off by the read itself
+    /// (`reads::Seer::see`) before the bridge has the row. None is offered
+    /// as a key of a row: each is left out of its type's schema.
+    ///
+    /// The read takes a project's three off for a thread's sight and leaves
+    /// them for the member's own (`Seer::scrub_project`, `Seer::member`). A
+    /// View the member opens is read with the first, though the member is
+    /// the caller: [`page_sight`] always gives its sight a thread, made up
+    /// for the page's scope, so `Seer::member` is false for every View. Were
+    /// that to change, [`what_the_read_takes_off_reaches_no_view`] fails.
+    const TAKEN_OFF_BY_THE_READ: &[(RowCollection, &[&str])] = &[
+        (RowCollection::Projects, &["check_in_at_work", "check_in_ask_refreshed_at", "check_in_ask_refresh_at"]),
+        (RowCollection::Items, &["placed_by", "own_rev"]),
+        (RowCollection::Asks, &["own_rev"]),
+        (RowCollection::Threads, &["placed_by"]),
+    ];
+
+    /// Every field of [`TAKEN_OFF_BY_THE_READ`] is kept on a row of the
+    /// record and is in no row a View is read: the member's, on a project's
+    /// sidebar and on Home's, nor a thread's that calls through one. Looked
+    /// for in what the read answers, before the bridge takes off any more
+    /// ([`without_unsaid_fields`]).
+    #[tokio::test]
+    async fn what_the_read_takes_off_reaches_no_view() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-view-taken-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = std::sync::Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+        let path = dir.join("record.db");
+        let owner = crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: std::time::Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
+        let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+        let me = Actor::Member { member: owner.clone() };
+        let made = async |name: &str, args: Value, id: &str| -> String {
+            let command: pill_proto::Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            let applied = record.apply(pill_proto::Envelope::new(format!("taken-off-{name}"), me.clone(), command)).await.unwrap_or_else(|why| panic!("{name} was refused: {why:?}"));
+            let output = serde_json::to_value(&applied.output).unwrap();
+            output.pointer(id).and_then(Value::as_str).unwrap_or_else(|| panic!("{name}: no {id} in {output}")).to_owned()
+        };
+        let project = made("project.create", json!({ "name": "Spring launch" }), "/row/id").await;
+        let thread = made("thread.create", json!({ "project": project, "title": "Print run" }), "/row/id").await;
+        let item = made("item.file", json!({ "project": project, "title": "Order the paper stock" }), "/item").await;
+        let parts = json!([{ "id": "p1", "kind": "text", "question": "Which paper should it be?", "multiline": false, "required": true }]);
+        let ask = made("ask.raise", json!({ "thread": thread, "title": "Which paper?", "blocking": false, "parts": parts }), "/ask/id").await;
+
+        // Each written on its row, as the record keeps it.
+        let row_of = |collection: RowCollection| match collection {
+            RowCollection::Projects => ("r_project", project.as_str()),
+            RowCollection::Items => ("r_item", item.as_str()),
+            RowCollection::Asks => ("r_ask", ask.as_str()),
+            RowCollection::Threads => ("r_thread", thread.as_str()),
+            other => panic!("{other:?}: make a row of it here"),
+        };
+        let kept = |field: &str| match field {
+            "check_in_at_work" => json!([thread]),
+            "check_in_ask_refreshed_at" => json!({ (ask.as_str()): 1_800_000_000_000i64 }),
+            "check_in_ask_refresh_at" => json!(1_800_000_000_000i64),
+            "placed_by" => json!({ "kind": "thread", "thread": thread }),
+            "own_rev" => json!(1),
+            other => panic!("`{other}`: give it a value here"),
+        };
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+        for (collection, fields) in TAKEN_OFF_BY_THE_READ {
+            let (table, id) = row_of(*collection);
+            for field in *fields {
+                let changed = raw.execute(&format!("UPDATE {table} SET body = json_set(body, '$.{field}', json(?2)) WHERE id = ?1"), [id, &kept(field).to_string()]).unwrap();
+                assert_eq!(changed, 1, "{collection:?}: {id} is kept");
+            }
+        }
+        // The premise: the record has each, as a field of the row's type.
+        let (p, i, a, t) = (project.clone(), item.clone(), ask.clone(), thread.clone());
+        let stored = record
+            .read(move |store| {
+                Ok([
+                    (RowCollection::Projects, serde_json::to_value(store.find::<pill_proto::Project>(&p)?).unwrap()),
+                    (RowCollection::Items, serde_json::to_value(store.find::<Item>(&i)?).unwrap()),
+                    (RowCollection::Asks, serde_json::to_value(store.find::<pill_proto::Ask>(&a)?).unwrap()),
+                    (RowCollection::Threads, serde_json::to_value(store.find::<Thread>(&t)?).unwrap()),
+                ])
+            })
+            .await
+            .unwrap();
+        for (collection, fields) in TAKEN_OFF_BY_THE_READ {
+            let (_, row) = stored.iter().find(|(of, _)| of == collection).unwrap();
+            for field in *fields {
+                assert_eq!(row[*field], kept(field), "{collection:?}: the premise, the record keeps `{field}`");
+            }
+        }
+
+        let page = |n: u8, project: Option<&str>| -> SidebarPage {
+            serde_json::from_value(json!({
+                "id": format!("spg_01JD000000000000000000TK0{n}"), "project": project, "slug": "board", "title": "Board", "icon": "kanban",
+                "rank": "VVVVVV", "version": 1, "created_at": 0, "updated_at": 0, "rev": 1, "created_rev": 1,
+            }))
+            .unwrap()
+        };
+        let through = Actor::Thread { thread: thread.parse().unwrap() };
+        let sights = [
+            ("the member's View on a project's sidebar", &me, page_sight(&record, &page(1, Some(&project)), owner.clone()).await.unwrap()),
+            ("the member's View on Home's sidebar", &me, page_sight(&record, &page(2, None), owner.clone()).await.unwrap()),
+            ("a thread through a View", &through, crate::reads::sight(&record, &through).await.unwrap()),
+        ];
+        let with = ReadWith { now: 1_800_000_000_000, transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+        for (who, actor, sight) in &sights {
+            for (collection, fields) in TAKEN_OFF_BY_THE_READ {
+                let (_, id) = row_of(*collection);
+                // Listed, by its key, and with each field asked for by name.
+                let mut asked = vec![json!({ "limit": 1000, "view": "full" }), json!({ "id": id, "view": "full" })];
+                asked.extend(fields.iter().map(|field| json!({ "id": id, "fields": ["id", field] })));
+                for mut args in asked {
+                    args["collection"] = json!(collection);
+                    let answer = crate::reads::read_seen(&record, &with, sight.clone(), actor, "record.rows", args.clone()).await.unwrap_or_else(|why| panic!("{who}: {args}: {why}"));
+                    let row = answer["rows"].as_array().unwrap().iter().find(|row| row["id"] == json!(id)).unwrap_or_else(|| panic!("{who} sees the row: {args}: {answer}"));
+                    for field in *fields {
+                        assert!(row.get(*field).is_none() && row.get(format!("{field}_truncated")).is_none(), "{who}: {collection:?}: `{field}` is told: {args}: {row}");
+                    }
+                }
+            }
+        }
+        drop((record, transcripts, raw));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A comment after an attribute never takes the field below it out of
+    /// what is read, where that field and the next are both ones the schema
+    /// leaves out, so nothing else would miss it. A field on its attribute's
+    /// own line, or inside one never closed, is refused.
+    #[test]
+    fn a_field_under_a_commented_attribute_is_never_passed_over() {
+        let source = r#"
+pub struct Row {
+    pub id: String,
+    #[schemars(skip)] // trailing comment
+    pub secret_node: Option<NodeId>,
+    #[schemars(skip)]
+    pub other: Option<u8>,
+    #[serde(
+        default, // why, [in brackets
+        rename = "https://a.b/[c" // and the key's own `//`
+    )] // done
+    #[schemars(skip)] // [again
+    pub third: Option<u8>,
+}
+
+pub struct OnOneLine {
+    pub id: String,
+    #[schemars(skip)] pub secret_node: Option<NodeId>,
+    #[schemars(skip)]
+    pub other: Option<u8>,
+}
+
+pub struct NeverClosed {
+    pub id: String,
+    #[schemars(skip)
+    pub secret_node: Option<NodeId>,
+    #[schemars(skip)]]
+    pub other: Option<u8>,
+}
+"#;
+        let sources = [source.to_owned()];
+        let read: Vec<(String, bool)> = row_fields(&sources, "Row").into_iter().map(|field| (field.key, field.unsaid_in_schema)).collect();
+        let want = [("id", false), ("secret_node", true), ("other", true), ("https://a.b/[c", true)];
+        assert_eq!(read, want.map(|(key, unsaid)| (key.to_owned(), unsaid)));
+        for (refused, says) in [("OnOneLine", "more than attributes on their line"), ("NeverClosed", "a field inside an attribute")] {
+            let why = std::panic::catch_unwind(|| row_fields(&sources, refused)).expect_err(refused);
+            let why = why.downcast_ref::<String>().unwrap_or_else(|| panic!("{refused}: refused in words"));
+            assert!(why.contains(says) && why.contains("secret_node"), "{refused}: {why}");
         }
     }
 
@@ -2283,16 +2477,6 @@ pub struct Renamed {
             (RowCollection::Asks, &["gate", "gates", "parts"]),
             (RowCollection::Rules, &["kind"]),
             (RowCollection::Threads, &["queued"]),
-        ];
-        // The record's own bookkeeping, taken off by the read every View's
-        // goes through (`reads::Seer::see`, whose tests hold it) before the
-        // bridge has the row. None is offered as a key of a row: each is
-        // left out of its type's schema.
-        const TAKEN_OFF_BY_THE_READ: &[(RowCollection, &[&str])] = &[
-            (RowCollection::Projects, &["check_in_at_work", "check_in_ask_refreshed_at", "check_in_ask_refresh_at"]),
-            (RowCollection::Items, &["placed_by", "own_rev"]),
-            (RowCollection::Asks, &["own_rev"]),
-            (RowCollection::Threads, &["placed_by"]),
         ];
         let named = |list: &[(RowCollection, &[&str])]| -> BTreeSet<String> { list.iter().map(|(c, _)| collection_name(*c)).collect() };
         // Every collection a View reads is classified here, and only those.
