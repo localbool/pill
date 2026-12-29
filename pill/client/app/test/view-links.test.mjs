@@ -98,6 +98,7 @@ class Ui extends FakeEvent {
   constructor(type, { detail = 0, ...init } = {}) {
     super(type, { isTrusted: true, target: null, ...init });
     this._detail = detail;
+    this._source = init.source;
   }
   get detail() {
     return this._detail;
@@ -127,7 +128,7 @@ function framed(without = []) {
   const events = new Target();
   const defined = new Map();
   // Each its own class, so what a View does to one is not done to the next test's.
-  const kinds = { UIEvent: class extends Ui {}, KeyboardEvent: class extends Key {} };
+  const kinds = { UIEvent: class extends Ui {}, KeyboardEvent: class extends Key {}, MouseEvent: class { get mozInputSource() { return this._source; } } };
   for (const [name, from] of [["UIEvent", Ui], ["KeyboardEvent", Key]])
     for (const k of ["detail", "key", "repeat"]) {
       const d = Object.getOwnPropertyDescriptor(from.prototype, k);
@@ -172,6 +173,18 @@ test("the frame says each press the browser made, once, and none a script makes,
   assert.equal(await presses([key("keydown", " ")], [key("keyup", " "), MADE]), 1, "Space on one");
   const again = [[key("keydown", "Enter", { repeat: true })], [key("keypress", "Enter", { repeat: true }), MADE]];
   assert.equal(await presses([key("keydown", "Enter")], [key("keypress", "Enter"), MADE], ...again, ...again, ...again, [key("keyup", "Enter")]), 1, "Enter held down on one");
+  const chromium = (repeat) => [[key("keydown", "e", { repeat })], [MADE]];
+  assert.equal(await presses([key("keydown", "Alt")], ...chromium(false), [key("keyup", "e")], [key("keyup", "Alt")]), 1, "an access key, its click a task after it");
+  assert.equal(await presses([key("keydown", "Alt")], ...chromium(false), ...Array(6).fill(chromium(true)).flat(), [key("keyup", "e")], [key("keyup", "Alt")]), 1, "and held down");
+  assert.equal(await presses([key("keydown", "Alt")], [key("keydown", "Escape")], [MADE], [key("keyup", "Escape")], [key("keyup", "Alt")]), 0, "one that presses nothing makes no click a press");
+  const webkit = (repeat) => [MADE, key("keydown", "e", { repeat })];
+  assert.equal(await presses([key("keydown", "Alt")], webkit(false), [key("keyup", "e")], [key("keyup", "Alt")]), 1, "WebKit's, its click just before it");
+  assert.equal(await presses([key("keydown", "Alt")], webkit(false), ...Array(6).fill(webkit(true)), [key("keyup", "e")], [key("keyup", "Alt")]), 1, "and held down");
+  const firefox = ["click", { detail: 0, source: 6 }];
+  assert.equal(await presses([key("keydown", "Alt")], [key("keydown", "Shift")], [key("keydown", "e"), firefox], ...Array(6).fill([key("keydown", "e", { repeat: true }), firefox]), [key("keyup", "e")]), 1, "Firefox's, held down");
+  assert.equal(await presses(...Array(7).fill([firefox])), 0, "and with the focus on Pill, whose keys are not heard here");
+  assert.equal(await presses([key("keydown", "Control")], [key("keydown", "Alt")], [MADE], [MADE], [key("keyup", "Alt")], [key("keyup", "Control")]), 2, "a screen reader's clicks, its own chord held");
+  assert.equal(await presses([key("keydown", "Enter")], [key("keypress", "Enter"), MADE], [MADE]), 2, "one after a key let go where the app heard it");
   assert.equal(await presses([MADE]), 1, "a screen reader's click, with no pointer or key behind it");
   assert.equal(await presses([MADE, MADE]), 1, "and with the one it makes on a label's field");
   for (const k of ["Escape", "Meta", "Control", "Alt", "Shift", "CapsLock"]) assert.equal(await presses([key("keydown", k)], [key("keyup", k)]), 0, `${k} presses nothing`);

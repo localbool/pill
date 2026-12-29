@@ -240,7 +240,7 @@ for (const [how, before] of [["a View as it comes", ""], ["one that redefines wh
     publish(slug, threads[0], { before: `${before}\n${EVERY}`, more: [["label", "A label", LINK]] });
     await show(slug);
     // A label beside a box of its own: one tap makes two clicks.
-    await app.inFrame(`(() => { const l = document.createElement("label"); l.id = "tick"; l.innerHTML = '<input type="checkbox"> Tick'; document.querySelector("main").append(l); return true; })()`);
+    await app.inFrame(`(() => { const l = document.createElement("label"); l.id = "tick"; l.innerHTML = '<input type="checkbox"> Tick'; document.querySelector("main").append(l); document.getElementById("go").accessKey = "e"; return true; })()`);
     await press();
     await asked();
     await answer("Always from this view");
@@ -254,6 +254,19 @@ for (const [how, before] of [["a View as it comes", ""], ["one that redefines wh
     const key = (type, key, code, more = {}) => app.send("Input.dispatchKeyEvent", { type, key, code, ...more });
     const ENTER = { windowsVirtualKeyCode: 13, text: "\r" };
     const DOWN = { windowsVirtualKeyCode: 40 };
+    // `text`, as a real press has it: Chromium presses an access key at its character, not as the key goes down.
+    const ALT = { windowsVirtualKeyCode: 18, modifiers: 1 };
+    const E = { windowsVirtualKeyCode: 69, modifiers: 1, text: "e", unmodifiedText: "e" };
+    const altE = async (repeats) => {
+      await app.inFrame("(() => { const b = document.getElementById('go'), d = document.body.dataset; if (!d.clicks) b.addEventListener('click', () => { d.clicks = +d.clicks + 1; }); d.clicks = 0; b.blur(); return true; })()");
+      await key("rawKeyDown", "Alt", "AltLeft", ALT);
+      await key("keyDown", "e", "KeyE", E);
+      for (let i = 0; i < repeats; i++) { await sleep(40); await key("keyDown", "e", "KeyE", { ...E, autoRepeat: true }); }
+      await key("keyUp", "e", "KeyE", { windowsVirtualKeyCode: 69, modifiers: 1 });
+      await key("keyUp", "Alt", "AltLeft", { windowsVirtualKeyCode: 18 });
+      await sleep(before ? 1500 : 300);
+      assert.equal(await app.inFrame("+document.body.dataset.clicks"), repeats + 1, "the browser clicked for each");
+    };
     const cases = {
       "a click": [1, async () => click(await at("go"))],
       "a press of 1.3 s": [1, async () => { const p = await at("go"); await mouse("mouseMoved", p); await mouse("mousePressed", p); await sleep(1300); await mouse("mouseReleased", p); }],
@@ -261,6 +274,8 @@ for (const [how, before] of [["a View as it comes", ""], ["one that redefines wh
       "an arrow held down": [1, async () => { await key("keyDown", "ArrowDown", "ArrowDown", DOWN); for (let i = 0; i < 6; i++) { await sleep(40); await key("keyDown", "ArrowDown", "ArrowDown", { ...DOWN, autoRepeat: true }); } await key("keyUp", "ArrowDown", "ArrowDown", DOWN); }],
       "Enter held down on a button": [1, async () => { await app.inFrame("(document.getElementById('go').focus(), true)"); await key("keyDown", "Enter", "Enter", ENTER); for (let i = 0; i < 6; i++) { await sleep(40); await key("keyDown", "Enter", "Enter", { ...ENTER, autoRepeat: true }); } await key("keyUp", "Enter", "Enter", { windowsVirtualKeyCode: 13 }); }],
       "Space on a button": [1, async () => { await app.inFrame("(document.getElementById('go').focus(), true)"); await key("keyDown", " ", "Space", { windowsVirtualKeyCode: 32, text: " " }); await key("keyUp", " ", "Space", { windowsVirtualKeyCode: 32 }); }],
+      "an access key": [1, () => altE(0)],
+      "an access key held down": [1, () => altE(6)],
       "Escape and Shift": [0, async () => { for (const [k, code] of [["Escape", 27], ["Shift", 16]]) for (const type of ["rawKeyDown", "keyUp"]) await key(type, k, k === "Shift" ? "ShiftLeft" : k, { windowsVirtualKeyCode: code }); }],
     };
     const got = {};
