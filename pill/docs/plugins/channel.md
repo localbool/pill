@@ -744,10 +744,13 @@ fallback wait.
   refuses every other with 403, keeping the name. A refused host fails the
   conformance test and shows in the channel's health: `needs_setup` with
   `invalid_settings` and the setting in `invalid` when a `url` setting names
-  the refused address (whatever the plugin made of the 403) or, with the
-  plugin in trouble, any address the channel may not reach;
+  the refused address, its port with it (whatever the plugin made of the
+  403) or, with the plugin in trouble, any address the channel may not reach;
   else `degraded` while the plugin says it works, and `failing` with
-  `plugin_failed` when it is in trouble as the host is refused.
+  `plugin_failed` when it is in trouble as the host is refused (one that says
+  it is `degraded` by a kind of its own, such as `rate_limited`, stays so).
+  An approved host refused because its name led to a private address counts
+  only until the next `health` that is refused nothing.
   The proxy looks the host up itself and reaches it only at a public
   address, on the ports its entry allows; a tunnel (`CONNECT`) carries TLS
   whose `server_name` is that very host, so plain `http://` goes as an

@@ -43,20 +43,56 @@ const HEAD_MOST: usize = 16 << 10;
 /// ClientHello may each take.
 const WAIT: Duration = Duration::from_secs(15);
 
-/// What was refused: each host once, and how many times in all.
+/// Why a host was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// No approved entry names it.
+    Host,
+    /// One does, but not this port of it.
+    Port(u16),
+    /// It is approved, but its name led to this machine or a private network
+    /// as it was looked up. Alone of these it may pass by itself: a sign-in
+    /// page, a DNS filter or a VPN answers so for a while.
+    Address,
+}
+
+/// A host the plugin tried and was refused, for one reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub host: String,
+    pub why: Why,
+    /// Which of the proxy's refusals the last of these was, counted from 1
+    /// ([`Proxy::refusals`]).
+    pub last: u64,
+}
+
+/// As it is said: its host, with the port when it was refused for that alone
+/// (`api.example.com:22`).
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.why {
+            Why::Port(port) => write!(f, "{}:{port}", self.host),
+            Why::Host | Why::Address => f.write_str(&self.host),
+        }
+    }
+}
+
+/// What was refused: each host once for each reason, and how many times in
+/// all.
 #[derive(Default)]
 struct Refusals {
-    hosts: Mutex<Vec<String>>,
+    kept: Mutex<Vec<Refusal>>,
     times: AtomicU64,
 }
 
 impl Refusals {
-    fn keep(&self, host: &str) {
-        let mut hosts = self.hosts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !hosts.iter().any(|kept| kept == host) {
-            hosts.push(host.to_owned());
+    fn keep(&self, host: &str, why: Why) {
+        let mut kept = self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let last = self.times.fetch_add(1, Ordering::Release) + 1;
+        match kept.iter_mut().find(|one| one.host == host && one.why == why) {
+            Some(one) => one.last = last,
+            None => kept.push(Refusal { host: host.to_owned(), why, last }),
         }
-        self.times.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -140,10 +176,10 @@ impl Proxy {
         env(self.addr)
     }
 
-    /// The hosts it tried and was refused, each once; one refused for its
-    /// port alone with that (`api.example.com:22`).
-    pub fn refused(&self) -> Vec<String> {
-        self.refused.hosts.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    /// The hosts it tried and was refused, each once for each reason, in the
+    /// order they were first refused.
+    pub fn refused(&self) -> Vec<Refusal> {
+        self.refused.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     /// How many times it was refused, a host tried again counted again:
@@ -210,7 +246,7 @@ async fn serve(mut client: TcpStream, rules: &Rules) -> Option<()> {
                     Err(named) => {
                         // Told by its end: TLS was already to begin.
                         if let Some(named) = named {
-                            rules.refused.keep(&named);
+                            rules.refused.keep(&named, Why::Host);
                         }
                         return Some(());
                     }
@@ -328,17 +364,17 @@ impl Rules {
     /// each one it may be sent to. A host refused is kept.
     async fn addresses(&self, asked: &Asked) -> Result<Vec<SocketAddr>, Refused> {
         let Asked { host, port, plain } = asked;
-        let refuse = |kept: &str, said: String| {
-            self.refused.keep(kept);
+        let refuse = |why: Why, said: String| {
+            self.refused.keep(host, why);
             Err(Refused(FORBIDDEN, said))
         };
         if !self.allowed.allows(host) {
-            return refuse(host, format!("{host} is not among the hosts this plugin may reach"));
+            return refuse(Why::Host, format!("{host} is not among the hosts this plugin may reach"));
         }
         // An opaque tunnel to 80 would carry what a plain request is held to.
         let own = self.allowed.own_machine(host);
         if !self.allowed.allows_port(host, *port) || (plain.is_none() && *port == 80 && !own) {
-            return refuse(&format!("{host}:{port}"), format!("port {port} of {host} is not one this plugin may reach: its permissions.network would name {host}:{port}"));
+            return refuse(Why::Port(*port), format!("port {port} of {host} is not one this plugin may reach: its permissions.network would name {host}:{port}"));
         }
         let found = match tokio::time::timeout(WAIT, self.lookup(host, *port)).await {
             Ok(Ok(found)) if !found.is_empty() => found,
@@ -348,7 +384,7 @@ impl Rules {
         // address: a name is not trusted with where it leads.
         let fine = |ip: IpAddr| if own { ip.is_loopback() } else { ip_is_public(ip) };
         if let Some(other) = found.iter().find(|address| !fine(address.ip())) {
-            return refuse(host, format!("{host} is at {}, on this machine or a private network, where no plugin is let", other.ip()));
+            return refuse(Why::Address, format!("{host} is at {}, on this machine or a private network, where no plugin is let", other.ip()));
         }
         Ok(found)
     }
@@ -416,7 +452,7 @@ mod tests {
             plugin.read_exact(&mut first).await.unwrap();
             assert_eq!(&first, b"HTTP/1.1 403");
             // Each host once, each refusal counted.
-            assert_eq!((proxy.refused(), proxy.refusals()), (vec!["blocked.example".to_owned()], n));
+            assert_eq!((proxy.refused(), proxy.refusals()), (vec![Refusal { host: "blocked.example".into(), why: Why::Host, last: n }], n));
         }
     }
 
@@ -500,7 +536,8 @@ mod tests {
                 let (_, said) = ask(&proxy, request.as_bytes()).await;
                 assert!(said.starts_with("HTTP/1.1 403"), "{ips:?} {request}: {said}");
             }
-            assert_eq!(proxy.refused(), ["rebound.example.com"]);
+            // Kept as what may pass: its name is approved.
+            assert_eq!(proxy.refused(), [Refusal { host: "rebound.example.com".into(), why: Why::Address, last: 2 }]);
         }
         // A private address itself, approved or not.
         let by_address = proxy(&["10.0.0.7", "127.0.0.1"], &[], far);
@@ -517,7 +554,8 @@ mod tests {
             let request = if plain { format!("GET http://{target}/ HTTP/1.1\r\n\r\n") } else { format!("CONNECT {target} HTTP/1.1\r\n\r\n") };
             let (_, said) = ask(&proxy, request.as_bytes()).await;
             assert!(said.starts_with("HTTP/1.1 403") && said.contains("port"), "{request}: {said}");
-            assert!(proxy.refused().contains(&target.to_owned()), "{:?}", proxy.refused());
+            let last = proxy.refused().pop().expect("kept");
+            assert_eq!((last.to_string(), last.why), (target.to_owned(), Why::Port(target.rsplit_once(':').unwrap().1.parse().unwrap())));
         }
         assert!(seen.lock().unwrap().is_empty());
         for fine in ["CONNECT api.example.com:443 HTTP/1.1\r\n\r\n", "CONNECT matrix.example.com:8448 HTTP/1.1\r\n\r\n", "GET http://matrix.example.com:8448/ HTTP/1.1\r\n\r\n"] {
@@ -553,7 +591,7 @@ mod tests {
             }
         }
         assert!(seen.lock().unwrap().iter().all(Vec::is_empty), "not one byte went on");
-        assert_eq!(proxy.refused(), ["evil.example.net"], "the host it named is told");
+        assert_eq!(proxy.refused().iter().map(|one| (one.to_string(), one.why)).collect::<Vec<_>>(), [("evil.example.net".to_owned(), Why::Host)], "the host it named is told");
         let hello = client_hello::for_tests(Some("api.example.com"), &[], whole);
         let (mut stream, _) = ask(&proxy, connect).await;
         stream.write_all(&hello).await.unwrap();

@@ -22,7 +22,7 @@ use crate::protocol::{
     LocationResult, LocationState, Membership, Paired, Pairing, Part, PluginTier, ProfilePhotoResult, Received, Resolved, RpcError, Send, SendState, Sent, SetProfilePhoto, Status, Target, Transport, Typing, Voice, Webhook, WebhookAnswer,
 };
 use crate::confine::{Exchange, NotTaken, Run};
-use crate::proxy::Proxy;
+use crate::proxy::{Proxy, Refusal, Why};
 use crate::rpc::{Note, Process};
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -167,9 +167,11 @@ struct Running {
     /// Held while a health is kept and told, so that the record hears them
     /// in the order they are kept.
     telling: tokio::sync::Mutex<()>,
-    /// How many refusals its proxy counted when the last ask it answered
-    /// began ([`Proxy::refusals`]).
-    refused_before: AtomicU64,
+    /// From where its proxy's refusals count as lately, as the last ask
+    /// left it.
+    lately: Mutex<Lately>,
+    /// How many refusals its proxy counted as the last ask ended.
+    refused_by_ask: AtomicU64,
     /// When it is next asked how it is; none while nothing is due (no
     /// cadence, or it has stopped).
     next_check: Mutex<Option<Instant>>,
@@ -492,7 +494,8 @@ impl Host {
             webhook_secret,
             health: Mutex::new(None),
             telling: tokio::sync::Mutex::default(),
-            refused_before: AtomicU64::new(0),
+            lately: Mutex::default(),
+            refused_by_ask: AtomicU64::new(0),
             next_check: Mutex::new(None),
             asking: AtomicBool::new(false),
             sent: Mutex::default(),
@@ -548,7 +551,7 @@ impl Host {
                             refused_seen = refused;
                             // The refusals are read again beside the health
                             // kept: an ask may have ended since.
-                            host.set_health(&running, false, |kept| watched_refusals(&running.manifest, &running.spec, &running.proxy.refused(), kept)).await;
+                            host.set_health(&running, false, |kept| watched_refusals(&running.manifest, &running.spec, &running.proxy.refused(), *locked(&running.lately), kept)).await;
                         }
                     }
                     _ = due(*locked(&running.next_check)) => {
@@ -621,12 +624,12 @@ impl Host {
                 if let Ok(health) = serde_json::from_value::<Health>(note.params) {
                     // Its own word for a 403 from the proxy is no better
                     // than its answer to `health` (`ask_health`): trouble is
-                    // laid to a refusal that came since the last ask began,
-                    // never to one from before it.
+                    // laid to a refusal the last ask counted or one since,
+                    // never to one from before ([`Lately`]).
                     let health = if health.state == HealthState::Ok {
                         health
                     } else {
-                        let lately = running.proxy.refusals() != running.refused_before.load(Ordering::Relaxed);
+                        let lately = *locked(&running.lately);
                         apply_proxy_refusals(&running.manifest, &running.spec, &running.proxy.refused(), lately, health)
                     };
                     self.set_health(running, false, |kept| Some(keep_known_tier(kept, health))).await;
@@ -709,6 +712,7 @@ impl Host {
     }
 
     async fn ask_health(&self, running: &Running) -> Health {
+        let answered = running.refused_by_ask.load(Ordering::Relaxed);
         // As it first says how it is, `configure`'s refusals count too.
         let before = if locked(&running.health).is_none() { 0 } else { running.proxy.refusals() };
         let health = match running.process.call(method::HEALTH, json!({}), self.options.call_wait).await {
@@ -717,9 +721,13 @@ impl Host {
         };
         // The proxy keeps what it refused as long as the plugin runs: a file
         // refused last week is no reason for keys refused now, so trouble is
-        // laid to a refusal only when one came during this ask.
-        let lately = running.proxy.refusals() != before;
-        running.refused_before.store(before, Ordering::Relaxed);
+        // laid to a refusal only when one came during this ask. Keys refused
+        // may be an answer from memory, of a 403 read since the last ask: so
+        // for them one since that ask ended counts too, and none it counted.
+        // One that works now was not stopped by what came before.
+        let lately = Lately { asked: before, keys: if works(&health) { before } else { answered.min(before) } };
+        *locked(&running.lately) = lately;
+        running.refused_by_ask.store(running.proxy.refusals(), Ordering::Relaxed);
         let health = apply_proxy_refusals(&running.manifest, &running.spec, &running.proxy.refused(), lately, health);
         // Stopped or gone while it was asked: what it said of going away is
         // no news (the watch says it stopped), and nothing more is due.
@@ -1287,9 +1295,10 @@ impl Host {
         ids
     }
 
-    /// The hosts a channel's plugin tried and was refused.
+    /// The hosts a channel's plugin tried and was refused, each once; one
+    /// refused for its port alone with that (`api.example.com:22`).
     pub fn refused(&self, channel: &str) -> Vec<String> {
-        locked(&self.running).get(channel).map(|running| running.proxy.refused()).unwrap_or_default()
+        locked(&self.running).get(channel).map(|running| said_once(&running.proxy.refused())).unwrap_or_default()
     }
 
     /// The last lines of a channel's plugin's log.
@@ -1437,7 +1446,7 @@ impl Host {
         drop(proxy);
         drop(scratch);
         // All it was refused, it was refused in this check.
-        Ok(apply_proxy_refusals(&manifest, &spec, &refused, true, answer?))
+        Ok(apply_proxy_refusals(&manifest, &spec, &refused, Lately::default(), answer?))
     }
 }
 
@@ -2204,25 +2213,48 @@ fn keep_known_tier(kept: Option<&Health>, mut health: Health) -> Health {
     health
 }
 
+/// From which of the proxy's refusals on ([`Refusal::last`]) one counts as
+/// lately: those numbered above. All of them, by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Lately {
+    /// Since the last ask began.
+    asked: u64,
+    /// For keys said to be refused, which is what most plugins make of the
+    /// proxy's 403, and may say again from memory: since the ask before that
+    /// one ended, unless the plugin worked at the last.
+    keys: u64,
+}
+
+impl Lately {
+    /// Where it counts from for a plugin that says `health`.
+    fn from(self, health: &Health) -> u64 {
+        if keys_refused(health) { self.keys } else { self.asked }
+    }
+}
+
 /// What a plugin the proxy refused hosts says of itself, read with that. An
 /// address the member set that it may not reach is the trouble, whatever the
 /// plugin made of the 403 (most say the provider refused the keys, which it
 /// never saw). Else a working plugin is degraded; one in trouble stays as it
-/// said, unless a host was refused as it was asked (`lately`): then that is
-/// what failed, and its own words go to `detail`.
-fn apply_proxy_refusals(manifest: &Manifest, spec: &ChannelSpec, refused: &[String], lately: bool, health: Health) -> Health {
+/// said, unless a host was refused `lately`: then that is what failed, and
+/// its own words go to `detail`. Not so for one that is `degraded` by a kind
+/// of its own (`rate_limited`): it still works in part, and says more.
+fn apply_proxy_refusals(manifest: &Manifest, spec: &ChannelSpec, refused: &[Refusal], lately: Lately, health: Health) -> Health {
+    let from = lately.from(&health);
+    let refused = standing(refused, from);
     if refused.is_empty() {
         return health;
     }
     let working = works(&health);
-    if let Some(blocked) = blocked_setting(manifest, spec, refused, working) {
+    if let Some(blocked) = blocked_setting(manifest, spec, &refused, working) {
         return blocked;
     }
-    let reason = Some(tried_to_reach(refused));
+    let reason = Some(tried_to_reach(&refused));
     if health.state == HealthState::Ok {
         return Health { state: HealthState::Degraded, reason, ..health };
     }
-    if working || !lately {
+    let says_more = health.state == HealthState::Degraded && !keys_refused(&health);
+    if says_more || refused.iter().all(|one| one.last <= from) {
         return health;
     }
     let said: Vec<String> = [health.reason, health.detail].into_iter().flatten().filter(|said| !said.trim().is_empty()).collect();
@@ -2240,14 +2272,26 @@ fn apply_proxy_refusals(manifest: &Manifest, spec: &ChannelSpec, refused: &[Stri
 /// What the watch makes of the hosts refused, over the health kept: none
 /// where that says more. A plugin in trouble says more than that it was
 /// refused a host, and an ask has read the refusal with its answer.
-fn watched_refusals(manifest: &Manifest, spec: &ChannelSpec, refused: &[String], kept: Option<&Health>) -> Option<Health> {
+fn watched_refusals(manifest: &Manifest, spec: &ChannelSpec, refused: &[Refusal], lately: Lately, kept: Option<&Health>) -> Option<Health> {
+    let refused = standing(refused, lately.asked);
+    if refused.is_empty() {
+        return None;
+    }
     let working = kept.is_none_or(works);
-    if let Some(blocked) = blocked_setting(manifest, spec, refused, working) {
+    if let Some(blocked) = blocked_setting(manifest, spec, &refused, working) {
         return Some(blocked);
     }
-    let said = tried_to_reach(refused);
+    let said = tried_to_reach(&refused);
     let news = working && kept.and_then(|kept| kept.reason.as_ref()) != Some(&said);
     news.then(|| keep_known_tier(kept, Health::of(HealthState::Degraded, Some(said))))
+}
+
+/// The refusals that still say something of the plugin. What its permissions
+/// refuse, they refuse as long as it runs; an approved name that led to a
+/// private address leads elsewhere once the network is itself again, so
+/// that counts only while it is numbered above `from`.
+fn standing(refused: &[Refusal], from: u64) -> Vec<Refusal> {
+    refused.iter().filter(|one| one.why != Why::Address || one.last > from).cloned().collect()
 }
 
 /// Whether a plugin works by its health, if with something to say of it
@@ -2256,31 +2300,47 @@ fn works(health: &Health) -> bool {
     health.state == HealthState::Ok || (health.state == HealthState::Degraded && health.error_kind.is_none())
 }
 
-fn tried_to_reach(refused: &[String]) -> String {
-    format!("it tried to reach {}, which it may not", refused.join(", "))
+fn keys_refused(health: &Health) -> bool {
+    health.error_kind.as_deref() == Some("auth_failed")
+}
+
+/// The refusals as they are said, each once.
+fn said_once(refused: &[Refusal]) -> Vec<String> {
+    let mut said: Vec<String> = Vec::new();
+    for one in refused.iter().map(Refusal::to_string) {
+        if !said.contains(&one) {
+            said.push(one);
+        }
+    }
+    said
+}
+
+fn tried_to_reach(refused: &[Refusal]) -> String {
+    format!("it tried to reach {}, which it may not", said_once(refused).join(", "))
 }
 
 /// The health of a channel refused hosts, when an address among its settings
-/// is one it may not reach: `invalid_settings`, naming those settings. While
-/// the plugin is `working`, only an address that is itself a host refused:
-/// another it may not reach, it may never have tried.
-fn blocked_setting(manifest: &Manifest, spec: &ChannelSpec, refused: &[String], working: bool) -> Option<Health> {
-    if refused.is_empty() {
-        return None;
-    }
-    let refused_hosts: BTreeSet<String> = refused.iter().map(|host| plain_host(host)).collect();
+/// is one it may not reach, for its host or its port: `invalid_settings`,
+/// naming those settings. While the plugin is `working`, only an address
+/// that was itself refused: another it may not reach, it may never have
+/// tried.
+fn blocked_setting(manifest: &Manifest, spec: &ChannelSpec, refused: &[Refusal], working: bool) -> Option<Health> {
+    let tried: Vec<(String, Why)> = refused.iter().map(|one| (plain_host(&one.host), one.why)).collect();
     let set = |name: &str| spec.settings.get(name).filter(|value| value.as_str().is_some_and(|text| !text.trim().is_empty()));
     let invalid: Vec<String> = manifest
         .settings
         .iter()
         .filter(|setting| setting.kind == "url")
         .filter(|setting| {
-            let host = set(&setting.name).or(setting.default.as_ref()).and_then(Value::as_str).and_then(host_of);
-            host.is_some_and(|host| refused_hosts.contains(&host) || (!working && !spec.approved.allows(&host)))
+            let address = set(&setting.name).or(setting.default.as_ref()).and_then(Value::as_str).and_then(address_of);
+            address.is_some_and(|(host, port)| {
+                let refused = tried.iter().any(|(tried, why)| *tried == host && !matches!(why, Why::Port(other) if *other != port));
+                refused || (!working && !spec.approved.allows_port(&host, port))
+            })
         })
         .map(|setting| setting.name.clone())
         .collect();
-    let hosts = refused.join(", ");
+    let hosts = said_once(refused).join(", ");
     (!invalid.is_empty()).then(|| Health {
         state: HealthState::NeedsSetup,
         error_kind: Some("invalid_settings".into()),
@@ -2291,25 +2351,32 @@ fn blocked_setting(manifest: &Manifest, spec: &ChannelSpec, refused: &[String], 
     })
 }
 
-/// The host an address names, as [`plain_host`] gives it: of
-/// `https://someone@API.example.com:8443/v1`, `api.example.com`.
-fn host_of(url: &str) -> Option<String> {
+/// The host an address names, as [`plain_host`] gives it, and the port it is
+/// reached at (its scheme's own when it names none): of
+/// `https://someone@API.example.com:8443/v1`, `api.example.com` and 8443.
+fn address_of(url: &str) -> Option<(String, u16)> {
     let url = url.trim();
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
     let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
     let authority = authority.rsplit_once('@').map_or(authority, |(_, after)| after);
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split_once(']')?.0,
-        None => authority.split_once(':').map_or(authority, |(host, _)| host),
+    let (host, after) = match authority.strip_prefix('[') {
+        Some(v6) => v6.split_once(']')?,
+        None => authority.split_at(authority.find(':').unwrap_or(authority.len())),
     };
-    Some(plain_host(host)).filter(|host| !host.is_empty())
+    let own = if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("ws") { 80 } else { 443 };
+    let port = after.strip_prefix(':').and_then(|port| port.parse().ok()).unwrap_or(own);
+    Some((plain_host(host), port)).filter(|(host, _)| !host.is_empty())
 }
 
-/// A host as it is compared: lowercase, no trailing dot, an IPv6 address in
-/// its short form.
+/// A host as it is compared, however it is spelt: as a client's own URL
+/// reading (WHATWG) sends it to the proxy. Lowercase, no trailing dot, a name
+/// in ASCII (`xn--`), an address in its short form (`127.1` is `127.0.0.1`).
 fn plain_host(host: &str) -> String {
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    host.parse::<std::net::Ipv6Addr>().map_or(host, |v6| v6.to_string())
+    let host = host.trim_end_matches('.');
+    if let Ok(v6) = host.parse::<std::net::Ipv6Addr>() {
+        return v6.to_string();
+    }
+    url::Host::parse(host).map_or_else(|_| host.to_ascii_lowercase(), |host| host.to_string())
 }
 
 fn now_ms() -> i64 {
@@ -2361,46 +2428,132 @@ mod tests {
     }
 
     #[test]
-    fn the_host_of_an_address_is_read_whatever_its_form() {
-        for (url, host) in [
-            ("https://api.example.com", "api.example.com"),
-            (" https://API.Example.com./v1 ", "api.example.com"),
-            ("http://127.0.0.1:9999/api", "127.0.0.1"),
-            ("http://[::1]:8080/x", "::1"),
-            ("http://[0:0:0:0:0:0:0:1]", "::1"),
-            ("https://someone:p%40ss@api.example.com:8443?q=a@b", "api.example.com"),
-            ("api.example.com:443/v1", "api.example.com"),
-            ("https://api.example.com#top", "api.example.com"),
+    fn the_host_and_port_of_an_address_are_read_whatever_its_form() {
+        for (url, host, port) in [
+            ("https://api.example.com", "api.example.com", 443),
+            (" https://API.Example.com./v1 ", "api.example.com", 443),
+            ("http://127.0.0.1:9999/api", "127.0.0.1", 9999),
+            ("http://[::1]:8080/x", "::1", 8080),
+            ("HTTP://[0:0:0:0:0:0:0:1]", "::1", 80),
+            ("https://someone:p%40ss@api.example.com:8443?q=a@b", "api.example.com", 8443),
+            ("api.example.com:8443/v1", "api.example.com", 8443),
+            ("https://api.example.com:#top", "api.example.com", 443),
+            // Other spellings of one address, as a client sends them on.
+            ("http://127.1:9", "127.0.0.1", 9),
+            ("http://2130706433", "127.0.0.1", 80),
+            ("http://0x7f.0.0.1", "127.0.0.1", 80),
+            ("https://B\u{fc}cher.example/v1", "xn--bcher-kva.example", 443),
+            ("https://xn--bcher-kva.example", "xn--bcher-kva.example", 443),
+            ("https://my_host.example", "my_host.example", 443),
         ] {
-            assert_eq!(host_of(url).as_deref(), Some(host), "{url}");
+            assert_eq!(address_of(url), Some((host.to_owned(), port)), "{url}");
         }
         for nothing in ["", "https://", "http://[::1", "https:///path"] {
-            assert_eq!(host_of(nothing), None, "{nothing}");
+            assert_eq!(address_of(nothing), None, "{nothing}");
         }
     }
 
-    #[test]
-    fn a_refused_host_is_laid_to_the_setting_that_named_it_or_to_the_plugin() {
+    /// The webhook fixture's manifest (its `base_url` is by default
+    /// `https://api.example.com`, the one host approved), and a channel of it
+    /// with these settings.
+    fn webhook_channel(settings: Value) -> (Manifest, ChannelSpec) {
         let package = Package::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/webhook-channel")).unwrap();
-        let manifest = package.manifest;
-        let spec = |settings: Value| ChannelSpec {
+        let spec = ChannelSpec {
             id: "check".into(),
             package: package.dir.clone(),
             source: Source::File,
-            approved: manifest.permissions.clone(),
+            approved: package.manifest.permissions.clone(),
             settings,
             secrets: Vec::new(),
             own_address: None,
             data_dir: PathBuf::new(),
         };
-        let refused = |host: &str| vec![host.to_owned()];
-        let keys = Health { error_kind: Some("auth_failed".into()), detail: Some("HTTP 403".into()), invalid: vec!["token".into()], retry_after_ms: Some(5), ..Health::of(HealthState::NeedsSetup, Some("keys refused".into())) };
+        (package.manifest, spec)
+    }
+
+    fn refusal(host: &str, why: Why, last: u64) -> Refusal {
+        Refusal { host: host.into(), why, last }
+    }
+
+    /// The first refusal came as it was asked, or before.
+    const DURING: Lately = Lately { asked: 0, keys: 0 };
+    const BEFORE: Lately = Lately { asked: 1, keys: 1 };
+
+    /// What a plugin makes of a 403.
+    fn refused_keys() -> Health {
+        Health { error_kind: Some("auth_failed".into()), detail: Some("HTTP 403".into()), invalid: vec!["token".into()], retry_after_ms: Some(5), ..Health::of(HealthState::NeedsSetup, Some("keys refused".into())) }
+    }
+
+    fn blames_base_url(health: &Health) -> bool {
+        (health.state, health.error_kind.as_deref(), &health.invalid[..]) == (HealthState::NeedsSetup, Some("invalid_settings"), &["base_url".to_owned()][..])
+    }
+
+    /// A name approved that once led to a private address (a sign-in page, a
+    /// DNS filter, a VPN) is over once it leads elsewhere: said while it is
+    /// lately, and never again for as long as the plugin runs.
+    #[test]
+    fn an_approved_host_at_a_private_address_is_blamed_only_while_that_is_lately() {
+        let (manifest, spec) = webhook_channel(json!({}));
+        let private = [refusal("api.example.com", Why::Address, 1)];
+        let limited = Health { error_kind: Some("rate_limited".into()), ..Health::failing("slow down") };
+        for said in [Health::default(), refused_keys(), limited] {
+            let during = apply_proxy_refusals(&manifest, &spec, &private, DURING, said.clone());
+            assert!(blames_base_url(&during), "{during:?}");
+            assert_eq!(apply_proxy_refusals(&manifest, &spec, &private, BEFORE, said.clone()), said, "neither the setting nor the plugin");
+        }
+        for kept in [None, Some(&Health::default())] {
+            assert!(watched_refusals(&manifest, &spec, &private, DURING, kept).is_some_and(|health| blames_base_url(&health)));
+            assert_eq!(watched_refusals(&manifest, &spec, &private, BEFORE, kept), None);
+        }
+        // Over, and another host refused since: that one alone is told.
+        let both = [private[0].clone(), refusal("cdn.example.net", Why::Host, 2)];
+        let told = apply_proxy_refusals(&manifest, &spec, &both, BEFORE, Health::default());
+        assert_eq!((told.state, told.reason.as_deref()), (HealthState::Degraded, Some("it tried to reach cdn.example.net, which it may not")));
+        // What the permissions refuse, they still do.
+        let (_, set) = webhook_channel(json!({ "base_url": "https://other.example.net" }));
+        assert!(blames_base_url(&apply_proxy_refusals(&manifest, &set, &[refusal("other.example.net", Why::Host, 1)], BEFORE, Health::default())));
+    }
+
+    #[test]
+    fn a_setting_is_blamed_for_the_port_it_names_and_however_its_host_is_spelt() {
+        let blamed = |base_url: &str, refused: Refusal, said: Health| {
+            let (manifest, spec) = webhook_channel(json!({ "base_url": base_url }));
+            blames_base_url(&apply_proxy_refusals(&manifest, &spec, &[refused], BEFORE, said))
+        };
+        // An approved host on a port that is not: told while it works too.
+        let port = |port: u16| refusal("api.example.com", Why::Port(port), 1);
+        for said in [Health::default(), refused_keys()] {
+            assert!(blamed("https://api.example.com:8443/v1", port(8443), said.clone()));
+            assert!(blamed("http://api.example.com", port(80), said.clone()), "plain http sent by CONNECT");
+            assert!(!blamed("https://api.example.com", port(8443), said.clone()), "another port, of the plugin's own");
+        }
+        let (manifest, spec) = webhook_channel(json!({ "base_url": "https://api.example.com:8443" }));
+        let told = apply_proxy_refusals(&manifest, &spec, &[port(8443)], BEFORE, Health::default());
+        assert_eq!(told.reason.as_deref(), Some("Pill blocks api.example.com:8443 for this plugin."));
+        // In trouble as another host is refused, a port not approved is
+        // still an address it may not reach.
+        assert!(blamed("https://api.example.com:8443", refusal("cdn.example.net", Why::Host, 1), refused_keys()));
+        assert!(!blamed("https://api.example.com:8443", refusal("cdn.example.net", Why::Host, 1), Health::default()));
+
+        // One host, spelt otherwise by the member than by the client.
+        for (base_url, sent) in [("http://127.1:9", "127.0.0.1"), ("http://127.0.0.1:9", "127.1"), ("https://b\u{fc}cher.example", "xn--bcher-kva.example"), ("https://other.example.net", "OTHER.example.net.")] {
+            assert!(blamed(base_url, refusal(sent, Why::Host, 1), Health::default()), "{base_url}");
+        }
+        assert!(!blamed("http://127.2:9", refusal("127.0.0.1", Why::Host, 1), Health::default()));
+    }
+
+    #[test]
+    fn a_refused_host_is_laid_to_the_setting_that_named_it_or_to_the_plugin() {
+        let (manifest, _) = webhook_channel(json!({}));
+        let spec = |settings: Value| webhook_channel(settings).1;
+        let refused = |host: &str| vec![refusal(host, Why::Host, 1)];
+        let keys = refused_keys();
 
         // Nothing refused: as it said.
-        assert_eq!(apply_proxy_refusals(&manifest, &spec(json!({ "base_url": "http://127.0.0.1:9" })), &[], true, keys.clone()), keys);
+        assert_eq!(apply_proxy_refusals(&manifest, &spec(json!({ "base_url": "http://127.0.0.1:9" })), &[], DURING, keys.clone()), keys);
 
         // The address the member set, whatever the plugin said and whenever.
-        for (state, lately) in [(HealthState::Ok, true), (HealthState::Ok, false), (HealthState::NeedsSetup, true), (HealthState::NeedsSetup, false)] {
+        for (state, lately) in [(HealthState::Ok, DURING), (HealthState::Ok, BEFORE), (HealthState::NeedsSetup, DURING), (HealthState::NeedsSetup, BEFORE)] {
             let blocked = apply_proxy_refusals(&manifest, &spec(json!({ "base_url": "http://[0:0::1]:9/x" })), &refused("::1"), lately, Health { state, ..keys.clone() });
             assert_eq!((blocked.state, blocked.error_kind.as_deref(), blocked.invalid.clone()), (HealthState::NeedsSetup, Some("invalid_settings"), vec!["base_url".to_owned()]));
             assert_eq!(blocked.reason.as_deref(), Some("Pill blocks ::1 for this plugin."));
@@ -2410,10 +2563,10 @@ mod tests {
         // A host of the plugin's own, the address left at its default (or
         // blank): never the setting's, and never the keys'.
         for settings in [json!({}), json!({ "base_url": " " }), json!({ "base_url": "https://API.example.com./v2" })] {
-            let theirs = apply_proxy_refusals(&manifest, &spec(settings.clone()), &refused("cdn.example.net"), true, keys.clone());
+            let theirs = apply_proxy_refusals(&manifest, &spec(settings.clone()), &refused("cdn.example.net"), DURING, keys.clone());
             assert_eq!((theirs.state, theirs.error_kind.as_deref(), theirs.invalid.len(), theirs.retry_after_ms), (HealthState::Failing, Some("plugin_failed"), 0, None), "{settings}");
             assert_eq!((theirs.reason.as_deref(), theirs.detail.as_deref()), (Some("it tried to reach cdn.example.net, which it may not"), Some("keys refused HTTP 403")));
-            let working = apply_proxy_refusals(&manifest, &spec(settings), &refused("cdn.example.net"), true, Health::default());
+            let working = apply_proxy_refusals(&manifest, &spec(settings), &refused("cdn.example.net"), DURING, Health::default());
             assert_eq!((working.state, working.error_kind, working.reason.as_deref()), (HealthState::Degraded, None, Some("it tried to reach cdn.example.net, which it may not")));
         }
 
@@ -2421,24 +2574,31 @@ mod tests {
         // reach either: laid to that address when in trouble (it may lead
         // to the host refused), never while it works.
         let unused = spec(json!({ "base_url": "http://127.0.0.1:9" }));
-        let trouble = apply_proxy_refusals(&manifest, &unused, &refused("cdn.example.net"), true, keys.clone());
+        let trouble = apply_proxy_refusals(&manifest, &unused, &refused("cdn.example.net"), DURING, keys.clone());
         assert_eq!((trouble.error_kind.as_deref(), trouble.invalid), (Some("invalid_settings"), vec!["base_url".to_owned()]));
-        let working = apply_proxy_refusals(&manifest, &unused, &refused("cdn.example.net"), true, Health::default());
+        let working = apply_proxy_refusals(&manifest, &unused, &refused("cdn.example.net"), DURING, Health::default());
         assert_eq!((working.state, working.error_kind, working.invalid.len()), (HealthState::Degraded, None, 0));
 
         // Working, with a word of its own: still working.
         let two = Health::of(HealthState::Degraded, Some("two lines: pick one".into()));
-        assert_eq!(apply_proxy_refusals(&manifest, &spec(json!({})), &refused("cdn.example.net"), true, two.clone()), two);
-        assert_eq!(apply_proxy_refusals(&manifest, &unused, &refused("cdn.example.net"), true, two.clone()), two);
+        assert_eq!(apply_proxy_refusals(&manifest, &spec(json!({})), &refused("cdn.example.net"), DURING, two.clone()), two);
+        assert_eq!(apply_proxy_refusals(&manifest, &unused, &refused("cdn.example.net"), DURING, two.clone()), two);
+
+        // Degraded by a kind of its own: it still works in part, and that is
+        // no 403. Keys refused are, whatever its state.
+        let limited = Health { error_kind: Some("rate_limited".into()), retry_after_ms: Some(5), ..Health::of(HealthState::Degraded, Some("slow down".into())) };
+        assert_eq!(apply_proxy_refusals(&manifest, &spec(json!({})), &refused("cdn.example.net"), DURING, limited.clone()), limited);
+        let partly = apply_proxy_refusals(&manifest, &spec(json!({})), &refused("cdn.example.net"), DURING, Health { state: HealthState::Degraded, ..keys.clone() });
+        assert_eq!((partly.state, partly.error_kind.as_deref()), (HealthState::Failing, Some("plugin_failed")));
 
         // Refused before this ask, not during it: keys refused now are said.
-        assert_eq!(apply_proxy_refusals(&manifest, &spec(json!({})), &refused("cdn.example.net"), false, keys.clone()), keys);
+        assert_eq!(apply_proxy_refusals(&manifest, &spec(json!({})), &refused("cdn.example.net"), BEFORE, keys.clone()), keys);
 
         // The watch: news over a plugin that works, once; nothing over one
         // in trouble, whatever was refused since; and the address it works
         // without is not blamed.
-        let hosts = ["cdn.example.net".to_owned(), "new.example.net".to_owned()];
-        let watched = |hosts: &[String], kept: Option<&Health>| watched_refusals(&manifest, &unused, hosts, kept);
+        let hosts = [refusal("cdn.example.net", Why::Host, 1), refusal("new.example.net", Why::Host, 2)];
+        let watched = |hosts: &[Refusal], kept: Option<&Health>| watched_refusals(&manifest, &unused, hosts, DURING, kept);
         for kept in [None, Some(&Health::default())] {
             let said = watched(&hosts[..1], kept).expect("news");
             assert_eq!((said.state, said.error_kind.as_deref(), said.invalid.len()), (HealthState::Degraded, None, 0));
@@ -2446,9 +2606,9 @@ mod tests {
             assert!(watched(&hosts, Some(&said)).is_some_and(|more| more.reason != said.reason), "another host is news");
         }
         let default = spec(json!({}));
-        let failed = apply_proxy_refusals(&manifest, &default, &hosts[..1], true, keys.clone());
+        let failed = apply_proxy_refusals(&manifest, &default, &hosts[..1], DURING, keys.clone());
         for kept in [&failed, &keys] {
-            assert_eq!(watched_refusals(&manifest, &default, &hosts, Some(kept)), None);
+            assert_eq!(watched_refusals(&manifest, &default, &hosts, DURING, Some(kept)), None);
         }
         // The address itself refused: said over anything.
         assert_eq!(watched(&refused("127.0.0.1"), Some(&Health::default())).map(|health| health.invalid), Some(vec!["base_url".to_owned()]));
@@ -2564,7 +2724,8 @@ done
             webhook_secret: None,
             health: Mutex::new(None),
             telling: tokio::sync::Mutex::default(),
-            refused_before: AtomicU64::new(0),
+            lately: Mutex::default(),
+            refused_by_ask: AtomicU64::new(0),
             next_check: Mutex::new(None),
             asking: AtomicBool::new(false),
             sent: Mutex::default(),
@@ -2624,6 +2785,76 @@ done
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    /// A plugin that answers `health` from memory: whatever `answer` in its
+    /// folder holds, reaching for no one.
+    const FROM_MEMORY: &str = r#"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$(cat answer)"
+done
+"#;
+
+    /// Keys said to be refused by a plugin that answers from memory are laid
+    /// to a host refused since it was last asked, by the next ask as by its
+    /// own word before it. Once an ask has counted that refusal it is spent:
+    /// keys still refused at the one after are said as they are.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_from_memory_is_read_with_what_was_refused_since_the_last_ask() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (running, _notes, data) = running_as("from-memory", FROM_MEMORY).await;
+        let host = Host::new(Arc::new(Heard::default()), Options { check_every: None, restart: false, ..Options::default() });
+        let kind = |health: Option<Health>| health.and_then(|health| health.error_kind);
+        let ask = |answer: Value| {
+            std::fs::write(data.join("answer"), answer.to_string()).unwrap();
+            async { kind(Some(host.ask_health(&running).await)) }
+        };
+        let push = |health: Value| async {
+            host.note(&running, told(health)).await;
+            kind(locked(&running.health).clone())
+        };
+        let reach = || async {
+            let mut plugin = tokio::net::TcpStream::connect(running.proxy.addr).await.unwrap();
+            plugin.write_all(b"CONNECT cdn.example.net:443 HTTP/1.1\r\n\r\n").await.unwrap();
+            let mut said = String::new();
+            plugin.read_to_string(&mut said).await.unwrap();
+            assert!(said.starts_with("HTTP/1.1 403"), "{said}");
+        };
+        let keys = json!({ "state": "needs_setup", "error_kind": "auth_failed", "reason": "keys refused" });
+        let ok = json!({ "state": "ok" });
+        let (auth, plugin) = (Some("auth_failed".to_owned()), Some("plugin_failed".to_owned()));
+
+        assert_eq!(ask(ok.clone()).await, None);
+        reach().await;
+        assert_eq!(push(keys.clone()).await, plugin, "its own word");
+        assert_eq!(ask(keys.clone()).await, plugin, "the ask after does not undo it");
+        assert_eq!(push(keys.clone()).await, plugin, "nor its word after that");
+        assert_eq!(ask(keys.clone()).await, auth, "counted once: not for good");
+        assert_eq!(push(keys.clone()).await, auth);
+        // Refused again between each two asks: said so each time.
+        for _ in 0..2 {
+            reach().await;
+            assert_eq!(ask(keys.clone()).await, plugin);
+        }
+
+        // It worked after the refusal: keys refused since are said.
+        reach().await;
+        assert_eq!(ask(ok).await, None);
+        assert_eq!(push(keys.clone()).await, auth);
+        assert_eq!(ask(keys).await, auth);
+
+        // Only keys refused are read so: another trouble, at an ask that saw
+        // no refusal, is its own.
+        reach().await;
+        let away = json!({ "state": "failing", "error_kind": "unreachable", "reason": "the provider is down" });
+        assert_eq!(ask(away).await.as_deref(), Some("unreachable"));
+        reach().await;
+        assert_eq!(push(json!({ "state": "degraded", "error_kind": "rate_limited", "reason": "slow down" })).await.as_deref(), Some("rate_limited"));
+        assert_eq!(locked(&running.health).as_ref().map(|health| health.state), Some(HealthState::Degraded), "not down");
+
+        running.process.kill();
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     /// A record slow to keep the first health it is told.
     #[derive(Default)]
     struct SlowFirst {
@@ -2659,11 +2890,11 @@ done
     #[tokio::test]
     async fn an_ask_ending_beside_the_watch_is_never_written_over() {
         let (running, _notes, data) = running_as("watch-race", "cat >/dev/null").await;
-        let hosts = ["cdn.example.net".to_owned()];
+        let hosts = [refusal("cdn.example.net", Why::Host, 1)];
         let failed = Health { error_kind: Some("plugin_failed".into()), ..Health::of(HealthState::Failing, Some("it could not send".into())) };
         let book = Arc::new(SlowFirst::default());
         let host = Host::new(book.clone(), Options { check_every: None, restart: false, ..Options::default() });
-        let watch = || host.set_health(&running, false, |kept| watched_refusals(&running.manifest, &running.spec, &hosts, kept));
+        let watch = || host.set_health(&running, false, |kept| watched_refusals(&running.manifest, &running.spec, &hosts, DURING, kept));
         let ask = || host.set_health(&running, true, |_| Some(failed.clone()));
         let heard = || std::mem::take(&mut *locked(&book.heard)).iter().map(|health| health.state).collect::<Vec<_>>();
 

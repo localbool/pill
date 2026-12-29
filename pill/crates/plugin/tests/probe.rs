@@ -302,6 +302,11 @@ async fn a_running_channel_on_a_blocked_address_keeps_saying_so() {
     host.stop("line").await;
 }
 
+/// An address the channels of [`asking`] have approved, and which the proxy
+/// still leads no one to: as an approved name is while it is looked up to a
+/// private address.
+const PRIVATE: &str = "10.0.0.7";
+
 /// [`asker`] running as `line` with these settings, its key kept.
 async fn asking(name: &str, settings: impl FnOnce(&Path) -> Value) -> (Arc<Host>, Arc<StandInBook>, PathBuf) {
     let data = scratch(name);
@@ -313,6 +318,7 @@ async fn asking(name: &str, settings: impl FnOnce(&Path) -> Value) -> (Arc<Host>
     // The files a test tells it things by: approved, as a member would.
     std::fs::create_dir_all(data.join("told")).unwrap();
     channel.approved.files.push(data.join("told").display().to_string());
+    channel.approved.network.push(PRIVATE.into());
     channel.settings = settings(&data);
     channel.secrets = vec![("token".into(), "kept".into())];
     host.start(channel).await.expect("started");
@@ -406,5 +412,26 @@ async fn the_watch_never_puts_less_over_what_an_ask_made_of_a_refusal() {
         assert_eq!((health.state, health.error_kind.as_deref()), (HealthState::Failing, Some("plugin_failed")), "{healths:?}");
     }
     assert_eq!(host.last_health("line").map(|health| health.state), Some(HealthState::Failing));
+    host.stop("line").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approved_address_found_private_once_is_not_blamed_until_a_restart() {
+    let (host, book, data) = asking("private-once", |data| json!({ "base_url": format!("http://{PRIVATE}"), "says": data.join("told/says.json"), "pushes": data.join("told/pushes.json") })).await;
+    // Refused as it was asked: said at its setting, and it stays so past the
+    // watch's look.
+    tokio::time::sleep(WATCHED).await;
+    let health = host.last_health("line").expect("asked");
+    assert_eq!((health.state, health.error_kind.as_deref(), health.invalid.clone()), (HealthState::NeedsSetup, Some("invalid_settings"), vec!["base_url".to_owned()]), "{health:?}");
+    // It works at the next ask: that is over, with nothing started again.
+    put(&data.join("told/says.json"), &json!({ "state": "ok" }));
+    let health = host.health("line").await.expect("asked");
+    assert_eq!(host.refused("line"), vec![PRIVATE], "still kept");
+    assert_eq!((health.state, health.error_kind, health.reason), (HealthState::Ok, None, None));
+    tokio::time::sleep(WATCHED).await;
+    assert_eq!(host.last_health("line").map(|health| health.state), Some(HealthState::Ok), "nor does the watch bring it back");
+    // Keys refused from here on are said as that.
+    let after = after_refused_keys(&book, &data).await;
+    assert_eq!((after.state, after.error_kind.as_deref()), (HealthState::NeedsSetup, Some("auth_failed")), "{after:?}");
     host.stop("line").await;
 }

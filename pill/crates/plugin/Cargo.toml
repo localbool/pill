@@ -77,6 +77,9 @@ rustls-native-certs = "0.8"
 webpki-roots = "1"
 # NFKC, to know a send's copy in Sendblue's history (it stores what Messages shows).
 unicode-normalization.workspace = true
+# A setting's host read as a client reads it (WHATWG): `127.1` as an address,
+# a name in ASCII (UTS 46). Already in the lock.
+url = "2.5.8"
 # The Photon plugin's Socket.IO stream: tungstenite's handshake and framing,
 # driven over the plugin's own proxied TLS connection (the same 0.24 the hub
 # and node lock).
