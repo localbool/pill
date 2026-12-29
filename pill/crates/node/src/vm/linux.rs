@@ -271,7 +271,7 @@ impl LinuxDriver {
     }
 
     /// For tests: how long a program has to say its version.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     fn with_version_within(mut self, within: std::time::Duration) -> Self {
         self.version_within = within;
         self
@@ -404,8 +404,11 @@ impl MicroVmDriver for LinuxDriver {
     }
 
     async fn boot(&self, spec: &BootSpec) -> anyhow::Result<Box<dyn Running>> {
-        let vmm = self.vmm.path().ok_or_else(|| anyhow::anyhow!("cloud-hypervisor is not installed"))?;
-        let fsd = self.virtiofsd.path().ok_or_else(|| anyhow::anyhow!("virtiofsd is not installed"))?;
+        // Either may be gone for a moment, as its package is upgraded: nothing ran,
+        // so a state saved is kept.
+        let not_there = |program: &str| super::driver::NothingRan(format!("{program} is not installed"));
+        let vmm = self.vmm.path().ok_or_else(|| not_there("cloud-hypervisor"))?;
+        let fsd = self.virtiofsd.path().ok_or_else(|| not_there("virtiofsd"))?;
         // One killed that did not end in time left its pidfile: until it has, none
         // is started beside it. Nothing ran: a state saved is kept.
         if let Some(pid) = read_pids(&spec.instance.join(VMM_PID)).unwrap_or_default().into_iter().find(|pid| still_there(*pid, &spec.instance)) {
@@ -1552,7 +1555,13 @@ exec sleep 3600
         sleep_saved(driver.boot(&spec).await.unwrap(), &spec).await;
         let before = state_files(&spec);
         std::fs::write(spec.instance.join("fake-calls"), "").unwrap();
-        for (what, broken) in [("no file server", with(ch.clone(), Some(dir.join("no-such-fsd")))), ("a slow file server", with(ch.clone(), slow("fsd")))] {
+        let broken = [
+            ("no VMM found", with(None, fsd.clone())),
+            ("no file server found", with(ch.clone(), None)),
+            ("a file server gone since it was found", with(ch.clone(), Some(dir.join("no-such-fsd")))),
+            ("a slow file server", with(ch.clone(), slow("fsd"))),
+        ];
+        for (what, broken) in broken {
             let err = broken.boot(&spec).await.err().unwrap_or_else(|| panic!("{what}: booted"));
             assert!(err.is::<super::super::driver::NothingRan>(), "{what}: {err:#}");
             assert!(calls(&spec).is_empty(), "{what}: {:?}", calls(&spec));
@@ -1589,13 +1598,16 @@ exec sleep 3600
             eprintln!("SKIPPED: python3 or Landlock is not here: the fake cloud-hypervisor cannot run");
             return;
         };
-        for (tag, held) in [("work1", false), (super::super::layer::TAG, true)] {
+        // SAFETY: both only read this process's ids.
+        let own = held_to_modes(unsafe { libc::geteuid() }, unsafe { libc::getegid() });
+        for (tag, held) in [("work1", vec![]), (super::super::layer::TAG, own)] {
             // The last one started is the one whose arguments are kept.
             spec.shares.push(super::super::driver::Share { tag: tag.into(), path: dir.join("share"), read_only: true });
             driver.boot(&spec).await.unwrap().stop().await.unwrap();
             let args = std::fs::read_to_string(spec.instance.join("fsd-args")).unwrap();
             assert!(args.lines().any(|arg| arg == "--readonly"), "{tag}: {args}");
-            assert_eq!(args.lines().any(|arg| arg == "--modcaps=-dac_override"), held, "{tag}: {args}");
+            let given: Vec<&str> = args.lines().filter(|arg| ["--modcaps", "--uid-map", "--gid-map"].iter().any(|name| arg.starts_with(name))).collect();
+            assert_eq!(given, held, "{tag}: {args}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
