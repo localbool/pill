@@ -5076,6 +5076,15 @@ impl SqliteStore {
         )
     }
 
+    /// Whether `actor` may see and change `action`: as `outward.record` holds
+    /// its writes. No for one that may touch none (a contact's conversation).
+    pub fn outward_may_touch(&self, actor: &Actor, action: &OutwardAction) -> Result<bool, StoreError> {
+        match crate::outward::caller_of(&self.conn, actor).and_then(|caller| crate::outward::may_touch(&self.conn, &caller, action)) {
+            Err(Stop::No(_)) => Ok(false),
+            told => refusable(told),
+        }
+    }
+
     /// The newest revision of any outward action in the record, whoever may
     /// see it: whether one changed since a revision, at the cost of one
     /// index lookup.
@@ -9894,5 +9903,52 @@ mod timezones {
         let applied = store.apply(&Envelope::new("zone".to_owned(), member, set), NOW).unwrap();
         assert_eq!(applied.events.iter().map(|e| e.kind).collect::<Vec<_>>(), vec![EventKind::WorkspaceTimezoneSet]);
         assert_eq!(store.all::<Routine>().unwrap(), before);
+    }
+}
+
+#[cfg(test)]
+mod outward_reach_tests {
+    use pill_proto::*;
+    use serde_json::json;
+
+    use super::{RecordStore, SqliteStore};
+
+    const NOW: Millis = 1_800_000_000_000;
+
+    /// An outward action is told to who may write it: a project's thread its
+    /// own project's alone, one outside projects those it sees, the member and
+    /// the hub each, and a thread that is not there none.
+    #[test]
+    fn an_outward_action_is_touched_only_where_it_may_be_written() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", NOW).unwrap() };
+        let mut n = 0;
+        let mut send = |store: &mut SqliteStore, by: &Actor, name: &str, args: serde_json::Value| {
+            n += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            store.apply(&Envelope::new(format!("c{n}"), by.clone(), command), NOW).unwrap_or_else(|why| panic!("{name}: {why:?}")).output
+        };
+        let made = |output: Output| match output {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        send(&mut store, &member, "harness.add", json!({ "name": "a-harness", "version": "1" }));
+        let mut threads = Vec::new();
+        for project in [Some("A"), Some("B"), None] {
+            let project = project.map(|name| made(send(&mut store, &member, "project.create", json!({ "name": name }))));
+            let id = made(send(&mut store, &member, "thread.create", json!({ "title": "Buy", "harness": "a-harness", "project": project })));
+            threads.push(Actor::Thread { thread: id.parse().unwrap() });
+        }
+        let actions: Vec<OutwardAction> = threads
+            .iter()
+            .map(|by| match send(&mut store, by, "outward.record", json!({ "kind": "payment", "counterparty": "Shop", "summary": "Waits" })) {
+                Output::OutwardAction { id, .. } => store.find(id.as_str()).unwrap().unwrap(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let gone = Actor::Thread { thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap() };
+        for (who, touches) in [(&threads[0], [true, false, false]), (&threads[1], [false, true, false]), (&threads[2], [true, true, true]), (&member, [true; 3]), (&Actor::Hub, [true; 3]), (&gone, [false; 3])] {
+            assert_eq!([0, 1, 2].map(|n: usize| store.outward_may_touch(who, &actions[n]).unwrap()), touches, "{who:?}");
+        }
     }
 }

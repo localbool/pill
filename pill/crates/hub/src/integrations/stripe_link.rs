@@ -31,12 +31,14 @@
 //!   watch, and that request is never asked about nor followed again. An ask
 //!   withdrawn stops it too: a look still out for it says nothing of the
 //!   request, and leaves the ask that took its place, held or followed, as
-//!   it is. A final status the record did not take
+//!   it is. A final status the record did not take, on its ask or on its
+//!   payment ([`Watch::outward_owed`]),
 //!   is sent again for a while of its own, whatever the request's lapse. A
 //!   call told to print less of a request that waits
 //!   ([`SpendRequest::partly_waits`]) ends no follow of it, puts off no end
-//!   of one, and is written over neither its ask nor its action, which know
-//!   more. A yes that meets a request kept as ended ([`kept_ended`])
+//!   of one past its lapse, and is written over neither its ask nor its
+//!   action, which know more; with nobody following it, the hub looks for
+//!   itself. A yes that meets a request kept as ended ([`kept_ended`])
 //!   may have been read before it was: Link is asked again, and that is
 //!   gone by. So does one that meets a final status still owed. The thread
 //!   that printed a yes that is none here is told so (`pill_hold`), its own
@@ -62,6 +64,10 @@
 //!   printed, it moves nothing. The
 //!   record refuses a second ask too, and one that cannot be read is no
 //!   word that nobody was asked: nothing is raised or written then.
+//! - **Its payment is its thread's** ([`name_outward`]): another thread that
+//!   brings a request's end settles the ask and says so on that thread's
+//!   payment, as that thread and by where it stands alone, and is named the
+//!   payment only where it may see it.
 //! - **A no in Inbox cancels at Link** ([`listen`]): driven by the answer
 //!   itself (the record's `AskPartAnswered`), never by a watch, so a Deny
 //!   after the watch ended or the hub restarted still cancels the request
@@ -204,10 +210,23 @@ fn objects(value: &Value) -> Vec<&Map<String, Value>> {
     }
 }
 
-/// What a run printed, read as JSON: the whole of stdout, else its first
-/// line that is.
-fn json_of(stdout: &str) -> Option<Value> {
-    serde_json::from_str(stdout.trim()).ok().or_else(|| stdout.lines().find_map(|line| serde_json::from_str::<Value>(line.trim()).ok().filter(|v| v.is_object() || v.is_array())))
+/// What a run printed, read as JSON, the latest first: the whole of stdout,
+/// or each of its lines when every one is an object or a list (`--format
+/// jsonl`), taken out of its envelope (`{"type":"chunk","data":...}`). None
+/// with any other line among them: a thread words some of what a run prints
+/// (`--context`), so a line of JSON between lines that are not (`--format
+/// yaml`) may be its own, and never Link's word.
+fn json_of(stdout: &str) -> Option<Vec<Value>> {
+    let read = |text: &str| match serde_json::from_str(text.trim()).ok()? {
+        Value::Object(mut map) if map.get("type").and_then(Value::as_str) == Some("chunk") && map.contains_key("data") => map.remove("data"),
+        value @ (Value::Object(_) | Value::Array(_)) => Some(value),
+        _ => None,
+    };
+    if let Some(whole) = read(stdout) {
+        return Some(vec![whole]);
+    }
+    let lines: Vec<Value> = stdout.lines().rev().filter(|line| !line.trim().is_empty()).map(read).collect::<Option<_>>()?;
+    (!lines.is_empty()).then_some(lines)
 }
 
 fn text<'a>(map: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
@@ -318,8 +337,9 @@ pub fn wallet_method(raw: &Map<String, Value>) -> Option<Value> {
 /// Every card, bank account and Link balance a `payment-methods list`
 /// printed, as a wallet shows them ([`wallet_method`]).
 pub fn wallet_methods(stdout: &str) -> Option<Vec<Value>> {
-    let value = json_of(stdout)?;
-    Some(objects(&value).into_iter().filter_map(wallet_method).collect())
+    let printed = json_of(stdout)?;
+    // The last that lists any: what a stream says after it lists none.
+    Some(printed.iter().map(|value| objects(value).into_iter().filter_map(wallet_method).collect::<Vec<_>>()).find(|methods| !methods.is_empty()).unwrap_or_default())
 }
 
 /// The currency Stripe Link printed of a request. One it named that is no
@@ -511,12 +531,13 @@ fn next_action_of(raw: &Map<String, Value>) -> Option<SpendNextAction> {
     })
 }
 
-/// The spend request a run printed ([`SpendRequest`]); none when it holds
-/// no request id that is one.
+/// The spend request a run printed ([`SpendRequest`]), as it said it last;
+/// none when it holds no request id that is one.
 pub fn spend_request(stdout: &str) -> Option<SpendRequest> {
-    let value = json_of(stdout)?;
-    let raw = first_object(&value)?;
-    let id = text(raw, &["id", "spend_request_id"]).filter(|id| SpendLink::id_ok(id))?.to_owned();
+    const ID: [&str; 2] = ["id", "spend_request_id"];
+    let printed = json_of(stdout)?;
+    let raw = printed.iter().filter_map(first_object).find(|raw| text(raw, &ID).is_some())?;
+    let id = text(raw, &ID).filter(|id| SpendLink::id_ok(id))?.to_owned();
     let status = text(raw, &["status"]).map(str::to_ascii_lowercase).filter(|s| SpendLink::id_ok(s));
     let merchant = object(raw, &["merchant"]);
     let next_action = object(raw, &["status_details"])
@@ -608,12 +629,29 @@ struct Watch {
     /// is; else the latest time one came to be ([`SpendWatchRegistry::owing`]),
     /// which no look sent out before it has found.
     owed: u64,
+    /// What is owed is its payment's last word ([`ends_payment`]), which the
+    /// record did not take: followed for that though its ask is answered, or
+    /// it has none.
+    outward_owed: bool,
+    /// The record refused a write to its payment for good ([`Took::Never`]):
+    /// the follow's own looks write it no more, or each would be refused.
+    outward_refused: bool,
+    /// When the request lapses, as last said: what says less leaves it.
+    expires_at: Option<Millis>,
+    /// `profile` is another thread's than `thread`, whose payment is never
+    /// told of it.
+    lent: bool,
 }
 
 impl Watch {
     /// Its time is not up.
     fn live(&self) -> bool {
         self.deadline > Instant::now()
+    }
+
+    /// Whose account and card its payment names: none for a lent one.
+    fn paid(&self) -> Option<Paid<'_>> {
+        (!self.lent).then_some(Paid { profile: self.profile.as_ref(), card: self.card_label.as_deref() })
     }
 }
 
@@ -667,10 +705,17 @@ impl SpendWatchRegistry {
             kept.said = watch.said.or(kept.said.take());
             kept.sent = watch.sent.or(kept.sent.take());
             // A final status owed already is counted from its first time.
-            if kept.owed == 0 {
+            if kept.owed == 0 && !kept.outward_owed {
                 kept.deadline = kept.deadline.max(watch.deadline);
             }
             kept.owed = kept.owed.max(watch.owed);
+            kept.outward_owed |= watch.outward_owed;
+            kept.expires_at = watch.expires_at.or(kept.expires_at);
+            // Another thread's call lends its account, but for the one it is
+            // followed with already.
+            let same = kept.profile.as_ref().map(|p| &p.id) == watch.profile.as_ref().map(|p| &p.id);
+            let lent = watch.lent || watch.thread != kept.thread;
+            kept.lent = lent && (kept.lent || !same);
             // Asked after as the call that just reached it was: the connection
             // or profile it was first made under may be gone since.
             (kept.profile, kept.planned, kept.node) = (watch.profile, watch.planned, watch.node);
@@ -687,21 +732,23 @@ impl SpendWatchRegistry {
 
     /// Keeps that the record did not take `id`'s final status, so it is
     /// sent again for [`SPEND_RETRY_MS`]: counted once, from the first time,
-    /// so a record that never takes it is not asked for ever. The epoch of
-    /// a watch made for it, when none followed it.
-    fn owe(&self, id: &str, watch: &Watch) -> Option<u64> {
+    /// so a record that never takes it is not asked for ever. `payment`: it is
+    /// its payment that did not. The epoch of a watch made for it, when none
+    /// followed it.
+    fn owe(&self, id: &str, watch: &Watch, payment: bool) -> Option<u64> {
         let until = Instant::now() + Duration::from_millis(SPEND_RETRY_MS);
         if let Some(kept) = self.watches.lock().unwrap_or_else(PoisonError::into_inner).get_mut(id) {
             // Another ask's by now: nothing is owed to that one.
             if kept.ask == watch.ask {
-                if kept.owed == 0 {
+                if kept.owed == 0 && !kept.outward_owed {
                     kept.deadline = kept.deadline.max(until);
                 }
                 kept.owed = self.owing();
+                kept.outward_owed |= payment;
             }
             return None;
         }
-        self.watch(id, Watch { deadline: until, owed: self.owing(), ..watch.clone() }).filter(|(_, fresh)| *fresh).map(|(epoch, _)| epoch)
+        self.watch(id, Watch { deadline: until, owed: self.owing(), outward_owed: payment, ..watch.clone() }).filter(|(_, fresh)| *fresh).map(|(epoch, _)| epoch)
     }
 
     fn get(&self, id: &str) -> Option<Watch> {
@@ -719,6 +766,30 @@ impl SpendWatchRegistry {
             if w.outward.is_none() {
                 w.outward = outward.cloned();
             }
+        }
+    }
+
+    /// Keeps what the record made of a write of `by`'s to a request's payment,
+    /// `ends` being whether it was its last word. One kept is owed no longer,
+    /// whoever wrote it, and one refused for good only to who may not.
+    fn took(&self, id: &str, by: &ThreadId, took: Took, ends: bool) {
+        if let Some(w) = self.watches.lock().unwrap_or_else(PoisonError::into_inner).get_mut(id) {
+            let settles = match took {
+                Took::Kept => true,
+                Took::Never => w.thread == *by,
+                Took::Failed => false,
+            };
+            if settles {
+                w.outward_refused = took == Took::Never;
+                w.outward_owed &= !ends && took != Took::Never;
+            }
+        }
+    }
+
+    /// Keeps when a request lapses, as Link said it to a look for `ask`.
+    fn lapses(&self, id: &str, ask: Option<&AskId>, expires_at: Option<Millis>) {
+        if let Some(w) = self.watches.lock().unwrap_or_else(PoisonError::into_inner).get_mut(id).filter(|w| w.ask.as_ref() == ask) {
+            w.expires_at = expires_at.or(w.expires_at);
         }
     }
 
@@ -775,7 +846,7 @@ pub fn registry() -> &'static SpendWatchRegistry {
 
 /// What a spend call's success adds to `integration_exec`'s answer, once
 /// its request is kept as an outward action and, waiting on the member, an
-/// Inbox ask: `pill_outward_id`, `pill_ask_id`, `pill_auto_resume` (only
+/// Inbox ask: `pill_outward_id` (only one the thread may see), `pill_ask_id`, `pill_auto_resume` (only
 /// with an ask to settle; false for another thread's, whose answer wakes that
 /// thread alone, and for one held, whose cancel is not confirmed), and
 /// `pill_hold` when Link's own words are not to be gone by: why its yes is none here (held, taken back, not to be
@@ -814,29 +885,30 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     // through, is cancelled there again (the cancel the no started may not
     // have landed), in the background; its action and its ask say what came
     // of it, as the thread's they were asked on.
-    if let Some((ask, asker)) = asked.denied {
+    if let Some((ask, asker)) = asked.denied.clone() {
         let asker = asker.unwrap_or_else(|| thread.clone());
+        let paid = (asker == *thread).then_some(Paid { profile, card: None });
         registry().forget(&request.id);
         if request.went_through() {
             extra.insert("pill_hold".into(), json!(DENIED_IN_INBOX));
         }
         if spend_settles(&request.status) == Some(false) {
             let merchant = request.merchant_name.clone();
-            let put = upsert_outward(way, &asker, &request, profile, None, merchant.as_deref(), None, true).await;
+            let put = upsert_outward(way, &asker, &request, paid, merchant.as_deref(), None, true).await;
             if let Some((id, _)) = &put.action {
-                extra.insert("pill_outward_id".into(), json!(id));
+                name_outward(way, thread, id, &mut extra).await;
             }
             // Over only once its action says so, or never will, as in
-            // [`denied_in_inbox`].
+            // [`denied_in_inbox`]; with none, there is nothing to say.
             let id = request.id.clone();
-            let over = put.took == Took::Never || way.record.read(move |store| payment_of(store, &id)).await.is_ok_and(|kept| kept.is_some_and(|action| action.status == OutwardActionStatus::Cancelled));
+            let over = put.took == Took::Never || way.record.read(move |store| payment_of(store, &id)).await.is_ok_and(|kept| kept.map_or(put.took == Took::Kept, |action| action.status == OutwardActionStatus::Cancelled));
             if over {
                 denial_to_ask(way, &ask, &request.id, &AtLink::Ended(request.status.clone())).await;
             }
         } else {
             let outward = outward_of(way, &request.id).await;
             if let Some(id) = &outward {
-                extra.insert("pill_outward_id".into(), json!(id));
+                name_outward(way, thread, id, &mut extra).await;
             }
             let denied = Denied { thread: asker, ask: Some(ask), outward, profile: profile.cloned(), planned: planned.clone(), node: Some(node.clone()) };
             spawn_denied(way, request.id.clone(), denied);
@@ -848,10 +920,10 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     let kept = registry().get(&request.id).filter(Watch::live);
     // The one ask open for it, on whichever thread: a request is asked about
     // once, and what is held there is never got around by asking again.
-    let open = asked.open.clone().or_else(|| kept.as_ref().and_then(|w| w.ask.clone()));
+    let open = asked.open.as_ref().map(|(ask, _)| ask.clone()).or_else(|| kept.as_ref().and_then(|w| w.ask.clone()));
     // The one answered already, with none open: its answer stands, and what
     // is still said to wait is older than it.
-    let answered = asked.answered.filter(|_| asked.open.is_none());
+    let answered = asked.answered.as_ref().filter(|_| asked.open.is_none()).map(|(ask, _)| ask.clone());
     let raises = asked.open.is_none() && answered.is_none();
     // What the thread's own call printed of a yes or a cancel is gone by only
     // whole, and so is what an ask is to be raised from: else the hub looks
@@ -862,6 +934,9 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     // is owed that no look has found yet (as in [`check_once`]).
     let late = printed_yes && (kept.as_ref().is_some_and(|w| w.owed > 0) || kept_ended(way, &request.id, open.as_ref().or(answered.as_ref())).await);
     let short = !request.said_whole() && (printed_yes || (raises && waits_on_member(&request)));
+    // What waits, told short, may still be news to its ask (an `update`'s other
+    // amount), and with nobody following it no later look would bring that.
+    let short = short || (open.is_some() && kept.is_none() && request.partly_waits());
     if short || late || (unproven && (open.is_some() || answered.is_some())) {
         match look(way, profile, planned, node, &request.id).await {
             Ok(seen) => (request, looked) = (seen, true),
@@ -902,7 +977,7 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
             // next call is weighed against that one.
             Err(NotTaken) => {
                 if let Some(id) = outward_of(way, &request.id).await {
-                    extra.insert("pill_outward_id".into(), json!(id));
+                    name_outward(way, thread, &id, &mut extra).await;
                 }
                 return extra;
             }
@@ -937,18 +1012,35 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
         let id = request.id.clone();
         way.record.read(move |store| Ok(payment_of(store, &id)?.map(|action| action.id))).await
     };
+    // The ask it is about, one answered before too, though nothing is told to
+    // that one. Whose it is, on whichever thread: its payment is that thread's.
+    let about = ask.clone().or_else(|| answered.clone());
+    let followed = kept.as_ref().filter(|w| w.live() && w.ask == about);
+    let asker = asked.thread_of(about.as_ref()).or_else(|| followed.map(|w| w.thread.clone())).unwrap_or_else(|| thread.clone());
+    // The payment's last word, and the record did not take it.
+    let mut outward_untaken = false;
     let outward = if !matches!(kept_as_is, Ok(None)) || stands || (unseen && (late || open.is_some() || answered.is_some())) {
         kept_as_is.ok().flatten().map(|id| (id, None))
     } else {
         let confirmed = !(told == Some(Told::Refused) && yes) && hold.is_none_or(|_| waits && told.is_none());
-        let said_before = kept.as_ref().and_then(|w| w.said.clone());
-        upsert_outward(way, thread, &request, profile, payment_method.as_deref(), merchant.as_deref(), said_before.as_deref(), confirmed).await.action
+        let said_before = kept.as_ref().and_then(|w| w.said.as_deref());
+        // The end of what another thread asked is told to that thread's
+        // payment, as its own and by where it stands alone: this one may not
+        // reach it, and what it paid with is no word for there. Where that
+        // thread may not write it either, it is this one's to say, if anyone's.
+        let theirs = asker != *thread && !says_it_waits(&request) && recorded_by_another(way, thread, &request.id).await;
+        let told_there = if theirs { Some(upsert_outward(way, &asker, &request, None, merchant.as_deref(), said_before, confirmed).await).filter(|put| put.took != Took::Never) } else { None };
+        let put = match told_there {
+            Some(put) => put,
+            None => upsert_outward(way, thread, &request, Some(Paid { profile, card: payment_method.as_deref() }), merchant.as_deref(), said_before, confirmed).await,
+        };
+        outward_untaken = put.took == Took::Failed && ends_payment(&request, confirmed);
+        put.action
     };
     if let Some((id, _)) = &outward {
-        extra.insert("pill_outward_id".into(), json!(id));
+        name_outward(way, thread, id, &mut extra).await;
     }
     let ended = matches!(told, Some(Told::Answered | Told::Denied | Told::Gone));
-    let followed = kept.as_ref().filter(|w| w.live() && w.ask == ask);
     // A final status the record did not take is followed on, and sent again:
     // its ask is never left open with nothing to settle it. So is one the hub
     // could not see whole. Held there already, only an end is still to be found:
@@ -964,23 +1056,33 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     // Followed only with an ask that settles by itself: a request whose ask
     // the member already answered (or none could be raised for) waits on
     // nothing the hub would tell the thread, and one whose yes is held waits
-    // on the member alone, but for an end that is owed.
-    if (waits || untaken) && ask.is_some() {
+    // on the member alone, but for an end that is owed. One owed to its payment
+    // is followed for that alone, its ask answered or none: but the member's no
+    // is carried out from their answer, and an ask withdrawn is over.
+    let asks_on = (waits || untaken) && ask.is_some();
+    let over = matches!(told, Some(Told::Denied | Told::Gone));
+    let pays_on = !over && registry().get(&request.id).is_some_and(|w| w.outward_owed && w.live() && w.ask == about);
+    if asks_on || (outward_untaken && !over) {
         let now = Instant::now();
+        let owes = untaken || outward_untaken;
         let watch = Watch {
-            thread: thread.clone(),
-            ask: ask.clone(),
+            thread: asker.clone(),
+            ask: about,
             outward: outward.as_ref().map(|(id, _)| id.clone()),
             profile: profile.cloned(),
             planned: planned.clone(),
             node: node.clone(),
-            deadline: if untaken { now + Duration::from_millis(SPEND_RETRY_MS) } else { follow_until(followed, request.expires_at, way.clock.now()) },
+            deadline: if owes { now + Duration::from_millis(SPEND_RETRY_MS) } else { follow_until(followed, request.expires_at, way.clock.now()) },
             epoch: 0,
             card_label: payment_method.clone(),
             merchant: merchant.clone(),
             said: outward.as_ref().and_then(|(_, said)| said.clone()),
             sent,
-            owed: if untaken { registry().owing() } else { 0 },
+            owed: if owes { registry().owing() } else { 0 },
+            outward_owed: outward_untaken,
+            outward_refused: false,
+            expires_at: request.expires_at,
+            lent: asker != *thread,
         };
         let followed = match registry().watch(&request.id, watch) {
             Some((epoch, true)) => {
@@ -993,11 +1095,36 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
         // Its answer wakes the thread that asked, and no other. One held may
         // wait on the member again at the next look, and wakes nobody then.
         let mine = asked.mine || ask != open;
-        extra.insert("pill_auto_resume".into(), json!(followed && mine && hold.is_none()));
-    } else {
+        if asks_on {
+            extra.insert("pill_auto_resume".into(), json!(followed && mine && hold.is_none()));
+        }
+    } else if !pays_on {
         registry().forget(&request.id);
     }
     extra
+}
+
+/// Names a request's outward action to `thread` (`pill_outward_id`), if it may
+/// see it: found by the request's id alone, it may be another project's.
+async fn name_outward(way: &WayIn, thread: &ThreadId, outward: &OutwardActionId, extra: &mut Map<String, Value>) {
+    let (actor, id) = (Actor::Thread { thread: thread.clone() }, outward.clone());
+    let sees = way.record.read(move |store| match store.find::<OutwardAction>(id.as_str())? {
+        Some(action) => store.outward_may_touch(&actor, &action),
+        None => Ok(false),
+    });
+    if sees.await.unwrap_or(false) {
+        extra.insert("pill_outward_id".into(), json!(outward));
+    }
+}
+
+/// Whether the payment kept of `request` is one that `thread` did not record.
+async fn recorded_by_another(way: &WayIn, thread: &ThreadId, request: &str) -> bool {
+    let (thread, id, known) = (thread.clone(), request.to_owned(), registry().get(request).and_then(|w| w.outward));
+    let kept = way.record.read(move |store| match known {
+        Some(known) => store.find::<OutwardAction>(known.as_str()),
+        None => payment_of(store, &id),
+    });
+    kept.await.is_ok_and(|kept| kept.is_some_and(|action| action.thread.as_ref() != Some(&thread)))
 }
 
 /// The outward action of `request` written (`outward.record`) as `thread`'s
@@ -1055,17 +1182,26 @@ async fn as_hub(way: &WayIn, what: &str, command: Command) -> Result<Applied, Re
 /// When following a request stops: at its lapse, at most
 /// [`SPEND_WATCH_MOST_MS`] from now.
 fn deadline(expires_at: Option<Millis>, now: Millis) -> Instant {
-    let most = SPEND_WATCH_MOST_MS;
-    let left = expires_at.map_or(most, |at| u64::try_from(at.saturating_sub(now).saturating_add(30_000)).unwrap_or(0).min(most));
+    let left = expires_at.map_or(SPEND_WATCH_MOST_MS, |at| left_of(at, now));
     Instant::now() + Duration::from_millis(left.max(SPEND_POLL_EVERY.as_millis() as u64))
 }
 
+/// How long a request that lapses `at` is followed yet, in ms: a little past
+/// that, at most [`SPEND_WATCH_MOST_MS`], and 0 once it is gone by.
+fn left_of(at: Millis, now: Millis) -> u64 {
+    u64::try_from(at.saturating_sub(now).saturating_add(30_000)).unwrap_or(0).min(SPEND_WATCH_MOST_MS)
+}
+
 /// When following a request stops, told of one `followed` already or none:
-/// a word that leaves its lapse out says nothing of when it ends, and puts
-/// that off no further.
+/// a word that leaves its lapse out is held to the one said before, so it
+/// follows on a request that lapses far off, and puts off no end that is near,
+/// gone by or not known.
 fn follow_until(followed: Option<&Watch>, expires_at: Option<Millis>, now: Millis) -> Instant {
     match followed {
-        Some(kept) if expires_at.is_none() => kept.deadline,
+        Some(kept) if expires_at.is_none() => match kept.expires_at.map_or(0, |at| left_of(at, now)) {
+            0 => kept.deadline,
+            left => Instant::now() + Duration::from_millis(left),
+        },
         _ => deadline(expires_at, now),
     }
 }
@@ -1098,6 +1234,24 @@ struct Put {
     took: Took,
 }
 
+/// What a request is paid with, as its payment names it: the calling thread's
+/// own account, and the card known of it.
+#[derive(Clone, Copy)]
+struct Paid<'a> {
+    profile: Option<&'a IntegrationProfileRow>,
+    card: Option<&'a str>,
+}
+
+/// Whether what is kept of a request's payment is its last word: Link let it
+/// through, and Pill took that as so (`confirmed`), or it ended with none.
+fn ends_payment(request: &SpendRequest, confirmed: bool) -> bool {
+    match outward_status(&request.status) {
+        OutwardActionStatus::Open => false,
+        OutwardActionStatus::Resolved => confirmed,
+        OutwardActionStatus::Cancelled => true,
+    }
+}
+
 /// What an outward action references of a request: its id, its amount, the
 /// account and card, and its approval page when short enough.
 fn references_of(request: &SpendRequest, profile: Option<&IntegrationProfileRow>, payment_method: Option<&str>) -> Vec<String> {
@@ -1127,17 +1281,9 @@ fn references_of(request: &SpendRequest, profile: Option<&IntegrationProfileRow>
 /// currency that cannot be read is never said, and what says nothing new
 /// (`said_before`) is not written again. One not `confirmed` (Link's yes is
 /// held, or its ask did not take it) stays open: it waits on the member.
-#[allow(clippy::too_many_arguments)]
-async fn upsert_outward(
-    way: &WayIn,
-    thread: &ThreadId,
-    request: &SpendRequest,
-    profile: Option<&IntegrationProfileRow>,
-    payment_method: Option<&str>,
-    merchant: Option<&str>,
-    said_before: Option<&str>,
-    confirmed: bool,
-) -> Put {
+/// Brought by another thread than its own (no `paid`), one kept already says
+/// where it stands and its line alone, and none is made.
+async fn upsert_outward(way: &WayIn, thread: &ThreadId, request: &SpendRequest, paid: Option<Paid<'_>>, merchant: Option<&str>, said_before: Option<&str>, confirmed: bool) -> Put {
     let kept = match registry().get(&request.id).and_then(|w| w.outward) {
         Some(id) => Some(id),
         None => outward_of(way, &request.id).await,
@@ -1147,20 +1293,25 @@ async fn upsert_outward(
         OutwardActionStatus::Resolved | OutwardActionStatus::Open if !confirmed => (OutwardActionStatus::Open, NOT_CONFIRMED.to_owned()),
         status => (status, request.status.replace('_', " ")),
     };
-    let named = merchant.map(str::to_owned).or_else(|| kept.is_none().then(|| "Stripe Link merchant".to_owned()));
     let summary = [Some(format!("Stripe Link spend request {stands}")), (!amount.is_empty()).then(|| amount.clone()), merchant.map(str::to_owned)].into_iter().flatten().collect::<Vec<_>>().join(", ");
     let mut args = json!({
-        "kind": "payment",
-        "references": references_of(request, profile, payment_method),
         "summary": summary.chars().take(pill_proto::outward::OUTWARD_SUMMARY_MOST).collect::<String>(),
         "status": status,
     });
-    if let Some(name) = &named {
-        args["counterparty"] = json!(name);
+    if let Some(Paid { profile, card }) = paid {
+        args["kind"] = json!("payment");
+        args["references"] = json!(references_of(request, profile, card));
+        if let Some(name) = merchant.or_else(|| kept.is_none().then_some("Stripe Link merchant")) {
+            args["counterparty"] = json!(name);
+        }
+    } else if kept.is_none() {
+        return Put { action: None, took: Took::Kept };
     }
+    let ends = ends_payment(request, confirmed);
     let said = args.to_string();
     if let (Some(id), Some(before)) = (&kept, said_before) {
         if before == said {
+            registry().took(&request.id, thread, Took::Kept, ends);
             return Put { action: Some((id.clone(), Some(said))), took: Took::Kept };
         }
     }
@@ -1178,6 +1329,7 @@ async fn upsert_outward(
             (kept.filter(|_| !matches!(err, Rejected::NotFound { .. })), Took::of(&err))
         }
     };
+    registry().took(&request.id, thread, took, ends);
     // Kept as said only once taken, so what was not is written again.
     let said = (took == Took::Kept).then_some(said);
     if let (Some(id), Some(said)) = (&id, &said) {
@@ -1366,14 +1518,16 @@ fn weighed(request: &SpendRequest, stands: &Standing) -> (SpendRequest, Option<&
 /// What the hub's asks for one request say, on whichever thread each is
 /// ([`pill_record::SqliteStore::spend_request_asks`]: none withdrawn).
 struct Asked {
-    /// The open one, the calling thread's own before another's.
-    open: Option<AskId>,
+    /// The open one, the calling thread's own before another's, and the
+    /// thread it is on.
+    open: Option<(AskId, Option<ThreadId>)>,
     /// Whether that one is the calling thread's.
     mine: bool,
     /// One the member said no on in Inbox, and the thread it was asked on.
     denied: Option<(AskId, Option<ThreadId>)>,
-    /// One answered already: by the member, or by Link's own word.
-    answered: Option<AskId>,
+    /// One answered already, by the member or by Link's own word, and the
+    /// thread it was asked on.
+    answered: Option<(AskId, Option<ThreadId>)>,
 }
 
 impl Asked {
@@ -1381,12 +1535,18 @@ impl Asked {
         let mine = |ask: &Ask| ask.thread.as_ref() == Some(thread);
         let open = || asks.iter().filter(|ask| ask.state == AskState::Open);
         let first = open().find(|ask| mine(ask)).or_else(|| open().next());
+        let of = |ask: &Ask| (ask.id.clone(), ask.thread.clone());
         Asked {
-            open: first.map(|ask| ask.id.clone()),
+            open: first.map(of),
             mine: first.is_some_and(mine),
-            denied: asks.iter().find(|ask| member_said(ask) == Some(false)).map(|ask| (ask.id.clone(), ask.thread.clone())),
-            answered: asks.iter().find(|ask| ask.state == AskState::Answered).map(|ask| ask.id.clone()),
+            denied: asks.iter().find(|ask| member_said(ask) == Some(false)).map(of),
+            answered: asks.iter().find(|ask| ask.state == AskState::Answered).map(of),
         }
+    }
+
+    /// The thread `ask` is on, when it is one of these.
+    fn thread_of(&self, ask: Option<&AskId>) -> Option<ThreadId> {
+        [&self.open, &self.answered].into_iter().flatten().find(|(id, _)| Some(id) == ask).and_then(|(_, thread)| thread.clone())
     }
 }
 
@@ -1593,9 +1753,11 @@ async fn tell(way: &WayIn, ask: &AskId, request: &SpendRequest, before: Option<&
 }
 
 /// Whether an ask still waits, for its watch to go on: none when it could
-/// not be read, which is no end of it.
-fn still_waits(stands: &Result<Option<Standing>, String>) -> Option<bool> {
-    stands.as_ref().ok().map(|stands| stands.as_ref().is_some_and(Standing::waits))
+/// not be read, which is no end of it. One answered is followed on while its
+/// payment's last word is owed (`outward_owed`), but not one denied, whose no
+/// is carried out from the answer, nor one withdrawn.
+fn still_waits(stands: &Result<Option<Standing>, String>, outward_owed: bool) -> Option<bool> {
+    stands.as_ref().ok().map(|stands| stands.as_ref().is_some_and(|stands| stands.waits() || (outward_owed && stands.ended() == Some(Told::Answered))))
 }
 
 fn spawn_follow(way: &WayIn, id: String, epoch: u64) {
@@ -1604,7 +1766,8 @@ fn spawn_follow(way: &WayIn, id: String, epoch: u64) {
 }
 
 /// Asks after one request until it settles, lapses, its yes is held, its ask
-/// is answered or withdrawn, or its time is up; backs off on errors.
+/// is answered (and its payment says so) or withdrawn, or its time is up; backs
+/// off on errors.
 async fn follow(way: std::sync::Arc<WayIn>, id: String, epoch: u64) {
     let mut wait = SPEND_POLL_EVERY;
     loop {
@@ -1617,7 +1780,7 @@ async fn follow(way: std::sync::Arc<WayIn>, id: String, epoch: u64) {
             continue;
         }
         if let Some(ask) = &watch.ask {
-            match still_waits(&standing(&way, ask).await) {
+            match still_waits(&standing(&way, ask).await, watch.outward_owed) {
                 Some(true) => {}
                 None => {
                     wait = (wait * 2).min(SPEND_BACKOFF_MOST);
@@ -1634,13 +1797,22 @@ async fn follow(way: std::sync::Arc<WayIn>, id: String, epoch: u64) {
                 }
             }
         }
-        match check_once(&way, &id, &watch).await {
+        match check_once(&way, &id, &watch, By::Follow).await {
             Ok(Checked { ended: true, owed, .. }) if registry().end(&id, epoch, owed) => return,
             // Not ended, or an end came to be owed since: asked after on.
             Ok(_) => wait = SPEND_POLL_EVERY,
             Err(_) => wait = (wait * 2).min(SPEND_BACKOFF_MOST),
         }
     }
+}
+
+/// Who has a request checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    /// The hub, following it.
+    Follow,
+    /// The member (`Check status`).
+    Member,
 }
 
 /// What one check found.
@@ -1657,6 +1829,20 @@ struct Checked {
     owed: u64,
 }
 
+/// Says what a check found on the request's payment. Whether that was its last
+/// word and the record is still to take it.
+async fn payment_untaken(way: &WayIn, watch: &Watch, by: By, request: &SpendRequest, merchant: Option<&str>, confirmed: bool) -> bool {
+    if by == By::Follow && watch.outward_refused {
+        return false;
+    }
+    let put = upsert_outward(way, &watch.thread, request, watch.paid(), merchant, watch.said.as_deref(), confirmed).await;
+    put.took == Took::Failed && ends_payment(request, confirmed)
+}
+
+/// Told of a check whose request ended, on its ask too, while the record did
+/// not take that on its payment.
+const PAYMENT_UNTAKEN: &str = "the request's final status was not kept on its payment";
+
 /// Where a request stands at Link, in its own whole words: the hub's own
 /// `spend-request retrieve <id>`, at the read-only level (never `--include
 /// card`), with nothing filtered out.
@@ -1672,7 +1858,11 @@ async fn look(way: &WayIn, profile: Option<&IntegrationProfileRow>, planned: &Pl
 
 /// Asks once where a request stands ([`look`]), and keeps it on its ask and
 /// its outward action (only what changed, its card and merchant kept).
-async fn check_once(way: &WayIn, id: &str, watch: &Watch) -> Result<Checked, String> {
+///
+/// A payment whose last word the record did not take is no end either: it is
+/// asked after again. One it refused for good is not written again but at the
+/// member's word: a thread may be back in its reach since.
+async fn check_once(way: &WayIn, id: &str, watch: &Watch, by: By) -> Result<Checked, String> {
     let mut request = look(way, watch.profile.as_ref(), &watch.planned, &watch.node, id).await?;
     // Told in its turn, so what a thread's call says of the request
     // meanwhile is on its ask, and its action, before this is.
@@ -1709,20 +1899,32 @@ async fn check_once(way: &WayIn, id: &str, watch: &Watch) -> Result<Checked, Str
                     Some(ask) => standing(way, ask).await.map_or(true, |stands| stands.is_some_and(|stands| stands.waits() && stands.hold.is_none())),
                     None => false,
                 };
-                if let Some(epoch) = waits.then(|| registry().owe(id, watch)).flatten() {
+                if let Some(epoch) = waits.then(|| registry().owe(id, watch, false)).flatten() {
                     spawn_follow(way, id.to_owned(), epoch);
                 }
                 return Err(why);
             }
         };
     }
+    registry().lapses(id, watch.ask.as_ref(), request.expires_at);
     let last = spend_settles(&request.status);
     let through = request.went_through();
     let merchant = request.merchant_name.clone().or_else(|| watch.merchant.clone());
+    // What the record did not take is no end: it is asked after again.
+    let owe = |payment: bool| {
+        if let Some(epoch) = registry().owe(id, watch, payment) {
+            spawn_follow(way, id.to_owned(), epoch);
+        }
+    };
     let Some(ask) = &watch.ask else {
         let confirmed = !through || request.unknown().is_none();
-        upsert_outward(way, &watch.thread, &request, watch.profile.as_ref(), watch.card_label.as_deref(), merchant.as_deref(), watch.said.as_deref(), confirmed).await;
-        return Ok(Checked { status: request.status, settled: last.is_some(), ended: last.is_some(), owed: watch.owed });
+        if payment_untaken(way, watch, by, &request, merchant.as_deref(), confirmed).await {
+            owe(true);
+            return Err(PAYMENT_UNTAKEN.into());
+        }
+        // Followed with no ask for its payment alone, that is all there was.
+        let ended = last.is_some() || ends_payment(&request, confirmed);
+        return Ok(Checked { status: request.status, settled: last.is_some(), ended, owed: watch.owed });
     };
     let Said { told, hold, request, status } = tell(way, ask, &request, watch.sent.as_ref()).await;
     // Denied while Link was asked: the no is carried out from the answer
@@ -1735,22 +1937,24 @@ async fn check_once(way: &WayIn, id: &str, watch: &Watch) -> Result<Checked, Str
     if told == Told::Gone {
         return Ok(Checked { status: request.status, settled: false, ended: true, owed: watch.owed });
     }
-    // Settled while Link was asked: that it waited then moves nothing.
+    // Settled while Link was asked: that it waited then moves nothing, nor is
+    // it the end its payment is owed.
     if told == Told::Answered && says_it_waits(&request) {
-        return Ok(Checked { status: request.status, settled: true, ended: true, owed: watch.owed });
+        return Ok(Checked { status: request.status, settled: true, ended: !watch.outward_owed, owed: watch.owed });
     }
     let confirmed = hold.is_none() && !(told == Told::Refused && through);
-    upsert_outward(way, &watch.thread, &request, watch.profile.as_ref(), watch.card_label.as_deref(), merchant.as_deref(), watch.said.as_deref(), confirmed).await;
+    let outward_untaken = payment_untaken(way, watch, by, &request, merchant.as_deref(), confirmed).await;
     if told == Told::Refused && (through || last.is_some()) {
-        // A final status not kept is no end: it is asked after again.
-        if let Some(epoch) = registry().owe(id, watch) {
-            spawn_follow(way, id.to_owned(), epoch);
-        }
+        owe(outward_untaken);
         return Err("the request's final status was not kept on its ask".into());
     }
     // Kept as told only once taken, so one that was not is sent again.
     if let Some(status) = &status {
         registry().sent(id, status);
+    }
+    if outward_untaken {
+        owe(true);
+        return Err(PAYMENT_UNTAKEN.into());
     }
     let stands = if hold.is_some() { "requires_action".to_owned() } else { request.status };
     Ok(Checked { status: stands, settled: told == Told::Answered, ended: told == Told::Answered || (hold.is_some() && !overtaken) || (told == Told::Open && last.is_some()), owed: watch.owed })
@@ -2145,7 +2349,7 @@ async fn wallet_update(way: &WayIn, actor: &Actor, args: &Value) -> Result<Appli
         return Err(Rejected::Failed { error: error_of(&ran) });
     }
     let method = json_of(&ran.stdout)
-        .and_then(|value| objects(&value).into_iter().filter_map(wallet_method).find(|m| m["id"] == json!(id)))
+        .and_then(|printed| printed.iter().flat_map(objects).filter_map(wallet_method).find(|m| m["id"] == json!(id)))
         .unwrap_or_else(|| {
             let mut m = json!({ "id": id, "kind": "card" });
             if let Some(nick) = &nickname {
@@ -2217,7 +2421,7 @@ async fn spend_check(way: &WayIn, actor: &Actor, args: &Value) -> Result<Applied
             replayed: false,
         });
     }
-    let checked = check_once(way, &id, &watch).await.map_err(|error| Rejected::Failed { error })?;
+    let checked = check_once(way, &id, &watch, By::Member).await.map_err(|error| Rejected::Failed { error })?;
     if checked.ended {
         registry().end_ask(&id, watch.ask.as_ref(), checked.owed);
     }
@@ -2287,7 +2491,7 @@ async fn recovered(way: &WayIn, ask: Option<&AskId>, said: Option<&str>) -> Resu
     let thread = found.thread.ok_or_else(|| Rejected::invalid("that ask is no thread's"))?;
     let node = found.node.ok_or_else(|| Rejected::invalid("no machine keeps the Link account that request was made with"))?;
     let merchant = Some(found.merchant).filter(|m| !m.trim().is_empty());
-    let watch = Watch { thread, ask: Some(found.ask), outward: None, profile: found.profile, planned: found.planned, node, deadline: Instant::now() + SPEND_POLL_EVERY, epoch: 0, card_label: found.card_label, merchant, said: None, sent: None, owed: 0 };
+    let watch = Watch { thread, ask: Some(found.ask), outward: None, profile: found.profile, planned: found.planned, node, deadline: Instant::now() + SPEND_POLL_EVERY, epoch: 0, card_label: found.card_label, merchant, said: None, sent: None, owed: 0, outward_owed: false, outward_refused: false, expires_at: None, lent: false };
     Ok((found.id, watch, found.member))
 }
 
@@ -2559,12 +2763,16 @@ mod tests {
     /// An ask that could not be read is no ask that ended: its watch goes on.
     #[test]
     fn a_watch_ends_with_its_ask_and_never_for_a_read_that_failed() {
-        assert_eq!(still_waits(&Err("the disk is busy".into())), None);
-        assert_eq!(still_waits(&Ok(None)), Some(false));
-        assert_eq!(still_waits(&Ok(Some(asked(2500, "USD", None)))), Some(true));
+        assert_eq!(still_waits(&Err("the disk is busy".into()), false), None);
+        assert_eq!(still_waits(&Ok(None), true), Some(false));
+        assert_eq!(still_waits(&Ok(Some(asked(2500, "USD", None))), false), Some(true));
         for ended in [Standing { answer: Some((false, true)), ..asked(2500, "USD", None) }, Standing { answer: Some((true, false)), ..asked(2500, "USD", None) }, Standing { state: AskState::Withdrawn, ..asked(2500, "USD", None) }] {
-            assert_eq!(still_waits(&Ok(Some(ended))), Some(false));
+            assert_eq!(still_waits(&Ok(Some(ended.clone())), false), Some(false));
+            // Its payment's last word owed, one Link answered is followed on.
+            assert_eq!(still_waits(&Ok(Some(ended.clone())), true), Some(ended.answer == Some((true, false))), "{ended:?}");
         }
+        let expired = Standing { answer: Some((false, false)), ..asked(2500, "USD", None) };
+        assert_eq!(still_waits(&Ok(Some(expired)), true), Some(true), "Link's own no");
     }
 
     /// A currency Link names that is no code is never read as none named:
@@ -2665,6 +2873,10 @@ mod tests {
             said: None,
             sent: None,
             owed: 0,
+            outward_owed: false,
+            outward_refused: false,
+            expires_at: None,
+            lent: false,
         };
         let (epoch, fresh) = reg.watch("lsrq_1", watch()).unwrap();
         assert!(fresh);
@@ -2722,9 +2934,13 @@ mod tests {
             said: None,
             sent: None,
             owed: 0,
+            outward_owed: false,
+            outward_refused: false,
+            expires_at: None,
+            lent: false,
         };
         let (old, _) = reg.watch("lsrq_1", Watch { merchant: Some("Shop".into()), ..watch(&first, 600) }).unwrap();
-        reg.owe("lsrq_1", &watch(&first, 600));
+        reg.owe("lsrq_1", &watch(&first, 600), false);
         let polled = reg.get("lsrq_1").unwrap();
         let (new, fresh) = reg.watch("lsrq_1", watch(&second, 60)).unwrap();
         assert!(fresh && new != old, "a task of its own");
@@ -2733,7 +2949,7 @@ mod tests {
         assert!(kept.deadline <= Instant::now() + Duration::from_secs(60), "its own while");
 
         reg.sent("lsrq_1", &spend_status_of(&first, &SpendRequest { id: "lsrq_1".into(), ..Default::default() }, None));
-        assert_eq!(reg.owe("lsrq_1", &polled), None);
+        assert_eq!(reg.owe("lsrq_1", &polled, false), None);
         assert!(!reg.end("lsrq_1", old, polled.owed) && !reg.end_ask("lsrq_1", Some(&first), polled.owed));
         let kept = reg.get("lsrq_1").expect("followed still");
         assert_eq!((kept.epoch, kept.sent.is_none(), kept.owed), (new, true, 0));
@@ -2742,44 +2958,54 @@ mod tests {
         assert!(reg.is_empty());
     }
 
-    /// A word that leaves a request's lapse out puts off no end of its follow;
-    /// one that says a later lapse does, by no more than a follow may last. A
-    /// new follow with no lapse said lasts that long.
+    /// A word that leaves a request's lapse out puts off no end of its follow
+    /// that is near, gone by or not known, and follows on one that lapses far
+    /// off, by no more than a follow may last; one that says a later lapse does
+    /// too. A new follow with no lapse said lasts that long.
     #[test]
     fn a_word_with_no_lapse_leaves_a_follow_to_end_when_it_would() {
+        const DAY: Millis = 86_400_000;
         let reg = SpendWatchRegistry::default();
         let now = 10_000_000;
-        let secs = |at: Instant| at.saturating_duration_since(Instant::now()).as_secs();
         let most = SPEND_WATCH_MOST_MS / 1000;
-        let told = |expires_at: Option<Millis>, owed: bool| {
+        let from_now = |secs: u64| Instant::now() + Duration::from_secs(secs);
+        let secs = |at: Instant| at.saturating_duration_since(Instant::now()).as_secs();
+        let watch = |deadline: Instant, expires_at: Option<Millis>, owed: u64| Watch {
+            thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
+            ask: Some("ask_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap()),
+            outward: None,
+            profile: None,
+            planned: Planned::Unconnected,
+            node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
+            deadline,
+            epoch: 0,
+            card_label: None,
+            merchant: None,
+            said: None,
+            sent: None,
+            owed,
+            outward_owed: false,
+            outward_refused: false,
+            expires_at,
+            lent: false,
+        };
+        // As a call told at `now` is, and when its follow ends then.
+        let told_at = |expires_at: Option<Millis>, owed: bool, now: Millis| {
             let kept = reg.get("lsrq_1");
             let deadline = if owed { Instant::now() + Duration::from_millis(SPEND_RETRY_MS) } else { follow_until(kept.as_ref(), expires_at, now) };
-            let watch = Watch {
-                thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
-                ask: Some("ask_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap()),
-                outward: None,
-                profile: None,
-                planned: Planned::Unconnected,
-                node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
-                deadline,
-                epoch: 0,
-                card_label: None,
-                merchant: None,
-                said: None,
-                sent: None,
-                owed: if owed { reg.owing() } else { 0 },
-            };
-            reg.watch("lsrq_1", watch).unwrap();
+            reg.watch("lsrq_1", watch(deadline, expires_at, if owed { reg.owing() } else { 0 })).unwrap();
             reg.get("lsrq_1").unwrap().deadline
         };
+        let told = |expires_at: Option<Millis>, owed: bool| told_at(expires_at, owed, now);
+        let same = |one: Instant, other: Instant| one.max(other) - one.min(other) < Duration::from_secs(1);
         let first = told(Some(now + 30_000), false);
         assert!((55..=60).contains(&secs(first)), "{}", secs(first));
-        assert_eq!(told(None, false), first, "nothing was said of its end");
+        assert!(same(told(None, false), first), "near: held to the lapse said before");
         let later = told(Some(now + 270_000), false);
         assert!((295..=300).contains(&secs(later)), "{}", secs(later));
-        assert_eq!(told(None, false), later);
-        assert_eq!(told(Some(now + 30_000), false), later, "never sooner");
-        let last = told(Some(now + 86_400_000), false);
+        assert!(same(told(None, false), later));
+        assert!(same(told(Some(now + 30_000), false), later), "never sooner");
+        let last = told(Some(now + DAY), false);
         assert!((most - 5..=most).contains(&secs(last)), "{}", secs(last));
         reg.forget("lsrq_1");
         assert!((most - 5..=most).contains(&secs(told(None, false))), "followed anew");
@@ -2789,6 +3015,45 @@ mod tests {
         let owed = told(None, true);
         assert!(secs(owed) >= SPEND_RETRY_MS / 1000 - 5);
         assert_eq!(told(None, false), owed);
+        assert_eq!(told(Some(now + 7 * DAY), false), owed, "nor put off by a lapse far off");
+        assert_eq!(told(None, false), owed);
+
+        // One that lapses in a week, ten seconds of its fifteen minutes left:
+        // followed for as long again, each time a short word comes.
+        let ten_left = |expires_at: Option<Millis>| {
+            reg.forget("lsrq_1");
+            let deadline = from_now(10);
+            reg.watch("lsrq_1", watch(deadline, expires_at, 0)).unwrap();
+            deadline
+        };
+        ten_left(Some(now + 7 * DAY));
+        for later in [0, 890_000, 1_780_000] {
+            let renewed = told_at(None, false, now + later);
+            assert!((most - 5..=most).contains(&secs(renewed)), "{}", secs(renewed));
+        }
+        // Its lapse not known, or a while gone by: it ends when it would, not a
+        // look later. Nor does one about to end gain any.
+        for expires_at in [None, Some(now - 30_000), Some(now - DAY)] {
+            let deadline = ten_left(expires_at);
+            assert_eq!(told(None, false), deadline, "{expires_at:?}");
+        }
+        let deadline = ten_left(Some(now - 20_000));
+        assert!(same(told(None, false), deadline));
+        reg.forget("lsrq_1");
+        let deadline = from_now(1);
+        reg.watch("lsrq_1", watch(deadline, Some(now - 29_000), 0)).unwrap();
+        assert!(same(told(None, false), deadline), "no whole look more");
+
+        // The lapse a look of the hub's own finds is kept for the ask it is
+        // for, and one that says none leaves it.
+        let deadline = ten_left(None);
+        let ask = watch(deadline, None, 0).ask;
+        reg.lapses("lsrq_1", None, Some(now + DAY));
+        assert_eq!(reg.get("lsrq_1").unwrap().expires_at, None, "another's look");
+        reg.lapses("lsrq_1", ask.as_ref(), Some(now + DAY));
+        reg.lapses("lsrq_1", ask.as_ref(), None);
+        assert_eq!(reg.get("lsrq_1").unwrap().expires_at, Some(now + DAY));
+        assert!(secs(told(None, false)) >= most - 5);
     }
 
     /// Which words of a request that waits leave something of it out.
@@ -2828,6 +3093,182 @@ mod tests {
         }
     }
 
+    /// A payment's last word that the record did not take is owed for a while
+    /// counted once, until one is kept, whoever wrote it, or refused for good
+    /// to the thread whose it is. A refusal is kept for the follow's life, and
+    /// is none of another ask's.
+    #[test]
+    fn a_payments_last_word_is_owed_until_it_is_kept_or_never_will_be() {
+        let reg = SpendWatchRegistry::default();
+        let (mine, other): (ThreadId, ThreadId) = ("thr_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(), "thr_01ARZ3NDEKTSV4RRFFQ69G5FA2".parse().unwrap());
+        let ask = |n: u8| -> Option<AskId> { Some(format!("ask_01ARZ3NDEKTSV4RRFFQ69G5FA{n}").parse().unwrap()) };
+        let watch = |secs: u64| Watch {
+            thread: mine.clone(),
+            ask: ask(1),
+            outward: None,
+            profile: None,
+            planned: Planned::Unconnected,
+            node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
+            deadline: Instant::now() + Duration::from_secs(secs),
+            epoch: 0,
+            card_label: None,
+            merchant: None,
+            said: None,
+            sent: None,
+            owed: 0,
+            outward_owed: false,
+            outward_refused: false,
+            expires_at: None,
+            lent: false,
+        };
+        let state = || reg.get("lsrq_1").map(|w| (w.outward_owed, w.outward_refused)).unwrap();
+        let again = Duration::from_millis(SPEND_RETRY_MS);
+
+        let (epoch, _) = reg.watch("lsrq_1", watch(10)).unwrap();
+        assert_eq!(reg.owe("lsrq_1", &watch(10), true), None);
+        let first = reg.get("lsrq_1").unwrap();
+        assert!(first.outward_owed && first.owed > 0 && first.deadline > Instant::now() + again - Duration::from_secs(30));
+        assert!(!reg.end("lsrq_1", epoch, 0), "a look from before ends nothing of it");
+        // Refused again and again, on either way, and told that it waits.
+        reg.owe("lsrq_1", &watch(10), true);
+        reg.watch("lsrq_1", Watch { deadline: Instant::now() + 2 * again, owed: reg.owing(), outward_owed: true, ..watch(10) }).unwrap();
+        reg.watch("lsrq_1", watch(2 * SPEND_RETRY_MS / 1000)).unwrap();
+        let kept = reg.get("lsrq_1").unwrap();
+        assert_eq!((kept.deadline, kept.outward_owed), (first.deadline, true), "counted from the first time");
+        assert!(kept.owed > first.owed);
+
+        // Neither not taken, nor kept as what is no last word, nor refused to
+        // another thread.
+        reg.took("lsrq_1", &mine, Took::Failed, true);
+        reg.took("lsrq_1", &mine, Took::Kept, false);
+        reg.took("lsrq_1", &other, Took::Never, true);
+        assert_eq!(state(), (true, false));
+        reg.took("lsrq_1", &other, Took::Kept, true);
+        assert_eq!(state(), (false, false), "kept, whoever wrote it");
+        reg.owe("lsrq_1", &watch(10), true);
+        reg.took("lsrq_1", &mine, Took::Never, false);
+        assert_eq!(state(), (false, true), "nothing is owed that never will be taken");
+        reg.watch("lsrq_1", watch(10)).unwrap();
+        assert_eq!(state(), (false, true), "for the follow's life");
+        reg.took("lsrq_1", &mine, Took::Kept, false);
+        assert_eq!(state(), (false, false), "taken after all");
+
+        reg.took("lsrq_1", &mine, Took::Never, true);
+        reg.owe("lsrq_1", &watch(10), true);
+        reg.watch("lsrq_1", Watch { ask: ask(2), ..watch(10) }).unwrap();
+        assert_eq!(state(), (false, false), "another ask's follow is its own");
+        assert_eq!(reg.owe("lsrq_1", &watch(10), true), None);
+        assert_eq!(state(), (false, false), "what the old one was owed is not owed to it");
+        // Followed by nobody: followed for that alone.
+        assert!(reg.owe("lsrq_2", &watch(10), true).is_some());
+        assert!(reg.get("lsrq_2").is_some_and(|w| w.outward_owed && w.owed > 0));
+    }
+
+    /// A payment is told of its own thread's account alone, though another's
+    /// call lends its own for the hub to ask Link with.
+    #[test]
+    fn a_follow_lent_another_threads_account_names_it_on_no_payment() {
+        let reg = SpendWatchRegistry::default();
+        let (mine, other): (ThreadId, ThreadId) = ("thr_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(), "thr_01ARZ3NDEKTSV4RRFFQ69G5FA2".parse().unwrap());
+        let account = |n: u8| -> IntegrationProfileRow {
+            serde_json::from_value(json!({
+                "id": format!("ipf_01ARZ3NDEKTSV4RRFFQ69G5FA{n}"), "integration_id": INTEGRATION, "name": format!("Account {n}"), "slug": format!("account-{n}"), "capability_tier": "standard", "created_at": 1, "updated_at": 1, "created_rev": 1, "rev": 1,
+            }))
+            .unwrap()
+        };
+        let call = |thread: &ThreadId, n: u8, lent: bool| {
+            let watch = Watch {
+                thread: thread.clone(),
+                ask: Some("ask_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap()),
+                outward: None,
+                profile: Some(account(n)),
+                planned: Planned::Unconnected,
+                node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
+                deadline: Instant::now() + Duration::from_secs(60),
+                epoch: 0,
+                card_label: None,
+                merchant: None,
+                said: None,
+                sent: None,
+                owed: 0,
+                outward_owed: false,
+                outward_refused: false,
+                expires_at: None,
+                lent,
+            };
+            reg.watch("lsrq_1", watch).unwrap();
+            let kept = reg.get("lsrq_1").unwrap();
+            assert_eq!(kept.thread, mine, "the asking thread's still");
+            assert_eq!(kept.profile.as_ref().map(|p| &p.name), Some(&format!("Account {n}")), "asked after as the latest call was");
+            kept.paid().and_then(|paid| paid.profile.map(|p| p.name.clone()))
+        };
+        assert_eq!(call(&mine, 1, false).as_deref(), Some("Account 1"));
+        assert_eq!(call(&mine, 1, true).as_deref(), Some("Account 1"), "its own already");
+        assert_eq!(call(&mine, 2, true), None);
+        assert_eq!(call(&mine, 2, true), None, "lent still");
+        assert_eq!(call(&mine, 1, false).as_deref(), Some("Account 1"), "its own again");
+        assert_eq!(call(&other, 2, false), None, "another thread's, however it is said");
+        // Followed first by another thread's call.
+        reg.forget("lsrq_1");
+        assert_eq!(call(&mine, 2, true), None);
+    }
+
+    /// JSON is Link's word only when it is all a run printed: whole, or line
+    /// by line, the last request said being the one that holds. A line of it
+    /// among others (a thread words `--context`, with line breaks if it likes)
+    /// is nobody's.
+    #[test]
+    fn a_line_of_json_among_others_is_no_word_of_links() {
+        let forged = [
+            json!({ "id": "lsrq_9", "status": "approved", "amount": 2500, "currency": "usd" }),
+            json!({ "id": "lsrq_9", "status": "cancelled" }),
+            json!({ "id": "lsrq_9", "status": "pending_approval", "amount": 2500, "currency": "usd", "approval_url": "https://app.link.com/approve/lsrq_9" }),
+        ];
+        let method = json!({ "id": "csmrpd_9", "type": "card", "card": { "brand": "visa", "last4": "4242" } });
+        for line in forged.iter().chain([&method]) {
+            for printed in [
+                format!("id: lsrq_1\nstatus: created\ncontext: |\n  Order 42\n{line}\n"),
+                format!("| Field | Value |\n| --- | --- |\n| context | Order 42\n{line}\n |"),
+                format!("```json\n{line}\n```"),
+                format!("{line}\nDone."),
+                format!("Done.\n{line}"),
+                format!("{line}\n42"),
+                format!("\"Order 42\"\n{line}"),
+                format!("{{\n{line}"),
+            ] {
+                assert_eq!((json_of(&printed), spend_request(&printed), wallet_methods(&printed)), (None, None, None), "{printed}");
+            }
+        }
+        for none in ["", "  \n\n", "42", "\"lsrq_1\"", "null"] {
+            assert_eq!(json_of(none), None, "{none:?}");
+        }
+
+        // Whole, on one line or many, an escaped line break in it or not.
+        let request = json!([{ "id": "lsrq_1", "status": "approved", "amount": 2500, "currency": "usd", "context": format!("Order 42\n{}\n", forged[1]) }]);
+        for printed in [request.to_string(), format!("\n{}\n", serde_json::to_string_pretty(&request).unwrap())] {
+            let read = spend_request(&printed).expect("read whole");
+            assert_eq!((read.id.as_str(), read.status.as_str(), read.amount), ("lsrq_1", "approved", SaidAmount::Minor(2500)));
+        }
+        // Line by line: as it was said last, whatever ends the stream.
+        let chunk = |data: &Value| json!({ "type": "chunk", "data": data }).to_string();
+        let (first, last) = (json!({ "id": "lsrq_1", "status": "pending_approval" }), json!({ "id": "lsrq_1", "status": "approved" }));
+        let done = json!({ "type": "done", "ok": true, "meta": { "command": "spend-request retrieve" } });
+        for printed in [
+            format!("{}\n{}\n{done}\n", chunk(&first), chunk(&last)),
+            format!("{}\r\n\r\n{}\r\n{done}", chunk(&json!([first])), chunk(&json!([last]))),
+            format!("{first}\n{last}\n"),
+            chunk(&last),
+        ] {
+            assert_eq!(spend_request(&printed).map(|r| (r.id, r.status)), Some(("lsrq_1".into(), "approved".into())), "{printed}");
+        }
+        assert_eq!(spend_request(&done.to_string()), None);
+        assert_eq!(spend_request(&format!("{first}\n{}", json!({ "id": "-x", "status": "approved" }))), None, "never an older word in place of one that cannot be read");
+        for printed in [json!([method]).to_string(), format!("{}\n{done}", chunk(&json!([method])))] {
+            assert_eq!(wallet_methods(&printed).map(|methods| methods.len()), Some(1), "{printed}");
+        }
+        assert_eq!(wallet_methods("[]"), Some(Vec::new()), "a wallet with nothing in it");
+    }
+
     /// A write refused as the thread may never make it is not tried again; any
     /// other that was not kept may be.
     #[test]
@@ -2861,15 +3302,19 @@ mod tests {
             said: None,
             sent: None,
             owed: 0,
+            outward_owed: false,
+            outward_refused: false,
+            expires_at: None,
+            lent: false,
         };
         assert!(lapsed().deadline <= Instant::now() + SPEND_POLL_EVERY, "a lapse long past leaves one look");
         let enough = Duration::from_millis(SPEND_RETRY_MS) - Duration::from_secs(30);
         // Followed already: the same watch, for longer.
         let (epoch, _) = reg.watch("lsrq_1", lapsed()).unwrap();
-        assert_eq!(reg.owe("lsrq_1", &lapsed()), None, "no second task");
+        assert_eq!(reg.owe("lsrq_1", &lapsed(), false), None, "no second task");
         let first = reg.get("lsrq_1").unwrap();
         assert!(first.owed > 0 && first.epoch == epoch && first.deadline > Instant::now() + enough);
-        assert_eq!(reg.owe("lsrq_1", &lapsed()), None);
+        assert_eq!(reg.owe("lsrq_1", &lapsed(), false), None);
         assert_eq!(reg.get("lsrq_1").unwrap().deadline, first.deadline, "once: never put off again");
         // Nor by the thread's own calls, refused again and again.
         for _ in 0..3 {
@@ -2877,7 +3322,7 @@ mod tests {
             assert!(!fresh && reg.get("lsrq_1").unwrap().deadline == first.deadline, "counted from the first time");
         }
         // Followed by nobody (the member's `Check status`): followed now.
-        assert!(reg.owe("lsrq_2", &lapsed()).is_some());
+        assert!(reg.owe("lsrq_2", &lapsed(), false).is_some());
         assert!(reg.get("lsrq_2").is_some_and(|w| w.owed > 0 && w.deadline > Instant::now() + enough));
 
         // One owed again since an end was found: that end is not its own, and
@@ -2887,13 +3332,54 @@ mod tests {
         assert!(!reg.end("lsrq_1", epoch, seen) && !reg.end_ask("lsrq_1", None, seen));
         let again = reg.get("lsrq_1").expect("followed on");
         assert!(again.owed > seen && (again.epoch, again.deadline) == (epoch, first.deadline));
-        reg.owe("lsrq_1", &lapsed());
+        reg.owe("lsrq_1", &lapsed(), false);
         assert!(!reg.end("lsrq_1", epoch, again.owed), "nor by one the record did not take");
         // Followed on by a word nothing is owed by, it is owed still.
         let last = reg.get("lsrq_1").unwrap().owed;
         reg.watch("lsrq_1", lapsed()).unwrap();
         assert_eq!(reg.get("lsrq_1").unwrap().owed, last);
         assert!(reg.end("lsrq_1", epoch, last) && reg.get("lsrq_1").is_none());
+    }
+
+    /// A payment owed its last word, and Link not to be asked: it is asked
+    /// after again until its while is up, and then no more.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_payments_last_word_is_asked_after_for_its_while_and_no_longer() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-link-outward-owed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let id = "lsrq_outward_owed";
+        let watch = Watch {
+            thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
+            ask: None,
+            outward: None,
+            profile: None,
+            planned: Planned::Unconnected,
+            node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
+            deadline: Instant::now() + SPEND_POLL_EVERY + Duration::from_secs(3),
+            epoch: 0,
+            card_label: None,
+            merchant: None,
+            said: None,
+            sent: None,
+            owed: registry().owing(),
+            outward_owed: true,
+            outward_refused: false,
+            expires_at: None,
+            lent: false,
+        };
+        let (epoch, _) = registry().watch(id, watch).unwrap();
+        let follows = tokio::spawn(follow(hub.way.clone(), id.to_owned(), epoch));
+        tokio::time::sleep(SPEND_POLL_EVERY + Duration::from_secs(1)).await;
+        assert!(!follows.is_finished() && registry().get(id).is_some_and(|w| w.outward_owed), "a look that failed is no end of it");
+        tokio::time::timeout(4 * SPEND_POLL_EVERY, follows).await.expect("its while is up").unwrap();
+        assert!(registry().get(id).is_none());
+        drop(hub);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A payment its thread may not write any more is the hub's to put right,
