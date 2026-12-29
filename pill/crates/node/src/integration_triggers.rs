@@ -709,6 +709,18 @@ mod tests {
         std::fs::canonicalize(dir).unwrap()
     }
 
+    /// Whether the process is there, and not only waiting to be reaped. Asked
+    /// once: where there is a /proc, it alone says. One being reaped is a zombie
+    /// (`Z`), then dead (`X`), then not there.
+    fn alive(pid: i32) -> bool {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => !stat.contains(") Z ") && !stat.contains(") X "),
+            Err(_) if cfg!(target_os = "linux") => false,
+            // SAFETY: signal 0 only asks whether the process is there.
+            Err(_) => unsafe { libc::kill(pid, 0) == 0 },
+        }
+    }
+
     fn key(routine: &str) -> TriggerKey {
         TriggerKey { routine: routine.into(), integration: "example".into(), profile: "work".into(), trigger: "items.new".into() }
     }
@@ -1242,8 +1254,7 @@ echo "{\"success\":true,\"data\":{\"messages\":[$msgs],\"page\":{\"has_more\":$m
         sup.sync(Vec::new(), frames.emit()).await;
         frames.wait("it stopped", |f| f.reports().iter().any(|r| matches!(r, RoutineWatchReport::Stopped { .. })).then_some(())).await;
         assert!(!crate::routines::group_alive(pid as i32), "its group is gone");
-        // SAFETY: signal 0 only asks whether the process is there.
-        assert!(unsafe { libc::kill(child, 0) } != 0, "what it started is gone too");
+        assert!(!alive(child), "what it started is gone too");
         let _ = std::fs::remove_dir_all(data);
     }
 
@@ -1268,8 +1279,7 @@ echo "{\"success\":true,\"data\":{\"messages\":[$msgs],\"page\":{\"has_more\":$m
         assert!(matches!(wiped, IntegrationResult::ProfileWiped { removed_profile_dir: true, .. }), "{wiped:?}");
         // As the removal returns, with nothing waited for here.
         assert!(!crate::routines::group_alive(pid as i32), "its group is gone");
-        // SAFETY: signal 0 only asks whether the process is there.
-        assert!(unsafe { libc::kill(child, 0) } != 0, "what it started is gone too");
+        assert!(!alive(child), "what it started is gone too");
         frames.wait("why it ended", |f| f.reports().iter().any(|r| matches!(r, RoutineWatchReport::Failed { error, .. } if error.contains("removed while it ran"))).then_some(())).await;
         sup.sync(Vec::new(), frames.emit()).await;
         let _ = std::fs::remove_dir_all(data);
@@ -1297,18 +1307,19 @@ echo "{\"success\":true,\"data\":{\"messages\":[$msgs],\"page\":{\"has_more\":$m
             tokio::time::sleep(Duration::from_millis(700)).await;
             let runner = Runner { data: data.clone(), path: std::ffi::OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable, mcp: None };
             assert!(crate::routines::group_alive(pids[0]), "{name}: it runs, or what it left does");
+            assert!(alive(pids[1]), "{name}: what it started runs");
             let asked = Instant::now();
             let wiped = runner.answer(IntegrationOp::ProfileWipe { integration_id: "example".into(), profile: "work".into() }).await;
             assert!(matches!(wiped, IntegrationResult::ProfileWiped { removed_profile_dir: true, .. }), "{name}: {wiped:?}");
             assert!(asked.elapsed() < Duration::from_millis(2_800), "{name}: given up on after {:?}", asked.elapsed());
             for pid in pids {
-                // SAFETY: signal 0 only asks whether the process is there.
-                let there = || unsafe { libc::kill(pid, 0) } == 0 && !std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.contains(") Z "));
                 let by = Instant::now() + Duration::from_millis(200);
-                while there() && Instant::now() < by {
+                let mut there = alive(pid);
+                while there && Instant::now() < by {
                     tokio::time::sleep(Duration::from_millis(5)).await;
+                    there = alive(pid);
                 }
-                assert!(!there(), "{name}: still running");
+                assert!(!there, "{name}: still running");
             }
             sup.sync(Vec::new(), frames.emit()).await;
             let _ = std::fs::remove_dir_all(data);
