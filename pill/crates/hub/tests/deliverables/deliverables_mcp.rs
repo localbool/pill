@@ -405,6 +405,43 @@ async fn an_agent_inspects_patches_and_proposes_through_the_preservation_gate() 
     w.hub.stop().await;
 }
 
+/// A kept inline patch whose patches do not read, committed as it came (the
+/// record holds one only to its size and to being JSON), says so to whoever
+/// reads its revision with what it quotes cut and made plain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kept_inline_patch_that_does_not_read_is_said_short_and_plain() {
+    let mut w = world("inline-patch-refused").await;
+    let (writer, member) = (w.writer.clone(), w.member.clone());
+    let (plan, r1) = w.register("Plan.xlsx", XLSX, "/work/plan.xlsx", Some(&writer), workbook()).await;
+    for sent in ["x".repeat(100_000), "`\n\u{1b}\u{2028}".repeat(1_000)] {
+        for (patches, says) in [
+            (json!(sent), "invalid type: string \""),
+            (json!([sent]), "[0]: "),
+            (json!([{ "op": sent }]), "unknown variant `"),
+            (json!([{ "op": "docx_delete_paragraph", "block_index": sent, "expect_text": "a" }]), "invalid type: string \""),
+        ] {
+            let patch_json = json!({ "format": "pill-office-patch/1", "base_revision": r1, "patches": patches }).to_string();
+            let args = json!({
+                "deliverable": plan, "state": "proposed", "parents": [r1],
+                "content_ref": { "kind": "inline_patch", "patch_json": patch_json },
+                "sha256": "a".repeat(64), "byte_size": 10, "summary": "Patches that do not read",
+            });
+            let bad = match w.done(&member, "deliverable.commit_revision", args).await.output {
+                Output::Deliverable { deliverable: pill_proto::DeliverableOut::Revision { revision, .. } } => revision,
+                other => panic!("{other:?}"),
+            };
+            let refused = w.call(&writer, "deliverable_diff", json!({ "deliverable": plan, "from_revision": r1, "to_revision": bad })).await.unwrap_err();
+            assert_eq!(refused["code"], "bytes_unavailable", "{refused}");
+            let why = refused["message"].as_str().unwrap_or_else(|| panic!("no message: {refused}"));
+            assert!(why.starts_with(&format!("revision {bad}'s inline patch holds no `pill-office-patch/1` patches: ")) && why.contains(says), "{why}");
+            assert!(!why.contains(&sent) && !why.contains(['\n', '\u{1b}', '\u{2028}']), "{why}");
+            // What serde expected is said whole: every operation, where one is unknown.
+            assert!(why.chars().count() < 2_000, "{} characters", why.chars().count());
+        }
+    }
+    w.hub.stop().await;
+}
+
 /// A contract redlined end to end: an edit written as tracked changes, a
 /// comment and its thread, read back with their places, then settled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

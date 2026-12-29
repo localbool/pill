@@ -2860,13 +2860,13 @@ mod tests {
     }
 
     /// The hub's reads that do say serde's raw error, each by its file, words
-    /// of it and why it may: what is read is no caller's arguments.
+    /// of it that no other raw read in that file holds, and why it may: what
+    /// is read is no caller's arguments.
     const RAW_READS: &[(&str, &str, &str)] = &[
         ("agent_managed_nodes.rs", "<TunnelSpec>(entry)", "the hub's own kept file, to its log"),
         ("channels.rs", "json!(capabilities.audience)", "a manifest already read"),
         ("collision.rs", r#"json!({ "name": name, "args": args })"#, "a test's own command"),
         ("custom_plugins.rs", "<StoredCustomPlugin>(raw.clone())", "the hub's own kept file"),
-        ("deliverables.rs", r#"spec["patches"].clone()"#, "a kept revision's patches, read when it was made"),
         ("dictation.rs", "serde_json::from_value).map_err", "an account the hub wrote out itself"),
         ("dictation_worker.rs", "from_value(first)", "the hub's own line to its worker"),
         ("file_stream.rs", r#"read.get("deliverable")"#, "the record's own answer"),
@@ -2963,10 +2963,17 @@ mod tests {
 
     /// Where in `code` ([`code_only`]) a `serde_json::from_value` is read and
     /// serde's own error for it taken, to be said: each as its first byte and
-    /// its last. Taken is by a `map_err` (or `map_or_else`, `or_else`) that
-    /// does not drop it (`|_|`), an arm of the read's `match` or an `if let
-    /// Err(err)`, over however many lines. One kept in a `let` first, or
-    /// handed on with `?` as it is, is not found.
+    /// its last. Taken is by a `map_err` (or `map_or_else`, `or_else`,
+    /// `unwrap_or_else`, `inspect_err`) that does not drop it (`|_|`) or only
+    /// panic with it (`|err| panic!(..)`, which answers no caller), an arm of
+    /// the read's `match` or an `if let Err(err)`, over however many lines.
+    ///
+    /// It reads words, not types, so these are not found, and are a
+    /// reviewer's to see:
+    /// - a result kept in a `let` first, its error taken from there;
+    /// - an error handed on with a bare `?`, to be said further up;
+    /// - a read by the type's own `T::deserialize(&args)`;
+    /// - a `from_value` brought in by a `use` and called by its bare name.
     fn raw_reads(code: &str) -> Vec<(usize, usize)> {
         const READ: &str = concat!("serde_json::from_", "value");
         let past_space = |at: usize| at + (code[at..].len() - code[at..].trim_start().len());
@@ -2997,8 +3004,9 @@ mod tests {
                 }
                 let end = past_close(code, open);
                 let given = code[open + 1..end].trim_start();
-                let drops = given.starts_with("|_|") || given.starts_with("||");
-                taken |= matches!(&code[name..open], "map_err" | "map_or_else" | "or_else") && !drops;
+                let panics = given.strip_prefix('|').and_then(|given| given.split_once('|')).is_some_and(|(_, does)| does.trim_start().starts_with("panic!("));
+                let drops = given.starts_with("|_|") || given.starts_with("||") || panics;
+                taken |= matches!(&code[name..open], "map_err" | "map_or_else" | "or_else" | "unwrap_or_else" | "inspect_err") && !drops;
                 at = end;
             }
             let before = code[..start].trim_end();
@@ -3017,17 +3025,42 @@ mod tests {
         found
     }
 
+    /// The lines of `source` with a raw read ([`raw_reads`]) that is none of
+    /// `kept`'s for the file `name`; one that is, is counted in `met`, beside
+    /// its entry.
+    fn reads_not_kept(kept: &[(&str, &str, &str)], name: &str, source: &str, met: &mut [usize]) -> Vec<usize> {
+        let mut lines = Vec::new();
+        for (start, end) in raw_reads(&code_only(source)) {
+            let mut known = false;
+            for (at, _) in kept.iter().enumerate().filter(|(_, (file, words, _))| *file == name && source[start..end].contains(words)) {
+                met[at] += 1;
+                known = true;
+            }
+            if !known {
+                lines.push(source[..start].matches('\n').count() + 1);
+            }
+        }
+        lines
+    }
+
+    /// Each of `kept` that `met` does not count exactly once, and its count:
+    /// at none its read is gone, past one a read nobody looked at passes as
+    /// the one that was.
+    fn not_met_once<'a>(kept: &'a [(&'a str, &'a str, &'a str)], met: &[usize]) -> Vec<(&'a str, &'a str, usize)> {
+        kept.iter().zip(met).filter(|(_, met)| **met != 1).map(|((file, words, _), met)| (*file, *words, *met)).collect()
+    }
+
     /// Every read of a caller's arguments says what is wrong in them through
     /// [`from_args`], never with serde's raw error, which quotes the caller
     /// whole. Held over all the hub's source: a `serde_json::from_value`
     /// whose error is taken to be said ([`raw_reads`], which says what it
-    /// does not find) is one of [`RAW_READS`], and nothing but this file
-    /// reads by `serde_path_to_error`.
+    /// does not find) is one of [`RAW_READS`], each of them one read alone,
+    /// and nothing but this file reads by `serde_path_to_error`.
     #[test]
     fn no_read_says_serdes_raw_error_of_its_arguments() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let (mut folders, mut files) = (vec![src.clone()], 0);
-        let mut allowed = std::collections::BTreeSet::new();
+        let mut met = vec![0; RAW_READS.len()];
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(&folder).unwrap() {
                 let path = entry.unwrap().path();
@@ -3041,22 +3074,34 @@ mod tests {
                 files += 1;
                 let name = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
                 let source = std::fs::read_to_string(&path).unwrap();
-                let code = code_only(&source);
-                let line = |at: usize| source[..at].matches('\n').count() + 1;
-                for (start, end) in raw_reads(&code) {
-                    let kept = RAW_READS.iter().position(|(file, words, _)| *file == name && source[start..end].contains(words));
-                    assert!(kept.is_some(), "{name}:{}: read a caller's arguments with `crate::tool_args::from_args`; what is none of a caller's goes in `RAW_READS`, with why", line(start));
-                    allowed.extend(kept);
-                }
+                let unknown = reads_not_kept(RAW_READS, &name, &source, &mut met);
+                assert!(unknown.is_empty(), "{name}, lines {unknown:?}: read a caller's arguments with `crate::tool_args::from_args`; what is none of a caller's goes in `RAW_READS`, with why");
                 if name != "tool_args.rs" {
-                    let direct = code.find("serde_path_to_error");
-                    assert!(direct.is_none(), "{name}:{}: read them with `crate::tool_args::from_args`", line(direct.unwrap_or_default()));
+                    let direct = code_only(&source).find("serde_path_to_error").map(|at| source[..at].matches('\n').count() + 1);
+                    assert!(direct.is_none(), "{name}:{}: read them with `crate::tool_args::from_args`", direct.unwrap_or_default());
                 }
             }
         }
         assert!(files > 100, "the hub's source was not found: {files} files");
-        let gone: Vec<_> = RAW_READS.iter().enumerate().filter(|(at, _)| !allowed.contains(at)).map(|(_, read)| read).collect();
-        assert!(gone.is_empty(), "no longer read so, take them out of `RAW_READS`: {gone:?}");
+        let wrong = not_met_once(RAW_READS, &met);
+        assert!(wrong.is_empty(), "each of `RAW_READS` is one read: take out one met 0 times, and say more words of one met more than once: {wrong:?}");
+    }
+
+    /// An entry of the allowlist lets through the one read it was written
+    /// for: a second in its file with the same words, or none, fails.
+    #[test]
+    fn an_allowed_raw_read_is_exactly_one() {
+        let read = concat!("serde_json::from_", "value(raw).map_err(|err| no(err))?;\n");
+        let kept = [("a.rs", "(raw)", "the hub's own")];
+        let checked = |name: &str, source: &str| {
+            let mut met = [0];
+            let lines = reads_not_kept(&kept, name, source, &mut met);
+            (lines, not_met_once(&kept, &met).into_iter().map(|(_, _, met)| met).collect::<Vec<_>>())
+        };
+        assert_eq!(checked("a.rs", read), (vec![], vec![]));
+        assert_eq!(checked("a.rs", &read.repeat(2)), (vec![], vec![2]), "a second read passes as the first");
+        assert_eq!(checked("a.rs", "let a = 1;\n"), (vec![], vec![0]), "its read is gone");
+        assert_eq!(checked("b.rs", &format!("\n{read}")), (vec![2], vec![0]), "another file's");
     }
 
     /// [`raw_reads`] finds a raw error taken however the read is laid out,
@@ -3072,10 +3117,17 @@ mod tests {
             ("match READ(args) {\n    Err(why) if strict => no(why),\n    _ => ok(),\n}", true),
             ("if let Err(err) = READ::<A>(args) { return no(err); }", true),
             ("to_value(a).and_then(READ).map_err(|err| err.to_string())", true),
+            ("READ(args).unwrap_or_else(|err| {\n    no(format!(\"{err}\"))\n})", true),
+            ("READ::<A>(args)\n    .unwrap_or_else(refused)", true),
+            ("READ(args).inspect_err(|err| told.push(err.to_string())).ok()", true),
             ("f('\"', '\\'', r#\"\"{\"#, b\"(\"); READ(args).map_err(|err| no(err))", true),
             ("READ(args).map_err(|_| \"no such thing\".to_owned())?", false),
             ("READ(args).ok().or_else(|| other())", false),
             ("READ(args).unwrap_or_default()", false),
+            ("READ(args).unwrap_or_else(|_| A::none())", false),
+            ("READ(args).ok().unwrap_or_else(|| A::none())", false),
+            ("READ(args).inspect_err(|_| count()).ok()", false),
+            ("READ(args).unwrap_or_else(|err| panic!(\"{name}: {err}\"))", false),
             ("let Ok(a) = READ::<A>(args) else { return Err(\"none\".into()) };", false),
             ("match READ::<A>(args) { Ok(a) => Err(no(a)), Err(_) => ok() }", false),
             ("if let Ok(a) = READ::<A>(args) { b(a).map_err(|err| no(err))?; }", false),

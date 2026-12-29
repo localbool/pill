@@ -5026,7 +5026,7 @@ fn replay_from<'a>(source: &'a dyn DeliverableByteSource, heavy: &'a Arc<tokio::
         let (bytes, root, root_bytes) = match &revision.content_ref {
             RevisionContentRef::InlinePatch { patch_json } => {
                 let (parent, spec) = inline_base(&revision, patch_json)?;
-                let patches: Vec<OfficePatch> = serde_json::from_value(spec["patches"].clone())
+                let patches: Vec<OfficePatch> = crate::tool_args::from_args(spec["patches"].clone())
                     .map_err(|err| ToolError::new("bytes_unavailable", format!("revision {}'s inline patch holds no `{PATCH_FORMAT}` patches: {err}", revision.id)))?;
                 let parent = Deliverables::revision(record, &deliverable.id, &parent).await?;
                 let Replayed { bytes: base, root, root_bytes } = replay_from(source, heavy, actor, record, deliverable, parent, depth + 1, keep_root).await?;
