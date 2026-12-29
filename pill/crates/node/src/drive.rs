@@ -12144,6 +12144,7 @@ mod tests {
                 let row = loop {
                     tries += 1;
                     assert!(tries <= 40, "{what}: the engine took every run up, or none was marked to run again");
+                    eprintln!("{what}: try {tries}");
                     let row = place.thread(node.store(), "never-given", None);
                     let thread = &row.thread;
                     crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
@@ -12157,9 +12158,9 @@ mod tests {
                         order
                     };
                     if ran_before {
-                        start(&node, asks(&turns[0]), None).await.unwrap();
+                        in_time(&what, start(&node, asks(&turns[0]), None)).await.unwrap();
                         until(&format!("{what}: the first runs"), || turns_over(&node, thread) == (0, true) && node.engine.turn_running(&row.chat) && !merge_of(thread).in_turn.is_empty()).await;
-                        assert!(node.engine.end_processes(&row.chat).await.unwrap(), "{what}");
+                        assert!(in_time(&what, node.engine.end_processes(&row.chat)).await.unwrap(), "{what}");
                         until(&format!("{what}: the first is cut"), || turns_over(&node, thread) == (1, false) && node.store().may_run_again(thread, "m1").unwrap() && !node.engine.turn_running(&row.chat)).await;
                         assert!(transcript_has(&node, &row.chat, "m1").await, "{what}: the premise");
                     }
@@ -12169,13 +12170,13 @@ mod tests {
                         "on the way" => {
                             sql("CREATE TRIGGER fails BEFORE INSERT ON meta WHEN NEW.key LIKE 'project:%' BEGIN SELECT RAISE(ABORT, 'for the test'); END;");
                             order.project = Some(project.clone());
-                            assert!(start(&node, order, None).await.is_err(), "{what}");
+                            assert!(in_time(&what, start(&node, order, None)).await.is_err(), "{what}");
                             sql("DROP TRIGGER fails;");
                         }
                         "as it is given" => {
                             // Noted as the start plans its turn, then as it is given.
                             sql("CREATE TABLE noted (n INTEGER); CREATE TRIGGER fails BEFORE INSERT ON messages BEGIN INSERT INTO noted VALUES (1); SELECT RAISE(ABORT, 'for the test') WHERE (SELECT COUNT(*) FROM noted) > 1; END;");
-                            assert!(start(&node, order, None).await.is_err(), "{what}");
+                            assert!(in_time(&what, start(&node, order, None)).await.is_err(), "{what}");
                             sql("DROP TRIGGER fails; DROP TABLE noted;");
                         }
                         _ => {
@@ -12196,12 +12197,25 @@ mod tests {
                                 node.staging_stops.stop(thread);
                                 std::task::Poll::Ready(())
                             });
-                            let (started, ()) = tokio::join!(biased; start(&node, order, None), stop);
-                            started.unwrap();
+                            // A start that never paused in between is over
+                            // with no stop, which nothing wakes from then on:
+                            // its run is one the engine took.
+                            let mut starting = std::pin::pin!(start(&node, order, None));
+                            let started = in_time(&what, async {
+                                tokio::select! {
+                                    biased;
+                                    started = &mut starting => {
+                                        eprintln!("{what}: over before its stop");
+                                        started
+                                    }
+                                    () = stop => starting.await,
+                                }
+                            });
+                            started.await.unwrap();
                             // Begun just ahead of the stop, or taken before it.
                             tokio::time::sleep(Duration::from_millis(500)).await;
                             if !node.store().may_run_again(thread, "m1").unwrap() || node.engine.turn_running(&row.chat) {
-                                node.engine.end_processes(&row.chat).await.unwrap();
+                                in_time(&what, node.engine.end_processes(&row.chat)).await.unwrap();
                                 continue;
                             }
                         }
@@ -12223,15 +12237,20 @@ mod tests {
                     order.id = format!("asked-{thread}-{}", turns[2]);
                 }
                 order.message.text = "/fanout 200".into();
-                start(&node, order, None).await.unwrap();
+                in_time(&what, start(&node, order, None)).await.unwrap();
                 until(&format!("{what}: asked for once more"), || turns_over(&node, thread) == (ended, true) && !merge_of(thread).in_turn.is_empty()).await;
                 let merge = merge_of(thread);
                 assert_eq!((&merge.in_turn[..], merge.turn_id.as_ref()), (&["m1".to_owned()][..], named.then_some(&turns[2])), "{what}: it runs");
                 assert_eq!((node.store().message_answered(thread, "m1").unwrap(), node.store().may_run_again(thread, "m1").unwrap()), (false, false), "{what}");
-                assert!(node.engine.end_processes(&row.chat).await.unwrap(), "{what}");
+                assert!(in_time(&what, node.engine.end_processes(&row.chat)).await.unwrap(), "{what}");
             }
         }
-        node.engine.shutdown().await;
+        in_time("the engine stops", node.engine.shutdown()).await;
+    }
+
+    /// What `run` comes to, within a minute.
+    async fn in_time<T>(what: &str, run: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(60), run).await.unwrap_or_else(|_| panic!("{what}: never over"))
     }
 
     /// Waits until `is` holds, for twenty seconds at most.
