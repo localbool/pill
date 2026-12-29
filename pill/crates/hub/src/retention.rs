@@ -69,6 +69,11 @@ pub const REPLAY_EVERY: std::time::Duration = std::time::Duration::from_secs(60)
 const RETRY_FIRST_MS: Millis = 60_000;
 const RETRY_MOST_MS: Millis = 60 * 60_000;
 
+/// How long after its `tries`th failed try in a row a purge is tried again.
+fn retry_after(tries: u32) -> Millis {
+    RETRY_FIRST_MS.saturating_mul(1 << tries.min(10).saturating_sub(1)).min(RETRY_MOST_MS)
+}
+
 /// The purges running now, by id: one run of each at a time.
 static RUNNING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
@@ -1136,6 +1141,7 @@ pub fn new_job(way: &WayIn, scope: &Scope, matcher: &Matcher, span: RetentionSpa
         done: Default::default(),
         in_flight: Vec::new(),
         attempts: 0,
+        untried_attempts: 0,
         // A sweep's purge is a pass of its own; a disconnect's runs once more
         // a while after it (`RECONCILE_AFTER_MS`).
         reconciled: sweep,
@@ -1154,12 +1160,34 @@ pub fn new_job(way: &WayIn, scope: &Scope, matcher: &Matcher, span: RetentionSpa
     }
 }
 
+/// Why [`purge_triggers`] is not over.
+enum Unpurged {
+    /// What it goes by did not read: no machine was asked, and each is owed as
+    /// it was, none known to be away.
+    Unasked(String),
+    /// So many were asked, or known to be away, and owe it still.
+    Away(usize),
+}
+
+impl std::fmt::Display for Unpurged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unpurged::Unasked(why) => f.write_str(why),
+            Unpurged::Away(left) => write!(f, "{left} machine(s) away"),
+        }
+    }
+}
+
 /// The triggers' stage: what `purge` names is forgotten in the hub's own store
 /// and on each machine still owed it. One no longer paired, or from before
 /// triggers were held to a retention (never sent one that is), owes nothing;
 /// one away is asked as it is back ([`on_node_welcomed`]), or when the job runs
 /// again. `here`: in the hub's own store too.
-async fn purge_triggers(way: &WayIn, integration_id: &str, purge: &mut TriggerPurge, here: bool) -> Result<(), String> {
+///
+/// Which are paired is read from the owed machines' rows alone, another's that
+/// does not read being no error, and all of them before any is asked: one of
+/// theirs that does not read is never taken for no longer paired, nor asked.
+async fn purge_triggers(way: &WayIn, integration_id: &str, purge: &mut TriggerPurge, here: bool) -> Result<(), Unpurged> {
     if here {
         let (data, integration, profiles) = (way.data.clone(), integration_id.to_owned(), purge.profiles.clone());
         let done = tokio::task::spawn_blocking(move || {
@@ -1168,12 +1196,22 @@ async fn purge_triggers(way: &WayIn, integration_id: &str, purge: &mut TriggerPu
             }
             pill_trigger_engine::TriggerStore::open(&data)?.purge_profile(&integration, &profiles)
         });
-        done.await.map_err(|err| err.to_string())??;
+        done.await.map_err(|err| err.to_string()).and_then(|done| done).map_err(Unpurged::Unasked)?;
     }
     if purge.owed.is_empty() {
         return Ok(());
     }
-    let paired: HashSet<NodeId> = way.record.read(|store| Ok(store.all::<pill_proto::Node>()?.into_iter().filter(|node| !node.revoked).map(|node| node.id).collect())).await.map_err(|err| err.to_string())?;
+    let owed = purge.owed.clone();
+    let paired = way.record.read(move |store| {
+        let mut paired = HashSet::new();
+        for node in owed {
+            if store.find::<pill_proto::Node>(node.as_str())?.is_some_and(|row| !row.revoked) {
+                paired.insert(node);
+            }
+        }
+        Ok(paired)
+    });
+    let paired = paired.await.map_err(|err| Unpurged::Unasked(err.to_string()))?;
     let files = way.files().cloned();
     let mut owed = Vec::new();
     for node in std::mem::take(&mut purge.owed) {
@@ -1195,7 +1233,7 @@ async fn purge_triggers(way: &WayIn, integration_id: &str, purge: &mut TriggerPu
         }
     }
     purge.owed = owed;
-    if purge.owed.is_empty() { Ok(()) } else { Err(format!("{} machine(s) away", purge.owed.len())) }
+    if purge.owed.is_empty() { Ok(()) } else { Err(Unpurged::Away(purge.owed.len())) }
 }
 
 /// Whether what a disconnect's purge of synced documents lets go of was
@@ -1340,8 +1378,10 @@ async fn run_stages(way: &WayIn, job: &mut RetentionJob) -> Result<Purged, Strin
     // first pass then asks nobody, here or on a machine. The second asks the
     // machines alone that were found away since it was let go, and not
     // reached: what they keep is the old sign-in's still. While that cannot be
-    // told, neither asks anybody.
+    // told, neither asks anybody. `untried`: a first pass that never came to
+    // ask them, for want of that or of what else the stage reads.
     let mut untried = false;
+    let first_try = !job.reconciled && job.attempts == 0;
     if !job.done.triggers {
         match job.triggers.as_mut() {
             None => job.done.triggers = true,
@@ -1360,7 +1400,11 @@ async fn run_stages(way: &WayIn, job: &mut RetentionJob) -> Result<Purged, Strin
                     }
                     match purge_triggers(way, &job.scope.integration_id, purge, !again).await {
                         Ok(()) => job.done.triggers = true,
-                        Err(err) => failed.push(format!("triggers: {err}")),
+                        Err(err) => {
+                            // With none to ask, none can be taken for away.
+                            untried = first_try && !purge.owed.is_empty() && matches!(err, Unpurged::Unasked(_));
+                            failed.push(format!("triggers: {err}"));
+                        }
                     }
                     if job.reconciled {
                         let TriggerPurge { nodes, owed, .. } = purge;
@@ -1368,11 +1412,14 @@ async fn run_stages(way: &WayIn, job: &mut RetentionJob) -> Result<Purged, Strin
                     }
                 }
                 Err(err) => {
-                    untried = !job.reconciled && job.attempts == 0;
+                    untried = first_try;
                     failed.push(format!("triggers: {err}"));
                 }
             },
         }
+    }
+    if !untried {
+        job.untried_attempts = 0;
     }
     let rest = job.done.transcripts && job.done.record && job.done.documents && job.done.sessions;
     let all = rest && job.done.triggers;
@@ -1408,12 +1455,11 @@ async fn run_stages(way: &WayIn, job: &mut RetentionJob) -> Result<Purged, Strin
         }
         way.transcripts.drop_retention_job(&job.id).await;
     } else {
-        // Nor is it a try, by which they would be taken for that too.
-        if !untried {
-            job.attempts += 1;
-        }
-        let wait = RETRY_FIRST_MS.saturating_mul(1 << job.attempts.min(10).saturating_sub(1)).min(RETRY_MOST_MS);
-        job.due_at = now + wait;
+        // Nor is it a try, by which they would be taken for that too: counted
+        // apart, it waits longer each time as one does.
+        let tries = if untried { &mut job.untried_attempts } else { &mut job.attempts };
+        *tries = tries.saturating_add(1);
+        job.due_at = now + retry_after(*tries);
         way.transcripts.keep_retention_job(job).await?;
     }
     if failed.is_empty() {

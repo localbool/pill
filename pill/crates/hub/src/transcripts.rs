@@ -1248,6 +1248,12 @@ pub struct RetentionJob {
     pub done: RetentionStages,
     #[serde(default)]
     pub attempts: u32,
+    /// How many times in a row its first pass could not come to ask the
+    /// machines what its triggers keep (what decides it did not read): no
+    /// try of [`RetentionJob::attempts`], which says they were asked. Counted
+    /// apart so that it waits longer each time all the same.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub untried_attempts: u32,
     /// A disconnect's second pass, a while after its first, for calls in
     /// flight and writes deferred: run once.
     #[serde(default)]
@@ -19516,6 +19522,7 @@ mod tests {
                     in_flight: Vec::new(),
                     done: RetentionStages::default(),
                     attempts: 0,
+                    untried_attempts: 0,
                     reconciled: false,
                     due_at: 0,
                     created_at: 1,
@@ -19713,6 +19720,7 @@ mod tests {
                 in_flight: Vec::new(),
                 done: RetentionStages::default(),
                 attempts: 0,
+                untried_attempts: 0,
                 reconciled: false,
                 due_at: 0,
                 created_at: 1,

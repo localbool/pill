@@ -4821,7 +4821,8 @@ impl Files {
     /// ([`Files::may_start`] does).
     ///
     /// One noted already, where no other is, is told from the list alone: the
-    /// record is read for the rest. An error where either does not answer.
+    /// record is read for the rest. An error where either does not answer, but
+    /// never for another integration's rows that do not read.
     pub(crate) async fn starts(&self, of: &[Starting]) -> Result<Vec<Starts>, String> {
         let way = self.way.get().and_then(std::sync::Weak::upgrade);
         loop {
@@ -4853,7 +4854,7 @@ impl Files {
                 for (at, key, profile, others) in asked {
                     let planned = match profile {
                         Some(profile) => Planned::Profile(profile),
-                        None => store.all::<pill_proto::IntegrationConnectionRow>()?.into_iter().find(|connection| connection.integration_id == key.1).map_or(Planned::Unconnected, |connection| Planned::Connection(connection.id)),
+                        None => store.integration_connection_of(&key.1)?.map_or(Planned::Unconnected, |connection| Planned::Connection(connection.id)),
                     };
                     if !crate::integrations::profile_still_on(store, &key, &planned, Errand::Run)? {
                         looked.push((at, Starts::Gone, None));

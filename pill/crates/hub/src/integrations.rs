@@ -9518,8 +9518,11 @@ impl Planned {
 /// One held to nothing ([`Planned::Unconnected`]): a slug some profile has
 /// there, or [`DEFAULT_PROFILE`], what is set up on a machine before anything
 /// is, and what a session with no profile was begun under.
+///
+/// Read from its integration's rows alone: another's that does not read is no
+/// error. One of its own that does not is, never "gone", nor "there still".
 pub(crate) fn profile_still_on(store: &SqliteStore, (node, integration, slug): &crate::files::ProfileOnNode, planned: &Planned, errand: Errand) -> Result<bool, pill_record::StoreError> {
-    let holder = || Ok::<_, pill_record::StoreError>(store.all::<IntegrationProfileRow>()?.into_iter().find(|row| row.integration_id == *integration && row.slug == *slug));
+    let holder = || Ok::<_, pill_record::StoreError>(store.integration_profiles_of(integration)?.into_iter().find(|row| row.slug == *slug));
     let row = match planned {
         Planned::Profile(id) => store.find::<IntegrationProfileRow>(id.as_str())?,
         Planned::Connection(id) | Planned::Elsewhere(id) => {
@@ -9536,7 +9539,7 @@ pub(crate) fn profile_still_on(store: &SqliteStore, (node, integration, slug): &
     if errand == Errand::Finish {
         return Ok(true);
     }
-    let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == row.integration_id);
+    let connection = store.integration_connection_of(integration)?;
     Ok(pair_node(connection.as_ref(), Some(&row)).is_none_or(|kept| kept == *node))
 }
 
@@ -17286,6 +17289,11 @@ pub(crate) mod tests {
                     note(format!("run {}: {read}", run.profile));
                     IntegrationResult::Ran(pill_proto::integrations_exec::IntegrationRunOutput { exit_code: Some(0), stdout: read, ..Default::default() })
                 }
+                IntegrationOp::OwnerStep { run, step: OwnerStep::Logout, .. } => {
+                    note(format!("sign out {}", run.profile));
+                    self.kept.lock().unwrap().remove(&(run.integration_id, run.profile));
+                    IntegrationResult::Ran(pill_proto::integrations_exec::IntegrationRunOutput { exit_code: Some(0), ..Default::default() })
+                }
                 IntegrationOp::ProfileWipe { integration_id, profile } => {
                     let mut told = self.wiping.subscribe();
                     let does = *told.wait_for(|wiping| *wiping != Wiping::Holds).await.unwrap();
@@ -19081,6 +19089,114 @@ pub(crate) mod tests {
             let told = unrecorded(way, &owner, name, args).await;
             ROWS.iter().for_each(|table| mend(table, "better-stack"));
             assert!(matches!(told, Some(Err(Rejected::Invalid { .. }))), "{name}: another's: {told:?}");
+        }
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A sign-out runs on its machine, and is kept as one, past another
+    /// integration's profile and connection that do not read. One of its own
+    /// that does not read refuses it, with the sign-in as it was.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sign_out_reaches_its_machine_past_another_integrations_rows() {
+        use pill_proto::integrations_exec::{INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE};
+        const ROWS: [&str; 2] = ["r_integration_profile", "r_integration_connection"];
+        // One whose manifest has a sign-out: GitHub's has none.
+        const GCP: &str = "gcp";
+        let (dir, hub, actor, node) = connected_hub("sign-out-past").await;
+        let (way, machine) = (&hub.way, Machine::connect(&hub, &node, 1));
+        // A machine is sent a sign-out only once it says it knows one.
+        way.files().unwrap().note_features(&node, &[INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE].map(str::to_owned), false);
+        send_wiped(&hub, &actor, "connect-gcp", json!({ "name": "integration.connect", "args": { "integration_id": GCP, "default_node": node } })).await;
+        send_wiped(&hub, &actor, "add-gcp", json!({ "name": "integration.profile_add", "args": { "integration_id": GCP, "name": "Work", "slug": DEFAULT_PROFILE, "capability_tier": "standard" } })).await;
+        let auth_state = async || hub.record.read(|store| store.integration_profiles_of(GCP)).await.unwrap().remove(0).auth_state;
+        let Actor::Member { member } = &actor else { panic!("{actor:?}") };
+        crate::remote_mcp_oauth::tests::another_profile(way, member, "better-stack").await;
+        let path = hub.config.record_path();
+        let spoil = |table: &str, integration: &str| crate::remote_mcp_oauth::tests::in_one_row(&path, &format!("UPDATE {table} SET body = '~' || body WHERE integration_id = '{integration}'"));
+        let mend = |table: &str, integration: &str| crate::remote_mcp_oauth::tests::in_one_row(&path, &format!("UPDATE {table} SET body = substr(body, 2) WHERE integration_id = '{integration}'"));
+        let named = json!({ "integration_id": GCP, "profile_id": DEFAULT_PROFILE, "step": "logout" });
+        let unnamed = json!({ "integration_id": GCP, "step": "logout" });
+        for table in ROWS {
+            for args in [&named, &unnamed] {
+                machine.keep(GCP, DEFAULT_PROFILE, "secret-P");
+                let before = machine.seen().len();
+                spoil(table, GCP);
+                let refused = setup_command(way, &actor, OWNER_STEP_COMMAND, args).await;
+                mend(table, GCP);
+                assert!(matches!(refused, Err(pill_proto::Rejected::Failed { .. })), "its own {table}: {refused:?}");
+                assert_eq!((machine.kept(GCP, DEFAULT_PROFILE).as_deref(), machine.seen().len()), (Some("secret-P"), before), "its own {table}: as it was");
+
+                spoil(table, "better-stack");
+                let done = setup_command(way, &actor, OWNER_STEP_COMMAND, args).await;
+                mend(table, "better-stack");
+                let done = done.unwrap_or_else(|why| panic!("another's {table}: {why:?}")).output;
+                assert!(matches!(done, pill_proto::Output::IntegrationOwnerStep { ok: true, .. }), "another's {table}: {done:?}");
+                assert_eq!((machine.kept(GCP, DEFAULT_PROFILE), machine.seen()[before..].to_vec()), (None, vec![format!("sign out {DEFAULT_PROFILE}")]), "another's {table}");
+                assert_eq!(auth_state().await, pill_proto::ProfileAuthState::Expired, "another's {table}: kept as signed out");
+            }
+        }
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Whether an order may still go to its machine, and whether that may start
+    /// something by itself, are read past another integration's profile and
+    /// connection that do not read. One of its own that does not is an error:
+    /// neither gone, nor there still.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn whether_an_order_still_goes_is_read_past_another_integrations_rows() {
+        use crate::files::Starts;
+        const ROWS: [&str; 2] = ["r_integration_profile", "r_integration_connection"];
+        let (dir, hub, actor, node, row) = wiped_hub("still-on-past").await;
+        let Actor::Member { member } = &actor else { panic!("{actor:?}") };
+        crate::remote_mcp_oauth::tests::another_profile(&hub.way, member, "better-stack").await;
+        let path = hub.config.record_path();
+        let set = |table: &str, integration: &str, body: &str| crate::remote_mcp_oauth::tests::in_one_row(&path, &format!("UPDATE {table} SET body = {body} WHERE integration_id = '{integration}'"));
+        let (of_profile, own) = (Planned::Profile(row.id.clone()), Planned::Connection(connection_of(&hub).await));
+        // What it is planned for, its slug, whether it goes, and which of its
+        // own rows it is told by.
+        let cases = [
+            ("a profile's", &of_profile, "work", Errand::Run, true, &ROWS[..]),
+            ("a profile's step", &of_profile, "work", Errand::Setup, true, &ROWS[..]),
+            ("its connection's own", &own, DEFAULT_PROFILE, Errand::Run, true, &ROWS[..]),
+            ("under a profile's slug, for none", &Planned::Unconnected, "work", Errand::Run, true, &ROWS[..]),
+            ("under nobody's slug, for none", &Planned::Unconnected, "operations", Errand::Run, false, &ROWS[..1]),
+        ];
+        for (case, planned, slug, errand, goes, told_by) in cases {
+            let read = || {
+                let (key, planned) = ((node.clone(), "github".to_owned(), slug.to_owned()), planned.clone());
+                hub.record.read(move |store| super::profile_still_on(store, &key, &planned, errand))
+            };
+            assert_eq!(read().await.unwrap(), goes, "{case}: the premise");
+            for table in ROWS {
+                set(table, "better-stack", "'~' || body");
+                let said = read().await;
+                set(table, "better-stack", "substr(body, 2)");
+                assert_eq!(said.unwrap_or_else(|why| panic!("{case}: another's {table}: {why}")), goes, "{case}: another's {table}");
+            }
+            for table in told_by {
+                set(table, "github", "'~' || body");
+                let said = read().await;
+                set(table, "github", "substr(body, 2)");
+                assert!(said.is_err(), "{case}: its own {table}: {said:?}");
+            }
+        }
+
+        let files = hub.way.files().unwrap();
+        for (slug, profile) in [(DEFAULT_PROFILE, None), ("work", Some(row.id.clone()))] {
+            let of = [((node.clone(), "github".to_owned(), slug.to_owned()), profile)];
+            // Its own first: once noted as used, a profile's is told without them.
+            for table in ROWS {
+                set(table, "github", "'~' || body");
+                let said = files.starts(&of).await;
+                set(table, "github", "substr(body, 2)");
+                assert!(said.is_err(), "{slug}: its own {table}: {said:?}");
+            }
+            ROWS.iter().for_each(|table| set(table, "better-stack", "'~' || body"));
+            let said = files.starts(&of).await;
+            ROWS.iter().for_each(|table| set(table, "better-stack", "substr(body, 2)"));
+            assert_eq!(said, Ok(vec![Starts::Clean]), "{slug}: another's");
         }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
