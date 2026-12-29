@@ -84,6 +84,8 @@ const KEPT_SUBCOMMANDS: &[(&str, &str)] = &[
     ("playwright", "trace snapshot"),
     ("wp-cli", "eval"),
     ("openbao", "server"),
+    ("openbao", "login"),
+    ("openbao", "unwrap"),
     ("netlify", "dev"),
     ("vercel", "dev"),
     ("imessage", "launch"),

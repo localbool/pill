@@ -913,6 +913,9 @@ const POLICIES = {
     // sign-in, with no approval asked.
     if (m.profiles?.isolate_home !== true) err("OpenBao falls back to the person's own ~/.vault-token: profiles.isolate_home true, so no run finds it on macOS either");
     if (!has(m.runtime?.blocked_subcommands, ['login'])) err('OpenBao must block ["login"] (it keeps a token in ~/.vault-token, which every later run would use)');
+    // A response-wrapping token is its own sign-in: `bao unwrap <token>`
+    // reads the secret it holds with no `BAO_TOKEN` lent.
+    if (!has(m.runtime?.blocked_subcommands, ['unwrap'])) err('OpenBao must block ["unwrap"] (a wrapping token reads its secret past the one-secret approval)');
     // `-header=x-vault-token=...` and `-header=Authorization=Bearer ...`
     // sign a call in with a token no approval lent.
     for (const flag of ['-header', '--header']) if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === flag && !(f.subcommand ?? []).length && !f.tier)) err(`OpenBao must block ${flag} on every call, at every level: it sends a token past the one-secret approval`);
@@ -5317,6 +5320,8 @@ async function selfTest() {
     ok(says(() => {}).length === 0, 'the shipped openbao manifest passes its policy');
     ok(says((m) => { delete m.profiles.isolate_home; }).some((x) => x.includes('profiles.isolate_home')), "openbao: a run in the person's own HOME is caught");
     ok(says((m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((w) => !deepEqual(w, ['login'])); }).some((x) => x.includes('["login"]')), 'openbao: an agent signing in is caught');
+    ok(says((m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((w) => !deepEqual(w, ['unwrap'])); }).some((x) => x.includes('must block ["unwrap"]')), 'openbao: an agent opening a wrapped secret is caught');
+    ok(says((m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.map((w) => (deepEqual(w, ['unwrap']) ? ['kv', 'unwrap'] : w)); }).some((x) => x.includes('must block ["unwrap"]')), 'openbao: unwrap blocked under another command alone is caught');
     for (const flag of ['-header', '--header']) {
       const caught = (change) => says((m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.flatMap((f) => (f.flag === flag ? change(f) : [f])); }).some((x) => x.includes(`must block ${flag} on every call`));
       ok(caught(() => []), `openbao: ${flag} left open is caught`);

@@ -4934,11 +4934,21 @@ fn a_read_only_profile_signed_in_as_the_member_runs_reads_alone() {
     let openbao = catalog.get("openbao").unwrap();
     let why = plan_run_for_tier(openbao, "work", ReadOnly, &words(&["list", "-wrap-ttl=5m", "secret/metadata"])).unwrap_err();
     assert!(why.contains("-wrap-ttl"), "it would mint a token: {why}");
-    assert!(plan_run_for_tier(openbao, "work", Standard, &words(&["kv", "get", "secret/app"])).is_ok());
+    for granted in [Standard, Admin] {
+        assert!(plan_run_for_tier(openbao, "work", granted, &words(&["kv", "get", "secret/app"])).is_ok(), "a plain read at {granted:?}");
+    }
+    // A wrapping token is its own sign-in: no level opens one.
+    for argv in [&["unwrap", "s.x"][..], &["unwrap", "-format=json", "s.x"], &["", "unwrap", "s.x"]] {
+        for granted in [ReadOnly, Standard, Admin] {
+            let why = plan_run_for_tier(openbao, "work", granted, &words(argv)).unwrap_err();
+            assert!(why.contains("`unwrap` is blocked"), "{argv:?} would read a secret past the approval at {granted:?}: {why}");
+        }
+    }
     for flag in ["-header=x-vault-token=s.x", "--header=x-vault-token=s.x", "-header=Authorization=Bearer s.x", "--header=x-vault-wrap-ttl=5m"] {
         for granted in [ReadOnly, Standard, Admin] {
             let why = plan_run_for_tier(openbao, "work", granted, &words(&["list", flag, "secret/metadata"])).unwrap_err();
             assert!(why.contains(flag.split_once('=').unwrap().0), "it would sign in past the approval at {granted:?}: {why}");
+            assert!(!why.contains("allows it"), "no level does: {why}");
         }
     }
     for flag in ["-autocomplete-install", "--autocomplete-install", "-autocomplete-uninstall", "--autocomplete-uninstall"] {

@@ -5,7 +5,7 @@
 | Upstream | https://github.com/openbao/openbao (`bao`, Go; Linux Foundation fork of HashiCorp Vault) |
 | License | `MPL-2.0` |
 | Install | `github_release` v2.7.3 (latest at audit, 2026-11-19; commit `0439ef5812538733afb277b4445a54706edc1db7`) |
-| Sign-in | `session_vault`: the member's token, checked with `bao token lookup`, kept as `BAO_TOKEN` for 3600 s |
+| Sign-in | `session_vault`: the member's token, checked with `bao token lookup`, kept as `BAO_TOKEN` for 300 s |
 | Audited | 2026-12-13, linux_amd64 build run in a sandbox (`--help`, `version`, `login`, `read`, `token lookup`; its `BAO_*`/`VAULT_*` variables read from the binary) |
 
 ## Pinned artifacts
@@ -25,9 +25,10 @@ Downloaded and hashed in a clean cloud sandbox. Every sum matches both GitHub's 
   any other TLS-weakening variable) in `env_overrides`; the audit script
   and Pill's manifest validator both refuse them. A private CA is the member's
   `BAO_CACERT`, not something the manifest sets.
-- **Blocked:** `server`, `agent`, `proxy` (long-running listeners) and
+- **Blocked:** `server`, `agent`, `proxy` (long-running listeners),
   `login` (plain `bao login` keeps the token in `~/.vault-token`, which
-  every later run would use with no approval asked).
+  every later run would use with no approval asked) and `unwrap` (reads a
+  wrapped secret with no approval asked; see Blocked flags).
 - **Token handling (host note for `unlock_args`).** Unlocking is
   non-interactive: setup asks the member for a token (pill's native secret
   prompt), the host passes it as `BAO_TOKEN` to
@@ -81,7 +82,9 @@ The runner refuses these flags when a caller passes them, before anything starts
 
 Verified against the pinned OpenBao 2.7.3 binary: `-address` and `-tls-skip-verify` are global flags, and Go's flag package takes them with one dash or two, so both spellings are blocked. `-agent-address` is added with them: it, too, sends the token to another address. The autocomplete flags work after any command: `bao version -autocomplete-install` added a line to the real `~/.bashrc`, with `HOME` set elsewhere. The address comes from the profile's `BAO_ADDR`; TLS stays verified.
 
-**`-header` is blocked at every level (2026-12-29).** It was blocked at Read-only alone. `bao` refuses only a header spelled `X-Vault-`, in that case, so any other spelling signs a call in with whatever token is typed, past the approval that lends one secret at a time; a Standard or Admin run could also go on using the root token `operator init` prints. Run with the pinned linux_amd64 2.7.3 against a throwaway `bao server -dev`, an empty `HOME` and no `BAO_TOKEN`: `kv get` was refused (403), and printed the secret with `-header=x-vault-token=<token>`, `--header x-vault-token=<token>` and `-header="Authorization=Bearer <token>"`. In the same run a token given in `-mfa`, as an argument to `token lookup` or `unwrap`, in a path's `?token=` or behind a line break in `-namespace` signed nothing in, and `bao` takes no shortened (`-head`) or upper-case (`-HEADER`) spelling. What is lost: a custom header for a gateway in front of the server.
+**`-header` is blocked at every level (2026-12-29).** It was blocked at Read-only alone. `bao` refuses only a header spelled `X-Vault-`, in that case, so any other spelling signs a call in with whatever token is typed, past the approval that lends one secret at a time; a Standard or Admin run could also go on using the root token `operator init` prints. Run with the pinned linux_amd64 2.7.3 against a throwaway `bao server -dev`, an empty `HOME` and no `BAO_TOKEN`: `kv get` was refused (403), and printed the secret with `-header=x-vault-token=<token>`, `--header x-vault-token=<token>` and `-header="Authorization=Bearer <token>"`. In the same run an ordinary token given in `-mfa`, as an argument to `token lookup` or `unwrap`, in a path's `?token=` or behind a line break in `-namespace` signed nothing in, and `bao` takes no shortened (`-head`) or upper-case (`-HEADER`) spelling. What is lost: a custom header for a gateway in front of the server.
+
+**`unwrap` is blocked at every level (2026-12-29, `runtime.blocked_subcommands`).** Read-only never listed it; Standard and Admin ran it. A response-wrapping token (what `-wrap-ttl` makes the server mint) is itself the sign-in for the one answer it holds: `bao unwrap <wrapping token>` sends it as the call's token, so whoever holds one reads that secret, once, past the approval in Inbox. Run with the same pinned 2.7.3, dev server, empty `HOME` and no `BAO_TOKEN`: `kv get` was refused (403), and `unwrap <wrapping token>` printed the secret. No other command opened one with no token: `write`, `patch` and `read` on `sys/wrapping/unwrap`, `write sys/wrapping/rewrap`, `read cubbyhole/response` and `token lookup` were each refused (403); `write sys/wrapping/lookup` answers, with where and when it was made, never the secret. What is lost: an agent can't open a wrapping token someone hands it, so the member runs `bao unwrap` themselves.
 
 ## Triggers
 

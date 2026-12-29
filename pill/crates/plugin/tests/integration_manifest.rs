@@ -9703,6 +9703,17 @@ fn openbao_never_finds_a_token_kept_on_the_machine() {
     assert_eq!(openbao.auth.flow, Some(integ::AuthFlow::SessionVault));
     assert!(openbao.profile_spec().isolate_home, "else a run on a Mac acts as the person's own `bao login`, unasked");
     assert!(openbao.runtime.blocked_subcommands.contains(&vec!["login".to_owned()]));
+    // A wrapping token is its own sign-in, so `unwrap` reads the secret it
+    // holds with none lent. A blocked subcommand has no level: every one
+    // refuses it. `bao` skips an empty word ahead of it, and so must this.
+    assert!(openbao.runtime.blocked_subcommands.contains(&vec!["unwrap".to_owned()]));
+    for argv in [&["unwrap", "s.x"][..], &["unwrap", "-format=json", "s.x"], &["unwrap", "--", "s.x"], &["unwrap"], &["", "unwrap", "s.x"], &["-format=json", "unwrap", "s.x"], &["--", "unwrap", "s.x"], &["UNWRAP", "s.x"]] {
+        let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
+        assert!(check_blocked_subcommands(&openbao, &argv).is_err(), "{argv:?}");
+    }
+    // A secret of that name is still read.
+    let named: Vec<String> = ["kv", "get", "-mount=secret", "unwrap"].map(str::to_owned).to_vec();
+    assert!(check_blocked_subcommands(&openbao, &named).is_ok());
     // Nor does a caller bring one: a header is a sign-in no approval lent,
     // refused at every level (`itm_01MAYFVXZ7GX8BG4FJDP6XGR9G`).
     for flag in ["-header", "--header"] {
