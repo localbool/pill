@@ -101,20 +101,40 @@ impl BootSpec {
     }
 }
 
+/// The most a state cleared under a VMM that may run can hold: a save writes a
+/// handful of files.
+const STATE_MOST: usize = 64;
+
 /// Empties a VM's state folder (kept, empty): its [`SAVED`] mark first, so
 /// whatever happens after, no half-written state is ever taken for a saved
 /// one. Before a save, after a failed one, and when a state cannot be used.
 ///
 /// The VMM may be running, and the folder is in one it writes: it is held open
 /// and emptied through that, never named again, so nothing put in its place
-/// meanwhile has anything removed from where it leads.
+/// meanwhile has anything removed from where it leads. And it is listed once, and
+/// each name removed once, so a VMM that goes on making files holds nobody here:
+/// past [`STATE_MOST`], or with a folder in it that is not empty, it is an error.
+pub fn empty_state(state: &Path) -> std::io::Result<()> {
+    empty(state, true)
+}
+
+/// [`empty_state`], where one that could not be emptied is said in the log alone.
 pub fn discard_state(state: &Path) {
-    if let Err(err) = empty_state(state) {
+    discarded(state, empty_state(state));
+}
+
+/// [`discard_state`] once no VMM of the VM runs: all in it goes, however much.
+pub fn clear_state(state: &Path) {
+    discarded(state, empty(state, false));
+}
+
+fn discarded(state: &Path, emptied: std::io::Result<()>) {
+    if let Err(err) = emptied {
         tracing::warn!(state = %state.display(), error = %err, "a VM's old state could not be removed");
     }
 }
 
-fn empty_state(state: &Path) -> std::io::Result<()> {
+fn empty(state: &Path, running: bool) -> std::io::Result<()> {
     use pill_platform::sealed_root::at;
     let not_there = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
     let (Some(instance), Some(name)) = (state.parent(), state.file_name()) else {
@@ -125,18 +145,38 @@ fn empty_state(state: &Path) -> std::io::Result<()> {
         Err(err) if not_there(&err) => return std::fs::create_dir_all(state),
         opened => opened?,
     };
+    let remove = if running { remove_once } else { at::remove_tree_in };
     match at::open_dir(&instance, name) {
         Ok(held) => {
-            let unmarked = at::remove_tree_in(&held, SAVED.as_ref());
-            at::empty_in(&held)?;
-            return unmarked;
+            let unmarked = remove(&held, SAVED.as_ref());
+            let emptied = if running { empty_once(&held) } else { at::empty_in(&held) };
+            return emptied.and(unmarked);
         }
         Err(err) if not_there(&err) => {}
         // A link or a file where the folder should be, or one that will not open:
         // it goes itself.
-        Err(_) => at::remove_tree_in(&instance, name)?,
+        Err(_) => remove(&instance, name)?,
     }
     at::make_dir(&instance, name, 0o700)
+}
+
+/// What is in `held` now removed, each once; nothing of more than [`STATE_MOST`].
+fn empty_once(held: &pill_platform::sealed_root::at::Dir) -> std::io::Result<()> {
+    let names = pill_platform::sealed_root::at::names(held)?;
+    if names.len() > STATE_MOST {
+        return Err(std::io::Error::other(format!("{} files are in the VM's state folder, and a save writes no more than {STATE_MOST}", names.len())));
+    }
+    names.iter().map(|name| remove_once(held, name)).fold(Ok(()), Result::and)
+}
+
+/// `name` in `dir` removed in one step: a file, a link, or an empty folder.
+fn remove_once(dir: &pill_platform::sealed_root::at::Dir, name: &std::ffi::OsStr) -> std::io::Result<()> {
+    use pill_platform::sealed_root::at::{self, Kind};
+    let removed = at::stat(dir, name).and_then(|there| if there.kind == Kind::Dir { at::remove_empty_in(dir, name) } else { at::remove_file(dir, name) });
+    match removed {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
 }
 
 /// A boot that failed before any VM ran (its VMM could not even be
@@ -155,7 +195,7 @@ impl std::error::Error for NothingRan {}
 
 /// What a save, or a crash during one, left without its [`SAVED`] mark is
 /// no state: it is removed, so the VM boots cold on a clean folder. Whether
-/// anything was.
+/// anything was. Before the VM boots, while no VMM of it runs.
 pub fn discard_partial_state(state: &Path) -> bool {
     if state.join(SAVED).exists() {
         return false;
@@ -163,7 +203,7 @@ pub fn discard_partial_state(state: &Path) -> bool {
     let left = std::fs::read_dir(state).map(|mut entries| entries.next().is_some()).unwrap_or(false);
     if left {
         tracing::warn!(state = %state.display(), "a VM's state was left half-saved: it is removed and the VM boots cold");
-        discard_state(state);
+        clear_state(state);
     }
     left
 }
@@ -737,35 +777,96 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_state_swapped_for_a_link_while_it_is_emptied_empties_nothing_else() {
-        const MANY: usize = 1000;
-        let dir = scratch();
-        let (instance, outside) = (dir.join("i"), dir.join("outside"));
-        let state = instance.join("state");
-        for of in [&state, &outside] {
-            for n in 0..MANY {
-                std::fs::create_dir_all(of.join(format!("d{n}")).join("in")).unwrap();
-            }
-        }
-        std::fs::write(state.join(SAVED), "").unwrap();
-        let swapping = std::thread::spawn({
-            let (state, aside, outside) = (state.clone(), instance.join("aside"), outside.clone());
-            move || {
-                // The mark goes first: from then on it is being emptied.
-                while state.join(SAVED).exists() {
-                    std::hint::spin_loop();
+        for (empties, many) in [(discard_state as fn(&Path), STATE_MOST), (clear_state, 1000)] {
+            let dir = scratch();
+            let (instance, outside) = (dir.join("i"), dir.join("outside"));
+            let state = instance.join("state");
+            for of in [&state, &outside] {
+                for n in 0..many {
+                    std::fs::create_dir_all(of.join(format!("d{n}"))).unwrap();
                 }
-                std::fs::rename(&state, &aside).unwrap();
-                std::os::unix::fs::symlink(&outside, &state).unwrap();
             }
+            std::fs::write(state.join(SAVED), "").unwrap();
+            let swapping = std::thread::spawn({
+                let (state, aside, outside) = (state.clone(), instance.join("aside"), outside.clone());
+                move || {
+                    // The mark goes first: from then on it is being emptied.
+                    while state.join(SAVED).exists() {
+                        std::hint::spin_loop();
+                    }
+                    std::fs::rename(&state, &aside).unwrap();
+                    std::os::unix::fs::symlink(&outside, &state).unwrap();
+                }
+            });
+            empties(&state);
+            swapping.join().unwrap();
+            assert_eq!(std::fs::read_dir(&outside).unwrap().count(), many, "what the link leads to is as it was");
+            // And what was held is what was emptied, wherever it was moved to.
+            assert_eq!(std::fs::read_dir(instance.join("aside")).unwrap().count(), 0);
+            empties(&state);
+            assert!(std::fs::symlink_metadata(&state).unwrap().is_dir(), "a folder of its own again");
+            assert_eq!(std::fs::read_dir(&outside).unwrap().count(), many);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A VMM that goes on making files in its state, that put a folder there, or
+    /// that let nobody open it, is an error soon, never waited out; and once it has
+    /// ended, all of it goes.
+    #[cfg(unix)]
+    #[test]
+    fn a_state_that_is_filled_as_it_is_emptied_holds_nobody() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = scratch();
+        let state = dir.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join(SAVED), "").unwrap();
+        let (made, done) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+        let makers: Vec<_> = (0..2)
+            .map(|maker| {
+                let (state, made, done) = (state.clone(), made.clone(), done.clone());
+                std::thread::spawn(move || {
+                    for n in 0..1_000_000 {
+                        if done.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let _ = std::fs::write(state.join(format!("{maker}-{n}")), "");
+                        made.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
+            })
+            .collect();
+        while made.load(Ordering::SeqCst) < 3000 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn({
+            let state = state.clone();
+            move || tell.send(empty_state(&state))
         });
-        discard_state(&state);
-        swapping.join().unwrap();
-        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), MANY, "what the link leads to is as it was");
-        // And what was held is what was emptied, wherever it was moved to.
-        assert_eq!(std::fs::read_dir(instance.join("aside")).unwrap().count(), 0);
-        discard_state(&state);
-        assert!(std::fs::symlink_metadata(&state).unwrap().is_dir(), "a folder of its own again");
-        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), MANY);
+        let emptied = told.recv_timeout(std::time::Duration::from_secs(10));
+        done.store(true, Ordering::SeqCst);
+        for maker in makers {
+            maker.join().unwrap();
+        }
+        assert!(emptied.expect("it was waited on").is_err(), "more than any save writes");
+        assert!(!state.join(SAVED).exists(), "its mark went all the same");
+        // Shut to everyone, it is no way round that: it is not emptied for being so.
+        let mode = |mode: u32| std::fs::set_permissions(&state, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o000);
+        assert!(empty_state(&state).is_err());
+        mode(0o700);
+        assert!(std::fs::read_dir(&state).unwrap().count() > STATE_MOST);
+        mode(0o000);
+        clear_state(&state);
+        assert_eq!(std::fs::read_dir(&state).unwrap().count(), 0);
+        // Nor is a folder gone into.
+        std::fs::create_dir_all(state.join("in").join("deep")).unwrap();
+        assert!(empty_state(&state).is_err());
+        assert!(state.join("in").join("deep").exists());
+        clear_state(&state);
+        assert_eq!(std::fs::read_dir(&state).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -124,6 +124,29 @@ fn ours(pid: u32, instance: &Path) -> bool {
     line.contains(&*instance.to_string_lossy())
 }
 
+/// Whether process `pid` is one of this VM's and may still write its disk. One
+/// that was killed gives up its command line before its files, so one that is
+/// ending counts as well, whosever it is: soon it is gone.
+#[cfg(unix)]
+fn still_there(pid: u32, instance: &Path) -> bool {
+    ours(pid, instance) || std::fs::read(format!("/proc/{pid}/stat")).is_ok_and(|stat| ending(&String::from_utf8_lossy(&stat)))
+}
+
+/// Whether `stat`, a process's `/proc/<pid>/stat`, is of one that is ending and has
+/// not ended: a thread of it is still in the kernel, its files open. One that has
+/// ended, and that nobody has waited for yet, is a zombie of one thread.
+#[cfg(unix)]
+fn ending(stat: &str) -> bool {
+    /// `PF_EXITING` (linux/sched.h).
+    const EXITING: u64 = 0x4;
+    // Its name, in brackets, may hold anything.
+    let Some((_, after)) = stat.rsplit_once(") ") else { return false };
+    let words: Vec<&str> = after.split_whitespace().collect();
+    let number = |n: usize| words.get(n).and_then(|word| word.parse::<u64>().ok()).unwrap_or(0);
+    let (state, flags, threads) = (words.first().copied().unwrap_or("X"), number(6), number(17));
+    flags & EXITING != 0 && (threads > 1 || !matches!(state, "Z" | "X"))
+}
+
 /// Kills what an earlier run of the node left running for the VM in
 /// `instance`, and forgets its pidfiles. Before the VM boots or restores
 /// again: never two VMMs on one disk.
@@ -349,6 +372,11 @@ impl MicroVmDriver for LinuxDriver {
     async fn boot(&self, spec: &BootSpec) -> anyhow::Result<Box<dyn Running>> {
         let vmm = self.vmm.path().ok_or_else(|| anyhow::anyhow!("cloud-hypervisor is not installed"))?;
         let fsd = self.virtiofsd.path().ok_or_else(|| anyhow::anyhow!("virtiofsd is not installed"))?;
+        // One killed that did not end in time left its pidfile: until it has, none
+        // is started beside it. Nothing ran: a state saved is kept.
+        if let Some(pid) = read_pids(&spec.instance.join(VMM_PID)).unwrap_or_default().into_iter().find(|pid| still_there(*pid, &spec.instance)) {
+            return Err(super::driver::NothingRan(format!("the VM's last cloud-hypervisor (process {pid}) was killed and has not ended yet: none is started beside it")).into());
+        }
         let api = spec.instance.join("api.sock");
         let vsock = spec.instance.join("vsock.sock");
         for path in [&api, &vsock] {
@@ -381,7 +409,7 @@ impl MicroVmDriver for LinuxDriver {
                     for path in [&api, &vsock] {
                         clear(path);
                     }
-                    super::driver::discard_state(&spec.state);
+                    super::driver::clear_state(&spec.state);
                     (daemons, fs_args) = start_daemons(&fsd, spec).await?;
                 }
             }
@@ -417,9 +445,12 @@ impl MicroVmDriver for LinuxDriver {
                 }
                 .await;
                 if let Err(err) = up {
-                    crate::tasks::kill_within(&mut child, crate::tasks::REAP).await;
+                    let ended = crate::tasks::kill_within(&mut child, crate::tasks::REAP).await;
                     stop_daemons(&mut daemons).await;
-                    clear(&spec.instance.join(VMM_PID));
+                    // Kept with one that did not end: the next boot looks for it.
+                    if ended {
+                        clear(&spec.instance.join(VMM_PID));
+                    }
                     return Err(err);
                 }
                 child
@@ -509,7 +540,8 @@ async fn restore(mut cmd: Command, spec: &BootSpec, api: &Path, vsock: &Path, pr
     match up {
         Ok(()) => Ok(Tried::Up(tried)),
         Err(err) => {
-            // Its pidfile stays with one that does not end: the node's next start's to reap.
+            // Its pidfile stays with one that does not end: the next boot looks for
+            // it, and the node's next start reaps it.
             if !crate::tasks::kill_within(&mut tried, crate::tasks::REAP).await {
                 return Err(err.context("cloud-hypervisor did not restore the VM, and did not end when it was killed"));
             }
@@ -657,21 +689,24 @@ struct LinuxVm {
 
 #[cfg(unix)]
 impl LinuxVm {
-    async fn end(&self) {
+    /// Ends the VMM and its file servers: whether the VMM was seen to. Its pidfile
+    /// stays with one that was not, which the next boot looks for.
+    async fn end(&self) -> bool {
         let _ = api_call(&self.api, "vmm.shutdown", None).await;
         let child = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-        if let Some(mut child) = child
-            && tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await.is_err()
-        {
-            crate::tasks::kill_within(&mut child, crate::tasks::REAP).await;
-        }
+        let ended = match child {
+            Some(mut child) => tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await.is_ok() || crate::tasks::kill_within(&mut child, crate::tasks::REAP).await,
+            None => true,
+        };
         let daemons = std::mem::take(&mut *self.daemons.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         for mut daemon in daemons {
             crate::tasks::kill_within(&mut daemon, crate::tasks::REAP).await;
         }
-        for name in [VMM_PID, FSD_PID] {
-            clear(&self.instance.join(name));
+        clear(&self.instance.join(FSD_PID));
+        if ended {
+            clear(&self.instance.join(VMM_PID));
         }
+        ended
     }
 }
 
@@ -699,22 +734,27 @@ impl Running for LinuxVm {
         // Straight into a clean `state/` (cloud-hypervisor's snapshot names
         // no folder of its own, but it is never moved after, to be sure):
         // the manager marks it saved only once this returns Ok, and what a
-        // snapshot that failed part way wrote goes, so it is never restored.
+        // snapshot that failed part way wrote goes, so it is never restored. That
+        // is once the VMM has ended: until then it may go on writing there.
         let saved = async {
-            super::driver::discard_state(&self.state);
+            super::driver::empty_state(&self.state)?;
             api_call(&self.api, "vm.pause", None).await?;
             api_call(&self.api, "vm.snapshot", Some(json!({ "destination_url": format!("file://{}", self.state.display()) }))).await
         }
         .await;
+        let ended = self.end().await;
         if saved.is_err() {
-            super::driver::discard_state(&self.state);
+            if ended {
+                super::driver::clear_state(&self.state);
+            } else {
+                super::driver::discard_state(&self.state);
+            }
         }
-        self.end().await;
         saved
     }
 
     async fn stop(self: Box<Self>) -> anyhow::Result<()> {
-        self.end().await;
+        let _ = self.end().await;
         Ok(())
     }
 
@@ -1029,7 +1069,8 @@ mod tests {
     /// exit of 0 to a request. `<instance>/fake-mode` makes a restore fail:
     /// `restore-exits` (it ends at once), `resume-fails` (500 to
     /// `vm.resume`), `wedged` (its guest never answers); `snapshot-fails`
-    /// writes part of a snapshot and answers 500. It logs what it was asked
+    /// writes part of a snapshot and answers 500; `fills` makes files in `state/`
+    /// from its start to its end. It logs what it was asked
     /// to `<instance>/fake-calls`.
     #[cfg(target_os = "linux")]
     const FAKE_CH: &str = r#"
@@ -1173,6 +1214,13 @@ def serve_api():
         c.close()
         if action == 'vmm.shutdown':
             os._exit(0)
+def fill():
+    n = 0
+    while True:
+        open(os.path.join(inst, 'state', 'more-%d' % n), 'w').close()
+        n += 1
+if mode() == 'fills':
+    threading.Thread(target=fill, daemon=True).start()
 threading.Thread(target=serve_guest, daemon=True).start()
 serve_api()
 "#;
@@ -1471,6 +1519,75 @@ exec sleep 3600
         assert_eq!(calls(&spec), ["boot", "ping"]);
         assert!(state_files(&spec).is_empty());
         running.stop().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A VMM that goes on making files where its state is to be saved: the save
+    /// fails, soon; the VMM is ended, and what it made goes after that.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_vmm_that_fills_its_state_fails_the_save_and_leaves_nothing() {
+        let Some((dir, driver, spec)) = fake_world() else {
+            eprintln!("python3 is not installed: the fake cloud-hypervisor cannot run");
+            return;
+        };
+        std::fs::write(spec.instance.join("fake-mode"), "fills").unwrap();
+        let running = driver.boot(&spec).await.unwrap();
+        while state_files(&spec).len() < 2000 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let saved = tokio::time::timeout(std::time::Duration::from_secs(20), tokio::spawn(running.save())).await.expect("the save was held up").unwrap();
+        assert!(saved.is_err());
+        assert!(!calls(&spec).iter().any(|call| call == "vm.snapshot"), "{:?}", calls(&spec));
+        assert!(state_files(&spec).is_empty(), "{} left", state_files(&spec).len());
+        assert!(!spec.instance.join(VMM_PID).exists(), "it ended");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A VMM that was killed and has not ended is booted beside by no later wake
+    /// either: not while it runs, nor while a thread of it is still in the kernel,
+    /// when its command line is gone already. The saved state is kept for the wake
+    /// after it has ended.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_vm_is_not_booted_beside_its_last_vmm() {
+        let Some((dir, driver, spec)) = fake_world() else {
+            eprintln!("python3 is not installed: the fake cloud-hypervisor cannot run");
+            return;
+        };
+        sleep_saved(driver.boot(&spec).await.unwrap(), &spec).await;
+        let (before, pidfile) = (state_files(&spec), spec.instance.join(VMM_PID));
+        std::fs::write(spec.instance.join("fake-calls"), "").unwrap();
+        let runs = "import threading, time; time.sleep(60)".to_owned();
+        // Its first thread has ended, and another has not.
+        let ends = format!("import ctypes, threading, time; threading.Thread(target=time.sleep, args=(60,)).start(); ctypes.CDLL(None).syscall({}, 0)", libc::SYS_exit);
+        for (what, code, named) in [("running", runs, true), ("ending", ends, false)] {
+            let mut last = std::process::Command::new(python().unwrap()).arg("-c").arg(code).arg(spec.instance.join("api.sock")).spawn().unwrap();
+            let ready = std::time::Instant::now();
+            while !(if named { ours(last.id(), &spec.instance) } else { !ours(last.id(), &spec.instance) && still_there(last.id(), &spec.instance) }) {
+                assert!(ready.elapsed() < std::time::Duration::from_secs(10), "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            write_pids(&pidfile, &[last.id()]);
+            let err = driver.boot(&spec).await.err().unwrap_or_else(|| panic!("{what}: booted beside it"));
+            assert!(err.is::<super::super::driver::NothingRan>(), "{what}: {err:#}");
+            assert!(calls(&spec).is_empty(), "{what}: {:?}", calls(&spec));
+            assert_eq!(read_pids(&pidfile).unwrap(), [last.id()], "{what}: still named for the next");
+            assert_eq!(state_files(&spec), before, "{what}");
+            last.kill().unwrap();
+            // Ended, and waited for by nobody yet: it holds nothing.
+            let ended = std::time::Instant::now();
+            while still_there(last.id(), &spec.instance) {
+                assert!(ended.elapsed() < std::time::Duration::from_secs(10), "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(Path::new(&format!("/proc/{}", last.id())).exists(), "{what}: not waited for");
+            let _ = last.wait();
+        }
+        let running = driver.boot(&spec).await.unwrap();
+        assert!(running.restored());
+        running.stop().await.unwrap();
+        assert!(!pidfile.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
