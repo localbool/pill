@@ -478,7 +478,7 @@ export class Pill {
   /** Values the page was sent, and messages that carried them; messages the page posted, and subscriptions in them. */
   readonly counts = { values: 0, messages: 0, woken: 0, busy: 0, posted: 0, subs: 0 };
   /** Subscriptions made and let go since the last post: they go together, in one message. */
-  private subsOwed: Array<{ sub: number; what: Want }> = [];
+  private subsOwed = new Map<number, Want>();
   private unsubsOwed: number[] = [];
   private owedSoon = false;
   /** What `watchPage` listens to, let go on `stop`. */
@@ -610,10 +610,10 @@ export class Pill {
   /** Subscriptions owed to the worker, sent as one message. */
   private flushSubs() {
     this.owedSoon = false;
-    if (this.subsOwed.length === 0 && this.unsubsOwed.length === 0) return;
-    const subs = this.subsOwed;
+    if (this.subsOwed.size === 0 && this.unsubsOwed.length === 0) return;
+    const subs = Array.from(this.subsOwed, ([sub, what]) => ({ sub, what }));
     const unsubs = this.unsubsOwed;
-    this.subsOwed = [];
+    this.subsOwed.clear();
     this.unsubsOwed = [];
     this.counts.posted++;
     this.counts.subs += subs.length;
@@ -628,16 +628,13 @@ export class Pill {
 
   /** Owed once a subscription, however often it is asked again before it goes: as it was last asked. */
   private subLater(sub: number, what: Want) {
-    const owed = this.subsOwed.find((s) => s.sub === sub);
-    if (owed) owed.what = what;
-    else this.subsOwed.push({ sub, what });
+    this.subsOwed.set(sub, what);
     this.soon();
   }
 
   private unsubLater(w: Watched) {
     // What is owed of it never goes. The worker is told only of one it was sent: made and let go before, neither goes.
-    const at = this.subsOwed.findIndex((s) => s.sub === w.sub);
-    if (at >= 0) this.subsOwed.splice(at, 1);
+    this.subsOwed.delete(w.sub);
     if (w.sent) this.unsubsOwed.push(w.sub);
     this.soon();
   }
