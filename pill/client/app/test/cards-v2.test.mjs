@@ -293,7 +293,7 @@ test("when a point was: an hour in a day, a day in a year, else a month; nothing
 
 test("points a day apart at one time of day are their dates alone; any other time is still said", () => {
   const D = 86_400_000;
-  const say = (ats, end = false) => ats.map((at) => W.whenAt(at, ats[0], ats.at(-1), end, W.sameTimeOfDay(ats)));
+  const say = (ats, end = false) => ats.map((at) => W.whenAt(at, ats[0], ats.at(-1), end, W.datedBy(ats)));
   const days = (n, h = 0, m = 0) => Array.from({ length: n }, (_, i) => new Date(2026, 11, 24 + i, h, m).getTime());
   assert.deepEqual(say(days(3)), ["24 Dec", "25 Dec", "26 Dec"]);
   assert.deepEqual(say(days(3, 14, 20)), ["24 Dec", "25 Dec", "26 Dec"], "whatever time that is");
@@ -303,8 +303,40 @@ test("points a day apart at one time of day are their dates alone; any other tim
   odd[1] += 5 * 60_000;
   assert.deepEqual(say(odd), ["24 Dec, 00:00", "25 Dec, 00:05", "26 Dec, 00:00"], "one apart, and each says its own");
   assert.deepEqual(say([0, 1, 2, 3, 4].map((i) => odd[0] + (i * D) / 2)), ["24 Dec, 00:00", "24 Dec, 12:00", "25 Dec, 00:00", "25 Dec, 12:00", "26 Dec, 00:00"], "twice a day");
-  assert.deepEqual([[], [odd[0]], [odd[0], odd[0]], [odd[0], odd[0] + 20_000], [1, 2, 3]].map(W.sameTimeOfDay), [false, false, false, false, false], "one moment, or no time at all");
+  const noon = Date.UTC(2026, 11, 24, 12);
+  assert.deepEqual([[], [noon], [noon, noon], [noon, noon + 20_000], [1, 2, 3]].map(W.datedBy), ["", "", "", "", ""], "one moment, or no time at all");
   assert.deepEqual(say([odd[0], odd[0] + 20_000]), ["00:00", "00:00"]);
+});
+
+test("points all at midnight UTC are those dates in every zone, on a line of any length and at both its ends", () => {
+  const was = process.env.TZ;
+  const all = (ats) => [false, true].map((end) => ats.map((at) => W.whenAt(at, ats[0], ats.at(-1), end, W.datedBy(ats))));
+  const both = (words) => [words, words];
+  try {
+    for (const zone of ["America/New_York", "Pacific/Honolulu", "UTC", "Asia/Dubai", "Pacific/Kiritimati"]) {
+      process.env.TZ = zone;
+      if (zone === "America/New_York") assert.equal(new Date(Date.UTC(2026, 11, 21)).getDate(), 20, "the zone is this test's own");
+      const short = [21, 22, 24].map((d) => Date.UTC(2026, 11, d));
+      assert.deepEqual(all(short), both(["21 Dec", "22 Dec", "24 Dec"]), zone);
+      assert.deepEqual(all(short.map((x) => x / 1000)), both(["21 Dec", "22 Dec", "24 Dec"]), `${zone}, in seconds`);
+      assert.deepEqual(all(short.slice(0, 2)), both(["21 Dec", "22 Dec"]), `${zone}, two of them`);
+      // The first of each month for two years, over the changes of the clocks, ending in Dec 2026.
+      const months = Array.from({ length: 25 }, (_, i) => Date.UTC(2024, 11 + i, 1));
+      const names = months.map((x) => new Intl.DateTimeFormat("en-GB", { month: "short", year: "numeric", timeZone: "UTC" }).format(x));
+      assert.deepEqual([names[0], names.at(-1)], ["Dec 2024", "Dec 2026"]);
+      assert.deepEqual(all(months), both(names), zone);
+      assert.deepEqual(all(months.slice(-6)).map((w) => w.at(-1)), ["1 Dec", "1 Dec"], `${zone}, half a year`);
+    }
+    // One point at another time, and they are moments, by this device's clock.
+    process.env.TZ = "America/New_York";
+    const moments = [Date.UTC(2026, 11, 21), Date.UTC(2026, 11, 22), Date.UTC(2026, 11, 24, 15)];
+    assert.deepEqual(all(moments)[0], ["20 Dec, 19:00", "21 Dec, 19:00", "24 Dec, 10:00"]);
+    // The device's own midnights are its own dates still.
+    assert.deepEqual(all([21, 22, 24].map((d) => new Date(2026, 11, d).getTime())), both(["21 Dec", "22 Dec", "24 Dec"]));
+  } finally {
+    if (was === undefined) delete process.env.TZ;
+    else process.env.TZ = was;
+  }
 });
 
 test("drawn only where the hub says cards_ux_v2; the picture tests' stand-in says it as a hub does", async () => {
@@ -374,6 +406,8 @@ test("a card's own words are said in the app's language, its dates too, and what
   assert.deepEqual(each(() => When.whenAt(at, at - 7 * D, at)), ["7 Dec, 14:20", "12月7日 14:20", "12月7日 14:20"]);
   assert.deepEqual(each(() => When.whenAt(at, at - 30 * D, at)), ["7 Dec", "12月7日", "12月7日"]);
   assert.deepEqual(each(() => When.whenAt(at, at - 900 * D, at)), ["Dec 2026", "2026年12月", "2026年12月"]);
+  const dates = [Date.UTC(2026, 11, 7), Date.UTC(2026, 11, 8)];
+  assert.deepEqual(each(() => When.whenAt(dates[0], ...dates, false, When.datedBy(dates))), ["7 Dec", "12月7日", "12月7日"], "a plain date");
   assert.deepEqual(each(() => When.rangeWords("3m")), ["past 3 months", "过去 3 个月", "過去 3 個月"]);
   assert.equal(When.rangeWords("Q3"), "Q3", "a name of the agent's own is kept");
   assert.deepEqual(each(() => Cards.blocksOf("stat", { value: 81, goal: 78 })[0].goal.label), ["Goal", "目标值", "目標值"]);

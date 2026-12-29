@@ -280,3 +280,26 @@ test("a hand on a line whose words have a scale reads each point in it, on its d
   assert.match(await app.run(`${at(66)}.querySelector('.c2-gk').textContent`), /1\.25M$/, "a goal on that line is in its scale, and not rounded to it");
   await app.run("(document.activeElement.blur(), true)");
 });
+
+test("west of UTC, points at midnight UTC are still their own dates: under a hand, read out, and at both ends", { skip, timeout: 120_000 }, async () => {
+  const card = statesV2().cards.find((c) => c.card.id === id(66));
+  const dates = [21, 22, 24].map((d, i) => [Date.UTC(2026, 11, d), [0.8, 0.9, 1.2][i]]);
+  await app.send("Emulation.setTimezoneOverride", { timezoneId: "America/New_York" });
+  try {
+    await show([{ ...card, content: { ...card.content, data: { ...card.content.data, points: dates } } }], V2);
+    assert.equal(await app.run(`new Date(${dates[0][0]}).getDate()`), 20, "the page is in that zone");
+    const at = `document.querySelector('[data-card="${id(66)}"]')`;
+    assert.deepEqual(await app.run(`['21 Dec', '24 Dec'].map((d) => ${at}.textContent.includes(d))`), [true, true]);
+    await app.run(`(${at}.querySelector('.c2-plot-b').focus({ focusVisible: true }), true)`);
+    for (const [k, day] of [["Home", "21 Dec"], ["ArrowRight", "22 Dec"], ["ArrowRight", "24 Dec"]]) {
+      await key(k);
+      const s = await app.run(`({ beside: ${at}.querySelector('.c2-beside').textContent, value: ${at}.querySelector('.c2-plot-b').getAttribute('aria-valuetext') })`);
+      assert.equal(s.beside, day);
+      assert.ok(s.value.endsWith(`, ${day}`), J(s));
+    }
+    await key("Escape");
+    await app.run("(document.activeElement.blur(), true)");
+  } finally {
+    await app.send("Emulation.setTimezoneOverride", { timezoneId: "" });
+  }
+});

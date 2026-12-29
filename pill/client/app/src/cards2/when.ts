@@ -16,23 +16,35 @@ const TIME_MOST = 8.64e15;
 
 export const isTime = (at: number): boolean => at >= TIME_LEAST && at <= TIME_MOST;
 const ms = (x: number): number => (x < 1e11 ? x * 1000 : x);
-/** Whether a line's points all fall at one time of day, by this device's clock or by UTC's (which no change of the clocks
- *  moves), to the minute: that time then tells none from another, and the date alone does. */
-export function sameTimeOfDay(ats: readonly number[]): boolean {
+const DAY_MS = 86_400_000;
+/** What a line's points are told by: "" their hour too, where its range is short; "here" their date alone, by this device's
+ *  clock; "utc" their date alone, as it is in UTC. */
+export type Dated = "" | "here" | "utc";
+/**
+ * How a line's points are dated. All at 00:00 UTC they are plain dates ("2026-12-24", as most code reads one), and are
+ * those dates in every zone: west of UTC this device's clock has each a day early. Else, all at one time of day by this
+ * device's clock or by UTC's (which no change of the clocks moves), to the minute, that time tells none from another, and
+ * the date alone does.
+ */
+export function datedBy(ats: readonly number[]): Dated {
+  if (!ats.length || !ats.every(isTime)) return "";
+  if (ats.every((at) => ms(at) % DAY_MS === 0)) return "utc";
   // All within the hour is one moment, not one time of several days.
-  if (!ats.every(isTime) || ms(ats.at(-1) ?? 0) - ms(ats[0] ?? 0) < 3_600_000) return false;
+  if (ms(ats.at(-1)!) - ms(ats[0]!) < 3_600_000) return "";
   const one = (of: (at: number) => number) => ats.every((at) => of(at) === of(ats[0]!));
-  return one((at) => Math.floor(ms(at) / 60_000) % 1440) || one((at) => ((d) => d.getHours() * 60 + d.getMinutes())(new Date(ms(at))));
+  return one((at) => Math.floor(ms(at) / 60_000) % 1440) || one((at) => ((d) => d.getHours() * 60 + d.getMinutes())(new Date(ms(at)))) ? "here" : "";
 }
-/** `end`: a point named under the end of its line, where a range of days needs no hour. `daily`: its line's points all fall
- *  at one time of day (`sameTimeOfDay`), so no hour is said at all. */
-export function whenAt(at: number, first: number, last: number, end = false, daily = false): string {
+/** `end`: a point named under the end of its line, where a range of days needs no hour. `dated`: how its line's points are
+ *  (`datedBy`); by their date alone, no hour is said at all. */
+export function whenAt(at: number, first: number, last: number, end = false, dated: Dated = ""): string {
   if (!isTime(at)) return "";
-  const days = (ms(last) - ms(first)) / 86_400_000;
-  const d = new Date(ms(at));
+  const days = (ms(last) - ms(first)) / DAY_MS;
+  const moment = new Date(ms(at));
+  // A plain date is written from its own day, at a noon of this device's clock, which no change of the clocks skips.
+  const d = dated === "utc" ? new Date(moment.getUTCFullYear(), moment.getUTCMonth(), moment.getUTCDate(), 12) : moment;
   const hour = () => new Intl.DateTimeFormat("en-GB", HOUR).format(d);
-  if (days <= 1.5 && !daily) return hour();
-  const timed = days <= 8 && !end && !daily;
+  if (days <= 1.5 && !dated) return hour();
+  const timed = days <= 8 && !end && !dated;
   const say = timeWords(localeNow());
   if (say) return timed ? `${dayWords(say, d, false)} ${hour()}` : days <= 420 ? dayWords(say, d, false) : say("monthOfYear", { YYYY: d.getFullYear(), M: d.getMonth() + 1 });
   if (timed) return `${new Intl.DateTimeFormat("en-GB", DAY).format(d)}, ${hour()}`;

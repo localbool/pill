@@ -15,7 +15,7 @@ import { INLINE, bareOf, decimalsFor, digits, isShort, reach, said, shareWords, 
 import type { Block, Good, Num, Tone } from "./model";
 import { Plot } from "./Plot";
 import { bar, resample, ring, scaleOf } from "./plot";
-import { isTime, rangeWords, sameTimeOfDay, whenAt } from "./when";
+import { datedBy, isTime, rangeWords, whenAt } from "./when";
 
 type Of<T extends Block["type"]> = Extract<Block, { type: T }>;
 export interface Ground {
@@ -120,10 +120,10 @@ function Trend(props: { b: Of<"trend">; on: Ground }): JSX.Element {
   };
   const first = () => r().pts[0]?.[0] ?? 0;
   const last = () => r().pts.at(-1)?.[0] ?? 0;
-  const daily = createMemo(() => sameTimeOfDay(r().pts.map((p) => p[0])));
-  const when = (k: number) => whenAt(r().pts[k]?.[0] ?? 0, first(), last(), false, daily());
+  const dated = createMemo(() => datedBy(r().pts.map((p) => p[0])));
+  const when = (k: number) => whenAt(r().pts[k]?.[0] ?? 0, first(), last(), false, dated());
   const beside = () => (at() !== null ? when(at()!) : b().note || rangeWords(r().name));
-  const ends = (): readonly [string, string] | null => (r().pts.length > 1 && isTime(first()) ? [whenAt(first(), first(), last(), true, daily()), whenAt(last(), first(), last(), true, daily())] : null);
+  const ends = (): readonly [string, string] | null => (r().pts.length > 1 && isTime(first()) ? [whenAt(first(), first(), last(), true, dated()), whenAt(last(), first(), last(), true, dated())] : null);
   const lowHigh = createMemo(() => {
     const vs = [...r().pts.map((p) => p[1]), b().num.value];
     return { low: Math.min(...vs), high: Math.max(...vs) };

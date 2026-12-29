@@ -138,9 +138,19 @@ propTest(
   "the hour is left out exactly where it is the same all along a line of days",
   property(gen.int({ min: 2, max: 8 }), gen.int({ min: 0, max: 1439 }), gen.int({ min: 0, max: 7 }), gen.int({ min: 0, max: 700 }), (n, minute, which, off) => {
     const ats = Array.from({ length: n }, (_, i) => Date.UTC(2026, 11, 1 + i, 0, minute) + (i === which ? off * 60_000 : 0));
-    const daily = W.sameTimeOfDay(ats);
-    assert.equal(daily, off === 0 || which >= n);
-    for (const at of ats) assert.equal(/\d\d:\d\d/.test(W.whenAt(at, ats[0], ats.at(-1), false, daily)), !daily);
+    const dated = W.datedBy(ats);
+    assert.equal(dated, off && which < n ? "" : minute ? "here" : "utc");
+    for (const at of ats) assert.equal(/\d\d:\d\d/.test(W.whenAt(at, ats[0], ats.at(-1), false, dated)), !dated);
+  }),
+);
+
+propTest(
+  "points all at midnight UTC say their UTC date, whatever zone this runs in, how long their line is and where they stand",
+  property(gen.int({ min: 0, max: 20_000 }), gen.array(gen.int({ min: 1, max: 400 }), { minLength: 1, maxLength: 8 }), gen.constantFrom(1, 1000), gen.constantFrom(true, false), (from, steps, unit, end) => {
+    const ats = steps.reduce((all, s) => [...all, all.at(-1) + s], [9000 + from]).map((d) => (d * 86_400_000) / unit);
+    const long = (ats.at(-1) - ats[0]) * unit > 420 * 86_400_000;
+    const words = new Intl.DateTimeFormat("en-GB", { ...(long ? { year: "numeric" } : { day: "numeric" }), month: "short", timeZone: "UTC" });
+    for (const at of ats) assert.equal(W.whenAt(at, ats[0], ats.at(-1), end, W.datedBy(ats)), words.format(at * unit));
   }),
 );
 
