@@ -12,7 +12,7 @@
 // machines", no switch, r1). For the UI quality gate's screenshot pack: desktop (1440x900, a mouse), tablet (834x1194, a
 // finger) and phone (390x844, a finger), in Ink and Paper, each `plugin-<state>-<viewport>-<theme>.png` in one folder (by
 // default test/shots-out/26009, beside integrations-proxy-default-shots.mjs's). `SHOTS_VIEWS` and `SHOTS_PARTS` (walk,
-// shut, host, signins, kinds), comma-separated, take some of them alone. Not a test: it says what it could not reach and goes
+// shut, host, signins, kinds, uses), comma-separated, take some of them alone. Not a test: it says what it could not reach and goes
 // on. It exits 1 at its end if there was any, if anything technical stands unfolded, if the facts on calls from other
 // machines are not as they should be, or if opening the details moves the line pressed or a confirm's buttons.
 //
@@ -121,6 +121,13 @@ const STAFFDESK = "com.example.staffdesk";
 const LOGHOUSE = "com.example.loghouse";
 /** Signed in with a device code by its machine: it opens no address of the manifest's, and calls three. */
 const DEVICEDECK = "com.example.devicedeck";
+/**
+ * A Mac's own, with files outside its folders and what macOS has to permit, so its triggers run outside the sandbox
+ * (itm_01MB00TYSCGKXF821RDPYJYA4J): in test, and the same approved and connected.
+ */
+const NOTEDESK = "com.example.notedesk";
+const NOTEDESK_OK = "com.example.notedeskok";
+const USES = { ...EXECUTION, command: "notedesk", macos_node_only: true, files: ["~/Library/Group Containers/group.com.example.notedesk", "~/Documents/Notedesk"], os_permissions: ["full_disk_access", "calendars"], unconfined: true };
 const graph = (...names) => names.map((n) => (n === "offline_access" ? n : `https://graph.microsoft.com/${n}`));
 const cliWith = (command, sign_ins) => ({ ...EXECUTION, command, setup: [{ step: "test", args: ["auth", "status", "--json"] }], triggers: [], seed_files: [], extra_envs: ["EXAMPLE_CONFIG_DIR"], sign_ins });
 const IN_TEST = [
@@ -218,6 +225,7 @@ const STUB = (node) => `(() => {
     { id: ${J(GONETEST)}, name: "Gonetest", line: "Notes on a machine that is gone, for agents.", cat: "software_cloud", group: "app_hosting", aliases: [], type: "cli", program: "example", file: "/Users/sam/gonetest/pill-plugin.json", node: ${J(GONE_NODE)}, state: "test", from: "file", levels: ["read_only", "standard"], level: "standard", manifest_sha256: ${J(HASH)}, execution },
     { id: ${J(RELAYDOCS)}, name: "Relay Docs", line: "Team docs, for agents.", cat: "files_documents", group: "docs_knowledge", aliases: [], type: "mcp", file: "/Users/sam/relay-docs/pill-plugin.json", node, state: "ok", from: "file", levels: ["read_only", "standard"], level: "read_only", manifest_sha256: ${J(HASH)}, execution: hostedMcp },
     ...${J(IN_TEST)}.map(([id, name, line, type, execution]) => ({ id, name, line, cat: "software_cloud", group: "app_hosting", aliases: [], type, ...(type === "cli" ? { program: execution.command } : {}), file: "/Users/sam/" + (execution.command || "relay-notes") + "/pill-plugin.json", node, state: "test", from: "file", levels: ["read_only", "standard"], level: "standard", manifest_sha256: ${J(HASH)}, execution })),
+    ...[[${J(NOTEDESK)}, "test"], [${J(NOTEDESK_OK)}, "ok"]].map(([id, state]) => ({ id, name: "Notedesk", line: "Your notes and dates, for agents and routines.", cat: "software_cloud", group: "app_hosting", aliases: [], type: "cli", program: "notedesk", file: "/Users/sam/notedesk/pill-plugin.json", node, state, from: "file", levels: ["read_only", "standard"], level: "standard", manifest_sha256: ${J(HASH)}, execution: ${J(USES)} })),
     { id: "com.example.lost", name: "com.example.lost", line: "", aliases: [], type: "cli", state: "error", error: "no plugin of this id is kept by the hub, only its connection (a plugins file lost or unreadable leaves one): remove it, then add the plugin again", from: "file", levels: [], node },
   ];
   const answers = {
@@ -732,6 +740,40 @@ async function signIns(app, tag) {
   }
 }
 
+/** What one uses of its machine's own: its page and Approve's confirm open at it, and Allow's confirm once approved. */
+async function uses(app, tag, conn) {
+  const GROUP = `.um-int-tech-g[aria-label="Machine access"]`;
+  const at = (scope) => app.run(`(() => { const e = document.querySelector(${J(`${scope} ${GROUP}`)}); e?.scrollIntoView({ block: 'center' }); return !!e; })()`);
+  await settings(app, "integrations", "plugins", NOTEDESK);
+  await app.until(`!!document.querySelector('${PAGE} ${TRIGGER}')`, 12_000).catch(() => {});
+  await folded(app, PAGE, "u-notedesk-page", tag);
+  await unfold(app, PAGE, "u-notedesk-page", tag);
+  await agreedTo(app, `document.querySelector('${PAGE} .um-int-tech')`, "u-notedesk-page", tag);
+  if (!(await at(PAGE))) failed.push(`u-notedesk-page-${tag}: nothing of its machine's own is said`);
+  await shot(app, "u-notedesk-page-uses", null, tag);
+  await unfold(app, PAGE, "u-notedesk-page-shut", tag, false);
+  await app.run(`window.scrollTo(0, 0)`);
+  if (await press(app, PAGE, "Approve")) {
+    await shot(app, "u-notedesk-approve", `!!document.querySelector('.u-sheet ${APPROVE}')`, tag);
+    const says = await app.run(approveOthers);
+    if (!/^Can use it through .+, triggers not sandboxed$/.test(says ?? "")) failed.push(`u-notedesk-approve-${tag}: Other machines says ${says}`);
+    await folded(app, APPROVE, "u-notedesk-approve", tag);
+    await unfold(app, APPROVE, "u-notedesk-approve-open", tag);
+    if (!(await at(APPROVE))) failed.push(`u-notedesk-approve-${tag}: nothing of its machine's own is said`);
+    await shot(app, "u-notedesk-approve-uses", null, tag);
+  } else missed.push(`u-notedesk-approve-${tag}: no Approve`);
+  await cancel(app);
+  if (!conn) return void missed.push(`u-notedesk-confirm-${tag}: no connection`);
+  cmd(app.hub, "integration.update", { connection: conn, proxy_allowed: false });
+  await settings(app, "integrations", "plugins", NOTEDESK_OK);
+  await app.until(`!!document.querySelector('#plg-host') && !!${SWITCH} && !${switchOn}`, 12_000).catch(() => {});
+  await scrollTo(app, "#plg-host");
+  await app.run(`${SWITCH}?.click()`);
+  await shot(app, "u-notedesk-confirm", `(document.querySelector('.u-sheet')?.textContent ?? '').includes('except for its triggers')`, tag);
+  await cancel(app);
+  cmd(app.hub, "integration.update", { connection: conn, proxy_allowed: true });
+}
+
 /** Which parts to take, all of them unless `SHOTS_PARTS` names some. */
 const PARTS = process.env.SHOTS_PARTS?.split(",");
 const part = (name) => !PARTS || PARTS.includes(name);
@@ -763,7 +805,7 @@ for (const [view, width, height, finger] of VIEWS) {
       return k;
     };
     const conn = connect(SHIPYARD);
-    const made = Object.fromEntries([DIATOOLS, GONEDESK, RELAYDOCS].map((id) => [id, connect(id)]));
+    const made = Object.fromEntries([DIATOOLS, GONEDESK, RELAYDOCS, NOTEDESK_OK].map((id) => [id, connect(id)]));
     await app.send("Page.addScriptToEvaluateOnNewDocument", { source: STUB(studio) });
     if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     for (const mode of ["ink", "paper"]) {
@@ -780,6 +822,7 @@ for (const [view, width, height, finger] of VIEWS) {
       else missed.push(`host-${tag}: no connection`);
       await run("signins", () => signIns(app, tag));
       await run("kinds", () => kinds(app, tag, made));
+      await run("uses", () => uses(app, tag, made[NOTEDESK_OK]));
     }
   } catch (e) {
     missed.push(`${view}: ${String(e.message ?? e).slice(0, 300)}`);

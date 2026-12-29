@@ -189,16 +189,20 @@ export const othersOn = (k: Pick<ConnectionRow, "proxy_allowed"> | undefined): b
 
 /**
  * The confirm before other machines may use it again. A machine's own entry (Docker, Tailscale, Dia) says it acts with
- * that machine's own access (Rulings 36, 42), and how a call from elsewhere runs there: a tool's held in its sandbox, an
- * MCP server's on that machine through Pill's bridge (never sandboxed). Any other says only who can then reach it.
+ * that machine's own access (Rulings 36, 42), and how a call from elsewhere runs there: a tool's held in its sandbox, but
+ * for its triggers where the hub runs them outside it (`unconfined`), an MCP server's on that machine through Pill's
+ * bridge (never sandboxed). So does one that is on any machine but runs outside the sandbox (Uber's triggers). Any other
+ * says only who can then reach it.
  */
-export function othersAsk(e: Pick<Entry, "auth" | "name"> & Partial<Pick<Entry, "local" | "raw">>, profiles: number): { title: string; lead: string } {
+export function othersAsk(e: Pick<Entry, "auth" | "name"> & Partial<Pick<Entry, "local" | "raw" | "triggers">>, profiles: number): { title: string; lead: string } {
   const need = t(profiles ? "settingsInline.detail.theyStillNeedAccessProfile.yes" : "settingsInline.detail.theyStillNeedAccessProfile.no");
-  const how = e.raw?.runtime?.mode === "stdio_mcp" ? t("settingsInline.detail.machineThroughPill") : t("settingsInline.detail.hereThroughPillHeldSandbox");
+  const mcp = e.raw?.runtime?.mode === "stdio_mcp";
+  const outside = !!e.raw?.runtime?.unconfined && (mcp || !!e.triggers?.length);
+  const how = t(mcp ? "settingsInline.detail.machineThroughPill" : outside ? "settingsInline.detail.hereThroughPillHeldSandboxNotTriggers" : "settingsInline.detail.hereThroughPillHeldSandbox");
   const lead =
     e.auth === "extension_pair"
       ? t("settingsInline.detail.agentsRunAnotherMachineCloud")
-      : e.local
+      : e.local || outside
         ? t("settingsInline.detail.actsMachinesOwnAccessAgents", { name: e.name, how, need })
         : t("settingsInline.detail.agentsRunAnotherMachineCloud2", { need });
   return { title: t("settingsInline.detail.letOtherMachinesUse", { name: e.name }), lead };

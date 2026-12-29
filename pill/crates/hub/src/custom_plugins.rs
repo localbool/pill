@@ -395,10 +395,13 @@ fn egress_ports_of(manifest: &IntegrationManifest) -> Vec<PluginEgressPort> {
 
 /// What a plugin runs, from its checked manifest: its program and fixed
 /// arguments, a hosted server's address, what fills it in and the fixed
-/// headers sent to it, the variables set on every run, whether other machines may
-/// call it, which hosts and ports they may reach and which helper programs
-/// a command-line tool may start for them, whether no call of it reaches the
-/// network (as a built-in's `runtime.offline`), what installing it downloads or
+/// headers sent to it, the variables set on every run, what of its machine's
+/// own it uses (a Mac alone, files outside its own folders, what macOS has
+/// to permit) and whether that takes it out of the sandbox, whether other
+/// machines may call it, which hosts and ports they may reach and which
+/// helper programs a command-line tool may start for them, whether no call
+/// of it reaches the network (as a built-in's `runtime.offline`), what
+/// installing it downloads or
 /// installs, each trigger's arguments, its setup steps, what each
 /// profile adds (seed files, more variables), the variables its secrets
 /// reach it in (names alone) and what it sets of each browser sign-in.
@@ -424,6 +427,10 @@ pub fn execution_of(manifest: &IntegrationManifest) -> PluginExecution {
         provider_env_overrides: manifest.auth.providers.iter().filter(|provider| !provider.env_overrides.is_empty()).map(|provider| (provider.id.clone(), provider.env_overrides.clone())).collect(),
         proxy_allowed: runtime.proxy_allowed(),
         local_host_only: runtime.execution_locality == pill_plugin::integration::ExecutionLocality::LocalHostOnly,
+        macos_node_only: runtime.execution_locality == pill_plugin::integration::ExecutionLocality::MacosNodeOnly,
+        files: manifest.permissions.files.clone(),
+        os_permissions: manifest.permissions.os_permissions.iter().map(word).collect(),
+        unconfined: crate::integrations::unconfined(manifest),
         network_hosts: manifest.permissions.network.clone(),
         egress_ports: egress_ports_of(manifest),
         exec_helpers: if runtime.mode == RuntimeMode::Cli { runtime.exec_helpers.clone() } else { Vec::new() },
@@ -1820,6 +1827,34 @@ mod tests {
         let local = custom_entry(&local.to_string(), &Catalog::default()).unwrap_or_else(|why| panic!("{why}"));
         let run = execution_of(&local.manifest);
         assert!(run.local_host_only && run.proxy_allowed, "a machine's own: reached through it by default (#26009 m1)");
+        assert!(run.unconfined && !run.macos_node_only && run.files.is_empty() && run.os_permissions.is_empty());
+
+        // itm_01MB00TYSCGKXF821RDPYJYA4J: what of its machine's own it uses,
+        // and that each takes it out of the sandbox, by the hub's own rule.
+        let made = |set: &dyn Fn(&mut Value)| {
+            let mut m = manifest("com.example.macdesk");
+            m["runtime"]["os_support"] = json!(["macos"]);
+            m["install"]["download_urls"].as_object_mut().unwrap().retain(|platform, _| platform.starts_with("darwin"));
+            m["install"]["sha256"].as_object_mut().unwrap().retain(|platform, _| platform.starts_with("darwin"));
+            set(&mut m);
+            let entry = custom_entry(&m.to_string(), &Catalog::default()).unwrap_or_else(|why| panic!("{why}"));
+            let run = execution_of(&entry.manifest);
+            assert_eq!(run.unconfined, !crate::integrations::trigger_confined(&entry), "{run:?}");
+            (run.unconfined, run.macos_node_only, run.files, run.os_permissions)
+        };
+        let words = |list: &[&str]| list.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+        assert_eq!(made(&|_| {}), (false, false, words(&[]), words(&[])));
+        assert_eq!(made(&|m| m["runtime"]["execution_locality"] = json!("macos_node_only")), (true, true, words(&[]), words(&[])));
+        assert_eq!(made(&|m| m["permissions"]["files"] = json!(["~/Library/Messages"])), (true, false, words(&["~/Library/Messages"]), words(&[])));
+        assert_eq!(made(&|m| m["permissions"]["os_permissions"] = json!(["full_disk_access", "calendars"])), (true, false, words(&[]), words(&["full_disk_access", "calendars"])));
+        // A hub from before says none of them, and one that has none leaves
+        // each out.
+        let said = serde_json::to_value(execution_of(&plain.manifest)).unwrap();
+        for key in ["macos_node_only", "files", "os_permissions", "unconfined"] {
+            assert!(said.get(key).is_none(), "{key}");
+        }
+        // No machine runs a hosted server, so none is out of a sandbox there.
+        assert!(!execution_of(&custom_entry(&remote_manifest("com.example.notes").to_string(), &Catalog::default()).unwrap().manifest).unconfined);
 
         // A hosted server's address, and the headers sent with every call,
         // names and values: none said where it names none.

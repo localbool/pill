@@ -52,6 +52,13 @@ export const MANIFESTS = {
   regionbooks: at("Region Books", "https://books.example.{region.tld}/mcp", [{ name: "region", label: "Region", type: "select", options: [["us", "United States", "com"], ["eu", "Europe", "eu"], ["au", "Australia", "com.au"]].map(([value, label, tld]) => ({ value, label, vars: { tld } })) }], ["books.example.com", "books.example.eu", "books.example.com.au", "accounts.example.org", "*.example.net"]),
   staffdesk: at("Staffdesk", "https://{subdomain}.example.com/mcp", [{ name: "subdomain", label: "Company subdomain", pattern: "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$" }], ["*.example.com", "login.example.net", "id.example.org"]),
   loghouse: ownServer("Loghouse", "https://{host}:{port}/services/mcp", [{ name: "host", label: "Server", type: "host", port: { name: "port", default: 8089 } }]),
+  // Only where it is asked for (`more`): a Mac's own, with files outside its folders and what macOS has to permit, so its
+  // triggers run outside the sandbox (itm_01MB00TYSCGKXF821RDPYJYA4J).
+  notedesk: (() => {
+    const m = own("template-integration", { id: "com.example.notedesk", name: "Notedesk", summary: "Your notes and dates, for agents and routines.", binary_name: "notedesk" });
+    const mac = (by) => Object.fromEntries(Object.entries(by).filter(([platform]) => platform.startsWith("darwin")));
+    return { ...m, install: { ...m.install, download_urls: mac(m.install.download_urls), sha256: mac(m.install.sha256) }, runtime: { ...m.runtime, command: "notedesk", os_support: ["macos"], execution_locality: "macos_node_only" }, permissions: { ...m.permissions, files: ["~/Library/Group Containers/group.com.example.notedesk", "~/Documents/Notedesk"], os_permissions: ["full_disk_access", "calendars"] } };
+  })(),
   // Only where it is asked for (`more`): a wall of names, one that starts as a line of the manifest's would, and one that
   // says its text was cut.
   tidewatch: own("template-integration", {

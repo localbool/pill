@@ -10,7 +10,10 @@
 // no request header, each fact's label in the second colour and its value in the first, and no tick on a row that asks to
 // approve. Findings go to `audit.json`; any is a failure.
 //
-//   CHROME=… node test/plugin-ask-shots.mjs --out <folder> [--frames desk,tablet,phone] [--modes ink,paper] [--machine unconfined]
+//   CHROME=… node test/plugin-ask-shots.mjs --out <folder> [--frames desk,tablet,phone] [--modes ink,paper] [--machine unconfined] [--asks notedesk]
+//
+// `--asks` takes the opened asks and the cards of those alone. Notedesk's (what of its machine's own it uses) is also taken
+// with that group at the top of what is seen (`ask-notedesk-uses`).
 //
 // Needs the release hub and the stand-in node (`npm -C ../sync run stand-in`), as every test that opens the app does.
 
@@ -25,6 +28,7 @@ const flag = (name, fallback) => (argv.includes(`--${name}`) ? argv[argv.indexOf
 const OUT = flag("out", "/tmp/plugin-asks");
 const ONLY = flag("frames", "desk,tablet,phone").split(",");
 const MODES = flag("modes", "ink,paper").split(",");
+const ASKS = flag("asks", "").split(",").filter(Boolean);
 const UNCONFINED = flag("machine", "") === "unconfined";
 process.env.PILL_STAND_IN_PLUGINS = UNCONFINED ? "unconfined" : "1";
 mkdirSync(OUT, { recursive: true });
@@ -46,7 +50,7 @@ for (const frame of FRAMES) {
   try {
     await app.listen();
     const project = app.world.projects[0];
-    const { asks } = seedPluginAsks(app.hub, project, UNCONFINED ? [] : ["regionbooks", "staffdesk", "loghouse"], !UNCONFINED);
+    const { asks } = seedPluginAsks(app.hub, project, UNCONFINED ? [] : ["regionbooks", "staffdesk", "loghouse", "notedesk"], !UNCONFINED);
     const where = rows(app.hub, "ask").find((a) => a.id === asks.add.id)?.project ?? null;
     for (const mode of MODES) {
       const tag = `${frame.name}-${mode === "ink" ? "dark" : "light"}`;
@@ -99,6 +103,7 @@ for (const frame of FRAMES) {
         await shot("list");
       }
       for (const [name, ask] of Object.entries(asks)) {
+        if (ASKS.length && !ASKS.includes(name)) continue;
         const el = `document.querySelector('.main.akv[data-ask=${J(ask.id)}]')`;
         await go({ project: where, screen: { kind: "needs", ask: ask.id } });
         await app.until(`!!${el}?.querySelector('.um-int-tech')`, 20_000).catch(() => find(`${name}: the opened ask has no details`));
@@ -111,12 +116,18 @@ for (const frame of FRAMES) {
         await measure(`${name} open`, el, true);
         await app.run(`${el}.querySelector('.um-int-tech').scrollIntoView({ block: 'start' })`);
         await shot(`ask-${name}-open`);
+        const uses = `${el}.querySelector('.um-int-tech-g[aria-label="Machine access"]')`;
+        if (await app.run(`!!${uses}`)) {
+          await app.run(`${uses}.scrollIntoView({ block: 'center' })`);
+          await shot(`ask-${name}-uses`);
+        } else if (name === "notedesk") find("notedesk: nothing of its machine's own is said");
         await app.run(`[...${el}.querySelectorAll('.um-int-tech-g')].at(-1).scrollIntoView({ block: 'end' })`);
         await app.run(`(() => { for (const n of document.querySelectorAll('*')) if (n.scrollHeight > n.clientHeight + 8 && /auto|scroll/.test(getComputedStyle(n).overflowY) && n.contains(${el}.querySelector('.um-int-tech'))) n.scrollTop = n.scrollHeight; scrollTo(0, document.scrollingElement.scrollHeight); return true; })()`);
         await shot(`ask-${name}-end`);
       }
       if (!UNCONFINED) {
-        for (const [name, ask] of [["add", asks.add], ["shipyard", asks.shipyard], ["regionbooks", asks.regionbooks]]) {
+        for (const [name, ask] of [["add", asks.add], ["shipyard", asks.shipyard], ["regionbooks", asks.regionbooks], ["notedesk", asks.notedesk]]) {
+          if (ASKS.length && !ASKS.includes(name)) continue;
           const el = `[...document.querySelectorAll('article.ask')].find((c) => c.querySelector('h3 span')?.textContent === ${J(ask.title)})`;
           await go({ project: where, screen: { kind: "thread", id: ask.thread } });
           await app.until(`!!(${el})?.querySelector('.um-int-tech')`, 20_000).catch(() => find(`${name}: no card in its thread`));

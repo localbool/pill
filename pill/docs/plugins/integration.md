@@ -3927,8 +3927,13 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   hosted server how its client is got and proves itself, the redirect
   URI, what limits Read-only and whose tokens it accepts; never a client
   secret; and only of a sign-in Pill itself makes, never of an `oauth` a
-  program's own sign-in leaves unread). **Other machines**: whether they
-  may use it through its own (**Access**), and what such a call is
+  program's own sign-in leaves unread). **Machine access**, where it uses
+  anything of its machine's own: **Works on**, for `macos_node_only`;
+  **Files**, those outside its own folders (`permissions.files`); and
+  **Mac permissions** (`permissions.os_permissions`). **Other machines**:
+  whether they may use it through its own (**Access**, which says so where
+  its MCP server, or a command-line tool's triggers, run outside the
+  sandbox there), and what such a call is
   allowed: **Helper programs**, what else it may start
   (`runtime.exec_helpers`); **Network**, the hosts it may reach
   (`permissions.network`), plus the site or server a profile names, or
@@ -3939,8 +3944,8 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   every port the manifest itself may fill it with (its default, a
   preset's and a choice's) that such a call may name, or **from setup**
   where there is none. All three are shown whether other machines may use
-  it or not; a hosted server has none of them: the hub calls
-  it itself. **Plugin file**: where it is, and the `manifest_sha256` of
+  it or not; a hosted server has none of them, nor any **Machine
+  access**: the hub calls it itself. **Plugin file**: where it is, and the `manifest_sha256` of
   the text checked. A hosted server's `remote_mcp_headers` are checked by
   the hub and shown nowhere. Every C0 and C1 control, format character (bidi marks,
   zero-width characters), the line and paragraph separators `U+2028` and

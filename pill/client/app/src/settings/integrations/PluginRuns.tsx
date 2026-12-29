@@ -3,7 +3,8 @@
 // word, dec_01MARMZEKBJNMQAG8GJRKD6G7T). The same list, whole, wherever it stands: under Add custom plugin's check, at
 // the foot of the plugin's page and in Approve's confirm. In groups: What it runs (its command line or its server's
 // address and what a setup choice makes of it, variables, what it installs, triggers, files, the variables its secrets reach it in, by name alone), Sign-in
-// (its steps, run outside the limits agents are held to, and what its browser sign-ins set), Other machines (whether they
+// (its steps, run outside the limits agents are held to, and what its browser sign-ins set), Machine access (a Mac alone,
+// files outside its own folders, what macOS has to permit), Other machines (whether they
 // may use it, the helper programs such a call may start, the hosts and extra ports it reaches) and Plugin file (where it
 // is, its checksum). A manifest's `remote_mcp_headers` are said nowhere (dec_01MARFXMZFNYRMS22KWHJK0SKA).
 //
@@ -187,12 +188,21 @@ const unapproved = () => t("settingsInline.pluginRuns.cannotUseUntilApproved");
 export const NEVER = "Cannot use it";
 
 /**
+ * What of it its machine's sandbox does not hold (the hub's `unconfined`): an MCP server, whoever calls it, or a
+ * command-line tool's triggers alone, its calls from another machine held all the same. A hub from before `unconfined`
+ * says it of an MCP server kept to its machine (`local_host_only`) and of nothing else.
+ */
+export function outsideSandbox(r: Partial<Pick<PluginRuns, "mode" | "local_host_only" | "unconfined" | "triggers">> | undefined): "server" | "triggers" | undefined {
+  if (r?.mode === "stdio_mcp") return r.unconfined || r.local_host_only ? "server" : undefined;
+  return r?.mode === "cli" && r.unconfined && r.triggers?.length ? "triggers" : undefined;
+}
+
+/**
  * Whether other machines may use it, as a fact. A hosted server's is the hub's own call for every machine (r1), but only
- * once it is approved: in test no agent may use it. One kept to its own machine (`local_host_only`) as an MCP server runs
- * there unconfined, and says so. `shut`: why its machine lets none in whatever the owner says (`pluginShut`): never "until
+ * once it is approved: in test no agent may use it. What of it runs there unconfined is said too (`outsideSandbox`). `shut`: why its machine lets none in whatever the owner says (`pluginShut`): never "until
  * approved" where approving would not let them, and one that is away or not heard from is never said to be one that cannot.
  */
-export function otherMachinesSays(at: OthersAt, machine: string, r?: Pick<PluginRuns, "mode" | "local_host_only">, shut?: ShutWhy): { v: string; help?: string } {
+export function otherMachinesSays(at: OthersAt, machine: string, r?: Pick<PluginRuns, "mode" | "local_host_only"> & Partial<Pick<PluginRuns, "unconfined" | "triggers">>, shut?: ShutWhy): { v: string; help?: string } {
   if (r?.mode === "remote_mcp") return { v: at === "test" ? unapproved() : HOSTED_EVERYWHERE() };
   if (at === "off") return { v: t("settingsInline.pluginRuns.cannotUse") };
   if (shut === "gone") return { v: t("settingsInline.pluginRuns.cannotUse"), help: t("settingsInline.catalog.machineGone3") };
@@ -200,7 +210,9 @@ export function otherMachinesSays(at: OthersAt, machine: string, r?: Pick<Plugin
   if (shut === "offline") return { v: t("settingsInline.pluginRuns.notKnownYet"), help: t("settingsInline.pluginRuns.offline", { machine }) };
   if (shut === "unknown") return { v: t("settingsInline.pluginRuns.notKnownYet"), help: t("settingsInline.pluginRuns.waitingHear", { machine }) };
   if (at === "test") return { v: unapproved() };
-  return { v: r?.local_host_only && r.mode === "stdio_mcp" ? t("settingsInline.pluginRuns.canUseThroughNotSandboxed", { machine }) : t("settingsInline.pluginRuns.canUseThrough", { machine }) };
+  const out = outsideSandbox(r);
+  if (out === "server") return { v: t("settingsInline.pluginRuns.canUseThroughNotSandboxed", { machine }) };
+  return { v: out ? t("settingsInline.pluginRuns.canUseThroughTriggersNotSandboxed", { machine }) : t("settingsInline.pluginRuns.canUseThrough", { machine }) };
 }
 
 /** A value of code, a line each. */
@@ -229,6 +241,19 @@ export const NETWORK_OFFLINE = "None";
 
 /** What the extra ports' fact says under them. */
 export const PORTS_HELP = () => t("settingsInline.pluginRuns.besides443");
+
+/** What the files' fact says under them. */
+export const FILES_HELP = () => t("settingsInline.pluginRuns.outsideOwnFolders");
+
+/** What macOS has to permit, by the name its settings give it. */
+export const MAC_PERMISSION_WORDS: Readonly<Record<string, string>> = {
+  get full_disk_access() { return t("settingsInline.setupKinds.fullDiskAccess"); },
+  get automation() { return t("settingsInline.setupKinds.automation"); },
+  get accessibility() { return t("settingsInline.setupKinds.accessibility"); },
+  get contacts() { return t("settingsInline.setupKinds.contacts"); },
+  get calendars() { return t("settingsInline.setupKinds.calendars"); },
+  get reminders() { return t("settingsInline.setupKinds.reminders"); },
+};
 
 /** What the sign-in parameters' fact says under them. */
 export const PARAMS_HELP = () => t("settingsInline.pluginRuns.addedAddressSignOpens");
@@ -436,7 +461,7 @@ export interface DetailGroup {
  * The technical details, in groups, one with nothing to say left out. What it runs: Command (a hosted server's Address),
  * Variables (every run's, then each way in's), Installs, Triggers, Profile files, More variables, Secret variables.
  * Sign-in: Steps, then what its browser sign-ins set (Addresses, Parameters, Scopes, Client, Redirect URI, Read-only
- * limits, Accepts tokens for). Other machines: Access (`others`), Helper programs, Network, Extra ports, said whatever
+ * limits, Accepts tokens for). Machine access: Works on (a Mac alone), Files, Mac permissions. Other machines: Access (`others`), Helper programs, Network, Extra ports, said whatever
  * Access is: read before Approve, and before turning it back on. Plugin file: Machine (a hosted server's, which runs on
  * none), File, Checksum. `runs`: none from a hub that says nothing of it, which may name its `program`.
  */
@@ -444,6 +469,7 @@ export function detailGroups(runs: PluginRuns | undefined, opts: { machine: stri
   const lines = (k: string, of: (JSX.Element | string)[], more: Partial<Fact> = {}): Fact[] => (of.length ? [{ k, v: <Lines lines={of} />, long: true, ...more }] : []);
   const what: Fact[] = [];
   const signIn: Fact[] = [];
+  const uses: Fact[] = [];
   const others: Fact[] = [];
   const file: Fact[] = [];
   const hosted = runs?.mode === "remote_mcp";
@@ -464,6 +490,9 @@ export function detailGroups(runs: PluginRuns | undefined, opts: { machine: stri
     signIn.push(...lines(t("settingsInline.updates.steps"), runs.setup.flatMap((x) => [...named(setupSays(x)), setupLine(runs, x)]), { help: SETUP_HELP() }), ...signInFacts(runs.sign_ins ?? []));
     others.push({ k: t("settingsInline.detailParts.access"), ...otherMachinesSays(opts.others, opts.machine, runs, opts.shut) });
     if (!hosted) {
+      const permits = (runs.os_permissions ?? []).map((id) => wordOf(MAC_PERMISSION_WORDS, id));
+      if (runs.macos_node_only) uses.push({ k: t("settingsInline.pluginRuns.worksOn"), v: t("settingsInline.pluginRuns.macOnly") });
+      uses.push(...lines(t("settingsInline.pluginRuns.files"), (runs.files ?? []).map(slashed), { help: FILES_HELP() }), ...lines(t("settingsInline.pluginRuns.macPermissions"), permits));
       const helpers = runs.exec_helpers ?? [];
       if (helpers.length) {
         others.push({ k: t("settingsInline.pluginRuns.helperPrograms"), v: spaced(helpers, code), long: true });
@@ -477,6 +506,7 @@ export function detailGroups(runs: PluginRuns | undefined, opts: { machine: stri
   return [
     { name: t("settingsInline.pluginRuns.whatRuns"), facts: what },
     { name: t("settingsInline.profile.sign"), facts: signIn },
+    { name: t("settingsInline.pluginRuns.machineAccess"), facts: uses },
     { name: t("settingsInline.places.otherMachines"), facts: others },
     { name: t("settingsInline.pluginRuns.pluginFile"), facts: file },
   ].filter((g) => g.facts.length);

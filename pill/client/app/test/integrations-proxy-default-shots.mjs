@@ -19,6 +19,9 @@
 // sheet (each names hosts) with today's sentence. The demo's machine is renamed and its word given; which tool is
 // offline is the hub's own.
 //
+// SHOTS_ONLY=triggers takes instead the confirm of tools whose triggers run outside the sandbox (Uber, Tailscale) beside
+// Docker's, which is held whole (itm_01MB00TYSCGKXF821RDPYJYA4J).
+//
 // Seeded as a member makes it, through the hub's own commands (as integrations-wave-b-shots.mjs seeds it): Resend and
 // GitLab are kept on a second machine of the member's, and a thread on the Studio asks for each ("show me integrations
 // resend", demo/run.mjs), so the requests are the hub's own; then their owner turns other machines off. The
@@ -298,7 +301,25 @@ async function walkWindows(app, tag, mode, w) {
   }
 }
 
+/** The confirm to let other machines use a tool again: what of it its machine's sandbox does not hold. */
+async function walkTriggers(app, tag, mode, w) {
+  await reload(app, mode, "open");
+  for (const [id, want] of [["uber", "held in its sandbox except for its triggers."], ["tailscale", "held in its sandbox except for its triggers."], ["docker", "held in its sandbox."]]) {
+    if (!w.conn[id]) {
+      missed.push(`detail-${id}-confirm-${tag}: not connected`);
+      continue;
+    }
+    cmd(app.hub, "integration.update", { connection: w.conn[id], proxy_allowed: false });
+    await runsOn(app, id);
+    await app.until(`!!${SWITCH} && !${switchOn} && ${SWITCH}.getAttribute('aria-busy') !== 'true'`, 12_000).catch(() => {});
+    await app.run(`${SWITCH}?.click()`);
+    await shot(app, `detail-${id}-confirm`, `${SHEET_TEXT}.includes(${J(want)})`, tag);
+    await closeSheets(app);
+  }
+}
+
 const WINDOWS = process.env.SHOTS_ONLY === "windows";
+const TRIGGERS = process.env.SHOTS_ONLY === "triggers";
 const VIEWS = [
   ["desktop", 1440, 900, false],
   ["tablet", 834, 1194, true],
@@ -312,6 +333,11 @@ for (const [view, width, height, finger] of VIEWS) {
     if (WINDOWS) {
       console.log(`seed: rename: ${said(cmd(app.hub, "node.rename", { node: w.studio?.id, name: "Office PC" }))}`);
       for (const id of ["pandoc", "typst"]) console.log(`seed: ${id}: ${said(cmd(app.hub, "integration.connect", { integration_id: id, default_node: w.studio?.id }))}`);
+    } else if (TRIGGERS) {
+      for (const id of ["uber", "tailscale"]) {
+        console.log(`seed: ${id}: ${said(cmd(app.hub, "integration.connect", { integration_id: id, default_node: w.studio?.id }))}`);
+        w.conn[id] = rows(app.hub, "integration_connection").find((c) => c.integration_id === id)?.id;
+      }
     } else w.asks = { resend: await requestFromElsewhere(app, w, "resend"), gitlab: await requestFromElsewhere(app, w, "gitlab") };
     console.log(`seed: on ${w.studio?.name} (${w.studio?.id}), connections ${J(w.conn)}, legacy ${w.legacy}`);
     await app.send("Page.addScriptToEvaluateOnNewDocument", { source: STUB({ here: w.studio?.id }) });
@@ -320,7 +346,7 @@ for (const [view, width, height, finger] of VIEWS) {
     if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     for (const mode of ["ink", "paper"]) {
       const tag = `${view}-${mode === "ink" ? "dark" : "light"}`;
-      await (WINDOWS ? walkWindows : walk)(app, tag, mode, w).catch((e) => missed.push(`${tag}: ${String(e.message ?? e).slice(0, 300)}`));
+      await (WINDOWS ? walkWindows : TRIGGERS ? walkTriggers : walk)(app, tag, mode, w).catch((e) => missed.push(`${tag}: ${String(e.message ?? e).slice(0, 300)}`));
     }
   } catch (e) {
     missed.push(`${view}: ${String(e.message ?? e).slice(0, 300)}`);

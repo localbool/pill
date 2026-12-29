@@ -28,7 +28,7 @@ import type { PlaceRef } from "./AccessSheet";
 import { StopsRows, UNHEARD_HOST, othersCannot, othersGate, othersSays, sentence, stopsWith, useWakes, wokenNames } from "./Detail";
 import type { ShutWhy } from "./Detail";
 import { whySays } from "./lateAnswer";
-import { HOSTED_OTHERS, TechnicalDetails, otherMachinesSays, runsOn } from "./PluginRuns";
+import { HOSTED_OTHERS, TechnicalDetails, otherMachinesSays, outsideSandbox, runsOn } from "./PluginRuns";
 import type { OthersAt } from "./PluginRuns";
 import { pluginLetsIn, pluginShut } from "./pluginMachine";
 import { IntegrationIcon } from "./parts";
@@ -115,13 +115,14 @@ export function approveFacts(p: PluginRow, machine: string, shut?: ShutWhy): Fac
 }
 
 /**
- * The confirm before other machines may use it again. One kept to its own machine (`local_host_only`) says it acts
- * with that machine's own access there, as an integration's own confirm says it (`othersAsk`).
+ * The confirm before other machines may use it again. One kept to its own machine (`local_host_only`), or with anything
+ * its machine's sandbox does not hold (`outsideSandbox`), says it acts with that machine's own access there, as an
+ * integration's own confirm says it (`othersAsk`).
  */
-export const pluginOthersAsk = (name: string, machine: string, runs?: Pick<PluginRuns, "mode" | "local_host_only">) => ({
+export const pluginOthersAsk = (name: string, machine: string, runs?: Pick<PluginRuns, "mode" | "local_host_only"> & Partial<Pick<PluginRuns, "unconfined" | "triggers">>) => ({
   title: t("settingsInline.setupSheet.letOtherMachinesUse"),
-  lead: runs?.local_host_only
-    ? t("settings.pluginDetail.actsAccessHasAgentsAnother", { name, machine, v: runs.mode === "stdio_mcp" ? t("settings.pluginDetail.throughPill", { machine }) : t("settings.pluginDetail.throughPillHeldSandbox", { machine }) })
+  lead: runs && (runs.local_host_only || outsideSandbox(runs))
+    ? t("settings.pluginDetail.actsAccessHasAgentsAnother", { name, machine, v: runs.mode === "stdio_mcp" ? t("settings.pluginDetail.throughPill", { machine }) : t(outsideSandbox(runs) ? "settings.pluginDetail.throughPillHeldSandboxNotTriggers" : "settings.pluginDetail.throughPillHeldSandbox", { machine }) })
     : t("settings.pluginDetail.agentsAnotherMachineCloudSandbox", { name, machine }),
   ok: t("settingsInline.places.allow3"),
 });

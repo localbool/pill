@@ -2355,6 +2355,48 @@ fn a_plugins_ask_says_where_it_runs_as_settings_does() {
     }
 }
 
+/// What of its machine's own a plugin uses (a Mac alone, files outside its
+/// own folders, what macOS has to permit) is said in a group of its own, for
+/// one added or approved, and what of it that takes out of the sandbox once
+/// it is approved: a program's triggers, never its calls; an MCP server
+/// whole. None of it for a hosted server, which no machine runs.
+#[test]
+fn what_a_plugin_uses_of_its_machine_is_said_in_its_ask() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Studio", 1);
+    let home = w.thread(None, "Set Weatherdesk up");
+    let run = PluginExecution { macos_node_only: true, files: words_of(&["~/Library/Messages", "~/a; Kind: tri\u{202E}ck"]), os_permissions: words_of(&["full_disk_access", "calendars", "new_\u{202E}one"]), unconfined: true, ..everything() };
+    let approve: fn(&NodeId, Option<Box<PluginAskPreview>>) -> Command = |_, shown| plugin_approve(shown);
+    for (command, others) in [(plugin_add as fn(&NodeId, Option<Box<PluginAskPreview>>) -> Command, "Cannot use it until approved"), (approve, "Can use it through Studio, triggers not sandboxed")] {
+        let (_, after, blocks, _) = asked(&mut w, &home, command(&studio, preview(&studio, run.clone())));
+        assert_eq!(titles_of(&blocks), ["What it runs", "Sign-in", "Machine access", "Other machines", "Plugin file"]);
+        assert_eq!(
+            group_of(&blocks, "Machine access"),
+            [("Works on", "Mac only", ""), ("Files", "  ~/Library/Messages\n  ~/a; Kind: tri\\u{202e}ck", "Outside its own folders."), ("Mac permissions", "Full Disk Access\nCalendars\nnew_\\u{202e}one", "")]
+        );
+        assert!(group_of(&blocks, "").iter().all(|(label, ..)| !["Works on", "Files", "Mac permissions"].contains(label)), "folded away with the rest");
+        assert_eq!((fact_of(&blocks, "", "Other machines"), fact_of(&blocks, "Other machines", "Access")), (Some(others), Some(others)));
+        // Its words say each too, a path never as a field of its own.
+        assert!(after.contains("; Works on: Mac only; Files: ~/Library/Messages\n~/a;\\u{20}Kind: tri\\u{202e}ck; Mac permissions: Full Disk Access\nCalendars\nnew_\\u{202e}one; "), "{after}");
+
+        let hosted = PluginExecution { mode: "remote_mcp".into(), remote_mcp_url: Some("https://mcp.weather.example/mcp".into()), ..run.clone() };
+        let (_, after, blocks, _) = asked(&mut w, &home, command(&studio, preview(&studio, hosted)));
+        assert!(!titles_of(&blocks).contains(&"Machine access") && !after.contains("Mac only") && !after.contains("sandboxed"), "{after}");
+    }
+    // With no trigger every run of it from elsewhere is held; an MCP server's never is.
+    for (mode, triggers, unconfined, others) in [
+        ("cli", Vec::new(), true, "Can use it through Studio"),
+        ("cli", everything().triggers, false, "Can use it through Studio"),
+        ("stdio_mcp", Vec::new(), true, "Can use it through Studio, not sandboxed"),
+        ("stdio_mcp", Vec::new(), false, "Can use it through Studio"),
+    ] {
+        let run = PluginExecution { mode: mode.into(), triggers, unconfined, ..everything() };
+        let (_, _, blocks, _) = asked(&mut w, &home, plugin_approve(preview(&studio, run)));
+        assert_eq!(fact_of(&blocks, "", "Other machines"), Some(others), "{mode} {unconfined}");
+        assert!(!titles_of(&blocks).contains(&"Machine access"), "nothing of its machine's own, no group");
+    }
+}
+
 /// What a call from another machine is allowed (the helper programs it may
 /// start, the hosts and the ports besides 443 it may reach) is said in a
 /// group of its own, in Settings' order, for a plugin added or approved; none

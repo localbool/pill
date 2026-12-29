@@ -2392,6 +2392,7 @@ export const settings = english("settings", {
   "pluginDetail.actsAccessHasAgentsAnother": "{name} acts with the access {machine} has. Agents on another machine or in a cloud sandbox can then use it {v}. They still need access to it.",
   "pluginDetail.throughPill": "on {machine} through Pill",
   "pluginDetail.throughPillHeldSandbox": "through Pill, held in its sandbox on {machine}",
+  "pluginDetail.throughPillHeldSandboxNotTriggers": "through Pill, held in its sandbox on {machine} except for its triggers",
   "pluginDetail.agentsAnotherMachineCloudSandbox": "Agents on another machine or in a cloud sandbox can then use {name} through Pill, on {machine}. They still need access to it.",
   "pluginDetail.approved": "{name} approved",
   "pluginDetail.from": "From",

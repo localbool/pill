@@ -238,6 +238,11 @@ fn said(entry: &Entry) -> Vec<(&'static str, Vec<String>)> {
         proxy_allowed: _,
         // One place it may be held to of several: said with them below.
         local_host_only: _,
+        macos_node_only: _,
+        unconfined: _,
+        // Said with the profile's own files, below.
+        files: _,
+        os_permissions: _,
         network_hosts,
         egress_ports,
         exec_helpers,

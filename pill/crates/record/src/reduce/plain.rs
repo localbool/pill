@@ -1609,13 +1609,14 @@ pub(crate) enum PluginGroup {
     Shown,
     Runs,
     SignIn,
+    Uses,
     Others,
     File,
 }
 
 impl PluginGroup {
     /// Every group, in the order an ask says them.
-    pub(crate) const ALL: [PluginGroup; 5] = [PluginGroup::Shown, PluginGroup::Runs, PluginGroup::SignIn, PluginGroup::Others, PluginGroup::File];
+    pub(crate) const ALL: [PluginGroup; 6] = [PluginGroup::Shown, PluginGroup::Runs, PluginGroup::SignIn, PluginGroup::Uses, PluginGroup::Others, PluginGroup::File];
 
     /// Its name in Settings; none for the facts that stand unfolded.
     pub(crate) fn title(self) -> &'static str {
@@ -1623,6 +1624,7 @@ impl PluginGroup {
             PluginGroup::Shown => "",
             PluginGroup::Runs => "What it runs",
             PluginGroup::SignIn => "Sign-in",
+            PluginGroup::Uses => "Machine access",
             PluginGroup::Others => "Other machines",
             PluginGroup::File => "Plugin file",
         }
@@ -2050,7 +2052,13 @@ fn other_machines(run: &PluginExecution, machine: &str, approving: bool) -> Stri
     if !approving {
         return "Cannot use it until approved".to_owned();
     }
-    let held = if run.local_host_only && run.mode == "stdio_mcp" { ", not sandboxed" } else { "" };
+    let held = match run.mode.as_str() {
+        // A hub from before `unconfined` said only that it is its machine's.
+        "stdio_mcp" if run.unconfined || run.local_host_only => ", not sandboxed",
+        // Its calls from elsewhere are held all the same.
+        "cli" if run.unconfined && !run.triggers.is_empty() => ", triggers not sandboxed",
+        _ => "",
+    };
     format!("Can use it through {machine}{held}")
 }
 
@@ -2122,6 +2130,10 @@ fn plugin_runs(p: &PluginAskPreview, machine: &str, approving: bool) -> Vec<Plug
         // Said by `other_machines`.
         proxy_allowed: _,
         local_host_only: _,
+        unconfined: _,
+        macos_node_only,
+        files,
+        os_permissions,
         network_hosts,
         egress_ports,
         exec_helpers,
@@ -2184,6 +2196,12 @@ fn plugin_runs(p: &PluginAskPreview, machine: &str, approving: bool) -> Vec<Plug
     });
     facts.push(PluginFact { worded: "Sign in and checks", note, ..PluginFact::new(G::SignIn, "Steps", steps.collect()) });
     facts.extend(sign_in_facts(sign_ins));
+    // What of its machine's own it uses: a hosted server is on none.
+    if !hosted {
+        facts.push(PluginFact::new(G::Uses, "Works on", macos_node_only.then(|| Say("Mac only".to_owned())).into_iter().collect()));
+        facts.push(PluginFact { note: "Outside its own folders.", ..PluginFact::code(G::Uses, "Files", files.iter().map(|path| visible(path))) });
+        facts.push(PluginFact::new(G::Uses, "Mac permissions", os_permissions.iter().map(|id| Say(mac_permission(id))).collect()));
+    }
     // Its words say it once, among the facts that decide it.
     facts.push(PluginFact { worded: "", ..PluginFact::new(G::Others, "Access", vec![Say(other_machines(&p.execution, machine, approving))]) });
     // What a call from another machine is allowed: the hub makes a hosted
@@ -2198,6 +2216,20 @@ fn plugin_runs(p: &PluginAskPreview, machine: &str, approving: bool) -> Vec<Plug
         facts.push(PluginFact { note: "Besides 443.", ..PluginFact::new(G::Others, "Extra ports", egress_ports.iter().map(|port| Say(egress_port_line(port))).collect()) });
     }
     facts
+}
+
+/// A permission of macOS by the name its settings give it, as Settings says
+/// it (`PluginRuns.tsx`, `MAC_PERMISSION_WORDS`).
+fn mac_permission(id: &str) -> String {
+    match id {
+        "full_disk_access" => "Full Disk Access".to_owned(),
+        "automation" => "Automation".to_owned(),
+        "accessibility" => "Accessibility".to_owned(),
+        "contacts" => "Contacts".to_owned(),
+        "calendars" => "Calendars".to_owned(),
+        "reminders" => "Reminders".to_owned(),
+        other => visible(other),
+    }
 }
 
 /// An extra port on one line, as Settings says it (`PluginRuns.tsx`,

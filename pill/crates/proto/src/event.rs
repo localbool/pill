@@ -1084,6 +1084,27 @@ pub struct PluginExecution {
     /// through it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub local_host_only: bool,
+    /// It runs on a Mac alone (`execution_locality: macos_node_only`). Left
+    /// out by a hub from before it was said.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub macos_node_only: bool,
+    /// The files and folders of the machine's own it uses outside its own
+    /// (`permissions.files`), as the manifest writes them. Left out by a hub
+    /// from before it was said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// What macOS has to permit it (`permissions.os_permissions`), by id:
+    /// `full_disk_access`, `calendars`. Left out by a hub from before it was
+    /// said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub os_permissions: Vec<String>,
+    /// Its machine's sandbox does not hold it: an MCP server whoever calls
+    /// it, a command-line tool's triggers alone (its calls from another
+    /// machine are held all the same). Never a hosted server, which no
+    /// machine runs. Left out by a hub from before it was said, which says
+    /// it of an MCP server by [`Self::local_host_only`] alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unconfined: bool,
     /// The hosts a run from another machine may reach
     /// (`permissions.network`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

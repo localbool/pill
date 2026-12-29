@@ -218,6 +218,8 @@ export interface RawManifest {
     remote_mcp_url?: string;
     os_support?: string[];
     execution_locality?: string;
+    /** Its machine's sandbox does not hold it: an MCP server whoever calls it, a command-line tool's triggers alone. */
+    unconfined?: boolean;
     capability_tiers?: Level[];
     per_machine?: boolean;
     proxy_allowed?: boolean;
@@ -489,6 +491,14 @@ export interface PluginRuns {
    * there unconfined (Pill's MCP bridge), never moved to the caller's.
    */
   local_host_only: boolean;
+  /** It runs on a Mac alone (`macos_node_only`); this and the three after it: none from a hub that does not say it. */
+  macos_node_only?: boolean;
+  /** The files and folders of the machine's own it uses outside its own (`permissions.files`), as written. */
+  files?: string[];
+  /** What macOS has to permit it (`permissions.os_permissions`), by id: `full_disk_access`. */
+  os_permissions?: string[];
+  /** Its machine's sandbox does not hold it: an MCP server whoever calls it, a command-line tool's triggers alone. */
+  unconfined?: boolean;
   /** The hosts a run from another machine may reach (`permissions.network`). */
   network_hosts: string[];
   /** The ports besides 443 such a run may reach (`runtime.egress_ports`); none from a hub that does not say it. */

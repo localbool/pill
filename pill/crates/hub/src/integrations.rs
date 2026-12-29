@@ -2446,8 +2446,20 @@ pub fn mcp_tier_pins(entry: &Entry, tier: CapabilityTier) -> Option<&TierPins> {
 /// it is reached from elsewhere unless its connection's owner turned that
 /// off ([`mcp_proxy_allowed`]).
 pub fn mcp_confined(entry: &Entry) -> bool {
-    let manifest = &entry.manifest;
+    manifest_confined(&entry.manifest)
+}
+
+/// [`mcp_confined`], of a manifest alone.
+fn manifest_confined(manifest: &IntegrationManifest) -> bool {
     !matches!(manifest.runtime.execution_locality, ExecutionLocality::LocalHostOnly | ExecutionLocality::MacosNodeOnly) && manifest.permissions.files.is_empty() && manifest.permissions.os_permissions.is_empty()
+}
+
+/// Whether what an integration runs on its machine is outside that
+/// machine's sandbox, as the screens say it: an MCP server's sessions, or a
+/// program's triggers alone ([`trigger_confined`]; its calls from elsewhere
+/// are held all the same). Never a hosted server, which no machine runs.
+pub fn unconfined(manifest: &IntegrationManifest) -> bool {
+    manifest.runtime.mode != RuntimeMode::RemoteMcp && !manifest_confined(manifest)
 }
 
 /// Whether a `stdio_mcp` server runs only on a machine that says
@@ -7382,6 +7394,7 @@ pub fn catalog_entry(entry: &Entry) -> Value {
             "tiers": runtime.get("capability_tiers").cloned().unwrap_or(Value::Null),
             "os_support": runtime.get("os_support").cloned().unwrap_or_else(|| json!([])),
             "local_host_only": entry.machine_local(),
+            "unconfined": unconfined(manifest),
             "per_machine": entry.manifest.runtime.per_machine(),
             "proxy_opt_in": entry.manifest.runtime.proxy_allowed(),
             // Read beside `sandboxes_offline_integrations` of the machine

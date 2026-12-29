@@ -210,8 +210,9 @@ test("Ruling 42: what the page says, switch on, off, or not yet possible", () =>
     assert.equal(D.othersAsk(byId(id), 0).lead, `${byId(id).name} acts with this machine's own access. Agents that run on another machine or in a cloud sandbox can then use it on this machine through Pill. They still need access to it.`);
     assert.doesNotMatch(D.othersAsk(byId(id), 1).lead, /sandbox\b.*held|held in its sandbox/, id);
   }
-  // A machine's own tool (Docker, Tailscale) is held in its sandbox.
-  for (const id of ["docker", "tailscale"]) assert.match(D.othersAsk(byId(id), 0).lead, /use it here through Pill, held in its sandbox\./, id);
+  // A machine's own tool is held in its sandbox: Docker whole, Tailscale but for its triggers.
+  assert.match(D.othersAsk(byId("docker"), 0).lead, /use it here through Pill, held in its sandbox\./);
+  assert.match(D.othersAsk(byId("tailscale"), 0).lead, /use it here through Pill, held in its sandbox except for its triggers\./);
 });
 
 test("default on (#26009): every entry is reachable from other machines unless its owner turns it off, never off the hub's proxy_opt_in", () => {
@@ -1718,6 +1719,11 @@ test("a hub's own plugins: listed even when there are none, each with its kind a
   assert.equal(API.readRuns({ proxy_allowed: "yes" }).proxy_allowed, true);
   assert.equal(API.readRuns({}).proxy_allowed, true);
   assert.equal(API.readRuns({ proxy_allowed: false }).proxy_allowed, false);
+  // What of its machine's own it uses, and whether its sandbox holds it: each only where the hub says it outright.
+  const uses = { macos_node_only: true, files: ["~/Notes"], os_permissions: ["calendars"], unconfined: true };
+  const usesOf = ({ macos_node_only, files, os_permissions, unconfined }) => ({ macos_node_only, files, os_permissions, unconfined });
+  assert.deepEqual(usesOf(API.readRuns({ ...uses, files: ["~/Notes", "", 1] })), uses);
+  for (const none of [{}, { macos_node_only: "yes", files: [""], os_permissions: "calendars", unconfined: 1 }]) for (const k of Object.keys(uses)) assert.ok(!(k in API.readRuns(none)), k);
   assert.deepEqual([API.readRuns({}).local_host_only, API.readRuns({ local_host_only: "yes" }).local_host_only, API.readRuns({ mode: "stdio_mcp", local_host_only: true }).local_host_only], [false, false, true]);
 });
 

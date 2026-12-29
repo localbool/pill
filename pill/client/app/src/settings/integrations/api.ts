@@ -150,7 +150,7 @@ export interface CatalogEntryWire {
   instead?: { id: string; says: string } | null;
   auth?: RawManifest["auth"] & { kind?: string };
   install?: unknown;
-  runtime?: { mode?: string; command?: string; proxy_allowed?: boolean; tiers?: Level[]; os_support?: string[]; local_host_only?: boolean; per_machine?: boolean; execution_locality?: string; remote_mcp_url?: string; offline?: boolean };
+  runtime?: { mode?: string; command?: string; proxy_allowed?: boolean; tiers?: Level[]; os_support?: string[]; local_host_only?: boolean; unconfined?: boolean; per_machine?: boolean; execution_locality?: string; remote_mcp_url?: string; offline?: boolean };
   profiles?: RawManifest["profiles"];
   triggers?: RawManifest["triggers"];
   quick_examples?: string[];
@@ -250,6 +250,7 @@ export function manifestOfEntry(e: CatalogEntryWire): RawManifest | null {
       remote_mcp_url: remoteUrl,
       os_support: rt.os_support,
       execution_locality: rt.local_host_only ? "local_host_only" : rt.execution_locality,
+      unconfined: rt.unconfined,
       capability_tiers: rt.tiers,
       per_machine: rt.per_machine,
       proxy_allowed: rt.proxy_allowed,
@@ -336,6 +337,10 @@ export function readRuns(raw: unknown): PluginRuns | undefined {
     // its connection).
     proxy_allowed: o.proxy_allowed !== false,
     local_host_only: o.local_host_only === true,
+    ...(o.macos_node_only === true ? { macos_node_only: true } : {}),
+    ...(words(o.files).length ? { files: words(o.files) } : {}),
+    ...(words(o.os_permissions).length ? { os_permissions: words(o.os_permissions) } : {}),
+    ...(o.unconfined === true ? { unconfined: true } : {}),
     network_hosts: words(o.network_hosts),
     ...(Array.isArray(o.egress_ports) ? { egress_ports: o.egress_ports.map(obj).flatMap(readEgressPort) } : {}),
     ...(Array.isArray(o.exec_helpers) ? { exec_helpers: words(o.exec_helpers) } : {}),
