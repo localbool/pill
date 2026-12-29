@@ -3,8 +3,9 @@
 // Vite with the app's own stylesheets. Only the hub's line (`sync.ts`), the model and the picture store are stood in;
 // every export of `sync.ts` the screens import is answered from `globalThis.__ih` (the `@pill/sync` package itself is
 // the real one):
-// `{ rows: { kind: { id: row } }, list: { kind: [rows] }, health, sent: [], went: [] }`. Read by the screenshot sheet
-// (test/integration-health-shots.mjs). Runs with no hub and no node, so every state IH-1 records is reached at once.
+// `{ rows: { kind: { id: row } }, list: { kind: [rows] }, health, sent: [], went: [] }`, and where a page says how the
+// hub answers, `answer(name, args)` and `read(name, args)` (each a promise, or nothing for the lab's own). Read by the
+// screenshot sheet (test/integration-health-shots.mjs) and the setup sheets' focus (integrations-setup-focus-browser.test.mjs). Runs with no hub and no node, so every state IH-1 records is reached at once.
 
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -31,10 +32,10 @@ function exportsOf(rel) {
 // What answers in place of the hub: every export of `sync.ts`, those the screens read answered from the lab's world.
 const SYNC_KNOWN = `
   const w = () => globalThis.__ih;
-  const answer = (name, args) => { w().sent.push([name, args]); const r = w().refuse?.[name]; return { answer: Promise.resolve(r ? { ok: false, reason: r } : { ok: true, output: w().output?.[name] ?? {} }) }; };
+  const answer = (name, args) => { w().sent.push([name, args]); const own = w().answer?.(name, args); if (own) return { answer: own }; const r = w().refuse?.[name]; return { answer: Promise.resolve(r ? { ok: false, reason: r } : { ok: true, output: w().output?.[name] ?? {} }) }; };
   const known = {
     send: answer,
-    read: () => Promise.reject(new Error("no hub")),
+    read: (name, args) => w().read?.(name, args) ?? Promise.reject(new Error("no hub")),
     asked: () => Promise.reject(new Error("no hub")),
     status: () => ({ member: "mem_lab", line: "open" }),
     link: () => 1,

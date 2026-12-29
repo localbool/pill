@@ -688,6 +688,9 @@ test("Your Browser while the workspace is not loaded: the note after the wait at
       assert.ok(!sent.refused, `${stepName}: taken by the hub's preconditions (${sent.refused})`);
       const after = await standing();
       assert.deepEqual({ ...after, focus: true }, { ...kept, focus: true }, `${stepName}: the rows, Connect and Back after it`);
+      // Its button may have gone with the step: the focus is then on what comes next, never the sheet's own box.
+      await sleep(400);
+      assert.equal(await app.run(`(() => { const a = document.activeElement, s = document.querySelector('.um-int-sheet'); return a !== s && !!s?.contains(a); })()`), true, `${stepName}: the focus is on a control in the sheet`);
     }
 
     step("Open store, through a reconnect");

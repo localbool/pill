@@ -17,6 +17,7 @@ import { isImeComposing } from "../../kit/ime";
 import { Btn, Chip, Facts, Field, IconBtn, Note, Seg, Spin, StateWord, phone, toast } from "../../kit";
 import { CopyButton } from "../../kit/Code";
 import { PLACE_WORDS } from "../../kit/permission";
+import { focusAdrift } from "../../shell/focusBack";
 import { qrSvg } from "../../qr";
 import { Ic } from "../../ui";
 import { asSentence } from "./sentence";
@@ -1895,9 +1896,8 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     // The field was held while the address was out, which drops a caret in it: given back, never taken from a control
     // the member has moved to.
     requestAnimationFrame(() => {
-      const at = document.activeElement;
       // The sheet's own box counts as dropped: the sheet takes the focus there as the field is held.
-      if (!at || at === document.body || at === document.querySelector(".um-int-sheet")) toField();
+      if (focusAdrift(field)) toField();
     });
   };
   // As PasteKind's: the address is pasted at once, and a phone's keyboard is not raised over the page it leaves for.

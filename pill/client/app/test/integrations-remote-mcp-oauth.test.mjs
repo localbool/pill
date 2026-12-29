@@ -34,6 +34,8 @@ const api = await load("settings/integrations/api", {
 });
 const [disk] = await loadMany(["../../sync/src/disk"]);
 const captures = await load("settings/oauthCapture");
+/** Loaded here, with no page to listen on: a sheet's stand-in page counts who listens to it. */
+const focusBack = await load("shell/focusBack");
 
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 /**
@@ -741,7 +743,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
   const input = { focus: () => focused++ };
   globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
   const primary = { focus: () => (globalThis.document.activeElement = primary) };
-  const frame = { focus: () => (globalThis.document.activeElement = frame), querySelector: (q) => (q === ".u-sheet-f .u-btn.pri:not(:disabled)" ? primary : null) };
+  const frame = { isConnected: true, focus: () => (globalThis.document.activeElement = frame), querySelector: (q) => (q === ".u-sheet-f .u-btn.pri:not(:disabled)" ? primary : null) };
   const listening = new Set();
   const listens = { addEventListener: (type, fn) => listening.add([type, fn]), removeEventListener: (type, fn) => listening.forEach((l) => l[0] === type && l[1] === fn && listening.delete(l)) };
   const fire = (type) => [...listening].forEach(([of, fn]) => of === type && fn({ type }));
@@ -801,7 +803,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     if (type === PasteHelp) helpBody = props;
     if (type === "div" && props?.onKeyDown) {
       keyDown = props.onKeyDown;
-      props.ref({ querySelector: (q) => (q === "input" ? input : null) });
+      props.ref({ querySelector: (q) => (q === "input" ? input : null), closest: () => frame });
     }
     return null;
   };
@@ -816,7 +818,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     ...(way.remote_mcp_oauth?.client_id ? { "./catalog": { connectedRoute: C.connectedRoute } } : {}),
     ...(cli ? { "./catalog": { brokered: () => false, cliRoute: () => ({ mode: "paste", uri: "http://127.0.0.1:51180/" }) } } : {}),
   };
-  const K = await loadTsx("settings/integrations/SetupKinds", { "../../sync": { hubConnectsRedirects: () => true, hubHeard: () => true }, "../../platform": { getPlatform: () => ({}) }, "solid-js": { createSignal: signal, createEffect: (of, then) => redraw < 0 && effects.push(() => then(of())), createMemo: (of) => of, onCleanup: () => {}, Show }, "../../kit": { phone: () => phone, Btn }, "./sentence": { asSentence }, "../oauthCapture": captures, "./api": api, "./remoteWords": words, "./profileWrites": writes, "./SetupFields": { openOut: (url) => (tried.push(url), capture && hubCalls.push(["open", url]), opens(page), true), Inputs, WayLine, Wait, SettingUp }, ...caught }, h);
+  const K = await loadTsx("settings/integrations/SetupKinds", { "../../shell/focusBack": focusBack, "../../sync": { hubConnectsRedirects: () => true, hubHeard: () => true }, "../../platform": { getPlatform: () => ({}) }, "solid-js": { createSignal: signal, createEffect: (of, then) => redraw < 0 && effects.push(() => then(of())), createMemo: (of) => of, onCleanup: () => {}, Show }, "../../kit": { phone: () => phone, Btn }, "./sentence": { asSentence }, "../oauthCapture": captures, "./api": api, "./remoteWords": words, "./profileWrites": writes, "./SetupFields": { openOut: (url) => (tried.push(url), capture && hubCalls.push(["open", url]), opens(page), true), Inputs, WayLine, Wait, SettingUp }, ...caught }, h);
   const rows = { connections: connected ? ["con_had"] : [], profiles: again ? ["ipr_again"] : [] };
   const sent = [];
   const holds = [];
@@ -953,7 +955,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     pick: (what) => lines.findLast((l) => l.words === what).onPick(),
     /** How often the pasted address's field was given the caret; `focusOn` says what has it ("body": dropped). */
     focused: () => focused,
-    focusOn: (what) => (globalThis.document.activeElement = what === "body" ? globalThis.document.body : what === "sheet" ? frame : what),
+    focusOn: (what) => (globalThis.document.activeElement = what === "body" ? globalThis.document.body : what === "sheet" ? frame : what && { isConnected: true, name: what }),
     /** Runs the kind's effects as they stand. */
     effects: () => effects.forEach((run) => run()),
     said,
@@ -1774,7 +1776,7 @@ test("a refused address is said, frees Finish and can be sent again; the caret g
   const answers = [];
   const sheet = await waiting({ finish: () => new Promise((r) => answers.push(r)) });
   sheet.paste("http://127.0.0.1:51180/");
-  for (const [n, [where, caret]] of [["body", 1], ["Stop waiting", 1], [null, 2]].entries()) {
+  for (const [n, [where, caret]] of [["body", 1], ["Stop waiting", 1], ["sheet", 2], [null, 3]].entries()) {
     sheet.said.length = 0;
     const act = sheet.act();
     act.on();
@@ -1788,7 +1790,7 @@ test("a refused address is said, frees Finish and can be sent again; the caret g
     assert.equal(sheet.stage(), "working", "still waiting: put right in place");
     assert.equal(sheet.focused(), caret, `focus on ${where}`);
   }
-  assert.equal(finishes(sheet).length, 3, "sent again each time");
+  assert.equal(finishes(sheet).length, 4, "sent again each time");
 });
 
 test("a pasted address the hub took and then failed on, its poll not saying so, never puts the hub's own words, an address or a code under the field", async () => {

@@ -1646,11 +1646,13 @@ test("gone host (Layer-3 #22465, Review 1 P2-2): no Add on a machine that is gon
 test("Layer-4 (#22465, Review 1 M2, N4): focus is handed on when the switch or the sign-in goes, and why is said", () => {
   const h = SHEET.slice(SHEET.indexOf("const handOn = () =>"), SHEET.indexOf("let switchWas = false;"));
   assert.match(h, /if \(ends\.closed \|\| stage\(\) === "working"\) return;/, "never during a wait");
-  assert.match(h, /if \(!sheet \|\| focusIn\(sheet, at\)\) return;/, "a focus still in the sheet stays");
+  assert.match(h, /if \(focusLeft\(sheet, document\.activeElement, pri\)\) \(pri \?\? sheet\)\.focus\(\{ preventScroll: true \}\);/, "a focus on a control still in the sheet stays");
   // ...where the member can still reach it: never under a part hidden under a note (#40777 P2-1), in to() as well.
   assert.match(SHEET, /const focusIn = \(sheet: HTMLElement, at: Element \| null\): boolean => !!at && at !== document\.body && sheet\.contains\(at\) && !at\.closest\("\[hidden\]"\);/);
-  assert.match(SHEET, /const lost = !focusIn\(sheet, at\);/);
-  assert.match(h, /\(sheet\.querySelector<HTMLButtonElement>\("\.u-sheet-f \.u-btn\.pri:not\(:disabled\)"\) \?\? sheet\)\.focus\(\{ preventScroll: true \}\)/);
+  // ...and never on the sheet's own box with a button to go to: the window puts it there as the control that had it goes.
+  assert.match(SHEET, /const focusLeft = \(sheet: HTMLElement, at: Element \| null, to: HTMLElement \| null\): boolean => !focusIn\(sheet, at\) \|\| \(at === sheet && !!to\);/);
+  assert.match(SHEET, /const lost = focusLeft\(sheet, at, pri\);/);
+  assert.match(h, /const pri = sheet\.querySelector<HTMLButtonElement>\("\.u-sheet-f \.u-btn\.pri:not\(:disabled\)"\);/);
   const fx = SHEET.slice(SHEET.indexOf("let switchWas = false;"), SHEET.indexOf("const runsOn = () =>"));
   assert.match(fx, /\(\) => offerProxy\(\) && letsIn\(\)/, "watches what draws the switch");
   assert.match(fx, /if \(shown \|\| !was\) return;\s*setAsking\(false\);\s*handOn\(\);/, "its confirm goes with it (N4)");
@@ -2011,17 +2013,18 @@ function frameRig({ machines: start = [MAC], entry = "github", request: asks = {
     r.focused = el.name;
     r.page.activeElement = el;
   };
+  const close = { name: "close", closest: none };
   const pri = { name: "primary", closest: none };
   pri.focus = focus(pri);
   const sheet = {
     name: "sheet",
     closest: none,
-    contains: (el) => el === sheet || el === field || el === pri,
+    contains: (el) => el === sheet || el === field || el === pri || el === close,
     // Nowhere's foot is Close and Add a machine: no primary.
     querySelector: (sel) => (sel.includes(".u-btn.pri") ? (r.sheet.nowhere() ? null : pri) : null),
   };
   sheet.focus = focus(sheet);
-  r.page = { body, field, activeElement: field, querySelector: (sel) => (sel === ".um-int-sheet" ? sheet : null) };
+  r.page = { body, field, close, activeElement: field, querySelector: (sel) => (sel === ".um-int-sheet" ? sheet : null) };
   r.raf = [];
   const was = { document: globalThis.document, requestAnimationFrame: globalThis.requestAnimationFrame };
   globalThis.document = r.page;
@@ -2118,13 +2121,19 @@ test("#40777 M2: the last machine going offline mid-sheet says nowhere's note in
     assert.match(r.sheet.said(), /^GitHub needs .+ that is connected\. None is\.$/);
     assert.equal(r.focused, "sheet", "the field is hidden under the note: the focus is moved off it, to the sheet (nowhere's foot has no primary)");
     assert.notEqual(r.page.activeElement, r.page.field, "never left on a hidden field (#40777 P2-1)");
-    // Back: nothing more is said, and the focus, in the sheet now, stays where it is.
+    // Back: nothing more is said, and the focus, left on the sheet's own box, goes on to the primary the fields bring.
     r.focused = null;
     await r.offline(false);
     assert.equal(r.sheet.nowhere(), false);
     assert.equal(r.sheet.said(), r.nowhereSays, "the fields coming back say nothing new");
-    assert.equal(r.focused, null, "a focus in the sheet is never moved");
-    assert.equal(r.page.activeElement.name, "sheet");
+    assert.equal(r.focused, "primary", "the sheet's box is no control the member put it on");
+    // Offline and back with the focus on a control that is there all along: never moved.
+    await r.offline(true);
+    r.page.activeElement = r.page.close;
+    r.focused = null;
+    await r.offline(false);
+    assert.equal(r.focused, null, "a focus on a control in the sheet is never moved");
+    assert.equal(r.page.activeElement.name, "close");
     // Offline again with the focus dropped on the page from the foot, then back: it goes to the primary the fields bring.
     await r.offline(true);
     r.page.activeElement = r.page.body;
@@ -2153,6 +2162,14 @@ test("#40777 P2-1: a stage's change under nowhere moves a focus kept on a hidden
     r.sheet.to("failed", "It did not answer.");
     await r.settle();
     assert.equal(r.focused, null, "a reachable field keeps the focus");
+    // A wait puts the focus on the sheet's own box and leaves it there; the wait over, it goes on to the primary.
+    r.page.activeElement = r.page.body;
+    r.sheet.to("working");
+    await r.settle();
+    assert.equal(r.page.activeElement.name, "sheet", "never on the primary while a wait is out");
+    r.sheet.to("failed", "It did not answer.");
+    await r.settle();
+    assert.equal(r.page.activeElement.name, "primary", "the failure's own button has it");
   });
   assert.match(SHEET, /<div class="um-int-setup-held" hidden=\{nowhere\(\)\} inert=\{nowhere\(\) \? true : undefined\}>/, "inert too, for WebKit");
 });
