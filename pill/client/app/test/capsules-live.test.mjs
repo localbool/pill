@@ -213,14 +213,23 @@ test("on a phone the first sync's capsule comes under its words", { timeout: 120
   }
 });
 
-// The graphics chip answers at once, but for how long the page is held up as each answer is asked for (`__busy`).
+// The graphics chip answers at once, but for how long the page is held up as each answer is asked for (`__busy`). Only what
+// measures it asks in the turn it drew in (`drained`), and only that is held up and counted: whether the chip has caught up
+// is asked later, off a timer or the next frame (`behind`), and holds up nothing.
 const TIMED = `(() => {
   globalThis.requestIdleCallback = (f) => setTimeout(f, 0);
   globalThis.__asked = 0;
   const P = WebGL2RenderingContext.prototype;
-  const own = P.getSyncParameter;
+  const { getSyncParameter: own, fenceSync } = P;
+  const fresh = new WeakSet();
+  P.fenceSync = function (...a) {
+    const sync = fenceSync.apply(this, a);
+    if (sync) (fresh.add(sync), queueMicrotask(() => fresh.delete(sync)));
+    return sync;
+  };
   P.getSyncParameter = function (sync, what) {
     if (what !== this.SYNC_STATUS) return own.call(this, sync, what);
+    if (!fresh.has(sync)) return this.SIGNALED;
     const end = performance.now() + globalThis.__busy(globalThis.__asked++);
     while (performance.now() < end);
     return this.SIGNALED;
