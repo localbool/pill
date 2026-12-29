@@ -86,9 +86,7 @@ pub(super) async fn check(prepared: &Prepared, probe: &McpProbe, expect_json: &B
         // Cut short, it may end in the start of a secret, which no scrubbing
         // after this would know.
         Ok(Ok(bytes)) if bytes.len() >= STDERR_MOST => {
-            let scrubber = prepared.scrubber();
-            let said = String::from_utf8_lossy(&bytes[..bytes.len() - cut_utf8_tail(&bytes)]);
-            shown_scrubbed(&said, &|text| scrubber.scrub_ended(text))
+            prepared.scrubber().scrub_ended(&String::from_utf8_lossy(&bytes[..bytes.len() - cut_utf8_tail(&bytes)]))
         }
         Ok(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
         _ => {
@@ -96,7 +94,10 @@ pub(super) async fn check(prepared: &Prepared, probe: &McpProbe, expect_json: &B
             String::new()
         }
     };
-    Err(match first_line(&stderr, "") {
+    // Scrubbed before its first line is taken as it shows, where a tab in a
+    // secret is a space.
+    let scrubber = prepared.scrubber();
+    Err(match first_line(&shown_scrubbed(&stderr, &|text| scrubber.scrub(text)), "") {
         Some(line) => format!("{failed} ({line})"),
         None => failed,
     })

@@ -267,7 +267,8 @@ impl Runner {
             // secret too; and once more as it is said ([`Runner::run`]).
             let cut = err.len() > ERROR_MOST;
             let said = decode_cut(&err[..err.len().min(ERROR_MOST)], false, cut);
-            let said = crate::connections::shown_scrubbed(&said, &|text| redactor.redact_cut(text, false, cut));
+            let said = if cut { crate::connections::cut_end_scrubbed(&said, redactor.needles(), &|text, _| redactor.redact(text)) } else { said };
+            let said = crate::connections::shown_scrubbed(&said, &|text| redactor.redact(text));
             // Past a telemetry notice.
             let reason = match crate::connections::first_line(&said, "") {
                 Some(line) => format!("the reader's {} {code}: {line}", order.call.as_str()),
@@ -580,12 +581,14 @@ mod tests {
         let frame = runner(tmp.path()).run(&health).await;
         assert_eq!(frame.reason.as_deref(), Some("the reader's health exited with 1: bad [REDACTED] given"));
         // Nor the start of one the end of the reading cut off, split or not.
-        for (said, kept) in [("tok-12345", 12), ("tok-\\033[1m12345", 14), ("tok-\\033[1m12345", 18), ("tok\\342\\200\\216-12345", 13)] {
+        // Nor where what is left ends as the secret starts (`sk-9f3s`).
+        let cut = [("tok-12345", "tok-12345", 12), ("tok-12345", "tok-\\033[1m12345", 14), ("tok-12345", "tok-\\033[1m12345", 18), ("tok-12345", "tok\\342\\200\\216-12345", 13), ("sk-9f3s77", "sk-\\033[1m9f3s77", 19)];
+        for (secret, said, kept) in cut {
             let script = format!("#!/bin/sh\nhead -c {} /dev/zero | tr '\\000' '\\n' >&2\nprintf 'bad key {said} given' >&2\nexit 1\n", ERROR_MOST - kept);
             let mut health = order(ReaderCall::Health, &script);
-            health.secret = Some("tok-12345".into());
+            health.secret = Some(secret.into());
             let reason = runner(tmp.path()).run(&health).await.reason.unwrap();
-            assert_eq!(reason, "the reader's health exited with 1: bad key [REDACTED]", "{said} {kept}");
+            assert_eq!(reason, "the reader's health exited with 1: bad key", "{said} {kept}");
         }
         // A notice alone is still said.
         let frame = runner(tmp.path()).run(&order(ReaderCall::Health, "#!/bin/sh\necho 'Acme collects anonymous telemetry.' >&2\nexit 1\n")).await;

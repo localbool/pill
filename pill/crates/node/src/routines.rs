@@ -226,6 +226,11 @@ impl Redactor {
         self.needles.is_empty()
     }
 
+    /// Every text it scrubs, the longest first.
+    pub(crate) fn needles(&self) -> &[String] {
+        &self.needles
+    }
+
     /// How many bytes beyond a cut to keep before scrubbing, so a secret
     /// that straddles the cut is still found whole.
     pub fn slack(&self) -> usize {

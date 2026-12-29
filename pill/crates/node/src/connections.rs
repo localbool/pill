@@ -334,11 +334,25 @@ fn clean_shown(shown: &str, scrub: &dyn Fn(&str) -> String) -> String {
 /// in it: scrubbed as it is, then with its terminal escapes out, where a
 /// secret one of them split (`hun<ESC>[1mter2`) is whole again, then with one
 /// space between a line's words, where a secret with a space in it is.
-/// `scrub` may drop what a cut left of a secret at the end of what it is
-/// given: each time, that is the end of `text`.
+/// Where the reading of `text` was cut short, [`cut_end_scrubbed`] goes
+/// first.
 pub(crate) fn shown_scrubbed(text: &str, scrub: &dyn Fn(&str) -> String) -> String {
     let shown = scrub(&shown_lines(&scrub(text)).join("\n"));
     scrub(&shown.lines().map(one_spaced).collect::<Vec<_>>().join("\n"))
+}
+
+/// `text`, whose end was cut off, scrubbed without what the cut left there of
+/// one of `forms` (every form of the secrets `scrub` knows): looked for as it
+/// is, with terminal escapes and bidi controls out, then with one space
+/// between words. That piece is dropped, never marked, so what is left of it
+/// is still at the end for the next look; and the blanks at the end stay, so
+/// no look takes the whole word or line before them for the cut one. `scrub`
+/// is told once, with the escapes out, that what it is given ends at the cut.
+pub(crate) fn cut_end_scrubbed(text: &str, forms: &[String], scrub: &dyn Fn(&str, bool) -> String) -> String {
+    let each_line = |text: &str, show: fn(&str) -> String| text.split('\n').map(show).collect::<Vec<_>>().join("\n");
+    let look = |text: &str, at_cut: bool| scrub(crate::integrations::before_cut_secret(text, forms), at_cut);
+    let shown = look(&each_line(&look(text, false), unescaped), true);
+    look(&each_line(&shown, |line| one_spaced(line) + if line.ends_with(char::is_whitespace) { " " } else { "" }), false)
 }
 
 /// A Unicode bidirectional formatting character (`Cf`): the Arabic letter
@@ -912,12 +926,17 @@ fn shown_lines(text: &str) -> Vec<String> {
     text.lines().map(shown_line).filter(|line| !line.is_empty()).collect()
 }
 
-/// A line without its terminal escapes, trimmed. Its bidi controls are
-/// dropped and its other control characters made spaces, as [`clean`] does, so
-/// no two words are joined.
+/// A line as a screen shows it ([`unescaped`]), trimmed.
 fn shown_line(line: &str) -> String {
+    unescaped(line).trim().to_owned()
+}
+
+/// A line without its terminal escapes. Its bidi controls are dropped and its
+/// other control characters made spaces, as [`clean`] does, so no two words
+/// are joined.
+fn unescaped(line: &str) -> String {
     let line: String = line.chars().filter(|&c| !bidi_control(c)).map(|c| if c.is_control() && !matches!(c, '\u{1b}' | '\u{7}') { ' ' } else { c }).collect();
-    pill_proto::integrations_exec::strip_ansi(&line).trim().to_owned()
+    pill_proto::integrations_exec::strip_ansi(&line)
 }
 
 fn box_drawing(c: char) -> bool {
@@ -2323,6 +2342,30 @@ done"#;
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_cut_end_loses_the_piece_of_a_secret_there_and_nothing_before_it() {
+        let forms = ["sk-9f3s77".to_owned(), "horse battery".to_owned(), "dyn-key-1".to_owned()];
+        let told = std::cell::Cell::new(0);
+        let end = |text: &str| {
+            cut_end_scrubbed(text, &forms, &|text, at_cut| {
+                told.set(told.get() + usize::from(at_cut));
+                forms.iter().fold(text.to_owned(), |text, form| text.replace(form, "[REDACTED]"))
+            })
+        };
+        // Split, and ending as the secret itself starts.
+        for piece in ["sk-9f3s", "sk-\u{1b}[1m9f3s", "sk\u{200e}-9f3", "sk-9\u{1b}[", "horse \u{1b}[0m b", "horse\u{1b}[2J", "horse \t bat"] {
+            assert_eq!(end(&format!("Error: failed\nbad {piece}")), "Error: failed\nbad ", "{piece:?}");
+        }
+        // Each line before the cut one, and each word before the piece, is
+        // whole: neither `failed` nor `bad` ends in the start of a secret.
+        for (text, left) in [("Error: failed\n\n\n", "Error: failed\n\n\n"), ("Error: failed\nsk-9", "Error: failed\n"), ("too bad sk-9", "too bad "), ("too bad \u{1b}[0m", "too bad ")] {
+            assert_eq!(end(text), left, "{text:?}");
+        }
+        told.set(0);
+        end("bad sk-9f3s77 given");
+        assert_eq!(told.get(), 1, "a card's piece at the cut is dropped once");
     }
 
     #[test]
