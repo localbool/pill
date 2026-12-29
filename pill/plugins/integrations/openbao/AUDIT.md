@@ -76,10 +76,12 @@ The runner refuses these flags when a caller passes them, before anything starts
 - `-tls-skip-verify` (global)
 - `--tls-skip-verify` (global)
 - `-autocomplete-install`, `--autocomplete-install`, `-autocomplete-uninstall`, `--autocomplete-uninstall` (global)
+- `-header`, `--header` (global)
 - `-wrap-ttl`, `--wrap-ttl` (Read-only alone; see Read-only)
-- `-header`, `--header` (Read-only alone; see Read-only)
 
 Verified against the pinned OpenBao 2.7.3 binary: `-address` and `-tls-skip-verify` are global flags, and Go's flag package takes them with one dash or two, so both spellings are blocked. `-agent-address` is added with them: it, too, sends the token to another address. The autocomplete flags work after any command: `bao version -autocomplete-install` added a line to the real `~/.bashrc`, with `HOME` set elsewhere. The address comes from the profile's `BAO_ADDR`; TLS stays verified.
+
+**`-header` is blocked at every level (2026-12-29).** It was blocked at Read-only alone. `bao` refuses only a header spelled `X-Vault-`, in that case, so any other spelling signs a call in with whatever token is typed, past the approval that lends one secret at a time; a Standard or Admin run could also go on using the root token `operator init` prints. Run with the pinned linux_amd64 2.7.3 against a throwaway `bao server -dev`, an empty `HOME` and no `BAO_TOKEN`: `kv get` was refused (403), and printed the secret with `-header=x-vault-token=<token>`, `--header x-vault-token=<token>` and `-header="Authorization=Bearer <token>"`. In the same run a token given in `-mfa`, as an argument to `token lookup` or `unwrap`, in a path's `?token=` or behind a line break in `-namespace` signed nothing in, and `bao` takes no shortened (`-head`) or upper-case (`-HEADER`) spelling. What is lost: a custom header for a gateway in front of the server.
 
 ## Triggers
 
@@ -112,4 +114,4 @@ Left out:
 - **What writes.** `write`, `patch`, `delete`, the other `kv`, `token`, `lease`, `secrets`, `auth`, `policy`, `plugin`, `namespace`, `pki` and `transit` commands, and the other `operator` commands (`diagnose` and `validate-config` read the server's own machine, not the server).
 - `audit list` (`-detailed` prints each device's options), `debug` and `monitor` (server logs and captures, `debug` to a file), `policy fmt` (rewrites a file) and `ssh`.
 
-**`-wrap-ttl` and `-header` are blocked at Read-only.** `list -wrap-ttl=5m` makes the server mint a new token to hold the answer. `-header=x-vault-wrap-ttl=5m` did the same: the CLI refuses only headers spelled `X-Vault-`, in that case.
+**`-wrap-ttl` is blocked at Read-only.** `list -wrap-ttl=5m` makes the server mint a new token to hold the answer. `-header=x-vault-wrap-ttl=5m` did the same; `-header` is blocked at every level (see Blocked flags).

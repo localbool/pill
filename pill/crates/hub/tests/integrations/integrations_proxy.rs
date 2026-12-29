@@ -4932,9 +4932,14 @@ fn a_read_only_profile_signed_in_as_the_member_runs_reads_alone() {
     assert!(plan_run_for_tier(vercel, "work", ReadOnly, &words(&["project", "inspect", "--yes"])).unwrap_err().contains("--yes"), "it would make a project");
     assert!(plan_run_for_tier(vercel, "work", Standard, &words(&["project", "inspect", "--yes"])).is_ok());
     let openbao = catalog.get("openbao").unwrap();
-    for flag in ["-wrap-ttl=5m", "--header=x-vault-wrap-ttl=5m"] {
-        let why = plan_run_for_tier(openbao, "work", ReadOnly, &words(&["list", flag, "secret/metadata"])).unwrap_err();
-        assert!(why.contains(flag.split_once('=').unwrap().0), "it would mint a token: {why}");
+    let why = plan_run_for_tier(openbao, "work", ReadOnly, &words(&["list", "-wrap-ttl=5m", "secret/metadata"])).unwrap_err();
+    assert!(why.contains("-wrap-ttl"), "it would mint a token: {why}");
+    assert!(plan_run_for_tier(openbao, "work", Standard, &words(&["kv", "get", "secret/app"])).is_ok());
+    for flag in ["-header=x-vault-token=s.x", "--header=x-vault-token=s.x", "-header=Authorization=Bearer s.x", "--header=x-vault-wrap-ttl=5m"] {
+        for granted in [ReadOnly, Standard, Admin] {
+            let why = plan_run_for_tier(openbao, "work", granted, &words(&["list", flag, "secret/metadata"])).unwrap_err();
+            assert!(why.contains(flag.split_once('=').unwrap().0), "it would sign in past the approval at {granted:?}: {why}");
+        }
     }
     for flag in ["-autocomplete-install", "--autocomplete-install", "-autocomplete-uninstall", "--autocomplete-uninstall"] {
         for granted in [ReadOnly, Standard, Admin] {

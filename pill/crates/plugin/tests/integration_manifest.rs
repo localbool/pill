@@ -9703,6 +9703,12 @@ fn openbao_never_finds_a_token_kept_on_the_machine() {
     assert_eq!(openbao.auth.flow, Some(integ::AuthFlow::SessionVault));
     assert!(openbao.profile_spec().isolate_home, "else a run on a Mac acts as the person's own `bao login`, unasked");
     assert!(openbao.runtime.blocked_subcommands.contains(&vec!["login".to_owned()]));
+    // Nor does a caller bring one: a header is a sign-in no approval lent,
+    // refused at every level (`itm_01MAYFVXZ7GX8BG4FJDP6XGR9G`).
+    for flag in ["-header", "--header"] {
+        let held: Vec<_> = openbao.runtime.blocked_flags.iter().filter(|entry| entry.flag == flag).collect();
+        assert!(matches!(held[..], [entry] if entry.subcommand.is_none() && entry.tier.is_none()), "{flag} is blocked on every call, at every level: {held:?}");
+    }
     let said = raw_manifest("openbao")["auth"]["permissions"].to_string();
     assert!(!said.contains("Mac") && !said.contains("saved"), "{said}");
 }

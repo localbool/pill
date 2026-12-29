@@ -913,6 +913,9 @@ const POLICIES = {
     // sign-in, with no approval asked.
     if (m.profiles?.isolate_home !== true) err("OpenBao falls back to the person's own ~/.vault-token: profiles.isolate_home true, so no run finds it on macOS either");
     if (!has(m.runtime?.blocked_subcommands, ['login'])) err('OpenBao must block ["login"] (it keeps a token in ~/.vault-token, which every later run would use)');
+    // `-header=x-vault-token=...` and `-header=Authorization=Bearer ...`
+    // sign a call in with a token no approval lent.
+    for (const flag of ['-header', '--header']) if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === flag && !(f.subcommand ?? []).length && !f.tier)) err(`OpenBao must block ${flag} on every call, at every level: it sends a token past the one-secret approval`);
   },
   // Heroku, Netlify and Railway keep a browser sign-in in a file under HOME
   // (`~/.netrc`, macOS's `~/Library/Preferences/netlify`, `~/.railway`), and
@@ -5314,6 +5317,12 @@ async function selfTest() {
     ok(says(() => {}).length === 0, 'the shipped openbao manifest passes its policy');
     ok(says((m) => { delete m.profiles.isolate_home; }).some((x) => x.includes('profiles.isolate_home')), "openbao: a run in the person's own HOME is caught");
     ok(says((m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((w) => !deepEqual(w, ['login'])); }).some((x) => x.includes('["login"]')), 'openbao: an agent signing in is caught');
+    for (const flag of ['-header', '--header']) {
+      const caught = (change) => says((m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.flatMap((f) => (f.flag === flag ? change(f) : [f])); }).some((x) => x.includes(`must block ${flag} on every call`));
+      ok(caught(() => []), `openbao: ${flag} left open is caught`);
+      for (const tier of ['read_only', 'standard']) ok(caught((f) => [{ ...f, tier }]), `openbao: ${flag} blocked at ${tier} alone is caught`);
+      ok(caught((f) => [{ ...f, subcommand: ['kv', 'get'] }]), `openbao: ${flag} blocked under one command alone is caught`);
+    }
   }
   // The five hosting CLIs that sign in through the browser: each shipped
   // manifest passes its policy, and losing what keeps a profile's sign-in its
