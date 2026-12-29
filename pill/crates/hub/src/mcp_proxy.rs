@@ -189,6 +189,8 @@ const INIT_COOLDOWN_MOST: Duration = Duration::from_secs(300);
 const INIT_COOLDOWN_QUIET: Duration = Duration::from_secs(600);
 /// The most servers kept cooling: past it, the one over soonest goes.
 const INIT_COOLDOWNS_KEPT: usize = 1024;
+/// The most profiles not good remembered as they were last found.
+const FOUND_KEPT: usize = 4096;
 /// How long a sign-in's token endpoint that did not answer as one is left
 /// alone ([`McpHub::renew_kept`]): doubled each time in a row, up to
 /// [`RENEWAL_WAIT_MOST`].
@@ -1412,6 +1414,9 @@ pub struct McpHub {
     /// The servers whose `initialize` was refused lately, left out of new
     /// turns ([`McpHub::resolve_turn`]).
     init_cooldowns: Mutex<InitCooldowns>,
+    /// How each profile found not good, and not good since, was last found
+    /// ([`McpHub::found_changed`]). At most [`FOUND_KEPT`].
+    found: Mutex<HashMap<IntegrationProfileId, pill_proto::ProfileAuthState>>,
     /// One listing of a session's tools by the hub at a time, per session.
     hydrating: Mutex<HashMap<SessionKey, Arc<tokio::sync::Mutex<()>>>>,
     /// What each thread may use where it runs, worked out a moment ago
@@ -1704,6 +1709,7 @@ impl McpHub {
             renewals: Mutex::default(),
             renewal_waits: Mutex::default(),
             init_cooldowns: Mutex::default(),
+            found: Mutex::default(),
             hydrating: Mutex::default(),
             admit_memo: Mutex::default(),
             generation: AtomicU64::new(0),
@@ -1741,16 +1747,19 @@ impl McpHub {
             for event in events {
                 // A profile found good or its sign-in found ended, whoever
                 // looked: its sign-in made anew, its health check, the
-                // member's own test. What threads were given of it is held to
-                // the record again.
+                // member's own test. Every pass lifts what held it back; what
+                // threads were given is held to the record again only as how
+                // it is found changes, never by each check of it.
                 if event.kind == pill_proto::EventKind::IntegrationProfileChecked {
                     let state = serde_json::from_value::<pill_proto::ProfileAuthState>(event.detail["auth_state"].clone()).ok();
                     let good = state == Some(pill_proto::ProfileAuthState::Ok) && event.detail["failures"] == 0;
-                    if let Some(hub) = me.upgrade().filter(|_| good || state.is_some_and(sign_in_ended_as)) {
-                        if let Some(profile) = event.row.id.parse().ok().filter(|_| good) {
+                    if let (Some(hub), Some(state), Ok(profile)) = (me.upgrade(), state, event.row.id.parse()) {
+                        if good {
                             hub.profile_found_good(&profile);
                         }
-                        hub.refresh_soon();
+                        if hub.found_changed(&profile, state, good) {
+                            hub.refresh_soon();
+                        }
                     }
                 }
                 if matches!(event.kind, pill_proto::EventKind::AskAnswered | pill_proto::EventKind::AskWithdrawn) && event.row.kind == pill_proto::RowKind::Ask {
@@ -2141,6 +2150,35 @@ impl McpHub {
         self.forget_admitted();
         self.lift_init_cooldowns(profile);
         self.renewal_waits().retain(|key, _| crate::integrations::oauth_pkce::of_key(key).is_none_or(|(_, of)| of != *profile));
+    }
+
+    /// Notes how a check found `profile` (`good`: a pass, no failure
+    /// counted), and whether what threads were given is to be held to the
+    /// record again for it: its sign-in found ended, or good after it was
+    /// not. One never heard of is taken for good, so neither a hub's first
+    /// passes nor any after a pass ask for it; nor does one found ended
+    /// again the same way.
+    fn found_changed(&self, profile: &IntegrationProfileId, state: pill_proto::ProfileAuthState, good: bool) -> bool {
+        let mut found = self.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if good {
+            return found.remove(profile).is_some();
+        }
+        // Still used as a good one is (a failure counted, its server away):
+        // only what it was before, if not good, moves on.
+        if matches!(state, pill_proto::ProfileAuthState::Ok | pill_proto::ProfileAuthState::Unreachable) {
+            if let Some(last) = found.get_mut(profile) {
+                *last = state;
+            }
+            return false;
+        }
+        if found.len() >= FOUND_KEPT && !found.contains_key(profile) {
+            // Whichever goes costs one look more, or one fewer, at its next
+            // change.
+            if let Some(any) = found.keys().next().cloned() {
+                found.remove(&any);
+            }
+        }
+        found.insert(profile.clone(), state) != Some(state) && sign_in_ended_as(state)
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -18467,6 +18505,67 @@ mod tests {
         at.answers_an_opening();
         assert_eq!(at.opens().await, None);
         assert!(at.hub.init_cooldowns().servers.is_empty());
+    }
+
+    /// What threads were given is held to the record again as how a profile
+    /// is found changes, once each: never by a check that finds it as it was,
+    /// nor by the first pass a hub hears of. Every pass lifts what held the
+    /// profile back all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn only_a_change_in_how_a_profile_is_found_looks_at_every_thread_again() {
+        use pill_proto::ProfileAuthState::{Expired, Ok as Good, PermissionRevoked, Unreachable};
+        let at = Hosted::new("found-changed").await;
+        assert!(!at.hub.recheck.load(Ordering::Acquire), "the first pass heard of");
+        for (step, (state, looks)) in [
+            (Good, false),
+            (Expired, true),
+            (Expired, false),
+            (Good, true),
+            (Good, false),
+            (PermissionRevoked, true),
+            (PermissionRevoked, false),
+            (Expired, true),
+            // Ended, then away: ended or good again is still a change, once.
+            (Unreachable, false),
+            (Expired, true),
+            (Unreachable, false),
+            (Good, true),
+            (Good, false),
+            // Away alone, it was used all along.
+            (Unreachable, false),
+            (Good, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let lifts = at.hub.init_cooldowns().lifts;
+            at.hub.init_refused(&at.server, REMOTE_AWAY, Some(at.profile.clone()), None, lifts);
+            // This record's clock stands still, and a second pass at one
+            // moment is no news to it: each names the account anew.
+            let checked = pill_proto::IntegrationProfileChecked { account_label: Some(format!("step {step}")), ..pill_proto::IntegrationProfileChecked::found(at.profile.clone(), state, None) };
+            at.record.hub(at.hub.id("found"), pill_proto::Command::HubIntegrationProfileChecked(checked)).await.unwrap();
+            assert_eq!(at.hub.recheck.swap(false, Ordering::AcqRel), looks, "step {step}: {state:?}");
+            assert_eq!(at.hub.init_cooldowns().servers.is_empty(), state == Good, "step {step}: {state:?}: every pass lifts it");
+        }
+        assert!(at.hub.found.lock().unwrap().is_empty(), "nothing kept of one found good");
+        let _ = std::fs::remove_dir_all(&at.dir);
+    }
+
+    /// The profiles not good are remembered up to a bound; a failure counted
+    /// of one still said good is no change.
+    #[tokio::test]
+    async fn how_profiles_were_found_is_kept_bounded() {
+        use pill_proto::ProfileAuthState::{Expired, Ok as Good};
+        let (hub, _node, _sent, dir) = a_hub("found-bounded").await;
+        let one: IntegrationProfileId = id("ipf_", 1);
+        assert!(!hub.found_changed(&one, Good, false) && hub.found_changed(&one, Expired, false));
+        assert!(!hub.found_changed(&one, Good, false) && hub.found_changed(&one, Good, true), "good only once it passes");
+        for n in 0..=FOUND_KEPT {
+            let profile: IntegrationProfileId = format!("ipf_01ARZ3NDEKTSV4RRFFQ69G{n:04}").parse().unwrap();
+            assert!(hub.found_changed(&profile, Expired, false));
+        }
+        assert_eq!(hub.found.lock().unwrap().len(), FOUND_KEPT);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A refusal under way as another profile is found good still counts: a
