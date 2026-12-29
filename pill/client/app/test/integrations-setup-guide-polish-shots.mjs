@@ -182,7 +182,7 @@ async function walk(app, tag, mode) {
   await sheet("ak-govinfo-key", GOVINFO, undefined, "shown on the page and emailed", { never: ["it arrives by email", "One key works across", "Pill sends it only to"] });
   const ZOTERO = ["Zotero", "zotero"];
   const DIGITALOCEAN = ["DigitalOcean", "digitalocean"];
-  await sheet("al-zotero-key", ZOTERO, undefined, "leave notes and write access off", { never: ["Create an User ID", "fails on first use", "Create a read-only Zotero key"] });
+  await sheet("al-zotero-key", ZOTERO, undefined, "Give it only the permissions in step 2.", { never: ["leave notes and write access off", "Create an User ID", "fails on first use", "Create a read-only Zotero key"] });
   await sheet("am-digitalocean-token", DIGITALOCEAN, undefined, "Create a personal access token", { never: ["the scopes this profile needs"] });
   for (const [name, at, guide] of [["ba-page-hetzner", HETZNER], ["bb-page-figma", FIGMA], ["bc-page-google-places", PLACES, APIS_ON], ["bd-page-contabo", CONTABO], ["be-page-zotero", ZOTERO], ["bf-page-digitalocean", DIGITALOCEAN]]) {
     if (!wanted(name)) continue;

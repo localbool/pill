@@ -422,7 +422,8 @@ test("Zotero's page is named for its key, not its user ID, and no line says setu
   assert.equal(new Set(linked.map((d) => d.create_url)).size, 1);
   // One step for the page, in its first input's words: left out, it reads "Create an User ID".
   assert.equal(linked[0].create_label, "Create a new private key");
-  assert.match(linked[0].create_note, /leave notes and write access off/);
+  // The key is saved before the form gets to step 2, so its page points there.
+  assert.equal(linked[0].create_note, "Give it only the permissions in step 2.");
   assert.deepEqual([linked[1].create_label, linked[1].create_note], [undefined, undefined], "words here are never drawn");
 });
 
