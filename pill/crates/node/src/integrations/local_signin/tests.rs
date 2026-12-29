@@ -1634,10 +1634,16 @@ async fn a_profile_signed_in_on_its_own_as_this_machines_account_is_never_revoke
     let database = home.join(".config/gcloud/credentials.db");
     let before = std::fs::read(&database).unwrap();
     for live_one in [false, true] {
-        for signed_in in [&["jane@example.com"][..], &["Jane@Example.com"], &["other@example.com"], &["new@example.com", "JANE@example.com"]] {
+        for (signed_in, said) in [
+            (&["jane@example.com"][..], SAME_ACCOUNT_REMOVED),
+            (&["Jane@Example.com"], SAME_ACCOUNT_REMOVED),
+            (&["other@example.com"], SAME_ACCOUNT_REMOVED),
+            (&["jane@example.com", "other@example.com"], SAME_ACCOUNT_REMOVED),
+            (&["new@example.com", "JANE@example.com"], SAME_ACCOUNT_AND_OTHERS_REMOVED),
+        ] {
             let (dir, runner, live) = own_gcloud("same", signed_in);
             runner.secrets_set("gcp", "work", &SecretMap([("A_KEPT_SECRET".to_owned(), "a-kept-secret-0001".to_owned())].into())).unwrap();
-            assert_eq!(signs_out(&runner, live_one).await, SAME_ACCOUNT_REMOVED.trim(), "{signed_in:?}, {live_one}");
+            assert_eq!(signs_out(&runner, live_one).await, said.trim(), "{signed_in:?}, {live_one}");
             assert_eq!(gcloud_ran(&dir), Vec::<String>::new(), "{signed_in:?}, {live_one}: no program is run");
             assert!(!live.exists() && !runner.secrets_file("gcp", "work").unwrap().exists(), "{signed_in:?}, {live_one}");
             no_copies(&runner);
@@ -1695,19 +1701,62 @@ async fn where_this_machines_accounts_cannot_be_read_nothing_is_revoked() {
 }
 
 /// A linked gcloud folder is this machine's own still, and one its own
-/// variable names is read in place of the home's.
-#[test]
-fn this_machines_accounts_are_read_where_its_gcloud_keeps_them() {
+/// variable names is read beside the home's, or with no home known.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn this_machines_accounts_are_read_where_its_gcloud_keeps_them() {
     let (dir, _runner, live) = own_gcloud("where", &["jane@example.com"]);
     let read_in = dir.join("data").join(DIR).join(SECRETS).join(ADOPTING);
     let kept = gcloud_home("where-kept", GCLOUD, "authorized_user").join(".config/gcloud");
     let home = scratch("where-home");
     assert_eq!(same_account(&places(&home, false), &live, &read_in), None);
     let named = Places { gcloud: Some(kept.clone()), ..places(&home, false) };
-    assert_eq!(same_account(&named, &live, &read_in), Some(HereOnly::SameAccount));
+    let same = Some(HereOnly::SameAccount { others: false });
+    assert_eq!(same_account(&named, &live, &read_in), same);
+    for home in ["", "not/absolute"] {
+        let homeless = |gcloud| Places { home: home.into(), gcloud, ..places(&dir, false) };
+        assert_eq!(compared(homeless(Some(kept.clone())), live.clone(), read_in.clone()).await, same, "{home:?}");
+        assert_eq!(compared(homeless(None), live.clone(), read_in.clone()).await, None, "{home:?}");
+    }
     std::fs::create_dir(home.join(".config")).unwrap();
     symlink(&kept, home.join(".config/gcloud")).unwrap();
-    assert_eq!(same_account(&places(&home, false), &live, &read_in), Some(HereOnly::SameAccount));
+    assert_eq!(same_account(&places(&home, false), &live, &read_in), same);
+    // Both name one folder: it is read once.
+    assert_eq!(gcloud_folders(&Places { gcloud: Some(kept.clone()), ..places(&home, false) }), [Ok(kept)]);
+}
+
+/// Two folders of this machine's, one its variable names and the home's: an
+/// account in either is held to, and so is a doubt about either.
+#[test]
+fn an_account_in_either_of_this_machines_gcloud_folders_is_its_own() {
+    let (dir, _runner, live) = own_gcloud("either", &["jane@example.com", "new@example.com"]);
+    let read_in = dir.join("data").join(DIR).join(SECRETS).join(ADOPTING);
+    let has = |name: &str, accounts: &[&str]| {
+        let home = gcloud_home(name, GCLOUD, "authorized_user");
+        rusqlite::Connection::open(home.join(".config/gcloud/credentials.db")).unwrap().execute("DELETE FROM credentials", []).unwrap();
+        accounts.iter().for_each(|account| gcloud_signs_in(&home.join(".config/gcloud"), account, "1//its-own"));
+        home
+    };
+    let (jane, new, strangers, empty) = (has("either-jane", &["JANE@example.com"]), has("either-new", &["new@example.com"]), has("either-strangers", &["who@example.com"]), has("either-empty", &[]));
+    let (none, garbled) = (scratch("either-none"), has("either-garbled", &[]));
+    std::fs::write(garbled.join(".config/gcloud/credentials.db"), "not a database at all, however long this text of it is").unwrap();
+    let (one, both) = (Some(HereOnly::SameAccount { others: true }), Some(HereOnly::SameAccount { others: false }));
+    for (a, b, why) in [
+        (&jane, &strangers, one),
+        (&jane, &none, one),
+        (&jane, &empty, one),
+        (&jane, &garbled, one),
+        (&jane, &new, both),
+        (&strangers, &garbled, Some(HereOnly::Unsure)),
+        (&none, &garbled, Some(HereOnly::Unsure)),
+        (&strangers, &none, None),
+        (&strangers, &empty, None),
+        (&none, &empty, None),
+    ] {
+        for (named, home) in [(a, b), (b, a)] {
+            let at = Places { gcloud: Some(named.join(".config/gcloud")), ..places(home, false) };
+            assert_eq!(same_account(&at, &live, &read_in), why, "{named:?}, {home:?}");
+        }
+    }
 }
 
 /// Nobody signed in to the profile: its own gcloud is run, as before. Nor is
@@ -1716,7 +1765,7 @@ fn this_machines_accounts_are_read_where_its_gcloud_keeps_them() {
 async fn only_a_gcloud_profile_somebody_is_signed_in_to_is_asked_about() {
     let _machine = ThisMachine::at(&gcloud_home("asked-home", GCLOUD, "authorized_user"));
     let (_dir, runner, live) = own_gcloud("asked", &["jane@example.com"]);
-    assert_eq!(signs_out_here(&runner, "gcp", "work").await, Ok(Some(HereOnly::SameAccount)));
+    assert_eq!(signs_out_here(&runner, "gcp", "work").await, Ok(Some(HereOnly::SameAccount { others: false })));
     std::fs::remove_file(live.join("credentials.db")).unwrap();
     assert_eq!(signs_out_here(&runner, "gcp", "work").await, Ok(None));
     let other = runner.profile_dir("vercel", "work").unwrap();
@@ -1736,6 +1785,31 @@ async fn a_same_account_that_cannot_be_removed_is_not_revoked_either() {
     let said = runner.answer(gcloud_step(OwnerStep::Logout)).await;
     assert!(matches!(&said, IntegrationResult::Refused { reason } if reason.contains("could not be removed")), "{said:?}");
     assert!(gcloud_ran(&dir).is_empty() && live.exists());
+}
+
+/// The same of a live session: refused, nothing is run, and its place is given
+/// back, so the same session may be asked for again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_sign_out_of_a_same_account_that_cannot_be_removed_gives_its_place_back() {
+    let _machine = ThisMachine::at(&gcloud_home("same-stuck-live-home", GCLOUD, "authorized_user"));
+    let (dir, runner, live) = own_gcloud("same-stuck-live", &["jane@example.com"]);
+    let session = format!("stuck_{}", uuid::Uuid::new_v4().simple());
+    let sign_out = async || runner.answer(IntegrationOp::OwnerStepStart { session_id: session.clone(), run: gcloud_run(&["auth", "revoke", "--all"]), step: OwnerStep::Logout, timeout_ms: 20_000, stdin_pipe: false }).await;
+    std::fs::rename(live.join("credentials.db"), dir.join("aside.db")).unwrap();
+    std::fs::create_dir(live.join("credentials.db")).unwrap();
+    let said = sign_out().await;
+    assert!(matches!(&said, IntegrationResult::Refused { reason } if reason.contains("could not be removed")), "{said:?}");
+    assert!(gcloud_ran(&dir).is_empty() && live.exists());
+    let polled = runner.answer(IntegrationOp::OwnerStepPoll { session_id: session.clone(), after_seq: 0, wait_ms: 0 }).await;
+    assert!(matches!(polled, IntegrationResult::Refused { .. }), "no session is left: {polled:?}");
+
+    std::fs::remove_dir(live.join("credentials.db")).unwrap();
+    std::fs::rename(dir.join("aside.db"), live.join("credentials.db")).unwrap();
+    let said = sign_out().await;
+    assert!(matches!(said, IntegrationResult::OwnerStepStarted { .. }), "{said:?}");
+    let (state, code, said) = ended(&runner, &session).await;
+    assert_eq!((state, code, said.trim()), (pill_proto::integrations_exec::OwnerStepSessionState::Done, Some(0), SAME_ACCOUNT_REMOVED.trim()));
+    assert!(gcloud_ran(&dir).is_empty() && !live.exists());
 }
 
 /// Where the mark cannot be told, or the copy not removed, nothing is run.
