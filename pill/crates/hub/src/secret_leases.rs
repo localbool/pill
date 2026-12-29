@@ -694,24 +694,7 @@ async fn check_for_run(way: &WayIn, ask: &AskId, lease_id: &str, thread: &Thread
     if &binding.ask != ask {
         return Err(LeaseRefusal::Unknown);
     }
-    let now = way.clock.now();
-    let row = ask_row(way, &binding.ask).await.ok_or(LeaseRefusal::Unknown)?;
-    let part = row.part(&binding.part).ok_or(LeaseRefusal::Unknown)?;
-    let named = matches!(&part.spec, PartSpec::SecretLease { lease_id: Some(id), .. } if id == lease_id);
-    if !named {
-        return Err(LeaseRefusal::Unknown);
-    }
-    if !live_in_record(&row, part, now) {
-        // The record ended it (revoked, used, expired, withdrawn): so does
-        // the registry, its material dropped.
-        let ended = match &part.spec {
-            PartSpec::SecretLease { lease_status: Some(status), .. } if status.is_settled() => *status,
-            PartSpec::SecretLease { lease_expires_at: Some(at), .. } if *at <= now => SecretLeaseStatus::Expired,
-            _ => SecretLeaseStatus::Revoked,
-        };
-        settle(way, binding, ended);
-        return Err(LeaseRefusal::of(ended));
-    }
+    live_still(way, &binding).await?;
     // A vault's item not read by now (NI-W4) is never spent as used without
     // its value: the lease ends, revoked.
     let own = &binding.thread == thread && same_host(&binding, target_host);
@@ -721,6 +704,29 @@ async fn check_for_run(way: &WayIn, ask: &AskId, lease_id: &str, thread: &Thread
         return Err(LeaseRefusal::Revoked);
     }
     Ok(binding)
+}
+
+/// Whether the record holds a lease live still ([`live_in_record`]), its
+/// vault never read. One it ended (revoked, used, expired, withdrawn) is
+/// ended in the registry too, its material dropped.
+pub(crate) async fn live_still(way: &WayIn, binding: &LeaseBinding) -> Result<(), LeaseRefusal> {
+    let now = way.clock.now();
+    let row = ask_row(way, &binding.ask).await.ok_or(LeaseRefusal::Unknown)?;
+    let part = row.part(&binding.part).ok_or(LeaseRefusal::Unknown)?;
+    let named = matches!(&part.spec, PartSpec::SecretLease { lease_id: Some(id), .. } if *id == binding.lease_id);
+    if !named {
+        return Err(LeaseRefusal::Unknown);
+    }
+    if !live_in_record(&row, part, now) {
+        let ended = match &part.spec {
+            PartSpec::SecretLease { lease_status: Some(status), .. } if status.is_settled() => *status,
+            PartSpec::SecretLease { lease_expires_at: Some(at), .. } if *at <= now => SecretLeaseStatus::Expired,
+            _ => SecretLeaseStatus::Revoked,
+        };
+        settle(way, binding.clone(), ended);
+        return Err(LeaseRefusal::of(ended));
+    }
+    Ok(())
 }
 
 /// Whether a run of `thread` could take a lease now, its item read: checked

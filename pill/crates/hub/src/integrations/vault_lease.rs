@@ -824,10 +824,14 @@ fn refused(refusal: LeaseRefusal) -> String {
     format!("the secret lease was not given: {refusal}")
 }
 
-/// The binding a run names, for its own thread: admitted (and its item
-/// read) first. Never another thread's or another ask's.
+/// The binding a run names, for its own thread, live here and in the
+/// record: admitted first, its item not read. A read that fails ends the
+/// lease ([`fetch_and_seal`]), so it waits until the run's machine is known
+/// to be there. Never another thread's or another ask's.
 async fn binding_for(way: &WayIn, thread: &ThreadId, asked: &LeaseAsk) -> Result<LeaseBinding, String> {
-    ready(way, &asked.ask, &asked.lease_id).await;
+    if way.secret_leases.status(&asked.lease_id).is_none() {
+        secret_leases::admit_answered(way, &asked.ask).await;
+    }
     let binding = way.secret_leases.binding(&asked.lease_id).ok_or_else(|| refused(LeaseRefusal::Unknown))?;
     if binding.ask != asked.ask {
         return Err(refused(LeaseRefusal::Unknown));
@@ -842,6 +846,7 @@ async fn binding_for(way: &WayIn, thread: &ThreadId, asked: &LeaseAsk) -> Result
     if let Some(ended) = way.secret_leases.status(&asked.lease_id).filter(|status| status.is_settled()) {
         return Err(refused(LeaseRefusal::of(ended)));
     }
+    secret_leases::live_still(way, &binding).await.map_err(refused)?;
     Ok(binding)
 }
 
@@ -1084,8 +1089,8 @@ pub async fn lease_for_exec(way: &WayIn, thread: &ThreadId, asked: &LeaseAsk, in
         FeatureGate::Away => return Err(format!("{} is away: the secret lease is kept for when it is back", files.name_of(node))),
         FeatureGate::Unsupported => return Err(format!("{} runs a pill.dev from before vault secret leases: update pill.dev on that machine, then retry", files.name_of(node))),
     }
-    // Its item read first, which may take a while; then whether the machine
-    // is still there, last of all before the lease is spent.
+    // Its item read only now, which may take a while; then whether the
+    // machine is still there, last of all before the lease is spent.
     could_take(way, thread, asked, &binding.target_host).await?;
     if !way.outbox.connected(node) {
         return Err(format!("{} is away: the secret lease is kept for when it is back", files.name_of(node)));
@@ -1094,10 +1099,10 @@ pub async fn lease_for_exec(way: &WayIn, thread: &ThreadId, asked: &LeaseAsk, in
     Ok((env, value))
 }
 
-/// One `job_start` lease checked, not taken yet: its binding and the
-/// variable it is given as. `target_host` must be the lease's own, and one
-/// the member lent to an integration is never a job's, whose command could
-/// be anything.
+/// One `job_start` lease checked, neither read nor taken yet: its binding
+/// and the variable it is given as. `target_host` must be the lease's own,
+/// and one the member lent to an integration is never a job's, whose command
+/// could be anything.
 async fn check_job_lease(way: &WayIn, thread: &ThreadId, asked: &LeaseAsk) -> Result<(LeaseBinding, String), String> {
     let binding = binding_for(way, thread, asked).await?;
     if let Some(target) = target_integration(way, &binding).await? {
@@ -1111,13 +1116,12 @@ async fn check_job_lease(way: &WayIn, thread: &ThreadId, asked: &LeaseAsk) -> Re
     if !pill_proto::integrations_exec::env_name_ok(&env) || pill_proto::integrations_exec::job_lease_env_reserved(&env) {
         return Err(format!("{env} is not a variable a leased value may be given as"));
     }
-    could_take(way, thread, asked, host).await?;
     Ok((binding, env))
 }
 
 /// `job_start`'s `secret_leases` (taken out of `arguments` already): every
 /// lease checked live, then the machine it runs on checked to give a job its
-/// environment, then each held for the job alone
+/// environment, then each one's item read, then each held for the job alone
 /// ([`crate::jobs::Jobs::stage_leases`], `by` the command that starts it),
 /// its variable recorded in the job's
 /// `secrets` under `lease:<lease_id>` (a name, never a value). None is taken
@@ -1163,7 +1167,9 @@ pub async fn stage_job_leases(way: &Arc<WayIn>, thread: &ThreadId, by: &str, lea
     // Its machine only now, so a lease that is over is said to be, never
     // kept for later. One the call names that this thread does not reach,
     // paired or not, is left for the record to refuse as one not there:
-    // whether it is connected, or what it runs, is never said.
+    // whether it is connected, or what it runs, is never said, and no
+    // vault is read for it.
+    let mut to_read = true;
     if let Some((node, is_named)) = machine {
         let told = !is_named || files.machine_reachable_for(&way.record, &Actor::Thread { thread: thread.clone() }, &node).await.is_ok();
         if told {
@@ -1172,6 +1178,14 @@ pub async fn stage_job_leases(way: &Arc<WayIn>, thread: &ThreadId, by: &str, lea
                 FeatureGate::Away => return Err("its machine is away: the secret lease is kept for when it is back".into()),
                 FeatureGate::Unsupported => return Err("its machine runs a pill.dev from before jobs were given secrets: update pill.dev on it, then retry".into()),
             }
+        }
+        to_read = told;
+    }
+    // Their items last: a read that fails ends its lease, so none is tried
+    // for a machine that is not there to be given it.
+    if to_read {
+        for (asked, binding, _) in &checked {
+            could_take(way, thread, asked, &binding.target_host).await?;
         }
     }
     jobs.stage_leases(way, thread, by, checked.iter().map(|(asked, binding, _)| ((*asked).clone(), binding.expires_at)).collect())?;
@@ -1251,6 +1265,7 @@ pub(crate) mod lent {
         pub member: Actor,
         pub thread: ThreadId,
         pub leases: Vec<LeaseAsk>,
+        pub clock: Arc<crate::ManualClock>,
         pub dir: std::path::PathBuf,
     }
 
@@ -1326,7 +1341,7 @@ pub(crate) mod lent {
                 let PartSpec::SecretLease { lease_id: Some(lease_id), .. } = &row.part(&part).unwrap().spec else { panic!() };
                 leases.push(LeaseAsk { ask: ask.clone(), lease_id: lease_id.clone(), env: named(env), target_host: Some("api.example.com".into()) });
             }
-            Lent { hub, way, member, thread: thread.clone(), leases, dir }
+            Lent { hub, way, member, thread: thread.clone(), leases, clock, dir }
         }
 
         /// Every lease, as [`crate::jobs::Jobs::stage_leases`] holds them.
@@ -1449,12 +1464,18 @@ mod tests {
     /// item and is gone. A credential of `slow` opens only after a while,
     /// past any lock that came meanwhile.
     fn stand_in(way: &Arc<WayIn>, node: &NodeId, item: &'static str) -> Arc<std::sync::Mutex<Seen>> {
+        stand_in_on(way, node, 1, item)
+    }
+
+    /// [`stand_in`], on its machine's connection `conn`: one back after others
+    /// is a later one.
+    fn stand_in_on(way: &Arc<WayIn>, node: &NodeId, conn: u64, item: &'static str) -> Arc<std::sync::Mutex<Seen>> {
         use pill_proto::integrations_exec::{IntegrationAnswer, IntegrationRunOutput};
         use pill_proto::wire::{HubFrame, NodeFrame};
         let seen = Arc::new(std::sync::Mutex::new(Seen::default()));
         let files = way.files().unwrap().clone();
         let (line, mut sent) = way.outbox.line();
-        way.outbox.put(node, 1, line);
+        way.outbox.put(node, conn, line);
         let features: Vec<String> = pill_proto::wire::WIRE_FEATURES.iter().map(|f| (*f).to_owned()).collect();
         files.note_features(node, &features, false);
         let (node, kept) = (node.clone(), seen.clone());
@@ -2962,6 +2983,112 @@ mod tests {
         w.way.files().unwrap().note_features(&node, &[], false);
         w.way.outbox.put(&node, 1, line);
         over("connected, from before").await;
+        w.end();
+    }
+
+    /// A live lease whose item is not read yet, the hub started again since
+    /// its yes, is not read for a run or a job on a machine that is away,
+    /// from before leases or out of its thread's reach: a read that fails
+    /// would end it. It is read once that machine is there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_unread_lease_is_never_read_nor_ended_for_a_machine_not_there() {
+        let w = Opened::new("unread-away", "bao-leased-value-0123").await;
+        w.answer("yes").await;
+        w.until_sealed("p1").await;
+        let lease = LeaseAsk { ask: w.ask.clone(), lease_id: w.lease_of("p1").await, env: None, target_host: Some("api.example.com".into()) };
+        let files = w.way.files().unwrap().clone();
+        let run = IntegrationRunSpec { integration_id: "example".into(), allowed_hosts: vec!["api.example.com".into()], ..IntegrationRunSpec::default() };
+        let start = async |node: &NodeId| stage_job_leases(&w.way, &w.thread, "call-1", std::slice::from_ref(&lease), &mut json!({ "command": "env", "node": node })).await;
+        let exec = async || lease_for_exec(&w.way, &w.thread, &lease, "example", &run, &w.node).await;
+        let kept = async |when: &str| {
+            assert_eq!(w.shown("p1").await.1, Some(SecretLeaseStatus::Active), "{when}: on the record");
+            assert_eq!(w.way.secret_leases.status(&lease.lease_id), Some(SecretLeaseStatus::Active), "{when}: in the registry");
+            assert!(!w.way.secret_leases.is_sealed(&lease.lease_id), "{when}: not read");
+        };
+        // The hub started again: the registry holds nothing, the record all.
+        w.way.secret_leases.forget_all();
+
+        start(&NodeId::parse("nod_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap()).await.unwrap();
+        files.jobs().unwrap().unstage_by("call-1");
+        kept("out of reach").await;
+
+        assert!(w.way.outbox.take(&w.node, 1), "its machine goes away");
+        for forgotten in [false, true] {
+            if forgotten {
+                files.forget_features(&w.node);
+            }
+            // Each from a hub that holds nothing yet.
+            w.way.secret_leases.forget_all();
+            assert_eq!(start(&w.node).await.unwrap_err(), "its machine is away: the secret lease is kept for when it is back");
+            kept("a job, away").await;
+            w.way.secret_leases.forget_all();
+            let why = exec().await.unwrap_err();
+            assert!(why.ends_with(" is away: the secret lease is kept for when it is back"), "{why}");
+            kept("a run, away").await;
+        }
+
+        let (line, _sent) = w.way.outbox.line();
+        files.note_features(&w.node, &[], false);
+        w.way.outbox.put(&w.node, 2, line);
+        let why = start(&w.node).await.unwrap_err();
+        assert!(why.contains("from before jobs were given secrets"), "{why}");
+        kept("a job, from before").await;
+        let why = exec().await.unwrap_err();
+        assert!(why.contains("from before vault secret leases"), "{why}");
+        kept("a run, from before").await;
+        assert_eq!(w.ops().iter().filter(|op| **op == "fetch").count(), 1, "read for its yes alone: {:?}", w.ops());
+
+        // Back, its vault open there still: read for the job, given to the run.
+        assert!(w.way.outbox.take(&w.node, 2));
+        let seen = stand_in_on(&w.way, &w.node, 3, "bao-leased-value-0123");
+        seen.lock().unwrap().open = true;
+        start(&w.node).await.unwrap();
+        assert!(w.way.secret_leases.is_sealed(&lease.lease_id), "read once its machine is there");
+        let (env, value) = exec().await.unwrap();
+        assert_eq!((env.as_str(), value.expose()), ("API_KEY", "bao-leased-value-0123"));
+        assert_eq!(w.shown("p1").await.1, Some(SecretLeaseStatus::Used));
+        w.end();
+    }
+
+    /// A lease the record ended, or past its time, is refused as that before
+    /// its machine is said to be away, though the registry holds it live.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_lease_the_record_ended_is_refused_before_its_machine_is_said_away() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let w = Lent::new("record-ended-away", &thread, &["app-key-value-0", "app-key-value-1", "app-key-value-2"]).await;
+        let paired = w.way.send(w.member.clone(), None, "node.pair", json!({ "name": "the mac", "public_key": crate::keys::digest("ni-w4-record-ended") }), vec![]).await.unwrap();
+        let Output::Created { row } = paired.output else { panic!() };
+        let node = NodeId::parse(&row.id).unwrap();
+        let run = IntegrationRunSpec { integration_id: "example".into(), allowed_hosts: vec!["api.example.com".into()], ..IntegrationRunSpec::default() };
+        let refusals = async |lease: &LeaseAsk| {
+            let started = stage_job_leases(&w.way, &thread, "call-1", std::slice::from_ref(lease), &mut json!({ "command": "env", "node": node })).await.unwrap_err();
+            [started, lease_for_exec(&w.way, &thread, lease, "example", &run, &node).await.unwrap_err()]
+        };
+        for (lease, part, ended) in [(&w.leases[0], "p1", SecretLeaseStatus::Revoked), (&w.leases[1], "p2", SecretLeaseStatus::Used)] {
+            for why in refusals(lease).await {
+                assert!(why.contains("is away"), "live, its machine away: {why}");
+            }
+            let status = AskSecretLeaseStatus {
+                ask: lease.ask.clone(),
+                part: part.into(),
+                vault_state: None,
+                vault_unlocked_until: None,
+                lease_id: Some(lease.lease_id.clone()),
+                lease_expires_at: None,
+                lease_status: Some(ended),
+                verified_via: None,
+            };
+            secret_leases::send_status(&w.way, status).await.unwrap();
+            assert_eq!(w.way.secret_leases.status(&lease.lease_id), Some(SecretLeaseStatus::Active), "the premise: ended on the record alone");
+            for why in refusals(lease).await {
+                assert_eq!(why, refused(LeaseRefusal::of(ended)));
+            }
+            assert_eq!(w.way.secret_leases.status(&lease.lease_id), Some(ended), "ended here too");
+        }
+        w.clock.advance(601_000);
+        for why in refusals(&w.leases[2]).await {
+            assert_eq!(why, refused(LeaseRefusal::Expired));
+        }
         w.end();
     }
 
