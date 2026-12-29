@@ -2014,8 +2014,9 @@ fn hub_may_start(ctx: &Ctx, project: &ProjectId, item: &Item) -> R<bool> {
 /// (`CheckInPolicy::route_item_events_to_owner`), to a thread of its Hive
 /// role that sees the item and has a turn running or coming ([`turn_comes`]):
 /// not one whose last turn failed or that an ask blocks. A hidden worker is
-/// left only its own item. Never to or from a routine's run (invariant 9),
-/// nor while another thread places the item or keeps it on a cut hold
+/// left only its own item. Nothing passes between a routine's run and the
+/// rest, nor between two routines' (invariant 9, [`same_provenance`]). Nor is
+/// it left while another thread places the item or keeps it on a cut hold
 /// ([`reserve_for_cut`]); the one acting now, which gave the answer, lets go
 /// of it otherwise, as in [`wake_readied`].
 ///
@@ -2026,7 +2027,7 @@ fn hub_may_start(ctx: &Ctx, project: &ProjectId, item: &Item) -> R<bool> {
 /// it or the ledger holds it ([`news_again`]).
 fn defer_to_asker(ctx: &mut Ctx, project: &ProjectId, item: &Item, told: Option<&ThreadId>) -> R<bool> {
     let Some(told) = told else { return Ok(false) };
-    if item.from_routine.is_some() || !ctx.get::<Project>(project.as_str())?.is_some_and(|p| p.check_in_policy.route_item_events_to_owner) {
+    if !ctx.get::<Project>(project.as_str())?.is_some_and(|p| p.check_in_policy.route_item_events_to_owner) {
         return Ok(false);
     }
     let (Some(row), Some(hive)) = (ctx.get::<Thread>(told.as_str())?, may::project_role(ctx, project, ProjectRole::Hive)?) else { return Ok(false) };
@@ -2044,8 +2045,7 @@ fn defer_to_asker(ctx: &mut Ctx, project: &ProjectId, item: &Item, told: Option<
     };
     if taken
         || blocked_by(ctx, told)?.is_some()
-        || crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?.is_some()
-        || crate::reduce::routine::thread_mark(ctx, told)?.is_some()
+        || !same_provenance(ctx, item, &row)?
         || !Viewer::thread(ctx, &row)?.sees_item(ctx, item)?
     {
         return Ok(false);
@@ -2062,6 +2062,24 @@ fn defer_to_asker(ctx: &mut Ctx, project: &ProjectId, item: &Item, told: Option<
         ctx.put(&mut row)?;
     }
     Ok(true)
+}
+
+/// Whether an item an answer readied may be left to `asker`, as whose run's
+/// doing each is goes (invariant 9). Nobody's item: to a thread of no
+/// routine's run, on no routine's turn, by an answer given on none. A
+/// routine's run's item: to a thread that is that same routine's for good
+/// ([`crate::reduce::routine::permanent_thread_mark`]) and on no other's turn
+/// now, by an answer given by a person or on that routine's own run. Never to
+/// a thread people share that only runs a turn of that routine's now: it
+/// reads a person's answer on its next, which is nobody's run's.
+fn same_provenance(ctx: &Ctx, item: &Item, asker: &Thread) -> R<bool> {
+    use crate::reduce::routine::{permanent_thread_mark, routine_mark, thread_mark};
+    let answered_for = routine_mark(ctx, &ctx.actor)?;
+    let Some(routine) = item.from_routine.as_ref() else {
+        return Ok(answered_for.is_none() && thread_mark(ctx, &asker.id)?.is_none());
+    };
+    let theirs = |mark: &Option<RoutineId>| mark.as_ref().is_none_or(|by| by == routine);
+    Ok(theirs(&answered_for) && theirs(&asker.turn_routine) && permanent_thread_mark(ctx, &asker.id)?.as_ref() == Some(routine))
 }
 
 /// Whether a thread runs a turn, waits for room for one, or will be given
@@ -14464,11 +14482,15 @@ enum Placer {
         /// What it was told of items it owns ([`tell_owner`]), which names
         /// each.
         owned: String,
-        /// The hub's word waiting for that turn, of no routine's run
-        /// (invariant 9): an item left to it for an ask's answer
-        /// ([`defer_to_asker`]) is still its while that answer is in here,
-        /// not read yet. Empty for a hidden worker.
+        /// The hub's word waiting for that turn, of no routine's run or of
+        /// `routine`'s own (invariant 9): an item left to it for an ask's
+        /// answer ([`defer_to_asker`]) is still its while that answer is in
+        /// here, not read yet. Empty for a hidden worker.
         said: String,
+        /// The routine the thread is for good
+        /// ([`crate::reduce::routine::permanent_thread_mark`]), if any: only
+        /// an item of that same provenance is its for what was `said`.
+        routine: Option<RoutineId>,
         /// The thread, and all of the hub's word waiting there, a routine's
         /// run's too: which of its asks' answers those are ([`answer_waits`]).
         thread: ThreadId,
@@ -14483,11 +14505,11 @@ impl Placer {
     fn next_is_on(&self, ctx: &Ctx, item: &Item) -> R<bool> {
         Ok(match self {
             Placer::Starting(scoped) => *scoped == item.id,
-            Placer::Told { owned, said, thread, waiting } => {
+            Placer::Told { owned, said, routine, thread, waiting } => {
                 if owned.contains(item.id.as_str()) {
                     return Ok(true);
                 }
-                if said.is_empty() {
+                if said.is_empty() || item.from_routine != *routine {
                     return Ok(false);
                 }
                 for ask in answers_heard(ctx, item)? {
@@ -14591,13 +14613,15 @@ fn placer(ctx: &Ctx, thread: &ThreadId) -> R<Placer> {
     let fresh = |m: &&QueuedMessage| ctx.now.saturating_sub(m.at.max(ended)) < DISPATCH_COOLDOWN_MS;
     let told = told_waiting(&row).filter(fresh).filter(|m| scoped.is_some() || m.text.contains(OWNER_REACT_LINE));
     let owned = told.map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n");
-    // What it was told, and steers that missed their turn.
-    let unmarked = |m: &&QueuedMessage| {
-        matches!(m.by, Actor::Hub) && m.from_routine.is_none() && waits(&row, m) && (m.id.starts_with(TOLD) || m.id.starts_with(crate::reduce::run::FOLDED))
+    // What it was told, and steers that missed their turn: nobody's run's
+    // word, or that of the routine it is for good.
+    let routine = crate::reduce::routine::permanent_thread_mark(ctx, &row.id)?;
+    let its_own = |m: &&QueuedMessage| {
+        matches!(m.by, Actor::Hub) && (m.from_routine.is_none() || m.from_routine == routine) && waits(&row, m) && (m.id.starts_with(TOLD) || m.id.starts_with(crate::reduce::run::FOLDED))
     };
     let said = match is_check_in(&row) {
         true => String::new(),
-        false => row.queued.iter().filter(unmarked).filter(fresh).map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n"),
+        false => row.queued.iter().filter(its_own).filter(fresh).map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n"),
     };
     if (owned.is_empty() && said.is_empty()) || failed_last(&row) || blocked_by(ctx, &row.id)?.is_some() {
         return Ok(Placer::Idle);
@@ -14606,7 +14630,7 @@ fn placer(ctx: &Ctx, thread: &ThreadId) -> R<Placer> {
         return Ok(Placer::Starting(item));
     }
     let waiting = row.queued.iter().filter(|m| told_by_hub(m) && waits(&row, m)).map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n");
-    Ok(Placer::Told { owned, said, thread: row.id, waiting })
+    Ok(Placer::Told { owned, said, routine, thread: row.id, waiting })
 }
 
 /// An open, unclaimed item its own hidden worker was just opened for, or
@@ -21497,6 +21521,92 @@ mod unblock_flush_tests {
                     thread.queued[0].id = format!("{id}01JD00000000000000000000ZZ");
                     ctx.put(&mut thread)?;
                     assert_eq!(super::placer(ctx, &hive)?.next_is_on(ctx, &row)?, kept, "{case}");
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// Whose run's doing the item, its asker (for good, and by the turn it
+    /// runs) and the answer are, every way: an item is left to its asker
+    /// only where all are nobody's, or where the item and the asker for good
+    /// are one routine's and neither the turn nor the answer another's
+    /// (invariant 9).
+    #[test]
+    fn an_item_is_left_to_an_asker_only_within_one_provenance() {
+        let mut s = Scene::new();
+        let (item, project, hive) = (s.ready("Book the caterer"), s.project.clone(), s.hive.clone());
+        let marks: [Option<RoutineId>; 3] = [None, Some(s.routine()), Some("rtn_01JD00000000000000000000ZZ".parse().unwrap())];
+        s.store
+            .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                let mut left = 0;
+                for (whose, for_good) in marks.iter().flat_map(|a| marks.iter().map(move |b| (a, b))) {
+                    for (on_turn, answered) in marks.iter().flat_map(|a| marks.iter().map(move |b| (a, b))) {
+                        let case = format!("item {whose:?}, asker {for_good:?}, its turn {on_turn:?}, answered {answered:?}");
+                        let mut asker: Thread = ctx.need(hive.as_str())?;
+                        asker.state = ThreadState::Running;
+                        asker.from_routine_turn = for_good.clone();
+                        asker.turn_routine = on_turn.clone();
+                        ctx.put(&mut asker)?;
+                        let mut row: Item = ctx.need(item.as_str())?;
+                        (row.placing, row.from_routine) = (None, whose.clone());
+                        ctx.put_item(&mut row)?;
+                        let expected = match whose {
+                            None => for_good.is_none() && on_turn.is_none() && answered.is_none(),
+                            Some(_) => for_good == whose && (on_turn.is_none() || on_turn == whose) && (answered.is_none() || answered == whose),
+                        };
+                        ctx.acting_for = answered.clone();
+                        let deferred = super::defer_to_asker(ctx, &project, &row, Some(&hive));
+                        ctx.acting_for = None;
+                        assert_eq!(deferred?, expected, "{case}");
+                        assert_eq!(ctx.need::<Item>(item.as_str())?.placing, expected.then(|| hive.clone()), "{case}");
+                        left += usize::from(expected);
+                    }
+                }
+                assert_eq!(left, 1 + 2 * 4, "nobody's once, and each routine's four ways");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// An unread answer keeps an item its asker's as a turn ends only where
+    /// the asker is, for good, of the item's own provenance, and the answer is
+    /// nobody's run's word or that same routine's (invariant 9).
+    #[test]
+    fn an_unread_answer_keeps_only_an_item_of_its_askers_provenance() {
+        let mut s = Scene::new();
+        let ask = hive_asks(&mut s, "Which caterer?");
+        let (item, hive) = (s.ready("Book the caterer"), s.hive.clone());
+        let marks: [Option<RoutineId>; 3] = [None, Some(s.routine()), Some("rtn_01JD00000000000000000000ZZ".parse().unwrap())];
+        let answer = "What happened:\n- The owner answered your ask \u{201c}Which caterer?\u{201d}: The local one";
+        s.store
+            .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                let mut row: Ask = ctx.need(ask.as_str())?;
+                row.state = AskState::Answered;
+                row.parts[0].answer = Some(serde_json::from_value(json!({ "value": { "kind": "text", "text": "That one" }, "at": ctx.now })).unwrap());
+                ctx.put(&mut row)?;
+                let on = WaitOn::Event { pattern: format!("ask.answered:{ask}") };
+                for (whose, for_good) in marks.iter().flat_map(|a| marks.iter().map(move |b| (a, b))) {
+                    for said in &marks {
+                        for id in [super::TOLD, crate::reduce::run::FOLDED] {
+                            let case = format!("item {whose:?}, asker {for_good:?}, said {said:?}, {id}");
+                            let mut row: Item = ctx.need(item.as_str())?;
+                            row.from_routine = whose.clone();
+                            row.waits_on = vec![serde_json::from_value(json!({ "on": on, "resolved": { "at": ctx.now, "how": "arrived" } })).unwrap()];
+                            ctx.put_item(&mut row)?;
+                            let mut thread: Thread = ctx.need(hive.as_str())?;
+                            thread.state = ThreadState::Warm;
+                            thread.from_routine_turn = for_good.clone();
+                            // The turn it ran last says nothing of its next.
+                            thread.turn_routine = whose.clone();
+                            thread.queued.clear();
+                            super::push_told(ctx, &mut thread, answer.into(), &[], None, said.clone())?;
+                            thread.queued[0].id = format!("{id}01JD00000000000000000000ZZ");
+                            ctx.put(&mut thread)?;
+                            let kept = whose == for_good && (said.is_none() || said == for_good);
+                            assert_eq!(super::placer(ctx, &hive)?.next_is_on(ctx, &row)?, kept, "{case}");
+                        }
+                    }
                 }
                 Ok(())
             })

@@ -692,8 +692,12 @@ fn a_routine_archiving_an_owner_never_makes_its_lines_its_own() {
 
 /// A routine of the project, and the thread its run opened with Hive.
 fn routine_thread(l: &mut Launch) -> (RoutineId, ThreadId) {
+    routine_thread_named(l, "Morning sweep")
+}
+
+fn routine_thread_named(l: &mut Launch, name: &str) -> (RoutineId, ThreadId) {
     let create = json!({
-        "scope": { "kind": "project", "project": l.project }, "name": "Morning sweep", "when": { "kind": "manual" },
+        "scope": { "kind": "project", "project": l.project }, "name": name, "when": { "kind": "manual" },
         "does": { "kind": "turn", "text": "Hand the work on.", "to": { "kind": "same_thread" } }
     });
     let routine: RoutineId = made(&l.w.ok(l.w.member(), command("routine.create", create)));
@@ -1281,14 +1285,19 @@ fn answers(w: &mut World, ask: &AskId) -> Applied {
 
 impl Launch {
     fn waits_on(&mut self, item: &ItemId, ask: &AskId, waits: Waits) {
-        let (event, member) = (format!("ask.answered:{ask}"), self.w.member());
+        let member = self.w.member();
+        self.waits_on_by(member, item, ask, waits);
+    }
+
+    fn waits_on_by(&mut self, by: Actor, item: &ItemId, ask: &AskId, waits: Waits) {
+        let event = format!("ask.answered:{ask}");
         if waits == Waits::Parked {
-            self.w.ok(member, Command::ItemPark(ItemPark { item: item.clone(), until: None, event: Some(event), epoch: None }));
+            self.w.ok(by, Command::ItemPark(ItemPark { item: item.clone(), until: None, event: Some(event), epoch: None }));
             assert_eq!(self.w.item(item).state, ItemState::Later, "the premise");
             return;
         }
         let on = vec![NewWait { on: WaitOn::Event { pattern: event }, stuck_after: None, when: None, on_skip: Default::default() }];
-        self.w.ok(member.clone(), Command::ItemWait(ItemWait { item: item.clone(), on, replace: false }));
+        self.w.ok(by, Command::ItemWait(ItemWait { item: item.clone(), on, replace: false }));
         if waits == Waits::Alone {
             self.wait_alone(item);
         }
@@ -1622,6 +1631,273 @@ fn a_routines_item_or_asker_is_never_left_the_others() {
             let heard = events_of(&answered.events, EventKind::HiveTold);
             let marked = project_row(&l.w, &project).dispatch_pending;
             assert!(marked || heard.iter().any(|e| e.detail["thread"] != asker.as_str()), "{case}: Hive has it: {:?}", answered.events);
+        }
+    }
+}
+
+/// What the runs of routines ask and file.
+impl Launch {
+    /// A Hive thread `by` opened.
+    fn coordinator_of(&mut self, by: &ThreadId) -> ThreadId {
+        let mut create = new_thread(Some(&self.project), "Coord: from the sweep");
+        create.role = Some(self.hive.clone());
+        made(&self.w.ok(World::agent(by), Command::ThreadCreate(create)))
+    }
+
+    /// `asker` files an item for Hive, asks about it, held up till it is
+    /// told, and leaves the item waiting for the answer.
+    fn files_and_asks(&mut self, asker: &ThreadId, waits: Waits) -> (ItemId, AskId) {
+        let mut file = item_under(&self.outcome, "Post the kit");
+        file.holder = Some(Holder::Agent { role: Some(self.hive.clone()) });
+        file.auto_dispatch = Some(false);
+        let item = self.w.file(World::agent(asker), file).0;
+        let ask = asks(&mut self.w, asker, json!({ "item": item, "blocking": true }));
+        self.waits_on_by(World::agent(asker), &item, &ask, waits);
+        (item, ask)
+    }
+
+    /// Hive has the item, `asker` not: told of it in another thread, or the
+    /// project marked for a check-in.
+    fn hive_has(&self, answered: &Applied, asker: &ThreadId, item: &ItemId, case: &str) {
+        assert_ne!(self.w.item(item).placing.as_ref(), Some(asker), "{case}");
+        let told = events_of(&answered.events, EventKind::HiveTold).iter().any(|e| e.detail["thread"] != asker.as_str());
+        assert!(told || project_row(&self.w, &self.project).dispatch_pending, "{case}: Hive has it: {:?}", answered.events);
+    }
+
+    /// The one hidden thread opened since `before`, on `routine`'s run's
+    /// behalf, to place `item`.
+    fn opened_for(&self, routine: &RoutineId, item: &ItemId, before: usize, case: &str) -> ThreadId {
+        let opened = &check_ins(&self.w, &self.project)[before..];
+        assert_eq!(opened.len(), 1, "{case}: one woken for it");
+        let said = &opened[0].queued;
+        assert!(said.iter().any(|m| m.text.contains(item.as_str())), "{case}: told of it: {said:?}");
+        assert!(said.iter().all(|m| m.from_routine.as_ref() == Some(routine)), "{case}: as that run's: {said:?}");
+        assert_eq!(self.w.item(item).placing.as_ref(), Some(&opened[0].id), "{case}: its to place");
+        opened[0].id.clone()
+    }
+}
+
+/// Which Hive thread of a routine's run asks: the one the run opened, or one
+/// that thread opened in turn.
+const OF_THE_RUN: [bool; 2] = [false, true];
+
+/// A routine's run's item is left to the asker of that same run, as anyone
+/// else's is to its own: however long at rest, it hears the answer alone, and
+/// nobody is woken beside it.
+#[test]
+fn a_routines_item_is_left_to_the_asker_of_that_same_routine() {
+    for waits in WAITS {
+        for (child, ran) in [(false, true), (true, true), (true, false)] {
+            let case = format!("{waits:?}, a thread the run's opened: {child}, ran before: {ran}");
+            let mut l = Launch::new();
+            let project = l.project.clone();
+            let (routine, run) = routine_thread(&mut l);
+            let asker = if child { l.coordinator_of(&run) } else { run };
+            if ran {
+                begin(&mut l.w, &asker);
+            }
+            let (item, ask) = l.files_and_asks(&asker, waits);
+            if ran {
+                end(&mut l.w, &asker, HowEnded::Completed);
+            }
+            settle(&mut l.w, &project);
+            l.w.pass(2 * HOUR);
+            let state = if ran { ThreadState::Warm } else { ThreadState::Asleep };
+            assert_eq!((thread_row(&l.w, &asker).state, l.w.item(&item).from_routine.as_ref()), (state, Some(&routine)), "{case}: the premise");
+
+            let before = check_ins(&l.w, &project).len();
+            let answered = answers(&mut l.w, &ask);
+            l.left_to(&answered, &asker, &item, before, &case);
+            l.slot_freed();
+            l.w.tick();
+            assert_eq!(check_ins(&l.w, &project).len(), before, "{case}: nor before its turn starts");
+
+            // It takes the item up in that turn: nobody else ever hears of it.
+            begin(&mut l.w, &asker);
+            l.w.claim(&asker, &item, HOUR).unwrap();
+            end(&mut l.w, &asker, HowEnded::Completed);
+            l.w.tick();
+            assert_eq!((check_ins(&l.w, &project).len(), project_row(&l.w, &project).dispatch_pending), (before, false), "{case}");
+        }
+    }
+}
+
+/// An asker on its routine's turn never hears a person's answer in it: the
+/// answer waits for a turn of its own, and the item with it, across the end of
+/// the one it runs, till the turn that reads the answer ends.
+#[test]
+fn a_routines_asker_at_work_keeps_its_item_till_it_reads_the_answer() {
+    for waits in WAITS {
+        for child in OF_THE_RUN {
+            let case = format!("{waits:?}, a thread the run's opened: {child}");
+            let mut l = Launch::new();
+            let project = l.project.clone();
+            let (routine, run) = routine_thread(&mut l);
+            let asker = if child {
+                let asker = l.coordinator_of(&run);
+                l.w.ok(World::agent(&run), command("thread.send", json!({ "thread": asker, "text": "Get the kit out." })));
+                asker
+            } else {
+                run
+            };
+            begin(&mut l.w, &asker);
+            assert_eq!(thread_row(&l.w, &asker).turn_routine.as_ref(), Some(&routine), "{case}: the premise");
+            let (item, ask) = l.files_and_asks(&asker, waits);
+            let before = check_ins(&l.w, &project).len();
+            let answered = answers(&mut l.w, &ask);
+            assert!(events_of(&answered.events, EventKind::ThreadSteered).is_empty(), "{case}: the premise: it waits");
+            l.left_to(&answered, &asker, &item, before, &case);
+
+            end(&mut l.w, &asker, HowEnded::Completed);
+            assert_eq!(l.w.item(&item).placing.as_ref(), Some(&asker), "{case}: not read yet");
+            l.slot_freed();
+            l.w.tick();
+            assert_eq!((check_ins(&l.w, &project).len(), project_row(&l.w, &project).dispatch_pending), (before, false), "{case}: nobody else is woken");
+
+            turn(&mut l.w, &asker);
+            l.opened_for(&routine, &item, before, &case);
+        }
+    }
+}
+
+/// What a routine's run's asker leaves, however it goes, is not lost: a turn
+/// that read the answer wakes Hive on that run's behalf as it ends, and an
+/// asker that never will read it leaves the item to the project's check-in.
+#[test]
+fn what_a_routines_asker_leaves_unplaced_wakes_hive() {
+    type Case = (&'static str, bool, fn(&mut Launch, &ThreadId));
+    let cases: [Case; 5] = [
+        ("its turn did something else", true, |l, asker| drop(turn(&mut l.w, asker))),
+        ("its turn failed", true, |l, asker| {
+            begin(&mut l.w, asker);
+            end(&mut l.w, asker, HowEnded::Failed);
+        }),
+        ("archived before its turn", false, |l, asker| {
+            l.w.ok(l.w.member(), command("thread.archive", json!({ "thread": asker })));
+        }),
+        ("removed", false, |l, asker| {
+            l.w.ok(l.w.member(), command("thread.remove", json!({ "thread": asker })));
+        }),
+        ("parked before its turn", false, |l, asker| {
+            let project = l.project.clone();
+            l.w.ok(l.w.member(), command("project.stop", json!({ "project": project, "reason": "For the weekend" })));
+            assert_eq!(thread_row(&l.w, asker).state, ThreadState::Parked, "the premise");
+        }),
+    ];
+    for waits in WAITS {
+        for (goes, read, go) in cases {
+            for child in OF_THE_RUN {
+                let case = format!("{waits:?}, {goes}, a thread the run's opened: {child}");
+                let mut l = Launch::new();
+                let project = l.project.clone();
+                let (routine, run) = routine_thread(&mut l);
+                let asker = if child { l.coordinator_of(&run) } else { run };
+                begin(&mut l.w, &asker);
+                let (item, ask) = l.files_and_asks(&asker, waits);
+                end(&mut l.w, &asker, HowEnded::Completed);
+                settle(&mut l.w, &project);
+                l.w.pass(HOUR);
+                answers(&mut l.w, &ask);
+                assert_eq!(l.w.item(&item).placing.as_ref(), Some(&asker), "{case}: the premise");
+
+                let before = check_ins(&l.w, &project).len();
+                go(&mut l, &asker);
+                if read {
+                    l.opened_for(&routine, &item, before, &case);
+                    continue;
+                }
+                assert_eq!((l.w.item(&item).placing, project_row(&l.w, &project).dispatch_pending), (None, true), "{case}: let go of, for a check-in");
+                if project_row(&l.w, &project).state == ProjectState::Stopped {
+                    l.w.ok(l.w.member(), command("project.start", json!({ "project": project })));
+                }
+                l.w.tick();
+                let opened = &check_ins(&l.w, &project)[before..];
+                assert_eq!(opened.len(), 1, "{case}: one check-in");
+                assert!(told(&l.w, &opened[0].id).join("\n").contains(item.as_str()), "{case}: told of it");
+            }
+        }
+    }
+}
+
+/// One routine's run's item never goes to another's asker, nor to a thread
+/// people share that only runs a turn of that routine's now: it reads a
+/// person's answer on its next, which is no run's (invariant 9).
+#[test]
+fn a_routines_item_is_never_left_to_an_asker_not_its_own_for_good() {
+    for waits in WAITS {
+        for shared in [false, true] {
+            let case = format!("{waits:?}, a shared thread on its turn: {shared}");
+            let mut l = Launch::new();
+            let project = l.project.clone();
+            let (routine, run) = routine_thread(&mut l);
+            let asker = if shared { l.coordinator() } else { routine_thread_named(&mut l, "Evening sweep").1 };
+            let item = l.item(World::agent(&run), "Post the kit");
+            assert_eq!(l.w.item(&item).from_routine.as_ref(), Some(&routine), "{case}: the premise");
+            let ask = asks(&mut l.w, &asker, json!({}));
+            l.waits_on(&item, &ask, waits);
+            l.rest(&asker);
+            turn(&mut l.w, &run);
+            settle(&mut l.w, &project);
+            l.w.pass(HOUR);
+            if shared {
+                l.w.ok(World::agent(&run), command("thread.send", json!({ "thread": asker, "text": "Get the kit out." })));
+                begin(&mut l.w, &asker);
+                assert_eq!(thread_row(&l.w, &asker).turn_routine.as_ref(), Some(&routine), "{case}: the premise");
+            }
+            let answered = answers(&mut l.w, &ask);
+            l.hive_has(&answered, &asker, &item, &case);
+            if shared {
+                end(&mut l.w, &asker, HowEnded::Completed);
+                assert_ne!(l.w.item(&item).placing.as_ref(), Some(&asker), "{case}: nor as that turn ends");
+            }
+        }
+    }
+}
+
+/// An answer the owner's assistant gives on a routine's turn is that run's
+/// word (invariant 9): its own asker's item is left to it, across the turn it
+/// runs as the answer comes too; another routine's asker's is not.
+#[test]
+fn an_answer_given_on_a_routines_turn_leaves_only_that_routines_item() {
+    for waits in WAITS {
+        for own in [true, false] {
+            let case = format!("{waits:?}, on its own routine's turn: {own}");
+            let mut l = Launch::new();
+            let project = l.project.clone();
+            let assistant = owners_assistant(&mut l.w);
+            let (sweep, run) = routine_thread(&mut l);
+            l.w.ok(World::agent(&run), command("assistant.a2a.send", json!({ "text": "The kit's stock is still open." })));
+            begin(&mut l.w, &assistant);
+            assert_eq!(thread_row(&l.w, &assistant).turn_routine.as_ref(), Some(&sweep), "{case}: the premise");
+            let (routine, opener) = if own { (sweep.clone(), run) } else { routine_thread_named(&mut l, "Evening sweep") };
+            let asker = l.coordinator_of(&opener);
+            // On a turn of nobody's run: the answer, marked, waits.
+            begin(&mut l.w, &asker);
+            assert_eq!(thread_row(&l.w, &asker).turn_routine, None, "{case}: the premise");
+            let (item, ask) = l.files_and_asks(&asker, waits);
+            assert_eq!(l.w.item(&item).from_routine.as_ref(), Some(&routine), "{case}: the premise");
+            let before = check_ins(&l.w, &project).len();
+            let answered = l.w.ok(World::agent(&assistant), command("ask.answer", json!({ "ask": ask, "part": "p1", "value": { "kind": "chosen", "options": ["matte"] } })));
+            let waiting = thread_row(&l.w, &asker).queued;
+            assert!(waiting.len() == 1 && waiting[0].from_routine.as_ref() == Some(&sweep), "{case}: the premise: {waiting:?}");
+            if !own {
+                // It filed the item this turn, so it places it till that ends.
+                // Hive has word of it at once all the same, told in another
+                // thread or marked for a check-in, and has it from then on.
+                let heard = events_of(&answered.events, EventKind::HiveTold);
+                assert!(heard.iter().all(|e| e.detail["thread"] != asker.as_str()), "{case}: not the asker: {:?}", answered.events);
+                assert!(!heard.is_empty() || project_row(&l.w, &project).dispatch_pending, "{case}: Hive has word of it: {:?}", answered.events);
+                end(&mut l.w, &asker, HowEnded::Completed);
+                l.opened_for(&routine, &item, before, &case);
+                l.w.tick();
+                assert_eq!(check_ins(&l.w, &project).len(), before + 1, "{case}: and nobody beside it");
+                continue;
+            }
+            l.left_to(&answered, &asker, &item, before, &case);
+            end(&mut l.w, &asker, HowEnded::Completed);
+            assert_eq!((l.w.item(&item).placing.as_ref(), check_ins(&l.w, &project).len()), (Some(&asker), before), "{case}: not read yet");
+            turn(&mut l.w, &asker);
+            l.opened_for(&routine, &item, before, &case);
         }
     }
 }
