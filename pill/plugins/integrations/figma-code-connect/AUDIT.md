@@ -44,7 +44,7 @@ Strategy `npm`: Pill installs exactly `@figma/code-connect@2.2.0` with install s
 ## Network, sign-in and profiles
 
 - `permissions.network`: `api.figma.com`. Calls the Figma REST API only.
-- `auth.flow: api_key_guided`. The token reaches the CLI only as `FIGMA_ACCESS_TOKEN`, which the CLI reads natively; the `--token` flag is never used, so the secret is never in argv. **Setup does not validate the token.** Code Connect has no read-only identity call. `test_args` is `publish --dry-run`, which in an empty folder exits 0 even with a bogus token (checked live), so it only proves the CLI runs. `setup_note` says so. A hub-side check (`GET /v1/me` with the token) is a tracked follow-up.
+- `auth.flow: api_key_guided`. The token reaches the CLI only as `FIGMA_ACCESS_TOKEN`, which the CLI reads natively; the `--token` flag is never used, so the secret is never in argv. **Setup does not validate the token.** Code Connect has no read-only identity call. `test_args` is `publish --dry-run`, which in an empty folder exits 0 even with a bogus token (checked live), so it only proves the CLI runs. The token's own hint says so, under its field; there is no `setup_note`. A hub-side check (`GET /v1/me` with the token) is a tracked follow-up.
 - Profiles: `xdg_env`, `multi_profile: true`. Several Figma accounts can be kept apart; each profile has its own token and XDG folders.
 
 ## `./.env` and the working folder (2026-12-18)

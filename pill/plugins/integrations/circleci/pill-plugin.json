@@ -12,7 +12,6 @@
   "about": "Shows why a run broke from its steps' output and test results, then reruns or cancels it.",
   "tags": ["runs", "workflows", "jobs", "builds", "tests", "flaky-tests", "artifacts", "deploys", "orbs", "circleci"],
   "setup_url": "https://app.circleci.com/settings/user/tokens",
-  "setup_note": "Create a personal API token in CircleCI's User Settings and paste it into Pill.",
   "category": "software_cloud",
   "subcategory": "code",
   "tier": "open_source_cli",
@@ -139,7 +138,7 @@
         "label": "Personal API token",
         "create_url": "https://app.circleci.com/settings/user/tokens",
         "create_note": "Open Personal API Tokens and create a token. It acts with your own CircleCI access.",
-        "hint": "A CircleCI personal API token, which can do what your account can. Read-only is held by the commands pill allows."
+        "hint": "Read-only is held by the commands pill allows."
       }
     ],
     "test_args": ["auth", "me", "--json"],

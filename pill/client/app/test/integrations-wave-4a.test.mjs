@@ -289,7 +289,7 @@ test("the guide: an address that is not safe is never a link, and its step keeps
   const page = { setupUrl: "https://example.com", setupStepItems: [] };
   assert.equal(S.guided(page), false);
   assert.equal(S.guided({ ...page, plugin: true }), true);
-  assert.deepEqual(CAT.filter((e) => !S.guided(e)).map((e) => e.id).sort(), ["aws", "cloudflare", "emails", "gitlab", "heroku", "microsoft-365", "netlify", "railway", "sanity"], "every other built-in has guidance");
+  assert.deepEqual(CAT.filter((e) => !S.guided(e)).map((e) => e.id).sort(), ["aws", "circleci", "cloudflare", "emails", "figma-code-connect", "gitlab", "heroku", "hetzner-cloud", "hostinger", "linode", "microsoft-365", "netlify", "railway", "sanity", "vultr"], "every other built-in has guidance");
 });
 
 test("a plugin whose page is all it says gets no empty guide where its form links to that page", () => {
@@ -360,6 +360,48 @@ test("Sanity says where its token is made once: beside the link, not over the fo
   assert.equal(token.hint, undefined);
   // The role to give it is said for each level, so no line has to name one.
   assert.deepEqual(token.permissions, { read_only: ["Viewer"], standard: ["Editor"], admin: ["Editor"] });
+});
+
+test("built-ins with one key say where it is made once, at its link (#83438)", () => {
+  const key = (id) => waysOf(byId(id))[0].secrets[0];
+  for (const [id, where] of [
+    ["hetzner-cloud", /Security, API tokens/],
+    ["figma-code-connect", /Under Security, choose Generate new token/],
+    ["hostinger", /choose Generate token/],
+    ["vultr", /enable the API, then copy the token/],
+    ["linode", /set each scope/],
+    ["circleci", /It acts with your own CircleCI access/],
+  ]) {
+    assert.equal(byId(id).setupNote, undefined, id);
+    assert.equal(S.guided(byId(id)), false, `${id}: no Setup section on its page`);
+    assert.match(key(id).create_note, where);
+  }
+  // These keep their steps, and no line over them.
+  for (const [id, n] of [["figma", 2], ["dropbox-sign", 3], ["govinfo", 2]]) {
+    assert.equal(byId(id).setupNote, undefined, id);
+    assert.equal(byId(id).setupStepItems.length, n, id);
+    assert.ok(key(id).create_note, id);
+  }
+  // What to give a key is said for each level, never under its field too: a read-only one needs no Code Connect write.
+  assert.equal(key("hetzner-cloud").hint, undefined);
+  assert.deepEqual(key("hetzner-cloud").permissions, { read_only: ["Read"], standard: ["Read & Write"], admin: ["Read & Write"] });
+  assert.equal(key("figma-code-connect").hint, "Setup can't check it; a wrong one fails on first use.");
+  assert.deepEqual(key("figma-code-connect").permissions, { read_only: ["File content: Read"], standard: ["File content: Read", "Code Connect: Write"] });
+  // Whose access it has is said once.
+  assert.doesNotMatch(key("circleci").hint, /your account/);
+});
+
+test("a line that says what the form does not stays: Contabo's API password, Google's two APIs turned on", () => {
+  const contabo = byId("contabo");
+  assert.match(contabo.setupNote, /set an API password/);
+  // Its three keys come from one page, and that step says its first input's note alone: the client ID has none, so where
+  // the password is set (`create_note`) is never drawn.
+  const [way] = waysOf(contabo);
+  const first = [...way.fields, ...way.secrets].find((d) => d.create_url);
+  assert.equal(first.name, "client_id");
+  assert.equal(first.create_note, undefined);
+  assert.equal(byId("google-places").setupNote, "In Google Cloud, turn on Places API (New) and Routes API.");
+  assert.doesNotMatch(waysOf(byId("google-places"))[0].secrets[0].create_note, /turn on|enable/i);
 });
 
 test("Email's ways guide themselves, and a recommendation never stands over a guide: one panel at most (#57499)", () => {

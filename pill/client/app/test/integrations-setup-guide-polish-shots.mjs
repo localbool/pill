@@ -1,4 +1,5 @@
-// Pictures of built-ins with several ways in and no line over them all (waves/active #75467), for the UI
+// Pictures of built-ins that say their setup once (waves/active #75467, #77907, #83438): several ways in and no line over
+// them all, or one way whose line is not said again at its link and under its field. For the UI
 // quality gate's Layer 3 (engineering/ui-quality-gate), at desktop (1440x900, a mouse), tablet (834x1194, a finger) and
 // phone (390x844, a finger), in Ink (dark) and Paper (light), on the running app against the branch's own hub and
 // stand-in node:
@@ -24,12 +25,27 @@
 //   u-page-netlify         Netlify's page, not connected: no Setup section
 //   v-page-railway         Railway's page, not connected: no Setup section
 //   w-page-sanity          Sanity's page, not connected: no Setup section
+//   aa-hetzner-token       Hetzner Cloud, its one way, and so on to ak: where a key is made is said at its link
+//   ab-figma-code-connect  Figma Code Connect: that setup can't check the token is said under its field
+//   ac-figma-token         Figma: its steps alone over the form
+//   ad-hostinger-token     Hostinger
+//   ae-contabo-keys        Contabo: keeps its line, the only one that says to set an API password
+//   af-vultr-token         Vultr
+//   ag-linode-token        Linode
+//   ah-circleci-token      CircleCI
+//   ai-dropbox-sign-key    Dropbox Sign: its steps alone over the form
+//   aj-google-places-key   Google Places: keeps the line that says to turn the two APIs on
+//   ak-govinfo-key         GovInfo: its steps alone over the form
+//   al, am, an             Figma's, Dropbox Sign's and GovInfo's sheets, their steps opened
+//   ba-page-hetzner        Hetzner Cloud's page, not connected: no Setup section
+//   bb-page-figma          Figma's page, not connected: its steps and its guide's link
+//   bc-page-google-places  Google Places's page, not connected: its line and its guide's link
 //
 // Not here, as the app draws no sheet for either: Calendar & Contacts (vdirsyncer), held back (`STAGED_BUILT_INS`), and
 // a plugin of the member's own, which the sheet's catalog does not list. integrations-wave-4a.test.mjs holds both.
 //
-// Each picture is checked as it is taken: that no guide is drawn, that the old line is not said, and
-// that nothing runs sideways, over the right integration's page. How far a sheet scrolls is said beside it. An error the
+// Each picture is checked as it is taken: that no guide is drawn but where one is asked for, by its words, that the old
+// line is not said, and that nothing runs sideways, over the right integration's page. How far a sheet scrolls is said beside it. An error the
 // page says fails the run. Nothing reaches a vendor.
 //
 //   CHROME=… node test/integrations-setup-guide-polish-shots.mjs [folder]   (default $SHOTS_DIR or /tmp/setup-guide-polish-shots)
@@ -65,7 +81,7 @@ const LOOK = `(() => {
   };
 })()`;
 
-async function shot(app, name, tag, { ready, sheet = true, never = [] }) {
+async function shot(app, name, tag, { ready, sheet = true, never = [], guide }) {
   const file = `${name}-${tag}.png`;
   try {
     const late = await app.until(ready, 15_000).then(() => "", () => "not ready in 15s");
@@ -79,12 +95,13 @@ async function shot(app, name, tag, { ready, sheet = true, never = [] }) {
     const bad = [
       late,
       l.sheet === sheet ? "" : sheet ? "no sheet" : "a sheet over the page",
-      l.guides.length ? `a guide: ${J(l.guides)}` : "",
-      !sheet && l.setup ? "a Setup section" : "",
+      guide ? (l.guides.length === 1 && guide.every((s) => l.guides[0].replace(/\s+/g, " ").includes(s)) ? "" : `not the guide asked for: ${J(l.guides)}`) : l.guides.length ? `a guide: ${J(l.guides)}` : "",
+      !sheet && l.setup !== !!guide ? (guide ? "no Setup section" : "a Setup section") : "",
       ...never.map((s) => (words.includes(s) ? `says ${J(s)}` : "")),
       l.sideways > 0 ? `sideways ${l.sideways}px` : "",
       l.inside ? "the sheet scrolls sideways" : "",
     ].filter(Boolean);
+    if (guide) notes.push(`${file}: its guide says ${J(l.guides)}`);
     notes.push(`${file}: ${bad.length ? `FAIL ${bad.join("; ")}` : "ok"}${sheet ? `, scrolls ${l.over}px` : ""}`);
     if (bad.length) {
       notes.push(`  it said: ${words.slice(0, 700)}`);
@@ -111,10 +128,15 @@ async function walk(app, tag, mode) {
     await wait(300);
   };
   /** A sheet over its integration's own page, on the way named, ready once it says `ready`. */
-  const sheet = async (name, [title, id], provider, ready, more) => {
+  const sheet = async (name, [title, id], provider, ready, { steps, ...more } = {}) => {
     if (!wanted(name)) return;
     await page(title, id);
     await app.run(`(__pill.integrations.openSetup(${J({ integration: id, provider })}), true)`);
+    // Its steps opened, as a member opens them.
+    if (steps) {
+      await app.until(`!!document.querySelector(".u-sheet .um-int-setup-guide summary")`, 15_000).catch(() => {});
+      await app.run(`(document.querySelector(".u-sheet .um-int-setup-guide summary")?.click(), true)`);
+    }
     await shot(app, name, tag, { ready: `${on(title)} && (document.querySelector(".u-sheet")?.innerText ?? "").includes(${J(ready)})`, ...more });
   };
   const M365 = ["Microsoft 365", "microsoft-365"];
@@ -141,6 +163,32 @@ async function walk(app, tag, mode) {
   await sheet("q-railway-browser", RAILWAY, "browser", "Get a code", both);
   await sheet("r-railway-token", RAILWAY, "api_token", "Acts as your Railway account", both);
   await sheet("s-sanity-token", SANITY, undefined, "choose Add API token", { never: ["Project, API, Tokens, Add API token", "Viewer for reading"] });
+  const FIGMA = ["Figma", "figma"];
+  const DROPBOX_SIGN = ["Dropbox Sign", "dropbox-sign"];
+  const GOVINFO = ["GovInfo", "govinfo"];
+  const HETZNER = ["Hetzner Cloud", "hetzner-cloud"];
+  const PLACES = ["Google Places", "google-places"];
+  const APIS_ON = ["turn on Places API (New) and Routes API.", "Open developers.google.com"];
+  await sheet("aa-hetzner-token", HETZNER, undefined, "Open the project, then Security, API tokens.", { never: ["and create a token (Read", "Read for read-only use"] });
+  await sheet("ab-figma-code-connect", ["Figma Code Connect", "figma-code-connect"], undefined, "Setup can't check it; a wrong one fails on first use.", { never: ["Create a token with File content", "Under Security, generate a token"] });
+  const figma = { never: ["Paste a Figma personal access token", "A Figma personal access token"] };
+  await sheet("ac-figma-token", FIGMA, undefined, "Files it can open", { ...figma, guide: ["2 steps"] });
+  await sheet("ad-hostinger-token", ["Hostinger", "hostinger"], undefined, "choose Generate token", { never: ["In hPanel"] });
+  await sheet("ae-contabo-keys", ["Contabo", "contabo"], undefined, "API password", { guide: ["set an API password"] });
+  await sheet("af-vultr-token", ["Vultr", "vultr"], undefined, "enable the API, then copy the token", { never: ["enable the API and copy"] });
+  await sheet("ag-linode-token", ["Linode", "linode"], undefined, "set each scope", { never: ["the scopes this profile needs"] });
+  await sheet("ah-circleci-token", ["CircleCI", "circleci"], undefined, "It acts with your own CircleCI access", { never: ["in CircleCI's User Settings", "which can do what your account can"] });
+  await sheet("ai-dropbox-sign-key", DROPBOX_SIGN, undefined, "generate a key and copy it", { never: ["and create an API key"], guide: ["3 steps"] });
+  await sheet("aj-google-places-key", PLACES, undefined, "Under API restrictions", { never: ["then create an API key restricted"], guide: APIS_ON });
+  await sheet("ak-govinfo-key", GOVINFO, undefined, "shown on the page and emailed", { never: ["it arrives by email"], guide: ["2 steps"] });
+  await sheet("al-figma-steps", FIGMA, undefined, "pick an expiry", { ...figma, guide: ["2 steps"], steps: true });
+  await sheet("am-dropbox-sign-steps", DROPBOX_SIGN, undefined, "Pill keeps it encrypted", { guide: ["3 steps"], steps: true });
+  await sheet("an-govinfo-steps", GOVINFO, undefined, "Pill sends it only to", { guide: ["2 steps"], steps: true });
+  for (const [name, at, guide] of [["ba-page-hetzner", HETZNER], ["bb-page-figma", FIGMA, ["2 steps"]], ["bc-page-google-places", PLACES, APIS_ON]]) {
+    if (!wanted(name)) continue;
+    await page(...at);
+    await shot(app, name, tag, { sheet: false, guide, ready: `${on(at[0])} && !!document.getElementById("int-runs")` });
+  }
   for (const [name, [title, id]] of [["k-page-aws", AWS], ["l-page-m365", M365], ["t-page-heroku", HEROKU], ["u-page-netlify", NETLIFY], ["v-page-railway", RAILWAY], ["w-page-sanity", SANITY]]) {
     if (!wanted(name)) continue;
     await page(title, id);

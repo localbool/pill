@@ -12,7 +12,7 @@
   "about": "Finds restaurants, shops and venues near any address, with ratings, phone numbers and photos.",
   "tags": ["places", "maps", "restaurants", "venues", "hours", "directions", "reviews", "nearby", "local", "cafes", "shops"],
   "setup_url": "https://developers.google.com/maps/documentation/places/web-service/get-api-key",
-  "setup_note": "In Google Cloud, turn on Places API (New) and Routes API, then create an API key restricted to them.",
+  "setup_note": "In Google Cloud, turn on Places API (New) and Routes API.",
   "category": "everyday_personal",
   "subcategory": "health_rides",
   "tier": "open_source_cli",

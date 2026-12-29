@@ -12,7 +12,6 @@
   "about": "Bills servers by the hour in many regions, with snapshots, private networks and Kubernetes alongside.",
   "tags": ["cloud", "servers", "vultr", "vps", "bare-metal", "firewalls", "dns"],
   "setup_url": "https://my.vultr.com/settings/#settingsapi",
-  "setup_note": "Under Account, API, enable the API and copy your personal access token.",
   "category": "software_cloud",
   "subcategory": "cloud_servers",
   "tier": "open_source_cli",

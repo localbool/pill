@@ -34,7 +34,6 @@
     "regulatory-compliance"
   ],
   "setup_url": "https://www.govinfo.gov/api-signup",
-  "setup_note": "Sign up for a free api.data.gov key; it arrives by email right away.",
   "setup_steps": [
     {
       "text": "Open the sign-up page, enter your name and email, and copy the key it shows."

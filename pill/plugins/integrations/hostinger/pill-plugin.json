@@ -12,7 +12,6 @@
   "about": "Manages VPS machines, websites, domains and WordPress; buying a new VPS plan always asks you first.",
   "tags": ["cloud", "servers", "hostinger", "vps", "hosting", "domains", "dns", "wordpress", "firewalls"],
   "setup_url": "https://hpanel.hostinger.com/profile/api",
-  "setup_note": "In hPanel, open Account, API and generate a new API token.",
   "category": "software_cloud",
   "subcategory": "cloud_servers",
   "tier": "open_source_cli",
