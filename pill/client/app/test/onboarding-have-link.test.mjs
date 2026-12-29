@@ -41,7 +41,7 @@ const MEASURE = `(() => {
 })()`;
 
 const measures = {};
-test("the welcome's two quiet ways on: 44 each on a phone's width to a mouse as to a finger, apart, on the screen", { timeout: 2_700_000 }, async (t) => {
+test("the welcome's two quiet ways on: 44 each on a phone's width to a mouse as to a finger, apart, on the screen", { timeout: SHOTS ? 1_500_000 : 600_000 }, async (t) => {
   const had = process.env.PILL_DEMO_HUB_ENV;
   process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "none,capsules,onboarding_flow,onboarding_join,i18n_chinese", PILL_HUB_TAILSCALE_URL: "off" });
   const app = await openApp({ bare: true, hover: true, quiet: true, webgl: !!SHOTS, dist: process.env.DIST ?? "", signal: t.signal }).finally(() => {

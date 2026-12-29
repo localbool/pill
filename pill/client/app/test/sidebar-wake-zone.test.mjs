@@ -1,7 +1,8 @@
 // A snoozed row's wake time and what stands before it on its line: the thread's title, however long, and its Draft end
 // clear of the day and hour it wakes (`Wed 20:30`, `周三 09:00`, `28 Sept`), in every language the app speaks, whatever
-// the day and the hour, at the usual text size and the largest, on a desktop, a tablet and a phone, left to right and right to left; and by no more than that needs, so the
-// title keeps its room. Under a mouse the row's actions take the wake time's place.
+// the day and the hour, at the usual text size, the smallest and the largest, on a desktop, a tablet and a phone, left to
+// right and right to left; and by no more than that needs, so the title keeps its room. Under a mouse the row's
+// actions take the wake time's place.
 //
 // Measured in the running app on a real hub. SHOTS=<folder> takes pictures too, dark and light, and writes what was
 // measured (wake-measures.json); DIST=<build> serves another build; BEFORE=1 measures without holding it to anything.
@@ -37,6 +38,8 @@ const HOURS = ["00:00", "09:00", "20:30"];
 /** Clear of the wake time by at least this, and the widest of them by no more than that: a time's own room in its row. */
 const CLEAR = 8;
 const MOST = 14;
+/** The other text sizes, each with its least gap: the zone and the words in it grow and shrink together, and so does that. */
+const SIZES = [{ size: 125, clear: CLEAR }, { size: 85, clear: 5 }];
 
 const LONG = "Compare every onboarding draft with the support team's notes, then fold the answers back into the guide before the next review";
 const DRAFTED = "Rewrite the invite mail so that it says who asked, and what happens after you accept it";
@@ -96,7 +99,8 @@ async function open(app, v, s, { mode, dir, lang }) {
 
 /**
  * Each snoozed row as the app drew it, then with every wake time there is put in its place: how wide that is, the room
- * between it and where the title may end, and between it and the title's own words and Draft.
+ * between it and where the title may end, and between it and the title's own words and Draft. `full`: a Chinese character
+ * is drawn as wide as it is tall. A machine with no Chinese font draws a narrower stand-in, and its room says nothing.
  */
 const MEASURE = (all) => `(() => {
   const r1 = (n) => Math.round(n * 10) / 10;
@@ -112,8 +116,9 @@ const MEASURE = (all) => `(() => {
       return { words, wide: r1(t.width), room: gap(before.getBoundingClientRect(), t), clear: Math.min(...ws.map((b) => gap(b, t))), draft: dft ? gap(dft.getBoundingClientRect(), t) : null };
     };
     const drawn = look(was), every = ${J(all)}.map(look);
+    const full = look('周').wide > 0.95 * parseFloat(getComputedStyle(wk).fontSize);
     wk.firstChild.data = was;
-    return { title: one.textContent.trim().slice(0, 24), titleWide: r1(one.getBoundingClientRect().width), drawn, widest: every.reduce((a, b) => (b.wide > a.wide ? b : a)), least: every.reduce((a, b) => (b.room < a.room ? b : a)) };
+    return { full, title: one.textContent.trim().slice(0, 24), titleWide: r1(one.getBoundingClientRect().width), drawn, widest: every.reduce((a, b) => (b.wide > a.wide ? b : a)), least: every.reduce((a, b) => (b.room < a.room ? b : a)) };
   });
 })()`;
 
@@ -155,7 +160,7 @@ for (const v of VIEWS) {
               assert.ok(got.some((r) => r.least.draft !== null), `${tag}: a row with a Draft was measured`);
               for (const r of got) {
                 assert.ok(r.least.room >= CLEAR && r.least.clear >= CLEAR && (r.least.draft ?? CLEAR) >= CLEAR, `${tag}: clear of every wake time: ${J(r)}`);
-                assert.ok(r.widest.room <= MOST, `${tag}: and the title keeps its room: ${J(r)}`);
+                if (lang === "en" || r.full) assert.ok(r.widest.room <= MOST, `${tag}: and the title keeps its room: ${J(r)}`);
               }
             }
             if (!v.finger && dir === "ltr") {
@@ -166,12 +171,19 @@ for (const v of VIEWS) {
               assert.deepEqual(over, { tray: true, wake: false }, `${tag}: hovered, its actions in the wake time's place`);
               await shoot(`${name}-hover-close`, await fold());
             }
-            // The largest text size: the zone grows with the words in it.
             if (mode === "ink" && dir === "ltr") {
-              await app.run(`(__pillAppearance.changeDevice({ fontScale: 125 }), new Promise((r) => setTimeout(() => r(true), 400)))`);
-              const large = (measures[`${tag}, text at 125%`] = await app.run(MEASURE(labels(lang))));
-              if (!BEFORE) for (const r of large) assert.ok(r.widest.wide > 72 && r.least.room >= CLEAR && (r.least.draft ?? CLEAR) >= CLEAR, `${tag}, text at 125%: clear of every wake time: ${J(r)}`);
-              await shoot(`${name}-125-close`, await fold());
+              for (const { size, clear } of SIZES) {
+                await app.run(`(__pillAppearance.changeDevice({ fontScale: ${size} }), new Promise((r) => setTimeout(() => r(true), 400)))`);
+                const at = `${tag}, text at ${size}%`, sized = (measures[at] = await app.run(MEASURE(labels(lang))));
+                if (!BEFORE) {
+                  assert.equal(sized.length, 4, at);
+                  for (const [i, r] of sized.entries()) {
+                    assert.ok(Math.abs(r.widest.wide / got[i].widest.wide - size / 100) < 0.08, `${at}: its words are that size: ${J(r)}`);
+                    assert.ok(r.least.room >= clear && r.least.clear >= clear && (r.least.draft ?? clear) >= clear, `${at}: clear of every wake time: ${J(r)}`);
+                  }
+                }
+                await shoot(`${name}-${size}-close`, await fold());
+              }
               await app.run(`(__pillAppearance.changeDevice({ fontScale: 100 }), new Promise((r) => setTimeout(() => r(true), 400)))`);
             }
           }
