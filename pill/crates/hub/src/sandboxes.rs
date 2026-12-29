@@ -3767,9 +3767,9 @@ impl JobRun {
     /// The base its sandbox is asked to start from: the one the job names,
     /// else the provider's default template, where the job takes one
     /// ([`pill_proto::JobSandbox::takes_default_image`]), else `default`.
-    /// Always `default` on a Mac, whose base `--os macos` says.
+    /// Always `default` where `--os` says the base: a Mac, Windows, Android.
     pub fn effective_image(&self) -> &str {
-        if self.asked.macos() {
+        if self.asked.target_os() != pill_proto::SandboxOs::Linux {
             return pill_proto::sandbox_jobs::SANDBOX_IMAGE_DEFAULT;
         }
         self.default_image.as_deref().filter(|_| self.asked.takes_default_image()).unwrap_or_else(|| self.asked.image())

@@ -5,7 +5,8 @@
 //! Option names the spec uses: `--image`, `--thread`, `--project`, `--ttl`,
 //! `--from`, `--inbound`, `--isolated`, `--size`, `--vcpu`, `--ram-gb`,
 //! `--gpu`, `--os`, `--job`, `--ephemeral`, `--port`, `--public`,
-//! `--cursor`, `--name`, `--id`, `--to`.
+//! `--cursor`, `--name`, `--id`, `--to`; v1.6 `--width`, `--height`,
+//! `--view-only`, `--mode`.
 
 use crate::fail::Fail;
 use std::io::{IsTerminal, Read};

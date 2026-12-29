@@ -35,6 +35,12 @@ fn upsert(id: &str, kind: IntegrationSessionKind, integration: &str, thread: Opt
         live_url: Some("https://live.run.cloud/v/sim_42?token=secret".into()),
         idle_ttl_ms: None,
         expires_at: None,
+        sandbox_os: None,
+        live_stream_mode: None,
+        width: None,
+        height: None,
+        controller: None,
+        agent_paused: None,
     }
 }
 
@@ -218,4 +224,33 @@ fn integration_session_vault_lock_by_the_hub_reaps_at_its_time() {
     // A session of another vault is refused.
     let refused = w.refused(Actor::Hub, Command::HubIntegrationVaultLock(IntegrationVaultLock { integration_id: "bitwarden".into(), session_id: Some(sid(VAULT)), reason: None }));
     assert!(refused.to_string().contains("not this vault's"), "{refused}");
+}
+
+/// A cloud sandbox's screen keeps what it runs, how it is shown and who
+/// drives it; seen again, each given is taken and each left out is kept.
+#[test]
+fn a_sandbox_screens_fields_are_kept_and_changed_one_by_one() {
+    let mut w = World::new();
+    let mut screen = IntegrationSessionUpsert {
+        label: String::new(),
+        live_url: None,
+        sandbox_os: Some(SandboxOs::Windows),
+        live_stream_mode: Some(LiveStreamMode::Vnc),
+        width: Some(1280),
+        height: Some(800),
+        controller: Some(ScreenController::Agent),
+        ..upsert(SIM, IntegrationSessionKind::SandboxDesktop, "instabox", None)
+    };
+    w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(screen.clone()));
+    let kept = session(&w, SIM);
+    assert_eq!((kept.label.as_str(), kept.sandbox_os, kept.width.zip(kept.height), kept.agent_paused), ("Cloud Desktop", Some(SandboxOs::Windows), Some((1280, 800)), None));
+    assert!(kept.kind.metered() && kept.expires_at.is_some(), "billed while it runs, so it always ends");
+    // A person takes over: the two that say so, and nothing else.
+    (screen.sandbox_os, screen.live_stream_mode, screen.width, screen.height) = (None, None, None, None);
+    (screen.controller, screen.agent_paused) = (Some(ScreenController::Human), Some(true));
+    w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(screen.clone()));
+    let taken = session(&w, SIM);
+    assert_eq!((taken.controller, taken.agent_paused), (Some(ScreenController::Human), Some(true)));
+    assert_eq!((taken.sandbox_os, taken.live_stream_mode, taken.width), (kept.sandbox_os, kept.live_stream_mode, kept.width), "left out, kept");
+    assert!(matches!(w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(screen)).output, Output::Skipped { .. }), "the same again changes nothing");
 }

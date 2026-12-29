@@ -382,6 +382,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // one that does not say it names the kind in no tool, and raises none
     // (`vault::VAULT_CARD_SAVE_FEATURE`).
     redpill("vault_card_save", "A vaulted card saved on file with a merchant, on an approval of its own"),
+    // Merged ahead of its tools and its screens: nothing of it is served or
+    // drawn yet. It moves on once a sandbox's screen can be started, watched
+    // and taken over from the app.
+    hidden("sandbox_screens", "A cloud sandbox's screen, Linux, Windows, macOS or Android: driven by an agent, watched live and taken over"),
 ];
 
 /// The features a hub says, and what it was told that names none.

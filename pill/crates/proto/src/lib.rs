@@ -173,7 +173,7 @@ pub use registry::*;
 pub use rows::*;
 pub use rotation::{EffectiveRotation, PendingSessionRotation, RotationBy, RotationKind, SessionRotation, SessionRotationPolicy, SessionRotationSettings};
 pub use routine_script::*;
-pub use sandbox_jobs::JobSandbox;
+pub use sandbox_jobs::{JobSandbox, SandboxOs};
 pub use status::{asks_member, thread_status, ThreadStatus};
 pub use tier::{PluginTier, TierRestriction};
 pub use targets::{ExecTarget, PlaceTarget, PlaceTargets, SandboxJobs, TargetGroup, TargetKind};

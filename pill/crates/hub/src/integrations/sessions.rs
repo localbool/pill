@@ -860,6 +860,12 @@ impl Sessions {
             live_url: live_url.map(str::to_owned),
             idle_ttl_ms: Some(idle_ttl_ms),
             expires_at,
+            sandbox_os: None,
+            live_stream_mode: None,
+            width: None,
+            height: None,
+            controller: None,
+            agent_paused: None,
         };
         let mut seeded = view.filter(|_| known.is_none()).and_then(|raw| viewer_of(kind, raw)).map(|url| {
             self.hold_view(&id, &url);
@@ -1969,7 +1975,8 @@ fn viewer_of(kind: IntegrationSessionKind, raw: &str) -> Option<Zeroizing<String
     match kind {
         IntegrationSessionKind::RunCloudIos | IntegrationSessionKind::RunCloudAndroid => run_cloud_viewer_url(raw),
         IntegrationSessionKind::BrowserUseCloud => browser_use_viewer_url(raw),
-        IntegrationSessionKind::VaultUnlock => None,
+        // A sandbox screen's viewer is not taken yet: none is started here.
+        IntegrationSessionKind::VaultUnlock | IntegrationSessionKind::SandboxDesktop | IntegrationSessionKind::SandboxAndroid => None,
     }
     .map(Zeroizing::new)
 }
@@ -2280,6 +2287,9 @@ impl SessionTeardown for HubTeardown {
                 }
                 IntegrationSessionKind::VaultUnlock if session.integration_id == BITWARDEN && session.node_id.is_some() => cli_stop(&way, session, BITWARDEN, &["lock".to_owned()]).await,
                 IntegrationSessionKind::VaultUnlock => Ok(Teardown::Stopped),
+                // Never said to be stopped: this hub starts none, so one
+                // found was a newer hub's, and may still run.
+                IntegrationSessionKind::SandboxDesktop | IntegrationSessionKind::SandboxAndroid => Err("this hub does not run sandbox screens: stop it at its provider".into()),
             }
         })
     }
@@ -2471,6 +2481,12 @@ mod tests {
             expires_at: Some(10_000),
             stopped_at: None,
             frame_count: 0,
+            sandbox_os: None,
+            live_stream_mode: None,
+            width: None,
+            height: None,
+            controller: None,
+            agent_paused: None,
             created_rev: pill_proto::Revision(1),
             rev: pill_proto::Revision(1),
         }

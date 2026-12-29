@@ -6743,8 +6743,8 @@ pub struct SandboxProviderUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_ram_gb: Option<u32>,
     // Whether GPUs are allowed, the most a GPU may be ("" clears), and
-    // whether macOS sandboxes are allowed: not offered to a tool, and
-    // refused from a thread at the hub's door.
+    // whether macOS and Windows sandboxes are allowed: not offered to a
+    // tool, and refused from a thread at the hub's door.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub allow_gpu: Option<bool>,
@@ -6756,6 +6756,11 @@ pub struct SandboxProviderUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub allow_macos: Option<bool>,
+    /// Whether heavy jobs may ask for a Windows sandbox here; the member's
+    /// alone, as macOS is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub allow_windows: Option<bool>,
     /// A template it offers; "": its own.
     ///
     /// What its Linux sandboxes, a thread's or a heavy job's, start from
@@ -10078,7 +10083,7 @@ mod tests {
             let said = schema.pointer(&format!("/properties/{field}/description")).and_then(serde_json::Value::as_str).unwrap_or_else(|| panic!("{field} is not offered: {schema}"));
             assert!(said.contains(clears), "{field}: {said}");
         }
-        for field in ["key", "allow_gpu", "max_gpu", "allow_macos"] {
+        for field in ["key", "allow_gpu", "max_gpu", "allow_macos", "allow_windows"] {
             assert!(schema.pointer(&format!("/properties/{field}")).is_none(), "{field} is offered to a tool: {schema}");
         }
         let update = |args: serde_json::Value| -> SandboxProviderUpdate {
@@ -10089,7 +10094,7 @@ mod tests {
         for sizing in [serde_json::json!({ "max_size": "" }), serde_json::json!({ "max_vcpu": 0 }), serde_json::json!({ "max_ram_gb": 32 })] {
             assert!(update(sizing.clone()).sets_linux_sizing(), "{sizing}");
         }
-        for other in [serde_json::json!({}), serde_json::json!({ "use_for_heavy_jobs": true, "max_jobs": 4 }), serde_json::json!({ "allow_gpu": true, "max_gpu": "L4", "allow_macos": true })] {
+        for other in [serde_json::json!({}), serde_json::json!({ "use_for_heavy_jobs": true, "max_jobs": 4 }), serde_json::json!({ "allow_gpu": true, "max_gpu": "L4", "allow_macos": true, "allow_windows": true })] {
             assert!(!update(other.clone()).sets_linux_sizing(), "{other}");
         }
     }

@@ -1710,6 +1710,7 @@ pub(crate) fn linux_sizing_is_so(ctx: &Ctx, mine: &Reaching, a: &SandboxProvider
         allow_gpu,
         max_gpu,
         allow_macos,
+        allow_windows,
         default_image,
     } = a;
     let more = name.is_some()
@@ -1726,6 +1727,7 @@ pub(crate) fn linux_sizing_is_so(ctx: &Ctx, mine: &Reaching, a: &SandboxProvider
         || allow_gpu.is_some()
         || max_gpu.is_some()
         || allow_macos.is_some()
+        || allow_windows.is_some()
         || default_image.is_some();
     if more || !a.sets_linux_sizing() {
         return Ok(false);
@@ -1743,9 +1745,9 @@ fn reached_provider(ctx: &Ctx, mine: &Reaching, provider: &SandboxProviderId) ->
     Ok(found.filter(|p| pill_proto::targets::provider_covers(Some(mine), p)))
 }
 
-/// A provider's max job size, GPUs and macOS changed as `a` asks, each
-/// checked against what it has: a size or GPU it names, numbers within its
-/// own ceilings, GPUs and macOS only where it has them. An empty name or 0 is its
+/// A provider's max job size, GPUs, macOS and Windows changed as `a` asks,
+/// each checked against what it has: a size or GPU it names, numbers within
+/// its own ceilings, GPUs, macOS and Windows only where it has them. An empty name or 0 is its
 /// default again. The names of those that changed.
 fn provider_sizing(p: &mut SandboxProvider, a: &SandboxProviderUpdate) -> R<Vec<&'static str>> {
     let res = p.effective_resources();
@@ -1762,6 +1764,12 @@ fn provider_sizing(p: &mut SandboxProvider, a: &SandboxProviderUpdate) -> R<Vec<
             return invalid(format!("{name} has no macOS sandboxes (`allow_macos`)"));
         }
         to.allow_macos = allow;
+    }
+    if let Some(allow) = a.allow_windows {
+        if allow && !res.supports_windows() {
+            return invalid(format!("{name} has no Windows sandboxes (`allow_windows`)"));
+        }
+        to.allow_windows = allow;
     }
     if let Some(gpu) = a.max_gpu.as_deref().map(str::trim) {
         to.max_gpu = match gpu {
@@ -1781,6 +1789,7 @@ fn provider_sizing(p: &mut SandboxProvider, a: &SandboxProviderUpdate) -> R<Vec<
         ("allow_gpu", to.allow_gpu != p.sizing.allow_gpu),
         ("max_gpu", to.max_gpu != p.sizing.max_gpu),
         ("allow_macos", to.allow_macos != p.sizing.allow_macos),
+        ("allow_windows", to.allow_windows != p.sizing.allow_windows),
     ] {
         if differs {
             changed.push(word);
@@ -2067,10 +2076,13 @@ pub(crate) fn sandbox_described(ctx: &mut Ctx, a: &SandboxDescribed) -> R<Output
     if res.gpus.is_empty() {
         (sizing.allow_gpu, sizing.max_gpu) = (false, None);
     }
-    // macOS sandboxes it no longer says it has: off, fail closed, until
-    // it says them again and the member turns them on again.
+    // macOS or Windows sandboxes it no longer says it has: off, fail
+    // closed, until it says them again and the member turns them on again.
     if !res.supports_macos() {
         sizing.allow_macos = false;
+    }
+    if !res.supports_windows() {
+        sizing.allow_windows = false;
     }
     if provider.sizing != sizing {
         provider.sizing = sizing;

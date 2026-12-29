@@ -11438,16 +11438,16 @@ pub(crate) fn vault_in_use(keys: &Keys) -> bool {
     keys.keeps_any_not_hubs(|name| hub_reserved_name(name) || staged_setup_secret(name))
 }
 
-/// A sandbox provider's GPUs and macOS are set by a member alone: anyone
+/// A sandbox provider's GPUs, macOS and Windows are set by a member alone: anyone
 /// else's `sandbox_provider.update` naming one is refused, before any ask is
 /// raised for it. Its Linux ceilings (`max_size`, `max_vcpu`, `max_ram_gb`)
 /// pass: a thread's are always asked of the member
 /// (`pill_proto::hard_floor_always_asked`).
 fn sizing_by_member_only(actor: &Actor, command: &Command) -> Result<(), Rejected> {
     let Command::SandboxProviderUpdate(a) = command else { return Ok(()) };
-    let sizing = a.allow_gpu.is_some() || a.max_gpu.is_some() || a.allow_macos.is_some();
+    let sizing = a.allow_gpu.is_some() || a.max_gpu.is_some() || a.allow_macos.is_some() || a.allow_windows.is_some();
     if sizing && !matches!(actor, Actor::Member { .. } | Actor::Hub) {
-        return Err(Rejected::invalid("a provider's GPUs and macOS are set by a member, in Settings → Places"));
+        return Err(Rejected::invalid("a provider's GPUs, macOS and Windows are set by a member, in Settings → Places"));
     }
     Ok(())
 }
@@ -13029,6 +13029,7 @@ mod tests {
                 allow_gpu: None,
                 max_gpu: max_gpu.map(str::to_owned),
                 allow_macos: None,
+                allow_windows: None,
                 default_image: None,
             })
         };
@@ -13056,6 +13057,8 @@ mod tests {
             serde_json::json!({ "allow_gpu": false }),
             serde_json::json!({ "max_gpu": "" }),
             serde_json::json!({ "allow_macos": true, "max_size": "xlarge" }),
+            serde_json::json!({ "allow_windows": true, "max_size": "xlarge" }),
+            serde_json::json!({ "allow_windows": false }),
             serde_json::json!({ "allow_gpu": true, "max_vcpu": 16, "max_ram_gb": 32 }),
         ] {
             let why = super::sizing_by_member_only(&thread, &of(refused.clone())).expect_err("a thread's GPUs or macOS").to_string();

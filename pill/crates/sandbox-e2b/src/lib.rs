@@ -344,7 +344,7 @@ pub fn describe() -> Value {
         setup_url: Some(SETUP_URL.into()),
         create: ["project", "ttl", "isolated", "size", "vcpu", "ram_gb"].map(String::from).to_vec(),
         fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: false, age: true, resources: true, stop_action: true, warm_bases: false },
-        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false, renew: false }),
+        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false, renew: false, ..Capabilities::default() }),
         resources: Some(describe_resources()),
         tier: None,
     };

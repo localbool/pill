@@ -46,7 +46,7 @@ fn stream(stdout: &[u8], stderr: &[u8], end: Value) -> Vec<u8> {
 }
 
 fn bytes(status: u16, body: Vec<u8>) -> Reply {
-    Reply { status, body, fault: None }
+    Reply { status, body, fault: None, content_type: None }
 }
 
 /// The line a `Start` request runs (`/bin/sh -c <line>`), and whether it keeps stdin.

@@ -51,6 +51,8 @@ struct World {
     publication: u32,
     /// A deleted sandbox stays `deleting` for this many looks before it is gone.
     deleting_looks: Option<u32>,
+    /// How many looks at an Android sandbox's phone find it not booted yet.
+    boot_looks: u32,
 }
 
 type Shared = Arc<Mutex<World>>;
@@ -286,6 +288,13 @@ fn exec(w: &mut World, body: &Value) -> Reply {
         }
         return ok(String::new());
     }
+    if cmd == "docker exec instabox-android getprop sys.boot_completed" {
+        if w.boot_looks > 0 {
+            w.boot_looks -= 1;
+            return Reply::json(200, json!({ "exitCode": 1, "stdout": "", "stderr": "Error response from daemon: No such container: instabox-android" }));
+        }
+        return ok("1\n".into());
+    }
     if let Some(files) = cmd.strip_prefix("rm -f ") {
         for f in files.split(' ') {
             w.files.remove(f);
@@ -391,7 +400,7 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 #[test]
-fn describe_answers_v1_2_without_a_key_or_the_network() {
+fn describe_answers_v1_6_without_a_key_or_the_network() {
     let out = Plugin::new(BIN).run(&["describe"]);
     assert_eq!(out.code, 0, "{}", out.stdout);
     let d: Describe = serde_json::from_value(out.json.clone()).unwrap();
@@ -402,14 +411,18 @@ fn describe_answers_v1_2_without_a_key_or_the_network() {
     assert_eq!(sizes, [("small", 2, 4), ("default", 4, 8), ("large", 8, 16), ("xlarge", 16, 32)]);
     assert_eq!((r.default_vcpu, r.default_ram_gb), (Some(4), Some(8)));
     assert!(!r.gpus.is_empty());
-    // v1.3: its Macs, 12c/16G with the Command Line Tools, leased a day at least.
+    // v1.3: its Macs, 12c/24G with the Command Line Tools, leased a day at least.
     assert_eq!(out.json["resources"]["templates"], json!(["t3os", "agent-browser", "universal", "omarchy", "minimal", "android", "t3"]));
     assert_eq!(out.json["fields"]["image"], true);
-    assert_eq!(out.json["resources"]["macos"], json!({ "min_lease_hours": 24, "vcpu": 12, "ram_gb": 16 }));
+    assert_eq!(out.json["resources"]["macos"], json!({ "min_lease_hours": 24, "vcpu": 12, "ram_gb": 24 }));
+    // v1.6: Windows in sizes of its own, and Android.
+    let windows = json!([{ "name": "default", "vcpu": 4, "ram_gb": 8 }, { "name": "large", "vcpu": 8, "ram_gb": 16 }, { "name": "xlarge", "vcpu": 16, "ram_gb": 32 }]);
+    assert_eq!(out.json["resources"]["windows"], json!({ "sizes": windows, "default_vcpu": 4, "default_ram_gb": 8, "license_surcharge": true }));
+    assert_eq!(out.json["resources"]["android"], json!({ "default_vcpu": 4, "default_ram_gb": 8, "template": "android" }));
     // A v1 hub refuses any `fields` key it does not know.
     let fields: Vec<&String> = out.json["fields"].as_object().unwrap().keys().collect();
     assert_eq!(fields, ["active_count", "age", "image", "live_sandboxes", "owning_thread", "resources", "stop_action", "warm_bases"]);
-    assert_eq!(out.json["capabilities"], json!({ "endpoint": true, "resume": true }));
+    assert_eq!(out.json["capabilities"], json!({ "endpoint": true, "resume": true, "screen": true, "screen_stream": true, "screen_vnc": true }));
 }
 
 #[test]
@@ -570,13 +583,67 @@ fn a_macos_create_takes_a_whole_mac_and_its_lease() {
     let linux = seen(&mock, "POST", "/v1/machines").pop().unwrap().body;
     assert!(linux.get("templateId").is_none() && linux.get("acceptMinimumLease").is_none() && linux["metadata"].get("pill.os").is_none(), "{linux}");
     mock.forget();
-    for args in [&["--os", "windows"][..], &["--os", "macos", "--gpu", "L4"], &["--os", "macos", "--size", "large"], &["--os", "macos", "--vcpu", "4"], &["--os", "macos", "--ram-gb", "8"], &["--os", "MacOS"]] {
+    for args in [&["--os", "solaris"][..], &["--os", "macos", "--gpu", "L4"], &["--os", "macos", "--size", "large"], &["--os", "macos", "--vcpu", "4"], &["--os", "macos", "--ram-gb", "8"], &["--os", "MacOS"]] {
         let mut all = vec!["create", "--image", "default", "--thread", "thr_m"];
         all.extend_from_slice(args);
         let out = plugin.run(&all);
         assert_eq!((out.code, out.error_code()), (2, Some("invalid_input")), "{args:?}: {}", out.stdout);
     }
     assert!(mock.seen().is_empty(), "refused before anything is sent: {:?}", mock.seen());
+}
+
+/// `create --os windows`: the `windows` template in one of its own sizes,
+/// its work folder made as any other's (Git Bash runs the same lines).
+#[test]
+fn a_windows_create_takes_its_template_and_one_of_its_sizes() {
+    let (mock, plugin, world) = instabox();
+    let create = |args: &[&str]| {
+        let mut all = vec!["create", "--image", "default", "--thread", "thr_w", "--os", "windows"];
+        all.extend_from_slice(args);
+        plugin.run(&all)
+    };
+    let out = create(&["--size", "large"]);
+    assert_eq!((out.code, out.json["state"].as_str(), out.json["image"].as_str()), (0, Some("running"), Some("windows")), "{}", out.stdout);
+    let body = seen(&mock, "POST", "/v1/machines").pop().unwrap().body;
+    assert_eq!((&body["templateId"], &body["vcpus"], &body["memMiB"]), (&json!("windows"), &json!(8), &json!(16384)), "{body}");
+    assert_eq!(body["metadata"], json!({ "pill": "1", "pill.thread": "thr_w", "pill.os": "windows" }));
+    assert!(body.get("acceptMinimumLease").is_none(), "{body}");
+    let mkdir = seen(&mock, "POST", "/exec").pop().unwrap();
+    assert_eq!(mkdir.body["argv"], json!(["sh", "-c", r#"mkdir -p "${HOME:-/tmp}/work""#]), "where `exec` and `sync` look");
+    // One asked no size says none: instabox.sh's default is 4c/8G.
+    assert_eq!(create(&[]).code, 0);
+    assert!(seen(&mock, "POST", "/v1/machines").pop().unwrap().body.get("vcpus").is_none());
+    mock.forget();
+    for args in [&["--size", "small"][..], &["--vcpu", "6", "--ram-gb", "12"], &["--vcpu", "8", "--ram-gb", "8"], &["--gpu", "L4"]] {
+        let out = create(args);
+        assert_eq!((out.code, out.error_code()), (2, Some("invalid_input")), "{args:?}: {}", out.stdout);
+    }
+    assert!(mock.seen().is_empty(), "refused before anything is sent: {:?}", mock.seen());
+    // The workspace's Windows vCPUs all in use: as a full plan, so the next provider is tried.
+    mock.always(Reply::error(403, "template_limit", "running Windows machines would pass the limit of 16 vCPUs"));
+    assert_eq!(create(&[]).error_code(), Some("capacity_exhausted"));
+    mock.clear();
+    drop(world);
+}
+
+/// `create --os android`: ready once its phone has booted; `starting`, never
+/// `running`, when that is not in the time it has.
+#[test]
+fn an_android_create_waits_for_its_phone() {
+    let (mock, plugin, world) = instabox();
+    world.lock().unwrap().boot_looks = 3;
+    let args = ["create", "--image", "default", "--thread", "thr_a", "--os", "android"];
+    let out = plugin.run(&args);
+    assert_eq!((out.code, out.json["state"].as_str(), out.json["image"].as_str()), (0, Some("running"), Some("android")), "{}", out.stdout);
+    let body = seen(&mock, "POST", "/v1/machines").pop().unwrap().body;
+    assert_eq!((&body["templateId"], &body["metadata"]["pill.os"], body.get("vcpus")), (&json!("android"), &json!("android"), None), "{body}");
+    let looks = seen(&mock, "POST", "/exec").iter().filter(|r| r.body["argv"][2].as_str().is_some_and(|l| l.contains("sys.boot_completed"))).count();
+    assert_eq!(looks, 4, "until it has booted");
+    world.lock().unwrap().boot_looks = u32::MAX;
+    let slow = plugin.clone().env("PILL_SANDBOX_INSTABOX_CREATE_WAIT_MS", "6500");
+    let out = slow.run(&args);
+    assert_eq!((out.code, out.json["state"].as_str()), (0, Some("starting")), "{}", out.stdout);
+    assert!(seen(&mock, "DELETE", "").is_empty() && out.json["id"].is_string(), "kept, and named");
 }
 
 /// `create --image <template>`: sent as `templateId` and kept in the

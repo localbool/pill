@@ -339,7 +339,7 @@ pub fn describe() -> Value {
         fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: false, age: true, resources: true, stop_action: true, warm_bases: true },
         // v1.1: outside `fields`, which a v1 hub checks against the fields
         // it knows, refusing the rest.
-        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false, renew: true }),
+        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false, renew: true, ..Capabilities::default() }),
         // v1.2: outside `fields` too, ignored by a hub that does not read it.
         resources: Some(describe_resources()),
         tier: None,

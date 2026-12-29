@@ -345,7 +345,7 @@ fn handle(state: &Mutex<State>, req: &Seen) -> Reply {
             None => Reply::json(404, json!({ "error": "process not found" })),
         },
         ("GET", ["filesystem", "", rest @ ..]) => match s.files.get(&format!("/{}", rest.join("/"))) {
-            Some(bytes) => Reply { status: 200, body: bytes.clone(), fault: None },
+            Some(bytes) => Reply { status: 200, body: bytes.clone(), fault: None, content_type: None },
             None => Reply::json(404, json!({ "error": format!("stat /{}: no such file or directory", rest.join("/")) })),
         },
         ("DELETE", ["filesystem", "", rest @ ..]) if req.query() == "recursive=true" => {

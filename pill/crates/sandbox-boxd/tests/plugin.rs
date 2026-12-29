@@ -70,7 +70,7 @@ fn grpc(msgs: &[Vec<u8>], code: u32, message: &str) -> Reply {
     body.push(0x80);
     body.extend((t.len() as u32).to_be_bytes());
     body.extend(t.as_bytes());
-    Reply { status: 200, body, fault: None }
+    Reply { status: 200, body, fault: None, content_type: None }
 }
 
 fn ok(msg: Msg) -> Reply {
@@ -522,11 +522,11 @@ fn grpc_refusals_and_broken_answers_are_json_errors() {
         // A message that is not protobuf.
         (grpc(&[vec![0x0B]], 0, ""), "network"),
         // No trailer: it never said how it ended.
-        (Reply { status: 200, body: frame(&Msg::new().string(5, "running").finish()), fault: None }, "network"),
+        (Reply { status: 200, body: frame(&Msg::new().string(5, "running").finish()), fault: None, content_type: None }, "network"),
         // Cut in a frame.
-        (Reply { status: 200, body: frame(b"abcdef")[..7].to_vec(), fault: None }, "network"),
+        (Reply { status: 200, body: frame(b"abcdef")[..7].to_vec(), fault: None, content_type: None }, "network"),
         // A head that says 4 GiB.
-        (Reply { status: 200, body: vec![0, 0xFF, 0xFF, 0xFF, 0xFF], fault: None }, "network"),
+        (Reply { status: 200, body: vec![0, 0xFF, 0xFF, 0xFF, 0xFF], fault: None, content_type: None }, "network"),
         // OK with no message at all.
         (grpc(&[], 0, ""), "network"),
     ];

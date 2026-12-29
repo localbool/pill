@@ -214,8 +214,7 @@ pub fn describe_resources() -> DescribeResources {
         default_vcpu: Some(default_vcpu),
         default_ram_gb: Some(default_ram_gb),
         gpus: Vec::new(),
-        macos: None,
-        templates: Vec::new(),
+        ..DescribeResources::default()
     }
 }
 
@@ -229,7 +228,7 @@ pub fn describe() -> Value {
         create: ["project", "ttl", "size", "vcpu", "ram_gb"].map(String::from).to_vec(),
         fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: false, age: true, resources: true, stop_action: true, warm_bases: false },
         // `endpoint` left out: a private one needs a key of its own (above).
-        capabilities: Some(Capabilities { endpoint: false, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false, renew: false }),
+        capabilities: Some(Capabilities { endpoint: false, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false, renew: false, ..Capabilities::default() }),
         resources: Some(describe_resources()),
         tier: None,
     };

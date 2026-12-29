@@ -302,10 +302,63 @@ pub struct JobSandbox {
 pub const OS_MACOS: &str = "macos";
 /// The `os` every job runs on when it names none.
 pub const OS_LINUX: &str = "linux";
+/// The `os` a job asks for a Windows sandbox with.
+pub const OS_WINDOWS: &str = "windows";
+/// The `os` a job asks for an Android sandbox with: a Linux one that runs
+/// Android in it.
+pub const OS_ANDROID: &str = "android";
+
+/// What a cloud sandbox runs: a job's `os`, read. On the wire it stays the
+/// word itself ([`JobSandbox::os`], `create --os <word>`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxOs {
+    #[default]
+    Linux,
+    Macos,
+    Windows,
+    Android,
+}
+
+impl SandboxOs {
+    pub const ALL: [SandboxOs; 4] = [SandboxOs::Linux, SandboxOs::Macos, SandboxOs::Windows, SandboxOs::Android];
+
+    /// The word it goes by in `os` and `create --os`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SandboxOs::Linux => OS_LINUX,
+            SandboxOs::Macos => OS_MACOS,
+            SandboxOs::Windows => OS_WINDOWS,
+            SandboxOs::Android => OS_ANDROID,
+        }
+    }
+
+    /// Its name as a person reads it.
+    pub fn name(self) -> &'static str {
+        match self {
+            SandboxOs::Linux => "Linux",
+            SandboxOs::Macos => "macOS",
+            SandboxOs::Windows => "Windows",
+            SandboxOs::Android => "Android",
+        }
+    }
+
+    /// The one `word` names, case and spaces aside.
+    pub fn parse(word: &str) -> Option<SandboxOs> {
+        SandboxOs::ALL.into_iter().find(|os| word.trim().eq_ignore_ascii_case(os.as_str()))
+    }
+
+    /// Why a job on it never has a GPU; None on Linux, which may.
+    pub fn no_gpu(self) -> Option<String> {
+        (self != SandboxOs::Linux).then(|| format!("{} sandboxes do not take GPUs", self.name()))
+    }
+}
 /// Why a macOS job has nowhere to run.
 pub const NO_MACOS_PROVIDER: &str = "no heavy-job sandbox provider allows macOS: turn on Allow macOS for one in Settings → Places";
-/// Why a macOS job never has a GPU.
-pub const MACOS_NO_GPU: &str = "macOS sandboxes do not take GPUs";
+/// Why a Windows job has nowhere to run.
+pub const NO_WINDOWS_PROVIDER: &str = "no heavy-job sandbox provider allows Windows: turn on Allow Windows for one in Settings → Places";
+/// Why an Android job has nowhere to run.
+pub const NO_ANDROID_PROVIDER: &str = "no heavy-job sandbox provider has Android sandboxes";
 
 // What a sandbox job brings back from its sandbox's work folder once its
 // command exits 0, before the sandbox is destroyed: packed there, read
@@ -440,8 +493,8 @@ impl JobSandbox {
     /// heavy jobs), the base its sandbox starts from and the warm base it
     /// boots from (`from`), by name: a base whose content changes under
     /// one name is the caller's to opt out of (`reuse_verified: false`).
-    /// A size, vCPUs, RAM, GPU or macOS OS asked for is part of it too: a
-    /// sized, GPU or macOS run never stands in for a default or Linux one.
+    /// A size, vCPUs, RAM, GPU or an OS other than Linux asked for is part of
+    /// it too: such a run never stands in for a default or Linux one.
     pub fn receipt_env(&self) -> String {
         let provider = self.provider.as_ref().map(|p| p.to_string()).unwrap_or_else(|| "auto".into());
         let named = |v: &Option<String>| v.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
@@ -461,8 +514,9 @@ impl JobSandbox {
         if let Some(gpu) = named(&self.gpu) {
             env.push_str(&format!("|gpu={gpu}"));
         }
-        if self.macos() {
-            env.push_str("|os=macos");
+        match self.target_os() {
+            SandboxOs::Linux => {}
+            os => env.push_str(&format!("|os={}", os.as_str())),
         }
         env
     }
@@ -470,9 +524,9 @@ impl JobSandbox {
     /// Whether a provider's own default template
     /// ([`SandboxProvider::default_image`]) is what a new sandbox for it
     /// starts from there: it names no base, warm base or running sandbox,
-    /// and asks for neither a macOS nor a GPU sandbox (each has its own).
+    /// and asks for a Linux sandbox with no GPU (any other has its own).
     pub fn takes_default_image(&self) -> bool {
-        self.sandbox.is_none() && self.from.is_none() && self.gpu.is_none() && !self.macos() && self.image() == SANDBOX_IMAGE_DEFAULT
+        self.sandbox.is_none() && self.from.is_none() && self.gpu.is_none() && self.target_os() == SandboxOs::Linux && self.image() == SANDBOX_IMAGE_DEFAULT
     }
 
     /// As [`JobSandbox::receipt_env`], on the providers it may run on: with
@@ -490,10 +544,16 @@ impl JobSandbox {
         env
     }
 
+    /// What its sandbox runs: its `os`, else Linux. One that names none is
+    /// refused by [`JobSandbox::check`] before this is read of it.
+    pub fn target_os(&self) -> SandboxOs {
+        self.os.as_deref().and_then(SandboxOs::parse).unwrap_or_default()
+    }
+
     /// Whether it asks for a macOS sandbox (`os: "macos"`, case and spaces
-    /// aside). Any other `os` is refused by [`JobSandbox::check`].
+    /// aside).
     pub fn macos(&self) -> bool {
-        self.os.as_deref().is_some_and(|os| os.trim().eq_ignore_ascii_case(OS_MACOS))
+        self.target_os() == SandboxOs::Macos
     }
 
     /// Whether the sandbox it runs in is destroyed once it ends: one made
@@ -600,12 +660,11 @@ impl JobSandbox {
             return Err("ask a named size or numbers, not both: leave out `size`, or `vcpu` and `ram_gb`".into());
         }
         if let Some(os) = &self.os {
-            let os = os.trim();
-            if !os.eq_ignore_ascii_case(OS_LINUX) && !os.eq_ignore_ascii_case(OS_MACOS) {
-                return Err(format!("`os` is `{OS_LINUX}` or `{OS_MACOS}`, not `{}`", os.escape_debug()));
-            }
-            if self.macos() && self.gpu.is_some() {
-                return Err(MACOS_NO_GPU.into());
+            let Some(named) = SandboxOs::parse(os) else {
+                return Err(format!("`os` is `{OS_LINUX}`, `{OS_MACOS}`, `{OS_WINDOWS}` or `{OS_ANDROID}`, not `{}`", os.trim().escape_debug()));
+            };
+            if let Some(why) = named.no_gpu().filter(|_| self.gpu.is_some()) {
+                return Err(why);
             }
         }
         for (n, name) in [(self.vcpu, "vcpu"), (self.ram_gb, "ram_gb")] {
@@ -1762,6 +1821,28 @@ pub fn kept_unreached(sandbox: &str) -> String {
 /// work out: never named.
 pub const NO_MACOS_PROVIDER_IN_REACH: &str = "no heavy-job sandbox provider in reach of this work allows macOS: set who may use one that does in Places first";
 
+/// As [`NO_WINDOWS_PROVIDER`], when one allows Windows but its reach leaves
+/// the work out: never named.
+pub const NO_WINDOWS_PROVIDER_IN_REACH: &str = "no heavy-job sandbox provider in reach of this work allows Windows: set who may use one that does in Places first";
+
+/// As [`NO_ANDROID_PROVIDER`], when one has them but its reach leaves the
+/// work out: never named.
+pub const NO_ANDROID_PROVIDER_IN_REACH: &str = "no heavy-job sandbox provider in reach of this work has Android sandboxes: set who may use one that does in Places first";
+
+/// Why a job on `os` finds no heavy-job provider that takes it; `beyond`:
+/// one out of its reach would. Linux is any provider's that has it.
+fn no_provider_for(os: SandboxOs, beyond: bool) -> &'static str {
+    match (os, beyond) {
+        (SandboxOs::Linux, _) => "no heavy-job sandbox provider has Linux sandboxes: name the kept sandbox's `provider`",
+        (SandboxOs::Macos, false) => NO_MACOS_PROVIDER,
+        (SandboxOs::Macos, true) => NO_MACOS_PROVIDER_IN_REACH,
+        (SandboxOs::Windows, false) => NO_WINDOWS_PROVIDER,
+        (SandboxOs::Windows, true) => NO_WINDOWS_PROVIDER_IN_REACH,
+        (SandboxOs::Android, false) => NO_ANDROID_PROVIDER,
+        (SandboxOs::Android, true) => NO_ANDROID_PROVIDER_IN_REACH,
+    }
+}
+
 /// Why a GPU job finds no heavy-job provider that allows GPUs.
 pub const NO_GPU_PROVIDER: &str = "no heavy-job sandbox provider allows GPUs: turn on Allow GPUs for one in Settings → Places";
 
@@ -1801,9 +1882,10 @@ pub fn job_providers_for<'a>(providers: &'a [SandboxProvider], asked: &JobSandbo
             if !heavy.is_empty() {
                 // Out of reach: never tried, as if it took no heavy jobs;
                 // said only as "in reach" when one of them would have taken
-                // the job (macOS, GPUs), never named.
+                // the job (its OS, GPUs), never named.
                 let unreached: Vec<&SandboxProvider> = heavy.iter().copied().filter(|p| !covers(p)).collect();
-                let no_macos = || if unreached.iter().any(|p| p.allows_macos()) { NO_MACOS_PROVIDER_IN_REACH } else { NO_MACOS_PROVIDER };
+                let os = asked.target_os();
+                let no_os = || no_provider_for(os, unreached.iter().any(|p| p.allows_os(os)));
                 heavy.retain(|p| covers(p));
                 if heavy.is_empty() {
                     return Err(NO_HEAVY_PROVIDER_REACHES.into());
@@ -1817,7 +1899,7 @@ pub fn job_providers_for<'a>(providers: &'a [SandboxProvider], asked: &JobSandbo
                 // built-in provider's are pill.dev's, known to all.
                 let image = asked.image();
                 let known_beyond = |p: &&SandboxProvider| p.kind == crate::places::SandboxKind::Integrated && p.has_template(image) && crate::places::built_in_template(image);
-                let template_asked = !asked.macos() && asked.gpu.is_none() && image != SANDBOX_IMAGE_DEFAULT && (heavy.iter().any(|p| p.has_template(image)) || unreached.iter().any(known_beyond));
+                let template_asked = os == SandboxOs::Linux && asked.gpu.is_none() && image != SANDBOX_IMAGE_DEFAULT && (heavy.iter().any(|p| p.has_template(image)) || unreached.iter().any(known_beyond));
                 if template_asked {
                     heavy.retain(|p| p.has_template(image));
                     if heavy.is_empty() {
@@ -1829,20 +1911,22 @@ pub fn job_providers_for<'a>(providers: &'a [SandboxProvider], asked: &JobSandbo
                     // provider named) is on the one heavy-job provider that
                     // allows macOS, never the first for heavy jobs (a Linux
                     // one, likely). With several, which one is never
-                    // guessed: the job names its `provider`.
-                    if asked.macos() {
-                        let macs: Vec<&SandboxProvider> = heavy.into_iter().filter(|p| p.allows_macos()).collect();
-                        return match macs.as_slice() {
-                            [] => Err(no_macos().into()),
+                    // guessed: the job names its `provider`. So for Windows
+                    // and Android.
+                    if os != SandboxOs::Linux {
+                        let able: Vec<&SandboxProvider> = heavy.into_iter().filter(|p| p.allows_os(os)).collect();
+                        return match able.as_slice() {
+                            [] => Err(no_os().into()),
                             [one] => Ok(vec![*one]),
                             several => Err(format!(
-                                "several heavy-job sandbox providers allow macOS: name the kept macOS sandbox's `provider` ({})",
+                                "several heavy-job sandbox providers allow {0}: name the kept {0} sandbox's `provider` ({1})",
+                                os.name(),
                                 several.iter().map(|p| format!("`{}` `{}`", p.name, p.id)).collect::<Vec<_>>().join(", ")
                             )),
                         };
                     }
-                    // A Linux sandbox is never one of a provider with Macs alone.
-                    heavy.retain(|p| !p.macos_only());
+                    // A Linux sandbox is never one of a provider with none.
+                    heavy.retain(|p| p.allows_os(os));
                     // One of a template is on a provider that offers it,
                     // which one of several never guessed either.
                     if template_asked {
@@ -1854,7 +1938,7 @@ pub fn job_providers_for<'a>(providers: &'a [SandboxProvider], asked: &JobSandbo
                     }
                     heavy.truncate(1);
                     if heavy.is_empty() {
-                        return Err("no heavy-job sandbox provider has Linux sandboxes: name the kept sandbox's `provider`".into());
+                        return Err(no_os().into());
                     }
                     return Ok(heavy);
                 }
@@ -1864,8 +1948,8 @@ pub fn job_providers_for<'a>(providers: &'a [SandboxProvider], asked: &JobSandbo
                 if asked.gpu.is_some() && !heavy.iter().any(|p| p.gpu_jobs()) {
                     return Err(if unreached.iter().any(|p| p.gpu_jobs()) { NO_GPU_PROVIDER_IN_REACH } else { NO_GPU_PROVIDER }.into());
                 }
-                if asked.macos() && !heavy.iter().any(|p| p.allows_macos()) {
-                    return Err(no_macos().into());
+                if os != SandboxOs::Linux && !heavy.iter().any(|p| p.allows_os(os)) {
+                    return Err(no_os().into());
                 }
                 let mut refused = Vec::new();
                 heavy.retain(|p| match p.check_job_request(asked) {
@@ -1951,7 +2035,7 @@ fn named(providers: &[&SandboxProvider]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::places::{SandboxFields, SandboxKind};
+    use crate::places::{SandboxAndroidSpec, SandboxFields, SandboxKind, SandboxResources, SandboxSizeSpec, SandboxWindowsSpec};
 
     /// P0-B: a sandbox job reuses a fresh green receipt by default; `force`,
     /// `reuse_verified: false`, a kept or named sandbox, no folder sent, or
@@ -2088,7 +2172,7 @@ mod tests {
         assert!(job_provider(&[], &asked).unwrap_err().contains("no sandbox provider is set up"));
     }
 
-    /// `os` is `linux` or `macos` (case and spaces aside), never with a GPU
+    /// `os` is one of four words (case and spaces aside), never with a GPU
     /// for a Mac; a macOS job goes only to heavy-job providers that allow
     /// it, passing over the rest in order, and fails saying so when none does.
     #[test]
@@ -2097,12 +2181,12 @@ mod tests {
         for ok in ["linux", "macos", " MacOS ", "LINUX"] {
             assert_eq!(os(ok).check(), Ok(()), "{ok:?}");
         }
-        for bad in ["windows", "", "darwin", "mac os"] {
-            assert!(os(bad).check().unwrap_err().contains("`os` is `linux` or `macos`"), "{bad:?}");
+        for bad in ["win", "", "darwin", "mac os"] {
+            assert!(os(bad).check().unwrap_err().contains("`os` is `linux`, `macos`, `windows` or `android`"), "{bad:?}");
         }
         assert!(os("macos").macos() && os(" MACOS").macos() && !os("linux").macos() && !JobSandbox::default().macos());
         let gpu = JobSandbox { gpu: Some("L4".into()), ..os("macos") };
-        assert_eq!(gpu.check().unwrap_err(), MACOS_NO_GPU);
+        assert_eq!(gpu.check().unwrap_err(), "macOS sandboxes do not take GPUs");
         assert_eq!(JobSandbox { gpu: Some("L4".into()), ..os("linux") }.check(), Ok(()));
         assert_eq!(serde_json::to_value(os("macos")).unwrap(), serde_json::json!({ "os": "macos" }));
         // Routing: Linux-only first, macOS-off second, allowed third.
@@ -2133,6 +2217,54 @@ mod tests {
         // Named, that one alone, as any job.
         let named = JobSandbox { provider: Some(SandboxProviderId::parse(A).unwrap()), sandbox: Some("sb_1".into()), ..os("linux") };
         assert_eq!(names(job_providers(&providers, &named).unwrap()), ["Linux"]);
+    }
+
+    /// Each OS has one word, on the wire, in `create --os` and in a
+    /// receipt's environment, where Linux is never said.
+    #[test]
+    fn a_sandbox_s_os_is_one_word() {
+        for (os, word) in [(SandboxOs::Linux, "linux"), (SandboxOs::Macos, "macos"), (SandboxOs::Windows, "windows"), (SandboxOs::Android, "android")] {
+            assert_eq!((os.as_str(), serde_json::to_value(os).unwrap()), (word, serde_json::json!(word)));
+            assert_eq!(serde_json::from_value::<SandboxOs>(serde_json::json!(word)).unwrap(), os);
+            assert_eq!(SandboxOs::parse(&format!(" {} ", word.to_uppercase())), Some(os));
+            let asked = JobSandbox { os: Some(word.into()), ..JobSandbox::default() };
+            assert_eq!((asked.check(), asked.target_os()), (Ok(()), os));
+            assert_eq!(asked.receipt_env(), if os == SandboxOs::Linux { "auto|default".to_owned() } else { format!("auto|default|os={word}") });
+            assert_eq!(asked.takes_default_image(), os == SandboxOs::Linux, "{word}: the default template is a Linux one");
+            let gpu = JobSandbox { gpu: Some("L4".into()), ..asked };
+            assert_eq!(gpu.check().is_ok(), os == SandboxOs::Linux, "{word}: a GPU is Linux's alone");
+        }
+        assert_eq!((SandboxOs::parse("darwin"), SandboxOs::default(), JobSandbox::default().target_os()), (None, SandboxOs::Linux, SandboxOs::Linux));
+    }
+
+    /// A Windows job goes only where the member allows Windows; an Android
+    /// one wherever its sandboxes are; each is kept to run in again on the
+    /// one provider that has it, and refused saying so where none does.
+    #[test]
+    fn a_windows_or_android_job_goes_only_where_it_may() {
+        let os = |os: &str| JobSandbox { os: Some(os.into()), ..JobSandbox::default() };
+        let names = |v: Vec<&SandboxProvider>| v.into_iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        let linux = SandboxResources { sizes: vec![SandboxSizeSpec::new("default", 4, 8)], default_vcpu: Some(4), default_ram_gb: Some(8), ..Default::default() };
+        let mut plain = provider(A, "Linux", true);
+        plain.resources = linux.clone();
+        let mut both = provider(B, "Both", true);
+        both.resources = SandboxResources {
+            windows: Some(SandboxWindowsSpec { sizes: linux.sizes.clone(), default_vcpu: Some(4), default_ram_gb: Some(8), license_surcharge: true }),
+            android: Some(SandboxAndroidSpec::default()),
+            ..linux
+        };
+        let off = [plain.clone(), both.clone()];
+        assert_eq!(job_providers(&off, &os("windows")).unwrap_err(), NO_WINDOWS_PROVIDER);
+        assert_eq!(names(job_providers(&off, &os("android")).unwrap()), ["Both"], "Android asks no switch");
+        both.sizing.allow_windows = true;
+        let on = [plain.clone(), both];
+        for word in ["windows", "android"] {
+            assert_eq!(names(job_providers(&on, &os(word)).unwrap()), ["Both"], "{word}");
+            let again = JobSandbox { sandbox: Some("m_1".into()), ..os(word) };
+            assert_eq!(names(job_providers(&on, &again).unwrap()), ["Both"], "{word}: never the first for heavy jobs");
+        }
+        assert_eq!(names(job_providers(&on, &os("linux")).unwrap()), ["Linux", "Both"], "Linux as before");
+        assert_eq!(job_providers(&[plain], &os("android")).unwrap_err(), NO_ANDROID_PROVIDER);
     }
 
     /// A job naming a template goes only where one is offered; a base no
@@ -2283,7 +2415,6 @@ mod tests {
     /// leaves every heavy-job provider that has it to overflow to.
     #[test]
     fn a_sized_job_may_overflow_to_a_provider_that_names_its_sizes_otherwise() {
-        use crate::places::{SandboxResources, SandboxSizeSpec};
         let sizes = [("small", 2, 4), ("medium", 4, 8), ("large", 8, 16), ("xlarge", 16, 32)].map(|(n, c, r)| SandboxSizeSpec::new(n, c, r)).to_vec();
         let mut own = provider(A, "Custom Heavy", true);
         own.resources = SandboxResources { sizes, default_vcpu: Some(4), default_ram_gb: Some(8), max_vcpu: Some(16), max_ram_gb: Some(32), ..Default::default() };

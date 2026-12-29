@@ -18,7 +18,7 @@ fn workspace(w: &World) -> Workspace {
 /// An update that changes none of a provider's job limits: the base the
 /// tests' updates fill in.
 fn limits_unchanged() -> SandboxProviderUpdate {
-    SandboxProviderUpdate { provider: SandboxProviderId::parse("sbx_01JD0000000000000000000000").unwrap(), name: None, credential: None, key: None, use_for_heavy_jobs: None, max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: None, default_image: None }
+    SandboxProviderUpdate { provider: SandboxProviderId::parse("sbx_01JD0000000000000000000000").unwrap(), name: None, credential: None, key: None, use_for_heavy_jobs: None, max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: None, allow_windows: None, default_image: None }
 }
 
 fn node(w: &World, id: &NodeId) -> Node {
@@ -1665,6 +1665,39 @@ fn allow_macos_is_set_only_where_macos_is_and_pruned_when_it_goes() {
     // Off again: the empty sizing reads back as none at all.
     w.ok(w.member(), set(&insta, false));
     assert!(workspace(&w).sandbox_providers[1].sizing.is_empty());
+}
+
+/// Allow Windows is as Allow macOS, and apart from it: the member's, only
+/// where Windows sandboxes are, off again once the plugin stops saying them.
+#[test]
+fn allow_windows_is_set_only_where_windows_is_and_pruned_when_it_goes() {
+    let mut w = World::new();
+    let add = |plugin: &str| Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: plugin.into(), name: None, credential: Some(format!("sandbox:{plugin}")), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true });
+    w.ok(w.member(), add("boat.dev"));
+    w.ok(w.member(), add("instabox.sh"));
+    let (boat, insta) = (workspace(&w).sandbox_providers[0].clone(), workspace(&w).sandbox_providers[1].clone());
+    let set = |p: &SandboxProvider, allow: bool| Command::SandboxProviderUpdate(SandboxProviderUpdate { provider: p.id.clone(), allow_windows: Some(allow), ..limits_unchanged() });
+    assert!(insta.supports_windows() && !insta.allows_windows(), "off until the member turns it on");
+    let refused = w.refused(w.member(), set(&boat, true));
+    assert!(refused.to_string().contains("has no Windows sandboxes (`allow_windows`)"), "{refused}");
+    let applied = w.ok(w.member(), set(&insta, true));
+    assert_eq!(events_of(&applied.events, EventKind::SandboxProviderUpdated)[0].detail["changed"], serde_json::json!(["allow_windows"]));
+    let now = workspace(&w).sandbox_providers[1].clone();
+    assert!(now.allows_windows() && !now.allows_macos(), "each its own switch");
+    // Its plugin says Macs and no Windows: Windows alone is turned off.
+    w.ok(w.member(), Command::SandboxProviderUpdate(SandboxProviderUpdate { provider: insta.id.clone(), allow_macos: Some(true), ..limits_unchanged() }));
+    let described = |windows: bool| {
+        let resources = SandboxResources { sizes: vec![SandboxSizeSpec::new("default", 4, 8)], macos: Some(SandboxMacosSpec::default()), windows: windows.then(SandboxWindowsSpec::default), ..Default::default() };
+        Command::HubSandboxDescribed(SandboxDescribed { provider: insta.id.clone(), fields: insta.fields, capabilities: Default::default(), resources })
+    };
+    w.hub(described(false)).unwrap();
+    let now = workspace(&w).sandbox_providers[1].clone();
+    assert!(!now.sizing.allow_windows && now.allows_macos());
+    // Said again: still off until the member turns it on.
+    w.hub(described(true)).unwrap();
+    assert!(!workspace(&w).sandbox_providers[1].allows_windows());
+    w.ok(w.member(), set(&insta, true));
+    assert!(workspace(&w).sandbox_providers[1].allows_windows());
 }
 
 /// A provider's default template is one it offers, where it lists any;

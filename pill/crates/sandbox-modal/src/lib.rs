@@ -291,8 +291,7 @@ pub fn describe_resources() -> DescribeResources {
         default_vcpu: Some(default_vcpu),
         default_ram_gb: Some(default_ram_gb),
         gpus: GPUS.iter().map(|g| (*g).to_owned()).collect(),
-        macos: None,
-        templates: Vec::new(),
+        ..DescribeResources::default()
     }
 }
 
@@ -307,7 +306,7 @@ pub fn describe() -> Value {
         create: ["project", "ttl", "size", "vcpu", "ram_gb", "gpu"].map(String::from).to_vec(),
         fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: false, age: true, resources: true, stop_action: true, warm_bases: false },
         // A Modal sandbox that has stopped does not run again: no `resume`.
-        capabilities: Some(Capabilities { endpoint: true, resume: false, closed_inbound: None, bind_all_interfaces: true, endpoint_revoke: false, renew: false }),
+        capabilities: Some(Capabilities { endpoint: true, resume: false, closed_inbound: None, bind_all_interfaces: true, endpoint_revoke: false, renew: false, ..Capabilities::default() }),
         resources: Some(describe_resources()),
         tier: None,
     };

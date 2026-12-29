@@ -1,6 +1,6 @@
 [package]
 name = "pill-sandbox-instabox"
-description = "instabox.sh as a pill sandbox provider: the Pill Sandbox Plugin API, v1 through v1.2 (docs/pill-sandbox-plugin-spec.md), over instabox.sh's REST API (https://api.instabox.sh/v1/openapi.json)."
+description = "instabox.sh as a pill sandbox provider: the Pill Sandbox Plugin API, v1 through v1.6 (docs/pill-sandbox-plugin-spec.md), over instabox.sh's REST API (https://api.instabox.sh/v1/openapi.json)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

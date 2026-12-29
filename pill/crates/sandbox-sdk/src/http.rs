@@ -201,6 +201,30 @@ impl Api {
     /// as `@host/x` after the base would name another host than the one
     /// [`check_base`] let through.
     pub fn call(&self, method: Method, path: &str, body: Option<&Value>, headers: &[(&str, &str)], within: Duration) -> Result<Value, ApiError> {
+        let (status, _, body) = self.ask(method, path, body, headers, "application/json", within)?;
+        self.read(status, &body)
+    }
+
+    /// One request whose answer may come as server-sent events, read to its
+    /// end: the events in their order, or the whole JSON answer from a
+    /// server that does not stream it. A refusal is as [`Api::call`]'s.
+    pub fn call_events(&self, method: Method, path: &str, body: Option<&Value>, headers: &[(&str, &str)], within: Duration) -> Result<Answered, ApiError> {
+        let (status, kind, body) = self.ask(method, path, body, headers, "text/event-stream, application/json", within)?;
+        let streams = kind.split(';').next().is_some_and(|k| k.trim().eq_ignore_ascii_case("text/event-stream"));
+        if (200..300).contains(&status) && streams {
+            return Ok(Answered::Events(events(&String::from_utf8_lossy(&body))));
+        }
+        self.read(status, &body).map(Answered::Whole)
+    }
+
+    /// An answer's JSON, or its error with every secret hidden.
+    fn read(&self, status: u16, body: &[u8]) -> Result<Value, ApiError> {
+        let secrets: Vec<&str> = self.auth.secret().into_iter().chain(self.extra_secrets.iter().map(String::as_str)).collect();
+        answer_hiding(self.provider, status, body, &secrets)
+    }
+
+    /// Sends one request: its status, content type and whole body.
+    fn ask(&self, method: Method, path: &str, body: Option<&Value>, headers: &[(&str, &str)], accept: &str, within: Duration) -> Result<(u16, String, Bytes), ApiError> {
         if !path.starts_with('/') {
             return Err(ApiError::Refused { provider: self.provider, why: format!("a request's path starts with `/`, not `{}`", crate::redact_url_tokens(&path.chars().take(40).collect::<String>())) });
         }
@@ -215,7 +239,7 @@ impl Api {
             Auth::Header(name, value) => req = req.header(name.as_str(), value.as_str()),
             Auth::None => {}
         }
-        req = req.header("Accept", "application/json").header("User-Agent", self.user_agent.as_str());
+        req = req.header("Accept", accept).header("User-Agent", self.user_agent.as_str());
         if body.is_some() {
             req = req.header("Content-Type", "application/json");
         }
@@ -232,20 +256,65 @@ impl Api {
         let asked = async move {
             let res = client.request(req).await.map_err(|err| ApiError::Network { provider, why: describe_error(&err) })?;
             let status = res.status().as_u16();
+            let kind = res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
             let body = Limited::new(res.into_body(), ANSWER_MOST)
                 .collect()
                 .await
                 .map_err(|err| ApiError::Network { provider, why: format!("the answer could not be read: {err}") })?
                 .to_bytes();
-            Ok::<_, ApiError>((status, body))
+            Ok::<_, ApiError>((status, kind, body))
         };
-        let (status, body) = self
-            .runtime
-            .block_on(async { tokio::time::timeout(within, asked).await })
-            .map_err(|_| self.network(format!("no answer within {} s", within.as_secs())))??;
-        let secrets: Vec<&str> = self.auth.secret().into_iter().chain(self.extra_secrets.iter().map(String::as_str)).collect();
-        answer_hiding(self.provider, status, &body, &secrets)
+        self.runtime.block_on(async { tokio::time::timeout(within, asked).await }).map_err(|_| self.network(format!("no answer within {} s", within.as_secs())))?
     }
+}
+
+/// What [`Api::call_events`] got.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answered {
+    Events(Vec<Event>),
+    /// The whole answer, as JSON: the server did not stream it.
+    Whole(Value),
+}
+
+/// One server-sent event: its name (empty for none) and its data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    pub name: String,
+    pub data: String,
+}
+
+/// The server-sent events in `text`: each ended by a blank line, comments
+/// (`: ping`) passed over, several `data` lines joined by a line break. One
+/// cut before its blank line is none.
+pub fn events(text: &str) -> Vec<Event> {
+    let mut out = Vec::new();
+    let (mut name, mut data) = (String::new(), None::<String>);
+    for line in text.split_inclusive('\n') {
+        // Cut before its line ended.
+        let Some(line) = line.strip_suffix('\n') else { break };
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.is_empty() {
+            if let Some(data) = data.take() {
+                out.push(Event { name: std::mem::take(&mut name), data });
+            }
+            name.clear();
+            continue;
+        }
+        let (field, value) = line.split_once(':').unwrap_or((line, ""));
+        let value = value.strip_prefix(' ').unwrap_or(value);
+        match field {
+            "event" => name = value.to_owned(),
+            "data" => match &mut data {
+                Some(data) => {
+                    data.push('\n');
+                    data.push_str(value);
+                }
+                None => data = Some(value.to_owned()),
+            },
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Whether `base` is an address a key may be sent to: `https://` anywhere,
@@ -328,6 +397,37 @@ pub fn query(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_sent_events_are_read_whole() {
+        let e = |name: &str, data: &str| Event { name: name.into(), data: data.into() };
+        let text = ": ping\n\nevent: stdout\ndata: {\"data\":\"a\\n\"}\n\nevent:exit\r\ndata: one\r\ndata: two\r\n\r\ndata: bare\n\nevent: named only\n\ndata: x\n\nevent: cut\ndata: never";
+        assert_eq!(events(text), [e("stdout", "{\"data\":\"a\\n\"}"), e("exit", "one\ntwo"), e("", "bare"), e("", "x")]);
+        assert_eq!(events("data: no blank line\n"), []);
+        assert_eq!(events(""), []);
+    }
+
+    /// Streamed or whole, a refusal is read alike, with no secret in it.
+    #[test]
+    fn a_streamed_answer_is_events_or_the_whole_answer() {
+        use crate::testing::{MockApi, Reply};
+        static P: Provider = Provider { name: "p", passed_on: &[], v12_codes: true };
+        let mock = MockApi::start(|req| match req.path() {
+            "/stream" => Reply::events("event: exit\ndata: {}\n\n"),
+            "/whole" => Reply::json(200, serde_json::json!({ "exitCode": 0 })),
+            _ => Reply::error(409, "machine_not_running", &format!("key {}", req.header("x-api-key").unwrap_or_default())),
+        });
+        let api = Api::new(&P, &mock.url, Auth::Header("X-API-Key".into(), "k-0123456789".into()), "t").unwrap();
+        let ask = |path: &str| api.call_events(Method::POST, path, None, &[], Duration::from_secs(5));
+        assert_eq!(ask("/stream").unwrap(), Answered::Events(vec![Event { name: "exit".into(), data: "{}".into() }]));
+        assert_eq!(ask("/whole").unwrap(), Answered::Whole(serde_json::json!({ "exitCode": 0 })));
+        let refused = ask("/other").unwrap_err();
+        assert_eq!((refused.status(), refused.code()), (Some(409), "machine_not_running"));
+        assert!(!refused.to_string().contains("k-0123456789"), "{refused}");
+        assert_eq!(mock.seen()[0].header("accept"), Some("text/event-stream, application/json"));
+        api.call(Method::GET, "/whole", None, &[], Duration::from_secs(5)).unwrap();
+        assert_eq!(mock.seen().last().unwrap().header("accept"), Some("application/json"));
+    }
     use crate::testing::{Fault, MockApi, Reply};
     use crate::Fail;
     use serde_json::json;

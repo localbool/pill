@@ -102,6 +102,7 @@ export const PRODUCT_FEATURE_IDS = [
   "asks_notices_ux_v2",
   "low_bandwidth_mode",
   "vault_card_save",
+  "sandbox_screens",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];

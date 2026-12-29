@@ -35,12 +35,12 @@ pub use pill_sandbox_modal::grpc::frame;
 
 /// A 2xx answer of one message.
 pub fn ok(message: &impl Message) -> Reply {
-    Reply { status: 200, body: frame(&message.encode_to_vec()), fault: None }
+    Reply { status: 200, body: frame(&message.encode_to_vec()), fault: None, content_type: None }
 }
 
 /// A 2xx answer of a stream of messages.
 pub fn stream<M: Message>(messages: &[M]) -> Reply {
-    Reply { status: 200, body: messages.iter().flat_map(|m| frame(&m.encode_to_vec())).collect(), fault: None }
+    Reply { status: 200, body: messages.iter().flat_map(|m| frame(&m.encode_to_vec())).collect(), fault: None, content_type: None }
 }
 
 /// The message a call sent, decoded.

@@ -2,8 +2,9 @@
 //!
 //! `pill-sandbox-instabox` speaks the Pill Sandbox Plugin API, v1 with the
 //! v1.1 thread additions (`endpoint`, `resume`), v1.2's resource catalog
-//! and header-authenticated endpoints, and v1.3's macOS sandboxes
-//! (`create --os macos`; `docs/pill-sandbox-plugin-spec.md`),
+//! and header-authenticated endpoints, v1.3's macOS sandboxes and v1.6's
+//! Windows and Android ones (`create --os`) and screens (`screen-start` and
+//! the rest, [`screen`]; `docs/pill-sandbox-plugin-spec.md`),
 //! over instabox.sh's REST API (`https://api.instabox.sh/v1/openapi.json`):
 //!
 //! - Every change of a sandbox (`POST /v1/machines`, `start`, `stop`,
@@ -18,19 +19,27 @@
 //!   byte; and `sync` reads the packed work tree back in pieces.
 //! - A macOS sandbox (`create --os macos`) is made from the `macos`
 //!   template with its Mac lease accepted (`acceptMinimumLease`: a whole
-//!   Apple Silicon Mac, 12 vCPUs and 16 GiB, billed 24 hours at least),
+//!   Apple Silicon Mac, 12 vCPUs and 24 GiB, billed 24 hours at least),
 //!   never sized or given a GPU. `stop` and `destroy` say `now`, so a Mac
 //!   inside its lease's minimum is stopped or freed at once (its slot taken
 //!   by the next macOS create under the same lease), not at the lease's
 //!   end; `now` does nothing to a Linux sandbox. Every line run in a
 //!   sandbox is POSIX, BSD's tools and GNU's alike.
+//! - A Windows sandbox (`create --os windows`) is made from the `windows`
+//!   template in one of its three sizes ([`WINDOWS_SIZES`]), its licence
+//!   billed on top. Its commands run in Git Bash as `dev`, so the lines run
+//!   there are the ones run anywhere, the work folder under its home.
+//! - An Android sandbox (`create --os android`) is a Linux one of the
+//!   `android` template with a phone in a container: ready once the phone
+//!   has booted, never smaller than instabox.sh's default size.
 //! - A Linux sandbox starts from the template `create --image` names
 //!   (`t3os`, `t3os@v1`: `templateId`), else `INSTABOX_TEMPLATE`'s (for the
 //!   plugin run by hand: pill gives a plugin none of its environment, and
 //!   passes the member's Default template as `--image`), else instabox.sh's
 //!   own default ([`DEFAULT_TEMPLATE`]). A size's name there
 //!   is a size, as it always was. A GPU sandbox starts from its type's own
-//!   template and a macOS one from `macos`, never from either.
+//!   template and a macOS, Windows or Android one from its OS's, never from
+//!   either.
 //! - `endpoint` publishes a private port (`POST /v1/machines/{id}/ports`,
 //!   `access: private`) and answers its clean `https://` URL with the port's
 //!   token (`ibp_...`) as `Authorization: Bearer` in `headers` (which the
@@ -45,13 +54,16 @@ use base64::Engine;
 use pill_sandbox_sdk::args::{after_dashes, count_up_to, flag, no_more, one_of, option, options, ttl_s};
 use pill_sandbox_sdk::deadline::{CREATE_WAIT, REQUEST, RESUME_WAIT};
 use pill_sandbox_sdk::http::query;
-use pill_sandbox_sdk::protocol::{Capabilities, Describe, DescribeMacos, DescribeResources, EndpointAnswer, Fields, SizeTier, API};
+use pill_sandbox_sdk::protocol::{Capabilities, Describe, DescribeAndroid, DescribeMacos, DescribeResources, DescribeWindows, EndpointAnswer, Fields, SizeTier, API};
 use pill_sandbox_sdk::util::{clean_name, epoch_s, idempotency_key, now_s, positive};
 use pill_sandbox_sdk::{call_timeout, codes, exit_code, port, sandbox_id, segment, shell_line, within_call, Api, ApiError, Auth, Deadline, Done, Fail, Method, Provider};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
+
+mod adb;
+pub mod screen;
 
 /// The name the key is declared under.
 pub const KEY_VAR: &str = "INSTABOX_API_KEY";
@@ -102,13 +114,73 @@ pub const DEFAULT_TEMPLATE: &str = "agent-browser";
 /// The template a macOS sandbox is made from (`GET /v1/templates`).
 pub const MACOS_TEMPLATE: &str = "macos";
 /// A macOS sandbox's Mac, as instabox.sh gives every one: Apple Silicon,
-/// 12 vCPUs, 16 GiB, with the Xcode Command Line Tools, leased 24 hours at
+/// 12 vCPUs, 24 GiB, with the Xcode Command Line Tools, leased 24 hours at
 /// least.
 pub const MACOS_VCPU: u32 = 12;
-pub const MACOS_RAM_GB: u32 = 16;
+pub const MACOS_RAM_GB: u32 = 24;
 pub const MACOS_LEASE_HOURS: u32 = 24;
-/// `create --os`'s values.
-pub const OS_NAMES: [&str; 2] = ["linux", "macos"];
+/// The template a Windows sandbox is made from, and the sizes one comes in:
+/// instabox.sh's from its default up, each with a licence billed by vCPU.
+pub const WINDOWS_TEMPLATE: &str = "windows";
+pub const WINDOWS_SIZES: [(&str, u32, u32); 3] = [SIZES[1], SIZES[2], SIZES[3]];
+/// The template an Android sandbox is made from, the container its phone
+/// runs in, and the least it runs in: instabox.sh's default size.
+pub const ANDROID_TEMPLATE: &str = "android";
+pub const ANDROID_CONTAINER: &str = "instabox-android";
+/// `--os`'s values.
+pub const OS_NAMES: [&str; 4] = ["linux", "macos", "windows", "android"];
+
+/// What a sandbox runs, as `--os` names it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Os {
+    #[default]
+    Linux,
+    Macos,
+    Windows,
+    Android,
+}
+
+impl Os {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Os::Linux => OS_NAMES[0],
+            Os::Macos => OS_NAMES[1],
+            Os::Windows => OS_NAMES[2],
+            Os::Android => OS_NAMES[3],
+        }
+    }
+
+    /// Its name as a person reads it.
+    fn name(self) -> &'static str {
+        match self {
+            Os::Linux => "Linux",
+            Os::Macos => "macOS",
+            Os::Windows => "Windows",
+            Os::Android => "Android",
+        }
+    }
+
+    /// `--os`'s value: one of [`OS_NAMES`].
+    pub fn asked(raw: &str) -> Result<Os, Fail> {
+        one_of("--os", raw, &OS_NAMES)?;
+        Ok(Os::of(raw).unwrap_or_default())
+    }
+
+    /// The one a word or a template's id names; none for any other.
+    fn of(word: &str) -> Option<Os> {
+        [Os::Linux, Os::Macos, Os::Windows, Os::Android].into_iter().find(|os| os.as_str() == word)
+    }
+
+    /// The template it is made from alone; none for Linux, which has many.
+    fn template(self) -> Option<&'static str> {
+        match self {
+            Os::Linux => None,
+            Os::Macos => Some(MACOS_TEMPLATE),
+            Os::Windows => Some(WINDOWS_TEMPLATE),
+            Os::Android => Some(ANDROID_TEMPLATE),
+        }
+    }
+}
 /// Ports instabox.sh keeps for itself (the desktop's VNC and Orca).
 pub const RESERVED_PORTS: &[u16] = &[5901, 6768];
 /// `--ttl`'s seconds become `archiveSeconds`: the sandbox is stopped (its
@@ -157,6 +229,11 @@ const PAGE: u32 = 100;
 /// The least time `create` keeps for making the work folder once its
 /// sandbox runs; with less, `exec` makes it.
 const MKDIR_LEAST: Duration = Duration::from_secs(5);
+/// How long `screen-start` waits for a screen: a template without a desktop
+/// installs one first (about half a minute), and a phone boots.
+const SCREEN_WAIT_MS: u64 = 180_000;
+/// How long one `screen-action` may take, when pill gives no time.
+const ACTION_WITHIN_MS: u64 = 60_000;
 /// The least time `create` keeps, after waiting out a `429 rate_limited`,
 /// for the create itself and its sandbox to start.
 const CREATE_AFTER_WAIT: Duration = Duration::from_secs(15);
@@ -189,6 +266,10 @@ pub struct Env {
     pub exec_within: Duration,
     /// All `stop`, `kill`, `destroy` and `count` may take.
     pub overall: Duration,
+    /// How long `screen-start` waits for a screen to run.
+    pub screen_wait: Duration,
+    /// All one `screen-action` may take.
+    pub action_within: Duration,
 }
 
 impl Env {
@@ -211,6 +292,8 @@ impl Env {
             exec_wait: millis("PILL_SANDBOX_INSTABOX_EXEC_WAIT_MS", 30_000),
             exec_within: within_call(EXEC_WITHIN, call_s),
             overall: millis("PILL_SANDBOX_INSTABOX_DEADLINE_MS", OVERALL_MS),
+            screen_wait: wait("PILL_SANDBOX_INSTABOX_SCREEN_WAIT_MS", SCREEN_WAIT_MS, SCREEN_WAIT_MS),
+            action_within: wait("PILL_SANDBOX_INSTABOX_ACTION_MS", ACTION_WITHIN_MS, ACTION_WITHIN_MS),
         }
     }
 
@@ -312,6 +395,8 @@ pub fn describe_resources() -> DescribeResources {
         default_ram_gb: Some(default_ram_gb),
         gpus: GPUS.iter().map(|(shown, _)| (*shown).to_owned()).collect(),
         macos: Some(DescribeMacos { min_lease_hours: Some(MACOS_LEASE_HOURS), vcpu: Some(MACOS_VCPU), ram_gb: Some(MACOS_RAM_GB), xcode_preinstalled: false }),
+        windows: Some(DescribeWindows { sizes: WINDOWS_SIZES.iter().map(|(name, cpu, ram)| SizeTier::new(name, *cpu, *ram)).collect(), default_vcpu: Some(default_vcpu), default_ram_gb: Some(default_ram_gb), license_surcharge: true }),
+        android: Some(DescribeAndroid { default_vcpu: Some(default_vcpu), default_ram_gb: Some(default_ram_gb), template: Some(ANDROID_TEMPLATE.into()) }),
         templates: TEMPLATES.iter().map(|t| (*t).to_owned()).collect(),
     }
 }
@@ -327,7 +412,7 @@ pub fn describe() -> Value {
         fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: true, age: true, resources: true, stop_action: true, warm_bases: false },
         // instabox.sh has no inbound modes: a sandbox takes no connection
         // but through its API and the ports it publishes.
-        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false, renew: false }),
+        capabilities: Some(Capabilities { endpoint: true, resume: true, screen: true, screen_stream: true, screen_vnc: true, ..Capabilities::default() }),
         resources: Some(describe_resources()),
         tier: None,
     };
@@ -417,7 +502,7 @@ pub fn list_item(machine: &Value, now: i64) -> Option<Value> {
 /// Runs one command. `stdin` is read by `exec` alone.
 pub fn run(args: &[String], env: &Env, stdin: &mut dyn FnMut() -> Result<Option<Vec<u8>>, Fail>) -> Result<Done, Fail> {
     let Some(command) = args.first() else {
-        return Err(Fail::usage("name a command: describe, count, list, create, status, exec, sync, stop, kill, destroy, endpoint or resume"));
+        return Err(Fail::usage("name a command: describe, count, list, create, status, exec, sync, stop, kill, destroy, endpoint, resume or a screen's (screen-start, screen-action, ...)"));
     };
     let rest = &args[1..];
     match command.as_str() {
@@ -444,20 +529,12 @@ pub fn run(args: &[String], env: &Env, stdin: &mut dyn FnMut() -> Result<Option<
                 ram_gb: option(&given, "--ram-gb").map(|v| count_up_to("--ram-gb", v, MAX_RAM_GB)).transpose()?,
                 gpu: option(&given, "--gpu").map(gpu).transpose()?,
                 isolated,
-                macos: option(&given, "--os").map(|os| one_of("--os", os, &OS_NAMES)).transpose()? == Some("macos"),
+                os: option(&given, "--os").map(Os::asked).transpose()?.unwrap_or_default(),
             };
             if opts.size.is_some() && (opts.vcpu.is_some() || opts.ram_gb.is_some()) {
                 return Err(Fail::invalid_input("name a `--size`, or `--vcpu` and `--ram-gb`, not both"));
             }
-            // A Mac comes as it is: never sized, never with a GPU.
-            if opts.macos {
-                if opts.gpu.is_some() {
-                    return Err(Fail::invalid_input("macOS sandboxes do not take GPUs (`--gpu`)"));
-                }
-                if opts.size.is_some() || opts.vcpu.is_some() || opts.ram_gb.is_some() {
-                    return Err(Fail::invalid_input(format!("instabox.sh's macOS sandboxes are one Apple Silicon size ({MACOS_VCPU}c/{MACOS_RAM_GB}G): leave out `--size`, `--vcpu` and `--ram-gb`")));
-                }
-            }
+            opts.check_os()?;
             create(&env.api()?, env, image, thread, &opts).map(Done::Json)
         }
         "status" | "stop" | "kill" | "destroy" | "resume" => {
@@ -503,6 +580,7 @@ pub fn run(args: &[String], env: &Env, stdin: &mut dyn FnMut() -> Result<Option<
             }
             endpoint(&env.api()?, env, id, port, public).map(Done::Json)
         }
+        _ if command.starts_with("screen-") => screen::run(command, rest, env, stdin),
         "warm" => Err(Fail::unsupported("instabox.sh keeps no warm bases for pill (`warm_bases` is not declared)")),
         other => Err(Fail::unknown_command(other)),
     }
@@ -665,11 +743,42 @@ pub struct CreateOpts<'a> {
     pub gpu: Option<&'static str>,
     /// None of the account's Secrets, Vault items or identities.
     pub isolated: bool,
-    /// v1.3 `--os macos`: the `macos` template, its Mac lease accepted.
-    pub macos: bool,
+    /// v1.3 `--os`: any but Linux is made from its OS's own template, a
+    /// Mac's with its lease accepted.
+    pub os: Os,
 }
 
 impl CreateOpts<'_> {
+    /// Whether its size and GPU are ones its OS comes in: a Mac as it is,
+    /// Windows in its own sizes, Android from the default size up, and none
+    /// of them with a GPU.
+    fn check_os(&self) -> Result<(), Fail> {
+        if self.os == Os::Linux {
+            return Ok(());
+        }
+        if self.gpu.is_some() {
+            return Err(Fail::invalid_input(format!("{} sandboxes do not take GPUs (`--gpu`)", self.os.name())));
+        }
+        let (numbers, named) = self.sized("");
+        match self.os {
+            Os::Macos if self.size.is_some() || self.vcpu.is_some() || self.ram_gb.is_some() => {
+                Err(Fail::invalid_input(format!("instabox.sh's macOS sandboxes are one Apple Silicon size ({MACOS_VCPU}c/{MACOS_RAM_GB}G): leave out `--size`, `--vcpu` and `--ram-gb`")))
+            }
+            Os::Windows if !WINDOWS_SIZES.iter().any(|(name, _, _)| Some(*name) == named) => {
+                let sizes: Vec<String> = WINDOWS_SIZES.iter().map(|(name, cpu, ram)| format!("{name} ({cpu}c/{ram}G)")).collect();
+                Err(Fail::invalid_input(format!("instabox.sh's Windows sandboxes are {}: name one of them (`--size`), or its `--vcpu` and `--ram-gb`", sizes.join(", "))))
+            }
+            Os::Android => {
+                let (least_cpu, least_ram) = resources(DEFAULT_SIZE).unwrap_or((4, 8));
+                match numbers {
+                    Some((cpu, ram)) if cpu < least_cpu || ram < least_ram => Err(Fail::invalid_input(format!("an Android sandbox needs {least_cpu}c/{least_ram}G at least"))),
+                    _ => Ok(()),
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The vCPUs and GiB asked, and the size they are when they are one.
     fn sized(&self, image: &str) -> (Option<(u32, u32)>, Option<&'static str>) {
         match (self.vcpu, self.ram_gb) {
@@ -720,7 +829,7 @@ pub fn template(raw: &str) -> Result<String, Fail> {
     let base = base.to_ascii_lowercase();
     match base.as_str() {
         "macos" => return Err(Fail::invalid_input(format!("`{shown}` is not a Linux template: ask for a Mac with `--os macos`"))),
-        "windows" => return Err(Fail::invalid_input(format!("`{shown}` is not a Linux template: pill makes no Windows sandboxes"))),
+        "windows" => return Err(Fail::invalid_input(format!("`{shown}` is not a Linux template: ask for Windows with `--os windows`"))),
         _ if base == "gpu" || base.starts_with("gpu-") => return Err(Fail::invalid_input(format!("`{shown}` is not a Linux template: ask for a GPU with `--gpu <type>`"))),
         _ => {}
     }
@@ -734,14 +843,15 @@ pub fn template(raw: &str) -> Result<String, Fail> {
 
 /// The template a sandbox asked `image` starts from, `default` being
 /// [`TEMPLATE_VAR`]'s: None where instabox.sh picks it (its own default, a
-/// GPU type's) and on a Mac. An `image` asked of a GPU sandbox or a Mac,
-/// which have their own, is refused, never dropped.
+/// GPU type's) and where the OS says it. An `image` asked of a GPU sandbox,
+/// a Mac, Windows or Android, which have their own, is refused, never
+/// dropped.
 fn chosen_template(image: &str, default: Option<&str>, opts: &CreateOpts) -> Result<Option<String>, Fail> {
     let image = image.trim();
     let asked = Some(image).filter(|i| !names_no_template(i));
-    if opts.macos {
-        return match asked.filter(|i| !i.eq_ignore_ascii_case(MACOS_TEMPLATE)) {
-            Some(_) => Err(Fail::invalid_input("a macOS sandbox starts from instabox.sh's `macos` template alone: leave out `--image`")),
+    if let Some(own) = opts.os.template() {
+        return match asked.filter(|i| !i.eq_ignore_ascii_case(own)) {
+            Some(_) => Err(Fail::invalid_input(format!("{} sandboxes start from instabox.sh's `{own}` template alone: leave out `--image`", opts.os.name()))),
             None => Ok(None),
         };
     }
@@ -765,17 +875,21 @@ fn create_body(image: &str, template: Option<&str>, thread: &str, opts: &CreateO
     if let Some(project) = opts.project.filter(|p| !p.is_empty()) {
         meta.insert("pill.project".into(), json!(project));
     }
-    if opts.macos {
-        meta.insert("pill.os".into(), json!(MACOS_TEMPLATE));
+    if opts.os != Os::Linux {
+        meta.insert("pill.os".into(), json!(opts.os.as_str()));
     }
     if let Some(template) = template {
         meta.insert("pill.template".into(), json!(template));
     }
     let mut body = json!({ "name": machine_name(thread, suffix), "metadata": meta });
-    if opts.macos {
+    if let Some(own) = opts.os.template() {
+        body["templateId"] = json!(own);
+    }
+    // An image that names a size sizes a Linux sandbox alone.
+    let image = if opts.os == Os::Linux { image } else { "" };
+    if opts.os == Os::Macos {
         // A whole Mac, its 24-hour lease accepted (else `400
         // minimum_lease_required`); its size is the Mac's, never asked.
-        body["templateId"] = json!(MACOS_TEMPLATE);
         body["acceptMinimumLease"] = json!(true);
     } else if let (Some((vcpu, ram_gb)), _) = opts.sized(image) {
         body["vcpus"] = json!(vcpu);
@@ -812,13 +926,13 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
     // one instabox.sh says it gave. Left out for a GPU sandbox instabox.sh
     // names none of.
     let said = |mut out: Value, machine: &Value| {
-        let sized = image_size(image).filter(|s| !opts.macos && opts.gpu.is_none() && *s != DEFAULT_SIZE).map(str::to_owned);
+        let sized = image_size(image).filter(|s| opts.os == Os::Linux && opts.gpu.is_none() && *s != DEFAULT_SIZE).map(str::to_owned);
         let chosen = template.clone();
         let pinned = template.as_deref().is_some_and(|t| t.contains('@'));
         let started = match template_of(machine) {
             Some((id, Some(version))) if pinned => Some(format!("{id}@{version}")),
             Some((id, _)) => chosen.filter(|t| t.split('@').next() == Some(id)).or_else(|| Some(id.to_owned())),
-            None if opts.macos => Some(MACOS_TEMPLATE.to_owned()),
+            None if opts.os != Os::Linux => opts.os.template().map(str::to_owned),
             None if opts.gpu.is_some() => None,
             None => chosen.or_else(|| Some(DEFAULT_TEMPLATE.to_owned())),
         };
@@ -834,6 +948,11 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
     let refused = |err: ApiError| {
         let (status, code) = (err.status(), err.code().to_owned());
         let mut fail = fail(err);
+        // The workspace's running Windows vCPUs are all in use: another
+        // provider may have room, as with a full plan.
+        if opts.os == Os::Windows && code == "template_limit" {
+            fail.code = codes::CAPACITY_EXHAUSTED.into();
+        }
         let Some(template) = template.as_deref() else { return fail };
         let unknown = status == Some(400) && code == "bad_request" && fail.message.to_ascii_lowercase().contains("template");
         if unknown || matches!(code.as_str(), "template_not_allowed" | "template_limit" | "template_job_only" | "spec_not_allowed") {
@@ -904,7 +1023,8 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
     // now proves the sandbox takes commands; with too little time left it
     // is left to `exec`, which makes it before every command.
     if deadline.left() < MKDIR_LEAST {
-        return Ok(said(json!({ "id": id, "state": "running" }), &machine));
+        let state = if opts.os == Os::Android { "starting" } else { "running" };
+        return Ok(said(json!({ "id": id, "state": state }), &machine));
     }
     let asking = Asking { retry_for: Duration::from_secs(10), poll: env.poll, most: deadline.left(), quiet: true };
     let made_dir = command(api, &id, &format!("mkdir -p {WORK_DIR}"), None, 15, asking);
@@ -915,6 +1035,11 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
     };
     if let Some(why) = failed {
         return Err(cleanup(Fail::new(1, codes::CREATE_FAILED, format!("instabox.sh's sandbox {id} could not make its work folder: {why}"))));
+    }
+    // A phone takes `adb` once it has booted, about 20 seconds after its
+    // sandbox: until then it is still starting.
+    if opts.os == Os::Android && !adb::booted_within(api, env, &id, &deadline).map_err(cleanup)? {
+        return Ok(said(json!({ "id": id, "state": "starting" }), &machine));
     }
     Ok(said(json!({ "id": id, "state": "running" }), &machine))
 }
@@ -1716,7 +1841,7 @@ mod tests {
 
     #[test]
     fn a_macos_body_takes_the_macos_template_and_its_lease_never_a_size() {
-        let mac = CreateOpts { macos: true, project: Some("prj_1"), ..Default::default() };
+        let mac = CreateOpts { os: Os::Macos, project: Some("prj_1"), ..Default::default() };
         // An image that names a Linux size sizes nothing on a Mac.
         let template = chosen_template("large", Some("t3os"), &mac).unwrap();
         let body = create_body("large", template.as_deref(), "thr_01ABC", &mac, "0a1b2c3d");
@@ -1725,8 +1850,43 @@ mod tests {
             json!({ "name": "pill-thr-01abc-0a1b2c3d", "templateId": "macos", "acceptMinimumLease": true, "metadata": { "pill": "1", "pill.thread": "thr_01ABC", "pill.project": "prj_1", "pill.os": "macos" } })
         );
         let r = describe_resources();
-        assert_eq!(r.macos, Some(DescribeMacos { min_lease_hours: Some(24), vcpu: Some(12), ram_gb: Some(16), xcode_preinstalled: false }));
+        assert_eq!(r.macos, Some(DescribeMacos { min_lease_hours: Some(24), vcpu: Some(12), ram_gb: Some(24), xcode_preinstalled: false }));
         assert!(describe()["create"].as_array().unwrap().contains(&json!("os")));
+    }
+
+    /// Windows and Android are each made from their own template, in a size
+    /// each comes in: any other is refused before anything is asked.
+    #[test]
+    fn a_windows_or_android_body_takes_its_own_template_and_sizes() {
+        let body = |opts: &CreateOpts| {
+            opts.check_os()?;
+            let template = chosen_template("default", Some("t3os"), opts)?;
+            Ok::<_, Fail>(create_body("large", template.as_deref(), "t", opts, "x"))
+        };
+        let of = |os: Os| CreateOpts { os, ..Default::default() };
+        for (os, word) in [(Os::Windows, "windows"), (Os::Android, "android")] {
+            let plain = body(&of(os)).unwrap();
+            assert_eq!(plain, json!({ "name": "pill-t-x", "templateId": word, "metadata": { "pill": "1", "pill.thread": "t", "pill.os": word } }), "its default size is never said, nor one the image names");
+            let large = body(&CreateOpts { size: Some("large"), ..of(os) }).unwrap();
+            assert_eq!((&large["vcpus"], &large["memMiB"]), (&json!(8), &json!(16384)));
+            let numbers = body(&CreateOpts { vcpu: Some(16), ram_gb: Some(32), ..of(os) }).unwrap();
+            assert_eq!((&numbers["vcpus"], &numbers["memMiB"]), (&json!(16), &json!(32768)));
+            for bad in [CreateOpts { size: Some("small"), ..of(os) }, CreateOpts { vcpu: Some(2), ..of(os) }, CreateOpts { gpu: Some("l4"), ..of(os) }] {
+                assert_eq!(body(&bad).unwrap_err().code, "invalid_input", "{bad:?}");
+            }
+            assert_eq!(chosen_template(word, None, &of(os)).unwrap(), None);
+            assert!(chosen_template("t3os", None, &of(os)).unwrap_err().message.contains(word));
+        }
+        // Between Windows's sizes is none of them; Android runs in it.
+        let odd = |os| CreateOpts { vcpu: Some(6), ram_gb: Some(12), ..of(os) };
+        assert!(body(&odd(Os::Windows)).unwrap_err().message.contains("default (4c/8G), large (8c/16G), xlarge (16c/32G)"));
+        assert!(body(&odd(Os::Android)).is_ok());
+        assert_eq!((Os::asked("windows").unwrap(), Os::asked("Windows").unwrap_err().code), (Os::Windows, "invalid_input".to_owned()));
+        let r = describe_resources();
+        let windows = r.windows.unwrap();
+        assert_eq!(windows.sizes.iter().map(|s| (s.name.as_str(), s.vcpu, s.ram_gb)).collect::<Vec<_>>(), [("default", 4, 8), ("large", 8, 16), ("xlarge", 16, 32)]);
+        assert!(windows.license_surcharge);
+        assert_eq!(r.android.unwrap().template.as_deref(), Some("android"));
     }
 
     #[test]
@@ -1757,7 +1917,7 @@ mod tests {
     #[test]
     fn a_gpu_sandbox_and_a_mac_take_no_linux_template() {
         let gpu = CreateOpts { gpu: Some("l4"), ..Default::default() };
-        let mac = CreateOpts { macos: true, ..Default::default() };
+        let mac = CreateOpts { os: Os::Macos, ..Default::default() };
         for opts in [&gpu, &mac] {
             assert_eq!(chosen_template("t3os", None, opts).unwrap_err().code, "invalid_input");
             assert_eq!(chosen_template("default", Some("t3os"), opts).unwrap(), None, "the environment's is not theirs");
@@ -2006,11 +2166,11 @@ mod tests {
     }
 
     #[test]
-    fn describe_is_v1_2_and_the_hub_reads_it() {
+    fn describe_is_v1_6_and_the_hub_reads_it() {
         let d: Describe = serde_json::from_value(describe()).unwrap();
         assert_eq!((d.api, d.name.as_str(), d.secrets.clone()), (1, "instabox.sh", vec![KEY_VAR.to_owned()]));
         assert!(!d.fields.warm_bases && d.fields.live_sandboxes && d.fields.stop_action);
-        assert_eq!(d.capabilities, Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false, renew: false }));
+        assert_eq!(d.capabilities, Some(Capabilities { endpoint: true, resume: true, screen: true, screen_stream: true, screen_vnc: true, ..Capabilities::default() }));
         assert!(!d.create.iter().any(|c| c == "inbound" || c == "from"));
     }
 }

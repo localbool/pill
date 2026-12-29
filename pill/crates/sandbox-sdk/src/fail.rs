@@ -35,6 +35,11 @@ pub mod codes {
     pub const SNAPSHOT_EXPIRED: &str = "snapshot_expired";
     pub const SAVE_FAILED: &str = "save_failed";
     pub const SYNC_FAILED: &str = "sync_failed";
+    /// v1.6: a sandbox's screen could not be made or started.
+    pub const SCREEN_FAILED: &str = "screen_failed";
+    /// v1.6: an action asked of a screen that does not run: `screen-start`
+    /// comes first.
+    pub const SCREEN_NOT_RUNNING: &str = "screen_not_running";
 }
 
 /// The exit code of arguments pill should not have sent.

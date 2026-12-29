@@ -8604,7 +8604,7 @@ mod tests {
                 .unwrap()
         };
         assert!(is_so(&mut s, None), "the premise");
-        for (field, value) in [("key", json!("builds-key-0123456789")), ("allow_gpu", json!(false)), ("max_gpu", json!("")), ("allow_macos", json!(false))] {
+        for (field, value) in [("key", json!("builds-key-0123456789")), ("allow_gpu", json!(false)), ("max_gpu", json!("")), ("allow_macos", json!(false)), ("allow_windows", json!(false))] {
             assert!(!is_so(&mut s, Some((field, value))), "{field}");
         }
         // What it does not have is refused before it is weighed.

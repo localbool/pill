@@ -1,4 +1,4 @@
-# Pill Sandbox Plugin API, v1 (with the v1.1, v1.2, v1.3, v1.4 and v1.5 additions)
+# Pill Sandbox Plugin API, v1 (with the v1.1, v1.2, v1.3, v1.4, v1.5 and v1.6 additions)
 
 A sandbox provider is a CLI plugin. pill runs it as a child process, one
 command per call, and reads one JSON object from its stdout. Exit 0 means
@@ -104,8 +104,9 @@ account is on, as every pill plugin does:
 - `setup_url` is linked from setup. A plugin attached as a folder may give
   it (and `setup_note`, one line beside the link) in its
   `pill-plugin.json` instead; the manifest's wins. `plugins.available`
-  shows both for a plugin found on disk, and its `resources` (v1.2/v1.3,
-  as `describe` says them: `sizes`, `gpus`, `macos`) when its
+  shows both for a plugin found on disk, and its `resources` (v1.2, v1.3
+  and v1.6, as `describe` says them: `sizes`, `gpus`, `macos`, `windows`,
+  `android`) when its
   `pill-plugin.json` declares them, so Attach a plugin badges it `GPUs`
   and `macOS` before it is attached. The hub reads them from the manifest
   alone (the plugin is never run to list it), keeps only sane values (as
@@ -645,7 +646,7 @@ never asks it for macOS). `api` stays `1`.
   "create": ["project", "ttl", "isolated", "size", "vcpu", "ram_gb", "gpu", "os"],
   "resources": {
     "sizes": [/* its Linux sizes, as v1.2 */],
-    "macos": { "min_lease_hours": 24, "vcpu": 12, "ram_gb": 16, "xcode_preinstalled": false }
+    "macos": { "min_lease_hours": 24, "vcpu": 12, "ram_gb": 24, "xcode_preinstalled": false }
   }
 }
 ```
@@ -836,6 +837,132 @@ its plan's (24 hours on Pro, 1 hour on Hobby), it is made with that, and
 Enterprise plan's most is agreed with E2B and may be longer: pill does not
 read it, and does not renew there either. Modal's day is its most too.
 
+## v1.6: Windows, Android and screens
+
+A provider with Windows or Android sandboxes says so in
+`describe.resources`, and one whose sandboxes have a screen pill may show
+and drive says so in `describe.capabilities`. Everything is optional and
+left out when none, so a v1.5 hub reads a v1.6 plugin as it did, and a
+v1.6 hub asks a v1.5 plugin for none of it. `api` stays `1`.
+
+```jsonc
+{
+  "create": ["project", "ttl", "size", "vcpu", "ram_gb", "os"],
+  "capabilities": { "endpoint": true, "resume": true, "screen": true, "screen_stream": true, "screen_vnc": true },
+  "resources": {
+    "sizes": [/* its Linux sizes, as v1.2 */],
+    "windows": {
+      "sizes": [{ "name": "default", "vcpu": 4, "ram_gb": 8 }, { "name": "large", "vcpu": 8, "ram_gb": 16 }],
+      "default_vcpu": 4, "default_ram_gb": 8, "license_surcharge": true
+    },
+    "android": { "default_vcpu": 4, "default_ram_gb": 8, "template": "android" }
+  }
+}
+```
+
+### Windows and Android
+
+- **`create --os windows`** makes a Windows sandbox in one of
+  `windows.sizes`: `--size` names one, `--vcpu` and `--ram-gb` are one's
+  own numbers, and anything between or outside them is `invalid_input`.
+  `license_surcharge` says a Windows licence is billed on top. Its `exec`
+  runs POSIX lines like any other's (Git Bash, at instabox.sh), with the
+  work folder under its user's home.
+- **`create --os android`** makes a Linux sandbox that runs Android, in the
+  provider's Linux sizes from `android.default_vcpu` and `default_ram_gb`
+  up. It is `running` once the phone has booted; one that has not in the
+  time `create` has is `starting`.
+- Neither takes `--gpu`, nor an `--image` other than its own.
+- **Who may ask.** As for macOS, heavy jobs alone, by `os`. Windows needs
+  the member's Allow Windows for the provider (`allow_windows`): off by
+  default, the member's alone to set, turned off by the hub when the plugin
+  stops saying `windows`; a Windows job is held to the Max job size.
+  Android needs no switch: it is a Linux sandbox, billed as one, and held
+  to the same Max job size. A plugin that says `macos`, `windows` or
+  `android` and nothing of Linux is never sent a Linux job.
+
+### Screens
+
+| Command | With | Answers |
+| --- | --- | --- |
+| `screen-start -- <id> [--os <os>] [--width <px>] [--height <px>]` | `screen` | `{ "running": true, "kind", "os", "controller", "agent_pausable", "width"?, "height"? }` |
+| `screen-action -- <id> [--os <os>]`, the action on stdin | `screen` | `{ "ok", "text"?, "image_base64"?, "image_mime"?, "width"?, "height"?, "controller"?, "human_in_control"?, "structured"? }` |
+| `screen-takeover -- <id> --mode <human\|agent>` | `screen` | `{ "controller", "agent_pausable" }` |
+| `screen-stop -- <id>` | `screen` | `{ "stopped": true }` |
+| `screen-stream -- <id> [--view-only] [--ttl <seconds>]` | `screen_stream` | `{ "url", "expires_at"?, "view_only" }` |
+| `screen-stream-revoke -- <id>` | `screen_stream` | `{ "revoked": true }` |
+| `screen-vnc -- <id>` | `screen_vnc` | `{ "ws_url", "credential_header"?, "credential_prefix"?, "headers"?, "subprotocols"? }` |
+
+Options may come before `--` or after the id. With no `--os` the plugin
+reads what the sandbox runs itself.
+
+- **`screen-start`** makes sure the screen is there and runs, installing a
+  desktop where the sandbox has none. `kind` is `x11`, `wayland`, `vm` (the
+  machine's own screen) or `android`; `controller` is who drives it,
+  `agent` or `human`; `agent_pausable` whether a person taking over holds
+  the agent back. `width` and `height` are the screen's as it is shown, left
+  out where they are not known; one that runs already keeps its size. A
+  size asked is held to what the provider takes. A screen that cannot be
+  made is `screen_failed`.
+- **`screen-action`** does one thing, one JSON object on stdin:
+
+  ```jsonc
+  { "action": "click", "x": 640, "y": 400 }
+  ```
+
+  | `action` | Takes |
+  | --- | --- |
+  | `screenshot`, `list_windows` | |
+  | `accessibility_tree` | `app`?, or `arguments`: `{ "pid", "window_id" }`? (else the front window) |
+  | `click`, `double_click`, `right_click` | `x`, `y`, `button`? (`left`, `right`, `middle`) |
+  | `move` | `x`, `y` |
+  | `drag`, `swipe` | `x`, `y`, `x2`, `y2`, `duration_ms`? |
+  | `scroll` | `direction` (`up`, `down`, `left`, `right`), `amount`? (notches, 3), `x`?, `y`? |
+  | `type` | `text` |
+  | `key` | `key`: `enter`, `a`, `f5`, `ctrl+l`; on Android `back`, `home`, `recents` or a `KEYCODE_` name |
+  | `open_url` | `url`: `http://` or `https://` alone |
+  | `launch_app` | `app`: its name, or an Android package's |
+  | `mcp_tool` | `tool`, `arguments`?: a tool of the sandbox's own computer-use server |
+
+  A point is one of the last `screenshot`'s pixels, whose size that answer
+  gives: on Android the phone's, not the desktop's it is shown on. `ok`
+  false with exit 0 is an action that reached the sandbox and was not done,
+  `text` saying why; an error is one that did not, or that nothing there can
+  do (`unsupported`). A screen that does not run is `screen_not_running`. A
+  plugin never does an action twice: one that may or may not have been done
+  is an error saying so. What it reads on stdin is quoted for every shell it
+  passes and never written to a log or an error.
+- **`screen-takeover`** gives the screen to a person or back to the agent.
+  While a person has it, an action that only looks goes on; any other
+  answers `{ "ok": false, "human_in_control": true }` and is not done.
+  Where `agent_pausable` is false nothing is held back and `controller`
+  stays `agent`.
+- **`screen-stream`** makes an address that shows the screen in a frame to
+  whoever has it, and `screen-stream-revoke` ends every one made. An
+  account or key that may make none answers `unsupported`, and pill shows
+  the screen by VNC instead. The address is a credential: pill keeps it in
+  memory alone.
+- **`screen-vnc`** says where the screen's VNC (RFB in a WebSocket) is, for
+  the hub to carry to the person watching. A plugin **never prints the
+  credential it was given**, here as anywhere: pill drops an answer that
+  holds it. `credential_header` names the header the hub sends the
+  credential it keeps in, after `credential_prefix` where there is one
+  (`"Bearer "`, its space included). `headers` are any others, and
+  `subprotocols` what `Sec-WebSocket-Protocol` offers; both may be secrets
+  of their own, for the hub alone.
+- **`screen-stop`** ends every address made for the screen. The sandbox
+  goes on; one with nothing to end, or already gone, is stopped too.
+
+At instabox.sh a screen is its desktop (`POST /v1/machines/{id}/desktop`).
+An action is one call of the sandbox's `instabox-computer-use` MCP server
+through a streamed `exec` (`Accept: text/event-stream`: an answer not
+streamed is cut at 1 MiB, less than a screenshot), `xdotool` and `scrot` on
+a Linux sandbox without it, and `adb` on Android. A takeover is held by the
+API key and ends 30 seconds after its last call, so a person's is renewed
+by any call the hub makes of the screen, and given back with
+`--mode agent`. A workspace's key makes no addresses (`unsupported`).
+Omarchy's Wayland desktop is watched and used by VNC and takes no actions.
+
 ### Integrated providers
 
 Daytona answers at two APIs: v0 (`https://app.daytona.io/api`, Linux)
@@ -855,7 +982,7 @@ fields, as one JSON object of them.
 | Provider | Plugin | Fields | Threads | Wakes | GPUs | macOS |
 | --- | --- | --- | --- | --- | --- | --- |
 | boat.dev | `pill-sandbox-boat` | `api_key` | yes | yes | — | — |
-| instabox.sh | `pill-sandbox-instabox` | `api_key` | yes | yes | L4, A100, H100, RTX4090, RTX5090 | 12c/16G · 24h min lease · Xcode CLT |
+| instabox.sh | `pill-sandbox-instabox` | `api_key` | yes | yes | L4, A100, H100, RTX4090, RTX5090 | 12c/24G · 24h min lease · Xcode CLT |
 | daytona.io | `pill-sandbox-daytona` | `api_key`, `url`?, `target`?, `api_version`? | yes | yes | — | 24h min lease · Xcode + iOS Simulator (v2 keys) |
 | e2b.dev | `pill-sandbox-e2b` | `api_key`, `domain`? | yes | yes | — | — |
 | boxd.sh | `pill-sandbox-boxd` | `api_key`, `url`? | — | yes | — | — |

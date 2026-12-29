@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::*;
+use crate::sandbox_jobs::SandboxOs;
 
 fn yes() -> bool {
     true
@@ -671,6 +672,12 @@ pub struct SandboxResources {
     /// Linux-only provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macos: Option<SandboxMacosSpec>,
+    /// Its Windows sandboxes (v1.6 `describe.resources.windows`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<SandboxWindowsSpec>,
+    /// Its Android sandboxes (v1.6 `describe.resources.android`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub android: Option<SandboxAndroidSpec>,
     /// The templates its Linux sandboxes start from by name (`create
     /// --image <template>`), in the order it offers them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -695,7 +702,7 @@ fn image_reserved(image: &str) -> Option<&'static str> {
     let base = image_base(image).to_ascii_lowercase();
     match base.as_str() {
         "macos" => Some("ask for a macOS sandbox with `os: \"macos\"`"),
-        "windows" => Some("Windows sandboxes are not supported"),
+        "windows" => Some("ask for a Windows sandbox with `os: \"windows\"`"),
         _ if base == "gpu" || base.starts_with("gpu-") => Some("ask for a GPU with `gpu: \"<type>\"`"),
         _ => None,
     }
@@ -814,6 +821,70 @@ impl SandboxMacosSpec {
     }
 }
 
+/// What a provider's Windows sandboxes are (v1.6
+/// `describe.resources.windows`): the sizes they come in, smallest first,
+/// apart from its Linux ones.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SandboxWindowsSpec {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sizes: Vec<SandboxSizeSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_vcpu: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_ram_gb: Option<u32>,
+    /// A Windows licence is billed on top of its CPUs and RAM.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub license_surcharge: bool,
+}
+
+/// What a provider's Android sandboxes are (v1.6
+/// `describe.resources.android`): Linux sandboxes that run Android, in its
+/// Linux sizes, from the one an unsized one gets up.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SandboxAndroidSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_vcpu: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_ram_gb: Option<u32>,
+    /// The template they start from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+}
+
+/// CPUs or GiB of RAM a plugin said, kept only where they are sane.
+fn sane_size(n: Option<u32>) -> Option<u32> {
+    n.filter(|n| (1..=crate::sandbox_jobs::SANDBOX_SIZE_MOST).contains(n))
+}
+
+/// Whether a size's or template's name a plugin said can be passed back to
+/// it: on one line, never read as an option.
+fn sane_name(n: &str) -> bool {
+    !n.is_empty() && n.len() <= 64 && !n.starts_with('-') && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+}
+
+impl SandboxWindowsSpec {
+    /// Its sizes and numbers kept only where they can be asked for.
+    pub fn sanitized(mut self) -> SandboxWindowsSpec {
+        self.sizes.retain(|s| sane_name(&s.name) && sane_size(Some(s.vcpu)).is_some() && sane_size(Some(s.ram_gb)).is_some());
+        self.sizes.truncate(64);
+        (self.default_vcpu, self.default_ram_gb) = (sane_size(self.default_vcpu), sane_size(self.default_ram_gb));
+        self
+    }
+
+    /// The CPUs and RAM one asked no size gets: its default numbers, else
+    /// its smallest size's.
+    fn standard(&self) -> (Option<u32>, Option<u32>) {
+        let smallest = self.sizes.iter().min_by_key(|s| (s.vcpu, s.ram_gb));
+        (self.default_vcpu.or(smallest.map(|s| s.vcpu)), self.default_ram_gb.or(smallest.map(|s| s.ram_gb)))
+    }
+}
+
+impl SandboxAndroidSpec {
+    pub fn sanitized(self) -> SandboxAndroidSpec {
+        SandboxAndroidSpec { default_vcpu: sane_size(self.default_vcpu), default_ram_gb: sane_size(self.default_ram_gb), template: self.template.filter(|t| sane_name(t)) }
+    }
+}
+
 impl SandboxResources {
     pub fn is_empty(&self) -> bool {
         *self == SandboxResources::default()
@@ -824,10 +895,21 @@ impl SandboxResources {
         self.macos.is_some()
     }
 
+    /// Whether it has Windows sandboxes.
+    pub fn supports_windows(&self) -> bool {
+        self.windows.is_some()
+    }
+
+    /// Whether it has Android sandboxes.
+    pub fn supports_android(&self) -> bool {
+        self.android.is_some()
+    }
+
     /// Whether it says anything of its Linux sandboxes (sizes, numbers,
-    /// GPUs or templates): a plugin that says only `macos` has no Linux max job size.
+    /// GPUs or templates): a plugin that says only `macos`, `windows` or
+    /// `android` has no Linux max job size.
     pub fn sizes_linux(&self) -> bool {
-        !SandboxResources { macos: None, ..self.clone() }.is_empty()
+        !SandboxResources { macos: None, windows: None, android: None, ..self.clone() }.is_empty()
     }
 
     /// The size named `name`.
@@ -880,10 +962,9 @@ impl SandboxResources {
     /// [`TEMPLATES_MOST`] templates, each once, none a reserved name
     /// ([`check_sandbox_image`]).
     pub fn sanitized(mut self) -> SandboxResources {
-        let ok = |n: &str| !n.is_empty() && n.len() <= 64 && !n.starts_with('-') && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'));
-        self.sizes.retain(|s| ok(&s.name) && s.vcpu > 0 && s.ram_gb > 0);
+        self.sizes.retain(|s| sane_name(&s.name) && s.vcpu > 0 && s.ram_gb > 0);
         self.sizes.truncate(64);
-        self.gpus.retain(|g| ok(g));
+        self.gpus.retain(|g| sane_name(g));
         self.gpus.truncate(64);
         let mut templates: Vec<String> = Vec::new();
         for said in &self.templates {
@@ -900,6 +981,8 @@ impl SandboxResources {
             *n = n.filter(|n| *n > 0);
         }
         self.macos = self.macos.map(SandboxMacosSpec::sanitized);
+        self.windows = self.windows.map(SandboxWindowsSpec::sanitized);
+        self.android = self.android.map(SandboxAndroidSpec::sanitized);
         self
     }
 }
@@ -927,6 +1010,11 @@ pub struct SandboxJobSizing {
     /// turns it on: a Mac bills a whole lease.
     #[serde(default, skip_serializing_if = "is_false")]
     pub allow_macos: bool,
+    /// Heavy jobs may ask for a Windows sandbox here (`sandbox: { os:
+    /// "windows" }`), where the provider has them. Off unless the member
+    /// turns it on: Windows bills a licence on top.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_windows: bool,
 }
 
 impl SandboxJobSizing {
@@ -943,8 +1031,9 @@ pub struct JobShape {
     pub vcpu: Option<u32>,
     pub ram_gb: Option<u32>,
     pub gpu: Option<String>,
-    /// `Some("macos")` for a macOS sandbox (`create --os macos`); None for
-    /// Linux, the default, given no `--os` at all.
+    /// `Some("macos")` for a macOS sandbox (`create --os macos`), so for
+    /// Windows and Android; None for Linux, the default, given no `--os` at
+    /// all.
     pub os: Option<String>,
 }
 
@@ -1083,17 +1172,48 @@ impl SandboxProvider {
         self.effective_resources().supports_macos()
     }
 
-    /// Whether it has macOS sandboxes and says nothing of Linux ones (no
-    /// size, number or GPU): a Linux job is never sent to it.
-    pub fn macos_only(&self) -> bool {
+    /// The one OS or more it has sandboxes of, where it says nothing of
+    /// Linux ones (no size, number or GPU): a Linux job is never sent to
+    /// it. Empty where it has Linux sandboxes, or says nothing at all.
+    fn without_linux(&self) -> Vec<SandboxOs> {
         let res = self.effective_resources();
-        res.supports_macos() && !res.sizes_linux()
+        if res.sizes_linux() {
+            return Vec::new();
+        }
+        [(SandboxOs::Macos, res.supports_macos()), (SandboxOs::Windows, res.supports_windows()), (SandboxOs::Android, res.supports_android())].into_iter().filter(|(_, has)| *has).map(|(os, _)| os).collect()
     }
 
     /// Whether a heavy job here may ask for a macOS sandbox: it has them
     /// and the member allows them.
     pub fn allows_macos(&self) -> bool {
         self.sizing.allow_macos && self.supports_macos()
+    }
+
+    /// Whether it has Windows sandboxes.
+    pub fn supports_windows(&self) -> bool {
+        self.effective_resources().supports_windows()
+    }
+
+    /// Whether a heavy job here may ask for a Windows sandbox: it has them
+    /// and the member allows them.
+    pub fn allows_windows(&self) -> bool {
+        self.sizing.allow_windows && self.supports_windows()
+    }
+
+    /// Whether it has Android sandboxes: a heavy job may ask for one
+    /// wherever they are (each is a Linux one, billed as one).
+    pub fn supports_android(&self) -> bool {
+        self.effective_resources().supports_android()
+    }
+
+    /// Whether a heavy job here may ask for a sandbox of `os`.
+    pub fn allows_os(&self, os: SandboxOs) -> bool {
+        match os {
+            SandboxOs::Linux => self.without_linux().is_empty(),
+            SandboxOs::Macos => self.allows_macos(),
+            SandboxOs::Windows => self.allows_windows(),
+            SandboxOs::Android => self.supports_android(),
+        }
     }
 
     /// Whether any of its sandboxes may have a GPU.
@@ -1172,16 +1292,28 @@ impl SandboxProvider {
     /// size that holds them, never one past the ceiling.
     pub fn check_job_request(&self, asked: &crate::sandbox_jobs::JobSandbox) -> Result<JobShape, String> {
         let name = name_in_rule(&self.name);
-        if asked.macos() {
-            return self.check_macos_job(asked, &name);
+        match asked.target_os() {
+            SandboxOs::Linux => {}
+            SandboxOs::Macos => return self.check_macos_job(asked, &name),
+            SandboxOs::Windows => return self.check_windows_job(asked, &name),
+            SandboxOs::Android => return self.check_android_job(asked, &name),
         }
-        let res = self.effective_resources();
         // A plugin with macOS sandboxes alone refuses a create without
         // `--os macos`: a Linux job is never asked of it.
-        if self.macos_only() {
-            return Err(format!("{name} has macOS sandboxes alone: a Linux job goes elsewhere (or ask `os: \"macos\"`)"));
+        let others = self.without_linux();
+        if !others.is_empty() {
+            let names: Vec<&str> = others.iter().map(|os| os.name()).collect();
+            let words: Vec<String> = others.iter().map(|os| format!("`os: \"{}\"`", os.as_str())).collect();
+            return Err(format!("{name} has {} sandboxes alone: a Linux job goes elsewhere (or ask {})", names.join(" and "), words.join(" or ")));
         }
         self.check_job_image(asked, &name)?;
+        self.linux_shape(asked, &name)
+    }
+
+    /// [`Self::check_job_request`]'s sizes, numbers and GPU, for a sandbox
+    /// that runs Linux (an Android one does).
+    fn linux_shape(&self, asked: &crate::sandbox_jobs::JobSandbox, name: &str) -> Result<JobShape, String> {
+        let res = self.effective_resources();
         let mut shape = JobShape::default();
         // A size by name, or an image that is one of its sizes (boat.dev
         // reads `--image xlarge` as its size): held to the ceiling alike.
@@ -1333,7 +1465,7 @@ impl SandboxProvider {
             return Err("macOS sandboxes use dedicated Apple Silicon specs; omit `size`".into());
         }
         if asked.gpu.is_some() {
-            return Err(crate::sandbox_jobs::MACOS_NO_GPU.into());
+            return Err(SandboxOs::Macos.no_gpu().unwrap_or_default());
         }
         let image = asked.image();
         if image != crate::sandbox_jobs::SANDBOX_IMAGE_DEFAULT && !image.eq_ignore_ascii_case(crate::sandbox_jobs::OS_MACOS) {
@@ -1345,6 +1477,75 @@ impl SandboxProvider {
             }
         }
         Ok(JobShape { vcpu: asked.vcpu, ram_gb: asked.ram_gb, os: Some(crate::sandbox_jobs::OS_MACOS.into()), ..JobShape::default() })
+    }
+
+    /// A Windows job (`os: "windows"`): only where it has Windows sandboxes
+    /// and the member allows them, in one of its Windows sizes (by name, or
+    /// by its own vCPUs and RAM), never with a GPU. Billed by its CPUs, so
+    /// held to the member's max job size as a Linux one is.
+    fn check_windows_job(&self, asked: &crate::sandbox_jobs::JobSandbox, name: &str) -> Result<JobShape, String> {
+        let Some(windows) = self.effective_resources().windows else {
+            return Err(format!("{name} has no Windows sandboxes"));
+        };
+        if !self.sizing.allow_windows {
+            return Err(format!("Windows sandboxes are off for {name}: turn on Allow Windows in Settings → Places"));
+        }
+        self.check_own_base(asked, SandboxOs::Windows, None)?;
+        if asked.size.is_some() && (asked.vcpu.is_some() || asked.ram_gb.is_some()) {
+            return Err("ask for a named size or vcpu/ram_gb, not both".into());
+        }
+        let one_of = || windows.sizes.iter().map(|s| format!("{} ({}c/{}G)", s.name, s.vcpu, s.ram_gb)).collect::<Vec<_>>().join(", ");
+        let named = SandboxResources { sizes: windows.sizes.clone(), default_vcpu: windows.default_vcpu, default_ram_gb: windows.default_ram_gb, ..SandboxResources::default() };
+        let size = match (asked.size.as_deref().map(str::trim), asked.vcpu, asked.ram_gb) {
+            (Some(size), _, _) => Some(named.resolve_job_size(size).ok_or_else(|| format!("{name} has no Windows size `{}`: one of {}", size.escape_debug(), one_of()))?),
+            (None, None, None) => None,
+            (None, vcpu, ram) => Some(
+                windows.sizes.iter().find(|s| vcpu.is_none_or(|v| v == s.vcpu) && ram.is_none_or(|r| r == s.ram_gb)).ok_or_else(|| format!("{name} has no Windows size of those numbers: one of {}", one_of()))?,
+            ),
+        };
+        let standard = windows.standard();
+        let (vcpu, ram) = size.map_or(standard, |s| (Some(s.vcpu), Some(s.ram_gb)));
+        // A provider of Windows alone says no Linux size to hold it to: its
+        // standard Windows one, until the member sets a larger.
+        let (most_vcpu, most_ram) = (self.effective_max_vcpu().or(standard.0), self.effective_max_ram_gb().or(standard.1));
+        let within = |n: Option<u32>, most: Option<u32>| n.zip(most).is_none_or(|(n, most)| n <= most);
+        if !within(vcpu, most_vcpu) || !within(ram, most_ram) {
+            return Err(format!("{name}'s max job size is {}: ask for a smaller Windows size, or raise it in Settings → Places", self.max_job_words()));
+        }
+        Ok(JobShape { size: size.map(|s| s.name.clone()), os: Some(SandboxOs::Windows.as_str().into()), ..JobShape::default() })
+    }
+
+    /// An Android job (`os: "android"`): wherever it has Android sandboxes,
+    /// sized as its Linux ones and held to the same max job size, never
+    /// under what Android runs in, never with a GPU.
+    fn check_android_job(&self, asked: &crate::sandbox_jobs::JobSandbox, name: &str) -> Result<JobShape, String> {
+        let res = self.effective_resources();
+        let Some(android) = &res.android else {
+            return Err(format!("{name} has no Android sandboxes"));
+        };
+        self.check_own_base(asked, SandboxOs::Android, android.template.as_deref())?;
+        let shape = self.linux_shape(&crate::sandbox_jobs::JobSandbox { image: None, os: None, ..asked.clone() }, name)?;
+        let sized = shape.size.as_deref().and_then(|size| res.size(size));
+        let (vcpu, ram) = (shape.vcpu.or(sized.map(|s| s.vcpu)), shape.ram_gb.or(sized.map(|s| s.ram_gb)));
+        let under = |n: Option<u32>, least: Option<u32>| n.zip(least).is_some_and(|(n, least)| n < least);
+        if under(vcpu, android.default_vcpu) || under(ram, android.default_ram_gb) {
+            return Err(format!("{name}'s Android sandboxes need {}c/{}G at least", android.default_vcpu.unwrap_or(1), android.default_ram_gb.unwrap_or(1)));
+        }
+        Ok(JobShape { os: Some(SandboxOs::Android.as_str().into()), ..shape })
+    }
+
+    /// Holds a Windows or Android job to the base its OS comes with (named
+    /// by its own word, or `template`) and to no GPU.
+    fn check_own_base(&self, asked: &crate::sandbox_jobs::JobSandbox, os: SandboxOs, template: Option<&str>) -> Result<(), String> {
+        if let Some(why) = os.no_gpu().filter(|_| asked.gpu.is_some()) {
+            return Err(why);
+        }
+        let image = asked.image();
+        let own = [crate::sandbox_jobs::SANDBOX_IMAGE_DEFAULT, os.as_str()].into_iter().chain(template);
+        if !own.into_iter().any(|base| image.eq_ignore_ascii_case(base)) {
+            return Err(format!("{} sandboxes have no `{}` base: leave out `image`", os.name(), image.escape_debug()));
+        }
+        Ok(())
     }
 
     /// Its max job size in a few words: `default · 4c/8G`, `8c/16G`, or
@@ -2234,7 +2435,9 @@ pub fn integrated_resources(id: &str) -> SandboxResources {
             max_vcpu: Some(16),
             max_ram_gb: Some(32),
             gpus: gpus(&["RTX4090", "L4", "RTX5090", "A100", "H100"]),
-            macos: Some(SandboxMacosSpec { min_lease_hours: Some(24), vcpu: Some(12), ram_gb: Some(16), xcode_preinstalled: false }),
+            macos: Some(SandboxMacosSpec { min_lease_hours: Some(24), vcpu: Some(12), ram_gb: Some(24), xcode_preinstalled: false }),
+            windows: Some(SandboxWindowsSpec { sizes: sizes(&[("default", 4, 8), ("large", 8, 16), ("xlarge", 16, 32)]), default_vcpu: Some(4), default_ram_gb: Some(8), license_surcharge: true }),
+            android: Some(SandboxAndroidSpec { default_vcpu: Some(4), default_ram_gb: Some(8), template: Some("android".into()) }),
             templates: ["t3os", "agent-browser", "universal", "omarchy", "minimal", "android", "t3"].map(str::to_owned).to_vec(),
             ..base(four((2, 4), (4, 8), (8, 16), (16, 32)), (4, 8))
         },
@@ -2954,7 +3157,7 @@ mod tests {
         for (ok, as_) in [(" t3os ", "t3os"), ("t3os@v1", "t3os@v1"), ("ubuntu:24.04", "ubuntu:24.04"), ("pytorch/pytorch:2.4-cuda12", "pytorch/pytorch:2.4-cuda12"), ("gpus", "gpus"), ("macos-tools", "macos-tools")] {
             assert_eq!(check_sandbox_image(ok).as_deref(), Ok(as_), "{ok:?}");
         }
-        for (bad, why) in [("", "leave it out"), ("  ", "leave it out"), ("-rf", "is not a sandbox's base"), ("a b", "is not a sandbox's base"), ("a\nb", "is not a sandbox's base"), ("macos", "`os: \"macos\"`"), (" MacOS@15 ", "`os: \"macos\"`"), ("Windows", "not supported"), ("windows@11", "not supported"), ("gpu", "`gpu: \"<type>\"`"), ("GPU@v2", "`gpu: \"<type>\"`"), ("gpu-l4", "`gpu: \"<type>\"`")] {
+        for (bad, why) in [("", "leave it out"), ("  ", "leave it out"), ("-rf", "is not a sandbox's base"), ("a b", "is not a sandbox's base"), ("a\nb", "is not a sandbox's base"), ("macos", "`os: \"macos\"`"), (" MacOS@15 ", "`os: \"macos\"`"), ("Windows", "`os: \"windows\"`"), ("windows@11", "`os: \"windows\"`"), ("gpu", "`gpu: \"<type>\"`"), ("GPU@v2", "`gpu: \"<type>\"`"), ("gpu-l4", "`gpu: \"<type>\"`")] {
             let said = check_sandbox_image(bad).unwrap_err();
             assert!(said.contains(why), "{bad:?}: {said}");
         }
@@ -3078,7 +3281,7 @@ mod tests {
         // Daytona's: no fixed numbers (its Mac's model varies), full Xcode, a day's lease.
         let daytona = integrated("daytona.io", true).effective_resources();
         assert_eq!(daytona.macos, Some(SandboxMacosSpec { min_lease_hours: Some(24), vcpu: None, ram_gb: None, xcode_preinstalled: true }));
-        assert!(daytona.sizes_linux() && !integrated("daytona.io", true).macos_only(), "and its Linux sizes as before");
+        assert!(daytona.sizes_linux() && integrated("daytona.io", true).allows_os(SandboxOs::Linux), "and its Linux sizes as before");
         assert_eq!(daytona.macos.unwrap().rule_words(), "24h min lease; Xcode + iOS Simulator");
         let boat = integrated("boat.dev", true);
         assert!(boat.check_job_request(&mac("macos")).unwrap_err().contains("has no macOS sandboxes"));
@@ -3210,7 +3413,7 @@ mod tests {
         let mut mac = SandboxProvider { kind: SandboxKind::Custom, plugin: "/opt/mac".into(), ..provider("Mac Lab", true) };
         mac.resources = SandboxResources { macos: Some(SandboxMacosSpec { min_lease_hours: Some(24), ..Default::default() }), ..Default::default() };
         mac.sizing.allow_macos = true;
-        assert!(mac.macos_only());
+        assert!(!mac.allows_os(SandboxOs::Linux));
         assert!(mac.check_job_request(&job(None, None)).unwrap_err().contains("has macOS sandboxes alone"));
         let linux = crate::sandbox_jobs::JobSandbox { os: Some("linux".into()), ..Default::default() };
         assert!(mac.check_job_request(&linux).unwrap_err().contains("a Linux job goes elsewhere"));
@@ -3218,8 +3421,98 @@ mod tests {
         assert_eq!(mac.check_job_request(&os).unwrap().os.as_deref(), Some("macos"));
         // One with Linux sizes beside its Macs is asked Linux jobs as before.
         for id in ["instabox.sh", "daytona.io"] {
-            assert!(!integrated(id, true).macos_only() && integrated(id, true).check_job_request(&job(None, None)).is_ok(), "{id}");
+            assert!(integrated(id, true).allows_os(SandboxOs::Linux) && integrated(id, true).check_job_request(&job(None, None)).is_ok(), "{id}");
         }
+    }
+
+    /// A Windows job goes only where Windows sandboxes are and the member
+    /// allows them, in a Windows size, held to the max job size.
+    #[test]
+    fn a_windows_job_is_asked_only_where_allowed_and_within_the_max() {
+        let win = || crate::sandbox_jobs::JobSandbox { os: Some("windows".into()), ..Default::default() };
+        let sized = |size: &str| crate::sandbox_jobs::JobSandbox { size: Some(size.into()), ..win() };
+        let shape = |size: Option<&str>| JobShape { size: size.map(str::to_owned), os: Some("windows".into()), ..JobShape::default() };
+        let with: Vec<&str> = INTEGRATED_IDS.iter().copied().filter(|id| integrated(id, true).supports_windows()).collect();
+        assert_eq!(with, ["instabox.sh"]);
+        assert!(integrated("boat.dev", true).check_job_request(&win()).unwrap_err().contains("has no Windows sandboxes"));
+        let mut insta = integrated("instabox.sh", true);
+        assert!(!insta.allows_windows() && insta.check_job_request(&win()).unwrap_err().contains("turn on Allow Windows"));
+        insta.sizing.allow_windows = true;
+        assert!(insta.allows_windows() && !insta.allows_macos(), "each its own switch");
+        assert_eq!(insta.check_job_request(&win()), Ok(shape(None)));
+        // The Linux size under its least, and any past the max job size (its standard one while none is set).
+        assert!(insta.check_job_request(&sized("small")).unwrap_err().contains("no Windows size `small`: one of default (4c/8G), large (8c/16G), xlarge (16c/32G)"));
+        assert!(insta.check_job_request(&sized("large")).unwrap_err().contains("max job size is default · 4c/8G"));
+        assert_eq!(insta.check_job_request(&sized("medium")), Ok(shape(Some("default"))), "`medium` is its standard, as on Linux");
+        insta.sizing.max_size = Some("large".into());
+        assert_eq!(insta.check_job_request(&sized("large")), Ok(shape(Some("large"))));
+        assert!(insta.check_job_request(&sized("xlarge")).is_err());
+        let numbers = |vcpu, ram_gb| crate::sandbox_jobs::JobSandbox { vcpu, ram_gb, ..win() };
+        assert_eq!(insta.check_job_request(&numbers(Some(8), Some(16))), Ok(shape(Some("large"))));
+        assert_eq!(insta.check_job_request(&numbers(Some(8), None)), Ok(shape(Some("large"))));
+        assert!(insta.check_job_request(&numbers(Some(8), Some(8))).unwrap_err().contains("no Windows size of those numbers"));
+        // A ceiling under its least: none at all.
+        insta.sizing.max_size = Some("small".into());
+        assert!(insta.check_job_request(&win()).unwrap_err().contains("max job size is small"));
+        insta.sizing.max_size = None;
+        assert!(insta.check_job_request(&crate::sandbox_jobs::JobSandbox { gpu: Some("L4".into()), ..win() }).unwrap_err().contains("do not take GPUs"));
+        assert!(insta.check_job_request(&crate::sandbox_jobs::JobSandbox { image: Some("t3os".into()), ..win() }).unwrap_err().contains("leave out `image`"));
+    }
+
+    /// An Android job goes wherever Android sandboxes are, sized as Linux
+    /// ones from what Android needs up.
+    #[test]
+    fn an_android_job_is_sized_as_linux_and_never_too_small() {
+        let phone = || crate::sandbox_jobs::JobSandbox { os: Some("android".into()), ..Default::default() };
+        let sized = |size: &str| crate::sandbox_jobs::JobSandbox { size: Some(size.into()), ..phone() };
+        assert!(integrated("boat.dev", true).check_job_request(&phone()).unwrap_err().contains("has no Android sandboxes"));
+        let mut insta = integrated("instabox.sh", true);
+        let android = |size: Option<&str>| JobShape { size: size.map(str::to_owned), os: Some("android".into()), ..JobShape::default() };
+        assert_eq!(insta.check_job_request(&phone()), Ok(android(None)));
+        assert_eq!(insta.check_job_request(&crate::sandbox_jobs::JobSandbox { image: Some("android".into()), ..phone() }), Ok(android(None)));
+        assert!(insta.check_job_request(&crate::sandbox_jobs::JobSandbox { image: Some("t3os".into()), ..phone() }).is_err());
+        assert!(insta.check_job_request(&sized("small")).unwrap_err().contains("need 4c/8G at least"));
+        assert!(insta.check_job_request(&sized("large")).unwrap_err().contains("max job size"));
+        insta.sizing.max_size = Some("large".into());
+        assert_eq!(insta.check_job_request(&sized("large")), Ok(android(Some("large"))));
+        insta.sizing.max_size = Some("small".into());
+        assert!(insta.check_job_request(&phone()).unwrap_err().contains("need 4c/8G at least"), "a max under what Android needs: none");
+    }
+
+    /// C6: a plugin with Windows or Android sandboxes alone is never asked a
+    /// Linux job, nor said to have a Linux max job size.
+    #[test]
+    fn a_plugin_without_linux_is_passed_over_for_linux_jobs() {
+        let windows = SandboxWindowsSpec { sizes: vec![SandboxSizeSpec::new("std", 4, 8), SandboxSizeSpec::new("big", 8, 16)], ..Default::default() };
+        let mut lab = SandboxProvider { kind: SandboxKind::Custom, plugin: "/opt/win".into(), ..provider("Win Lab", true) };
+        lab.resources = SandboxResources { windows: Some(windows), ..Default::default() };
+        assert!(!lab.effective_resources().sizes_linux() && !lab.allows_os(SandboxOs::Linux));
+        let refused = lab.check_job_request(&job(None, None)).unwrap_err();
+        assert!(refused.contains("has Windows sandboxes alone") && refused.contains("`os: \"windows\"`"), "{refused}");
+        assert!(!heavy_jobs_rule(std::slice::from_ref(&lab)).unwrap().contains("Max job size"));
+        lab.sizing.allow_windows = true;
+        let sized = |size: &str| crate::sandbox_jobs::JobSandbox { os: Some("windows".into()), size: Some(size.into()), ..Default::default() };
+        assert_eq!(lab.check_job_request(&sized("std")).unwrap().size.as_deref(), Some("std"));
+        assert!(lab.check_job_request(&sized("big")).is_err(), "never open past its standard while no ceiling is set");
+        lab.resources = SandboxResources { android: Some(SandboxAndroidSpec::default()), ..Default::default() };
+        assert!(!lab.effective_resources().sizes_linux() && lab.check_job_request(&job(None, None)).is_err());
+    }
+
+    /// Said Windows and Android specs keep only what can be asked for, and
+    /// are left out of the wire where there are none.
+    #[test]
+    fn said_windows_and_android_specs_are_sanitized() {
+        let size = SandboxSizeSpec::new;
+        let res = SandboxResources {
+            windows: Some(SandboxWindowsSpec { sizes: vec![size("ok", 4, 8), size("-rf", 4, 8), size("none", 0, 8), size("huge", 4, 99_999)], default_vcpu: Some(0), default_ram_gb: Some(8), license_surcharge: true }),
+            android: Some(SandboxAndroidSpec { default_vcpu: Some(99_999), default_ram_gb: Some(8), template: Some("--rm x".into()) }),
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(res.windows, Some(SandboxWindowsSpec { sizes: vec![size("ok", 4, 8)], default_vcpu: None, default_ram_gb: Some(8), license_surcharge: true }));
+        assert_eq!(res.android, Some(SandboxAndroidSpec { default_vcpu: None, default_ram_gb: Some(8), template: None }));
+        assert_eq!(serde_json::to_value(SandboxResources::default()).unwrap(), serde_json::json!({}));
+        assert!(!serde_json::to_string(&SandboxJobSizing::default()).unwrap().contains("windows"));
     }
 
     /// A default or most of 0 a plugin said is none, never a ceiling of

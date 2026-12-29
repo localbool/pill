@@ -18055,6 +18055,12 @@ pub(crate) mod tests {
             expires_at: None,
             stopped_at: None,
             frame_count: 0,
+            sandbox_os: None,
+            live_stream_mode: None,
+            width: None,
+            height: None,
+            controller: None,
+            agent_paused: None,
             created_rev: pill_proto::Revision(1),
             rev: pill_proto::Revision(1),
         };

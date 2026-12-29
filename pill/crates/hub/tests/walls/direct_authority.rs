@@ -640,6 +640,7 @@ async fn a_providers_linux_job_ceilings_are_asked_at_the_door_even_on_his_word()
         ("GPUs beside a size", json!({ "allow_gpu": true, "max_size": "xlarge" }), "GPUs"),
         ("max GPU", json!({ "max_gpu": "H100" }), "GPUs"),
         ("macOS", json!({ "allow_macos": true }), "macOS"),
+        ("Windows", json!({ "allow_windows": true }), "Windows"),
         ("no such size", json!({ "max_size": "huge" }), "no size `huge`"),
         ("too many vCPUs", json!({ "max_vcpu": 64 }), "at most 16"),
         ("too much RAM", json!({ "max_ram_gb": 64 }), "at most 32"),

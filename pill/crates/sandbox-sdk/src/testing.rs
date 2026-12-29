@@ -73,12 +73,14 @@ pub struct Reply {
     pub status: u16,
     pub body: Vec<u8>,
     pub fault: Option<Fault>,
+    /// Its `Content-Type`; None: `application/json`.
+    pub content_type: Option<&'static str>,
 }
 
 impl Reply {
     pub fn json(status: u16, body: Value) -> Reply {
         let body = if body.is_null() { Vec::new() } else { body.to_string().into_bytes() };
-        Reply { status, body, fault: None }
+        Reply { status, body, fault: None, content_type: None }
     }
 
     /// `{"error": {"code", "message"}}`.
@@ -88,11 +90,16 @@ impl Reply {
 
     /// A body as it is, JSON or not.
     pub fn raw(status: u16, body: &str) -> Reply {
-        Reply { status, body: body.as_bytes().to_vec(), fault: None }
+        Reply { status, body: body.as_bytes().to_vec(), fault: None, content_type: None }
+    }
+
+    /// Server-sent events, as written on the wire.
+    pub fn events(body: &str) -> Reply {
+        Reply { content_type: Some("text/event-stream"), ..Reply::raw(200, body) }
     }
 
     pub fn fault(fault: Fault) -> Reply {
-        Reply { status: 0, body: Vec::new(), fault: Some(fault) }
+        Reply { status: 0, body: Vec::new(), fault: Some(fault), content_type: None }
     }
 }
 
@@ -146,8 +153,8 @@ impl MockApi {
     }
 }
 
-fn send(conn: &mut TcpStream, status: u16, body: &[u8]) {
-    let _ = write!(conn, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+fn send(conn: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) {
+    let _ = write!(conn, "HTTP/1.1 {status} X\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
     let _ = conn.write_all(body);
     let _ = conn.flush();
 }
@@ -186,7 +193,7 @@ fn serve(mut conn: TcpStream, handler: &Handler, seen: &Mutex<Vec<Seen>>, always
     let fixed = always.lock().unwrap().clone();
     let reply = fixed.unwrap_or_else(|| handler(&req));
     match reply.fault {
-        None => send(&mut conn, reply.status, &reply.body),
+        None => send(&mut conn, reply.status, reply.content_type.unwrap_or("application/json"), &reply.body),
         Some(Fault::Truncated(part)) => {
             let _ = write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{part}", part.len() + 64);
             let _ = conn.flush();
@@ -196,7 +203,7 @@ fn serve(mut conn: TcpStream, handler: &Handler, seen: &Mutex<Vec<Seen>>, always
         Some(Fault::EchoRequest) => {
             let said: Vec<String> = req.headers.iter().map(|(k, v)| format!("{k}: {v}")).collect();
             let body = json!({ "error": { "code": "echo", "message": format!("{} {} {}", req.target, said.join("; "), String::from_utf8_lossy(&req.raw_body)) } });
-            send(&mut conn, 500, body.to_string().as_bytes());
+            send(&mut conn, 500, "application/json", body.to_string().as_bytes());
         }
     }
 }

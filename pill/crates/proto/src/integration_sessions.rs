@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{IntegrationProfileId, IntegrationSessionId, Millis, NodeId, ProjectId, ThreadId};
 use crate::rows::Revision;
+use crate::sandbox_jobs::SandboxOs;
 
 /// The most frames a session's strip keeps, and a read gives.
 pub const INTEGRATION_SESSION_FRAMES_MOST: u16 = 40;
@@ -55,6 +56,10 @@ pub enum IntegrationSessionKind {
     RunCloudAndroid,
     BrowserUseCloud,
     VaultUnlock,
+    /// A cloud sandbox's desktop: Linux, Windows or macOS.
+    SandboxDesktop,
+    /// A cloud sandbox's Android phone.
+    SandboxAndroid,
 }
 
 impl IntegrationSessionKind {
@@ -64,6 +69,8 @@ impl IntegrationSessionKind {
             IntegrationSessionKind::RunCloudAndroid => "run_cloud_android",
             IntegrationSessionKind::BrowserUseCloud => "browser_use_cloud",
             IntegrationSessionKind::VaultUnlock => "vault_unlock",
+            IntegrationSessionKind::SandboxDesktop => "sandbox_desktop",
+            IntegrationSessionKind::SandboxAndroid => "sandbox_android",
         }
     }
 
@@ -71,6 +78,47 @@ impl IntegrationSessionKind {
     /// stops it.
     pub fn metered(&self) -> bool {
         !matches!(self, IntegrationSessionKind::VaultUnlock)
+    }
+}
+
+/// How a cloud sandbox's screen is shown live.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveStreamMode {
+    /// VNC through the hub, which holds the provider's key.
+    Vnc,
+    /// The provider's own signed viewer, in a frame.
+    Iframe,
+    /// Its screenshots alone.
+    Frames,
+}
+
+impl LiveStreamMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            LiveStreamMode::Vnc => "vnc",
+            LiveStreamMode::Iframe => "iframe",
+            LiveStreamMode::Frames => "frames",
+        }
+    }
+}
+
+/// Who drives a cloud sandbox's screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenController {
+    /// The agent; a person watches.
+    Agent,
+    /// A person who took over.
+    Human,
+}
+
+impl ScreenController {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ScreenController::Agent => "agent",
+            ScreenController::Human => "human",
+        }
     }
 }
 
@@ -202,6 +250,24 @@ pub struct IntegrationSessionRow {
     /// Screenshots taken of it so far.
     #[serde(default)]
     pub frame_count: u32,
+    /// What a cloud sandbox's screen runs; it and those below are left out
+    /// for every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_os: Option<SandboxOs>,
+    /// How that screen is shown live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_stream_mode: Option<LiveStreamMode>,
+    /// The screen's size, in pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// Who drives it now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<ScreenController>,
+    /// Whether the agent's input is held back while a person drives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_paused: Option<bool>,
     pub created_rev: Revision,
     pub rev: Revision,
 }
@@ -356,6 +422,20 @@ pub struct IntegrationSessionUpsert {
     /// [`INTEGRATION_SESSION_HARD_TTL_MS`] from its start.
     #[serde(default)]
     pub expires_at: Option<Millis>,
+    // A cloud sandbox's screen alone; one kept already takes each given
+    // again, and keeps each left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_os: Option<SandboxOs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_stream_mode: Option<LiveStreamMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<ScreenController>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_paused: Option<bool>,
 }
 
 /// `hub.integration_session_heartbeat`: something was done with a session.
@@ -750,9 +830,17 @@ mod tests {
             (IntegrationSessionKind::RunCloudAndroid, "run_cloud_android"),
             (IntegrationSessionKind::BrowserUseCloud, "browser_use_cloud"),
             (IntegrationSessionKind::VaultUnlock, "vault_unlock"),
+            (IntegrationSessionKind::SandboxDesktop, "sandbox_desktop"),
+            (IntegrationSessionKind::SandboxAndroid, "sandbox_android"),
         ] {
             assert_eq!(serde_json::to_value(kind).unwrap(), serde_json::json!(word));
             assert_eq!(kind.as_str(), word);
+        }
+        for (mode, word) in [(LiveStreamMode::Vnc, "vnc"), (LiveStreamMode::Iframe, "iframe"), (LiveStreamMode::Frames, "frames")] {
+            assert_eq!((serde_json::to_value(mode).unwrap(), mode.as_str()), (serde_json::json!(word), word));
+        }
+        for (who, word) in [(ScreenController::Agent, "agent"), (ScreenController::Human, "human")] {
+            assert_eq!((serde_json::to_value(who).unwrap(), who.as_str()), (serde_json::json!(word), word));
         }
         for (state, word) in [
             (IntegrationSessionState::Active, "active"),
@@ -1026,6 +1114,12 @@ mod tests {
             expires_at: Some(5_000),
             stopped_at: None,
             frame_count: 0,
+            sandbox_os: None,
+            live_stream_mode: None,
+            width: None,
+            height: None,
+            controller: None,
+            agent_paused: None,
             created_rev: Revision(1),
             rev: Revision(1),
         };

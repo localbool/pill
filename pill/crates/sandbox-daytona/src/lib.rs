@@ -435,7 +435,7 @@ pub fn describe_resources() -> DescribeResources {
         // Silicon Mac of a model Daytona picks, with Xcode and the iOS
         // Simulator, billed 24 hours at least.
         macos: Some(DescribeMacos { min_lease_hours: Some(MACOS_LEASE_HOURS), vcpu: None, ram_gb: None, xcode_preinstalled: true }),
-        templates: Vec::new(),
+        ..DescribeResources::default()
     }
 }
 
@@ -450,7 +450,7 @@ pub fn describe() -> Value {
         fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: false, age: true, resources: true, stop_action: true, warm_bases: false },
         // A Daytona sandbox's preview is private by default (`public:
         // false`): no inbound mode to name.
-        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false, renew: true }),
+        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false, renew: true, ..Capabilities::default() }),
         resources: Some(describe_resources()),
         tier: None,
     };

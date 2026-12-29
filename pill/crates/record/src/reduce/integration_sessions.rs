@@ -39,6 +39,15 @@ fn millis(ms: u64) -> Millis {
     Millis::try_from(ms).unwrap_or(Millis::MAX)
 }
 
+/// Takes `given` where it is, and says whether that changed what was kept.
+fn keep_given<T: PartialEq>(kept: &mut Option<T>, given: Option<T>) -> bool {
+    let changed = given.is_some() && given != *kept;
+    if changed {
+        *kept = given;
+    }
+    changed
+}
+
 pub(crate) fn upsert(ctx: &mut Ctx, a: &IntegrationSessionUpsert) -> R<Output> {
     if pill_proto::integration_id_check(&a.integration_id).is_err() {
         return invalid(format!("`{}` is no integration's id", a.integration_id));
@@ -80,6 +89,12 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &IntegrationSessionUpsert) -> R<Output> {
                 }
             }
         }
+        changed |= keep_given(&mut row.sandbox_os, a.sandbox_os);
+        changed |= keep_given(&mut row.live_stream_mode, a.live_stream_mode);
+        changed |= keep_given(&mut row.width, a.width);
+        changed |= keep_given(&mut row.height, a.height);
+        changed |= keep_given(&mut row.controller, a.controller);
+        changed |= keep_given(&mut row.agent_paused, a.agent_paused);
         if !changed {
             return skipped("it was kept so already");
         }
@@ -121,6 +136,12 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &IntegrationSessionUpsert) -> R<Output> {
         expires_at,
         stopped_at: None,
         frame_count: 0,
+        sandbox_os: a.sandbox_os,
+        live_stream_mode: a.live_stream_mode,
+        width: a.width,
+        height: a.height,
+        controller: a.controller,
+        agent_paused: a.agent_paused,
         created_rev: Revision::ZERO,
         rev: Revision::ZERO,
     };
@@ -147,6 +168,8 @@ fn default_label(kind: IntegrationSessionKind) -> &'static str {
         IntegrationSessionKind::RunCloudAndroid => "Android Emulator",
         IntegrationSessionKind::BrowserUseCloud => "Cloud Browser",
         IntegrationSessionKind::VaultUnlock => "Vault",
+        IntegrationSessionKind::SandboxDesktop => "Cloud Desktop",
+        IntegrationSessionKind::SandboxAndroid => "Android Phone",
     }
 }
 

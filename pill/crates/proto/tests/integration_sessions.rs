@@ -20,6 +20,14 @@ fn integration_session_row_reads_and_writes_its_locked_fields() {
     let read: IntegrationSessionRow = serde_json::from_value(row.clone()).unwrap();
     assert_eq!((read.kind, read.state, read.stop_reason), (IntegrationSessionKind::RunCloudAndroid, IntegrationSessionState::TeardownFailed, Some(IntegrationSessionStopReason::ThreadCrashed)));
     assert_eq!(serde_json::to_value(&read).unwrap(), row, "written back the same");
+    // A cloud sandbox's screen says more; any other row is written without it, as before.
+    let mut screen = row.clone();
+    for (field, value) in [("kind", json!("sandbox_desktop")), ("sandbox_os", json!("windows")), ("live_stream_mode", json!("vnc")), ("width", json!(1280)), ("height", json!(800)), ("controller", json!("human")), ("agent_paused", json!(true))] {
+        screen[field] = value;
+    }
+    let shown: IntegrationSessionRow = serde_json::from_value(screen.clone()).unwrap();
+    assert_eq!((shown.sandbox_os, shown.live_stream_mode, shown.controller), (Some(SandboxOs::Windows), Some(LiveStreamMode::Vnc), Some(ScreenController::Human)));
+    assert_eq!(serde_json::to_value(&shown).unwrap(), screen);
     let any = AnyRow::IntegrationSession(read);
     assert_eq!(any.kind(), RowKind::IntegrationSession);
     assert_eq!(RowKind::IntegrationSession.as_str(), "integration_session");

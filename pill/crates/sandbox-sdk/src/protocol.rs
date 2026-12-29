@@ -1,5 +1,5 @@
-//! The Pill Sandbox Plugin API's answers as types, v1 through v1.5. Every
-//! v1.1 to v1.5 addition is optional and left out when empty, so what a
+//! The Pill Sandbox Plugin API's answers as types, v1 through v1.6. Every
+//! v1.1 to v1.6 addition is optional and left out when empty, so what a
 //! plugin says stays readable by a hub that predates it: a v1 hub refuses
 //! a `fields` key it does not know, and ignores keys it does not read.
 
@@ -25,7 +25,7 @@ pub struct Describe {
     pub setup_url: Option<String>,
     /// The optional options `create` takes: `project`, `ttl`; v1.1 `from`,
     /// `inbound`, `isolated`; v1.2 `size`, `vcpu`, `ram_gb`, `gpu`; v1.3
-    /// `os` (`create --os <linux|macos>`). A hub
+    /// `os` (`create --os <linux|macos>`; v1.6 `windows`, `android`). A hub
     /// passes only those it knows and the plugin declares.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub create: Vec<String>,
@@ -88,6 +88,18 @@ pub struct Capabilities {
     /// for a thread's sandbox in use. Left out when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub renew: bool,
+    /// v1.6: it runs its sandboxes' screens: `screen-start`,
+    /// `screen-action`, `screen-takeover` and `screen-stop`. Left out when
+    /// false, as the two below.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub screen: bool,
+    /// v1.6: `screen-stream` and `screen-stream-revoke`: a signed address
+    /// that shows a screen in a frame.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub screen_stream: bool,
+    /// v1.6: `screen-vnc`: where a screen's VNC is reached, for the hub.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub screen_vnc: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -119,6 +131,12 @@ pub struct DescribeResources {
     /// Left out by a Linux-only provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macos: Option<DescribeMacos>,
+    /// v1.6: its Windows sandboxes (`create --os windows`), when it has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<DescribeWindows>,
+    /// v1.6: its Android sandboxes (`create --os android`), when it has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub android: Option<DescribeAndroid>,
     /// The templates its Linux sandboxes start from by name (`create
     /// --image <template>`), as it offers them: none on a provider that
     /// names none.
@@ -144,6 +162,37 @@ pub struct DescribeMacos {
     /// Command Line Tools alone.
     #[serde(default, skip_serializing_if = "is_false")]
     pub xcode_preinstalled: bool,
+}
+
+/// v1.6 `describe.resources.windows`: what a provider's Windows sandboxes
+/// are. They come in sizes of their own, named as `create --size` takes
+/// them, smallest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DescribeWindows {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sizes: Vec<SizeTier>,
+    /// What one asked no size gets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_vcpu: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_ram_gb: Option<u32>,
+    /// A Windows licence is billed on top of its CPUs and RAM.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub license_surcharge: bool,
+}
+
+/// v1.6 `describe.resources.android`: what a provider's Android sandboxes
+/// are: Linux ones that run Android, in its Linux sizes from the default
+/// said here up.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DescribeAndroid {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_vcpu: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_ram_gb: Option<u32>,
+    /// The template they start from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
 }
 
 impl DescribeResources {
@@ -228,6 +277,212 @@ impl EndpointAnswer {
     }
 }
 
+/// v1.6 `screen-start`'s answer: the sandbox's screen runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenStartAnswer {
+    pub running: bool,
+    /// What draws it: `x11`, `wayland`, `vm` (a Windows or Mac sandbox's
+    /// own screen) or `android`.
+    pub kind: String,
+    /// `linux`, `windows`, `macos` or `android`.
+    pub os: String,
+    /// Who drives it: `agent` or `human`.
+    pub controller: String,
+    /// Whether a person taking over holds the agent back there.
+    pub agent_pausable: bool,
+    /// The screen's size in pixels as it is shown live, where it is known.
+    /// A point an action names is one of the `screenshot`'s, whose size is
+    /// its own ([`ScreenActionAnswer`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+/// v1.6 `screen-stream`'s answer: an address that shows the screen in a
+/// frame, to whoever has it. Its `Debug` never shows what signs it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenStreamAnswer {
+    pub url: String,
+    /// When it opens no more, as an RFC 3339 time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    /// Whether a viewer's keys and pointer are dropped.
+    pub view_only: bool,
+}
+
+impl std::fmt::Debug for ScreenStreamAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let plain = self.url.split(['?', '#']).next().unwrap_or_default();
+        f.debug_struct("ScreenStreamAnswer").field("url", &plain).field("expires_at", &self.expires_at).field("view_only", &self.view_only).finish()
+    }
+}
+
+/// v1.6 `screen-stream-revoke`'s answer: no address made before works now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenStreamRevokeAnswer {
+    pub revoked: bool,
+}
+
+/// v1.6 `screen-vnc`'s answer, for the hub alone: the WebSocket the
+/// screen's VNC is carried on, and how to be let in.
+///
+/// A plugin never prints the credential it was given: the hub drops an
+/// answer that holds it. Where the socket takes that credential,
+/// `credential_header` names the header the hub sends it in, after
+/// `credential_prefix`; `headers` holds any others, which may be secrets of
+/// their own, so `Debug` never shows a value.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenVncAnswer {
+    /// `wss://` (`ws://` to a loopback address alone).
+    pub ws_url: String,
+    /// The header the provider's kept credential goes in (`X-API-Key`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_header: Option<String>,
+    /// What comes before the credential there (`Bearer `, its space
+    /// included).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// What `Sec-WebSocket-Protocol` offers, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subprotocols: Vec<String>,
+}
+
+impl std::fmt::Debug for ScreenVncAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let plain = self.ws_url.split(['?', '#']).next().unwrap_or_default();
+        let headers: Vec<&str> = self.headers.keys().map(String::as_str).collect();
+        // A subprotocol may carry a token too: how many, never which.
+        f.debug_struct("ScreenVncAnswer")
+            .field("ws_url", &plain)
+            .field("credential_header", &self.credential_header)
+            .field("credential_prefix", &self.credential_prefix)
+            .field("headers", &headers)
+            .field("subprotocols", &self.subprotocols.len())
+            .finish()
+    }
+}
+
+/// v1.6 `screen-takeover`'s answer: who drives the screen now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenTakeoverAnswer {
+    /// `agent` or `human`.
+    pub controller: String,
+    pub agent_pausable: bool,
+}
+
+/// v1.6 `screen-action`'s request, one JSON object on stdin. What an
+/// action does not use is left out. Its `Debug` never shows what is typed.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScreenActionRequest {
+    /// `screenshot`, `click`, `double_click`, `right_click`, `move`, `drag`,
+    /// `swipe`, `scroll`, `type`, `key`, `open_url`, `launch_app`,
+    /// `list_windows`, `accessibility_tree` or `mcp_tool`.
+    pub action: String,
+    /// A point of the last `screenshot`, in its pixels; for `drag` and
+    /// `swipe`, where it starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<i32>,
+    /// Where a `drag` or `swipe` ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x2: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y2: Option<i32>,
+    /// `left` (the default), `right` or `middle`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button: Option<String>,
+    /// What `type` types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// A key (`enter`, `a`, `f5`) or a chord (`ctrl+l`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// What `open_url` opens: `http://` or `https://`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// What `launch_app` opens: an app's name, or an Android package's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// Where `scroll` goes: `up`, `down`, `left` or `right`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+    /// How far `scroll` goes, in notches of a wheel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<i32>,
+    /// How long a `drag` or `swipe` takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u32>,
+    /// For `mcp_tool`: a tool of the sandbox's own computer-use server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// That tool's arguments; for `accessibility_tree`, which window
+    /// (`pid`, `window_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<Value>,
+}
+
+impl std::fmt::Debug for ScreenActionRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScreenActionRequest")
+            .field("action", &self.action)
+            .field("from", &self.x.zip(self.y))
+            .field("to", &self.x2.zip(self.y2))
+            .field("text", &self.text.as_ref().map(|t| format!("[{} characters]", t.chars().count())))
+            .field("tool", &self.tool)
+            .finish_non_exhaustive()
+    }
+}
+
+/// v1.6 `screen-action`'s answer. `ok` false: it reached the sandbox and
+/// was not done, `text` saying why. What an action has none of is left out.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScreenActionAnswer {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_base64: Option<String>,
+    /// `image/png`, `image/jpeg` or `image/webp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_mime: Option<String>,
+    /// The image's size in pixels: what a later action's points are in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<String>,
+    /// Not done because a person drives the screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_in_control: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured: Option<Value>,
+}
+
+impl std::fmt::Debug for ScreenActionAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScreenActionAnswer")
+            .field("ok", &self.ok)
+            .field("text", &self.text)
+            .field("image", &self.image_base64.as_ref().map(|i| format!("[{} bytes of base64]", i.len())))
+            .field("size", &self.width.zip(self.height))
+            .field("controller", &self.controller)
+            .field("human_in_control", &self.human_in_control)
+            .finish_non_exhaustive()
+    }
+}
+
+/// v1.6 `screen-stop`'s answer: no address made for the screen works now.
+/// The sandbox goes on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenStopAnswer {
+    pub stopped: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,7 +503,7 @@ mod tests {
         let d: Describe = serde_json::from_value(json!({ "api": 1, "name": "x", "create": ["inbound"], "fields": {}, "capabilities": { "closed_inbound": "closed" } })).unwrap();
         assert!(d.secrets.is_empty());
         assert_eq!(d.create, ["inbound"]);
-        assert_eq!(d.capabilities, Some(Capabilities { endpoint: false, resume: false, closed_inbound: Some("closed".into()), bind_all_interfaces: false, endpoint_revoke: false, renew: false }));
+        assert_eq!(d.capabilities, Some(Capabilities { endpoint: false, resume: false, closed_inbound: Some("closed".into()), ..Capabilities::default() }));
         // v1.2's bind is said only when true, and read back.
         let all = Capabilities { endpoint: true, bind_all_interfaces: true, ..Capabilities::default() };
         assert_eq!(serde_json::to_value(&all).unwrap(), json!({ "endpoint": true, "resume": false, "bind_all_interfaces": true }));
@@ -293,6 +548,48 @@ mod tests {
         assert_eq!(xcode.macos, Some(DescribeMacos { min_lease_hours: Some(24), vcpu: None, ram_gb: None, xcode_preinstalled: true }));
         let bare: DescribeResources = serde_json::from_value(json!({ "macos": {} })).unwrap();
         assert_eq!(bare.macos, Some(DescribeMacos::default()), "an empty macos still says it has them");
+    }
+
+    /// Nothing of v1.6 is said where it is not, so an older hub reads what
+    /// it always did.
+    #[test]
+    fn v1_6_screens_and_os_are_said_only_where_they_are() {
+        assert_eq!(serde_json::to_value(Capabilities::default()).unwrap(), json!({ "endpoint": false, "resume": false }));
+        let can = Capabilities { screen: true, screen_vnc: true, ..Capabilities::default() };
+        assert_eq!(serde_json::to_value(&can).unwrap(), json!({ "endpoint": false, "resume": false, "screen": true, "screen_vnc": true }));
+        assert_eq!(serde_json::to_value(DescribeResources::default()).unwrap(), json!({}));
+        let both = DescribeResources {
+            windows: Some(DescribeWindows { sizes: vec![SizeTier::new("default", 4, 8)], default_vcpu: Some(4), default_ram_gb: Some(8), license_surcharge: true }),
+            android: Some(DescribeAndroid { template: Some("android".into()), ..Default::default() }),
+            ..Default::default()
+        };
+        let said = json!({ "windows": { "sizes": [{ "name": "default", "vcpu": 4, "ram_gb": 8 }], "default_vcpu": 4, "default_ram_gb": 8, "license_surcharge": true }, "android": { "template": "android" } });
+        assert_eq!(serde_json::to_value(&both).unwrap(), said);
+        assert_eq!(serde_json::from_value::<DescribeResources>(said).unwrap(), both);
+    }
+
+    #[test]
+    fn a_screen_s_answers_leave_out_what_is_none() {
+        let started = ScreenStartAnswer { running: true, kind: "vm".into(), os: "windows".into(), controller: "agent".into(), ..Default::default() };
+        assert_eq!(serde_json::to_value(&started).unwrap(), json!({ "running": true, "kind": "vm", "os": "windows", "controller": "agent", "agent_pausable": false }));
+        assert_eq!(serde_json::to_value(ScreenActionAnswer { ok: true, ..Default::default() }).unwrap(), json!({ "ok": true }));
+        let asked: ScreenActionRequest = serde_json::from_value(json!({ "action": "click", "x": 3, "y": 4 })).unwrap();
+        assert_eq!(asked, ScreenActionRequest { action: "click".into(), x: Some(3), y: Some(4), ..Default::default() });
+        assert_eq!(serde_json::to_value(&asked).unwrap(), json!({ "action": "click", "x": 3, "y": 4 }));
+        assert!(serde_json::from_value::<ScreenActionRequest>(json!({ "x": 1 })).is_err(), "an action is always named");
+        let vnc = ScreenVncAnswer { ws_url: "wss://a/vnc".into(), credential_header: Some("X-API-Key".into()), ..Default::default() };
+        assert_eq!(serde_json::to_value(&vnc).unwrap(), json!({ "ws_url": "wss://a/vnc", "credential_header": "X-API-Key" }));
+    }
+
+    #[test]
+    fn a_screen_s_secrets_are_never_shown() {
+        let stream = ScreenStreamAnswer { url: "https://a/desktop/m_1#token=s3cr3t".into(), expires_at: None, view_only: true };
+        let vnc = ScreenVncAnswer { ws_url: "wss://a/vnc?t=s3cr3t".into(), headers: [("X-Ticket".to_owned(), "s3cr3t".to_owned())].into(), subprotocols: vec!["token.s3cr3t".into()], ..Default::default() };
+        let typed = ScreenActionRequest { action: "type".into(), text: Some("s3cr3t".into()), arguments: Some(json!({ "text": "s3cr3t" })), ..Default::default() };
+        for shown in [format!("{stream:?}"), format!("{vnc:?}"), format!("{typed:?}")] {
+            assert!(!shown.contains("s3cr3t"), "{shown}");
+        }
+        assert!(format!("{vnc:?}").contains("X-Ticket") && format!("{typed:?}").contains("[6 characters]"));
     }
 
     #[test]
