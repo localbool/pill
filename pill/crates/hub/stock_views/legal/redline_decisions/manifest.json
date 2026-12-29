@@ -1,7 +1,7 @@
 {
   "spec": 2,
   "template_id": "legal.redline_decisions",
-  "template_version": "1.0.0",
+  "template_version": "1.0.1",
   "niche": "legal",
   "title": "Redline Decisions",
   "icon": "layers",

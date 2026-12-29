@@ -37,7 +37,7 @@ const TABLE: readonly Preset[] = [
       ground: "#F4F4F1", panel: "#E7E7E2", float: "#DEDED9", line: "#D6D6D0", text: "#121311", text_muted: "#5A5C54", fault: "#C0182A", shade: "#121311", switch_mix: 20,
       key: "#33352F", string: "#285E37", number: "#2B5986", name: "#185D58", added: "#1A6B3A", deleted: "#B42D4B", modified: "#2B5986", renamed: "#7A6512",
       tint_added: null, tint_deleted: null,
-      ansi: null,
+      ansi: { red: "#C0182A", green: "#1A6B3A", yellow: "#7A6512", blue: "#1D5FC2", magenta: "#8E3AB8", cyan: "#0C6F78" },
     },
   },
   {
@@ -217,7 +217,7 @@ const TABLE: readonly Preset[] = [
       ground: "#FFFFFF", panel: "#F1F1EE", float: "#E7E7E2", line: "#DEDED9", text: "#121311", text_muted: "#5A5C54", fault: "#C0182A", shade: "#000000", switch_mix: 20,
       key: "#33352F", string: "#285E37", number: "#2B5986", name: "#185D58", added: "#1A6B3A", deleted: "#B42D4B", modified: "#2B5986", renamed: "#7A6512",
       tint_added: "#D0E5D5", tint_deleted: "#F5D8DA",
-      ansi: null,
+      ansi: { red: "#C0182A", green: "#1A6B3A", yellow: "#7A6512", blue: "#1D5FC2", magenta: "#8E3AB8", cyan: "#0C6F78" },
     },
   },
   {

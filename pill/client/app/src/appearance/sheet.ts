@@ -68,7 +68,7 @@ export function paletteVars(p: Palette, shade: Shade): Record<string, string> {
   NAME_HUES[tone].forEach((c, i) => (out[`--u${i}`] = fixEither(c, tone, [m.ground, m.panel, m.float].map((bg) => [bg, least] as const)) ?? m.text));
   // A job's output, by its sixteen names (design/canvas.css).
   const ansi = [a.black, a.red, a.green, a.yellow, a.blue, a.magenta, a.cyan, a.white, a.brightBlack, a.brightRed, a.brightGreen, a.brightYellow, a.brightBlue, a.brightMagenta, a.brightCyan, a.brightWhite];
-  ansi.forEach((c, i) => (out[`--a${i}`] = i === 0 ? m.text_muted : c));
+  ansi.forEach((c, i) => (out[`--a${i}`] = i === 0 && dark ? m.text_muted : c));
   return out;
 }
 

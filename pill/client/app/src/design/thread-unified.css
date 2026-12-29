@@ -269,9 +269,12 @@
 .job-sheet .js-kv>div{display:contents}
 .job-sheet .js-kv dt{color:var(--text-2);font:var(--t-ui)}
 .job-sheet .js-kv dd{margin:0;min-width:0;color:var(--text);font:var(--t-ui);overflow-wrap:anywhere}
+/* Two wells of one kind on the sheet: what ran and what it said, the same tone and the same round corners. */
+.job-sheet .u-code{background:var(--ground)}
+.job-sheet .jo{border-radius:var(--u-r-panel);overflow:hidden}
 /* The output's foot in the sheet: why it ended wraps under its state, whole, never cut mid-word or pushed past the
    sheet's edge (a narrow phone scrolled it sideways); the actions keep the line's end. */
-.job-sheet .jos{flex-wrap:wrap;align-items:baseline;row-gap:2px;min-width:0}
+.job-sheet .jos{flex-wrap:wrap;align-items:baseline;align-content:center;row-gap:2px;min-width:0}
 .job-sheet .jos>.q.one{flex:1 1 12rem;min-width:0;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
 .job-sheet .jos>.joa{margin-inline-start:auto}
 

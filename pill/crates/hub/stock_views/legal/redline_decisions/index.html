@@ -103,6 +103,9 @@
 .rd .u-insp-link { grid-template-columns: 64px minmax(0, 1fr) auto; padding-block: 6px; border-radius: 12px; }
 .rd .u-insp-link > :nth-child(2) { white-space: normal; text-wrap: pretty; line-height: 1.4; }
 
+/* A menu's chevron, drawn and not typed: a face without the sign would show an empty box. */
+.rd-car::after { content: ""; flex: none; width: 5px; height: 5px; margin: -3px 1px 0 2px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+
 /* Keyboard focus is a tone step (the kit draws no rings), said on a chosen row too. */
 .rd .u-btn.quiet:focus-visible, .rd .u-insp-link:focus-visible { background: var(--u-step); color: var(--u-text); }
 .rd .u-btn.soft:focus-visible { background: var(--u-step); }
@@ -483,7 +486,7 @@ var drawInsp = function () {
   var head = el("header", "u-insp-head rd-ih"), k = el("div", "u-insp-meta rd-ik"), more = button("\u22ef", "quiet rd-more", function () { moreMenu(r); }); more.setAttribute("aria-label", "More for " + c.clause);
   k.append(el("span", null, c.clause + " " + (rd.from || "") + " \u2192 " + (rd.to || "")), more);
   var acts = el("div", "u-insp-acts rd-acts");
-  acts.append(button("Discuss", "pri", function () { discuss(r); }, "message"), needsMatch(c) ? button("Match", "quiet", function () { match(r); }) : button("Decide \u25be", "quiet", function () { decideMenu(r); }));
+  acts.append(button("Discuss", "pri", function () { discuss(r); }, "message"), needsMatch(c) ? button("Match", "quiet", function () { match(r); }) : button("Decide", "quiet rd-car", function () { decideMenu(r); }));
   head.append(k, el("h2", "u-insp-title rd-it", c.topic), acts);
   insp.append(pbar, head);
 
@@ -531,7 +534,7 @@ var drawInsp = function () {
   var hs = sec("History"), tl = el("div"); hs.append(tl); insp.append(hs);
   pill.ui.timeline(tl, { label: "History for " + c.clause, events: historyOf(r) });
   var foot = el("div", "u-actionbar rd-pfoot");
-  foot.append(button("Discuss", "pri", function () { discuss(r); }, "message"), needsMatch(c) ? button("Match", "quiet", function () { match(r); }) : button("Decide \u25be", "quiet", function () { decideMenu(r); }));
+  foot.append(button("Discuss", "pri", function () { discuss(r); }, "message"), needsMatch(c) ? button("Match", "quiet", function () { match(r); }) : button("Decide", "quiet rd-car", function () { decideMenu(r); }));
   insp.append(foot);
 };
 

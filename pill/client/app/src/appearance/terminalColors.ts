@@ -55,7 +55,7 @@ export function ansiFor(palette: Palette, shade: Shade): Ansi {
   return {
     // Black and white are the grounds' neighbours: Dark's black a step above its ground, Light's white a step below its
     // text, so a program's "black on default" or "white on default" still reads.
-    black: palette.id === "pill" ? "#2A2B27" : dark ? p.float : fg,
+    black: dark ? p.float : fg,
     red: p.deleted,
     green,
     yellow: p.renamed,

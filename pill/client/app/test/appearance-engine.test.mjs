@@ -240,7 +240,7 @@ test("the turn scrubber and the Tile stand clear of the words at every reading w
 
 // ------------------------------------------------------------------------------------------------ the parts that follow
 
-test("Terminal: every color a program prints reads on its ground in all twelve, Pill Default's the ones it always had", async () => {
+test("Terminal: every color a program prints reads on its ground in all twelve, Pill Default's the ones a command's output has", async () => {
   const T = await load("terminal/theme.ts");
   for (const p of P.PALETTES) {
     for (const mode of ["ink", "paper"]) {
@@ -254,7 +254,7 @@ test("Terminal: every color a program prints reads on its ground in all twelve, 
   const was = { black: "#2A2B27", red: "#EB5A78", green: "#3DB06C", yellow: "#D9C77A", blue: "#7FAEDB", magenta: "#B584AA", cyan: "#86C7C0", white: "#D6D8CF", brightBlack: "#9FA197", brightRed: "#EE889C", brightGreen: "#8FCB9E", brightYellow: "#E1D59E", brightBlue: "#9CC0E4", brightMagenta: "#C8A6BF", brightCyan: "#A7D5CF", brightWhite: "#F4F4F1" };
   const now = T.termColors("ink");
   assert.deepEqual(Object.fromEntries(Object.keys(was).map((k) => [k, now[k]])), was);
-  assert.deepEqual([T.termColors("paper").black, T.termColors("paper").green, T.termColors("paper").brightWhite], ["#2A2B27", "#196236", "#33352F"]);
+  assert.deepEqual([T.termColors("paper").black, T.termColors("paper").green, T.termColors("paper").brightWhite], ["#121311", "#1A6B3A", "#121311"]);
 });
 
 /** A sheet's rules, its comments out. */
@@ -285,10 +285,69 @@ test("a command's output in Light: each of the sixteen 4.5:1 on ground and panel
   for (let i = 1; i <= 6; i++) assert.equal(a[i + 8], C.mix(a[i], L.text, 0.25), `--a${i + 8}`);
 });
 
-test("a command's output in Light: words on any of the sixteen fills are the page's own tone, whatever hue the program gave them", () => {
-  const rule = sheetOf("design/canvas.css").match(/:root\[data-mode=paper\] \.jop :is\(([^)]*)\)\{color:var\(--ground\)\}/);
-  assert.ok(rule, "the rule is there, with no exception");
-  assert.deepEqual(rule[1].split(","), Array.from({ length: 16 }, (_, i) => `.b${i}`));
+const SIXTEEN = [...Array(16).keys()];
+
+test("a command's output and the Terminal are one set: Pill Default's sixteen in canvas.css are the palette's own", async () => {
+  const { ansiFor } = await load("appearance/terminalColors.ts");
+  const canvas = sheetOf("design/canvas.css");
+  for (const [shade, block] of [
+    ["dark", canvas.match(/(?:^|\n):root\{(--a0:[^}]*)\}/)[1]],
+    ["light", canvas.match(/(?:^|\n):root\[data-mode=paper\]\{(--a0:[^}]*)\}/)[1]],
+  ]) {
+    const want = S.paletteVars(P.PILL, shade);
+    assert.deepEqual(Object.fromEntries(block.split(";").map((d) => d.split(":"))), Object.fromEntries(SIXTEEN.map((i) => [`--a${i}`, want[`--a${i}`]])), shade);
+  }
+  // The Terminal's own names, Dark's black apart: xterm.js lifts a black word itself, output has the second ink.
+  for (const p of P.PALETTES) {
+    for (const shade of ["dark", "light"]) {
+      const vars = S.paletteVars(p, shade);
+      const theirs = Object.values(ansiFor(p, shade)).map((c, i) => (i === 0 && shade === "dark" ? p.dark.text_muted : c));
+      assert.deepEqual(SIXTEEN.map((i) => vars[`--a${i}`]), theirs, `${p.id} ${shade}`);
+    }
+  }
+});
+
+test("a command's output reads on every palette: words, dim words, and the ground's tone on a fill", () => {
+  for (const p of P.PALETTES) {
+    const least = p.id === "high-contrast" ? 7 : 4.5;
+    for (const shade of ["dark", "light"]) {
+      const m = p[shade], vars = S.paletteVars(p, shade);
+      const reads = (fg, bg, what) => assert.ok(contrast(fg, bg) >= least, `${p.id} ${shade} ${what}: ${contrast(fg, bg).toFixed(2)}:1`);
+      for (const i of SIXTEEN) {
+        const c = vars[`--a${i}`];
+        // The panel too: it is the fill that is the page's own side, where words keep their colors.
+        for (const on of ["ground", "panel"]) {
+          reads(c, m[on], `--a${i} on ${on}`);
+          reads(C.mix(c, m.text_muted, 0.5), m[on], `--a${i} dim on ${on}`);
+        }
+        reads(m.ground, c, `the ground's tone on --a${i}`);
+      }
+    }
+  }
+});
+
+test("a command's output: a fill takes the ground's tone, all but black on Dark and white on Light; dim is never see-through", () => {
+  const canvas = sheetOf("design/canvas.css");
+  const fills = (ns) => `:is(${ns.map((n) => `.b${n}`).join(",")})`;
+  const has = (rule) => assert.ok(canvas.includes(rule), rule);
+  has(`:root:not([data-mode=paper]) .jop ${fills(SIXTEEN.slice(1))},:root[data-mode=paper] .jop ${fills(SIXTEEN.filter((n) => n !== 7 && n !== 15))}{color:var(--ground)}`);
+  has(":root:not([data-mode=paper]) .jop .b0,:root[data-mode=paper] .jop :is(.b7,.b15){background:var(--panel)}");
+  has(".jop .di{color:color-mix(in srgb,var(--w,var(--text-2)),var(--text-2))}");
+  assert.doesNotMatch(canvas, /\.jop[^{}]*\{[^}]*opacity/);
+  has(".jst.done{color:var(--a2)}");
+  // stderr's color first, so one the program gave wins over it.
+  has(".jop .er{--w:var(--fault)}");
+  assert.ok(canvas.indexOf(".jop .er{--w:") < canvas.indexOf(".jop .f0{--w:"), "stderr under the program's own");
+});
+
+test("a background command's sheet: its command and its output are the same round block, with no line along a block's top", () => {
+  const thread = sheetOf("design/thread-unified.css"), canvas = sheetOf("design/canvas.css");
+  assert.match(sheetOf("design/unified.css"), /\.u-code \{[^}]*border-radius: var\(--u-r-panel\);[^}]*overflow: hidden;/);
+  assert.match(thread, /\.job-sheet \.jo\{border-radius:var\(--u-r-panel\);overflow:hidden\}/);
+  assert.match(thread, /\.job-sheet \.u-code\{background:var\(--ground\)\}/);
+  assert.match(canvas, /(?:^|\n)\.jo\{[^}]*background:var\(--ground\)\}/);
+  assert.match(thread, /\.job-sheet \.jos\{[^}]*align-content:center/);
+  assert.match(canvas, /\.jo>\.jos:first-child\{border-top:0\}/);
 });
 
 test("Terminal: a zoom of its own stays; without one it follows the code size", async () => {
