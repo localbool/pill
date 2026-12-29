@@ -11,6 +11,7 @@ import { asEnglish, englishWords } from "./i18n-english.mjs";
 
 const { soon } = await load("board/soon");
 const { Feed, newer } = await load("board/feed");
+const { AGAIN_FIRST, AGAIN_MOST, gaps, joinGap } = await load("board/gaps");
 
 /** A clock the test moves by hand. */
 function fakeClock() {
@@ -71,6 +72,91 @@ test("a refresh fires its window after the first call, and a cancel stops it", (
   refresh.cancel();
   clock.advance(1000);
   assert.equal(n, 1);
+});
+
+test("two gaps are one: the widest range, and read afresh when either was", () => {
+  assert.deepEqual(joinGap(null, { from: 4, to: 9, rev: 2 }), { from: 4, to: 9, rev: 2 });
+  assert.deepEqual(joinGap({ from: 4, to: 9, rev: 2 }, { from: 10, to: 12, rev: 5 }), { from: 4, to: 12, rev: 5 });
+  for (const [a, b] of [[{ from: 10, to: 9, rev: 2 }, { from: 10, to: 12, rev: 5 }], [{ from: 4, to: 12, rev: 5 }, { from: 10, to: 9, rev: 2 }]]) {
+    assert.deepEqual(joinGap(a, b), { from: 13, to: 12, rev: 5 });
+  }
+});
+
+/** The board's gaps over reads the test settles by hand, each `{ gap, ok, fail }`. */
+function heldGaps() {
+  const clock = fakeClock();
+  const reads = [];
+  const owed = gaps((gap) => new Promise((ok, fail) => reads.push({ gap, ok, fail: () => fail(new Error("the line dropped")) })), clock);
+  const settle = async (how) => {
+    reads.at(-1)[how]();
+    await new Promise((go) => setImmediate(go));
+  };
+  return { clock, reads, owed, settle };
+}
+
+test("a gap whose read the line dropped is read again, afresh still when it was, with what came since", async () => {
+  // `from` past `to`: what is held is of a record rolled back. The watch is past it, so the hub never says it again.
+  const { clock, reads, owed, settle } = heldGaps();
+  owed.add({ from: 10, to: 9, rev: 5 });
+  await settle("fail");
+  assert.equal(reads.length, 1, "not at once: the line has just gone");
+  clock.advance(AGAIN_FIRST);
+  assert.deepEqual(reads.map((r) => r.gap), [{ from: 10, to: 9, rev: 5 }, { from: 10, to: 9, rev: 5 }]);
+  // One that comes while it is read again waits for it; when that fails too, both are one, still afresh.
+  owed.add({ from: 10, to: 12, rev: 7 });
+  assert.equal(reads.length, 2, "one read at a time");
+  await settle("fail");
+  clock.advance(AGAIN_FIRST * 2);
+  assert.deepEqual(reads.at(-1).gap, { from: 13, to: 12, rev: 7 });
+  await settle("ok");
+  clock.advance(AGAIN_MOST * 2);
+  assert.equal(reads.length, 3, "read once it lands, and no more");
+});
+
+test("a gap that comes after a failed read brings the one owed with it, at once", async () => {
+  const { clock, reads, owed, settle } = heldGaps();
+  owed.add({ from: 4, to: 9, rev: 2 });
+  await settle("fail");
+  owed.add({ from: 10, to: 12, rev: 5 });
+  assert.deepEqual(reads.at(-1).gap, { from: 4, to: 12, rev: 5 });
+  await settle("ok");
+  clock.advance(AGAIN_MOST * 2);
+  assert.equal(reads.length, 2, "the wait armed for the first is off");
+});
+
+test("a gap that cannot be read is tried ever more rarely, and as at first once one lands", async () => {
+  const { clock, reads, owed, settle } = heldGaps();
+  owed.add({ from: 4, to: 9, rev: 2 });
+  for (const wait of [1, 2, 4, 8, 16, 30, 30]) {
+    const was = reads.length;
+    await settle("fail");
+    clock.advance(wait * 1_000 - 1);
+    assert.equal(reads.length, was, `not before ${wait} s`);
+    clock.advance(1);
+    assert.equal(reads.length, was + 1, `after ${wait} s`);
+  }
+  await settle("ok");
+  owed.add({ from: 10, to: 12, rev: 5 });
+  await settle("fail");
+  clock.advance(AGAIN_FIRST);
+  assert.deepEqual(reads.at(-1).gap, { from: 10, to: 12, rev: 5 });
+});
+
+test("everything read afresh leaves no gap owed, and one that comes after it is not lost to an older read", async () => {
+  const { clock, reads, owed, settle } = heldGaps();
+  owed.add({ from: 10, to: 9, rev: 5 });
+  await settle("fail");
+  owed.clear();
+  clock.advance(AGAIN_MOST * 2);
+  assert.equal(reads.length, 1, "none is made again");
+  // Cleared with a read under way: its failure is nobody's, and the gap after it is read as it ends.
+  owed.add({ from: 10, to: 9, rev: 5 });
+  owed.clear();
+  owed.add({ from: 20, to: 22, rev: 8 });
+  assert.equal(reads.length, 2);
+  await settle("fail");
+  assert.deepEqual(reads.at(-1).gap, { from: 20, to: 22, rev: 8 });
+  assert.equal(reads.length, 3);
 });
 
 const msg = (seq, more = {}) => ({ seq, body: `m${seq}`, revision: 0, ...more });

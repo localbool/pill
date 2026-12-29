@@ -408,6 +408,33 @@ test("the agent board: tree, threads, handles, card, filters, layouts, live fram
     await app.until(`!(${leased}).some((r) => r.includes('Gap leases check'))`, 8_000);
     assert.equal(await app.run(`window.__stillHere === true`), true, "no full reload");
 
+    step("a gap whose read fails is read again: on the same line, and on the next one");
+    // A post of a record since rolled back is held, and the gap that says so (`from` past `to`) is heard once: the
+    // watch is past it, on this line and the next. Its first read fails, as when the line drops under it.
+    const ghostSeq = hubRead(app.hub, "board.list_channels", { project }).head + 1;
+    const ghosts = `(${bodies}).filter((b) => b.includes('Rolled back ghost')).length`;
+    for (const next of [false, true]) {
+      await app.run(`(() => {
+        const p = __pill.the();
+        const g = (window.__readGate = { read: p.boardReadAt, fails: ${next ? "Infinity" : 1}, failed: 0 });
+        p.boardReadAt = (...a) => (g.fails > 0 ? (g.fails--, g.failed++, Promise.reject(new Error('the line dropped'))) : g.read.apply(p, a));
+        const say = (ev) => { for (const fn of [...p.boardListeners.get(${JSON.stringify(project)})]) fn({ project: ${JSON.stringify(project)}, rev: 0, ...ev }); };
+        const seq = ${ghostSeq};
+        say({ kind: 'frame', from: seq, to: seq, msgs: [{ seq, path: 'dev/hub', handle: 'ghost-1', body: 'Rolled back ghost', at: Date.now(), by: { kind: 'hub' }, labels: {} }] });
+        g.gap = () => say({ kind: 'gap', from: 2, to: 1 });
+        return true;
+      })()`);
+      await app.until(`${ghosts} === 1`, 8_000);
+      await app.run(`(window.__readGate.gap(), true)`);
+      await app.until(`window.__readGate.failed >= 1`, 8_000);
+      if (next) {
+        assert.equal(await app.run(ghosts), 1, "the premise: nothing read, so it is still drawn");
+        await app.run(`(window.__readGate.fails = 0, __pill.line.open(), true)`);
+      }
+      await app.until(`${ghosts} === 0 && document.querySelectorAll('.s10m .ab-log .ab-row').length > 10`, 8_000);
+      await app.run(`(() => { __pill.the().boardReadAt = window.__readGate.read; return true; })()`);
+    }
+
     step("first mount: a schedule set after the side read but before the watch is on still lands");
     // The Board opens again with its first message read held: the list and side panel are read at once, the
     // watch only after that read. What is set between the two is told to no one, so the first watch reads them again.
