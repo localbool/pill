@@ -68,7 +68,7 @@ const numOf = (o: Record<string, unknown>, rest: readonly number[] = []): Num | 
  *  name it themselves) and its unit. */
 export const worded = (n: Num, words: string): { code: string; text: string; unit: string } => {
   const { sign, code } = signOf(n.currency);
-  return { code: words.includes(code) ? "" : code, text: /^[-\u2212]?\d/.test(words) ? `${sign}${words}` : words, unit: n.unit };
+  return { code: words.includes(code) ? "" : code, text: sign ? words.replace(/^[-\u2212]?(?=\d)/, (minus) => `${minus && "\u2212"}${sign}`) : words, unit: n.unit };
 };
 export const wordedSaid = (n: Num, words: string): string => {
   const w = worded(n, words);
@@ -120,6 +120,21 @@ export const isShort = (t: string): boolean => [...t].length <= 12;
 const sayOf = (t: string, figure = false): Block[] => (t.trim() ? [{ type: "say", text: t.trim(), big: figure && isShort(t.trim()) }] : []);
 /** A figure's words that are a plain number: the decimals they are written with, which its line's points then keep. */
 const PLACES = /^-?[\d,]+\.(\d{1,8})$/;
+/** Words that start with a number, and what follows it. */
+const LEADS = /^([-\u2212]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,8}))?)(.*)$/su;
+/** "3rd" is a place, not a size: its ending is that number's alone. */
+const ORDINAL = /^(?:st|nd|rd|th)$/i;
+/**
+ * The scale a figure's words are written in ("1.2M": "M", to one decimal), where its line's points are in it too: the
+ * words start with the last point's own number, and what follows has no digit and is three characters at most. Else
+ * null, and the points are said as sent; so too where what follows is only what is said beside them already (`beside`:
+ * their unit, their currency).
+ */
+export function scaleIn(words: string, last: number | undefined, beside: readonly string[] = []): { scale: string; decimals: number } | null {
+  const [, lead = "", places = "", scale = ""] = LEADS.exec(words) ?? [];
+  if (!scale.trim() || [...scale].length > 3 || /\p{Nd}/u.test(scale) || ORDINAL.test(scale) || beside.includes(scale.trim())) return null;
+  return Number(lead.replace("\u2212", "-").replace(/,/g, "")) === last ? { scale, decimals: places.length } : null;
+}
 
 /** A first template's card as blocks: every card already sent is drawn in the new design from the data it has. */
 export function blocksOf(template: string, d: Record<string, unknown>): Block[] {
@@ -148,9 +163,11 @@ export function blocksOf(template: string, d: Record<string, unknown>): Block[] 
       const from = change !== null && change > -100 && given !== null && given > 0 ? value / (1 + change / 100) : (m.pts[0]?.[1] ?? value);
       const g = loose(d.goal);
       const currency = str(d.currency);
-      const decimals = decimalsFor(value, [...m.pts.map((p) => p[1]), ...(g === null ? [] : [g])], decimalsOf(d) ?? PLACES.exec(words)?.[1]?.length ?? null, currency);
+      const unit = str(d.unit);
+      const scaled = scaleIn(words, m.pts.at(-1)?.[1], [unit, currency, signOf(currency).sign]);
+      const decimals = scaled?.decimals ?? decimalsFor(value, [...m.pts.map((p) => p[1]), ...(g === null ? [] : [g])], decimalsOf(d) ?? PLACES.exec(words)?.[1]?.length ?? null, currency);
       return [
-        { type: "trend", num: { value, currency, unit: str(d.unit), decimals }, good: good(d.good, "none"), kind: d.chart === "bars" ? "bars" : "line", ranges: [{ name: "", pts: m.pts, from }], on: 0, goal: g === null ? null : { value: g, label: t("assistant.card.goal") }, note: m.changeNote, span: false, words, asked: decimalsOf(d) !== null, change: change ?? m.change.trim() },
+        { type: "trend", num: { value, currency, unit, decimals, ...(scaled && { scale: scaled.scale }) }, good: good(d.good, "none"), kind: d.chart === "bars" ? "bars" : "line", ranges: [{ name: "", pts: m.pts, from }], on: 0, goal: g === null ? null : { value: g, label: t("assistant.card.goal") }, note: m.changeNote, span: false, words, asked: decimalsOf(d) !== null, change: change ?? m.change.trim() },
         ...rest,
       ];
     }

@@ -16,7 +16,7 @@ const EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
  *  (`big`); and those words, its code and unit, in theirs (`small`), as they stop shrinking at 11px and it does not. */
 function ems(num: Num, v: number, own: string): { big: number; small: number } {
   const { sign, code } = signOf(num.currency);
-  const at = own ? worded(num, own) : { code, text: `${v < 0 ? "\u2212" : ""}${sign}${digits(v, num.decimals)}`, unit: num.unit };
+  const at = own ? worded(num, own) : { code, text: `${v < 0 ? "\u2212" : ""}${sign}${digits(v, num.decimals)}${num.scale ?? ""}`, unit: num.unit };
   const wide = [...at.text].reduce((w, c) => w + (/[.,:' ]/.test(c) ? 0.3 : /[MW@%]/.test(c) ? 0.98 : /[A-Zmw]/.test(c) ? 0.8 : c > "\u2e7f" ? 1.05 : 0.64), 0);
   const words = (t: string) => [...t].slice(0, 8).reduce((w, c) => w + (/[MW@%]/.test(c) ? 0.95 : /[A-Zmw]/.test(c) ? 0.76 : c > "\u2e7f" ? 1.05 : 0.6), 0);
   return { big: wide + (at.code ? 0.2 : 0) + (at.unit ? 0.16 : 0), small: words(at.code) + words(at.unit) };
@@ -36,6 +36,7 @@ export function Figure(props: { num: Num; value?: number; words?: string; class?
     el.format = { minimumFractionDigits: props.num.decimals, maximumFractionDigits: props.num.decimals };
     // The minus before the currency's sign, as money is written: −$4,200.
     el.numberPrefix = `${v < 0 ? "\u2212" : ""}${at().sign}` || undefined;
+    el.numberSuffix = props.num.scale || undefined;
     // The app answers for motion (the member's choice, else the device's), never the element by itself.
     el.respectMotionPreference = false;
     el.animated = !props.live && !lessMotion();
@@ -53,7 +54,7 @@ export function Figure(props: { num: Num; value?: number; words?: string; class?
       <Show when={own() ? own()!.code : at().code}>{(c) => <small class="c2-code">{c()}</small>}</Show>
       <Show
         when={!huge() && !own()}
-        fallback={<Show when={own()} fallback={<span>{`${value() < 0 ? "\u2212" : ""}${at().sign}${digits(value(), 0)}`}</span>}>{(o) => <bdi>{o().text}</bdi>}</Show>}
+        fallback={<Show when={own()} fallback={<span>{`${value() < 0 ? "\u2212" : ""}${at().sign}${digits(value(), 0)}${props.num.scale ?? ""}`}</span>}>{(o) => <bdi>{o().text}</bdi>}</Show>}
       >
         <number-flow
           ref={(e: Element) => {

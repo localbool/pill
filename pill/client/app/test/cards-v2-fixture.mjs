@@ -69,6 +69,8 @@ export function cardsV2(project = null, thread = "thr_stand_in") {
 /** A made-up page a website's preview shows. */
 const SITE = `<!doctype html><html><head>${POLICY}${BRIDGE}<meta name="color-scheme" content="light dark"><style>body{margin:0;font:15px/22px system-ui;padding:24px 20px 28px;color:light-dark(#16160f,#f4f4f1)}h1{font-size:26px;line-height:30px;margin:0 0 8px}p{margin:0 0 14px;color:light-dark(#5a5c54,#9fa197)}span{display:inline-block;padding:9px 16px;border-radius:99px;background:light-dark(#16160f,#f4f4f1);color:light-dark(#fff,#16160f);font-weight:600}</style></head><body><h1>Lamps made to be mended</h1><p>Every part comes apart by hand, and every part can be ordered.</p><span>See the range</span></body></html>`;
 const steady = (n, f) => Array.from({ length: n }, (_, i) => [now - (n - 1 - i) * DAY, f(i)]);
+/** A point a day, each at midnight by this device's clock, the last today's. */
+const midnights = (values) => values.map((v, i) => [new Date(new Date(now).getFullYear(), new Date(now).getMonth(), new Date(now).getDate() - (values.length - 1 - i)).getTime(), v]);
 const LONG = "Pneumonoultramicroscopicsilicovolcanoconiosis";
 
 /**
@@ -116,6 +118,10 @@ export function statesV2(project = null, thread = "thr_stand_in") {
     card(61, "Booking number", "stat", { value: "004512", change_note: "say it at the desk" }),
     card(62, "Delivery", "stat", { value: "Between twelve and fourteen", unit: "days", change: "a day sooner", points: steady(8, (i) => [16, 16, 15, 15, 14, 14, 13, 13][i]) }),
     card(63, "A small coin", "price", { value: 2.1, currency: "USD", series: { "1Y": { points: walk(60, 0.0061, 2.1, 0.01, 19, 6 * DAY).map(([t, v], i) => [t, i ? Math.max(0.0061, v) : 0.0061]) } } }),
+    // A short figure beside a long one, whose change drops under it; words with a minus and a scale, a point a day.
+    card(64, "Shop today", "blocks", { blocks: [{ type: "metrics", items: [{ label: "Orders", value: 318, delta: 8.1, good: "up", points: [38, 41, 40, 44, 47, 53, 55] }, { label: "Sales", value: 1_250_000, currency: "AED", delta: 12.4, good: "up", points: [820, 900, 1010, 1040, 1100, 1190, 1250] }, { label: "Average basket", value: 1_151_600, currency: "AED", delta: 3.9, good: "up", points: [137, 149, 147, 154, 157, 153, 158] }, { label: "Refunds", value: 1.9, unit: "%", decimals: 1, delta: -0.6, good: "down", points: [2.8, 2.6, 2.7, 2.2, 2.4, 2.0, 1.9] }] }] }),
+    card(65, "Cash flow", "stat", { value: "-4.2M", currency: "USD", change: "wider than last week", good: "up", points: midnights([-3.1, -3.4, -3.3, -3.8, -3.6, -4, -4.2]) }),
+    card(66, "Sales this week", "stat", { value: "1.2M", currency: "AED", change: 50, change_note: "this week", good: "up", goal: 1.25, points: midnights([0.8, 0.82, 0.9, 0.95, 1, 1.1, 1.2]) }),
   ].map(made);
   return { cards, stuck: { [id(31)]: "wait", [id(37)]: "offline" }, released: [id(34)], gone: [id(38)] };
 }

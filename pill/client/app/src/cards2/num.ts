@@ -6,6 +6,8 @@ export interface Num {
   currency: string;
   unit: string;
   decimals: number;
+  /** What its card's words write each number in ("M", "k"), set against the digits: `AED 0.8M`. */
+  scale?: string;
 }
 /** A number with thousands separators: `decimals`, or 0 from 1,000 up, 2 from 1 up, 4 below (the templates' `grouped`). */
 export function grouped(v: number, decimals: number | null = null): string {
@@ -52,5 +54,5 @@ export const digits = (v: number, decimals: number): string => (Math.abs(v) >= H
 /** A figure in words, as its card writes it: `AED 22.85`, `$1,250`, `81.4 kg`. */
 export const said = (n: Num, v = n.value): string => {
   const { sign, code } = signOf(n.currency);
-  return `${code ? `${code} ` : ""}${v < 0 ? "\u2212" : ""}${sign}${digits(v, n.decimals)}${n.unit ? (n.unit === "%" ? "%" : ` ${n.unit}`) : ""}`;
+  return `${code ? `${code} ` : ""}${v < 0 ? "\u2212" : ""}${sign}${digits(v, n.decimals)}${n.scale ?? ""}${n.unit ? (n.unit === "%" ? "%" : ` ${n.unit}`) : ""}`;
 };

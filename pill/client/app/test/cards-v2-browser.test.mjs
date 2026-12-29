@@ -242,3 +242,41 @@ test("a stat's own words lead as written; a hand on its line has that point's nu
   }
   await app.run("(document.activeElement.blur(), true)");
 });
+
+test("figures side by side: their bars end on one line at every width, whatever drops under a figure", { skip, timeout: 120_000 }, async () => {
+  const cards = [cardsV2()[2], ...statesV2().cards.filter((c) => [59, 64].map(id).includes(c.card.id))];
+  await show(cards, V2);
+  const seen = [];
+  try {
+    for (const w of [250, 280, 320, 360, 420, 480, 640]) {
+      await app.run(`(document.querySelectorAll('.iac-card.v2').forEach((c) => c.style.cssText = 'width:${w}px;max-width:none;min-width:0'), true)`);
+      await wait(120);
+      seen.push(...(await app.run(`[...document.querySelectorAll('.iac-card.v2')].flatMap((c) => { const rows = new Map(); for (const m of c.querySelectorAll('.c2-m')) { const y = m.getBoundingClientRect().top; rows.set(y, [...(rows.get(y) ?? []), m]); } return [...rows.values()].filter((r) => r.length > 1).map((r) => { const at = (s, k) => r.map((m) => m.querySelector(s).getBoundingClientRect()[k]); const b = at('.c2-mini', 'bottom'), h = at('.c2-mv', 'height'); return { card: c.dataset.card.slice(-2), w: Math.round(c.getBoundingClientRect().width), step: Math.max(...b) - Math.min(...b), drops: Math.max(...h) - Math.min(...h) > 8 }; }); })`)));
+    }
+  } finally {
+    await app.run("(document.querySelectorAll('.iac-card.v2').forEach((c) => c.removeAttribute('style')), true)");
+  }
+  assert.ok(seen.length > 12, J(seen));
+  assert.ok(seen.some((s) => s.card === "64" && s.drops), `a change does drop under one figure and not its neighbour: ${J(seen)}`);
+  assert.deepEqual(seen.filter((s) => s.step !== 0), []);
+});
+
+test("a hand on a line whose words have a scale reads each point in it, on its date alone", { skip, timeout: 120_000 }, async () => {
+  await show(statesV2().cards.filter((c) => [65, 66].map(id).includes(c.card.id)), V2);
+  const at = (n) => `document.querySelector('[data-card="${id(n)}"]')`;
+  const read = (n) => app.run(`(() => { const c = ${at(n)}; const f = [...c.querySelectorAll('.c2-own > .c2-fig')].find((e) => getComputedStyle(e).visibility === 'visible'); return { says: f.getAttribute('aria-label'), drawn: f.querySelector('number-flow')?.shadowRoot?.querySelector('[part~="suffix"]')?.textContent.trim() ?? null, beside: c.querySelector('.c2-beside').textContent, value: c.querySelector('.c2-plot-b').getAttribute('aria-valuetext') }; })()`);
+  for (const [n, words, first] of [[65, "\u2212$4.2M", "\u2212$3.1M"], [66, "AED 1.2M", "AED 0.8M"]]) {
+    assert.equal((await read(n)).says, words);
+    await app.run(`(${at(n)}.querySelector('.c2-plot-b').focus({ focusVisible: true }), true)`);
+    await key("Home");
+    await wait(300);
+    const s = await read(n);
+    assert.equal(s.says, first);
+    assert.equal(s.drawn, "M", `the scale is drawn, not only read out: ${J(s)}`);
+    assert.match(s.beside, /^\d{1,2} [A-Z][a-z]{2}$/);
+    assert.equal(s.value, `${first}, ${s.beside}`);
+    await key("Escape");
+  }
+  assert.match(await app.run(`${at(66)}.querySelector('.c2-gk').textContent`), /1\.25M$/, "a goal on that line is in its scale, and not rounded to it");
+  await app.run("(document.activeElement.blur(), true)");
+});

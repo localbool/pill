@@ -707,15 +707,20 @@ html[data-mode="paper"] {
   --c2-pad: 0px;
   container-type: inline-size;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  align-content: start;
-  justify-content: space-between;
+  flex-direction: column;
   gap: 8px;
 }
 /* The figure whole; its change beside it, or under it where there is no room. */
+.c2-mv {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+/* One made smaller to fit keeps a full one's height, so what is beside it and under it stays in line. */
 .c2-metrics .c2-fig {
-  min-height: 24px;
+  padding-top: calc(24px - 1em);
 }
 /* Too narrow for most figures and a change side by side: under it in every column, so they stand in line. */
 @container (max-width: 172px) {
@@ -724,7 +729,6 @@ html[data-mode="paper"] {
   }
 }
 .c2-ml {
-  flex: 0 0 100%;
   overflow-wrap: anywhere;
   font: var(--u-t-ui);
   color: var(--u-text-2);
@@ -737,7 +741,8 @@ html[data-mode="paper"] {
 }
 .c2-mini {
   direction: ltr;
-  flex: 0 0 100%;
+  flex: none;
+  margin-top: auto; /* on one line with its neighbour's, whose change may stand under its figure */
   display: flex;
   gap: 3px;
   height: 34px;

@@ -15,17 +15,27 @@ const TIME_LEAST = 1e8;
 const TIME_MOST = 8.64e15;
 
 export const isTime = (at: number): boolean => at >= TIME_LEAST && at <= TIME_MOST;
-/** `end`: a point named under the end of its line, where a range of days needs no hour. */
-export function whenAt(at: number, first: number, last: number, end = false): string {
+const ms = (x: number): number => (x < 1e11 ? x * 1000 : x);
+/** Whether a line's points all fall at one time of day, by this device's clock or by UTC's (which no change of the clocks
+ *  moves), to the minute: that time then tells none from another, and the date alone does. */
+export function sameTimeOfDay(ats: readonly number[]): boolean {
+  // All within the hour is one moment, not one time of several days.
+  if (!ats.every(isTime) || ms(ats.at(-1) ?? 0) - ms(ats[0] ?? 0) < 3_600_000) return false;
+  const one = (of: (at: number) => number) => ats.every((at) => of(at) === of(ats[0]!));
+  return one((at) => Math.floor(ms(at) / 60_000) % 1440) || one((at) => ((d) => d.getHours() * 60 + d.getMinutes())(new Date(ms(at))));
+}
+/** `end`: a point named under the end of its line, where a range of days needs no hour. `daily`: its line's points all fall
+ *  at one time of day (`sameTimeOfDay`), so no hour is said at all. */
+export function whenAt(at: number, first: number, last: number, end = false, daily = false): string {
   if (!isTime(at)) return "";
-  const ms = (x: number) => (x < 1e11 ? x * 1000 : x);
   const days = (ms(last) - ms(first)) / 86_400_000;
   const d = new Date(ms(at));
   const hour = () => new Intl.DateTimeFormat("en-GB", HOUR).format(d);
-  if (days <= 1.5) return hour();
+  if (days <= 1.5 && !daily) return hour();
+  const timed = days <= 8 && !end && !daily;
   const say = timeWords(localeNow());
-  if (say) return days <= 8 && !end ? `${dayWords(say, d, false)} ${hour()}` : days <= 420 ? dayWords(say, d, false) : say("monthOfYear", { YYYY: d.getFullYear(), M: d.getMonth() + 1 });
-  if (days <= 8 && !end) return `${new Intl.DateTimeFormat("en-GB", DAY).format(d)}, ${hour()}`;
+  if (say) return timed ? `${dayWords(say, d, false)} ${hour()}` : days <= 420 ? dayWords(say, d, false) : say("monthOfYear", { YYYY: d.getFullYear(), M: d.getMonth() + 1 });
+  if (timed) return `${new Intl.DateTimeFormat("en-GB", DAY).format(d)}, ${hour()}`;
   return new Intl.DateTimeFormat("en-GB", days <= 420 ? DAY : MONTH).format(d);
 }
 type Past = Extract<Key, `assistant.card.past.${string}`>;

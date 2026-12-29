@@ -1,7 +1,8 @@
 // Cards beside React and Reply in WebKit (Safari, the PWA on iOS and iPadOS, the apps' own view), which the headless
 // Chrome of cards-v2-shots.mjs is not (`architecture/pill-link-cards/design-v2` §8): windows of 700x900, 604x900 and
 // 390x844 with a mouse, dark and light, in today's design and the second. The chat never goes sideways; Reply is whole
-// beside every card on hover and in focus, and focus on it never moves the chat; a figure is drawn and a plot is walked.
+// beside every card on hover and in focus, and focus on it never moves the chat; a figure is drawn and a plot is walked;
+// bars side by side end on one line, whatever drops under a figure.
 //
 //   node test/cards-v2-engines.mjs <out folder>     (ENGINES=webkit by default)
 //
@@ -14,7 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { demoEnv, ephemeralTmpdir, parseAppPort } from "./browser.mjs";
 import { REPLIES } from "./cards-reply.mjs";
-import { V2, cardsV2, id } from "./cards-v2-fixture.mjs";
+import { V2, cardsV2, id, statesV2 } from "./cards-v2-fixture.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const out = resolve(process.argv[2] ?? "cards-v2-engines");
@@ -48,7 +49,7 @@ async function check(browser, engine, port, [width, height], mode, design) {
   try {
     await page.goto(`http://127.0.0.1:${port}/?mode=${mode}#/`);
     await until(`typeof __pill !== 'undefined' && !!__pill.inApp && document.documentElement.dataset.mode === ${J(mode)}`, 45_000);
-    const cards = cardsV2();
+    const cards = [...cardsV2(), ...(design === "v2" ? statesV2().cards.filter((c) => c.card.id === id(64)) : [])];
     const at = Date.now();
     const messages = cards.map((c, i) => ({ message_id: `m${i}`, side: "in", text: "", at: at - (cards.length - i) * 60_000, card: { id: c.card.id, title: c.card.title, view: c.card } }));
     await js(`__pill.inApp.cards(${J({ cards, features: design === "v2" ? V2 : [] })})`);
@@ -78,6 +79,8 @@ async function check(browser, engine, port, [width, height], mode, design) {
       run.plot = await js(`({ at: ${P}.getAttribute('aria-valuenow'), on: ${P}.parentElement.classList.contains('is-on'), figure: Math.round(document.querySelector('[data-card="${id(1)}"] number-flow').getBoundingClientRect().width), line: (document.querySelector('[data-card="${id(1)}"] .c2-ln').getAttribute('d') ?? '').length })`);
       if (run.plot.at !== "0" || !run.plot.on || run.plot.figure < 40 || run.plot.line < 50) found.push(`the plot ${J(run.plot)}`);
       await page.screenshot({ path: join(out, `${tag}-plot.png`) });
+      run.bars = await js(`(() => { const [a, b] = [...document.querySelectorAll('[data-card="${id(64)}"] .c2-m')].map((e) => ({ y: e.getBoundingClientRect().top, end: e.querySelector('.c2-mini').getBoundingClientRect().bottom })); return { side: a.y === b.y, step: b.end - a.end }; })()`);
+      if (width === 604 ? run.bars.side : !run.bars.side || run.bars.step !== 0) found.push(`the bars ${J(run.bars)}`);
       const past = await js(`(() => { const out = []; for (const c of document.querySelectorAll('.iac-card.v2')) { const b = c.getBoundingClientRect(); for (const e of c.querySelectorAll('.c2-bs *')) { if (e.closest('svg, number-flow') || e.classList.contains('u-sr') || !e.getClientRects().length) continue; const r = e.getBoundingClientRect(); if (r.right > b.right + 1 || r.left < b.left - 1) { out.push(c.dataset.card.slice(-2) + ' ' + (e.className || e.tagName) + ' past the edge'); break; } } } return out; })()`);
       found.push(...past);
     }
@@ -112,7 +115,7 @@ try {
             const run = await check(browser, engine, port, size, mode, design);
             runs.push(run);
             for (const f of run.found) notes.push(`${run.tag}: ${f}`);
-            console.log(`${run.tag}: ${run.found.length ? run.found.join("; ") : "ok"} ${J({ hover: run.hover, plot: run.plot })}`);
+            console.log(`${run.tag}: ${run.found.length ? run.found.join("; ") : "ok"} ${J({ hover: run.hover, plot: run.plot, bars: run.bars })}`);
           }
     } finally {
       await browser.close().catch(() => {});

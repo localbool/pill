@@ -68,6 +68,47 @@ test("a stat's figure sent as text is the agent's words: as written, with its li
   assert.equal(M.blocksOf("stat", { value: 42 })[0].words, "");
 });
 
+test("a minus stands before the currency's sign in words too; with no sign the words are as written", () => {
+  const said = (words, currency) => M.wordedSaid({ value: 0, currency, unit: "", decimals: 0 }, words);
+  for (const [words, currency, is] of [
+    ["-4.2M", "USD", "\u2212$4.2M"],
+    ["\u22124.2M", "USD", "\u2212$4.2M"],
+    ["-4,200", "EUR", "\u2212€4,200"],
+    ["4.2M", "GBP", "£4.2M"],
+    ["-$4.2M", "USD", "-$4.2M"],
+    ["-4.2M", "", "-4.2M"],
+    ["-4.2M", "AED", "AED -4.2M"],
+    ["- 4.2M", "USD", "- 4.2M"],
+    ["-", "USD", "-"],
+    ["-ish", "USD", "-ish"],
+    ["4-5", "USD", "$4-5"],
+  ]) assert.equal(said(words, currency), is, `${words} in ${currency || "nothing"}`);
+  assert.equal(said("-4,200", "USD"), M.said({ value: -4200, currency: "USD", unit: "", decimals: 0 }), "as a number is");
+});
+
+test("a scale in a figure's words is each of its points' too, where they are written in it", () => {
+  const under = (value, points, more = {}) => {
+    const b = M.blocksOf("stat", { value, points, ...more })[0];
+    return b.ranges[0].pts.map(([, v]) => M.said(b.num, v));
+  };
+  assert.deepEqual(under("1.2M", [0.8, 0.9, 1.2], { currency: "AED" }), ["AED 0.8M", "AED 0.9M", "AED 1.2M"]);
+  assert.deepEqual(under("-4.2M", [-3.1, 0.5, -4.2], { currency: "USD" }), ["\u2212$3.1M", "$0.5M", "\u2212$4.2M"]);
+  assert.deepEqual(under("1.20M", [0.8, 1.2]), ["0.80M", "1.20M"], "the decimals the words have");
+  assert.deepEqual(under("1,250k", [900, 1250]), ["900k", "1,250k"]);
+  assert.deepEqual(under("3 bn", [2.5, 3]), ["3 bn", "3 bn"], "three characters, the space one of them, and no decimals");
+  assert.deepEqual(under("1.2M", [0.8, 1.2], { unit: "people" }), ["0.8M people", "1.2M people"]);
+  // Else as sent.
+  assert.deepEqual(under("1.2M", [800_000, 1_200_000], { currency: "AED" }), ["AED 800,000", "AED 1,200,000"], "points in full");
+  assert.deepEqual(under("1.2M", [0.8, 0.9], { currency: "AED" }), ["AED 0.80", "AED 0.90"], "not its last point");
+  for (const [words, last] of [["1.2 mln", 1.2], ["12-14", 12], ["42 of 50", 42], ["$1.2M", 1.2], ["about 3", 3], ["3rd", 3], ["1,2M", 1]]) assert.equal(M.scaleIn(words, last), null, words);
+  assert.equal(M.scaleIn("1.2M", undefined), null, "no line");
+  // What is said beside the figure already is never said twice.
+  assert.deepEqual(under("42 kg", [40, 42], { unit: "kg" }), ["40 kg", "42 kg"]);
+  assert.deepEqual(under("12%", [10, 12], { unit: "%" }), ["10%", "12%"]);
+  assert.deepEqual(under("5€", [4, 5], { currency: "EUR" }), ["€4", "€5"]);
+  assert.equal("scale" in M.blocksOf("stat", { value: 1.2, points: [0.8, 1.2] })[0].num, false, "a number has none");
+});
+
 test("a stat's change is said as given: never turned round, worked out again or lost", () => {
   const change = (d) => M.blocksOf("stat", d)[0].change;
   assert.equal(change({ value: -4200, currency: "USD", change: 12, good: "up" }), 12);
@@ -233,6 +274,22 @@ test("when a point was: an hour in a day, a day in a year, else a month; nothing
   assert.match(W.whenAt(t, t - 900 * D, t), /^Dec 2026$/);
   assert.equal(W.whenAt(t / 1000, t / 1000 - 30 * 86_400, t / 1000), W.whenAt(t, t - 30 * D, t), "seconds as milliseconds");
   for (const at of [0, 5, 1e17, NaN, Infinity]) assert.equal(W.whenAt(at, 0, at), "", String(at));
+});
+
+test("points a day apart at one time of day are their dates alone; any other time is still said", () => {
+  const D = 86_400_000;
+  const say = (ats, end = false) => ats.map((at) => W.whenAt(at, ats[0], ats.at(-1), end, W.sameTimeOfDay(ats)));
+  const days = (n, h = 0, m = 0) => Array.from({ length: n }, (_, i) => new Date(2026, 11, 24 + i, h, m).getTime());
+  assert.deepEqual(say(days(3)), ["24 Dec", "25 Dec", "26 Dec"]);
+  assert.deepEqual(say(days(3, 14, 20)), ["24 Dec", "25 Dec", "26 Dec"], "whatever time that is");
+  assert.deepEqual(say(days(3).map((x) => x / 1000)), ["24 Dec", "25 Dec", "26 Dec"], "seconds too");
+  assert.deepEqual([say(days(2)), say(days(2), true)], [["24 Dec", "25 Dec"], ["24 Dec", "25 Dec"]], "two of them, under the line as well");
+  const odd = days(3);
+  odd[1] += 5 * 60_000;
+  assert.deepEqual(say(odd), ["24 Dec, 00:00", "25 Dec, 00:05", "26 Dec, 00:00"], "one apart, and each says its own");
+  assert.deepEqual(say([0, 1, 2, 3, 4].map((i) => odd[0] + (i * D) / 2)), ["24 Dec, 00:00", "24 Dec, 12:00", "25 Dec, 00:00", "25 Dec, 12:00", "26 Dec, 00:00"], "twice a day");
+  assert.deepEqual([[], [odd[0]], [odd[0], odd[0]], [odd[0], odd[0] + 20_000], [1, 2, 3]].map(W.sameTimeOfDay), [false, false, false, false, false], "one moment, or no time at all");
+  assert.deepEqual(say([odd[0], odd[0] + 20_000]), ["00:00", "00:00"]);
 });
 
 test("drawn only where the hub says cards_ux_v2; the picture tests' stand-in says it as a hub does", async () => {

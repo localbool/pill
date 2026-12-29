@@ -10,6 +10,7 @@ import { load } from "./ts.mjs";
 const M = await load("cards2/model");
 const P = await load("cards2/plot");
 const C = await load("chat/cards");
+const W = await load("cards2/when");
 
 const EDGE = [0, -0, 1, -1, 5e-324, 1e-9, 1e15, -1e15, 1e21, 1e308, -1e308, Number.MAX_VALUE, -Number.MAX_VALUE];
 const figure = gen.oneOf(gen.float64({ min: -1000, max: 1000 }), gen.constantFrom(...EDGE));
@@ -99,6 +100,44 @@ propTest(
     if (typeof b.change !== "number") return assert.deepEqual([b.change, m.up], [m.change, null]);
     assert.equal(`${C.sign(b.change)}${M.digits(b.change, 1).replace(/,/g, "")}%`, m.change);
     if (b.change) assert.equal(M.toneOf(b.change, "up"), m.up ? "up" : "down");
+  }),
+);
+
+propTest(
+  "a scale in a stat's words is on every point of its line, or on none: only where the words start with the last point",
+  property(gen.int({ min: -99_999, max: 99_999 }), gen.int({ min: 0, max: 3 }), gen.constantFrom("M", "k", " bn", "B", "%", "", "4M", " mln", "rd", "x2"), gen.array(gen.int({ min: -9999, max: 9999 }), { minLength: 0, maxLength: 8 }), gen.constantFrom(true, false), gen.constantFrom("USD", "AED", ""), (n, places, scale, rest, meets, currency) => {
+    const last = n / 10 ** places;
+    const words = `${last.toFixed(places)}${scale}`;
+    const points = [...rest.map((v) => v / 100), meets ? last : last + 1];
+    const b = M.blocksOf("stat", { value: words, points, currency })[0];
+    const carried = meets && ["M", "k", " bn", "B", "%"].includes(scale);
+    assert.equal(b.num.scale, carried ? scale : undefined, words);
+    if (!carried) return;
+    assert.equal(b.num.decimals, places);
+    for (const [, v] of b.ranges[0].pts) assert.ok(M.said(b.num, v).endsWith(scale), M.said(b.num, v));
+    // The last point says what the words say, but for its thousands' commas.
+    assert.equal(M.said(b.num, last).replace(/,/g, ""), M.wordedSaid(b.num, words).replace(/-/, "\u2212"));
+  }),
+);
+
+propTest(
+  "a minus is never after a currency's sign, in words or in digits, and words lose nothing",
+  property(gen.int({ min: -9999, max: 9999 }), gen.constantFrom("M", "", " to go"), gen.constantFrom("USD", "EUR", "GBP", "JPY", "INR", "AED", ""), (n, tail, currency) => {
+    const words = `${n}${tail}`;
+    const said = M.wordedSaid({ value: 0, currency, unit: "", decimals: 0 }, words);
+    assert.doesNotMatch(said, /[$€£¥₹][-\u2212]/);
+    const { sign } = M.signOf(currency);
+    assert.equal(sign ? said.replace(sign, "").replace("\u2212", "-") : said, `${currency && !sign ? `${currency} ` : ""}${words}`);
+  }),
+);
+
+propTest(
+  "the hour is left out exactly where it is the same all along a line of days",
+  property(gen.int({ min: 2, max: 8 }), gen.int({ min: 0, max: 1439 }), gen.int({ min: 0, max: 7 }), gen.int({ min: 0, max: 700 }), (n, minute, which, off) => {
+    const ats = Array.from({ length: n }, (_, i) => Date.UTC(2026, 11, 1 + i, 0, minute) + (i === which ? off * 60_000 : 0));
+    const daily = W.sameTimeOfDay(ats);
+    assert.equal(daily, off === 0 || which >= n);
+    for (const at of ats) assert.equal(/\d\d:\d\d/.test(W.whenAt(at, ats[0], ats.at(-1), false, daily)), !daily);
   }),
 );
 

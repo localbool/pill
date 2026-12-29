@@ -11,11 +11,11 @@ import "../i18n/catalogs/en/assistant";
 import "../i18n/catalogs/en/chat";
 import { Figure } from "./Figure";
 import { Ic } from "../ui";
-import { INLINE, bareOf, digits, isShort, reach, said, shareWords, signOf, toneOf, worded } from "./model";
+import { INLINE, bareOf, decimalsFor, digits, isShort, reach, said, shareWords, signOf, toneOf, worded } from "./model";
 import type { Block, Good, Num, Tone } from "./model";
 import { Plot } from "./Plot";
 import { bar, resample, ring, scaleOf } from "./plot";
-import { isTime, rangeWords, whenAt } from "./when";
+import { isTime, rangeWords, sameTimeOfDay, whenAt } from "./when";
 
 type Of<T extends Block["type"]> = Extract<Block, { type: T }>;
 export interface Ground {
@@ -110,16 +110,20 @@ function Trend(props: { b: Of<"trend">; on: Ground }): JSX.Element {
     return typeof c === "string" ? "" : toneOf(c ?? b().num.value - r().from, b().good);
   };
   const tone = () => (kind() === "bars" && at() !== null ? toneOf(diff(), b().good) : rest());
-  /** A goal's own figure: a whole one as it was set, whatever decimals the reading beside it has. */
+  /** A goal's own figure: a whole one as it was set, whatever decimals the reading beside it has; one on a line written
+   *  in a scale ("1.2M") in it too, and never rounded to the few decimals those words have. */
   const goal = () => {
     const g = b().goal;
-    return g && { ...g, words: said({ ...bareOf(b().num), unit: b().num.unit === "%" ? "%" : "", decimals: Number.isInteger(g.value) ? 0 : b().num.decimals }, g.value) };
+    const n = b().num;
+    const decimals = !g || Number.isInteger(g.value) ? 0 : n.scale ? Math.max(n.decimals, decimalsFor(g.value, [], null)) : n.decimals;
+    return g && { ...g, words: said({ ...bareOf(n), unit: n.unit === "%" ? "%" : "", decimals }, g.value) };
   };
   const first = () => r().pts[0]?.[0] ?? 0;
   const last = () => r().pts.at(-1)?.[0] ?? 0;
-  const when = (k: number) => whenAt(r().pts[k]?.[0] ?? 0, first(), last());
+  const daily = createMemo(() => sameTimeOfDay(r().pts.map((p) => p[0])));
+  const when = (k: number) => whenAt(r().pts[k]?.[0] ?? 0, first(), last(), false, daily());
   const beside = () => (at() !== null ? when(at()!) : b().note || rangeWords(r().name));
-  const ends = (): readonly [string, string] | null => (r().pts.length > 1 && isTime(first()) ? [whenAt(first(), first(), last(), true), whenAt(last(), first(), last(), true)] : null);
+  const ends = (): readonly [string, string] | null => (r().pts.length > 1 && isTime(first()) ? [whenAt(first(), first(), last(), true, daily()), whenAt(last(), first(), last(), true, daily())] : null);
   const lowHigh = createMemo(() => {
     const vs = [...r().pts.map((p) => p[1]), b().num.value];
     return { low: Math.min(...vs), high: Math.max(...vs) };
@@ -267,10 +271,12 @@ function Metrics(props: { b: Of<"metrics"> }): JSX.Element {
           return (
             <li class="c2-m">
               <span class="c2-ml"><Own t={m.label} /></span>
-              <Figure num={m.num} class="is-mid" />
-              <Show when={m.delta !== null}>
-                <Delta v={m.delta!} tone={toneOf(m.delta!, m.good)} words={m.num.unit === "%" ? t("assistant.card.points", { n: digits(m.delta!, Number.isInteger(m.delta!) ? 0 : 1) }) : pctWords(m.delta!)} />
-              </Show>
+              <div class="c2-mv">
+                <Figure num={m.num} class="is-mid" />
+                <Show when={m.delta !== null}>
+                  <Delta v={m.delta!} tone={toneOf(m.delta!, m.good)} words={m.num.unit === "%" ? t("assistant.card.points", { n: digits(m.delta!, Number.isInteger(m.delta!) ? 0 : 1) }) : pctWords(m.delta!)} />
+                </Show>
+              </div>
               <Show when={pts.length > 1}>
                 <span class="c2-mini" aria-hidden="true">
                   <For each={pts}>
