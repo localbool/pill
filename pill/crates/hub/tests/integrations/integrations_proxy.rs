@@ -7164,7 +7164,9 @@ async fn a_link_request_is_never_written_on_another_projects_payment() {
         let recorded = w.call("outward_record", json!({ "kind": "payment", "counterparty": "A's supplier", "references": [id, "A's own note"], "summary": "A's own words" })).await;
         let recorded = w.result(&recorded).await;
         assert!(recorded.error.is_none(), "{recorded:?}");
-        let action = w.client.get("rows", json!({ "kind": "outward_action" })).as_array().unwrap().iter().find(|row| row["references"][0] == id).cloned().expect("recorded");
+        let rows = w.client.get("rows", json!({ "kind": "outward_action" }));
+        let action = rows.as_array().unwrap().iter().find(|r| r["row"]["references"][0] == id).unwrap_or_else(|| panic!("{rows}"))["row"]["id"].clone();
+        let action = link_row(&mut w, "outward_action", &action);
         assert_eq!((&action["project"], &action["thread"]), (&json!(project), &json!(first)), "{action}");
         theirs.push(action);
     }
