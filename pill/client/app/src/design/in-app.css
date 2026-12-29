@@ -479,10 +479,10 @@ html[data-mode="paper"] {
   transition: opacity 0.12s var(--u-ease-out, ease-out), visibility 0s linear 0.12s;
 }
 .iac-run.out .iac-acts {
-  right: calc(100% + 6px);
+  inset-inline-end: calc(100% + 6px);
 }
 .iac-run.in .iac-acts {
-  left: calc(100% + 6px);
+  inset-inline-start: calc(100% + 6px);
 }
 @media (hover: hover) and (pointer: fine) {
   .iac-bw:hover > .iac-acts,

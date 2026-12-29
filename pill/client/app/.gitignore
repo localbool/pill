@@ -10,3 +10,4 @@ dist/
 dist-secrets/
 /shots/
 /.qa-shots/
+dist-kit/

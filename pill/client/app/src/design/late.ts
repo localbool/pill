@@ -25,5 +25,7 @@ import "./integrations.css";
 import "./vault-list.css";
 import "./vault-item.css";
 import "./cards.css";
+// Cards in their second design, over the first.
+import "./cards2.css";
 import "./appimage.css";
 import "./whats-new.css";

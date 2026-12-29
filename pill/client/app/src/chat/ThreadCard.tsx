@@ -11,7 +11,7 @@ import { Match, Switch, createEffect, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useRow } from "../sync";
 import { InAppCard } from "./InAppCard";
-import { FILES_RELEASED, NOT_OF_THREAD, NO_LONGER_KEPT, readCardIn, whyNotDrawn } from "./cardsData";
+import { FILES_RELEASED, NOT_OF_THREAD, NO_LONGER_KEPT, cards2, readCardIn, whyNotDrawn } from "./cardsData";
 import type { Got } from "./cardsData";
 import type { CardView } from "./cards";
 import { t } from "../i18n/t";
@@ -24,7 +24,7 @@ const refused = (why: string) => why === NOT_OF_THREAD() || why === NO_LONGER_KE
  *  what it holds as quiet bars, laid as `InAppCard` lays them while its content comes in, so nothing under it moves then. */
 function Shapes(): JSX.Element {
   return (
-    <div class="iac-card" aria-busy="true">
+    <div class={{ "iac-card": true, v2: cards2() }} aria-busy="true">
       <div class="iac-card-hd" aria-hidden="true">
         <i class="iac-card-pt" />
       </div>
@@ -127,7 +127,7 @@ export function ThreadCard(props: { id: string; thread: string; messageable?: bo
         </Match>
         <Match when={why()}>
           {(w) => (
-            <div class="iac-card">
+            <div class={{ "iac-card": true, v2: cards2() }}>
               <p class="iac-card-gone">{w() === FILES_RELEASED() ? t("assistant.card.expired") : w()}</p>
             </div>
           )}

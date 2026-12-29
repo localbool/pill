@@ -1,0 +1,1568 @@
+/* Cards, second design (`src/cards2`, `architecture/pill-link-cards/design-v2`). Hidden: only `.iac-card.v2` wears it,
+   where the hub says `cards_ux_v2`.
+
+   One reading leads and everything else explains it. Depth is a tone step, never a ring, a rule or a shadow. Every
+   control is a capsule. Colour belongs to the data: a rise, a fall, a part of a whole; the card itself is ink on its
+   panel. The six data hues are one set in two modes, each checked against its own card tone for contrast (3:1 and up),
+   and neighbours for colour blindness (OKLab distance 12 and up, the ring's last beside its first too). No orange. */
+
+html {
+  --c2-blue: #3388fb;
+  --c2-teal: #159f96;
+  --c2-violet: #8d65fd;
+  --c2-lime: #819a05;
+  --c2-pink: #d8469e;
+  --c2-green: #07ab33;
+  --c2-quiet: color-mix(in srgb, var(--u-text) 38%, var(--iac-card, var(--u-panel)));
+  --c2-up: #35c46f;
+  --c2-down: #ff6b78;
+  --c2-up-ink: #4bd584;
+  --c2-down-ink: #ff8590;
+  /* A level a plot is read against: the close before, a goal. */
+  --c2-axis: color-mix(in srgb, var(--u-text) 40%, transparent);
+  --c2-wash: 0.24;
+  --c2-thumb: color-mix(in srgb, var(--u-text) 20%, transparent);
+  --c2-spring: var(--u-ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+html[data-mode="paper"] {
+  --c2-blue: #1f55de;
+  --c2-teal: #008573;
+  --c2-violet: #7c2fdc;
+  --c2-lime: #5a8515;
+  --c2-pink: #a13674;
+  --c2-green: #048f28;
+  --c2-up: #0b8544;
+  --c2-down: #c42a35;
+  --c2-up-ink: #085c2f;
+  --c2-down-ink: #971a25;
+  --c2-wash: 0.16;
+  --c2-thumb: var(--u-paper);
+}
+
+/* ---- the card ---- */
+.iac-b:has(> .iac-bw > .iac-card.v2) {
+  width: min(94%, 420px);
+  max-width: min(94%, 420px);
+}
+/* Room for React and Reply beside it, as cards.css leaves it. */
+@media (hover: hover) and (pointer: fine) {
+  .iac-b:has(> .iac-bw > .iac-card.v2) {
+    width: min(94%, 420px, calc(100% - 64px));
+    max-width: min(94%, 420px, calc(100% - 64px));
+  }
+}
+.tcard:has(> .iac-card.v2) {
+  width: min(100%, 480px);
+  margin: 12px 0;
+}
+.iac-card.v2 {
+  --c2-pad: 18px;
+  --c2-bg: var(--iac-card);
+  border-radius: var(--u-r-window, 16px);
+  background: var(--c2-bg);
+  container-type: inline-size;
+}
+/* Changed in place: a moment's tone, as the first design's. */
+.iac-card.v2.fresh {
+  --c2-bg: color-mix(in srgb, var(--iac-blue) 12%, var(--iac-card));
+}
+
+.iac-card.v2 > .iac-card-hd {
+  gap: 0;
+  padding-block: 15px 0;
+  padding-inline: var(--c2-pad) 52px;
+}
+.iac-card.v2 .iac-card-t {
+  font: 600 14px/20px var(--u-sans);
+}
+.iac-card.v2 .iac-card-s {
+  font: 500 13px/18px var(--u-sans);
+}
+/* What can be done with it, in one quiet button on the title's line: never a row of words under every card. */
+.c2-top {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: 9px;
+  inset-inline-end: 10px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.c2-top .u-ib,
+.c2-top .c2-lk {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-pill, 999px);
+  background: transparent;
+  color: var(--u-text-2);
+  cursor: pointer;
+}
+.c2-top .c2-lk {
+  grid-auto-flow: column;
+  gap: 4px;
+  width: auto;
+  min-width: 32px;
+  padding: 0 8px;
+}
+.iac-card.v2:has(.c2-lk) > .iac-card-hd {
+  padding-inline-end: 88px;
+}
+/* And of what its link says ("Link expired", "Under 1h"). */
+.iac-card.v2:has(.iac-card-n) > .iac-card-hd {
+  padding-inline-end: 126px;
+}
+.iac-card.v2:has(.iac-card-n):has(.c2-lk) > .iac-card-hd {
+  padding-inline-end: 142px;
+}
+@media (hover: hover) {
+  .c2-top :is(.u-ib, .c2-lk):hover {
+    background: var(--iac-well);
+    color: var(--u-text);
+  }
+}
+@media (pointer: coarse) {
+  .c2-top {
+    inset-block-start: 3px;
+    inset-inline-end: 4px;
+    gap: 0;
+  }
+  .c2-top :is(.u-ib, .c2-lk) {
+    width: 44px;
+    height: 44px;
+  }
+  .iac-card.v2:has(.c2-lk) > .iac-card-hd {
+    padding-inline-end: 96px;
+  }
+  .iac-card.v2:has(.iac-card-n) > .iac-card-hd {
+    padding-inline-end: 136px;
+  }
+  .iac-card.v2:has(.iac-card-n):has(.c2-lk) > .iac-card-hd {
+    padding-inline-end: 162px;
+  }
+}
+/* What stands in for what it holds: its shapes while it is read, or why it is not drawn. */
+.iac-card.v2 > .iac-card-ph {
+  padding: 14px var(--c2-pad) var(--c2-pad);
+}
+.iac-card.v2 > .iac-card-ph i:first-child {
+  width: 42%;
+  height: 34px;
+  margin-block: 6px;
+  border-radius: 10px;
+}
+/* Only its link has ended: what it holds is read as before (its title is quiet, and the note says why). */
+.iac-card.v2.off > .iac-card-bd {
+  opacity: 1;
+}
+.iac-card.v2 > .iac-card-gone {
+  margin: 0;
+  padding: 2px var(--c2-pad) var(--c2-pad);
+}
+.iac-card.v2 > .iac-card-gone:first-child {
+  padding-top: 15px;
+}
+.iac-card.v2 .iac-card-n {
+  min-height: 0;
+  padding: 0 4px;
+  font: var(--u-t-small);
+  white-space: nowrap;
+}
+/* Alone up there ("Link expired"), it keeps the title's line and the card's own edge. */
+.c2-top:not(:has(button)) {
+  inset-block-start: 15px;
+  inset-inline-end: var(--c2-pad);
+  min-height: 20px;
+}
+.iac-card.v2 > .c2-top:not(:has(button)) .iac-card-n {
+  padding: 0;
+}
+
+/* ---- the blocks ---- */
+.c2-bs {
+  --c2-pad: 18px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  min-width: 0;
+  padding: 14px var(--c2-pad) var(--c2-pad);
+  color: var(--u-text);
+}
+.c2-bs.is-full {
+  --c2-pad: 0px;
+  gap: 24px;
+  padding: 4px 0 8px;
+  container-type: inline-size;
+}
+.c2-bs :is(ul, ol, dl, dd, p) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.c2-bs button {
+  font: inherit;
+  color: inherit;
+}
+.c2-bs small,
+.c2-bs em {
+  font-style: normal;
+}
+.c2-bs .num {
+  font-variant-numeric: tabular-nums;
+}
+.c2-bs :focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 2px;
+}
+.c2-bs .c2-text,
+.c2-bs .c2-more {
+  font: var(--u-t-ui);
+  color: var(--u-text-2);
+  text-wrap: pretty;
+}
+.c2-bs .c2-more {
+  font: var(--u-t-small);
+}
+
+/* The agent's own reading of the card, over what it is read from. */
+.c2-say {
+  font: 600 18px/24px var(--u-sans);
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.c2-say small {
+  font-size: 13px;
+  letter-spacing: 0;
+  color: var(--u-text-2);
+}
+.c2-say.is-big {
+  font-size: 28px;
+  line-height: 32px;
+  letter-spacing: -0.02em;
+}
+
+/* ---- the reading ---- */
+.c2-lead {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+/* A figure in its card's own words, and the number under a hand on its line: one place for both, as tall as the taller. */
+.c2-own {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: end;
+  justify-items: start;
+  width: 100%;
+}
+.c2-own > * {
+  grid-area: 1 / 1;
+}
+.c2-own:not(.is-read) > .c2-at,
+.c2-own.is-read > :not(.c2-at) {
+  visibility: hidden;
+}
+/* As large as its size (`--size`), or as its place (`--room`) takes it whole: `--big` is how wide it is in its
+   own ems, `--small` how wide its code and unit are in theirs, which are `--k` of it and never under 11px. */
+.c2-fig {
+  --size: 46px;
+  --k: 0.42;
+  --room: calc(100cqi - 2 * var(--c2-pad));
+  direction: ltr;
+  unicode-bidi: isolate;
+  display: inline-flex;
+  align-items: baseline;
+  max-width: 100%;
+  font-family: var(--u-sans);
+  font-weight: 600;
+  font-size: max(11px, min(var(--size), calc(var(--room) / (var(--big, 1) + var(--k) * var(--small, 0))), calc((var(--room) - 11px * var(--small, 0)) / var(--big, 1))));
+  white-space: nowrap;
+  line-height: 1;
+}
+.c2-fig number-flow {
+  --number-flow-mask-height: 0.18em;
+  --number-flow-char-height: 1em;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+/* Its card's own words stand as far from what is round them as rolling digits do, which fade over this much. */
+.c2-fig > bdi {
+  padding-block: 0.18em;
+}
+/* No tighter: two noughts side by side would touch. */
+.c2-fig.is-hero {
+  letter-spacing: -0.01em;
+}
+.c2-fig.is-mid {
+  --size: 24px;
+  --k: 0.54;
+  letter-spacing: -0.005em;
+}
+/* An overflow of its own (a long unit) is cut there, never the figure. */
+.c2-fig small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.3;
+  font-size: max(11px, calc(var(--k) * 1em));
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--u-text-2);
+}
+.c2-fig .c2-code {
+  flex: none;
+  margin-inline-end: 0.36em;
+}
+.c2-unit {
+  margin-inline-start: 0.28em;
+}
+.c2-fig .c2-unit.is-tight {
+  margin-inline-start: 0.04em;
+  font-size: 0.72em;
+}
+.c2-under {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+.c2-beside {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font: var(--u-t-ui);
+  color: var(--u-text-2);
+}
+.c2-delta {
+  direction: ltr;
+  unicode-bidi: isolate;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  padding: 0 9px 0 6px;
+  border-radius: var(--u-r-pill, 999px);
+  font: 600 13px/24px var(--u-sans);
+  font-variant-numeric: tabular-nums;
+  background: var(--iac-well);
+  color: var(--u-text);
+  transition: background 0.2s ease, color 0.2s ease;
+}
+.c2-delta[data-tone="up"] {
+  background: color-mix(in srgb, var(--c2-up) 18%, transparent);
+  color: var(--c2-up-ink);
+}
+.c2-delta[data-tone="down"] {
+  background: color-mix(in srgb, var(--c2-down) 18%, transparent);
+  color: var(--c2-down-ink);
+}
+/* In words, however many: whole, so it may run to a second line. */
+.c2-delta.is-told {
+  max-width: 100%;
+  height: auto;
+  min-height: 24px;
+  padding: 3px 9px;
+  border-radius: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.c2-delta .c2-arrow {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
+  transition: transform 0.3s var(--c2-spring);
+}
+.c2-delta .c2-arrow.is-fall {
+  transform: rotate(90deg);
+}
+
+/* ---- the plot: off the card's own start edge, and ending in line with its text, where now is ---- */
+.c2-trend {
+  display: grid;
+  gap: 14px;
+}
+.c2-plot {
+  /* Where the point stands: whole at the line's first too, which is the card's own edge. */
+  --at: max(8px, calc(var(--x) * 100%));
+  color: var(--c2-blue);
+}
+.c2-plot[data-tone="up"] {
+  color: var(--c2-up);
+}
+.c2-plot[data-tone="down"] {
+  color: var(--c2-down);
+}
+.c2-plot-b {
+  position: relative;
+  height: var(--h);
+  margin-inline-start: calc(-1 * var(--c2-pad));
+  touch-action: pan-y;
+  cursor: crosshair;
+  outline-offset: -2px;
+  border-radius: 4px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.c2-plot-b svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.c2-plot path {
+  vector-effect: non-scaling-stroke;
+}
+.c2-ln,
+.c2-rest {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* What comes after the point under the finger falls quiet. */
+.c2-rest {
+  opacity: 0.28;
+}
+.c2-past {
+  clip-path: inset(-20px calc((1 - var(--x)) * 100%) -20px -20px);
+}
+.c2-hair {
+  position: absolute;
+  inset-block: -4px 0;
+  left: var(--at);
+  width: 1.5px;
+  margin-left: -0.75px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--u-text) 34%, transparent);
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.c2-plot.is-on .c2-hair,
+.c2-plot-b:focus-visible .c2-hair {
+  opacity: 1;
+}
+.c2-dot {
+  position: absolute;
+  left: var(--at);
+  top: calc(var(--y) * 100%);
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 999px;
+  background: currentColor;
+  box-shadow: 0 0 0 2px var(--c2-bg, var(--u-panel));
+  transition: scale 0.2s var(--c2-spring);
+}
+.c2-plot.is-on .c2-dot {
+  scale: 1.25;
+}
+.c2-from,
+.c2-goal {
+  position: absolute;
+  inset-inline: 0;
+  height: 0;
+  border-top: 1.5px dashed var(--c2-axis);
+  pointer-events: none;
+}
+/* Where bars go under nothing, nothing has a line: solid, as dashes are a level to be read against. */
+.c2-zero {
+  position: absolute;
+  inset-inline: 0;
+  height: 1.5px;
+  margin-top: -0.75px;
+  border-radius: 1px;
+  background: var(--iac-mark);
+  pointer-events: none;
+}
+.c2-ends {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+  font: 500 11px/14px var(--u-sans);
+  font-variant-numeric: tabular-nums;
+  color: var(--u-text-2);
+}
+.c2-ends > span {
+  flex: none;
+}
+/* The goal's key: its own dash, its name and its figure, never over the marks. Short of room, the name gives way. */
+.c2-ends > .c2-gk {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.c2-gk i {
+  flex: none;
+  align-self: center;
+  width: 14px;
+  margin-inline-end: 1px;
+  border-top: 1.5px dashed var(--c2-axis);
+}
+.c2-gk bdi {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.c2-gk b {
+  flex: none;
+  font-weight: 600;
+  color: var(--u-text);
+}
+.c2-plot.is-bars .c2-plot-b {
+  margin-inline-start: 0;
+  cursor: default;
+}
+/* The first and the last flush with the text; at rest in ink, the one read in its change's colour. */
+.c2-cols {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  gap: max(1px, min(4px, calc(64px / var(--n))));
+  height: 100%;
+}
+.c2-cols > i {
+  position: relative;
+  flex: 0 1 28px;
+  min-width: 0;
+}
+.c2-cols b {
+  position: absolute;
+  inset-inline: 0;
+  min-height: 3px;
+  border-radius: 5px 5px 2px 2px;
+  background: color-mix(in srgb, var(--u-text) 24%, var(--c2-bg, var(--u-panel)));
+  transition: top 0.42s var(--c2-spring), height 0.42s var(--c2-spring), background 0.14s ease;
+}
+.c2-cols > i.is-fall b {
+  border-radius: 2px 2px 5px 5px;
+}
+.c2-cols > i.is-lit b {
+  background: currentColor;
+}
+/* The keyboard on bars: the hairline a line has, behind the bar it stands at. */
+.c2-plot-b:focus-visible .c2-cols > i.is-lit::before {
+  content: "";
+  position: absolute;
+  inset-block: -4px 0;
+  left: 50%;
+  width: 1.5px;
+  margin-left: -0.75px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--u-text) 34%, transparent);
+}
+
+/* ---- one of a few ---- */
+/* A plot's ranges: laid left to right as the plot is, on any page. */
+.c2-tabs {
+  direction: ltr;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+  padding: 3px;
+  border-radius: var(--u-r-pill, 999px);
+  background: var(--iac-well);
+}
+.c2-thumb {
+  position: absolute;
+  inset-block: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / var(--n));
+  border-radius: var(--u-r-pill, 999px);
+  background: var(--c2-thumb);
+  transform: translateX(calc(var(--i) * 100%));
+  transition: transform 0.42s var(--c2-spring);
+}
+.c2-bs .c2-tabs button {
+  position: relative;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-pill, 999px);
+  background: none;
+  font: 600 12px/28px var(--u-sans);
+  font-variant-numeric: tabular-nums;
+  color: var(--u-text-2);
+  cursor: pointer;
+  transition: color 0.2s ease;
+}
+.c2-bs .c2-tabs button[aria-checked="true"] {
+  color: var(--u-text);
+}
+@media (hover: hover) {
+  .c2-bs .c2-tabs button[aria-checked="false"]:hover {
+    color: var(--u-text);
+  }
+}
+@media (pointer: coarse) {
+  .c2-bs .c2-tabs button {
+    height: 34px;
+    line-height: 34px;
+  }
+  .c2-bs .c2-tabs button::after {
+    content: "";
+    position: absolute;
+    inset: -5px 0;
+  }
+}
+
+/* ---- between the lowest and the highest ---- */
+.c2-span {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font: var(--u-t-ui);
+}
+.c2-span > span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.c2-span em {
+  color: var(--u-text-2);
+}
+.c2-span b {
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-weight: 600;
+}
+.c2-span > i {
+  position: relative;
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--iac-well);
+}
+.c2-span > i::after {
+  content: "";
+  position: absolute;
+  top: -4px;
+  inset-inline-start: calc(var(--f) * (100% - 5px));
+  width: 5px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--u-text);
+}
+
+/* ---- facts ---- */
+.c2-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  gap: 14px 16px;
+}
+.c2-facts[data-n="4"],
+.c2-facts[data-n="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+/* Each as wide as its own words: three in a row wherever three fit. */
+.c2-facts[data-n="3"] {
+  grid-template-columns: repeat(3, auto);
+}
+.c2-facts dt {
+  overflow-wrap: anywhere;
+  font: var(--u-t-small);
+  color: var(--u-text-2);
+}
+.c2-facts dd {
+  margin-top: 2px;
+  font: 600 15px/20px var(--u-sans);
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+.c2-facts dd small {
+  display: block;
+  font: var(--u-t-small);
+  letter-spacing: 0;
+  color: var(--u-text-2);
+}
+.c2-facts dd[data-tone="up"] {
+  color: var(--c2-up-ink);
+}
+.c2-facts dd[data-tone="down"] {
+  color: var(--c2-down-ink);
+}
+@container (min-width: 440px) {
+  .c2-facts[data-n="4"] {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* ---- several figures at once ---- */
+.c2-bs .c2-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 26px 28px;
+}
+.c2-metrics li {
+  --c2-pad: 0px;
+  container-type: inline-size;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: start;
+  justify-content: space-between;
+  gap: 8px;
+}
+/* The figure whole; its change beside it, or under it where there is no room. */
+.c2-metrics .c2-fig {
+  min-height: 24px;
+}
+/* Too narrow for most figures and a change side by side: under it in every column, so they stand in line. */
+@container (max-width: 172px) {
+  .c2-metrics .c2-fig {
+    flex: 0 0 100%;
+  }
+}
+.c2-ml {
+  flex: 0 0 100%;
+  overflow-wrap: anywhere;
+  font: var(--u-t-ui);
+  color: var(--u-text-2);
+}
+.c2-metrics .c2-delta {
+  height: 20px;
+  padding: 0 7px 0 5px;
+  font-size: 12px;
+  line-height: 20px;
+}
+.c2-mini {
+  direction: ltr;
+  flex: 0 0 100%;
+  display: flex;
+  gap: 3px;
+  height: 34px;
+  color: var(--c2-blue);
+}
+.c2-mini i {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+}
+.c2-mini b {
+  position: absolute;
+  inset-inline: 0;
+  min-height: 2px;
+  border-radius: 3px 3px 1px 1px;
+  background: color-mix(in srgb, var(--u-text) 24%, var(--c2-bg, var(--u-panel)));
+}
+.c2-mini i.is-lit b {
+  background: currentColor;
+}
+@container (min-width: 620px) {
+  .c2-bs .c2-metrics {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* ---- options side by side ---- */
+/* The names' row (`--h`) is the first, or the second under the pick's label, which has a row of its own. */
+.c2-opts {
+  --h: 1;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(52px, auto) repeat(var(--n), minmax(0, 1fr));
+  margin-inline-end: -8px;
+}
+.c2-opts.is-tagged {
+  --h: 2;
+}
+.c2-row {
+  display: contents;
+}
+.c2-pick {
+  grid-column: calc(var(--c) + 2);
+  grid-row: 1 / span calc(var(--rows) + var(--h));
+  border-radius: 14px;
+  background: var(--iac-inset);
+}
+.c2-row > span {
+  position: relative;
+  grid-column: calc(var(--c) + 2);
+  grid-row: calc(var(--r) + var(--h) + 1);
+  min-width: 0;
+  padding: 7px 10px;
+  font: 500 13px/20px var(--u-sans);
+  color: var(--u-text-2);
+  overflow-wrap: anywhere;
+}
+.c2-row > span:first-child {
+  grid-column: 1;
+  padding-inline: 0 6px;
+}
+.c2-row > span small {
+  margin-inline-start: 5px;
+  font: 500 11px/20px var(--u-sans);
+}
+.c2-row.is-head > span:not(.u-sr) {
+  grid-row: var(--h);
+  align-self: end;
+  padding-block: 8px;
+  font: 600 13px/17px var(--u-sans);
+  color: var(--u-text);
+  text-wrap: balance;
+}
+.c2-row > [role="cell"] {
+  color: var(--u-text);
+}
+.c2-row > [role="cell"].is-best {
+  font-weight: 650;
+}
+.c2-row:last-child > .is-best {
+  padding-bottom: 14px;
+}
+/* The pick's label, on one line: from where its column's words start, over the empty room after them, or, in the last
+   column, back the other way (the room it does not take is after it). */
+.c2-tag {
+  position: relative;
+  grid-row: 1;
+  grid-column: calc(var(--c) + 2) / -1;
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+  margin-top: 10px;
+  padding: 0 8px;
+}
+.c2-tag::after {
+  content: "";
+  flex: 1 1 0;
+}
+.c2-tag > b {
+  flex: none;
+  box-sizing: border-box;
+  max-width: calc(100cqi - 2 * var(--c2-pad));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 3px 8px;
+  border-radius: var(--u-r-pill, 999px);
+  background: var(--u-text);
+  color: var(--u-ground);
+  font: 600 11px/14px var(--u-sans);
+}
+.c2-len {
+  display: block;
+  height: 4px;
+  margin-top: 5px;
+  border-radius: 999px;
+  background: var(--iac-well);
+}
+.c2-len b {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--u-text-2);
+}
+.is-best > .c2-len b {
+  background: var(--u-text);
+}
+
+.c2-bs .c2-notes {
+  display: grid;
+  gap: 4px;
+  font: var(--u-t-ui);
+  color: var(--u-text-2);
+}
+.c2-notes li {
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.c2-notes b {
+  margin-inline-end: 4px;
+  font-weight: 600;
+  color: var(--u-text);
+}
+
+/* ---- a whole and its parts ---- */
+.c2-bs [data-hue="blue"] { --k: var(--c2-blue); }
+.c2-bs [data-hue="teal"] { --k: var(--c2-teal); }
+.c2-bs [data-hue="violet"] { --k: var(--c2-violet); }
+.c2-bs [data-hue="lime"] { --k: var(--c2-lime); }
+.c2-bs [data-hue="pink"] { --k: var(--c2-pink); }
+.c2-bs [data-hue="green"] { --k: var(--c2-green); }
+.c2-bs [data-hue="quiet"] { --k: var(--c2-quiet); }
+.c2-parts {
+  display: grid;
+  gap: 16px;
+}
+.c2-parts.is-ring {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+}
+.c2-ring {
+  /* The figure's room in the middle, and its words', which stand where the hole is narrower. */
+  --hole: 108px;
+  --words: 96px;
+  position: relative;
+  width: 176px;
+  aspect-ratio: 1;
+}
+.c2-ring svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.c2-ring path {
+  fill: var(--k);
+  transition: opacity 0.16s ease, scale 0.32s var(--c2-spring);
+}
+.c2-stack i {
+  transition: opacity 0.16s ease;
+}
+.c2-parts.is-on :is(.c2-ring path, .c2-stack i):not(.is-lit) {
+  opacity: 0.32;
+}
+.c2-ring path.is-lit {
+  scale: 1.035;
+}
+.c2-hub .c2-fig {
+  --room: var(--hole);
+}
+.c2-hub {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+.c2-hub :is(.c2-beside, .c2-hub-u) {
+  max-width: var(--words);
+  font: var(--u-t-small);
+  color: var(--u-text-2);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.c2-track {
+  fill: none;
+  stroke: var(--iac-well);
+  stroke-width: 20;
+}
+.c2-stack:empty {
+  border-radius: var(--u-r-pill, 999px);
+  background: var(--iac-well);
+}
+.c2-stack {
+  display: flex;
+  gap: 2px;
+  height: 28px;
+}
+.c2-stack i {
+  flex: 1 1 0;
+  min-width: 4px;
+  border-radius: 4px;
+  background: var(--k);
+}
+.c2-stack i:first-child {
+  border-start-start-radius: 999px;
+  border-end-start-radius: 999px;
+}
+.c2-stack i:last-child {
+  border-start-end-radius: 999px;
+  border-end-end-radius: 999px;
+}
+.c2-bs .c2-key {
+  display: grid;
+  width: calc(100% + 16px);
+  margin-inline: -8px;
+  margin-block-end: -6px;
+}
+.c2-key li {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto 38px;
+  align-items: start;
+  gap: 10px;
+  min-height: 32px;
+  padding: 6px 8px;
+  border-radius: 16px;
+  font: var(--u-t-ui);
+  transition: background 0.14s ease;
+}
+.c2-key li.is-lit {
+  background: var(--iac-well);
+}
+.c2-key i {
+  width: 14px;
+  height: 6px;
+  margin-top: 7px;
+  border-radius: 999px;
+  background: var(--k);
+}
+.c2-key small {
+  margin-inline-start: 6px;
+  font: var(--u-t-small);
+  color: var(--u-text-2);
+}
+.c2-key li > :is(span, b) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.c2-key b {
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-weight: 600;
+  text-align: end;
+}
+.c2-key em {
+  color: var(--u-text-2);
+  text-align: end;
+}
+@container (min-width: 380px) {
+  .c2-parts.is-ring {
+    grid-template-columns: 148px minmax(0, 1fr);
+    gap: 18px;
+    align-items: center;
+  }
+  .c2-ring {
+    width: 148px;
+  }
+  .c2-ring {
+    --hole: 92px;
+    --words: 80px;
+  }
+  .c2-ring .c2-fig.is-mid {
+    --size: 21px;
+  }
+  .c2-hub {
+    gap: 3px;
+  }
+  .c2-parts.is-ring .c2-key {
+    width: calc(100% + 8px);
+    margin-inline: 0 -8px;
+  }
+  .c2-parts.is-ring .c2-key li {
+    grid-template-columns: 14px minmax(0, 1fr) auto;
+  }
+  .c2-parts.is-ring .c2-key em {
+    display: none;
+  }
+}
+@container (min-width: 560px) {
+  .c2-parts.is-ring {
+    grid-template-columns: 208px minmax(0, 1fr);
+    gap: 32px;
+  }
+  .c2-ring {
+    width: 208px;
+  }
+  .c2-ring {
+    --hole: 130px;
+    --words: 124px;
+  }
+  .c2-ring .c2-fig.is-mid {
+    --size: 28px;
+  }
+  .c2-parts.is-ring .c2-key li {
+    grid-template-columns: 14px minmax(0, 1fr) auto 38px;
+  }
+  .c2-parts.is-ring .c2-key em {
+    display: block;
+  }
+}
+
+/* ---- a tick: a tone until it is done, then ink ---- */
+.c2-tick {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--iac-mark);
+  color: var(--c2-bg, var(--u-panel));
+}
+.c2-tick .ic {
+  width: 14px;
+  height: 14px;
+}
+.c2-tick.is-done {
+  background: var(--u-text);
+}
+
+/* ---- how far ---- */
+.c2-prog {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.c2-prog > i {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--iac-well);
+}
+.c2-prog > i.is-done {
+  background: var(--u-text);
+}
+/* The one it stands at, half filled. */
+.c2-prog > i.is-now {
+  position: relative;
+  background: var(--iac-mark);
+}
+.c2-prog > i.is-now::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 50%;
+  border-radius: inherit;
+  background: var(--u-text);
+}
+.c2-prog.is-whole > i {
+  position: relative;
+  overflow: hidden;
+}
+.c2-prog.is-whole > i::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: calc(var(--f) * 100%);
+  border-radius: inherit;
+  background: var(--u-text);
+}
+.c2-prog > span {
+  flex: none;
+  margin-inline-start: 11px;
+  font: var(--u-t-small);
+  color: var(--u-text-2);
+}
+
+/* ---- steps ---- */
+.c2-steps {
+  display: grid;
+  gap: 14px;
+}
+/* A last row's own room is the card's: every card ends as far from its words. */
+.c2-bs :is(.c2-steps ol, .c2-items ul) {
+  margin-block-end: -8px;
+}
+.c2-bs ol:where(.c2-steps > ol):has(> .is-now:last-child) {
+  margin-block-end: -4px;
+}
+.c2-steps li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) fit-content(45%);
+  gap: 0 12px;
+  padding: 8px 0;
+  font: 500 14px/20px var(--u-sans);
+}
+.c2-steps li::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 9px;
+  top: 32px;
+  bottom: -4px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--iac-mark);
+}
+.c2-steps li.is-done::before {
+  background: color-mix(in srgb, var(--u-text) 40%, transparent);
+}
+.c2-steps li:last-child::before {
+  display: none;
+}
+.c2-steps .c2-t small {
+  display: block;
+  font: var(--u-t-ui);
+  color: var(--u-text-2);
+}
+.c2-steps :is(.c2-t, .c2-v) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.c2-steps .c2-v {
+  font: 500 13px/20px var(--u-sans);
+  color: var(--u-text-2);
+}
+.c2-steps li.is-done .c2-t {
+  color: var(--u-text-2);
+}
+/* A step done is over: its mark steps back, so the one it stands at is the one seen first. */
+.c2-steps li.is-done .c2-tick {
+  background: var(--iac-mark);
+  color: var(--u-text);
+}
+/* The step it stands at, on a raised tone. */
+.c2-steps li.is-now {
+  margin: 4px -10px;
+  padding: 10px;
+  border-radius: 14px;
+  background: var(--iac-inset);
+  font-weight: 600;
+}
+.c2-steps li.is-now::before {
+  inset-inline-start: 19px;
+  top: 36px;
+  bottom: 4px;
+}
+.c2-steps li.is-now .c2-v {
+  color: var(--u-text);
+}
+.c2-steps li.is-now .c2-tick {
+  background: var(--u-text);
+}
+.c2-steps li.is-now .c2-tick::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--iac-inset);
+}
+
+/* ---- items ---- */
+.c2-items {
+  display: grid;
+  gap: 10px;
+}
+.c2-bs .c2-items ul {
+  margin-inline: -8px;
+}
+.c2-bs .c2-it {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-height: 36px;
+  padding: 8px;
+  font: 500 14px/20px var(--u-sans);
+}
+.c2-it .c2-t {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.c2-it .c2-t small {
+  display: block;
+  font: var(--u-t-small);
+  color: var(--u-text-2);
+}
+.c2-it .c2-v {
+  max-width: 45%;
+  overflow-wrap: anywhere;
+  text-align: end;
+  font: 600 13px/20px var(--u-sans);
+}
+.c2-items .is-done :is(.c2-t, .c2-v) {
+  color: var(--u-text-2);
+}
+.c2-items .is-done .c2-w {
+  text-decoration: line-through 1.5px;
+}
+
+/* ---- from here to there ---- */
+.c2-route {
+  display: grid;
+  grid-template-columns: fit-content(38%) minmax(48px, 1fr) fit-content(38%);
+  gap: 16px;
+}
+.c2-stop {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: grid;
+  align-content: start;
+}
+.c2-stop.is-last {
+  text-align: end;
+}
+.c2-stop b {
+  font: 600 34px/38px var(--u-sans);
+  letter-spacing: -0.02em;
+}
+/* A place by its name, not a code of a few letters. */
+.c2-stop b.is-long {
+  padding-block: 7px;
+  font: 600 18px/24px var(--u-sans);
+  letter-spacing: -0.015em;
+}
+.c2-stop span,
+.c2-stop small {
+  font: var(--u-t-ui);
+  color: var(--u-text-2);
+}
+.c2-stop time {
+  margin-top: 8px;
+  font: 600 15px/20px var(--u-sans);
+}
+.c2-way {
+  position: relative;
+  height: 38px;
+}
+.c2-way i {
+  position: absolute;
+  inset-inline: 0;
+  top: 17px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--iac-well);
+}
+.c2-way i::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: calc(var(--f) * 100%);
+  border-radius: inherit;
+  background: var(--c2-blue);
+}
+.c2-way i::after {
+  content: "";
+  position: absolute;
+  top: -5px;
+  inset-inline-start: calc(var(--f) * (100% - 14px));
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--c2-blue);
+  box-shadow: 0 0 0 3px var(--c2-bg, var(--u-panel));
+}
+.c2-way span {
+  position: absolute;
+  inset-inline: 0;
+  top: 30px;
+  font: var(--u-t-small);
+  color: var(--u-text-2);
+  text-align: center;
+}
+
+/* ---- a question's answers, as they stand: read, so nothing in them looks to be pressed ---- */
+.c2-bs .c2-choice {
+  display: grid;
+  gap: 6px;
+}
+.c2-bs .c2-choice li {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 8px 16px;
+  border-radius: 20px;
+  background: var(--iac-inset);
+  font: 500 14px/20px var(--u-sans);
+  overflow: hidden;
+  isolation: isolate;
+}
+.c2-choice i {
+  position: absolute;
+  z-index: -1;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: calc(var(--f) * 100%);
+  border-radius: inherit;
+  background: var(--iac-well);
+}
+.c2-bs .c2-choice li.is-picked {
+  font-weight: 600;
+}
+.c2-choice li.is-picked i {
+  background: color-mix(in srgb, var(--c2-blue) 34%, transparent);
+}
+.c2-choice .c2-tick.is-done {
+  background: var(--c2-blue);
+  color: #ffffff;
+}
+.c2-choice .c2-t {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.c2-choice .c2-t small {
+  margin-inline-start: 8px;
+  font: var(--u-t-small);
+  color: var(--u-text-2);
+}
+.c2-choice .c2-v {
+  font-weight: 600;
+}
+
+/* ---- a comparison in a narrow card: each name over its values, so the options have the whole width ---- */
+@container (max-width: 329px) {
+  .c2-opts {
+    grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+    margin-inline: -4px;
+  }
+  .c2-pick {
+    grid-column: calc(var(--c) + 1);
+    grid-row: 1 / span calc(var(--rows) * 2 + var(--h));
+  }
+  .c2-row > span {
+    grid-column: calc(var(--c) + 1);
+    grid-row: calc(var(--r) * 2 + var(--h) + 2);
+    padding: 0 4px 4px;
+  }
+  .c2-row > span:first-child {
+    grid-column: 1 / -1;
+    grid-row: calc(var(--r) * 2 + var(--h) + 1);
+    padding: 8px 4px 0;
+    font: var(--u-t-small);
+  }
+  .c2-row.is-head > span:not(.u-sr) {
+    grid-row: var(--h);
+    padding: 6px 4px 0;
+    font: 600 12px/15px var(--u-sans);
+  }
+  .c2-tag {
+    grid-column: calc(var(--c) + 1) / -1;
+    margin-top: 6px;
+    padding: 0 2px;
+  }
+  .c2-tag > b {
+    padding: 3px 6px;
+  }
+}
+
+/* The same for four options and up, which are narrow in any card but a wide one. */
+@container (max-width: 559px) {
+  .c2-opts.is-many {
+    grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+    margin-inline: -4px;
+  }
+  .is-many > .c2-pick {
+    grid-column: calc(var(--c) + 1);
+    grid-row: 1 / span calc(var(--rows) * 2 + var(--h));
+  }
+  .is-many > .c2-row > span {
+    grid-column: calc(var(--c) + 1);
+    grid-row: calc(var(--r) * 2 + var(--h) + 2);
+    padding: 0 4px 4px;
+  }
+  .is-many > .c2-row > span:first-child {
+    grid-column: 1 / -1;
+    grid-row: calc(var(--r) * 2 + var(--h) + 1);
+    padding: 8px 4px 0;
+    font: var(--u-t-small);
+  }
+  .is-many > .c2-row.is-head > span:not(.u-sr) {
+    grid-row: var(--h);
+    padding: 6px 4px 0;
+    font: 600 12px/15px var(--u-sans);
+  }
+  .is-many > .c2-tag {
+    grid-column: calc(var(--c) + 1) / -1;
+    margin-top: 6px;
+    padding: 0 2px;
+  }
+}
+
+/* ---- a chat at its narrowest (a small window with a mouse): one thing across ---- */
+@container (max-width: 279px) {
+  .c2-fig.is-hero {
+    --size: 34px;
+  }
+  .c2-ends {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .c2-ends > .c2-gk {
+    order: 1;
+    flex-basis: 100%;
+  }
+  /* Three across would split a long number. */
+  .c2-facts[data-n="3"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .c2-bs .c2-metrics {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+  .c2-bs .c2-key li,
+  .c2-parts.is-ring .c2-key li {
+    grid-template-columns: 14px minmax(0, 1fr) auto;
+  }
+  .c2-key em {
+    display: none;
+  }
+  .c2-route {
+    gap: 10px;
+  }
+  .c2-stop b:not(.is-long) {
+    font-size: 26px;
+  }
+  .c2-way span {
+    font-size: 11px;
+  }
+  .c2-span {
+    gap: 8px;
+    font: var(--u-t-small);
+  }
+}
+
+/* A mini-app and a preview keep their own insides; the card round them is this design's. */
+.iac-card.v2 > .iac-card-bd > :is(.iac-tbl-w, .iac-pic, .iac-media):first-child {
+  margin-top: 12px;
+}
+.iac-card.v2 > .iac-card-bd > .iac-pic {
+  margin-bottom: 0;
+}
+.iac-card.v2 > .iac-card-bd > .iac-frame {
+  margin: 0;
+}
+.iac-card.v2 > .iac-card-bd:not(.full) > .iac-tbl-w {
+  margin: 12px calc(var(--c2-pad) - 6px) var(--c2-pad);
+}
+.iac-card.v2 .iac-tbl :is(th, td):first-child {
+  padding-inline-start: 6px;
+}
+.iac-card.v2 .iac-tbl :is(th, td):last-child {
+  padding-inline-end: 6px;
+}
+.iac-card.v2 .iac-tbl td {
+  padding-block: 7px;
+}
+.iac-card.v2 .iac-tbl td.r {
+  font-weight: 600;
+}
+.iac-card.v2 > .iac-card-bd > .iac-card-cap {
+  margin: 0;
+  padding: 0 var(--c2-pad) 10px;
+}
+/* Its words alone: nothing in it yet, or nothing this app can draw. */
+.iac-card.v2 > .iac-card-bd > .iac-card-cap:only-child {
+  padding: 4px var(--c2-pad) var(--c2-pad);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .c2-bs *,
+  .c2-bs *::after {
+    transition: none !important;
+  }
+}
+@media (forced-colors: active) {
+  .c2-thumb,
+  .c2-tick.is-done,
+  .c2-prog > i.is-done,
+  .c2-prog.is-whole > i::after,
+  .c2-choice i,
+  .c2-way i::before,
+  .c2-len b,
+  .c2-prog > i.is-now::after,
+  .c2-cols > i.is-lit b,
+  .c2-mini i.is-lit b {
+    background: Highlight;
+  }
+  .c2-cols b,
+  .c2-mini b,
+  .c2-zero {
+    background: CanvasText;
+  }
+  .c2-ring path,
+  .c2-stack i,
+  .c2-key i {
+    forced-color-adjust: none;
+  }
+}

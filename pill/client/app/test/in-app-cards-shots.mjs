@@ -24,6 +24,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { DAY, cards, id, now } from "./cards-fixture.mjs";
+import { REPLIES } from "./cards-reply.mjs";
 
 const out = resolve(process.argv[2] ?? "in-app-cards-shots");
 mkdirSync(join(out, "webp"), { recursive: true });
@@ -38,6 +39,10 @@ const DEVICES = [
   { name: "desktop", width: 1440, height: 900, finger: false },
   { name: "tablet", width: 834, height: 1194, finger: true },
   { name: "phone", width: 390, height: 844, finger: true },
+  // A small window on a computer: React and Reply stand beside a card there, and must fit in the log.
+  { name: "narrow", width: 700, height: 900, finger: false },
+  // And one as narrow as a phone: the phone's layout, still with a mouse.
+  { name: "phone-mouse", width: 390, height: 844, finger: false },
 ].filter((d) => !ONLY.length || ONLY.includes(d.name));
 
 // Sideways: the chat's log wider than its box; a card's own content past its edge; for the ledger, a drawn element past
@@ -78,7 +83,7 @@ function feed() {
 }
 
 async function setup(app, d) {
-  await app.send("Emulation.setDeviceMetricsOverride", { width: d.width, height: d.height, deviceScaleFactor: 2, mobile: d.width <= 600 });
+  await app.send("Emulation.setDeviceMetricsOverride", { width: d.width, height: d.height, deviceScaleFactor: 2, mobile: d.finger && d.width <= 600 });
   if (d.finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
 }
 async function load(app, d, mode) {
@@ -94,13 +99,14 @@ async function shot(app, d, mode, scene, check) {
   const file = `${d.name}-${mode === "ink" ? "dark" : "light"}-${scene}.png`;
   await wait(600);
   await app.shot(join(out, file));
-  const g = await app.send("Page.captureScreenshot", { format: "webp", quality: 70, clip: { x: 0, y: 0, width: d.width, height: d.height, scale: Number(process.env.SHOTS_SCALE ?? (d.name === "phone" ? 1 : 0.6)) } });
+  const g = await app.send("Page.captureScreenshot", { format: "webp", quality: 70, clip: { x: 0, y: 0, width: d.width, height: d.height, scale: Number(process.env.SHOTS_SCALE ?? (d.width <= 600 ? 1 : 0.6)) } });
   writeFileSync(join(out, "webp", file.replace(/\.png$/, ".webp")), Buffer.from(g.data, "base64"));
   const found = (await app.run(SIDEWAYS)).map((x) => `sideways: ${x}`);
   const seen = check ? await check(found) : {};
   screens.push({ file, ...seen, found });
   if (found.length) notes.push(`${file}: ${found.join("; ")}`);
 }
+const replies = (app, n) => app.run(`${REPLIES}(${n})`);
 const go = (app, place) => app.run(`__pill.go(${J(place)})`);
 /** Whether a toast still shows: a drawn toast with its Dismiss (never the screen reader's words, kept and unseen). */
 const TOAST_LEFT = `[...document.querySelectorAll('.u-toasts button[aria-label="Dismiss"]')].some((b) => { const r = b.getBoundingClientRect(); const t = b.closest('li') ?? b.parentElement; return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && Number(getComputedStyle(t).opacity) > 0.05; })`;
@@ -136,6 +142,9 @@ for (const d of DEVICES) {
           if (!/tabular-nums/.test(s.num)) found.push(`figures not tabular: ${s.num}`);
           return s;
         });
+
+        // With a mouse: React and Reply beside every card on hover, whole, and the keyboard on Reply never moves the chat.
+        if (!d.finger) for (const f of await replies(app, 9)) notes.push(`${d.name} ${mode}: ${f}`);
 
         await center(app, 3);
         await shot(app, d, mode, "cards-compare-list", async (found) => {

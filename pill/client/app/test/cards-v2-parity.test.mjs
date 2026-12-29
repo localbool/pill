@@ -5,14 +5,11 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { load } from "./ts.mjs";
 
 const cases = JSON.parse(readFileSync(new URL("../../../crates/proto/src/card_blocks_cases.json", import.meta.url), "utf8"));
 const dataOf = (c) => c.data ?? { blocks: c.blocks };
-
-// The reader comes with the second design's renderer (wave V1): until it is here there is nothing to hold.
-const skip = existsSync(new URL("../src/cards2/model.ts", import.meta.url)) ? false : "src/cards2/model.ts is not here yet (Cards v2, wave V1)";
 
 /** What a block the hub took must still say once the app has read it: each of its rows, and every figure and word that
  *  tells one from another. */
@@ -54,7 +51,9 @@ const WHOLE = {
     if (b.best_label) assert.equal(r.bestLabel, b.best_label);
   },
   parts(b, r) {
-    assert.deepEqual(r.items.map((p) => [p.label, p.value]).sort(), b.items.map((p) => [said(p.label), p.value]).sort());
+    // What is past the palette is one "Other", which still names each of its own.
+    const named = r.items.flatMap((p) => (p.parts.length ? p.parts : [p]));
+    assert.deepEqual(named.map((p) => [p.label, p.value]).sort(), b.items.map((p) => [said(p.label), p.value]).sort());
     assert.ok(Math.abs(r.items.reduce((sum, p) => sum + p.share, 0) - 100) < 1e-6, "the shares make a whole");
     // Of the total written beside them, too, but for what rounding the parts leaves (`TOTAL_OFF_MOST`).
     for (const p of r.items) assert.ok(Math.abs(p.share - (100 * p.value) / r.total.value) <= 1 + 1e-6, `${p.label} is drawn as its share of the total`);
@@ -85,7 +84,7 @@ const WHOLE = {
   },
 };
 
-test("a card of blocks the hub takes is drawn whole", { skip }, async () => {
+test("a card of blocks the hub takes is drawn whole", async () => {
   const { blocksOf } = await load("cards2/model");
   assert.ok(cases.valid.length > 0);
   const kinds = new Set();
@@ -105,7 +104,7 @@ test("a card of blocks the hub takes is drawn whole", { skip }, async () => {
   assert.deepEqual([...kinds].sort(), Object.keys(WHOLE).sort(), "every kind has a case");
 });
 
-test("a card of blocks the hub refuses is drawn as its case says, and never breaks the reader", { skip }, async () => {
+test("a card of blocks the hub refuses is drawn as its case says, and never breaks the reader", async () => {
   const { blocksOf } = await load("cards2/model");
   for (const c of cases.invalid) assert.deepEqual(blocksOf("blocks", dataOf(c)).map((b) => b.type), c.draws, c.name);
 });

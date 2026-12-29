@@ -373,7 +373,10 @@ const TSX = new Map(filesOf(".tsx").concat(filesOf(".ts")).map((f) => [f, read(f
 const MAIN = cssImports("main.tsx", TSX.get("main.tsx"));
 const LATER = [...new Set([...TSX].flatMap(([f, s]) => (f === "main.tsx" ? [] : cssImports(f, s))))].filter((f) => !MAIN.includes(f)).sort();
 /** Stylesheets under src/ the app's document never loads, and why. */
-const FRAMED = new Map([["sidebar-pages/kit.css", "a Page's kit, set in the Page's own iframe (sandbox.ts, handed to the sandbox host page), not the app's document"]]);
+const FRAMED = new Map([
+  ["sidebar-pages/kit.css", "a Page's kit, set in the Page's own iframe (sandbox.ts, handed to the sandbox host page), not the app's document"],
+  ["cards2/kit/kit.css", "the mini-app cards' kit, for a card's own page in its sandboxed frame, not the app's document"],
+]);
 const PAGE = [...MAIN, ...LATER].map((name, rank) => ({ name, rank, css: read(name) }));
 
 const SELECTS = readSelects(TSX);

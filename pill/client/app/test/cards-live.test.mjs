@@ -4,7 +4,7 @@
 //   no welcome     opened cold with its hub away, from the page's kept copy: a quiet place where each card is named, never
 //                  the bare token, and no `cards.*` read sent. Then the hub is back, and each place is what it says.
 //   Redpill        the card itself, read from the hub (`cards.get`).
-// And a Stable hub told to by name (`PILL_HUB_FEATURES`), as a review hub is.
+// And a Stable hub told to by name (`PILL_HUB_FEATURES`), as a review hub is; with `cards_ux_v2`, in the second design.
 //
 //   CHROME=… node --test test/cards-live.test.mjs   (needs pill/target/release/pill-hub and a vite build)
 
@@ -130,6 +130,20 @@ test("a Stable hub told to by name (PILL_HUB_FEATURES) draws the card", { skip, 
     await app.until(DRAWN, 30_000);
     const { cards, held, tokens, words } = await seen(app);
     assert.deepEqual({ cards, held, tokens, words }, { cards: 2, held: 0, tokens: 0, words: true });
+    assert.deepEqual(await app.run(`({ v2: ${count(".iac-card.v2")}, first: ${count(".tcard .iac-qc")} })`), { v2: 0, first: 2 }, "in today's design, where the hub says no other");
+  } finally {
+    await app.close();
+  }
+});
+
+test("a hub that says cards_ux_v2 too draws the card in its second design, read from the hub", { skip, timeout: 120_000 }, async (t) => {
+  const app = await appOn(t, { PILL_HUB_FEATURES: "pill_link_cards,cards_ux_v2" });
+  try {
+    const thread = await seed(app);
+    await open(app, thread);
+    await app.until(DRAWN, 30_000);
+    assert.equal(await app.run("__pill.the().status.features.includes('feat:cards_ux_v2')"), true);
+    assert.deepEqual(await app.run(`({ v2: ${count(".tcard .iac-card.v2 .c2-fig")}, first: ${count(".tcard .iac-qc")} })`), { v2: 2, first: 0 });
   } finally {
     await app.close();
   }
