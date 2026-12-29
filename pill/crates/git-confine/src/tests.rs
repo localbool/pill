@@ -3961,7 +3961,9 @@ mod real_git {
         for (name, held) in runs {
             let why = held.map(drop).unwrap_err();
             assert!(why.contains("could not be listed"), "{name}: {why}");
-            assert_eq!(why.contains("hidden"), name == "plain", "{name}: {why}");
+            // (Not every Git names the folder: 2.56 says only which `.git` it is.)
+            assert_eq!(why.contains("fatal:"), name == "plain", "{name}: {why}");
+            assert!(name == "plain" || !why.contains("hidden"), "{name}: {why}");
         }
     }
 
