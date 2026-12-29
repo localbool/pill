@@ -593,6 +593,7 @@ fn a_hidden_check_in_a_lasting_watch_or_schedule_keeps_is_shown() {
     let row = thread_row(&w, &watching);
     assert!(matches!(&row.origin, ThreadOrigin::Hub { hidden: false, scope: None, .. }), "{:?}", row.origin);
     assert!(!row.origin.is_dispatched_worker());
+    assert_eq!(row.bumped_rev, Some(row.created_rev), "shown, it stands in its list where it was made");
 
     // A watch that removes itself once it fires keeps it hidden.
     let once = running_check_in(&mut w, &launch);

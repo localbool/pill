@@ -763,9 +763,20 @@ function bumped(row: Row, ctx: Context): Row {
   return row.pinned === true ? row : withRow(row, { rank: undefined, bumped_rev: nextBumpRev(ctx) });
 }
 
-/** A member's words that queue nothing here: only the thread's place in its list is drawn. */
+/**
+ * A member's words that queue nothing here: only the thread's place in its list is drawn. The hub does queue those that
+ * are no steer: once its row holds that message, by the command it names (`sent_with`), or did before a turn took it,
+ * the thread stands where the hub put it.
+ */
 function bumpAlone(thread: string | undefined, ctx: Context, steer: boolean): Edit[] {
   const row = thread ? ctx.get("thread", thread) : undefined;
+  if (row && !steer) {
+    const queued = Array.isArray(row.queued) ? row.queued : [];
+    // With no look, never by its words: they are blank, or not what the hub queues.
+    const hub = hubsCopy(queued, ctx.id, "", ctx.member, ctx.now, undefined, sentWith(row));
+    if (hub >= 0) remember(took, String(obj(queued[hub]).id), ctx.id);
+    if ([...took.values()].includes(ctx.id)) return [];
+  }
   // A steer goes into a running turn alone: the hub refuses any other.
   if (!thread || !row || row.pinned === true || (steer && row.state !== "running")) return [];
   return [{ kind: "thread", key: thread, row: bumped(row, ctx) }];
@@ -1219,8 +1230,11 @@ export const PREDICT: Record<string, Predict> = {
   // Either still puts the thread on top of its list.
   "thread.send_attached"(args, ctx) {
     const a = obj(args);
+    const blank = !str(a.text)?.trim();
+    // Nothing in it at all: the hub refuses it (`SendAttached::check`).
+    if (blank && ![a.notes, a.refs, a.events, a.attachments, a.files].some((part) => Array.isArray(part) && part.length > 0)) return [];
     if (a.steer === true) return bumpAlone(str(a.thread), ctx, true);
-    if (!str(a.text)?.trim() || (Array.isArray(a.events) && a.events.length > 0)) return bumpAlone(str(a.thread), ctx, false);
+    if (blank || (Array.isArray(a.events) && a.events.length > 0)) return bumpAlone(str(a.thread), ctx, false);
     return queuedHere(args, ctx, true);
   },
 

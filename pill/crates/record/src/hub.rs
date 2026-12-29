@@ -10752,8 +10752,9 @@ fn open_hub_thread(
         context: None,
         pinned: false,
         rank: None,
-        // One no list shows stands in no order.
-        bumped_rev: (!hidden).then_some(ctx.rev),
+        // A hidden one too: shown later (`show_lasting_worker`), it stands
+        // where it was made.
+        bumped_rev: Some(ctx.rev),
         snoozed_until: None,
         last_seq: 0,
         last_line: String::new(),

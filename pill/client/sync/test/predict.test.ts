@@ -1636,6 +1636,47 @@ test("Once the hub's row holds the message, the thread stands where the hub put 
   assert.deepEqual([(r.queued as Row[]).length, r.bumped_rev], [1, 50]);
 });
 
+test("Once the hub's row holds a message the queue here never drew, the thread stands where the hub put it", () => {
+  for (const [why, args] of [
+    ["no words, a reference", { text: "", refs: [{ kind: "item", id: "itm_1" }] }],
+    ["no words, a file", { text: " ", files: [{ path: "/tmp/a.txt" }] }],
+    ["a view's event", { text: "Hi", events: [{ view: "v", event: "pick", data: 1 }] }],
+  ] as Array<[string, Row]>) {
+    const send = cmd("thread.send_attached", { thread: T, ...args });
+    const at = (copy: Record<string, Row>, waiting = [send]) => standing(seenAs(copy, waiting, `thread:${T}`));
+    assert.deepEqual(at(bumpable()), [undefined, 41], why);
+    // Another device's message, queued first and named with its own command, is not this one's.
+    const other = { id: "q0", text: "Hi", by: { kind: "member", member: MEMBER }, at: 5_000 };
+    assert.deepEqual(at(bumpable({ queued: [other], sent_with: { q0: "cmd_phone" } })), [undefined, 41], `${why}: another's`);
+    // The hub's row holds it, put somewhere by the member since; another thread was bumped after it.
+    const own = { id: "q1", text: "In the hub's words", by: { kind: "member", member: MEMBER }, at: 5_001 };
+    const since = (more: Row) => ({ ...bumpable({ bumped_rev: 50, rank: "V00003", ...more }), [`thread:${TOP}`]: { ...bumpable()[`thread:${TOP}`]!, bumped_rev: 51 } });
+    const held = since({ queued: [other, own], sent_with: { q0: "cmd_phone", q1: send.id } });
+    assert.deepEqual(at(held), ["V00003", 50], `${why}: queued`);
+    assert.equal(fold(held, [send]).size, 0, `${why}: nothing drawn`);
+    // A turn took it before the answer came: the hub names it no more.
+    assert.deepEqual(at(since({ queued: [other], sent_with: { q0: "cmd_phone" } })), ["V00003", 50], `${why}: taken by a turn`);
+    assert.deepEqual(at(since({ queued: [] })), ["V00003", 50], `${why}: taken, nothing waits`);
+    // The next one sent is a new one.
+    const next = cmd("thread.send_attached", { thread: T, ...args });
+    assert.deepEqual(at(since({ queued: [] }), [send, next]), [undefined, 52], `${why}: the next one`);
+  }
+});
+
+test("A message with nothing in it, which the hub refuses, moves nothing", () => {
+  const nothing = { text: " \n", notes: [], refs: [], events: [], attachments: [], files: [] };
+  for (const args of [{ thread: T }, { thread: T, text: "" }, { thread: T, ...nothing }]) {
+    for (const steer of [false, true]) assert.equal(fold(bumpable(), [cmd("thread.send_attached", { ...args, steer })]).size, 0, J({ ...args, steer }));
+  }
+  // Any one of them is something.
+  for (const part of ["notes", "refs", "events", "attachments", "files"]) {
+    for (const steer of [false, true]) {
+      const send = cmd("thread.send_attached", { thread: T, ...nothing, [part]: [{}], steer });
+      assert.deepEqual(standing(seenAs(bumpable(), [send], `thread:${T}`)), [undefined, 41], `${part}, steer ${steer}`);
+    }
+  }
+});
+
 test("A thread made or moved is drawn on top of its list", () => {
   const made = seenAs(bumpable(), [cmd("thread.create", { id: "thr_new", project: "prj_a" })], "thread:thr_new")!;
   assert.deepEqual([standing(made), made.rev, made.created_rev], [[undefined, 41], 0, 0]);
