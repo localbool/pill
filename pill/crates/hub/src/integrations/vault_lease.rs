@@ -36,6 +36,7 @@ use pill_proto::*;
 use serde_json::Value;
 
 use super::{catalog, plan_owner_step_for, Entry, IntegrationManifest, OwnerStep, Planned, ANSWER_GRACE};
+use crate::jobs::{check_feature_or_away, FeatureGate};
 use crate::secret_leases::{self, LeaseBinding, LeaseRefusal, Sealed, VaultScope};
 use crate::way_in::WayIn;
 
@@ -161,14 +162,15 @@ fn vault_run(host: &VaultHost) -> Result<IntegrationRunSpec, String> {
     Ok(run)
 }
 
-/// The machine, checked to be new enough: an older one is never sent a
-/// credential or asked for a value.
+/// The machine, checked to be there and new enough: an older one is never
+/// sent a credential or asked for a value.
 fn files_for(way: &WayIn, host: &VaultHost) -> Result<Arc<crate::files::Files>, String> {
     let files = way.files().ok_or("the hub is still starting: retry")?.clone();
-    if !files.opens_vault_leases(&host.node) {
-        return Err(format!("{} runs a pill.dev from before vault secret leases: update pill.dev on that machine, then retry", files.name_of(&host.node)));
+    match check_feature_or_away(|| way.outbox.connected(&host.node), || files.opens_vault_leases(&host.node)) {
+        FeatureGate::Supported => Ok(files),
+        FeatureGate::Away => Err(format!("{} is away", files.name_of(&host.node))),
+        FeatureGate::Unsupported => Err(format!("{} runs a pill.dev from before vault secret leases: update pill.dev on that machine, then retry", files.name_of(&host.node))),
     }
-    Ok(files)
 }
 
 /// The member's credential, as `integration.secret_lease_unlock` gives it:
@@ -1069,11 +1071,13 @@ pub async fn lease_for_exec(way: &WayIn, thread: &ThreadId, asked: &LeaseAsk, in
         return Err(format!("{env} is not a variable a leased value may be given as here: it is set already, or its name does not say it holds a credential. Ask for a lease as one ending in KEY, TOKEN, SECRET, PASSWORD, PASSPHRASE or PAT, or as `LEASED_VALUE`"));
     }
     let files = way.files().ok_or("the hub is still starting: retry")?;
-    if !files.opens_vault_leases(node) {
-        return Err(format!("{} runs a pill.dev from before vault secret leases: update pill.dev on that machine, then retry", files.name_of(node)));
+    match check_feature_or_away(|| way.outbox.connected(node), || files.opens_vault_leases(node)) {
+        FeatureGate::Supported => {}
+        FeatureGate::Away => return Err(format!("{} is away: the secret lease is kept for when it is back", files.name_of(node))),
+        FeatureGate::Unsupported => return Err(format!("{} runs a pill.dev from before vault secret leases: update pill.dev on that machine, then retry", files.name_of(node))),
     }
     // Its item read first, which may take a while; then whether the machine
-    // is there, last of all before the lease is spent.
+    // is still there, last of all before the lease is spent.
     could_take(way, thread, asked, &binding.target_host).await?;
     if !way.outbox.connected(node) {
         return Err(format!("{} is away: the secret lease is kept for when it is back", files.name_of(node)));
@@ -1125,8 +1129,10 @@ pub async fn stage_job_leases(way: &Arc<WayIn>, thread: &ThreadId, by: &str, lea
     if !in_sandbox {
         let named = arguments.get("node").and_then(Value::as_str).and_then(|node| node.parse::<NodeId>().ok());
         let node = named.or_else(|| way.transcripts.view(thread).and_then(|view| view.runner())).ok_or("this thread isn't on a machine yet: start it once first")?;
-        if !jobs.gives_job_env(&node) {
-            return Err("its machine runs a pill.dev from before jobs were given secrets: update pill.dev on it, then retry".into());
+        match check_feature_or_away(|| way.outbox.connected(&node), || jobs.gives_job_env(&node)) {
+            FeatureGate::Supported => {}
+            FeatureGate::Away => return Err("its machine is away: the secret lease is kept for when it is back".into()),
+            FeatureGate::Unsupported => return Err("its machine runs a pill.dev from before jobs were given secrets: update pill.dev on it, then retry".into()),
         }
     }
     let Some(args) = arguments.as_object_mut() else { return Err("`job_start` takes an object".into()) };
@@ -2860,6 +2866,74 @@ mod tests {
         let (env, value) = lease_for_exec(&w.way, &thread, &asked, "example", &run(&[], &[]), &node).await.unwrap();
         assert_eq!((env.as_str(), value.expose()), ("API0_KEY", "app-key-value-0"));
         assert_eq!(w.statuses().await, vec![Some(SecretLeaseStatus::Used)]);
+        w.end();
+    }
+
+    /// A lease for a run or a job on a machine that is away is kept for when
+    /// it is back, though what the machine does is forgotten; one connected
+    /// that never said it takes them is from before them. Neither spends it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_lease_for_a_machine_away_is_kept_never_said_to_need_an_update() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let w = Lent::new("away", &thread, &["app-key-value-0"]).await;
+        let paired = w.way.send(w.member.clone(), None, "node.pair", json!({ "name": "the mac", "public_key": crate::keys::digest("ni-w4-away") }), vec![]).await.unwrap();
+        let Output::Created { row } = paired.output else { panic!() };
+        let node = NodeId::parse(&row.id).unwrap();
+        let files = w.way.files().unwrap().clone();
+        let run = IntegrationRunSpec { integration_id: "example".into(), allowed_hosts: vec!["api.example.com".into()], ..IntegrationRunSpec::default() };
+        let refused = async || {
+            let ran = lease_for_exec(&w.way, &thread, &w.leases[0], "example", &run, &node).await.unwrap_err();
+            let mut args = json!({ "command": "env", "node": node });
+            let started = stage_job_leases(&w.way, &thread, "call-1", &w.leases, &mut args).await.unwrap_err();
+            assert!(args.get("secrets").is_none(), "no lease named: {args}");
+            assert_eq!(w.statuses().await, vec![Some(SecretLeaseStatus::Active)], "nothing spent");
+            (ran, started)
+        };
+        let away = |(ran, started): (String, String)| {
+            assert!(ran.ends_with(" is away: the secret lease is kept for when it is back"), "{ran}");
+            assert_eq!(started, "its machine is away: the secret lease is kept for when it is back");
+        };
+        // Never heard of since the hub started, then gone and forgotten.
+        away(refused().await);
+        let _seen = stand_in(&w.way, &node, "unused");
+        assert!(w.way.outbox.take(&node, 1), "its machine goes away");
+        away(refused().await);
+        files.forget_features(&node);
+        away(refused().await);
+
+        let (line, _sent) = w.way.outbox.line();
+        files.note_features(&node, &[], false);
+        w.way.outbox.put(&node, 2, line);
+        let (ran, started) = refused().await;
+        assert!(ran.contains("from before vault secret leases"), "{ran}");
+        assert!(started.contains("from before jobs were given secrets"), "{started}");
+        w.end();
+    }
+
+    /// A vault kept on a machine that is away is said to be away, never from
+    /// before leases, and no credential is sent for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_vault_on_a_machine_away_is_never_said_to_need_an_update() {
+        let w = Opened::new("vault-away", "unused").await;
+        let files = w.way.files().unwrap().clone();
+        let host = vault_host(&w.way, &VaultScope::of("openbao", None)).await.unwrap();
+        assert!(files_for(&w.way, &host).is_ok());
+        assert!(w.way.outbox.take(&w.node, 1), "its machine goes away");
+        for forgotten in [false, true] {
+            if forgotten {
+                files.forget_features(&w.node);
+            }
+            let why = files_for(&w.way, &host).err().unwrap();
+            assert!(why.ends_with(" is away"), "forgotten {forgotten}: {why}");
+            let refused = w.unlock_part("p1", "s.late-token").await.unwrap_err().to_string();
+            assert!(refused.contains("is away") && !refused.contains("from before"), "forgotten {forgotten}: {refused}");
+        }
+        let (line, _sent) = w.way.outbox.line();
+        files.note_features(&w.node, &[], false);
+        w.way.outbox.put(&w.node, 2, line);
+        let why = files_for(&w.way, &host).err().unwrap();
+        assert!(why.contains("from before vault secret leases"), "{why}");
+        assert!(!w.seen.lock().unwrap().credentials.contains(&"s.late-token".to_owned()), "its credential was never sent");
         w.end();
     }
 

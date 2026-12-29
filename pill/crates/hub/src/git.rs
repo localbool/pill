@@ -31,6 +31,7 @@ use serde_json::Value;
 
 use crate::decisions::Https;
 use crate::files::Files;
+use crate::jobs::{check_feature_or_away, FeatureGate};
 use crate::keys::Keys;
 use crate::setup::Setup;
 
@@ -1349,8 +1350,10 @@ impl Forges {
     #[allow(clippy::too_many_arguments)] // The profile by its id and by its folder, and where it is.
     pub(crate) async fn profile_token(&self, node: &NodeId, node_name: &str, id: &pill_proto::IntegrationProfileId, integration_id: &str, profile: &str, host: &str, within: Duration) -> Result<String, String> {
         use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult};
-        if !self.files.hands_git_tokens(node) {
-            return Err(format!("{node_name} runs a pill.dev from before forge profiles' Git tokens"));
+        match check_feature_or_away(|| self.files.node_online(node), || self.files.hands_git_tokens(node)) {
+            FeatureGate::Supported => {}
+            FeatureGate::Away => return Err(format!("{node_name} is away")),
+            FeatureGate::Unsupported => return Err(format!("{node_name} runs a pill.dev from before forge profiles' Git tokens")),
         }
         let op = IntegrationOp::ProfileGitToken { integration_id: integration_id.to_owned(), profile: profile.to_owned(), host: Some(host.trim().to_owned()).filter(|h| !h.is_empty()) };
         match self.files.integration_for_profile(node, Some(id), op, within.min(TOKEN_WAIT)).await {
@@ -1750,6 +1753,41 @@ mod tests {
             forges.cli_token(&gh, "the laptop", Duration::from_secs(5)).await.unwrap_err(),
             "the laptop is not a paired machine, so gh there cannot give a token for github.com; switch this Git account to an app/token sign-in"
         );
+        assert!(sent.try_recv().is_err(), "nothing was sent to the node");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A profile's token asked of a machine that is away says it is away,
+    /// whatever is known of it still; one connected that never said it hands
+    /// them is from before them. Neither is sent anything.
+    #[tokio::test(start_paused = true)]
+    async fn a_profiles_token_is_never_asked_of_a_machine_away_or_from_before() {
+        use crate::keys::{Kek, Keys};
+        let dir = std::env::temp_dir().join(format!("pill-git-profile-token-{}", crate::keys::random_hex(6).unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Arc::new(Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), Kek::random().unwrap()).unwrap());
+        let outbox = crate::outbox::Outbox::default();
+        let files = Files::new(outbox.clone(), keys.clone());
+        let shapes = crate::forges::load(None).unwrap();
+        let forges = Forges::new(files.clone(), Arc::new(Setup::with_forges(shapes.clone())), keys, shapes, Vec::new());
+        let node: NodeId = id("nod_");
+        let profile: pill_proto::IntegrationProfileId = id("ipf_");
+        let asked = async || forges.profile_token(&node, "the laptop", &profile, "github", "mine", "github.com", Duration::from_secs(5)).await.unwrap_err();
+
+        // Never heard of since the hub started, then heard of and gone, then
+        // forgotten too.
+        assert_eq!(asked().await, "the laptop is away");
+        let hands = [pill_proto::integrations_exec::INTEGRATION_GIT_TOKEN_FEATURE.to_owned()];
+        files.note_features(&node, &hands, false);
+        assert!(files.hands_git_tokens(&node));
+        assert_eq!(asked().await, "the laptop is away");
+        files.forget_features(&node);
+        assert_eq!(asked().await, "the laptop is away");
+
+        let (line, mut sent) = outbox.line();
+        files.note_features(&node, &[], false);
+        outbox.put(&node, 1, line);
+        assert_eq!(asked().await, "the laptop runs a pill.dev from before forge profiles' Git tokens");
         assert!(sent.try_recv().is_err(), "nothing was sent to the node");
         let _ = std::fs::remove_dir_all(&dir);
     }

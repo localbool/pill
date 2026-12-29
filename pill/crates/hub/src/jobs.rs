@@ -866,6 +866,36 @@ const BLIND_MACHINE_REASON: &str = "It failed on its machine (why is not shown: 
 /// All that is shown of what a job given such a password prints.
 const TOO_SHORT_TO_HIDE: &str = "pill: nothing this command prints is shown: a password it was given is too short to hide\n";
 
+/// What a machine is found to be by [`check_feature_or_away`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FeatureGate {
+    /// It said it does it.
+    Supported,
+    /// It is not connected: what it does is not known.
+    Away,
+    /// It is connected, and never said it does it: a node from before.
+    Unsupported,
+}
+
+/// Whether a machine does what `supported` reads of its last welcome, or is
+/// away (`online` says not). What an away machine said is forgotten, or was
+/// never heard by a hub started since, so it is never taken for one from
+/// before. Both are read again before it is: a machine that leaves is off
+/// its line before what it said is forgotten, and one that comes back has
+/// said it before its line is put, so one gone, or gone and back, between
+/// the first two reads is told by the next two.
+pub(crate) fn check_feature_or_away(online: impl Fn() -> bool, supported: impl Fn() -> bool) -> FeatureGate {
+    for _ in 0..2 {
+        if !online() {
+            return FeatureGate::Away;
+        }
+        if supported() {
+            return FeatureGate::Supported;
+        }
+    }
+    FeatureGate::Unsupported
+}
+
 /// Why a remote command, or one in a folder named, never ran on a machine
 /// whose Pill node is from before it could (`REMOTE_JOB_FEATURE`): a
 /// command on another machine says remote commands; a thread's own job
@@ -6319,19 +6349,46 @@ impl Jobs {
         // Kept with its node, so a stop, and the node's hello, reach the
         // machine it runs on.
         self.keep(&job, Some(node.clone()));
-        let is_remote = row.node.is_some();
-        if (is_remote || row.folder.is_some()) && !self.runs_remote_jobs(&node) {
+        // Away: said so before anything is asked of what it does, which is
+        // not known of a machine that is not connected.
+        if !self.outbox.connected(&node) {
             drop(unlocks);
-            let name = remote.name.as_deref().unwrap_or(if is_remote { "its machine" } else { "this thread's machine" });
-            self.fail(&job, None, &remote_old_node(name, is_remote)).await;
+            self.fail(&job, None, "Its machine is away").await;
             return;
+        }
+        let is_remote = row.node.is_some();
+        if is_remote || row.folder.is_some() {
+            match check_feature_or_away(|| self.outbox.connected(&node), || self.runs_remote_jobs(&node)) {
+                FeatureGate::Supported => {}
+                FeatureGate::Away => {
+                    drop(unlocks);
+                    self.fail(&job, None, "Its machine is away").await;
+                    return;
+                }
+                FeatureGate::Unsupported => {
+                    drop(unlocks);
+                    let name = remote.name.as_deref().unwrap_or(if is_remote { "its machine" } else { "this thread's machine" });
+                    self.fail(&job, None, &remote_old_node(name, is_remote)).await;
+                    return;
+                }
+            }
         }
         // Its secrets go only to a node that gives them to it: never run
         // without them on one from before.
-        if !(secret_env.is_empty() && leased.is_empty()) && !self.gives_job_env(&node) {
-            drop(unlocks);
-            self.fail(&job, None, JOB_ENV_OLD_NODE).await;
-            return;
+        if !(secret_env.is_empty() && leased.is_empty()) {
+            match check_feature_or_away(|| self.outbox.connected(&node), || self.gives_job_env(&node)) {
+                FeatureGate::Supported => {}
+                FeatureGate::Away => {
+                    drop(unlocks);
+                    self.fail(&job, None, "Its machine is away").await;
+                    return;
+                }
+                FeatureGate::Unsupported => {
+                    drop(unlocks);
+                    self.fail(&job, None, JOB_ENV_OLD_NODE).await;
+                    return;
+                }
+            }
         }
         // Its leases last: their items read (waited for) with nothing taken,
         // then whether it is still to run and its machine is there, then all
@@ -9817,6 +9874,12 @@ mod tests {
         let (row, _) = w.leased_job(&jobs, &lent, None).await;
         assert_eq!((row.state, row.log.as_deref()), (JobState::Failed, Some("Its machine is away")));
         assert_eq!(lent.statuses().await, vec![Some(Active)], "nothing spent");
+        // Nor once what it said is forgotten: away, never from before.
+        jobs.note_features(&w.node, &[]);
+        let (row, _) = w.leased_job(&jobs, &lent, None).await;
+        assert_eq!((row.state, row.log.as_deref()), (JobState::Failed, Some("Its machine is away")));
+        assert_eq!(lent.statuses().await, vec![Some(Active)], "nothing spent");
+        jobs.note_features(&w.node, &[pill_proto::wire::JOB_ENV_FEATURE.to_owned()]);
         let (line, rx) = w.outbox.line();
         w.outbox.put(&w.node, 2, line);
         w.rx = rx;
@@ -9899,6 +9962,16 @@ mod tests {
         let (row, _) = w.leased_and_kept_job(&jobs, &lent, None).await;
         assert_eq!((row.state, row.log.as_deref()), (JobState::Failed, Some("Its machine is away")));
         assert_eq!((keys.unlocks_unused(), lent.statuses().await), (1, vec![Some(Active)]));
+        // Nor once what it said is forgotten, its kept secret alone or both.
+        jobs.note_features(&w.node, &[]);
+        let kept = w.made("job.start", json!({ "thread": thread, "command": "env", "secrets": { "GH_TOKEN": "github-token" } })).await;
+        let kept = JobId::parse(&kept).unwrap();
+        jobs.start(kept.clone()).await;
+        for row in [w.row(&kept).await, w.leased_and_kept_job(&jobs, &lent, None).await.0] {
+            assert_eq!((row.state, row.log.as_deref()), (JobState::Failed, Some("Its machine is away")));
+            assert_eq!((keys.unlocks_unused(), lent.statuses().await), (1, vec![Some(Active)]));
+        }
+        jobs.note_features(&w.node, &[pill_proto::wire::JOB_ENV_FEATURE.to_owned()]);
         let (line, rx) = w.outbox.line();
         w.outbox.put(&w.node, 2, line);
         w.rx = rx;
@@ -26966,6 +27039,86 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         jobs.start(job.clone()).await;
         let order = w.next_run().await;
         assert_eq!((order.job, order.folder.as_deref(), order.remote), (job, Some("/srv"), false));
+    }
+
+    #[cfg(unix)]
+    /// A machine that is away is said to be away, never to be from before
+    /// remote commands, a folder named or a job's secrets: a hub started
+    /// since never heard what it does, and one that turned it away forgot.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_for_a_machine_away_is_never_said_to_need_its_node_updated() {
+        let mut w = World::new("remote-away").await;
+        let jobs = w.jobs(Duration::from_secs(5));
+        jobs.use_keys(w.keys());
+        let mut mac = w.remote("MacBook Pro", true).await;
+        let local = w.thread_on_the_node().await;
+        assert!(w.outbox.take(&mac.node, 1) && w.outbox.take(&w.node, 1), "both go away");
+        for forgotten in [false, true] {
+            if forgotten {
+                for node in [&mac.node, &w.node] {
+                    jobs.note_features(node, &[pill_proto::wire::REMOTE_JOB_FEATURE.to_owned(), pill_proto::wire::JOB_ENV_FEATURE.to_owned()]);
+                    jobs.note_features(node, &[]);
+                }
+            }
+            let mut asked = vec![w.remote_job(&mac, None).await, w.remote_job(&mac, Some("~/code")).await];
+            for more in [json!({ "folder": "/srv" }), json!({ "secrets": { "GH_TOKEN": "github-token" } }), json!({})] {
+                let mut args = json!({ "thread": local, "command": "ls" });
+                args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                asked.push(JobId::parse(&w.made("job.start", args).await).unwrap());
+            }
+            for job in asked {
+                jobs.start(job.clone()).await;
+                let row = w.ended(&job).await;
+                assert_eq!((row.state, row.log.as_deref()), (JobState::Failed, Some("Its machine is away")), "forgotten {forgotten}: {row:?}");
+            }
+        }
+        assert!(!mac.sent().iter().chain(&w.sent()).any(|f| matches!(f, HubFrame::RunJob(_))), "never sent");
+    }
+
+    /// [`check_feature_or_away`] over a machine's `(on its line, what it
+    /// said is known)`, `turns[n]` being how it stands at the nth read.
+    fn gated(turns: [(bool, bool); 4]) -> FeatureGate {
+        let read = std::cell::Cell::new(0);
+        let next = || {
+            let at = read.get();
+            read.set(at + 1);
+            turns[at]
+        };
+        check_feature_or_away(|| next().0, || next().1)
+    }
+
+    #[test]
+    fn a_machine_is_from_before_only_when_connected_without_the_feature() {
+        assert_eq!(gated([(true, true); 4]), FeatureGate::Supported);
+        assert_eq!(gated([(true, false); 4]), FeatureGate::Unsupported);
+        // Away, whether what it said is known still or not.
+        assert_eq!(gated([(false, false); 4]), FeatureGate::Away);
+        assert_eq!(gated([(false, true); 4]), FeatureGate::Away);
+        // Gone, and forgotten, right after it was found on its line.
+        assert_eq!(gated([(true, true), (false, false), (false, false), (false, false)]), FeatureGate::Away);
+        // Gone, forgotten and back before it is looked for again.
+        assert_eq!(gated([(true, true), (false, false), (true, true), (true, true)]), FeatureGate::Supported);
+    }
+
+    /// A machine that does it, leaving and coming back once, is never taken
+    /// for one from before, wherever its steps fall between the reads: off
+    /// its line then forgotten (`let_go_turned_away`), noted then on its
+    /// line (`put_line`).
+    #[test]
+    fn a_machine_leaving_and_coming_back_is_never_taken_for_one_from_before() {
+        let steps = [(true, true), (false, true), (false, false), (false, true), (true, true)];
+        let mut seen = 0;
+        for a in 0..steps.len() {
+            for b in a..steps.len() {
+                for c in b..steps.len() {
+                    for d in c..steps.len() {
+                        assert_ne!(gated([steps[a], steps[b], steps[c], steps[d]]), FeatureGate::Unsupported, "{a} {b} {c} {d}");
+                        seen += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(seen, 70);
     }
 
     #[cfg(unix)]
