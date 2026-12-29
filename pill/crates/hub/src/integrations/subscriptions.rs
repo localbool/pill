@@ -562,7 +562,7 @@ fn project_holds(store: &SqliteStore, row: &Thread) -> Result<Option<Standing>, 
 /// Why an integration's events are never sent to a thread, if they are not:
 /// what a message says stays there, past what such an integration lets Pill
 /// keep of its data.
-fn keeps_no_events(entry: &Entry) -> Option<String> {
+pub(super) fn keeps_no_events(entry: &Entry) -> Option<String> {
     entry.manifest.retention.is_some().then(|| format!("{} bounds how long Pill keeps its data, so its events are never sent to a thread", entry.name()))
 }
 
@@ -832,7 +832,7 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         tool(
             SUBSCRIBE_TOOL,
-            "Wait for an integration's events without polling: a new message in one chat, a pull request, a ride's status. Each wakes this thread within seconds. It ends by itself. `integration_catalog` with a `query` lists each trigger's params and filter fields.",
+            "Wait for a reply or an event without polling: the answer in one WhatsApp chat about a delivery, an email about a booking, a pull request, a ride's status. Each wakes this thread within seconds. Subscribe before you send what it answers. It ends by itself, unsaid if nothing came; `integration_unsubscribe` once done. `integration_catalog` with a `query` lists each trigger's params and filter fields.",
             json!({
                 "integration": text("Its id, e.g. `wacli`."),
                 "profile": text("A profile's slug or name; optional with one."),

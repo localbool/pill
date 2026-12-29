@@ -857,6 +857,22 @@ pub(crate) const INTEGRATIONS_RULE: &str = concat!("Integrations: registered fir
 /// then anyway.
 pub(crate) const INTEGRATIONS_NONE_RULE: &str = concat!("Integrations: r", run_and_add_integrations!());
 
+/// What a thread is told, right after [`INTEGRATIONS_RULE`], of waiting on
+/// something in an integration (the owner's words on
+/// `ask_01MARSW1S6NTQJTWGHQ40Q8P0P`): asked to handle a delivery on a chat, it
+/// subscribes to the reply rather than poll or guess when to look again. Said
+/// only to one that may call `integration_subscribe`, which a hub that does
+/// not offer live subscriptions gives no thread, and may use an integration
+/// with an event to subscribe to (`integrations::has_usable_events`); never to
+/// a contact's conversation or a wiki review. Before it sends: what is there
+/// as a subscription begins is never passed on. And a wake beside it: one that
+/// ends with nothing come tells its thread nothing
+/// (`subscriptions::tell`), at most a day on
+/// (`SUBSCRIPTION_TTL_MOST_SECS`), and an external wait is never left with
+/// nothing to bring it back ([`OUTSIDE_WAITS_RULE`]). In general terms: no
+/// vendor is named.
+pub(crate) const INTEGRATION_EVENTS_RULE: &str = "Waiting on a reply or event in an integration (a delivery's or booking's chat, an email, a pull request, a calendar change): `integration_subscribe` to its trigger (`integration_catalog` lists them) before you send what it answers; each event wakes you, so never poll. It ends within 24 h, unsaid if nothing came. Keep a `wake_set` for that. Done sooner: `integration_unsubscribe`.";
+
 /// What heads the list of integrations a thread is offered, after
 /// [`INTEGRATIONS_RULE`]: where each is read whole ([`HEAD_READS`], only to
 /// a thread that may), and that what the owner picks may be saved.
@@ -2692,6 +2708,11 @@ fn owner_asks_text(channel: &str) -> String {
 /// message from steering a turn. Measured at its worst surface, its playbooks
 /// rule counted: Hive 9847, workhorse 7267, Home 4819, the owner's assistant
 /// 8276. No ceiling moves.
+///
+/// Live subscriptions (itm_01MAS4JSERJ9K7H9509B78AGDT): a thread that may use
+/// an integration with an event to wait on is told [`INTEGRATION_EVENTS_RULE`],
+/// held over its ceiling ([`applies_room`]); any other pays nothing. No ceiling
+/// moves.
 #[cfg(test)]
 pub(crate) const BUDGETS: &[(&str, usize)] = &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)];
 
@@ -2699,21 +2720,23 @@ pub(crate) const BUDGETS: &[(&str, usize)] = &[("hive", 9850), ("workhorse", 727
 /// is told only where they apply: how it informs other projects once it sees
 /// one, how the vault's cards and codes are used once it holds something, and
 /// other machines' files once it reaches one ([`machines_room`]), how a
-/// registered integration is chosen once it is offered one, and to read the
-/// Rules page once that is too long to be told whole.
+/// registered integration is chosen once it is offered one, how it waits on an
+/// integration's event once it may use one with any, and to read the Rules
+/// page once that is too long to be told whole.
 #[cfg(test)]
 pub(crate) fn applies_room(kind: &str) -> usize {
     let vault = VAULT_ANYWHERE_RULE.chars().count() - VAULT_ASK_RULE.chars().count();
     let others = |rule: &str| rule.chars().count() + 1;
     // How an integration is chosen, once there is one it may use.
     let choosing = INTEGRATIONS_RULE.chars().count() - INTEGRATIONS_NONE_RULE.chars().count();
+    let events = others(INTEGRATION_EVENTS_RULE);
     let rules_page = RULES_PAGE_RULE.chars().count() - RULES_PAGE_INLINED_RULE.chars().count();
     machines_room(kind)
         + match kind {
-            "hive" => vault + others(HIVE_CROSS_PROJECT_RULE) + choosing + rules_page,
-            "workhorse" => vault + others(WORKER_CROSS_PROJECT_RULE) + choosing + rules_page,
-            "reader" => others(READER_CROSS_PROJECT_RULE) + choosing + rules_page,
-            "home" | "owner-assistant" => choosing,
+            "hive" => vault + others(HIVE_CROSS_PROJECT_RULE) + choosing + events + rules_page,
+            "workhorse" => vault + others(WORKER_CROSS_PROJECT_RULE) + choosing + events + rules_page,
+            "reader" => others(READER_CROSS_PROJECT_RULE) + choosing + events + rules_page,
+            "home" | "owner-assistant" => choosing + events,
             _ => 0,
         }
 }
@@ -2830,6 +2853,7 @@ pub(crate) mod tests {
         ("CHANNEL_DELEGATION_RULE", CHANNEL_DELEGATION_RULE),
         ("INTEGRATIONS_RULE", INTEGRATIONS_RULE),
         ("INTEGRATIONS_NONE_RULE", INTEGRATIONS_NONE_RULE),
+        ("INTEGRATION_EVENTS_RULE", INTEGRATION_EVENTS_RULE),
         ("ASK_CONTEXT_RULE", ASK_CONTEXT_RULE),
         ("TOOL_SURFACE_RULE", TOOL_SURFACE_RULE),
         ("VAULT_RULE", VAULT_RULE),
@@ -2914,6 +2938,30 @@ pub(crate) mod tests {
                 let mut tools = every_tool();
                 tools.remove(missing);
                 assert_eq!(fit_reachable(rule, &tools), first, "without {missing}");
+            }
+        }
+    }
+
+    /// A thread that may subscribe to an integration's event is told to, to
+    /// subscribe before it sends, to keep a wake for when nothing comes, and
+    /// to end it when done; a tool it may not call is never named. On a hub
+    /// that does not offer live subscriptions no kind of thread reaches one.
+    #[test]
+    fn waiting_on_an_integrations_event_is_told_only_with_the_tools_it_reaches() {
+        use crate::integrations::subscriptions::{SUBSCRIBE_TOOL, TOOLS, UNSUBSCRIBE_TOOL};
+        assert_eq!(tools_named(INTEGRATION_EVENTS_RULE).collect::<Vec<_>>(), [SUBSCRIBE_TOOL, "integration_catalog", "wake_set", UNSUBSCRIBE_TOOL]);
+        for said in ["delivery", "booking", "email", "before you send what it answers", "never poll", "unsaid if nothing came"] {
+            assert!(INTEGRATION_EVENTS_RULE.contains(said), "{said:?}: {INTEGRATION_EVENTS_RULE}");
+        }
+        assert!(INTEGRATION_EVENTS_RULE.contains(&format!("within {} h", pill_proto::integration_subscriptions::SUBSCRIPTION_TTL_MOST_SECS / 3_600)));
+        let without: HashSet<String> = catalog().iter().filter(|name| !TOOLS.contains(&name.as_str())).cloned().collect();
+        for surface in [ToolSurface::Full, ToolSurface::Tiered] {
+            let hub = |names: &HashSet<String>| Offered { names: names.clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
+            for caller in [AssistantCaller::Hive, AssistantCaller::Work, AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }] {
+                let told = |names: &HashSet<String>| fit_reachable(INTEGRATION_EVENTS_RULE, &Exposed::held(&hub(names), &caller));
+                assert_eq!(told(catalog()), INTEGRATION_EVENTS_RULE, "{surface:?} {caller:?}");
+                let off = told(&without);
+                assert!(!Exposed::held(&hub(&without), &caller).reaches(SUBSCRIBE_TOOL) && TOOLS.iter().all(|tool| !off.contains(tool)), "{surface:?} {caller:?}: {off}");
             }
         }
     }

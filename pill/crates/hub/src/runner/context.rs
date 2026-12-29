@@ -697,7 +697,8 @@ fn project_wiki_said(store: &SqliteStore, row: &Thread, tools: &Exposed, now: Mi
 /// one kept for work it does not cover, nor a sealed compartment's it is
 /// outside). The two lists share one budget (`prompt::integration_lists`).
 /// With neither, the rule is told without how one is chosen
-/// ([`INTEGRATIONS_NONE_RULE`]).
+/// ([`INTEGRATIONS_NONE_RULE`]). Between the two, how it waits on an event of
+/// one that has any ([`prompt::INTEGRATION_EVENTS_RULE`]).
 ///
 /// [`INTEGRATIONS_NONE_RULE`]: prompt::INTEGRATIONS_NONE_RULE
 pub(super) fn integrations_said(store: &SqliteStore, row: &Thread, now: Millis, tools: &Exposed, plugins: &dyn crate::integrations::ToldOf) -> Result<String, StoreError> {
@@ -707,6 +708,14 @@ pub(super) fn integrations_said(store: &SqliteStore, row: &Thread, now: Millis, 
     let offered: Vec<pill_proto::Connection> = store.all::<pill_proto::Connection>()?.into_iter().filter(|c| offers.offers(c.id.as_str())).collect();
     let clis = if tools.reaches(crate::integrations::EXEC_TOOL) { crate::integrations::usable_clis(store, row, plugins, now)? } else { Vec::new() };
     let mut said = prompt::fit_reachable(if clis.is_empty() && offered.is_empty() { prompt::INTEGRATIONS_NONE_RULE } else { INTEGRATIONS_RULE }, tools);
+    // How it waits on a reply or an event there: only where the hub offers
+    // live subscriptions, and it may use an integration that has one.
+    if tools.reaches(crate::integrations::subscriptions::SUBSCRIBE_TOOL) && crate::integrations::has_usable_events(store, row, plugins, now)? {
+        if !said.is_empty() {
+            said.push('\n');
+        }
+        said.push_str(&prompt::fit_reachable(prompt::INTEGRATION_EVENTS_RULE, tools));
+    }
     for list in prompt::integration_lists(&clis, &offered, tools) {
         if !said.is_empty() {
             said.push('\n');

@@ -1896,7 +1896,7 @@ fn every_tool_the_opening_names_is_one_the_hub_offers() {
     let every = [
         ROLES_GROW_RULE, HIVE_SEAT_RULE, WORKER_SEAT_RULE, READER_SEAT_RULE, HIVE_MIND_RULE, WIKI_RULE, SPECS_RULE, BOARD_RULE, READER_BOARD_RULE, HIVE_ROUTINES_RULE, WORKER_ROUTINES_RULE,
         PROJECT_AUTONOMY_RULE, PROACTIVE_SUGGESTIONS_RULE, HOME_AUTONOMY_RULE, HOME_ROUTINES_RULE, HOME_PROJECTS_RULE, REPLY_FORMATS_RULE, DISCUSSION_OUTCOME_RULE, RECALL_INSTRUCTION,
-        OWNER_ASSISTANT_RULE, HANDOVER_RULE, WHERE_THINGS_GO_RULE, HIVE_OUTCOMES_RULE, WORKER_OUTCOMES_RULE, RULES_PAGE_RULE, prompt::RULES_PAGE_INLINED_RULE, prompt::INTEGRATIONS_NONE_RULE, PLAYBOOKS_RULE, NODE_FILES_RULE,
+        OWNER_ASSISTANT_RULE, HANDOVER_RULE, WHERE_THINGS_GO_RULE, HIVE_OUTCOMES_RULE, WORKER_OUTCOMES_RULE, RULES_PAGE_RULE, prompt::RULES_PAGE_INLINED_RULE, prompt::INTEGRATIONS_NONE_RULE, prompt::INTEGRATION_EVENTS_RULE, PLAYBOOKS_RULE, NODE_FILES_RULE,
         prompt::ASK_CONTEXT_RULE, OWNER_CROSS_PROJECT_RULE, prompt::OUTWARD_ACTION_RULE, prompt::CHECKS_RULE, prompt::ANTIGRAVITY_SCHEDULE_RULE,
         prompt::OUTSIDE_WAITS_RULE, prompt::WORKER_OUTSIDE_WAITS_RULE, prompt::HOME_OUTSIDE_WAITS_RULE,
     ];
@@ -2380,13 +2380,23 @@ fn rules_said_only_where_they_apply_come_back_whole_and_within_their_room() {
         }
     }
 
-    // All of it at once, under either surface: within the seat's room.
+    // All of it at once, under either surface: within the seat's room. An
+    // integration with events to wait on, too, for a thread on its machine.
     pair(&mut w, "Desk", "5c");
+    let project = w.project.clone();
+    connect_cli(&mut w, "github", Some(&studio));
+    cli_profile(&mut w, "github", "Work", &studio, "admin");
+    for place in [Some(&project), None] {
+        give_cli(&mut w, place, "github", Some("standard"), &[], None);
+    }
     write_rules(&mut w, &"x".repeat(pill_record::RULES_INLINE_MOST_BYTES + 1));
     let mut over = Vec::new();
     for surface in [ToolSurface::Full, ToolSurface::Tiered] {
         for (kind, row) in &kinds {
-            let prompt = prompt_of(&w, row, &offered(surface, true));
+            let mut row = row.clone();
+            row.node = Some(studio.clone());
+            let prompt = prompt_of(&w, &row, &offered(surface, true));
+            assert_eq!(prompt.contains(prompt::INTEGRATION_EVENTS_RULE), *kind != "contact", "{surface:?} {kind}: {prompt}");
             if in_project(kind) {
                 assert!(prompt.contains(&files_of(kind)) && prompt.contains(part_of(kind)), "{surface:?} {kind}: {prompt}");
                 assert_eq!(prompt.contains(prompt::VAULT_RULE), *kind != "reader", "{surface:?} {kind}: {prompt}");
@@ -2396,7 +2406,7 @@ fn rules_said_only_where_they_apply_come_back_whole_and_within_their_room() {
             // The lists of projects and of integrations are each bounded by
             // itself (`OTHER_PROJECTS_CHARS`, `INTEGRATIONS_CHARS`).
             let list = prompt.split("\n\n").find(|part| part.starts_with(prompt::OTHER_PROJECTS_HEAD) || part.starts_with(prompt::WORKSPACE_PROJECTS_HEAD)).map_or(0, |list| list.chars().count() + 2);
-            let list = list + prompt.find(INTEGRATIONS_HEAD).map_or(0, |at| prompt[at..].split("\n\n").next().unwrap().chars().count() + 1);
+            let list = list + prompt.find(prompt::CLI_INTEGRATIONS_HEAD).map_or(0, |at| prompt[at..].split("\n\n").next().unwrap().chars().count() + 1);
             let (_, ceiling) = prompt::BUDGETS.iter().find(|(k, _)| k == kind).copied().unwrap();
             let (worst, room) = (prompt.chars().count() - list + playbooks_headroom(kind, &prompt), prompt::applies_room(kind));
             println!("PROMPT all that applies, {surface:?} {kind}: {worst} chars (ceiling {ceiling} + {room})");
@@ -3012,6 +3022,87 @@ fn the_opening_lists_the_cli_integrations_a_thread_may_run() {
     // Switched off.
     w.send(w.me.clone(), sandbox_cmd("integration.update", serde_json::json!({ "connection": docker, "enabled": false }))).unwrap();
     assert_eq!(clis_told(&w, &on_studio(&w, &w.task)), None, "off");
+}
+
+/// The owner's words on `ask_01MARSW1S6NTQJTWGHQ40Q8P0P`: asked to handle a
+/// delivery on WhatsApp, an agent knows it can subscribe to the reply. Every
+/// kind of thread that works for the owner (the Hive, a workhorse, a reader,
+/// Home and his assistant) is told once, between how integrations are used and
+/// the list of them, while it may use one with an event to wait on; never a
+/// contact's conversation, one given none, one whose integrations have no
+/// event, nor any thread of a hub that does not offer live subscriptions,
+/// whose opening is byte for byte what it was.
+#[test]
+fn waiting_on_a_reply_in_an_integration_is_told_to_who_may_subscribe_to_it() {
+    use crate::config::{ToolSurface, ToolSurfaces};
+    use crate::integrations::subscriptions::TOOLS;
+    use std::collections::HashSet;
+    let (mut w, studio, _laptop) = sandbox_world();
+    let project = w.project.clone();
+    let kinds: Vec<(&str, Thread)> = every_kind(&mut w).into_iter().map(|(kind, mut row)| {
+        row.node = Some(studio.clone());
+        (kind, row)
+    }).collect();
+    let without: HashSet<String> = catalog().iter().filter(|name| !TOOLS.contains(&name.as_str())).cloned().collect();
+    let hub = |names: &HashSet<String>, surface: ToolSurface| prompt::Offered { names: names.clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
+    let rule = prompt::INTEGRATION_EVENTS_RULE;
+    let told = |w: &HiveWorld| -> Vec<&str> { kinds.iter().filter(|(_, row)| prompt_of(w, row, catalog()).contains("integration_subscribe")).map(|(kind, _)| *kind).collect() };
+
+    // None connected; then one with no event, given to everyone.
+    assert!(told(&w).is_empty());
+    connect_cli(&mut w, "docker", Some(&studio));
+    for place in [Some(&project), None] {
+        give_cli(&mut w, place, "docker", Some("standard"), &[], None);
+    }
+    assert!(clis_told(&w, &kinds[1].1).is_some() && told(&w).is_empty(), "Docker has no event to wait on");
+
+    // WhatsApp, signed in: given to nobody, then to the project, then to all.
+    connect_cli(&mut w, "wacli", Some(&studio));
+    let personal = cli_profile(&mut w, "wacli", "Personal", &studio, "standard");
+    assert!(told(&w).is_empty(), "given to nobody");
+    give_cli(&mut w, Some(&project), "wacli", Some("standard"), &[], None);
+    assert_eq!(told(&w), ["hive", "workhorse", "reader"], "its project's alone");
+    give_cli(&mut w, None, "wacli", Some("standard"), &[], None);
+    assert_eq!(told(&w), ["hive", "workhorse", "reader", "home", "owner-assistant"]);
+    for surface in [ToolSurface::Full, ToolSurface::Tiered] {
+        for (kind, row) in &kinds {
+            let on = prompt_of(&w, row, &hub(catalog(), surface));
+            let off = prompt_of(&w, row, &hub(&without, surface));
+            assert!(TOOLS.iter().all(|tool| !off.contains(&format!("`{tool}`"))), "{surface:?} {kind}: a hub that offers none names none: {off}");
+            let line = format!("{rule}\n{}", prompt::CLI_INTEGRATIONS_HEAD);
+            assert_eq!(on.matches(&line).count(), usize::from(*kind != "contact"), "{surface:?} {kind}: {on}");
+            assert_eq!(on.replace(&format!("{rule}\n"), ""), off, "{surface:?} {kind}: nothing else moves");
+        }
+    }
+
+    // Checked again as it was, not a byte moves; signed out, it goes.
+    let first = opening_now(&w, &kinds[1].1);
+    cli_checked(&mut w, &personal, "ok");
+    assert_eq!(opening_now(&w, &kinds[1].1), first);
+    cli_checked(&mut w, &personal, "expired");
+    assert!(told(&w).is_empty(), "signed out");
+}
+
+/// A trigger that polls an MCP server's tool counts only on a hub that runs
+/// those (`integration_mcp_triggers`): a thread whose one integration is such
+/// a server is told of its events there, and nowhere else.
+#[test]
+fn an_mcp_servers_events_are_told_only_on_a_hub_that_polls_its_tools() {
+    use crate::integrations::{has_usable_events, AgentsCatalog};
+    let (mut w, studio, _laptop) = sandbox_world();
+    let project = w.project.clone();
+    connect_cli(&mut w, "telegram", Some(&studio));
+    cli_profile(&mut w, "telegram", "Main", &studio, "standard");
+    give_cli(&mut w, Some(&project), "telegram", Some("standard"), &[], None);
+    let mut row = w.row(&w.task);
+    row.node = Some(studio);
+    let tools = held_as_row(&w.store, catalog(), &row).unwrap();
+    for polls in [false, true] {
+        let plugins = AgentsCatalog::new(crate::custom_plugins::Known::BuiltIn, |feature| polls && feature == pill_proto::wire::INTEGRATION_MCP_TRIGGERS_FEATURE);
+        assert_eq!(has_usable_events(&w.store, &row, &plugins, w.now).unwrap(), polls);
+        let rules = opening_held(&w.store, &row, None, w.now, &tools, &plugins, false).unwrap().rules;
+        assert_eq!(rules.iter().any(|rule| rule.contains(prompt::INTEGRATION_EVENTS_RULE)), polls, "{rules:?}");
+    }
 }
 
 /// A built-in this hub does not offer yet

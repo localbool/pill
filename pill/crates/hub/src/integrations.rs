@@ -871,6 +871,11 @@ pub trait ToldOf {
     fn withholds(&self, id: &str) -> bool {
         is_withheld_built_in(id, |_| false)
     }
+    /// Whether the hub runs the triggers that poll an MCP server's tool
+    /// (`INTEGRATION_MCP_TRIGGERS_FEATURE`).
+    fn polls_tools(&self) -> bool {
+        false
+    }
 }
 
 impl ToldOf for Catalog {
@@ -885,6 +890,7 @@ impl ToldOf for Catalog {
 pub struct AgentsCatalog {
     known: crate::custom_plugins::Known,
     offered: Vec<&'static str>,
+    polls_tools: bool,
 }
 
 impl AgentsCatalog {
@@ -892,7 +898,7 @@ impl AgentsCatalog {
     pub fn new(known: crate::custom_plugins::Known, offers: impl Fn(&str) -> bool) -> AgentsCatalog {
         let mut offered: Vec<&'static str> = STAGED_BUILT_IN_INTEGRATIONS.iter().map(|(_, feature)| *feature).filter(|feature| offers(feature)).collect();
         offered.dedup();
-        AgentsCatalog { known, offered }
+        AgentsCatalog { known, offered, polls_tools: offers(pill_proto::wire::INTEGRATION_MCP_TRIGGERS_FEATURE) }
     }
 }
 
@@ -902,6 +908,9 @@ impl ToldOf for AgentsCatalog {
     }
     fn withholds(&self, id: &str) -> bool {
         is_withheld_built_in(id, |feature| self.offered.contains(&feature))
+    }
+    fn polls_tools(&self) -> bool {
+        self.polls_tools
     }
 }
 
@@ -4573,17 +4582,54 @@ pub fn has_usable_cli(store: &SqliteStore, row: &Thread, catalog: &dyn ToldOf, n
     Ok(!usable_clis_up_to(store, row, catalog, now, 1)?.is_empty())
 }
 
-/// The first `most` of [`usable_clis`] found, in no order it promises. A
+/// Whether a thread may use, where its turn runs, any integration with an
+/// event it could subscribe to (`integration_subscribe`): one of either kind,
+/// a hosted or local MCP server too, whose manifest declares a trigger this
+/// hub runs, and that lets its events be kept. Asked as [`usable_clis`] is, so
+/// what a thread is told of them moves only when that would. A hosted server's
+/// sign-in is read by its last check alone: the call itself is held to the
+/// key store's.
+pub fn has_usable_events(store: &SqliteStore, row: &Thread, catalog: &dyn ToldOf, now: pill_proto::Millis) -> Result<bool, pill_record::StoreError> {
+    let tells = |entry: &Entry| subscriptions::keeps_no_events(entry).is_none() && subscriptions::catalog_triggers(entry, false, catalog.polls_tools()).is_some();
+    Ok(!usable_up_to(store, row, catalog, now, 1, tells, |_, _| ())?.is_empty())
+}
+
+/// The first `most` of [`usable_clis`] found, in no order it promises.
+fn usable_clis_up_to(store: &SqliteStore, row: &Thread, catalog: &dyn ToldOf, now: pill_proto::Millis, most: usize) -> Result<Vec<UsableCli>, pill_record::StoreError> {
+    let is_cli = |entry: &Entry| entry.manifest.runtime.mode == RuntimeMode::Cli;
+    usable_up_to(store, row, catalog, now, most, is_cli, |entry, mut given| {
+        given.sort_by(|(a, _), (b, _)| a.as_ref().map(|p| (&p.slug, &p.id)).cmp(&b.as_ref().map(|p| (&p.slug, &p.id))));
+        let program = [entry.manifest.binary_name.as_deref(), entry.manifest.runtime.command.as_deref()].into_iter().flatten().map(str::trim).find(|p| !p.is_empty()).unwrap_or(&entry.id);
+        UsableCli {
+            id: entry.id.clone(),
+            name: entry.name().to_owned(),
+            program: program.to_owned(),
+            summary: entry.summary().to_owned(),
+            profiles: given.into_iter().map(|(p, tier)| (p.map_or_else(|| DEFAULT_PROFILE.to_owned(), |p| p.slug), tier)).collect(),
+        }
+    })
+}
+
+/// The first `most` integrations `wanted` picks that a thread may use where
+/// its turn runs, each as `said` puts it with the profiles it is given. A
 /// workspace with none on reads its connections alone, and one with none
 /// signed in its profiles besides: never where the thread runs, nor what
 /// it is given.
-fn usable_clis_up_to(store: &SqliteStore, row: &Thread, catalog: &dyn ToldOf, now: pill_proto::Millis, most: usize) -> Result<Vec<UsableCli>, pill_record::StoreError> {
+fn usable_up_to<T>(
+    store: &SqliteStore,
+    row: &Thread,
+    catalog: &dyn ToldOf,
+    now: pill_proto::Millis,
+    most: usize,
+    wanted: impl Fn(&Entry) -> bool,
+    said: impl Fn(&Entry, Vec<(Option<IntegrationProfileRow>, CapabilityTier)>) -> T,
+) -> Result<Vec<T>, pill_record::StoreError> {
     if row.contact_conversation() {
         return Ok(Vec::new());
     }
-    let is_cli = |entry: &&Entry| entry.manifest.runtime.mode == RuntimeMode::Cli && !catalog.withholds(&entry.id);
+    let wanted = |entry: &&Entry| !catalog.withholds(&entry.id) && wanted(entry);
     let connections = store.all::<IntegrationConnectionRow>()?;
-    let mut on: Vec<(&IntegrationConnectionRow, &Entry)> = connections.iter().filter(|c| c.enabled).filter_map(|c| Some((c, catalog.catalog().get(&c.integration_id).filter(is_cli)?))).collect();
+    let mut on: Vec<(&IntegrationConnectionRow, &Entry)> = connections.iter().filter(|c| c.enabled).filter_map(|c| Some((c, catalog.catalog().get(&c.integration_id).filter(wanted)?))).collect();
     if on.is_empty() {
         return Ok(Vec::new());
     }
@@ -4595,19 +4641,8 @@ fn usable_clis_up_to(store: &SqliteStore, row: &Thread, catalog: &dyn ToldOf, no
     let Some(runtime) = effective_runtime_for_opening(store, row)? else { return Ok(Vec::new()) };
     let uses = ThreadUse::read(store, row, &connections)?;
     let found = on.into_iter().filter_map(|(connection, entry)| {
-        let mut given = described_tiers(entry, reach_allowed(entry, Some(connection)), uses.usable(&entry.id, &profiles, Some(&runtime), now), Some(&runtime));
-        if given.is_empty() {
-            return None;
-        }
-        given.sort_by(|(a, _), (b, _)| a.as_ref().map(|p| (&p.slug, &p.id)).cmp(&b.as_ref().map(|p| (&p.slug, &p.id))));
-        let program = [entry.manifest.binary_name.as_deref(), entry.manifest.runtime.command.as_deref()].into_iter().flatten().map(str::trim).find(|p| !p.is_empty()).unwrap_or(&entry.id);
-        Some(UsableCli {
-            id: entry.id.clone(),
-            name: entry.name().to_owned(),
-            program: program.to_owned(),
-            summary: entry.summary().to_owned(),
-            profiles: given.into_iter().map(|(p, tier)| (p.map_or_else(|| DEFAULT_PROFILE.to_owned(), |p| p.slug), tier)).collect(),
-        })
+        let given = described_tiers(entry, reach_allowed(entry, Some(connection)), uses.usable(&entry.id, &profiles, Some(&runtime), now), Some(&runtime));
+        (!given.is_empty()).then(|| said(entry, given))
     });
     Ok(found.take(most).collect())
 }
