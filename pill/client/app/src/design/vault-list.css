@@ -657,7 +657,7 @@ html[data-u-at="desk"] .vt-table > thead {
     align-content: center;
     row-gap: 0;
   }
-  .vt-r-b:has(> .vt-name-n + .vt-r-st) > :first-child {
+  .vt-r-b:has(> .vt-name-n + .vt-r-st) > .vt-mk {
     grid-row: 1 / span 2;
   }
   .vt-name-n + .vt-r-st {
