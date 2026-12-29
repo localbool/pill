@@ -1672,6 +1672,7 @@ export class Engine {
   private frame(frame: HubFrame, size: { wire: number; json: number; heard: number; readMs: number }) {
     const t0 = now();
     let heldBack = false;
+    let ownRow = false;
     this.counts.frames++;
     this.counts.wire += size.wire;
     this.counts.json += size.json;
@@ -1845,6 +1846,7 @@ export class Engine {
         heldBack = frame.to === undefined && this.copy.catching;
         this.changed(applied, heldBack);
         if (frame.to !== undefined) {
+          ownRow = this.member !== null && applied.changed.has(placeOf("member", this.member));
           if (this.settle()) this.status();
         } else {
           // Part of a catch-up: how far along it is, said at most every `PROGRESS_EVERY`.
@@ -2345,7 +2347,12 @@ export class Engine {
     // drawn ahead of a command, `rebuildOverlay`) is told at once.
     if (!heldBack || this.touched.size || this.touchedThreads.size) this.schedule();
     // While a catch-up streams nothing is saved: it is saved after its parts' ends (`checkpointSoon`) and when it ends.
-    if (!this.copy.catching) this.saveSoon();
+    // The member's own row (their theme, their language) is saved at once: a page loaded again within `saveEvery` would
+    // start from the row before it.
+    if (!this.copy.catching) {
+      if (ownRow) this.saveAtOnce();
+      else this.saveSoon();
+    }
   }
 
   private memberDirty = false;
@@ -4463,6 +4470,14 @@ export class Engine {
       this.saveTimer = null;
       void this.saveNow();
     }, every);
+  }
+
+  /** Saves now what `saveSoon` would in a moment, in place of a save waiting its turn. */
+  private saveAtOnce() {
+    if (this.stopped) return;
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    void this.saveNow();
   }
 
   /** A catch-up's part ended: unless the catch-up ends first, it is saved as far as it got in a moment. */
