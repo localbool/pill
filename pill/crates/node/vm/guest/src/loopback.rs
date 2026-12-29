@@ -15,6 +15,7 @@
 //! constant here, and a request carries a port alone.
 
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -158,6 +159,15 @@ async fn connect(to: Ipv4Addr, port: u16) -> std::io::Result<TcpStream> {
     Ok(stream)
 }
 
+/// Stops `listener` for whoever holds it. Closed alone, it would listen on for
+/// as long as a copy of it is open: a command that starts at that very moment
+/// has one of every descriptor of the agent's, from its fork until its exec.
+fn stop_listening(listener: TcpListener) {
+    // SAFETY: shutdown(2) of a socket open here. Linux ends the listening with
+    // it; a system that does not says so, and it is closed all the same.
+    unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) };
+}
+
 /// One command's port on `127.0.0.1` that leads to the machine. Dropped, it
 /// ends by itself a moment later; [`Bridge::close`] waits until it has.
 pub(crate) struct Bridge {
@@ -202,7 +212,7 @@ impl Bridge {
                 },
             }
         }
-        drop(listener);
+        stop_listening(listener);
         open.shutdown().await;
     }
 
@@ -408,6 +418,22 @@ mod tests {
         assert_eq!(asked, wire::LoopbackEgress { port: 7422 });
     }
 
+    /// A command that starts as another's bridge closes has a copy of its
+    /// listener until its exec: the port is closed all the same.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_bridge_closed_listens_no_more_though_a_starting_command_holds_a_copy() {
+        let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let copy = std::os::fd::AsFd::as_fd(&listener).try_clone_to_owned().unwrap();
+        let (stop, stopped) = oneshot::channel();
+        let bridge = Bridge { port, stop, task: tokio::spawn(Bridge::serve(listener, Gateway::here(), machine().await, stopped)) };
+        assert_eq!(line(&mut TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap()).await, "machine 0\n");
+        soon("it closes", bridge.close()).await;
+        assert_eq!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap_err().kind(), std::io::ErrorKind::ConnectionRefused);
+        drop(copy);
+    }
+
     #[tokio::test]
     async fn a_bridge_takes_no_more_than_its_most_at_once_and_the_next_waits_its_turn() {
         let bridge = Bridge::open(wire::LoopbackEgress { port: machine().await }, Gateway::here()).await.unwrap();
@@ -508,8 +534,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_tunnel_to_port_0_or_to_nothing_or_ill_asked_says_why_and_ends() {
-        let (l, closed) = listener().await;
-        drop(l);
+        // Bound and never listening: it refuses, and no other test is given it.
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        let closed = held.local_addr().unwrap().port();
         for (ask, why) in [
             (r#"{"port":0}"#.to_owned(), "port 0"),
             (format!(r#"{{"port":{closed}}}"#), "refused"),

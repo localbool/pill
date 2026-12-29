@@ -1060,8 +1060,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_caller_that_goes_away_ends_the_command_and_all_it_started() {
-        let dir = std::env::temp_dir().join(format!("pill-guest-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Scratch::new("gone");
         let pids = dir.join("pids");
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let served = tokio::spawn(serve(theirs, Runner::default()));
@@ -1072,13 +1071,16 @@ mod tests {
         write_frame(&mut tx, exec::REQUEST, &serde_json::to_vec(&request).unwrap()).await.unwrap();
         write_frame(&mut tx, exec::STDIN_END, &[]).await.unwrap();
         let child_file = dir.join("pids.child");
+        // A file is there, empty, before the shell has written its line.
+        let read = |p: &std::path::Path| std::fs::read_to_string(p).ok()?.strip_suffix('\n')?.parse::<i32>().ok();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !(pids.exists() && child_file.exists()) && std::time::Instant::now() < until {
+        let (leader, child) = loop {
+            if let (Some(leader), Some(child)) = (read(&pids), read(&child_file)) {
+                break (leader, child);
+            }
+            assert!(std::time::Instant::now() < until, "the command never said its pids");
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap().trim().parse::<i32>().unwrap();
-        let (leader, child) = (read(&pids), read(&child_file));
+        };
         // The caller is killed: the connection ends.
         drop(tx);
         drop(rx);
@@ -1089,7 +1091,6 @@ mod tests {
         }
         assert!(!alive(leader), "the command outlived its caller");
         assert!(!alive(child), "what the command started outlived its caller");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
