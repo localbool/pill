@@ -35,7 +35,7 @@ use pill_proto::integrations_exec::{env_name_ok, ephemeral_env_reserved, host_ma
 use pill_proto::*;
 use serde_json::Value;
 
-use super::{catalog, plan_owner_step_for, Entry, FieldType, IntegrationManifest, OwnerStep, Planned, ANSWER_GRACE};
+use super::{catalog, plan_owner_step_for, Entry, IntegrationManifest, OwnerStep, Planned, ANSWER_GRACE};
 use crate::secret_leases::{self, LeaseBinding, LeaseRefusal, Sealed, VaultScope};
 use crate::way_in::WayIn;
 
@@ -961,14 +961,10 @@ fn never_takes(entry: &Entry, env: Option<&str>) -> Option<String> {
 }
 
 /// Whether every run of a manifest reaches the hosts it names and no other:
-/// a built-in no way into which lets a profile add one, as a `url` or `host`
-/// field does (`profile_hosts`) and an IAM Identity Center sign-in
-/// (`plan_aws_sso`), all that adds to a run's `allowed_hosts`. Never a plugin
-/// of the owner's, whose manifest may change before the run.
+/// a built-in whose profiles add none ([`super::profiles_add_no_host`]).
+/// Never a plugin of the owner's, whose manifest may change before the run.
 fn hosts_are_fixed(manifest: &IntegrationManifest) -> bool {
-    manifest.built_in
-        && manifest.tier != super::IntegrationTier::Custom
-        && manifest.auth.ways().iter().all(|way| way.aws_sso.is_none() && !way.fields.iter().any(|field| matches!(field.field_type, FieldType::Url | FieldType::Host)))
+    manifest.built_in && manifest.tier != super::IntegrationTier::Custom && super::profiles_add_no_host(manifest)
 }
 
 /// How many of an integration's hosts a refusal names.
@@ -990,7 +986,7 @@ fn never_reaches(entry: &Entry, target_host: &str) -> Option<String> {
     }
     let name = entry.name();
     if hosts.is_empty() {
-        return Some(format!("the secret lease is for {host}, and {name} reaches no host: leave `target_integration` out and use the lease in a `job_start`"));
+        return Some(format!("the secret lease is for {host}, and {name} names no host it reaches: leave `target_integration` out and use the lease in a `job_start`"));
     }
     let more = match hosts.len().saturating_sub(HOSTS_SAID) {
         0 => String::new(),
@@ -1006,9 +1002,9 @@ fn never_reaches(entry: &Entry, target_host: &str) -> Option<String> {
 /// never reaches its host ([`never_reaches`]). The record, which reads no
 /// manifest, would raise it, and the member would approve it in vain. (An
 /// ask's change is given no lease at all: the record refuses it.) An id that
-/// reads as no integration's is the record's to refuse. Nothing is said on a
-/// hub that offers no leases ([`FEATURE`]): a run or a job there is told
-/// that first ([`NOT_OFFERED`]).
+/// is no integration's as it is given (a space around it is enough) is the
+/// record's to refuse. Nothing is said on a hub that offers no leases
+/// ([`FEATURE`]): a run or a job there is told that first ([`NOT_OFFERED`]).
 pub(crate) fn check_targets(way: &WayIn, parts: &[NewPart]) -> Result<(), Rejected> {
     if !way.offers_feature(FEATURE) {
         return Ok(());
@@ -1017,11 +1013,12 @@ pub(crate) fn check_targets(way: &WayIn, parts: &[NewPart]) -> Result<(), Reject
     let mut known = None;
     for part in parts {
         let PartSpec::SecretLease { target_integration: Some(target), target_host, env, .. } = &part.spec else { continue };
-        // As the record keeps it, and the run is looked up.
-        let target = target.trim().to_ascii_lowercase();
-        if !integration_id_ok(&target) {
+        // As given, which is how the record checks it.
+        if !integration_id_ok(target) {
             continue;
         }
+        // As the record keeps it, and the run is looked up.
+        let target = target.to_ascii_lowercase();
         let known = known.get_or_insert_with(|| way.custom_plugins.for_agents());
         let Some(entry) = known.get(&target) else {
             return Err(Rejected::invalid(format!("no integration `{target}` in the catalog: `integration_catalog` lists them. Name one of them as `target_integration`, or leave it out and use the lease in a `job_start`")));
@@ -1324,6 +1321,7 @@ mod tests {
     use super::lent::Lent;
     use super::*;
     use crate::clock::Clock as _;
+    use crate::custom_plugins::{sha256_of, CustomPluginState, StoredCustomPlugin};
     use serde_json::json;
 
     #[test]
@@ -2529,9 +2527,10 @@ mod tests {
             let said = of(id, host).unwrap_or_else(|| panic!("{id}: {host}"));
             assert!(said.contains(&format!("for {host},")) && said.contains(reaches) && said.contains("`job_start`"), "{said}");
         }
-        // One that names no host reaches none.
-        for id in ["ffmpeg", "tailscale", "imessage"] {
-            assert!(of(id, "api.example.com").is_some_and(|why| why.contains("reaches no host") && why.contains("`job_start`")), "{id}");
+        // One that names no host is given none, though it may reach a server
+        // its own machine's settings name (a kubeconfig's cluster).
+        for id in ["ffmpeg", "tailscale", "imessage", "kubectl", "helm", "mlflow"] {
+            assert!(of(id, "api.example.com").is_some_and(|why| why.contains("names no host it reaches") && why.contains("`job_start`")), "{id}");
         }
         // A long list is cut, and said to be.
         let biomcp = super::super::manifest_hosts(&catalog().get("biomcp").unwrap().manifest);
@@ -2551,12 +2550,42 @@ mod tests {
         }
     }
 
+    /// The host every value [`filled`] gives names, where its field takes one.
+    const NEVER: &str = "never.example.com";
+
+    /// Profiles of `entry` under `provider`, as the record keeps them, each
+    /// with a value in every field it asks for: one for each option of its
+    /// longest select. A field none of the values below fits fails, never
+    /// left out: give it one.
+    fn filled(entry: &Entry, provider: Option<&str>) -> Vec<IntegrationProfileRow> {
+        let way = entry.manifest.way(provider).unwrap();
+        let most = way.fields.iter().map(|field| field.options.len()).max().unwrap_or(0).max(1);
+        (0..most)
+            .map(|nth| {
+                let mut fields = std::collections::BTreeMap::new();
+                for field in way.fields {
+                    let tried: Vec<String> = match field.options.len() {
+                        0 => [format!("https://{NEVER}"), NEVER.into(), format!("sam@{NEVER}"), "never.myshopify.com".into(), "never".into(), "http://192.0.2.7:8188".into(), format!("1000.{}", "N".repeat(30))].into(),
+                        some => vec![field.options[nth % some].value.clone()],
+                    };
+                    let fits = |value: &String| entry.manifest.check_given_fields(provider, &[(field.name.clone(), value.clone())].into()).is_ok();
+                    let value = tried.into_iter().find(fits).unwrap_or_else(|| panic!("{}: no value here fits its {}", entry.id, field.name));
+                    fields.insert(field.name.clone(), value);
+                    if let Some(port) = &field.port {
+                        fields.insert(port.name.clone(), "8443".into());
+                    }
+                }
+                serde_json::from_value(json!({ "id": "ipf_01ARZ3NDEKTSV4RRFFQ69G5FAV", "integration_id": entry.id, "name": "Work", "slug": "work", "provider": provider, "fields": fields, "created_at": 0, "updated_at": 0, "rev": 0, "created_rev": 0 })).unwrap()
+            })
+            .collect()
+    }
+
     /// Nothing a real run would reach is refused as the ask is raised: a
     /// run's hosts are its manifest's own wherever they are said to be
-    /// fixed, whichever way in its profile takes.
+    /// fixed, whichever way in its profile takes and whatever it says there.
     #[test]
     fn no_run_of_fixed_hosts_ever_reaches_another() {
-        let (mut fixed, mut offline, mut ways) = (0, 0, 0);
+        let (mut fixed, mut offline, mut ways, mut said) = (0, 0, 0, 0);
         for entry in catalog().iter().filter(|entry| !super::super::is_mcp(entry)) {
             if !hosts_are_fixed(&entry.manifest) {
                 assert_eq!(never_reaches(entry, "never.example.com"), None, "{}", entry.id);
@@ -2573,12 +2602,46 @@ mod tests {
             let Ok(run) = super::super::plan_run(entry, "default", &["x".to_owned()]) else { continue };
             assert_eq!(run.allowed_hosts, hosts, "{}", entry.id);
             for way in entry.manifest.auth.ways() {
-                let Ok(planned) = super::super::plan_profile_with_provider(entry, None, way.provider, run.clone()) else { continue };
                 ways += 1;
-                assert_eq!(planned.allowed_hosts, hosts, "{}: {:?}", entry.id, way.provider);
+                for row in filled(entry, way.provider) {
+                    said += row.fields.len();
+                    let planned = super::super::plan_profile_with_provider(entry, Some(&row), way.provider, run.clone()).unwrap_or_else(|why| panic!("{}: {why}", entry.id));
+                    assert_eq!(planned.allowed_hosts, hosts, "{}: {:?} {:?}", entry.id, way.provider, row.fields);
+                }
             }
         }
-        assert!(fixed > 80 && offline > 30 && ways > 80, "{fixed} of fixed hosts, {offline} of none, {ways} ways in");
+        assert!(fixed > 80 && offline > 30 && ways > 80 && said > 10, "{fixed} of fixed hosts, {offline} of none, {ways} ways in, {said} values");
+        // Such values do add a host, where a profile may.
+        let gitlab = catalog().get("gitlab").unwrap();
+        let run = super::super::plan_run(gitlab, "default", &["x".to_owned()]).unwrap();
+        for way in gitlab.manifest.auth.ways() {
+            let planned = super::super::plan_profile_with_provider(gitlab, filled(gitlab, way.provider).first(), way.provider, run.clone()).unwrap();
+            assert!(planned.allowed_hosts.iter().any(|host| host == NEVER), "{:?}: {:?}", way.provider, planned.allowed_hosts);
+        }
+    }
+
+    /// A plugin of the owner's kept as `id`, in test: the template pill ships
+    /// for one, which signs in with `EXAMPLE_TOKEN`.
+    fn owned_in_test(way: &WayIn, id: &str) {
+        let at = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/template-integration/pill-plugin.json");
+        let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(at).unwrap()).unwrap();
+        manifest["id"] = json!(id);
+        manifest["name"] = json!("Weatherdesk");
+        let text = manifest.to_string();
+        let plugin = StoredCustomPlugin {
+            id: id.into(),
+            node: NodeId::parse("nod_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
+            file: "/home/sam/weatherdesk/pill-plugin.json".into(),
+            state: CustomPluginState::Test,
+            from: "file".into(),
+            written_by: None,
+            manifest_sha256: sha256_of(&text),
+            manifest_json: text,
+            icon_svg: None,
+            added_at: 1,
+            approved_at: None,
+        };
+        way.custom_plugins.add(plugin).unwrap();
     }
 
     /// `#85507` M1, `#86150` M2 and M3: such an ask is refused as it is
@@ -2599,13 +2662,13 @@ mod tests {
             let before = asks().await;
             let refused = [
                 ("cloudflare", json!("CLOUDFLARE_API_TOKEN"), "signs in with"),
-                (" Cloudflare ", json!("CLOUDFLARE_API_TOKEN"), "signs in with"),
+                ("Cloudflare", json!("CLOUDFLARE_API_TOKEN"), "signs in with"),
                 ("docker", json!("LEASED_VALUE"), "may leave a program running"),
                 ("openbao", json!("LEASED_VALUE"), "by the hub alone"),
                 ("telegram", Value::Null, "is an MCP server"),
                 ("cloudfare", json!("LEASED_VALUE"), "no integration `cloudfare` in the catalog: `integration_catalog` lists them"),
                 ("dev.pill.cloudflare", Value::Null, "no integration `dev.pill.cloudflare` in the catalog"),
-                ("ffmpeg", json!("LEASED_VALUE"), "reaches no host"),
+                ("ffmpeg", json!("LEASED_VALUE"), "names no host it reaches"),
                 ("github", json!("LEASED_VALUE"), "does not reach (it reaches github.com, "),
             ];
             if !offered {
@@ -2625,11 +2688,26 @@ mod tests {
             assert!(said.contains("for cloudflare.com, which") && said.contains("api.cloudflare.com"), "{said}");
             // What no integration takes, or is, keeps the record's own words.
             let long = format!("CLOUDFLARE_{}_TOKEN", "A".repeat(SECRET_ENV_MOST));
-            for (target, env, why) in [("cloudflare", "PATH", "`target_integration` may be given"), ("cloudflare", long.as_str(), "at most 128 characters"), ("not an id", "LEASED_VALUE", "that is an integration's id")] {
+            for (target, env, why) in [("cloudflare", "PATH", "`target_integration` may be given"), ("cloudflare", long.as_str(), "at most 128 characters"), ("not an id", "LEASED_VALUE", "that is an integration's id"), (" Cloudflare ", "CLOUDFLARE_API_TOKEN", "that is an integration's id"), (" cloudfare ", "LEASED_VALUE", "that is an integration's id")] {
                 let said = format!("{:?}", raise("Lend it?", json!([part(json!(target), json!(env))])).await.unwrap_err());
                 assert!(said.contains(why), "{target} {env}: {said}");
             }
+            // A plugin of the owner's is as one unknown while it is in test:
+            // no agent runs it yet.
+            const OWNED: &str = "com.example.weatherdesk";
+            owned_in_test(&w.way, OWNED);
+            let lend_owned = |env: &str| json!([part_on("git.example.com", json!(OWNED), json!(env))]);
+            let said = raise("Lend it?", lend_owned("LEASED_VALUE")).await.unwrap_err().to_string();
+            assert!(said.contains(&format!("no integration `{OWNED}` in the catalog")), "{said}");
             assert_eq!(asks().await, before, "none was raised");
+            // Approved, it is lent to, for any host: its manifest, which may
+            // change before the run, is that run's to check. Never as what
+            // it signs in with.
+            w.way.custom_plugins.update(OWNED, |plugin| plugin.state = CustomPluginState::Ok).unwrap().expect("kept");
+            let said = raise("Lend it?", lend_owned("EXAMPLE_TOKEN")).await.unwrap_err().to_string();
+            assert!(said.contains("signs in with"), "{said}");
+            assert_eq!(asks().await, before, "none was raised");
+            assert!(raise("Lend it to the weather desk?", lend_owned("LEASED_VALUE")).await.is_ok());
             // A server its profile may name is its run's to check.
             assert!(raise("Lend it to GitLab?", json!([part_on("git.example.com", json!("gitlab"), json!("LEASED_VALUE"))])).await.is_ok());
             // Lent to none, its sign-in's name is a job's to take.

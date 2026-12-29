@@ -55,7 +55,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use pill_plugin::integration::{ExecutionLocality, FieldType, IntegrationManifest, IntegrationTier, ProfileIsolationStrategy, RunFolderRule, RuntimeMode, TierPins};
+use pill_plugin::integration::{AuthField, ExecutionLocality, FieldType, IntegrationManifest, IntegrationTier, ProfileIsolationStrategy, RunFolderRule, RuntimeMode, TierPins};
 use pill_plugin::integration::ConfigDirScope;
 use pill_proto::integrations_exec::{
     arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, blocked_flag_reason_at, check_argv, env_name_ok, env_reserved, program_check, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec, RunFolder,
@@ -1657,15 +1657,29 @@ fn manifest_cidrs(manifest: &IntegrationManifest) -> Vec<String> {
 /// Windows machine without its administrator setup holds of a call from
 /// elsewhere ([`crate::files::Files::lets_tool_in`]). A program run once per
 /// call that names no host ([`manifest_hosts`]) and no address range
-/// ([`manifest_cidrs`]), has no field a profile
-/// could name one in ([`profile_hosts`]) and no IAM Identity Center sign-in,
+/// ([`manifest_cidrs`]), whose profiles add none ([`profiles_add_no_host`]),
 /// and is not a browser's: that one talks to its extension on the machine's
 /// own loopback, which no sandboxed run reaches.
 pub(crate) fn runs_offline(manifest: &IntegrationManifest) -> bool {
     manifest.runtime.mode == RuntimeMode::Cli
         && manifest_hosts(manifest).is_empty()
         && manifest_cidrs(manifest).is_empty()
-        && manifest.auth.ways().iter().all(|way| way.extension_pair.is_none() && way.aws_sso.is_none() && !way.fields.iter().any(|field| matches!(field.field_type, FieldType::Url | FieldType::Host)))
+        && profiles_add_no_host(manifest)
+        && manifest.auth.ways().iter().all(|way| way.extension_pair.is_none())
+}
+
+/// Whether no profile of `manifest`, whichever way in it takes, adds a host
+/// to those its manifest names: no field names one ([`profile_hosts`]) and
+/// no way in is an IAM Identity Center sign-in ([`plan_aws_sso`]). These two
+/// are all that add to a planned run's `allowed_hosts`: one that comes to is
+/// said here too.
+fn profiles_add_no_host(manifest: &IntegrationManifest) -> bool {
+    manifest.auth.ways().iter().all(|way| way.aws_sso.is_none() && !way.fields.iter().any(names_a_host))
+}
+
+/// Whether a profile's value for `field` names a host its runs may reach.
+fn names_a_host(field: &AuthField) -> bool {
+    matches!(field.field_type, FieldType::Url | FieldType::Host)
 }
 
 /// The host a profile's `url` or `host` field names, when it is a public
@@ -1699,7 +1713,7 @@ fn field_host(value: &str) -> Option<String> {
 /// a self-hosted GitLab's server, a WordPress site.
 fn profile_hosts(manifest: &IntegrationManifest, provider: Option<&str>, fields: &BTreeMap<String, String>) -> Vec<String> {
     let (Ok(way), Ok(values)) = (manifest.way(provider), manifest.profile_values(provider, fields)) else { return Vec::new() };
-    way.fields.iter().filter(|field| matches!(field.field_type, FieldType::Url | FieldType::Host)).filter_map(|field| values.get(&field.name)).filter_map(|value| field_host(value)).collect()
+    way.fields.iter().filter(|field| names_a_host(field)).filter_map(|field| values.get(&field.name)).filter_map(|value| field_host(value)).collect()
 }
 
 /// `run` with what its profile adds, from the manifest and the profile's
