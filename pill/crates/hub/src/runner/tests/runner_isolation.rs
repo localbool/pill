@@ -2285,6 +2285,57 @@ async fn a_stop_in_the_rest_of_a_turn_never_read_holds_its_steer_whatever_looks_
     stopped(hub, dir).await;
 }
 
+/// Over with no stop, its message cancelled as it rested: its steer's words
+/// run by themselves, held for no one to act.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_steer_of_a_turn_never_read_runs_where_its_turn_is_over_unstopped() {
+    let (hub, owner, dir) = hub_that_runs("unread-rest-cancel").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let thread = resting_thread(&hub, &owner, "Cancelled at rest").await;
+    dispatch::prep_gate::unreadable(&thread, usize::MAX);
+    say(&hub, &owner, &thread, "begin").await;
+    let row = within("its turn begins", || async { Some(row_of(&hub, &thread).await).filter(|row| row.turn.is_some()) }).await;
+    steer(&hub, &owner, &thread, "and this").await;
+    assert_eq!(preps(&hub).await.1, std::slice::from_ref(&thread), "the premise: held as it is looked at");
+    dispatch::prep_gate::hurry_to_rest(&thread);
+    within("its looks run out", || async { preps(&hub).await.1.is_empty().then_some(()) }).await;
+    dispatch::prep_gate::unreadable(&thread, 0);
+
+    owner_does(&hub, &owner, "thread.queued_cancel", serde_json::json!({ "thread": thread, "message": row.queued[0].id })).await;
+    tell(&hub, Msg::LookAgain { thread: thread.clone() });
+    node.started(&thread, 1).await;
+    node.caught_up(&hub).await;
+    assert_eq!(node.told(&thread), ["start and this"]);
+    stopped(hub, dir).await;
+}
+
+/// Stopped as it is prepared to be sent again, and begun on its node
+/// meanwhile: it is not over, so its steer and then its stop go there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_of_a_turn_that_begins_as_it_is_sent_again_goes_to_its_node() {
+    let (hub, owner, dir) = hub_that_runs("resent-begun-stop").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let thread = resting_thread(&hub, &owner, "Begun meanwhile").await;
+    say(&hub, &owner, &thread, "begin").await;
+    node.started(&thread, 1).await;
+    let gate = dispatch::prep_gate::hold(&thread);
+    let node = StandIn::attach(&hub, node.node.clone(), 2);
+    reading(&gate, 1).await;
+    let turn = row_of(&hub, &thread).await.turn.expect("its turn runs");
+    steer(&hub, &owner, &thread, "and this").await;
+    stop(&hub, &owner, &thread).await;
+    assert_eq!(preps(&hub).await.1, std::slice::from_ref(&thread), "the premise: prepared to be sent again");
+    marks(&hub, &node, &thread, 1, begun_of(&turn)).await;
+    hub.settle().await;
+    assert!(hub.transcripts.view(&thread).is_some_and(|view| view.turn_open), "the premise: begun on its node");
+    assert_eq!(row_of(&hub, &thread).await.turn, Some(turn), "the premise: not over");
+    gate.release();
+    within("the stop reaches its node", || async { node.told(&thread).iter().any(|told| told == "stop").then_some(()) }).await;
+    node.caught_up(&hub).await;
+    assert_eq!(node.told(&thread), ["steer and this", "stop"]);
+    stopped(hub, dir).await;
+}
+
 /// The record lets a thread in on words a stop kept, and its row then cannot
 /// be read for longer than its looks last: the look after its rest still
 /// knows the turn for one only then started, so the words stay held. So
