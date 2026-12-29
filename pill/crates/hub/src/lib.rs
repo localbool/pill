@@ -546,7 +546,7 @@ impl Hub {
         // Only a look, before anything is opened or made: the record is
         // opened, and brought up to this build, once, below.
         if !record::is_made(&config.record_path()).map_err(|err| err.to_string())? {
-            let why = left.map(|left| format!(", or it was lost to a failed update: {}", left.detail())).unwrap_or_default();
+            let why = left.map(|left| format!(", or it was lost to a failed update: {}", left.detail(&config.data))).unwrap_or_default();
             return Err(format!("{}: no workspace has been made here yet{why}", config.data.display()));
         }
         let config = Arc::new(config);
