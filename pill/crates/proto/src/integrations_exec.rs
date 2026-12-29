@@ -4374,7 +4374,8 @@ pub struct ExtensionPairStatus {
     pub browsers: Vec<ConnectedBrowser>,
     /// The ids of every browser whose pairing the helper keeps active,
     /// connected now or not, where it lists them (`devices_args`). None: it
-    /// does not say, or the machine is from before it was asked.
+    /// does not say, its list was asked for and could not be read, or the
+    /// machine is from before it was asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paired_ids: Option<Vec<String>>,
     /// The browsers the extension's stores serve that are installed on the
@@ -10981,10 +10982,17 @@ fn browser_id_of(item: &Value, keys: &[&str]) -> Option<String> {
     text_of(item, keys).filter(|id| arg_id_check("browser", id).is_ok())
 }
 
-/// The browsers a helper's `browsers --json` lists: an array, or one under
-/// `browsers`, `items` or `data`; each a name, or an object naming it.
-pub fn browsers_of(value: &Value) -> Vec<ConnectedBrowser> {
+/// The list a helper's `browsers --json` prints, each browser as it says it:
+/// an array, or one under `browsers`, `items`, `data` or `connected`. None
+/// where the answer is no list.
+pub fn browser_list(value: &Value) -> Option<&Vec<Value>> {
     list_of(value, &["browsers", "items", "data", "connected"])
+}
+
+/// The browsers a helper lists ([`browser_list`]): each a name, or an object
+/// naming it.
+pub fn browsers_of(value: &Value) -> Vec<ConnectedBrowser> {
+    browser_list(value)
         .into_iter()
         .flatten()
         .filter_map(|item| match item {
