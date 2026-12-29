@@ -2404,6 +2404,27 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
     };
   };
 
+  /**
+   * What a patch may hold that is not seen, or moves what is: a carriage return and the two separators some languages end a
+   * line at (`// note` + U+2028 + `run()` runs), and the marks that set which way words read (U+202E draws code in another
+   * order than it runs in). Each is drawn as its name, in ASCII: a mark for one is a box where no font has it.
+   */
+  const UNSEEN = /[\r\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g;
+  const nameOf = (c: string) => (c === "\r" ? "<CR>" : `<U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}>`);
+  /** `text` with each of those named in words alone, for where there is no element to draw one in. */
+  const named = (text: string) => text.replace(UNSEEN, nameOf);
+  /** `text` put at the end of `el`, each of those as its name in a span of its own (`data-unseen`), told from code that says so. */
+  const write = <E extends HTMLElement>(el: E, text: string): E => {
+    let from = 0;
+    for (const m of text.matchAll(UNSEEN)) {
+      const mark = make(el.ownerDocument, "span", undefined, nameOf(m[0]));
+      mark.setAttribute("data-unseen", "");
+      el.append(text.slice(from, m.index), mark);
+      from = m.index + 1;
+    }
+    el.append(text.slice(from));
+    return el;
+  };
   type PatchLine = { k: "hunk" | "add" | "del" | "same"; a?: number; b?: number; t: string };
   /** A file's hunks as Git gives them, line by line. A header's own words (`diff --git`, `\ No newline…`) are none. */
   const patchLines = (patch: string): PatchLine[] => {
@@ -2411,9 +2432,9 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
     let a = 0;
     let b = 0;
     let inside = false;
-    // A line ends at a line feed alone, as Git's do: whatever else some language ends one at stays in it, a carriage return
-    // drawn as a mark (but the one a Windows line ends in), so nothing a patch holds is left out of what is read.
-    const all = String(patch).split("\n").map((l) => l.replace(/\r$/, "").replace(/\r/g, "␍"));
+    // A line ends at a line feed alone, as Git's do: whatever else some language ends one at stays in it, and is named as it
+    // is drawn (`write`), but the carriage return a Windows line ends in: nothing a patch holds is left out of what is read.
+    const all = String(patch).split("\n").map((l) => l.replace(/\r$/, ""));
     // The text's own end, not an empty line of the file's.
     if (all[all.length - 1] === "") all.pop();
     for (const l of all) {
@@ -2422,7 +2443,7 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
         a = Number(m[1]);
         b = Number(m[2]);
         inside = true;
-        out.push({ k: "hunk", t: m[3]!.trim() || `${K.line} ${b}` });
+        out.push({ k: "hunk", t: m[3]!.replace(/^[ \t]+|[ \t]+$/g, "") || `${K.line} ${b}` });
       } else if (!inside) continue;
       else if (l[0] === "+") out.push({ k: "add", b: b++, t: l.slice(1) });
       else if (l[0] === "-") out.push({ k: "del", a: a++, t: l.slice(1) });
@@ -2488,8 +2509,10 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
       r.append(make(doc, "span", "s", l.k === "add" ? "+" : l.k === "del" ? MINUS : ""));
       const t = make(doc, "span", "t");
       const cut = other === undefined ? null : changedIn(l.t, other);
-      if (cut) t.append(cut[0], make(doc, "mark", undefined, cut[1]), cut[2]);
-      else t.textContent = l.t;
+      if (cut) {
+        write(t, cut[0]).append(write(make(doc, "mark"), cut[1]));
+        write(t, cut[2]);
+      } else write(t, l.t);
       r.append(t);
       return r;
     };
@@ -2505,7 +2528,7 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
       for (let i = 0; i < ls.length; ) {
         const l = ls[i]!;
         if (l.k === "hunk") {
-          out.push(make(doc, "div", "u-hunk", l.t));
+          out.push(write(make(doc, "div", "u-hunk"), l.t));
           i++;
         } else if (l.k === "same") {
           if (two) pair(lineEl(l, "a"), lineEl(l, "b"));
@@ -2531,10 +2554,10 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
       const { f } = x;
       const cut = f.path.lastIndexOf("/") + 1;
       const p = make(doc, "span", "u-file-p");
-      p.append(make(doc, "span", undefined, f.path.slice(0, cut)), make(doc, "span", undefined, f.path.slice(cut)));
+      p.append(write(make(doc, "span"), f.path.slice(0, cut)), write(make(doc, "span"), f.path.slice(cut)));
       // Beside the path, not in it: the path's last part is the file's name, which gives way last (kit.css).
-      const was = f.status === "renamed" && f.from ? `${K.renamedFrom} ${f.from}` : "";
-      p.title = was ? `${f.path}\n${was}` : f.path;
+      const was = f.status === "renamed" && f.from ? `${K.renamedFrom} ${named(f.from)}` : "";
+      p.title = was ? `${named(f.path)}\n${was}` : named(f.path);
       const bare = !x.lines.length;
       const said = bare ? K.noPreview : !x.open && (x.lines.length > LONG || generated(f.path)) ? `${num(x.lines.length)} ${K.lines}` : "";
       x.h.replaceChildren(iconOf(doc, "chevron-down", null, 14), p, ...(was ? [make(doc, "span", "u-sr", was)] : []), ...(said ? [make(doc, "span", "u-dim", said)] : []), diffstat(doc, f.additions, f.deletions));
@@ -2574,7 +2597,7 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
           const b = make(doc, "div", "u-file-b");
           b.id = idFor();
           h.setAttribute("aria-controls", b.id);
-          box.setAttribute("aria-label", f.path);
+          box.setAttribute("aria-label", named(f.path));
           box.append(h, b);
           x = { f, box, h, b, lines: patchLines(f.patch ?? ""), open: false, drawn: "" };
           files.set(f.path, x);

@@ -871,6 +871,9 @@ html[data-pointer="coarse"] .u-file-h, html[data-frame="phone"] .u-file-h { min-
 .u-ln mark { border-radius: 3px; background: none; color: inherit; }
 .u-ln[data-k="add"] mark { background: color-mix(in srgb, var(--u-added) 18%, var(--u-tint-added)); }
 .u-ln[data-k="del"] mark { background: color-mix(in srgb, var(--u-deleted) 18%, var(--u-tint-deleted)); }
+/* What is not seen in a patch, or moves what is, by its name (ui.ts `write`): quiet, on a step of its own so it reads the
+   same on any line, and never taken for code that says as much. Its ends stay its own whichever way the words by it read. */
+html[data-kit="3"] :is(.u-ln, .u-hunk, .u-file-p) [data-unseen] { direction: ltr; unicode-bidi: isolate; margin-inline: 1px; padding-inline: 3px; border-radius: 3px; background: var(--u-step); color: var(--u-text-2); font-size: 11px; font-weight: 400; line-height: 1; white-space: nowrap; }
 .u-hunk { padding: 4px 12px 4px calc(13ch); color: var(--u-text-2); font: 400 12px/20px var(--u-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .u-patch[data-view="split"] .u-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .u-patch[data-view="split"] .u-ln { grid-template-columns: 5ch 3ch minmax(0, 1fr); }
@@ -919,5 +922,6 @@ html[data-frame="phone"] .u-wb .u-acts .u-split-btn > .u-btn:first-child { flex:
 @media (forced-colors: active) {
   .u-wrow[aria-selected="true"] { padding-inline-start: calc(var(--_start) - 2px); border-inline-start: 2px solid Highlight; }
   html[data-kit="3"] .u-chip[data-tint], .u-group-t, .u-agent, .u-file { border: 1px solid CanvasText; }
+  html[data-kit="3"] :is(.u-ln, .u-hunk, .u-file-p) [data-unseen] { padding-inline: 2px; border: 1px solid CanvasText; }
   :is(.u-group-h, .u-wrow, .u-lrow, .u-file-h, .u-ib):focus-visible { outline: 2px solid CanvasText !important; outline-offset: -2px !important; }
 }

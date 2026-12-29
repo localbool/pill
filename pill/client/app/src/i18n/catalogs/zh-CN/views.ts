@@ -325,7 +325,7 @@ export const views: Translated<typeof en> = {
   "kit3.stopped": "已停止",
   "kit3.openThread": "打开会话",
   "kit3.discuss": "讨论",
-  "kit3.unified": "合并",
+  "kit3.unified": "合并显示",
   "kit3.split": "并排",
   "kit3.view": "视图",
   "kit3.line": "行",

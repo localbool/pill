@@ -511,6 +511,22 @@ test("parity: the smoke stub accepts and refuses exactly what the app's frame an
   for (const [p] of CASES.filter(([, , w]) => w !== "ok")) assert.ok(tried.has(p));
 });
 
+test("the smoke stub takes a menu's rules from a View of kit 3 alone, and never a menu of rules", async () => {
+  const [a, b] = [{ id: "a", label: "Archive", checked: true }, { id: "b", label: "Delete", danger: true, hint: "Cannot be undone" }];
+  const said = async (kit, menu) => {
+    const { kind, why } = await outcome(() => smokePill(kit).pill.menu(menu));
+    return why ? `${kind}: ${why}` : kind;
+  };
+  for (const menu of [[a, "-", b], { items: [a, "-", b], anchor: { x: 1, y: 2, w: 3, h: 4 } }, ["-", a, "-", "-", b, "-"]]) {
+    assert.equal(await said(3, menu), "ok", JSON.stringify(menu));
+    // An app from before kit 3 takes no such item, so a View stamped 2 is held to what it takes.
+    assert.equal(await said(2, menu), "reject: pill.menu: expected menu items as { id, label }", JSON.stringify(menu));
+  }
+  assert.equal(await said(3, ["-", "-"]), "reject: pill.menu: expected a menu with an item to choose");
+  assert.equal(await said(3, [a, "--", b]), "reject: pill.menu: expected menu items as { id, label }");
+  assert.equal(await said(3, [a, "-", { id: "b" }]), "reject: pill.menu: expected a menu item label");
+});
+
 test("parity: store.subscribe(key, cb) hears that key's changes and a refusal, never another key's", async () => {
   // Two keys changed inside one window (Review 1 P2-1): the key's feed still hears its own.
   {

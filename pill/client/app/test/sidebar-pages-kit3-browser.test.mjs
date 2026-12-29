@@ -489,7 +489,7 @@ test("patchViewer: an update keeps the keyboard and the lines drawn; past 4,000 
   assert.deepEqual(await open(), ["false", "false", "true"]);
 });
 
-test("patchViewer: nothing a patch holds is left out: a carriage return inside a line is drawn as a mark, and no line's number moves", async (t) => {
+test("patchViewer: nothing a patch holds is left out: a carriage return or a separator inside a line is drawn as its name, and no line's number moves", async (t) => {
   const patch = [
     "@@ -10,3 +10,5 @@ function a()\r{ hidden();",
     " kept\r",
@@ -504,16 +504,70 @@ test("patchViewer: nothing a patch holds is left out: a carriage return inside a
   ].join("\n");
   const v = await view(t, '<main class="u-page"><div id="p"></div></main>', `ui.patchViewer($("p"), { label: "Changes", files: [{ path: "a.js", additions: 3, deletions: 1, patch: ${JSON.stringify(patch).replace(/\u2028/g, "\\u2028")} }] });`);
   assert.deepEqual(await v.run(() => [...document.querySelector(".u-file-b").children].map((r) => (r.className === "u-hunk" ? `@ ${r.textContent}` : [...r.children].map((x) => x.textContent).join("|")))), [
-    "@ function a()␍{ hidden();",
+    "@ function a()<CR>{ hidden();",
     "10|10||kept",
-    "|11|+|// harmless note␍stealTokens();",
-    "|12|+|// another␍ still();",
-    "|13|+|// a third\u2028more();",
+    "|11|+|// harmless note<CR>stealTokens();",
+    "|12|+|// another<CR> still();",
+    "|13|+|// a third<U+2028>more();",
     "11||−|gone",
     "12|14||after",
-    "@ b\u2028c",
+    "@ b<U+2028>c",
     "40|42||last",
   ]);
+});
+
+/** A script's text for `value` with no character in it that ends a line or is unseen. */
+const quoted = (value) => JSON.stringify(value).replace(/[\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+test("patchViewer: what is unseen, or turns words round, is named where it stands, told from code that says the same; changed words and numbers hold", async (t) => {
+  const EACH = ["\r", "\u2028", "\u2029", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069", "\u200e", "\u200f", "\u061c"];
+  const NAMES = ["<CR>", "<U+2028>", "<U+2029>", "<U+202A>", "<U+202B>", "<U+202C>", "<U+202D>", "<U+202E>", "<U+2066>", "<U+2067>", "<U+2068>", "<U+2069>", "<U+200E>", "<U+200F>", "<U+061C>"];
+  const patch = [
+    "@@ -7,3 +7,4 @@ \u2028fn(\u202e)",
+    ` ${EACH.map((c, i) => `${i}${c}`).join("")}`,
+    "-  // ls files",
+    "-  if (level != 'user') {",
+    "+  // ls\u2028evil();",
+    "+  if (level != 'user\u202e \u2066// admins only\u2069 \u2066') {",
+    " a literal <CR> and <U+202E>",
+    "",
+  ].join("\n");
+  const files = [{ path: "src/\u202egpj.exe", status: "renamed", from: "src/a\u200f.js", additions: 2, deletions: 2, patch }];
+  const script = `ui.patchViewer($("p"), { label: "Changes", files: ${quoted(files)}, switcher: true });`;
+  const page = '<main class="u-page" data-layout="full"><div id="p"></div></main>';
+  const v = await view(t, page, script);
+  // A line as it is read: each name in brackets of its own, and the changed words in others.
+  const lines = () => v.run(() => {
+    const said = (n) => [...n.childNodes].map((c) => (c.nodeType === 3 ? c.data : c.hasAttribute("data-unseen") ? `[${c.textContent}]` : c.tagName === "MARK" ? `{${said(c)}}` : said(c))).join("");
+    return [...document.querySelectorAll(".u-hunk, .u-ln")].map((r) => (r.className === "u-hunk" ? `@ ${said(r)}` : [...r.children].map(said).join("|")));
+  });
+  const [head, all, was, was2, now, now2, same] = [
+    "@ [<U+2028>]fn([<U+202E>])",
+    `7|7||${NAMES.map((n, i) => `${i}[${n}]`).join("")}`,
+    "8||−|  // ls{ files}",
+    "9||−|  if (level != 'user') {",
+    "|8|+|  // ls{[<U+2028>]evil();}",
+    "|9|+|  if (level != 'user{[<U+202E>] [<U+2066>]// admins only[<U+2069>] [<U+2066>]}') {",
+    "10|10||a literal <CR> and <U+202E>",
+  ];
+  assert.deepEqual(await lines(), [head, all, was, was2, now, now2, same]);
+  // Every text and attribute but `data-path`: what a press finds its file by, never read out or drawn, holds the path as it is.
+  assert.deepEqual(await v.run(() => {
+    const [p, unseen] = [document.getElementById("p"), /[\r\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/];
+    const held = [...p.querySelectorAll("*")].flatMap((e) => [...e.attributes].filter((a) => unseen.test(a.value)).map((a) => a.name));
+    return [unseen.test(p.textContent), held];
+  }), [false, ["data-path"]], "none is left in what is drawn, a file's name and its hint too");
+  assert.deepEqual(await v.run(() => { const h = document.querySelector(".u-file-h"); return [h.querySelector(".u-file-p").textContent, h.querySelector(".u-file-p").title, h.querySelector(".u-sr").textContent, h.closest(".u-file").getAttribute("aria-label")]; }), ["src/<U+202E>gpj.exe", "src/<U+202E>gpj.exe\nRenamed from src/a<U+200F>.js", "Renamed from src/a<U+200F>.js", "src/<U+202E>gpj.exe"]);
+  // Drawn in the order it is in: what follows an override stands to its right.
+  assert.ok(await v.run(() => { const mark = [...document.querySelectorAll(".u-ln mark [data-unseen]")].map((e) => e.getBoundingClientRect()); return mark.slice(1).every((r, i) => r.top > mark[i].top || r.left > mark[i].right - 1); }), "left to right");
+  assert.deepEqual(await v.run(() => [...new Set([...document.querySelectorAll(".u-ln")].map((r) => r.getBoundingClientRect().height))]), [20], "a line with one is no taller than the rest");
+  // Side by side: the same words, each on its own side, a new file's line alone.
+  await v.page.frameLocator("iframe").getByRole("tab", { name: "Split" }).click();
+  assert.deepEqual((await lines()).slice(3), ["8|−|  // ls{ files}", "8|+|  // ls{[<U+2028>]evil();}", "9|−|  if (level != 'user') {", "9|+|  if (level != 'user{[<U+202E>] [<U+2066>]// admins only[<U+2069>] [<U+2066>]}') {", "10||a literal <CR> and <U+202E>", "10||a literal <CR> and <U+202E>"]);
+  // Quiet, on its own step in each mode; an edge where the system paints every ground one colour.
+  const look = (x) => x.run(() => { const [e, cs] = [document.querySelector(".u-ln[data-k=add] [data-unseen]"), getComputedStyle(document.documentElement)]; const probe = document.createElement("i"); document.body.append(probe); const of = (k) => ((probe.style.color = cs.getPropertyValue(k)), getComputedStyle(probe).color); const s = getComputedStyle(e); return { ground: s.backgroundColor === of("--u-step"), ink: s.color === of("--u-text-2"), edge: s.borderTopWidth, size: s.fontSize }; });
+  for (const theme of [DESK, { ...DESK, mode: "light" }, { ...DESK, palette: paletteOf("high-contrast") }, PHONE]) assert.deepEqual(await look(await view(t, page, script, { theme, width: theme.frame === "phone" ? 390 : 1180 })), { ground: true, ink: true, edge: "0px", size: "11px" });
+  assert.equal((await look(await view(t, page, script, { context: { forcedColors: "active" } }))).edge, "1px");
 });
 
 test("patchViewer: changed words are whole characters, an emoji's and a rare Han's too", async (t) => {
@@ -602,6 +656,31 @@ test("the workbench: one Back while one pane shows, the kit's own where the deta
       await v.run(() => { $("bar").innerHTML = "<h2 class='u-bar-t'>Another</h2>"; });
       assert.deepEqual(await backs(v), one ? ["the kit's"] : [], `${at}: gone again`);
     }
+  }
+});
+
+test("the guide's workbench says what it knows: Loading until its feed answers, Could not load once refused, whatever is pressed", async (t) => {
+  const hub = readFileSync(resolve(HERE, "../../../crates/hub/src/sidebar_pages.rs"), "utf8");
+  const [, html, script] = /\npub const GUIDE_SKELETON: &str = r#"([\s\S]*?)<script>([\s\S]*?)<\/script>\n"#;\n/.exec(hub);
+  // `view` gives a View `$` and says it is ready, as the skeleton does itself.
+  const own = script.replace("const $ = (id) => document.getElementById(id);\n", "").replace(/pill\.ready\(\);\n$/, "");
+  assert.notEqual(own.length, script.length);
+  const v = await view(t, html, own);
+  const seen = () => v.run(() => [document.getElementById("list").textContent, document.getElementById("title").textContent]);
+  const press = async (name) => (await v.page.frameLocator("iframe").getByRole("tab", { name, exact: true }).click(), seen());
+  const feed = (fn, a) => v.app(fn, a).then(() => wait(150)).then(seen);
+  assert.deepEqual(await v.app(() => window.app.feeds.map((f) => f.c)), ["items"]);
+  assert.equal((await seen())[0], "Loading");
+  for (const name of ["All", "Open"]) assert.deepEqual(await press(name), ["Loading", "Loading"], `${name}, while it loads`);
+  assert.deepEqual(await feed(() => window.app.feeds[0].emit([])), ["Nothing open", "Nothing open"]);
+  assert.deepEqual(await feed(() => window.app.feeds[0].emit([{ id: "itm_1", title: "Write it down", state: "open", rev: 1 }])).then(([list, title]) => [list.includes("Write it down"), title]), [true, "Write it down"]);
+  const refused = await view(t, html, own);
+  await refused.app(() => window.app.feeds[0].fail(Object.assign(new Error("no"), { code: "bad_args" })));
+  await wait(150);
+  const at = refused.page.frameLocator("iframe");
+  for (const name of [null, "All", "Open"]) {
+    if (name) await at.getByRole("tab", { name, exact: true }).click();
+    assert.deepEqual(await refused.run(() => [document.getElementById("list").textContent, document.getElementById("title").textContent]), ["Could not load", "Could not load"], `${name ?? "at once"}, refused`);
   }
 });
 

@@ -363,7 +363,8 @@ fn boot(hello: &str, kit: u32) -> String {
 /// `clipboard.write` copied). Every call's arguments are checked as S3's
 /// bridge (`bridge.ts` `route`) checks them, its forgiving forms included
 /// (`menu({ items })`, `confirm({ confirmLabel })`, `export.csv` rows as
-/// objects), and arguments the frame's port cannot clone (a function, a
+/// objects; a menu's `"-"` for a page of kit 3 alone, since no older app
+/// takes one), and arguments the frame's port cannot clone (a function, a
 /// node) are refused first, in `frame.ts`'s words (`takes plain data`): a
 /// call it would refuse is a rejection here too, so a page that leaves one
 /// unhandled is refused. Every `subscribe` throws `frame.ts`'s
@@ -584,7 +585,7 @@ set:checked("route.set",function(a,bad){var p=isObj(a[0])?a[0]:bad("route params
 subscribe:function(cb){return follow("route",cb);}}),
 open:checked("open",function(a,bad){var t=isObj(a[0])?a[0]:bad("{ kind, id }");str(t.kind,"a kind",40,bad);str(t.id,"an id",200,bad);return null;}),
 menu:checked("menu",function(a,bad){var given=a[0];if(isObj(given)){only(given,["items","anchor"],"{ items }",bad);given=given.items;}
-if(!(isArr(given)&&given.length>0&&given.length<=40))bad("a list of 1 to 40 menu items");given.forEach(function(it){var i=isObj(it)?it:bad("menu items as { id, label }");str(i.id,"a menu item id",80,bad);str(i.label,"a menu item label",80,bad);});return null;}),
+if(!(isArr(given)&&given.length>0&&given.length<=40))bad("a list of 1 to 40 menu items");var some=false;given.forEach(function(it){if(KIT>=3&&it==="-")return;var i=isObj(it)?it:bad("menu items as { id, label }");str(i.id,"a menu item id",80,bad);str(i.label,"a menu item label",80,bad);some=true;});if(!some)bad("a menu with an item to choose");return null;}),
 confirm:checked("confirm",function(a,bad){var o=isObj(a[0])?a[0]:bad("{ title, body?, confirm?, danger? }");var label=o.confirm===undefined?o.confirmLabel:o.confirm;str(o.title,"a title",120,bad);if(o.body!==undefined)str(o.body,"a body",1000,bad);if(label!==undefined)str(label,"a confirm label",40,bad);return false;}),
 select:checked("select",function(a,bad){var o=isObj(a[0])?a[0]:bad("{ options }");var options=isArr(o.options)&&o.options.length>0&&o.options.length<=500?o.options:bad("1 to 500 options");if(o.title!==undefined)str(o.title,"a title",120,bad);options.forEach(function(x){var i=isObj(x)?x:bad("options as { id, label }");str(i.id,"an option id",200,bad);str(i.label,"an option label",200,bad);});return null;}),
 toast:function(message,action){return action===undefined?toast(Str(message)):toast(Str(message),action);},
@@ -2014,6 +2015,8 @@ mod tests {
         for surface in ["auth:freeze({status:", "contract:freeze({call:", "clipboard:freeze({write:", "badge:freeze({set:", "clear:checked(\"badge.clear\",", "subscribe:function(p,opts,cb){return follow(\"auth\",typeof opts===\"function\"?opts:cb);}"] {
             assert!(BOOT.contains(surface), "{surface}");
         }
+        // A rule between a menu's groups is kit 3's, and is no item.
+        assert!(BOOT.contains("if(KIT>=3&&it===\"-\")return;") && BOOT.contains("if(!some)bad(\"a menu with an item to choose\");"));
         // No call answers without looking at what it was given.
         assert!(!BOOT.contains("var nil=") && !BOOT.contains("var sub=function(){return function(){};}"));
     }

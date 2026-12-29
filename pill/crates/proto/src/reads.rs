@@ -2619,7 +2619,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "sidebar_page.guide",
-            description: "Read before you publish a persistent sidebar View (`sidebar_page_upsert`): when to suggest one at all, the kit (`pill-kit.css`, `kit: 2`), colorless `pill.charts`, the `window.pill` SDK, the lint rules a publish is refused on, and the icons.",
+            description: "Read before you publish a persistent sidebar View (`sidebar_page_upsert`): when to suggest one at all, the kit (`pill-kit.css`), colorless `pill.charts`, the `window.pill` SDK, the lint rules a publish is refused on, and the icons.",
             args: schema_of::<crate::sidebar_page::SidebarPageGuideArgs>(),
         },
         ReadSpec {

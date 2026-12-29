@@ -104,6 +104,8 @@ test("contrast: every ink reads on the ground, a panel, a step and its own tint;
     hold("the fault's word on its tint", ratio(blend(s.fault, s.text, 76), t["--u-tint-fault"]), 4.5, name);
     // On a step (a row chosen, a file's heading in focus or under the pointer) the third ink is the second.
     hold("the second ink on a step", C.contrast(s.text2, s.step), 4.5, name);
+    // What a patch holds unseen is named in it, on a step of its own whatever line it is in.
+    if (high) hold("an unseen character's name, High Contrast", C.contrast(s.text2, s.step), 7, name);
     for (const bg of [s.ground, s.panel]) hold("the third ink", C.contrast(t["--u-text-3"], bg), 4.5, name);
     for (const k of ["ok", "warn", "fault", "info", "merged", "added", "deleted"]) hold("the second ink on a tint", C.contrast(s.text2, t[`--u-tint-${k}`]), 4.5, `${name} ${k}`);
     for (const k of ["added", "deleted"]) hold("the text on a changed word", ratio(s.text, blend(t[`--u-${k}`], t[`--u-tint-${k}`], 18)), 4.5, `${name} ${k}`);
@@ -181,10 +183,18 @@ test("kit 3's fallbacks are Pill Default's: a frame before its first push is dra
   for (const [sel, mode] of [[":root", "dark"], ['html[data-mode="light"]', "light"]]) assert.deepEqual(said(sel), Object.fromEntries(KIT3_TOKENS.map((k) => [k, KIT[mode][k]])), mode);
 });
 
+test("a character a patch holds unseen is named quietly: on its own step, in the second ink, its ends its own; in kit 3 alone", () => {
+  const rules = rulesOf(CSS.replace(/\/\*[\s\S]*?\*\//g, "")).filter(([s]) => s.includes("[data-unseen]"));
+  assert.equal(rules.length, 2, "at rest, and where the system's colours are forced");
+  for (const [s] of rules) assert.equal(s, 'html[data-kit="3"] :is(.u-ln, .u-hunk, .u-file-p) [data-unseen]');
+  for (const said of ["direction: ltr", "unicode-bidi: isolate", "background: var(--u-step)", "color: var(--u-text-2)"]) assert.ok(rules[0][1].includes(said), said);
+});
+
 test("motion and High Contrast: what turns stands still when asked; what a tone said, an edge says", () => {
   assert.match(KIT3, /@media \(prefers-reduced-motion: reduce\) \{ html\[data-kit="3"\] pill-icon\[data-spin\] > svg \{ animation: none; \} \}/);
   const forced = KIT3.match(/@media \(forced-colors: active\) \{[\s\S]*?\n\}/)[0];
   for (const c of ["u-group-t", "u-agent", "u-file"]) assert.match(forced, new RegExp(`\\.${c}\\b[^{]*\\{ border: 1px solid CanvasText; \\}`), c);
+  assert.match(forced, /html\[data-kit="3"\] :is\([^)]*\) \[data-unseen\] \{[^}]*border: 1px solid CanvasText;/);
   assert.match(forced, /\.u-wrow\[aria-selected="true"\] \{[^}]*2px solid Highlight/);
 });
 

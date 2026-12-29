@@ -122,7 +122,25 @@ export interface MenuItem {
   label: string;
   danger?: boolean;
   disabled?: boolean;
+  /** A choice that is on or off: a check beside it, or the room for one. */
+  checked?: boolean;
+  /** A quiet word at its end, at most 40 characters. */
+  hint?: string;
 }
+
+/** A menu's item, or `"-"` for a rule between groups of them. */
+export type MenuLine = MenuItem | "-";
+
+/** The box a menu opens under, in the frame's own CSS pixels. */
+export interface MenuAnchor {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** What a View gives `pill.menu`. An element for an anchor is sent to the app as its box (frame.ts `anchored`). */
+export type MenuOpts = MenuLine[] | { items: MenuLine[]; anchor?: Element | MenuAnchor | null };
 
 export interface ConfirmOpts {
   title: string;
@@ -333,7 +351,8 @@ export interface HostApi {
    * host writes it. Answers whether it was written. Left out, the View is answered `false`, never refused.
    */
   clipboard?: { write(text: string): Promise<boolean> | boolean };
-  menu?(items: MenuItem[]): Promise<string | null> | string | null;
+  /** `anchor`: the box it opens under, never an element. Left out or null, the app's sheet. */
+  menu?(items: MenuItem[], anchor?: MenuAnchor | null): Promise<string | null> | string | null;
   confirm?(opts: ConfirmOpts): Promise<boolean> | boolean;
   select?(opts: SelectOpts): Promise<unknown> | unknown;
   toast?(message: string, action?: { label: string }): Promise<unknown> | unknown;

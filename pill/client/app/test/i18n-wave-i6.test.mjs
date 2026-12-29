@@ -179,7 +179,11 @@ test("what goes to the hub or an agent stays in English", () => {
 /** What an agent is sent, one of each: every brief as `briefText` writes it, and a steer. */
 const SENT = async () => {
   const quiet = { "../drafts": "const draftOf = () => '', keepDictated = () => {}, keepDraft = () => {}, newDraftKey = () => '';", "../dictation/signature": "const readDictationSignature = (text) => ({ text });" };
-  const [D, V, W, T, N, B] = await said(["deliverables/threadBrief", "views/briefs", "views/discuss", "deliverables/types", "deliverables/notes/notesModel", "thread/brief"], quiet);
+  const [D, V, W, T, N, B, K] = await said(["deliverables/threadBrief", "views/briefs", "views/discuss", "deliverables/types", "deliverables/notes/notesModel", "thread/brief", "views/kit3Offered"], quiet);
+  // Every shape a new View may start from: a hub that offers kit 3 leads with the Workbench, and any other has a Timeline.
+  const shapes = [true, false].flatMap((offered) => (K.kit3OfferedBy(() => offered), V.startersOffered()));
+  const starters = [...new Map(shapes.map((s) => [s.id, s])).values()];
+  assert.deepEqual(starters.map((s) => s.id), ["workbench", "tracker", "dashboard", "board", "calendar", "table", "timeline"]);
   const region = { kind: "geometry", x: 0.35, y: 0.61, w: 0.29, h: 0.06 };
   const places = [{ kind: "page", page_index: 1 }, { kind: "page", page_index: 1, rect: region }, { kind: "slide", slide_index: 0, shape_id: "s" }, { kind: "text", exact: "" }, { kind: "time", start_us: 0, end_us: 2e6 }, region, { ...region, w: 0, h: 0 }, { ...region, x: 0, y: 0, w: 1, h: 1 }, { kind: "model", world_pos: [0, 0, 0] }, { kind: "code", path: "a.ts", start_line: 3, end_line: 9 }, { kind: "code", start_line: 3, end_line: 3 }, { kind: "whole" }];
   const file = { project: null, deliverable: "del_1", name: "report.pdf", revision: { id: "rev_3", seq: 3 }, notice: { id: "ntc_1", title: "Q3" } };
@@ -196,12 +200,12 @@ const SENT = async () => {
       D.noticeFilesBrief({ project: null, notice: { id: "ntc_1" }, files: [{ deliverable: "del_1", name: "a" }] }),
       D.fileBrief({ name: "a.ts", path: "/a.ts", node: "nod_1", machine: "Studio", selection: places[0] }),
       V.newViewBrief(null, null),
-      ...V.STARTERS.map((s) => V.newViewBrief("prj_1", null, s)),
+      ...starters.map((s) => V.newViewBrief("prj_1", null, s)),
       ...[view, { ...view, deliverable: "del_1" }, { ...view, wiki_page: "a", project: "prj_1" }].map((v) => V.editViewBrief(v, null, { selector: "body > p", quote: "" })),
       ...["timeout", "crash", "navigation"].map((kind) => V.fixViewBrief(view, null, kind, [])),
       W.viewDiscussion(view, { title: "Plan the week" }),
     ];
-    return { sent: [...briefs.map((b) => B.withBrief("Make it blue.", b)), ...places.map((p) => T.aboutPlace(p, "Make it blue."))], briefs };
+    return { starters, sent: [...briefs.map((b) => B.withBrief("Make it blue.", b)), ...places.map((p) => T.aboutPlace(p, "Make it blue."))], briefs };
   };
 };
 
@@ -214,8 +218,10 @@ test("an agent is sent English whatever the app speaks: every brief whole, its f
   assert.ok(english.some((m) => m.includes("Your edits (rev 4 → 5)")) && english.some((m) => m.includes("- Holds: Items and owners")));
   for (const locale of ["zh-CN", "zh-TW"]) {
     speak(locale);
-    const { sent, briefs } = say();
+    const { sent, briefs, starters } = say();
     assert.deepEqual(sent, english, locale);
+    // Each shape's name, what it holds and what it asks, as New view draws them.
+    for (const s of starters) for (const k of ["title", "holds", "prompt"]) assert.match(s[k], HAN, `${locale} ${s.id} ${k}: ${s[k]}`);
     // What stays on the screen is the app's own: the composer's question, and a name given for want of one.
     for (const b of briefs) if (b.prompt) assert.match(b.prompt, HAN, `${locale}: ${b.prompt}`);
     assert.match(briefs.find((b) => b.kind === "New view").title, HAN);

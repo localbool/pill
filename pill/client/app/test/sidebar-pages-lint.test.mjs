@@ -236,6 +236,9 @@ test("lint: a 2 MiB adversarial bundle is linted in well under a second", () => 
     "ui.1.ui.1": "<script>" + fill("ui.1.") + "</script>",
     "ui aliases": "<script>" + Array.from({ length: Math.floor(near / 14) }, (_, n) => `a${n}=b.ui;`).join("") + "</script>",
     "ui aliases and helpers": "<script>" + Array.from({ length: Math.floor(near / 22) }, (_, n) => `a${n}=b.ui;z.tabs;`).join("") + "</script>",
+    // Menus of anything, anchors and rules that are none, and one that is with no menu ever taken out.
+    "menus and anchors": "<script>" + fill('a.menu ;, anchor ; ( "-" ;') + "</script>",
+    "menus never closed": '<script>["-", 1];' + fill("{ menu ") + "</script>",
   };
   for (const [name, html] of Object.entries(cases)) {
     let found;

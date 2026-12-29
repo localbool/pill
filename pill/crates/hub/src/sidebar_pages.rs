@@ -1071,9 +1071,9 @@ const KIND = { stuck: ["Needs attention", "alert-circle", "fault"], working: ["I
 const kindOf = (r) => (r.stuck ? "stuck" : r.claim ? "working" : r.state === "later" ? "later" : "open");
 const HELD = { agent: "An agent", member: "A person", outside: "Someone outside", time: "Waiting", system: "Pill", none: "Nobody" };
 const fact = ([k, v]) => { const d = document.createElement("div"), t = document.createElement("dt"), w = document.createElement("dd"); t.textContent = k; w.textContent = v; d.append(t, w); return d; };
-let rows = [], at = null, all = false;
+let rows = [], at = null, all = false, none = "Loading";
 const split = pill.ui.splitPane($("wb"), { label: "work", fill: true, size: 42, stack: 720 });
-const list = pill.ui.groupedList($("list"), { label: "Work", groups: [], follow: true, empty: "Loading", onSelect: (id) => { at = id; draw(); split.show("detail"); } });
+const list = pill.ui.groupedList($("list"), { label: "Work", groups: [], follow: true, empty: none, onSelect: (id) => { at = id; draw(); split.show("detail"); } });
 pill.ui.tabs($("show"), { label: "Show", tabs: [{ id: "open", label: "Open" }, { id: "all", label: "All" }], onChange: (t) => { all = t === "all"; draw(); } });
 pill.ui.tabs($("tabs"), { label: "Item", tabs: [{ id: "about", label: "Overview", panel: $("about") }, { id: "facts", label: "Details", panel: $("facts") }] });
 const agent = pill.ui.agentActivity($("agent"), { label: "Agent", thread: null });
@@ -1081,8 +1081,8 @@ let shownBody = null;
 function draw() {
   const shown = rows.filter((r) => all || r.state === "open"), r = shown.find((x) => x.id === at) || shown[0];
   at = r ? r.id : null;
-  list.update({ selected: at, empty: "Nothing open", groups: Object.entries(KIND).map(([id, [label, name, tone]]) => ({ id, label, rows: shown.filter((x) => kindOf(x) === id).map((x) => ({ id: x.id, title: x.title, icon: { name, tone, label, spin: id === "working" }, meta: x.stuck ? [x.stuck.reason] : [], at: x.stuck ? x.stuck.at : undefined })) })) });
-  $("title").textContent = r ? r.title : "Nothing open";
+  list.update({ selected: at, empty: none, groups: Object.entries(KIND).map(([id, [label, name, tone]]) => ({ id, label, rows: shown.filter((x) => kindOf(x) === id).map((x) => ({ id: x.id, title: x.title, icon: { name, tone, label, spin: id === "working" }, meta: x.stuck ? [x.stuck.reason] : [], at: x.stuck ? x.stuck.at : undefined })) })) });
+  $("title").textContent = r ? r.title : none;
   agent.update({ thread: r && r.claim ? r.claim.thread : null });
   $("facts").replaceChildren(...(r ? [["State", KIND[kindOf(r)][0]], ["Held by", HELD[r.holder?.kind] || "Pill"]].map(fact) : []));
   if (!r || shownBody === at) return;
@@ -1092,7 +1092,7 @@ function draw() {
 $("open").addEventListener("click", () => at && pill.open({ kind: "item", id: at }));
 $("talk").addEventListener("click", () => { const r = rows.find((x) => x.id === at); if (r) pill.discuss({ title: r.title, facts: [["Item", r.title]] }); });
 $("new").addEventListener("click", () => pill.discuss({ title: "New item", prompt: "What needs doing?" }));
-pill.data.subscribe("items", { filter: { state: ["open", "later"] }, sort: "-rev", fields: ["id", "title", "state", "holder", "claim", "stuck", "rev"] }, (c) => { if (Array.isArray(c)) { rows = c[c.length - 1]; draw(); } else list.update({ empty: "Could not load" }); });
+pill.data.subscribe("items", { filter: { state: ["open", "later"] }, sort: "-rev", fields: ["id", "title", "state", "holder", "claim", "stuck", "rev"] }, (c) => { none = "Could not load"; if (Array.isArray(c)) { rows = c[c.length - 1]; none = "Nothing open"; } draw(); });
 pill.ready();
 </script>
 "#;
@@ -1153,8 +1153,8 @@ Loaded for you; never link a stylesheet or a font. Colors, type, sizes and radii
 {{/2}}{{3}}- Workbench: `.u-wb` on the page; a `.u-pane` is `.u-bar`s over one `.u-pane-body` (`data-pad` insets words). In a bar: `.u-bar-t` (the title), `.u-grow` (the room), `.u-ib` (an icon button), `.u-bar-back` (Back, shown while one pane is). `data-foot` puts a bar's `.u-acts` at a phone's foot.
 - Parts: `.u-tone[data-tone]` (a word), `.u-chip[data-tone]` (`data-tint`: on its tint, two at most in a header), `.u-diffstat` (a `.u-add` and a `.u-del`), `.u-tally` (counts, worst first, a `.u-sep` between), `.u-isec` (a section: `.u-isec-h`, `.u-isec-t`), `.u-avatar`, `.u-ago`, `.u-prose` (words to read), `.u-insp-kv` (a `dl` of facts), `.u-dim`.
 - Icons: a `<pill-icon>` takes the 54 in `kit_icons` too; a View's own `icon` never does. `data-tone` inks it, `data-spin` turns a `loader`, `size="14"` sits beside words, `label` says it aloud unless its word stands by. One sign a state: `check-circle` passed, `alert-circle` failed, `loader` running, `clock` queued, `pause` waiting, `skip` skipped, `git-pr-draft` draft, `git-merge` merged, `git-pr-closed` closed.
-- Helpers, on `pill.ui`, signed below: `num`, `virtualTable`, `kanban`, `filterBar`, `dataGrid`, `splitPane`, `diffViewer`, `timeline`; kit 3's `groupedList` (rows under headings), `tabs`, `splitButton`, `checksLedger`, `agentActivity`, `patchViewer`, `ago` (`25m`).
-- **Kit 3 only**: every tint, the inks above but `--u-ok` and `--u-fault`, every `data-tone` but `fault`, `kit_icons`, those seven helpers, and the Workbench and Parts classes but `.u-grow`, `.u-chip` and `.u-insp-kv`. Using one stamps the View `kit_version: 3`, and an older app stops opening it.
+- Helpers, on `pill.ui`, signed below: `splitPane` over a `.u-split-list` and a `.u-split-detail`; kit 3's `groupedList` (rows in groups), `tabs`, `splitButton`, `checksLedger`, `agentActivity`, `patchViewer`, `ago`.
+- **Kit 3 only**: every tint and `data-tint`, `data-spin`, the inks above but `--u-ok` and `--u-fault`, every `data-tone` but `fault`, `kit_icons`, those seven helpers, a menu's `anchor` and `"-"`, and the Workbench and Parts classes but `.u-grow`, `.u-chip` and `.u-insp-kv`. Using one stamps `kit_version: 3`: an older app stops opening it.
 {{/3}}- No orange anywhere (it is the pill.dev logo's alone), no emoji.
 
 ## pill.charts (colorless)
@@ -1162,7 +1162,7 @@ Loaded for you; never link a stylesheet or a font. Colors, type, sizes and radii
 
 ## window.pill
 {{pill.call}}
-- `pill.data.list(collection, { filter?, sort?, limit?, fields? })` and `pill.data.subscribe(collection, { filter?, sort?, limit?, fields? }, cb)`: rows read through the hub with `record.rows` under this View's own scope, never the member's app's copy: the same collections, and the same fields left out of their rows, as `record.rows` under `pill.call` says; `subscribe` polls while the View is visible and notifies on change. The hub answers a `filter`'s `state` (asks and notices are the open ones unless it names another, or `all`) and `project` (its id) over the whole collection{{3}}, and an `id` (`filter: { id }`) with that one row, wherever it stands{{/3}}; the app then follows `next_cursor` for at most 5 pages near 4 KB each (1000 rows) and applies the rest of `filter`, `sort` and `limit` to those before the View is handed any. A list of states (`state: ["open", "answered"]`, at most 16) is one such read each, with its own 5 pages: unsorted, the rows come grouped by state, in the order listed. Rows are `brief`; `fields` names the keys of a whole row to give instead (a name no whole row has is refused; `subscribe` tells `cb` the `FeedError` and ends), and with it `filter` and `sort` may use any key of a whole row (without it, only a brief row's). An app not yet updated refuses `fields` with `bad_args`. Past 5 pages the rest is left out with no word of it: for every row of a longer collection, follow `next_cursor` with `pill.call("record.rows", …)` instead.
+- `pill.data.list(collection, { filter?, sort?, limit?, fields? })` and `pill.data.subscribe(collection, { filter?, sort?, limit?, fields? }, cb)`: rows read through the hub with `record.rows` under this View's own scope, never the member's app's copy: the same collections, and the same fields left out of their rows, as `record.rows` under `pill.call` says; `subscribe` polls while the View is visible and notifies on change. The hub answers a `filter`'s `state` (asks and notices are the open ones unless it names another, or `all`) and `project` (its id) over the whole collection{{3}}, and an `id` (`filter: { id }`, beside those too) with that one row you may see, in any state, never a closed item{{/3}}; the app then follows `next_cursor` for at most 5 pages near 4 KB each (1000 rows) and applies the rest of `filter`, `sort` and `limit` to those before the View is handed any. A list of states (`state: ["open", "answered"]`, at most 16) is one such read each, with its own 5 pages: unsorted, the rows come grouped by state, in the order listed. Rows are `brief`; `fields` names the keys of a whole row to give instead (a name no whole row has is refused; `subscribe` tells `cb` the `FeedError` and ends), and with it `filter` and `sort` may use any key of a whole row (without it, only a brief row's). An app not yet updated refuses `fields` with `bad_args`. Past 5 pages the rest is left out with no word of it: for every row of a longer collection, follow `next_cursor` with `pill.call("record.rows", …)` instead.
 - `pill.store.get(key)`, `pill.store.set(key, value, { expectedRev? })`, `pill.store.delete(key)` and `pill.store.subscribe(cb)` (or `pill.store.subscribe(key, cb)` for one key's changes): the View's own state, shared by everyone who sees it, per key, compare-and-set (`sidebar_page_store_get` / `sidebar_page_store_set` with `expected_rev` from an agent). `get` answers `{ key, value, entry_rev, rev, updated_at? }`: `expectedRev` is the key's own `entry_rev` (0 for a key not set), never `rev` (the hub's revision as it answered). Add `{ scope: "member" }` to any `pill.store` call (`get`, `set`, `delete`, `subscribe`) for the viewing member's own state instead: synced across their devices, read and written by that member alone (never by another member or an agent).
 - `window.localStorage` works as in a browser, kept in the viewing member's own store of this View and synced live across their devices (a `storage` event fires when another device changes it), for non-secret UI state only (filters, folded sections, the last tab), never a token or a password. Its limits: a key is 1 to 120 characters with no control character (else `setItem` throws `TypeError`); a value is at most 64 KiB as JSON; at most 500 keys and 256 KiB together, keys and values (else `QuotaExceededError`). These are its own, apart from the 500 `{ scope: "member" }` keys `pill.store` holds. `window.sessionStorage` lasts while the View stays open and is never synced.
 - `pill.auth.status(provider, { scope? })`, `pill.auth.connect(provider, { kind, scope?, label?, loginUrl?, hint? })`, `pill.auth.disconnect(provider, { scope? })`, `pill.auth.subscribe(provider, { scope? }, cb)`: the viewing member signs in once, in a sheet Pill draws over the View (never a form of the View's own): their credentials stay encrypted on their Pill Hub and are never readable by this View's code, nor by another member or an agent. `provider` is 1 to 64 of `a-z`, `0-9`, `_` and `-`; `kind` is `api_key`, `bearer`, `oauth` or `cookies`; `scope` is `page` (this View only, the default) or `workspace` (all their Views; refused for a View in a sealed project); `loginUrl` (`https://` only) is the provider's own page the sheet links to. Each answers how it stands, never a value: `{ connected, provider, scope, kind?, account_label?, updated_at?, expires_at?, expired, version? }`. Use the sign-in only through an action's `auth_refs`.
@@ -1170,7 +1170,7 @@ Loaded for you; never link a stylesheet or a font. Colors, type, sizes and radii
 - `pill.files.list(node, path)`, `.read(node, path)`, `.pick({ accept?, multiple? })`: `list` and `read` answer in the envelope of a `pill.call` read, `{ tool, read: true, answer }`: a folder's entries at `answer.page.entries` (each `{ name, kind, size, modified, hidden }`, `kind` one of `file`, `folder`, `link` or `other`; `answer.page.after` when there are more), a file's content at `answer.piece.text` (or `answer.piece.base64` when it is not text; at most 256 KiB a read, from `answer.piece.offset`, of the file's `answer.piece.size` bytes). Neither reads on by itself: for the next page or piece, use `pill.call("files.list_on_node", { node, path, after: answer.page.after })`, or `pill.call("files.read_from_node", { node, path, offset })` with `offset` at `answer.piece.offset + answer.piece.length`. `pill.export.csv({ filename, rows })`, `rows` a list of lists (the first your header) or a list of objects (a header of every key they name, in order). `node` names a machine by its name (a `places` row's `name`), or `"hub"` for the hub's kept files; `pill.call("files.list_on_node", { place, path })` (or `files.read_from_node`) takes a place's `id` instead: a connected place. A View is never given a place's node, so Agent-Managed servers are not named through places.
 - `pill.dirty(true|false)` and `pill.saved()`: unsaved edits, so the host asks before leaving; search boxes and `[data-pill-transient]` never count.
 - A `<form>` handles its own `submit` and calls `e.preventDefault()` first: the sandbox never navigates, so a form left to submit does nothing.
-- Host overlays: {{2}}`pill.menu(items)` (1 to 40 `{ id, label, danger?, disabled? }`; answers the id chosen or null){{/2}}{{3}}`pill.menu(items)` or `pill.menu({ items, anchor })` (1 to 40 `MenuItem`s, `"-"` a rule between groups; `anchor`, the button pressed, opens it there, on a phone a sheet; answers the id chosen or null){{/3}}, `pill.confirm({ title, body?, confirm?, danger? })` (answers true or false), `pill.toast(message, { label }?)`, `pill.select({ title?, options: [{ id, label }], multiple? })`, `pill.open({ kind, id })` to open a thread, item, outcome or wiki page in Pill{{3}} (never a web page: copy its address with `pill.clipboard.write`, under a `link` icon){{/3}}.
+- Host overlays: {{2}}`pill.menu(items)` (1 to 40 `{ id, label, danger?, disabled? }`; answers the id chosen or null){{/2}}{{3}}`pill.menu({ items, anchor? })` (1 to 40 `MenuItem`s, `"-"` a rule between groups; `anchor`, the button pressed, opens it there, on a phone a sheet; answers the id chosen or null){{/3}}, `pill.confirm({ title, body?, confirm?, danger? })` (answers true or false), `pill.toast(message, { label }?)`, `pill.select({ title?, options: [{ id, label }], multiple? })`, `pill.open({ kind, id })` to open a thread, item, outcome or wiki page in Pill{{3}} (never a web page: copy its address with `pill.clipboard.write`, under a `link` icon){{/3}}.
 - `pill.clipboard.write(text)` copies (answers true once copied): the frame's origin is opaque, so `navigator.clipboard` always refuses (the lint refuses it too). Call it from the member's own tap, click or key handler: a copy with no user activation behind it (on load, from a timer or a subscription) copies nothing and answers false.
 - `pill.badge?.set({ count?, tone?, icon?, label? })` and `pill.badge?.clear()`: this View's own badge on the sidebar, as Icons and badges says. Set it whenever what waits changes (a set that changes nothing sends nothing). Always write `pill.badge?.set({ … }).catch(() => {})` and `pill.badge?.clear().catch(() => {})`: an app from before badges has no `pill.badge`, and without the `?.` the View would stop there, before `pill.ready()`; and it is refused on a View not pinned yet, in a preview of an earlier version, in a workspace that asks before commands, and by a hub from before badges.
 - `pill.route.get()`, `pill.route.set(params)`, `pill.route.subscribe(cb)`: query parameters in the page's URL.
@@ -1442,7 +1442,8 @@ mod tests {
         let only = taught.lines().find(|line| line.starts_with("- **Kit 3 only**: ")).expect("what is kit 3's alone");
         assert!(only.contains("`kit_version: 3`") && only.contains("an older app stops opening it"), "{only}");
         assert!(only.contains("those seven helpers") && KIT3_HELPERS.len() == 7, "{only}");
-        let helpers = taught.lines().find(|line| line.starts_with("- Helpers, on `pill.ui`")).and_then(|line| line.split_once("kit 3's ")).expect("the helpers, kit 3's last").1;
+        let named = taught.lines().find(|line| line.starts_with("- Helpers, on `pill.ui`")).expect("the helpers");
+        let helpers = named.split_once("kit 3's ").expect("kit 3's last").1;
         for helper in KIT3_HELPERS {
             assert!(helpers.contains(&format!("`{helper}`")), "{helper}");
         }
@@ -1457,6 +1458,18 @@ mod tests {
         ] {
             assert!(only.contains(kept) && needs(page) == 2, "{kept} is kit 2's too");
         }
+        // What is said of it that is no name of a class, a token or a helper.
+        for (said, page) in [
+            ("`data-tint`", "<p class=\"u-chip\" data-tone=\"fault\" data-tint></p>"),
+            ("`data-spin`", "<pill-icon name=\"clock\" data-spin></pill-icon>"),
+            ("a menu's `anchor`", "<script>pill.menu({ items, anchor: b })</script>"),
+            ("`\"-\"`", "<script>pill.menu([a, \"-\", b])</script>"),
+        ] {
+            assert!(only.contains(said) && needs(page) == 3, "{said} is kit 3's alone");
+        }
+        // A `splitPane` with neither pane throws, and the smoke check's
+        // stand-in does not look for them.
+        assert!(named.contains("`splitPane` over a `.u-split-list` and a `.u-split-detail`;"));
         for page in ["<p style=\"color:var(--u-text-3)\"></p>", "<p style=\"color:var(--u-warn)\"></p>", "<p class=\"u-chip\" data-tone=\"ok\"></p>", "<pill-icon name=\"check\"></pill-icon>", "<p class=\"u-prose\"></p>"] {
             assert_eq!(needs(page), 3, "{page}");
         }
@@ -1481,10 +1494,14 @@ mod tests {
         let linted = crate::sidebar_page_lint::check_with_slots(GUIDE_SKELETON, None, 3);
         assert_eq!(crate::sidebar_page_lint::report(&linted, 3), None);
         assert_eq!(crate::sidebar_page_lint::kit_needed(GUIDE_SKELETON, 3), 3);
-        // It starts as loading, says nothing is open as it draws what it
-        // read, and says so when the feed is refused.
-        for said in ["groups: [], follow: true, empty: \"Loading\"", "selected: at, empty: \"Nothing open\"", "else list.update({ empty: \"Could not load\" })", "});\npill.ready();\n"] {
+        // It starts as loading, says nothing is open only once it has read
+        // that, and says so when the feed is refused: in one place, so a
+        // press of Open or All before then says no other.
+        for said in ["all = false, none = \"Loading\";", "groups: [], follow: true, empty: none,", "selected: at, empty: none,", "r ? r.title : none;", "(c) => { none = \"Could not load\"; if (Array.isArray(c)) { rows = c[c.length - 1]; none = \"Nothing open\"; } draw(); });\npill.ready();\n"] {
             assert_eq!(GUIDE_SKELETON.matches(said).count(), 1, "{said}");
+        }
+        for word in ["\"Loading\"", "\"Nothing open\"", "\"Could not load\""] {
+            assert_eq!(GUIDE_SKELETON.matches(word).count(), 1, "{word} is said by `none` alone");
         }
         let up = || Command::SidebarPageUpsert(pill_proto::SidebarPageUpsert { title: Some("Work".into()), html: Some(GUIDE_SKELETON.into()), ..Default::default() });
         let none = HashSet::new();
