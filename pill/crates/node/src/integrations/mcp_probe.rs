@@ -287,13 +287,16 @@ mod tests {
         let args = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
         let url = format!("http://{there}/mcp");
         assert_eq!(closed_app(&args(&["--transport=streamablehttp", &url])).await, None, "open");
-        // Bound and never listening: a connection there is refused, and the
-        // port is no one else's to take while it is asked.
-        let bound = tokio::net::TcpSocket::new_v4().unwrap();
-        bound.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let nobody = bound.local_addr().unwrap();
+        // The port a held connection was made from: nothing ever listened
+        // there, so one more is refused, and it is no one else's to take. Not
+        // a listener's just closed: a process another test starts may hold a
+        // copy of it a moment longer. Nor one only bound: macOS says nothing.
+        let client = tokio::net::TcpSocket::new_v4().unwrap();
+        client.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let client = client.connect(there).await.unwrap();
+        let nobody = client.local_addr().unwrap();
         assert_eq!(closed_app(&args(&["--transport=streamablehttp", &format!("http://{nobody}/mcp")])).await, Some(nobody.to_string()), "closed");
-        drop(bound);
+        drop(client);
         assert_eq!(closed_app(&args(&["--stdio", "127.0.0.1", "http://192.0.2.1:9/mcp", "file:///127.0.0.1"])).await, None, "none of this machine's");
     }
 

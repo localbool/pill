@@ -4506,6 +4506,46 @@ rl.on("line", (line) => {
         let _ = std::fs::remove_dir_all(runner.data.parent().unwrap());
     }
 
+    /// #87948: a batch opening whose server answers just before its close
+    /// comes is never kept after it, and its process ends. The catalog, which
+    /// a session is kept under, is held from before that answer until after
+    /// the close, so the close always lands between the two.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_batch_opening_answered_as_its_close_comes_is_never_kept() {
+        for session_id in [Some("s-1"), None] {
+            // Answers `initialize` only once `go` is there.
+            let go = std::env::temp_dir().join(format!("pill-mcp-host-go-{}", uuid::Uuid::new_v4().simple()));
+            let pid = pid_file();
+            let script = format!(r#"echo $$ > '{}'; read -r line; while [ ! -e '{}' ]; do sleep 0.01; done; printf '{{"jsonrpc":"2.0","id":1,"result":{{}}}}\n'; while read -r line; do :; done"#, pid.display(), go.display());
+            let spec = spec(stdio(&script), &[]);
+            let server = spec.id.clone();
+            let host = host_with(spec);
+            let key: Key = (thread(), server.clone(), "s-1".into());
+            let opening = tokio::spawn({
+                let host = host.clone();
+                async move { host.call(key, Some("h-1"), json!([initialize()]), quiet()).await }
+            });
+            until("its process started", || host.held_and_spawned() == (1, 1)).await;
+            let closed = {
+                let _catalog = host.catalog();
+                std::fs::write(&go, "").unwrap();
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while host.init_health().get(&server).is_none_or(|health| health.samples == 0) {
+                    assert!(Instant::now() < deadline, "its server answered: not in time");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                host.close(&thread(), &server, session_id)
+            };
+            assert_eq!(closed, 0, "{session_id:?}: not open yet as it is closed");
+            assert_eq!(opening.await.unwrap(), Err(ENDED.to_owned()), "{session_id:?}");
+            assert_eq!((host.open_sessions(), host.processes(), host.held_and_spawned()), (0, 0, (0, 1)), "{session_id:?}: nothing left of it");
+            let ran = pid_in(&pid).await;
+            until("its process ended", || gone(ran)).await;
+            let _ = (std::fs::remove_file(&go), std::fs::remove_file(&pid));
+        }
+    }
+
     /// A check of the sign-in runs its own server, outside this host's
     /// sessions. One renewing the account as its profile is signed out,
     /// removed or given another secret is ended for it, never waited out,
