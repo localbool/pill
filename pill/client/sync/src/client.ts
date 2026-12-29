@@ -122,6 +122,11 @@ interface Watched {
   gen?: number;
   /** Of a thread: the watches that show it, each by a token of its own. With none, those left only keep it: it rests. */
   shows?: Set<object>;
+  /**
+   * Of a thread: the watches whose view it is, shown now or only out of sight, each by its token: those that showed it or
+   * moved it, until they are let go of. One that only reads it ahead is none: with no other left, its view is put back.
+   */
+  views?: Set<object>;
   /** Of a thread: the worker was last told that it rests (`rest`), not that it is shown (`wake`). */
   resting?: boolean;
   /** Of a thread: how many `wake`s the worker has not answered (`woken`): until it has, `value` may be one from its rest. */
@@ -955,38 +960,48 @@ export class Pill {
 
   /** `shows`: of a thread, this watch's token where it shows the thread rather than only keeps it (`Watched.shows`). */
   private watch<T>(key: string, what: Want, fn: Listener<T>, shows?: object): () => void {
-    let w = this.watched.get(key);
-    if (!w) {
-      w = { sub: this.nextSub++, key, value: undefined, has: false, pending: false, cut: false, sent: false, listeners: new Set() };
-      this.watched.set(key, w);
-      this.bySub.set(w.sub, w);
-      if ("thread" in what) w.limit = what.limit ?? 200;
-      this.subLater(w.sub, what);
-      if ("thread" in what) this.showing(w, shows);
+    const was = this.watched.get(key);
+    const held: Watched = was ?? { sub: this.nextSub++, key, value: undefined, has: false, pending: false, cut: false, sent: false, listeners: new Set() };
+    if (!was) {
+      this.watched.set(key, held);
+      this.bySub.set(held.sub, held);
+      if ("thread" in what) held.limit = what.limit ?? 200;
+      this.subLater(held.sub, what);
     } else {
-      const kept = this.poolOf(key)?.take(key) === true;
-      // Kept for fewer pieces than are asked for now: the same subscription, asked again for as many.
-      if (kept && "thread" in what && (what.limit ?? 200) > (w.limit ?? 200)) {
-        w.limit = what.limit ?? 200;
-        this.subLater(w.sub, what);
+      this.poolOf(key)?.take(key);
+      // Held for fewer pieces than are asked for now, kept or read ahead: the same subscription, asked again for as many.
+      if ("thread" in what && (what.limit ?? 200) > (held.limit ?? 200)) {
+        held.limit = what.limit ?? 200;
+        this.subLater(held.sub, what);
       }
-      if ("thread" in what) this.showing(w, shows);
-      if (w.has) fn(w.value as T, w.pending, w.cut);
     }
-    w.listeners.add(fn as Listener<never>);
-    const held = w;
+    held.listeners.add(fn as Listener<never>);
+    if ("thread" in what) this.showing(held, shows);
     // Each stop lets go once: a stale one called again, after the key was let go and watched anew, must not take
     // the newer watch (`watched` holds the new entry under the same key) with it.
     let stopped = false;
-    return () => {
+    const stop = () => {
       if (stopped) return;
       stopped = true;
       held.listeners.delete(fn as Listener<never>);
+      if (shows) held.shows?.delete(shows), held.views?.delete(shows);
       if (this.watched.get(held.key) !== held) return;
       if (held.listeners.size === 0) this.leave(held);
-      // A thread those left may only keep: it rests then, its view as it is for them.
+      // A thread those left may only keep. A pane's among them, it rests with its view as it is; read ahead alone, it is
+      // no one's view any more, and is put back as if nothing were left.
+      else if (held.moved && !held.views?.size) this.putBack(held);
       else if (held.shows) this.showing(held);
     };
+    if (held.has) {
+      try {
+        fn(held.value as T, held.pending, held.cut);
+      } catch (e) {
+        // The caller gets nothing to stop it with: nothing of it stays.
+        stop();
+        throw e;
+      }
+    }
+    return stop;
   }
 
   /**
@@ -994,7 +1009,7 @@ export class Pill {
    * last goes. Never with `gen`: a watch at rest still holds its view, which stays where its reader left it.
    */
   private showing(w: Watched, shows?: object) {
-    if (shows) (w.shows ??= new Set()).add(shows);
+    if (shows) (w.shows ??= new Set()).add(shows), (w.views ??= new Set()).add(shows);
     const resting = !w.shows?.size;
     if (resting === (w.resting ?? false)) return;
     w.resting = resting;
@@ -1025,22 +1040,27 @@ export class Pill {
       this.release(w.key);
       return;
     }
-    if (pool === this.kept.threads && !w.moved) this.showing(w);
-    else if (w.moved) {
-      // Opened again, a thread is at its live tail with the pieces a watch asks for, never where it was left: the worker
-      // puts its view back so. A window away from the tail, or one saying where it jumped, is not shown again meanwhile,
-      // nor is one still on its way from before (`gen`).
-      w.moved = false;
-      w.gen = (w.gen ?? 0) + 1;
-      w.resting = true;
-      this.post({ op: "rest", sub: w.sub, gen: w.gen });
-      const value = w.value as Window;
-      if (value.detached || value.jumping !== undefined || value.jumped !== undefined || value.jumpFailed !== undefined) {
-        w.has = false;
-        w.value = undefined;
-      }
-    }
+    if (w.moved) this.putBack(w);
+    else if (pool === this.kept.threads) this.showing(w);
     pool.hold(w.key);
+  }
+
+  /**
+   * No one's view of a thread is left (`Watched.views`), and the last one moved it. Opened again, a thread is at its live
+   * tail with the pieces a watch asks for, never where it was left: the worker puts its view back so. A window away from
+   * the tail, or one saying where it jumped, is not shown again meanwhile, nor is one still on its way from before (`gen`).
+   */
+  private putBack(w: Watched) {
+    w.moved = false;
+    w.gen = (w.gen ?? 0) + 1;
+    w.resting = true;
+    this.post({ op: "rest", sub: w.sub, gen: w.gen });
+    const value = w.value as Window | undefined;
+    if (value && (value.detached || value.jumping !== undefined || value.jumped !== undefined || value.jumpFailed !== undefined)) {
+      w.has = false;
+      w.value = undefined;
+    }
+    this.tellFresh(w);
   }
 
   /** A watch is let go of, in the worker too. */
@@ -1174,10 +1194,15 @@ export class Pill {
     }
     let stopped = false;
     const self = this;
-    // Only while something shows the thread: a watch let go of never moves the view kept of it.
+    // Only until it is let go of: it never moves the view kept of the thread then, nor one another watch has since.
     const shown = () => {
       const w = self.watched.get(key);
-      return w && w.listeners.size > 0 ? w : undefined;
+      return w && !stopped && w === held ? w : undefined;
+    };
+    /** The view is moved, so it is this watch's to hold, whether or not it showed the thread before. */
+    const moves = (w: Watched) => {
+      w.moved = true;
+      (w.views ??= new Set()).add(token);
     };
     return {
       get value() {
@@ -1186,20 +1211,20 @@ export class Pill {
       more(count = 200) {
         const w = shown();
         if (!w) return;
-        w.moved = true;
+        moves(w);
         self.post({ op: "more", sub: w.sub, count });
       },
       reading(seq: number | null) {
         // The reader gone is said even of a thread only kept: its view must not be held for nobody.
         const w = seq === null ? self.watched.get(key) : shown();
         if (!w) return;
-        if (seq !== null) w.moved = true;
+        if (seq !== null) moves(w);
         self.post({ op: "reading", sub: w.sub, seq });
       },
       jumpTo(seq: number, limit?: number) {
         const w = shown();
         if (!w) return;
-        w.moved = true;
+        moves(w);
         self.post(limit !== undefined ? { op: "jump", thread, seq, limit } : { op: "jump", thread, seq });
       },
       moreNewer() {
@@ -1217,6 +1242,7 @@ export class Pill {
       stop() {
         stopped = true;
         held?.shows?.delete(token);
+        held?.views?.delete(token);
         if (fresh) held?.fresh?.delete(fresh);
         letGo();
       },

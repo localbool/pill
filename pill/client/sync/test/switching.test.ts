@@ -298,6 +298,63 @@ test("page: a thread left away from its live tail is put back there, and not dra
   void p.pill.stop();
 });
 
+test("page: a thread left at an old piece is put back at its live tail though it is still read ahead; one only out of sight stays where it is", async () => {
+  const old = () => win(A, 2, { detached: true, jumped: 1 });
+  for (const how of ["gone while shown", "gone while out of sight"] as const) {
+    const p = page();
+    const ahead = p.pill.watchThread(A, () => {}, 200, { resting: true });
+    const a = await p.open(A);
+    a.watch.jumpTo(1);
+    p.give(a.sub, old());
+    const before = p.sent.length;
+    // Its pane out of sight still has it as its view: kept where the reader left it, and there again as it comes back.
+    a.watch.rest(true);
+    assert.deepEqual(p.sent.slice(before), [{ op: "rest", sub: a.sub }], how);
+    assert.equal(p.pill.thread(A)?.detached, true, how);
+    a.watch.rest(false);
+    if (how === "gone while out of sight") a.watch.rest(true);
+    a.watch.stop();
+    assert.deepEqual(p.sent.at(-1), { op: "rest", sub: a.sub, gen: 1 }, `${how}: put back`);
+    assert.equal(p.pill.thread(A), undefined, how);
+    // A stale call of the pane that went moves nothing.
+    const told = p.sent.length;
+    a.watch.jumpTo(1);
+    a.watch.more();
+    a.watch.reading(2);
+    assert.equal(p.sent.length, told, how);
+    // Opened again: never the old window, one still on its way neither, only the live tail.
+    const again: Window[] = [];
+    const back = p.pill.watchThread(A, (w) => again.push(w));
+    p.give(a.sub, old());
+    assert.equal(again.length, 0, how);
+    p.give(a.sub, win(A, 9), 1);
+    assert.deepEqual(again.map((w) => [w.last, w.detached]), [[9, undefined]], how);
+    // Left where it was not moved, it only rests; what reads it ahead alone puts nothing back.
+    back.stop();
+    assert.deepEqual(p.sent.at(-1), { op: "rest", sub: a.sub }, how);
+    ahead.stop();
+    assert.equal(p.sent.filter((m) => m.op === "rest" && m.gen !== undefined).length, 1, how);
+    assert.deepEqual(p.unsubs(), [], how);
+    void p.pill.stop();
+  }
+});
+
+test("page: a thread read ahead for fewer pieces than its screen asks for is asked for as many; a listener that throws leaves nothing behind", async () => {
+  const p = page();
+  p.pill.watchThread(A, () => {}, 100, { resting: true });
+  await tick();
+  const { sub } = p.subs()[0]!;
+  p.give(sub, win(A, 3));
+  assert.throws(() => p.pill.watchThread(A, () => assert.fail("no screen")), /no screen/);
+  assert.deepEqual(p.sent.at(-1), { op: "rest", sub }, "it rests again, with nothing that shows it");
+  p.give(sub, win(A, 4));
+  p.pill.watchThread(A, () => {}, 300);
+  await tick();
+  assert.deepEqual(p.subs().filter((s) => s.sub === sub).map((s) => (s.what as { limit?: number }).limit), [100, 200, 300]);
+  assert.deepEqual(p.sent.filter((m) => m.op === "rest" || m.op === "wake").map((m) => m.op), ["rest", "wake", "rest", "wake"]);
+  void p.pill.stop();
+});
+
 test("page: watched again for more pieces than it was kept for, the same subscription is asked for as many", async () => {
   const p = page();
   const a = await p.open(A);
