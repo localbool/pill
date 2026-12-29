@@ -12,6 +12,7 @@ import { isSlowRelay, lineTakesBytes, mayCrossRelay, send } from "../sync";
 import { directUpload, hubPipelinesUploads, relayFragment } from "../files/stream";
 import { altFrom, cleanFilename, imageProblem, uploadRefusal, uploadedAsset } from "./editing";
 import { wikiOfKey } from "../md/imageRef";
+import { cutOff } from "../shell/link";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/wiki";
 
@@ -70,7 +71,7 @@ export async function uploadWikiImage(wiki: string, file: File, filename = file.
   filename = cleanFilename(filename, file.type);
   const why = imageProblem({ name: filename, type: file.type, size: file.size });
   if (why) throw new UploadError(why);
-  if (typeof navigator !== "undefined" && navigator.onLine === false) throw new UploadError(t("wiki.pic.offline"));
+  if (cutOff()) throw new UploadError(t("wiki.pic.offline"));
   // A send that fails (the line gone) is said as such, never as the line's own words.
   const sent: Send = (name, args) =>
     via.send(name, args).catch(() => {

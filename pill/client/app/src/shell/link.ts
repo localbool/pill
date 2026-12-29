@@ -895,16 +895,31 @@ export function inDesktop(origin: string, w: object = {}): boolean {
 
 /**
  * Whether the hub this screen shows is on this very computer. In the desktop app: while Pill runs here, not while it is
- * connected to another device. With no shell, a browser on loopback (`inDesktop`), until it was moved to another
- * device's Pill (`kept`, its `pill.hub`, no longer names this page's own address).
+ * connected to another device. With no shell, a browser on loopback by any of its names, until it was moved to another
+ * device's Pill (`kept`, its `pill.hub`, no longer names this page's own address). Plain http alone, as a hub serves
+ * its own computer: the Android app's page is `https://localhost`, on no hub's computer.
  */
 export function hubIsThisComputer(origin: string = globalThis.location?.origin ?? "", w: object = globalThis, kept: unknown = keptHere()): boolean {
+  return (inDesktop(origin, w) || /^http:\/\/(localhost|\[::1\])(:\d+)?$/.test(origin)) && !movedAway(origin, w, kept);
+}
+
+/**
+ * Whether this window signs itself in to the hub it shows, so "Sign in again" is not offered: the desktop app's, while
+ * Pill runs here. A browser at `localhost` or `[::1]` is on the hub's computer too, and signs in by hand.
+ */
+export function signsItselfIn(origin: string = globalThis.location?.origin ?? "", w: object = globalThis, kept: unknown = keptHere()): boolean {
   return inDesktop(origin, w) && !movedAway(origin, w, kept);
 }
 
 /**
+ * Whether the browser says it has no network, and this page's hub needs one: never where the hub is on this computer
+ * (`hubIsThisComputer`), since WebKitGTK says "offline" on some Linux computers whose own hub answers.
+ */
+export const cutOff = (): boolean => globalThis.navigator?.onLine === false && !hubIsThisComputer();
+
+/**
  * Whether this page stands on the computer its hub runs on, so an address or a command of that computer's own works from
- * here: as `hubIsThisComputer`, and a plain browser too, by any name of its own computer (`localhost`, `[::1]`).
+ * here: as `hubIsThisComputer`, by any loopback address.
  */
 export function onHubsComputer(origin: string = globalThis.location?.origin ?? "", w: object = globalThis, kept: unknown = keptHere()): boolean {
   try {

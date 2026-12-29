@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_programs::{again_in_mount, in_mount, own_libraries, plant_libc, plant_program, write_program};
+use crate::test_programs::{again_in_mount, in_mount, open_to_write, own_libraries, plant_libc, plant_program, write_program};
 use std::os::unix::fs::symlink;
 
 /// A person's home in a folder of the test's own, gone with it: Pill's
@@ -54,12 +54,17 @@ impl Home {
     }
 
     /// Everything in the home but the folders, and the desktop's own index of its entries, by its path.
+    /// `update-desktop-database` writes the index as `.mimeinfo.cache.XXXXXX` first, there for a moment
+    /// after an add.
     fn files(&self) -> Vec<String> {
+        fn is_index(name: &str) -> bool {
+            name == "mimeinfo.cache" || name.starts_with(".mimeinfo.cache.")
+        }
         fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
             for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
                 if entry.file_type().unwrap().is_dir() {
                     walk(&entry.path(), root, out);
-                } else if entry.file_name() != "mimeinfo.cache" {
+                } else if !is_index(&entry.file_name().to_string_lossy()) {
                     out.push(entry.path().strip_prefix(root).unwrap().display().to_string());
                 }
             }
@@ -90,8 +95,14 @@ fn until(what: &str, mut so: impl FnMut() -> bool) {
     }
 }
 
+/// Once an add has ended, and its copy can be run. The service writes it in
+/// this process, so a program another test starts meanwhile holds it open too
+/// until it is that program, and running it is refused (`ETXTBSY`). Pill itself
+/// has quit before its copy opens.
 fn settled(service: &Arc<AppImageService>) -> AppImageState {
     until("the add settles", || service.state().state != Standing::Adding);
+    let canonical = &service.places.canonical;
+    until("nothing writes the copy", || !canonical.is_file() || !open_to_write(canonical));
     service.state()
 }
 
@@ -108,6 +119,20 @@ fn gone_pid() -> u32 {
 
 fn mode_of(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().mode() & 0o7777
+}
+
+/// What [`settled`] waits for is what keeps a program from running.
+#[test]
+fn a_program_open_to_write_is_known_and_cannot_run() {
+    let home = Home::new("busy");
+    let program = home.image("home/program", "ran");
+    assert!(!open_to_write(&program));
+    let writer = std::fs::OpenOptions::new().append(true).open(&program).unwrap();
+    assert!(open_to_write(&program));
+    assert_eq!(Command::new(&program).status().unwrap_err().raw_os_error(), Some(libc::ETXTBSY));
+    drop(writer);
+    until("it is let go", || !open_to_write(&program));
+    assert!(Command::new(&program).status().unwrap().success());
 }
 
 /// Permissions stop nobody who is root.

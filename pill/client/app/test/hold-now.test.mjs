@@ -63,6 +63,8 @@ const REMOTE = { url: "wss://studio.example/", device: "dev_1", token: "t" };
 const HERE = [
   ["the desktop app, Pill running here", { origin: PAGE, mode: "local" }],
   ["a browser on the hub's own computer", { origin: PAGE }],
+  ["the same, at localhost", { origin: "http://localhost:7640" }],
+  ["the same, at [::1]", { origin: "http://[::1]:7640" }],
 ];
 const ELSEWHERE = [
   ["the desktop app, connected to another device", { origin: PAGE, mode: "connected", kept: REMOTE }],

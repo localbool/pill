@@ -79,6 +79,25 @@ test("this computer's own hub: the desktop app while Pill runs here, a browser o
   assert.equal(is({}, { url: "wss://studio.example/" }), false, "moved");
   assert.equal(is({}, RELAY), false);
   assert.equal(is({}, null, "https://app.pill.link"), false);
+  // By any name of its own computer, over plain http alone: the Android app's own page is https://localhost.
+  for (const at of ["http://127.0.0.1:7640", "http://localhost:7640", "http://[::1]:7640", "http://localhost"]) {
+    assert.equal(is({}, null, at), true, at);
+    assert.equal(is({}, { url: `${at.replace("http", "ws")}/` }, at), true, `${at}, its own hub kept`);
+    assert.equal(is({}, { url: "wss://studio.example/" }, at), false, `${at} moved`);
+    assert.equal(is({}, RELAY, at), false, `${at} moved, by a relay`);
+  }
+  for (const at of ["https://localhost", "https://localhost:7640", "capacitor://localhost", "http://192.168.1.20:7640", "http://studio.tail1.ts.net:7640", "http://localhost.example", "http://pill.localhost:7640", "null", ""]) assert.equal(is({}, null, at), false, at);
+});
+
+test("a window that signs itself in again: the desktop app's, never a browser at localhost, which is offered it", () => {
+  const signs = (w, kept = null, origin = PAGE) => L.signsItselfIn(origin, w, kept);
+  assert.deepEqual([signs(win()), signs(win({ mode: "connected" })), signs(win({ mode: "choosing" }))], [true, false, false]);
+  assert.equal(signs({}, { url: "wss://studio.example/" }), false);
+  for (const at of ["http://localhost:7640", "http://[::1]:7640", "https://localhost", "https://app.pill.link"]) assert.equal(signs({}, null, at), false, at);
+  for (const file of ["shell/Sidebar.tsx", "shell/InitialSync.tsx"]) {
+    const src = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
+    assert.ok(src.includes("signsItselfIn()") && !src.includes("hubIsThisComputer"), file);
+  }
 });
 
 test("a page on its hub's own computer: a plain browser by any name of it too, never one that shows another device's Pill", () => {

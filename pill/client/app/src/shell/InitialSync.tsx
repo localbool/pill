@@ -23,7 +23,7 @@ import { mode } from "../theme";
 import { LOCKUP } from "../ui";
 import { retryLine, showSyncState, useSync } from "./hub";
 import type { SyncState } from "./hub";
-import { hubIsThisComputer, lineNote, linkWordSaid, signInAgain, syncDetail, syncPercent, syncStage } from "./link";
+import { lineNote, linkWordSaid, signInAgain, signsItselfIn, syncDetail, syncPercent, syncStage } from "./link";
 import { getPlatform } from "../platform";
 import { inTerminal } from "../kit/terminalRows";
 import { DisconnectOther } from "./DisconnectOther";
@@ -72,7 +72,7 @@ export function InitialSyncGate(props: { sync: Accessor<SyncState> }): JSX.Eleme
   // device may only be asleep, and the pairing still holds); elsewhere, to the sign-in page. None where the Pill is this computer's own.
   const chooses = () => desktopMode() === "connected";
   const [leaving, setLeaving] = createSignal(false);
-  const web = () => !chooses() && (props.sync().asWeb || !hubIsThisComputer());
+  const web = () => !chooses() && (props.sync().asWeb || !signsItselfIn());
   return (
     <Show when={props.sync().gate}>
       <div

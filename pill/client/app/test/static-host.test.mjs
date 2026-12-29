@@ -1060,10 +1060,12 @@ test("on a static host: a bare visit is a calm sign-in page, pill.link's redirec
         await app.run(`(() => { const d = document.createElement('div'); d.id = 'held-here'; d.dataset.unsaved = ''; document.body.append(d); return true; })()`);
         await kept("held");
         await app.run(`(document.getElementById('held-here').remove(), true)`);
-        step("a vanished chunk while offline: no reload into a page that cannot load, the update banner");
-        await app.run(`(Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false }), true)`);
+        step("a vanished chunk while offline, the hub elsewhere: no reload into a page that cannot load, the update banner");
+        // This page is at `localhost`, so its hub is taken for this computer's own until `pill.hub` names another's.
+        const before = await app.run(`localStorage.getItem('pill.hub')`);
+        await app.run(`(localStorage.setItem('pill.hub', JSON.stringify({ url: 'https://studio.example' })), Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false }), true)`);
         await kept("offline");
-        await app.run(`(delete navigator.onLine, navigator.onLine)`);
+        await app.run(`(${before === null ? "localStorage.removeItem('pill.hub')" : `localStorage.setItem('pill.hub', ${JSON.stringify(before)})`}, delete navigator.onLine, navigator.onLine)`);
 
         step("nothing to lose and online: the page loads again");
         await app.run(`(window.__page = 1, sessionStorage.removeItem('pill.chunk-reload'), __pill.assistant.clear().catch(() => {}), true)`);
@@ -1073,6 +1075,11 @@ test("on a static host: a bare visit is a calm sign-in page, pill.link's redirec
         assert.match(second, /^failed: /);
         await new Promise((r) => setTimeout(r, 1_500));
         assert.equal(await app.run(`window.__page`), 2, "no second reload");
+
+        step("said to be offline, the hub on this computer: the page loads again all the same");
+        await app.run(`(Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false }), true)`);
+        await app.run(`(window.__page = 3, sessionStorage.removeItem('pill.chunk-reload'), __pill.assistant.clear().catch(() => {}), true)`);
+        await app.until(`typeof __pill !== 'undefined' && window.__page === undefined && !!sessionStorage.getItem('pill.chunk-reload')`, 30_000);
       } finally {
         renameSync(`${at}.gone`, at);
       }

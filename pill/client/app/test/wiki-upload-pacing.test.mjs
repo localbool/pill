@@ -297,3 +297,33 @@ test("a file's name made one the hub keeps before anything is sent: nothing invi
   await assert.rejects(A.uploadWikiImage("prj_1", new File(["x"], "notes\u200F.txt", { type: "text/plain" }), "notes\u200F.txt", {}, { send: quiet.send }), (e) => e instanceof A.UploadError && /Only PNG, JPEG, WebP, GIF, AVIF or SVG/.test(e.message));
   assert.deepEqual(quiet.sent, []);
 });
+
+test("a browser that says it is offline: a picture still goes to a hub on this computer, and none to a hub elsewhere", async () => {
+  const was = ["navigator", "location", "localStorage"].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+  const set = (k, value) => Object.defineProperty(globalThis, k, { value, configurable: true });
+  const at = (origin, kept = null) => (set("location", { origin }), set("localStorage", { getItem: (k) => (k === "pill.hub" && kept ? JSON.stringify(kept) : null) }));
+  const REMOTE = { url: "wss://studio.example/", device: "dev_1", token: "t" };
+  const { f } = picture("a.png", 4 * KiB, 9);
+  try {
+    set("navigator", { onLine: false });
+    for (const origin of ["http://127.0.0.1:7640", "http://localhost:7640", "http://[::1]:7640"]) {
+      at(origin);
+      const line = relayLine();
+      assert.match((await A.uploadWikiImage("prj_1", f, f.name, {}, { send: line.send })).asset, /^was_/, origin);
+      // The hub gone all the same: said as a send that failed.
+      const lost = async () => Promise.reject(new Error("gone"));
+      await assert.rejects(A.uploadWikiImage("prj_1", f, f.name, {}, { send: lost }), (e) => e instanceof A.UploadError && e.message === "The picture didn’t upload. Check your connection and try again.");
+    }
+    for (const [origin, kept] of [["https://studio.example", null], ["https://app.pill.link", REMOTE], ["https://localhost", REMOTE], ["capacitor://localhost", REMOTE], ["http://127.0.0.1:7640", REMOTE]]) {
+      at(origin, kept);
+      let sent = 0;
+      await assert.rejects(A.uploadWikiImage("prj_1", f, f.name, {}, { send: async () => (sent++, { ok: false }) }), (e) => e instanceof A.UploadError && /^You’re offline\./.test(e.message), origin);
+      assert.equal(sent, 0, `${origin}: nothing sent`);
+    }
+    set("navigator", { onLine: true });
+    at("https://studio.example");
+    assert.ok((await A.uploadWikiImage("prj_1", f, f.name, {}, { send: relayLine().send })).asset);
+  } finally {
+    for (const [k, d] of was) d ? Object.defineProperty(globalThis, k, d) : delete globalThis[k];
+  }
+});

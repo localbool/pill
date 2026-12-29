@@ -75,7 +75,7 @@ import { useSync } from "./hub";
 import { lineMs, lowBandwidthRead } from "../lowBandwidth";
 import { leaveOther } from "./leave";
 import { desktopMode } from "./workspace";
-import { hubIsThisComputer, hubLines, lineFault, healthNote, lineNote, lowBandwidthFacts, lowBandwidthNote, showSignInAgain, signInAgain } from "./link";
+import { hubLines, lineFault, healthNote, lineNote, lowBandwidthFacts, lowBandwidthNote, showSignInAgain, signInAgain, signsItselfIn } from "./link";
 import { getPlatform } from "../platform";
 import { newKeys, searchKeys } from "./keyHints";
 import { takePopoutClick, threadPopoutTarget } from "./popout";
@@ -3222,7 +3222,7 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
             <span class="n">{t("common.hub")}</span>
             <span class="v">{linkWordSaid(props.line)}</span>
             <For each={hubLines(props.line, props.sync)}>{(said) => <span class="hsy num">{said}</span>}</For>
-            <Show when={showSignInAgain(props.line, hubIsThisComputer())}>
+            <Show when={showSignInAgain(props.line, signsItselfIn())}>
               <button type="button" class="btn hsi" aria-disabled={leaving() ? "true" : undefined} aria-busy={leaving() ? "true" : undefined} onClick={again}>
                 {leaving() ? t("shell.health.disconnecting") : t("shell.health.signInAgain")}
               </button>

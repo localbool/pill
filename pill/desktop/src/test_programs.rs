@@ -13,6 +13,24 @@ pub fn write_program(path: &Path, text: &str) {
     assert!(writer.wait().unwrap().success(), "{}", path.display());
 }
 
+/// Whether a process still has `path` open to write, so that running it now is
+/// refused (`ETXTBSY`): the kernel gives no lease to read a file that one has.
+#[cfg(target_os = "linux")]
+pub fn open_to_write(path: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::File::open(path).unwrap();
+    // SAFETY: it only asks for a lease on a descriptor that is open here, or gives it up.
+    let lease = |kind: libc::c_int| unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, kind) };
+    if lease(libc::F_RDLCK) == 0 {
+        // At once: a program started meanwhile shares it, and a file written under a lease is a signal to this process.
+        assert_eq!(lease(libc::F_UNLCK), 0);
+        return false;
+    }
+    let err = std::io::Error::last_os_error();
+    assert_eq!(err.raw_os_error(), Some(libc::EAGAIN), "{}: {err}", path.display());
+    true
+}
+
 /// A program planted at `path`: it notes that it was run, by its name in
 /// `ran`, and is then the system's own of that name, so what started it goes on.
 #[cfg(target_os = "linux")]

@@ -156,7 +156,7 @@ import { isIconControl } from "./kit/tipWords";
 import { toast } from "./kit/Toast";
 import { isApplePlatform } from "./shell/newShortcut";
 import { startScrollPassThrough } from "./shell/scrollPassThrough";
-import { HUB_KEY, holdHub, keptConfig, noteKeptHub, openHub, sealHub, unsealed, wipePending, wipeUnopened } from "./shell/link";
+import { HUB_KEY, cutOff, holdHub, keptConfig, noteKeptHub, openHub, sealHub, unsealed, wipePending, wipeUnopened } from "./shell/link";
 import { migrate } from "./hubConfig";
 import type { HubConfig } from "./hubConfig";
 import { connectionOf, defaultVia } from "./settings/deviceState";
@@ -209,7 +209,7 @@ watchResume();
  * opened before it asks for chunks that are gone, and gets the app's index.html instead. The page loads again, once:
  * a second failure within a minute is left to fail, so a chunk that is really broken never reloads in a loop. Only
  * when a reload loses nothing and lands somewhere: words typed and not kept, a hold (`unsaved.ts`), commands not yet
- * answered, or no network, and the import fails as it is and "Update ready" offers the reload instead. A chunk that came
+ * answered, or no network to a hub elsewhere, and the import fails as it is and "Update ready" offers the reload instead. A chunk that came
  * and threw as it was evaluated is not this: a reload would bring the same one, so its error is left to whoever asked,
  * and said in the console, since some who ask (a screen loaded ahead, a highlighter) go on without it and say nothing.
  */
@@ -223,7 +223,7 @@ window.addEventListener("vite:preloadError", (e) => {
   if (catalogFailed(e.payload)) return;
   const last = Number(sessionStorage.getItem(RELOADED) ?? 0);
   if (Date.now() - last < 60_000) return;
-  if (unsaved() || (status()?.waiting ?? 0) > 0 || !navigator.onLine) {
+  if (unsaved() || (status()?.waiting ?? 0) > 0 || cutOff()) {
     offerChunkReload();
     return;
   }
