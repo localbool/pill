@@ -1,11 +1,11 @@
 // The model capability controls and the composer's "by path" chips (`multimodal_input_controls`, src/features.ts) on
 // the real hub, in Chrome. The same walk on hubs that do not offer them, a Stable one (the part is
 // `FeatureStage::Redpill`) and a Redpill one told to leave them out, and on hubs that do, a Redpill one told nothing and
-// a Stable one told to by name: an account's models and their tags, what a model's editor offers (the editor itself is
-// `provider_model_picker`'s, on every hub), the capabilities of a model being added (a provider being added asks for
-// none), pill-router's models, and files pasted for Claude Code. Then a model's capabilities changed in place and kept.
-// Then one page, open all the while, as its hub stops offering them, offers them again, and restarts with nothing
-// changed.
+// a Stable one told to by name: an account's models and their tags, what a model's editor offers (an API provider's
+// models have the editor itself by `provider_model_picker`, on each of these hubs; a subscription's have it by this part
+// alone), the capabilities of a model being added (a provider being added asks for none), pill-router's models, and files
+// pasted for Claude Code. Then a model's capabilities changed in place and kept. Then one page, open all the while, as
+// its hub stops offering them, offers them again, and restarts with nothing changed.
 //
 //   CHROME=… node --test test/multimodal-live.test.mjs   (needs pill/target/release/pill-hub and a vite build)
 
@@ -23,6 +23,8 @@ const OFF = { PILL_HUB_FEATURES: "none" };
 const ACCOUNT = "Anthropic API";
 const MODEL = "claude-opus-5-6";
 const PLAIN = "claude-haiku-5-5";
+const SUBSCRIPTION = "ChatGPT";
+const SUBSCRIBED = ["gpt-6-terra", "gpt-6-luna"];
 const live = { skip: !process.env.CHROME && "CHROME is not set", timeout: 240_000 };
 
 /** The app on a demo hub started with `env` more, its workspace set up for the walk; `fn(app, thread)`, then all of it closed. */
@@ -53,6 +55,8 @@ async function onHub(t, env, opts, fn) {
     await send("api_provider.add", { name: ACCOUNT, preset: "anthropic", wire: "anthropic", models: { [MODEL]: "", [PLAIN]: "" }, harnesses: ["claude-code"], verify: false, key: "demo-anthropic-api" });
     await send("harness.set_auth", { harness: "claude-code", mode: "api", provider: ACCOUNT });
     await send("account.set_model", { account: ACCOUNT, model: MODEL, caps: { supports_vision: true, supports_pdf: true } });
+    // A subscription signed in, as the record has one: it names a credential. The demo's gateway is off, so none is sent.
+    await send("account.add", { name: SUBSCRIPTION, provider: "codex", kind: "sign_in", plan: "Plus", format: "responses", address: "https://chatgpt.com/backend-api/codex", credential: "demo-chatgpt", models: Object.fromEntries(SUBSCRIBED.map((m) => [m, ""])) });
     const thread = (await send("thread.create", { title: "Launch film review", model: MODEL, harness: "claude-code" })).row.id;
     await fn(app, thread);
   } finally {
@@ -84,6 +88,11 @@ const CHIPS = `[...document.querySelectorAll('#msg .ich')].map((c) => [c.dataset
 const openProvider = async (app) => {
   await to(app, PROVIDER);
   await app.until(`!!${row(MODEL)} && !!${row(PLAIN)}`, 20_000);
+};
+/** The subscription's own page, each of its models drawn with its switch: what a row lacks there is held back, not late. */
+const openSubscription = async (app) => {
+  await to(app, `#/settings/models/provider/${encodeURIComponent(SUBSCRIPTION)}`);
+  await app.until(SUBSCRIBED.map((m) => `!!${row(m)}?.querySelector('[role=switch]')`).join(" && "), 20_000);
 };
 const openRouter = async (app) => {
   await to(app, ROUTER);
@@ -118,6 +127,11 @@ async function walk(app, thread) {
   await app.run(`(${edit}.click(), true)`);
   await app.until("!document.querySelector('.us-page .acx-edit')", 10_000);
 
+  await openSubscription(app);
+  await sleep(300);
+  said.subscriptionEdits = await app.run(EDITS);
+
+  await openProvider(app);
   await app.run("(() => { const i = document.querySelector('.us-page .acx-addm input'); i.focus(); i.value = 'claude-lab-1'; i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()");
   await app.until("!!document.querySelector('.us-page .acx-addm details .acx-cap')", 10_000);
   await sleep(300);
@@ -148,6 +162,8 @@ const HIDDEN = {
   // An API provider's models are each changed in place on every hub, with no word of PDFs, audio or video.
   edits: 2,
   editor: ["Vision"],
+  // A subscription's are changed in place by this part alone.
+  subscriptionEdits: 0,
   addModel: ["Vision"],
   addProvider: [],
   router: { "claude-opus-5-6": ["Anthropic"], "gemini-4-neon": ["Chat"], "gpt-6-sol": ["Responses"] },
@@ -158,6 +174,7 @@ const SHOWN = {
   modelTags: ["Vision", "PDF"],
   edits: 2,
   editor: ["Vision", "PDF", "Audio", "Video"],
+  subscriptionEdits: 2,
   addModel: ["Vision", "PDF", "Audio", "Video"],
   // A provider is added with no word on what its models can do: that is said a model at a time, on its page.
   addProvider: [],

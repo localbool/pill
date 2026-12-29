@@ -195,7 +195,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     stable("token_efficiency_settings_ui", "Advanced Settings for check-in coalescing, wiki warm compaction, idle auto-compaction, role rotation, and Claude prompt cache TTL"),
     // The hub keeps what a model takes, and sends or withholds a file by it,
     // whatever is said here: unsaid, the app neither shows nor changes a
-    // model's PDFs, audio and video, and marks no attached file "by path".
+    // model's PDFs, audio and video, says nothing of what pill-router's models
+    // take (their Vision too), opens no capabilities of a subscription's
+    // models to change (an API provider's open by `provider_model_picker` as
+    // well), and marks no attached file "by path".
     redpill("multimodal_input_controls", "What a model takes as input, set by hand"),
     hidden("multi_source_harnesses", "OpenCode and Pi on several sources at once, and the Add models sheet"),
     // The hub waits for it too: unsaid, it reads no models.dev for an API
