@@ -613,19 +613,24 @@ pub struct Whereabouts {
     /// Itself and each folder above it that is there, the nearest first.
     #[cfg(unix)]
     above: Vec<(PathBuf, FolderId)>,
+    /// What the mounts say of its path.
+    #[cfg(target_os = "linux")]
+    by_mounts: Rc<ByMounts>,
+}
+
+/// What the mounts say of a path, whatever is there: looked up once for every
+/// place of that path looked at beside another ([`Mounts::of`]).
+#[cfg(target_os = "linux")]
+struct ByMounts {
     /// Itself, and the last folder on the way of each disk passed before, by
     /// where it lies, the nearest first ([`Mounts::way`]), each with where it
     /// lies by an overlay's layers after ([`Mounts::aliases`]).
-    #[cfg(target_os = "linux")]
     way: Vec<(PathBuf, Vec<Lies>)>,
     /// The other paths that lead here ([`Mounts::others`]), once asked for.
-    #[cfg(target_os = "linux")]
     others: std::cell::OnceCell<Vec<(PathBuf, PathBuf)>>,
     /// Those of them that say whose this place is ([`Mounts::wide`]).
-    #[cfg(target_os = "linux")]
     apart: std::cell::OnceCell<Vec<(PathBuf, PathBuf)>>,
     /// [`Whereabouts::mounted_at`], past no folder.
-    #[cfg(target_os = "linux")]
     mounted: std::cell::OnceCell<Vec<PathBuf>>,
 }
 
@@ -697,13 +702,7 @@ impl Whereabouts {
             #[cfg(unix)]
             above: folders_above(path),
             #[cfg(target_os = "linux")]
-            way: look.mounts.way(path).into_iter().map(|(above, lies)| (above, look.mounts.aliases(&lies))).collect(),
-            #[cfg(target_os = "linux")]
-            others: std::cell::OnceCell::new(),
-            #[cfg(target_os = "linux")]
-            apart: std::cell::OnceCell::new(),
-            #[cfg(target_os = "linux")]
-            mounted: std::cell::OnceCell::new(),
+            by_mounts: look.mounts.of(path),
             look,
         }
     }
@@ -755,6 +754,45 @@ impl Whereabouts {
         }
     }
 
+    /// [`Whereabouts::other_names`], for a place in the folder `own` by its path:
+    /// not those it has only as `own` itself has another, in a folder mounted
+    /// elsewhere with `own` in it. By `own`'s own mount, or by one of what is in
+    /// it, it is found there for itself.
+    pub fn names_past(&self, own: &Path) -> impl Iterator<Item = &Path> {
+        #[cfg(target_os = "linux")]
+        {
+            let own = own.to_path_buf();
+            let stays = self.stays_in(&own);
+            self.apart().iter().filter(move |(on, other)| !(stays && self.carried_with(&own, on, other))).map(|(_, other)| other.as_path())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = own;
+            std::iter::empty()
+        }
+    }
+
+    /// Every other path that leads to this place, by a mount of the whole
+    /// machine too.
+    pub fn all_names(&self) -> impl Iterator<Item = &Path> {
+        #[cfg(target_os = "linux")]
+        {
+            self.others().iter().map(|(_, other)| other.as_path())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            std::iter::empty()
+        }
+    }
+
+    /// Whether `other`, a path that leads here by what is mounted at `on`, does
+    /// only as what is mounted there holds `own`, which this place is in with
+    /// nothing mounted between.
+    #[cfg(target_os = "linux")]
+    fn carried_with(&self, own: &Path, on: &Path, other: &Path) -> bool {
+        self.path.strip_prefix(own).ok().and_then(|rest| before(other, rest)).is_some_and(|own| own != on && own.starts_with(on))
+    }
+
     /// Whether `inner` is this place or lies inside it, by any name, mounted
     /// in it from elsewhere too.
     pub fn holds(&self, inner: &Path) -> bool {
@@ -770,15 +808,15 @@ impl Whereabouts {
     /// in is mounted for it ([`Mounts::others`]).
     #[cfg(target_os = "linux")]
     fn others(&self) -> &[(PathBuf, PathBuf)] {
-        self.others.get_or_init(|| self.look.mounts.others(&self.path))
+        self.by_mounts.others.get_or_init(|| self.look.mounts.others(&self.path))
     }
 
     /// [`Whereabouts::others`], but those by a wide mount ([`Mounts::wide`]).
     #[cfg(target_os = "linux")]
     fn apart(&self) -> &[(PathBuf, PathBuf)] {
-        self.apart.get_or_init(|| {
-            let Some(lies) = self.lies() else { return Vec::new() };
-            self.others().iter().filter(|(on, other)| !self.look.mounts.wide(lies, on, other)).cloned().collect()
+        self.by_mounts.apart.get_or_init(|| {
+            let mounts = &self.look.mounts;
+            each_once(mounts.ways_to(&self.path).into_iter().filter(|way| !mounts.wide(way)).map(|way| (way.on, way.other)))
         })
     }
 
@@ -789,13 +827,15 @@ impl Whereabouts {
     /// alone is mounted. Nor by a mount of the whole machine, or of a folder
     /// that holds the very place it is mounted on ([`Mounts::wide`]): that says
     /// nothing of whose all on it is. With `past`, a folder it is in by its path,
-    /// only by what is mounted below that one ([`Whereabouts::leaves_for`]).
+    /// only by what is mounted below that one ([`Whereabouts::leaves_for`]), and
+    /// by where that one, or a folder in it, is mounted itself: not a folder
+    /// that holds it ([`Whereabouts::names_past`]).
     /// Whose that makes it, is the caller's to say.
     pub fn mounted_at(&self, past: Option<&Path>) -> Vec<PathBuf> {
         #[cfg(target_os = "linux")]
         {
             match past {
-                None => self.mounted.get_or_init(|| self.mounted_past(None)).clone(),
+                None => self.by_mounts.mounted.get_or_init(|| self.mounted_past(None)).clone(),
                 Some(_) => self.mounted_past(past),
             }
         }
@@ -809,11 +849,12 @@ impl Whereabouts {
     #[cfg(target_os = "linux")]
     fn mounted_past(&self, past: Option<&Path>) -> Vec<PathBuf> {
         let mounts = &self.look.mounts;
-        let mut on: Vec<PathBuf> = self.apart().iter().map(|(on, _)| on.clone()).collect();
+        let own = past.filter(|own| self.stays_in(own));
+        let mut on: Vec<PathBuf> = self.apart().iter().filter(|(on, other)| !own.is_some_and(|own| self.carried_with(own, on, other))).map(|(on, _)| on.clone()).collect();
         let own_lies = past.and_then(|own| mounts.lies(own));
         // The folders of the disks passed, each with this place's path from it.
-        let passed = self.way.iter().filter(|(above, lies)| *above != self.path && passes(above, &lies[0], past, own_lies.as_ref()));
-        let passed: Vec<(&Path, &[Lies], &Path)> = passed.filter_map(|(above, lies)| Some((above.as_path(), lies.as_slice(), self.path.strip_prefix(above).ok()?))).collect();
+        let passed = self.by_mounts.way.iter().filter(|(above, lies)| *above != self.path && passes(above, &lies[0], past, own_lies.as_ref()));
+        let passed: Vec<(&Path, Vec<Told>, &Path)> = passed.filter_map(|(above, lies)| Some((above.as_path(), mounts.told(&lies[0]), self.path.strip_prefix(above).ok()?))).collect();
         if self.lies().is_some() {
             // One of them is found with this place in it only at a path that
             // leads here: so those are looked at, never each place it is
@@ -822,22 +863,21 @@ impl Whereabouts {
                 for (above, lies, rest) in &passed {
                     let Some(other) = before(name, rest).filter(|other| other != above) else { continue };
                     let way = mounts.passed(other);
-                    let leads = |(at, mount): &(&Path, &Mount)| mount.lies(at, other).is_some_and(|theirs| lies.contains(&theirs));
+                    let leads = |(at, mount): &(&Path, &Mount)| mount.lies(at, other).is_some_and(|theirs| lies.iter().any(|(lies, _)| *lies == theirs));
+                    let apart = |(at, mount): &(&Path, &Mount)| mount.lies(at, other).is_some_and(|theirs| lies.iter().filter(|(lies, _)| *lies == theirs).any(|(_, from)| !mounts.wide(&Way::by(at, other, from))));
                     if way.last().is_some_and(leads) {
                         // (Each of them, where one is mounted on itself.)
-                        on.extend(way.into_iter().filter(|mount| leads(mount) && !mounts.wide(&lies[0], mount.0, other)).map(|(at, _)| at.to_path_buf()));
+                        on.extend(way.into_iter().filter(apart).map(|(at, _)| at.to_path_buf()));
                     }
                 }
             }
         } else if let Some(here) = mounts.folder(&self.path) {
             // (Its own disk is not known: by the same folder of it.)
-            for (above, lies, rest) in passed {
-                on.extend(mounts.others(above).into_iter().filter(|(on, other)| !mounts.wide(&lies[0], on, other) && mounts.folder(&other.join(rest)).as_ref() == Some(&here)).map(|(on, _)| on));
+            for (above, _, rest) in passed {
+                on.extend(mounts.ways_to(above).into_iter().filter(|way| !mounts.wide(way) && mounts.folder(&way.other.join(rest)).as_ref() == Some(&here)).map(|way| way.on));
             }
         }
-        let mut seen = std::collections::HashSet::new();
-        on.retain(|on| seen.insert(on.clone()));
-        on
+        each_once(on)
     }
 
     /// Where something is mounted below this folder, by its path: what goes
@@ -862,10 +902,16 @@ impl Whereabouts {
         #[cfg(target_os = "linux")]
         {
             let mounts = &self.look.mounts;
-            let inside = self.mounts_inside().into_iter().filter_map(|on| Some((mounts.lies(&on)?, on))).filter(|(lies, on)| !mounts.wide(lies, on, on));
+            let inside = self.mounts_inside().into_iter().filter_map(|on| Some((mounts.lies(&on)?, on))).filter(|(lies, on)| !mounts.says_nothing(lies, on));
             let moved: std::collections::BTreeSet<Lies> = self.lies().cloned().into_iter().chain(inside.map(|(lies, _)| lies)).collect();
-            let held: std::collections::BTreeSet<Lies> = moved.iter().flat_map(|lies| mounts.holds(lies)).collect();
-            let of = |on: &Path, disk: &String, root: &Path| held.iter().any(|(theirs, at)| theirs == disk && root.starts_with(at)) && !mounts.wide(&(disk.clone(), root.to_path_buf()), on, on);
+            let held: std::collections::BTreeSet<Told> = moved.iter().flat_map(|lies| mounts.holds(lies)).collect();
+            // What is mounted there is judged by what of the folder moved it
+            // is, never by another layer of an overlay's: one made over the
+            // whole machine keeps its changes in this folder alone.
+            let of = |on: &Path, disk: &String, root: &Path| {
+                let mut from = held.iter().filter(|((theirs, _), _)| theirs == disk).filter_map(|((_, at), (of, base))| Some((of.clone(), joined(base, root.strip_prefix(at).ok()?))));
+                from.any(|from| !mounts.says_nothing(&from, on))
+            };
             mounts.seen().iter().flat_map(|(disk, seen)| seen.iter().filter(move |(on, root)| of(on, disk, root))).map(|(on, _)| on.clone()).collect()
         }
         #[cfg(not(target_os = "linux"))]
@@ -882,7 +928,7 @@ impl Whereabouts {
     /// ([`Mounts::aliases`]); empty where it is not known.
     #[cfg(target_os = "linux")]
     fn all_lies(&self) -> &[Lies] {
-        self.way.first().filter(|(path, _)| *path == self.path).map_or(&[], |(_, lies)| lies)
+        self.by_mounts.way.first().filter(|(path, _)| *path == self.path).map_or(&[], |(_, lies)| lies)
     }
 
     /// Whether nothing is known to be mounted between `own` and this place, in
@@ -1030,7 +1076,7 @@ impl Whereabouts {
     #[cfg(target_os = "linux")]
     fn rests_in<'a>(&'a self, (disk, root): &'a Lies, past: Option<&'a Path>) -> impl Iterator<Item = PathBuf> + 'a {
         let own_lies = past.and_then(|own| self.look.mounts.lies(own));
-        let way = self.way.iter().filter(move |(above, lies)| passes(above, &lies[0], past, own_lies.as_ref()));
+        let way = self.by_mounts.way.iter().filter(move |(above, lies)| passes(above, &lies[0], past, own_lies.as_ref()));
         way.flat_map(|(above, lies)| lies.iter().map(move |lies| (above, lies))).filter(move |(_, lies)| lies.0 == *disk).filter_map(move |(above, (_, at))| {
             let rest = at.strip_prefix(root).ok()?;
             Some(joined(rest, self.path.strip_prefix(above).ok()?))
@@ -1043,6 +1089,27 @@ impl Whereabouts {
 #[cfg(target_os = "linux")]
 fn joined(folder: &Path, rest: &Path) -> PathBuf {
     if rest.as_os_str().is_empty() { folder.to_path_buf() } else { folder.join(rest) }
+}
+
+/// Each of `all` once, in the order they came.
+#[cfg(target_os = "linux")]
+fn each_once<T: Clone + Eq + std::hash::Hash>(all: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut seen = std::collections::HashSet::new();
+    all.into_iter().filter(|one| seen.insert(one.clone())).collect()
+}
+
+/// `path` with each `.` left out, and each `..` with the name before it: as it
+/// is read with no look at the disk.
+#[cfg(target_os = "linux")]
+fn without_dots(path: &Path) -> PathBuf {
+    path.components().fold(PathBuf::new(), |mut way, part| {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => drop(way.pop()),
+            _ => way.push(part),
+        }
+        way
+    })
 }
 
 /// The folder `path` is `rest` below, when it ends so.
@@ -1098,6 +1165,39 @@ struct Mounts {
     parents: std::cell::RefCell<std::collections::HashMap<PathBuf, Option<Lies>>>,
     /// [`Mounts::carried`], by where it was asked of.
     carried: std::cell::RefCell<std::collections::HashMap<PathBuf, bool>>,
+    /// [`Mounts::of`], by the path.
+    of: std::cell::RefCell<std::collections::HashMap<PathBuf, Rc<ByMounts>>>,
+    /// Where the layers overlays name were found ([`Mounts::found`]).
+    found: std::sync::Arc<Found>,
+}
+
+/// Where each folder named as an overlay's layer was found, links followed.
+#[cfg(target_os = "linux")]
+type Found = std::sync::Mutex<std::collections::HashMap<PathBuf, PathBuf>>;
+
+/// Where something lies, by an overlay's layers or by the overlays made of it,
+/// and the folder on the layer's own disk that says so.
+#[cfg(target_os = "linux")]
+type Told = (Lies, Lies);
+
+/// One other way to a place: by what is mounted at `on`, to `other`.
+#[cfg(target_os = "linux")]
+struct Way {
+    on: PathBuf,
+    other: PathBuf,
+    /// Where the place lies on the disk it is found there from: an overlay's
+    /// layer, where it is by one that the overlay is there.
+    from: Lies,
+    /// The folder of that disk that is there: none where that is not known.
+    whole: Option<Lies>,
+}
+
+#[cfg(target_os = "linux")]
+impl Way {
+    fn by(on: &Path, other: &Path, from: &Lies) -> Way {
+        let whole = other.strip_prefix(on).ok().and_then(|rest| before(&from.1, rest)).map(|whole| (from.0.clone(), whole.to_path_buf()));
+        Way { on: on.to_path_buf(), other: other.to_path_buf(), from: from.clone(), whole }
+    }
 }
 
 /// Each path something is mounted on, and which folder of its disk is there,
@@ -1131,12 +1231,29 @@ struct Mount {
     root: PathBuf,
     /// An overlay's layers, as it was given them ([`layers_named`]).
     layers: Vec<PathBuf>,
+    /// Another machine's, over a network: a look at it may never end.
+    far: bool,
 }
+
+/// The kinds of disk that are another machine's ([`Mount::far`]).
+#[cfg(target_os = "linux")]
+const FAR: [&[u8]; 7] = [b"nfs", b"nfs4", b"cifs", b"smb3", b"smbfs", b"ceph", b"afs"];
 
 #[cfg(target_os = "linux")]
 impl Mounts {
     fn now() -> Mounts {
-        std::fs::read("/proc/self/mountinfo").map(|text| Mounts::read(&text)).unwrap_or_default()
+        // While nothing is mounted or taken off, an overlay's layers are where
+        // they were found: a layer is the folder it was as the overlay was made,
+        // whatever a link to it leads to since.
+        static LAST: std::sync::Mutex<Option<(Vec<u8>, std::sync::Arc<Found>)>> = std::sync::Mutex::new(None);
+        let Ok(text) = std::fs::read("/proc/self/mountinfo") else { return Mounts::default() };
+        let mut mounts = Mounts::read(&text);
+        let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match last.as_ref().filter(|(known, _)| *known == text) {
+            Some((_, found)) => mounts.found = found.clone(),
+            None => *last = Some((text, mounts.found.clone())),
+        }
+        mounts
     }
 
     /// The mounts `mountinfo` (proc(5)) names: `36 35 98:0 /root /at rw master:1 - ext4 /dev/sda rw`.
@@ -1156,7 +1273,7 @@ impl Mounts {
                 None => (Some(disk), root),
             };
             let layers = if kind == b"overlay" { layers_named(after(3)) } else { Vec::new() };
-            mounts.on.entry(unescaped(at)).or_default().push(Mount { id, parent, disk, root, layers });
+            mounts.on.entry(unescaped(at)).or_default().push(Mount { id, parent, disk, root, layers, far: FAR.contains(&kind) });
         }
         mounts
     }
@@ -1189,7 +1306,7 @@ impl Mounts {
             let mut layers = Layers::default();
             for mount in self.on.values().flatten().filter(|mount| !mount.layers.is_empty()) {
                 let Some(overlay) = mount.disk.as_ref().filter(|disk| !layers.of.contains_key(*disk)) else { continue };
-                let lies = mount.layers.iter().filter_map(|layer| self.lies(&std::fs::canonicalize(layer).unwrap_or_else(|_| layer.clone())));
+                let lies = mount.layers.iter().filter_map(|layer| self.lies(&self.found(layer)));
                 let lies: Vec<Lies> = lies.filter(|(disk, _)| disk != overlay).collect();
                 for (disk, at) in &lies {
                     layers.on.entry(disk.clone()).or_default().entry(at.clone()).or_default().push(overlay.clone());
@@ -1200,6 +1317,34 @@ impl Mounts {
         })
     }
 
+    /// The folder a layer named `layer` is, links followed: looked for once
+    /// ([`Mounts::now`]), and as it is named where it cannot be, or where it is
+    /// another machine's, which may never answer.
+    fn found(&self, layer: &Path) -> PathBuf {
+        let named = without_dots(layer);
+        if self.passed(&named).last().is_some_and(|(_, mount)| mount.far) {
+            return named;
+        }
+        let mut found = self.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(known) = found.get(layer) {
+            return known.clone();
+        }
+        let Ok(real) = std::fs::canonicalize(layer) else { return named };
+        found.insert(layer.to_path_buf(), real.clone());
+        real
+    }
+
+    /// What the mounts say of `path`.
+    fn of(&self, path: &Path) -> Rc<ByMounts> {
+        if let Some(known) = self.of.borrow().get(path) {
+            return known.clone();
+        }
+        let way = self.way(path).into_iter().map(|(above, lies)| (above, self.aliases(&lies))).collect();
+        let of = Rc::new(ByMounts { way, others: Default::default(), apart: Default::default(), mounted: Default::default() });
+        self.of.borrow_mut().insert(path.to_path_buf(), of.clone());
+        of
+    }
+
     /// Where what lies at `lies` lies, itself first, by the layers overlays are
     /// made of: what is in an overlay is in its layers, and what is in a layer
     /// is in each overlay made of it. There or not: what is made in a layer is
@@ -1207,52 +1352,75 @@ impl Mounts {
     /// overlay and down into another: what is in a project's folder is not in
     /// the folder that takes the changes made over it.
     fn aliases(&self, lies: &Lies) -> Vec<Lies> {
+        each_once(self.told(lies).into_iter().map(|(lies, _)| lies))
+    }
+
+    /// [`Mounts::aliases`], each with the layer's own folder that says so: more
+    /// than once, where more than one does.
+    fn told(&self, lies: &Lies) -> Vec<Told> {
+        self.made_of(self.made_from(lies), false)
+    }
+
+    /// Where all that is in the folder that lies at `lies` lies: that folder
+    /// ([`Mounts::told`]), and each overlay with a layer in it, whole.
+    fn holds(&self, lies: &Lies) -> Vec<Told> {
+        self.made_of(self.made_from(lies), true)
+    }
+
+    /// Where what lies at `lies` lies, itself first, and in each layer of the
+    /// overlay it is in.
+    fn made_from(&self, lies: &Lies) -> Vec<Lies> {
+        let of = &self.layers().of;
         let mut all = vec![lies.clone()];
-        let layers = self.layers();
-        if layers.on.is_empty() {
-            return all;
-        }
-        let down = |(disk, at): &Lies| -> Vec<Lies> {
-            let rest = at.strip_prefix("/").unwrap_or(at);
-            layers.of.get(disk).into_iter().flatten().map(|(disk, layer)| (disk.clone(), joined(layer, rest))).collect()
-        };
-        let up = |(disk, at): &Lies| -> Vec<Lies> {
-            let Some(on) = layers.on.get(disk) else { return Vec::new() };
-            let found = at.ancestors().filter_map(|layer| Some((on.get(layer)?, at.strip_prefix(layer).ok()?)));
-            found.flat_map(|(overlays, rest)| overlays.iter().map(|overlay| (overlay.clone(), joined(Path::new("/"), rest)))).collect()
-        };
-        for step in [&down as &dyn Fn(&Lies) -> Vec<Lies>, &up] {
-            let mut from = 0;
-            for _ in 0..OVERLAYS_DEEP {
-                let to = all.len();
-                for next in all[from..to].iter().flat_map(step).collect::<Vec<_>>() {
+        let mut from = 0;
+        for _ in 0..OVERLAYS_DEEP {
+            let to = all.len();
+            let last = all[from..to].to_vec();
+            for (disk, at) in last {
+                let rest = at.strip_prefix("/").unwrap_or(&at);
+                for next in of.get(&disk).into_iter().flatten().map(|(disk, layer)| (disk.clone(), joined(layer, rest))) {
                     if !all.contains(&next) {
                         all.push(next);
                     }
                 }
-                if all.len() == to {
-                    break;
-                }
-                from = to;
             }
+            if all.len() == to {
+                break;
+            }
+            from = to;
         }
         all
     }
 
-    /// Where all that is in the folder that lies at `lies` lies: that folder
-    /// ([`Mounts::aliases`]), and each overlay with a layer in it, whole.
-    fn holds(&self, lies: &Lies) -> Vec<Lies> {
-        let mut all = self.aliases(lies);
-        let mut next = 0;
-        while let Some((disk, at)) = all.get(next).cloned() {
-            next += 1;
-            let layers = self.layers().on.get(&disk).into_iter().flatten().filter(|(layer, _)| layer.starts_with(&at));
-            for overlay in layers.flat_map(|(_, overlays)| overlays) {
-                let whole = (overlay.clone(), PathBuf::from("/"));
-                if !all.contains(&whole) {
-                    all.push(whole);
+    /// Each of `folders`, and where it lies in the overlays made of what it is
+    /// in; with `holding`, those with a layer in it too, whole. Each with the
+    /// folder, in one of `folders`, that is found there.
+    fn made_of(&self, folders: Vec<Lies>, holding: bool) -> Vec<Told> {
+        let on = &self.layers().on;
+        let mut all: Vec<Told> = folders.into_iter().map(|lies| (lies.clone(), lies)).collect();
+        if on.is_empty() {
+            return all;
+        }
+        let mut from = 0;
+        for _ in 0..OVERLAYS_DEEP {
+            let to = all.len();
+            let last = all[from..to].to_vec();
+            for ((disk, at), base) in last {
+                let Some(layers) = on.get(&disk) else { continue };
+                let within = at.ancestors().filter_map(|layer| Some((layers.get(layer)?, joined(Path::new("/"), at.strip_prefix(layer).ok()?), base.clone())));
+                let held = layers.iter().filter(|(layer, _)| holding && **layer != at).filter_map(|(layer, overlays)| Some((overlays, PathBuf::from("/"), (base.0.clone(), base.1.join(layer.strip_prefix(&at).ok()?)))));
+                for (overlays, there, base) in within.chain(held).collect::<Vec<_>>() {
+                    for next in overlays.iter().map(|overlay| ((overlay.clone(), there.clone()), base.clone())) {
+                        if !all.contains(&next) {
+                            all.push(next);
+                        }
+                    }
                 }
             }
+            if all.len() == to {
+                break;
+            }
+            from = to;
         }
         all
     }
@@ -1261,33 +1429,51 @@ impl Mounts {
     /// each after where what it lies in is mounted for it: but by a mount
     /// another hides.
     fn others(&self, path: &Path) -> Vec<(PathBuf, PathBuf)> {
+        each_once(self.ways_to(path).into_iter().map(|way| (way.on, way.other)))
+    }
+
+    /// [`Mounts::others`], each with what of which disk says so ([`Way`]): more
+    /// than once, where more than one does.
+    fn ways_to(&self, path: &Path) -> Vec<Way> {
         let Some(lies) = self.lies(path) else { return Vec::new() };
         let mut all = Vec::new();
-        for lies in self.aliases(&lies) {
-            let named = self.seen().get(&lies.0).into_iter().flatten().filter_map(|(on, root)| Some((on.clone(), joined(on, lies.1.strip_prefix(root).ok()?))));
-            all.extend(named.filter(|(_, other)| other != path && self.lies(other).as_ref() == Some(&lies)));
+        for (lies, from) in self.told(&lies) {
+            let named = self.seen().get(&lies.0).into_iter().flatten().filter_map(|(on, root)| Some((on, joined(on, lies.1.strip_prefix(root).ok()?))));
+            all.extend(named.filter(|(_, other)| other != path && self.lies(other).as_ref() == Some(&lies)).map(|(on, other)| Way::by(on, &other, &from)));
         }
         all
     }
 
-    /// Whether what is mounted at `on`, by which `other` leads to what lies at
-    /// `lies`, says nothing of whose that is: it is the whole machine (`/`), or
-    /// a folder that holds the very place it is mounted on, or it is there only
-    /// as it was mounted in one of those. All that is Pill's in there is
-    /// Pill's by its own path; all else is no more so than it was.
-    fn wide(&self, lies: &Lies, on: &Path, other: &Path) -> bool {
-        // What of that disk is mounted there, whole: by an overlay's layer too.
-        let whole = other.strip_prefix(on).ok().and_then(|rest| before(&lies.1, rest)).unwrap_or_else(|| Path::new("/"));
-        self.spans(&(lies.0.clone(), whole.to_path_buf()), on) || self.carried(on)
+    /// Whether the way `way` to a place says nothing of whose that is: what is
+    /// mounted there is the whole machine (`/`), or a folder that holds the very
+    /// place it is mounted on, or it is there only as it was mounted in one of
+    /// those. All that is Pill's in there is Pill's by its own path; all else is
+    /// no more so than it was. So too where it is a disk that keeps the layer
+    /// such a machine is made of, for what is in that layer: all else on that
+    /// disk is in no machine.
+    ///
+    /// Judged by what of the place's own disk is there, not by the overlay it is
+    /// found through: that may be made over the whole machine as well.
+    fn wide(&self, way: &Way) -> bool {
+        let Some(whole) = &way.whole else { return self.carried(&way.on) };
+        let layer = || self.layers().on.contains_key(&whole.0) && way.from.1.ancestors().take_while(|folder| **folder != whole.1 && folder.starts_with(&whole.1)).any(|folder| self.spans(&(whole.0.clone(), folder.to_path_buf()), &way.on));
+        self.says_nothing(whole, &way.on) || layer()
+    }
+
+    /// [`Mounts::wide`], of the folder that lies at `whole` alone.
+    fn says_nothing(&self, whole: &Lies, on: &Path) -> bool {
+        self.spans(whole, on) || self.carried(on)
     }
 
     /// Whether the folder that lies at `whole`, mounted at `on`, is the whole
-    /// machine or holds the folder `on` is in. (What is at `/` is mounted in
-    /// nothing.)
+    /// machine, holds it (the top of a disk that `/` is a folder of), or holds
+    /// the folder `on` is in: itself, or as a layer those are made of. (What is
+    /// at `/` is mounted in nothing.) Never by the layers `whole` is made of
+    /// itself: a folder is not all an overlay with it is made over.
     fn spans(&self, whole: &Lies, on: &Path) -> bool {
         let Some(parent) = on.parent() else { return false };
-        let wholes = self.aliases(whole);
-        self.lies_kept(Path::new("/")).is_some_and(|machine| wholes.contains(&machine)) || self.lies_kept(parent).is_some_and(|(disk, at)| wholes.iter().any(|(theirs, whole)| *theirs == disk && at.starts_with(whole)))
+        let held = [self.lies_kept(Path::new("/")), self.lies_kept(parent)];
+        self.made_of(vec![whole.clone()], false).iter().any(|((disk, whole), _)| held.iter().flatten().any(|(theirs, at)| theirs == disk && at.starts_with(whole)))
     }
 
     /// Whether what is mounted at `on` is so only with a folder it is in, by
@@ -1426,8 +1612,9 @@ fn cut(bytes: &[(u8, bool)], at: u8, any: bool) -> Vec<&[(u8, bool)]> {
 /// (one after another, a `:` between, or each by a `lowerdir+` or `datadir+` of
 /// its own). A path is written with a `\` before a `\`, `:` or `,` in it by some
 /// kernels, as it was given, and without by others: it is taken both ways, as
-/// one that leads nowhere says nothing. One that is not absolute was named from
-/// a folder no longer known.
+/// one that leads nowhere says nothing. So is a `\` before the `:` between two
+/// layers, which one kernel writes for a `:` in a name and another at the end of
+/// one. One that is not absolute was named from a folder no longer known.
 #[cfg(target_os = "linux")]
 fn layers_named(options: &[u8]) -> Vec<PathBuf> {
     let options = unescaped_bytes(options);
@@ -1437,7 +1624,7 @@ fn layers_named(options: &[u8]) -> Vec<PathBuf> {
         let name: Vec<u8> = option[..equals].iter().map(|(byte, _)| *byte).collect();
         let value = &option[equals + 1..];
         let named = match name.as_slice() {
-            b"lowerdir" => cut(value, b':', true),
+            b"lowerdir" => [cut(value, b':', true), cut(value, b':', false)].concat(),
             b"upperdir" | b"lowerdir+" | b"datadir+" => vec![value],
             _ => continue,
         };
@@ -4004,7 +4191,9 @@ mod whereabouts_tests {
             ("ro,lowerdir=/a\\040b:/c\\011d:/e\\012f:/g\\054h:/i\\072j", vec!["/a b", "/c\td", "/e\nf", "/g,h", "/i:j"]),
             // As it was given: a `\` before one, itself octal digits or not. (And
             // as another kernel writes a folder so named.)
-            ("rw,lowerdir=/a\\134:b:/c\\134\\134d,upperdir=/e\\134\\054f", vec!["/a:b", "/a\\:b", "/c\\d", "/c\\\\d", "/e,f", "/e\\,f"]),
+            ("rw,lowerdir=/a\\134:b:/c\\134\\134d,upperdir=/e\\134\\054f", vec!["/a:b", "/a\\:b", "/c\\d", "/c\\\\d", "/a\\", "/e,f", "/e\\,f"]),
+            // A folder whose own name ends in a `\`, before the next.
+            ("rw,lowerdir=/a\\134:/b,upperdir=/up\\134,workdir=/w", vec!["/a:/b", "/a\\:/b", "/a\\", "/b", "/up\\"]),
             ("rw,lowerdir=/a\\:b:/c,upperdir=/e\\,f\\\\g,xino=off", vec!["/a:b", "/a\\:b", "/c", "/e,f\\g", "/e\\,f\\\\g"]),
             // None that is named from a folder no longer known, nor what is no layer.
             ("rw,lowerdir=l/ABC:l/DEF,upperdir=up,workdir=/work,index=off", vec![]),
@@ -4152,6 +4341,115 @@ mod whereabouts_tests {
         assert!(on("40 30 0:60 / /pill/x rw - overlay overlay rw,lowerdir=/,upperdir=/var/lib/docker/up,workdir=/var/lib/docker/w\n", "/var/lib/docker/up/a").contains(&"/pill/x".to_owned()));
     }
 
+    /// What an overlay's changes are kept on is where that is mounted, by the
+    /// overlay too, though it is made over all else there is; and so is another
+    /// overlay of the same layer.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_is_mounted_is_judged_by_what_of_it_is_there() {
+        for lower in ["/", "/data"] {
+            let mounts = format!(
+                "30 1 8:1 / / rw - ext4 /dev/a rw\n\
+                 31 30 8:2 / /vol rw - ext4 /dev/b rw\n\
+                 32 30 8:2 / /data/kept rw - ext4 /dev/b rw\n\
+                 33 30 0:60 / /ov rw - overlay overlay rw,lowerdir={lower},upperdir=/vol/nested/up,workdir=/vol/w\n\
+                 34 30 0:61 / /data/sibling rw - overlay overlay rw,lowerdir=/vol/nested/up,upperdir=/rw/u,workdir=/rw/w\n\
+                 35 30 0:62 / /data/homes rw - overlay overlay rw,lowerdir={lower},upperdir=/srv/parent/up,workdir=/srv/w\n"
+            );
+            let on = |path: &str| sorted(place(&mounts, path).mounted_at(None));
+            for path in ["/ov/x", "/ov/kept/x", "/vol/nested/up/x"] {
+                assert!(["/data/kept", "/data/sibling"].iter().all(|there| on(path).contains(&(*there).to_owned())), "{lower}: {path}: {:?}", on(path));
+            }
+            assert!(on("/srv/parent/up/x").contains(&"/data/homes".to_owned()));
+            assert!(!on("/data/a").contains(&"/data/homes".to_owned()), "{lower}: what it is made over");
+            // And moved with what holds the layer.
+            for path in ["/srv/parent", "/srv/parent/up"] {
+                assert_eq!(sorted(place(&mounts, path).mounts_of()), ["/data/homes"], "{lower}: {path}");
+            }
+            assert_eq!(sorted(place(&mounts, "/vol/nested").mounts_of()), ["/data/sibling", "/ov"], "{lower}");
+        }
+    }
+
+    /// The disk a machine is kept on, mounted whole, is that machine there, for
+    /// what is in it: where `/` is a folder of it, or a layer on it is what `/`
+    /// is made of. What lies beside that layer is only there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_disk_a_machine_is_kept_on_is_the_machine() {
+        const SUBVOLUMES: &str = "30 1 0:30 /@ / rw - btrfs /dev/a rw\n\
+             31 30 8:9 / /srv rw - ext4 /dev/b rw\n\
+             40 31 0:30 / /srv/node/homes/x rw - btrfs /dev/a rw\n";
+        assert_eq!(sorted(place(SUBVOLUMES, "/work/a").mounted_at(None)), Vec::<String>::new());
+        let on = |path: &str| sorted(place(&format!("{SANDBOX}40 30 254:16 / /pill/x rw - ext4 /dev/vdb rw\n"), path).mounted_at(None));
+        for path in ["/work/a", "/mnt/rw/upper/work/a", "/mnt/up/work/a"] {
+            assert!(!on(path).contains(&"/pill/x".to_owned()), "{path}");
+        }
+        for path in ["/mnt/rw/docker/a", "/var/lib/docker/a", "/mnt/rw/a"] {
+            assert!(on(path).contains(&"/pill/x".to_owned()), "{path}");
+        }
+    }
+
+    /// A layer that cannot be looked at is where its name says, read as a path.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_layer_that_is_not_there_is_read_by_its_name() {
+        const MOUNTS: &str = "30 1 8:1 / / rw - ext4 /dev/a rw\n\
+             31 30 8:2 / /vol rw - ext4 /dev/b rw\n\
+             32 30 0:60 / /ov rw - overlay overlay rw,lowerdir=/no-such-folder/../vol/./low,upperdir=/vol/up/../../vol/up2\n";
+        for path in ["/vol/low/a", "/vol/up2/a"] {
+            assert_eq!(place(MOUNTS, path).below(Path::new("/ov")), Some(PathBuf::from("a")), "{path}");
+        }
+    }
+
+    /// Where a layer is, links followed, is looked for once while the mounts are
+    /// the same: it is the folder it was as the overlay was made. On another
+    /// machine's disk it is never looked for.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_layer_is_looked_for_once() {
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("pill-files-layer-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for name in ["first", "then"] {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(dir.join("first"), &link).unwrap();
+        let text = format!("30 1 8:1 / / rw - ext4 /dev/a rw\n32 30 0:60 / /ov rw - overlay overlay rw,lowerdir={}\n", link.display());
+        let layer = |mounts: &Mounts| mounts.layers().of["0:60"].iter().map(|(_, at)| at.clone()).collect::<Vec<_>>();
+        let first = Mounts::read(text.as_bytes());
+        assert_eq!(layer(&first), [dir.join("first")]);
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(dir.join("then"), &link).unwrap();
+        let mut again = Mounts::read(text.as_bytes());
+        again.found = first.found.clone();
+        assert_eq!(layer(&again), [dir.join("first")]);
+        assert_eq!(layer(&Mounts::read(text.as_bytes())), [dir.join("then")]);
+        let far = format!("{text}33 30 0:70 / {} rw - nfs4 server:/a rw\n", dir.display());
+        assert_eq!(layer(&Mounts::read(far.as_bytes())), [PathBuf::from("/a/link")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder in another has the names it is mounted by itself, or with a
+    /// folder below that one, not those the other has.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_place_in_a_folder_is_not_named_by_where_that_is() {
+        const MOUNTS: &str = "30 1 8:1 / / rw - ext4 /dev/a rw\n\
+             31 30 8:1 /home /mnt/home rw - ext4 /dev/a rw\n\
+             32 30 8:1 /home/own/sub /etc/cron.d rw - ext4 /dev/a rw\n\
+             33 30 8:1 /home/own/sub /far/x/sub rw - ext4 /dev/a rw\n\
+             34 30 8:1 /home/own /mnt/own rw - ext4 /dev/a rw\n\
+             35 30 8:1 /srv/keys/given /home/own/given rw - ext4 /dev/a rw\n\
+             36 30 8:1 /srv /vault/s rw - ext4 /dev/a rw\n";
+        let own = Path::new("/home/own");
+        let names = |path: &str| sorted(place(MOUNTS, path).names_past(own).map(Path::to_path_buf).collect());
+        assert_eq!(names("/home/own/a"), ["/mnt/own/a"]);
+        assert_eq!(names("/home/own/sub/a"), ["/etc/cron.d/a", "/far/x/sub/a", "/mnt/own/sub/a"]);
+        assert_eq!(sorted(place(MOUNTS, "/home/own/sub/a").mounted_at(Some(own))), ["/etc/cron.d", "/far/x/sub", "/mnt/own"]);
+        // (Not its by what is mounted on the way: each name counts.)
+        assert_eq!(names("/home/own/given/a"), ["/srv/keys/given/a", "/vault/s/keys/given/a"]);
+    }
+
     /// Moved with a folder goes what is mounted from it, and from a disk mounted
     /// in it, elsewhere; not what the whole machine mounted in it is.
     #[cfg(target_os = "linux")]
@@ -4219,7 +4517,7 @@ mod whereabouts_tests {
             // Each place each disk passed is mounted at, looked at.
             let own_lies = past.and_then(|own| mounts.lies(own));
             let mut all: std::collections::BTreeSet<PathBuf> = here.others().iter().map(|(on, _)| on.clone()).collect();
-            for (above, _) in here.way.iter().filter(|(above, lies)| *above != here.path && passes(above, &lies[0], past, own_lies.as_ref())) {
+            for (above, _) in mounts.way(&here.path).iter().filter(|(above, lies)| *above != here.path && passes(above, lies, past, own_lies.as_ref())) {
                 let rest = here.path.strip_prefix(above).unwrap();
                 all.extend(mounts.others(above).into_iter().filter(|(_, other)| mounts.folder(&other.join(rest)) == mounts.folder(&here.path)).map(|(on, _)| on));
             }

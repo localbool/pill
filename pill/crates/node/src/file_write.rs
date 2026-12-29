@@ -86,6 +86,11 @@ struct Seen {
     kept_unread: std::cell::OnceCell<bool>,
     /// This machine's own home, resolved, once asked for: none with no home.
     home: std::cell::OnceCell<Option<PathBuf>>,
+    /// Each path that leads to a folder of Pill's state, or to the home, and
+    /// that folder by its own path, once asked for ([`Seen::known`]).
+    names: std::cell::OnceCell<HashMap<PathBuf, PathBuf>>,
+    /// [`FileWriteState::keys`], once asked for.
+    keys: std::cell::OnceCell<Vec<PathBuf>>,
 }
 
 impl Seen {
@@ -109,6 +114,25 @@ impl Seen {
 
     fn home(&self) -> Option<&Path> {
         self.home.get_or_init(|| std::fs::canonicalize(pill_files::expand("~")).ok()).as_deref()
+    }
+
+    /// `path`, when it is in a folder of Pill's state, or in the home, by
+    /// another path that leads to that folder, as it is by the folder's own:
+    /// where what the folder is on is mounted in itself, a disk mounted in the
+    /// folder is known by the first path of the two. None for one that is in it
+    /// by its own, and for the folder itself.
+    fn known(&self, path: &Path) -> Option<PathBuf> {
+        let names = self.names.get_or_init(|| {
+            let folders: Vec<&Path> = self.all().chain(self.home()).collect();
+            let mut names = HashMap::new();
+            for folder in &folders {
+                names.extend(self.at(folder).all_names().map(|name| (name.to_owned(), folder.to_path_buf())));
+            }
+            names.extend(folders.iter().map(|folder| (folder.to_path_buf(), folder.to_path_buf())));
+            names
+        });
+        let (named, folder) = path.ancestors().skip(1).find_map(|above| Some((above, names.get(above)?)))?;
+        (named != folder).then(|| path.strip_prefix(named).map(|rest| folder.join(rest)).ok()).flatten()
     }
 
     /// The thread's own folder that `on`, where something is mounted, lies in by
@@ -421,7 +445,7 @@ impl FileWriteState {
             return Some(format!("{path} is never saved: {why}"));
         }
         // (A thread's own folder may lie where nothing else is ever read.)
-        if if in_state { !seen.threads_kept_unread() && at.denied() } else { self.unread(seen, &at) } {
+        if self.is_key(seen, &at) || if in_state { !seen.threads_kept_unread() && at.denied() } else { self.unread(seen, &at) } {
             return Some(format!("{path} {NEVER_WRITTEN}"));
         }
         // Last: it looks for a hub's record beside the place.
@@ -437,7 +461,27 @@ impl FileWriteState {
 
     /// Pill's own state, looked up for one order ([`Seen`]).
     fn seen(&self) -> Seen {
-        Seen { threads: Whereabouts::of(&self.threads_dir()), roots: self.data_roots(), kept_unread: Default::default(), home: Default::default() }
+        Seen { threads: Whereabouts::of(&self.threads_dir()), roots: self.data_roots(), kept_unread: Default::default(), home: Default::default(), names: Default::default(), keys: Default::default() }
+    }
+
+    /// The files of Pill's keys kept outside its data
+    /// ([`crate::files::pill_secret_files`]): each as it is named, where its
+    /// folder leads, and where it does itself.
+    fn keys<'a>(&self, seen: &'a Seen) -> &'a [PathBuf] {
+        seen.keys.get_or_init(|| {
+            let named = crate::files::pill_secret_files(self.key_file.get().map(PathBuf::as_path));
+            let mut keys: Vec<PathBuf> = named.iter().flat_map(|key| [Some(key.clone()), place_of(key), Some(fw::leads_to(key).at().to_path_buf())]).flatten().collect();
+            keys.sort();
+            keys.dedup();
+            keys
+        })
+    }
+
+    /// Whether the place `at` is one of Pill's keys kept outside its data, or
+    /// below one, by any name: an overlay's layer has the key by a number of its
+    /// own, so what it is on disk ([`FileWriteState::walls_for`]) does not say.
+    fn is_key(&self, seen: &Seen, at: &Whereabouts) -> bool {
+        self.keys(seen).iter().any(|key| at.below(key).is_some())
     }
 
     /// What of the place `at` is below the threads' folder, if it lies there,
@@ -460,6 +504,11 @@ impl FileWriteState {
     /// node keeps in one. Not what is mounted elsewhere in a thread's own
     /// folder, a project it works in, which is no more Pill's than it was.
     fn mounted_as_pills(&self, seen: &Seen, on: &Path) -> bool {
+        self.pills_by_path(seen, on) || seen.known(on).is_some_and(|on| self.pills_by_path(seen, &on))
+    }
+
+    /// [`FileWriteState::mounted_as_pills`], by the path `on` alone.
+    fn pills_by_path(&self, seen: &Seen, on: &Path) -> bool {
         let threads = seen.threads();
         let mut roots = seen.roots.iter().filter(|root| on.starts_with(root));
         let Ok(rest) = on.strip_prefix(threads) else { return roots.next().is_some() };
@@ -474,7 +523,8 @@ impl FileWriteState {
     /// login's folder, or another nothing is read in. Not what is mounted in a
     /// thread's own folder, which may lie in `~/.pill`: a project it works in.
     fn mounted_unread(&self, seen: &Seen, on: &Path) -> bool {
-        seen.thread_of(on).is_none() && pill_files::denied(on)
+        let unread = |on: &Path| seen.thread_of(on).is_none() && pill_files::denied(on);
+        unread(on) || seen.known(on).is_some_and(|on| unread(&on))
     }
 
     /// Whether the place `at` is one nothing is read in, by any name
@@ -495,40 +545,52 @@ impl FileWriteState {
     /// - each other path that leads there ([`Whereabouts::other_names`]).
     ///
     /// In `own`, the folder of a thread's that `at` is in by its path, only by
-    /// the first where nothing is mounted between, else by what is: that folder
-    /// is the thread's by its own name, wherever the node keeps it.
+    /// what is mounted between, or by where that folder or one in it is mounted
+    /// itself ([`Whereabouts::names_past`]): it is the thread's by its own name,
+    /// wherever the node keeps it.
     fn refused_by_name(&self, seen: &Seen, at: &Whereabouts, own: Option<&Path>, refused: fn(&str) -> Option<&'static str>) -> Option<&'static str> {
         let said = |path: &Path| refused(&path.to_string_lossy());
         if let Some(why) = said(at.path()) {
             return Some(why);
         }
-        if own.is_some_and(|own| at.stays_in(own)) {
-            return None;
-        }
-        let in_home = |rest: &Path| refused(&format!("~/{}", rest.to_string_lossy()));
-        if let Some(why) = seen.home().and_then(|home| at.every_below(home, own).iter().find_map(|rest| in_home(rest))) {
+        if let Some(why) = seen.home().and_then(|home| at.every_below(home, own).iter().find_map(|rest| refused(&in_home(rest)))) {
             return Some(why);
         }
         if let Some(why) = system_folders().iter().find_map(|folder| at.every_below(folder, own).iter().find_map(|rest| said(&folder.join(rest)))) {
             return Some(why);
         }
-        at.other_names().find_map(|name| {
-            // Mounted in a thread's own folder, by its path in there alone.
+        match own {
+            Some(own) => at.names_past(own).find_map(|name| self.refused_as(seen, name, refused)),
+            None => at.other_names().find_map(|name| self.refused_as(seen, name, refused)),
+        }
+    }
+
+    /// Why `refused` lets nothing be changed at `name`, a path by which
+    /// something is mounted: as it is, or as `~/...` in the home, by the home's
+    /// other paths too ([`Seen::known`]). In a thread's own folder, by its path
+    /// in there alone.
+    fn refused_as(&self, seen: &Seen, name: &Path, refused: fn(&str) -> Option<&'static str>) -> Option<&'static str> {
+        let by = |name: &Path| {
             if let Ok(rest) = name.strip_prefix(seen.threads()) {
                 let mut rest = rest.components();
                 rest.next();
-                return said(&Path::new("/own").join(rest.as_path()));
+                return refused(&Path::new("/own").join(rest.as_path()).to_string_lossy());
             }
-            said(name).or_else(|| in_home(name.strip_prefix(seen.home()?).ok()?))
-        })
+            refused(&name.to_string_lossy()).or_else(|| refused(&in_home(name.strip_prefix(seen.home()?).ok()?)))
+        };
+        by(name).or_else(|| by(&seen.known(name)?))
     }
 
     /// Whether the place `at`, in the thread's folder `own` by its path, is
     /// not that thread's: something of Pill's state, or that is never read, is
-    /// mounted on the way.
+    /// mounted on the way, or `at` lies in what is mounted where such is.
     fn leaves_own(&self, seen: &Seen, at: &Whereabouts, own: &Path) -> bool {
-        // (Most often nothing is: then nothing of Pill's is looked for.)
-        !at.stays_in(own) && (seen.all().any(|root| at.leaves_for(own, root)) || at.leaves_for_denied(own) || at.mounted_at(Some(own)).iter().any(|on| self.mounted_as_pills(seen, on) || self.mounted_unread(seen, on)))
+        // (Most often nothing is mounted on the way: then nothing of Pill's is
+        // looked for.)
+        let passes = || seen.all().any(|root| at.leaves_for(own, root)) || at.leaves_for_denied(own);
+        // The own folder itself, a disk, by another path to where it is.
+        let is_own = |on: &Path| seen.known(on).is_some_and(|on| on == own);
+        (!at.stays_in(own) && passes()) || at.mounted_at(Some(own)).iter().any(|on| !is_own(on) && (self.mounted_as_pills(seen, on) || self.mounted_unread(seen, on)))
     }
 
     /// Whether the folder `at`, moved, takes something of Pill's state, or that
@@ -546,6 +608,14 @@ impl FileWriteState {
         };
         let kept = |on: &PathBuf| self.mounted_as_pills(seen, on) || self.mounted_unread(seen, on);
         at.mounts_inside().iter().any(shut) || at.mounts_of().iter().any(kept)
+    }
+
+    /// Why the folder `at` is not moved for what is mounted in it, or from it,
+    /// where nothing is ever written ([`folder_move_refused`]). Of an overlay's
+    /// layer the system goes on saying the path it had: moved, what is saved in
+    /// it would land there with nothing to tell.
+    fn takes_unwritten(&self, seen: &Seen, at: &Whereabouts) -> Option<&'static str> {
+        at.mounts_inside().iter().chain(&at.mounts_of()).find_map(|on| self.refused_as(seen, on, folder_move_refused))
     }
 
     /// Whether `link` (a link by where it lies) is one the node's own data is
@@ -716,6 +786,9 @@ impl FileWriteState {
         if let Some(why) = self.node_keeps(seen, at, itself) {
             return Some(why.to_owned());
         }
+        if self.is_key(seen, at) {
+            return Some(HOLDS_KEYS.to_owned());
+        }
         let secret_name = |path: &Path| path.file_name().is_some_and(|name| pill_files::recent::secret_name(&name.to_string_lossy()));
         if let Some(own) = own {
             let rest = path.strip_prefix(&own).map(|rest| format!("/{}", rest.to_string_lossy().replace('\\', "/"))).unwrap_or_default();
@@ -747,16 +820,22 @@ impl FileWriteState {
 
     /// Why an agent never moves or deletes the place `at` whole, for what it holds:
     /// a folder that is never read at or below it ([`Whereabouts::holds_denied`]),
-    /// or Pill's own data (the node's, its threads' folders, a hub's) at or
-    /// below it, by any name, or that goes with it by way of what is mounted
+    /// a key of Pill's kept elsewhere ([`FileWriteState::keys`]), or Pill's own
+    /// data (the node's, its threads' folders, a hub's) at or below it, by any
+    /// name, or that goes with it by way of what is mounted
     /// ([`FileWriteState::takes_mounted`]), but for the own folders of threads
-    /// it may write. Never asked of a folder a made folder lies in (`~/.config` for `~/.config/app`).
+    /// it may write; or something mounted where nothing is ever written
+    /// ([`FileWriteState::takes_unwritten`]). Never asked of a folder a made
+    /// folder lies in (`~/.config` for `~/.config/app`).
     fn agent_holds_refused(&self, seen: &Seen, allowed: &[String], at: &Whereabouts) -> Option<String> {
-        if at.holds_denied() {
+        if at.holds_denied() || self.keys(seen).iter().any(|key| at.holds(key)) {
             return Some(HOLDS_KEYS.to_owned());
         }
         let holds_state = (self.own_of(seen, allowed, at, true).is_none() && self.in_state(seen, at)) || seen.all().any(|root| at.holds(root) || below(root, at.path()).is_some()) || self.takes_mounted(seen, at);
-        holds_state.then(|| "it holds Pill's own state".to_owned())
+        if holds_state {
+            return Some("it holds Pill's own state".to_owned());
+        }
+        self.takes_unwritten(seen, at).map(str::to_owned)
     }
 
     /// [`FileWriteState::agent_refused`] for a folder an agent moves, which
@@ -976,8 +1055,12 @@ impl FileWriteState {
                 return Err(WriteError::Refused("this order names no one who may be told of a file".into()));
             }
             let target = self.member_target(seen, path)?;
-            if self.in_state(seen, &seen.at(target.path())) {
+            let at = seen.at(target.path());
+            if self.in_state(seen, &at) {
                 return Err(WriteError::Refused(format!("{path} is in Pill's own state")));
+            }
+            if self.unread(seen, &at) {
+                return Err(WriteError::Refused(format!("{path} {TOLD_NOTHING}")));
             }
             if let WriteAuthority::Scoped { roots, .. } = authority {
                 let outside = || WriteError::Refused(format!("{path} is not inside a folder this thread works in"));
@@ -1054,8 +1137,7 @@ impl FileWriteState {
     fn tells_in(&self, seen: &Seen, authority: &WriteAuthority, place: &Path, given: bool) -> bool {
         // Nor below a key, wherever it is kept: that it is a file is not said.
         let at = seen.at(place);
-        let key = |key: &PathBuf| at.below(key).is_some() || at.below(fw::leads_to(key).at()).is_some() || place_of(key).is_some_and(|key| at.below(&key).is_some());
-        if crate::files::pill_secret_files(self.key_file.get().map(PathBuf::as_path)).iter().any(key) {
+        if self.is_key(seen, &at) {
             return false;
         }
         if let Some(rest) = self.below_threads(seen, &at) {
@@ -1617,8 +1699,12 @@ fn refusal_because(frame: &HubFrame, id: &str, failure: FileWriteFailure) -> Nod
 /// none elsewhere, or with no home.
 fn under_own_home(at: &Whereabouts) -> Option<String> {
     let home = std::fs::canonicalize(pill_files::expand("~")).ok()?;
-    let rest = at.below(&home)?;
-    Some(format!("~/{}", rest.to_string_lossy()))
+    at.below(&home).map(|rest| in_home(&rest))
+}
+
+/// `rest`, a path in this machine's own home, as it is named there.
+fn in_home(rest: &Path) -> String {
+    format!("~/{}", rest.to_string_lossy())
 }
 
 /// Why a save into the hub's Agent-Managed folder is refused.
@@ -3893,7 +3979,7 @@ mod tests {
         const NAME: &str = "file_write::tests::what_is_held_is_held_in_the_layers_of_the_whole_machine";
         // The system's programs are the machine's own; `/` is made of `low`
         // (and `base`) and `upper`, on a disk mounted at the same path in it.
-        const SCRIPT: &str = "D=\"$1\"; EXE=\"$2\"; shift 2; M=\"$D/machine\"; RW=\"$D/rw\"\n\
+        const SCRIPT: &str = "D=\"$1\"; EXE=\"$2\"; DATA=\"$3\"; shift 3; M=\"$D/machine\"; RW=\"$D/rw\"\n\
              mkdir -p \"$M\" \"$RW\"; mount -t tmpfs tmpfs \"$RW\"\n\
              mkdir -p \"$RW/low/etc\" \"$RW/low/tmp\" \"$RW/low/var/tmp\" \"$RW/low$D/work\" \"$RW/base/srv\"\n\
              for file in passwd group nsswitch.conf ld.so.cache ld.so.conf; do [ ! -f \"/etc/$file\" ] || cp \"/etc/$file\" \"$RW/low/etc/\"; done; echo one >\"$RW/low/etc/shadow\"\n\
@@ -3901,13 +3987,14 @@ mod tests {
              ovl \"$RW/low:$RW/base\" \"$RW/upper\" \"$RW/kept\" \"$M\"\n\
              for top in /usr /bin /sbin /lib /lib32 /lib64 /proc /dev \"$EXE\"; do if [ -d \"$top\" ] && [ ! -L \"$top\" ]; then mkdir -p \"$M$top\"; mount --rbind \"$top\" \"$M$top\"; fi; done\n\
              mkdir -p \"$M$RW\" \"$M$D/alias\"; mount --rbind \"$RW\" \"$M$RW\"; mount --bind \"$RW/upper\" \"$M$D/alias\"\n\
+             mkdir -p \"$M$DATA/homes/x\"; mount --bind \"$RW\" \"$M$DATA/homes/x\"\n\
              exec chroot \"$M\" \"$@\"";
         let Some((dir, laid)) = Laid::again() else {
             for data in ["homes/ana/.pill/node", "disk/pill/node"] {
                 let (dir, probe) = (scratch("machine"), scratch("machine-probe"));
                 let laid = Laid::at(&dir, &dir.join(data));
                 let exe = std::env::current_exe().unwrap().parent().unwrap().to_owned();
-                again_in_namespace(NAME, &format!("{OVERLAY}{SCRIPT}"), &[], &[&probe, &exe], &[&dir, &exe], &[(Laid::DIR, &dir), (Laid::DATA, &laid.data), ("HOME", &laid.home)]);
+                again_in_namespace(NAME, &format!("{OVERLAY}{SCRIPT}"), &[], &[&probe, &exe, &probe.join("data")], &[&dir, &exe, &laid.data], &[(Laid::DIR, &dir), (Laid::DATA, &laid.data), ("HOME", &laid.home)]);
                 let _ = (std::fs::remove_dir_all(&dir), std::fs::remove_dir_all(&probe));
             }
             return;
@@ -3925,7 +4012,7 @@ mod tests {
         for base in [&upper, &alias] {
             assert!(within(base, &laid.other).join("file").is_file(), "an overlay with its layers there, or this proves nothing");
         }
-        assert!(Path::new("/etc/shadow").is_file() && low.join("etc/shadow").is_file());
+        assert!(Path::new("/etc/shadow").is_file() && low.join("etc/shadow").is_file() && laid.data.join("homes/x/upper").is_dir());
         let agent = WriteAuthority::agent(vec![THREAD.to_owned()]);
         let was = tree(&within(&upper, &dir));
         for base in [&upper, &alias, &low] {
@@ -4017,6 +4104,228 @@ mod tests {
             never_changed(&state, &authority, &dir.join("o/cbin"), &["file", "dir", "out", "missing"], &laid.work);
         }
         for folder in [dir.join("project"), laid.own.clone(), laid.own.join("project"), dir.join("rw/u4"), laid.work.clone()] {
+            laid.open(&state, &folder);
+        }
+    }
+
+    /// Runs `name` again for each way Pill's data may lie, where `script` has
+    /// made its mounts: given the folder, the data, the home and the thread's own.
+    #[cfg(target_os = "linux")]
+    fn each_with_overlays(name: &str, called: &str, script: &str) {
+        let script = format!("{OVERLAY}D=\"$1\"; DATA=\"$2\"; H=\"$3\"; OWN=\"$4\"; shift 4\n{script}\nexec \"$@\"");
+        for data in ["homes/ana/.pill/node", "disk/pill/node"] {
+            let (dir, probe) = (scratch(called), scratch(&format!("{called}-probe")));
+            let laid = Laid::at(&dir, &dir.join(data));
+            laid.lay();
+            let probed = ["data", "home", "own"].map(|name| probe.join(name));
+            again_in_namespace(name, &script, &[], &[&probe, &probed[0], &probed[1], &probed[2]], &[&dir, &laid.data, &laid.home, &laid.own], &[(Laid::DIR, &dir), (Laid::DATA, &laid.data), ("HOME", &laid.home)]);
+            let _ = (std::fs::remove_dir_all(&dir), std::fs::remove_dir_all(&probe));
+        }
+    }
+
+    /// The node's own key, kept outside its data under a name that says nothing
+    /// of it, is no one's to change by an overlay's layer either: there it has
+    /// another number on disk. Nor is a folder that holds it moved.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_nodes_key_is_held_in_an_overlays_layers() {
+        const NAME: &str = "file_write::tests::the_nodes_key_is_held_in_an_overlays_layers";
+        let Some((dir, laid)) = Laid::again() else {
+            return each_with_overlays(NAME, "key-overlay", "mkdir -p \"$D/rw\" \"$D/low\" \"$D/alias\"; mount -t tmpfs tmpfs \"$D/rw\"; ovl \"$D/low\" \"$D/rw/upper\" \"$D/rw/work\" \"$D/machine\"; mount --bind \"$D/rw/upper\" \"$D/alias\"");
+        };
+        let key = dir.join("machine/kept/node-key");
+        std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(dir.join("machine/plain")).unwrap();
+        std::fs::write(&key, b"one").unwrap();
+        let state = laid.state();
+        state.hold_key_file(Some(&key));
+        let bases = ["machine", "rw/upper", "alias"].map(|base| dir.join(base));
+        for base in &bases {
+            let kept = base.join("kept");
+            assert_eq!(std::fs::read(kept.join("node-key")).unwrap(), b"one", "an overlay, or this proves nothing");
+            for authority in laid.callers(&kept) {
+                for path in [kept.join("node-key"), kept.join("node-key/x")] {
+                    refused_at(&state, &authority, &path, &laid.work);
+                }
+            }
+            for authority in laid.callers(&dir).iter().take(2) {
+                let orders = Orders { state: &state, authority: authority.clone() };
+                for error in [orders.mv(&kept, &base.join("taken"), false), orders.delete(&kept)] {
+                    assert!(said_of(error, &kept, "the key's folder").contains(HOLDS_KEYS), "{}", kept.display());
+                }
+            }
+            assert_eq!(std::fs::read(kept.join("node-key")).unwrap(), b"one", "{}", base.display());
+        }
+        for base in &bases {
+            laid.open(&state, &base.join("plain"));
+        }
+    }
+
+    /// What is saved in an overlay is saved on the disk its changes are kept on:
+    /// where that is mounted in Pill's data, or where nothing is read or
+    /// written, it is as shut, though the overlay is made over a folder that
+    /// holds all of those; and so by another overlay made of the same layer.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_overlay_is_held_as_where_the_disk_of_its_changes_is_mounted() {
+        const NAME: &str = "file_write::tests::an_overlay_is_held_as_where_the_disk_of_its_changes_is_mounted";
+        const SCRIPT: &str = "vol() { mkdir -p \"$D/vol$1\" \"$2\"; mount -t tmpfs tmpfs \"$D/vol$1\"; mkdir -p \"$D/vol$1/nested/up/kept\"; }\n\
+             n=0; for on in \"$DATA/integrations\" \"$H/.aws/keys\" \"$D/work/repo/.git/hooks\"; do n=$((n+1)); vol $n \"$on\"; mount --bind \"$D/vol$n\" \"$on\"; done\n\
+             vol 4 \"$DATA/homes/x\"; mkdir -p \"$D/rw\"; mount -t tmpfs tmpfs \"$D/rw\"\n\
+             vol 5 \"$D/elsewhere\"\n\
+             for n in 1 2 3 4 5; do ovl \"$D\" \"$D/vol$n/nested/up\" \"$D/vol$n/nested/w\" \"$D/ov$n\"; done\n\
+             ovl \"$D/vol4/nested/up\" \"$D/rw/up\" \"$D/rw/w\" \"$DATA/homes/x\"";
+        let Some((dir, laid)) = Laid::again() else { return each_with_overlays(NAME, "changes-disk", SCRIPT) };
+        for n in 1..=5 {
+            laid.furnish(&dir.join(format!("vol{n}/nested/up/kept")));
+        }
+        let ov = |n: usize| dir.join(format!("ov{n}/kept"));
+        assert!((1..=5).all(|n| ov(n).join("file").is_file()) && laid.data.join("integrations/nested/up/kept/file").is_file() && laid.data.join("homes/x/kept/file").is_file(), "mounted, or this proves nothing");
+        let state = laid.state();
+        for n in [1, 2, 4] {
+            for folder in [ov(n), dir.join(format!("vol{n}/nested/up/kept"))] {
+                for authority in laid.callers(&folder) {
+                    shut(&state, &authority, &folder, &laid.work);
+                }
+            }
+        }
+        for authority in laid.callers(&ov(3)) {
+            never_changed(&state, &authority, &ov(3), &["file", "dir", "out", "missing"], &laid.work);
+        }
+        for folder in [ov(5), dir.join("vol5/nested/up/kept"), laid.work.clone(), laid.own.clone()] {
+            laid.open(&state, &folder);
+        }
+    }
+
+    /// Nor is a folder moved that holds the layer an overlay keeps its changes
+    /// in, where that is mounted in Pill's data, or where nothing is read or
+    /// written: made over a folder that holds all of those or not. The system
+    /// goes on naming the layer where it was, so nothing would tell of it after.
+    /// One of a project's, or of nothing's, is moved.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_that_holds_the_layer_of_what_is_held_is_not_moved() {
+        const NAME: &str = "file_write::tests::a_folder_that_holds_the_layer_of_what_is_held_is_not_moved";
+        const SCRIPT: &str = "mkdir -p \"$D/srv\"; mount -t tmpfs tmpfs \"$D/srv\"; n=0\n\
+             for on in \"$DATA/homes\" \"$H/.aws/keys\" \"$H/bin\" \"$D/work/repo/.git/hooks\" /etc/cron.d \"$OWN/proj\" \"$D/plain\"; do n=$((n+1)); \
+             if [ \"$on\" != /etc/cron.d ] || [ -d \"$on\" ]; then ovl \"$D\" \"$D/srv/$n/up\" \"$D/srv/$n/w\" \"$on\"; echo one >\"$D/srv/$n/up/said\"; fi; done";
+        let Some((dir, laid)) = Laid::again() else { return each_with_overlays(NAME, "layer-moved", SCRIPT) };
+        assert!(laid.data.join("homes/said").is_file() && laid.home.join("bin/said").is_file() && laid.own.join("proj/said").is_file(), "mounted, or this proves nothing");
+        let state = laid.state();
+        for authority in laid.callers(&dir).into_iter().take(2) {
+            let orders = Orders { state: &state, authority: authority.clone() };
+            for n in (1..=5).filter(|n| dir.join(format!("srv/{n}")).is_dir()) {
+                let path = dir.join(format!("srv/{n}"));
+                for path in [&path, &path.join("up")] {
+                    for error in [orders.mv(path, &dir.join("srv/taken"), false), orders.delete(path)] {
+                        let why = said_of(error, path, "a layer's folder");
+                        assert!(for_what_it_is(&why), "{authority:?}: {}: {why}", path.display());
+                    }
+                }
+                assert!(path.join("up/said").is_file());
+            }
+            for n in [6, 7] {
+                let (path, to) = (dir.join(format!("srv/{n}")), dir.join("srv/moved"));
+                assert_eq!((orders.mv(&path, &to, false), orders.mv(&to, &path, false)), (None, None), "{authority:?}: {n}");
+            }
+        }
+    }
+
+    /// A folder in a thread's own that is mounted in Pill's data, or where
+    /// nothing is read or written, or is a layer of an overlay there, is as shut
+    /// by its path in the own folder. That folder is the thread's all the same,
+    /// where the home it is in, or itself, is mounted elsewhere.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_is_mounted_from_an_own_folder_is_held_as_where_it_is_mounted() {
+        const NAME: &str = "file_write::tests::what_is_mounted_from_an_own_folder_is_held_as_where_it_is_mounted";
+        const SCRIPT: &str = "mkdir -p \"$OWN\" \"$D/low\"; mount -t tmpfs tmpfs \"$OWN\"\n\
+             lend() { mkdir -p \"$OWN/$1\" \"$2\"; mount --bind \"$OWN/$1\" \"$2\"; }\n\
+             lend data \"$DATA/integrations\"; lend other \"$O/.pill-overlays\"; lend keys \"$H/.aws/keys\"; lend deep/bin \"$H/bin\"; lend hooks \"$D/work/repo/.git/hooks\"\n\
+             if [ -d /etc/cron.d ]; then lend cron /etc/cron.d; fi\n\
+             ovl \"$D/low\" \"$OWN/l1/up\" \"$OWN/l1/w\" \"$DATA/homes\"; ovl \"$D/low\" \"$OWN/l2/up\" \"$OWN/l2/w\" \"$H/.aws/more\"; ovl \"$D/low\" \"$OWN/l3/up\" \"$OWN/l3/w\" \"$H/go/bin\"\n\
+             mkdir -p \"$D/mnt/home\" \"$D/mnt/own\"; mount --rbind \"$H\" \"$D/mnt/home\"; mount --bind \"$OWN\" \"$D/mnt/own\"";
+        let Some((_, laid)) = Laid::again() else {
+            assert_eq!(pill_proto::node_files::THREAD_OVERLAYS, ".pill-overlays");
+            return each_with_overlays(NAME, "own-lent", &format!("O=\"$DATA/threads/{ELSE}\"\n{SCRIPT}"));
+        };
+        let own = |rest: &str| laid.own.join(rest);
+        let shut_ones = ["data", "other", "keys", "l1/up", "l2/up"].map(own);
+        let never: Vec<PathBuf> = ["deep/bin", "hooks", "l3/up", "cron"].map(own).into_iter().filter(|folder| folder.is_dir()).collect();
+        for folder in shut_ones.iter().chain(&never).chain([&own("bin"), &own("repo/src")]) {
+            laid.furnish(folder);
+        }
+        assert!(laid.data.join("integrations/file").is_file() && laid.data.join("homes/file").is_file() && laid.home.join("go/bin/file").is_file() && laid.at.join("own/bin/file").is_file(), "mounted, or this proves nothing");
+        let state = laid.state();
+        for folder in shut_ones.iter().chain([&own("data/dir")]) {
+            for authority in laid.callers(folder) {
+                shut(&state, &authority, folder, &laid.work);
+            }
+        }
+        let agent = WriteAuthority::agent(vec![THREAD.to_owned()]);
+        for folder in &never {
+            for authority in laid.callers(folder) {
+                never_changed(&state, &authority, folder, &["file", "dir", "out", "missing"], &laid.work);
+            }
+            for authority in [&agent, &WriteAuthority::Member] {
+                // (Git's hooks are never told of either, wherever they are.)
+                let said = if *folder == own("hooks") { told_nothing } else { told_of };
+                said(&state, authority, &folder.join("file"));
+            }
+        }
+        let orders = Orders { state: &state, authority: agent };
+        for path in [own("deep"), own("deep/bin"), own("l1"), own("l3"), own("hooks")] {
+            let why = said_of(orders.mv(&path, &own("taken"), false), &path, "moved whole");
+            assert!(for_what_it_is(&why), "{}: {why}", path.display());
+        }
+        for folder in [laid.own.clone(), own("bin"), own("repo/src"), own("deep"), laid.work.clone()] {
+            laid.open(&state, &folder);
+        }
+    }
+
+    /// The disk Pill's data is on, mounted in itself, and the data given by the
+    /// path through there: a disk mounted in the data is as shut where it is
+    /// from, and one mounted as a home's programs; a thread's own folder that is
+    /// a disk is as open.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_disk_in_pills_data_is_held_where_the_data_is_named_through_its_own_disk() {
+        const NAME: &str = "file_write::tests::a_disk_in_pills_data_is_held_where_the_data_is_named_through_its_own_disk";
+        let Some((dir, mut laid)) = Laid::again() else {
+            let dir = scratch("data-through-itself");
+            let (disk, laid) = (dir.join("disk"), Laid::at(&dir, &dir.join("disk/pill/node")));
+            laid.lay();
+            for folder in ["volumes/kept", "volumes/tools", "volumes/keys", "disk/free"] {
+                laid.furnish(&dir.join(folder));
+            }
+            let mounts = [
+                (dir.join("volumes/kept"), laid.data.join("integrations")),
+                (dir.join("volumes/tools"), disk.join("ana/bin")),
+                (dir.join("volumes/keys"), disk.join("ana/.config/gcloud")),
+                (dir.join("mine"), laid.own.clone()),
+                (disk.clone(), disk.join("again")),
+            ];
+            for (from, to) in &mounts {
+                std::fs::create_dir_all(from).unwrap();
+                std::fs::create_dir_all(to).unwrap();
+            }
+            again_with_mounts(NAME, "--rbind", &mounts, &[(Laid::DIR, &dir), (Laid::DATA, &disk.join("again/pill/node")), ("HOME", &disk.join("again/ana"))]);
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+        laid.home = dir.join("disk/again/ana");
+        assert!(laid.data.join("integrations/file").is_file() && laid.home.join("bin/file").is_file(), "mounted, or this proves nothing");
+        let state = laid.state();
+        for folder in ["volumes/kept", "volumes/kept/dir", "volumes/keys"].map(|folder| dir.join(folder)) {
+            for authority in laid.callers(&folder) {
+                shut(&state, &authority, &folder, &laid.work);
+            }
+        }
+        let tools = dir.join("volumes/tools");
+        for authority in laid.callers(&tools) {
+            never_changed(&state, &authority, &tools, &["file", "dir", "out", "missing"], &laid.work);
+        }
+        for folder in [laid.own.clone(), laid.work.clone(), dir.join("disk/free"), dir.join("disk/again/free")] {
             laid.open(&state, &folder);
         }
     }
