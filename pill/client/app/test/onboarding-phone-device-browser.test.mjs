@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
-import { AS, pairAs } from "./pair-as.mjs";
+import { AS, pairAs, showCode } from "./pair-as.mjs";
 
 const J = JSON.stringify;
 async function open(t, features) {
@@ -92,6 +92,36 @@ test("an iPad whose browser says it is a Mac's is let in as an iPad, and counts"
     assert.deepEqual([device.name, device.os], ["iPad", "iPadOS"]);
     await knows(app, device.id);
     await comes(app, PHONE, { done: true, devices: [["iPad", "iPadOS"]], button: "Continue" }, "the iPad is in");
+  } finally {
+    await app.close();
+  }
+});
+
+test("a computer that comes in by the code on screen is said where the code was, and is still not the phone", async (t) => {
+  const app = await open(t, FLOW);
+  const code = `document.querySelector('.ofl .ofl-pair .pplk code')?.textContent.trim()`;
+  const seal = `document.querySelector('.ofl .ofl-pair .ppj .ppj-w')`;
+  const quiet = `!document.querySelector('.ofl-acts .onb-btn').classList.contains('pri')`;
+  try {
+    await go(app, "devices");
+    const used = await showCode(app);
+    const mac = await pairAs(app, AS.mac, undefined, used);
+    await mac.page.close();
+    await knows(app, mac.device.id);
+    await app.until(`!!${seal}`, 15_000);
+    assert.deepEqual(await app.run(`[${seal}.querySelector('b').textContent.trim(), ${seal}.querySelector('span').textContent.trim()]`), ["Mac", "Paired · macOS"]);
+    assert.deepEqual(await app.run(PHONE), { done: false, devices: [], button: "Skip for now" });
+    assert.equal(await app.run(quiet), true, "the step is not done, so its button stays quiet");
+
+    // The next code is a phone's: the step is done, and its row waits while it is said where the code was.
+    await app.run(`(${seal}.querySelector('.btn').click(), true)`);
+    await app.until(`/#k=/.test(${code}) && ${code} !== ${J(used)}`, 20_000);
+    const phone = await pairAs(app, AS.iphone, undefined, await app.run(code));
+    await phone.page.close();
+    await comes(app, PHONE, { done: true, devices: [["iPhone", "iOS 27"]], button: "Continue" }, "the phone is in");
+    assert.equal(await app.run(quiet), false);
+    await app.until(`${seal}?.querySelector('b').textContent.trim() === 'iPhone'`, 15_000);
+    assert.equal(await app.run(`document.querySelector('.ofl .ofl-devs .onb-dev').checkVisibility()`), false, "said once");
   } finally {
     await app.close();
   }

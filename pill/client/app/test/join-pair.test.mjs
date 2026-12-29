@@ -191,6 +191,9 @@ test("a phone or a tablet is told by the system it said, whatever it is called; 
   for (const os of ["iOS", "iOS 27", "ios", "iPadOS", "iPadOS 27", "Android", "Android 17", "iPhone OS", " iOS 27 "]) assert.equal(is(os, "Mac"), true, os);
   // A computer named after a phone is a computer.
   for (const os of ["macOS", "macOS 27", "Windows", "Linux", "ChromeOS", "visionOS", "Axios"]) assert.equal(is(os, "Maya's iPhone"), false, os);
+  // An iPad as earlier builds (1.0.3 among them) had it kept, and only as they wrote it: one renamed since is not told from a Mac.
+  for (const [os, name] of [["macOS", "iPad"], [" macOS ", " iPad "]]) assert.equal(is(os, name), true, `${os}, ${name}`);
+  for (const [os, name] of [["macOS", "My iPad"], ["macOS", "ipad"], ["macOS", "iPhone"], ["macOS 27", "iPad"], ["Windows", "iPad"], ["Linux", "iPad"]]) assert.equal(is(os, name), false, `${os}, ${name}`);
   for (const os of ["", "  ", undefined, null, 27]) {
     for (const name of ["iPhone", "Maya's iPhone", "iPad", "iPod", "Android phone", "Android tablet", "Android"]) assert.equal(is(os, name), true, `${os}, ${name}`);
     for (const name of ["Mac", "Browser", "This browser", "A screen", "Chrome on Linux", "Chrome on Windows", "", undefined, null]) assert.equal(is(os, name), false, `${os}, ${name}`);

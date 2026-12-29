@@ -190,8 +190,10 @@
 .ofl .onb-relay{min-height:56px;margin-top:8px;padding:8px 18px;border-radius:20px;background:var(--u-panel)}
 .ofl .onb-relay b{font:600 15px/20px var(--u-sans)}
 .ofl .onb-relay small{font:500 13px/18px var(--u-sans)}
-.ofl .ofl-devs{margin-top:8px;gap:0}
-.ofl .onb-dev{min-height:48px;padding:0 18px;font:500 15px/20px var(--u-sans)}
+/* a phone already in: a row as pill.link's; under that or a code it closes up to it, else it stands off the words as any list */
+.ofl .ofl-devs>.onb-dev{min-height:56px;padding:8px 18px;border-radius:20px;background:var(--u-panel);font:600 15px/20px var(--u-sans);overflow-wrap:anywhere}
+.ofl .ofl-devs small{font:500 13px/18px var(--u-sans)}
+.ofl :is(.onb-pairw,.onb-relay)+.ofl-devs{margin-top:8px}
 
 /* ---------- an agent's prompt, and what it has done ---------- */
 .ofl .ofl-prompt{margin-top:28px;padding:6px 6px 6px 18px;border-radius:20px;background:var(--u-panel)}
@@ -366,7 +368,7 @@ html[data-u-kb] .ofl .ofl-acts{position:static}
   .ofl .ofl-relay .gkv{border:1px solid CanvasText}
   :root[data-kbd] .ofl :is(.ofl-cp,.ofl-name):has(>input:focus-visible){border-color:Highlight}
   .ofl .onb-hr>:is(.pg,.ic.pg){color:CanvasText}
-  .ofl :is(.onb-hr,.ofl-kv>div,.ofl-pair,.ofl-prompt,.onb-relay),.ofl-seat{border:1px solid CanvasText}
+  .ofl :is(.onb-hr,.ofl-kv>div,.ofl-pair,.ofl-prompt,.onb-relay,.ofl-devs>.onb-dev),.ofl-seat{border:1px solid CanvasText}
   .ofl-tick{border:1px solid CanvasText}
   .ofl .ofl-ck li.on>.ofl-tick{forced-color-adjust:none;border-color:Highlight;background:Highlight}
   .ofl .ofl-ck li.on>.ofl-tick .onb-ic{color:HighlightText}

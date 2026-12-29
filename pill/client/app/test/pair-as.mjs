@@ -12,10 +12,21 @@ export const AS = {
   ipad: { ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15", touch: 5, width: 834, height: 1194 },
 };
 
-/** Pairs one, renamed to `name` where given: its row at the hub, and its page, signed in and still open. */
-export async function pairAs(app, { ua, touch, width, height }, name) {
+/** On the guide's Phone step, "Other ways" opened and Local picked, as a person does it: the code on screen, and its link. */
+export async function showCode(app) {
+  const local = `[...document.querySelectorAll('.ofl-more [data-slot=segmented-control-item]')].find((b) => /^Local/.test(b.textContent.trim()))`;
+  await app.run(`(document.querySelector('.ofl .ofl-more .onb-lk').click(), true)`);
+  await app.until(`!!${local}`, 10_000);
+  await app.run(`(${local}.click(), true)`);
+  await app.until(`!!document.querySelector('.ofl .ofl-pair .pqr svg') && /#k=/.test(document.querySelector('.ofl .ofl-pair .pplk code')?.textContent ?? '')`, 20_000);
+  return app.run(`document.querySelector('.ofl .ofl-pair .pplk code').textContent.trim()`);
+}
+
+/** Pairs one, renamed to `name` where given: its row at the hub, and its page, signed in and still open. `shown`: the
+ *  link on screen (`showCode`), used in place of one of its own. */
+export async function pairAs(app, { ua, touch, width, height }, name, shown) {
   const had = new Set(rows(app.hub, "device").map((d) => d.id));
-  const link = J(cmd(app.hub, "device.pair_link", { via: "local" })).match(/#k=[^"\\]+/)[0];
+  const link = (shown ?? J(cmd(app.hub, "device.pair_link", { via: "local" }))).match(/#k=[^"\\]+/)[0];
   const script = `globalThis.__PILL_TEST__ = true; for (const [k, v] of ${J([["userAgent", ua], ["maxTouchPoints", touch]])}) Object.defineProperty(Navigator.prototype, k, { configurable: true, get: () => v });`;
   const page = await app.page(`http://127.0.0.1:${app.port}/${link}`, { width, height, script });
   const soon = async (what, look) => {

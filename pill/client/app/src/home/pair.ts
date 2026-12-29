@@ -176,12 +176,15 @@ export function deviceAbout(ua = navigator.userAgent, touch = navigator.maxTouch
 
 /**
  * Whether a paired device is a phone or a tablet, by the system it said as it paired: a computer never is, whatever it
- * was named. One that said none (paired by hand, or long ago) goes by its name.
+ * was named. One that said none (paired by hand, or long ago) goes by its name. An iPad that earlier builds
+ * (1.0.3 among them) let in as a Mac is kept as `iPad` on `macOS`, and the hub never writes its system again: one too.
  */
 export function isMobileDevice(device: { os?: unknown; name?: unknown } | null | undefined): boolean {
   const word = (x: unknown) => (typeof x === "string" ? x.trim() : "");
   const os = word(device?.os);
-  return os ? /\b(ios|ipados|android|iphone|ipad|ipod)\b/i.test(os) : /\b(iphone|ipad|ipod|android(?:\s+(?:phone|tablet))?)\b/i.test(word(device?.name));
+  const name = word(device?.name);
+  if (os === "macOS" && name === "iPad") return true;
+  return os ? /\b(ios|ipados|android|iphone|ipad|ipod)\b/i.test(os) : /\b(iphone|ipad|ipod|android)\b/i.test(name);
 }
 
 /**

@@ -191,7 +191,7 @@ export interface LiveFacts {
   named: boolean;
   relayOn: boolean;
   relayReady: boolean;
-  /** The devices signed in besides this one, by name. */
+  /** The phones and tablets signed in, this one with them where it is one, by name. */
   paired: string[];
   /** A device waits on the person's approval. */
   pairWaiting: boolean;
