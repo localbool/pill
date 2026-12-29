@@ -139,11 +139,24 @@ pub struct BootedImage {
     pub version: String,
     /// What its guest agent speaks ([`image::REQUIRED_AGENT_PROTOCOL`]).
     pub agent_protocol: u32,
+    /// The sums of its kernel, its root and its initrd: an image built by hand
+    /// may take the place of another of its own version. Empty: kept by a node
+    /// from before these were.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sums: Vec<String>,
 }
 
 impl BootedImage {
     fn of(image: &image::Image) -> Self {
-        Self { version: image.manifest.version.clone(), agent_protocol: image.agent_protocol() }
+        let manifest = &image.manifest;
+        let sums = [&manifest.kernel_sha256, &manifest.rootfs_sha256].into_iter().chain(&manifest.initrd_sha256).cloned().collect();
+        Self { version: manifest.version.clone(), agent_protocol: image.agent_protocol(), sums }
+    }
+
+    /// Whether a state saved on this image may be restored on `now`: the very
+    /// same one, as far as was kept of it.
+    fn is_still(&self, now: &Self) -> bool {
+        self.version == now.version && self.agent_protocol == now.agent_protocol && (self.sums.is_empty() || self.sums == now.sums)
     }
 }
 
@@ -2686,7 +2699,11 @@ impl VmManager {
         // what it read of its root are in the state, and the root under them
         // would be another.
         let image = spec.rootfs.parent().and_then(|dir| image::at(dir).ok()).map(|image| BootedImage::of(&image));
-        if spec.has_state() && vm.meta.read().unwrap_or_else(std::sync::PoisonError::into_inner).booted_image != image {
+        let same = match (&vm.meta.read().unwrap_or_else(std::sync::PoisonError::into_inner).booted_image, &image) {
+            (Some(booted), Some(now)) => booted.is_still(now),
+            (booted, now) => booted.is_none() && now.is_none(),
+        };
+        if spec.has_state() && !same {
             tracing::info!(vm = %spec.id, now = ?image, "a VM's saved state is of another guest image than it has now: it boots cold");
             let _ = std::fs::remove_file(spec.state.join(driver::SAVED));
         }
@@ -5393,6 +5410,52 @@ mod tests {
         w.vm.end(&id);
         command().await;
         assert_eq!(boots(&driver, &id).len(), 2, "once");
+    }
+
+    /// An image built by hand again under its own version (`build.sh` names one
+    /// for the day) takes the place of the one before: a VM asleep since boots
+    /// cold with it, its old guest agent gone with its state. The very same image
+    /// installed again changes nothing, nor does a node that kept no sums.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_state_is_not_restored_on_another_image_of_the_same_version() {
+        let driver = MockDriver::new();
+        let w = world(driver.clone(), None);
+        let agent = Some(image::REQUIRED_AGENT_PROTOCOL);
+        let built = |root: &[u8]| {
+            let from = w.at.join("built");
+            std::fs::create_dir_all(&from).unwrap();
+            let packed = fetch::testing::packed_with(&from, "2026.12.29", image::this_arch(), agent, |_| {});
+            let from = from.join("built-2026.12.29");
+            std::fs::write(from.join("rootfs.img"), root).unwrap();
+            let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(from.join("manifest.json")).unwrap()).unwrap();
+            manifest["rootfs_sha256"] = image::sha256_of(&from.join("rootfs.img")).unwrap().into();
+            std::fs::write(from.join("manifest.json"), manifest.to_string()).unwrap();
+            std::fs::remove_file(packed).unwrap();
+            image::install(w.vm.data(), &from).unwrap();
+        };
+        built(b"a root");
+        assert!(w.vm.probe().await.available);
+        let id = a_vm(&w, "thr_rebuilt");
+        let wakes = || async {
+            w.vm.sleep_all().await;
+            drop(w.vm.connect(&id).await.unwrap());
+            *boots(&driver, &id).last().unwrap()
+        };
+        assert!(!wakes().await, "its first boot");
+        assert!(wakes().await, "restored");
+        built(b"a root");
+        assert!(wakes().await, "the very same image");
+        w.vm.sleep_all().await;
+        built(b"another root");
+        assert!(!wakes().await, "another image of its version");
+        assert!(wakes().await, "restored on that one as ever");
+        // Kept with no sums: its version alone says which it is. They are kept
+        // from then on.
+        w.vm.by_id(&id).unwrap().meta.write().unwrap().booted_image.as_mut().unwrap().sums.clear();
+        assert!(wakes().await);
+        w.vm.sleep_all().await;
+        built(b"a third root");
+        assert!(!wakes().await);
     }
 
     /// A state saved by a node that kept no image is of the one in use as the
