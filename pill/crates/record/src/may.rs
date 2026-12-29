@@ -369,11 +369,18 @@ pub(crate) fn draft_outward(ctx: &Ctx, thread: &ThreadId) -> R<()> {
 /// email or invite, once, held to its access to the integration: so a draft
 /// raised for another thread is held to this for both. A contact's
 /// conversation raises no ask at all, which `ask::raise_as` holds.
+///
+/// A refusal for a thread whose work the caller does not see
+/// (`ask::caller_sees`: a helper of its own in a sealed project) names
+/// neither its role nor why it only reads.
 pub(crate) fn draft_for_inbox(ctx: &Ctx, thread: &ThreadId) -> R<()> {
     if !crate::reduce::ask::reads_only(ctx, thread)? {
         return Ok(());
     }
     let thread: Thread = ctx.need(thread.as_str())?;
+    if !crate::reduce::ask::caller_sees(ctx, &thread)? {
+        return refuse(None, "the thread this ask is for only reads, so it raises and sends no outward draft".to_owned());
+    }
     let role = role_of(ctx, &thread)?;
     let why = if role.as_ref().is_some_and(|role| role.reads_only) {
         format!("{} only reads", called(role.as_ref()))
