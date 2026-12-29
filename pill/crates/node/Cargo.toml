@@ -131,6 +131,11 @@ pill-macpkg = { path = "../macpkg", features = ["test-fixtures"] }              
 lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz", "encoder"] }  # small .tar.xz releases for the unpack tests
 tokio = { version = "1", features = ["full", "test-util"] }                         # paused time in tests
 
+# The Recycle Bin tests (`watch::recycle_bin`): a folder sent there through the
+# shell, and the user's own part of the bin. Already in this lockfile.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_Shell"] }
+
 # Debug info: line tables for the node, so panics and backtraces keep
 # file:line, and none for the engine and other dependencies. Full debug info
 # over the engine's several hundred crates made each test binary slow to link.

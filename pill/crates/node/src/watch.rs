@@ -5,8 +5,9 @@
 //! the `notify` crate's native watcher says the same for the whole tree;
 //! Windows ends it on a fatal error and when the folder is removed, and leaves
 //! it on a folder that is moved (to the Recycle Bin, say), without a word:
-//! either way it is put back. Only when no native watch can be had is the folder looked at
-//! again, once a minute: its names, sizes and times; no file is read for that.
+//! either way it is put back. Only when no native watch can be had is the
+//! folder looked at again, once a minute: its names, sizes and times; no file
+//! is read for that.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -394,26 +395,7 @@ mod native {
         let native = Arc::new(Native { root: root.to_owned(), send: send.clone(), watcher: Mutex::default(), repair: Arc::default() });
         let mapper = Mapper::new(root);
         let (folder, me) = (root.to_owned(), Arc::downgrade(&native));
-        let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            let ended = ends && ended(&folder, &event);
-            match event {
-                Ok(event) => {
-                    for change in mapper.changes(&event) {
-                        if send.send(change).is_err() {
-                            return;
-                        }
-                    }
-                }
-                Err(err) => {
-                    // Events may have been lost with it.
-                    tracing::warn!(folder = %folder.display(), error = %err, "a folder's watch reported an error: the folder is looked at again");
-                    let _ = send.send(Change::All);
-                }
-            }
-            if ended {
-                Native::put_back(&me);
-            }
-        })?;
+        let mut watcher = notify::recommended_watcher(move |event| handle_event(&folder, &mapper, ends, &send, &me, event))?;
         // Before it is watched ([`probe_dir_id`]).
         let id = if ends { probe_dir_id(root) } else { None };
         watcher.watch(root, notify::RecursiveMode::Recursive)?;
@@ -426,6 +408,37 @@ mod native {
             }
         }
         Ok(native)
+    }
+
+    /// What the watcher on `root` says: its changes go to `send`, an error asks
+    /// for a look at the whole folder, and a watch that ended with it (where one
+    /// `ends`) is put back.
+    pub(super) fn handle_event(
+        root: &Path,
+        mapper: &Mapper,
+        ends: bool,
+        send: &tokio::sync::mpsc::UnboundedSender<Change>,
+        me: &Weak<Native>,
+        event: notify::Result<notify::Event>,
+    ) {
+        let ended = ends && ended(root, &event);
+        match event {
+            Ok(event) => {
+                for change in mapper.changes(&event) {
+                    if send.send(change).is_err() {
+                        return;
+                    }
+                }
+            }
+            Err(err) => {
+                // Events may have been lost with it.
+                tracing::warn!(folder = %root.display(), error = %err, "a folder's watch reported an error: the folder is looked at again");
+                let _ = send.send(Change::All);
+            }
+        }
+        if ended {
+            Native::put_back(me);
+        }
     }
 
     /// Whether `event` says the watch on `root` ended: Windows names the folder
@@ -445,7 +458,7 @@ mod native {
 
     impl Native {
         /// The watch ended: its thread puts it back.
-        pub(super) fn put_back(me: &Weak<Native>) {
+        fn put_back(me: &Weak<Native>) {
             if let Some(native) = me.upgrade() {
                 native.repair.tell(|state| state.ended = true);
             }
@@ -665,6 +678,282 @@ mod inotify {
     }
 }
 
+/// A folder sent to the Recycle Bin as Explorer's Delete sends it, for the
+/// `win_recycle_bin_*` tests of what watches folders here. They need a signed-in
+/// desktop session with the bin on, so they run only when asked for, on Windows:
+/// `cargo test -- --ignored win_recycle_bin_`.
+#[cfg(test)]
+pub(crate) mod recycle_bin {
+    #[cfg(windows)]
+    pub(crate) use shell::RecycleBin;
+
+    /// The path a `$I` record of the bin says its `$R` was deleted from: 260
+    /// UTF-16 units in version 1 (up to Windows 8.1), as many as it says in
+    /// version 2 (Windows 10 on), NUL-ended in both.
+    fn deleted_from(record: &[u8]) -> Option<String> {
+        let version = u64::from_le_bytes(record.get(..8)?.try_into().ok()?);
+        let (at, units) = match version {
+            1 => (24, 260),
+            2 => (28, u32::from_le_bytes(record.get(24..28)?.try_into().ok()?) as usize),
+            _ => return None,
+        };
+        let path = record.get(at..)?.get(..units.checked_mul(2)?)?;
+        let units = path.as_chunks().0.iter().map(|unit| u16::from_le_bytes(*unit)).take_while(|unit| *unit != 0);
+        String::from_utf16(&units.collect::<Vec<_>>()).ok()
+    }
+
+    #[test]
+    fn a_record_says_where_its_folder_was() {
+        let path = r"C:\Users\Zoë\projects\app";
+        let units: Vec<u8> = path.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+        // The version; then the size and the time it was deleted, not read.
+        let head = |version: u64| [version.to_le_bytes(), [7; 8], [9; 8]].concat();
+        let mut one = [head(1), units.clone()].concat();
+        one.resize(24 + 520, 0);
+        assert_eq!(deleted_from(&one).as_deref(), Some(path));
+        let count = (units.len() as u32 / 2).to_le_bytes();
+        let two = [head(2), count.to_vec(), units].concat();
+        assert_eq!(deleted_from(&two).as_deref(), Some(path));
+        // Cut short, of another version, or no record at all.
+        assert_eq!(deleted_from(&one[..one.len() - 1]), None);
+        assert_eq!(deleted_from(&two[..two.len() - 1]), None);
+        assert_eq!(deleted_from(&two[..26]), None);
+        assert_eq!(deleted_from(&[head(3), vec![0; 600]].concat()), None);
+        assert_eq!(deleted_from(&[]), None);
+    }
+
+    #[cfg(windows)]
+    mod shell {
+        use std::collections::BTreeSet;
+        use std::io::{Error, ErrorKind};
+        use std::os::windows::ffi::OsStrExt as _;
+        use std::path::{Component, Path, PathBuf, Prefix};
+        use std::ptr::{null, null_mut};
+        use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
+        use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+        use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+        use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        use windows_sys::Win32::UI::Shell::{FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW};
+
+        /// What every test's folder is named, then its own part.
+        const TEST_FOLDER: &str = "pill-recycle-bin-test-";
+
+        /// A test's folder of its own, and what it put in the bin of that drive.
+        /// Dropped, both are deleted, and nothing else in the bin is touched: made
+        /// before a watcher, it goes after it.
+        pub(crate) struct RecycleBin {
+            base: PathBuf,
+            /// This user's part of the drive's bin.
+            bin: PathBuf,
+            entry: Option<Entry>,
+        }
+
+        /// One thing in the bin.
+        #[derive(Clone)]
+        struct Entry {
+            /// `$R…`: the folder itself, moved.
+            kept: PathBuf,
+            /// `$I…`: where it was.
+            record: PathBuf,
+        }
+
+        impl RecycleBin {
+            /// A new empty folder for the test `tag`, in `PILL_WIN_RECYCLE_TEST_DIR`
+            /// or else the temporary folder.
+            pub(crate) fn new(tag: &str) -> Self {
+                let parent = std::env::var_os("PILL_WIN_RECYCLE_TEST_DIR").filter(|dir| !dir.is_empty()).map_or_else(std::env::temp_dir, PathBuf::from);
+                std::fs::create_dir_all(&parent).unwrap();
+                // Long names, as the bin records them.
+                let parent = plain(&std::fs::canonicalize(&parent).unwrap());
+                let Some(Component::Prefix(prefix)) = parent.components().next() else {
+                    panic!("{} is on no drive", parent.display());
+                };
+                let Prefix::Disk(drive) = prefix.kind() else {
+                    panic!("{} is on no local drive: no bin", parent.display());
+                };
+                let bin = PathBuf::from(format!(r"{}:\$Recycle.Bin\{}", char::from(drive), user_sid()));
+                let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+                let own = format!("{TEST_FOLDER}{tag}-{}-{nanos}", std::process::id());
+                let base = parent.join(own);
+                std::fs::create_dir(&base).unwrap();
+                Self { base, bin, entry: None }
+            }
+
+            /// The test's folder, with no `\\?\` before it.
+            pub(crate) fn base(&self) -> &Path {
+                &self.base
+            }
+
+            /// Sends `folder`, in [`RecycleBin::base`], to the bin, and answers
+            /// where it is now. Fails where it was deleted for good instead.
+            pub(crate) fn recycle(&mut self, folder: &Path) -> PathBuf {
+                let folder = plain(folder);
+                assert!(folder.starts_with(&self.base) && folder != self.base);
+                assert!(self.entry.is_none(), "one folder for each test");
+                let sent = folder.clone();
+                // The shell wants an apartment of its own.
+                std::thread::spawn(move || send(&sent)).join().unwrap();
+                assert!(!folder.exists(), "{} is still there", folder.display());
+                let entry = find(&self.bin, &folder).unwrap_or_else(|| {
+                    panic!(
+                        "{} is gone, but {} has no $I and $R for it: run this in a signed-in \
+                         desktop session (Remote Desktop, not SSH or a service), with the \
+                         Recycle Bin on for that drive",
+                        folder.display(),
+                        self.bin.display()
+                    )
+                });
+                self.entry.insert(entry).kept.clone()
+            }
+
+            /// Deletes what the test made, and checks that its own entry in the
+            /// bin went and no other did.
+            pub(crate) fn clear(self) {
+                let Entry { kept, record } = self.entry.clone().expect("a folder was recycled");
+                let bin = self.bin.clone();
+                let before = others(&bin);
+                drop(self);
+                assert!(!kept.exists(), "{} is still there", kept.display());
+                assert!(!record.exists(), "{} is still there", record.display());
+                assert!(before.is_subset(&others(&bin)), "another entry went too");
+            }
+        }
+
+        impl Drop for RecycleBin {
+            fn drop(&mut self) {
+                if let Some(Entry { kept, record }) = self.entry.take() {
+                    // The record last: without it the folder is in the bin unseen.
+                    if delete(&kept) {
+                        delete(&record);
+                    }
+                }
+                delete(&self.base);
+            }
+        }
+
+        /// Deletes `path`, tried for a while if something still has it open.
+        /// Whether it is gone.
+        fn delete(path: &Path) -> bool {
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                let deleted = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+                match deleted {
+                    Ok(()) => return true,
+                    Err(err) if err.kind() == ErrorKind::NotFound => return true,
+                    Err(err) if Instant::now() >= until => {
+                        eprintln!("{} is left behind: {err}", path.display());
+                        return false;
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(100)),
+                }
+            }
+        }
+
+        /// `path` without `\\?\`, which the shell does not take.
+        fn plain(path: &Path) -> PathBuf {
+            let text = path.to_str().expect("a path in Unicode");
+            PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text))
+        }
+
+        /// The records in `bin`: what follows `$I` in each one's name, and the
+        /// path it says.
+        fn records(bin: &Path) -> Vec<(String, String)> {
+            let Ok(entries) = std::fs::read_dir(bin) else {
+                return Vec::new();
+            };
+            entries
+                .flatten()
+                .filter_map(|entry| {
+                    let id = entry.file_name().to_str()?.strip_prefix("$I")?.to_owned();
+                    let from = super::deleted_from(&std::fs::read(entry.path()).ok()?)?;
+                    Some((id, from))
+                })
+                .collect()
+        }
+
+        /// What `folder` became in `bin`, waited for a moment.
+        fn find(bin: &Path, folder: &Path) -> Option<Entry> {
+            let folder = folder.to_str()?.to_lowercase();
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                let found = records(bin)
+                    .into_iter()
+                    .filter(|(_, from)| from.to_lowercase() == folder)
+                    .map(|(id, _)| Entry { kept: bin.join(format!("$R{id}")), record: bin.join(format!("$I{id}")) })
+                    .find(|entry| entry.kept.is_dir());
+                if found.is_some() || Instant::now() >= until {
+                    return found;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+
+        /// The records in `bin` of all but these tests, which may run at once.
+        fn others(bin: &Path) -> BTreeSet<String> {
+            let mut records = records(bin);
+            records.retain(|(_, from)| !from.contains(TEST_FOLDER));
+            records.into_iter().map(|(id, _)| id).collect()
+        }
+
+        /// Explorer's Delete, asking nothing and showing nothing. On a thread that
+        /// has no COM apartment yet.
+        fn send(folder: &Path) {
+            // A list of paths, ended by an empty one.
+            let from: Vec<u16> = folder.as_os_str().encode_wide().chain([0, 0]).collect();
+            // SAFETY: undone below, on this thread.
+            let com = unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) };
+            assert!(com >= 0, "no COM apartment: {com:#x}");
+            let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+            let mut order = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: from.as_ptr(), fFlags: flags as u16, ..Default::default() };
+            // SAFETY: a whole order, and its list outlives the call.
+            let failed = unsafe { SHFileOperationW(&mut order) };
+            // SAFETY: the apartment entered above.
+            unsafe { CoUninitialize() };
+            let aborted = order.fAnyOperationsAborted;
+            assert!(failed == 0 && aborted == 0, "{} was not recycled: error {failed:#x}, aborted {aborted}", folder.display());
+        }
+
+        /// The SID of the user this process runs as, as text: the name of their
+        /// part of each drive's bin.
+        fn user_sid() -> String {
+            let mut token: HANDLE = null_mut();
+            // SAFETY: this process's own pseudo-handle, and a place for the token.
+            let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+            assert_ne!(opened, 0, "{}", Error::last_os_error());
+            let mut size = 0;
+            // SAFETY: asked with no buffer, it says how long one must be.
+            unsafe { GetTokenInformation(token, TokenUser, null_mut(), 0, &mut size) };
+            // Aligned for the pointer in it.
+            let mut user = vec![0u64; (size as usize).div_ceil(8)];
+            // SAFETY: an open token, and a buffer of the length given.
+            let known = unsafe { GetTokenInformation(token, TokenUser, user.as_mut_ptr().cast(), size, &mut size) };
+            let err = Error::last_os_error();
+            // SAFETY: opened above, closed once.
+            unsafe { CloseHandle(token) };
+            assert!(known != 0 && !user.is_empty(), "{err}");
+            let mut text = null_mut();
+            // SAFETY: the call filled the buffer with a `TOKEN_USER` and the SID it
+            // points to, in the same buffer.
+            let written = unsafe {
+                let user = &*user.as_ptr().cast::<TOKEN_USER>();
+                ConvertSidToStringSidW(user.User.Sid, &mut text)
+            };
+            assert_ne!(written, 0, "{}", Error::last_os_error());
+            // SAFETY: a NUL-ended string, read up to its end, then freed once as
+            // the call asks.
+            unsafe {
+                let units = (0..).take_while(|at| *text.add(*at) != 0).count();
+                let sid = String::from_utf16(std::slice::from_raw_parts(text, units));
+                LocalFree(text.cast());
+                sid.expect("a SID is ASCII")
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -843,6 +1132,20 @@ mod tests {
         assert!(gone.await.is_ok(), "the moved folder is still watched");
     }
 
+    /// Writes `file` until it is told: its folder is watched by now, or soon.
+    async fn heard_again(changes: &mut tokio::sync::mpsc::UnboundedReceiver<Change>, file: &Path) {
+        let heard = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                std::fs::write(file, "{}").unwrap();
+                let told = tokio::time::timeout(Duration::from_millis(200), changes.recv()).await;
+                if told.is_ok_and(|change| change == Some(Change::File(file.to_owned()))) {
+                    return;
+                }
+            }
+        });
+        assert!(heard.await.is_ok(), "the new folder is heard");
+    }
+
     /// Nothing is told for a while.
     async fn told_nothing(changes: &mut tokio::sync::mpsc::UnboundedReceiver<Change>) {
         let told = tokio::time::timeout(Duration::from_millis(600), changes.recv()).await;
@@ -905,17 +1208,7 @@ mod tests {
             std::fs::create_dir(&root).unwrap();
             told(&mut changes, &Change::All).await;
             // Put back by now, or within its first waits.
-            let file = root.join("s.jsonl");
-            let heard = tokio::time::timeout(Duration::from_secs(30), async {
-                loop {
-                    std::fs::write(&file, "{}").unwrap();
-                    let told = tokio::time::timeout(Duration::from_millis(200), changes.recv()).await;
-                    if told.is_ok_and(|change| change == Some(Change::File(file.clone()))) {
-                        return;
-                    }
-                }
-            });
-            assert!(heard.await.is_ok(), "the new folder is heard");
+            heard_again(&mut changes, &root.join("s.jsonl")).await;
             quiet(&mut changes).await;
             std::fs::write(moved.join("stale.jsonl"), "{ }").unwrap();
             told_nothing(&mut changes).await;
@@ -989,20 +1282,140 @@ mod tests {
         assert!(ended.is_ok(), "the watch still holds the channel after it was dropped");
     }
 
+    /// Tells `native`, a watch that can end, of `err` as its watcher would.
+    fn tell_error(native: &Arc<native::Native>, root: &Path, send: &tokio::sync::mpsc::UnboundedSender<Change>, err: notify::Error) {
+        native::handle_event(root, &Mapper::new(root), true, send, &Arc::downgrade(native), Err(err));
+    }
+
+    fn read_failed() -> notify::Error {
+        notify::Error::io(std::io::Error::other("the read failed"))
+    }
+
+    /// A fatal error, which names the folder or none.
     #[tokio::test]
     async fn a_native_watch_that_ended_with_an_error_is_put_back() {
         use notify::Watcher;
-        let root = scratch("native-error");
+        for named in [true, false] {
+            let root = scratch("native-error");
+            let (send, mut changes) = tokio::sync::mpsc::unbounded_channel();
+            let native = native::start(&root, send.clone(), true).unwrap();
+            quiet(&mut changes).await;
+            // As Windows does: the system lets go of the watch, then says so.
+            native.watcher.lock().unwrap().as_mut().unwrap().unwatch(&root).unwrap();
+            tell_error(&native, &root, &send, if named { read_failed().add_path(root.clone()) } else { read_failed() });
+            // Told to look at once…
+            assert_eq!(changes.try_recv(), Ok(Change::All));
+            // …and again once it is watched.
+            told(&mut changes, &Change::All).await;
+            assert_eq!(native.watcher.lock().unwrap().as_ref().unwrap().watched_paths().unwrap().len(), 1);
+            assert_eq!(native.repair.state.lock().unwrap().tries, 1);
+            let file = root.join("s.jsonl");
+            std::fs::write(&file, "{}").unwrap();
+            told(&mut changes, &Change::File(file)).await;
+        }
+    }
+
+    /// An error that names another folder is no end of this one's watch, though
+    /// changes may have been lost with it.
+    #[tokio::test]
+    async fn an_error_for_another_folder_puts_no_native_watch_back() {
+        let root = scratch("native-other");
+        let (send, mut changes) = tokio::sync::mpsc::unbounded_channel();
+        let native = native::start(&root, send.clone(), true).unwrap();
+        quiet(&mut changes).await;
+        tell_error(&native, &root, &send, read_failed().add_path(root.with_extension("other")));
+        assert_eq!(changes.try_recv(), Ok(Change::All));
+        told_nothing(&mut changes).await;
+        assert_eq!(*native.repair.state.lock().unwrap(), native::RepairState::default());
+        let file = root.join("s.jsonl");
+        std::fs::write(&file, "{}").unwrap();
+        told(&mut changes, &Change::File(file)).await;
+    }
+
+    /// Removed with what was in it: let go while it is gone, and watched again
+    /// once it is back.
+    #[tokio::test]
+    async fn a_native_watch_comes_back_with_a_folder_removed_with_its_files() {
+        let root = scratch("native-emptied");
+        std::fs::create_dir(root.join("deep")).unwrap();
+        for file in ["one.jsonl", "deep/two.jsonl"] {
+            std::fs::write(root.join(file), "{}").unwrap();
+        }
         let (send, mut changes) = tokio::sync::mpsc::unbounded_channel();
         let native = native::start(&root, send, true).unwrap();
         quiet(&mut changes).await;
-        // As Windows does: the system lets go of the watch, then says so.
-        native.watcher.lock().unwrap().as_mut().unwrap().unwatch(&root).unwrap();
-        native::Native::put_back(&Arc::downgrade(&native));
+        std::fs::remove_dir_all(&root).unwrap();
+        told(&mut changes, &Change::All).await;
+        let_go(&native).await;
+        quiet(&mut changes).await;
+        std::fs::create_dir(&root).unwrap();
         told(&mut changes, &Change::All).await;
         let file = root.join("s.jsonl");
         std::fs::write(&file, "{}").unwrap();
         told(&mut changes, &Change::File(file)).await;
+    }
+
+    /// Made again before anything could be put back: the new folder is heard,
+    /// however the end of the old one's watch was told.
+    #[tokio::test]
+    async fn a_native_watch_hears_a_folder_removed_and_made_again_at_once() {
+        use notify::Watcher;
+        for _ in 0..5 {
+            let root = scratch("native-at-once");
+            std::fs::write(root.join("one.jsonl"), "{}").unwrap();
+            let (send, mut changes) = tokio::sync::mpsc::unbounded_channel();
+            let native = native::start(&root, send, true).unwrap();
+            quiet(&mut changes).await;
+            std::fs::remove_dir_all(&root).unwrap();
+            // Windows may keep the name until the watch lets go of the folder.
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while let Err(err) = std::fs::create_dir(&root) {
+                assert!(std::time::Instant::now() < until, "{err}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            heard_again(&mut changes, &root.join("s.jsonl")).await;
+            assert_eq!(native.watcher.lock().unwrap().as_ref().unwrap().watched_paths().unwrap().len(), 1);
+        }
+    }
+
+    /// Explorer's Delete on a watched folder: the watch the node starts finds it
+    /// gone, says nothing of it in the bin, and hears the one made in its place.
+    #[cfg(windows)]
+    #[ignore = "sends a folder to the Recycle Bin: needs a signed-in desktop session"]
+    #[tokio::test]
+    async fn win_recycle_bin_node_watch() {
+        // Before the watch, so that is let go before the bin is cleared.
+        let mut bin = recycle_bin::RecycleBin::new("node-watch");
+        let root = bin.base().join("projects");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("seed.jsonl"), "{}").unwrap();
+        let (send, mut changes) = tokio::sync::mpsc::unbounded_channel();
+        let watch = watch(&root, send);
+        assert!(watch._native.is_some(), "the system's own watcher, not the fallback");
+        quiet(&mut changes).await;
+        let before = root.join("before.jsonl");
+        std::fs::write(&before, "{}").unwrap();
+        told(&mut changes, &Change::File(before)).await;
+        quiet(&mut changes).await;
+
+        let recycled = bin.recycle(&root);
+        // Known to be gone at the next look, and let go right after.
+        told(&mut changes, &Change::All).await;
+        quiet(&mut changes).await;
+        std::fs::write(recycled.join("stale.jsonl"), "{}").unwrap();
+        told_nothing(&mut changes).await;
+
+        std::fs::create_dir(&root).unwrap();
+        told(&mut changes, &Change::All).await;
+        let after = root.join("after.jsonl");
+        std::fs::write(&after, "{}").unwrap();
+        told(&mut changes, &Change::File(after)).await;
+        quiet(&mut changes).await;
+        std::fs::write(recycled.join("stale.jsonl"), "{ }").unwrap();
+        told_nothing(&mut changes).await;
+
+        drop(watch);
+        bin.clear();
     }
 
     /// Dropped while its folder is gone, the watch ends with the thread that

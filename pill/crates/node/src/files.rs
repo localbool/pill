@@ -2256,7 +2256,8 @@ mod hub_agent_keys_tests {
     }
 }
 
-/// Quick Go-To's watch, with a watcher that only writes down what it is told.
+/// Quick Go-To's watch, with a watcher that only writes down what it is told
+/// (`Told`), and with the system's own (`Live`).
 #[cfg(test)]
 mod goto_watch_tests {
     use super::{Broken, WatchedRoots, heard};
@@ -2306,7 +2307,11 @@ mod goto_watch_tests {
     impl Setup {
         /// An index of an empty home and two project folders, walked once.
         fn new(tag: &str) -> Self {
-            let base = std::env::temp_dir().join(format!("pill-goto-watch-{tag}-{}", std::process::id()));
+            Self::at(std::env::temp_dir().join(format!("pill-goto-watch-{tag}-{}", std::process::id())))
+        }
+
+        /// As [`Setup::new`], all in `base`.
+        fn at(base: PathBuf) -> Self {
             let _ = std::fs::remove_dir_all(&base);
             for folder in ["home", "one", "two"] {
                 std::fs::create_dir_all(base.join(folder)).unwrap();
@@ -2577,5 +2582,230 @@ mod goto_watch_tests {
         roots.keep(&setup.index, &mut watcher, &broken);
         assert!(watcher.take().is_empty());
         assert_eq!(roots.watched.len(), 2);
+    }
+
+    /// The system's own watcher, as [`super::watch`] makes it, with
+    /// [`WatchedRoots::keep`] called by hand: what is found between two calls,
+    /// the watcher itself said. Not on macOS, where no watch ends with its
+    /// folder.
+    #[cfg(not(target_os = "macos"))]
+    struct Live {
+        watcher: notify::RecommendedWatcher,
+        roots: WatchedRoots,
+        broken: Arc<Broken>,
+        /// Every path the watcher named.
+        named: Arc<std::sync::Mutex<Vec<PathBuf>>>,
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    impl Live {
+        fn new(setup: &Setup) -> Self {
+            let (broken, named) = (Arc::new(Broken::new(true)), Arc::<std::sync::Mutex<Vec<PathBuf>>>::default());
+            let (index, breaking, naming) = (setup.index.clone(), broken.clone(), named.clone());
+            let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                // inotify tells of reads too, which Windows does not: the index's
+                // own walk would mark its folder again, for ever.
+                if event.as_ref().is_ok_and(|event| matches!(event.kind, notify::EventKind::Access(_))) {
+                    return;
+                }
+                if let Ok(event) = &event {
+                    naming.lock().unwrap().extend(event.paths.iter().cloned());
+                }
+                heard(&index, &breaking, event);
+            })
+            .unwrap();
+            let mut live = Live { watcher, roots: WatchedRoots::default(), broken, named };
+            live.keep(setup);
+            live.quiet(setup);
+            live.watches(&setup.places.each_ref().map(PathBuf::as_path));
+            live
+        }
+
+        fn keep(&mut self, setup: &Setup) {
+            self.roots.keep(&setup.index, &mut self.watcher, &self.broken);
+        }
+
+        /// `roots` alone are watched, as is said and by the watcher itself.
+        fn watches(&self, roots: &[&Path]) {
+            use notify::Watcher;
+            assert_eq!(self.roots.watched, roots);
+            assert_eq!(self.watcher.watched_paths().unwrap().len(), roots.len());
+        }
+
+        /// Waits until the index has walked all it was told of and the watcher
+        /// has named nothing for a while, then forgets what it did.
+        fn quiet(&self, setup: &Setup) {
+            let until = Instant::now() + Duration::from_secs(30);
+            loop {
+                self.named.lock().unwrap().clear();
+                std::thread::sleep(Duration::from_millis(300));
+                if setup.index.settle(Duration::from_secs(10)) && self.named.lock().unwrap().is_empty() {
+                    return;
+                }
+                assert!(Instant::now() < until, "still told of {:?}", self.named.lock().unwrap());
+            }
+        }
+
+        /// To call before a folder goes: the index keeps for 30 s which folders
+        /// there are, so from now it holds on to one that goes for as long as a
+        /// test needs.
+        fn resolved_now(&self, setup: &Setup) {
+            setup.index.find(&FindFiles { id: "f".into(), fresh: true, ..FindFiles::default() });
+            self.quiet(setup);
+        }
+
+        /// A file written in `root` now, with no [`Live::keep`] after it, is found
+        /// because the watcher named it.
+        fn hears(&self, setup: &Setup, root: &Path, name: &str) {
+            self.quiet(setup);
+            let file = root.join(name);
+            std::fs::write(&file, "x").unwrap();
+            setup.found_soon(name);
+            assert!(self.named.lock().unwrap().contains(&file), "{name} was found, but not because it was heard");
+        }
+
+        /// A file written in `folder`, watched no more, is neither told of nor
+        /// found.
+        fn is_deaf_to(&self, setup: &Setup, folder: &Path, name: &str) {
+            self.quiet(setup);
+            std::fs::write(folder.join(name), "x").unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(self.named.lock().unwrap().is_empty(), "{:?}", self.named.lock().unwrap());
+            assert!(!setup.finds(name));
+        }
+
+        /// `root`, removed or moved, is neither watched nor said to be, however
+        /// often it is tried.
+        fn is_gone(&mut self, setup: &Setup, root: &Path, other: &Path) {
+            for _ in 0..2 {
+                self.keep(setup);
+                self.watches(&[other]);
+                assert_eq!(self.roots.lost, [root]);
+                assert!(self.roots.refused.iter().eq([root]));
+            }
+        }
+
+        /// `root` is made again: a file in it before it is watched is found by the
+        /// look that follows, one after by the watcher.
+        fn is_back(&mut self, setup: &Setup, root: &Path, other: &Path) {
+            std::fs::create_dir(root).unwrap();
+            std::fs::write(root.join("made-again.md"), "x").unwrap();
+            self.keep(setup);
+            self.watches(&[other, root]);
+            assert!(self.roots.lost.is_empty() && self.roots.refused.is_empty());
+            setup.found_soon("made-again.md");
+            self.hears(setup, root, "after.md");
+        }
+    }
+
+    /// [`a_watched_folder_moved_and_made_again_is_watched_anew`], heard by the
+    /// system's own watcher.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_live_watch_leaves_a_moved_folder_for_the_one_in_its_place() {
+        for looked_between in [false, true] {
+            let setup = Setup::new("live-moved");
+            let ([one, two], bin) = (setup.places.clone(), setup.base.join("bin"));
+            let mut live = Live::new(&setup);
+            live.hears(&setup, &one, "before.md");
+            live.resolved_now(&setup);
+            std::fs::rename(&one, &bin).unwrap();
+            if looked_between {
+                live.is_gone(&setup, &one, &two);
+                live.is_deaf_to(&setup, &bin, "stale-between.md");
+                live.hears(&setup, &two, "sibling-between.md");
+            }
+            live.is_back(&setup, &one, &two);
+            live.is_deaf_to(&setup, &bin, "stale.md");
+            live.hears(&setup, &two, "sibling.md");
+        }
+    }
+
+    /// The system says itself that a watched folder was removed, empty or not.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_live_watch_comes_back_with_a_removed_folder() {
+        for empty in [true, false] {
+            let setup = Setup::new("live-removed");
+            let [one, two] = setup.places.clone();
+            let mut live = Live::new(&setup);
+            if !empty {
+                std::fs::create_dir(one.join("deep")).unwrap();
+                std::fs::write(one.join("deep/inside.md"), "x").unwrap();
+            }
+            live.resolved_now(&setup);
+            if empty {
+                std::fs::remove_dir(&one).unwrap();
+            } else {
+                std::fs::remove_dir_all(&one).unwrap();
+            }
+            let until = Instant::now() + Duration::from_secs(20);
+            while !live.broken.held().removed.contains(&one) {
+                assert!(Instant::now() < until, "the removal is told");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            live.is_gone(&setup, &one, &two);
+            live.is_back(&setup, &one, &two);
+            live.hears(&setup, &two, "sibling.md");
+        }
+    }
+
+    /// A fatal error, which names a folder or none: what was missed is looked
+    /// for, and what comes after is heard.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_live_watch_that_ended_with_an_error_is_put_back() {
+        use notify::Watcher;
+        for named in [true, false] {
+            let setup = Setup::new("live-error");
+            let [one, two] = setup.places.clone();
+            let mut live = Live::new(&setup);
+            let ended = if named { vec![&one] } else { vec![&one, &two] };
+            for root in &ended {
+                // As Windows does: the system lets go of the watch, then says so.
+                live.watcher.unwatch(root).unwrap();
+                live.is_deaf_to(&setup, root, "missed.md");
+                std::fs::remove_file(root.join("missed.md")).unwrap();
+            }
+            for (nth, root) in ended.iter().enumerate() {
+                std::fs::write(root.join(format!("missed-{nth}.md")), "x").unwrap();
+            }
+            let error = notify::Error::io(std::io::Error::other("the read failed"));
+            heard(&setup.index, &live.broken, Err(if named { error.add_path(one.clone()) } else { error }));
+            live.keep(&setup);
+            live.watches(&if named { [&*two, &*one] } else { [&*one, &*two] });
+            assert!(live.roots.lost.is_empty());
+            for nth in 0..ended.len() {
+                setup.found_soon(&format!("missed-{nth}.md"));
+            }
+            live.hears(&setup, &one, "after-one.md");
+            live.hears(&setup, &two, "after-two.md");
+        }
+    }
+
+    /// Explorer's Delete on a watched folder: it is found gone, nothing of it in
+    /// the bin is told of, and the one made in its place is heard.
+    #[cfg(windows)]
+    #[ignore = "sends a folder to the Recycle Bin: needs a signed-in desktop session"]
+    #[test]
+    fn win_recycle_bin_node_files() {
+        // Before the watcher, so that is let go before the bin is cleared.
+        let mut bin = crate::watch::recycle_bin::RecycleBin::new("node-files");
+        let setup = Setup::at(bin.base().join("goto"));
+        let [one, two] = setup.places.clone();
+        std::fs::write(one.join("seed.md"), "x").unwrap();
+        let mut live = Live::new(&setup);
+        live.hears(&setup, &one, "before.md");
+        live.resolved_now(&setup);
+        let recycled = bin.recycle(&one);
+        // Windows says nothing of it: the look at each root does.
+        live.is_gone(&setup, &one, &two);
+        live.is_deaf_to(&setup, &recycled, "stale-between.md");
+        live.is_back(&setup, &one, &two);
+        live.is_deaf_to(&setup, &recycled, "stale.md");
+        live.hears(&setup, &two, "sibling.md");
+        drop(live);
+        drop(setup);
+        bin.clear();
     }
 }
