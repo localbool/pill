@@ -9453,16 +9453,18 @@ fn removal_wipe(way: &WayIn, files: &crate::files::Files, target: WipeTarget, tu
 /// What a profile's new slug leaves under its old one ([`wipe_targets`]), read
 /// before the record is told of it, and noted as used there. An order of
 /// another's under that slug has it wiped first by itself, from the moment the
-/// record says so ([`crate::files::Files::may_go`]).
-pub(crate) async fn renaming(way: &WayIn, command: &Command) -> Renaming {
-    let (Command::IntegrationProfileUpdate(update), Some(files)) = (command, way.files()) else { return Renaming::default() };
+/// record says so ([`crate::files::Files::may_go`]). An error where the record
+/// does not read: never nothing left, which would rename it with what it leaves
+/// known to nobody.
+pub(crate) async fn renaming(way: &WayIn, command: &Command) -> Result<Renaming, Rejected> {
+    let (Command::IntegrationProfileUpdate(update), Some(files)) = (command, way.files()) else { return Ok(Renaming::default()) };
     if update.slug.is_none() {
-        return Renaming::default();
+        return Ok(Renaming::default());
     }
     let (command, used) = (command.clone(), files.used_places());
-    let targets = way.record.read(move |store| wipe_targets(store, &command, &used)).await.unwrap_or_default();
+    let targets = way.record.read(move |store| wipe_targets(store, &command, &used)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
     let noted = files.note_used(targets.iter().map(WipeTarget::used).collect());
-    Renaming { targets, noted }
+    Ok(Renaming { targets, noted })
 }
 
 /// What a profile given another slug leaves under its old one ([`renaming`]),

@@ -2406,6 +2406,7 @@ impl Hub {
         // takes its copy of the sweeps, so its copy waits for it.
         stages.enter(phase::Phase::Binding { part: "socket" });
         let left_finished = sweeps.add();
+        let removed_sign_ins_swept = sweeps.add();
         let socket = socket::Socket {
             clock: clock.clone(),
             record: record.clone(),
@@ -2462,8 +2463,18 @@ impl Hub {
                 let way = way.clone();
                 async move { way.finish_left(left).await }
             }));
+            // The sign-ins profiles removed before this start left behind (the
+            // hub stopped as it let go of them, or could not then): a sweep as
+            // the one above, for the same reasons. Over once they are let go
+            // here: their vendors, tried again for minutes, are told in tasks
+            // of their own.
+            tasks.push(sweeps.spawn(removed_sign_ins_swept, {
+                let way = way.clone();
+                async move { remote_mcp_oauth::sweep_removed_profiles(&way).await }
+            }));
         } else {
             let _ = left_finished.send(true);
+            let _ = removed_sign_ins_swept.send(true);
         }
 
         // Demoted by a move while it runs: every node is told the hub moved
@@ -2533,8 +2544,10 @@ impl Hub {
     /// Returns once the hub has dealt with everything it had heard of
     /// before this, and every piece it had taken is written: what its start
     /// puts right too (the runner's own start, the asks about
-    /// integrations, [`tools::Tools::settle_integration_asks`], and the
-    /// yeses it was stopped in the middle of, [`way_in::WayIn::finish_left`]).
+    /// integrations, [`tools::Tools::settle_integration_asks`], the yeses it
+    /// was stopped in the middle of, [`way_in::WayIn::finish_left`], and the
+    /// sign-ins removed profiles left,
+    /// [`remote_mcp_oauth::sweep_removed_profiles`]).
     pub async fn settle(&self) {
         self.sweeps.settled().await;
         self.transcripts.flush().await;

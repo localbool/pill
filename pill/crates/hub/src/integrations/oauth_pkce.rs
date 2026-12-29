@@ -2465,8 +2465,10 @@ pub(crate) fn moving(command: &Command) -> Option<Moving> {
 /// The hub-signed profiles `moving` may move whose machines hold something
 /// of their sign-in, each noted where it is now ([`handed`]) before it
 /// moves: one signed in before the hub kept that list is taken back all the
-/// same. With each, whether it is on a machine of its own now.
-pub(crate) async fn may_move(way: &WayIn, moving: Moving) -> Vec<(IntegrationProfileId, bool)> {
+/// same. With each, whether it is on a machine of its own now. An error where
+/// the record does not read: never none, which would move them with their
+/// sign-ins left where they were.
+pub(crate) async fn may_move(way: &WayIn, moving: Moving) -> Result<Vec<(IntegrationProfileId, bool)>, Rejected> {
     let found = way
         .record
         .read(move |store| {
@@ -2487,7 +2489,7 @@ pub(crate) async fn may_move(way: &WayIn, moving: Moving) -> Vec<(IntegrationPro
                 .collect::<Vec<_>>())
         })
         .await
-        .unwrap_or_default();
+        .map_err(|err| Rejected::Failed { error: err.to_string() })?;
     let catalog = way.custom_plugins.for_owner();
     let store = RemoteMcpTokenStore::new(way.keys.clone());
     let flows = &way.remote_mcp_oauth.cli;
@@ -2512,23 +2514,40 @@ pub(crate) async fn may_move(way: &WayIn, moving: Moving) -> Vec<(IntegrationPro
         }
         moves.push((row.id, pinned));
     }
-    moves
+    Ok(moves)
 }
 
-/// An update that may move `profiles` ([`may_move`]), or that leaves `renaming`
-/// under an old slug ([`super::renaming`]), applied, then settled
-/// ([`settle_changed`]).
-pub(crate) async fn apply_move(way: &WayIn, envelope: Envelope, profiles: Vec<(IntegrationProfileId, bool)>, renaming: super::Renaming) -> Result<Applied, Rejected> {
-    let applied = way.apply_now(envelope).await?;
-    settle_changed(way, &applied, profiles, renaming).await;
-    Ok(applied)
+/// An update that may move `profiles` ([`may_move`]), that changes the values
+/// of `fields_moved`, or that leaves `renaming` under an old slug
+/// ([`super::renaming`]), applied, then settled ([`settle_changed`]).
+///
+/// In a task of its own: it runs to its end though its caller goes meanwhile
+/// (its line closed), so an update made is always settled.
+pub(crate) async fn apply_move(way: &WayIn, envelope: Envelope, fields_moved: Option<IntegrationProfileId>, profiles: Vec<(IntegrationProfileId, bool)>, renaming: super::Renaming) -> Result<Applied, Rejected> {
+    let Some(way) = way.me.get().and_then(Weak::upgrade) else { return Err(Rejected::Failed { error: "the hub is starting or stopping: try again in a moment".into() }) };
+    let moved = tokio::spawn(crate::reads::built_on_heap(|| async move {
+        let applied = way.apply_now(envelope).await?;
+        #[cfg(test)]
+        crate::remote_mcp_oauth::tests::made(&way).await;
+        settle_changed(&way, &applied, fields_moved, profiles, renaming).await;
+        Ok(applied)
+    }));
+    moved.await.unwrap_or_else(|err| Err(Rejected::Failed { error: format!("the change was cut short: {err}") }))
 }
 
-/// What an update `applied` left: each of `profiles` settled where it is now
-/// ([`settle_moves`]), and what is under an old slug wiped. That is known to be
-/// wiped still before anything is asked back from under it, so a machine is
-/// asked to wipe it, whole, and for nothing after.
-pub(crate) async fn settle_changed(way: &WayIn, applied: &Applied, profiles: Vec<(IntegrationProfileId, bool)>, renaming: super::Renaming) {
+/// What an update `applied` left: the profile whose values it changed
+/// (`fields_moved`) said to be signed out where they name another hosted
+/// server ([`crate::remote_mcp_oauth::signed_out_by_move`]), each of `profiles`
+/// settled where it is now ([`settle_moves`]), and what is under an old slug
+/// wiped. That is known to be wiped still before anything is asked back from
+/// under it, so a machine is asked to wipe it, whole, and for nothing after.
+///
+/// In no turn of a profile's level: settling takes a sign-in's own `turn`,
+/// which comes before it.
+pub(crate) async fn settle_changed(way: &WayIn, applied: &Applied, fields_moved: Option<IntegrationProfileId>, profiles: Vec<(IntegrationProfileId, bool)>, renaming: super::Renaming) {
+    if let Some(profile) = fields_moved.filter(|_| matches!(applied.output, Output::Done)) {
+        crate::remote_mcp_oauth::signed_out_by_move(way, profile).await;
+    }
     let renamed = super::renamed(way, applied, renaming).await;
     settle_moves(way, applied, profiles).await;
     super::spawn_renamed_wipes(way, renamed);
@@ -3263,7 +3282,7 @@ pub(crate) mod tests {
 
     // ------------------------------------- a level changed as it signs in
 
-    use crate::remote_mcp_oauth::tests::{another_profile, at, both, in_line, removed_alone, revocable, soon, told_in_line, update, Meanwhile, Revokes, Seam, AS_KEPT};
+    use crate::remote_mcp_oauth::tests::{another_profile, at, both, caller_gone, in_keys, in_line, removed_alone, revocable, soon, told_in_line, update, Meanwhile, Revokes, Seam, AS_KEPT};
 
     /// A hub with a Zoho Cliq profile, and a sign-in of it traded already:
     /// what is left is [`keep`]. Its machine is away, so one kept says so.
@@ -4285,6 +4304,81 @@ pub(crate) mod tests {
         assert_eq!(vendor.revoked(1).await, ["rt of at-kept"]);
         let row = keeping.row().await;
         assert_eq!((keeping.access(), row.capability_tier, row.auth_state), (None, CapabilityTier::Standard, ProfileAuthState::Expired));
+    }
+
+    /// A profile taken off its machine, given another slug or removed, whose
+    /// caller goes (its line closed) once the record made it: seen to its end
+    /// all the same. What it left under its old slug is wiped off its machine,
+    /// and a sign-in that does not go with it is let go and revoked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_move_a_new_slug_and_a_removal_are_settled_though_their_caller_goes() {
+        for case in ["moved", "renamed", "removed"] {
+            let keeping = Keeping::new(&format!("caller-gone-{case}"), CapabilityTier::Standard, CapabilityTier::Standard).await;
+            let (way, vendor) = (keeping.hub.way.clone(), keeping.brokered(Broker::default()));
+            let mut machine = keeping.pinned().await;
+            keeping.store().save(&keeping.key, &keeping.of_company("at-kept", "1", false), 1).unwrap();
+            let profile = &keeping.flow.profile_id;
+            let command = match case {
+                "moved" => update(profile, json!({ "clear": ["node"] })),
+                "renamed" => update(profile, json!({ "slug": "operations" })),
+                _ => serde_json::from_value(json!({ "name": "integration.profile_remove", "args": { "profile": profile } })).unwrap(),
+            };
+            caller_gone(&way, &keeping.flow.member, Seam::Made, command).await;
+
+            if case != "moved" {
+                let wiped = async {
+                    loop {
+                        let order = order(&mut machine, 30_000).await.expect("a wipe");
+                        if let IntegrationOp::ProfileWipe { profile, .. } = order.op {
+                            return profile;
+                        }
+                    }
+                };
+                assert_eq!(soon(wiped, case).await, "work", "{case}");
+            }
+            let gone = case != "renamed";
+            let revoked: &[&str] = if gone { &["rt of at-kept"] } else { &[] };
+            assert_eq!(vendor.revoked(revoked.len()).await, revoked, "{case}");
+            assert_eq!(keeping.access().as_deref(), (!gone).then_some("at-kept"), "{case}");
+        }
+    }
+
+    /// A move or a new slug whose profile, or what it leaves, does not read just
+    /// before it is refused, with nothing changed: never made with the sign-in
+    /// left where it was, or what is under the old slug known to nobody. Made
+    /// once they read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_move_or_a_new_slug_is_refused_where_what_it_leaves_does_not_read() {
+        let keeping = Keeping::new("move-unread", CapabilityTier::Standard, CapabilityTier::Standard).await;
+        let (way, vendor) = (&keeping.hub.way, keeping.brokered(Broker::default()));
+        let _machine = keeping.pinned().await;
+        keeping.store().save(&keeping.key, &keeping.of_company("at-kept", "1", false), 1).unwrap();
+        let path = keeping.hub.config.record_path();
+        let change = |id: &str, args: Value| way.apply(Envelope::new(id, Actor::Member { member: keeping.flow.member.clone() }, update(&keeping.flow.profile_id, args)));
+        let (away, renamed) = (json!({ "clear": ["node"] }), json!({ "slug": "operations" }));
+        let connection = keeping.hub.record.read(|store| store.all::<IntegrationConnectionRow>()).await.unwrap().into_iter().find(|row| row.integration_id == "zoho-cliq").unwrap().id;
+
+        let before = keeping.row().await;
+        in_keys(&path, "UPDATE r_integration_connection SET body = '~' || body");
+        for moving in [Moving::Profile(before.id.clone()), Moving::Connection(connection.clone())] {
+            assert!(matches!(may_move(way, moving).await, Err(Rejected::Failed { .. })));
+        }
+        assert!(matches!(crate::integrations::renaming(way, &update(&keeping.flow.profile_id, renamed.clone())).await, Err(Rejected::Failed { .. })));
+        for (id, args) in [("away-unread", &away), ("renamed-unread", &renamed)] {
+            let said = change(id, args.clone()).await;
+            assert!(matches!(said, Err(Rejected::Failed { .. })), "{id}: {said:?}");
+        }
+        in_keys(&path, "UPDATE r_integration_connection SET body = substr(body, 2)");
+        let row = keeping.row().await;
+        assert_eq!((row.rev, row.slug.as_str(), row.node_id.as_ref(), keeping.access().as_deref()), (before.rev, "work", Some(&keeping.flow.node), Some("at-kept")));
+        assert_eq!(vendor.revoked(0).await, Vec::<String>::new());
+
+        // No update of a slug: nothing is read for one.
+        assert!(crate::integrations::renaming(way, &update(&keeping.flow.profile_id, away.clone())).await.is_ok_and(|left| left.is_empty()));
+        change("renamed", renamed).await.unwrap();
+        change("away", away).await.unwrap();
+        assert_eq!((keeping.row().await.slug.as_str(), keeping.access()), ("operations", None));
+        assert_eq!(vendor.revoked(1).await, ["rt of at-kept"]);
     }
 
     /// A sign-in let go under its `turn` whose caller goes as what else is kept
