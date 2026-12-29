@@ -3412,7 +3412,8 @@ impl Fleet {
     /// left is needed until an update goes through, the book's or one made by
     /// hand: it is said for as long as `last.json` names it, whatever became
     /// of the updates since (refused, timed out, not downloaded), and never
-    /// by the book, which names those there were as the hub started.
+    /// by the book, which names those there were as the hub started. So is a
+    /// rollback that went wrong and left none.
     fn hub_shown(&self, mut hub: HubEntry, target: &str) -> HubEntry {
         // One that cannot be read is said in the log as the hub starts.
         let Ok(last) = pill_watchdog::last_said(&self.data) else { return hub };
@@ -4832,18 +4833,31 @@ pub(crate) mod tests {
         let says = |last: Value| std::fs::write(dir.join("upgrade/last.json"), last.to_string()).unwrap();
         let args = pill_proto::fleet::FleetStatusArgs::default();
         std::fs::create_dir_all(dir.join("backups/pre-0.1.9")).unwrap();
-        says(json!({ "from": FROM, "to": TO, "result": "refused", "reason": "the new hub's self-check failed", "problems": [], "snapshots": [dir.join("backups/pre-0.1.9")] }));
+        let last = |result: &str, reason: &str| json!({ "from": FROM, "to": TO, "result": result, "reason": reason, "problems": [], "snapshots": [dir.join("backups/pre-0.1.9")] });
+        let refused = last("refused", "the new hub's self-check failed");
+        says(refused.clone());
         fleet.settle_hub();
         let hub = fleet.lock().hub.clone();
         assert_eq!((hub.state, hub.code), (NodeUpdateState::Failed, Some(FailureCode::SwapFailed)));
         let left = "an earlier rollback did not finish cleanly; the databases from before the update are kept in backups/pre-0.1.9";
-        for state in [NodeUpdateState::Failed, NodeUpdateState::Staging, NodeUpdateState::Current] {
-            let shown = fleet.hub_shown(HubEntry { state, ..hub.clone() }, TO);
-            assert_eq!((shown.state, shown.detail.as_deref()), (state, Some(left)));
+        // Why the same update was rolled back before is not why it is where
+        // it is now, tried again: said only while it is rolled back.
+        let why = "it exited (1) before it was healthy";
+        for last in [last("rolled_back", why), refused] {
+            says(last.clone());
+            for state in [NodeUpdateState::Failed, NodeUpdateState::Staging, NodeUpdateState::Current] {
+                let shown = fleet.hub_shown(HubEntry { state, ..hub.clone() }, TO);
+                assert_eq!((shown.state, shown.detail.as_deref()), (state, Some(left)), "{last}");
+            }
+            let back = fleet.hub_shown(HubEntry { state: NodeUpdateState::RolledBack, ..hub.clone() }, TO);
+            assert_eq!(back.detail, Some(if last["result"] == "rolled_back" { format!("{why}; {left}") } else { left.to_owned() }), "{last}");
         }
         assert_eq!(fleet.status(&args, None).await["hub"]["detail"], json!(left));
         // Copied elsewhere and deleted by hand: not said to be kept.
         std::fs::remove_dir_all(dir.join("backups/pre-0.1.9")).unwrap();
+        assert_eq!(fleet.status(&args, None).await["hub"]["detail"], json!("an earlier rollback did not finish cleanly"));
+        // One that left no snapshot, then an update refused.
+        says(json!({ "from": FROM, "to": TO, "result": "refused", "reason": "no version", "problems": [], "unclean": true }));
         assert_eq!(fleet.status(&args, None).await["hub"]["detail"], json!("an earlier rollback did not finish cleanly"));
 
         says(json!({ "from": FROM, "to": TO, "result": "done", "reason": "" }));

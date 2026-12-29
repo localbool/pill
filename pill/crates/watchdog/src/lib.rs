@@ -934,16 +934,25 @@ pub struct RollbackLeft {
 }
 
 /// What `last` (a `last.json`) says a rollback did not put back, by its
-/// `problems` or by the `snapshots` still needed, which the words of a later
-/// update that was not made name on ([`rollback_last`]). None where all was,
-/// or an update has gone through since.
+/// `problems`, by the `snapshots` still needed, or by its `unclean`
+/// ([`unclean`]), both of which the words of a later update that was not made
+/// say on ([`rollback_last`]). None where all was, or an update has gone
+/// through since.
 pub fn rollback_left(last: &Value) -> Option<RollbackLeft> {
     if last["result"] == "done" {
         return None;
     }
     let problems: Vec<String> = last["problems"].as_array().into_iter().flatten().filter_map(|said| said.as_str().map(str::to_owned)).collect();
     let snapshots = folders_in(&last["snapshots"]);
-    (!problems.is_empty() || !snapshots.is_empty()).then_some(RollbackLeft { problems, snapshots })
+    (unclean(last) || !problems.is_empty() || !snapshots.is_empty()).then_some(RollbackLeft { problems, snapshots })
+}
+
+/// Whether `last` (a `last.json`) is of a rollback that went wrong and names
+/// no snapshot for it (a swap cut short whose binaries did not all go back),
+/// or says one before it was (`unclean`). With no snapshot to be named on,
+/// that is all a later `last.json` can tell it by.
+fn unclean(last: &Value) -> bool {
+    last["unclean"] == true || (last["problems"].as_array().is_some_and(|problems| !problems.is_empty()) && folders_in(&last["snapshots"]).is_empty())
 }
 
 impl RollbackLeft {
@@ -994,7 +1003,10 @@ impl RollbackLeft {
     }
 }
 
-/// How each [`RollbackLeft::detail`] begins.
+/// How each [`RollbackLeft::detail`] begins. The hub's saved rollout books
+/// hold these words, and [`why_of`] cuts them off again: should one change,
+/// its old words must stay in the list there, or a book saved before shows
+/// them as part of why the update was rolled back.
 const LEFT_DATABASES: &str = "not every database was put back";
 const LEFT_EARLIER: &str = "an earlier rollback did not finish cleanly";
 const LEFT_BESIDE: &str = "the rollback did not finish cleanly";
@@ -3998,8 +4010,10 @@ impl Watchdog {
     /// ([`rollback_last`]) are named on, until an update went through: one
     /// not made, or rolled back, leaves the databases as they were, still
     /// without what a restore before it failed to put back. But for
-    /// `put_back`, the one a rollback has now put back whole. Where the one
-    /// before it cannot be read, what it named is not known: said.
+    /// `put_back`, the one a rollback has now put back whole. A rollback that
+    /// went wrong with no snapshot to name is said on as long ([`unclean`]).
+    /// Where the one before it cannot be read, what it named is not known:
+    /// said.
     fn last(&self, mut value: Value, put_back: Option<&Path>) {
         if value["result"] != "done" {
             let mut needed = folders_in(&value["snapshots"]);
@@ -4007,6 +4021,10 @@ impl Watchdog {
                 eprintln!("pill-watchdog: a snapshot a rollback did not put back may no longer be kept, as the last.json that would name it cannot be read: {err}");
                 Value::Null
             });
+            // By its own snapshots, before those of earlier ones join them.
+            if unclean(&value) || unclean(&before) {
+                value["unclean"] = json!(true);
+            }
             for before in folders_in(&before["snapshots"]) {
                 if put_back != Some(before.as_path()) && !needed.contains(&before) {
                     needed.push(before);
@@ -6632,6 +6650,57 @@ mod tests {
         assert_eq!(later.detail(&dir), "an earlier rollback did not finish cleanly; the databases from before the update are kept in backups/pre-0.2.0");
         watchdog.last(json!({ "result": "done", "to": "0.3.0" }), None);
         assert_eq!(left(), None);
+        drop(watchdog);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A swap cut short whose binaries did not all go back names no
+    /// snapshot: that it did is said all the same until an update goes
+    /// through, not only until the next one is refused.
+    #[test]
+    fn a_problem_with_no_snapshot_is_said_until_an_update_goes_through() {
+        let dir = backups_of("left-unclean", &[1, 2], &[]);
+        let watchdog = watchdog_on(&dir);
+        let left = || rollback_left(&last_said(&dir).unwrap());
+        let earlier = "an earlier rollback did not finish cleanly";
+        // What was kept aside goes with the folder it is to take the place
+        // of, so it cannot be put back: fails for any user, root too.
+        let cut_short = || {
+            fs::create_dir_all(watchdog.options.install.join("app/.prev")).unwrap();
+            write_json(&watchdog.intent_path(), &json!({ "from": "0.1.0", "to": "0.2.0", "swapped": ["app/"], "added": [] })).unwrap();
+            watchdog.finish_interrupted_swap();
+        };
+        let refused = || {
+            write_json(&upgrade_dir(&dir).join("request.json"), &json!({ "from": "0.1.0", "version": "0.3.0" })).unwrap();
+            assert!(watchdog.begin_swap("0.1.0").is_none());
+            assert_eq!(last_said(&dir).unwrap()["result"], "refused");
+        };
+        cut_short();
+        let first = left().unwrap();
+        assert!(first.problems[0].starts_with("the binaries: ") && first.snapshots.is_empty(), "the premise: {first:?}");
+        assert_eq!(first.detail(&dir), "the rollback did not finish cleanly");
+        for _ in 0..2 {
+            refused();
+            assert_eq!(left(), Some(RollbackLeft { problems: Vec::new(), snapshots: Vec::new() }));
+            assert_eq!(left().unwrap().detail(&dir), earlier);
+        }
+        // Nor does a later update put back whole mend it.
+        watchdog.roll_back_on(&on_probation(&dir, "2"), "it did not come up", false, Arc::new(|_| None)).expect("a whole rollback prunes").join().unwrap();
+        assert_eq!(last_said(&dir).unwrap()["problems"], json!([]), "the premise");
+        assert_eq!(left().unwrap().detail(&dir), earlier);
+        watchdog.last(json!({ "result": "done", "to": "0.3.0" }), None);
+        assert_eq!(left(), None);
+        refused();
+        assert_eq!(left(), None, "nothing of before the update that went through");
+
+        // Beside a snapshot an earlier rollback left: still said once that
+        // one is put back whole.
+        let kept = dir.join("backups/pre-2");
+        watchdog.last(json!({ "result": "rolled_back", "to": "2", "problems": ["the databases: denied"], "snapshots": [kept] }), None);
+        cut_short();
+        assert_eq!(left().unwrap().snapshots, std::slice::from_ref(&kept));
+        watchdog.last(json!({ "result": "rolled_back", "to": "2", "problems": [] }), Some(&kept));
+        assert_eq!(left(), Some(RollbackLeft { problems: Vec::new(), snapshots: Vec::new() }));
         drop(watchdog);
         let _ = fs::remove_dir_all(&dir);
     }
