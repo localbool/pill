@@ -29,7 +29,7 @@ Object.assign(globalThis, {
 globalThis.window = { matchMedia, document: globalThis.document, addEventListener() {} };
 
 const { PALETTES, PILL, paletteOfCustom } = await load("appearance/palettes.ts");
-const { contrast, mix } = await load("appearance/color.ts");
+const { contrast, luminance, mix } = await load("appearance/color.ts");
 const { lookOf, paletteVars, sheetCss } = await load("appearance/sheet.ts");
 const { groundTone } = await load("appearance/groundTone.ts");
 const S = await load("appearance/store.ts");
@@ -45,14 +45,17 @@ const both = (id, colors) => ({ id, name: id, base: "pill", dark: colors, light:
 
 // ------------------------------------------------------------------------------------------- The toasts
 
-/** The deck's three surfaces as the sheet says them for a shade: Light's own rule over the shared one. */
+/** The deck's three surfaces as the sheet says them for a ground's tone: a light one's own rule over the shared one. */
 const DECK = ["--u-toast-bg", "--u-toast-bg-1", "--u-toast-bg-2"];
 const sheet = read("design/unified.css");
+const PAPER = 'html[data-ground="paper"] .u-toasts';
+const bodyOf = (sel) => [...sheet.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => m[1].trim() === sel).map((m) => m[2]).join(";");
 const said = (sel) => {
-  const body = [...sheet.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => m[1].trim() === sel).map((m) => m[2]).join(";");
+  const body = bodyOf(sel);
   return Object.fromEntries(DECK.map((k) => [k, body.match(new RegExp(`${k}:\\s*([^;]+);`))?.[1].trim()]));
 };
-const RULE = { dark: said(".u-toasts"), light: said('html[data-mode="paper"] .u-toasts') };
+const RULE = { ink: said(".u-toasts"), paper: said(PAPER) };
+const toneOf = (p, shade) => groundTone(shade === "dark" ? "ink" : "paper", p[shade].ground);
 /** What a surface comes to on a palette: a role, or a mix of two of them. */
 function drawn(value, vars) {
   const one = value.match(/^var\((--[\w-]+)\)$/);
@@ -62,7 +65,7 @@ function drawn(value, vars) {
   for (const k of [m[1], m[3]]) assert.ok(vars[k], `${k} is no role a palette says`);
   return mix(vars[m[1]], vars[m[3]], Number(m[4]) / 100);
 }
-const deckOf = (p, shade) => DECK.map((k) => drawn(RULE[shade][k], paletteVars(p, shade)));
+const deckOf = (p, shade) => DECK.map((k) => drawn(RULE[toneOf(p, shade)][k], paletteVars(p, shade)));
 
 test("the toasts' deck on Pill Default is the one it always was", () => {
   assert.deepEqual(deckOf(PILL, "dark"), ["#222320", "#1D1E1B", "#181917"]);
@@ -82,16 +85,41 @@ test("on every other palette the deck is that palette's own surfaces, and its wo
   assert.deepEqual(deckOf(PALETTES.find((p) => p.id === "catppuccin"), "light")[0], "#EFF1F5", "Light's card is the page's own ground");
 });
 
+test("each card behind is a step darker than the one before it, on every palette and on a ground of the other tone", () => {
+  const own = [paletteOfCustom(both("night", NIGHT)), paletteOfCustom(both("day", DAY))];
+  for (const p of [...PALETTES, ...own])
+    for (const shade of SHADES) {
+      const deck = deckOf(p, shade);
+      const [front, next, last] = deck.map(luminance);
+      assert.ok(front > next && next > last, `${p.id} ${shade} ${deck.join(" ")}: a card behind comes forward`);
+    }
+  assert.doesNotMatch(sheet, /data-mode="?paper"?\][^{},]*\.u-toasts/, "never by the mode");
+});
+
+test("a light ground's shadow is the palette's own ink, and Pill Default's is the one it always was", () => {
+  const body = bodyOf(PAPER);
+  const inks = [...body.matchAll(/--u-toast-shadow(?:-back)?:\s*([^;]+);/g)].flatMap((m) => [...m[1].matchAll(/color-mix\(in srgb, var\((--[\w-]+)\) (\d+)%, transparent\)/g)].map((x) => [x[1], Number(x[2])]));
+  assert.deepEqual(inks, [["--u-text", 10], ["--u-text", 18], ["--u-text", 10], ["--u-text", 14]]);
+  assert.doesNotMatch(body, /var\(--u-(ink|paper|shade)/, "none of Pill Default's own names, nor a shade made for the mode");
+  assert.equal(PILL.light.text, "#121311");
+});
+
 test("the deck is said in one place: a palette's sheet writes no toast color of its own", () => {
   for (const p of PALETTES) assert.doesNotMatch(sheetCss(lookOf(p, null)), /--u-toast/, p.id);
 });
 
 // ------------------------------------------------------------------------------------------- The wordmark
 
-test("a ground's tone is the mode's while the mode's own ink has 3:1 on it, and the other's under that", () => {
-  // Black has 3:1 on #5A5A5A (3.05) and not on #595959 (2.998); white on #949494 (3.03) and not on #959595 (2.99).
-  assert.deepEqual(["#5A5A5A", "#595959"].map((g) => groundTone("paper", g)), ["paper", "ink"]);
-  assert.deepEqual(["#949494", "#959595"].map((g) => groundTone("ink", g)), ["ink", "paper"]);
+test("a ground's tone is the mode's while the mode's own drawing has 3:1 on it, and the other's under that", () => {
+  // By the drawings' own inks: #121311 has 3:1 on #616161 (3.01) and not on #606060; #F4F4F1 on #8D8D8D (3.01), not on #8E8E8E.
+  assert.deepEqual(["#616161", "#606060"].map((g) => groundTone("paper", g)), ["paper", "ink"]);
+  assert.deepEqual(["#8D8D8D", "#8E8E8E"].map((g) => groundTone("ink", g)), ["ink", "paper"]);
+  const INK = { paper: "#121311", ink: "#F4F4F1" };
+  for (const [tone, f] of [["paper", "light"], ["ink", "dark"]]) assert.ok(read(`design/pill-dev-lockup-on-${f}.svg`).includes(`fill="${INK[tone]}"`), `the drawing on ${f} is in ${INK[tone]}`);
+  for (let v = 0; v < 256; v++) {
+    const grey = `#${v.toString(16).padStart(2, "0").repeat(3)}`;
+    for (const mode of ["ink", "paper"]) assert.ok(contrast(INK[groundTone(mode, grey)], grey) >= 3, `the wordmark on ${grey} in ${mode}`);
+  }
   for (const p of PALETTES) assert.deepEqual([groundTone("ink", p.dark.ground), groundTone("paper", p.light.ground)], ["ink", "paper"], `${p.id}: a preset's ground is its mode's`);
 });
 

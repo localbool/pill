@@ -1,15 +1,18 @@
 // The toasts' deck and the pill.dev wordmark on palettes that are not Pill Default, on the real app over the demo's hub:
 // desktop (1440x900, a mouse), tablet (834x1194) and phone (390x844, a finger), Dark and Light.
-//   deck      three toasts at rest on Catppuccin, Gruvbox and Pill Default: each card's color is held to its palette's
-//             own surfaces.
-//   wordmark  a member's own theme with a dark ground for both halves, and one with a light ground for both: the drawing
-//             shown is held to the ground, in the sidebar and (the app's own sheets, a copy of the lockup) in each other
-//             place one stands.
-// Writes a PNG a frame, a sheet of the toasts' corners and an audit to <out>, and fails on any miss.
+//   deck      three toasts at rest on Pill Default, Catppuccin, Gruvbox and two themes of a member's own, one with a dark
+//             ground for both halves and one with a light: each card's color is held to its palette's own surfaces, by the
+//             ground's tone.
+//   wordmark  those two themes again: the drawing shown is held to the ground, in the sidebar, in a copy of the lockup in
+//             each other place one stands, and on the real pages (sign-in, the first sync, the lock, the secret form, the
+//             setup guide).
+// Writes a PNG a frame, a sheet of the decks, a sheet of the wordmarks and an audit to <out>, and fails on any miss.
 //   node test/appearance-ground-toast-shots.mjs [out dir]     (a release pill-hub built, CHROME set)
-// APPEARANCE_SHOTS=desktop,tablet,phone picks the frames.
+// APPEARANCE_SHOTS=desktop,tablet,phone picks the frames: one a process, side by side, is the quick way.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { openApp } from "./browser.mjs";
+import { at } from "./high-contrast-forced-colors-shots.mjs";
+import { LOCKUPS } from "./high-contrast-keyboard-shots.mjs";
 
 process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "appearance_customization" });
 const J = JSON.stringify;
@@ -24,8 +27,9 @@ const NIGHT = { ground: "#10141F", panel: "#181D2B", control: "#252C3F", text: "
 const DAY = { ground: "#FBF7EF", panel: "#EFE8DA", control: "#E0D6C2", text: "#2B2419", text_muted: "#5F5545" };
 const own = (id, name, c) => ({ theme: `custom:${id}`, custom_themes: [{ id, name, base: "pill", dark: c, light: c }] });
 const NONE = { theme: null, accent: null, custom_themes: null };
-const DECKS = [["pill", NONE], ["catppuccin", { ...NONE, theme: "catppuccin" }], ["gruvbox", { ...NONE, theme: "gruvbox" }]];
 const MARKS = [["own-dark-ground", { ...NONE, ...own("night", "Night both ways", NIGHT) }, "ink"], ["own-light-ground", { ...NONE, ...own("day", "Day both ways", DAY) }, "paper"]];
+const DECKS = [["pill", NONE], ["catppuccin", { ...NONE, theme: "catppuccin" }], ["gruvbox", { ...NONE, theme: "gruvbox" }], ...MARKS];
+const SAID = { pill: "Pill Default", catppuccin: "Catppuccin", gruvbox: "Gruvbox", "own-dark-ground": "Own theme, dark ground", "own-light-ground": "Own theme, light ground", dark: "Dark", light: "Light" };
 const TOASTS = [
   { id: "shot-undo", text: "Approved “Ship the toast deck”", icon: "i-ask", duration: 600_000 },
   { id: "shot-copy", text: "Thread ID copied", icon: "i-copy", duration: 600_000 },
@@ -34,7 +38,7 @@ const TOASTS = [
 
 // Each card as painted, against what its palette's roles come to: painted too, so both are read the same way.
 const DECK = `(() => {
-  const host = document.querySelector('.u-toasts'), light = document.documentElement.dataset.mode === 'paper';
+  const host = document.querySelector('.u-toasts'), light = document.documentElement.dataset.ground === 'paper';
   const paint = (v) => { const e = document.createElement('i'); e.style.background = v; host.append(e); const c = getComputedStyle(e).backgroundColor; e.remove(); return c; };
   const mix = (a, n, b) => paint('color-mix(in srgb, var(--u-' + a + ') ' + n + '%, var(--u-' + b + '))');
   const want = light ? [paint('var(--u-ground)'), mix('ground', 50, 'panel'), paint('var(--u-panel)')] : [mix('panel', 60, 'float'), paint('var(--u-panel)'), mix('ground', 45, 'panel')];
@@ -66,10 +70,50 @@ const MARK = `(() => {
   return { mode, ground: document.documentElement.dataset.ground, real: shown.map(which), places };
 })()`;
 
+/** The real pages a lockup stands on: how each is reached, and its lockup. */
+const PAGES = {
+  sidebar: LOCKUPS.sidebar,
+  "sign-in": LOCKUPS.signin,
+  "first sync": LOCKUPS.sync,
+  lock: LOCKUPS.lock,
+  "secret form": LOCKUPS.secret,
+  // Its first screen: on a narrow window every later one has Back where the logo was.
+  setup: {
+    sel: ".onb .onb-logo > .wmk",
+    go: async (app, o) => {
+      await at(app, { ...o, hash: "#/", ready: "!!__pill.the()" });
+      await app.run("(__pill.onboarding.reset(), __pill.onboarding.open('welcome'), true)");
+      await app.until("!!document.querySelector('.onb .onb-logo > .wmk svg')", 20_000);
+      await wait(700);
+    },
+  },
+};
+/** Which drawing a page's own lockup shows, on which ground, and where it stands. */
+const LOGO = (sel) => `(() => {
+  const w = [...document.querySelectorAll(${J(sel)})].find((e) => e.getBoundingClientRect().width > 0);
+  if (!w) return null;
+  const b = w.getBoundingClientRect();
+  return { shown: [...w.querySelectorAll(':scope > svg')].map((s, i) => getComputedStyle(s).display !== 'none' && ['ink', 'paper'][i]).filter(Boolean).join('+') || 'none', ground: document.documentElement.dataset.ground, mode: document.documentElement.dataset.mode, at: [b.x + b.width / 2, b.y + b.height / 2] };
+})()`;
+/** A page of figures, as wide and as tall as they come to: `columns` across, at the screen's own scale. */
+async function sheet(app, path, figures, columns) {
+  const figs = figures.map((s) => `<figure><img src="data:image/png;base64,${s.png}" width="${s.w}"><figcaption><b>${s.name}</b> ${s.of}</figcaption></figure>`).join("");
+  await app.send("Page.navigate", { url: "about:blank" });
+  await wait(200);
+  await app.run(`(() => { document.open(); document.write(${J(`<!doctype html><style>html{overflow:hidden}body{margin:0;padding:24px;width:max-content;background:#CFCFCA;color:#121311;font:13px/20px sans-serif;display:grid;grid-template-columns:repeat(${columns},auto);gap:20px 16px}figure{margin:0}img{display:block;border-radius:10px}figcaption{padding-top:6px}</style>${figs}`)}); document.close(); return true; })()`);
+  await app.until("document.images.length > 0 && [...document.images].every((i) => i.complete && i.naturalWidth)", 10_000);
+  const [width, height] = await app.run("[document.body.offsetWidth, document.body.offsetHeight]");
+  await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
+  await wait(200);
+  const { data } = await app.send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width, height, scale: 1 } });
+  writeFileSync(path, Buffer.from(data, "base64"));
+}
+
 const audit = [];
-const corners = [];
 for (const frame of only) {
   const [width, height, touch] = FRAMES[frame];
+  const corners = [];
+  const logos = [];
   const app = await openApp({ width, height, hover: !touch });
   try {
     if (touch) {
@@ -105,7 +149,7 @@ for (const frame of only) {
         await app.shot(`${out}/${frame}-${theme}-toasts-${name}.png`);
         const w = Math.min(width, 460);
         const crop = await app.send("Page.captureScreenshot", { format: "png", clip: { x: width - w, y: 0, width: w, height: 190, scale: 1 } });
-        corners.push({ label: `${frame} ${theme} ${name}`, png: crop.data });
+        corners.push({ deck: name, name: SAID[name], of: SAID[theme], w, png: crop.data });
       }
       for (const [name, patch, tone] of MARKS) {
         await look(theme, patch);
@@ -118,13 +162,27 @@ for (const frame of only) {
         await app.shot(`${out}/${frame}-${theme}-${name}.png`);
       }
     }
-    // One sheet of the corners, three palettes across, Dark over Light.
-    const mine = corners.splice(0);
-    const figs = mine.map((s) => `<figure><img src="data:image/png;base64,${s.png}"><figcaption>${s.label}</figcaption></figure>`).join("");
-    await app.send("Emulation.setDeviceMetricsOverride", { width: 1480, height: 900, deviceScaleFactor: 1, mobile: false });
-    await app.run(`(() => { document.open(); document.write(${J(`<!doctype html><style>body{margin:0;padding:12px;background:#777;font:12px/16px system-ui;display:grid;grid-template-columns:repeat(3,auto);gap:12px;width:max-content}figure{margin:0}img{display:block;zoom:.5}</style>${figs}`)}); document.close(); return true; })()`);
-    await wait(500);
-    await app.shot(`${out}/${frame}-toasts-sheet.png`);
+    // The real pages, each loaded afresh on the theme this device keeps.
+    for (const [name, patch, tone] of MARKS) {
+      await at(app, { width, height, finger: touch, mode: "ink", hash: "", ready: "typeof __pillAppearance !== 'undefined' && __pillAppearance.offered() === true" });
+      await app.run(`__pillAppearance.changeAppearance(${J(patch)}).then(() => true)`);
+      await wait(600);
+      for (const [page, { sel, go }] of Object.entries(PAGES))
+        for (const [mode, theme] of [["ink", "dark"], ["paper", "light"]]) {
+          const lost = await go(app, { width, height, finger: touch, mode }).then(() => null, (e) => String(e?.message ?? e).slice(0, 200));
+          const saw = lost ? null : await app.run(LOGO(sel));
+          const misses = !saw ? [lost ?? "no wordmark"] : [saw.shown !== tone && `shows ${saw.shown}`, saw.ground !== tone && `the root says ${saw.ground}`, saw.mode !== mode && `the page is ${saw.mode}`].filter(Boolean);
+          row(`page-${page.replace(" ", "-")}-${name}`, theme, misses, saw);
+          await app.shot(`${out}/${frame}-${theme}-page-${page.replace(" ", "-")}-${name}.png`);
+          if (!saw) continue;
+          const [w, h] = [220, 72];
+          const clip = { x: Math.min(Math.max(0, saw.at[0] - w / 2), width - w), y: Math.min(Math.max(0, saw.at[1] - h / 2), height - h), width: w, height: h, scale: 1 };
+          logos.push({ name: `${page[0].toUpperCase()}${page.slice(1)}`, of: `${SAID[name].replace("Own theme, ", "")}, ${SAID[theme]}`, w, png: (await app.send("Page.captureScreenshot", { format: "png", clip })).data });
+        }
+    }
+    // The decks, a palette a row, Dark beside Light; the wordmarks, a page a row, each theme in Dark and in Light.
+    await sheet(app, `${out}/${frame}-toasts-sheet.png`, DECKS.flatMap(([name]) => corners.filter((c) => c.deck === name)), 2);
+    await sheet(app, `${out}/${frame}-wordmark-sheet.png`, Object.keys(PAGES).flatMap((page) => logos.filter((l) => l.name.toLowerCase() === page)), 4);
   } finally {
     await app.close();
   }
@@ -132,4 +190,4 @@ for (const frame of only) {
 writeFileSync(`${out}/audit-${only.join("-")}.json`, J(audit, null, 2));
 const missed = audit.filter((r) => r.misses.length).length;
 console.log(`${audit.length} frames, ${missed} with a miss`);
-process.exit(missed || !only.length || audit.length !== only.length * 10 ? 1 : 0);
+process.exit(missed || !only.length || audit.length !== only.length * (2 * (DECKS.length + MARKS.length) + 2 * MARKS.length * Object.keys(PAGES).length) ? 1 : 0);

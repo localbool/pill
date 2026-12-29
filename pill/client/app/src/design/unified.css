@@ -2628,8 +2628,8 @@ html[data-u-at="phone"] .u-search:not(.fx-find, .mvt-find, .dlx-q) > .u-search-i
    apart, with Clear all under them. Every card is the same crisp 1px edge all round: no timer is drawn, no bar, no
    ring, no stripe; the time runs in the model alone (`kit/toastModel.ts`). `kit/Toast.tsx` sets each card's place. */
 .u-toasts {
-  /* The surfaces' roles, never Base 1's own names, so the deck is the palette's: the Dark surface is a step between the
-     panel and what floats (#222320 on Pill Default), Light's is the page's own. */
+  /* The surfaces' roles, never Base 1's own names, so the deck is the palette's. On a dark ground the front card is a
+     step between the panel and what floats (#222320 on Pill Default); on a light one it is the page's own. */
   --u-toast-bg: color-mix(in srgb, var(--u-panel) 60%, var(--u-float) 40%);
   --u-toast-edge: color-mix(in srgb, var(--u-text) 10%, transparent);
   --u-toast-well: color-mix(in srgb, var(--u-text) 7%, transparent);
@@ -2646,14 +2646,16 @@ html[data-u-at="phone"] .u-search:not(.fx-find, .mvt-find, .dlx-q) > .u-search-i
   --u-toast-bg-1: var(--u-panel);
   --u-toast-bg-2: color-mix(in srgb, var(--u-ground) 45%, var(--u-panel) 55%);
 }
-html[data-mode="paper"] .u-toasts {
+/* By the ground's own tone (`data-ground`, theme.ts), never the mode's: on a member's own theme with a dark ground for
+   its Light, these steps would have the cards behind come forward, lighter than the front one. */
+html[data-ground="paper"] .u-toasts {
   --u-toast-bg: var(--u-ground);
   --u-toast-bg-1: color-mix(in srgb, var(--u-ground) 50%, var(--u-panel) 50%);
   --u-toast-bg-2: var(--u-panel);
-  /* Paper on paper: a firmer edge and an ink shadow, so a card stands off the page. */
+  /* Paper on paper: a firmer edge and a shadow, both in the palette's own ink, so a card stands off the page. */
   --u-toast-edge: color-mix(in srgb, var(--u-text) 16%, transparent);
-  --u-toast-shadow: 0 1px 2px var(--u-shade), 0 12px 28px -8px color-mix(in srgb, var(--u-ink) 18%, transparent);
-  --u-toast-shadow-back: 0 1px 2px var(--u-shade), 0 6px 14px -6px color-mix(in srgb, var(--u-ink) 14%, transparent);
+  --u-toast-shadow: 0 1px 2px color-mix(in srgb, var(--u-text) 10%, transparent), 0 12px 28px -8px color-mix(in srgb, var(--u-text) 18%, transparent);
+  --u-toast-shadow-back: 0 1px 2px color-mix(in srgb, var(--u-text) 10%, transparent), 0 6px 14px -6px color-mix(in srgb, var(--u-text) 14%, transparent);
 }
 /* The host: a manual popover in the top layer, so it stands over an open sheet. It takes no room and no press. */
 .u-toasts {
