@@ -738,7 +738,7 @@ impl Store {
         let _ = self.conn().execute("INSERT OR REPLACE INTO link_helpers (thread_id, link_id) VALUES (?1, ?2)", params![thread.as_str(), link.as_str()]);
     }
 
-    /// A helper no sandbox's link runs after all.
+    /// Forgets that `thread` is a helper run over a sandbox's link.
     pub fn remove_helper(&self, thread: &ThreadId) {
         let _ = self.conn().execute("DELETE FROM link_helpers WHERE thread_id = ?1", [thread.as_str()]);
     }
@@ -1930,8 +1930,9 @@ impl SandboxLinks {
             outbox.register_sandbox(&b.link, b.provider.clone(), b.sandbox_id.clone(), b.thread.clone());
             // A thread that moved to a machine since it last ran here is
             // that machine's: its sandbox is kept (it may come back to it),
-            // but it does not run there now.
-            let moved_off = transcripts.view(&b.thread).is_some_and(|view| matches!(view.last_host, Some(crate::transcripts::Host::Node(_))));
+            // but it does not run there now. So is one placed on a machine
+            // whose turn there was not taken yet.
+            let moved_off = transcripts.view(&b.thread).is_some_and(|view| view.node.is_some() || matches!(view.last_host, Some(crate::transcripts::Host::Node(_))));
             if b.state != BindingState::Destroying {
                 if !moved_off {
                     transcripts.set(&b.thread, Meta::Link(Some(b.link.clone())));
@@ -1940,7 +1941,10 @@ impl SandboxLinks {
             }
         }
         for (helper, link) in store.helpers() {
-            // One moved to a machine since is that machine's.
+            // One noted on a machine is that machine's. One that has left it
+            // again is not bound here any more ([`SandboxLinks::unbind_helper`]):
+            // `last_host` does not say so, as a run its parent's agent starts
+            // over the link never notes it.
             let moved_off = transcripts.view(&helper).is_some_and(|view| view.node.is_some());
             if links.contains(&link) && !moved_off {
                 transcripts.set(&helper, Meta::Link(Some(link)));
@@ -3579,6 +3583,13 @@ impl SandboxLinks {
             Some(link) => self.store.put_helper(helper, link),
             None => self.store.remove_helper(helper),
         }
+    }
+
+    /// `helper` was placed on a machine: no sandbox's link runs it any more,
+    /// not after a restart nor once it leaves that machine, unless one is
+    /// given leave to again ([`SandboxLinks::bind_helper`]).
+    pub fn unbind_helper(&self, helper: &ThreadId) {
+        self.store.remove_helper(helper);
     }
 
     /// The link `helper` runs over, when a sandbox's link was given leave
@@ -6420,6 +6431,9 @@ impl SandboxLinks {
             // As [`SandboxLinks::link_threads`] has them.
             let mut threads = vec![b.thread.clone()];
             threads.extend(helpers.get(&b.link).into_iter().flatten().cloned());
+            // Never for what a machine runs now: reached for that, its link
+            // would be noted beside the machine again.
+            threads.retain(|thread| self.transcripts.view(thread).is_none_or(|view| view.node.is_none()));
             // Its own turn or a helper's over its link, open or handed;
             // else, running, background work of any thread over it,
             // which is only connected to again (#44174 Review 1 P1-1).

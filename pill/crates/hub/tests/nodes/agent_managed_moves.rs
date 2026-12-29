@@ -121,6 +121,7 @@ impl World {
 
 const NOT_THERE: &str = "that thread does not live on this node";
 const NOT_HERE: &str = "this thread does not run at this place";
+const NOT_TAKEN_THERE: &str = "it no longer runs on the machine that asked to start it";
 
 /// What the hub answers a tool `server` calls for `thread`: its error.
 async fn tool_call(server: &mut StandIn, thread: &ThreadId, call: &str) -> Option<String> {
@@ -487,6 +488,52 @@ async fn a_run_waiting_as_its_line_leaves_the_server_is_given_no_leave_there() {
     w.server.1.send(&ask(&parent, 3)).await;
     leave_of(&mut w.server.1, &parent).await.expect_err("no leave for one that left");
     assert_ne!(w.lives_on(&parent), Some(w.server.0.clone()));
+    w.hub.stop().await;
+}
+
+/// A thread the server runs, of its own project's, asks for a run in one of
+/// another project's, noted on no machine: refused before the record is asked,
+/// so one at rest is queued no turn, and one whose turn waits for its own
+/// machine keeps it. A helper not made yet is not taken for one of those.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_asks_for_no_run_in_a_thread_of_another_project() {
+    let mut w = World::start("amn-other-project-run").await;
+    let (shop, other) = (w.shop.clone(), w.other.clone());
+    let parent = w.thread("Parent", &shop, json!({ "target": format!("node:{}", w.server.0) }));
+    w.say(&parent, "First");
+    let start = w.server.1.until("its turn", |frame| if let HubFrame::StartTurn(turn) = frame { (turn.thread == parent).then(|| turn.id.clone()) } else { None }).await;
+    w.server.1.applied(&start).await;
+    w.server.1.send(&NodeFrame::Entry(mark_piece(&parent, 1, started()))).await;
+    w.server.1.until("the start, acknowledged", |frame| acked(frame, &parent, 1)).await;
+
+    let attic: NodeId = IdGen::new().id(3);
+    w.member.done("node.pair", json!({ "id": attic, "name": "Attic", "public_key": pill_hub::keys::digest("the-key-the-attic-was-given") }));
+    let idle = w.thread("At rest", &other, json!({}));
+    let waiting = w.thread("Waits for the attic", &other, json!({ "target": format!("node:{attic}") }));
+    w.say(&waiting, "Go on");
+    w.hub.settle().await;
+    let running = w.member.thread(waiting.as_str()).0;
+    assert_eq!(running["state"], "running", "the premise: its turn waits for its machine: {running}");
+    assert_eq!((w.lives_on(&idle), w.lives_on(&waiting)), (None, None), "the premise: noted on none");
+
+    let ask = |thread: &ThreadId, at: i64| {
+        NodeFrame::Helper(HelperFrame { thread: thread.clone(), parent: parent.clone(), title: "Looks it up".into(), harness: "a-harness".into(), model: None, at, role: None, in_vm: None })
+    };
+    for (at, thread) in [(1, &idle), (2, &waiting)] {
+        let before = w.member.thread(thread.as_str()).0;
+        w.server.1.send(&ask(thread, at)).await;
+        assert_eq!(leave_of(&mut w.server.1, thread).await, Err(NOT_TAKEN_THERE.to_owned()));
+        w.hub.settle().await;
+        let after = w.member.thread(thread.as_str()).0;
+        for field in ["rev", "state", "turn", "last_turn"] {
+            assert_eq!(after[field], before[field], "{field} of {after}");
+        }
+        assert_eq!(w.lives_on(thread), None);
+    }
+
+    let new: ThreadId = IdGen::new().id(now_ms());
+    w.server.1.send(&ask(&new, 3)).await;
+    assert_ne!(leave_of(&mut w.server.1, &new).await, Err(NOT_TAKEN_THERE.to_owned()), "weighed by the record");
     w.hub.stop().await;
 }
 

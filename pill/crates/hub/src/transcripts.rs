@@ -3604,6 +3604,9 @@ impl Transcripts {
 
     /// Looks at a piece from `node` and says what becomes of it. A piece
     /// that is [`Taken::Next`] must then be handed to [`Transcripts::write`].
+    ///
+    /// The record is not asked where the thread lives: what a machine sends is
+    /// taken by [`Transcripts::take_claiming`], never this.
     pub fn take(&self, node: &NodeId, piece: &EntryFrame) -> Taken {
         self.take_from(node, piece, false)
     }
@@ -3614,6 +3617,10 @@ impl Transcripts {
     /// a piece of a thread the hub does not know, or that the link does not
     /// run, is [`Taken::Foreign`], with nothing kept of it. A node's piece
     /// of a thread whose transcript was dropped is [`Taken::Gone`].
+    ///
+    /// Lets `node` claim a thread noted nowhere, whatever the record says of
+    /// it: what a machine sends is taken by [`Transcripts::take_claiming`],
+    /// never this.
     pub fn take_from(&self, node: &NodeId, piece: &EntryFrame, sandbox_link: bool) -> Taken {
         self.take_claiming(node, piece, sandbox_link, true)
     }
@@ -3622,7 +3629,8 @@ impl Transcripts {
     /// machine of a thread noted nowhere (`may_claim`: the record has it live
     /// on no other). Where it may not, its piece of one is
     /// [`Taken::Foreign`], as is one of a thread no piece may claim
-    /// ([`Transcripts::claimable`]).
+    /// ([`Transcripts::claimable`]). Of a thread the hub holds nothing of,
+    /// nothing is kept then either: its row is read as the record has it.
     pub fn take_claiming(&self, node: &NodeId, piece: &EntryFrame, sandbox_link: bool, may_claim: bool) -> Taken {
         let reclaims = self.reclaims();
         let counts = &self.inner.shared.counts;
@@ -3642,6 +3650,12 @@ impl Transcripts {
                 }
             }
         } else {
+            // Before anything is noted of it: an empty view would be laid over
+            // its row ([`ThreadView::laid_over`]), and hide where it lives.
+            if !may_claim && !threads.contains_key(&piece.thread) {
+                counts.foreign.fetch_add(1, Ordering::Relaxed);
+                return Taken::Foreign;
+            }
             let mem = threads.entry(piece.thread.clone()).or_default();
             // The sandbox link that runs it: taken as its own, never made
             // its node.
@@ -11899,7 +11913,7 @@ mod tests {
             for seq in [1, 2] {
                 assert_eq!(store.take_claiming(&a, &text(&elsewhere, seq, seq, false, "mine"), false, false), Taken::Foreign);
             }
-            assert_eq!(store.view(&elsewhere).and_then(|view| view.node), None);
+            assert!(store.view(&elsewhere).is_none(), "nothing is kept of it, so its row is read as the record has it");
             let first = text(&elsewhere, 1, 1, false, "mine");
             assert_eq!(store.take_claiming(&a, &first, false, true), Taken::Next, "one that may is made its machine");
             assert_eq!(store.view(&elsewhere).unwrap().node, Some(a.clone()));

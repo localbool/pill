@@ -74,6 +74,9 @@ const LIVES_ELSEWHERE: &str = "that thread lives on another machine";
 /// Why a machine is refused a run asked for in the name of a thread it does
 /// not run.
 const NOT_HERE: &str = "the thread that asked does not run on this machine now";
+/// Why an Agent-Managed server is refused a run in a thread whose work it does
+/// not take.
+const NOT_TAKEN_THERE: &str = "it no longer runs on the machine that asked to start it";
 
 impl Runner {
     /// A node asks whether a run one thread's agent started in another may
@@ -89,7 +92,10 @@ impl Runner {
         } else {
             // Before the record is asked: nothing is made, or queued, for one
             // that may not ask.
-            self.asked_from(&node, &frame.parent).await.err()
+            match self.asked_from(&node, &frame.parent).await {
+                Ok(()) => self.asked_for(&node, &frame.thread).await.err(),
+                Err(reason) => Some(reason),
+            }
         };
         let mut answer = if let Some(reason) = refused {
             HelperAnswer::Refused { asked: frame.thread.clone(), reason }
@@ -168,6 +174,23 @@ impl Runner {
             return Err(NOT_HERE.into());
         }
         self.runs_asker(node, parent).await
+    }
+
+    /// Whether `node` may ask for a run in `thread`, one the record has: an
+    /// Agent-Managed server that does not take its work may not, whoever it
+    /// asks for, and is let go of as in [`Self::given_leave`]. Asked before the
+    /// record is, which would queue a turn of the thread's, or have one that
+    /// runs ended as refused. One the record has not is a helper it is to make
+    /// under the thread that asks, and is weighed as it does. Fails closed
+    /// where that cannot be read.
+    async fn asked_for(&mut self, node: &NodeId, thread: &ThreadId) -> Result<(), String> {
+        let (of, on) = (thread.clone(), node.clone());
+        let refuses = self.record.read_fast(move |store| Ok(store.find::<Thread>(of.as_str())?.is_some() && server_refuses_in(store, &of, &on)?)).await;
+        if refuses.unwrap_or(true) {
+            self.leave_refusing_server(thread).await;
+            return Err(NOT_TAKEN_THERE.into());
+        }
+        Ok(())
     }
 
     /// Whether `node` runs `parent`, so may ask for runs in its name. Work
@@ -324,7 +347,7 @@ impl Runner {
         // let go of now.
         if server_refuses(&self.record, thread, node).await {
             self.leave_refusing_server(thread).await;
-            return Err("it no longer runs on the machine that asked to start it".into());
+            return Err(NOT_TAKEN_THERE.into());
         }
         self.asked_from(node, parent).await?;
         if !self.outbox.is_sandbox_link(node) {
@@ -374,6 +397,9 @@ impl Runner {
             self.tools.peer_entries().thread_placed(thread);
         } else if self.transcripts.view(thread).is_none_or(|view| view.node.is_none()) {
             self.transcripts.set(thread, Meta::Node(node.clone()));
+            if let Some(links) = &self.sandbox_links {
+                links.unbind_helper(thread);
+            }
             self.tools.peer_entries().thread_placed(thread);
         }
         self.transcripts.set(thread, Meta::Created(true));

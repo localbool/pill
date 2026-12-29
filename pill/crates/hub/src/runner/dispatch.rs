@@ -4059,6 +4059,9 @@ impl Runner {
         let placed = if in_sandbox { view.link.as_ref() != Some(&node) } else { view.node.as_ref() != Some(&node) };
         if placed && !in_sandbox {
             self.transcripts.set(thread, Meta::Node(node.clone()));
+            if let Some(links) = &self.sandbox_links {
+                links.unbind_helper(thread);
+            }
         }
         // What the node that held it before said it holds, kept while that
         // node might be back in a moment, counts no longer: only the node
