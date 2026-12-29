@@ -638,6 +638,10 @@ async fn retry_doomed(setup: Arc<SandboxSetup>, record: Record) {
                 continue;
             }
         };
+        #[cfg(test)]
+        if setup.stopped_dead.load(Ordering::Acquire) {
+            return;
+        }
         said_kept_destroyed(&record, Some(&*setup), crate::sandboxes::destroy_leftovers(&setup.sandboxes, &providers, &setup.ledger, true).await).await;
     }
 }
@@ -2392,6 +2396,11 @@ struct SandboxSetup {
     /// ([`workspace_of`]).
     #[cfg(test)]
     workspace_unread: AtomicUsize,
+    /// In tests alone: its hub stopped at once ([`Jobs::crash`]), so its
+    /// tries at what is doomed ([`retry_doomed`]) end with it, never made
+    /// beside those of the hub started after it on the same ledger.
+    #[cfg(test)]
+    stopped_dead: AtomicBool,
 }
 
 impl SandboxSetup {
@@ -3421,6 +3430,8 @@ impl Jobs {
             parked: ParkedPulls::new(PARKED_PULL_MAX_COUNT, PARKED_PULL_MAX_BYTES),
             #[cfg(test)]
             workspace_unread: AtomicUsize::new(0),
+            #[cfg(test)]
+            stopped_dead: AtomicBool::new(false),
         };
         if self.sandboxes.set(Arc::new(setup)).is_err() {
             return;
@@ -4780,6 +4791,9 @@ impl Jobs {
     #[cfg_attr(not(unix), allow(dead_code))]
     fn crash(&self) {
         self.crashed.store(true, Ordering::Release);
+        if let Some(setup) = self.sandboxes.get() {
+            setup.stopped_dead.store(true, Ordering::Release);
+        }
         for run in std::mem::take(&mut self.inner().runs) {
             run.abort();
         }
