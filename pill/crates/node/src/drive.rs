@@ -7056,12 +7056,14 @@ pub async fn put_back(node: &Arc<Node>, left: Vec<StartupThread>, live: HashSet<
 /// stopped: `unbegun`, as its start found them, each message with the record's
 /// turn it was asked for in. Marked in the store here, at once, not as the
 /// thread's follower comes to read of it: the hub may ask again in between,
-/// and the message is the newer turn's from then.
+/// and the message is the newer turn's from then. So is one it asked for again
+/// before this: left alone here, and by the end of one cut beside it.
 fn cut_unbegun(node: &Arc<Node>, thread: &ThreadId, chat: &str, unbegun: Vec<(String, Option<TurnId>)>) {
     // Running now: the hub asked again.
     if node.engine.turn_running(chat) {
         return;
     }
+    let marked: Vec<String> = unbegun.iter().map(|(message, _)| message.clone()).collect();
     let mut cut = Vec::new();
     for (message, turn_id) in unbegun {
         match node.store().cut_unbegun(thread, &message, turn_id.as_ref()) {
@@ -7073,7 +7075,6 @@ fn cut_unbegun(node: &Arc<Node>, thread: &ThreadId, chat: &str, unbegun: Vec<(St
             Err(err) => tracing::warn!(%thread, %message, error = %err, "a turn that never began could not be ended as cut"),
         }
     }
-    let marked: Vec<String> = cut.iter().map(|(message, _)| message.clone()).collect();
     for (message, turn_id) in cut {
         threads::note(node, thread, threads::Note::NeverBegan { message, why: None, turn_id, let_go: false, marked: marked.clone() });
     }
@@ -12456,6 +12457,103 @@ mod tests {
                     assert_eq!(live, again.map(|message| Some(message.to_owned())).into_iter().collect::<Vec<_>>(), "{what}: its hello says what is to run");
                     assert!(merge_of().waiting.is_empty(), "{what}");
                 }
+            }
+        }
+        node.engine.shutdown().await;
+    }
+
+    /// Two messages wait as the node starts, and the hub asks for one again
+    /// before what never began is cut: the other is cut, its end answers
+    /// neither the newer turn nor its message, whose run is on its way, however
+    /// much of that was said by then.
+    #[tokio::test]
+    async fn a_message_asked_for_again_before_the_cut_of_another_is_left_to_its_newer_turn() {
+        let place = crate::node::test_node::Place::new("sibling-before-cut");
+        let node = place.node().await;
+        let mut ids = pill_proto::IdGen::new();
+        let [first, second]: [TurnId; 2] = [ids.id(1), ids.id(2)];
+        for own in [Some(&first), None] {
+            for (cut, again) in [("m1", "m2"), ("m2", "m1")] {
+                for (told, listed) in [(false, false), (true, false), (false, true), (true, true)] {
+                    let what = format!("{own:?}, {again} asked for again, told: {told}, listed: {listed}");
+                    let row = place.thread(node.store(), "sibling", None);
+                    let thread = &row.thread;
+                    crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+                    for message in ["m1", "m2"] {
+                        node.store().add_message(thread, &MessageRow { steer: false, turn_id: own.cloned(), ..steer_row(message, "hi") }).unwrap();
+                    }
+                    if listed {
+                        let shown = ["m1".to_owned(), "m2".to_owned()];
+                        let mut merge: MergeState = serde_json::from_str(&row.merge).unwrap();
+                        merge.waiting = shown.to_vec();
+                        node.store().append(thread, &[], &shown, &shown, &[], &serde_json::to_string(&merge).unwrap()).unwrap();
+                    }
+                    let unbegun: Vec<_> = node.store().turns_not_ended(thread).unwrap().into_iter().map(|message| (message.id, message.turn_id)).collect();
+                    assert_eq!(unbegun.len(), 2, "{what}: the premise");
+                    // One runtime thread and nothing awaited from here until
+                    // all is said: the thread's own task reads none before.
+                    node.store().turn_asked_again(thread, again, Some(&second)).unwrap();
+                    let waits = || threads::note(&node, thread, threads::Note::TurnWaits { message: again.into(), turn_id: Some(second.clone()) });
+                    if told {
+                        waits();
+                    }
+                    cut_unbegun(&node, thread, &row.chat, unbegun);
+                    if !told {
+                        waits();
+                    }
+                    let merge_of = || serde_json::from_str::<MergeState>(&node.store().thread(thread).unwrap().unwrap().merge).unwrap();
+                    until(&format!("{what}: the older ends, the newer waits"), || turns_over(&node, thread).0 >= 1 && merge_of().waiting_turn.as_ref() == Some(&second)).await;
+                    // What else was said is read by now, or has time to be.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    assert_eq!(turns_over(&node, thread), (1, false), "{what}");
+                    let ended: String = node.store().hold_db_for_test().query_row("SELECT frame FROM spool WHERE thread = ?1 AND frame LIKE '%\"mark\":\"ended\"%'", [thread.as_str()], |row| row.get(0)).unwrap();
+                    assert!(ended.contains("\"how\":\"cut\"") && !ended.contains(second.as_str()), "{what}: {ended}");
+                    assert_eq!(ended.contains(first.as_str()), own.is_some(), "{what}: {ended}");
+                    let says = |message: &str| (node.store().message_answered(thread, message).unwrap(), node.store().may_run_again(thread, message).unwrap(), turn_of(node.store(), thread, message));
+                    assert_eq!(says(cut), (true, true, own.cloned()), "{what}");
+                    assert_eq!(says(again), (false, false, Some(second.clone())), "{what}");
+                    let live: Vec<_> = node.live_turns().unwrap().into_iter().filter(|live| live.thread == *thread).map(|live| live.turn).collect();
+                    assert_eq!(live, [Some(again.to_owned())], "{what}: its hello says what is to run");
+                    assert_eq!(merge_of().yet_to_begin, [again], "{what}: the newer's to answer");
+                }
+            }
+        }
+        node.engine.shutdown().await;
+    }
+
+    /// The hub asks for a message again just after its row is cut and before
+    /// the thread is told of the cut, so the newer turn is told first: the
+    /// cut says nothing, of a turn that named none too.
+    #[tokio::test]
+    async fn a_cut_told_after_the_newer_turn_of_its_message_says_nothing() {
+        let place = crate::node::test_node::Place::new("told-after");
+        let node = place.node().await;
+        let mut ids = pill_proto::IdGen::new();
+        let [first, second]: [TurnId; 2] = [ids.id(1), ids.id(2)];
+        for own in [Some(&first), None] {
+            for asked in [true, false] {
+                let what = format!("{own:?}, asked for again: {asked}");
+                let row = place.thread(node.store(), "told-after", None);
+                let thread = &row.thread;
+                crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+                node.store().add_message(thread, &MessageRow { steer: false, turn_id: own.cloned(), ..steer_row("m1", "hi") }).unwrap();
+                // As [`cut_unbegun`] and a start crossing it do.
+                assert!(node.store().cut_unbegun(thread, "m1", own).unwrap(), "{what}: the premise");
+                if asked {
+                    node.store().turn_asked_again(thread, "m1", Some(&second)).unwrap();
+                    threads::note(&node, thread, threads::Note::TurnWaits { message: "m1".into(), turn_id: Some(second.clone()) });
+                }
+                threads::note(&node, thread, threads::Note::NeverBegan { message: "m1".into(), why: None, turn_id: own.cloned(), let_go: false, marked: vec!["m1".into()] });
+                let merge_of = || serde_json::from_str::<MergeState>(&node.store().thread(thread).unwrap().unwrap().merge).unwrap();
+                if asked {
+                    until(&format!("{what}: the newer waits"), || merge_of().waiting_turn.as_ref() == Some(&second)).await;
+                } else {
+                    until(&format!("{what}: it ends"), || turns_over(&node, thread).0 == 1).await;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert_eq!(turns_over(&node, thread), (usize::from(!asked), false), "{what}");
+                assert_eq!(node.store().message_answered(thread, "m1").unwrap(), !asked, "{what}");
+                assert_eq!((merge_of().waiting_turn.as_ref(), merge_of().yet_to_begin.len()), (asked.then_some(&second), usize::from(asked)), "{what}");
             }
         }
         node.engine.shutdown().await;

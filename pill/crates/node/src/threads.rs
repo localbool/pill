@@ -193,8 +193,11 @@ pub enum Note {
     /// says so has marked the message to run again
     /// ([`crate::store::Store::cut_unbegun`],
     /// [`crate::store::Store::run_refused`]), as this is read only later.
-    /// `marked`: every message so marked before it was said, this one and
-    /// those of the thread cut along with it, all of which one end answers.
+    /// `marked`: every message whose row was seen to before this was said,
+    /// which its end changes nothing of: this one, and, of a cut, every other
+    /// of the thread the node's start found unbegun, one end answering all
+    /// that wait. Those cut with it are marked so; one that was not has ended,
+    /// or was asked for since and is the newer turn's.
     /// `turn_id`: the record's turn it was asked for in, if one. `let_go`:
     /// that turn was let go before the refusal, and the hub ended it then.
     NeverBegan { message: String, why: Option<String>, turn_id: Option<TurnId>, let_go: bool, marked: Vec<String> },
@@ -3314,17 +3317,17 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                         // Not while the engine runs a turn, or events of one
                         // are still waiting to be read: that turn ends itself.
                         if hold_until.is_none() && unmerged.events.is_empty() && !node.engine.turn_running(&chat) {
-                            let (why, how) = match why {
-                                Some(why) => (why, TurnEnd::Failed),
-                                None => (NEVER_BEGAN.to_owned(), TurnEnd::Cut),
-                            };
-                            let ended = if let_go {
-                                merge.let_go_refused(&message, &why, now_ms(), &who, turn_id)
-                            } else {
-                                merge.never_began(&message, &why, how, now_ms(), &who, turn_id)
+                            let cut = why.is_none();
+                            let ended = match why {
+                                // Asked for again since it was cut, a message
+                                // is unanswered again in its row before the
+                                // turn it waits for is said here.
+                                None => merge.cut_unbegun(&message, NEVER_BEGAN, now_ms(), &who, turn_id, |asked| matches!(node.store().message_answered(&thread, asked), Ok(false))),
+                                Some(why) if let_go => merge.let_go_refused(&message, &why, now_ms(), &who, turn_id),
+                                Some(why) => merge.never_began(&message, &why, TurnEnd::Failed, now_ms(), &who, turn_id),
                             };
                             if ended {
-                                tracing::warn!(%thread, %message, ?how, "a turn that was asked for never began: ended");
+                                tracing::warn!(%thread, %message, cut, "a turn that was asked for never began: ended");
                                 marked = said;
                             }
                         } else if why.is_some() {
@@ -3516,9 +3519,10 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
         // the list itself is no such message: the transcript has not shown
         // it, nor the message that started the turn.
         let mut batch = merge.take();
-        // Marked already by whoever saw it refused or cut
-        // ([`Note::NeverBegan`]): asked for again since, its row is the newer
-        // turn's by now, and marked answered here it would never be run.
+        // Seen to already by whoever saw it refused or cut
+        // ([`Note::NeverBegan`]): asked for again since, or before, its row is
+        // the newer turn's by now, and marked answered here it would never be
+        // run.
         if let Some(batch) = batch.as_mut().filter(|_| !marked.is_empty()) {
             batch.answered.retain(|answered| !marked.contains(answered));
         }

@@ -5499,6 +5499,9 @@ impl DocHost {
         let handle = self.open(chat_id)?;
         let changed = handle.doc.set_queued_text(id, text, now_ms())?;
         if changed {
+            if text.trim().is_empty() {
+                self.forget_row_mark(&handle, id);
+            }
             handle.publish_queue();
         }
         Ok(changed)
@@ -5793,6 +5796,10 @@ impl DocHost {
                 now_ms(),
             )? {
                 return Ok(FinishQueueEditOutcome::Missing);
+            }
+            // Edited down to nothing, the row went.
+            if replacement.is_some_and(|text| text.trim().is_empty()) {
+                self.forget_row_mark(&handle, id);
             }
             handle.publish_queue();
             self.save_snapshot(&handle);
@@ -6242,6 +6249,9 @@ impl DocHost {
         handle: &Arc<ChatDocHandle>,
     ) -> Result<bool, EngineError> {
         let _drain = handle.drain_lock.lock().await;
+        // Counted with no turn to stop too: a run that died may have left
+        // messages sent before this Stop on their way again.
+        sessions.count_user_stop(&handle.chat_id);
         if !sessions.turn_in_flight(&handle.chat_id)
             && !sessions.holds_background_work(&handle.chat_id)
         {
@@ -6350,10 +6360,32 @@ impl DocHost {
 
     /// A queue row is taken out unsent: the mark a Stop left on its message,
     /// which its delivery would have taken ([`Self::spend_cancel_mark`]),
-    /// goes with it.
+    /// goes with it. Not one left on a command still to come that sends the
+    /// same message, which takes it itself: the row's own, should it still be
+    /// executing, as it is resolved.
     fn forget_row_mark(&self, handle: &ChatDocHandle, row_id: &str) {
-        if let Some(sessions) = self.sessions() {
-            sessions.forget_cancelled_send(&handle.chat_id, row_id);
+        let Some(sessions) = self.sessions() else {
+            return;
+        };
+        let commands = handle.doc.read_commands().unwrap_or_default();
+        sessions.forget_cancelled_row(&handle.chat_id, row_id, |command| {
+            self.command_over(&commands, command).is_some()
+        });
+    }
+
+    /// Whether a command is over, as `commands` say or the processed ledger
+    /// does; then, whether it may have left its message in the queue
+    /// ([`was_held`]).
+    fn command_over(&self, commands: &[SessionCommandEntry], command_id: &str) -> Option<bool> {
+        match commands.iter().find(|c| c.id == command_id) {
+            Some(c) if c.status != SessionCommandStatus::Pending => {
+                Some(was_held(c.resolution.as_deref()))
+            }
+            // Run by relay, its row still pending: over once it is claimed
+            // and no longer executing. How it ended is not said.
+            _ => (self.inner.store.is_processed(command_id).unwrap_or(false)
+                && !lock(&self.inner.executing).contains(command_id))
+            .then_some(true),
         }
     }
 
@@ -7543,7 +7575,9 @@ impl DocHost {
     /// ([`Self::cancel_held_sends`]) has nothing but its mark to stop it. A
     /// row taken out unsent takes its mark with it. One being delivered now is
     /// in the queue no longer, its dispatch perhaps yet to look: its mark
-    /// goes once that delivery is over.
+    /// goes once that delivery is over. Not kept for one a dying run left
+    /// behind, to be sent again: that a Stop came since is told by the Stops
+    /// counted ([`SessionsEngine::count_user_stop`]).
     fn spend_cancel_mark(
         &self,
         sessions: &SessionsEngine,
@@ -7594,28 +7628,20 @@ impl DocHost {
             return;
         };
         for (command_id, _) in prompts {
-            let held = match commands.iter().find(|c| c.id == *command_id) {
-                Some(c) if c.status != SessionCommandStatus::Pending => {
-                    was_held(c.resolution.as_deref())
-                }
-                // Run by relay, its row still pending: over once it is
-                // claimed and no longer executing. How it ended is not said.
-                _ if self.inner.store.is_processed(command_id).unwrap_or(false)
-                    && !lock(&self.inner.executing).contains(command_id) =>
-                {
-                    true
-                }
-                _ => continue,
-            };
-            self.spend_cancel_mark(sessions, handle, command_id, held);
+            if let Some(held) = self.command_over(&commands, command_id) {
+                self.spend_cancel_mark(sessions, handle, command_id, held);
+            }
         }
     }
 
     /// A Stop of the chat's owner came while the prompt queued as
     /// `command_id`, which sends `message_id`, was still pending: if it still
     /// is, it is dropped when the engine gets to it, so the stopped work never
-    /// begins after the Stop. True when it was still pending; it may have been
-    /// past its dispatch by then, and what it began is the Stop's to end.
+    /// begins after the Stop. True when its row had no outcome yet, which is
+    /// no promise that it was dropped: it may have been past its dispatch by
+    /// then, or, run by relay ahead of its row, over already (nothing of the
+    /// cancel is left on it then). What it began is the Stop's to end, so
+    /// stop the chat's turn after this whatever it says.
     pub fn cancel_pending_prompt(
         &self,
         chat_id: &str,
@@ -7685,9 +7711,9 @@ impl DocHost {
             } = &entry.payload
             {
                 // Refused, never dispatched: the mark the Stop may have
-                // left on it (`cancel_sent_messages`) is taken, not left
-                // to linger.
-                sessions.forget_cancelled_send(chat_id, &message_id);
+                // left on it goes, and is not kept for a queue row of the
+                // same message ([`Self::spend_cancel_mark`]).
+                sessions.forget_cancelled_command(chat_id, &entry.id);
                 tracing::info!(chat = %chat_id, "steer only for the running turn sent before a Stop that has acted: refused");
                 return Ok((
                     SessionCommandStatus::Rejected,
@@ -7866,18 +7892,28 @@ impl DocHost {
             } => {
                 // A steer sent without a message id lands under its
                 // command's id, as a Stop's cancel list names it.
-                self.deliver_prompt(
-                    sessions,
-                    handle,
-                    Message { prefix: prompt_prefix.as_deref(), prompt },
-                    attachments.clone(),
-                    message_id.clone().or_else(|| Some(entry.id.clone())),
-                    entry.issued_at,
-                    *only_if_running,
-                    *keep_if_orphaned,
-                    *non_preemptive,
-                )
-                .await
+                let outcome = self
+                    .deliver_prompt(
+                        sessions,
+                        handle,
+                        Message { prefix: prompt_prefix.as_deref(), prompt },
+                        attachments.clone(),
+                        message_id.clone().or_else(|| Some(entry.id.clone())),
+                        entry.issued_at,
+                        *only_if_running,
+                        *keep_if_orphaned,
+                        *non_preemptive,
+                    )
+                    .await;
+                // One only for the running turn never falls back to a
+                // dispatch, which is what takes the mark a Stop left on a
+                // send it cancelled: refused, its own goes here, or it would
+                // drop the hub's later send of it under the same id (one it
+                // carries into the next turn, or has in the queue).
+                if *only_if_running && matches!(outcome, Ok((SessionCommandStatus::Rejected, _))) {
+                    sessions.forget_cancelled_command(chat_id, &entry.id);
+                }
+                outcome
             }
             SessionCommandPayload::Interrupt {} => {
                 self.await_earlier_prompts(sessions, handle, &entry.id)
@@ -8179,13 +8215,7 @@ impl DocHost {
         // never held for a next turn nor started as one, and leaves nothing
         // in the transcript (the mailbox writes it once it takes it).
         if only_if_running {
-            // Never falls back to a dispatch, which is what takes the mark a
-            // Stop left on a send it cancelled (`cancel_sent_messages`):
-            // refused, its mark is taken here, or it would linger unpruned
-            // and drop the hub's later send of it under the same id (one it
-            // carries into the next turn).
-            let id = message_id.clone();
-            let refused = self
+            return self
                 .deliver_into_running_turn(
                     sessions,
                     handle,
@@ -8198,13 +8228,6 @@ impl DocHost {
                     non_preemptive,
                 )
                 .await;
-            if let Ok((SessionCommandStatus::Rejected, _)) = &refused
-                && let Some(id) = id.as_deref()
-                && sessions.forget_cancelled_send(chat_id, id)
-            {
-                tracing::info!(chat = %chat_id, "steer only for the running turn a Stop cancelled: refused, its mark taken");
-            }
-            return refused;
         }
         if !whole.trim().is_empty()
             && (unsteerable_turn || sessions.defers_to_turn_end(chat_id, None))
@@ -8310,15 +8333,21 @@ impl DocHost {
         request: zeron_proto::RunRequest,
         message_id: Option<String>,
     ) -> Result<String, EngineError> {
+        self.stamp_source_context(chat_id, &request.cwd).await;
+        sessions
+            .dispatch(chat_id, harness, request, message_id)
+            .await
+    }
+
+    /// Records the checkout at `cwd`, as it is now, as the one the chat's
+    /// next run works in ([`Self::dispatch_with_source_context`]).
+    pub(crate) async fn stamp_source_context(&self, chat_id: &str, cwd: &str) {
         if let Some(workspace) = self.workspace()
-            && let Some(context) = self.capture_source_context(&request.cwd).await
+            && let Some(context) = self.capture_source_context(cwd).await
             && let Err(err) = workspace.set_chat_source_context(chat_id, &context)
         {
             tracing::warn!(chat = %chat_id, error = %err, "conversation source stamp failed");
         }
-        sessions
-            .dispatch(chat_id, harness, request, message_id)
-            .await
     }
 
     async fn materialize_worktree(
@@ -11120,9 +11149,12 @@ mod sent_message_tests {
         for entry in [&live, &any, &stop] {
             handle.doc.queue_command(entry).unwrap();
         }
-        // The Stop has acted, cancelling the sends before it.
-        core.sessions
-            .cancel_sent_messages(&handle.chat_id, vec!["m-live".into(), "m-any".into()]);
+        // The Stop has acted, cancelling the sends before it: one that sends
+        // the same message as another among them.
+        for (command, message) in [("c-again", "m-live"), ("c-live", "m-live"), ("c-any", "m-any")] {
+            core.sessions.cancel_sent_command(&handle.chat_id, command, message);
+        }
+        let marked = |command: &str| core.sessions.cancelled_with_command(&handle.chat_id, command).is_some();
         *lock(&handle.stopped_by) = Some(stop.id.clone());
         let written = |id: &str| {
             handle
@@ -11137,10 +11169,8 @@ mod sent_message_tests {
         assert_eq!(status, SessionCommandStatus::Rejected, "refused: it never ran");
         assert_eq!(why.as_deref(), Some("cancelled by the Stop sent after it"));
         assert_eq!(written("m-live"), 0, "nothing written for it");
-        assert!(
-            !core.sessions.forget_cancelled_send(&handle.chat_id, "m-live"),
-            "refused, never dispatched: its mark was taken, not left to linger"
-        );
+        assert!(!marked("c-live"), "refused, never dispatched: its mark was taken, not left to linger");
+        assert!(marked("c-again"), "the other's is left for its own dispatch");
         let (status, _) = host.execute(&core.sessions, &handle, &any).await.unwrap();
         assert_eq!(status, SessionCommandStatus::Applied, "the user's message, cancelled");
         assert_eq!(written("m-any"), 1, "kept in the transcript, unrun");
@@ -11178,21 +11208,20 @@ mod sent_message_tests {
         let handle = host.open_local("chat-refused-steer-mark").unwrap();
         let live = pending_steer("c-live", "m-live", true);
         handle.doc.queue_command(&live).unwrap();
-        core.sessions
-            .cancel_sent_messages(&handle.chat_id, vec!["m-live".into(), "m-other".into()]);
+        for (command, message) in [("c-again", "m-live"), ("c-live", "m-live"), ("c-other", "m-other")] {
+            core.sessions.cancel_sent_command(&handle.chat_id, command, message);
+        }
+        let marked = |command: &str| core.sessions.cancelled_with_command(&handle.chat_id, command).is_some();
         let (status, why) = host.execute(&core.sessions, &handle, &live).await.unwrap();
         assert_eq!(status, SessionCommandStatus::Rejected);
         assert_eq!(
             why.as_deref(),
             Some("the turn it was sent into ended before it could be steered")
         );
+        assert!(!marked("c-live"), "its mark was taken with the refusal");
         assert!(
-            !core.sessions.forget_cancelled_send(&handle.chat_id, "m-live"),
-            "its mark was taken with the refusal"
-        );
-        assert!(
-            core.sessions.forget_cancelled_send(&handle.chat_id, "m-other"),
-            "another send's mark is left for its own dispatch"
+            marked("c-again") && marked("c-other"),
+            "another send's mark is left for its own dispatch, of the same message or not"
         );
         drop(handle);
         host.shutdown_workers().await;
@@ -11203,8 +11232,12 @@ mod sent_message_tests {
 
     /// Keeps every prompt it is run with. One that says `hold` works until it
     /// is stopped, any other is done at once. It takes no steers, so what is
-    /// sent meanwhile is held for the turn's end.
-    struct Told(Arc<Mutex<Vec<String>>>);
+    /// sent meanwhile is held for the turn's end; one that `dies` takes them,
+    /// reads none, and goes down under its turn as it is told to.
+    struct Told {
+        prompts: Arc<Mutex<Vec<String>>>,
+        dies: Option<Arc<tokio::sync::Notify>>,
+    }
 
     #[async_trait::async_trait]
     impl zeron_harness::Harness for Told {
@@ -11215,10 +11248,14 @@ mod sent_message_tests {
             "Told"
         }
         fn supports_steering(&self) -> bool {
-            false
+            self.dies.is_some()
         }
         fn steering_mode(&self) -> zeron_proto::SteeringMode {
-            zeron_proto::SteeringMode::TurnBoundary
+            if self.dies.is_some() {
+                zeron_proto::SteeringMode::StepBoundary
+            } else {
+                zeron_proto::SteeringMode::TurnBoundary
+            }
         }
         fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
             &[]
@@ -11236,16 +11273,27 @@ mod sent_message_tests {
         > {
             use futures::StreamExt;
             let hold = request.prompt.contains("hold");
-            lock(&self.0).push(request.prompt);
+            let dies = self.dies.clone();
+            lock(&self.prompts).push(request.prompt);
             let working = futures::stream::iter([Ok(zeron_proto::AgentEvent::TextDelta { text: "on it".into() })]);
             let over = futures::stream::once(async move {
-                let status = if hold {
-                    controls.interrupt.cancelled().await;
-                    zeron_proto::DoneStatus::Interrupted
-                } else {
-                    zeron_proto::DoneStatus::Completed
+                // Whole: its mailbox is open for as long as the turn is.
+                let controls = controls;
+                let died = async {
+                    match &dies {
+                        Some(dies) => dies.notified().await,
+                        None => std::future::pending().await,
+                    }
                 };
-                Ok(zeron_proto::AgentEvent::Done { status, result: None, error: None, session_id: None })
+                let (status, error) = if hold {
+                    tokio::select! {
+                        () = controls.interrupt.cancelled() => (zeron_proto::DoneStatus::Interrupted, None),
+                        () = died => (zeron_proto::DoneStatus::Errored, Some("it went down".to_owned())),
+                    }
+                } else {
+                    (zeron_proto::DoneStatus::Completed, None)
+                };
+                Ok(zeron_proto::AgentEvent::Done { status, result: None, error, session_id: None })
             });
             Ok(working.chain(over).boxed())
         }
@@ -11261,12 +11309,16 @@ mod sent_message_tests {
 
     impl Rig {
         fn new() -> Self {
+            Self::on(CHAT, None)
+        }
+
+        fn on(chat: &str, dies: Option<Arc<tokio::sync::Notify>>) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let told = Arc::new(Mutex::new(Vec::new()));
             let registry = crate::registry::HarnessRegistry::new();
-            registry.register(Arc::new(Told(told.clone())));
+            registry.register(Arc::new(Told { prompts: told.clone(), dies }));
             let core = crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None).unwrap();
-            let handle = core.doc_host.open(CHAT).unwrap();
+            let handle = core.doc_host.open(chat).unwrap();
             Self { core, handle, told, _dir: dir }
         }
 
@@ -11283,6 +11335,21 @@ mod sent_message_tests {
                 payload: SessionCommandPayload::Run {
                     request: serde_json::from_value(request).unwrap(),
                     message_id: message.into(),
+                },
+                ..pending_steer(id, message, false)
+            }
+        }
+
+        fn steer(id: &str, message: &str, prompt: &str) -> SessionCommandEntry {
+            SessionCommandEntry {
+                payload: SessionCommandPayload::Steer {
+                    prompt: prompt.into(),
+                    prompt_prefix: None,
+                    message_id: Some(message.into()),
+                    only_if_running: false,
+                    keep_if_orphaned: false,
+                    non_preemptive: false,
+                    attachments: Vec::new(),
                 },
                 ..pending_steer(id, message, false)
             }
@@ -11319,7 +11386,7 @@ mod sent_message_tests {
         }
 
         fn marked(&self, command: &str) -> bool {
-            self.core.sessions.cancelled_with_command(CHAT, command).is_some()
+            self.core.sessions.cancelled_with_command(&self.handle.chat_id, command).is_some()
         }
 
         fn queued(&self, message: &str) -> bool {
@@ -11404,7 +11471,7 @@ mod sent_message_tests {
         });
         assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied);
         assert_eq!(rig.resolved("c-stop").await.0, SessionCommandStatus::Applied);
-        assert!(!rig.marked("c-1"));
+        rig.until("the run is spent", || !rig.marked("c-1")).await;
         rig.runs_again("m-1", "again").await;
         rig.close().await;
     }
@@ -11450,7 +11517,7 @@ mod sent_message_tests {
         drop(held_back);
         rig.host().drain_commands(&rig.handle).await;
         assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied);
-        assert!(!rig.marked("c-1"));
+        rig.until("the mark is spent", || !rig.marked("c-1")).await;
         rig.runs_again("m-1", "again").await;
         assert_eq!(rig.was_told("first"), 0, "never begun");
         rig.close().await;
@@ -11467,18 +11534,7 @@ mod sent_message_tests {
         assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied);
         rig.as_the_next_executes(|host| assert!(host.cancel_pending_prompt(CHAT, "c-2", "m-2").unwrap()));
         // The agent takes no steers: this one waits for the turn's end.
-        rig.send(&SessionCommandEntry {
-            payload: SessionCommandPayload::Steer {
-                prompt: "second".into(),
-                prompt_prefix: None,
-                message_id: Some("m-2".into()),
-                only_if_running: false,
-                keep_if_orphaned: false,
-                non_preemptive: false,
-                attachments: Vec::new(),
-            },
-            ..pending_steer("c-2", "m-2", false)
-        });
+        rig.send(&Rig::steer("c-2", "m-2", "second"));
         assert_eq!(rig.resolved("c-2").await.1.as_deref(), Some(HELD_FOR_TURN));
         // Its outcome is written, and what is done after that with it.
         drop(rig.handle.command_drain_lock.lock().await);
@@ -11492,11 +11548,13 @@ mod sent_message_tests {
         rig.close().await;
     }
 
-    /// A held row taken out unsent takes the Stop's mark on it along: its
-    /// message sent again later runs.
+    /// A held row taken out unsent, however it is, takes the Stop's mark on it
+    /// along: its message sent again later runs. The mark on a command that
+    /// sends the same message again, still to come, is not the row's: it stays,
+    /// and drops that one.
     #[tokio::test]
-    async fn a_held_row_taken_out_unsent_takes_its_mark_along() {
-        for by in ["the Stop", "its owner", "the user"] {
+    async fn a_held_row_taken_out_unsent_takes_its_mark_along_and_no_other() {
+        for by in ["the Stop", "its owner", "the user", "emptied", "discarded", "emptied in an edit", "its files lost"] {
             let rig = Rig::new();
             let held_back = rig.handle.command_drain_lock.lock().await;
             // Paused, the queue delivers nothing by itself.
@@ -11505,15 +11563,137 @@ mod sent_message_tests {
             rig.handle.queue_paused.store(true, Ordering::Release);
             assert!(rig.host().cancel_pending_prompt(CHAT, "c-1", "m-1").unwrap());
             rig.host().resolve_command(&rig.handle, "c-1", SessionCommandStatus::Applied, Some(HELD_FOR_TURN));
-            assert!(rig.queued("m-1") && rig.marked("c-1"), "{by}: the premise");
+            rig.send(&Rig::run("c-2", "m-1", "second"));
+            assert!(rig.host().cancel_pending_prompt(CHAT, "c-2", "m-1").unwrap());
+            assert!(rig.queued("m-1") && rig.marked("c-1") && rig.marked("c-2"), "{by}: the premise");
+            let edited = |action, text: Option<&'static str>| {
+                let host = rig.host().clone();
+                async move {
+                    let BeginQueueEditOutcome::Acquired { lease_id, base_text_hash, .. } =
+                        host.begin_queued_message_edit(CHAT, "m-1", "here", "editor").await.unwrap()
+                    else {
+                        panic!("not to be edited");
+                    };
+                    host.finish_queued_message_edit(CHAT, "m-1", &lease_id, action, text, Some(&base_text_hash)).await.unwrap()
+                }
+            };
             match by {
                 "the Stop" => rig.host().cancel_held_sends(&rig.handle),
                 "its owner" => assert_eq!(rig.host().drop_queued_where(CHAT, |_| true).await.unwrap().len(), 1),
-                _ => assert!(rig.host().remove_queued_message(CHAT, "m-1").await.unwrap()),
+                "the user" => assert!(rig.host().remove_queued_message(CHAT, "m-1").await.unwrap()),
+                "emptied" => {
+                    assert!(rig.host().update_queued_message(CHAT, "m-1", "reworded").unwrap());
+                    assert!(rig.marked("c-1"), "still queued");
+                    assert!(rig.host().update_queued_message(CHAT, "m-1", " ").unwrap());
+                }
+                "discarded" => {
+                    assert!(matches!(edited(FinishQueueEditAction::Cancel, None).await, FinishQueueEditOutcome::Cancelled));
+                    assert!(rig.marked("c-1"), "still queued");
+                    assert!(matches!(edited(FinishQueueEditAction::Discard, None).await, FinishQueueEditOutcome::Discarded));
+                }
+                "emptied in an edit" => {
+                    assert!(matches!(edited(FinishQueueEditAction::Commit, Some(" ")).await, FinishQueueEditOutcome::Committed));
+                }
+                _ => {
+                    rig.host().workspace().unwrap().claim_chat(CHAT, Some("/tmp")).unwrap();
+                    let row = rig.handle.doc.read_queue().unwrap().remove(0);
+                    assert!(rig.host().fail_queued_row(&rig.handle, &row));
+                }
             }
             assert!(!rig.queued("m-1") && !rig.marked("c-1"), "{by}");
+            assert!(rig.marked("c-2"), "{by}: the one still to come keeps its own");
             drop(held_back);
+            rig.host().drain_commands(&rig.handle).await;
+            assert_eq!(rig.resolved("c-2").await.0, SessionCommandStatus::Applied, "{by}");
+            rig.until("its mark is spent", || !rig.marked("c-2")).await;
             rig.runs_again("m-1", "again").await;
+            assert_eq!((rig.was_told("first"), rig.was_told("second")), (0, 0), "{by}: neither began");
+            rig.close().await;
+        }
+    }
+
+    /// A row taken out as its own command is still executing leaves the mark
+    /// to that command, which spends it as it is resolved.
+    #[tokio::test]
+    async fn a_row_taken_out_before_its_command_is_resolved_leaves_no_mark() {
+        let rig = Rig::new();
+        let held_back = rig.handle.command_drain_lock.lock().await;
+        rig.send(&Rig::run("c-1", "m-1", "first"));
+        rig.host().hold_until_turn_end(&rig.handle, "m-1", "first", now_ms(), true, None, &[]).unwrap();
+        rig.handle.queue_paused.store(true, Ordering::Release);
+        assert!(rig.host().cancel_pending_prompt(CHAT, "c-1", "m-1").unwrap());
+        assert!(rig.host().update_queued_message(CHAT, "m-1", "").unwrap());
+        rig.host().resolve_command(&rig.handle, "c-1", SessionCommandStatus::Applied, Some(HELD_FOR_TURN));
+        rig.until("the mark goes", || !rig.marked("c-1")).await;
+        drop(held_back);
+        rig.runs_again("m-1", "again").await;
+        rig.close().await;
+    }
+
+    /// A steer taken into a run that dies before the agent reads it is sent
+    /// again as a turn. A Stop that comes with it still on its way, the run
+    /// gone and no turn left to stop, cancels it all the same, though the
+    /// command that sent it is resolved by then and has spent the mark the
+    /// Stop left on it. Sent again after that, it runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stop_cancels_a_dead_runs_steer_still_to_be_sent_again() {
+        for by in ["nobody", "the user", "its host"] {
+            let chat = format!("{CHAT}-orphan-{by}");
+            let dies = Arc::new(tokio::sync::Notify::new());
+            let rig = Rig::on(&chat, Some(dies.clone()));
+            rig.send(&Rig::run("c-1", "m-1", "hold: first"));
+            rig.until("the turn runs", || rig.was_told("first") == 1 && rig.core.sessions.turn_in_flight(&chat)).await;
+            assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied);
+            let (goes, let_go) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+            let wait_for = |what: &'static str, flag: Arc<AtomicBool>| {
+                move || {
+                    let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                    while !flag.load(Ordering::Acquire) {
+                        assert!(std::time::Instant::now() < by, "not in time: {what}");
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
+            };
+            crate::sessions::as_an_orphan_goes_again(&chat, {
+                let (goes, let_go) = (goes.clone(), wait_for("the Stop is over", let_go.clone()));
+                move || {
+                    goes.store(true, Ordering::Release);
+                    let_go();
+                }
+            });
+            // The run takes it and dies, all before its command is resolved.
+            rig.as_the_next_executes({
+                let (chat, gone, stopped) = (chat.clone(), wait_for("the steer goes again", goes.clone()), by != "nobody");
+                move |host| {
+                    dies.notify_one();
+                    gone();
+                    if stopped {
+                        assert!(host.cancel_pending_prompt(&chat, "c-2", "m-2").unwrap(), "still pending");
+                    }
+                }
+            });
+            rig.send(&Rig::steer("c-2", "m-2", "second"));
+            assert_eq!(rig.resolved("c-2").await, (SessionCommandStatus::Applied, None), "{by}: the run took it");
+            rig.until("its mark is spent", || !rig.marked("c-2")).await;
+            assert!(goes.load(Ordering::Acquire) && !rig.core.sessions.turn_in_flight(&chat), "{by}: the premise");
+            match by {
+                "the user" => {
+                    rig.send(&SessionCommandEntry {
+                        payload: SessionCommandPayload::Interrupt {},
+                        ..pending_steer("c-stop", "m-stop", false)
+                    });
+                    assert_eq!(rig.resolved("c-stop").await.0, SessionCommandStatus::Applied);
+                }
+                "its host" => assert!(!rig.core.sessions.stop_turn(&chat).await.unwrap(), "no turn to stop"),
+                _ => {}
+            }
+            let_go.store(true, Ordering::Release);
+            if by == "nobody" {
+                rig.until("it goes again", || rig.was_told("second") == 1).await;
+            }
+            rig.runs_again("m-2", "again").await;
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            assert_eq!(rig.was_told("second"), usize::from(by == "nobody"), "stopped by {by}");
             rig.close().await;
         }
     }

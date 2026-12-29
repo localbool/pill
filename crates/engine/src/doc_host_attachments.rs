@@ -878,6 +878,7 @@ impl DocHost {
         }
         match handle.doc.take_queued(&row.id) {
             Ok(_) => {
+                self.forget_row_mark(handle, &row.id);
                 handle.publish_queue();
                 tracing::warn!(chat = %handle.chat_id, row = %row.id,
                     "queued row failed: attachments never arrived");

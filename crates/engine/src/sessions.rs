@@ -379,6 +379,10 @@ struct RoutedSteer {
     /// Accepted after the user's Stop began tearing the runtime down: the
     /// Stop did not cancel it, so the message still runs.
     after_stop: bool,
+    /// The chat's count of cancelling stops ([`Inner::cancelling_stops`]) as
+    /// it was accepted: with another by the time it goes again, orphaned, a
+    /// Stop since cancelled it ([`SessionsEngine::dispatch_orphan`]).
+    cancels_seen: u64,
     /// The run configuration it was sent with, images included: an orphan
     /// re-dispatches exactly this, not whatever the chat's latest request
     /// became. `None` when the chat had no recorded request.
@@ -503,7 +507,7 @@ struct Inner {
     /// Chats whose revival hasn't returned from its dispatch yet.
     revivals_starting: Mutex<std::collections::HashSet<String>>,
     /// Messages a Stop cancelled while they were still on their way (see
-    /// [`SessionsEngine::cancel_sent_messages`]). Taken by the dispatch or
+    /// [`SessionsEngine::cancel_sent_command`]). Taken by the dispatch or
     /// refusal that drops them, or, where the command that sent one was past
     /// its dispatch already, as that command is resolved
     /// ([`SessionsEngine::forget_cancelled_command`]); one a Stop keeps on
@@ -522,6 +526,13 @@ struct Inner {
     /// counted with them where a retry asks whether its turn was stopped
     /// since ([`Inner::stop_count`]).
     drain_stops: Mutex<HashMap<String, u64>>,
+    /// Per chat: how many stops cancelled what was sent before them and is
+    /// still on its way: the user's and a drain's. Not a steer's
+    /// ([`SessionsEngine::stop_turn_keeping_runtime`]), which `user_stops`
+    /// counts too: it ends the turn to be read at once, and every message
+    /// sent before it still runs. What an orphan is held to
+    /// ([`RoutedSteer::cancels_seen`]).
+    cancelling_stops: Mutex<HashMap<String, u64>>,
     /// Loopback IPC port this engine serves, once known (0 = not serving):
     /// what the injected `zeron mcp` server dials back into.
     ipc_port: std::sync::atomic::AtomicU16,
@@ -1700,6 +1711,7 @@ impl SessionsEngine {
                 cancelled_sends: Mutex::new(std::collections::VecDeque::new()),
                 user_stops: Mutex::new(HashMap::new()),
                 drain_stops: Mutex::new(HashMap::new()),
+                cancelling_stops: Mutex::new(HashMap::new()),
                 ipc_port: std::sync::atomic::AtomicU16::new(0),
                 ipc_ready: tokio::sync::Notify::new(),
                 idle_parked: Mutex::new(HashMap::new()),
@@ -2616,6 +2628,7 @@ impl SessionsEngine {
             false,
             0,
             None,
+            None,
             true,
         )
         .await
@@ -2683,6 +2696,33 @@ impl SessionsEngine {
             startup_retry,
             spawn_attempt,
             stops_seen,
+            None,
+            false,
+        ))
+    }
+
+    /// [`Self::dispatch`] of a steer a dying run left behind, sent again: a
+    /// Stop since it was accepted (`cancels_seen`) cancelled it, and it is
+    /// dropped wherever a message a Stop marked is. No mark says so: the
+    /// command that sent it may be long resolved, and takes any left on it
+    /// along ([`Self::forget_cancelled_command`]).
+    fn dispatch_orphan<'a>(
+        &'a self,
+        chat_id: &'a str,
+        harness_id: HarnessId,
+        request: RunRequest,
+        message_id: String,
+        cancels_seen: u64,
+    ) -> futures::future::BoxFuture<'a, Result<String, EngineError>> {
+        Box::pin(self.dispatch_inner(
+            chat_id,
+            harness_id,
+            request,
+            Some(message_id),
+            false,
+            0,
+            None,
+            Some(cancels_seen),
             false,
         ))
     }
@@ -2697,8 +2737,13 @@ impl SessionsEngine {
         startup_retry: bool,
         spawn_attempt: u8,
         stops_seen: Option<u64>,
+        orphan_cancels_seen: Option<u64>,
         idle: bool,
     ) -> Result<String, EngineError> {
+        // An orphan sent again that a Stop has cancelled since: read each
+        // time, as a Stop's mark is ([`Self::dispatch_orphan`]).
+        let orphan_stopped =
+            || orphan_cancels_seen.is_some_and(|seen| seen != self.inner.cancel_count(chat_id));
         // Project-less chats store a home-relative cwd (the creating device
         // can't know the host's home); expand it here, on the host, where the
         // run spawns, creating a new chat's scratch folder.
@@ -2748,6 +2793,7 @@ impl SessionsEngine {
         if self
             .inner
             .take_cancelled_send(chat_id, message_id.as_deref())
+            || orphan_stopped()
         {
             tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
             return Ok(String::new());
@@ -2868,7 +2914,10 @@ impl SessionsEngine {
                     // reserved releases it too, and nothing is sent.
                     let sent = self.inner.registry.while_update_clear(harness_id, || {
                         let mut pending = lock(&ledger);
-                        if self.inner.send_cancelled(chat_id, &user_id) {
+                        // Counted before that is looked at: a Stop between
+                        // the two is one since.
+                        let cancels_seen = self.inner.cancel_count(chat_id);
+                        if self.inner.send_cancelled(chat_id, &user_id) || orphan_stopped() {
                             return false;
                         }
                         // The engine's own re-dispatch of an orphan, now
@@ -2881,6 +2930,7 @@ impl SessionsEngine {
                             message_id: user_id.clone(),
                             fork_history: bootstrap.is_some(),
                             after_stop: retiring.load(std::sync::atomic::Ordering::Acquire),
+                            cancels_seen,
                             request: Some(Box::new(request.clone())),
                             drop_if_orphaned: false,
                             hub_owned_opener: opens_turn,
@@ -2922,7 +2972,8 @@ impl SessionsEngine {
                 let non_preemptive = self.inner.redispatched_non_preemptive(chat_id, &user_id);
                 let queued = self.while_routed_live(chat_id, &run_id, &steer_gate, || {
                     let mut pending = lock(&ledger);
-                    if self.inner.send_cancelled(chat_id, &user_id) {
+                    let cancels_seen = self.inner.cancel_count(chat_id);
+                    if self.inner.send_cancelled(chat_id, &user_id) || orphan_stopped() {
                         return false;
                     }
                     let engine_owned = self.inner.take_engine_redispatch(chat_id, &user_id);
@@ -2933,6 +2984,7 @@ impl SessionsEngine {
                         message_id: user_id.clone(),
                         fork_history: false,
                         after_stop: retiring.load(std::sync::atomic::Ordering::Acquire),
+                        cancels_seen,
                         request: Some(Box::new(request.clone())),
                         drop_if_orphaned: false,
                         hub_owned_opener: opens_turn,
@@ -3027,6 +3079,7 @@ impl SessionsEngine {
         if self
             .inner
             .take_cancelled_send(chat_id, message_id.as_deref())
+            || orphan_stopped()
         {
             tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
             return Ok(String::new());
@@ -3320,6 +3373,7 @@ impl SessionsEngine {
         // newer message has taken the chat from, end here instead of starting.
         let mut runs = lock(&self.inner.runs);
         let stops = self.inner.stop_count(chat_id);
+        let cancels = self.inner.cancel_count(chat_id);
         let moved_on = superseded || (revival.is_some() && runs.contains_key(chat_id));
         let stopped = stops_seen.is_some_and(|seen| seen != stops);
         let shutting_down = stops_seen.is_some()
@@ -3340,7 +3394,7 @@ impl SessionsEngine {
         // A Stop that cancelled the message since it was looked at above (a
         // Stop looks for the run to stop under this same lock): the run is
         // not started.
-        if self.inner.take_cancelled_send(chat_id, Some(&user_id)) {
+        if self.inner.take_cancelled_send(chat_id, Some(&user_id)) || orphan_stopped() {
             drop(runs);
             tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
             return Ok(String::new());
@@ -3458,6 +3512,7 @@ impl SessionsEngine {
                 revival,
                 carryover,
                 stops_seen: stops,
+                cancels_seen: cancels,
                 started,
                 session_retired,
                 prior_quota_banner,
@@ -3745,16 +3800,17 @@ impl SessionsEngine {
             // accepted update releases the reserved slot instead.
             let mut pending = lock(&ledger);
             // A Stop sent after it cancelled it while it was on its way
-            // ([`Self::cancel_sent_messages`]): never into a runtime, the
+            // ([`Self::cancel_sent_command`]): never into a runtime, the
             // one the Stop ended or a fresh one started since. Refused with
             // the slot released and the mark left, it falls back to a
             // dispatch under its id, which takes the mark and drops it, as
             // it drops every send the Stop cancelled. Where nothing falls
             // back to a dispatch the refusal's caller takes the mark, so it
             // never lingers: a steer only into the running turn
-            // (`DocHost::deliver_prompt`'s `only_if_running`, refused
-            // `Rejected`) and an earlier steer going
+            // (`only_if_running`, whose command `DocHost::execute` refuses)
+            // and an earlier steer going
             // again after a steer's stop ([`Self::steer_now_into`], dropped).
+            let cancels_seen = self.inner.cancel_count(chat_id);
             if self.inner.send_cancelled(chat_id, &user_id) {
                 return false;
             }
@@ -3764,6 +3820,7 @@ impl SessionsEngine {
                 message_id: user_id.clone(),
                 fork_history: bootstrap.is_some(),
                 after_stop: retiring.load(std::sync::atomic::Ordering::Acquire),
+                cancels_seen,
                 request: sent_with,
                 drop_if_orphaned,
                 hub_owned_opener: false,
@@ -3963,7 +4020,7 @@ impl SessionsEngine {
     ) -> Result<SteerOutcome, EngineError> {
         let said = said.into();
         // A later Stop cancelled it while it was on its way
-        // ([`Self::cancel_sent_messages`]): refused before it stops anything.
+        // ([`Self::cancel_sent_command`]): refused before it stops anything.
         // [`Self::steer_routed`] refuses it too, but only after the stop
         // below, which would end the tool call of a live turn started since
         // (a queued row sent now, without the command lock) and leave that
@@ -4047,7 +4104,7 @@ impl SessionsEngine {
                     continue;
                 }
                 // Refused for a later Stop that cancelled it
-                // ([`Self::cancel_sent_messages`]): dropped here, its mark
+                // ([`Self::cancel_sent_command`]): dropped here, its mark
                 // taken, as the dispatch it would otherwise go to drops it.
                 // Never handed to the orphans' re-dispatch: joined there
                 // with the others ([`join_orphans`]), its mark would drop
@@ -4109,8 +4166,10 @@ impl SessionsEngine {
         if !self.turn_in_flight(chat_id) {
             return false;
         }
-        // The stopped turn is replaced, not crashed: never revived.
-        self.note_user_stop(chat_id);
+        // The stopped turn is replaced, not crashed: never revived. What was
+        // sent before the steer still runs: no cancelling stop is counted.
+        count_stop(&self.inner.user_stops, chat_id);
+        self.note_stopped_turn(chat_id);
         let generation = redeliver_on_stop.arm();
         // Never retires the runtime: the steer waits for the turn instead.
         turn.stop_turn_keeping_runtime();
@@ -4145,30 +4204,29 @@ impl SessionsEngine {
         false
     }
 
-    /// A Stop acting now cancels these messages, sent before it but still
-    /// on their way: one that reaches dispatch after the runtime went down
-    /// is dropped rather than run in a fresh runtime.
-    pub fn cancel_sent_messages(&self, chat_id: &str, message_ids: Vec<String>) {
-        if message_ids.is_empty() {
-            return;
-        }
-        for message in message_ids {
-            let mark = CancelledSend { chat: chat_id.to_owned(), message, command: None };
-            push_within(&self.inner.cancelled_sends, mark, CANCELLED_SEND_MARKS);
-        }
-    }
-
-    /// [`Self::cancel_sent_messages`] of the one message that `command`
-    /// sends. The mark is that command's: whatever it comes to, it leaves
-    /// none behind ([`Self::forget_cancelled_command`]), nor takes the one
-    /// left on a later command that sends the same message again.
+    /// A Stop acting now cancels `message_id`, sent before it by `command_id`
+    /// but still on its way: reaching dispatch after the runtime went down,
+    /// it is dropped rather than run in a fresh runtime. The mark is that
+    /// command's: whatever it comes to, it leaves none behind
+    /// ([`Self::forget_cancelled_command`]), nor takes the one left on a
+    /// later command that sends the same message again.
     pub(crate) fn cancel_sent_command(&self, chat_id: &str, command_id: &str, message_id: &str) {
         let mark = CancelledSend {
             chat: chat_id.to_owned(),
             message: message_id.to_owned(),
-            command: Some(command_id.to_owned()),
+            command: command_id.to_owned(),
         };
         push_within(&self.inner.cancelled_sends, mark, CANCELLED_SEND_MARKS);
+    }
+
+    /// For tests: [`Self::cancel_sent_command`] of messages each sent by a
+    /// command of the same id. A Stop marks what it finds pending by its
+    /// command ([`crate::doc_host::DocHost::cancel_pending_prompt`]).
+    #[doc(hidden)]
+    pub fn cancel_sent_messages(&self, chat_id: &str, message_ids: Vec<String>) {
+        for id in message_ids {
+            self.cancel_sent_command(chat_id, &id, &id);
+        }
     }
 
     /// The message of the mark a Stop left on `command`, if it is still there.
@@ -4192,13 +4250,13 @@ impl SessionsEngine {
         self.inner.reviving(chat_id, message_id)
     }
 
-    /// A message a Stop cancelled ([`Self::cancel_sent_messages`]) that was
-    /// refused where no dispatch will take its mark (a steer only into the
-    /// running turn, refused; a queue row taken out unsent): its mark is
-    /// taken, or it would linger unpruned and drop a later send under the
-    /// same id. True if it was marked.
-    pub(crate) fn forget_cancelled_send(&self, chat_id: &str, message_id: &str) -> bool {
-        self.inner.take_cancelled_send(chat_id, Some(message_id))
+    /// The queue row of `message_id` was taken out unsent: no dispatch takes
+    /// the marks a Stop left on it, and they go, or they would drop the
+    /// message sent again later under the same id. Only those of commands
+    /// that are `over`, whose message was left to that row: one still to come
+    /// that sends the same message is dropped by its own.
+    pub(crate) fn forget_cancelled_row(&self, chat_id: &str, message_id: &str, over: impl Fn(&str) -> bool) {
+        lock(&self.inner.cancelled_sends).retain(|mark| !mark.of_message(chat_id, message_id) || !over(&mark.command));
     }
 
     /// The user's Stop: a hard boundary. The in-flight turn ends `aborted`
@@ -4211,6 +4269,17 @@ impl SessionsEngine {
         self.terminate(chat_id).await
     }
 
+    /// A Stop from the user that may find no turn to stop is counted all the
+    /// same: what is on its way again without one (a failed start's retry, a
+    /// dead run's orphans) was sent before it, and is cancelled by it. Look
+    /// for the turn after: a run that began on the count before is listed,
+    /// with its status, by then.
+    pub(crate) fn count_user_stop(&self, chat_id: &str) {
+        count_stop(&self.inner.user_stops, chat_id);
+        count_stop(&self.inner.cancelling_stops, chat_id);
+        drop(lock(&self.inner.runs));
+    }
+
     /// A Stop from the user, noted before it looks for the run to stop: it
     /// is counted (see `Inner::user_stops`), and the turn it stops is no
     /// longer the shutdown's to revive — nor the next boot's: the stopped
@@ -4219,9 +4288,12 @@ impl SessionsEngine {
     /// ([`RunJournal::note_user_stop`]; cleared when the journal closes the
     /// turn, or the next turn starts).
     fn note_user_stop(&self, chat_id: &str) {
-        *lock(&self.inner.user_stops)
-            .entry(chat_id.to_string())
-            .or_default() += 1;
+        self.count_user_stop(chat_id);
+        self.note_stopped_turn(chat_id);
+    }
+
+    /// A stop of the user's, counted, ends the turn in flight.
+    fn note_stopped_turn(&self, chat_id: &str) {
         let live = if let Some(run) = lock(&self.inner.runs).get(chat_id) {
             run.shutdown_cut
                 .store(false, std::sync::atomic::Ordering::Release);
@@ -4241,9 +4313,8 @@ impl SessionsEngine {
     /// journal as a drain's stop ([`RunJournal::note_drain_stop`]), so no
     /// boot revives the cut turn.
     fn note_drain_stop(&self, chat_id: &str) {
-        *lock(&self.inner.drain_stops)
-            .entry(chat_id.to_string())
-            .or_default() += 1;
+        count_stop(&self.inner.drain_stops, chat_id);
+        count_stop(&self.inner.cancelling_stops, chat_id);
         let live = if let Some(run) = lock(&self.inner.runs).get(chat_id) {
             run.shutdown_cut
                 .store(false, std::sync::atomic::Ordering::Release);
@@ -7389,8 +7460,14 @@ impl Inner {
         self.user_stop_count(chat_id) + self.drain_stop_count(chat_id)
     }
 
+    /// The stops of `chat_id` so far that cancelled what was sent before them
+    /// ([`Self::cancelling_stops`]).
+    fn cancel_count(&self, chat_id: &str) -> u64 {
+        lock(&self.cancelling_stops).get(chat_id).copied().unwrap_or(0)
+    }
+
     /// Whether a later Stop cancelled message `id` while it was on its way
-    /// ([`SessionsEngine::cancel_sent_messages`]); taken out if so, for the
+    /// ([`SessionsEngine::cancel_sent_command`]); taken out if so, for the
     /// caller drops it. `None` (a message with no id) never was.
     fn take_cancelled_send(&self, chat_id: &str, id: Option<&str>) -> bool {
         let Some(id) = id else { return false };
@@ -7619,13 +7696,16 @@ impl Inner {
     /// Only a first message the engine itself sent (its re-dispatch of an
     /// orphan, which the hub already settled): one the hub handed over, the
     /// hub puts back itself when its turn fails unanswered, and sending it
-    /// here too would run it twice. And only once per message.
+    /// here too would run it twice. And only once per message. `cancels_seen`:
+    /// the chat's count of cancelling stops as the run started.
+    #[allow(clippy::too_many_arguments)]
     fn with_unanswered_first(
         &self,
         chat_id: &str,
         message_id: &str,
         first: Option<RunRequest>,
         failed_unanswered: bool,
+        cancels_seen: u64,
         orphans: Vec<RoutedSteer>,
     ) -> Vec<RoutedSteer> {
         let engine_owned = self.take_engine_redispatch(chat_id, message_id);
@@ -7652,6 +7732,7 @@ impl Inner {
                     message_id: message_id.to_owned(),
                     fork_history: false,
                     after_stop: false,
+                    cancels_seen,
                     request: Some(Box::new(first)),
                     drop_if_orphaned: false,
                     hub_owned_opener: false,
@@ -9418,6 +9499,14 @@ enum RunSeam {
     Unlisted,
     /// [`Inner::finish_run`] is over.
     Finished,
+    /// [`redispatch_orphans`] is about to dispatch one.
+    OrphanGoesAgain,
+}
+
+/// Runs `then`, once, as an orphan of `chat_id` is about to be sent again.
+#[cfg(test)]
+pub(crate) fn as_an_orphan_goes_again(chat_id: &str, then: impl FnOnce() + Send + 'static) {
+    lock(&RUN_SEAM_HOOKS).push((chat_id.to_owned(), RunSeam::OrphanGoesAgain, Box::new(then)));
 }
 
 #[cfg(test)]
@@ -9851,6 +9940,8 @@ struct RunResumeState {
     carryover: Carryover,
     /// The user's Stop count when this run started (see `Inner::user_stops`).
     stops_seen: u64,
+    /// The count of cancelling stops then (see `Inner::cancelling_stops`).
+    cancels_seen: u64,
     /// Set once the harness stream is open (see [`RunHandle::started`]), and
     /// taken back as its runtime retires for the run to go again
     /// ([`retire_before_retry`]).
@@ -10752,6 +10843,7 @@ async fn drive_run(
                 &resume_state.user_message_id,
                 retry_request.take(),
                 !resume_state.idle && !stopped,
+                resume_state.cancels_seen,
                 orphans,
             );
             spawn_orphan_redispatch(&inner, &chat_id, harness_id, orphans);
@@ -13658,6 +13750,7 @@ async fn drive_run(
         &resume_state.user_message_id,
         retry_request.take(),
         failed_unanswered,
+        resume_state.cancels_seen,
         orphans,
     );
     spawn_orphan_redispatch(&inner, &chat_id, harness_id, orphans);
@@ -13831,6 +13924,11 @@ fn spawn_orphan_redispatch(
 /// (`Inner::engine_redispatched`, `Inner::first_prepended`).
 const FIRST_MESSAGE_MARKS: usize = 256;
 
+/// One more stop of `chat_id` in `stops`.
+fn count_stop(stops: &Mutex<HashMap<String, u64>>, chat_id: &str) {
+    *lock(stops).entry(chat_id.to_owned()).or_default() += 1;
+}
+
 /// Mark `(chat, message)`: true only when it was not marked already.
 fn mark_once(marks: &Mutex<std::collections::VecDeque<(String, String)>>, chat_id: &str, message_id: &str) -> bool {
     if lock(marks).iter().any(|(c, m)| c == chat_id && m == message_id) {
@@ -13845,8 +13943,8 @@ fn mark_once(marks: &Mutex<std::collections::VecDeque<(String, String)>>, chat_i
 struct CancelledSend {
     chat: String,
     message: String,
-    /// The command that sends it, where the Stop knew it.
-    command: Option<String>,
+    /// The command that sends it.
+    command: String,
 }
 
 impl CancelledSend {
@@ -13855,7 +13953,7 @@ impl CancelledSend {
     }
 
     fn of_command(&self, chat_id: &str, command_id: &str) -> bool {
-        self.chat == chat_id && self.command.as_deref() == Some(command_id)
+        self.chat == chat_id && self.command == command_id
     }
 }
 
@@ -13893,7 +13991,9 @@ fn take_mark(marks: &Mutex<std::collections::VecDeque<(String, String)>>, chat_i
 
 /// Re-dispatch steers a dying run accepted but never confirmed, in order
 /// (see `join_orphans`): the first may start a fresh run, the later ones
-/// route into it as the user's next messages.
+/// route into it as the user's next messages. One a Stop came for since it
+/// was accepted is dropped: the Stop may have found no turn to stop, the
+/// run dead and this still on its way.
 async fn redispatch_orphans(
     engine: &SessionsEngine,
     chat: &str,
@@ -13936,14 +14036,11 @@ async fn redispatch_orphans(
             tracing::warn!(chat = %chat, "orphaned steer lost: doc host unavailable");
             break;
         };
-        match host
-            .dispatch_with_source_context(
-                engine,
-                chat,
-                harness_id,
-                request,
-                Some(steer.message_id.clone()),
-            )
+        host.stamp_source_context(chat, &request.cwd).await;
+        #[cfg(test)]
+        run_seam_hook(chat, RunSeam::OrphanGoesAgain);
+        match engine
+            .dispatch_orphan(chat, harness_id, request, steer.message_id.clone(), steer.cancels_seen)
             .await
         {
             Ok(started) if !started.is_empty() => {}
@@ -13969,8 +14066,9 @@ async fn redispatch_orphans(
 /// The first keeps its message id (the dispatch's user entry, already
 /// written); the others' entries are already in the transcript too, so each
 /// message shows once and runs once. A steer owing the fork's history, or
-/// sent under another configuration, starts a turn of its own, and so does
-/// one led by a command or skill (or following one): joined, the command
+/// sent under another configuration, starts a turn of its own, and so do
+/// one sent the other side of a Stop, which cancels only what came before it,
+/// and one led by a command or skill (or following one): joined, the command
 /// would no longer lead its text, or would take the next message as its
 /// arguments.
 fn join_orphans(orphans: Vec<RoutedSteer>) -> Vec<RoutedSteer> {
@@ -14000,6 +14098,7 @@ fn join_orphans(orphans: Vec<RoutedSteer>) -> Vec<RoutedSteer> {
         if let Some(last) = joined.last_mut()
             && !last.fork_history
             && !steer.fork_history
+            && last.cancels_seen == steer.cancels_seen
             && !leads_with_command(&last.message().whole())
             && !leads_with_command(&steer.message().whole())
             && config(&last.request) == config(&steer.request)
@@ -14591,7 +14690,7 @@ mod first_message_mark_tests {
     }
 
     /// waves/active #51809 N4: a Stop's marks on messages still on their way
-    /// (`cancel_sent_messages`) are kept once each, per chat, and one take
+    /// (`cancel_sent_command`) are kept once each, per chat, and one take
     /// takes a mark out for good: a message cancelled twice never leaves a
     /// second mark behind to drop a later send under its id.
     #[tokio::test]
@@ -14606,9 +14705,9 @@ mod first_message_mark_tests {
         assert!(!sessions.inner.send_cancelled("chat", "m-2"), "per message");
         assert!(sessions.inner.take_cancelled_send("chat", Some("m-1")), "a Stop cancelled it: dropped");
         assert!(!sessions.inner.send_cancelled("chat", "m-1"), "taken out for good");
-        assert!(!sessions.forget_cancelled_send("chat", "m-1"), "no second mark left");
+        assert!(!sessions.inner.take_cancelled_send("chat", Some("m-1")), "no second mark left");
         assert!(sessions.inner.send_cancelled("other", "m-1"), "the other chat's mark stands");
-        assert!(sessions.forget_cancelled_send("other", "m-1"));
+        assert!(sessions.inner.take_cancelled_send("other", Some("m-1")));
         assert!(!sessions.inner.take_cancelled_send("chat", None), "a message with no id never was");
         assert!(lock(&sessions.inner.cancelled_sends).is_empty());
     }
@@ -14631,6 +14730,25 @@ mod first_message_mark_tests {
         assert!(sessions.cancelled_with_command("other", "c-1").is_some(), "the other chat's stands");
         assert!(sessions.inner.take_cancelled_send("chat", Some("m-1")), "the second one's still drops it");
         assert!(!sessions.inner.take_cancelled_send("chat", Some("m-1")));
+    }
+
+    /// The marks on a queue row's message go with the row, all of commands
+    /// that are over: never one of a command still to come that sends it too,
+    /// another message's or another chat's.
+    #[tokio::test]
+    async fn a_rows_marks_go_with_it_and_none_of_a_command_still_to_come() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = bare_sessions(dir.path());
+        for (chat, command, message) in
+            [("chat", "c-1", "m-1"), ("chat", "c-2", "m-1"), ("chat", "c-3", "m-1"), ("chat", "c-4", "m-2"), ("other", "c-1", "m-1")]
+        {
+            sessions.cancel_sent_command(chat, command, message);
+        }
+        sessions.forget_cancelled_row("chat", "m-1", |command| command != "c-2");
+        let left = |chat: &str, command: &str| sessions.cancelled_with_command(chat, command).is_some();
+        assert!(!left("chat", "c-1") && !left("chat", "c-3"), "over");
+        assert!(left("chat", "c-2"), "still to come");
+        assert!(left("chat", "c-4") && left("other", "c-1"));
     }
 
     /// waves/active #51809 N4: marks a Stop keeps on purpose (so a pending
@@ -14660,7 +14778,7 @@ mod first_message_mark_tests {
         sessions.cancel_sent_messages("chat", vec![id(0)]);
         assert_eq!(lock(&sessions.inner.cancelled_sends).len(), CANCELLED_SEND_MARKS);
         assert!(!sessions.inner.send_cancelled("chat", &id(10)), "now the oldest went");
-        assert!(sessions.forget_cancelled_send("chat", &id(0)), "pushed out, then cancelled again: marked anew");
+        assert!(sessions.inner.take_cancelled_send("chat", Some(&id(0))), "pushed out, then cancelled again: marked anew");
         assert!(!sessions.inner.send_cancelled("chat", &id(0)));
         assert!(sessions.inner.send_cancelled("other", "m-0"), "the other chat's mark stands");
     }
@@ -14706,6 +14824,7 @@ mod tests {
             message_id: id.into(),
             fork_history: false,
             after_stop: false,
+            cancels_seen: 0,
             request: Some(Box::new(RunRequest {
                 prompt: prompt.into(),
                 prompt_prefix: None,
@@ -14743,6 +14862,9 @@ mod tests {
             orphan("u4", "fourth", "other", &[]),
         ]);
         assert_eq!(joined.len(), 2);
+        // The other side of a Stop, each goes by itself.
+        let since = RoutedSteer { cancels_seen: 1, ..orphan("u2", "second", "m", &[]) };
+        assert_eq!(join_orphans(vec![orphan("u1", "first", "m", &[]), since]).len(), 2);
         assert_eq!(joined[0].message_id, "u1");
         assert_eq!(joined[0].prompt, "first\n\nsecond");
         assert_eq!(
@@ -17777,11 +17899,13 @@ mod tests {
         let inner = &sessions.inner;
         eventually("the turn is in flight", || sessions.turn_in_flight(rig.chat)).await;
         let (users, all) = (inner.user_stop_count(rig.chat), inner.stop_count(rig.chat));
+        let cancels = inner.cancel_count(rig.chat);
         sessions.set_draining(rig.chat, true);
         assert!(sessions.stop_draining_turn(rig.chat), "stopped in place");
         assert_eq!(inner.user_stop_count(rig.chat), users, "no Stop of the user's counted");
         assert_eq!(inner.drain_stop_count(rig.chat), 1);
         assert_eq!(inner.stop_count(rig.chat), all + 1, "a retry from before it sees a stop");
+        assert_eq!(inner.cancel_count(rig.chat), cancels + 1, "and an orphan");
         assert!(inner.journal.drain_stopped(rig.chat) && !inner.journal.user_stopped(rig.chat));
         assert!(inner.journal.stopped(rig.chat), "never revived");
         assert!(sessions.has_run(rig.chat), "its runtime, and its work, kept");
@@ -20192,7 +20316,7 @@ mod tests {
             core.sessions.inner.give_up_unconfirmed_resume(chat, None);
 
             let idle = RunRequest { prompt: String::new(), ..request() };
-            let run_id = core.sessions.dispatch_inner(chat, HarnessId::Mock, idle, None, false, 0, None, true).await.unwrap();
+            let run_id = core.sessions.dispatch_inner(chat, HarnessId::Mock, idle, None, false, 0, None, None, true).await.unwrap();
             eventually("the idle runtime starts", || lock(&runs).len() == 3).await;
             let feed = lock(&runs)[2].0.clone();
             feed.send(session_started("hs-voice")).unwrap();
@@ -22385,6 +22509,25 @@ mod tests {
         core.sessions.shutdown().await;
     }
 
+    /// An orphan a Stop came for since it was accepted never goes into the
+    /// chat's warm runtime either, looked at as it is sent again; one accepted
+    /// after that Stop does, and is kept there under the count of now.
+    #[tokio::test]
+    async fn an_orphan_a_stop_came_for_never_goes_into_a_warm_runtime() {
+        let chat = "chat-stopped-orphan-warm";
+        let (core, runs, _run_id, _dir) = held_rig(chat).await;
+        core.sessions.count_user_stop(chat);
+        let since = RoutedSteer { cancels_seen: 1, ..routed_orphan("m-after", false) };
+        let inner = core.sessions.inner.clone();
+        redispatch_orphans(&core.sessions, chat, HarnessId::Mock, vec![routed_orphan("m-before", false), since]).await;
+        assert_eq!(ledger_ids(&core, chat), ["m-after"]);
+        let kept = lock(&inner.runs).get(chat).map(|h| lock(&h.routed_steers)[0].cancels_seen);
+        assert_eq!(kept, Some(1));
+        assert_eq!(lock(&runs).len(), 1, "no fresh run");
+        assert!(lock(&inner.engine_redispatched).is_empty(), "no mark of either is left");
+        core.sessions.shutdown().await;
+    }
+
     /// Orphans joined into one turn (`join_orphans`) stay non-preemptive
     /// only when every one of them was the system's: joined with the
     /// person's own, the turn is theirs.
@@ -22944,7 +23087,10 @@ mod tests {
             if after_stop {
                 lock(&core.sessions.inner.runs)
                     .get(chat.as_str())
-                    .map(|h| lock(&h.routed_steers).push_back(routed_orphan("m-after", true)))
+                    .map(|h| {
+                        let after = RoutedSteer { cancels_seen: 1, ..routed_orphan("m-after", true) };
+                        lock(&h.routed_steers).push_back(after);
+                    })
                     .expect("the starting run is listed");
             }
 
@@ -23185,6 +23331,7 @@ mod tests {
             message_id: id.to_owned(),
             fork_history: false,
             after_stop,
+            cancels_seen: 0,
             request: Some(Box::new(request())),
             drop_if_orphaned: false,
             hub_owned_opener: false,
