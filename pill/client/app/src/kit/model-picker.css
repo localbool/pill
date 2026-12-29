@@ -310,6 +310,14 @@ html:not([data-u-kb="native"], [data-u-kb-bar="native"]) [popover][data-keyboard
   scrollbar-width: none;
   overscroll-behavior: auto;
 }
+/* Under a finger the library's scroll-snap driver writes `overscroll-behavior: auto` inline on all that scrolls in its
+   sheet (since 0.1.0-beta.26), so a pull at the top of a list goes on to the sheet and closes it. The picker keeps its
+   own: a drag in the list scrolls the list, and the sheet is pulled by its title. In a short room the library's `auto`
+   is what the list wants. */
+.u-mp[data-driver="scroll-snap"] > .u-mp-in,
+.u-mp[data-driver="scroll-snap"] > .u-mp-in:not([data-short]) > .u-mp-list {
+  overscroll-behavior: contain !important;
+}
 .u-mp-row {
   display: flex;
   align-items: center;
