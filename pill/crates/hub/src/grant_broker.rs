@@ -2126,6 +2126,9 @@ pub(crate) mod tests {
         for (status, body) in transient {
             let said = ask(answering_with(status, body.clone()).await).await;
             assert!(matches!(&said, Err(LeaseError::Retryable { broker_transient: true, no_eligible: false, .. })), "{status} {body}: {said:?}");
+            // Its status was read: a router not reached is transient too. In
+            // its brackets, as a bare number could be the address's port.
+            assert!(said.as_ref().is_err_and(|err| err.message().contains(&format!("({status})"))), "{status} {body}: {said:?}");
         }
         let refused = [
             (503, json!({ "error": { "type": "no_eligible_account", "message": "no enabled Antigravity account is configured for this request" } }), true),
@@ -2171,6 +2174,9 @@ pub(crate) mod tests {
             }
         });
         let broker = Broker::new(BrokerSettings { url, key: None }, None).with_timeouts(Duration::from_millis(1_500), Duration::from_millis(500)).with_confirm_within(Duration::from_millis(100));
+        // The first request makes the HTTPS client, outside its bounded time
+        // (`Broker::post`): made here, so the clock below times the wait alone.
+        let _ = broker.lease(&a_request(true)).await;
         let started = std::time::Instant::now();
         let confirmed = broker.lease(&a_request(true)).await;
         let confirm_took = started.elapsed();
