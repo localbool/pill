@@ -84,17 +84,23 @@ const fit = () => {
     for (const [f, part] of less) f.style.setProperty("--fit", `${(parseFloat(getComputedStyle(f).fontSize) * part).toFixed(1)}px`);
   }
 };
-// Once a frame for all of them: what a page said of its figures, then their room.
+// Once a frame for all of them: what a page said of its figures, then their room. By a timer where no frame comes: one
+// scrolled out of view is drawn none, and is to have its figures' size, and so its height, before it is seen.
 const changed = new Set<PillFigure>();
-let framed = 0;
+let waiting = false;
+const settle = () => {
+  if (!waiting) return;
+  waiting = false;
+  for (const one of changed) if (one.isConnected) one.put();
+  changed.clear();
+  fit();
+};
 const soon = (f?: PillFigure) => {
   if (f) changed.add(f);
-  framed ||= requestAnimationFrame(() => {
-    framed = 0;
-    for (const one of changed) if (one.isConnected) one.put();
-    changed.clear();
-    fit();
-  });
+  if (waiting) return;
+  waiting = true;
+  requestAnimationFrame(settle);
+  setTimeout(settle, 99);
 };
 
 class PillFigure extends HTMLElement {

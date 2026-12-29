@@ -36,17 +36,17 @@ await new Promise((done) => site.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${site.address().port}`;
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
-/** Draws `own` on a card `width` wide in the app's `mode`, and answers its frame. */
-async function put(page, own, { mode = "dark", width = 354 } = {}) {
+/** Draws `own` on a card `width` wide in the app's `mode`, `down` the page, and answers its frame. */
+async function put(page, own, { mode = "dark", width = 354, down = 0 } = {}) {
   await page.goto(`${origin}/`);
   await page.evaluate(
-    ([html, mode, ground, width]) =>
+    ([html, mode, ground, width, down]) =>
       new Promise((done) => {
         document.body.style.cssText = `margin:0;background:rgb(${ground})`;
         const frame = document.createElement("iframe");
         const channel = "0123456789abcdef01234567";
         frame.setAttribute("sandbox", "allow-scripts allow-forms");
-        frame.style.cssText = `display:block;width:${width}px;height:560px;border:0;background:transparent;color-scheme:${mode}`;
+        frame.style.cssText = `display:block;margin-top:${down}px;width:${width}px;height:560px;border:0;background:transparent;color-scheme:${mode}`;
         frame.src = `/sandbox/frame.html#${channel}`;
         window.addEventListener("message", (e) => {
           if (e.data?.type === "pill-frame-ready") frame.contentWindow.postMessage({ type: "pill-frame-doc", channel, html }, "*");
@@ -54,7 +54,7 @@ async function put(page, own, { mode = "dark", width = 354 } = {}) {
         });
         document.body.append(frame);
       }),
-    [handed(own), mode, CARD[mode].join(","), width],
+    [handed(own), mode, CARD[mode].join(","), width, down],
   );
   return page.frames().find((f) => f !== page.mainFrame());
 }
@@ -162,6 +162,11 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
     check((await frame.evaluate(() => getComputedStyle(document.getElementById("f")).fontSize)) === "46px", "one alone is as large as ever, whatever else on the page is too wide");
     frame = await put(page, `<body class="stack"><div style="text-align:right"><pill-figure currency="AED" value="446400"></pill-figure></div></body>`, { width: 390 });
     check((await frame.evaluate(() => document.documentElement.scrollWidth)) === 390, "nor does one at the page's far edge make it go sideways");
+    // Scrolled out of view a frame may be drawn no frames at all: its figures are to have their size, and it its height, before it is seen.
+    frame = await put(page, PAIRS["row of two"], { down: 6000 });
+    await sleep(1500);
+    const unseen = await frame.evaluate(() => [document.documentElement.scrollWidth, innerWidth]);
+    check(unseen[0] <= unseen[1], `two figures fit in a frame not yet scrolled to (${unseen[0]} of ${unseen[1]})`);
     check(errors.length === 0, `nothing thrown or refused (${errors.join("; ")})`);
   } catch (e) {
     check(false, String(e?.stack ?? e).slice(0, 600));
