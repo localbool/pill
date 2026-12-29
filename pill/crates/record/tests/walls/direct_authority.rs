@@ -2487,10 +2487,9 @@ fn a_target_set_to_a_sandbox_provider_past_the_threads_reach_reads_as_one_remove
 }
 
 /// A role in another open project, made or changed to run in that project's
-/// own provider: the member is asked, and the thread asking, past that
-/// provider's reach, reads it as one not found. (An id that is not there is
-/// refused before anything is asked, so no ask names one: `plain`'s own
-/// tests hold the two to the same words.)
+/// own provider: the thread asking, past that provider's reach, is refused as
+/// for an id that is not there, word for word, and the member is asked
+/// nothing. One that reaches the thread too is asked about by name.
 #[test]
 fn a_role_of_another_project_never_names_its_sandbox_provider_to_a_thread_outside_it() {
     let mut w = World::new();
@@ -2508,18 +2507,24 @@ fn a_role_of_another_project_never_names_its_sandbox_provider_to_a_thread_outsid
                 w.ok(w.member(), Command::ReachSet(ReachSet { inherit: true, target: ReachTarget::SandboxProvider { provider: walled.clone() }, reach: None, force: true }));
             }
         }
-        for (target, words) in [
-            (format!("sandbox:{walled}"), "one not found sandbox"),
-            (format!("sandbox:{walled},{shared}"), "one not found, then Shared lab"),
-        ] {
-            for asking in [
-                command("role.create", serde_json::json!({ "scope": scope, "name": "Packers", "target": target })),
-                command("role.update", serde_json::json!({ "role": role, "target": target })),
-            ] {
-                let name = asking.name();
-                let read = ask_read(&mut w, &outside, asking);
-                assert_eq!(read.contains("Walled lab"), told, "{name} to {target}: {read}");
-                assert_eq!(read.contains(words), !told, "{name} to {target}: {read}");
+        for chain in [String::new(), format!(",{shared}")] {
+            let asking = |it: &str| {
+                let target = format!("sandbox:{it}{chain}");
+                [
+                    command("role.create", serde_json::json!({ "scope": scope, "name": "Packers", "target": target })),
+                    command("role.update", serde_json::json!({ "role": role, "target": target })),
+                ]
+            };
+            for (naming_it, naming_none) in asking(walled.as_str()).into_iter().zip(asking(NO_PROVIDER)) {
+                let name = naming_it.name();
+                if told {
+                    let read = ask_read(&mut w, &outside, naming_it);
+                    assert!(read.contains("Walled lab"), "{name}, then {chain:?}: {read}");
+                    continue;
+                }
+                let [it, none] = [naming_it, naming_none].map(|naming| w.refused(World::agent(&outside), naming).to_string());
+                assert!(none.contains("no such sandbox provider"), "{name}, then {chain:?}: {none}");
+                assert_eq!(it.replace(walled.as_str(), NO_PROVIDER), none, "{name}, then {chain:?}: told apart from one not there");
             }
         }
     }

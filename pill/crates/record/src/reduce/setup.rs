@@ -1371,23 +1371,33 @@ fn may_use_exists(ctx: &Ctx, may_use: &MayUse) -> R<()> {
     Ok(())
 }
 
-/// The gates that projects hand to a role, each with its project's name
-/// as the caller may read it: a project a thread may not see (one in a
-/// sealed compartment it is outside) is "another project", never named.
-/// They stay in the role's `may_decide` for as long as they are handed
-/// to it.
-fn handed_to(ctx: &Ctx, role: &RoleId) -> R<Vec<(String, String)>> {
+/// A gate a project hands to a role: its name, and its project's, only where
+/// the caller reads that project's name (`setting::caller_sees_project`).
+struct Handed {
+    gate: String,
+    by: Option<String>,
+}
+
+/// The gates that projects hand to a role. One a project a thread may not
+/// see (one in a sealed compartment it is outside) hands it is never said by
+/// name, nor is that project. They stay in the role's `may_decide` for as
+/// long as they are handed to it.
+fn handed_to(ctx: &Ctx, role: &RoleId) -> R<Vec<Handed>> {
     let mut handed = Vec::new();
     for project in ctx.list::<Project>("1", &[])? {
         for gate in &project.settings.gates {
             if matches!(&gate.decides, Decides::Role { role: decider } if decider == role) {
-                let name = if super::setting::caller_sees_project(ctx, &project.id)? { project.name.clone() } else { "Another project".to_owned() };
-                handed.push((name, gate.name.clone()));
+                let by = super::setting::caller_sees_project(ctx, &project.id)?.then(|| project.name.clone());
+                handed.push(Handed { gate: gate.name.clone(), by });
             }
         }
     }
     Ok(handed)
 }
+
+/// What a thread is told of a gate handed to a role by a project it is not
+/// told of, where the role would no longer decide it.
+const GATE_UNTOLD: &str = "Another project hands this role a gate it would no longer decide: the member can change who decides it there first";
 
 /// The five roles that do the system's own work, made with the workspace.
 pub(crate) fn built_in_roles(ctx: &mut Ctx) -> R<()> {
@@ -1920,11 +1930,12 @@ fn role_updated(ctx: &Ctx, mut row: Role, a: &RoleUpdate) -> R<Role> {
         row.may_use = may_use.clone();
     }
     if a.may_decide.is_some() || empties(RoleField::MayDecide) {
-        for (project, gate) in handed_to(ctx, &row.id)? {
+        for Handed { gate, by } in handed_to(ctx, &row.id)? {
             if !row.may_decide.contains(&gate) {
-                return conflict(format!(
-                    "{project} hands `{gate}` to this role; change who decides it there first"
-                ));
+                return match by {
+                    Some(project) => conflict(format!("{project} hands `{gate}` to this role; change who decides it there first")),
+                    None => conflict(GATE_UNTOLD),
+                };
             }
         }
     }
@@ -2031,7 +2042,8 @@ fn built_in_runs(ctx: &Ctx, role: &Role) -> R<()> {
 
 /// What `role.remove` refuses, refused with nothing written: a built-in
 /// role, a project's hive or workhorse, a role with threads that are not
-/// archived, one a project hands a gate to, or one holding open items. A
+/// archived, one a project hands a gate to, or one holding open items (to a
+/// thread by no name nor number once it does not see all of them). A
 /// thread's proposal to remove a role is checked by it before the member
 /// is asked (`setting::proposal_checked`), so his yes can apply it.
 pub(crate) fn role_remove_checked(ctx: &Ctx, a: &OnRole) -> R<()> {
@@ -2042,27 +2054,38 @@ pub(crate) fn role_remove_checked(ctx: &Ctx, a: &OnRole) -> R<()> {
     if row.project_role.is_some() {
         return conflict("a project keeps its hive and its workhorse for as long as it lasts");
     }
-    let threads = ctx.count(
-        RowKind::Thread,
-        "role = ? AND state != 'archived'",
-        &[rusqlite::types::Value::Text(a.role.to_string())],
-    )?;
-    if threads > 0 {
-        return conflict(format!("{threads} threads are in this role"));
+    // Counted across every wall for the member; to a thread only where it
+    // sees each one counted, else as `setting::USES_UNTOLD`.
+    let sight = super::routine::reading_sight(ctx)?;
+    let of_role = [rusqlite::types::Value::Text(a.role.to_string())];
+    let threads = ctx.list::<Thread>("role = ? AND state != 'archived'", &of_role)?;
+    for thread in &threads {
+        if !sight.sees_thread_row(ctx, thread)? {
+            return conflict(super::setting::USES_UNTOLD);
+        }
     }
-    if let Some((project, gate)) = handed_to(ctx, &row.id)?.first() {
+    let handed = handed_to(ctx, &row.id)?;
+    if handed.iter().any(|handed| handed.by.is_none()) {
+        return conflict(super::setting::USES_UNTOLD);
+    }
+    let held = ctx.list::<Item>("holder_kind = 'agent' AND holder_ref = ? AND state IN ('open', 'later')", &of_role)?;
+    for item in &held {
+        if !sight.sees_item(ctx, item)? {
+            return conflict(super::setting::USES_UNTOLD);
+        }
+    }
+    if !threads.is_empty() {
+        return conflict(format!("{} threads are in this role", threads.len()));
+    }
+    if let Some((gate, project)) = handed.iter().find_map(|handed| Some((&handed.gate, handed.by.as_ref()?))) {
         return conflict(format!(
             "{project} hands `{gate}` to this role; change who decides it there first"
         ));
     }
-    let held = ctx.count(
-        RowKind::Item,
-        "holder_kind = 'agent' AND holder_ref = ? AND state IN ('open', 'later')",
-        &[rusqlite::types::Value::Text(a.role.to_string())],
-    )?;
-    if held > 0 {
+    if !held.is_empty() {
         return conflict(format!(
-            "{held} items are held for this role; hand them to another holder first"
+            "{} items are held for this role; hand them to another holder first",
+            held.len()
         ));
     }
     Ok(())

@@ -1073,6 +1073,7 @@ impl SqliteStore {
                 shown: Shown::Unsaid,
                 local_key: false,
                 in_turn: None,
+                read_by: None,
             };
             f(&mut ctx)
         };
@@ -1110,6 +1111,7 @@ impl SqliteStore {
             shown: Shown::Unsaid,
             local_key: false,
             in_turn: None,
+            read_by: None,
         };
         let out = f(&mut ctx);
         self.conn.execute_batch("ROLLBACK")?;
@@ -1143,6 +1145,7 @@ impl SqliteStore {
             shown: Shown::Unsaid,
             local_key: false,
             in_turn: None,
+            read_by: None,
         };
         read(&ctx)
     }
@@ -1527,6 +1530,7 @@ impl SqliteStore {
                 shown: Shown::Unsaid,
                 local_key: false,
                 in_turn: None,
+                read_by: None,
             };
             let mut row = Workspace {
                 default_target: None,
@@ -4446,6 +4450,7 @@ impl SqliteStore {
             shown: shown.clone(),
             local_key: false,
             in_turn: None,
+            read_by: None,
         };
         refusable(read(&ctx))
     }
@@ -4571,6 +4576,7 @@ impl SqliteStore {
             shown: Shown::Unsaid,
             local_key: false,
             in_turn: None,
+            read_by: None,
         };
         refusable(read(&ctx))
     }
@@ -4605,6 +4611,7 @@ impl SqliteStore {
             shown: Shown::Unsaid,
             local_key: false,
             in_turn: None,
+            read_by: None,
         };
         refusable(crate::reduce::channel::location_target(&ctx, channel, to))
     }
@@ -5463,6 +5470,7 @@ impl SqliteStore {
             shown: env.shown.clone(),
             local_key: false,
             in_turn: None,
+            read_by: None,
         };
         // Read here, in the change itself, so no device paired or revoked
         // meanwhile is missed.
@@ -6395,6 +6403,7 @@ impl SqliteStore {
                 shown: Shown::Unsaid,
                 local_key: false,
                 in_turn: None,
+                read_by: None,
             };
             t.hub = hub::tick_timed(&mut ctx, sweep_idle, &mut hives)?;
             // Once, on the first tick after the record opens (after
@@ -8467,6 +8476,7 @@ mod contact_model_choice_tests {
             shown: Shown::Unsaid,
             local_key: false,
             in_turn: None,
+            read_by: None,
         };
         assert!(ctx.put(&mut row).is_ok(), "the contact's tag is written");
 
@@ -8641,6 +8651,7 @@ mod pulse_held_tests {
                 shown: Shown::Unsaid,
                 local_key: false,
                 in_turn: None,
+                read_by: None,
             };
             assert!(ctx.put(&mut row).is_ok(), "the row is written");
             self.n += 1;

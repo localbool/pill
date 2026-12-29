@@ -891,6 +891,12 @@ pub(crate) struct Ctx<'a> {
     /// it gave (`setup::source_add`); every other check still reads the
     /// member.
     pub in_turn: Option<ThreadId>,
+    /// The owner's assistant thread whose answer is taken now as the
+    /// member's (`ask::acting_as`): it reads what the answer is refused
+    /// with, so what stands in the way is said by its sight
+    /// (`routine::reading_thread`). It says who reads, never who may: every
+    /// check weighs the member, whose authority the answer has.
+    pub read_by: Option<ThreadId>,
     /// Items this change readied for Hive to place, each woken for once
     /// the reactions rest (`hub::flush_unblock_wakes`): one wake a project.
     pub pending_unblock_wakes: Vec<PendingUnblockWake>,

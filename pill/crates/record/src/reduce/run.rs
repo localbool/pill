@@ -9391,7 +9391,7 @@ fn end_turn(ctx: &mut Ctx, row: &mut Thread, how: HowEnded, reason: Option<Strin
         }
     }
     if let Some((routine, run)) = routine_turn {
-        super::routine::on_turn_ended(ctx, &routine, run.as_ref(), how, reason.as_deref())?;
+        super::routine::on_turn_ended(ctx, &id, &routine, run.as_ref(), how, reason.as_deref())?;
     }
     // Whoever the turn was for: a routine's turn that waited on helpers is
     // over with the turn their answer woke, the hub's.
@@ -9434,7 +9434,7 @@ pub(crate) fn turn_abandoned(ctx: &mut Ctx, a: &TurnAbandoned) -> R<Output> {
     helper_ended(ctx, &row, HowEnded::Failed, None)?;
     show_lasting_worker(ctx, &row.id)?;
     if let Some(Actor::Routine { routine }) = &row.turn_by {
-        super::routine::on_turn_ended(ctx, routine, row.turn_routine_run.as_ref(), HowEnded::Failed, Some(&a.reason))?;
+        super::routine::on_turn_ended(ctx, &row.id, routine, row.turn_routine_run.as_ref(), HowEnded::Failed, Some(&a.reason))?;
     }
     super::routine::wake_folded_in(ctx, &row.id)?;
     Ok(Output::Done)

@@ -184,14 +184,10 @@ struct InTheWay {
 
 impl InTheWay {
     /// By the sight of the thread the refusal answers
-    /// (`routine::answered_thread`), whoever the command is applied as: one
+    /// (`routine::reading_thread`), whoever the command is applied as: one
     /// that is gone sees nothing. The member, answered directly, sees all.
     fn new(ctx: &Ctx) -> R<InTheWay> {
-        let sight = match super::routine::answered_thread(ctx) {
-            Some(thread) => Sight::asker(ctx, Some(thread))?,
-            None => Sight::All,
-        };
-        Ok(InTheWay { sight, names: Vec::new(), unseen: false })
+        Ok(InTheWay { sight: super::routine::reading_sight(ctx)?, names: Vec::new(), unseen: false })
     }
 
     /// Whether the reader sees what `seen` asks of its viewer.
@@ -292,10 +288,9 @@ fn target_uses(ctx: &Ctx, on: &ReachTarget, reach: &Reach) -> R<Vec<String>> {
 /// whether its next start there is refused is the hub's placement to say.
 /// One kept that the reach before (`before`) left out already is passed
 /// over: forcing would change nothing for it, so it never holds up a
-/// later change. The kept ones. `name` is what was narrowed, `told` the same
-/// as whoever reads the refusal may be told it.
-#[allow(clippy::too_many_arguments)]
-fn thread_targets_left_out(ctx: &mut Ctx, on: &ReachTarget, reach: &Reach, before: Option<&Reach>, force: bool, name: &str, told: &str) -> R<Vec<ThreadId>> {
+/// later change. The kept ones. `told` is what was narrowed, as whoever reads
+/// the refusal may be told it.
+fn thread_targets_left_out(ctx: &mut Ctx, on: &ReachTarget, reach: &Reach, before: Option<&Reach>, force: bool, told: &str) -> R<Vec<ThreadId>> {
     let mut left = Vec::new();
     for thread in ctx.list::<Thread>("1", &[])? {
         let Some(was) = thread.target.clone().filter(|t| target_names(on, t)) else { continue };
@@ -340,7 +335,7 @@ fn thread_targets_left_out(ctx: &mut Ctx, on: &ReachTarget, reach: &Reach, befor
         }
         let was = thread.target.take();
         ctx.put(&mut thread)?;
-        ctx.emit(EventKind::ThreadTargetSet, ctx::row_ref(&thread), json!({ "target": null, "was": was, "why": format!("{name} no longer reaches it") }));
+        ctx.emit(EventKind::ThreadTargetSet, ctx::row_ref(&thread), json!({ "target": null, "was": was, "why": format!("{told} no longer reaches it") }));
     }
     Ok(kept)
 }
@@ -1063,12 +1058,12 @@ pub(crate) fn check_reach(ctx: &Ctx, reach: &Reach) -> R<()> {
 }
 
 /// The Isolated VM that follows the reach of the place `target` names, with
-/// its name, and that name as whoever reads a refusal may be told it: a
+/// its name as whoever reads a refusal may be told it: a
 /// thread may be told of a place and not of the machine it is on
 /// (`plain::machine_seen`). None for any other target, a place on no machine,
 /// and one whose machine is revoked, is a provider's sandbox, or keeps a VM
 /// reach of its own.
-fn following_vm(ctx: &Ctx, target: &ReachTarget) -> R<Option<(ReachTarget, String, String)>> {
+fn following_vm(ctx: &Ctx, target: &ReachTarget) -> R<Option<(ReachTarget, String)>> {
     let ReachTarget::Place { place } = target else { return Ok(None) };
     let at: Place = ctx.need(place.as_str())?;
     let Some(node) = &at.node else { return Ok(None) };
@@ -1076,17 +1071,17 @@ fn following_vm(ctx: &Ctx, target: &ReachTarget) -> R<Option<(ReachTarget, Strin
         return Ok(None);
     };
     let name = format!("{}'s Isolated VM", row.name);
-    let told = match super::routine::answered_thread(ctx) {
-        None => name.clone(),
+    let told = match super::routine::reading_thread(ctx) {
+        None => name,
         Some(thread) => {
             let seen = match ctx.get::<Thread>(thread.as_str())? {
                 Some(reader) => super::plain::machine_seen(ctx, node.as_str(), true, Some(&super::plain::Sight::of_thread(ctx, &reader)?))?.is_some(),
                 None => false,
             };
-            if seen { name.clone() } else { "its machine's Isolated VM".to_owned() }
+            if seen { name } else { "its machine's Isolated VM".to_owned() }
         }
     };
-    Ok(Some((ReachTarget::NodeVm { node: row.id }, name, told)))
+    Ok(Some((ReachTarget::NodeVm { node: row.id }, told)))
 }
 
 pub(crate) fn reach_set(ctx: &mut Ctx, a: &ReachSet) -> R<Output> {
@@ -1156,14 +1151,14 @@ pub(crate) fn reach_set(ctx: &mut Ctx, a: &ReachSet) -> R<Output> {
         // reach now leaves out is refused, or (forced) runs where it would
         // with no target of its own, unless that takes it out of isolation.
         if own {
-            kept.extend(thread_targets_left_out(ctx, &a.target, reach, before_bound.as_ref(), a.force, &name, &name)?);
+            kept.extend(thread_targets_left_out(ctx, &a.target, reach, before_bound.as_ref(), a.force, &name)?);
         }
-        if let Some((vm, vm_name, told)) = &follows {
+        if let Some((vm, told)) = &follows {
             let uses = target_uses(ctx, vm, reach)?;
             if !uses.is_empty() {
                 return conflict(format!("{told} is used by {}, which that reach leaves out: move or clear them first", uses.join(", ")));
             }
-            kept.extend(thread_targets_left_out(ctx, vm, reach, before_bound.as_ref(), a.force, vm_name, told)?);
+            kept.extend(thread_targets_left_out(ctx, vm, reach, before_bound.as_ref(), a.force, told)?);
         }
     }
     // A reach alone moves no work across a wall: a thread at no place is
@@ -1811,6 +1806,37 @@ mod tests {
             let member = fleet.member.clone();
             let why = fleet.send(&member, "reach.set", args).unwrap_err().to_string();
             assert!(why.contains("SECRET box's Isolated VM is used by"), "{why}");
+        }
+    }
+
+    /// A thread moved off a machine's Isolated VM by a reach another forced is
+    /// said why, in the history, by no name the one who forced it is not told.
+    #[test]
+    fn a_reach_forced_past_a_thread_says_why_by_no_name_the_sender_is_not_told() {
+        let mut fleet = Fleet::new();
+        let target = shared(&mut fleet, "place");
+        let studio = fleet.machine("Studio");
+        fleet.member_sends("node.rename", json!({ "node": studio, "name": "SECRET box" }));
+        fleet.keep(&studio, &Reach { projects: ProjectReach::Only { projects: vec![fleet.project("Office")] }, ..Reach::nowhere() });
+        // Cleared, it is kept as strictly: in the Isolated VM its project runs in.
+        let mac = fleet.machine("Office mac");
+        fleet.send(&Actor::Hub, "hub.node_vm_reported", json!({ "node": mac, "report": { "available": true } })).unwrap();
+        fleet.member_sends("node.vm_configure", json!({ "node": mac, "enabled": true }));
+        fleet.member_sends("project.set_target", json!({ "project": fleet.project("Office"), "target": format!("vm:{mac}") }));
+        put_to_use(&mut fleet, &target, "a thread there", "Office");
+        let (launch, member) = (fleet.asker("Launch").thread().unwrap().clone(), fleet.member.clone());
+        let set = ReachSet { inherit: false, target, reach: Some(Reach::nowhere()), force: true };
+        for (in_turn, told) in [(Some(launch), false), (None, true)] {
+            fleet
+                .store
+                .in_test_ctx(member.clone(), |ctx| {
+                    ctx.in_turn = in_turn;
+                    reach_set(ctx, &set)?;
+                    let why: Vec<&str> = ctx.events.iter().filter(|e| e.kind == EventKind::ThreadTargetSet).filter_map(|e| e.detail["why"].as_str()).collect();
+                    assert!(!why.is_empty() && why.iter().all(|why| why.contains("SECRET box") == told), "told {told}: {why:?}");
+                    Ok(())
+                })
+                .unwrap();
         }
     }
 
