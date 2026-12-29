@@ -2910,6 +2910,11 @@ pub const ASSISTANT_THROUGH: &str = "assistant";
 /// never Hive's nor his Assistant's, and a yes stands for one use alone.
 pub const HOST_FILE_PART: &str = "host-file-use";
 
+/// How long the call that raised such an ask ([`HOST_FILE_PART`]) waits for
+/// its answer, in milliseconds. The ask stays open after, but the thread
+/// goes on without it.
+pub const HOST_FILE_WAIT_MS: i64 = 20_000;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PartAnswer {
     pub value: AnswerValue,

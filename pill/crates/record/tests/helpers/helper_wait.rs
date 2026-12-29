@@ -17,7 +17,8 @@
 //! - An open ask keeps a helper waited on only when it blocks it: one that
 //!   ends its turn with a non-blocking ask still open has settled. Under
 //!   `wake_on_blocked`, its harness's own ask is a block too, though never
-//!   marked blocking: the turn that asked waits on it.
+//!   marked blocking, while the turn that asked waits on it. The line of one
+//!   that settled names the asks it left open.
 //! - `thread.wait_helpers` is held to the rules of any command that changes
 //!   a thread; a helper it names that the caller may not see reads as no
 //!   thread, one that is no helper of it is refused.
@@ -2904,18 +2905,21 @@ fn an_answer_after_the_helper_settled_wakes_it_and_never_its_parent_again() {
 /// The ask of `thread`'s own harness, mid-turn: the hub raises it for the
 /// thread, never marked blocking.
 fn harness_asks(w: &mut World, thread: &ThreadId) -> AskId {
-    w.hub(command(
-        "ask.raise",
-        json!({
-            "thread": thread,
-            "title": "Approve command",
-            "blocking": false,
-            "parts": [{ "kind": "text", "question": "It wants to run `make clean`. Allow it?" }]
-        }),
-    ))
-    .unwrap();
-    let ask = w.store.all::<Ask>().unwrap().into_iter().find(|ask| ask.thread.as_ref() == Some(thread) && ask.from == AskFrom::Harness).expect("its harness's ask");
-    assert!(!ask.blocking && ask.state == AskState::Open, "the premise: {ask:?}");
+    hub_asks(w, thread, json!({ "kind": "text", "question": "It wants to run `make clean`. Allow it?" }))
+}
+
+/// The hub asks before `thread` uses a file on another machine, as its
+/// files tools do: the call waits on it for [`ask::HOST_FILE_WAIT_MS`].
+fn host_file_asks(w: &mut World, thread: &ThreadId) -> AskId {
+    let part = json!({ "id": ask::HOST_FILE_PART, "kind": "approve", "action": "Read /srv/notes.txt on the office machine", "does": "It reads all of it.", "where": "The office machine", "undo": "This once" });
+    hub_asks(w, thread, part)
+}
+
+fn hub_asks(w: &mut World, thread: &ThreadId, part: Value) -> AskId {
+    let raised = w.hub(command("ask.raise", json!({ "thread": thread, "title": "Approve command", "blocking": false, "parts": [part] }))).unwrap();
+    let Output::Raised { ask } = raised.output else { panic!("no ask was raised: {:?}", raised.output) };
+    assert!(!ask.blocking && ask.state == AskState::Open && ask.from == AskFrom::Harness, "the premise: {ask:?}");
+    assert_eq!(ask.turn, row(w, thread).turn, "the premise: raised in its running turn");
     ask.id
 }
 
@@ -2985,4 +2989,168 @@ fn a_timed_out_wait_lets_go_of_a_helper_with_only_a_non_blocking_ask_open() {
     assert_eq!(parent.waits_on_helpers, vec![slow.clone()], "waits on the other alone");
     assert!(parent.helper_turns_told.contains(&last_turn(&s.w, &errand)));
     assert!(ask_open(&s.w, &ask), "the ask still waits for its answer");
+}
+
+// ------------------- What an open ask says of its helper (`itm_01MB00HAM5JJ998AY5M7TD66E0`)
+
+/// The line of a helper that settled names the asks it left open: none, one,
+/// a few, and past five the first five and how many more. A failed one's
+/// line names them too.
+#[test]
+fn a_settled_helpers_line_names_the_asks_it_left_open() {
+    for (asks, fails) in [(0, false), (1, false), (2, false), (5, false), (6, false), (1, true)] {
+        let mut s = shop();
+        let [errand] = parked_on_errands(&mut s, ["The audit"], json!({ "mode": "each" }));
+        let mut open: Vec<AskId> = Vec::new();
+        for _ in 0..asks {
+            open.push(made(&s.w.ok(World::agent(&errand), asks_in_words(open.len()))));
+            s.w.pass(1);
+        }
+        open.sort();
+        if fails {
+            failed(&mut s.w, &errand, "It broke");
+        } else {
+            ended(&mut s.w, &errand);
+        }
+        let ids: Vec<&str> = open.iter().map(AskId::as_str).collect();
+        let want = match asks {
+            0 => String::new(),
+            1 => format!(" It still has an open ask ({}).", ids[0]),
+            2 | 5 => format!(" It still has {asks} open asks ({}).", ids.join(", ")),
+            _ => format!(" It still has 6 open asks ({}, +1 more).", ids[..5].join(", ")),
+        };
+        let text = said(&s.w, &s.first);
+        let line = if fails { "failed: It broke. Check its thread and decide how to proceed." } else { "finished. Its answer is in its thread: go on with it." };
+        assert!(text.ends_with(&format!("{line}{want}")), "{asks} open: {text}");
+        assert_eq!(text.contains("It still has"), asks > 0, "{text}");
+    }
+}
+
+/// The hub withdraws what its harness asked just after the turn ends, so
+/// the line never names that ask; one for a machine's files stays open, and
+/// is named.
+#[test]
+fn a_settled_helpers_line_leaves_out_what_its_harness_asked() {
+    for fails in [false, true] {
+        let mut s = shop();
+        let [errand] = parked_on_errands(&mut s, ["The audit"], json!({ "mode": "each" }));
+        let prompt = harness_asks(&mut s.w, &errand);
+        s.w.pass(1);
+        let file = host_file_asks(&mut s.w, &errand);
+        if fails {
+            failed(&mut s.w, &errand, "It broke");
+        } else {
+            ended(&mut s.w, &errand);
+        }
+        assert!(ask_open(&s.w, &prompt) && ask_open(&s.w, &file), "the premise: neither withdrawn yet");
+        let text = said(&s.w, &s.first);
+        assert!(text.ends_with(&format!(" It still has an open ask ({file}).")) && !text.contains(prompt.as_str()), "{text}");
+    }
+}
+
+/// An ask that blocks nothing, its words told apart by `n`.
+fn asks_in_words(n: usize) -> Command {
+    command(
+        "ask.raise",
+        json!({
+            "title": format!("What to call part {n}"),
+            "context": format!("Part {n} of the audit needs a name before it is published to the team."),
+            "blocking": false,
+            "parts": [{ "kind": "text", "question": format!("What is part {n} called?") }]
+        }),
+    )
+}
+
+/// A helper's turn ends with a wake to come and two asks of its harness
+/// open, the first told already: the turn that waited on them is over (the
+/// hub withdraws them next), so the second is no block to wake its parent.
+#[test]
+fn a_harness_ask_left_by_an_ended_turn_wakes_no_parent_as_a_block() {
+    let mut s = shop();
+    let [errand] = parked_on_errands(&mut s, ["The audit"], json!({ "mode": "each", "wake_on_blocked": true }));
+    let first = harness_asks(&mut s.w, &errand);
+    let why = format!("it raised an ask ({first})");
+    let note = DelegationNote::Blocked { thread: errand.clone(), why };
+    assert_eq!(s.w.hub(Command::HubDelegation(Delegation { note })).unwrap().output, Output::Done);
+    assert!(said(&s.w, &s.first).contains(first.as_str()), "the premise: told of the first");
+    delivered(&mut s.w, &s.first);
+    ended(&mut s.w, &s.first);
+
+    let second = harness_asks(&mut s.w, &errand);
+    wakes_later(&mut s.w, &errand);
+    let over = ended(&mut s.w, &errand);
+    assert!(ask_open(&s.w, &first) && ask_open(&s.w, &second), "the premise: neither withdrawn yet");
+    assert!(events_of(&over.events, EventKind::ThreadResumeQueued).is_empty(), "{:?}", over.events);
+    assert!(told(&s.w, &s.first).is_empty(), "{:?}", told(&s.w, &s.first));
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Warm);
+    assert_eq!(parent.waits_on_helpers, vec![errand], "still joined: its wake is to come");
+    assert_eq!(parent.helper_blocks_told, vec![format!("ask:{first}")]);
+}
+
+/// A call that asks to use a machine's files waits so long for its answer
+/// and goes on without it: until then the ask holds its helper up, for a
+/// wait set on it and a wait that times out alike; from then on, still open,
+/// it does for neither.
+#[test]
+fn a_host_file_ask_holds_a_helper_up_only_while_its_call_waits() {
+    for (waited, holds) in [(ask::HOST_FILE_WAIT_MS - 1, true), (ask::HOST_FILE_WAIT_MS, false)] {
+        let mut s = shop();
+        assert_eq!(s.w.hub(wants(&s.first)).unwrap().output, Output::Started);
+        let errand = started_errand(&mut s, "The audit");
+        let asked = host_file_asks(&mut s.w, &errand);
+        s.w.pass(waited);
+        s.w.ok(World::agent(&s.first), wait_helpers(json!({ "helpers": [errand], "wake_on_blocked": true })));
+        let text = said(&s.w, &s.first);
+        assert_eq!(text.contains("is blocked") && text.contains(asked.as_str()), holds, "after {waited} ms: {text}");
+        assert_eq!(text.is_empty(), !holds, "after {waited} ms: {text}");
+        assert!(ask_open(&s.w, &asked));
+
+        let status = timed_out_beside(waited, host_file_asks);
+        assert_eq!(status.contains(" is running, blocked on an ask."), holds, "after {waited} ms: {status}");
+        assert_eq!(status.contains(" is running."), !holds, "after {waited} ms: {status}");
+    }
+}
+
+/// What a parent is told as its wait on a running helper times out, `waited`
+/// ms after the helper's ask was raised by `asks`.
+fn timed_out_beside(waited: i64, asks: impl FnOnce(&mut World, &ThreadId) -> AskId) -> String {
+    let mut s = shop();
+    assert_eq!(s.w.hub(wants(&s.first)).unwrap().output, Output::Started);
+    let errand = started_errand(&mut s, "The audit");
+    s.w.ok(World::agent(&s.first), wait_helpers(json!({ "helpers": [errand], "timeout_ms": 60_000 })));
+    s.w.pass(60_000 - waited);
+    let asked = asks(&mut s.w, &errand);
+    s.w.pass(waited);
+    let due = s.w.hub(Command::HubDelegation(Delegation { note: DelegationNote::WaitTimedOut { thread: s.first.clone() } })).unwrap();
+    assert_eq!(due.output, Output::Done);
+    assert!(ask_open(&s.w, &asked));
+    let text = said(&s.w, &s.first);
+    assert!(text.contains("timed out with 1 still not settled") && text.contains(errand.as_str()), "{text}");
+    text
+}
+
+/// A wait that times out says a running helper is blocked while its harness
+/// waits on an ask, however long, but not for an ask it raised that blocks
+/// nothing. The harness's ask still keeps it from no turn: only a blocking
+/// one does.
+#[test]
+fn a_timed_out_wait_says_a_helper_its_harness_holds_up_is_blocked() {
+    let held = timed_out_beside(50_000, harness_asks);
+    assert!(held.contains(" is running, blocked on an ask."), "{held}");
+    let open = timed_out_beside(50_000, |w, errand| raises_ask(w, errand, false));
+    assert!(open.contains(" is running.") && !open.contains("blocked on an ask"), "{open}");
+
+    for blocking in [false, true] {
+        let mut s = shop();
+        let [errand] = parked_on_errands(&mut s, ["The audit"], json!({ "mode": "each" }));
+        let asked = if blocking { blocking_ask(&mut s.w, &errand) } else { harness_asks(&mut s.w, &errand) };
+        ended(&mut s.w, &errand);
+        let me = s.w.member();
+        s.w.ok(me, command("thread.send", json!({ "thread": errand, "text": "Go on" })));
+        assert!(ask_open(&s.w, &asked), "the premise");
+        let wanted = s.w.hub(wants(&errand)).unwrap().output;
+        let runs = row(&s.w, &errand).state == ThreadState::Running;
+        assert_eq!(runs, !blocking, "blocking {blocking}: {wanted:?}");
+    }
 }
