@@ -73,7 +73,7 @@ export const FIRST: readonly string[] = ["workspace", "member", "project", "thre
 export const SECRET_ARGS: readonly string[] = ["secret", "password", "passphrase", "pasted", "caught", "token", "api_key", "refresh_token", "client_secret", "access_token", "id_token", "settings_token", "recovery_key", "current_password", "new_password"];
 
 /** Commands whose `key` argument is a pasted key (other commands' `key` is a plain name). */
-const KEYED: readonly string[] = ["account.add", "api_provider.add", "api_provider.update", "dictation.set_transcription", "sandbox_provider.add", "sandbox_provider.update", "plugin.attach"];
+const KEYED: readonly string[] = ["account.add", "api_provider.add", "api_provider.update", "dictation.set_transcription", "sandbox_provider.add", "sandbox_provider.update", "plugin.attach", "pill_router.connect", "pill_router.update"];
 
 /**
  * Commands that carry a file's bytes, and an integration's own sign-in step on its machine (`integration.owner_step`,
@@ -203,9 +203,9 @@ export const ALWAYS_SECRET: readonly string[] = [
 
 /**
  * Whether a command carries a secret: finishing a sign-in, an integration profile's secret set, an account, an API
- * provider (added or its key rotated), a transcription or a sandbox provider added with its key, a Git account with its
- * token, a channel with a sign-in's value (added, changed or checked), `secrets` given by name (any value, an empty one
- * too) or as a list with a pasted `value`, on any command, or any secret argument.
+ * provider or the workspace's pill-router (added or its key rotated), a transcription or a sandbox provider added with
+ * its key, a Git account with its token, a channel with a sign-in's value (added, changed or checked), `secrets` given
+ * by name (any value, an empty one too) or as a list with a pasted `value`, on any command, or any secret argument.
  */
 export function carriesSecret(name: string, args: unknown): boolean {
   if (ALWAYS_SECRET.includes(name)) return true;

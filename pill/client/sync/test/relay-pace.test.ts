@@ -19,6 +19,7 @@ import { VERSION } from "../src/frames.js";
 import type { Have } from "../src/frames.js";
 import type { Disk, First, Waiting } from "../src/disk.js";
 import { startLocal } from "../src/local.js";
+import type { Pill } from "../src/client.js";
 import { RELAY_MESSAGE_MOST, TOO_LARGE_FOR_RELAY } from "../src/pace.js";
 import { Sealer, sealMessage } from "../src/pill_link/tunnel.js";
 import { until } from "./hub.js";
@@ -127,6 +128,7 @@ function relayHub(opts: { transcribeMs?: number; readMs?: Record<string, number>
       hub.got.push(said);
       if (said.t === "cmd") return void setTimeout(() => this.say({ t: "done", id: said.id, rev: 0, output: { n: hub.got.length } }), 0);
       if (said.what === "dictation_transcribe") return void setTimeout(() => this.say({ t: "dictation_result", req: said.req, ok: true, text: "heard" }), opts.transcribeMs ?? 0);
+      if (said.what?.startsWith("terminal_")) return void setTimeout(() => this.say({ t: "terminal_ack", req: said.req }), 0);
       if (said.what === "threads") return void setTimeout(() => this.say({ t: "got", req: said.req, rev: 0, rows: [] }), 0);
       if (said.what === "dictation_begin") return void setTimeout(() => this.say({ t: "got", req: said.req, rev: 0, rows: [] }), 0);
       if (said.what === "dictation_chunk") {
@@ -349,6 +351,62 @@ test("a message typed while a long transcription waits for its answer is not hel
   } finally {
     await close();
   }
+});
+
+test("through a relay, what is typed after a long paste is written after it, all of it: by an upload, and as the paste's own last piece", async () => {
+  const [node, terminalId, viewerId] = ["nod_03100000000000000000000000", "pty-1", "v-1"];
+  /** Bytes with nothing to gain by deflating. */
+  const random = (n: number) => Buffer.from(b64(n, "P"), "base64");
+  type Typed = Said & { terminal_id?: string; seq?: number; data_b64?: string };
+  /** What the terminal wrote of what the hub read, as its PTY does: a piece numbered no higher than the last is dropped, and nobody told. */
+  const written = (got: Said[]) => {
+    let applied = 0;
+    const out: Buffer[] = [];
+    for (const g of got as Typed[]) {
+      if (g.what !== "terminal_input" || g.seq! <= applied) continue;
+      applied = g.seq!;
+      out.push(Buffer.from(g.data_b64!, "base64"));
+    }
+    return Buffer.concat(out);
+  };
+  const paced = async (go: (pill: Pill) => Array<Promise<unknown>>) => {
+    const { hub, socket } = relayHub();
+    const { pill, engine, close } = await startLocal({ url: "wss://relay.example.com/line", token: "t", socket, relay: RELAY, locks: null, ...quick });
+    try {
+      await until(() => pill.status.line === "open" && engine.welcomes >= 1, 5_000, "the line open");
+      await Promise.all(go(pill));
+      assert.equal(hub.closes, 0);
+      assert.ok(hub.peak <= RELAY_MESSAGE_MOST, `held at most ${hub.peak}`);
+      return hub.got;
+    } finally {
+      await close();
+    }
+  };
+  /** Text typed or pasted, in the pieces the app makes of it (48 KiB each). */
+  const type = (pill: Pill, bytes: Buffer, from: number) => {
+    const out: Array<Promise<unknown>> = [];
+    for (let at = 0; at < bytes.length; at += 48 * KiB) out.push(pill.terminalInput({ node, terminalId, viewerId, seq: from + out.length, dataB64: bytes.subarray(at, at + 48 * KiB).toString("base64") }));
+    return out;
+  };
+
+  // Beside an upload: 20 KB pasted, Enter, then the terminal resized, let go of and closed.
+  const paste = random(20_000);
+  const got = await paced((pill) => [
+    ...[0, 1].map((i) => pill.send("attachment.upload", { upload_id: "ul_1", offset: i, done: i === 1, data: b64(600 * KiB, String(i)) }).answer),
+    ...type(pill, paste, 1),
+    ...type(pill, Buffer.from("\r"), 2),
+    pill.terminalResize({ node, terminalId, cols: 100, rows: 30 }),
+    pill.terminalUnsubscribe({ node, terminalId }),
+    pill.terminalClose({ node, terminalId }),
+  ]);
+  assert.deepEqual(got.filter((g) => g.what?.startsWith("terminal_")).map((g) => g.what), ["terminal_input", "terminal_input", "terminal_resize", "terminal_unsubscribe", "terminal_close"]);
+  assert.deepEqual(written(got), Buffer.concat([paste, Buffer.from("\r")]), "the paste, then Enter");
+
+  // Alone, about 1 MB: 22 pieces, the last a small one.
+  const large = random(21 * 48 * KiB + 1_000);
+  const all = await paced((pill) => type(pill, large, 1));
+  assert.deepEqual((all as Typed[]).map((g) => g.seq), Array.from({ length: 22 }, (_, i) => i + 1));
+  assert.ok(written(all).equals(large), "every byte");
 });
 
 test("an upload's small last piece, and a short message after a long one in the same thread, keep their places through a relay", async () => {

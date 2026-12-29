@@ -274,14 +274,63 @@ test("a small command never passes a large one it depends on: the same upload, t
   assert.equal(run(cmdOf("thread.send", { thread: "thr_1", text }), cmdOf("thread.stop", { thread: "thr_1" })), "wait", "Stop, of what comes before it");
   assert.equal(run(cmdOf("wiki.write", { page: { slug: "a" }, body: text }), cmdOf("wiki.pin", { slug: "a" })), "wait", "at any depth");
   assert.equal(run(cmdOf("member.set_ui_prefs", { themes: [text] }), cmdOf("member.set_ui_prefs", { dark: true })), "wait", "the same setting");
+  const row = "itm_01";
+  assert.equal(run({ frame: { t: "cmd", id: "c", name: "a.b", args: { text }, expect: [{ row: { kind: "item", id: row }, rev: 3 }] } }, cmdOf("item.close", { item: row })), "wait", "a row the large one expects as it was");
+  assert.equal(run(cmdOf("item.note", { item: row, text }), { frame: { t: "cmd", id: "c", name: "a.b", args: {}, expect: [{ row: { kind: "item", id: row }, rev: 3 }] } }), "wait", "and one the small one does");
+  const deep = `/work/${"folder/".repeat(30)}`;
+  for (const [a, b] of [["path", "path"], ["from", "target"], ["slug", "to"], ["paths", "path"]] as const) {
+    assert.equal(run(cmdOf("a.b", { [a]: a === "paths" ? [`${deep}one`] : `${deep}one`, text }), cmdOf("c.d", { [b]: `${deep}one` })), "wait", `a long ${a}, by the same ${b}`);
+  }
   assert.equal(run(getOf("dictation_chunk", { id: "d1", pcm_b64: text }), getOf("dictation_end", { id: "d1" })), "wait", "a recording's end");
   // Not tied: past it.
   assert.equal(run(upload, cmdOf("thread.send", { thread: "thr_1", text: "hi" })), "go");
   assert.equal(run(cmdOf("thread.send", { thread: "thr_1", text }), cmdOf("thread.rename", { thread: "thr_2", title: "x" })), "go");
   assert.equal(run(cmdOf("thread.send", { thread: "thr_1", text }), getOf("read", { name: "thread.get", args: { thread: "thr_1" } })), "go", "the hub reads beside commands");
   assert.equal(run(getOf("dictation_transcribe", { thread: "thr_1", audio_b64: text }), cmdOf("thread.send", { thread: "thr_1", text: "hi" })), "go");
+  assert.equal(run(cmdOf("a.b", { path: `${deep}one`, text }), cmdOf("c.d", { path: `${deep}two` })), "go", "another long path");
+  assert.equal(run(cmdOf("a.b", { text: `${deep}one` }), cmdOf("c.d", { text: `${deep}one` })), "go", "long text that names nothing");
+  for (const s of subjectsOf(cmdOf("a.b", { path: "p".repeat(100_000) }))) assert.ok(s.length < 200, "a long name is held short");
   assert.equal(subjectsOf("no frame").size, 0);
   assert.equal(subjectsOf(null).size, 0);
+});
+
+test("all that is asked of one terminal goes in the order made: nothing small passes a long paste into it", () => {
+  const at = (what: string, rest: Record<string, unknown> = {}) => getOf(what, { node: "nod_1", terminal_id: "pty-1", ...rest });
+  const paste = at("terminal_input", { viewer_id: "v", seq: 1, data_b64: "A".repeat(300) });
+  const behind = (small: unknown) => {
+    const sent: string[] = [];
+    const p = new Pacer<unknown>((turn) => (sent.push(turn.key), true), 100, 150, 10);
+    p.reset(true);
+    p.offer("held", 60, cmdOf("x.y", {}));
+    assert.equal(p.offer("paste", 60, paste), "wait");
+    const said = p.offer("small", 5, small);
+    p.answered("held");
+    return [said, ...sent];
+  };
+  const after = [
+    at("terminal_input", { viewer_id: "v", seq: 2, data_b64: "DQ==" }),
+    ...["terminal_resize", "terminal_unsubscribe", "terminal_close", "terminal_subscribe", "terminal_status"].map((what) => at(what)),
+  ];
+  for (const small of after) assert.deepEqual(behind(small), ["wait", "paste", "small"], small.frame.what);
+  // Another terminal, on this machine or another, waits for none of it; nor does a message.
+  for (const other of [{ terminal_id: "pty-2" }, { node: "nod_2" }]) assert.deepEqual(behind(at("terminal_input", { viewer_id: "v", seq: 1, data_b64: "DQ==", ...other })), ["go", "paste"]);
+  assert.deepEqual(behind(cmdOf("thread.send", { thread: "thr_1", text: "hi" })), ["go", "paste"]);
+});
+
+test("a send that fails gives back what it counted: a large one is passed no more often for it", () => {
+  let fail = false;
+  const p = new Pacer<string>(() => !fail, 1_000, 1_100, 10);
+  p.reset(true);
+  assert.equal(p.offer("a", 1_000, "a"), "go");
+  assert.equal(p.offer("big", 1_000, "big"), "wait");
+  // Passed as often as it may be.
+  for (let i = 0; i < 10; i++) assert.equal(p.offer(`s${i}`, 10, `s${i}`), "go");
+  fail = true;
+  p.answered("s9");
+  assert.equal(p.waiting, 1, "the large one could not go");
+  fail = false;
+  assert.equal(p.offer("t", 10, "t"), "wait", "still its turn first");
+  assert.equal(p.waiting, 2);
 });
 
 test("a small one tied to a large one waits in its lane, holds up no other small one, and is itself waited for", () => {

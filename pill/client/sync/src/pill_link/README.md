@@ -2,7 +2,7 @@
 
 `tunnel.ts` and `chacha20poly1305.ts` come from
 [`pill-tech/pill-link`](https://github.com/pill-tech/pill-link) `web/src/`
-at commit `77ad9c1` (identical to `836470f`), unchanged but for four things.
+at commit `77ad9c1` (identical to `836470f`), unchanged but for five things.
 First, `tunnel.ts` imports `./chacha20poly1305.js` (not `.ts`), as this package's
 `NodeNext` build expects. Second, `Initiator.finish` throws a
 `HubKeyMismatchError` (a `TunnelError` with code 4001) when the hub's
@@ -44,6 +44,15 @@ So `curve25519.ts` matches upstream's (`5125eb7`) but for its comments and
 (`export { isAlgorithmUnsupported }`). Syncing `tunnel.ts` from upstream, drop
 upstream's own definition and keep that import and re-export, so no second
 copy comes back (tsc would not catch one).
+
+Fifth, `tunnel.ts` copies what it sends once, not twice (not upstream yet;
+keep it when syncing). `Sealer.seal` and `sealAsync` build a frame's
+plaintext with `framed()` (the kind byte, then the data, in one buffer) in
+place of `concat(new Uint8Array([kind]), data)`, and `PillLinkTunnel.send`
+seals from the caller's bytes with no `.slice()` first. That is safe only
+while `sealAsync` copies its data before it returns, as `framed()` does:
+the caller may write over its bytes once `send` is back
+(`test/relay-v2.test.ts` holds both versions to it).
 
 `../relay.ts` builds on them: pairing links, and a WebSocket-shaped transport
 over a tunnel for `Line`, `Engine` and `pair`. The tests in

@@ -102,31 +102,52 @@ export const RECEIPT_FROM = 2 ** 40;
  */
 export const OVERTAKE_MOST = 64;
 
-/** The longest text in a command's arguments that may name something (an id, a slug); longer is content. */
+/** The longest text in a command's arguments that may name something (an id, a slug); longer is content, but for a path. */
 const NAME_MOST = 128;
+
+/** Arguments that name something however long they are: a path, a slug, what is moved and where. */
+const PATHS: ReadonlySet<string> = new Set(["path", "paths", "slug", "target", "from", "to"]);
+
+/** A long name as a subject: its length and both its ends. Two that differ may be taken for one, never one for two. */
+const longName = (text: string) => `${text.length} ${text.slice(0, NAME_MOST / 2)} ${text.slice(-NAME_MOST / 2)}`;
 
 const NOTHING: ReadonlySet<string> = new Set();
 
 /**
  * What a frame's place among the others depends on: two that share a subject go in the order made. The hub carries out
- * a line's commands in that order, so a command's are its name (two edits of the settings) and every short text in its
- * arguments (the thread, the page, the upload it is about): the last, small piece of an upload never passes the pieces
- * before it, nor a short message a long one in the same thread. Two that only name the same project are taken for tied
- * too: that costs a wait, where the reverse would cost their order. The hub reads beside commands, in no order with them, so a read has none but its own
- * `id`, which a streamed recording's pieces share. What is not a `Paced` frame has none.
+ * a line's commands in that order, so a command's are its name (two edits of the settings), the rows it expects as
+ * they were (`expect`), and every short text and every path in its arguments (the thread, the page, the upload it is
+ * about): the last, small piece of an upload never passes the pieces before it, nor a short message a long one in the
+ * same thread. Two that only name the same project are taken for tied too: that costs a wait, where the reverse would
+ * cost their order.
+ *
+ * The hub answers most reads in tasks of their own, in no order with anything, so a read has no subject but for two
+ * kinds whose order counts. A recording's pieces share its `id`. And all that is asked of one terminal (its `node` and
+ * `terminal_id`) goes in the order made: the hub takes typing, a resize and an unsubscribe as they come, and a piece of
+ * typing that comes after a later one is dropped as written already, with no error. What is not a `Paced` frame has none.
  */
 export function subjectsOf(item: unknown): ReadonlySet<string> {
-  const frame = (item as { frame?: { t?: unknown; id?: unknown; name?: unknown; args?: unknown } } | null | undefined)?.frame;
-  if (frame?.t === "get") return typeof frame.id === "string" ? new Set([`get ${frame.id}`]) : NOTHING;
+  const frame = (item as { frame?: Record<string, unknown> } | null | undefined)?.frame;
+  if (frame?.t === "get") {
+    if (typeof frame.terminal_id === "string") return new Set([`terminal ${String(frame.node ?? "")}/${frame.terminal_id}`]);
+    return typeof frame.id === "string" ? new Set([`get ${frame.id}`]) : NOTHING;
+  }
   if (frame?.t !== "cmd") return NOTHING;
   const out = new Set([`name ${String(frame.name)}`]);
-  const left: unknown[] = [frame.args];
+  if (Array.isArray(frame.expect)) {
+    for (const e of frame.expect as Array<{ row?: { id?: unknown } } | null>) if (typeof e?.row?.id === "string") out.add(`cmd ${e.row.id}`);
+  }
+  /** What is left to look at, each with the argument it is in (a list's own name for what is in it). */
+  const left: Array<[string, unknown]> = [["", frame.args]];
   while (left.length) {
-    const v = left.pop();
+    const [key, v] = left.pop()!;
     if (typeof v === "string") {
       if (v && v.length <= NAME_MOST) out.add(`cmd ${v}`);
+      else if (v && PATHS.has(key)) out.add(`long ${longName(v)}`);
+    } else if (Array.isArray(v)) {
+      for (const inner of v) left.push([key, inner]);
     } else if (v && typeof v === "object" && !ArrayBuffer.isView(v)) {
-      for (const inner of Object.values(v)) left.push(inner);
+      for (const [k, inner] of Object.entries(v)) left.push([k, inner]);
     }
   }
   return out;
@@ -357,10 +378,12 @@ export class Pacer<T> {
   /** Sends what waits while it fits. One that cannot go (the line closed) stays first in its lane, for the next line. */
   private next() {
     for (let lane = this.nextLane(); lane; lane = this.nextLane()) {
+      const passed = { ...this.passed };
       const q = this.take(lane);
       if (!this.go(q.turn)) {
         this.unsent(q.turn.key);
         lane.unshift(q);
+        this.passed = passed;
         return;
       }
     }

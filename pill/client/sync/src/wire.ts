@@ -29,8 +29,11 @@ const SLICE = 8 * 1024;
  */
 export const DEFLATE_OVER = 512;
 const DEFLATE_LEVEL = 1;
-/** Past this many bytes a frame goes as it is: a hub refuses one that inflates past what it takes, and closes the line. */
-export const DEFLATE_MOST = MAX_INFLATED;
+/**
+ * Past this many bytes a frame goes as it is. Deflating holds up all else its thread does, a tenth of a second for this
+ * much of a file's base64; and a hub closes the line on one that inflates past what it takes, which is far more.
+ */
+export const DEFLATE_MOST = 2 * 1024 * 1024;
 
 export class LineError extends Error {}
 
@@ -57,14 +60,21 @@ export function bytesOf(frame: ClientFrame): Uint8Array | null {
 /** Commands that carry a file's bytes: kept off the device for their size, not for a secret (`keptOffDevice`). */
 const FILE_COMMANDS: readonly string[] = ["attachment.upload", "wiki.asset_upload", "picture.upload"];
 
-/** Reads that may carry Settings' unlock (`pill_proto::vault::guarded_read`). */
+/**
+ * What a read may ask for (`what`) and be deflated: those that grow long and carry no secret. Any other goes as it is,
+ * one not known here included: a View's sign-in (`sidebar_page_auth`) carries a key or a cookie jar, and what is typed
+ * or pasted into a terminal (`terminal_input`) may be a password or a private key.
+ */
+const DEFLATED_READS: ReadonlySet<string> = new Set(["read", "board_read", "threads", "items", "dictation_transcribe", "dictation_chunk"]);
+
+/** Reads by name that may carry Settings' unlock (`pill_proto::vault::guarded_read`). */
 const GUARDED_READS: readonly string[] = ["secrets.list", "secret.history"];
 
 /** Whether a command is one of the vault's, or answers an ask (`pill_proto::vault::guarded_command`). */
 const guardedCommand = (name: string) => name.startsWith("vault.") || name.startsWith("secret.") || name === "ask.answer" || name === "ask.answer_many";
 
 /** Fields that hold a secret wherever they are in a frame: every secret argument, and what holds others' by name. */
-const SECRET_FIELDS: ReadonlySet<string> = new Set([...SECRET_ARGS, "secrets", "env", "headers", "authorization", "credential", "cookie"]);
+const SECRET_FIELDS: ReadonlySet<string> = new Set([...SECRET_ARGS, "secrets", "env", "headers", "authorization", "extra_headers", "credential", "cookie", "cookies"]);
 
 /** Whether a field of `value`, however deep, is one of `SECRET_FIELDS` and holds something. */
 function holdsSecretField(value: unknown): boolean {
@@ -85,8 +95,8 @@ function holdsSecretField(value: unknown): boolean {
  * Whether a client's frame may be deflated: how small one gets says something of what is in it, so one that may carry a
  * secret never is (as the hub's `encode_wiped`). Only a command or a read may, no other kind, one not known here
  * included: a hello, a pairing, a secret form's and a push's registration each carry a token. And of those, none the hub
- * guards (`guarded_command`, `guarded_read`), none kept off the device for a secret (`disk.ts`), and none with a field,
- * at any depth, that a secret goes in.
+ * guards (`guarded_command`, `guarded_read`), no command kept off the device for a secret (`disk.ts`), no read but
+ * those named (`DEFLATED_READS`), and none with a field, at any depth, that a secret goes in.
  */
 export function mayDeflate(frame: ClientFrame): boolean {
   if (frame.t === "cmd") {
@@ -96,6 +106,7 @@ export function mayDeflate(frame: ClientFrame): boolean {
     return !holdsSecretField(args);
   }
   if (frame.t === "get") {
+    if (!DEFLATED_READS.has(frame.what)) return false;
     const name = (frame as { name?: unknown }).name;
     if (typeof name === "string" && (GUARDED_READS.includes(name) || guardedCommand(name))) return false;
     return !holdsSecretField(frame);

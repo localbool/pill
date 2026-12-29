@@ -1579,6 +1579,12 @@ function nonce(counter) {
   return out;
 }
 var MAX_COUNTER = (1n << 64n) - 1n;
+function framed(kind, data) {
+  const out = new Uint8Array(1 + data.length);
+  out[0] = kind;
+  out.set(data, 1);
+  return out;
+}
 var Sealer = class {
   key;
   aes;
@@ -1602,7 +1608,7 @@ var Sealer = class {
   seal(kind, data) {
     if (this.aes) throw new TunnelError("a version 2 session seals with sealAsync");
     const counter = this.next(data);
-    return seal(this.key, nonce(counter), concat(new Uint8Array([kind]), data), MAGIC);
+    return seal(this.key, nonce(counter), framed(kind, data), MAGIC);
   }
   sealAsync(kind, data) {
     if (!this.aes) {
@@ -1618,7 +1624,7 @@ var Sealer = class {
     } catch (e) {
       return Promise.reject(e);
     }
-    const plaintext = concat(new Uint8Array([kind]), data);
+    const plaintext = framed(kind, data);
     return crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce(counter), additionalData: MAGIC_V2, tagLength: 128 }, this.aes, plaintext).then((sealed) => new Uint8Array(sealed));
   }
 };
@@ -2119,7 +2125,7 @@ var PillLinkTunnel = class _PillLinkTunnel {
       for (const frame of sealMessage(this.sealer, bytes)) this.ws.send(frame);
       return;
     }
-    const frames = sealMessageAsync(this.sealer, bytes.slice()).map(quiet);
+    const frames = sealMessageAsync(this.sealer, bytes).map(quiet);
     this.after(async () => {
       for (const frame of frames) {
         const sealed = await frame;
@@ -2386,8 +2392,7 @@ var RelaySocket = class {
         this.ended(code, reason, false);
         return;
       }
-      const data = message.buffer.slice(message.byteOffset, message.byteOffset + message.byteLength);
-      this.fire("message", { type: "message", data });
+      this.fire("message", { type: "message", data: ownBuffer(message) });
     }
   }
   ended(code, reason, failed) {
@@ -2414,6 +2419,11 @@ var RelaySocket = class {
     setTimeout(() => this.ended(code, reason, false), 0);
   }
 };
+function ownBuffer(message) {
+  const { buffer, byteOffset, byteLength } = message;
+  if (byteOffset === 0 && byteLength === buffer.byteLength) return buffer;
+  return buffer.slice(byteOffset, byteOffset + byteLength);
+}
 function both(given2, own) {
   return given2 ? () => {
     given2();

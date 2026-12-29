@@ -4,11 +4,11 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 
-import { ALWAYS_SECRET, SECRET_ARGS } from "../src/disk.js";
+import { ALWAYS_SECRET, SECRET_ARGS, keptOffDevice } from "../src/disk.js";
 import { FLAG_BINARY, FLAG_DEFLATE, VERSION, writeFrame } from "../src/frames.js";
 import type { ClientFrame, Row } from "../src/frames.js";
 import { startLocal } from "../src/local.js";
@@ -42,7 +42,7 @@ test("a long command or read is deflated, smaller, and inflates to the same JSON
   }
 });
 
-test("only from 512 bytes of JSON, only when smaller, and only as large as a hub inflates", () => {
+test("only from 512 bytes of JSON, only when smaller, and only up to 2 MiB", () => {
   const of = (n: number) => {
     const empty = writeFrame(cmd("thread.send", { text: "" })).length;
     return cmd("thread.send", { text: "x".repeat(n - empty) });
@@ -55,8 +55,9 @@ test("only from 512 bytes of JSON, only when smaller, and only as large as a hub
   const frame = cmd("thread.send", { text: once });
   const bytes = encode(frame);
   assert.ok(bytes.length <= Buffer.byteLength(writeFrame(frame)) + 2, "never larger");
-  // Past what a hub inflates to: as it is, so the relay's bound refuses it here rather than the hub closing the line.
-  plain(cmd("thread.send", { text: "x".repeat(DEFLATE_MOST) }), "too large to inflate");
+  assert.equal(DEFLATE_MOST, 2 * 1024 * 1024);
+  assert.equal(encode(of(DEFLATE_MOST))[1], FLAG_DEFLATE);
+  plain(of(DEFLATE_MOST + 1), "a byte past: it would hold its thread up too long");
 });
 
 test("a file's bytes stay as they are on a binary line, and are deflated as base64 on any other", () => {
@@ -89,6 +90,18 @@ test("a frame that may carry a secret is never deflated, however long", () => {
   for (const name of ["account.add", "api_provider.add", "api_provider.update", "dictation.set_transcription", "sandbox_provider.add", "plugin.attach"]) frames.push([name, cmd(name, { note: LONG, key: "sk-1" })]);
   for (const name of ["integration.owner_step", "integration.owner_step_input", "integration.owner_step_start"]) frames.push([name, cmd(name, { note: LONG })]);
   frames.push(["channel.add", cmd("channel.add", { note: LONG, secrets: [{ name: "TOKEN", value: "x" }] })]);
+  // A View's sign-in, whatever it is of; what is typed into a terminal; and a read not known here.
+  const connect = (bundle: Record<string, unknown>) => ({ t: "get", req: 1, what: "sidebar_page_auth", provider: "p", action: { op: "connect", bundle } });
+  frames.push(["a cookie jar", connect({ kind: "cookies", cookies: LONG })]);
+  frames.push(["headers", connect({ kind: "bearer", extra_headers: { "X-Key": LONG } })]);
+  frames.push(["a label alone", connect({ kind: "cookies", account_label: LONG })]);
+  frames.push(["a paste", { t: "get", req: 1, what: "terminal_input", node: "nod_1", terminal_id: "pty-1", viewer_id: "v", seq: 1, data_b64: Buffer.from(LONG).toString("base64") }]);
+  frames.push(["a read of no kind known", { t: "get", req: 1, what: "zz_new", note: LONG }]);
+  // Those fields in a read or a command that may be deflated otherwise.
+  for (const key of ["cookies", "extra_headers"]) {
+    frames.push([`${key} of a read`, read("some.read", { note: LONG, [key]: "x" })]);
+    frames.push([`${key} of a command`, cmd("some.command", { note: LONG, [key]: { A: "x" } })]);
+  }
   for (const [why, frame] of frames) {
     assert.equal(mayDeflate(frame as ClientFrame), false, why);
     plain(frame as ClientFrame, why);
@@ -108,6 +121,54 @@ test("the names guarded here are the hub's own (`pill_proto::vault`)", () => {
   const history = /SECRET_HISTORY_READ: &str = "([^"]+)"/.exec(reads)?.[1];
   assert.ok(history && body("guarded_read").includes("SECRET_HISTORY_READ"));
   for (const name of [...said(body("guarded_read")), history]) assert.equal(mayDeflate(read(name, { note: LONG })), false, name);
+});
+
+/** The source of a crate's file. */
+const rust = (path: string) => readFileSync(join(PILL, path), "utf8");
+/** Each struct of a Rust source with its fields: their names and types. */
+function structs(source: string): Map<string, Array<{ name: string; type: string }>> {
+  const out = new Map<string, Array<{ name: string; type: string }>>();
+  for (const [, name, body] of source.matchAll(/^pub struct (\w+) \{\n([\s\S]*?)^\}/gm)) {
+    out.set(name!, [...body!.matchAll(/^    pub (\w+): (.+),$/gm)].map((f) => ({ name: f[1]!, type: f[2]! })));
+  }
+  return out;
+}
+
+test("every command that takes a pasted key (`PastedKey`) is kept off the device and never deflated", () => {
+  const source = rust("crates/proto/src/command.rs");
+  /** Each command: its name, its variant, its arguments' type. */
+  const commands = [...source.matchAll(/^    "([\w.]+)" => (\w+)\((?:\w+::)*(\w+)\)/gm)].map((m) => ({ name: m[1]!, variant: m[2]!, args: m[3]! }));
+  assert.ok(commands.length > 300, `${commands.length} commands read`);
+  // A command's arguments may be in any file of the crate.
+  const files = readdirSync(join(PILL, "crates/proto/src")).filter((f) => f.endsWith(".rs"));
+  const fields = new Map(files.flatMap((f) => [...structs(rust(`crates/proto/src/${f}`))]));
+  const pasted: string[] = [];
+  for (const { name, args } of commands) {
+    for (const field of fields.get(args) ?? []) {
+      const given = /\bPastedKey\b/.test(field.type) ? LONG : /\bSecretName\b/.test(field.type) ? [{ name: "TOKEN", value: LONG }] : null;
+      if (given === null) continue;
+      pasted.push(name);
+      const carried = { note: LONG, [field.name]: given };
+      assert.equal(keptOffDevice(name, carried), true, `${name}'s ${field.name} is kept off the device`);
+      plain(cmd(name, carried), `${name}'s ${field.name}`);
+    }
+  }
+  // Those the hub takes a pasted value out of (`carries_pasted`) are all among them.
+  const body = /fn carries_pasted\(command: &Command\) -> bool \{([\s\S]*?)^\}/m.exec(rust("crates/hub/src/way_in.rs"))?.[1] ?? assert.fail("no carries_pasted");
+  const taken = [...body.matchAll(/Command::(\w+)\(a\)/g)].map((m) => commands.find((c) => c.variant === m[1])?.name ?? m[1]!);
+  assert.ok(taken.includes("pill_router.connect") && taken.includes("pill_router.update") && taken.length >= 12, taken.join());
+  for (const name of taken) assert.ok(pasted.includes(name), `${name} takes a pasted value`);
+  // Without its key a command is kept, and may be deflated, as ever.
+  assert.equal(keptOffDevice("pill_router.update", { enabled: true }), false);
+});
+
+test("a sign-in for a View (`PageAuthBundle`) has no secret this does not know by name", () => {
+  const bundle = structs(rust("crates/proto/src/sidebar_page.rs")).get("PageAuthBundle") ?? assert.fail("no PageAuthBundle");
+  const names = bundle.map((f) => f.name);
+  assert.ok(names.includes("cookies") && names.includes("extra_headers") && names.includes("secret"), names.join());
+  const open = ["kind", "token_type", "expires_at", "account_label"];
+  // By the field's name alone: the read it goes in is never deflated at all.
+  for (const name of names) assert.equal(mayDeflate(read("some.read", { [name]: "x" })), open.includes(name), name);
 });
 
 test("the real feed reads a deflated command: a long message arrives whole, and one deflated beside plain ones in order", async () => {

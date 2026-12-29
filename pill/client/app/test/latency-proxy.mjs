@@ -62,11 +62,12 @@ function frameReader(onFrame) {
     }
   };
 }
-/** The line's frame a WebSocket message carries, or null: `[1, 0, ...JSON]`, read. */
+/** The line's frame a WebSocket message carries, or null: `[1, 0, ...JSON]`, or `[1, 1, ...JSON deflated]`, read. */
 function pillMessage(f) {
-  if (f.op !== 2 || !f.fin || f.payload.length < 3 || f.payload[0] !== 1 || f.payload[1] !== 0) return null;
+  if (f.op !== 2 || !f.fin || f.payload.length < 3 || f.payload[0] !== 1 || f.payload[1] > 1) return null;
   try {
-    return JSON.parse(f.payload.subarray(2).toString("utf8"));
+    const body = f.payload[1] & 1 ? inflateRawSync(f.payload.subarray(2)) : f.payload.subarray(2);
+    return JSON.parse(body.toString("utf8"));
   } catch {
     return null;
   }
