@@ -126,9 +126,11 @@ test("the confirm before other machines: a machine's own tool is held in its san
   }
   // Every other built-in tool with a trigger is held whole, and says nothing of triggers.
   for (const e of ["github", "docker"].map(byId)) assert.doesNotMatch(D.othersAsk(e, 1).lead, /trigger/, e.id);
+  // Uber's one trigger is an agent's to subscribe to, listed nowhere: said all the same.
+  assert.equal(byId("uber").triggers.length, 0);
   // The hub's word wins over the bundled one, for a tool with triggers alone.
   const uber = byId("uber");
-  const as = (unconfined, triggers = uber.triggers) => D.othersAsk({ ...uber, triggers, raw: { ...uber.raw, runtime: { ...uber.raw.runtime, unconfined } } }, 1).lead;
+  const as = (unconfined, triggers = uber.raw.triggers) => D.othersAsk({ ...uber, raw: { ...uber.raw, triggers, runtime: { ...uber.raw.runtime, unconfined } } }, 1).lead;
   for (const plain of [as(false), as(undefined), as(true, [])]) assert.equal(plain, D.othersAsk(byId("github"), 1).lead);
   // A plugin kept to its machine says the same, by its mode.
   assert.match(G.pluginOthersAsk("Dia Tools", "Mac mini", runs("stdio_mcp", { local_host_only: true })).lead, /^Dia Tools acts with the access Mac mini has\. .* can then use it on Mac mini through Pill\./);

@@ -1722,7 +1722,7 @@ test("a hub's own plugins: listed even when there are none, each with its kind a
   // What of its machine's own it uses, and whether its sandbox holds it: each only where the hub says it outright.
   const uses = { macos_node_only: true, files: ["~/Notes"], os_permissions: ["calendars"], unconfined: true };
   const usesOf = ({ macos_node_only, files, os_permissions, unconfined }) => ({ macos_node_only, files, os_permissions, unconfined });
-  assert.deepEqual(usesOf(API.readRuns({ ...uses, files: ["~/Notes", "", 1] })), uses);
+  assert.deepEqual(usesOf(API.readRuns({ ...uses, files: ["~/Notes", "", null] })), uses);
   for (const none of [{}, { macos_node_only: "yes", files: [""], os_permissions: "calendars", unconfined: 1 }]) for (const k of Object.keys(uses)) assert.ok(!(k in API.readRuns(none)), k);
   assert.deepEqual([API.readRuns({}).local_host_only, API.readRuns({ local_host_only: "yes" }).local_host_only, API.readRuns({ mode: "stdio_mcp", local_host_only: true }).local_host_only], [false, false, true]);
 });

@@ -194,10 +194,11 @@ export const othersOn = (k: Pick<ConnectionRow, "proxy_allowed"> | undefined): b
  * bridge (never sandboxed). So does one that is on any machine but runs outside the sandbox (Uber's triggers). Any other
  * says only who can then reach it.
  */
-export function othersAsk(e: Pick<Entry, "auth" | "name"> & Partial<Pick<Entry, "local" | "raw" | "triggers">>, profiles: number): { title: string; lead: string } {
+export function othersAsk(e: Pick<Entry, "auth" | "name"> & Partial<Pick<Entry, "local" | "raw">>, profiles: number): { title: string; lead: string } {
   const need = t(profiles ? "settingsInline.detail.theyStillNeedAccessProfile.yes" : "settingsInline.detail.theyStillNeedAccessProfile.no");
   const mcp = e.raw?.runtime?.mode === "stdio_mcp";
-  const outside = !!e.raw?.runtime?.unconfined && (mcp || !!e.triggers?.length);
+  // The manifest's own triggers: `triggers` leaves out those an agent alone subscribes to (Uber's), from any machine.
+  const outside = !!e.raw?.runtime?.unconfined && (mcp || !!e.raw.triggers?.length);
   const how = t(mcp ? "settingsInline.detail.machineThroughPill" : outside ? "settingsInline.detail.hereThroughPillHeldSandboxNotTriggers" : "settingsInline.detail.hereThroughPillHeldSandbox");
   const lead =
     e.auth === "extension_pair"
