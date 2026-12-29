@@ -11,6 +11,7 @@
 //   telegram-5-late      the tool there, the code late (LONG_WAIT_MS, made short)
 //   telegram-6-late-number  the same, by phone number
 //   <kind>-setup         github, wacli, helm, resend, uber (its companion), your-browser, contabo (its longest form)
+//   uber-free, uber-held its companion before and while it is added, with another machine to choose: Runs on is held
 //   dictation-list, dictation-page, dictation-percent
 //   harness-updating, harness-install
 //
@@ -22,7 +23,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
-import { missing } from "./integrations-live-node.mjs";
+import { liveNode, missing } from "./integrations-live-node.mjs";
 import { PHONE, offerInAppLogin, openSheet, press as pressIn, telegramNode, type, until } from "./integrations-telegram-live.mjs";
 import { HOLD, KINDS, SHORT, closeSheet, load, openKind, press, sleep, standIn, telegramSheet, unseed, waitAt } from "./integrations-setup-wait-lib.mjs";
 
@@ -225,6 +226,7 @@ for (const [view, width, height, finger] of VIEWS) {
   }
   offerInAppLogin(false);
   const app = await openApp({ width, height, plugins: true });
+  let mini;
   try {
     await coarse(app, finger);
     const studio = await standIn(app);
@@ -242,17 +244,35 @@ for (const [view, width, height, finger] of VIEWS) {
           await press(app, k.press);
           await until(() => app.run(`!!document.querySelector('.u-setup')`), 10_000);
           await shot(app, `${k.id}-setup`, tag, { finger, ...SETUP(k.name) });
-          // Its companion's machine is held while it is put there.
-          if (k.id === "uber" && !(await app.run(`document.querySelector('.u-sheet .um-int-setup-on select')?.disabled === true`))) missed.push(`uber-setup-${tag}: Runs on can be changed`);
         } catch (e) {
           missed.push(`${k.id} ${tag}: ${said(e)}`);
         }
         await closeSheet(app);
       }
     }
+    if (view !== "phone") {
+      mini = await liveNode(app, { name: "Mac mini" });
+      const k = KINDS.find((k) => k.id === "uber");
+      const held = () => app.run(`document.querySelector('.u-sheet .um-int-setup-on [data-k="on"] select')?.disabled ?? null`);
+      for (const mode of MODES) {
+        const tag = `${view}-${mode === "ink" ? "dark" : "light"}`;
+        await load(app, mode);
+        unseed(app.hub, k.id);
+        await openKind(app, k, studio.id);
+        await shot(app, "uber-free", tag, { finger, must: ["Runs on", "Add Web Browser"], never: ["Setting up"] });
+        if ((await held()) !== false) missed.push(`uber-free-${tag}: Runs on cannot be changed`);
+        await app.run(`(globalThis.__wbHold = { "integration.install": 60000 }, true)`);
+        await press(app, k.press);
+        await until(() => app.run(`!!document.querySelector('.u-setup')`), 10_000);
+        await shot(app, "uber-held", tag, { finger, ...SETUP(k.name) });
+        if ((await held()) !== true) missed.push(`uber-held-${tag}: Runs on can be changed`);
+        await closeSheet(app);
+      }
+    }
   } catch (e) {
     missed.push(`${view}: ${said(e)}`);
   } finally {
+    await mini?.stop();
     await app.close();
   }
 }

@@ -17,9 +17,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
-import { missing } from "./integrations-live-node.mjs";
+import { liveNode, missing } from "./integrations-live-node.mjs";
 import { CODE, PHONE, field, offerInAppLogin, openSheet, press as pressIn, sheetText, telegramNode, type, until } from "./integrations-telegram-live.mjs";
-import { BEAT, HOLD, KINDS, LIVE, MINUTES, RECORD, SHORT, TOO_SOON, button, closeSheet, fill, left, load, openKind, press, sleep, standIn, telegramSheet, unseed, waitAt, words } from "./integrations-setup-wait-lib.mjs";
+import { BEAT, HOLD, KINDS, LIVE, MINUTES, RECORD, SHORT, TOO_SOON, button, closeSheet, fill, left, load, openKind, press, rows, sleep, standIn, telegramSheet, unseed, waitAt, words } from "./integrations-setup-wait-lib.mjs";
 
 const why = missing();
 const J = JSON.stringify;
@@ -296,10 +296,14 @@ test("Telegram's code late once its tool is there: said so after the wait, never
 
 test("Runs on is held while Web Browser is added to the machine it shows, and is the member's again after", { skip: why || false, timeout: 120_000 }, async (t) => {
   const { app, studio } = await world(t);
+  let mini;
   const ON = `document.querySelector('.u-sheet .um-int-setup-on [data-k="on"] select')`;
   const on = () => app.run(`(() => { const s = ${ON}; return s && { value: s.value, name: s.selectedOptions[0]?.textContent, disabled: s.disabled, open: [...s.options].filter((o) => !o.disabled).length }; })()`);
   try {
     const k = KINDS.find((k) => k.id === "uber");
+    // Another machine that could keep it: with one alone, Runs on is its name, and there is nothing to change.
+    mini = await liveNode(app, { name: "Mac mini" });
+    await load(app);
     unseed(app.hub, k.id);
     await openKind(app, k, studio.id);
     const before = await on();
@@ -314,8 +318,10 @@ test("Runs on is held while Web Browser is added to the machine it shows, and is
     assert.ok(await until(() => button(app, /^Open sign-in window$/), 10_000), await words(app));
     const after = await on();
     assert.deepEqual([after.value, after.disabled], [before.value, false], "free again, on the machine it was added to");
+    assert.equal(rows(app.hub, "integration_connection").find((c) => c.integration_id === "agent-browser")?.default_node_id, studio.id, "and connected there");
     await closeSheet(app);
   } finally {
+    await mini?.stop();
     await app.close();
   }
 });
