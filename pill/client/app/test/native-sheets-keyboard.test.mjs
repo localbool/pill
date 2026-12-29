@@ -157,7 +157,7 @@ test("pointer-driver sheets keep parity with the keys: the library's own reading
   const MENU = "\\.u-menu\\.u-menu-sheet\\[data-driver=pointer\\]";
   // The shell's `--kb` stands in for the library's reading only on a host the library does not mark, or marks with its
   // reading at 0 (ui-sdk from 0.1.0-beta.26), or on any under the native app's keys or bar: never over the library's inline reading on a web host it marks.
-  const kbRule = (s, sel, sp) => new RegExp(`html:is\\(\\[data-u-kb\\],${sp}\\[data-u-kb-bar\\]\\) \\[popover\\]:is\\(:not\\(\\[data-keyboard\\]\\),${sp}\\[style\\*="--keyboard-inset: 0px"\\]\\):has\\(>${sp}${sel}\\),\\s*html:is\\(\\[data-u-kb=${s}native${s}\\],${sp}\\[data-u-kb-bar=${s}native${s}\\]\\) \\[popover\\]:has\\(>${sp}${sel}\\)\\s*\\{\\s*--keyboard-inset:\\s*var\\(--kb,\\s*0px\\) !important;?\\s*\\}`);
+  const kbRule = (s, sel, sp) => new RegExp(`html:is\\(\\[data-u-kb\\],${sp}\\[data-u-kb-bar\\]\\) \\[popover\\]:is\\(:not\\(\\[data-keyboard\\]\\),${sp}\\[style\\*="--keyboard-inset:0px"\\],${sp}\\[style\\*="--keyboard-inset: 0px"\\]\\):has\\(>${sp}${sel}\\),\\s*html:is\\(\\[data-u-kb=${s}native${s}\\],${sp}\\[data-u-kb-bar=${s}native${s}\\]\\) \\[popover\\]:has\\(>${sp}${sel}\\)\\s*\\{\\s*--keyboard-inset:\\s*var\\(--kb,\\s*0px\\) !important;?\\s*\\}`);
   assert.match(app, kbRule("", MENU, ""), "the kit menu's host");
   assert.doesNotMatch(app, /html:is\(\[data-u-kb\],\[data-u-kb-bar\]\) \[popover\]:has\(/, "app.css: no unconditional override of the library's reading left");
   // The model picker: the split is its pointer driver's alone (Review 1 P2-3); its scroll-snap driver's host (a finger's)
@@ -170,10 +170,10 @@ test("pointer-driver sheets keep parity with the keys: the library's own reading
   );
   // On a web host the library marks, the sheet is sized from the host and the library's own `--visual-viewport-height`,
   // written with its inset at once: a second jump (either way) sizes it as the library measures it, never a frame later.
-  assert.match(app, new RegExp(`html:not\\(\\[data-u-kb=native\\],\\[data-u-kb-bar=native\\]\\) \\[popover\\]\\[data-keyboard\\]:not\\(\\[style\\*="--keyboard-inset: 0px"\\]\\)>${MENU}\\{max-height:min\\(86dvh,calc\\(100% - var\\(--_sheet-gap\\)\\),calc\\(var\\(--visual-viewport-height,100dvh\\) - var\\(--_sheet-gap\\)\\)\\)\\}`));
+  assert.match(app, new RegExp(`html:not\\(\\[data-u-kb=native\\],\\[data-u-kb-bar=native\\]\\) \\[popover\\]\\[data-keyboard\\]:not\\(\\[style\\*="--keyboard-inset:0px"\\],\\[style\\*="--keyboard-inset: 0px"\\]\\)>${MENU}\\{max-height:min\\(86dvh,calc\\(100% - var\\(--_sheet-gap\\)\\),calc\\(var\\(--visual-viewport-height,100dvh\\) - var\\(--_sheet-gap\\)\\)\\)\\}`));
   assert.match(
     picker,
-    /html:not\(\[data-u-kb="native"\], \[data-u-kb-bar="native"\]\) \[popover\]\[data-keyboard\]:not\(\[style\*="--keyboard-inset: 0px"\]\) > \.u-mp\.u-mp-sheet\[data-driver="pointer"\],\s*html:not\(\[data-u-kb="native"\], \[data-u-kb-bar="native"\]\) \[popover\]\[data-keyboard\]:not\(\[style\*="--keyboard-inset: 0px"\]\) > \.u-mp\[data-presentation="sheet"\]\[data-driver="pointer"\] \{\s*height: min\(\s*86dvh,\s*calc\(100% - var\(--_sheet-gap\)\),\s*calc\(var\(--visual-viewport-height, 100dvh\) - var\(--_sheet-gap\)\),\s*calc\(var\(--u-mp-h\) \+ 64px \+ max\(12px, var\(--u-safe-b\)\)\)\s*\);\s*\}/,
+    /html:not\(\[data-u-kb="native"\], \[data-u-kb-bar="native"\]\) \[popover\]\[data-keyboard\]:not\(\[style\*="--keyboard-inset:0px"\], \[style\*="--keyboard-inset: 0px"\]\) > \.u-mp\.u-mp-sheet\[data-driver="pointer"\],\s*html:not\(\[data-u-kb="native"\], \[data-u-kb-bar="native"\]\) \[popover\]\[data-keyboard\]:not\(\[style\*="--keyboard-inset:0px"\], \[style\*="--keyboard-inset: 0px"\]\) > \.u-mp\[data-presentation="sheet"\]\[data-driver="pointer"\] \{\s*height: min\(\s*86dvh,\s*calc\(100% - var\(--_sheet-gap\)\),\s*calc\(var\(--visual-viewport-height, 100dvh\) - var\(--_sheet-gap\)\),\s*calc\(var\(--u-mp-h\) \+ 64px \+ max\(12px, var\(--u-safe-b\)\)\)\s*\);\s*\}/,
   );
   // The scroll-snap driver's sheet is left as it was: its base height, and no rule of these names it. The one that does
   // keeps a drag in the picker's list, and sets nothing else.

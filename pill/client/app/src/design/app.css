@@ -204,8 +204,8 @@ html[data-u-kb] .bd .app.r27>.th>.desk[data-desk=new]~.cmp{--_cmp-desk:20px}
    `--visual-viewport-height`, as it measures the sheet for its slide: a second jump of the keys (a prediction bar come
    or gone) sizes the sheet then, either way, never a frame later from `--app-h`. Its host's own
    reading is left alone there; the shell's stands in for it only on a host of the shell's (itm_01MAC5SK653CAE8Z4Z7T40Q68M). */
-html:not([data-u-kb=native],[data-u-kb-bar=native]) [popover][data-keyboard]:not([style*="--keyboard-inset: 0px"])>.u-menu.u-menu-sheet[data-driver=pointer]{max-height:min(86dvh,calc(100% - var(--_sheet-gap)),calc(var(--visual-viewport-height,100dvh) - var(--_sheet-gap)))}
-html:is([data-u-kb],[data-u-kb-bar]) [popover]:is(:not([data-keyboard]),[style*="--keyboard-inset: 0px"]):has(>.u-menu.u-menu-sheet[data-driver=pointer]),html:is([data-u-kb=native],[data-u-kb-bar=native]) [popover]:has(>.u-menu.u-menu-sheet[data-driver=pointer]){--keyboard-inset:var(--kb,0px) !important}
+html:not([data-u-kb=native],[data-u-kb-bar=native]) [popover][data-keyboard]:not([style*="--keyboard-inset:0px"],[style*="--keyboard-inset: 0px"])>.u-menu.u-menu-sheet[data-driver=pointer]{max-height:min(86dvh,calc(100% - var(--_sheet-gap)),calc(var(--visual-viewport-height,100dvh) - var(--_sheet-gap)))}
+html:is([data-u-kb],[data-u-kb-bar]) [popover]:is(:not([data-keyboard]),[style*="--keyboard-inset:0px"],[style*="--keyboard-inset: 0px"]):has(>.u-menu.u-menu-sheet[data-driver=pointer]),html:is([data-u-kb=native],[data-u-kb-bar=native]) [popover]:has(>.u-menu.u-menu-sheet[data-driver=pointer]){--keyboard-inset:var(--kb,0px) !important}
 .bd .app.r27>.th>.cmp>.comp>*{flex:none}
 /* ui-sdk opens every menu, popover and picker in the browser's top layer, placed against its trigger (flipped and
    shifted to stay in the window). The browser's own [popover] look (CanvasText on Canvas, a solid border, padding,

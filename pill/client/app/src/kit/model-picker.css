@@ -103,7 +103,7 @@
    driver's alone: the scroll-snap driver's sheet (a finger's) is sized from `--app-h` a frame later, so its host keeps
    the shell's reading under the keys or a bar, as it always has. */
 html:is([data-u-kb], [data-u-kb-bar]) [popover]:has(> .u-mp.u-mp-sheet:not([data-driver="pointer"]), > .u-mp[data-presentation="sheet"]:not([data-driver="pointer"])),
-html:is([data-u-kb], [data-u-kb-bar]) [popover]:is(:not([data-keyboard]), [style*="--keyboard-inset: 0px"]):has(> .u-mp.u-mp-sheet[data-driver="pointer"], > .u-mp[data-presentation="sheet"][data-driver="pointer"]),
+html:is([data-u-kb], [data-u-kb-bar]) [popover]:is(:not([data-keyboard]), [style*="--keyboard-inset:0px"], [style*="--keyboard-inset: 0px"]):has(> .u-mp.u-mp-sheet[data-driver="pointer"], > .u-mp[data-presentation="sheet"][data-driver="pointer"]),
 html:is([data-u-kb="native"], [data-u-kb-bar="native"]) [popover]:has(> .u-mp.u-mp-sheet[data-driver="pointer"], > .u-mp[data-presentation="sheet"][data-driver="pointer"]) {
   --keyboard-inset: var(--kb, 0px) !important;
 }
@@ -111,8 +111,8 @@ html:is([data-u-kb="native"], [data-u-kb-bar="native"]) [popover]:has(> .u-mp.u-
    of the visual viewport (`--visual-viewport-height`, written with its inset), so it is at its new size as the library
    measures it for its slide, the keys growing or shrinking: never a frame later from `--app-h`, which the driver sprang
    to on top of the slide. The scroll-snap driver places the sheet in its own viewport, and is left as it is. */
-html:not([data-u-kb="native"], [data-u-kb-bar="native"]) [popover][data-keyboard]:not([style*="--keyboard-inset: 0px"]) > .u-mp.u-mp-sheet[data-driver="pointer"],
-html:not([data-u-kb="native"], [data-u-kb-bar="native"]) [popover][data-keyboard]:not([style*="--keyboard-inset: 0px"]) > .u-mp[data-presentation="sheet"][data-driver="pointer"] {
+html:not([data-u-kb="native"], [data-u-kb-bar="native"]) [popover][data-keyboard]:not([style*="--keyboard-inset:0px"], [style*="--keyboard-inset: 0px"]) > .u-mp.u-mp-sheet[data-driver="pointer"],
+html:not([data-u-kb="native"], [data-u-kb-bar="native"]) [popover][data-keyboard]:not([style*="--keyboard-inset:0px"], [style*="--keyboard-inset: 0px"]) > .u-mp[data-presentation="sheet"][data-driver="pointer"] {
   height: min(
     86dvh,
     calc(100% - var(--_sheet-gap)),
