@@ -20,9 +20,11 @@ It fits personal builds and sharing with friends and family without TestFlight, 
 
 ## Provenance
 
-npm `appdrop@0.14.1`, published from https://github.com/expo/appdrop (`packages/appdrop`, per its `package.json` `repository.directory`), binary `appdrop` → `cli.mjs`, install scripts off (`allow_scripts: false`; the package declares none for install, only `test` and `prepack`).
+npm `appdrop@0.14.1`, whose `package.json` names https://github.com/expo/appdrop (`packages/appdrop`) as its source, binary `appdrop` → `cli.mjs`, install scripts off (`allow_scripts: false`; the package declares none for install, only `test` and `prepack`).
 
 Tarball SHA-256 `d11984dda2479f9b6e52d48ded450df25b0e52cacb0da0f1b653289d8bde23bb`, re-computed from the registry download and matched.
+
+That repository is not public: GitHub answers 404 for it (checked 2026-12-29), and npm carries no provenance attestation for this version. What was read is the published package itself, which is plain, unminified JavaScript under the MIT license.
 
 The package has **zero npm dependencies**: nine files (`cli.mjs`, `lib.mjs`, `chat.mjs`, `chat-image.mjs`, `android.mjs`, `artifact-types.mjs`, `macos.mjs`, `agent-chat.md`, `README.md`), all read in full. It needs Node 18 or later (`engines.node`).
 
@@ -111,7 +113,7 @@ Single profile. `APPDROP_HOME` is the profile's own folder; nothing is read from
 
 ## Advisories
 
-OSV query for `npm:appdrop@0.14.1` on 2026-12-19: no known vulnerabilities.
+OSV query for `npm:appdrop@0.14.1` on 2026-12-19: no known vulnerabilities. OSV is the only advisory source: the upstream repository is not public, so it has no GitHub security advisories to read. The daily audit still asks for them, and counts them if the repository opens.
 
 ## Notes
 
