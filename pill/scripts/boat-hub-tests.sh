@@ -1,15 +1,19 @@
 #!/bin/sh
 # Runs pill-hub's whole test suite (the unit tests of its library and of its
 # pill-hub bin, and every integration test binary) in one command on one Linux build sandbox, with the
-# disk it takes bounded: in a job_start sandbox of size large (8 CPUs, 16 GB,
-# 147 GB disk), `sandbox: { size: "large" }`.
+# disk it takes bounded: in a job_start sandbox of size xlarge (16 CPUs,
+# 32 GB), `sandbox: { size: "xlarge" }`, or for --tests alone one of size
+# large (8 CPUs, 16 GB), `sandbox: { size: "large" }`.
 #
 #   bash pill/scripts/boat-rust-tools.sh && sh pill/scripts/boat-hub-tests.sh
 #
-# A default sandbox (4 CPUs, 8 GB) is too small for any of it: rustc was
-# killed (SIGKILL) compiling the library's unit tests there even at one job
-# and with no debug info, and the integration tests timed out under the load
-# (some 130 false failures, hours to run). Said at the start below 12 GiB.
+# The library's unit tests are one rustc that outgrows a large sandbox: it
+# was killed (SIGKILL) there at 15.1 GiB, at one job and with no debug info
+# (Dec 2026), so no CARGO_BUILD_JOBS makes them fit. A default sandbox (4
+# CPUs, 8 GB) is too small for any of it: the integration tests timed out
+# under the load (some 130 false failures, hours to run). Said at the start:
+# below 24 GiB when the unit tests are to run, below 12 GiB when they are not
+# (the memory is MemTotal, or the cgroup's limit when lower).
 #
 # Every group in crates/hub/tests/ (a folder with a main.rs) and every file
 # beside them is a test binary of its own, each linking the whole hub: when
@@ -21,8 +25,9 @@
 # dependencies' rlibs) is built once and kept.
 #
 #   --lib            the unit tests only: the library's and the pill-hub
-#                    bin's (src/main.rs, src/board_cli.rs), as one batch
-#   --tests          the integration test binaries only (both by default)
+#                    bin's (src/main.rs, src/board_cli.rs), as one batch;
+#                    needs an xlarge sandbox, as the default (both) does
+#   --tests          the integration test binaries only; large is enough
 #   --batch N        integration test binaries per batch (default 16, or
 #                    PILL_HUB_TEST_BATCH)
 #   --shard I/N      only the I-th of N shards (1-based): the binaries are
@@ -123,12 +128,23 @@ fi
 if [ "$batches" = 0 ]; then echo "boat-hub-tests: nothing to run in shard $shard_i/$shard_n" >&2; exit 0; fi
 
 . "$here/boat-rust-env.sh"
+# The memory, read as boat-rust-env.sh reads it: MemTotal, or the cgroup v2
+# limit when lower; plain digits only, 0 when there is none to read.
 mem_kib=$(awk '/^MemTotal:/ { print $2; exit }' "${PILL_BOAT_MEMINFO:-/proc/meminfo}" 2>/dev/null || true)
-case "$mem_kib" in '' | *[!0-9]*) ;; *)
-  if [ "$mem_kib" -lt 12582912 ]; then
-    echo "boat-hub-tests: $((mem_kib / 1048576)) GiB of memory: too small for pill-hub's tests: at 8 GB the library's were killed out of memory compiling and the integration tests timed out under the load; run them on a large sandbox (sandbox: { size: \"large\" })" >&2
-  fi ;;
-esac
+case "$mem_kib" in '' | *[!0-9]* | 0*) mem_kib=0 ;; esac
+if [ "${#mem_kib}" -gt 18 ]; then mem_kib=0; fi
+cgroup=$(cat "${PILL_BOAT_CGROUP_MEM_MAX:-/sys/fs/cgroup/memory.max}" 2>/dev/null || true)
+case "$cgroup" in '' | *[!0-9]* | 0*) cgroup= ;; esac # `max` is no limit
+if [ -n "$cgroup" ] && [ "${#cgroup}" -le 18 ] && [ $((cgroup / 1024)) -gt 0 ] && [ $((cgroup / 1024)) -lt "$mem_kib" ]; then
+  mem_kib=$((cgroup / 1024))
+fi
+if [ "$mem_kib" -gt 0 ]; then
+  if [ "$do_lib" = 1 ] && [ "$mem_kib" -lt 25165824 ]; then
+    echo "boat-hub-tests: $((mem_kib / 1048576)) GiB of memory: too small for pill-hub's unit tests: the one rustc that compiles them needs some 16 GiB to itself and is killed out of memory on a large sandbox, even at CARGO_BUILD_JOBS=1; run them on an xlarge sandbox (sandbox: { size: \"xlarge\" }), or --tests alone on a large one" >&2
+  elif [ "$do_lib" = 0 ] && [ "$mem_kib" -lt 12582912 ]; then
+    echo "boat-hub-tests: $((mem_kib / 1048576)) GiB of memory: too small for pill-hub's integration tests: at 8 GB they timed out under the load; run them on a large sandbox (sandbox: { size: \"large\" })" >&2
+  fi
+fi
 if ! cargo nextest --version >/dev/null 2>&1; then
   echo "boat-hub-tests: cargo-nextest is not installed (bash pill/scripts/boat-rust-tools.sh)" >&2
   exit 1
