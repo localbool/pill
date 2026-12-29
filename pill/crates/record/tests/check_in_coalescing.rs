@@ -1328,7 +1328,13 @@ impl Launch {
 
     /// `thread`'s turn over, every check-in run, and an hour gone.
     fn rest(&mut self, thread: &ThreadId) {
-        turn(&mut self.w, thread);
+        begin(&mut self.w, thread);
+        self.rest_after(thread);
+    }
+
+    /// The same of the turn `thread` runs already.
+    fn rest_after(&mut self, thread: &ThreadId) {
+        end(&mut self.w, thread, HowEnded::Completed);
         let project = self.project.clone();
         settle(&mut self.w, &project);
         self.w.pass(HOUR);
@@ -1816,6 +1822,217 @@ fn what_a_routines_asker_leaves_unplaced_wakes_hive() {
                 assert!(told(&l.w, &opened[0].id).join("\n").contains(item.as_str()), "{case}: told of it");
             }
         }
+    }
+}
+
+/// Nor is what the hidden worker told of it on that run's behalf leaves in
+/// turn, however its turn ends: the project's own check-in is told of it, as
+/// nobody's run, and what that one leaves wakes nobody again. Never where Hive
+/// held it back on purpose meanwhile, nor for a routine that may not hand its
+/// placing on (invariant 9): one in test, or gone.
+#[test]
+fn what_a_routines_hidden_worker_leaves_too_goes_to_the_projects_check_in_once() {
+    type Meanwhile = fn(&mut Launch, &RoutineId, &ItemId);
+    let cases: [(&str, HowEnded, bool, Meanwhile); 5] = [
+        ("looked at, and left", HowEnded::Completed, true, |_, _, _| {}),
+        ("failed", HowEnded::Failed, true, |_, _, _| {}),
+        ("held back on purpose", HowEnded::Completed, false, |l, _, item| l.hold(item, None)),
+        ("its routine put in test", HowEnded::Completed, false, |l, routine, _| {
+            l.w.ok(l.w.member(), command("routine.test", json!({ "routine": routine })));
+        }),
+        ("its routine removed", HowEnded::Completed, false, |l, routine, _| {
+            l.w.ok(l.w.member(), command("routine.remove", json!({ "routine": routine })));
+        }),
+    ];
+    for waits in WAITS {
+        for (goes, how, handed_on, meanwhile) in cases {
+            let case = format!("{waits:?}, {goes}");
+            let mut l = Launch::new();
+            let project = l.project.clone();
+            let (routine, run) = routine_thread(&mut l);
+            let asker = l.coordinator_of(&run);
+            begin(&mut l.w, &asker);
+            let (item, ask) = l.files_and_asks(&asker, waits);
+            end(&mut l.w, &asker, HowEnded::Completed);
+            settle(&mut l.w, &project);
+            l.w.pass(HOUR);
+            answers(&mut l.w, &ask);
+            let before = check_ins(&l.w, &project).len();
+            turn(&mut l.w, &asker);
+            let own = l.opened_for(&routine, &item, before, &case);
+            assert!(!project_row(&l.w, &project).dispatch_pending, "{case}: the premise");
+
+            begin(&mut l.w, &own);
+            meanwhile(&mut l, &routine, &item);
+            end(&mut l.w, &own, how);
+            assert_eq!((l.w.item(&item).placing, project_row(&l.w, &project).dispatch_pending), (None, handed_on), "{case}: let go of");
+            l.w.tick();
+            let opened = check_ins(&l.w, &project).split_off(before + 1);
+            assert_eq!(opened.len(), usize::from(handed_on), "{case}: the project's own check-in");
+            let Some(check_in) = opened.first() else { continue };
+            assert_eq!(project_row(&l.w, &project).check_in.as_ref(), Some(&check_in.id), "{case}");
+            assert!(told(&l.w, &check_in.id).join("\n").contains(item.as_str()), "{case}: told of it");
+            assert!(check_in.queued.iter().all(|m| m.from_routine.is_none()), "{case}: as nobody's run: {:?}", check_in.queued);
+
+            turn(&mut l.w, &check_in.id);
+            for _ in 0..2 {
+                l.w.pass(EVENT_COALESCE_MS);
+                l.slot_freed();
+                l.w.tick();
+            }
+            assert_eq!((check_ins(&l.w, &project).len(), project_row(&l.w, &project).dispatch_pending), (before + 2, false), "{case}: once");
+        }
+    }
+}
+
+/// A routine's asker that will take no turn on the answer after all (moved
+/// away, archived with its turn on it running, or its turn dropped as it waited
+/// for room) loses nothing either.
+#[test]
+fn what_a_routines_asker_is_kept_from_wakes_hive() {
+    type Case = (&'static str, fn(&mut Launch, &ThreadId));
+    let cases: [Case; 3] = [
+        ("moved away", |l, asker| {
+            let other = l.w.project("Autumn launch");
+            l.w.ok(l.w.member(), command("thread.move", json!({ "thread": asker, "project": other })));
+        }),
+        ("archived mid-turn", |l, asker| {
+            begin(&mut l.w, asker);
+            assert_eq!(thread_row(&l.w, asker).state, ThreadState::Running, "the premise");
+            l.w.ok(l.w.member(), command("thread.archive", json!({ "thread": asker })));
+            assert_eq!(thread_row(&l.w, asker).state, ThreadState::Archived, "the premise");
+        }),
+        ("its queued turn dropped", |l, asker| {
+            let (hive, busy) = (l.hive.clone(), l.coordinator());
+            l.w.ok(l.w.member(), command("role.update", json!({ "role": hive, "at_once": 1 })));
+            begin(&mut l.w, &busy);
+            let wanted = l.w.hub(Command::HubTurnWanted(TurnWanted { thread: asker.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+            assert!(matches!(wanted.output, Output::Queued { .. }), "the premise: {:?}", wanted.output);
+            l.w.ok(l.w.member(), command("queue.cancel", json!({ "who": { "kind": "thread", "thread": asker } })));
+        }),
+    ];
+    for waits in WAITS {
+        for (goes, go) in cases {
+            let case = format!("{waits:?}, {goes}");
+            let mut l = Launch::new();
+            let project = l.project.clone();
+            let (_, run) = routine_thread(&mut l);
+            let asker = l.coordinator_of(&run);
+            begin(&mut l.w, &asker);
+            let (item, ask) = l.files_and_asks(&asker, waits);
+            end(&mut l.w, &asker, HowEnded::Completed);
+            settle(&mut l.w, &project);
+            l.w.pass(HOUR);
+            answers(&mut l.w, &ask);
+            assert_eq!(l.w.item(&item).placing.as_ref(), Some(&asker), "{case}: the premise");
+
+            let before = check_ins(&l.w, &project).len();
+            go(&mut l, &asker);
+            assert_eq!((l.w.item(&item).placing, project_row(&l.w, &project).dispatch_pending), (None, true), "{case}: let go of, for a check-in");
+            l.w.tick();
+            let opened = &check_ins(&l.w, &project)[before..];
+            assert_eq!(opened.len(), 1, "{case}: one check-in");
+            assert!(told(&l.w, &opened[0].id).join("\n").contains(item.as_str()), "{case}: told of it");
+        }
+    }
+}
+
+/// Whose the turn it ran last was says nothing of a routine's asker at rest:
+/// though that was another routine's, the answer to its own item is read on
+/// its next turn, the item its own till then, and nobody is woken beside it.
+#[test]
+fn a_routines_asker_at_rest_keeps_its_item_whosever_its_last_turn_was() {
+    for waits in WAITS {
+        let case = format!("{waits:?}");
+        let mut l = Launch::new();
+        let project = l.project.clone();
+        let (routine, run) = routine_thread(&mut l);
+        let (other, others) = routine_thread_named(&mut l, "Evening sweep");
+        let asker = l.coordinator_of(&run);
+        l.w.ok(World::agent(&others), command("thread.send", json!({ "thread": asker, "text": "Get the kit out." })));
+        begin(&mut l.w, &asker);
+        let (item, ask) = l.files_and_asks(&asker, waits);
+        l.rest_after(&asker);
+        let row = thread_row(&l.w, &asker);
+        assert_eq!((row.state, row.turn_routine.as_ref(), row.queued.len()), (ThreadState::Warm, Some(&other), 0), "{case}: the premise");
+        assert_eq!(l.w.item(&item).from_routine.as_ref(), Some(&routine), "{case}: the premise");
+
+        let before = check_ins(&l.w, &project).len();
+        let answered = answers(&mut l.w, &ask);
+        l.left_to(&answered, &asker, &item, before, &case);
+        l.slot_freed();
+        l.w.tick();
+        assert_eq!((check_ins(&l.w, &project).len(), project_row(&l.w, &project).dispatch_pending), (before, false), "{case}: nor before its turn starts");
+        turn(&mut l.w, &asker);
+        l.opened_for(&routine, &item, before, &case);
+    }
+}
+
+/// On another routine's turn now, that asker is not left its item for the
+/// answer: Hive is told on the item's own routine's behalf, and has the item
+/// as that turn ends, though the answer still waits there unread. Never both.
+#[test]
+fn a_routines_asker_on_anothers_turn_never_keeps_its_item_past_it() {
+    for waits in WAITS {
+        let case = format!("{waits:?}");
+        let mut l = Launch::new();
+        let project = l.project.clone();
+        let (routine, run) = routine_thread(&mut l);
+        let (other, others) = routine_thread_named(&mut l, "Evening sweep");
+        let asker = l.coordinator_of(&run);
+        l.w.ok(World::agent(&others), command("thread.send", json!({ "thread": asker, "text": "Get the kit out." })));
+        begin(&mut l.w, &asker);
+        assert_eq!(thread_row(&l.w, &asker).turn_routine.as_ref(), Some(&other), "{case}: the premise");
+        let (item, ask) = l.files_and_asks(&asker, waits);
+        let before = check_ins(&l.w, &project).len();
+        let answered = answers(&mut l.w, &ask);
+        let row = l.w.item(&item);
+        // Parked, it was let go of: the worker opened for it has it already.
+        assert_eq!((row.from_routine.as_ref(), row.placing.as_ref() == Some(&asker)), (Some(&routine), waits != Waits::Parked), "{case}: the premise: its to place while that turn runs");
+        let heard = events_of(&answered.events, EventKind::HiveTold);
+        assert!(heard.iter().all(|e| e.detail["thread"] != asker.as_str()), "{case}: not the asker: {:?}", answered.events);
+        assert!(!heard.is_empty() || project_row(&l.w, &project).dispatch_pending, "{case}: Hive has word of it: {:?}", answered.events);
+
+        end(&mut l.w, &asker, HowEnded::Completed);
+        let waiting = thread_row(&l.w, &asker).queued;
+        assert!(waiting.len() == 1 && waiting[0].text.contains("Which stock?"), "{case}: the premise: not read yet: {waiting:?}");
+        let own = l.opened_for(&routine, &item, before, &case);
+        l.w.tick();
+        turn(&mut l.w, &asker);
+        l.w.tick();
+        assert_eq!((check_ins(&l.w, &project).len(), l.w.item(&item).placing), (before + 1, Some(own)), "{case}: and nobody beside it");
+    }
+}
+
+/// Another routine's run's answer leaves a routine's asker at rest nothing
+/// (invariant 9): Hive is woken for its item, and it never has it.
+#[test]
+fn an_answer_of_another_routines_leaves_an_asker_at_rest_nothing() {
+    for waits in WAITS {
+        let case = format!("{waits:?}");
+        let mut l = Launch::new();
+        let project = l.project.clone();
+        let assistant = owners_assistant(&mut l.w);
+        let (sweep, run) = routine_thread(&mut l);
+        let (routine, opener) = routine_thread_named(&mut l, "Evening sweep");
+        let asker = l.coordinator_of(&opener);
+        begin(&mut l.w, &asker);
+        let (item, ask) = l.files_and_asks(&asker, waits);
+        l.rest_after(&asker);
+        l.w.ok(World::agent(&run), command("assistant.a2a.send", json!({ "text": "The kit's stock is still open." })));
+        begin(&mut l.w, &assistant);
+        assert_eq!(thread_row(&l.w, &assistant).turn_routine.as_ref(), Some(&sweep), "{case}: the premise");
+        assert_eq!((thread_row(&l.w, &asker).state, l.w.item(&item).from_routine.as_ref()), (ThreadState::Warm, Some(&routine)), "{case}: the premise");
+
+        let before = check_ins(&l.w, &project).len();
+        let answered = l.w.ok(World::agent(&assistant), command("ask.answer", json!({ "ask": ask, "part": "p1", "value": { "kind": "chosen", "options": ["matte"] } })));
+        l.hive_has(&answered, &asker, &item, &case);
+        l.w.tick();
+        let opened = &check_ins(&l.w, &project)[before..];
+        assert_eq!(opened.len(), 1, "{case}: one woken for it");
+        assert!(told(&l.w, &opened[0].id).join("\n").contains(item.as_str()), "{case}: told of it");
+        turn(&mut l.w, &asker);
+        assert_ne!(l.w.item(&item).placing.as_ref(), Some(&asker), "{case}: nor once it read the answer");
     }
 }
 

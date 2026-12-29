@@ -2069,7 +2069,9 @@ fn defer_to_asker(ctx: &mut Ctx, project: &ProjectId, item: &Item, told: Option<
 /// routine's run, on no routine's turn, by an answer given on none. A
 /// routine's run's item: to a thread that is that same routine's for good
 /// ([`crate::reduce::routine::permanent_thread_mark`]) and on no other's turn
-/// now, by an answer given by a person or on that routine's own run. Never to
+/// now, by an answer given by a person or on that routine's own run. Whose
+/// the turn it ran last was says nothing of one at rest: the row keeps it
+/// ([`Thread::turn_routine`]), and the answer is read on its next. Never to
 /// a thread people share that only runs a turn of that routine's now: it
 /// reads a person's answer on its next, which is nobody's run's.
 fn same_provenance(ctx: &Ctx, item: &Item, asker: &Thread) -> R<bool> {
@@ -2078,8 +2080,9 @@ fn same_provenance(ctx: &Ctx, item: &Item, asker: &Thread) -> R<bool> {
     let Some(routine) = item.from_routine.as_ref() else {
         return Ok(answered_for.is_none() && thread_mark(ctx, &asker.id)?.is_none());
     };
-    let theirs = |mark: &Option<RoutineId>| mark.as_ref().is_none_or(|by| by == routine);
-    Ok(theirs(&answered_for) && theirs(&asker.turn_routine) && permanent_thread_mark(ctx, &asker.id)?.as_ref() == Some(routine))
+    let theirs = |mark: Option<&RoutineId>| mark.is_none_or(|by| by == routine);
+    let turn_now = asker.turn_routine.as_ref().filter(|_| matches!(asker.state, ThreadState::Running | ThreadState::Queued));
+    Ok(theirs(answered_for.as_ref()) && theirs(turn_now) && permanent_thread_mark(ctx, &asker.id)?.as_ref() == Some(routine))
 }
 
 /// Whether a thread runs a turn, waits for room for one, or will be given
@@ -11806,10 +11809,17 @@ type Readied = Vec<(Item, Vec<(String, bool)>)>;
 /// grouped by the routine whose run readied or woke them (the item's own
 /// mark, else the change's), each group told on that run's behalf
 /// ([`with_acting_for`]), so a routine's line never folds into an
-/// unmarked tell or check-in, nor an unmarked line into a routine's. A
-/// routine's run's readied items to dispatch reach no turn of that run's:
-/// their placement is delegated to the project's own check-in
-/// ([`unblock_to_check_in`]); only what was told is told as the run's.
+/// unmarked tell or check-in, nor an unmarked line into a routine's.
+///
+/// A routine's run's item readied by an ask's answer never comes here while
+/// it is left to its asker of that same routine ([`defer_to_asker`]). One to
+/// dispatch that does come reaches no turn of that run's: its placement is
+/// delegated to the project's own check-in ([`unblock_to_check_in`]); only
+/// what was told is told as the run's. What was left to an asker falls back
+/// to that same check-in: at once where the asker goes without reading the
+/// answer ([`wake_released`]); where it read it and left the item, once the
+/// hidden worker told of it on the run's behalf ([`hive_turn_left_unplaced`])
+/// leaves it too ([`worker_left_unplaced`]).
 fn flush_unblock_wakes(ctx: &mut Ctx) -> R<()> {
     let pending = std::mem::take(&mut ctx.pending_unblock_wakes);
     if pending.is_empty() {
@@ -14745,7 +14755,11 @@ fn queued_turn_dropped(ctx: &mut Ctx, event: &Event) -> R<()> {
 /// already (a turn cut short is asked for again at once), and an item's own
 /// worker keeps its item when its turn completed with more told of that
 /// item waiting for its next ([`Placer::Starting`]): it is still that
-/// worker's, across the turns it takes for it. A failed turn, an interrupt
+/// worker's, across the turns it takes for it. So does the thread an ask's
+/// answer left it to while that answer waits unread ([`Placer::Told`]), but
+/// not past a turn of a routine's run the item is not of: while that ran, an
+/// answer for the item was refused it ([`same_provenance`]) and may have
+/// opened a worker beside it. A failed turn, an interrupt
 /// leaving it warm, a park or an archive frees it: to another live worker
 /// of that item placing it now or about to ([`heir`]), else to nobody. A
 /// cut hold ([`Item::cut_hold`]) freed so with no turn completed fails
@@ -14767,11 +14781,16 @@ fn release_reserved(ctx: &mut Ctx, project: &ProjectId, thread: &Thread, event: 
     let ended = event.kind == EventKind::TurnEnded;
     let how = event.detail["how"].as_str();
     let completed = ended && how == Some("completed");
+    // Whose run's the turn that ended was: still the row's.
+    let turn_of = thread.turn_routine.as_ref().filter(|_| ended);
     // Every reserved item has this one placer: read once.
     let current = placer(ctx, &thread.id)?;
     for mut item in reserved {
+        let anothers = turn_of.is_some_and(|by| item.from_routine.as_ref() != Some(by));
         let keep = match &current {
             Placer::Active => ended && how != Some("failed"),
+            // What it was told of the items it owns still names its next turn's.
+            Placer::Told { owned, .. } if anothers => completed && owned.contains(item.id.as_str()),
             next => completed && next.next_is_on(ctx, &item)?,
         };
         if keep {
@@ -15133,7 +15152,9 @@ fn outcome_resumed(ctx: &mut Ctx, event: &Event) -> R<()> {
 /// turn that ended leaving items it filed or had reserved unplaced wakes a
 /// check-in to place them (parked or archived instead, those it had
 /// reserved, [`wake_released`]; never a hidden worker's), a routine's run's own items told to Hive as that run's
-/// instead ([`hive_turn_left_unplaced`]). A check-in's own end never wakes another, nor does a worker
+/// instead ([`hive_turn_left_unplaced`]). A check-in's own end never wakes another, but for a
+/// routine's run's items that a hidden worker for one item or outcome leaves, which the
+/// project's own check-in places ([`worker_left_unplaced`]); nor does a worker
 /// turn that failed holding nothing (a harness failing at once would
 /// otherwise go round every cooldown; the schedule tries again), nor a
 /// slot freed with nothing ready but what the project's last check-in was
@@ -15183,8 +15204,14 @@ fn slot_freed(ctx: &mut Ctx, event: &Event) -> R<()> {
         wake_released(ctx, &project, &thread, &freed, Some(&swept))?;
     }
     // A check-in's own end, one shown as its turn ended too (the event
-    // says it was hidden then): never wakes another.
+    // says it was hidden then): never wakes another. One for a single item
+    // or outcome is not the project's own, which has what it leaves of a
+    // routine's run's. Its scope is read off its origin, kept once shown.
     if is_check_in(&thread) || event.detail["hidden"] == true {
+        let scoped = matches!(thread.origin.hub_scope(), Some(ReactionScope::Item { .. } | ReactionScope::Outcome { .. }));
+        if scoped && event.kind == EventKind::TurnEnded {
+            worker_left_unplaced(ctx, &project, &freed, &swept)?;
+        }
         return Ok(());
     }
     let Some(role) = thread.role.clone() else {
@@ -15237,10 +15264,7 @@ fn slot_freed(ctx: &mut Ctx, event: &Event) -> R<()> {
     // looked at again as the hold ends, never at each slot freed meanwhile.
     let policy: Project = ctx.need(project.as_str())?;
     let window = policy.check_in_policy.event_coalesce_ms();
-    // One whose wait came since is looked at all the same, once
-    // ([`news_again`]).
-    let mut on_purpose = crate::check_in_ops::ledger_held(ctx, &policy)?;
-    on_purpose.retain(|item| !policy.micro_check_in_marks.readied.contains(item));
+    let on_purpose = held_on_purpose(ctx, &policy)?;
     let (not_held, held_ids) = match on_purpose.is_empty() {
         true => ("", None),
         false => (" AND id NOT IN (SELECT value FROM json_each(?))", Some(Sql::Text(json!(on_purpose).to_string()))),
@@ -15433,6 +15457,37 @@ fn hive_turn_left_unplaced(ctx: &mut Ctx, project: &ProjectId, thread: &Thread, 
         })?;
     }
     Ok(())
+}
+
+/// A hidden worker for one item or outcome ended its turn leaving what it had
+/// reserved (`freed`) unplaced. Nobody else hears of a routine's run's items
+/// among those: the worker was told on that run's behalf
+/// ([`hive_turn_left_unplaced`]), and one more would leave them the same way.
+/// The project's own check-in places each, where its routine may delegate
+/// ([`delegate_routine_placement`]); what one in test or only proposed did
+/// stays its run's. Once: that check-in's own end wakes nobody
+/// ([`slot_freed`]). Not one Hive holds back on purpose, nor one the
+/// project's last check-in was shown and left ([`shown_and_seen`]).
+fn worker_left_unplaced(ctx: &mut Ctx, project: &ProjectId, freed: &[ItemId], swept: &Swept) -> R<()> {
+    let mut left = still_to_place(ctx, project, freed, swept)?;
+    left.retain(|item| item.from_routine.is_some());
+    if left.is_empty() {
+        return Ok(());
+    }
+    let on_purpose = held_on_purpose(ctx, &ctx.need(project.as_str())?)?;
+    let shown = shown_and_seen(ctx, project)?;
+    for item in left.iter().filter(|item| !on_purpose.contains(&item.id) && !shown.contains(&item.id)) {
+        with_acting_for(ctx, item.from_routine.clone(), |ctx| delegate_routine_placement(ctx, project, item))?;
+    }
+    Ok(())
+}
+
+/// The items Hive holds back in `project`'s check-in ledger on purpose, but
+/// for those whose wait came since, looked at once more ([`news_again`]).
+fn held_on_purpose(ctx: &Ctx, project: &Project) -> R<BTreeSet<ItemId>> {
+    let mut held = crate::check_in_ops::ledger_held(ctx, project)?;
+    held.retain(|item| !project.micro_check_in_marks.readied.contains(item));
+    Ok(held)
 }
 
 /// A role's `at_once` was raised (or its limit taken off) while items held
@@ -21521,42 +21576,63 @@ mod unblock_flush_tests {
     }
 
     /// Whose run's doing the item, its asker (for good, and by the turn it
-    /// runs) and the answer are, every way: an item is left to its asker
-    /// only where all are nobody's, or where the item and the asker for good
-    /// are one routine's and neither the turn nor the answer another's
-    /// (invariant 9).
+    /// runs or ran last) and the answer are, every way: an item is left to its
+    /// asker only where all are nobody's, or where the item and the asker for
+    /// good are one routine's and neither the turn nor the answer another's
+    /// (invariant 9). The turn counts only while it runs, or the asker waits
+    /// for room: at rest, a routine's own asker is left its item whatever its
+    /// last turn was, and the item stays its own till its next.
     #[test]
     fn an_item_is_left_to_an_asker_only_within_one_provenance() {
         let mut s = Scene::new();
+        let ask = hive_asks(&mut s, "Which caterer?");
+        let answer = "What happened:\n- The owner answered your ask \u{201c}Which caterer?\u{201d}: The local one";
         let (item, project, hive) = (s.ready("Book the caterer"), s.project.clone(), s.hive.clone());
         let marks: [Option<RoutineId>; 3] = [None, Some(s.routine()), Some("rtn_01JD00000000000000000000ZZ".parse().unwrap())];
         s.store
             .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
-                let mut left = 0;
-                for (whose, for_good) in marks.iter().flat_map(|a| marks.iter().map(move |b| (a, b))) {
+                let mut row: Ask = ctx.need(ask.as_str())?;
+                row.state = AskState::Answered;
+                row.parts[0].answer = Some(serde_json::from_value(json!({ "value": { "kind": "text", "text": "That one" }, "at": ctx.now })).unwrap());
+                ctx.put(&mut row)?;
+                let mut row: Item = ctx.need(item.as_str())?;
+                let on = WaitOn::Event { pattern: format!("ask.answered:{ask}") };
+                row.waits_on = vec![serde_json::from_value(json!({ "on": on, "resolved": { "at": ctx.now, "how": "arrived" } })).unwrap()];
+                ctx.put_item(&mut row)?;
+                let marks = &marks;
+                let (mut working, mut resting) = (0, 0);
+                let states = [ThreadState::Running, ThreadState::Queued, ThreadState::Warm, ThreadState::Asleep];
+                for (state, whose, for_good) in states.iter().flat_map(|s| marks.iter().flat_map(move |a| marks.iter().map(move |b| (*s, a, b)))) {
+                    let at_work = matches!(state, ThreadState::Running | ThreadState::Queued);
                     for (on_turn, answered) in marks.iter().flat_map(|a| marks.iter().map(move |b| (a, b))) {
-                        let case = format!("item {whose:?}, asker {for_good:?}, its turn {on_turn:?}, answered {answered:?}");
+                        let case = format!("item {whose:?}, asker {for_good:?}, {state:?}, its turn {on_turn:?}, answered {answered:?}");
                         let mut asker: Thread = ctx.need(hive.as_str())?;
-                        asker.state = ThreadState::Running;
+                        asker.state = state;
                         asker.from_routine_turn = for_good.clone();
                         asker.turn_routine = on_turn.clone();
+                        // The answer itself, which its next turn reads.
+                        asker.queued.clear();
+                        super::push_told(ctx, &mut asker, answer.into(), &[], None, answered.clone())?;
                         ctx.put(&mut asker)?;
                         let mut row: Item = ctx.need(item.as_str())?;
                         (row.placing, row.from_routine) = (None, whose.clone());
                         ctx.put_item(&mut row)?;
                         let expected = match whose {
                             None => for_good.is_none() && on_turn.is_none() && answered.is_none(),
-                            Some(_) => for_good == whose && (on_turn.is_none() || on_turn == whose) && (answered.is_none() || answered == whose),
+                            Some(_) => for_good == whose && (!at_work || on_turn.is_none() || on_turn == whose) && (answered.is_none() || answered == whose),
                         };
                         ctx.acting_for = answered.clone();
                         let deferred = super::defer_to_asker(ctx, &project, &row, Some(&hive));
                         ctx.acting_for = None;
                         assert_eq!(deferred?, expected, "{case}");
-                        assert_eq!(ctx.need::<Item>(item.as_str())?.placing, expected.then(|| hive.clone()), "{case}");
-                        left += usize::from(expected);
+                        let row: Item = ctx.need(item.as_str())?;
+                        assert_eq!(row.placing, expected.then(|| hive.clone()), "{case}");
+                        assert_eq!(super::Placers::default().being_placed(ctx, &row)?, expected, "{case}: no check-in is shown it");
+                        *(if at_work { &mut working } else { &mut resting }) += usize::from(expected);
                     }
                 }
-                assert_eq!(left, 1 + 2 * 4, "nobody's once, and each routine's four ways");
+                assert_eq!(working, 2 * (1 + 2 * 4), "at work: nobody's once, and each routine's four ways");
+                assert_eq!(resting, 2 * (1 + 2 * 6), "at rest: each routine's whatever its last turn was");
                 Ok(())
             })
             .unwrap();
