@@ -14,6 +14,8 @@
 //!   archived as an idle or done check-in, however long it waits, and any
 //!   helper of its own that ends wakes it, waited on by name or not;
 //!   cleared, it is settled and archived as any thread is.
+//! - An open ask keeps a helper waited on only when it blocks it: one that
+//!   ends its turn with a non-blocking ask still open has settled.
 //! - `thread.wait_helpers` is held to the rules of any command that changes
 //!   a thread; a helper it names that the caller may not see reads as no
 //!   thread, one that is no helper of it is refused.
@@ -1268,6 +1270,11 @@ fn wake_cancelled(w: &mut World) {
 
 /// `thread` raises a blocking ask; its id.
 fn blocking_ask(w: &mut World, thread: &ThreadId) -> AskId {
+    raises_ask(w, thread, true)
+}
+
+/// `thread` raises an ask, one that blocks it or not; its id.
+fn raises_ask(w: &mut World, thread: &ThreadId, blocking: bool) -> AskId {
     w.ok(
         World::agent(thread),
         command(
@@ -1275,7 +1282,7 @@ fn blocking_ask(w: &mut World, thread: &ThreadId) -> AskId {
             json!({
                 "title": "Which branch to build",
                 "context": "The build can run on either branch and the choice decides which fix ships first.",
-                "blocking": true,
+                "blocking": blocking,
                 "parts": [{ "kind": "choice", "question": "Which?", "options": [
                     { "id": "a", "label": "A", "consequence": "Builds A." },
                     { "id": "b", "label": "B", "consequence": "Builds B." }
@@ -1283,7 +1290,7 @@ fn blocking_ask(w: &mut World, thread: &ThreadId) -> AskId {
             }),
         ),
     );
-    w.store.all::<Ask>().unwrap().into_iter().find(|ask| ask.thread.as_ref() == Some(thread) && ask.state == AskState::Open).expect("its ask").id
+    w.store.all::<Ask>().unwrap().into_iter().find(|ask| ask.thread.as_ref() == Some(thread) && ask.state == AskState::Open && ask.blocking == blocking).expect("its ask").id
 }
 
 /// The hub's told messages waiting in a thread's queue, joined.
@@ -2642,4 +2649,249 @@ fn only_a_turn_ended_for_now_of_a_thread_at_rest_is_given_up() {
     let queued = given_up(&mut q.w, &first, &waiting);
     assert!(skipped(&queued) && events_of(&queued.events, EventKind::TurnEnded).is_empty(), "queued: {queued:?}");
     assert_eq!(row(&q.w, &first).last_turn.map(|t| t.how), Some(HowEnded::Interrupted));
+}
+
+// ------------------- A non-blocking ask left open (`itm_01MAZTME6EE1HXPD197DFJADJ4`)
+
+fn ask_open(w: &World, ask: &AskId) -> bool {
+    w.store.find::<Ask>(ask.as_str()).unwrap().unwrap().state == AskState::Open
+}
+
+/// The turn a helper last ended.
+fn last_turn(w: &World, helper: &ThreadId) -> TurnId {
+    row(w, helper).last_turn.expect("it ran").turn
+}
+
+/// The parent runs, hands work to a helper for each of `titles`, waits on
+/// them as `args` says and ends its turn, parked on them.
+fn parked_on_errands<const N: usize>(s: &mut Shop, titles: [&str; N], args: Value) -> [ThreadId; N] {
+    assert_eq!(s.w.hub(wants(&s.first)).unwrap().output, Output::Started);
+    let errands = titles.map(|title| started_errand(s, title));
+    s.w.ok(World::agent(&s.first), wait_helpers(args));
+    ended(&mut s.w, &s.first);
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Warm);
+    assert_eq!(parent.waits_on_helpers, errands.to_vec(), "the premise: parked on them");
+    s.w.pass(MINUTE);
+    errands
+}
+
+/// Its turn ended, `helper` was told to its parent as finished: waited on
+/// no more, its turn marked told, the parent woken by it, once.
+fn told_finished(s: &Shop, applied: &Applied, helper: &ThreadId) {
+    let resumed = events_of(&applied.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1, "{:?}", applied.events);
+    assert_eq!(resumed[0].row.id, s.first.as_str());
+    assert_eq!(resumed[0].detail["from"], helper.as_str());
+    assert_eq!(resumed[0].detail["how"], "completed");
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Running);
+    assert!(!parent.waits_on_helpers.contains(helper), "{:?}", parent.waits_on_helpers);
+    assert!(parent.helper_turns_told.contains(&last_turn(&s.w, helper)));
+    let text = said(&s.w, &s.first);
+    assert_eq!(text.matches(helper.as_str()).count(), 1, "told once: {text}");
+    assert!(text.contains("finished") && !text.contains("is blocked"), "{text}");
+}
+
+/// The bug: a helper that raised a non-blocking ask and ended its turn was
+/// never told of, its parent waiting until the ask was answered. It has
+/// settled: waiting on each, its end wakes the parent at once.
+#[test]
+fn a_helper_that_ends_with_a_non_blocking_ask_open_wakes_its_parent() {
+    let mut s = shop();
+    let [errand] = parked_on_errands(&mut s, ["The audit"], json!({ "mode": "each" }));
+    let ask = raises_ask(&mut s.w, &errand, false);
+    let done = ended(&mut s.w, &errand);
+    told_finished(&s, &done, &errand);
+    assert!(ask_open(&s.w, &ask), "the ask still waits for its answer");
+}
+
+/// Waiting for all, the last to end with a non-blocking ask open lets the
+/// answer kept for it go: both are told together.
+#[test]
+fn waiting_for_all_a_last_helper_with_a_non_blocking_ask_open_tells_every_answer() {
+    let mut s = shop();
+    let [one, two] = parked_on_errands(&mut s, ["The audit", "The benchmark"], json!({ "mode": "all" }));
+    let first = ended(&mut s.w, &one);
+    assert!(events_of(&first.events, EventKind::ThreadResumeQueued).is_empty(), "{:?}", first.events);
+    assert_eq!(row(&s.w, &s.first).helper_answers_pending, vec![one.clone()], "the premise: kept for the last");
+
+    let ask = raises_ask(&mut s.w, &two, false);
+    s.w.pass(MINUTE);
+    let last = ended(&mut s.w, &two);
+    told_finished(&s, &last, &two);
+    assert!(told_of(&s.w, &s.first, &[&one, &two]), "{:?}", told(&s.w, &s.first));
+    let parent = row(&s.w, &s.first);
+    assert!(parent.waits_on_helpers.is_empty() && parent.helper_answers_pending.is_empty());
+    assert!(ask_open(&s.w, &ask));
+}
+
+/// Waiting for all, one that ends first with a non-blocking ask open is an
+/// answer kept for the last, as any is.
+#[test]
+fn waiting_for_all_a_first_helper_with_a_non_blocking_ask_open_is_kept_for_the_last() {
+    let mut s = shop();
+    let [one, two] = parked_on_errands(&mut s, ["The audit", "The benchmark"], json!({ "mode": "all" }));
+    raises_ask(&mut s.w, &one, false);
+    let first = ended(&mut s.w, &one);
+    assert!(events_of(&first.events, EventKind::ThreadResumeQueued).is_empty(), "{:?}", first.events);
+    let parent = row(&s.w, &s.first);
+    assert_eq!((parent.waits_on_helpers, parent.helper_answers_pending), (vec![two.clone()], vec![one.clone()]));
+
+    s.w.pass(MINUTE);
+    let last = ended(&mut s.w, &two);
+    told_finished(&s, &last, &two);
+    assert!(told_of(&s.w, &s.first, &[&one, &two]), "{:?}", told(&s.w, &s.first));
+}
+
+/// Waiting for any one, the first to end with a non-blocking ask open is
+/// the first to settle: it ends the wait on the rest.
+#[test]
+fn waiting_for_any_a_helper_with_a_non_blocking_ask_open_is_the_first_to_settle() {
+    let mut s = shop();
+    let [one, _two] = parked_on_errands(&mut s, ["The audit", "The benchmark"], json!({ "mode": "any" }));
+    raises_ask(&mut s.w, &one, false);
+    let done = ended(&mut s.w, &one);
+    told_finished(&s, &done, &one);
+    assert!(row(&s.w, &s.first).waits_on_helpers.is_empty(), "the wait is over");
+    let text = said(&s.w, &s.first);
+    assert!(text.contains("(1 other still runs, no longer waited on)"), "{text}");
+}
+
+/// A blocking ask still keeps its helper waited on: under
+/// `wake_on_blocked` the parent is woken once, as blocked, and the helper
+/// settles once the ask is withdrawn.
+#[test]
+fn a_helper_that_ends_with_a_blocking_ask_open_stays_joined_until_it_is_withdrawn() {
+    let mut s = shop();
+    let [errand] = parked_on_errands(&mut s, ["The audit"], json!({ "mode": "each", "wake_on_blocked": true }));
+    // Beside a non-blocking one, raised first: only the blocking one bears.
+    let open = raises_ask(&mut s.w, &errand, false);
+    let ask = blocking_ask(&mut s.w, &errand);
+    let done = ended(&mut s.w, &errand);
+    let resumed = events_of(&done.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1, "{:?}", done.events);
+    assert_eq!(resumed[0].detail["blocked"], true);
+    assert!(events_of(&done.events, EventKind::ThreadHelperEnded).is_empty(), "{:?}", done.events);
+    let text = said(&s.w, &s.first);
+    assert!(text.contains("is blocked") && text.contains(ask.as_str()) && !text.contains(open.as_str()) && !text.contains("finished"), "{text}");
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.waits_on_helpers, vec![errand.clone()], "still joined");
+    assert!(!parent.helper_turns_told.contains(&last_turn(&s.w, &errand)));
+    assert_eq!(parent.helper_blocks_told, vec![format!("ask:{ask}")]);
+
+    // The parent takes that and rests again; the ask goes.
+    delivered(&mut s.w, &s.first);
+    ended(&mut s.w, &s.first);
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![errand.clone()]);
+    let gone = s.w.ok(World::agent(&errand), command("ask.withdraw", json!({ "ask": ask })));
+    told_finished(&s, &gone, &errand);
+    assert!(ask_open(&s.w, &open));
+}
+
+/// Answered, a blocking ask runs its helper again, and that turn's end is
+/// the one told.
+#[test]
+fn a_helper_blocked_on_its_ask_is_told_after_the_turn_its_answer_starts() {
+    let mut s = shop();
+    let [errand] = parked_on_errands(&mut s, ["The audit"], json!({ "mode": "each" }));
+    let ask = blocking_ask(&mut s.w, &errand);
+    let first = ended(&mut s.w, &errand);
+    assert!(events_of(&first.events, EventKind::ThreadResumeQueued).is_empty(), "{:?}", first.events);
+
+    let answered = answers_ask(&mut s.w, &ask);
+    assert!(events_of(&answered.events, EventKind::ThreadResumeQueued).iter().all(|e| e.row.id != s.first.as_str()), "{:?}", answered.events);
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![errand.clone()], "joined until it has acted on it");
+    runs_on(&mut s.w, &errand);
+    s.w.pass(MINUTE);
+    let second = ended(&mut s.w, &errand);
+    told_finished(&s, &second, &errand);
+}
+
+/// The ask [`raises_ask`] raised is answered by whom it is for: its
+/// project's Hive, or the member.
+fn answers_ask(w: &mut World, ask: &AskId) -> Applied {
+    let raised = w.store.find::<Ask>(ask.as_str()).unwrap().unwrap();
+    let part = raised.parts[0].id.clone();
+    let by = raised.for_hive.as_ref().map_or_else(|| w.member(), World::agent);
+    w.ok(by, command("ask.answer", json!({ "ask": ask, "part": part, "value": { "kind": "chosen", "options": ["a"] }, "through": "web" })))
+}
+
+/// A pending wake beside the non-blocking ask still keeps the helper
+/// waited on; the wake cancelled, it settles though the ask is open.
+#[test]
+fn a_non_blocking_ask_beside_a_pending_wake_settles_once_the_wake_goes() {
+    let mut s = shop();
+    let [errand] = parked_on_errands(&mut s, ["The build"], json!({ "mode": "each" }));
+    let ask = raises_ask(&mut s.w, &errand, false);
+    wakes_later(&mut s.w, &errand);
+    let first = ended(&mut s.w, &errand);
+    assert!(events_of(&first.events, EventKind::ThreadResumeQueued).is_empty(), "its wake is to come: {:?}", first.events);
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.waits_on_helpers, vec![errand.clone()], "still joined");
+    assert!(!parent.helper_turns_told.contains(&last_turn(&s.w, &errand)));
+
+    let wake = pending_wake(&s.w, &errand);
+    let cancelled = s.w.ok(World::agent(&errand), Command::WakeCancel(OnWake { wake }));
+    told_finished(&s, &cancelled, &errand);
+    assert!(ask_open(&s.w, &ask));
+}
+
+/// Named in a wait after it ended with a non-blocking ask open, a helper is
+/// reported at once and never joined; one with a blocking ask is joined.
+#[test]
+fn naming_a_helper_done_with_a_non_blocking_ask_open_reports_it_at_once() {
+    for blocking in [false, true] {
+        let mut s = shop();
+        assert_eq!(s.w.hub(wants(&s.first)).unwrap().output, Output::Started);
+        // Set to work by the member, not its parent: no one waits on it.
+        let mut create = new_thread(None, "The audit");
+        create.parent = Some(ThreadParent { thread: s.first.clone(), parent_as: ParentAs::Helper });
+        create.role = Some(s.scouts.clone());
+        let errand: ThreadId = made(&s.w.ok(World::agent(&s.first), Command::ThreadCreate(create)));
+        let me = s.w.member();
+        s.w.ok(me, command("thread.send", json!({ "thread": errand, "text": "Audit it" })));
+        runs_on(&mut s.w, &errand);
+        assert!(row(&s.w, &s.first).waits_on_helpers.is_empty(), "the premise: not waited on");
+        raises_ask(&mut s.w, &errand, blocking);
+        ended(&mut s.w, &errand);
+        assert!(told(&s.w, &s.first).is_empty());
+
+        s.w.ok(World::agent(&s.first), wait_helpers(json!({ "helpers": [errand] })));
+        let parent = row(&s.w, &s.first);
+        let text = said(&s.w, &s.first);
+        if blocking {
+            assert_eq!(parent.waits_on_helpers, vec![errand.clone()]);
+            assert!(text.is_empty(), "{text}");
+        } else {
+            assert!(parent.waits_on_helpers.is_empty(), "never joined: {:?}", parent.waits_on_helpers);
+            assert!(parent.helper_turns_told.contains(&last_turn(&s.w, &errand)));
+            assert!(text.contains(errand.as_str()) && text.contains("finished"), "{text}");
+        }
+    }
+}
+
+/// The answer to a non-blocking ask, come after its helper settled, runs
+/// the helper again; its parent, which waits on it no more, is not woken a
+/// second time.
+#[test]
+fn an_answer_after_the_helper_settled_wakes_it_and_never_its_parent_again() {
+    let mut s = shop();
+    let [errand] = parked_on_errands(&mut s, ["The audit"], json!({ "mode": "each" }));
+    let ask = raises_ask(&mut s.w, &errand, false);
+    let done = ended(&mut s.w, &errand);
+    told_finished(&s, &done, &errand);
+    delivered(&mut s.w, &s.first);
+    ended(&mut s.w, &s.first);
+    assert!(!row(&s.w, &s.first).helper_wait_indefinite, "the premise");
+
+    answers_ask(&mut s.w, &ask);
+    let helper = row(&s.w, &errand);
+    assert!(helper.queued.iter().any(|m| m.text.contains("Which branch to build")), "told its answer: {:?}", helper.queued);
+    runs_on(&mut s.w, &errand);
+    s.w.pass(MINUTE);
+    let again = ended(&mut s.w, &errand);
+    assert!(events_of(&again.events, EventKind::ThreadResumeQueued).is_empty(), "{:?}", again.events);
+    assert!(told(&s.w, &s.first).is_empty(), "{:?}", told(&s.w, &s.first));
+    assert_eq!(row(&s.w, &s.first).state, ThreadState::Warm);
 }

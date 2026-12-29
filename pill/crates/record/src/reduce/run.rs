@@ -3547,10 +3547,10 @@ pub(crate) fn thread_wait_helpers(ctx: &mut Ctx, a: &ThreadWaitHelpers) -> R<Out
             continue;
         }
         // Settled only when nothing will run it again: one between turns
-        // that waits on a job, a wake, an ask, a board watch or schedule,
-        // its own helpers or a peer is waited on, and its next end told.
-        // One that never ran but holds a live claim on an open item is
-        // waited on too: the hub's watchdog starts it.
+        // that waits on a job, a wake, an ask that blocks it, a board watch
+        // or schedule, its own helpers or a peer is waited on, and its next
+        // end told. One that never ran but holds a live claim on an open
+        // item is waited on too: the hub's watchdog starts it.
         let settles = helper.last_turn.is_some() && truly_settled(ctx, &helper)?;
         let to_run = still_to_run(&helper) || (helper.last_turn.is_some() && !settles) || (helper.last_turn.is_none() && holds_live_claim(ctx, &helper)?);
         if to_run {
@@ -3763,12 +3763,20 @@ fn still_to_run(thread: &Thread) -> bool {
 /// What other rows still wake a thread at rest: an open ask it raised, a
 /// pending wake for it (or for `item`), a job of its queued or running, a
 /// board watch of its, or a live board schedule it made. The first found,
-/// named; none when nothing will. Each read through an index. Shared by
-/// the record's join ([`truly_settled`]) and the hub's orphaned-claim
-/// watchdog (`SqliteStore::thread_live_wait`).
+/// named; none when nothing will. Any open ask counts, blocking or not: the
+/// hub's orphaned-claim watchdog (`SqliteStore::thread_live_wait`) leaves
+/// such a thread be. The record's join asks for blocking ones alone
+/// ([`truly_settled`]).
 pub(crate) fn live_wait(conn: &rusqlite::Connection, thread: &ThreadId, item: Option<&ItemId>) -> R<Option<&'static str>> {
+    live_wait_inner(conn, thread, item, false)
+}
+
+/// [`live_wait`]; with `blocking_asks_only`, an open ask counts only when it
+/// blocks the thread. Each read through an index.
+fn live_wait_inner(conn: &rusqlite::Connection, thread: &ThreadId, item: Option<&ItemId>, blocking_asks_only: bool) -> R<Option<&'static str>> {
     let id = [Sql::Text(thread.to_string())];
-    if !ctx::list::<Ask>(conn, "thread = ? AND state = 'open'", &id)?.is_empty() {
+    let asks = ctx::list::<Ask>(conn, "thread = ? AND state = 'open'", &id)?;
+    if asks.iter().any(|ask| ask.blocking || !blocking_asks_only) {
         return Ok(Some("an open ask"));
     }
     if !ctx::list::<Wake>(conn, "target_id = ? AND state = 'pending'", &id)?.is_empty() {
@@ -3794,10 +3802,12 @@ pub(crate) fn live_wait(conn: &rusqlite::Connection, thread: &ThreadId, item: Op
 
 /// Whether a thread that ran is truly settled: at rest for a join
 /// ([`Thread::rests_for_join`]: a snooze never runs it again) with nothing
-/// that will wake it again ([`live_wait`], and the wakes of the items it is
-/// at work on, [`claimed_item_wakes`]).
+/// its work still waits on ([`live_wait_inner`], and the wakes of the items
+/// it is at work on, [`claimed_item_wakes`]). An open ask that does not
+/// block it is no such thing: its work went on without the answer, which
+/// may come days later or never, so its parent is not kept waiting for it.
 fn truly_settled(ctx: &Ctx, thread: &Thread) -> R<bool> {
-    Ok(thread.rests_for_join() && live_wait(ctx.conn, &thread.id, None)?.is_none() && !claimed_item_wakes(ctx, thread)?)
+    Ok(thread.rests_for_join() && live_wait_inner(ctx.conn, &thread.id, None, true)?.is_none() && !claimed_item_wakes(ctx, thread)?)
 }
 
 /// Whether a wake that would run the thread again is pending on an open item
@@ -8072,10 +8082,11 @@ fn helper_ended(ctx: &mut Ctx, helper: &Thread, how: HowEnded, ended: Option<&Di
     }
     // A thread it started, or a helper that runs on its own (one its
     // parent started, or named in its wait: no [`Thread::helper_of_turn`]),
-    // whose turn ended with work still out (a job, a wake, an ask, a board
-    // watch or schedule, its own helpers, a message queued) is not done: it
-    // stays joined, its turn is not told, and its parent is told nothing of
-    // it yet; only a block, once, when the parent asked to be woken on one.
+    // whose turn ended with work still out (a job, a wake, an ask that
+    // blocks it, a board watch or schedule, its own helpers, a message
+    // queued) is not done: it stays joined, its turn is not told, and its
+    // parent is told nothing of it yet; only a block, once, when the parent
+    // asked to be woken on one.
     // A failed turn is told at once. A helper its harness had as a
     // synchronous subagent of the parent's turn answers as its turn ends.
     if tracked && (!as_helper || helper.helper_of_turn.is_none()) && how != HowEnded::Failed && !truly_settled(ctx, helper)? {

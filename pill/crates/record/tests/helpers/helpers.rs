@@ -1389,8 +1389,8 @@ fn naming_a_settled_thread_again_tells_nothing_new() {
 type SetUp = fn(&mut World, &ThreadId, &ProjectId);
 
 /// P2-2: a thread between turns that still waits on something (a wake, a
-/// board watch, a board schedule, a job, an open ask) is not settled: it is
-/// joined, and its real end tells the parent.
+/// board watch, a board schedule, a job, an open ask that blocks it) is not
+/// settled: it is joined, and its real end tells the parent.
 #[test]
 fn a_thread_between_turns_that_still_waits_is_joined_not_reported() {
     let cases: [(&str, SetUp); 5] = [
@@ -1410,21 +1410,8 @@ fn a_thread_between_turns_that_still_waits_is_joined_not_reported() {
             );
             w.ok(World::agent(t), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "make test".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None }));
         }),
-        ("an open ask", |w, t, _| {
-            w.ok(
-                World::agent(t),
-                json_command(
-                    "ask.raise",
-                    serde_json::json!({
-                        "title": "Which branch to build",
-                        "context": "The build can run on either branch and the choice decides which fix ships first.",
-                        "parts": [{ "kind": "choice", "question": "Which?", "options": [
-                            { "id": "a", "label": "A", "consequence": "Builds A." },
-                            { "id": "b", "label": "B", "consequence": "Builds B." }
-                        ] }]
-                    }),
-                ),
-            );
+        ("an open ask that blocks it", |w, t, _| {
+            blocking_ask(w, t);
         }),
     ];
     for (what, set_up) in cases {
@@ -1944,7 +1931,7 @@ fn job_done(w: &mut World, thread: &ThreadId) -> Applied {
 /// R2: a joined thread whose last work goes with no turn of its own (its
 /// work held let go, a job that tells it nothing ended, its wake
 /// cancelled, its board watch removed, its board schedule cancelled, its
-/// ask withdrawn) has settled: its parent at rest is woken at once, told
+/// blocking ask withdrawn) has settled: its parent at rest is woken at once, told
 /// of its last turn once, and waits on it no more.
 #[test]
 fn a_joined_thread_whose_last_work_goes_quietly_wakes_its_parent_at_once() {
@@ -1990,22 +1977,9 @@ fn a_joined_thread_whose_last_work_goes_quietly_wakes_its_parent_at_once() {
             },
         ),
         (
-            "an open ask",
+            "an open ask that blocks it",
             |w, t, _| {
-                w.ok(
-                    World::agent(t),
-                    json_command(
-                        "ask.raise",
-                        serde_json::json!({
-                            "title": "Which branch to build",
-                            "context": "The build can run on either branch and the choice decides which fix ships first.",
-                            "parts": [{ "kind": "choice", "question": "Which?", "options": [
-                                { "id": "a", "label": "A", "consequence": "Builds A." },
-                                { "id": "b", "label": "B", "consequence": "Builds B." }
-                            ] }]
-                        }),
-                    ),
-                );
+                blocking_ask(w, t);
             },
             |w, t| {
                 let ask = w.store.all::<Ask>().unwrap().into_iter().find(|ask| ask.thread.as_ref() == Some(t) && ask.state == AskState::Open).expect("its ask").id;

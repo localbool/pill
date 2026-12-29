@@ -1912,8 +1912,9 @@ impl Runner {
     }
 
     /// The events bear on delegated work: a wait set with a time out is
-    /// armed; an ask raised by a thread a parent waits on to be woken on a
-    /// block is told to the record.
+    /// armed; an ask that blocks a thread a parent waits on to be woken on a
+    /// block is told to the record. One that does not block it is not: the
+    /// thread works on, and its end is told as any is.
     pub(super) async fn delegation_events(&mut self, events: &[Event]) {
         for event in events {
             match event.kind {
@@ -1928,7 +1929,7 @@ impl Runner {
                     // raised ask never waits behind the shared queue's long
                     // reads before the runner takes its next batch.
                     let Ok(Some(ask)) = self.record.read_fast(move |store| store.find::<Ask>(&id)).await else { continue };
-                    if ask.state != AskState::Open {
+                    if ask.state != AskState::Open || !ask.blocking {
                         continue;
                     }
                     let Some(child) = ask.thread.clone() else { continue };
