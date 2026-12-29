@@ -146,7 +146,8 @@ test("the screens are wired to the one count", () => {
     assert.match(src, /created_rev \?\? 0\)/, `${f}: notes taken as of when the ask was raised, not its rev`);
     assert.doesNotMatch(src, /openNotesOf\([a-z]+, rev\)/, `${f}: never gated on the ask's rev`);
   }
-  assert.match(readFileSync(resolve(SRC, "design/asks-focus.css"), "utf8"), /\.bd \.phn \.akv \.akb\{position:static;margin-bottom:-16px[;}]/, "the phone's bar ends the ask, never docked over it");
+  const phoneBar = /\.bd \.phn \.akv \.akb\{([^}]*)\}/.exec(readFileSync(resolve(SRC, "design/asks-focus.css"), "utf8"))?.[1].split(";") ?? [];
+  for (const d of ["position:static", "margin-bottom:-16px"]) assert.ok(phoneBar.includes(d), `the phone's bar ends the ask, never docked over it: ${d}`);
   assert.match(read("asks/pageCache.ts"), /if \(!\(\(drawn\.get\(page\) \?\? 0\) > 0\)\) void readPage\(page\)/, "a page no view draws is read at once");
   const cache = read("asks/pageCache.ts");
   assert.match(cache, /if \(kept0 && settled\.has\(kept0\)\) \{/, "the newest version kept from before is read again on opening");

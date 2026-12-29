@@ -39,6 +39,8 @@ export interface TypedSecretFieldsProps {
   busy?: boolean;
   /** Called as fields fill and empty: whether every required one holds something. */
   onFilled?: (filled: boolean) => void;
+  /** Called as a field comes to hold something: from the first character typed, long before `onFilled` says yes. */
+  onTyped?: () => void;
   handleRef?: (h: TypedSecretHandle) => void;
   /** An Enter in a one-line field. */
   onEnter?: () => void;
@@ -109,6 +111,7 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
   const fill = (key: string, on: boolean) => {
     full = { ...full, [key]: on };
     setFilled(full);
+    if (on) props.onTyped?.();
     props.onFilled?.(list().every((x) => !x.required || full[x.key]));
   };
 

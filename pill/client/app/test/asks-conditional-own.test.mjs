@@ -568,11 +568,12 @@ test("P1-1: a locked vault on an answered ask offers no Unlock or Approve; unloc
     const lease = { id: "p2", kind: "secret_lease", vault_integration: "bitwarden", item_name: "Telegram app key", target_host: "api.telegram.org", ttl_secs: 600, why: "Sign members in", required: false, when: WHEN };
     const labels = (id) => app.run(`[...${part(id, "p2")}.querySelectorAll('.nip-acts button')].filter((b) => b.getClientRects().length).map((b) => b.textContent.trim())`);
 
-    step("open and unlocked: Approve answers the choice, then lends it");
+    step("open and locked: the credential's field stands where Approve will be; unlocked, Approve answers the choice, then lends it");
     // A vault the record alone keeps: Bitwarden's opens with its master password on its own machine (NI-W4), none here.
     const one = raise(app.hub, thread, "Lend the key (one press)", [{ ...lease, vault_integration: "keeper" }]);
     await open(app, one);
-    assert.ok((await labels(one)).some((l) => /^Approve/.test(l)), "Approve is offered while the ask is open");
+    await app.until(`!!${part(one, "p2")}.querySelector('.nip-cred-in')?.getClientRects().length`, 15_000);
+    assert.deepEqual(await labels(one), ["Deny"], "no Approve before the vault is unlocked");
     const un = cmd(app.hub, "integration.secret_lease_unlock", { ask: one, part: "p2" });
     assert.ok(un.ok !== false, J(un).slice(0, 400));
     const approve = `[...${part(one, "p2")}.querySelectorAll('.nip-acts button')].find((b) => /^Approve/.test(b.textContent.trim()) && !b.disabled)`;
@@ -603,6 +604,56 @@ test("P1-1: a locked vault on an answered ask offers no Unlock or Approve; unloc
     await app.run(`${typed}.form.requestSubmit(); true`);
     await waitFor("answered in words", () => partOf(app.hub, words, "p2")?.answer?.value?.kind === "text");
     assert.equal(partOf(app.hub, words, "p2").answer.value.text, "Use the shared key instead");
+  });
+});
+
+test("the saved names heard late: a secret half typed stays on New value, one untouched opens on From vault", { timeout: 300_000 }, async (t) => {
+  await withApp(t, async (app, thread) => {
+    step("one of its kind saved, so the next ask for one has it to offer");
+    const first = raise(app.hub, thread, "Telegram sign-in (saved before)", [secretPart("tg-before")]);
+    await open(app, first);
+    await fillSecret(app, part(first, "p2"));
+    await press(app, save(part(first, "p2")));
+    await waitSaved(app, first, "tg-before", part(first, "p2"));
+
+    // The hub's word on what a part may pick, held back until `__letNames()`.
+    await app.run(`(() => { const t = __pill.the(); const r = t.read; const held = []; window.__names = held; t.read = (n, a) => (n === 'secrets.list' && a?.part && window.__holdNames ? new Promise((d) => held.push(d)).then(() => r(n, a)) : r(n, a)); window.__letNames = () => { window.__holdNames = false; for (const d of held.splice(0)) d(); return true; }; return true; })()`);
+    const mode = (id) => app.run(`${part(id, "p2")}.querySelector('.um-secret').dataset.mode`);
+    const offers = (id) => `!!${part(id, "p2")}?.querySelector('.um-secret-seg')`;
+    /** Opened with its names still on their way. */
+    const early = async (title, name) => {
+      const id = raise(app.hub, thread, title, [secretPart(name)]);
+      await app.run(`window.__holdNames = true; true`);
+      await open(app, id, `!!${field(part(id, "p2"), "api_id")} && window.__names.length > 0`);
+      assert.equal(await app.run(offers(id)), false, "nothing to pick yet");
+      assert.equal(await mode(id), "paste");
+      return id;
+    };
+    /** The names in, and the page given the time to act on them. */
+    const heard = async (id) => {
+      await app.run(`window.__letNames()`);
+      await app.until(offers(id), 20_000);
+      await sleep(300);
+    };
+
+    step("untouched: it opens on From vault as they come in");
+    const none = await early("Telegram sign-in (names late, untouched)", "tg-late-none");
+    await heard(none);
+    assert.equal(await mode(none), "saved");
+
+    step("one field of two typed: it stays, what is typed on the screen, and the rest is typed and saved");
+    const half = await early("Telegram sign-in (names late, half typed)", "tg-late-half");
+    const h2 = part(half, "p2");
+    await typeIn(app, field(h2, "api_id"), API_ID);
+    await watchField(app, h2);
+    await heard(half);
+    assert.equal(await mode(half), "paste", "never switched under the member's hand");
+    assert.equal(await app.run(`${field(h2, "api_id")}.getClientRects().length > 0`), true, "still on the screen");
+    assert.deepEqual(await values(app, h2), [API_ID, ""]);
+    await typeIn(app, field(h2, "api_hash"), API_HASH);
+    assert.equal(await app.run("window.__fieldGone"), false);
+    await press(app, save(h2));
+    await waitSaved(app, half, "tg-late-half", h2);
   });
 });
 
