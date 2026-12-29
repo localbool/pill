@@ -1138,16 +1138,17 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
     } else rec.checks.blocked = there.widgets.notes.join(" ").slice(0, 200);
     return there;
   }
-  // An extension's first half finds out whether this page is at its machine, then offers "Continue".
-  if (m.flow === "extension_pair") await inTime(app, `!!document.querySelector('.u-sheet .u-sheet-f .u-btn.pri:not(:disabled)')`, 7000);
+  // An extension's first half finds out whether this page is at its machine, then offers "Continue": never offered is a P1.
+  if (m.flow === "extension_pair") await inTime(app, `!!document.querySelector('.u-sheet .u-sheet-f .u-btn.pri:not(:disabled)')`, DRAWN_MS);
   const ready = await app.run(INSPECT);
   if (!ready.primary) {
     const why = [...ready.widgets.notes, ...ready.widgets.fault].join(" ");
     // The page poses as the desktop app at that machine (`setStub`), so "Open Pill on …" here is a pairing never tried,
-    // not a step that is rightly another screen's. A real pass is on the real node, where it is.
+    // not a step that is rightly another screen's: a code of its own, never waived (UNWAIVABLE, gate-verdict.mjs). A real
+    // pass is on the real node, where it is.
     if (m.flow === "extension_pair" && opening.refusal !== "real") {
-      find("P1", "challenge-missing", `at its machine, the sheet offers no way to begin pairing${why ? `: "${why.slice(0, 200)}"` : ""} (${openingAt(opening)})`, "idle", opening);
-      await snap(ctx, rec, `challenge-missing-${openingFile(opening)}`, true);
+      find("P1", "pairing-not-tried", `at its machine, the sheet offers no way to begin pairing${why ? `: "${why.slice(0, 200)}"` : ""} (${openingAt(opening)})`, "idle", opening);
+      await snap(ctx, rec, `pairing-not-tried-${openingFile(opening)}`, true);
       return ready;
     }
     if (why) rec.checks.blocked = why.slice(0, 200);
@@ -1523,7 +1524,7 @@ async function errorPass(ctx, rec, m, raw) {
   const ready = await pressThrough(ctx, rec, m, { snapIdle: false, snapChallenge: false, fail: true, opened: real, opening: { attempt: 1, of: 1, method: "", refusal: tagged } });
   if (!ready) return;
   if (raw.at === "pair" && ready.primary) {
-    if (!(await pressPairRow(app, /^Open /))) find("P1", "challenge-missing", "its extension's store page is never offered, so its refusal was not tried");
+    if (!(await pressPairRow(app, /^Open /))) find("P1", "pairing-not-tried", "its extension's store page is never offered, so its refusal was not tried");
     else await inTime(app, `!!document.querySelector('.u-sheet .u-note.fault')`, DRAWN_MS);
   }
   // The refusal: said as a fault, or the stage back with its words. Never a spinner without end.
