@@ -2087,7 +2087,7 @@ fn the_origin_tools_sit_beside_the_branch_tools_deferred_and_compact() {
     let all = every_tool();
     for (name, reads, fields) in [
         ("git_remote_refs", true, &["kind", "prefix", "repo", "limit"][..]),
-        ("git_fetch", true, &["branch", "tag", "repo", "folder", "target_ref", "checkout", "unshallow"][..]),
+        ("git_fetch", true, &["branch", "tag", "commit", "repo", "folder", "target_ref", "checkout", "unshallow"][..]),
         ("git_tag", false, &["action", "tag", "handoff_id", "commit", "message", "expected_sha", "prefix", "repo", "limit"][..]),
     ] {
         let tool = all.iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("`{name}` is a tool"));

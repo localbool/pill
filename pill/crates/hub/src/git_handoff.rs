@@ -119,9 +119,10 @@
 //!   replaces or deletes one made again under its name.
 //! - **Origin read, fetched and tagged.** `git_remote_refs` lists origin's
 //!   default branch, branches and tags (a reader too); `git_fetch` brings a
-//!   branch or tag of origin into the thread's repository, bundled from the
-//!   hub's cache and bridged as a handoff is, onto
-//!   `refs/remotes/origin/<branch>` or `refs/tags/<tag>` (a node from before
+//!   branch, tag or commit (by its full id) of origin into the thread's
+//!   repository, bundled from the hub's cache and bridged as a handoff is,
+//!   onto `refs/remotes/origin/<branch>`, `refs/tags/<tag>` or
+//!   `refs/pill/handoffs/commits/<its first 12 hex>` (a node from before
 //!   [`pill_proto::wire::GIT_FETCH_REFS_FEATURE`]: a branch onto
 //!   `refs/pill/handoffs/origin/<branch>`, never a tag), never checked out
 //!   for a reader; `git_tag` lists tags for a project's threads, and pushes
@@ -2222,7 +2223,7 @@ fn leased_branch(policy: PushPolicy, name: &str, targets: &[(PushTarget, Option<
 }
 
 /// Why a `git_fetch` that checks out is refused to a thread that only reads.
-const READER_CHECKOUT: &str = "this thread only reads: origin's branch or tag is fetched for it, never checked out (leave `checkout` off)";
+const READER_CHECKOUT: &str = "this thread only reads: origin's branch, tag or commit is fetched for it, never checked out (leave `checkout` off)";
 
 /// Whether a thread may read origin (`git_remote_refs`, `git_fetch`): any
 /// of a project's threads, one that only reads too, but never a contact's
@@ -2430,12 +2431,13 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: GIT_FETCH.to_owned(),
-            description: "Fetch an origin branch or tag into this thread's repository through the hub (a shallow checkout gets the history it needs), onto refs/remotes/origin/<branch> or refs/tags/<tag> (lightweight, at the tag's commit). Default: origin's default branch.".to_owned(),
+            description: "Fetch an origin branch, tag or commit into this thread's repository through the hub (a shallow checkout gets the history it needs), onto refs/remotes/origin/<branch>, refs/tags/<tag> or refs/pill/handoffs/commits/<short>. Default: origin's default branch.".to_owned(),
             input: crate::tools::compact_schema(json!({
                 "type": "object",
                 "properties": {
                     "branch": text("The branch on origin."),
                     "tag": text("Instead: the tag."),
+                    "commit": text("Instead: a full 40-hex commit id on origin."),
                     "repo": text("Its repository (owner/name), of several. Default: the one `folder` is a checkout of."),
                     "folder": text("The repository's folder, inside this thread's."),
                     "target_ref": text("Where it lands instead: under refs/remotes/origin/, refs/tags/, refs/pill/handoffs/ or refs/heads/."),
@@ -3031,11 +3033,20 @@ pub(crate) fn is_cli_offline_note(note: Option<&str>) -> bool {
 }
 
 /// Whether origin answered for good that what was asked is not there (no
-/// such branch, tag or repository): never served from the hub's cache,
-/// its CLI away or not.
+/// such branch, tag, commit or repository), or never given by its id:
+/// never served from the hub's cache, its CLI away or not.
 pub(crate) fn is_definitive_refusal(failed: &str) -> bool {
+    const FOR_GOOD: [&str; 7] = [
+        "origin has no ",
+        "origin does not allow fetching",
+        "couldn't find remote ref",
+        "could not find remote ref",
+        "not our ref",
+        "server does not allow request for unadvertised object",
+        "repository not found",
+    ];
     let failed = failed.to_ascii_lowercase();
-    ["origin has no ", "couldn't find remote ref", "could not find remote ref", "repository not found"].iter().any(|word| failed.contains(word))
+    FOR_GOOD.iter().any(|word| failed.contains(word))
 }
 
 /// Why origin could not be reached, and each thing a call took from the
@@ -5734,16 +5745,21 @@ fn update_for_fetch_refs() -> String {
     format!("this machine runs a pill.dev from before {}: update it to fetch origin's tags or land on refs/remotes/origin/ (a branch lands on refs/pill/handoffs/origin/<branch> meanwhile)", pill_proto::wire::GIT_FETCH_REFS_FEATURE)
 }
 
-/// `git_fetch`: origin's `branch` or `tag` (else its default branch)
-/// brought into the caller's repository. The hub fetches it into its cache
-/// with the project's key, bundles its commit alone ([`Git::bundle_commit`])
-/// and sends it as a handoff is sent ([`deliver`]): whatever history the
+/// `git_fetch`: origin's `branch`, `tag` or `commit` (else its default
+/// branch) brought into the caller's repository. The hub fetches it into its
+/// cache with the project's key, bundles its commit alone
+/// ([`Git::bundle_commit`]) and sends it as a handoff is sent ([`deliver`]): whatever history the
 /// receiver lacks bridged first, so a shallow checkout works with it. It
 /// lands on `refs/remotes/origin/<branch>` or `refs/tags/<tag>` (`takes_refs`,
 /// the node's [`pill_proto::wire::GIT_FETCH_REFS_FEATURE`]; else a branch on
 /// `refs/pill/handoffs/origin/<branch>`, and a tag not at all) or on the
 /// `target_ref` the call names; checked out only when asked, never for a
 /// thread that `reads_only`. The bundle is gone however it ends.
+///
+/// A `commit` is asked of origin by its full id ([`Git::fetch_origin_commit`])
+/// and never served from the cache: origin alone says it has it. It lands on
+/// `refs/pill/handoffs/commits/<its first 12 hex>`, which any node takes, and
+/// has no `remote_ref` to say.
 ///
 /// A branch served from the hub's cache because origin could not be
 /// reached (`stale_cache`, said in its warning) lands on the `target_ref`
@@ -5755,13 +5771,24 @@ fn update_for_fetch_refs() -> String {
 /// failure is said (a tag, never moved once a node holds it, would keep
 /// what the cache held for good).
 pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bool, takes_refs: bool) -> Result<Value, String> {
-    let (branch, tag) = (arg(args, "branch"), arg(args, "tag"));
-    if branch.is_some() && tag.is_some() {
-        return Err("name `branch` or `tag`, not both".into());
+    let (branch, tag, commit) = (arg(args, "branch"), arg(args, "tag"), arg(args, "commit"));
+    match (branch, tag, commit) {
+        (Some(_), Some(_), Some(_)) => return Err("name only one of `branch`, `tag` or `commit`".into()),
+        (Some(_), Some(_), None) => return Err("name `branch` or `tag`, not both".into()),
+        (Some(_), None, Some(_)) => return Err("name `branch` or `commit`, not both".into()),
+        (None, Some(_), Some(_)) => return Err("name `tag` or `commit`, not both".into()),
+        _ => {}
     }
     // A read: any branch origin lists, not held to a write's rules.
     let branch = branch.map(origin_branch).transpose()?;
     let tag = tag.map(named_tag).transpose()?;
+    if let Some(commit) = commit {
+        check_commit_sha(commit).map_err(|why| format!("`commit` is a full 40-hex commit id: {why}"))?;
+        if commit == ZERO_OID {
+            return Err("the all-zero commit id names no commit".into());
+        }
+    }
+    let commit = commit.map(str::to_owned);
     let checkout = args.get("checkout").and_then(Value::as_bool).unwrap_or(false);
     if checkout && reads_only {
         return Err(READER_CHECKOUT.into());
@@ -5794,15 +5821,16 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
     // a node holds it): origin's failure is said instead.
     let origin_target = named_target.as_deref().filter(|target| needs_git_fetch_refs(target)).map(str::to_owned);
     let multipack = flow.takes_bridge_multipack;
-    let (fetched, base, sha256, needs, stale, bundle_stage) = {
+    // (`remote_ref`: none for a commit named by its id.)
+    let (remote_ref, commit, base, sha256, needs, stale, bundle_stage) = {
         let lock = cache_lock(&cache);
         let _held = lock.lock().await;
         let (cache, out, carried, git) = (cache.clone(), bundle.0.clone(), carried.clone(), git_for(&remote.url));
         blocking(move || {
-            // A branch (never a tag) origin cannot give just now, its CLI
-            // away or origin failing for a while: served from what the
-            // hub's cache last held of it, where the cache may stand in, and
-            // said so. Else origin's own failure is said.
+            // A branch (never a tag or a commit) origin cannot give just
+            // now, its CLI away or origin failing for a while: served from
+            // what the hub's cache last held of it, where the cache may
+            // stand in, and said so. Else origin's own failure is said.
             let from_cache = |failed: String, branch: Option<String>| -> Result<(pill_git_handoff::FetchedRef, Option<Unreached>), String> {
                 let refused = |failed: String| Err(with_token_note(failed, note.as_deref()));
                 if tag.is_some() || !allowed || is_definitive_refusal(&failed) || !(cli_offline || pill_git_handoff::is_transient_remote_error(&failed)) {
@@ -5818,27 +5846,33 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
                 let said = format!("`{branch}` is the hub's cached origin/{branch} at {}, which may be behind origin", &commit[..12]);
                 Ok((pill_git_handoff::FetchedRef { remote_ref, cache_ref: format!("refs/remotes/origin/{branch}"), commit }, Some(Unreached { why, said: vec![said] })))
             };
-            let branch = match (branch, &tag) {
-                (None, None) => match git.ls_remote(&cache, &remote, false, false) {
-                    Ok(refs) => Ok(Some(refs.default_branch.ok_or("origin names no default branch (an empty repository?): name `branch` or `tag`")?)),
-                    Err(failed) => Err(failed),
-                },
-                (branch, _) => Ok(branch),
+            let (remote_ref, commit, stale) = if let Some(commit) = &commit {
+                let commit = git.fetch_origin_commit(&cache, &remote, commit).map_err(|failed| with_token_note(failed, note.as_deref()))?;
+                (None, commit, None)
+            } else {
+                let branch = match (branch, &tag) {
+                    (None, None) => match git.ls_remote(&cache, &remote, false, false) {
+                        Ok(refs) => Ok(Some(refs.default_branch.ok_or("origin names no default branch (an empty repository?): name `branch` or `tag`")?)),
+                        Err(failed) => Err(failed),
+                    },
+                    (branch, _) => Ok(branch),
+                };
+                let (fetched, stale) = match branch {
+                    Err(failed) => from_cache(failed, None)?,
+                    Ok(branch) => match git.fetch_origin_ref(&cache, &remote, branch.as_deref(), tag.as_deref()) {
+                        Ok(fetched) => (fetched, None),
+                        Err(failed) => from_cache(failed, branch)?,
+                    },
+                };
+                (Some(fetched.remote_ref), fetched.commit, stale)
             };
-            let (fetched, stale) = match branch {
-                Err(failed) => from_cache(failed, None)?,
-                Ok(branch) => match git.fetch_origin_ref(&cache, &remote, branch.as_deref(), tag.as_deref()) {
-                    Ok(fetched) => (fetched, None),
-                    Err(failed) => from_cache(failed, branch)?,
-                },
-            };
-            let base = git.bundle_commit(&cache, &fetched.commit, &carried, &out)?;
+            let base = git.bundle_commit(&cache, &commit, &carried, &out)?;
             // Sized before a node is sent any of it, as a publish is.
             let bytes = std::fs::metadata(&out).map_err(|e| format!("the fetch's bundle: {e}"))?.len();
             let most = fetch_bundle_most(&remote.url, multipack);
             if bytes > most {
                 let update = if !multipack && bytes <= fetch_bundle_most(&remote.url, true) { format!("; or {}", update_for_multipack(format!("one commit of up to {} MiB", GIT_HANDOFF_BRIDGE_SINGLE_MOST >> 20))) } else { String::new() };
-                return Err(format!("origin's {} is one commit of {} MiB, over the {} MiB a fetch carries: fetch it with git where origin's key is{update}", fetched.remote_ref, bytes.div_ceil(1 << 20), most.div_ceil(1 << 20)));
+                return Err(format!("origin's {} is one commit of {} MiB, over the {} MiB a fetch carries: fetch it with git where origin's key is{update}", remote_ref.as_deref().unwrap_or(&commit), bytes.div_ceil(1 << 20), most.div_ceil(1 << 20)));
             }
             // Past what a machine takes staged as a handoff's bundle, staged
             // as a bridge's pack: it opens either the same, so one from
@@ -5846,36 +5880,41 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
             let bundle_stage = if bytes > bundle_stage_threshold(&remote.url) { GitStageKind::BridgePack } else { GitStageKind::Bundle };
             let sha256 = sha256_file(&out)?;
             let needs = prerequisites_of(&out)?;
-            Ok((fetched, base, sha256, needs, stale, bundle_stage))
+            Ok((remote_ref, commit, base, sha256, needs, stale, bundle_stage))
         })
         .await?
     };
     let target = match named_target {
         Some(target) => target,
-        None => match fetched.remote_ref.strip_prefix("refs/heads/") {
-            // Served from the cache: never onto origin's tracking ref, which
-            // may be newer than what the cache held.
-            Some(branch) if takes_refs && stale.is_none() => format!("refs/remotes/origin/{branch}"),
-            Some(branch) => format!("{GIT_HANDOFF_REF_PREFIX}origin/{branch}"),
-            None => fetched.remote_ref.clone(),
+        None => match &remote_ref {
+            None => format!("{GIT_HANDOFF_REF_PREFIX}commits/{}", &commit[..12]),
+            Some(remote_ref) => match remote_ref.strip_prefix("refs/heads/") {
+                // Served from the cache: never onto origin's tracking ref,
+                // which may be newer than what the cache held.
+                Some(branch) if takes_refs && stale.is_none() => format!("refs/remotes/origin/{branch}"),
+                Some(branch) => format!("{GIT_HANDOFF_REF_PREFIX}origin/{branch}"),
+                None => remote_ref.clone(),
+            },
         },
     };
     check_handoff_target_ref(&target)?;
     let delivered = deliver(
         flow,
-        Delivery { bundle: &bundle.0, sha256: &sha256, branch: &carried, commit: &fetched.commit, base_commit: &base, needs, handoff: None, target: &target, checkout, folder, origin_url: Some(&repo), unshallow, bundle_stage },
+        Delivery { bundle: &bundle.0, sha256: &sha256, branch: &carried, commit: &commit, base_commit: &base, needs, handoff: None, target: &target, checkout, folder, origin_url: Some(&repo), unshallow, bundle_stage },
     )
     .await?;
     let applied = delivered.applied;
     let mut out = json!({
         "repo": git_url_without_credentials(&repo),
-        "remote_ref": fetched.remote_ref.clone(),
         "target_ref": applied.target_ref,
         "commit": applied.commit,
         "checked_out": applied.checked_out,
         "bridged": applied.bridged,
         "root_dir": applied.root_dir,
     });
+    if let Some(remote_ref) = &remote_ref {
+        out["remote_ref"] = json!(remote_ref);
+    }
     if applied.bridged {
         out["bridged_commits"] = json!(delivered.bridged_commits);
     }
@@ -5892,7 +5931,7 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
     let warning = match stale {
         Some(mut stale) => {
             let landed = out["target_ref"].as_str().unwrap_or_default().to_owned();
-            match fetched.remote_ref.strip_prefix("refs/heads/") {
+            match remote_ref.as_deref().and_then(|remote_ref| remote_ref.strip_prefix("refs/heads/")) {
                 Some(branch) if landed != format!("refs/remotes/origin/{branch}") => stale.said.push(format!("it landed on `{landed}`, refs/remotes/origin/{branch} left as it was")),
                 _ => stale.said.push(format!("it landed on `{landed}`")),
             }
@@ -5903,8 +5942,10 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
     // Said of the commit the bridge was for, the fetched one's first parent:
     // a merge's other parent may well be on the checkout's own branch.
     let beside = delivered.unjoined_beside.map(|most| {
-        let on = if base == fetched.commit { String::new() } else { format!("'s first parent {}", &base[..12]) };
-        format!("`{}` ({}){on} is on a branch beside this checkout's history, and a bridge joining the two would carry more than {most} commits, the most the hub sends: it came cut off at a shallow root, the two histories not joined; if `git merge-base` or the whole history across both is needed, {once}run git_fetch with unshallow: true", fetched.remote_ref, &fetched.commit[..12])
+        let on = if base == commit { String::new() } else { format!("'s first parent {}", &base[..12]) };
+        let short = &commit[..12];
+        let what = remote_ref.as_deref().map_or_else(|| format!("commit `{short}`"), |remote_ref| format!("`{remote_ref}` ({short})"));
+        format!("{what}{on} is on a branch beside this checkout's history, and a bridge joining the two would carry more than {most} commits, the most the hub sends: it came cut off at a shallow root, the two histories not joined; if `git merge-base` or the whole history across both is needed, {once}run git_fetch with unshallow: true")
     });
     let left = if unshallow && delivered.unshallow_partial {
         let more = if delivered.capped_roots { format!(", and this checkout named the most shallow roots one fetch reads ({GIT_HANDOFF_SHALLOW_ROOTS_MOST})") } else { String::new() };

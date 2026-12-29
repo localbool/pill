@@ -245,6 +245,10 @@ const DROPPED_PREFIX: &str = "refs/pill/dropped/";
 /// Where it keeps origin's branches, as last synced ([`Git::sync_cache`]).
 const ORIGIN_PREFIX: &str = "refs/remotes/origin/";
 
+/// Where a commit fetched by its id is held for the call that fetches it
+/// ([`Git::fetch_origin_commit`]), under a name of that call's own.
+const FETCH_PREFIX: &str = "refs/pill/fetch/";
+
 /// How long it is kept there from when it was seen dropped: longer than a
 /// handoff published before then is. After, git cleans it up as it does
 /// anything no ref has, so what was purged from origin is not kept for good.
@@ -266,10 +270,10 @@ impl Default for Git {
 /// is a failure for a while, worth trying again: an HTTP 5xx, 408 or 429,
 /// or the connection cut, timed out or refused (TLS and DNS too). Never a
 /// refusal that would say the same again: any other 4xx, a sign-in that
-/// failed, a repository or ref not found, or a push refused as not a
-/// fast-forward or by a hook.
+/// failed, a repository, ref or commit not found, a commit origin gives by
+/// no id, or a push refused as not a fast-forward or by a hook.
 pub fn is_transient_remote_error(said: &str) -> bool {
-    const REFUSED: [&str; 15] = [
+    const REFUSED: [&str; 17] = [
         "non-fast-forward",
         "not a fast-forward",
         "rejected",
@@ -284,6 +288,8 @@ pub fn is_transient_remote_error(said: &str) -> bool {
         "denied to",
         "couldn't find remote ref",
         "could not find remote ref",
+        "not our ref",
+        "server does not allow request for unadvertised object",
         "access denied",
     ];
     const CUT: [&str; 21] = [
@@ -1285,6 +1291,19 @@ fn said(stderr: &str) -> String {
         head = format!("{head} / {}", address.trim_end());
     }
     format!("{} / {words}", head.chars().take(300).collect::<String>())
+}
+
+/// Why origin at `url` gave no `commit` asked of it by its id, from what git
+/// said of it.
+fn commit_fetch_error(commit: &str, url: &str, stderr: &str) -> String {
+    let text = stderr.to_ascii_lowercase();
+    if text.contains("server does not allow request for unadvertised object") {
+        format!("origin does not allow fetching raw commit `{commit}`: name a `branch` or `tag` instead")
+    } else if ["not our ref", "couldn't find remote ref", "could not find remote ref"].iter().any(|word| text.contains(word)) {
+        format!("origin has no commit `{commit}` (or does not allow fetching raw commit hashes): name a `branch` or `tag` instead")
+    } else {
+        format!("the hub could not fetch commit `{commit}` from {}: {}", git_url_without_credentials(url), said(stderr))
+    }
 }
 
 /// The packs (and their indexes) git began to write in `cache` and has not
@@ -4342,7 +4361,11 @@ impl Git {
         if !ran.ok {
             let why = said(&ran.stderr);
             return Err(if why.contains("couldn't find remote ref") || why.contains("could not find remote ref") {
-                format!("origin has no {what}")
+                match branch {
+                    // A commit's id, asked for as a branch.
+                    Some(id) if id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()) => format!("origin has no {what} (to fetch a commit id directly, pass `commit` instead of `branch`)"),
+                    _ => format!("origin has no {what}"),
+                }
             } else {
                 format!("the hub could not fetch {what} from {}: {why}", git_url_without_credentials(&remote.url))
             });
@@ -4354,6 +4377,82 @@ impl Git {
         }
         self.clean_up(cache);
         Ok(FetchedRef { remote_ref, cache_ref, commit })
+    }
+
+    /// Fetches `commit` (a full id) from origin into the hub's cache, and
+    /// says it. Origin is always asked: one the cache holds already (dropped
+    /// from origin since, or taken in for a push that failed) is never said
+    /// to be origin's for that alone. A tag, tree or file by its id is
+    /// refused, never peeled.
+    ///
+    /// No branch need reach it, so it is pinned as what origin dropped is
+    /// ([`DROPPED_PIN_TTL`]): kept while it is sent on, and let go of by a
+    /// later sync, at once where a branch of origin's has it.
+    pub fn fetch_origin_commit(&self, cache: &Path, remote: &Remote, commit: &str) -> Result<String, String> {
+        check_commit_sha(commit)?;
+        if commit == ZERO_OID {
+            return Err("the all-zero commit id names no commit".into());
+        }
+        self.ensure_cache(cache)?;
+        // Git asks origin nothing of what is held and reached from a ref
+        // here, so what is held is asked for from a repository without it.
+        let held = self.object_kind(cache, commit)?.as_deref() == Some("commit");
+        if held {
+            self.check_origin_gives(remote, commit)?;
+        }
+        if held && self.has_connected_commit(cache, commit) {
+            self.pin_dropped(cache, commit)?;
+        } else {
+            let temp_ref = format!("{FETCH_PREFIX}{}", unique_name("commit-"));
+            check_git_ref_name(&temp_ref)?;
+            let fetched = self.fetch_commit_onto(cache, remote, commit, &temp_ref);
+            // However it ended, its call cancelled too.
+            let deleted = self.uncancelled().delete_ref(cache, &temp_ref);
+            fetched?;
+            deleted?;
+        }
+        self.clean_up(cache);
+        Ok(commit.to_owned())
+    }
+
+    /// Fetches `commit` from origin onto the cache's `temp_ref`, checks it
+    /// is that commit, and pins it before the caller lets go of the ref.
+    fn fetch_commit_onto(&self, cache: &Path, remote: &Remote, commit: &str, temp_ref: &str) -> Result<(), String> {
+        let refspec = format!("+{commit}:{temp_ref}");
+        let ran = self.read_remote(cache, remote, &["fetch", "--no-tags", "--no-write-fetch-head", "--quiet", "--", &remote.url, &refspec])?;
+        if !ran.ok {
+            return Err(commit_fetch_error(commit, &remote.url, &ran.stderr));
+        }
+        match self.object_kind(cache, temp_ref)?.as_deref() {
+            Some("commit") if self.resolve(cache, temp_ref).as_deref() == Some(commit) => self.pin_dropped(cache, commit),
+            Some("commit") | None => Err(format!("origin gave the hub no commit `{commit}`")),
+            Some(kind) => Err(format!("origin's `{commit}` is a {kind}, not a commit")),
+        }
+    }
+
+    /// Refuses `commit` unless origin gives it now, asked from an empty
+    /// repository of this call's own: the commit alone where origin can
+    /// leave out its files, else with them, never its history.
+    fn check_origin_gives(&self, remote: &Remote, commit: &str) -> Result<(), String> {
+        // The repository inside a private folder: a key's file goes beside it.
+        let scratch = Scratch(std::env::temp_dir().join(unique_name("pill-gh-commit-probe-")));
+        private_dir(&scratch.0)?;
+        let probe = scratch.0.join("probe.git");
+        self.ensure_cache(&probe)?;
+        let refspec = format!("+{commit}:refs/pill/probe");
+        let ran = self.read_remote(&probe, remote, &["fetch", "--no-tags", "--no-write-fetch-head", "--depth=1", "--filter=tree:0", "--quiet", "--", &remote.url, &refspec])?;
+        if ran.ok {
+            Ok(())
+        } else {
+            Err(commit_fetch_error(commit, &remote.url, &ran.stderr))
+        }
+    }
+
+    /// What kind of object `name` is in `dir` (`commit`, `tag`, `tree` or
+    /// `blob`), an annotated tag never peeled; none when it is not there.
+    fn object_kind(&self, dir: &Path, name: &str) -> Result<Option<String>, String> {
+        let ran = self.hub_git(dir, &["cat-file", "-t", name])?;
+        Ok(ran.ok.then(|| ran.line()))
     }
 
     /// Origin's default branch as the hub's cache last heard it from origin

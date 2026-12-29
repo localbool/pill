@@ -2843,6 +2843,199 @@ fn a_detached_origin_head_refuses_what_needs_the_default_and_a_deleted_branch_is
     assert!(git.remote_default_branch(&tmp.at("empty-cache.git"), &local(&empty)).is_ok());
 }
 
+// --------------------------------------- a commit fetched by its id
+
+/// The refs a fetch by a commit's id holds it by while it runs: none after.
+fn fetch_refs(cache: &Path) -> String {
+    sh(cache, &["for-each-ref", "refs/pill/fetch/"])
+}
+
+/// Origin forgets what none of its branches and tags reaches.
+fn prune(bare: &Path) {
+    sh(bare, &["reflog", "expire", "--expire=now", "--all"]);
+    sh(bare, &["gc", "-q", "--prune=now"]);
+}
+
+/// A commit no branch is at, or none reaches any more, comes by its id, is
+/// pinned while it is sent on, and leaves no ref of the fetch behind; the
+/// next sync lets go of one a branch of origin's has.
+#[test]
+fn a_commit_is_fetched_by_its_id_whether_or_not_a_branch_is_at_it() {
+    let tmp = Dir::new("fetch-commit");
+    let git = Git::default();
+    let (bare, dev, b0) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = tmp.at("hub/cache.git");
+    sh(&dev, &["checkout", "-q", "-b", "gone"]);
+    let gone = commit_file(&dev, "gone.txt", "g\n", "G");
+    sh(&dev, &["push", "-q", "origin", "gone"]);
+    sh(&dev, &["push", "-q", "origin", "--delete", "gone"]);
+    sh(&dev, &["checkout", "-q", "main"]);
+    commit_file(&dev, "lib.txt", "past\n", "B1");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+
+    for sha in [&b0, &gone] {
+        assert_eq!(git.fetch_origin_commit(&cache, &remote, sha).unwrap(), *sha);
+        assert!(git.has_connected_commit(&cache, sha));
+        assert_eq!(fetch_refs(&cache), "");
+    }
+    assert_eq!(pinned(&cache), sorted(vec![b0.clone(), gone.clone()]));
+    assert_eq!(sh(&cache, &["for-each-ref", "--format=%(refname)"]).lines().filter(|name| !name.starts_with("refs/pill/dropped/")).count(), 0, "nothing said to be a branch or tag of origin's");
+    sh(&cache, &["gc", "-q", "--prune=now"]);
+    assert!(git.has_connected_commit(&cache, &b0) && git.has_connected_commit(&cache, &gone), "kept by its pin alone");
+    // Bundled for a receiver as any fetched commit is.
+    assert_eq!(git.bundle_commit(&cache, &gone, "pill-fetch/gone", &tmp.at("gone.bundle")).unwrap(), b0);
+    git.sync_cache(&cache, &remote).unwrap();
+    assert_eq!(pinned(&cache), std::slice::from_ref(&gone), "main has B0");
+}
+
+/// Git asks origin nothing of a commit held and reached here: origin is
+/// asked all the same, so one it force-pushed away and pruned is refused,
+/// and one it still has is given, whether or not it can leave files out.
+#[test]
+fn a_commit_the_cache_holds_is_given_only_while_origin_has_it() {
+    let tmp = Dir::new("fetch-commit-held");
+    let git = Git::default();
+    let (bare, dev, b0) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = tmp.at("hub/cache.git");
+    sh(&dev, &["checkout", "-q", "-b", "feat"]);
+    let old = commit_file(&dev, "f.txt", "old\n", "old");
+    sh(&dev, &["push", "-q", "origin", "feat"]);
+    git.sync_cache(&cache, &remote).unwrap();
+    git.fetch_origin_ref(&cache, &remote, Some("feat"), None).unwrap();
+
+    for filters in ["false", "true"] {
+        sh(&bare, &["config", "uploadpack.allowFilter", filters]);
+        for sha in [&old, &b0] {
+            assert_eq!(git.fetch_origin_commit(&cache, &remote, sha).unwrap(), *sha, "allowFilter {filters}");
+        }
+        assert_eq!(fetch_refs(&cache), "");
+    }
+    // Nothing of asking origin is left in the cache: it is whole, and no
+    // partial clone.
+    assert!(fsck_full(&cache) && !sh(&cache, &["config", "--list", "--local"]).contains("promisor"));
+
+    sh(&dev, &["commit", "-q", "--amend", "-m", "new"]);
+    sh(&dev, &["push", "-q", "--force", "origin", "feat"]);
+    prune(&bare);
+    assert!(git.has_connected_commit(&cache, &old) && !git.has_commit(&bare, &old));
+    for filters in ["false", "true"] {
+        sh(&bare, &["config", "uploadpack.allowFilter", filters]);
+        let why = git.fetch_origin_commit(&cache, &remote, &old).unwrap_err();
+        assert!(why.starts_with(&format!("origin has no commit `{old}`")) && why.contains("name a `branch` or `tag` instead"), "allowFilter {filters}: {why}");
+        assert_eq!(fetch_refs(&cache), "");
+    }
+    assert_eq!(git.fetch_origin_commit(&cache, &remote, &b0).unwrap(), b0, "what it still has is given");
+}
+
+/// One the cache holds with its history cut short is asked of origin, and
+/// fetched again whole.
+#[test]
+fn a_commit_held_without_its_parent_is_fetched_again() {
+    let tmp = Dir::new("fetch-commit-cut");
+    let git = Git::default();
+    let (bare, _dev, b0) = origin(&tmp);
+    let cache = tmp.at("hub/cache.git");
+    git.ensure_cache(&cache).unwrap();
+    let raw = Command::new("git").args(["cat-file", "commit", &b0]).current_dir(&bare).output().unwrap().stdout;
+    std::fs::write(tmp.at("raw"), raw).unwrap();
+    assert_eq!(sh(&cache, &["hash-object", "-t", "commit", "-w", "--literally", tmp.at("raw").to_str().unwrap()]), b0);
+    assert!(!git.has_connected_commit(&cache, &b0));
+    assert_eq!(git.fetch_origin_commit(&cache, &local(&bare), &b0).unwrap(), b0);
+    assert!(git.has_connected_commit(&cache, &b0));
+    assert_eq!((fetch_refs(&cache).as_str(), pinned(&cache)), ("", vec![b0]));
+}
+
+/// An annotated tag's own id is never peeled to its commit, nor a tree's or
+/// a file's taken: refused, whether the cache holds it or not.
+#[test]
+fn what_is_no_commit_is_refused_by_its_id() {
+    let tmp = Dir::new("fetch-commit-kind");
+    let git = Git::default();
+    let (bare, dev, cache, _b0, a1) = tagged_origin(&tmp);
+    let remote = local(&bare);
+    let ids = [("tag", "v2"), ("tree", "feat/a^{tree}"), ("blob", "feat/a:a.txt")].map(|(kind, rev)| (kind, sh(&dev, &["rev-parse", rev])));
+    for held in [false, true] {
+        for (kind, id) in &ids {
+            assert_eq!(git.fetch_origin_commit(&cache, &remote, id).unwrap_err(), format!("origin's `{id}` is a {kind}, not a commit"), "held: {held}");
+            assert_eq!((fetch_refs(&cache).as_str(), pinned(&cache).len()), ("", 0), "{kind}, held: {held}");
+        }
+        git.fetch_origin_ref(&cache, &remote, None, Some("v2")).unwrap();
+    }
+    assert_eq!(git.fetch_origin_commit(&cache, &remote, &a1).unwrap(), a1);
+}
+
+/// Origin's refusals are said for what they are, once; what fails for a
+/// while is tried again; and no ref of the fetch outlives any of them.
+#[test]
+fn a_commit_origin_does_not_give_is_refused_at_once_and_said_why() {
+    let tmp = Dir::new("fetch-commit-refused");
+    let (bare, dev, b0) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = tmp.at("hub/cache.git");
+    let flaky = FlakyGit::new();
+    let git = flaky.git();
+
+    let none = "1".repeat(40);
+    let missing = format!("origin has no commit `{none}` (or does not allow fetching raw commit hashes): name a `branch` or `tag` instead");
+    assert_eq!(git.fetch_origin_commit(&cache, &remote, &none).unwrap_err(), missing);
+    assert_eq!(flaky.tries("fetch"), 1, "never asked again");
+    // An origin that gives only what it lists (protocol 0).
+    sh(&dev, &["push", "-q", "origin", "main:refs/heads/kept"]);
+    commit_file(&dev, "lib.txt", "past\n", "B1");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    sh(&dev, &["push", "-q", "origin", "--delete", "kept"]);
+    sh(&cache, &["config", "protocol.version", "0"]);
+    let unlisted = format!("origin does not allow fetching raw commit `{b0}`: name a `branch` or `tag` instead");
+    assert_eq!(git.fetch_origin_commit(&cache, &remote, &b0).unwrap_err(), unlisted);
+    assert_eq!(fetch_refs(&cache), "");
+    sh(&cache, &["config", "--unset", "protocol.version"]);
+
+    flaky.fail("fetch", 9, FORBIDDEN, false);
+    let why = git.fetch_origin_commit(&cache, &remote, &b0).unwrap_err();
+    assert!(why.starts_with(&format!("the hub could not fetch commit `{b0}` from ")) && why.contains("403"), "{why}");
+    assert_eq!((flaky.tries("fetch"), fetch_refs(&cache).as_str()), (1, ""));
+    // Landed, yet failed: its ref goes too.
+    flaky.fail("fetch", 9, FORBIDDEN, true);
+    git.fetch_origin_commit(&cache, &remote, &b0).unwrap_err();
+    assert_eq!(fetch_refs(&cache), "");
+    flaky.fail("fetch", 2, BUSY, false);
+    assert_eq!(git.fetch_origin_commit(&cache, &remote, &b0).unwrap(), b0);
+    assert_eq!(flaky.tries("fetch"), 3, "twice again");
+
+    // The same of one the cache holds.
+    git.sync_cache(&cache, &remote).unwrap();
+    for (said, why) in [(format!("error: Server does not allow request for unadvertised object {b0}"), unlisted), (format!("fatal: remote error: upload-pack: not our ref {b0}"), missing.replace(&none, &b0))] {
+        flaky.fail("fetch", 9, &said, false);
+        assert_eq!(git.fetch_origin_commit(&cache, &remote, &b0).unwrap_err(), why);
+        assert_eq!(flaky.tries("fetch"), 1, "{said}");
+    }
+    flaky.fail("fetch", 9, BUSY, false);
+    assert!(git.fetch_origin_commit(&cache, &remote, &b0).unwrap_err().contains("503"), "held, and origin away: never given");
+}
+
+/// What is no full commit id is refused before git is run at all; a commit's
+/// id asked for as a branch is told how to ask for it.
+#[test]
+fn only_a_full_commit_id_is_asked_of_origin() {
+    let tmp = Dir::new("fetch-commit-names");
+    let (bare, _dev, b0) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = tmp.at("hub/cache.git");
+    let never = Git::new(tmp.at("no-such-git"));
+    for bad in ["", &b0[..12], &"A".repeat(40), &format!("{b0}0"), "--upload-pack=x", "refs/heads/main", &format!("+{b0}"), &format!("{}:x", &b0[..38])] {
+        assert!(never.fetch_origin_commit(&cache, &remote, bad).unwrap_err().contains("not a full commit id"), "{bad}");
+    }
+    assert_eq!(never.fetch_origin_commit(&cache, &remote, &"0".repeat(40)).unwrap_err(), "the all-zero commit id names no commit");
+    assert!(!cache.exists());
+
+    let git = Git::default();
+    assert_eq!(git.fetch_origin_ref(&cache, &remote, Some(&b0), None).unwrap_err(), format!("origin has no branch `{b0}` (to fetch a commit id directly, pass `commit` instead of `branch`)"));
+    assert_eq!(git.fetch_origin_ref(&cache, &remote, Some(&b0[..12]), None).unwrap_err(), format!("origin has no branch `{}`", &b0[..12]));
+    assert_eq!(git.fetch_origin_ref(&cache, &remote, None, Some(&b0)).unwrap_err(), format!("origin has no tag `{b0}`"));
+}
+
 // --------------------------------------- origin failing for a while
 
 #[test]
@@ -2887,6 +3080,9 @@ fn a_failure_for_a_while_is_told_from_a_refusal() {
         "! [rejected] main -> main (fetch first) / error: failed to push some refs",
         "! [remote rejected] main -> main (pre-receive hook declined)",
         "fatal: couldn't find remote ref refs/heads/gone",
+        "fatal: remote error: upload-pack: not our ref 1111111111111111111111111111111111111111",
+        "fatal: remote error: upload-pack: not our ref 1111111111111111111111111111111111111111 / fatal: the remote end hung up unexpectedly",
+        "error: Server does not allow request for unadvertised object 1111111111111111111111111111111111111111",
         "remote: Permission to a/b.git denied to octo. / fatal: unable to access: The requested URL returned error: 503",
         "error: RPC failed; HTTP 403 curl 28 Operation too slow. Less than 1000 bytes/sec transferred the last 15 seconds",
         "fatal: unable to access 'https://github.com/a/b/': The requested URL returned error: 404 / HTTP/2 stream 3 was not closed cleanly",

@@ -5347,6 +5347,106 @@ async fn origins_refs_are_read_and_its_branches_and_tags_fetched_into_a_shallow_
     assert_eq!(left, 0);
 }
 
+/// `git_fetch` of a commit by its full id: what a shallow checkout lacks
+/// under it bridged, onto a ref of its own any node takes (or the one
+/// named), with no ref of origin's said; one name alone, and a full id.
+#[tokio::test]
+async fn a_commit_of_origins_is_fetched_by_its_id_into_a_shallow_checkout() {
+    let tmp = Tmp::new();
+    let (bare, dev, _a, b0, e1) = origin_world(&tmp);
+    let c = tmp.0.join("work").join("c");
+    sh(&tmp.0, &["clone", "-q", "--depth=1", &file_url(&bare), c.to_str().unwrap()]);
+    // D2 is on no branch's tip, two commits past what the checkout holds.
+    sh(&dev, &["checkout", "-q", "-b", "feat/deep", "main"]);
+    let d1 = commit(&dev, "d1.txt", "d1\n", "D1");
+    let d2 = commit(&dev, "d2.txt", "d2\n", "D2");
+    commit(&dev, "d3.txt", "d3\n", "D3");
+    sh(&dev, &["push", "-q", "origin", "feat/deep"]);
+    let worker = thread_n(81);
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let node = EngineNode { repos: HashMap::from([(worker.clone(), c.clone())]), dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let origin = LocalOrigin(bare.clone());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let w = |now: i64| flow_of(&store, &project, &origin, &node, &worker, false, now);
+    let refs = || sh(&c, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes/", "refs/tags/"]);
+    let before = refs();
+
+    let lands = format!("refs/pill/handoffs/commits/{}", &d2[..12]);
+    let got = git_fetch_with(&w(1), &json!({ "commit": d2 }), false, true).await.unwrap();
+    assert_eq!((got["target_ref"].as_str(), got["commit"].as_str(), got["checked_out"].as_bool()), (Some(lands.as_str()), Some(d2.as_str()), Some(false)), "{got}");
+    assert_eq!((got["bridged"].as_bool(), got["bridged_commits"].as_u64(), got.get("remote_ref"), got.get("stale_cache"), got.get("warning")), (Some(true), Some(1), None, None, None), "{got}");
+    assert_eq!(sh(&c, &["rev-parse", &lands]), d2);
+    assert_eq!((sh(&c, &["merge-base", &d2, &b0]), sh(&c, &["rev-parse", &format!("{d2}~1")])), (b0.clone(), d1.clone()));
+    assert_eq!(refs(), before, "no branch or tag of origin's moved");
+
+    // Onto the ref named; and a node from before `git_fetch_refs`.
+    for (n, target) in ["refs/pill/handoffs/blind-audit-341", "refs/heads/audit", "refs/remotes/origin/audit", "refs/tags/audit"].into_iter().enumerate() {
+        let got = git_fetch_with(&w(2 + n as i64), &json!({ "commit": e1, "target_ref": target }), false, true).await.unwrap();
+        assert_eq!((got["target_ref"].as_str(), got["commit"].as_str(), got.get("remote_ref")), (Some(target), Some(e1.as_str()), None), "{got}");
+        assert_eq!(sh(&c, &["rev-parse", target]), e1);
+    }
+    let old = git_fetch_with(&w(7), &json!({ "commit": d1 }), false, false).await.unwrap();
+    assert_eq!(old["target_ref"], json!(format!("refs/pill/handoffs/commits/{}", &d1[..12])));
+    for target in ["refs/remotes/origin/x", "refs/tags/x"] {
+        assert!(git_fetch_with(&w(8), &json!({ "commit": d1, "target_ref": target }), false, false).await.unwrap_err().contains("update it"), "{target}");
+    }
+    // A reader: fetched, never checked out; a writer's, detached at it.
+    assert_eq!(git_fetch_with(&w(9), &json!({ "commit": d2, "checkout": true }), true, true).await.unwrap_err(), READER_CHECKOUT);
+    assert!(git_fetch_with(&w(9), &json!({ "commit": d2 }), true, true).await.is_ok());
+    assert_eq!(sh(&c, &["rev-parse", "HEAD"]), b0, "nothing checked out");
+    let out = git_fetch_with(&w(10), &json!({ "commit": d2, "checkout": true }), false, true).await.unwrap();
+    assert_eq!((out["checked_out"].as_bool(), sh(&c, &["rev-parse", "HEAD"])), (Some(true), d2.clone()));
+    assert_eq!(sh(&c, &["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD", "detached");
+
+    let tag = sh(&dev, &["rev-parse", "v2"]);
+    let none = "d".repeat(40);
+    for (args, said) in [
+        (json!({ "branch": "main", "tag": "v1" }), "name `branch` or `tag`, not both"),
+        (json!({ "branch": "main", "commit": e1 }), "name `branch` or `commit`, not both"),
+        (json!({ "tag": "v1", "commit": e1 }), "name `tag` or `commit`, not both"),
+        (json!({ "branch": "main", "tag": "v1", "commit": e1 }), "name only one of `branch`, `tag` or `commit`"),
+        (json!({ "commit": &e1[..12] }), "`commit` is a full 40-hex commit id"),
+        (json!({ "commit": "A".repeat(40) }), "`commit` is a full 40-hex commit id"),
+        (json!({ "commit": "--upload-pack=x" }), "`commit` is a full 40-hex commit id"),
+        (json!({ "commit": ZERO_OID }), "the all-zero commit id names no commit"),
+        (json!({ "commit": e1, "target_ref": "refs/notes/x" }), "not a ref a handoff lands on"),
+        (json!({ "commit": tag }), "is a tag, not a commit"),
+        (json!({ "commit": none }), "origin has no commit"),
+        (json!({ "branch": e1 }), "pass `commit` instead of `branch`"),
+    ] {
+        let why = git_fetch_with(&w(11), &args, false, true).await.unwrap_err();
+        assert!(why.contains(said), "{args}: {why}");
+    }
+}
+
+/// A commit is never served from the hub's cache, which holds it here:
+/// origin away (its CLI, or for a while) says so, and nothing lands.
+#[tokio::test]
+async fn git_fetch_of_a_commit_never_comes_from_the_cache_while_origin_is_away() {
+    let tmp = Tmp::new();
+    let w = away_world(&tmp, 1, true).await;
+    let repo = &w.at_b2[0];
+    let thread = thread_n(82);
+    let node = EngineNode { repos: HashMap::from([(thread.clone(), repo.clone())]), dir: tmp.0.join("node"), exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let get = |remotes: WarmOrigin| {
+        let (node, thread, args) = (&node, thread.clone(), json!({ "commit": w.b1 }));
+        let (store, project) = (w.store.clone(), w.project.clone());
+        async move {
+            let flow = Flow { takes_bridge_multipack: true, store, project, thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 10, node, remotes: &remotes };
+            git_fetch_with(&flow, &args, false, true).await
+        }
+    };
+    assert!(hub_git().has_connected_commit(&w.store.cache_path(w.project.as_str(), &w.url), &w.b1));
+    let why = get(WarmOrigin::cli_offline(&w.url)).await.unwrap_err();
+    assert!(why.contains(&format!("could not fetch commit `{}`", w.b1)) && why.contains(OFFLINE), "{why}");
+    origin_failing(&w.url, &tmp.0.join("failing"), "fatal: unable to access 'https://forge.invalid/a.git/': The requested URL returned error: 502");
+    let why = get(WarmOrigin::public(&w.url)).await.unwrap_err();
+    assert!(why.contains("502"), "{why}");
+    assert!(!holds_handoff(repo));
+}
+
 #[tokio::test]
 async fn tags_are_listed_by_a_projects_threads_and_pushed_or_deleted_by_the_hive_alone() {
     let tmp = Tmp::new();
@@ -6231,7 +6331,7 @@ fn only_a_cli_away_for_a_while_lets_the_cache_stand_in_for_a_keyless_origin() {
         assert!(!is_cli_offline_note(Some(note)), "{note}");
     }
     assert!(!is_cli_offline_note(None));
-    for refused in ["origin has no branch `gone`", "the hub could not fetch x: fatal: couldn't find remote ref refs/heads/x", "remote: Repository not found. / fatal: repository 'x' not found"] {
+    for refused in ["origin has no branch `gone`", "the hub could not fetch x: fatal: couldn't find remote ref refs/heads/x", "remote: Repository not found. / fatal: repository 'x' not found", "origin has no commit `1`", "origin does not allow fetching raw commit `1`: name a `branch` or `tag` instead", "fatal: remote error: upload-pack: not our ref 1", "error: Server does not allow request for unadvertised object 1"] {
         assert!(is_definitive_refusal(refused), "{refused}");
     }
     for away in ["the hub could not fetch x: fatal: could not read Username for 'https://github.com': terminal prompts disabled", "the hub could not fetch x: Could not resolve host: forge.invalid"] {
@@ -7810,6 +7910,21 @@ async fn git_fetch_of_a_branch_too_far_beside_the_checkout_lands_and_says_it_is_
     let got = w.fetch(&near, &origin, true, args).await.unwrap();
     assert_eq!((got["bridged_commits"].as_u64(), got.get("warning")), (Some(6), None), "{got}");
     assert_eq!(sh(&near, &["merge-base", "HEAD", &w.b3]), w.b0);
+}
+
+/// The same of a commit named by its id, said by it once: it is on no ref
+/// of origin's the call named.
+#[tokio::test]
+async fn git_fetch_of_a_commit_too_far_beside_the_checkout_says_it_by_its_id() {
+    let w = FarWorld::new().await;
+    let origin = LocalOrigin(w.bare.clone());
+    bridge_at_most(&w.url, 5);
+    let far = w.on_dev("far");
+    let got = w.fetch(&far, &origin, true, json!({ "commit": w.b3 })).await.unwrap();
+    let b2 = sh(&w.dev, &["rev-parse", "main~1"]);
+    let warning = got["warning"].as_str().unwrap_or_else(|| panic!("said: {got}"));
+    assert!(warning.starts_with(&format!("commit `{}`'s first parent {} is on a branch beside this checkout's history", &w.b3[..12], &b2[..12])), "{warning}");
+    assert_eq!(warning.matches(&w.b3[..12]).count(), 1, "{warning}");
 }
 
 /// A feature forked before main's tip that merged it in: its base and the
