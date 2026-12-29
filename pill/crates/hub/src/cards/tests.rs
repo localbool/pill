@@ -1904,7 +1904,8 @@ async fn the_kit_goes_in_after_the_policy_and_the_bridge_and_into_no_other_page(
 
 /// At its link the page's policy is the relay's header, there before any of
 /// it: the kit goes in after the helper, in the head, once the card is
-/// unlocked, with our doctype before the page's own; and without `kit: 1` the page is as it was, to the byte.
+/// unlocked, with our doctype before the page's own; and without `kit: 1`
+/// the page is as it was, to the byte.
 #[tokio::test]
 async fn at_its_link_the_kit_goes_in_after_the_helper_and_into_no_other_page() {
     let (cards, _, dir) = open();
