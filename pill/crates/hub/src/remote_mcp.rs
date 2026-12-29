@@ -2015,17 +2015,19 @@ pub struct TokenRefused {
     /// before it, so a renewal keeps this one all the same, and never the
     /// access token.
     pub refresh_token: Option<String>,
+    /// How long a `429` or `503` said to wait (`Retry-After`, in seconds).
+    pub retry_after: Option<Duration>,
 }
 
 impl std::fmt::Debug for TokenRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TokenRefused").field("why", &self.why).field("refresh_token", &self.refresh_token.is_some()).finish()
+        f.debug_struct("TokenRefused").field("why", &self.why).field("refresh_token", &self.refresh_token.is_some()).field("retry_after", &self.retry_after).finish()
     }
 }
 
 impl From<String> for TokenRefused {
     fn from(why: String) -> Self {
-        Self { why, refresh_token: None }
+        Self { why, refresh_token: None, retry_after: None }
     }
 }
 
@@ -2033,11 +2035,12 @@ async fn post_token<T: Transport>(transport: &T, client: &TokenClient, fields: V
     let at = shown(&client.token_endpoint);
     let response = send(transport, token_request(client, fields, resource)?).await?;
     if !(200..300).contains(&response.status) {
-        return Err(match oauth_error_of(&response.body) {
+        let why = match oauth_error_of(&response.body) {
             Some((code, why)) => format!("{at} refused the {what}: {code}{why}"),
             None => failure::answered(&at, response.status),
-        }
-        .into());
+        };
+        let asked = response.headers_named("retry-after").next().and_then(|secs| secs.trim().parse().ok()).map(Duration::from_secs);
+        return Err(TokenRefused { why, refresh_token: None, retry_after: asked.filter(|_| matches!(response.status, 429 | 503)) });
     }
     let value: Value = serde_json::from_slice(&response.body).map_err(|_| format!("{at} answered with no JSON"))?;
     // Slack's Web API (`oauth.v2.user.access`) answers a refusal with HTTP
@@ -2063,7 +2066,7 @@ async fn post_token<T: Transport>(transport: &T, client: &TokenClient, fields: V
     };
     match verify_token_audience(access_token, resource, &client.issuer, &client.token_audiences, client.allow_issuer_subdomain_audiences, client.allow_named_audiences, client.allow_resource_origin_audiences) {
         Ok(()) => Ok(tokens),
-        Err(why) => Err(TokenRefused { why, refresh_token: tokens.refresh_token }),
+        Err(why) => Err(TokenRefused { why, refresh_token: tokens.refresh_token, retry_after: None }),
     }
 }
 
@@ -6654,7 +6657,12 @@ mod tests {
         assert_eq!(refused.refresh_token.as_deref(), Some("r2"));
         assert!(!shown.contains("r2") && !shown.contains(&jwt(json!({ "aud": "https://other.example.com/mcp" }))), "{shown}");
         let down = Mock::default().on("POST", endpoint, 503, &[], "");
-        assert_eq!(block(refresh_tokens(&down, &client, "r1", resource, &[])).unwrap_err(), TokenRefused { why: format!("{endpoint} answered 503"), refresh_token: None });
+        assert_eq!(block(refresh_tokens(&down, &client, "r1", resource, &[])).unwrap_err(), TokenRefused { why: format!("{endpoint} answered 503"), refresh_token: None, retry_after: None });
+        // How long it says to wait is read from a `429` or `503` alone, in seconds.
+        for (status, says, wait) in [(429, "42", Some(42)), (503, " 7 ", Some(7)), (429, "soon", None), (500, "42", None)] {
+            let busy = Mock::default().on("POST", endpoint, status, &[("Retry-After", says)], "");
+            assert_eq!(block(refresh_tokens(&busy, &client, "r1", resource, &[])).unwrap_err().retry_after, wait.map(Duration::from_secs), "{status}: {says}");
+        }
         let here = json!({ "access_token": jwt(json!({ "aud": resource })), "token_type": "Bearer" }).to_string();
         let mock = Mock::default().on("POST", endpoint, 200, &[], &here);
         assert!(block(refresh_tokens(&mock, &client, "r1", resource, &[])).is_ok());

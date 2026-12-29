@@ -2027,7 +2027,8 @@ pub(super) const PERMANENT_STATUSES: &[&str] = &["401", "402", "403", "404", "41
 
 /// Words that make an MCP server's failure to start one no fresh process
 /// changes, lowercase: a binary or file that is not there, a configuration
-/// that cannot be read (B97). zeron-proto's `MCP_INIT_PERMANENT` holds the
+/// that cannot be read (B97), or Pill's own proxy refusing the server for
+/// good (its words in `mcp_proxy`). zeron-proto's `MCP_INIT_PERMANENT` holds the
 /// same ones, pinned by its `the_mcp_init_words_match_the_hubs`.
 pub(super) const MCP_INIT_PERMANENT: &[&str] = &[
     "executable file not found",
@@ -2040,6 +2041,17 @@ pub(super) const MCP_INIT_PERMANENT: &[&str] = &[
     "parse error",
     "missing required",
     "missing env",
+    "this integration is signed out",
+    "sign-in expired",
+    "not this thread's to use",
+    "not given to this thread's turn",
+    "does not run at this place",
+    "machine is offline",
+    "cannot hold a server",
+    "update that machine's pill.dev",
+    "rejected this token",
+    "asked for something pill does not give it",
+    "elicitation is answered by the owner",
 ];
 
 /// A passing cause of an MCP server's failure to start, lowercase,

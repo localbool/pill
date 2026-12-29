@@ -3867,6 +3867,23 @@ pub const MCP_INIT_PERMANENT: &[&str] = &[
     "parse error",
     "missing required",
     "missing env",
+    // Pill's own proxy refusing the server for good (`pill-hub`'s
+    // `mcp_proxy`: `SIGNED_OUT`, `NOT_GIVEN`, `NOT_HERE`, `HOST_AWAY`,
+    // `HOST_CANNOT_HOLD`, `HOST_NEEDS_*`, `FLIGHTY_SIGN_IN_ENDED`,
+    // `ASKS_FOR_MORE`, `ELICITATION_HUBS_OWN`; `pill-node`'s `NOT_GIVEN`):
+    // only the owner, or another turn, changes it. Read before the client's
+    // `connection closed:` around it ([`MCP_INIT_TRANSIENT`]).
+    "this integration is signed out",
+    "sign-in expired",
+    "not this thread's to use",
+    "not given to this thread's turn",
+    "does not run at this place",
+    "machine is offline",
+    "cannot hold a server",
+    "update that machine's pill.dev",
+    "rejected this token",
+    "asked for something pill does not give it",
+    "elicitation is answered by the owner",
 ];
 
 /// A passing cause of an MCP server's failure to start, lowercase: the
@@ -7751,6 +7768,10 @@ mod turn_silence_tests {
             "executable file not found", "no such file or directory", "command not found", "enoent",
             "invalid config", "invalid url", "malformed", "parse error", "missing required",
             "missing env",
+            "this integration is signed out", "sign-in expired", "not this thread's to use",
+            "not given to this thread's turn", "does not run at this place", "machine is offline",
+            "cannot hold a server", "update that machine's pill.dev", "rejected this token",
+            "asked for something pill does not give it", "elicitation is answered by the owner",
         ];
         const HUB_MCP_TRANSIENT: &[&str] = &[
             "unexpected eof", "connection reset", "econnreset", "connection refused", "econnrefused",
@@ -7779,6 +7800,36 @@ mod turn_silence_tests {
         for said in HUB_MCP_TRANSIENT {
             let error = format!("The MCP server 'docs' failed to initialize: {said}");
             assert!(is_transient_mcp_init_error(&error), "{said}");
+        }
+    }
+
+    /// Pill's own MCP proxy refusing a server for good, as Antigravity says
+    /// it (the first is `run-cloud`'s live failure, 2026-12-27): permanent,
+    /// though the client's `connection closed:` is around it, so the engine
+    /// leaves the server out at once. Its connection cut, or a gateway in
+    /// front of it down, still passes.
+    #[test]
+    fn pills_own_mcp_proxy_refusing_for_good_is_a_permanent_failure() {
+        const FIX_IT: &str = "Fix the MCP server, or remove it from your configuration and start a new session, to continue.";
+        let error = |cause: &str| format!("The MCP server 'run-cloud' failed to initialize: connection closed: calling \"initialize\": {cause}. {FIX_IT}");
+        for said in [
+            "this integration is signed out, or its sign-in expired: the owner signs in again in Settings, Integrations",
+            "this MCP server is not this thread's to use here",
+            "this MCP server is not given to this thread's turn",
+            "this thread does not run at this place",
+            "this MCP server's machine is offline, or runs a pill.dev without the hub's MCP servers",
+            "this MCP server runs only held in its machine's own sandbox, and its machine runs Windows, where Pill cannot hold a server in one",
+            "this MCP server's machine runs a pill.dev from before integrations' own home folders: update that machine's pill.dev, then retry",
+            "Flighty rejected this token \u{2014} reconnect in Settings \u{2192} Integrations \u{2192} Flighty to refresh it.",
+            "this hosted MCP server asked for something Pill does not give it, so the call was stopped",
+            "a hosted MCP server's elicitation is answered by the owner in Inbox, never by the harness",
+        ] {
+            assert!(!is_transient_mcp_init_error(&error(said)), "{said}");
+            let turn = format!("Antigravity ended the turn on a provider error: {}", error(said));
+            assert_eq!(mcp_init_failure_in_error(&turn), Some(McpInitFailure { server: "run-cloud".into(), transient: false }), "{said}");
+        }
+        for said in ["upstream closed", "502", "502 Bad Gateway", "this hosted MCP server could not be reached, or answered with an error: try again shortly"] {
+            assert!(is_transient_mcp_init_error(&error(said)), "{said}");
         }
     }
 

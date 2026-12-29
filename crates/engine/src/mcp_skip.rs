@@ -572,6 +572,29 @@ mod tests {
     /// #37502: a run that sent the message to agy before failing on an MCP
     /// server is noted for that message alone, kept across its runs again
     /// (`Keep` then `Skip`), and gone with a new message.
+    /// `run-cloud` signed out, as Antigravity said it live (2026-12-27):
+    /// left out on the first try, never kept for one more that only fails
+    /// the same way, and cooling at once.
+    #[test]
+    fn a_signed_out_server_is_left_out_on_its_first_failure() {
+        const ERROR: &str = "Antigravity ended the turn on a provider error: The MCP server 'run-cloud' failed to initialize: connection closed: calling \"initialize\": this integration is signed out, or its sign-in expired: the owner signs in again in Settings, Integrations. Fix the MCP server, or remove it from your configuration and start a new session, to continue.";
+        let failed = zeron_proto::mcp_init_failure_in_error(ERROR).expect("an MCP start failure");
+        assert_eq!(failed, failure("run-cloud", false));
+        assert!(!slow_or_cancelled(ERROR, "run-cloud") && !is_hub_unreachable_mcp_error(ERROR, "run-cloud"));
+        let mut skips = McpSkips::default();
+        let optional = names(&["pill", "run-cloud", "exa"]);
+        assert_eq!(
+            skips.decide(&failed, "m1", Some("pill"), &optional, SkipUrgency::Normal),
+            Some(McpInitRetry::Skip { server: "run-cloud".into() })
+        );
+        assert!(skips.kept.is_empty(), "no try with it kept");
+        let mut run = servers(&["pill", "run-cloud", "exa"]);
+        assert_eq!(skips.retain(&mut run, "m1", Some("pill")), names(&["run-cloud"]));
+        assert_eq!(run_names(&run), names(&["pill", "exa"]));
+        let mut cooldowns = McpCooldowns::default();
+        assert_eq!(cooldowns.failed("run-cloud", 1, Instant::now()), DEFAULT_COOLDOWN.base);
+    }
+
     #[test]
     fn a_sent_prompt_is_the_messages_own_and_kept_across_its_runs_again() {
         let mut skips = McpSkips::default();

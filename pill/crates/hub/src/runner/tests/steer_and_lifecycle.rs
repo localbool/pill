@@ -1924,6 +1924,23 @@ fn the_hubs_words_are_zeron_protos() {
         let said = said.to_lowercase();
         assert!(MCP_INIT_TRANSIENT.iter().any(|passing| said.starts_with(passing)), "{said}");
     }
+    // Those it refuses a server for good with are permanent, whatever the
+    // client's words around them.
+    for said in [
+        crate::mcp_proxy::SIGNED_OUT,
+        crate::mcp_proxy::NOT_GIVEN,
+        crate::mcp_proxy::NOT_HERE,
+        crate::mcp_proxy::HOST_AWAY,
+        crate::mcp_proxy::HOST_CANNOT_HOLD,
+        crate::mcp_proxy::HOST_NEEDS_CIDRS,
+        crate::mcp_proxy::HOST_NEEDS_ISOLATE_HOME,
+        crate::mcp_proxy::FLIGHTY_SIGN_IN_ENDED,
+        crate::mcp_proxy::ASKS_FOR_MORE,
+        crate::mcp_proxy::ELICITATION_HUBS_OWN,
+    ] {
+        assert!(MCP_INIT_PERMANENT.iter().any(|permanent| said.to_lowercase().contains(permanent)), "{said}");
+        assert!(!transient_mcp_init(&format!("the mcp server 'run-cloud' failed to initialize: connection closed: calling \"initialize\": {}", said.to_lowercase())), "{said}");
+    }
     // Its machine offline past the hub's wait for it is no passing cause.
     let away = crate::mcp_proxy::HOST_AWAY.to_lowercase();
     assert!(!MCP_INIT_TRANSIENT.iter().any(|passing| away.contains(passing)), "{away}");

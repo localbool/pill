@@ -175,6 +175,29 @@ pub const INIT_HEALTH_TTL: Duration = Duration::from_secs(3600);
 /// The most hosts' servers whose relayed `initialize`s are kept: past it
 /// the one relayed longest ago goes.
 pub const INIT_HEALTH_MOST: usize = 1024;
+/// What an `initialize` refused with leaves its server out of every turn
+/// given its servers after it, for a while ([`McpHub::init_refused`]): each
+/// would be refused the same, and a harness that ends its turn on one
+/// (Antigravity) would start over for it in every new sandbox.
+const INIT_COOLED_BY: [&str; 4] = [SIGNED_OUT, REMOTE_AWAY, HOST_AWAY, FLIGHTY_SIGN_IN_ENDED];
+/// How long a server is left out after its first refusal in a row; twice that
+/// after its second, [`INIT_COOLDOWN_MOST`] from its third on: as the
+/// engine's own (`zeron-engine`'s `mcp_skip`).
+const INIT_COOLDOWN: Duration = Duration::from_secs(60);
+const INIT_COOLDOWN_MOST: Duration = Duration::from_secs(300);
+/// How long after its cooldown a server not refused again starts afresh.
+const INIT_COOLDOWN_QUIET: Duration = Duration::from_secs(600);
+/// The most servers kept cooling: past it, the one over soonest goes.
+const INIT_COOLDOWNS_KEPT: usize = 1024;
+/// How long a sign-in's token endpoint that did not answer as one is left
+/// alone ([`McpHub::renew_kept`]): doubled each time in a row, up to
+/// [`RENEWAL_WAIT_MOST`].
+const RENEWAL_WAIT: Duration = Duration::from_secs(15);
+const RENEWAL_WAIT_MOST: Duration = Duration::from_secs(120);
+/// The longest its own `Retry-After` is taken for.
+const RENEWAL_ASKED_MOST: Duration = Duration::from_secs(300);
+/// How long after its wait a token endpoint not asked again starts afresh.
+const RENEWAL_WAIT_QUIET: Duration = Duration::from_secs(600);
 /// The most messages of callers being checked at once, over every caller:
 /// past it a request is answered busy and a notification dropped.
 pub const CHECKING_MOST: usize = 256;
@@ -1106,6 +1129,10 @@ struct HostPlace {
     slot: String,
     /// Ends as the message is stopped.
     stop: oneshot::Receiver<()>,
+    /// Whose server it is for, once it was admitted: the Integration's
+    /// profile, and the machine that runs it.
+    profile: Option<IntegrationProfileId>,
+    host: Option<NodeId>,
 }
 
 impl HostPlace {
@@ -1310,6 +1337,12 @@ pub struct McpHub {
     /// The renewal under way of each hosted server's sign-in, by the key it is
     /// kept under ([`McpHub::renewal_of`]).
     renewals: Mutex<HashMap<String, RenewalUnderWay>>,
+    /// The sign-ins whose token endpoint did not answer as one, by the same
+    /// key: none is asked again before its time ([`McpHub::renew_kept`]).
+    renewal_waits: Mutex<HashMap<String, RenewalWait>>,
+    /// The servers whose `initialize` was refused lately, left out of new
+    /// turns ([`McpHub::resolve_turn`]).
+    init_cooldowns: Mutex<InitCooldowns>,
     /// One listing of a session's tools by the hub at a time, per session.
     hydrating: Mutex<HashMap<SessionKey, Arc<tokio::sync::Mutex<()>>>>,
     /// What each thread may use where it runs, worked out a moment ago
@@ -1458,6 +1491,40 @@ struct RenewalUnderWay {
     said: RenewalSaid,
 }
 
+/// A token endpoint left alone after it did not answer as one
+/// ([`McpHub::renew_kept`]).
+struct RenewalWait {
+    /// The sign-in's version it was asked to renew: another one kept since
+    /// waits for nothing.
+    version: u64,
+    /// The times in a row it did not answer.
+    failures: u32,
+    until: Instant,
+    /// What it said ([`Renewal::Away`]), told to who asks meanwhile.
+    why: String,
+}
+
+/// The servers left out of new turns after their `initialize` was refused
+/// ([`McpHub::init_refused`]).
+#[derive(Default)]
+struct InitCooldowns {
+    servers: HashMap<McpServerId, InitCooldown>,
+    /// How many times profiles were found good
+    /// ([`McpHub::lift_init_cooldowns`]): an `initialize` sent before the last
+    /// says nothing of how they are since.
+    lifts: u64,
+}
+
+struct InitCooldown {
+    /// Its refusals in a row, its cooldown running out between them included.
+    failures: u32,
+    until: Instant,
+    /// The profile it runs as: found good again, it cools no more.
+    profile: Option<IntegrationProfileId>,
+    /// The machine it was refused for the want of: back, it cools no more.
+    host: Option<NodeId>,
+}
+
 /// Whether two sign-ins are for the same hosted servers.
 fn for_same_server(a: &RemoteMcpTokens, b: &RemoteMcpTokens) -> bool {
     (&a.resource, &a.bundle_resources) == (&b.resource, &b.bundle_resources)
@@ -1554,6 +1621,8 @@ impl McpHub {
             view_budget: Mutex::new(VIEW_CALL_BUDGET),
             refreshing: Mutex::default(),
             renewals: Mutex::default(),
+            renewal_waits: Mutex::default(),
+            init_cooldowns: Mutex::default(),
             hydrating: Mutex::default(),
             admit_memo: Mutex::default(),
             generation: AtomicU64::new(0),
@@ -1589,6 +1658,13 @@ impl McpHub {
                 }
             }
             for event in events {
+                // A profile found good, whoever looked: its sign-in made
+                // anew, its health check, the member's own test.
+                if event.kind == pill_proto::EventKind::IntegrationProfileChecked && event.detail["auth_state"] == "ok" && event.detail["failures"] == 0 {
+                    if let (Some(hub), Ok(profile)) = (me.upgrade(), event.row.id.parse()) {
+                        hub.lift_init_cooldowns(&profile);
+                    }
+                }
                 if matches!(event.kind, pill_proto::EventKind::AskAnswered | pill_proto::EventKind::AskWithdrawn) && event.row.kind == pill_proto::RowKind::Ask {
                     if let Some(told) = elicits.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&event.row.id) {
                         let _ = told.send(());
@@ -1848,6 +1924,7 @@ impl McpHub {
     pub async fn resolve_turn(&self, row: &Thread, runtime: Option<&EffectiveRuntime>, node: &NodeId, in_place: bool) -> Result<Vec<ResolvedMcpServer>, crate::record::RecordError> {
         let (at, on, here, bridge) = (row.clone(), runtime.cloned(), node.clone(), self.bridge());
         let mut given = self.record.read_fast(move |store| resolve_with(store, Some(&bridge), &at, on.as_ref(), &here, in_place)).await?;
+        self.leave_out_cooling(&row.id, &mut given);
         // The node adds the notes of one run in place: as the hub would.
         for server in &mut given {
             self.leave_out_renders(&mut server.safety_notes);
@@ -1861,6 +1938,88 @@ impl McpHub {
             }
         }
         Ok(given)
+    }
+
+    fn init_cooldowns(&self) -> std::sync::MutexGuard<'_, InitCooldowns> {
+        self.init_cooldowns.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Takes out of `given`, what a turn of `thread` is about to be given,
+    /// every server whose `initialize` was refused lately
+    /// ([`McpHub::init_refused`]), but one whose machine is back.
+    fn leave_out_cooling(&self, thread: &ThreadId, given: &mut Vec<ResolvedMcpServer>) {
+        let now = Instant::now();
+        let cooling: Vec<(McpServerId, Option<NodeId>)> = {
+            let cooldowns = self.init_cooldowns();
+            given.iter().filter_map(|server| cooldowns.servers.get(&server.id).filter(|cooldown| cooldown.until > now).map(|cooldown| (server.id.clone(), cooldown.host.clone()))).collect()
+        };
+        // Looked at with the cooldowns' lock let go: it takes the hub's own.
+        let (back, cooling): (Vec<_>, Vec<_>) = cooling.into_iter().partition(|(_, host)| host.as_ref().is_some_and(|host| self.hosts_now(host)));
+        for (server, _) in back {
+            self.init_opened(&server);
+        }
+        if cooling.is_empty() {
+            return;
+        }
+        let mut left_out = Vec::new();
+        given.retain(|server| {
+            let out = cooling.iter().any(|(id, _)| *id == server.id);
+            if out {
+                left_out.push(server.name.clone());
+            }
+            !out
+        });
+        eprintln!("pill-hub: a turn of {thread} goes without {}: refused to open lately", left_out.join(", "));
+    }
+
+    /// `server`'s `initialize`, sent when [`InitCooldowns::lifts`] was
+    /// `lifts`, was refused as `why`: where that is one of
+    /// [`INIT_COOLED_BY`], it is left out of the turns to come for a while,
+    /// longer each time in a row. One refused while it cools already (another
+    /// thread's, of the same trouble) counts no more, and one sent before a
+    /// profile was found good again counts for nothing.
+    fn init_refused(&self, server: &McpServerId, why: &str, profile: Option<IntegrationProfileId>, host: Option<NodeId>, lifts: u64) {
+        if !INIT_COOLED_BY.contains(&why) {
+            return;
+        }
+        let now = Instant::now();
+        let mut cooldowns = self.init_cooldowns();
+        if cooldowns.lifts != lifts {
+            return;
+        }
+        let failures = match cooldowns.servers.get(server) {
+            Some(cooldown) if cooldown.until > now => return,
+            Some(cooldown) if now.duration_since(cooldown.until) < INIT_COOLDOWN_QUIET => cooldown.failures.saturating_add(1),
+            _ => 1,
+        };
+        let wait = match failures {
+            1 => INIT_COOLDOWN,
+            2 => INIT_COOLDOWN * 2,
+            _ => INIT_COOLDOWN_MOST,
+        };
+        if cooldowns.servers.len() >= INIT_COOLDOWNS_KEPT && !cooldowns.servers.contains_key(server) {
+            let soonest = cooldowns.servers.iter().min_by_key(|(_, cooldown)| cooldown.until).map(|(server, _)| server.clone());
+            if let Some(soonest) = soonest {
+                cooldowns.servers.remove(&soonest);
+            }
+        }
+        let host = host.filter(|_| why == HOST_AWAY);
+        cooldowns.servers.insert(server.clone(), InitCooldown { failures, until: now + wait, profile, host });
+        drop(cooldowns);
+        eprintln!("pill-hub: mcp server {server} is left out of new turns for {}s: {why}", wait.as_secs());
+    }
+
+    /// `server` opened, or its machine is back: it cools no more.
+    fn init_opened(&self, server: &McpServerId) {
+        self.init_cooldowns().servers.remove(server);
+    }
+
+    /// `profile` was found good: none of its servers cools any more, nor by
+    /// an `initialize` sent before now.
+    fn lift_init_cooldowns(&self, profile: &IntegrationProfileId) {
+        let mut cooldowns = self.init_cooldowns();
+        cooldowns.lifts += 1;
+        cooldowns.servers.retain(|_, cooldown| cooldown.profile.as_ref() != Some(profile));
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -2355,12 +2514,17 @@ impl McpHub {
         // comes after it, and finds it.
         let mut place = hub.place(caller, &req);
         let caller = caller.clone();
+        let opening = opens(&req.message).then(|| (req.server.clone(), hub.init_cooldowns().lifts));
         tokio::spawn(async move {
             let (caller_call, session_id, expects) = (req.call_id.clone(), req.session_id.clone(), req.expects_reply);
             let forwarded = hub.forward(&caller, req, permit, initialized, &mut place).await;
             let stopped = place.stopped();
+            let (profile, host) = (place.profile.take(), place.host.take());
             drop(place);
             if let Err((code, why)) = forwarded {
+                if let Some((server, lifts)) = opening.filter(|_| !stopped) {
+                    hub.init_refused(&server, why, profile, host, lifts);
+                }
                 if expects && !stopped {
                     hub.refuse(&caller, &caller_call, session_id, request.as_ref(), code, why);
                 }
@@ -2370,7 +2534,7 @@ impl McpHub {
 
     /// The place of `req` from `caller`, taken now ([`HostPlace`]).
     fn place(self: &Arc<Self>, caller: &NodeId, req: &McpProxyReq) -> HostPlace {
-        let mut place = HostPlace { hub: self.clone(), slot: String::new(), stop: oneshot::channel().1 };
+        let mut place = HostPlace { hub: self.clone(), slot: String::new(), stop: oneshot::channel().1, profile: None, host: None };
         place.retake(&mut self.state(), caller, req);
         place
     }
@@ -2491,10 +2655,14 @@ impl McpHub {
         if admit.bridged && req.message.is_array() {
             return Err((MCP_INVALID_REQUEST, NO_BATCH));
         }
+        place.profile = admit.source.as_ref().and_then(|(_, profile)| profile.clone());
+        // Signed out since its turn was given it: its host may still hold what
+        // it was started with, and the hub a token of a sign-in found ended,
+        // so nothing more is passed on.
+        if !admit.signed_in {
+            return Err((MCP_ACCESS_DENIED, SIGNED_OUT));
+        }
         let host = match admit.reach {
-            // Signed out since its turn was given it: its host may still
-            // hold what it was started with, so nothing more is passed on.
-            Reach::Host(_) if !admit.signed_in => return Err((MCP_ACCESS_DENIED, SIGNED_OUT)),
             Reach::Host(ref host) => host.clone(),
             Reach::Remote(plan) => {
                 let mark = self.still(taken, caller, &req.thread)?;
@@ -2505,6 +2673,7 @@ impl McpHub {
                 return self.forward_sound(caller, req, plan, mark, place);
             }
         };
+        place.host = Some(host.clone());
         // Its host on its way back is waited for up to `wait_until` in all; a
         // message that never left the hub for want of its host is relayed
         // once more, every check made again.
@@ -3225,7 +3394,8 @@ impl McpHub {
 
     /// [`McpHub::profile_signed_in_again`] and [`McpHub::profile_checked_ok`]:
     /// the refusal window cleared, calls under way unwatched (a late answer
-    /// of the old token never marks the profile signed out), and, where
+    /// of the old token never marks the profile signed out), its servers given
+    /// to turns again, its token endpoint asked again at once, and, where
     /// `end_sessions`, its server's sessions ended.
     fn profile_now_good(&self, integration: &str, profile: &IntegrationProfileId, end_sessions: bool) {
         let servers = stdio_server_ids(integration, profile.as_str());
@@ -3236,6 +3406,8 @@ impl McpHub {
                 pending.expiry_watch = None;
             }
         }
+        self.lift_init_cooldowns(profile);
+        self.renewal_waits().remove(&crate::remote_mcp::token_key(integration, Some(profile.as_str())));
         if end_sessions {
             self.end_profile_sessions(integration, profile);
         }
@@ -3335,7 +3507,9 @@ impl McpHub {
             self.note_init(host, &p.server, p.started.elapsed(), timed_out, !answered && !timed_out);
             // Opened here and answered with an error (or not at all): the
             // session goes, here and on its host.
-            if !answered {
+            if answered {
+                self.init_opened(&p.server);
+            } else {
                 let close = Self::unopened(&mut self.state(), &p);
                 if let Some((host, close)) = close {
                     self.outbox.send(&host, &close);
@@ -4065,10 +4239,21 @@ impl McpHub {
         let _gone = Underway { hub: self, id: hub_id.clone() };
         let key: SessionKey = (req.thread.clone(), req.server.clone(), req.session_id.clone());
         let budget = self.remote_budget(&req.message);
+        let lifts = self.init_cooldowns().lifts;
         let mut called = Called::default();
         let outcome = tokio::time::timeout(budget, self.remote_exchange_named(&key, &plan, &req.message, &caller, &mut called)).await;
         if outcome.is_err() {
             log_remote_failure(&plan.integration, &req.message, None, false, budget, "timeout");
+        }
+        if opens(&req.message) {
+            match &outcome {
+                Ok(Exchanged::Answer(answer)) if answered_with_a_result(Some(answer)) => self.init_opened(&req.server),
+                Ok(Exchanged::Refused((_, why))) => {
+                    let profile = crate::integrations::oauth_pkce::of_key(&plan.token_key).map(|(_, profile)| profile);
+                    self.init_refused(&req.server, why, profile, None, lifts);
+                }
+                _ => {}
+            }
         }
         // A Run Cloud or Browser Use Cloud call answered: its simulator or
         // cloud browser kept, touched, framed or ended (NI-P4), off this
@@ -5935,6 +6120,13 @@ impl McpHub {
     /// one where it was renewed, or signed in anew, meanwhile, which its
     /// caller holds to its own server ([`McpHub::renew_at`]). A sign-in for
     /// another server is given back as it is, never renewed.
+    ///
+    /// A token endpoint that did not answer as one (a `429`, a 5xx, the
+    /// network) is left alone for a while ([`RENEWAL_WAIT`], or as long as its
+    /// `Retry-After` says), longer each time in a row: meanwhile whoever asks
+    /// is told what it said, and nothing is sent. Another sign-in kept in its
+    /// place, or its profile found good ([`McpHub::profile_now_good`]), ends
+    /// the wait.
     async fn renew_kept(&self, store: &RemoteMcpTokenStore, transport: &SharedTransport, token_key: &str, seen: &RemoteMcpTokens, integration: &str) -> Result<RemoteMcpTokens, Renewal> {
         let lock = self.refreshing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(token_key.to_owned()).or_default().clone();
         let _one = lock.lock().await;
@@ -5946,6 +6138,10 @@ impl McpHub {
         }
         // Nothing to renew with: a token about to run out is tried as it is.
         let Some(refresh) = tokens.refresh_token.clone() else { return Ok(tokens) };
+        let waits = self.renewal_waits().get(token_key).filter(|wait| wait.version == version && wait.until > Instant::now()).map(|wait| wait.why.clone());
+        if let Some(why) = waits {
+            return Err(Renewal::Away(why));
+        }
         // Never while a move copies the hub, nor once it has moved: a refresh
         // token may be good once, and the copy holds this one.
         self.keys.stays().map_err(Renewal::Away)?;
@@ -5953,10 +6149,16 @@ impl McpHub {
         // be less than was asked for (`crate::remote_mcp::refresh_tokens`).
         // The token it gives is held to this server's audience there.
         let failed = match crate::remote_mcp::refresh_tokens(transport, &tokens.client(), &refresh, &tokens.resource, &[]).await {
-            Ok(renewed) => return self.keep_renewed(store, token_key, (&tokens, version), tokens.renewed(renewed, now_ms()), integration).await,
+            Ok(renewed) => {
+                self.renewal_waits().remove(token_key);
+                return self.keep_renewed(store, token_key, (&tokens, version), tokens.renewed(renewed, now_ms()), integration).await;
+            }
             Err(failed) => failed,
         };
         let renewal = Renewal::of_refresh(&failed.why);
+        if let Renewal::Away(why) = &renewal {
+            self.renewal_away(token_key, version, why, failed.retry_after);
+        }
         if let Some(rotated) = failed.refresh_token.filter(|rotated| *rotated != refresh) {
             // The token was refused here, yet the server rotated: the refresh
             // token just used is spent, and sent again could revoke the whole
@@ -5967,6 +6169,25 @@ impl McpHub {
             return if now_kept.access_token == tokens.access_token { Err(renewal) } else { Ok(now_kept) };
         }
         Err(renewal)
+    }
+
+    fn renewal_waits(&self) -> std::sync::MutexGuard<'_, HashMap<String, RenewalWait>> {
+        self.renewal_waits.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The token endpoint of the sign-in kept under `token_key` as `version`
+    /// did not answer as one, for `why`: left alone from now, as long as it
+    /// `asked` within bounds, else for longer each time in a row.
+    fn renewal_away(&self, token_key: &str, version: u64, why: &str, asked: Option<Duration>) {
+        let now = Instant::now();
+        let mut waits = self.renewal_waits();
+        waits.retain(|_, wait| now.saturating_duration_since(wait.until) < RENEWAL_WAIT_QUIET);
+        let failures = waits.get(token_key).filter(|wait| wait.version == version).map_or(0, |wait| wait.failures).saturating_add(1);
+        let wait = match asked {
+            Some(asked) => asked.clamp(RENEWAL_WAIT, RENEWAL_ASKED_MOST),
+            None => RENEWAL_WAIT.saturating_mul(1 << (failures - 1).min(8)).min(RENEWAL_WAIT_MOST),
+        };
+        waits.insert(token_key.to_owned(), RenewalWait { version, failures, until: now + wait, why: why.to_owned() });
     }
 
     /// `kept` over the very sign-in just renewed (`spent`, as its version
@@ -7545,8 +7766,9 @@ pub struct BridgedServer {
     pub local: bool,
     /// Given to a turn: a hosted server signed in (or signing in with
     /// nothing), or a `stdio_mcp` one, signed in where the hub keeps its
-    /// sign-in ([`program_signed_in`]). One signed out is only ever found by
-    /// id, for a call to be answered [`SIGNED_OUT`].
+    /// sign-in ([`program_signed_in`]), and no check found its profile's
+    /// sign-in ended ([`sign_in_found_ended`]). One signed out is only ever
+    /// found by id, for a call to be answered [`SIGNED_OUT`].
     pub signed_in: bool,
     /// The integration it serves, and the profile it runs as (none for a
     /// connection with no profiles): what a call through it taints its
@@ -7935,6 +8157,26 @@ pub(crate) fn bridged_tier(entry: &crate::integrations::Entry, granted: Capabili
     crate::integrations::effective_tier(entry, granted)
 }
 
+/// Whether a check found the profile's sign-in ended, or a permission it
+/// needs taken back: no turn is given its server until it is good again.
+/// One whose server does not answer lately says nothing of its sign-in.
+fn sign_in_found_ended(profile: &IntegrationProfileRow) -> bool {
+    use pill_proto::ProfileAuthState;
+    matches!(profile.auth_state, ProfileAuthState::Expired | ProfileAuthState::PermissionRevoked)
+}
+
+/// What `row`'s work would be given of a `profile` whose sign-in was found
+/// ended ([`sign_in_found_ended`]) were it good, by the evaluator every use
+/// is resolved by, which gives such a profile to no one. Only for its server
+/// to be found, signed out, by a thread that would have it.
+fn access_were_it_good(store: &SqliteStore, row: &Thread, connections: &[IntegrationConnectionRow], profile: &IntegrationProfileRow, runtime: &EffectiveRuntime, now: Millis) -> Result<Option<pill_proto::EffectiveIntegrationAccess>, StoreError> {
+    let good = [IntegrationProfileRow { auth_state: pill_proto::ProfileAuthState::Ok, ..profile.clone() }];
+    let (policies, thread_grants) = (store.all::<pill_proto::IntegrationAccessPolicy>()?, store.integration_grants_of(&row.id)?);
+    let view = pill_proto::IntegrationAccessView { connections, profiles: &good, policies: &policies, thread_grants: &thread_grants };
+    let reaching = crate::reach::reaching_any(store, row)?;
+    Ok(pill_proto::resolve_integration_access(&view, &pill_proto::IntegrationWork::thread(&reaching, row, Some(runtime)), &profile.integration_id, Some(&profile.id), now))
+}
+
 /// Every Integration's MCP server [`bridged_for`] works out, one signed out
 /// too (`signed_in: false`). `resolving`: for a turn being
 /// given them, so a `stdio_mcp` run its host could not plan is left out;
@@ -7956,7 +8198,12 @@ fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &Effecti
         let candidates: Vec<Option<&IntegrationProfileRow>> = if own.is_empty() { vec![None] } else { own.into_iter().map(Some).collect() };
         let mut usable: Vec<(BridgedServer, Option<String>, Option<String>)> = Vec::new();
         for profile in candidates {
-            let Some(access) = pill_record::resolve_integration_access_for_thread(store, &row.id, &connection.integration_id, profile.map(|p| &p.id), Some(runtime), bridge.now)? else { continue };
+            let ended = profile.filter(|profile| sign_in_found_ended(profile));
+            let access = match ended {
+                Some(profile) => access_were_it_good(store, row, &connections, profile, runtime, bridge.now)?,
+                None => pill_record::resolve_integration_access_for_thread(store, &row.id, &connection.integration_id, profile.map(|p| &p.id), Some(runtime), bridge.now)?,
+            };
+            let Some(access) = access else { continue };
             let own_tier = profile.map_or(CapabilityTier::Admin, |p| p.capability_tier);
             // The machine that runs it: a `stdio_mcp` server's host; a hosted
             // one is called by the hub, never by the caller's machine.
@@ -8004,6 +8251,7 @@ fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &Effecti
                 _ => continue,
             };
             for (reach, signed_in, member) in reaches {
+                let signed_in = signed_in && ended.is_none();
                 let held = matches!(reach, Reach::Remote(_)) || crate::integrations::mcp_held_by_hub(entry, tier) || (bridge.outward_drafts && outward_email_cal::gated(&entry.id));
                 let local = !held && in_place && matches!(&reach, Reach::Host(host) if Some(host) == node);
                 let id = match &member {
@@ -11664,6 +11912,10 @@ mod tests {
         store.save(&plan.token_key, &RemoteMcpTokens { expires_at_ms: Some(now_ms() - 1_000), ..signed_in("at-old") }, now_ms()).unwrap();
         script.on("POST", TOKENS_AT, 503, &[("content-type", "text/plain")], "upstream unavailable".into());
         assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Away(why) if why.contains("503")));
+        // Asked again at once: told the same, its token endpoint left alone.
+        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Away(why) if why.contains("503")));
+        assert_eq!(script.seen().iter().filter(|request| request.url == TOKENS_AT).count(), 1);
+        hub.renewal_waits().clear();
         // Refused with `invalid_grant`: signed out, in its words.
         script.on("POST", TOKENS_AT, 400, &[("content-type", "application/json")], serde_json::json!({ "error": "invalid_grant" }).to_string());
         assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::SignedOut(why) if why.contains("invalid_grant")));
@@ -11808,13 +12060,17 @@ mod tests {
     /// A token endpoint that fails for now takes nothing from a sign-in: its
     /// token is used while it is still good, and after that a call is told
     /// the server is away, never to sign in again. One the server itself
-    /// refused is never used, however long it had.
+    /// refused is never used, however long it had. (Each call here asks the
+    /// token endpoint: its wait is let go before it.)
     #[tokio::test]
     async fn a_token_endpoint_away_never_signs_a_good_token_out() {
         let (hub, mid, store, plan, dir) = a_hub_mid_renewal("remote-renew-away").await;
         let transport = hub.transport().unwrap();
         let (json, text) = ([("content-type", "application/json")], [("content-type", "text/html")]);
-        let fresh = |stale: Option<&'static str>| hub.fresh_tokens(&store, &transport, &plan, stale);
+        let fresh = |stale: Option<&'static str>| {
+            hub.renewal_waits().clear();
+            hub.fresh_tokens(&store, &transport, &plan, stale)
+        };
         let good_for = |ms: i64| {
             let tokens = RemoteMcpTokens { expires_at_ms: Some(now_ms() + ms), ..signed_in("at-old") };
             store.save(&plan.token_key, &tokens, now_ms()).unwrap();
@@ -11844,6 +12100,82 @@ mod tests {
         // No refresh asks for a scope: it is for what was granted.
         let asked: Vec<String> = mid.script.seen().iter().filter(|request| request.url == TOKENS_AT).map(|request| String::from_utf8(request.body.clone()).unwrap()).collect();
         assert!(!asked.is_empty() && asked.iter().all(|body| body.contains("refresh_token=rt-1") && !body.contains("scope")), "{asked:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A token endpoint that did not answer as one is left alone for a while:
+    /// whoever asks meanwhile is told what it said and nothing is sent, a
+    /// token still good is used as it is, and the wait is longer each time
+    /// in a row, or what its `Retry-After` says, within bounds. The profile
+    /// found good, another sign-in kept, or its time over, asks again.
+    #[tokio::test]
+    async fn a_token_endpoint_away_is_left_alone_for_a_while() {
+        let (hub, mid, store, mut plan, dir) = a_hub_mid_renewal("remote-renew-waits").await;
+        let profile: IntegrationProfileId = id("ipf_", 1);
+        plan.token_key = crate::remote_mcp::token_key("better-stack", Some(profile.as_str()));
+        let transport = hub.transport().unwrap();
+        let asked = || mid.script.seen().iter().filter(|request| request.url == TOKENS_AT).count();
+        let answers = |status: u16, headers: &[(&str, &str)]| mid.script.on("POST", TOKENS_AT, status, headers, String::new());
+        let renew = || hub.renew(&store, &transport, &plan, None);
+        let good_for = |ms: i64| store.save(&plan.token_key, &RemoteMcpTokens { expires_at_ms: Some(now_ms() + ms), ..signed_in("at-old") }, now_ms()).unwrap();
+        let left = || hub.renewal_waits().get(&plan.token_key).map(|wait| wait.until.saturating_duration_since(Instant::now()).as_secs_f64().round() as u64);
+        let over = || hub.renewal_waits().get_mut(&plan.token_key).unwrap().until = Instant::now();
+
+        // Asked once for a 429, however many callers there are after it.
+        good_for(-1);
+        answers(429, &[]);
+        let first = renew().await.unwrap_err();
+        assert!(matches!(&first, Renewal::Away(why) if why.ends_with("answered 429")), "{first:?}");
+        let (a, b) = tokio::join!(renew(), renew());
+        assert_eq!((a, b, renew().await), (Err(first.clone()), Err(first.clone()), Err(first)), "told what it said");
+        assert_eq!((asked(), left()), (1, Some(15)));
+
+        // Longer each time in a row, up to the most.
+        for (n, secs) in [30, 60, 120, 120].into_iter().enumerate() {
+            over();
+            answers(503, &[]);
+            assert!(matches!(renew().await, Err(Renewal::Away(_))));
+            assert_eq!((asked(), left()), (n + 2, Some(secs)));
+        }
+        // What it asks for itself, within bounds.
+        for (n, (says, secs)) in [("42", 42), ("1", 15), ("86400", 300)].into_iter().enumerate() {
+            over();
+            answers(429, &[("retry-after", says)]);
+            assert!(matches!(renew().await, Err(Renewal::Away(_))));
+            assert_eq!((asked(), left()), (n + 6, Some(secs)), "{says}");
+        }
+
+        // The profile found good: asked again at once, either way it is said.
+        for (n, again) in [McpHub::profile_checked_ok, McpHub::profile_signed_in_again].into_iter().enumerate() {
+            assert!(matches!(renew().await, Err(Renewal::Away(_))));
+            assert_eq!(asked(), n + 8, "still waiting");
+            again(&hub, "better-stack", &profile);
+            answers(429, &[]);
+            assert!(matches!(renew().await, Err(Renewal::Away(_))));
+            assert_eq!((asked(), left()), (n + 9, Some(15)), "asked, and from the first wait");
+        }
+
+        // Another sign-in kept in its place waits for nothing, and one still
+        // good is used as it is while its own endpoint is left alone.
+        good_for(30_000);
+        answers(503, &[]);
+        assert_eq!(renew().await.map(|tokens| tokens.access_token), Ok("at-old".to_owned()));
+        assert_eq!(asked(), 11, "a newer sign-in's renewal is asked for");
+        for _ in 0..3 {
+            assert_eq!(renew().await.map(|tokens| tokens.access_token), Ok("at-old".to_owned()));
+        }
+        assert_eq!(asked(), 11, "nothing sent while it waits");
+
+        // Answered: nothing waits any more.
+        over();
+        renews_to_at_new(&mid.script);
+        assert_eq!(renew().await.map(|tokens| tokens.access_token), Ok("at-new".to_owned()));
+        assert!(hub.renewal_waits().is_empty());
+        // Refused for good says nothing of the endpoint: no wait.
+        good_for(-1);
+        mid.script.on("POST", TOKENS_AT, 400, &[("content-type", "application/json")], r#"{"error":"invalid_grant"}"#.into());
+        assert!(matches!(renew().await, Err(Renewal::SignedOut(_))));
+        assert!(hub.renewal_waits().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -17568,6 +17900,223 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), reached.notified()).await.expect("the link-up is");
         go.notify_one();
         linking.await.unwrap();
+    }
+
+    /// A hosted Integration (Notion) signed in on one profile, `node` running
+    /// the thread, and the server's id: what the tests of an opening refused
+    /// share.
+    struct Hosted {
+        hub: Arc<McpHub>,
+        record: crate::record::Record,
+        script: Arc<Script>,
+        thread: ThreadId,
+        node: NodeId,
+        profile: IntegrationProfileId,
+        server: McpServerId,
+        sent: tokio::sync::mpsc::Receiver<crate::outbox::Out>,
+        dir: std::path::PathBuf,
+    }
+
+    impl Hosted {
+        const AT: &'static str = "https://mcp.notion.com/mcp";
+
+        async fn new(name: &str) -> Hosted {
+            use pill_proto::{Command, Envelope, Output};
+            let (hub, record, me, project, thread, node, sent, dir) = a_hub_with_a_thread(&format!("mcp-proxy-{name}")).await;
+            let script = Arc::new(Script::default());
+            hub.set_remote_transport(script.clone());
+            connected(&record, &me, &project, &node, "notion", "standard").await;
+            let add: Command = serde_json::from_value(serde_json::json!({ "name": "integration.profile_add", "args": { "integration_id": "notion", "name": "Work", "slug": "work" } })).unwrap();
+            let Output::Created { row } = record.apply(Envelope::new("pa-1".to_owned(), me, add)).await.unwrap().output else { panic!("no profile") };
+            let profile: IntegrationProfileId = row.id.parse().unwrap();
+            let server = integration_server_id("notion", profile.as_str());
+            hub.transcripts.set(&thread, crate::transcripts::Meta::Link(Some(node.clone())));
+            let runtime = EffectiveRuntime::Node { node: node.clone() };
+            hub.state().note_given((node.clone(), thread.clone()), Given { runtime, servers: vec![GivenServer { id: server.clone(), name: "notion".into() }], turn: None });
+            let hosted = Hosted { hub, record, script, thread, node, profile, server, sent, dir };
+            hosted.signs_in(3_600_000);
+            hosted.found(pill_proto::ProfileAuthState::Ok).await;
+            hosted
+        }
+
+        /// A sign-in kept for the profile, good for `ms` more.
+        fn signs_in(&self, ms: i64) {
+            let tokens = RemoteMcpTokens { resource: Self::AT.into(), expires_at_ms: Some(now_ms() + ms), ..signed_in("at-1") };
+            RemoteMcpTokenStore::new(self.hub.keys.clone()).save(&crate::remote_mcp::token_key("notion", Some(self.profile.as_str())), &tokens, now_ms()).unwrap();
+        }
+
+        /// A check of the profile found it so.
+        async fn found(&self, state: pill_proto::ProfileAuthState) {
+            let checked = pill_proto::IntegrationProfileChecked::found(self.profile.clone(), state, None);
+            self.record.hub(self.hub.id("found"), pill_proto::Command::HubIntegrationProfileChecked(checked)).await.unwrap();
+            self.hub.refresh_soon();
+        }
+
+        /// Whether a turn started now, anywhere, is given the server.
+        async fn given(&self) -> bool {
+            let (row, runtime) = (thread_row(&self.record, &self.thread).await, EffectiveRuntime::Node { node: self.node.clone() });
+            self.hub.resolve_turn(&row, Some(&runtime), &self.node, false).await.unwrap().iter().any(|server| server.id == self.server)
+        }
+
+        /// What the thread's harness is told as it opens the server.
+        async fn opens(&mut self) -> Option<String> {
+            let call_id = self.hub.id("open");
+            let message = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+            self.hub.take_req(&self.node, McpProxyReq { call_id: call_id.clone(), thread: self.thread.clone(), server: self.server.clone(), session_id: Some("s".into()), message, expects_reply: true });
+            reply_to(&mut self.sent, &call_id).await.error
+        }
+
+        /// Its cooldown's time is over.
+        fn cooled(&self) {
+            self.hub.init_cooldowns().servers.get_mut(&self.server).expect("cooling").until = Instant::now();
+        }
+    }
+
+    impl Drop for Hosted {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// A profile whose sign-in a check found ended, or its permission taken
+    /// back, is given to no turn though its token is still kept; a thread
+    /// that had it is told it is signed out, nothing sent under that token.
+    /// One whose server does not answer lately is given all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_ended_profile_is_given_to_no_turn_and_its_calls_are_told_signed_out() {
+        use pill_proto::ProfileAuthState::{Expired, Ok as Good, PermissionRevoked, Unreachable};
+        let mut at = Hosted::new("ended-profile").await;
+        assert!(at.given().await);
+        for ended in [Expired, PermissionRevoked] {
+            at.found(ended).await;
+            assert!(!at.given().await, "{ended:?}");
+            let (thread, server, bridge, runtime) = (at.thread.clone(), at.server.clone(), at.hub.bridge(), EffectiveRuntime::Node { node: at.node.clone() });
+            let admit = at.record.read(move |store| authorize_with(store, Some(&bridge), &thread, &server, &runtime)).await.unwrap().expect("found by its id");
+            assert!(!admit.signed_in && admit.bridged, "{ended:?}");
+            // As a recheck of what its turn was given leaves it.
+            at.hub.revoke(None).await;
+            assert_eq!(at.opens().await.as_deref(), Some(SIGNED_OUT), "{ended:?}");
+            assert!(at.script.seen().is_empty(), "nothing sent");
+            at.found(Good).await;
+            assert!(at.given().await, "good again, and cooling no more");
+        }
+        at.found(Unreachable).await;
+        assert!(at.given().await, "nothing is said of its sign-in");
+        // A place that was never given it does not find it, ended or not.
+        at.found(Expired).await;
+        let (thread, server, bridge) = (at.thread.clone(), at.server.clone(), at.hub.bridge());
+        let connection = at.record.read(|store| store.all::<IntegrationConnectionRow>()).await.unwrap().remove(0).id;
+        let access = serde_json::json!({ "name": "integration.disconnect", "args": { "connection": connection } });
+        let me = pill_proto::Actor::Member { member: at.record.read(|store| store.all::<pill_proto::Member>()).await.unwrap()[0].id.clone() };
+        at.record.apply(pill_proto::Envelope::new("off".to_owned(), me, serde_json::from_value(access).unwrap())).await.unwrap();
+        let runtime = EffectiveRuntime::Node { node: at.node.clone() };
+        assert!(at.record.read(move |store| authorize_with(store, Some(&bridge), &thread, &server, &runtime)).await.unwrap().is_none());
+    }
+
+    /// A server that refused to open is left out of the turns that start
+    /// after it, in any thread, for longer each time in a row; its profile
+    /// signed in again or found good, its opening answered, or its time over,
+    /// gives it back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_server_refused_its_opening_is_left_out_of_new_turns_for_a_while() {
+        let mut at = Hosted::new("init-cools").await;
+        let refused = |at: &Hosted, status: u16, body: &str| {
+            at.signs_in(-1);
+            at.script.on("POST", TOKENS_AT, status, &[("content-type", "application/json")], body.into());
+        };
+        // Its sign-in's endpoint too busy (`429`), then its sign-in refused.
+        for (status, body, told) in [(429, "", REMOTE_AWAY), (400, r#"{"error":"invalid_grant"}"#, SIGNED_OUT)] {
+            for again in ["signed in", "checked", "a check"] {
+                assert!(at.given().await, "{told}: {again}");
+                refused(&at, status, body);
+                assert_eq!(at.opens().await.as_deref(), Some(told));
+                assert!(!at.given().await, "{told}: left out");
+                match again {
+                    "signed in" => at.hub.profile_signed_in_again("notion", &at.profile),
+                    "checked" => at.hub.profile_checked_ok("notion", &at.profile),
+                    // Found ended, then good: the record keeps no second
+                    // finding of the same at one moment, and its clock here
+                    // stands still.
+                    _ => {
+                        at.found(pill_proto::ProfileAuthState::Expired).await;
+                        assert!(!at.hub.init_cooldowns().servers.is_empty(), "{told}: only a good one ends it");
+                        at.found(pill_proto::ProfileAuthState::Ok).await;
+                    }
+                }
+                assert!(at.given().await, "{told}: {again}: given at once");
+            }
+        }
+        // Another profile's being good says nothing of this one.
+        refused(&at, 400, r#"{"error":"invalid_grant"}"#);
+        assert_eq!(at.opens().await.as_deref(), Some(SIGNED_OUT));
+        at.hub.profile_checked_ok("notion", &id("ipf_", 7));
+        assert!(!at.given().await);
+        // Its time over, it is given; opened, it cools no more.
+        at.cooled();
+        assert!(at.given().await);
+        at.signs_in(3_600_000);
+        let init = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "protocolVersion": "2025-11-25", "capabilities": {}, "serverInfo": { "name": "notion" } } });
+        at.script.on("POST", Hosted::AT, 200, &[("content-type", "application/json")], init.to_string());
+        assert_eq!(at.opens().await, None);
+        assert!(at.hub.init_cooldowns().servers.is_empty(), "opened: it starts afresh");
+    }
+
+    /// How long a refused server is left out: `60s`, `120s`, then `300s`, one
+    /// refusal counted while it cools, afresh after a quiet while. Any other
+    /// refusal, and one of an opening sent before a profile was found good,
+    /// leaves nothing out.
+    #[tokio::test]
+    async fn a_refused_servers_cooldown_grows_and_starts_afresh() {
+        let (hub, _node, _sent, dir) = a_hub("init-cooldown").await;
+        let (server, profile): (McpServerId, IntegrationProfileId) = (id("mcp_", 1), id("ipf_", 1));
+        let refuse = |why: &str, lifts: u64| hub.init_refused(&server, why, Some(profile.clone()), None, lifts);
+        let left = || hub.init_cooldowns().servers.get(&server).map(|cooldown| cooldown.until.saturating_duration_since(Instant::now()).as_secs_f64().round() as u64);
+        let over = |ago: Duration| hub.init_cooldowns().servers.get_mut(&server).unwrap().until = Instant::now().checked_sub(ago).unwrap();
+        for why in [TOO_SLOW, BUSY, NOT_GIVEN, TURN_ENDED, NOT_READY, HOST_LEFT, HOST_CANNOT_HOLD] {
+            refuse(why, 0);
+            assert_eq!(left(), None, "{why}");
+        }
+        for (why, secs) in INIT_COOLED_BY.into_iter().zip([60, 120, 300, 300]) {
+            refuse(why, 0);
+            refuse(why, 0);
+            assert_eq!(left(), Some(secs), "{why}: once, however many are refused meanwhile");
+            over(Duration::ZERO);
+        }
+        hub.init_cooldowns().servers.get_mut(&server).unwrap().failures = 3;
+        over(INIT_COOLDOWN_QUIET);
+        refuse(SIGNED_OUT, 0);
+        assert_eq!(left(), Some(60), "afresh after a quiet while");
+        hub.lift_init_cooldowns(&profile);
+        assert_eq!(left(), None);
+        refuse(SIGNED_OUT, 0);
+        assert_eq!(left(), None, "an opening from before it was found good");
+        refuse(SIGNED_OUT, 1);
+        assert_eq!(left(), Some(60));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `stdio_mcp` server whose machine is offline is left out of new
+    /// turns once its opening was refused for it, and given again as soon as
+    /// that machine is back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_server_whose_machine_is_offline_is_left_out_until_it_is_back() {
+        let mut at = AwayHost::new("init-cools-host").await;
+        let row = thread_row(&at.record, &at.thread).await;
+        let runtime = EffectiveRuntime::Node { node: at.caller.clone() };
+        let (hub, caller, server) = (at.hub.clone(), at.caller.clone(), at.server.clone());
+        let given = || async { hub.resolve_turn(&row, Some(&runtime), &caller, false).await.unwrap().iter().any(|s| s.id == server) };
+        at.hub.set_host_transient_window(Duration::ZERO);
+        at.drop_host();
+        // Only an opening refused leaves it out, never a list.
+        at.ask("c-1", 1);
+        assert_eq!(at.told("c-1").await.1.as_deref(), Some(HOST_AWAY));
+        assert!(given().await);
+        at.open("c-2");
+        assert_eq!(at.told("c-2").await.1.as_deref(), Some(HOST_AWAY));
+        assert!(!given().await);
+        let _at_host = at.raise_host(2).await;
+        assert!(given().await, "back: given at once");
+        assert!(at.hub.init_cooldowns().servers.is_empty());
     }
 
     /// `itm_01MAPK56G839V7J40NDVBG4SVV`: a host away for longer than one on
