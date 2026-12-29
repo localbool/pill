@@ -2187,6 +2187,17 @@ fn settle(script: &Path) {
     panic!("{} stayed busy", script.display());
 }
 
+/// A `git` that does `first` (shell) before an `update-ref` whose first
+/// argument is like `pattern` (`refs/*`: one ref made or moved; `-d`;
+/// `--stdin`): the system's git else.
+fn update_ref_git(tmp: &Dir, name: &str, pattern: &str, first: &str) -> Git {
+    let bin = tmp.at(name);
+    let script = format!("#!/bin/sh\nbefore=\nfor arg in \"$@\"; do\n  if [ \"$before\" = update-ref ]; then case \"$arg\" in {pattern}) {first} ;; esac; fi\n  before=$arg\ndone\nexec git \"$@\"\n");
+    pill_git_handoff::write_private(&bin, script.as_bytes(), 0o700).unwrap();
+    settle(&bin);
+    Git::new(&bin)
+}
+
 /// A `git` that, just before a push or deletion, moves origin's `branch`
 /// to `to`: another push landing between the read and the push.
 fn racing_git(tmp: &Dir, bare: &Path, branch: &str, to: &str) -> Git {
@@ -2969,16 +2980,49 @@ fn a_commit_fetched_again_is_kept_by_its_newest_pin_alone() {
     git.fetch_origin_commit(&cache, &remote, &b0).unwrap();
     assert_eq!(names(&b0), later);
 
-    // The new one cannot be made: what was there stays.
+    // The new one cannot be made, though the old could be let go of: what
+    // was there stays, every one.
+    sh(&cache, &["update-ref", &pin(now - 300, &b0), &b0]);
+    let before = names(&b0);
+    assert_eq!(before.lines().count(), 2);
+    let makes_none = update_ref_git(&tmp, "makes-none", "refs/*", "echo 'fatal: out of luck' >&2; exit 128");
+    let why = makes_none.fetch_origin_commit(&cache, &remote, &b0).unwrap_err();
+    assert!(why.contains("git update-ref failed") && why.contains("out of luck"), "{why}");
+    assert_eq!(names(&b0), before, "none goes before the new one is there");
+    // Made, the older goes.
+    git.fetch_origin_commit(&cache, &remote, &b0).unwrap();
+    assert_eq!(names(&b0), later);
+}
+
+/// Cancelled as it lets go of a commit's older pins, that is let finish:
+/// git ended there could leave the cache's `packed-refs.lock` behind.
+#[test]
+fn a_cancel_lets_the_older_pins_be_let_go_of() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let tmp = Dir::new("fetch-commit-cancel");
+    let (bare, _dev, b0) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = tmp.at("hub/cache.git");
+    Git::default().fetch_origin_commit(&cache, &remote, &b0).unwrap();
+    let old = format!("refs/pill/dropped/1-{b0}");
+    sh(&cache, &["update-ref", &old, &b0]);
     sh(&cache, &["pack-refs", "--all", "--prune"]);
-    let folder = cache.join("refs/pill/dropped");
-    let _ = std::fs::remove_dir_all(&folder);
-    std::fs::create_dir_all(cache.join("refs/pill")).unwrap();
-    std::fs::write(&folder, "").unwrap();
-    let why = git.fetch_origin_commit(&cache, &remote, &b0).unwrap_err();
-    assert!(why.contains("git update-ref failed"), "{why}");
-    std::fs::remove_file(&folder).unwrap();
-    assert_eq!(names(&b0), later, "never without one");
+
+    let deleting = tmp.at("deleting");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let git = update_ref_git(&tmp, "deletes-slowly", "--stdin", &format!(": > '{}'; sleep 1", deleting.display())).with_cancel(cancel.clone());
+    std::thread::scope(|threads| {
+        let fetching = threads.spawn(|| git.fetch_origin_commit(&cache, &remote, &b0));
+        while !deleting.exists() && !fetching.is_finished() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        cancel.store(true, Ordering::Release);
+        assert_eq!(fetching.join().unwrap().unwrap(), b0);
+    });
+    assert!(deleting.exists(), "cancelled as it let go of them");
+    assert!(!sh_ok(&cache, &["rev-parse", "--verify", "--quiet", &old]), "let go of all the same");
+    assert!(!cache.join("packed-refs.lock").exists());
 }
 
 /// One the cache holds with its history cut short is asked of origin, and

@@ -3554,7 +3554,9 @@ impl Git {
         pins.pop();
         if !pins.is_empty() {
             let edits: String = pins.iter().map(|(_, name)| format!("delete {name}\n")).collect();
-            let _ = self.hub_git_with(cache, &["update-ref", "--stdin"], Input::Bytes(edits.into_bytes()));
+            // Let finish, cancelled or not: ended partway, it would leave
+            // `packed-refs.lock` behind, and no ref could be deleted since.
+            let _ = self.uncancelled().hub_git_with(cache, &["update-ref", "--stdin"], Input::Bytes(edits.into_bytes()));
         }
         Ok(())
     }
