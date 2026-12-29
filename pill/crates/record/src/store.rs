@@ -9596,6 +9596,50 @@ mod active_job_tests {
 }
 
 #[cfg(test)]
+mod integration_connection_tests {
+    use pill_proto::{Actor, Command, Envelope, IntegrationConnectionRow, Output};
+
+    use super::{RecordStore, SqliteStore};
+
+    /// An integration's connection is read alone: neither the marker one
+    /// removed before left (`gone`) nor another integration's, though neither
+    /// reads, is an error, and the marker alone is no connection. Its own that
+    /// does not read is one, never none.
+    #[test]
+    fn an_integrations_connection_is_read_past_all_but_its_own() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let owner = Actor::Member { member: store.init("A workspace", "Its owner", 1_000).unwrap() };
+        let tell = |store: &mut SqliteStore, id: &str, name: &str, args: serde_json::Value| {
+            let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+            store.apply(&Envelope::new(id, owner.clone(), command), 1_000).unwrap().output
+        };
+        let connect = |store: &mut SqliteStore, id: &str, integration: &str| match tell(store, id, "integration.connect", serde_json::json!({ "integration_id": integration })) {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let removed = connect(&mut store, "first", "github");
+        connect(&mut store, "other", "linear");
+        tell(&mut store, "removed", "integration.disconnect", serde_json::json!({ "connection": removed }));
+        let spoil = |store: &SqliteStore, integration: &str, gone: bool| {
+            let sql = "UPDATE r_integration_connection SET body = '~' || body WHERE integration_id = ?1 AND gone = ?2";
+            assert_eq!(store.conn.execute(sql, rusqlite::params![integration, gone]).unwrap(), 1, "{integration}, gone: {gone}");
+        };
+        spoil(&store, "github", true);
+        spoil(&store, "linear", false);
+        assert!(store.all::<IntegrationConnectionRow>().is_err(), "the premise: another's does not read");
+        assert_eq!(store.integration_connection_of("github").unwrap(), None, "only the marker of one removed");
+
+        let live = connect(&mut store, "again", "github");
+        assert_ne!(live, removed, "the premise: a row beside the marker");
+        let found = store.integration_connection_of("github").unwrap().expect("connected again");
+        assert_eq!((found.id.as_str(), found.integration_id.as_str()), (live.as_str(), "github"));
+
+        spoil(&store, "github", false);
+        assert!(store.integration_connection_of("github").is_err(), "its own does not read");
+    }
+}
+
+#[cfg(test)]
 mod claim_thread_tests {
     //! The reads of one thread's claims by the `claim_thread` index
     //! (`OPEN_ITEMS_CLAIMED_BY`, `OWED_ITEMS_CLAIMED_BY`, `ITEMS_CLAIMED_BY`,

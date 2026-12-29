@@ -9216,7 +9216,7 @@ pub(crate) fn wipe_targets(store: &SqliteStore, command: &Command, used: &[used_
         Command::GitAccountRemove(remove) => (None, store.all::<IntegrationProfileRow>()?.into_iter().filter(|row| row.git_config.as_ref().and_then(|git| git.legacy_git_account.as_ref()) == Some(&remove.git_account)).collect()),
         Command::IntegrationDisconnect(disconnect) => match store.find::<IntegrationConnectionRow>(disconnect.connection.as_str())? {
             Some(connection) => {
-                let profiles = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == connection.integration_id).collect();
+                let profiles = store.integration_profiles_of(&connection.integration_id)?;
                 (Some(connection), profiles)
             }
             None => return Ok(Vec::new()),
@@ -9316,7 +9316,7 @@ fn assistant_sees_integration(store: &SqliteStore, integration: &str) -> Result<
 /// The one machine `profile` may have left its secrets and folder on: its
 /// own, or its connection's. None: it names no machine.
 pub fn wipe_target(store: &SqliteStore, profile: &IntegrationProfileRow) -> Result<Option<WipeTarget>, pill_record::StoreError> {
-    let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == profile.integration_id);
+    let connection = store.integration_connection_of(&profile.integration_id)?;
     let Some(node) = pair_node(connection.as_ref(), Some(profile)) else { return Ok(None) };
     let alert_assistant = told_of_profile(store, profile);
     let at = pill_proto::IntegrationCheckedAt::of(connection.as_ref(), profile);
@@ -18566,6 +18566,52 @@ pub(crate) mod tests {
         let (dir, hub, actor) = crate::remote_mcp_oauth::tests::a_hub("wipe-nowhere", None).await;
         send_wiped(&hub, &actor, "connect", json!({ "name": "integration.connect", "args": { "integration_id": "github" } })).await;
         assert!(disconnect_targets(&hub).await.is_empty());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a disconnect, a profile removed and one given another slug leave to
+    /// wipe is read past another integration's profile and connection that do
+    /// not read: neither is any of theirs. One of its own that does not read is
+    /// an error, never nothing left.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_is_left_to_wipe_is_read_past_another_integrations_rows() {
+        const ROWS: [&str; 2] = ["r_integration_profile", "r_integration_connection"];
+        let (dir, hub, actor, node, row) = wiped_hub("wipe-past").await;
+        let Actor::Member { member } = &actor else { panic!("{actor:?}") };
+        crate::remote_mcp_oauth::tests::another_profile(&hub.way, member, "better-stack").await;
+        let path = hub.config.record_path();
+        let set = |table: &str, integration: &str, body: &str| crate::remote_mcp_oauth::tests::in_keys(&path, &format!("UPDATE {table} SET body = {body} WHERE integration_id = '{integration}'"));
+        let left = |command: &Command| {
+            let command = command.clone();
+            hub.record.read(move |store| wipe_targets(store, &command, &[]))
+        };
+        let of_profile = |name: &str, more: Value| -> Command {
+            let mut args = json!({ "profile": row.id });
+            args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value(json!({ "name": name, "args": args })).unwrap()
+        };
+        let cases = [
+            ("disconnected", disconnecting(&hub).await, vec!["work", DEFAULT_PROFILE]),
+            ("removed", of_profile("integration.profile_remove", json!({})), vec!["work"]),
+            ("renamed", of_profile("integration.profile_update", json!({ "slug": "operations" })), vec!["work"]),
+        ];
+        for (case, command, slugs) in &cases {
+            let whole = left(command).await.unwrap();
+            assert_eq!(whole.iter().map(|target| (&target.node, target.profile.as_str())).collect::<Vec<_>>(), slugs.iter().map(|slug| (&node, *slug)).collect::<Vec<_>>(), "{case}: the premise");
+            for table in ROWS {
+                set(table, "github", "'~' || body");
+                let said = left(command).await;
+                set(table, "github", "substr(body, 2)");
+                assert!(said.is_err(), "{case}: its own {table}: {said:?}");
+            }
+            for table in ROWS {
+                set(table, "better-stack", "'~' || body");
+                let said = left(command).await;
+                set(table, "better-stack", "substr(body, 2)");
+                assert_eq!(said.unwrap_or_else(|why| panic!("{case}: another's {table}: {why}")), whole, "{case}: another's {table}");
+            }
+        }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }

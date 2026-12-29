@@ -4713,14 +4713,17 @@ pub(crate) mod tests {
         assert_eq!(vendor.revoked(3).await, ["rt of at-asked", "rt of at-old", "rt of at-older"]);
     }
 
-    /// A connection taken off its machine takes the profiles that follow it, and
-    /// a profile taken off its own is moved alone, though another integration's
-    /// profile and connection do not read: neither is any of theirs. Settled
-    /// past them as well: signed out, revoked, and asked back from the machine
-    /// left. One of its own that does not read refuses it, with nothing changed.
+    /// A connection taken off its machine takes the profiles that follow it, a
+    /// profile taken off its own is moved alone, and one is given another slug,
+    /// though another integration's profile and connection do not read: neither
+    /// is any of theirs. Settled past them as well: signed out, revoked, and
+    /// asked back from the machine left; what is under an old slug is wiped
+    /// there, and one given a new slug alone stays signed in. One of its own
+    /// that does not read refuses it, with nothing changed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_move_is_made_though_another_integrations_rows_do_not_read() {
-        for how in ["connection", "profile"] {
+        for how in ["connection", "profile", "renamed", "renamed-away"] {
+            let renames = how.starts_with("renamed");
             let keeping = Keeping::new(&format!("moves-past-{how}"), CapabilityTier::Standard, CapabilityTier::Standard).await;
             let (way, member, vendor) = (&keeping.hub.way, &keeping.flow.member, keeping.brokered(Broker::default()));
             let mut machine = keeping.pinned().await;
@@ -4732,7 +4735,12 @@ pub(crate) mod tests {
                 serde_json::from_value(json!({ "name": "integration.update", "args": args })).unwrap()
             };
             let unpinned = || update(&keeping.flow.profile_id, json!({ "clear": ["node"] }));
-            let away = || if how == "connection" { connection_moved(json!({ "clear": ["default_node"] })) } else { unpinned() };
+            let away = || match how {
+                "connection" => connection_moved(json!({ "clear": ["default_node"] })),
+                "renamed" => update(&keeping.flow.profile_id, json!({ "slug": "operations" })),
+                "renamed-away" => update(&keeping.flow.profile_id, json!({ "slug": "operations", "clear": ["node"] })),
+                _ => unpinned(),
+            };
             if how == "connection" {
                 // On its connection's machine, not one of its own.
                 for (id, command) in [("follows", unpinned()), ("there", connection_moved(json!({ "default_node": keeping.flow.node })))] {
@@ -4753,22 +4761,35 @@ pub(crate) mod tests {
                 // What is marked unchecked before (`mark_moves_unchecked`) may
                 // refuse it first: this refuses it by itself.
                 assert!(matches!(may_move(way, moving(&away()).unwrap()).await, Err(Rejected::Failed { .. })), "{how}: its own {table}");
+                // So does reading what is under its old slug, by itself.
+                assert!(!renames || matches!(crate::integrations::renaming(way, &away()).await, Err(Rejected::Failed { .. })), "{how}: its own {table}, under its old slug");
                 let said = change(format!("away-unread-{table}")).await;
                 mend(table, "zoho-cliq");
                 assert!(matches!(said, Err(Rejected::Failed { .. })), "{how}: its own {table}: {said:?}");
             }
             let row = keeping.row().await;
-            assert_eq!((row.rev, row.auth_state, keeping.access().as_deref()), (before.rev, before.auth_state, Some("at-kept")), "{how}");
+            assert_eq!((row.rev, row.slug.as_str(), row.auth_state, keeping.access().as_deref()), (before.rev, "work", before.auth_state, Some("at-kept")), "{how}");
             assert_eq!(vendor.revoked(0).await, Vec::<String>::new(), "{how}");
             assert!(order(&mut machine, 300).await.is_none(), "{how}: nothing is asked back yet");
+            assert!(!way.files().unwrap().wipes_pending_of(&keeping.flow.node, "zoho-cliq"), "{how}: nor is anything to be wiped");
 
             ROWS.iter().for_each(|table| spoil(table, "better-stack"));
             let said = change("away".into()).await;
             assert!(matches!(&said, Ok(applied) if matches!(applied.output, Output::Done)), "{how}: {said:?}");
-            assert_eq!(vendor.revoked(1).await, ["rt of at-kept"], "{how}");
-            assert_eq!((keeping.access(), keeping.row().await.auth_state), (None, ProfileAuthState::Expired), "{how}: signed out of the machine it left");
+            let row = keeping.row().await;
+            assert_eq!(row.slug, if renames { "operations" } else { "work" }, "{how}");
+            if how == "renamed" {
+                assert_eq!(vendor.revoked(0).await, Vec::<String>::new(), "{how}");
+                assert_eq!((keeping.access().as_deref(), row.auth_state), (Some("at-kept"), before.auth_state), "{how}: still on its machine, so signed in still");
+            } else {
+                assert_eq!(vendor.revoked(1).await, ["rt of at-kept"], "{how}");
+                assert_eq!((keeping.access(), row.auth_state), (None, ProfileAuthState::Expired), "{how}: signed out of the machine it left");
+            }
             let back = order(&mut machine, 30_000).await.expect("asked back");
-            assert_eq!(back.op, IntegrationOp::ProfileSecretClear { integration_id: "zoho-cliq".into(), profile: "work".into(), keys: v(&[TOKEN_ENV]) }, "{how}");
+            let (integration_id, profile) = ("zoho-cliq".into(), "work".into());
+            // Under an old slug all of it goes, its secrets among it.
+            let asked = if renames { IntegrationOp::ProfileWipe { integration_id, profile } } else { IntegrationOp::ProfileSecretClear { integration_id, profile, keys: v(&[TOKEN_ENV]) } };
+            assert_eq!(back.op, asked, "{how}");
         }
     }
 
