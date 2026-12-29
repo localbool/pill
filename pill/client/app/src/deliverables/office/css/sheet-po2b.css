@@ -60,7 +60,8 @@
 }
 .dlv-filter-pop.pksh .dlv-filter-actions>.dlv-btn{flex:1 1 0}
 .dlv-grid td.has-list{padding-inline-end:24px}
-.dlv-list-btn{position:absolute;inset-block:1px;inset-inline-end:1px;display:inline-grid;place-items:center;inline-size:20px;padding:0;border:0;border-radius:var(--u-r-pill);background:#E8E8E2;color:#44463F;cursor:pointer}
+/* 3px in: whole inside the selection's ring and its white line (sheets-parity.css). */
+.dlv-list-btn{position:absolute;inset-block:3px;inset-inline-end:3px;display:inline-grid;place-items:center;inline-size:18px;padding:0;border:0;border-radius:var(--u-r-pill);background:#E8E8E2;color:#44463F;cursor:pointer}
 .dlv-list-btn:is(:active,:focus-visible){background:#DADAD3;color:#121311}
 @media (hover:hover){.dlv-list-btn:hover{background:#DADAD3;color:#121311}}
 .dlv-list-btn svg{inline-size:12px;block-size:12px;fill:none;stroke:currentColor;stroke-width:var(--ic-w-s,2.25);stroke-linecap:round;stroke-linejoin:round}

@@ -1,6 +1,6 @@
 // A spreadsheet's note marker at its edges (waves/active #32060, Review 1 #32143 M1/M2, Review 2 #33968 N1/N2):
 //
-//   N1  A noted text cell with a list rule: the marker steps in past the list button at the end corner (1px + 20px +
+//   N1  A noted text cell with a list rule: the marker steps in past the list button at the end corner (3px + 18px +
 //       3px), never under or over it, and the cell keeps the marker's room in from the button (51px; a finger's 67px,
 //       the marker's whole touch area). A real list rule keeps that room at rest: a press that shows the button never
 //       widens its column nor moves the columns beside it (#46857 Minor 1, the workbook of its own below), a number's

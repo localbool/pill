@@ -483,12 +483,12 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
    marker's side instead: the digits stay in line with the unnoted numbers under them, and the press that shows the
    button moves the room across, never the column's width. */
 .dlv-grid td.is-num.has-note.has-list-rule:where(:not(.has-list)){padding-left:48px}
-/* Right to left, a list cell's button rides the left corner: the marker steps in past it (1px + 20px + 3px). By the
+/* Right to left, a list cell's button rides the left corner: the marker steps in past it (3px + 18px + 3px). By the
    `dir` attribute, on the cell or above it: the build lowers `:dir()` to language lists that never match it. */
 :where([dir=rtl]) .dlv-grid td.is-num.has-list>.dlv-marker.dlv-marker,.dlv-grid td.is-num.has-list[dir=rtl]>.dlv-marker.dlv-marker,:where([dir=rtl]) .dlv-grid td.is-num.has-list-rule>.dlv-marker.dlv-marker,.dlv-grid td.is-num.has-list-rule[dir=rtl]>.dlv-marker.dlv-marker{left:24px}
 :where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list,.dlv-grid td.is-num.has-note.has-list[dir=rtl],:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list-rule,.dlv-grid td.is-num.has-note.has-list-rule[dir=rtl]{padding-left:51px}
 /* A text cell's list button rides its end corner, as a number's does right to left: its marker steps in past it the
-   same way (1px + 20px + 3px), never under or over the button, and the cell keeps the marker's room in from it (N1).
+   same way (3px + 18px + 3px), never under or over the button, and the cell keeps the marker's room in from it (N1).
    A noted cell with a list rule (`has-list-rule`, SpreadsheetEditor.tsx) keeps that room and its marker's place at
    rest, not only while selected (`has-list`, which draws the button): a press that shows the button never widens the
    column, nor moves the columns beside it or the marker (#46857 Minor 1). Only in a column that sizes itself to its
@@ -1054,7 +1054,7 @@ html[data-u-at="phone"] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-heigh
      into its cell; the button's from there out to 11px past the cell's edge, as before, 44 tall (both offsets from its
      own edge). */
   .dlv-grid td:not(.is-num).has-list>.dlv-marker::after,:where([dir=rtl]) .dlv-grid td.is-num.has-list>.dlv-marker::after,.dlv-grid td.is-num.has-list[dir=rtl]>.dlv-marker::after,.dlv-grid td:not(.is-num).has-list-rule>.dlv-marker::after,:where([dir=rtl]) .dlv-grid td.is-num.has-list-rule>.dlv-marker::after,.dlv-grid td.is-num.has-list-rule[dir=rtl]>.dlv-marker::after{inset-inline:auto -1.5px;transform:translateY(-50%)}
-  .dlv-grid td:not(.is-num).has-note.has-list .dlv-list-btn::after,:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list .dlv-list-btn::after,.dlv-grid td.is-num.has-note.has-list[dir=rtl] .dlv-list-btn::after{inset-inline:-1.5px -12px;inline-size:auto;transform:translateY(-50%)}
+  .dlv-grid td:not(.is-num).has-note.has-list .dlv-list-btn::after,:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list .dlv-list-btn::after,.dlv-grid td.is-num.has-note.has-list[dir=rtl] .dlv-list-btn::after{inset-inline:-1.5px -14px;inline-size:auto;transform:translateY(-50%)}
   /* Right to left, words at the left edge: the marker and the list button at opposite corners, each area centred on its
      own face again; column A's (beside the row head, at the right) from the cell's own right edge (M2). */
   :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"])>.dlv-marker::after,.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"])>.dlv-marker::after{inset:50% auto auto 50%;transform:translate(-50%,-50%)}
