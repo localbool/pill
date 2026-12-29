@@ -15,6 +15,7 @@ import { isImeComposing } from "../kit/ime";
 import { Ic } from "../ui";
 import { useLeaving } from "../kit/leaving";
 import { OVER, refocus } from "../shell/refocus";
+import { Cmd } from "./Cmd";
 import { since } from "./since";
 import "../i18n/catalogs/en/fleet";
 import { t } from "../i18n/t";
@@ -318,9 +319,8 @@ export function clock(s: number): string {
   return v >= 3600 ? `${Math.floor(v / 3600)}:${pad(Math.floor((v % 3600) / 60))}:${pad(v % 60)}` : `${Math.floor(v / 60)}:${pad(v % 60)}`;
 }
 
-// Parts the first screen has too, each in a file of its own: a launch takes them, and none of this.
-export { Cmd } from "./Cmd";
-export { refocus };
+// A part the first screen has too, in a file of its own: a launch takes it, and none of this.
+export { Cmd };
 export { since };
 
 
