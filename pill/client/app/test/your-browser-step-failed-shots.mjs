@@ -3,7 +3,7 @@
 // 834x1194 and phone 390x844 (a finger), each in Ink (dark) and Paper (light). Not a test: it says what it could not
 // reach, and exits 1 for it.
 //
-//   store-failed   at the machine, Open Chrome Web Store refused with a DNS error: what failed, and to try again
+//   store-failed   at the machine, Open Chrome Web Store refused as the hub sends it: what failed, and to try again
 //   link-failed    the same for Copy link
 //   elsewhere      not at the machine (Ruling 44), as it was: where to open Pill, and no Continue
 //
@@ -77,14 +77,14 @@ for (const [view, width, height, finger] of VIEWS)
         }
         await press(app, "/^Continue$/");
         await app.until(`!!${button("/^Open Chrome Web Store$/")}`, 20_000);
-        const fail = (on) => app.run(`(${on ? `globalThis.__wbFail["integration.extension_pair"] = "Error: getaddrinfo ENOTFOUND registry.npmjs.org"` : `delete globalThis.__wbFail["integration.extension_pair"]`}, true)`);
-        await fail(true);
+        const fail = (why) => app.run(`(${why ? `globalThis.__wbFail["integration.extension_pair"] = ${J(`the store failed: ${why}`)}` : `delete globalThis.__wbFail["integration.extension_pair"]`}, true)`);
+        await fail("chrome did not open the store page");
         await press(app, "/^Open Chrome Web Store$/");
         await shot(app, "store-failed", tag, `${FAULT} === "Chrome Web Store could not be opened. Try again."`);
-        await fail(false);
+        await fail("");
         await press(app, "/^Open Chrome Web Store$/");
         await app.until(`!!${button("/^Copy link$/")} && !${FAULT}`, 15_000);
-        await fail(true);
+        await fail("the helper could not make a pairing link");
         await press(app, "/^Copy link$/");
         await shot(app, "link-failed", tag, `${FAULT} === "The link could not be made. Try again."`);
       }
