@@ -15,10 +15,15 @@ export interface ListSpec {
   limit?: number;
 }
 
-/** How a list of threads is ordered: pinned, then the member's order (`rank`), then newest first. Never by recency. */
+/**
+ * How a list of threads is ordered: pinned, then the member's order (`rank`), then the last one bumped (`bumped_rev`:
+ * made, moved here, or written in by a member), then newest first. Never by what an agent or the hub does in it. The
+ * hub's copy orders its pages the same (`ThreadFacts::listed_order`).
+ */
 const THREAD_ORDER: NonNullable<ListSpec["order"]> = [
   { field: "pinned", desc: true },
   { field: "rank" },
+  { field: "bumped_rev", desc: true },
   { field: "created_rev", desc: true },
 ];
 
@@ -26,9 +31,10 @@ const THREAD_ORDER: NonNullable<ListSpec["order"]> = [
 export const LISTS = {
   /**
    * A project's discussions in the member's own order, which nothing but the member changes: pinned ones first, then
-   * the ones never put in order (`rank` empty, a list puts an empty field before any value), newest first, so a new
-   * discussion shows on top of the unpinned until the member places it; then the ones placed (`thread.reorder`), in
-   * that order. A new message or turn never moves one. Its Hive is `project.hive`.
+   * the ones not placed (`rank` empty, a list puts an empty field before any value), the last one bumped first, so a
+   * new discussion shows on top of the unpinned until the member places it; then the ones placed (`thread.reorder`),
+   * in that order. A member's new message in an unpinned one puts it on top, letting go of its place; an agent's
+   * message or a turn never moves one. Its Hive is `project.hive`.
    */
   discussions(project: string): ListSpec {
     return { kind: "thread", where: { project }, order: THREAD_ORDER };

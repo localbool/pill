@@ -1,6 +1,6 @@
-// A list of threads in the member's own order: pinned ones first, each group put in order by the member alone and
-// never moved by a new message or turn. When each last took a turn is said beside it, short. The pure part of the
-// sidebar's and Home's thread lists.
+// A list of threads in the member's own order: pinned ones first, each group put in order by the member alone. Their
+// own new message in an unpinned one puts it on top of the rest; an agent's message or a turn never moves one. When
+// each last took a turn is said beside it, short. The pure part of the sidebar's and Home's thread lists.
 
 import type { Row } from "@pill/sync";
 import "../i18n/catalogs/en/shell";

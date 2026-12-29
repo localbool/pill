@@ -259,7 +259,7 @@ async function startOnce(name: string, messages: ArrayBuffer[], mode: { whole?: 
   };
   const engine = new Engine(opts as ConstructorParameters<typeof Engine>[0]);
   // What a first screen asks for: the project's discussions, the asks, the project's items, the notices.
-  engine.handle({ op: "sub", sub: 1, what: { list: { kind: "thread", where: { project: mode.project ?? project(1) }, order: [{ field: "pinned", desc: true }, { field: "rank" }, { field: "created_rev", desc: true }] } } });
+  engine.handle({ op: "sub", sub: 1, what: { list: { kind: "thread", where: { project: mode.project ?? project(1) }, order: [{ field: "pinned", desc: true }, { field: "rank" }, { field: "bumped_rev", desc: true }, { field: "created_rev", desc: true }] } } });
   engine.handle({ op: "sub", sub: 2, what: { list: { kind: "ask", order: [{ field: "surfaced_at", desc: true }, { field: "raised.at", desc: true }, { field: "created_rev", desc: true }] } } });
   engine.handle({ op: "sub", sub: 3, what: { list: { kind: "item", where: { project: project(1) }, order: [{ field: "rank" }, { field: "created_rev" }] } } });
   engine.handle({ op: "sub", sub: 4, what: { list: { kind: "notice", order: [{ field: "at", desc: true }] } } });

@@ -5383,6 +5383,9 @@ fn steers_and_interrupts(before: &Snap, after: &Snap, did: &Did) {
         Command::ThreadSteer(steer) => {
             assert!(ran(&steer.thread), "a steer was taken with no turn running");
             let by_member = matches!(envelope.actor, Actor::Member { .. });
+            if by_member && !before.threads[&steer.thread].pinned {
+                assert_ne!(before.threads[&steer.thread], after.threads[&steer.thread], "a member's steer moved nothing");
+            }
             for (key, row) in &after.all {
                 let was = before.all.get(key);
                 if let (AnyRow::Thread(now), Some(AnyRow::Thread(then))) = (row, was) {
@@ -5415,13 +5418,23 @@ fn steers_and_interrupts(before: &Snap, after: &Snap, did: &Did) {
                             let anothers = matches!((&then.turn_by, &envelope.actor), (Some(Actor::Member { member: starter }), Actor::Member { member }) if starter != member);
                             assert!(his && !anothers, "a steer by {:?} gave {key:?} back a word that is not his: {:?}, its turn by {:?}", envelope.actor, now.directed_by, then.turn_by);
                         }
+                        // Its place in its list: a member's steer puts an
+                        // unpinned one on top; no other steer moves it, nor
+                        // his a pinned one.
+                        if by_member && !then.pinned {
+                            assert_eq!((&now.rank, now.bumped_rev), (&None, Some(now.rev)), "a member's steer left {key:?} below the top of its list");
+                        } else {
+                            assert_eq!((&now.rank, now.bumped_rev), (&then.rank, then.bumped_rev), "a steer by {:?} moved {key:?} in its list", envelope.actor);
+                        }
                         let mut kept = now.clone();
+                        kept.rank = then.rank.clone();
+                        kept.bumped_rev = then.bumped_rev;
                         kept.joined_at = then.joined_at;
                         kept.last_member_at = then.last_member_at;
                         kept.directed_by = then.directed_by.clone();
                         kept.let_go_turn = then.let_go_turn.clone();
                         kept.rev = then.rev;
-                        assert_eq!(&kept, then, "a steer changed {key:?} past that a person wrote in it, its direct instruction and that its turn let go");
+                        assert_eq!(&kept, then, "a steer changed {key:?} past its place in its list, that a person wrote in it, its direct instruction and that its turn let go");
                         continue;
                     }
                 }

@@ -1929,6 +1929,7 @@ fn deliver(
     }
     if is_message && matches!(by, Actor::Member { .. }) {
         member_wrote(&mut row, ctx.now);
+        super::run::bump_for_member_message(&mut row, ctx.rev);
     }
     let assistants = ctx
         .get::<Workspace>(WORKSPACE_KEY)?

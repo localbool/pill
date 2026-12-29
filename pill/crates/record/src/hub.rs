@@ -10752,6 +10752,8 @@ fn open_hub_thread(
         context: None,
         pinned: false,
         rank: None,
+        // One no list shows stands in no order.
+        bumped_rev: (!hidden).then_some(ctx.rev),
         snoozed_until: None,
         last_seq: 0,
         last_line: String::new(),

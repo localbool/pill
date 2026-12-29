@@ -97,9 +97,11 @@ pub(crate) struct ThreadFacts {
     pub discussion: bool,
     pub created: Revision,
     /// How a list orders it (`THREAD_ORDER` in the client's `lists.ts`):
-    /// pinned first, then the member's order, then newest first.
+    /// pinned first, then the member's order, then the last one bumped,
+    /// then newest first ([`ThreadFacts::listed_order`]).
     pub pinned: bool,
     pub rank: Option<Rank>,
+    pub bumped_rev: Option<Revision>,
     /// A list shows it (the app's `listedThread`): not a hidden check-in,
     /// a worker the hub dispatched, a routine's run that is not listed,
     /// nor a helper of another thread.
@@ -142,6 +144,16 @@ pub(crate) struct ThreadFacts {
     pub members_discussion: bool,
     /// The member opened it.
     pub member_origin: bool,
+}
+
+/// How a list orders its threads: pinned, rank, last bumped, newest made, id.
+type ListedOrder<'a> = (Reverse<bool>, &'a Option<Rank>, Reverse<Option<Revision>>, Reverse<Revision>, &'a ThreadId);
+
+impl ThreadFacts {
+    /// Its place in a list, as the client's `THREAD_ORDER` sorts it.
+    fn listed_order<'a>(&'a self, thread: &'a ThreadId) -> ListedOrder<'a> {
+        (Reverse(self.pinned), &self.rank, Reverse(self.bumped_rev), Reverse(self.created), thread)
+    }
 }
 
 /// What a page's `search_kind` needs to know of a role.
@@ -192,6 +204,7 @@ fn thread_facts(thread: &Thread) -> ThreadFacts {
         created: thread.created_rev,
         pinned: thread.pinned,
         rank: thread.rank.clone(),
+        bumped_rev: thread.bumped_rev,
         listed: !thread.origin.is_hidden_hub()
             && !thread.origin.is_dispatched_worker()
             && !matches!(thread.origin, ThreadOrigin::Routine { listed: false, .. })
@@ -1128,10 +1141,10 @@ impl Mirror {
     /// (`Part::First`): what the place's list shows at its top. On Home
     /// (`on_screen` none) the listed threads in no project; on a project
     /// its listed discussions. Neither archived, ordered as the list
-    /// orders them (pinned, then the member's `rank`, then newest made:
-    /// never by recency), the first [`FIRST_HOME_MOST`] or
-    /// [`FIRST_PROJECT_MOST`]; every pinned one besides; and every one of
-    /// the place that runs. A warm thread is at rest: any that ran a turn
+    /// orders them (pinned, then the member's `rank`, then the last one
+    /// bumped, then newest made: never by a turn), the first
+    /// [`FIRST_HOME_MOST`] or [`FIRST_PROJECT_MOST`]; every pinned one
+    /// besides; and every one of the place that runs. A warm thread is at rest: any that ran a turn
     /// stays so for good. Everything else (archived
     /// threads, hidden check-ins, workers and routine runs at rest) comes
     /// with `Part::Threads`, which sends every thread the first did not.
@@ -1159,8 +1172,7 @@ impl Mirror {
         }
         let most = if on_screen.is_none() { FIRST_HOME_MOST } else { FIRST_PROJECT_MOST };
         if listed.len() > most {
-            // As the list orders them: the member's order (none before any), then the newest made.
-            listed.sort_unstable_by(|a, b| (&a.1.rank, std::cmp::Reverse(a.1.created), a.0).cmp(&(&b.1.rank, std::cmp::Reverse(b.1.created), b.0)));
+            listed.sort_unstable_by(|a, b| a.1.listed_order(a.0).cmp(&b.1.listed_order(b.0)));
             listed.truncate(most);
         }
         out.extend(listed.into_iter().map(|(thread, _)| thread.clone()));
@@ -1355,7 +1367,6 @@ impl Mirror {
         out.extend(self.access_request_threads.values().cloned());
         out.extend(self.live_jobs.iter().filter_map(|job| self.jobs.get(job)).flat_map(JobFacts::threads).cloned());
         out.extend(notices.iter().filter_map(|notice| self.notices.get(notice)?.thread.clone()));
-        let order = |a: &(&ThreadId, &ThreadFacts)| (Reverse(a.1.pinned), a.1.rank.clone(), Reverse(a.1.created), a.0.clone());
         for (place, mut listed) in places {
             let most = match place {
                 _ if place == on_screen => WORKING_SET_ACTIVE_PLACE_MOST,
@@ -1363,7 +1374,7 @@ impl Mirror {
                 Some(_) => WORKING_SET_OTHER_PLACE_MOST,
             };
             if listed.len() > most {
-                listed.select_nth_unstable_by(most, |a, b| order(a).cmp(&order(b)));
+                listed.select_nth_unstable_by(most, |a, b| a.1.listed_order(a.0).cmp(&b.1.listed_order(b.0)));
                 listed.truncate(most);
             }
             out.extend(listed.into_iter().map(|(thread, _)| thread.clone()));
@@ -1534,7 +1545,8 @@ impl Mirror {
             .filter(|(_, facts)| filters.holds(facts, &scopes))
             .map(|(thread, facts)| {
                 let key = if listed_order {
-                    PageKey::Listed(Reverse(facts.pinned), facts.rank.clone(), Reverse(facts.created), thread.to_string())
+                    let (pinned, rank, bumped, created, thread) = facts.listed_order(thread);
+                    PageKey::Listed(pinned, rank.clone(), bumped, created, thread.to_string())
                 } else {
                     PageKey::Recent(Reverse(facts.last_at.unwrap_or(0)), Reverse(facts.created), thread.to_string())
                 };
@@ -1739,8 +1751,9 @@ pub(crate) enum PageKey {
     /// The most lately active first, then the newest made.
     Recent(Reverse<Millis>, Reverse<Revision>, String),
     /// As a list orders its threads: pinned first, then the member's order
-    /// (none before any), then the newest made.
-    Listed(Reverse<bool>, Option<Rank>, Reverse<Revision>, String),
+    /// (none before any), then the last one bumped (any before none), then
+    /// the newest made.
+    Listed(Reverse<bool>, Option<Rank>, Reverse<Option<Revision>>, Reverse<Revision>, String),
     /// As a project orders its items: by rank, then the oldest made.
     Item(Rank, Revision, String),
 }
@@ -1749,7 +1762,9 @@ impl PageKey {
     fn cursor(&self) -> String {
         let value = match self {
             PageKey::Recent(Reverse(at), Reverse(rev), id) => serde_json::json!([at, rev.0, id]),
-            PageKey::Listed(Reverse(pinned), rank, Reverse(rev), id) => serde_json::json!([pinned, rank.as_ref().map(|r| r.as_str()), rev.0, id]),
+            PageKey::Listed(Reverse(pinned), rank, Reverse(bumped), Reverse(rev), id) => {
+                serde_json::json!([pinned, rank.as_ref().map(|r| r.as_str()), bumped.map(|r| r.0), rev.0, id])
+            }
             PageKey::Item(rank, rev, id) => serde_json::json!([rank.as_str(), rev.0, id]),
         };
         value.to_string()
@@ -1769,12 +1784,17 @@ impl PageKey {
                 let rank = serde_json::from_value::<Rank>(rank.clone()).map_err(|_| bad())?;
                 Ok(PageKey::Item(rank, rev(created)?, id(item)?))
             }
-            (PageOrder::Listed, [pinned, rank, created, thread]) => {
+            (PageOrder::Listed, [pinned, rank, rest @ .., created, thread]) if rest.len() <= 1 => {
                 let rank = match rank {
                     serde_json::Value::Null => None,
                     other => Some(serde_json::from_value::<Rank>(other.clone()).map_err(|_| bad())?),
                 };
-                Ok(PageKey::Listed(Reverse(pinned.as_bool().ok_or_else(bad)?), rank, Reverse(rev(created)?), id(thread)?))
+                // One given before threads were bumped names no bump.
+                let bumped = match rest.first() {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(bumped) => Some(rev(bumped)?),
+                };
+                Ok(PageKey::Listed(Reverse(pinned.as_bool().ok_or_else(bad)?), rank, Reverse(bumped), Reverse(rev(created)?), id(thread)?))
             }
             _ => Err(bad()),
         }
@@ -2734,6 +2754,100 @@ mod tests {
 
         let here = mirror.first_threads(Some(&ProjectId::parse(project).unwrap()));
         assert_eq!(here, [thread(4_000), thread(4_001)].into_iter().collect::<HashSet<_>>());
+    }
+
+    /// A member's thread at rest on Home, made at `n`, with `extra` fields.
+    fn home_thread(n: u64, extra: serde_json::Value) -> AnyRow {
+        let mut row = serde_json::json!({ "id": thread(n).to_string(), "project": null, "state": "asleep", "origin": { "kind": "member", "member": member(1).to_string() }, "rev": n, "created_rev": n });
+        for (k, v) in extra.as_object().unwrap() {
+            row[k] = v.clone();
+        }
+        AnyRow::from_json(RowKind::Thread, &row.to_string()).unwrap()
+    }
+
+    /// Listed as the client's `THREAD_ORDER` has it (`client/sync/test/lists.test.ts`
+    /// holds the same rows to the same order), whole or a page at a time.
+    #[test]
+    fn a_page_lists_pinned_then_last_bumped_then_newest_then_placed() {
+        let rows = vec![
+            home_thread(1, serde_json::json!({ "bumped_rev": 90 })),
+            home_thread(2, serde_json::json!({})),
+            home_thread(3, serde_json::json!({})),
+            home_thread(4, serde_json::json!({ "rank": "b00000", "bumped_rev": 99 })),
+            home_thread(5, serde_json::json!({ "rank": "a00000" })),
+            home_thread(6, serde_json::json!({ "bumped_rev": 80 })),
+            home_thread(7, serde_json::json!({ "pinned": true, "rank": "a00000" })),
+            home_thread(8, serde_json::json!({ "pinned": true })),
+            home_thread(70, serde_json::json!({ "bumped_rev": 70 })),
+        ];
+        let expected: Vec<String> = [8, 7, 1, 6, 70, 3, 2, 5, 4].into_iter().map(|n| thread(n).to_string()).collect();
+        let mut mirror = Mirror::new(Packing::default(), 100);
+        mirror.load(rows, Revision(100));
+        let filters = ThreadsPageFilters::read(None, None, None, None, None, None).unwrap();
+        for limit in 1..=9 {
+            let mut got = Vec::new();
+            let mut after: Option<PageKey> = None;
+            loop {
+                let page = mirror.threads_page(&member(1), None, true, ThreadPageBucket::Listed, after.as_ref(), Some(limit), &filters).unwrap();
+                got.extend(page_threads(&page));
+                assert!(got.len() <= expected.len(), "a page came twice: {got:?}");
+                let Some(cursor) = page.next_cursor else { break };
+                assert_eq!(serde_json::from_str::<serde_json::Value>(&cursor).unwrap().as_array().unwrap().len(), 5, "{cursor}");
+                after = Some(PageKey::read(&cursor, PageOrder::Listed).unwrap());
+            }
+            assert_eq!(got, expected, "{limit} at a time");
+        }
+
+        // A cursor from before threads were bumped goes on past the ones
+        // never bumped, as it did.
+        let old = PageKey::read(&serde_json::json!([false, null, 3, thread(3).to_string()]).to_string(), PageOrder::Listed).unwrap();
+        let page = mirror.threads_page(&member(1), None, true, ThreadPageBucket::Listed, Some(&old), Some(50), &filters).unwrap();
+        assert_eq!(page_threads(&page), expected[6..]);
+    }
+
+    #[test]
+    fn a_listed_cursor_reads_back_with_or_without_a_bump_and_nothing_else_does() {
+        let id = thread(1).to_string();
+        let rank = Some(Rank::first());
+        for (rank, bumped) in [(None, None), (None, Some(Revision(9))), (rank.clone(), None), (rank.clone(), Some(Revision(9)))] {
+            let key = PageKey::Listed(Reverse(true), rank, Reverse(bumped), Reverse(Revision(4)), id.clone());
+            assert_eq!(PageKey::read(&key.cursor(), PageOrder::Listed), Ok(key));
+        }
+        let old = PageKey::read(&serde_json::json!([false, Rank::first(), 4, id]).to_string(), PageOrder::Listed);
+        assert_eq!(old, Ok(PageKey::Listed(Reverse(false), rank, Reverse(None), Reverse(Revision(4)), id.clone())));
+        for bad in [
+            serde_json::json!([false, null, id]),
+            serde_json::json!([false, null, "9", 4, id]),
+            serde_json::json!([false, null, -1, 4, id]),
+            serde_json::json!([false, null, 9, null, id]),
+            serde_json::json!([false, null, 9, 4, 4, id]),
+        ] {
+            assert!(PageKey::read(&bad.to_string(), PageOrder::Listed).is_err(), "{bad}");
+        }
+    }
+
+    /// Past a list's limit, a first screen and a working set keep an old
+    /// thread the member just wrote in, and drop the last of the list.
+    #[test]
+    fn a_bumped_thread_is_on_the_first_screen_and_in_the_working_set() {
+        let most = (FIRST_HOME_MOST + 10) as u64;
+        let load = |extra: serde_json::Value| {
+            let mut rows = vec![home_thread(1, extra)];
+            rows.extend((2..=most).map(|n| home_thread(n, serde_json::json!({}))));
+            let mut mirror = Mirror::new(Packing::default(), 100);
+            mirror.load(rows, Revision(5_000));
+            mirror
+        };
+        let elsewhere = ProjectId::parse("prj_01HZZZZZZZZZZZZZZZZZZZZZZZ").unwrap();
+        for (extra, held) in [(serde_json::json!({}), false), (serde_json::json!({ "bumped_rev": 4_000 }), true)] {
+            let mirror = load(extra);
+            let first = mirror.first_threads(None);
+            assert_eq!((first.len(), first.contains(&thread(1))), (FIRST_HOME_MOST, held));
+            for (on_screen, size) in [(None, WORKING_SET_ACTIVE_PLACE_MOST), (Some(&elsewhere), WORKING_SET_HOME_MOST)] {
+                let set = mirror.working_set_threads(on_screen, &HashSet::new());
+                assert_eq!((set.len(), set.contains(&thread(1))), (size, held));
+            }
+        }
     }
 
     /// The ids of the threads a page holds, in its order.

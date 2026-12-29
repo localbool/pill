@@ -430,6 +430,7 @@ mod tests {
             context: None,
             pinned: false,
             rank: None,
+            bumped_rev: None,
             snoozed_until: None,
             last_seq: 0,
             last_line: String::new(),

@@ -712,7 +712,7 @@ export interface CaughtUp {
  * `get` `threads`, or with the row's next change.
  */
 export const SLIM_THREAD: readonly string[] = [
-  "id", "project", "title", "role", "state", "origin", "parent", "pinned", "no_auto_settle", "rank", "snoozed_until",
+  "id", "project", "title", "role", "state", "origin", "parent", "pinned", "no_auto_settle", "rank", "bumped_rev", "snoozed_until",
   "last_seq", "last_line", "last_at", "turn", "running_since", "turn_by", "joined_at", "project_setup", "last_turn", "wait_cancelled_at", "quiet", "model", "harness", "place",
   "pinned_place", "outcomes", "queued", "sent_with", "reply_sent", "handle", "hue", "rev", "created_rev", "assistant",
   // What it waits on in the background (the sidebar's Waiting fold), each left out where unset.

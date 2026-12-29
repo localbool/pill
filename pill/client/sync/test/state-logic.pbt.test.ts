@@ -785,6 +785,8 @@ const OWN_THEME: Json = { id: "mine", name: "Mine", dark: OWN_COLORS, light: OWN
 const VALID: Record<string, Gen<Json>> = {
   "thread.create": gen.tuple(from(["t9", "t1", ""]), pword, from<Json>([null, "p1"])).map(([id, title, project]): Json => ({ id, title, project })),
   "thread.send": gen.tuple(THREADS, pword).map(([thread, text]): Json => ({ thread, text })),
+  "thread.send_attached": gen.tuple(THREADS, pword, maybe(gen.bool())).map(([thread, text, steer]): Json => withFields({ thread, text, steer })),
+  "thread.steer": gen.tuple(THREADS, pword).map(([thread, text]): Json => ({ thread, text })),
   "thread.queued_move": gen.tuple(THREADS, from(["q1", "q2", "q3", "q9"]), gen.int({ min: -1, max: 4 })).map(([thread, message, to]): Json => ({ thread, message, to })),
   "thread.rename": gen.tuple(THREADS, pword).map(([thread, title]): Json => ({ thread, title })),
   "outcome.reorder": gen.tuple(from(["p1", "p2"]), gen.uniqueArray(from(["o1", "o2", "o3", "o9"]), { maxLength: 4 })).map(([project, order]): Json => ({ project, order })),
@@ -916,7 +918,7 @@ const VALID: Record<string, Gen<Json>> = {
 
 /** The kind of row each predictor draws. */
 const KIND_OF: Record<string, string> = {
-  "thread.create": "thread", "thread.send": "thread", "thread.queued_move": "thread", "thread.rename": "thread", "hub.queued_sent": "thread",
+  "thread.create": "thread", "thread.send": "thread", "thread.send_attached": "thread", "thread.steer": "thread", "thread.queued_move": "thread", "thread.rename": "thread", "hub.queued_sent": "thread",
   "outcome.reorder": "outcome", "thread.seen": "seen", "ask.answer": "ask", "ask.withdraw": "ask", "ask.answer_many": "ask",
   "member.set_ui_prefs": "member", "member.set_notification_prefs": "member", "wiki.review_schedule_set": "wiki_review_schedule",
   "project.set_hive_heartbeat": "project", "project.set_stuck_if_silent": "project", "project.set_memory_filters": "project",

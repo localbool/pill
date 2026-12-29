@@ -749,6 +749,28 @@ function withRow(row: Row, change: Record<string, Json | undefined>): Row {
   return out;
 }
 
+/** The revision a thread bumped now is drawn at until the hub's row says its own: past every one held, so on top. */
+function nextBumpRev(ctx: Context): number {
+  let top = 0;
+  for (const [, row] of ctx.all("thread")) {
+    for (const rev of [row.bumped_rev, row.created_rev]) if (typeof rev === "number" && rev > top) top = rev;
+  }
+  return top + 1;
+}
+
+/** A thread the member writes in, on top of its list (`bump_for_member_message`); a pinned one stays where it is. */
+function bumped(row: Row, ctx: Context): Row {
+  return row.pinned === true ? row : withRow(row, { rank: undefined, bumped_rev: nextBumpRev(ctx) });
+}
+
+/** A member's words that queue nothing here: only the thread's place in its list is drawn. */
+function bumpAlone(thread: string | undefined, ctx: Context, steer: boolean): Edit[] {
+  const row = thread ? ctx.get("thread", thread) : undefined;
+  // A steer goes into a running turn alone: the hub refuses any other.
+  if (!thread || !row || row.pinned === true || (steer && row.state !== "running")) return [];
+  return [{ kind: "thread", key: thread, row: bumped(row, ctx) }];
+}
+
 /** `auto_settle::fresh_window`: a whole auto-settle window from now, never one shorter than it had. */
 function freshWindow(row: Row, now: number): number {
   return typeof row.settle_after_at === "number" ? Math.max(row.settle_after_at, now) : now;
@@ -1108,7 +1130,8 @@ function holdsNothing(row: Row): boolean {
 /**
  * A member's message just sent (`thread.send`, `thread.send_attached`), as the thread's queue is to hold it: the hub's
  * entry for it once there (marked with `cmd`), else the device's own copy, last (`carries`: sent with what it carries,
- * so the hub's entry is in the hub's words, not these).
+ * so the hub's entry is in the hub's words, not these). Unpinned, the thread goes to the top of its list with it; the
+ * hub's row, once it holds the message, stands where the hub put it.
  */
 function queuedHere(args: Json, ctx: Context, carries = false): Edit[] {
   const a = obj(args);
@@ -1135,7 +1158,7 @@ function queuedHere(args: Json, ctx: Context, carries = false): Edit[] {
   // Sent with what it carries: the hub's copy is in other words (`carries`, read by the page's `pending.ts`).
   if (carries) message.carries = true;
   queued.push(message);
-  return [{ kind: "thread", key: thread, row: { ...row, queued } }];
+  return [{ kind: "thread", key: thread, row: { ...bumped(row, ctx), queued } }];
 }
 
 export const PREDICT: Record<string, Predict> = {
@@ -1168,6 +1191,7 @@ export const PREDICT: Record<string, Predict> = {
       queued: [],
       context: null,
       pinned: false,
+      bumped_rev: nextBumpRev(ctx),
       snoozed_until: null,
       last_seq: 0,
       last_line: "",
@@ -1192,10 +1216,18 @@ export const PREDICT: Record<string, Predict> = {
   // command (`sent_with`). The hub queues it in its own words (each chip written in as a link, the list after them), so
   // its copy is known only by that name, never by its words. A steer goes to the running turn: nothing is queued; nor
   // is one of no words of the member's (a view's events, comments alone), which the queue would list as a blank row.
+  // Either still puts the thread on top of its list.
   "thread.send_attached"(args, ctx) {
     const a = obj(args);
-    if (a.steer === true || !str(a.text)?.trim() || (Array.isArray(a.events) && a.events.length > 0)) return [];
+    if (a.steer === true) return bumpAlone(str(a.thread), ctx, true);
+    if (!str(a.text)?.trim() || (Array.isArray(a.events) && a.events.length > 0)) return bumpAlone(str(a.thread), ctx, false);
     return queuedHere(args, ctx, true);
+  },
+
+  // Words put into the running turn (`thread_steer`): nothing is queued, but the thread goes to the top of its list.
+  "thread.steer"(args, ctx) {
+    const a = obj(args);
+    return str(a.text)?.trim() ? bumpAlone(str(a.thread), ctx, true) : [];
   },
 
   // A queued message moved to another place in line, as the hub does it (`queued_move`): taken out, then put back at
@@ -1326,9 +1358,9 @@ export const PREDICT: Record<string, Predict> = {
   },
 
   // Move to another project, or Home (`thread_move`, as a member moves one): a live thread to a live project. Moved
-  // away, its outcomes and place among the threads it leaves go, a discussion with its Hive is a thread with no role, a
-  // thread with no role that comes into a project is a discussion with that project's Hive, and it has a whole
-  // auto-settle window from now. A thread in a role of the project it leaves draws nothing: the hub refuses it.
+  // away, its outcomes and place among the threads it leaves go (it shows on top where it comes), a discussion with its
+  // Hive is a thread with no role, a thread with no role that comes into a project is a discussion with that project's
+  // Hive, and it has a whole auto-settle window from now. A thread in a role of the project it leaves draws nothing: the hub refuses it.
   "thread.move"(args, ctx) {
     const a = obj(args);
     const t = threadOf(a, ctx);
@@ -1341,7 +1373,7 @@ export const PREDICT: Record<string, Predict> = {
     const [id, row] = t;
     const from = row.project ?? null;
     if (from === to) return [];
-    const change: Record<string, Json | undefined> = { project: to, outcomes: [], rank: undefined, settle_after_at: freshWindow(row, ctx.now) };
+    const change: Record<string, Json | undefined> = { project: to, outcomes: [], rank: undefined, bumped_rev: nextBumpRev(ctx), settle_after_at: freshWindow(row, ctx.now) };
     let role = str(row.role) ?? null;
     if (role) {
       const r = ctx.get("role", role);

@@ -6462,10 +6462,17 @@ pub struct Thread {
     pub prompt_cache_ttl: Option<PromptCacheTtl>,
     /// Where the member put it among its list: its project's discussions,
     /// or with no project the Home threads (`thread.reorder`). None: not
-    /// placed yet, so it shows above the placed ones, newest first. Cleared
-    /// when it moves to another project or to Home.
+    /// placed, so it shows above the placed ones, the last one bumped
+    /// first ([`Thread::bumped_rev`]). Cleared when it moves to another
+    /// project or to Home, and when a member writes in it unpinned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank: Option<Rank>,
+    /// The revision that last put it on top of its list's unplaced threads:
+    /// its making, a move to another list, or a member's new message in it
+    /// while unpinned. Nothing an agent or the hub does moves it. None: a
+    /// row from before this, which sorts below those that have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bumped_rev: Option<Revision>,
     #[serde(default)]
     pub snoozed_until: Option<Millis>,
     #[serde(default)]

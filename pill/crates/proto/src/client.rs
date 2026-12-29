@@ -767,6 +767,8 @@ pub const SLIM_THREAD: &[&str] = &[
     // Don't auto settle from it. Left out when false, as the row leaves it.
     "no_auto_settle",
     "rank",
+    // Orders its list with `rank`. Left out where none (the row skips it).
+    "bumped_rev",
     "snoozed_until",
     "last_seq",
     "last_line",

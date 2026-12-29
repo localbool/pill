@@ -12,6 +12,7 @@ mod auto_settle;
 mod cold_compaction;
 mod forks;
 mod keepers;
+mod member_bumps;
 mod rewinds;
 mod session_rotation;
 mod settle;

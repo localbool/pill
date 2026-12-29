@@ -48,7 +48,7 @@ const FLIGHT = 2;
 const SPEC: ListSpec = {
   kind: "thread",
   where: { project: "p1" },
-  order: [{ field: "pinned", desc: true }, { field: "rank" }, { field: "created_rev", desc: true }],
+  order: [{ field: "pinned", desc: true }, { field: "rank" }, { field: "bumped_rev", desc: true }, { field: "created_rev", desc: true }],
   limit: 2,
 };
 

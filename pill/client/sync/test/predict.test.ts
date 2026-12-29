@@ -1584,6 +1584,67 @@ test("Reorder: the held ranks handed out again in the new order, an unplaced one
   assert.equal(fold(copy, [cmd("thread.reorder", { project: null, order: ["t_home"] })]).size, 0, "the same order again moves nothing");
 });
 
+const TOP = "thr_top";
+/** Home's and a project's threads, `TOP` the last one bumped, at 40. */
+const bumpable = (more: Row = {}): Record<string, Row> => ({
+  ...base(),
+  [`thread:${T}`]: { ...live, created_rev: 5, bumped_rev: 6, ...more },
+  [`thread:${TOP}`]: { id: TOP, project: "prj_a", state: "asleep", queued: [], created_rev: 7, bumped_rev: 40 },
+  "thread:thr_old": { id: "thr_old", project: null, state: "asleep", queued: [], created_rev: 30 },
+});
+const standing = (r: Row | null | undefined) => [r!.rank, r!.bumped_rev];
+
+test("A message of the member's: the thread goes on top of its list at once, whichever way it is sent", () => {
+  for (const [name, args] of [
+    ["thread.send", { thread: T, text: "Hi" }],
+    ["thread.send_attached", { thread: T, text: "Hi" }],
+    ["thread.send_attached", { thread: T, text: "", refs: [{ kind: "item", id: "itm_1" }] }],
+    ["thread.send_attached", { thread: T, text: "Hi", steer: true }],
+    ["thread.steer", { thread: T, text: "Hi" }],
+  ] as Array<[string, Json]>) {
+    const why = `${name} ${J(args)}`;
+    const r = seenAs(bumpable(), [cmd(name, args)], `thread:${T}`)!;
+    assert.deepEqual(standing(r), [undefined, 41], why);
+    assert.equal("rank" in r, false, `${why}: left out, as the hub leaves it`);
+    // Pinned, it stays where it is.
+    assert.deepEqual(standing(seenAs(bumpable({ pinned: true }), [cmd(name, args)], `thread:${T}`)), ["V00000", 6], `${why}, pinned`);
+  }
+  // Two on their way: the last one sent is on top.
+  const both = [cmd("thread.send", { thread: T, text: "Hi" }), cmd("thread.send", { thread: TOP, text: "Hi" })];
+  assert.deepEqual([seenAs(bumpable(), both, `thread:${T}`)!.bumped_rev, seenAs(bumpable(), both, `thread:${TOP}`)!.bumped_rev], [41, 42]);
+  // A hub from before threads were bumped, and a copy with no revisions at all.
+  assert.equal(seenAs({ [`thread:${T}`]: { ...live, created_rev: 5 } }, [cmd("thread.steer", { thread: T, text: "Hi" })], `thread:${T}`)!.bumped_rev, 6);
+  assert.equal(seenAs({ [`thread:${T}`]: live }, [cmd("thread.steer", { thread: T, text: "Hi" })], `thread:${T}`)!.bumped_rev, 1);
+});
+
+test("A steer the hub refuses, or a thread not in the copy, moves nothing", () => {
+  for (const [name, args] of [["thread.steer", { thread: T, text: "Hi" }], ["thread.send_attached", { thread: T, text: "Hi", steer: true }]] as Array<[string, Json]>) {
+    assert.equal(fold(bumpable({ state: "asleep" }), [cmd(name, args)]).size, 0, `${name}: no turn runs`);
+    assert.equal(fold({}, [cmd(name, args)]).size, 0, `${name}: no such thread`);
+  }
+  assert.equal(fold(bumpable(), [cmd("thread.steer", { thread: T, text: "  " })]).size, 0, "no words");
+});
+
+test("Once the hub's row holds the message, the thread stands where the hub put it", () => {
+  const send = cmd("thread.send", { thread: T, text: "Hi" });
+  assert.equal(seenAs(bumpable(), [send], `thread:${T}`)!.bumped_rev, 41);
+  // Another thread was bumped after it: this one is not drawn back above.
+  const { rank: _gone, ...unplaced } = live;
+  const taken = { ...unplaced, created_rev: 5, bumped_rev: 50, queued: [{ id: "q1", text: "Hi", by: { kind: "member", member: MEMBER }, at: 5_000 }], sent_with: { q1: send.id } };
+  const copy = { ...bumpable(), [`thread:${T}`]: taken, [`thread:${TOP}`]: { ...bumpable()[`thread:${TOP}`]!, bumped_rev: 51 } };
+  const r = seenAs(copy, [send], `thread:${T}`)!;
+  assert.deepEqual([(r.queued as Row[]).length, r.bumped_rev], [1, 50]);
+});
+
+test("A thread made or moved is drawn on top of its list", () => {
+  const made = seenAs(bumpable(), [cmd("thread.create", { id: "thr_new", project: "prj_a" })], "thread:thr_new")!;
+  assert.deepEqual([standing(made), made.rev, made.created_rev], [[undefined, 41], 0, 0]);
+  assert.deepEqual(standing(seenAs(bumpable(), [cmd("thread.move", { thread: T, project: "prj_b" })], `thread:${T}`)), [undefined, 41]);
+  // Put somewhere by the member: only its rank says where.
+  const put = seenAs(bumpable(), [cmd("thread.send", { thread: T, text: "Hi" }), cmd("thread.reorder", { project: "prj_a", order: [TOP, T] })], `thread:${T}`)!;
+  assert.ok(typeof put.rank === "string" && put.rank > (seenAs(bumpable(), [cmd("thread.reorder", { project: "prj_a", order: [TOP, T] })], `thread:${TOP}`)!.rank as string));
+});
+
 test("rankBetween orders as the record's Rank::between", async () => {
   const { rankBetween } = await import("../src/predict.js");
   assert.equal(rankBetween(undefined, undefined).length, 6);

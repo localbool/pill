@@ -924,6 +924,7 @@ fn create_thread_minted(
         context: None,
         pinned: false,
         rank: None,
+        bumped_rev: Some(ctx.rev),
         snoozed_until: None,
         last_seq: 0,
         last_line: String::new(),
@@ -1619,9 +1620,11 @@ pub(crate) fn thread_send_carrying(
         }
     }
     row.queued.push(message.clone());
-    // The member wrote in it: it may write to its contacts again.
+    // The member wrote in it: it may write to its contacts again, and it
+    // goes to the top of its list.
     if by_member {
         super::channel::member_wrote(&mut row, ctx.now);
+        bump_for_member_message(&mut row, ctx.rev);
         // Named with the command it came with: the device that sent it tells
         // its copy by that, never by the words alone.
         if let Cause::Command { id } = &ctx.cause {
@@ -1708,6 +1711,24 @@ pub(crate) fn thread_send_carrying(
         restand(ctx, &row.id)?;
     }
     message_queued(ctx, &row, message.id)
+}
+
+/// A member's new message in a thread puts it on top of its list, at the
+/// change's revision `rev`: it lets go of the place it was put in
+/// ([`Thread::rank`]) and stands above every one bumped before. A pinned
+/// one stays where it is among the pinned. Whether the row changed.
+///
+/// Only for what a member writes (`thread.send`, `thread.steer`, either
+/// with files, or on a channel): an agent's, a routine's, a contact's or
+/// the hub's words, a turn's end, an edit, a pin, a restore or a snooze
+/// leave a thread where it is.
+pub(crate) fn bump_for_member_message(row: &mut Thread, rev: Revision) -> bool {
+    if row.pinned || (row.rank.is_none() && row.bumped_rev == Some(rev)) {
+        return false;
+    }
+    row.rank = None;
+    row.bumped_rev = Some(rev);
+    true
 }
 
 /// What queuing `message` in `row` answers its sender: how the thread
@@ -2624,8 +2645,10 @@ pub(crate) fn thread_move(ctx: &mut Ctx, a: &ThreadMove) -> R<Output> {
         // Its links were to outcomes of the project it leaves.
         row.outcomes.clear();
         // Its place was among the threads it leaves: where it comes, it is
-        // unplaced until the member puts it somewhere, so it shows on top.
+        // unplaced until the member puts it somewhere, so it shows on top,
+        // above those bumped there before it came.
         row.rank = None;
+        row.bumped_rev = Some(ctx.rev);
         if let Some(role) = &row.role {
             let role: Role = ctx.need(role.as_str())?;
             if role.project_role == Some(ProjectRole::Hive) {
@@ -7861,6 +7884,7 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         context: None,
         pinned: false,
         rank: None,
+        bumped_rev: None,
         snoozed_until: None,
         last_seq: 0,
         last_line: String::new(),
@@ -10649,9 +10673,13 @@ pub(crate) fn thread_steer_carrying(ctx: &mut Ctx, a: &ThreadText, attachments: 
         }
     }
     // A member steering in writes in it as a message would (G15), and
-    // counts as their latest word in it.
-    if matches!(ctx.actor, Actor::Member { .. }) && row.note_member_message(ctx.now) {
-        ctx.put(&mut row)?;
+    // counts as their latest word in it; and it goes to the top of its
+    // list as a message sends it there.
+    if matches!(ctx.actor, Actor::Member { .. }) {
+        let noted = row.note_member_message(ctx.now);
+        if bump_for_member_message(&mut row, ctx.rev) || noted {
+            ctx.put(&mut row)?;
+        }
     }
     // The direct instruction the turn acts on from here: the member's own
     // steer gives his; the thread's own parent passes down what its turn
@@ -12139,8 +12167,8 @@ const FORK_MARK: &str = " (fork)";
 /// thread is never seen empty. The source is left as it is, and may be
 /// settled; the fork starts active either way. Nothing the source holds or
 /// waits on comes with it: no claims, holds, open asks, queued messages,
-/// turn, snooze, pin, rank, outcomes, helpers it waits on, questions from
-/// peers, paths on its node, versions or channel. A contact's conversation,
+/// turn, snooze, pin, place in its list, outcomes, helpers it waits on,
+/// questions from peers, paths on its node, versions or channel. A contact's conversation,
 /// or any channel's session, is never forked: the fork could otherwise
 /// carry their words where they never sent them.
 pub(crate) fn thread_fork(ctx: &mut Ctx, a: &ThreadFork) -> R<Output> {
@@ -12209,6 +12237,7 @@ pub(crate) fn thread_fork(ctx: &mut Ctx, a: &ThreadFork) -> R<Output> {
         context: None,
         pinned: false,
         rank: None,
+        bumped_rev: Some(ctx.rev),
         snoozed_until: None,
         // What the hub copied into it, as its list shows before its first
         // turn.

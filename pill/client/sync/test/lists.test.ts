@@ -1,6 +1,7 @@
 // The thread lists keep the member's own order: pinned first, then the order
-// the member put them in (`rank`), then the newest unplaced. New messages and
-// turns never move a thread.
+// the member put them in (`rank`), the unplaced above, the last one bumped
+// first (`bumped_rev`: made, moved here or written in by a member). An
+// agent's message or a turn never moves a thread.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -25,12 +26,12 @@ function both(): Array<[string, (rows: Array<[string, Row]>) => Array<[string, R
 test("neither thread list orders by recency", () => {
   for (const spec of [LISTS.discussions(P), LISTS.threads()]) {
     const fields = (spec.order ?? []).map((o) => o.field);
-    assert.deepEqual(fields, ["pinned", "rank", "created_rev"]);
+    assert.deepEqual(fields, ["pinned", "rank", "bumped_rev", "created_rev"]);
     assert.ok(!fields.includes("last_at"));
   }
 });
 
-test("a new message or turn never moves a thread", () => {
+test("an agent's message or a turn never moves a thread", () => {
   for (const [name, rows, spec] of both()) {
     const list = new List(
       spec,
@@ -53,6 +54,33 @@ test("a new message or turn never moves a thread", () => {
     const d = rows([thread("d", 4)])[0]![1];
     assert.equal(list.update([["d", { ...d, last_at: 100_000, last_turn: { turn: "trn_2", how: "done", at: 100_000 } }]]), false, name);
     assert.deepEqual(list.keys, before, name);
+  }
+});
+
+test("the last thread bumped is on top of the unpinned, above the ones never bumped and the ones placed", () => {
+  // The same rows in the same order as the hub's pages (`a_page_lists_pinned_then_last_bumped_then_newest_then_placed`).
+  for (const [name, rows, spec] of both()) {
+    const list = new List(
+      spec,
+      rows([
+        thread("1", 1, { bumped_rev: 90 }),
+        thread("2", 2),
+        thread("3", 3),
+        thread("4", 4, { rank: "b00000", bumped_rev: 99 }),
+        thread("5", 5, { rank: "a00000" }),
+        thread("6", 6, { bumped_rev: 80 }),
+        thread("7", 7, { pinned: true, rank: "a00000" }),
+        thread("8", 8, { pinned: true }),
+        thread("70", 70, { bumped_rev: 70 }),
+      ]),
+    );
+    assert.deepEqual(list.keys, ["8", "7", "1", "6", "70", "3", "2", "5", "4"], name);
+    // A member writes in a placed one: it lets go of its place and goes on top, the rest as they were.
+    assert.equal(list.update(rows([thread("5", 5, { bumped_rev: 101 })])), true, name);
+    assert.deepEqual(list.keys, ["8", "7", "5", "1", "6", "70", "3", "2", "4"], name);
+    // Made since: above it.
+    assert.equal(list.update(rows([thread("9", 102, { bumped_rev: 102 })])), true, name);
+    assert.deepEqual(list.keys.slice(0, 4), ["8", "7", "9", "5"], name);
   }
 });
 

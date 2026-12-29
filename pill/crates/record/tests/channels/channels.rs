@@ -783,6 +783,47 @@ fn the_member_has_one_or_many_channels_and_one_assistant_thread() {
     assert!(w.store.find::<Channel>("Texts").unwrap().is_none());
 }
 
+/// The member's own message on a line puts the unpinned thread it reaches
+/// on top of its list, as one written in the app does; his reaction or edit
+/// there does not, nor anything a contact sends.
+#[test]
+fn only_the_members_message_on_a_line_puts_its_thread_on_top() {
+    let mut w = lines();
+    let assistant = workspace(&w).assistant_thread.unwrap();
+    let stands = |w: &World, id: &ThreadId| {
+        let row = thread(w, id);
+        (row.rank, row.bumped_rev)
+    };
+    let pin = |on: bool| Command::ThreadPin(ThreadPin { thread: assistant.clone(), on });
+    w.ok(w.member(), pin(false));
+    w.ok(w.member(), Command::ThreadReorder(ThreadReorder { project: None, order: vec![assistant.clone()] }));
+    let placed = stands(&w, &assistant);
+    assert!(placed.0.is_some(), "the premise: placed");
+
+    let his = at("phone", "+1 555 0100");
+    for (n, event) in [(1, InboundEvent::Reaction), (2, InboundEvent::Edit)] {
+        let mut heard = ChannelReceived::text("iMessage", his.clone(), "Loved it", n);
+        heard.event = event;
+        w.hub(Command::HubChannelReceived(heard)).unwrap();
+        assert_eq!(stands(&w, &assistant), placed, "a member's {event:?}");
+    }
+    let texted = w.hub(received("iMessage", his.clone(), "What's on today?")).unwrap();
+    assert_eq!(stands(&w, &assistant), (None, Some(texted.revision)));
+
+    // Pinned, it stays.
+    w.ok(w.member(), pin(true));
+    w.hub(received("iMessage", his, "And tomorrow?")).unwrap();
+    assert_eq!(stands(&w, &assistant), (None, Some(texted.revision)));
+
+    // A contact's conversation stands where it began, whatever they write.
+    contact(&mut w, "Ana", vec![address("iMessage", Some("phone"), "+1 555 0199")]);
+    let one = w.hub(received("iMessage", at("phone", "+1 555 0199"), "Lunch?")).unwrap();
+    let talk: ThreadId = events_of(&one.events, EventKind::ChannelReceived)[0].detail["thread"].as_str().unwrap().parse().unwrap();
+    let began = stands(&w, &talk);
+    w.hub(received("iMessage", at("phone", "+1 555 0199"), "Or dinner")).unwrap();
+    assert_eq!(stands(&w, &talk), began);
+}
+
 /// What the member sends on any assistant line lands in his thread, and
 /// the reply goes back where it came from. A contact's message goes to
 /// their conversation on that channel; anyone else's, nowhere.
