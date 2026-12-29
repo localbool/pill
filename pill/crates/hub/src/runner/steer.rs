@@ -1484,7 +1484,7 @@ impl Runner {
     /// on it since, and begun, runs there too): once that is
     /// the node's no longer, what is left stays kept as it is for the
     /// `NodeUp` of the one after it.
-    pub(super) async fn send_kept(&mut self, node: &NodeId, conn: u64, live: &[ThreadId]) {
+    pub(super) async fn send_kept(&mut self, node: &NodeId, conn: u64, live: &[ThreadId], open: &HashMap<ThreadId, u64>) {
         let threads: Vec<ThreadId> = self
             .kept
             .keys()
@@ -1512,13 +1512,14 @@ impl Runner {
                 _ => None,
             };
             // Nor could `live` name a turn handed on this very connection
-            // since ([`cut_on_settle`]): begun there by now, it runs there
-            // all the same, and what was kept for it (behind something kept
-            // before it) goes to it, a stop above all. Looked at after
-            // `unanswered`, so one begun between the two is never neither.
-            let begun_here = unanswered.is_none()
-                && self.handed.get(&thread).is_some_and(|(to, on, _, turn)| to == node && *on == conn && handed_for(turn.as_deref(), running.as_deref()))
-                && self.transcripts.view(&thread).is_some_and(|view| view.turn_open);
+            // since, nor one handed before it whose start came since
+            // ([`cut_on_settle`], which cuts neither): begun there by now,
+            // it runs there all the same, and what was kept for it (behind
+            // something kept before it) goes to it, a stop above all. Looked
+            // at after `unanswered`, so one begun between the two is never
+            // neither.
+            let handed_here = self.handed.get(&thread).is_some_and(|(to, on, _, turn)| to == node && *on == conn && handed_for(turn.as_deref(), running.as_deref()));
+            let begun_here = unanswered.is_none() && self.transcripts.view(&thread).is_some_and(|view| view.turn_open && (handed_here || (view.cut_seq == 0 && !was_open(&view, open.get(&thread).copied()))));
             let mut stopped_here = false;
             let mut late = Vec::new();
             // What stays kept, in the order it came: `Some(only_running)`
@@ -2020,7 +2021,10 @@ impl Runner {
     pub(super) async fn settle(&mut self, node: &NodeId, conn: u64, live: &[ThreadId], open: &HashMap<ThreadId, u64>) {
         for (thread, view) in self.transcripts.threads_on(node) {
             let handed_here = self.handed.get(&thread).is_some_and(|(to, on, _, _)| to == node && *on == conn);
-            if !live.contains(&thread) && !handed_here {
+            // Nor one whose start came since it said so: its end is on its
+            // way behind it, as a turn's ([`cut_on_settle`]).
+            let begun_since = view.turn_open && !was_open(&view, open.get(&thread).copied());
+            if !live.contains(&thread) && !handed_here && !begun_since {
                 Box::pin(self.compaction_lost(node, &thread, &view)).await;
             }
         }
@@ -2435,6 +2439,13 @@ impl Runner {
     }
 }
 
+/// Whether the turn `view` has open was open as its node said what is live
+/// (`taken`: the last piece the hub had of the thread then, none where no turn
+/// was open there): one begun since is one that hello said nothing of.
+fn was_open(view: &ThreadView, taken: Option<u64>) -> bool {
+    taken.is_some_and(|taken| view.started_seq <= taken)
+}
+
 /// [`Runner::settle`]'s rule for one turn on the node that came back on
 /// connection `conn` saying `live`: cut when it is open there, not cut
 /// already, not among `live`, was open as the node said so (`taken`: the last
@@ -2444,6 +2455,5 @@ impl Runner {
 /// being among it. One handed on an earlier connection, or whose hand-off was
 /// let go, is cut.
 pub(super) fn cut_on_settle(view: &ThreadView, thread: &ThreadId, live: &[ThreadId], taken: Option<u64>, handed: Option<&(NodeId, u64, String, Option<String>)>, node: &NodeId, conn: u64) -> bool {
-    let was_open = taken.is_some_and(|taken| view.started_seq <= taken);
-    view.turn_open && was_open && view.cut_seq == 0 && !live.contains(thread) && !handed.is_some_and(|(to, on, _, _)| to == node && *on == conn)
+    view.turn_open && was_open(view, taken) && view.cut_seq == 0 && !live.contains(thread) && !handed.is_some_and(|(to, on, _, _)| to == node && *on == conn)
 }

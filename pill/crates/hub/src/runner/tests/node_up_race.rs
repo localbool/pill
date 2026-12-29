@@ -737,6 +737,89 @@ async fn a_turn_run_while_its_node_was_away_is_not_cut_for_a_hello_from_before_i
     }
 }
 
+/// The same turn, stopped by the member while its node was away: what that
+/// hello did not name runs there all the same, so the stop kept for it goes
+/// to it, whether or not its node had answered its start yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_kept_while_a_node_was_away_reaches_a_turn_begun_since_its_hello() {
+    for answered in [false, true] {
+        let world = World::start(&format!("stop-away-{answered}")).await;
+        let (mut old, go) = world.dial_into_the_window(READS).await;
+        world.up(&go).await;
+        world.send().await;
+        let turn = old.made_and_handed().await;
+        if answered {
+            old.applied(&turn.id).await;
+        }
+        world.hub.settle().await;
+        let (mut line, go) = world.dial_into_the_window(READS).await;
+        world.command("stop", "thread.interrupt", json!({ "thread": world.thread })).await;
+        world.hub.settle().await;
+        line.hears_nothing("the premise: kept until its `NodeUp` is taken").await;
+        let held = world.hub.pause_runner().await;
+        go.notify_one();
+        if answered {
+            line.piece(1, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None })).await;
+        } else {
+            line.begin(&turn, 1).await;
+        }
+        world.shows_open(true).await;
+        // Said to the runner by now.
+        tokio::time::sleep(A_WHILE).await;
+        drop(held);
+        let heard = line.next(SOON).await;
+        assert!(matches!(heard, Some(HubFrame::Interrupt(_))), "answered {answered}: the stop goes to the turn that runs: {heard:?}");
+        world.end().await;
+    }
+}
+
+/// A compaction its node took on the line before, begun while it was away:
+/// its start is written before the runner takes the `NodeUp` of a hello that
+/// names nothing live. It is not lost: never cut nor stopped, and the message
+/// behind it runs once it ends. One open before that hello is lost as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_compaction_begun_since_its_nodes_hello_is_not_lost() {
+    for open_before in [false, true] {
+        let world = World::start_on(&format!("compaction-away-{open_before}"), "claude-code").await;
+        let compacts: Vec<&str> = READS.iter().copied().chain([HUB_COMPACT_FEATURE]).collect();
+        let (mut old, go) = world.dial_into_the_window(&compacts).await;
+        world.up(&go).await;
+        world.ran(&mut old).await;
+        world.command("compact", "thread.compact", json!({ "thread": world.thread, "handoff": "Keep the list." })).await;
+        world.command("next", "thread.send", world.tagged("And now?")).await;
+        let compaction = old.turn().await;
+        assert!(compaction.compact.is_some(), "compacted first: {compaction:?}");
+        old.applied(&compaction.id).await;
+        if open_before {
+            old.piece(4, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None })).await;
+            world.shows_open(true).await;
+        }
+        world.hub.settle().await;
+        let (mut line, go) = world.dial_into_the_window(&compacts).await;
+        let held = world.hub.pause_runner().await;
+        go.notify_one();
+        if !open_before {
+            line.piece(4, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None })).await;
+            world.shows_open(true).await;
+        }
+        tokio::time::sleep(A_WHILE).await;
+        drop(held);
+        if open_before {
+            assert!(matches!(line.next(SOON).await, Some(HubFrame::Interrupt(_))), "stopped there");
+        } else {
+            line.hears_no_more().await;
+            assert_eq!(world.hub.transcripts.view(&world.thread).unwrap().cut_seq, 0);
+            line.piece(5, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None })).await;
+        }
+        // The stop of the one lost may be said again ahead of it.
+        let heard = line.until_its_turn().await;
+        assert!(open_before || !heard.iter().any(|frame| matches!(frame, HubFrame::Interrupt(_))), "never stopped: {heard:?}");
+        let turn = turn_in(&heard);
+        assert!(turn.compact.is_none() && turn.message.text == "And now?", "its message runs: {turn:?}");
+        world.end().await;
+    }
+}
+
 /// A steer answered on the line before once the new one is put, its `NodeUp`
 /// still to come, and another kept behind it: that answer never lets the
 /// second out on the new line ahead of its `NodeUp`. The turn live there, it

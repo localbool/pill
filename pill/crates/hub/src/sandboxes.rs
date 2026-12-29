@@ -5785,12 +5785,18 @@ struct NotesRead {
     salvaged: bool,
 }
 
+/// The folder `path` is in: the working folder for a bare name, whose parent
+/// is there and empty.
+fn folder_of(path: &Path) -> &Path {
+    path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
+}
+
 /// Puts `bytes` at `path`, whole and on the disk once this returns, or
 /// leaves what is there: through a file of its own beside it, renamed over
 /// it.
 fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let dir = folder_of(path);
     std::fs::create_dir_all(dir)?;
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}-{}.tmp", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
@@ -6040,8 +6046,11 @@ impl JobRollbackJournal {
         let _held = self.guard();
         let before = self.read_or_salvage()?;
         if before.notes.rollbacks.iter().any(|rollback| rollback.id == restore.id && rollback.reconciled_at.is_some()) {
-            // Written where it was not whole, and only there.
-            self.write_changed(&before, now_ms, |_| {})?;
+            // Written where it was not whole, or holds jobs of too long ago.
+            // Not written, it is as good as it was: put right all the same.
+            if let Err(err) = self.write_changed(&before, now_ms, |_| {}) {
+                eprintln!("pill-hub: the journal of sandbox jobs at {} could not be written again: {err}", self.path.display());
+            }
             return Ok(None);
         }
         let mut rollbacks = before.notes.rollbacks.clone();
@@ -17022,6 +17031,35 @@ esac
         assert!(journal.reconciled("r4").unwrap() && journal.reconciled("r5").unwrap(), "put right with it");
         assert_eq!(undone("r8", 1_200, 1_300), [(1_200, 1_300)], "and never again");
         assert_eq!(undone("r9", 1_105, 1_400), [(1_105, 1_400), (1_200, 1_300), (1_000, 1_100), (700, 800), (500, 600)], "but where its copy is from before");
+    }
+
+    /// A rollback put right already stays so, though the journal is to be
+    /// written again (a job of long ago let go of) and cannot be: never taken
+    /// for one of which nothing is known.
+    #[test]
+    fn a_rollback_put_right_stays_so_though_the_journal_cannot_be_written() {
+        let dir = tempdir::Dir::new("rollback-journal-unwritten");
+        let journal = JobRollbackJournal::new(dir.0.join("journal.json"));
+        let r1 = pill_proto::wire::HubRestored { id: "r1".into(), at: 200, copy_at: 100 };
+        journal.begin(&r1, &[], 210).unwrap().unwrap();
+        journal.reconcile("r1", 220);
+        let mut notes = journal.read().map_err(String::from).unwrap();
+        notes.jobs.push(JournaledJob { job: "job_old".into(), thread: "thr_a".into(), notify_thread: None, created_at_ms: 1, kept: None, destroyed: None, ended: None, ended_unread: false });
+        journal.write(&notes).unwrap();
+        journal.unwritten.store(1, std::sync::atomic::Ordering::Release);
+        let later = 1 + JobRollbackJournal::KEPT_MS;
+        assert!(journal.begin(&r1, &[], later).unwrap().is_none());
+        assert_eq!(journal.unwritten.load(std::sync::atomic::Ordering::Acquire), 0, "the premise: refused");
+        assert_eq!(journal.jobs().unwrap().len(), 1, "left as it was");
+        assert!(journal.begin(&r1, &[], later).unwrap().is_none());
+        assert!(journal.jobs().unwrap().is_empty(), "written the next time");
+    }
+
+    /// A file named with no folder is one in the working folder.
+    #[test]
+    fn a_file_of_a_bare_name_is_in_the_working_folder() {
+        assert_eq!(folder_of(Path::new("notes.json")), Path::new("."));
+        assert_eq!(folder_of(Path::new("data/notes.json")), Path::new("data"));
     }
 
     /// Restores the watchdog names that no hub started whole after are noted

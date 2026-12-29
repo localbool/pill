@@ -5501,7 +5501,22 @@ impl Inner {
                 // A secret an agent kept is taken out of what its call says
                 // before anyone hears the piece or it is written.
                 crate::sealed_args::seal_piece(&mut piece);
-                match self.transcripts.take_from(node, &piece, self.outbox.is_sandbox_link(node)) {
+                let taken = {
+                    // Read on a line a newer one took the place of since (it
+                    // waited above, say): let go, as the newer line says it
+                    // again from what its welcome said the hub has. Taken
+                    // here, a turn's start would show open one the newer
+                    // hello has said is not live, and nothing would cut it.
+                    // A start is so judged and taken in one with what was
+                    // open as that hello is passed on (`noting`). One whose
+                    // line ended with none after it is taken as ever.
+                    let _noting = matches!(piece.turn, Some(pill_proto::wire::TurnMark::Started { .. })).then(|| self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+                    if conn.is_some_and(|conn| self.outbox.connection(node).is_some_and(|now| now != conn)) {
+                        return None;
+                    }
+                    self.transcripts.take_from(node, &piece, self.outbox.is_sandbox_link(node))
+                };
+                match taken {
                     Taken::Next => {
                         // Taken once, in order: what it wrote is checked
                         // against the wiki's watched paths, never waited on.
@@ -10628,6 +10643,40 @@ mod silent_cut_tests {
         let lease = pill_proto::cua::CuaLeaseSummary { holder: Some(holder.clone()), ..Default::default() };
         let cua = pill_proto::cua::ComputerUseStatus { available: false, last_error: Some(format!("said by {mark}")), lease, ..Default::default() };
         (format!("System of {mark}"), vm, cua)
+    }
+
+    /// A turn's start read on a connection a newer one took the place of is
+    /// let go: the newer hello said what is live, and that start, taken after
+    /// it, would show open a turn nothing would ever cut. The newer one says
+    /// it again. One whose connection ended with none after it is taken.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turns_start_read_on_a_replaced_connection_is_let_go() {
+        let world = World::start("late-start").await;
+        let (node, inner) = (world.node.clone(), world.nodes.inner.clone());
+        let mut ids = pill_proto::IdGen::new();
+        let (thread, alone): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
+        let begins = |thread: &ThreadId| {
+            let NodeFrame::Entry(piece) = ahead_of(thread) else { unreachable!() };
+            let turn = Some(pill_proto::wire::TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None });
+            NodeFrame::Entry(pill_proto::wire::EntryFrame { seq: 1, entry: None, turn, ..piece })
+        };
+        let (older, _older_rx) = inner.outbox.line();
+        inner.outbox.put(&node, 1, older);
+        let (newer, _newer_rx) = inner.outbox.line();
+        inner.outbox.put(&node, 2, newer);
+        let open = || inner.transcripts.may_be_open_on(&node);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), begins(&thread), false).await, None);
+        inner.transcripts.flush().await;
+        assert!(open().is_empty(), "never taken: {:?}", open());
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), begins(&thread), false).await, None);
+        inner.transcripts.flush().await;
+        assert_eq!(open().get(&thread), Some(&1), "said again on the newer one");
+
+        assert!(inner.outbox.take(&node, 2));
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), begins(&alone), false).await, None);
+        inner.transcripts.flush().await;
+        assert_eq!(open().get(&alone), Some(&1), "its last words are heard");
+        world.end().await;
     }
 
     /// `itm_01MAMX6MJG023PXY74RB5P0VTK`: a node's connection held up before

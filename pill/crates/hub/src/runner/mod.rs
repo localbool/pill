@@ -2074,7 +2074,7 @@ impl Runner {
                     // away, in order, before anything new. A node that does
                     // not say what is live is taken to have no live turn.
                     sub.switch("msg:node_up:send_kept");
-                    Box::pin(self.send_kept(&node, conn, live.as_deref().unwrap_or_default())).await;
+                    Box::pin(self.send_kept(&node, conn, live.as_deref().unwrap_or_default(), &open)).await;
                     // What its threads' slots drained when it went for good
                     // is said lost there (Review 2 P2-8b): once it has said
                     // which it still has, where it keeps slots draining.

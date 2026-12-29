@@ -1093,14 +1093,30 @@ impl JobOutputStore {
             .map_err(|e| e.to_string())
     }
 
-    /// At the hub's start: every job still open here ended at `now` (nothing
-    /// runs it now), and what is past the retention is let go. How many
-    /// were marked ended.
-    pub fn sweep(&self, now: i64) -> Result<usize, String> {
-        let marked = self
-            .conn()
-            .execute("UPDATE job_output_meta SET ended = 1, ended_at_ms = ?1, updated_at_ms = ?1, version = version + 1 WHERE ended = 0", [now])
-            .map_err(|e| e.to_string())?;
+    /// As the hub starts: every job still open here ended at `now` (nothing
+    /// runs it now), but for those `held` says the hub has taken on since,
+    /// and what is past the retention is let go. How many were marked ended.
+    pub fn sweep(&self, now: i64, held: impl Fn(&str) -> bool) -> Result<usize, String> {
+        // Read before any is asked after: one open here is held by then.
+        let open: Vec<String> = {
+            let conn = self.conn();
+            let mut asked = conn.prepare("SELECT job_id FROM job_output_meta WHERE ended = 0").map_err(|e| e.to_string())?;
+            let rows = asked.query_map([], |row| row.get(0)).map_err(|e| e.to_string())?;
+            rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())?
+        };
+        let left: Vec<String> = open.into_iter().filter(|job| !held(job)).collect();
+        let marked = {
+            let mut conn = self.conn();
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let mut marked = 0;
+            for job in &left {
+                marked += tx
+                    .execute("UPDATE job_output_meta SET ended = 1, ended_at_ms = ?1, updated_at_ms = ?1, version = version + 1 WHERE job_id = ?2 AND ended = 0", rusqlite::params![now, job])
+                    .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+            marked
+        };
         self.prune(now)?;
         Ok(marked)
     }
@@ -1460,7 +1476,7 @@ mod tests {
         store.write(&snap("job_done", 2, "all", Some(10))).unwrap();
         drop(store);
         let store = JobOutputStore::open(&dir.db()).unwrap();
-        assert_eq!(store.sweep(99).unwrap(), 1);
+        assert_eq!(store.sweep(99, |_| false).unwrap(), 1);
         let open = store.stands("job_open").unwrap().unwrap();
         assert_eq!((open.ended, open.ended_at_ms, open.version), (true, Some(99), 4));
         assert_eq!(text_of(&store, "job_open").as_deref(), Some("half way"));

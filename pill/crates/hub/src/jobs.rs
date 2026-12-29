@@ -495,26 +495,35 @@ struct Rollback {
 #[derive(Default)]
 struct RollbackLeft {
     /// When this hub started, where nothing could be looked at then as the
-    /// record was not read: every job asked for before that is looked at, but
-    /// for those this hub runs by now, and all `noted` holds.
-    unswept: Option<pill_proto::Millis>,
-    /// The jobs it has open again that are not known to be put right.
+    /// record was not read: what is left is tried for a day from then, or for
+    /// as long as a rollback is, where one is being put right.
+    since: Option<pill_proto::Millis>,
+    /// Nothing was looked at yet: every job asked for before `since` is
+    /// looked at, but for those this hub runs by now, and all `noted` holds.
+    unswept: bool,
+    /// The jobs open in the record that are not known to be put right.
     jobs: HashSet<JobId>,
     /// Those reattached to whose row could not be told where they run.
     unsaid: HashMap<JobId, Keeps>,
-    /// Those noted to run and open in the record no more; with `unswept`,
-    /// each one the stopped hub left anything of beside the record.
+    /// Those noted to run and open in the record no more, and those whose
+    /// sandboxes were left as they are until it is known whose they are; with
+    /// `unswept`, each one the stopped hub left anything of beside the record.
     noted: HashSet<String>,
 }
 
 impl RollbackLeft {
     /// Whether `row`, open in the record, is to be looked at.
     fn looks_at(&self, row: &Job) -> bool {
-        self.jobs.contains(&row.id) || self.unswept.is_some_and(|since| row.at < since)
+        self.jobs.contains(&row.id) || (self.unswept && self.since.is_some_and(|since| row.at < since))
     }
 
     fn holds(&self, job: &str) -> bool {
         self.noted.contains(job) || self.jobs.iter().any(|left| left.as_str() == job)
+    }
+
+    /// Whether it has been tried for as long as it is to be, at `now`.
+    fn is_over(&self, now: pill_proto::Millis) -> bool {
+        self.since.is_some_and(|since| now.saturating_sub(since) >= pill_proto::wire::HUB_RESTORE_RECENT_MS)
     }
 }
 
@@ -1279,6 +1288,11 @@ struct Inner {
     #[cfg(test)]
     runs: Vec<tokio::task::AbortHandle>,
     jobs: HashMap<JobId, Out>,
+    /// The jobs each node's last hello named that this hub held nothing of
+    /// and the record could not be read for, by where that hello stands
+    /// ([`Jobs::reconnected`]): a node says hello once, so a job is taken up
+    /// by it, and never waited on to speak, once it can be.
+    named: HashMap<JobId, (NodeId, u64)>,
     /// The jobs in memory that ended, in the order they ended: past
     /// `KEEP_JOBS`, the first to end is let go first (its output stays on
     /// disk). One that runs is never let go.
@@ -2920,6 +2934,10 @@ pub struct Jobs {
     /// sandbox fail ([`Jobs::ended_kept`]).
     #[cfg(test)]
     kept_unread: AtomicUsize,
+    /// In tests alone: how many more reads of which jobs name the sandboxes
+    /// they keep fail ([`Jobs::say_kept_again`]).
+    #[cfg(test)]
+    names_unread: AtomicUsize,
     /// In tests alone: the thread whose wake after a rollback the record
     /// does not take now ([`Jobs::wake_for_undone`]).
     #[cfg(test)]
@@ -3007,6 +3025,8 @@ impl Jobs {
             node_unread: AtomicUsize::new(0),
             #[cfg(test)]
             kept_unread: AtomicUsize::new(0),
+            #[cfg(test)]
+            names_unread: AtomicUsize::new(0),
             #[cfg(test)]
             wake_refused: Mutex::default(),
             #[cfg(test)]
@@ -4212,11 +4232,35 @@ impl Jobs {
 
     /// [`Jobs::await_node`] of a job looked at again once the hub runs
     /// ([`retry_rollback`]): its grace is counted from now where nodes are
-    /// let in already, and from when they are where not.
+    /// let in already, and from when they are where not. One its node, still
+    /// here, named in its hello meanwhile goes on at once: it may print
+    /// nothing for long, and says hello no more.
     async fn await_node_late(&self, row: &Job, node: NodeId) {
-        self.await_node(row, node).await;
+        self.await_node(row, node.clone()).await;
+        let named = self.inner().named.get(&row.id).filter(|(by, _)| *by == node).map(|(_, mark)| *mark);
+        if let Some(mark) = named.filter(|_| self.outbox.connection(&node).is_some()) {
+            if self.claimed(&row.id, mark) && row.state == JobState::Queued {
+                self.state(&row.id, JobState::Running, None, None).await;
+            }
+        }
+        self.stop_if_asked(&row.id).await;
         if self.nodes_let_in.load(Ordering::SeqCst) {
             self.arm_reattach_deadline(&row.id);
+        }
+    }
+
+    /// `job`, taken up by a look at the jobs, is stopped where a stop was
+    /// asked of it after that look read its row and before it was held here:
+    /// that stop found nothing to tell ([`Jobs::stop`]).
+    async fn stop_if_asked(&self, job: &JobId) {
+        let of = job.clone();
+        match self.record.read(move |store| store.find::<Job>(of.as_str())).await {
+            Ok(row) => {
+                if row.is_some_and(|row| row.stopped_by.is_some() && !row.state.ended()) {
+                    self.stop(job);
+                }
+            }
+            Err(err) => eprintln!("pill-hub: whether job {job} was asked to stop could not be read, so it goes on: {err:?}"),
         }
     }
 
@@ -4249,6 +4293,7 @@ impl Jobs {
     /// holds for it: it goes on. False when it ended here meanwhile.
     fn claimed(&self, job: &JobId, mark: u64) -> bool {
         let mut inner = self.inner();
+        inner.named.remove(job);
         let Some(out) = inner.jobs.get_mut(job).filter(|out| !out.ended) else { return false };
         out.reattaching = false;
         out.started = true;
@@ -4323,7 +4368,7 @@ impl Jobs {
     /// does not hold, or that is another node's, is stopped. One the record
     /// could not be read for is neither failed nor stopped: it goes on if
     /// this hub holds it, and else is taken up as its node next speaks of
-    /// it ([`Jobs::out`]).
+    /// it ([`Jobs::out`]) or it is looked at again ([`Jobs::await_node_late`]).
     pub async fn reconnected(&self, node: &NodeId, running: Vec<JobId>, mark: u64) {
         // A folder being packed there that it no longer names was lost; one
         // it names goes on.
@@ -4337,6 +4382,8 @@ impl Jobs {
         for tx in lost {
             let _ = tx.send(JobOutKind::Failed { reason: "Its machine lost it while it was away".into() });
         }
+        // What an earlier hello of its named says nothing now.
+        self.inner().named.retain(|_, (by, _)| by != node);
         let packing: Vec<JobId> = self.inner().packs.keys().cloned().collect();
         let running: Vec<JobId> = running.into_iter().filter(|job| !packing.contains(job)).collect();
         let ours: Vec<JobId> = self
@@ -4363,6 +4410,8 @@ impl Jobs {
             let Some(state) = states.get(&job).copied() else {
                 if held == Some(true) {
                     self.claimed(&job, mark);
+                } else if held.is_none() {
+                    self.named_unread(&job, node, mark);
                 }
                 continue;
             };
@@ -4375,6 +4424,7 @@ impl Jobs {
                     Ok(row) => (row.is_some(), row),
                     Err(err) => {
                         eprintln!("pill-hub: whose job {job} is could not be read, so it is left as it is: {err:?}");
+                        self.named_unread(&job, node, mark);
                         continue;
                     }
                 },
@@ -4405,6 +4455,23 @@ impl Jobs {
             }
             self.finish(&job).await;
             self.outbox.send(node, &HubFrame::StopJob(StopJob { job }));
+        }
+    }
+
+    /// `node`'s hello (`mark`) named `job`, not held here, and the record could
+    /// not be read for it: kept, for whoever looks at it next; or it goes on
+    /// at once, taken up for `node` meanwhile ([`Jobs::await_node`]).
+    fn named_unread(&self, job: &JobId, node: &NodeId, mark: u64) {
+        let held = {
+            let mut inner = self.inner();
+            let held = inner.jobs.get(job).map(|out| out.node.as_ref() == Some(node));
+            if held.is_none() {
+                inner.named.insert(job.clone(), (node.clone(), mark));
+            }
+            held
+        };
+        if held == Some(true) {
+            self.claimed(job, mark);
         }
     }
 
@@ -4739,8 +4806,11 @@ impl Jobs {
         // to by an earlier sweep): left as they are, their archives, their
         // sandboxes and their output kept.
         let here = self.held_here();
-        if let Some(store) = self.output_store.get().cloned().filter(|_| again.is_none()) {
-            if let Ok(Err(err)) = tokio::task::spawn_blocking(move || store.sweep(crate::job_output::now_ms())).await {
+        // Once: at the first look that sees anything. Never what a job this
+        // hub took on since prints.
+        if let Some(store) = self.output_store.get().cloned().filter(|_| again.as_ref().is_none_or(|again| again.unswept)) {
+            let me = self.clone();
+            if let Ok(Err(err)) = tokio::task::spawn_blocking(move || store.sweep(crate::job_output::now_ms(), |job| me.inner().jobs.keys().any(|held| held.as_str() == job))).await {
                 eprintln!("pill-hub: jobs' kept output could not be swept: {err}");
             }
             // Marked ended there with the rest: open there again.
@@ -4754,13 +4824,19 @@ impl Jobs {
         // The rollback this start is the first after, if any; and whether all
         // it left was put right, so no later start looks at it again.
         let rollback = self.rollback_to_reconcile(setup.as_deref()).await;
-        if again.as_ref().is_some_and(|again| again.unswept.is_none()) && rollback.is_none() {
+        if again.as_ref().is_some_and(|again| !again.unswept && again.since.is_none()) && rollback.is_none() {
             if let Some(restore) = self.transcripts.last_restore().filter(|restore| restore.recent_at(self.record.now()).is_none()) {
                 eprintln!("pill-hub: what rollback {} left of the hub's jobs was never put right, and is tried no more: it is over a day ago", restore.id);
             }
             return None;
         }
-        let mut left = RollbackLeft::default();
+        if rollback.is_none() && again.as_ref().is_some_and(|again| !again.unswept && again.is_over(self.record.now())) {
+            eprintln!("pill-hub: what a stopped hub left could not all be put right in a day, and is tried no more until the next start");
+            return None;
+        }
+        // Of no rollback, tried again only where the first look saw nothing:
+        // one that did leaves the rest for a node's word, or the next start.
+        let mut left = RollbackLeft { since: again.as_ref().filter(|_| rollback.is_none()).and_then(|again| again.since), ..RollbackLeft::default() };
         let mut settled = !rollback.as_ref().is_some_and(|rollback| rollback.unread);
         // Sandboxes never destroyed now: those of jobs reattached to, those
         // a job that started its command keeps (the member's once its end is
@@ -4809,6 +4885,7 @@ impl Jobs {
                     Err(err) => {
                         eprintln!("pill-hub: where job {} runs could not be read, so it is left open: {err:?}", row.id);
                         settled = false;
+                        left.jobs.insert(row.id.clone());
                     }
                     // Asked to stop before the hub did, the word perhaps
                     // never at its node: never taken up again.
@@ -4949,7 +5026,8 @@ impl Jobs {
                 }
             }
         }
-        let Some(setup) = setup else { return (rollback.is_some() && !settled).then_some(left) };
+        let tried_again = rollback.is_some() || left.since.is_some();
+        let Some(setup) = setup else { return (tried_again && !settled).then_some(left) };
         // Those the rollback left no row of. Not read: none is taken for
         // one, nor let go, nor its sandbox destroyed, until a look that can.
         let undone = match &rollback {
@@ -4958,6 +5036,16 @@ impl Jobs {
             None => Some(std::collections::BTreeMap::new()),
         };
         settled &= undone.is_some();
+        // Whose each sandbox noted is cannot be told either, one its job
+        // keeps among them: none is destroyed, and the next look has them.
+        if undone.is_none() {
+            for l in leased.iter().filter(|l| !l.doomed && again.as_ref().is_none_or(|again| again.holds(&l.job))) {
+                skip.insert((l.provider.clone(), l.sandbox.clone()));
+                if !here.iter().any(|h| h.as_str() == l.job) && !reattach.iter().any(|(row, ..)| row.id.as_str() == l.job) {
+                    left.noted.insert(l.job.clone());
+                }
+            }
+        }
         // Noted, and no longer open (its end recorded, the hub stopped
         // before it let go of the note), or gone from the record: let go.
         // One whose end was recorded and that made and keeps its sandbox,
@@ -5010,7 +5098,7 @@ impl Jobs {
                 setup.ledger.add(crate::sandboxes::Leased { provider: kept.provider.clone(), sandbox: kept.sandbox.clone(), job: job.clone(), doomed: true, kept: false });
             }
             settled &= self.say_destroyed_again(rollback).await;
-            settled &= self.say_kept_again(&setup, rollback, &leased, &providers, &mut skip).await;
+            settled &= self.say_kept_again(&setup, rollback, &leased, &providers, &mut skip, &mut left.noted).await;
             let untold = self.wake_for_undone(&setup, rollback, undone).await;
             // Let go only once told: a hub that stops before tells them.
             for job in undone.keys().filter(|job| !untold.contains(*job)) {
@@ -5071,6 +5159,7 @@ impl Jobs {
                 inner.stops.insert(job.clone(), stop);
                 stopped
             };
+            self.stop_if_asked(&job).await;
             // Its slot held at once, past every cap: it runs already.
             let grant = match (noted.phase, &provider) {
                 (crate::sandboxes::ActivePhase::Running, Some(provider)) if noted.exited.is_none() => {
@@ -5082,7 +5171,7 @@ impl Jobs {
             let run = tokio::spawn(self.clone().reattached(row, asked, noted, provider, grant, stopped, keeps, reopened));
             self.note_run(&run);
         }
-        let left = (rollback.is_some() && !settled).then_some(left);
+        let left = (tried_again && !settled).then_some(left);
         // What follows is set going once, as the hub starts.
         if again.is_some() {
             return left;
@@ -5118,13 +5207,13 @@ impl Jobs {
     fn unread_sweep(self: &Arc<Self>, again: Option<RollbackLeft>) -> Option<RollbackLeft> {
         let now = self.record.now();
         if let Some(again) = again {
-            if again.unswept.is_some_and(|since| now.saturating_sub(since) >= pill_proto::wire::HUB_RESTORE_RECENT_MS) {
+            if again.is_over(now) {
                 eprintln!("pill-hub: the jobs a stopped hub left could not be read for a day, and are not looked at again until the next start");
                 return None;
             }
             return Some(again);
         }
-        let mut left = RollbackLeft { unswept: Some(now), ..RollbackLeft::default() };
+        let mut left = RollbackLeft { since: Some(now), unswept: true, ..RollbackLeft::default() };
         if let Some(setup) = self.sandboxes.get().cloned() {
             left.noted.extend(setup.active.all().into_iter().map(|a| a.job));
             left.noted.extend(setup.ledger.all().into_iter().map(|l| l.job));
@@ -5223,9 +5312,11 @@ impl Jobs {
     /// again for the rollback and stopped before its row was told. The record
     /// is told which, and where, so whoever it is for can find it: never
     /// destroyed for it (`skip`). Not one whose destroy is being tried
-    /// (`leased`). False where that may be taken when it is sent again
-    /// ([`may_pass`]).
-    async fn say_kept_again(&self, setup: &SandboxSetup, rollback: &Rollback, leased: &[crate::sandboxes::Leased], providers: &[SandboxProvider], skip: &mut HashSet<(String, String)>) -> bool {
+    /// (`leased`). One whose row names it already is never destroyed either,
+    /// should the ledger note it still. False where that may be taken when it
+    /// is sent again ([`may_pass`]), or the rows could not be read: then none
+    /// of them is destroyed, and their jobs are `left` for the next look.
+    async fn say_kept_again(&self, setup: &SandboxSetup, rollback: &Rollback, leased: &[crate::sandboxes::Leased], providers: &[SandboxProvider], skip: &mut HashSet<(String, String)>, left: &mut HashSet<String>) -> bool {
         let kept: Vec<(String, crate::sandboxes::JournaledKept)> = rollback
             .plan
             .jobs
@@ -5238,25 +5329,39 @@ impl Jobs {
             return true;
         }
         let put_back = rollback.restore.at;
+        let asked = kept.clone();
         let read = self
             .record
             .read(move |store| {
-                let mut unnamed = Vec::new();
-                for (job, kept) in kept {
-                    unnamed.extend(store.find::<Job>(&job)?.filter(|row| row.at <= put_back && row.state.ended() && row.sandbox_id.is_none()).map(|row| (row, kept)));
+                let mut ended = Vec::new();
+                for (job, kept) in asked {
+                    ended.extend(store.find::<Job>(&job)?.filter(|row| row.at <= put_back && row.state.ended()).map(|row| (row, kept)));
                 }
-                Ok(unnamed)
+                Ok(ended)
             })
             .await;
-        let unnamed = match read {
-            Ok(unnamed) => unnamed,
+        #[cfg(test)]
+        let read = if self.names_unread.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)).is_ok() { Err(crate::record::RecordError::Stopped) } else { read };
+        let ended = match read {
+            Ok(ended) => ended,
             Err(err) => {
                 eprintln!("pill-hub: which jobs a rollback has name no sandbox they keep could not be read: {err:?}");
+                for (job, kept) in kept {
+                    skip.insert((kept.provider, kept.sandbox));
+                    left.insert(job);
+                }
                 return false;
             }
         };
         let mut said = true;
-        for (row, kept) in unnamed {
+        for (row, kept) in ended {
+            if row.sandbox_id.is_some() {
+                if row.sandbox_id.as_ref() == Some(&kept.sandbox) && !row.sandbox_destroyed {
+                    setup.ledger.forget_kept(row.id.as_str());
+                    skip.insert((kept.provider, kept.sandbox));
+                }
+                continue;
+            }
             let Some(asked) = row.sandbox.as_ref().filter(|asked| asked.keep && asked.sandbox.is_none()) else { continue };
             let keeps = Keeps::missing(&row, asked, &kept.provider, Some(&kept.sandbox), providers);
             skip.insert((kept.provider, kept.sandbox));
@@ -6375,6 +6480,10 @@ impl Jobs {
                 }
                 Err(err) => {
                     eprintln!("pill-hub: node {from} spoke of job {job}, which could not be read; not heard: {err:?}");
+                    // It runs there no more, whatever its hello named.
+                    if matches!(out, JobOutKind::Ended { .. } | JobOutKind::Failed { .. }) {
+                        self.inner().named.remove(&job);
+                    }
                     return;
                 }
             },
@@ -23116,7 +23225,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        panic!("{job} was never noted running: {:?}", journal(w).all());
+        panic!("{job} was never noted running: {:?}: {}", journal(w).all(), all_text(jobs, job));
     }
 
     /// Waits until the disk holds all `job` printed so far.
@@ -24121,7 +24230,8 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
             jobs.crash();
             // As they stood just before its hub let go of them.
             journal(&w).put(noted.clone());
-            let ledger = || crate::sandboxes::Ledger::new(w.dir.join("data/sandbox-jobs.json"));
+            let leases = w.dir.join("data/sandbox-jobs.json");
+            let ledger = || crate::sandboxes::Ledger::new(leases.clone());
             ledger().add(crate::sandboxes::Leased { provider: noted.provider_id.clone(), sandbox: noted.sandbox_id.clone(), job: job.to_string(), doomed: false, kept: true });
             w.rolled_back("r1", &copy);
 
@@ -24335,6 +24445,234 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         w.clock.advance(pill_proto::wire::HUB_RESTORE_RECENT_MS);
         until("it is given up", || !trying()).await;
         assert_eq!(w.row(&job).await.state, JobState::Queued, "left for the next start");
+    }
+
+    /// itm_01MAXRZF0G4VNK5XTCHMQ4M6E9 (Step 3's P1-1): the sandbox a job
+    /// keeps, noted in the ledger alone, is never destroyed while the journal
+    /// that says so cannot be read, nor for one failed read of which rows
+    /// name theirs: as the hub starts, or as it looks again. Its row names it
+    /// once they can be, and one nobody keeps is destroyed then.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_kept_sandbox_is_never_destroyed_for_what_could_not_be_read() {
+        for (case, stopped, journal_unread) in [("ended", false, true), ("stopped", true, true), ("names", true, false)] {
+            let mut w = World::new(&format!("rollback-unread-{case}")).await;
+            let (jobs, plugin, machine) = w.sandboxed().await;
+            let gate = w.dir.join("gate");
+            std::fs::write(&gate, "").unwrap();
+            let job = w.sandbox_job(&format!("echo up; {}", held_while(&gate)), json!({ "upload": false, "keep": true })).await;
+            let copy = w.copied();
+            jobs.start(job.clone()).await;
+            let noted = noted_running(&w, &jobs, &job, "up").await;
+            std::fs::remove_file(&gate).unwrap();
+            w.ended(&job).await;
+            assert!(emptied(|| journal(&w).all()).await.is_empty());
+            jobs.crash();
+            w.rolled_back("r1", &copy);
+            let leases = w.dir.join("data/sandbox-jobs.json");
+            let ledger = || crate::sandboxes::Ledger::new(leases.clone());
+            let leased = |sandbox: &str, job: &str, kept: bool| crate::sandboxes::Leased { provider: noted.provider_id.clone(), sandbox: sandbox.into(), job: job.into(), doomed: false, kept };
+            ledger().add(leased(&noted.sandbox_id, job.as_str(), true));
+            ledger().add(leased("sbx-left", "job_gone", false));
+            let (at, held) = (w.dir.join("data/sandbox-job-journal.json"), w.dir.join("data/held-journal"));
+            if stopped {
+                // Its row, stopped before any hub looked at it, names none.
+                w.member(Command::JobStop(pill_proto::command::OnJob { job: job.clone() })).await;
+                let row = w.row(&job).await;
+                assert_eq!((row.state, row.sandbox_id), (JobState::Stopped, None), "{case}: the premise");
+            }
+            if journal_unread {
+                std::fs::rename(&at, &held).unwrap();
+                std::os::unix::fs::symlink(&w.dir, &at).unwrap();
+            }
+            // The first of its looks fails, and the second.
+            let again = w
+                .sandboxed_again_with(&machine, |jobs| {
+                    retried_soon(jobs);
+                    jobs.names_unread.store(if journal_unread { 0 } else { 2 }, Ordering::Release);
+                })
+                .await;
+            if journal_unread {
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                assert!(lines(&plugin.join("destroyed")).is_empty(), "{case}: nothing is known to be nobody's");
+                assert_eq!(ledger().all().len(), 2, "{case}");
+                std::fs::rename(&held, &at).unwrap();
+            }
+            w.put_right("r1").await;
+            assert_eq!(again.names_unread.load(Ordering::Acquire), 0, "{case}: the premise");
+            let row = w.row(&job).await;
+            assert!(row.keeps_sandbox(&pill_proto::SandboxProviderId::parse(&noted.provider_id).unwrap(), &noted.sandbox_id), "{case}: {row:?}");
+            assert_eq!(row.state, if stopped { JobState::Stopped } else { JobState::Done }, "{case}");
+            assert_eq!(lines_of(&plugin.join("destroyed"), 1).await, ["sbx-left"], "{case}: nobody's");
+            assert!(emptied(|| ledger().all()).await.is_empty(), "{case}");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(lines(&plugin.join("destroyed")), ["sbx-left"], "{case}: the one it keeps is the member's");
+        }
+    }
+
+    /// itm_01MAXRZF0G4VNK5XTCHMQ4M6E9 (Step 3's P2-3): what the first look
+    /// that sees anything could not read is looked at again, after a plain
+    /// restart too: where a node's job runs (one asked for since a rollback
+    /// among them), and whether an ended one keeps its sandbox.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn what_a_later_look_cannot_read_is_looked_at_again() {
+        for rolled in [false, true] {
+            let mut w = World::new(&format!("unswept-node-{rolled}")).await;
+            let mac = if rolled { remote_rolled_back(&mut w, false).await.1 } else { w.remote("MacBook Pro", true).await };
+            w.clock.advance(1_000);
+            let since = JobId::parse(&w.made("job.start", json!({ "thread": mac.thread, "command": "make", "node": mac.node })).await).unwrap();
+            w.clock.advance(1_000);
+            let again = w.kept_jobs();
+            retried_soon(&again);
+            again.set_node_reattach_grace(LONG_GRACE);
+            again.open_unread.store(true, Ordering::Release);
+            again.sweep().await;
+            // Each there is, at the first look that sees them.
+            again.node_unread.store(if rolled { 2 } else { 1 }, Ordering::Release);
+            again.open_unread.store(false, Ordering::Release);
+            until("it waits for its node", || again.inner().jobs.get(&since).is_some_and(|out| out.reattaching)).await;
+            assert_eq!(again.node_unread.load(Ordering::Acquire), 0, "the premise");
+        }
+
+        let mut w = World::new("unswept-kept").await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let job = w.sandbox_job(&format!("echo up; {}", held_while(&gate)), json!({ "upload": false, "keep": true })).await;
+        jobs.start(job.clone()).await;
+        let noted = noted_running(&w, &jobs, &job, "up").await;
+        std::fs::remove_file(&gate).unwrap();
+        w.ended(&job).await;
+        assert!(emptied(|| journal(&w).all()).await.is_empty());
+        jobs.crash();
+        // As they stood just before its hub let go of them.
+        journal(&w).put(noted.clone());
+        let leases = w.dir.join("data/sandbox-jobs.json");
+        let ledger = || crate::sandboxes::Ledger::new(leases.clone());
+        ledger().add(crate::sandboxes::Leased { provider: noted.provider_id.clone(), sandbox: noted.sandbox_id.clone(), job: job.to_string(), doomed: false, kept: true });
+        w.clock.advance(1_000);
+        let again = w
+            .sandboxed_again_with(&machine, |jobs| {
+                retried_soon(jobs);
+                jobs.open_unread.store(true, Ordering::Release);
+                jobs.kept_unread.store(1, Ordering::Release);
+            })
+            .await;
+        again.open_unread.store(false, Ordering::Release);
+        assert!(emptied(|| journal(&w).all()).await.is_empty(), "let go of with no other start");
+        assert_eq!(again.kept_unread.load(Ordering::Acquire), 0, "the premise");
+        assert!(ledger().all().is_empty());
+        until("nothing is left to try", || !again.inner().runs.iter().any(|run| !run.is_finished())).await;
+        assert!(lines(&plugin.join("destroyed")).is_empty(), "the member's");
+    }
+
+    /// itm_01MAXRZF0G4VNK5XTCHMQ4M6E9 (Review 1's Minor 3): output a stopped
+    /// hub left open on disk is marked ended by the first look that sees
+    /// anything, never that of a job this hub started meanwhile.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn output_left_open_is_ended_by_the_first_look_that_sees_anything() {
+        let mut w = World::new("unswept-output").await;
+        let (first, _plugin, machine) = w.sandboxed().await;
+        first.use_output_store(&w.output_path()).unwrap();
+        let thread = w.thread_on_the_node().await;
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let printing = format!("echo up; {}", held_while(&gate));
+        let left = w.sandbox_job_as(&thread, &thread, &printing, json!({ "upload": false })).await;
+        first.start(left.clone()).await;
+        noted_running(&w, &first, &left, "up").await;
+        saved_all(&w, &first, &left).await;
+        first.crash();
+        // Not to be reattached to.
+        journal(&w).remove(left.as_str());
+        w.clock.advance(1_000);
+        let again = w
+            .sandboxed_again_with(&machine, |jobs| {
+                retried_soon(jobs);
+                jobs.open_unread.store(true, Ordering::Release);
+            })
+            .await;
+        w.clock.advance(1_000);
+        // Another command: the very same one so soon is a retry of the first.
+        let other = format!("echo since; {}", held_while(&gate));
+        let since = w.sandbox_job_as(&thread, &thread, &other, json!({ "upload": false })).await;
+        again.start(since.clone()).await;
+        noted_running(&w, &again, &since, "since").await;
+        saved_all(&w, &again, &since).await;
+        let store = JobOutputStore::open(&w.output_path()).unwrap();
+        let ended = |job: &JobId| store.stands(job.as_str()).unwrap().unwrap().ended;
+        assert_eq!((ended(&left), ended(&since)), (false, false), "the premise");
+        again.open_unread.store(false, Ordering::Release);
+        assert_eq!(w.ended(&left).await.state, JobState::Failed);
+        assert_eq!((ended(&left), ended(&since)), (true, false));
+        std::fs::remove_file(&gate).unwrap();
+        assert_eq!(w.ended(&since).await.state, JobState::Done, "{}", all_text(&again, &since));
+    }
+
+    /// itm_01MAXRZF0G4VNK5XTCHMQ4M6E9 (Review 1's P2-2): a command its node
+    /// named in its hello, whose row could not be read then or as the hub
+    /// started, goes on once it can be: it may print nothing for long, and is
+    /// never failed nor stopped for that.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_quiet_node_job_is_not_failed_by_a_later_look() {
+        let mut w = World::new("unswept-quiet").await;
+        let mut mac = w.remote("MacBook Pro", true).await;
+        let start = json!({ "thread": mac.thread, "command": "make", "node": mac.node, "notify_on_end": true });
+        let job = JobId::parse(&w.made("job.start", start).await).unwrap();
+        let node = mac.node.clone();
+        let again = restarted(&mut w, &job, &node, "before\n", Duration::from_millis(300)).await;
+        let _ = mac.sent();
+        w.clock.advance(1_000);
+        retried_soon(&again);
+        again.open_unread.store(true, Ordering::Release);
+        again.sweep().await;
+        again.arm_reattach_deadlines();
+        again.node_unread.store(1, Ordering::Release);
+        again.reconnected(&node, vec![job.clone()], again.hello_mark()).await;
+        assert!(!again.inner().jobs.contains_key(&job), "the premise: not known to be its own yet");
+        again.open_unread.store(false, Ordering::Release);
+        until("it is taken up", || again.inner().jobs.get(&job).is_some_and(|out| !out.reattaching)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let stops = mac.sent().iter().filter(|f| matches!(f, HubFrame::StopJob(s) if s.job == job)).count();
+        assert_eq!((w.state(&job).await, stops), (JobState::Running, 0));
+        assert!(again.inner().named.is_empty());
+        says(&again, &node, &job, vec![JobOutKind::Ended { exit_code: Some(0), stopped: false }]).await;
+        assert_eq!(w.ended(&job).await.state, JobState::Done);
+    }
+
+    /// itm_01MAXRZF0G4VNK5XTCHMQ4M6E9 (Review 1's Minor 1): a stop asked
+    /// while nothing was reattached to yet is carried out as its job is.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stop_asked_before_a_later_look_reattaches_is_carried_out() {
+        let mut w = World::new("unswept-stop").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        let thread = w.thread_on_the_node().await;
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let runs = w.sandbox_job_as(&thread, &thread, &format!("echo up; {}", held_while(&gate)), json!({ "upload": false })).await;
+        jobs.start(runs.clone()).await;
+        noted_running(&w, &jobs, &runs, "up").await;
+        jobs.crash();
+        w.clock.advance(1_000);
+        let again = w
+            .sandboxed_again_with(&machine, |jobs| {
+                retried_soon(jobs);
+                jobs.open_unread.store(true, Ordering::Release);
+            })
+            .await;
+        w.clock.advance(1_000);
+        w.member(Command::JobStop(pill_proto::command::OnJob { job: runs.clone() })).await;
+        again.stop(&runs);
+        let row = w.row(&runs).await;
+        assert!(row.stopped_by.is_some() && row.state == JobState::Running, "the premise: {row:?}");
+        again.open_unread.store(false, Ordering::Release);
+        // Its command would run on until the gate goes.
+        assert_eq!(w.ended(&runs).await.state, JobState::Stopped);
+        std::fs::remove_file(&gate).unwrap();
     }
 
     /// A remote command that ran on its machine before its hub was rolled
