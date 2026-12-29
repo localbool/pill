@@ -683,7 +683,6 @@ export const asks: Translated<typeof en> = {
   "hist.yes": "是",
   "hist.no": "否",
   "hist.file1": "1 個檔案",
-  "hist.filesN": "{n}個檔案",
   "hist.granted": "已授權",
   "hist.who.assistant": "助理",
   "hist.who.routine": "自動化",

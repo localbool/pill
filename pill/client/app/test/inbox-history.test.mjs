@@ -799,6 +799,8 @@ test("several parts' answers: each the hub's is said, a person's stays, and noth
   // A hub that says no count of parts.
   assert.deepEqual(each(() => Z.previewWord({ kind: "ask", status: "answered", preview: "Approved; No" })), ["Approved; No", "已批准；否", "已核准；否"]);
   asWritten(answered, [["Friday; or Saturday", 2], ["Yes; but after the launch", 1], ["not merged; Friday", 2]]);
+  // More of them than the ask has parts: a person's own `; ` is among them, so neither it nor a `No` of theirs is touched.
+  asWritten(answered, [["Approved; Friday; No; or Saturday", 2], ["Yes; No; but after the launch", 2], ["Approved as a review on GitHub; not merged; Friday; No", 2]]);
 });
 
 test("an answered access request: its decision is said, and why it was asked for is as it was written, a cut one too", () => {
@@ -809,8 +811,12 @@ test("an answered access request: its decision is said, and why it was asked for
     ["Granted: Read the release PRs: all of them…", "已授权：Read the release PRs: all of them…", "已授權：Read the release PRs: all of them…"],
     ["Allowed once: 查看 PR", "已允许一次：查看 PR", "已允許一次：查看 PR"],
     ["Denied: Granted: before", "未允许：Granted: before", "未允許：Granted: before"],
+    // Asked for in Markdown's marks alone, which the hub says as no words.
+    ["Granted:", "已授权", "已授權"],
+    ["Allowed once:", "已允许一次", "已允許一次"],
+    ["Denied:", "未允许", "未允許"],
   ]);
-  asWritten(decided, ["Approved", "Granted:", "granted", "Read the release PRs", "Later: Granted"]);
+  asWritten(decided, ["Approved", "Approved:", "Granted:now", "granted", "Read the release PRs", "Later: Granted"]);
 });
 
 test("what a person or an agent wrote is never said for them: other words, an object's own names, what is not answered, a notice", () => {
@@ -824,7 +830,10 @@ test("what a person or an agent wrote is never said for them: other words, an ob
 
 test("who raised it: the hub's own names in Chinese; Pill, Hive, a role's name and a person's as they are", () => {
   for (const [who, cn, tw] of [["Assistant", "助手", "助理"], ["Routine", "自动化", "自動化"], ["Member", "成员", "成員"], ["Outside", "外部人员", "外部人員"], ["Hive", "Hive", "Hive"], ["Pill", "Pill", "Pill"], ["Workhorse", "Workhorse", "Workhorse"], ["assistant", "assistant", "assistant"], ["constructor", "constructor", "constructor"], ["", "", ""]])
-    assert.deepEqual(each(() => Z.whoWord(who)), [who, cn, tw], who);
+    assert.deepEqual(each(() => Z.whoWord(who, undefined)), [who, cn, tw], who);
+  // In a project the hub names a thread of no role Hive, so an Assistant there is a role's name; the others are its own there too.
+  for (const [who, cn, tw] of [["Assistant", "Assistant", "Assistant"], ["Hive", "Hive", "Hive"], ["Routine", "自动化", "自動化"], ["Member", "成员", "成員"], ["Outside", "外部人员", "外部人員"]])
+    assert.deepEqual(each(() => Z.whoWord(who, "prj_1")), [who, cn, tw], `${who} in a project`);
 });
 
 test("an entry's title: an access request by the catalog's name, else the id as the hub writes it; a notice with no words; any other as written", () => {
@@ -861,7 +870,8 @@ test("the hub still says what is known here: every answer, decision and sender i
 
   const names = [...literals(fn(history, "thread_who")), ...literals(fn(history, "actor_who"))];
   assert.deepEqual(names, ["Hive", "Assistant", "Pill", "Routine", "Member", "Outside"]);
-  for (const w of names) assert.equal(chinese(() => Z.whoWord(w)), !["Hive", "Pill"].includes(w), w);
+  for (const w of names) assert.equal(chinese(() => Z.whoWord(w, undefined)), !["Hive", "Pill"].includes(w), w);
+  assert.match(fn(history, "thread_who"), /None if project\.is_some\(\) => "Hive"\.into\(\),\s*None => "Assistant"\.into\(\)/, "an Assistant of the hub's is in no project");
   assert.match(fn(history, "notice_entry"), /title: if title\.is_empty\(\) \{ "Notice"\.into\(\) \}/);
 
   const forge = rust("integrations/git_forge.rs");
@@ -884,8 +894,8 @@ test("History's rows say the hub's words through these, never as they came", () 
   const row = page.slice(page.indexOf("const row = (e: HistoryEntry)"), page.indexOf("const select = "));
   assert.match(row, /<Show when=\{e\.deliverable_name \|\| previewWord\(e\)\}>/);
   assert.match(row, /<Show when=\{previewWord\(e\)\}>\{\(p\) => <span class="ih-pv">\{p\(\)\}<\/span>\}<\/Show>/);
-  assert.match(row, /metaWords\(!where && placeWords\(e\), whoWord\(e\.who\)\)/);
+  assert.match(row, /metaWords\(!where && placeWords\(e\), whoWord\(e\.who, e\.project\)\)/);
   assert.match(row, /<span class="ih-title" dir="auto">\{titleOf\(e\)\}<\/span>/);
   assert.match(page, /const titleOf = \(e: HistoryEntry\) => titleWord\(e, /);
-  assert.doesNotMatch(row.replaceAll("previewWord(e)", "").replaceAll("whoWord(e.who)", ""), /\be\.(?:preview|who|title)\b/, "none of them raw");
+  assert.doesNotMatch(row.replaceAll("previewWord(e)", "").replaceAll("whoWord(e.who, e.project)", ""), /\be\.(?:preview|who|title)\b/, "none of them raw");
 });

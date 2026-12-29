@@ -287,7 +287,7 @@ const METHODS: Readonly<Record<string, () => string>> = {
 const methodWord = (method: string): string => wordIn(METHODS, method) ?? method;
 /** The answers with something of their own in them. A forge's name holds no `;`: that parts one answer from the next. */
 const ANSWERS_WITH: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => string]> = [
-  [/^(\d+) files$/, (m) => t("asks.hist.filesN", { n: Number(m[1]) })],
+  [/^(\d+) files$/, (m) => t("asks.nFiles", { n: Number(m[1]) })],
   [/^Approved as a review on ([^;]+); not merged$/, (m) => t("asks.hist.prReview", { forge: m[1]! })],
   [/^Approved as a review on ([^;]+); not merged\. Review comment: ([\s\S]+)$/, (m) => t("asks.hist.prReviewNote", { forge: m[1]!, comment: m[2]! })],
   [/^Merged on ([^(;]+) \(([0-9a-f]{4,40})\) via (squash|merge|rebase)$/, (m) => t("asks.hist.prMergedSha", { forge: m[1]!, sha: m[2]!, method: methodWord(m[3]!) })],
@@ -306,8 +306,11 @@ function answerWord(said: string): string | undefined {
   return undefined;
 }
 
-/** Several parts' answers, which the hub joins with `; `: none where it knows not one of them, so a person's own `; ` stays. */
-function answerWords(said: string): string | undefined {
+/**
+ * The answers of an ask of `count` parts, which the hub joins with `; `: none where it knows not one of them, nor where
+ * they come to more than the parts. A person's own `; ` is then among them, and which it is cannot be told.
+ */
+function answerWords(said: string, count = Infinity): string | undefined {
   const parts: string[] = [];
   for (const part of said.split("; ")) {
     // A review's own `; not merged` is no end of it.
@@ -315,6 +318,7 @@ function answerWords(said: string): string | undefined {
     if (last >= 0 && part.startsWith("not merged") && /^Approved as a review on [^;]+$/.test(parts[last]!)) parts[last] += `; ${part}`;
     else parts.push(part);
   }
+  if (parts.length > count) return undefined;
   const words = parts.map(answerWord);
   return words.some((w) => w !== undefined) ? parts.map((p, i) => words[i] ?? p).join("；") : undefined;
 }
@@ -327,13 +331,12 @@ export function previewWord(e: Pick<HistoryEntry, "kind" | "status" | "preview" 
   const said = e.preview ?? "";
   if (!said || localeNow() === "en" || e.kind === "notice" || e.status !== "answered") return said;
   if (e.kind === "access_request") {
-    // `Granted`, or `Granted: ` and why it was asked for.
-    const [, decision, why] = /^([^:]+)(?:: ([\s\S]+))?$/.exec(said) ?? [];
+    // `Granted`, or `Granted: ` and why it was asked for; `Granted:` where that was Markdown's marks alone.
+    const [, decision, why] = /^([^:]+)(?::|: ([\s\S]+))?$/.exec(said) ?? [];
     const word = decision === undefined ? undefined : wordIn(DECISIONS, decision);
     return word === undefined ? said : why === undefined ? word : labelled(word, why);
   }
-  const several = (e.parts_count === undefined || e.parts_count > 1) && said.includes("; ");
-  return answerWord(said) ?? (several ? answerWords(said) : undefined) ?? said;
+  return answerWord(said) ?? answerWords(said, e.parts_count) ?? said;
 }
 
 /** Who raised an entry, where the hub names no one's role or name (`actor_who`, `thread_who`). */
@@ -345,8 +348,11 @@ const WHO: Readonly<Record<string, () => string>> = {
   Outside: () => t("asks.hist.who.outside"),
 };
 
-/** Who raised an entry, in the app's language; a role's name and a person's as they are, and Pill's. */
-export const whoWord = (who: string): string => (localeNow() === "en" ? who : (wordIn(WHO, who) ?? who));
+/**
+ * Who raised an entry, in the app's language; a role's name and a person's as they are, and Pill's. The hub's own
+ * `Assistant` is outside every project (`thread_who`): in one (`project`), it is a role's name.
+ */
+export const whoWord = (who: string, project: string | undefined): string => (localeNow() === "en" || (project && who === "Assistant") ? who : (wordIn(WHO, who) ?? who));
 
 /** An id as the hub writes it in a title (`capitalized`). */
 const capitalized = (id: string): string => id.trim().replace(/^./u, (c) => c.toUpperCase());

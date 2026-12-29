@@ -682,7 +682,6 @@ export const asks = english("asks", {
   "hist.yes": "Yes",
   "hist.no": "No",
   "hist.file1": "1 file",
-  "hist.filesN": "{n} files",
   "hist.granted": "Granted",
   "hist.who.assistant": "Assistant",
   "hist.who.routine": "Routine",
