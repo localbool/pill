@@ -1511,13 +1511,13 @@ pub(crate) enum Renewal {
     Away(String),
     /// The token endpoint was not asked: it is left alone for a while since
     /// it did not answer as one ([`McpHub::renew_kept`]), when it said `why`.
-    /// To a caller it is away; to a health check it is news only where it was
-    /// said (`at_ms`) since the last one.
+    /// To a caller it is away; to a health check it is news only where the
+    /// request that failed was made (`at_ms`) since the last one.
     Waiting {
         why: String,
         /// When it may be asked again.
         until: Instant,
-        /// When it said so, by the record's clock.
+        /// When the request that failed was made, by the record's clock.
         at_ms: Millis,
     },
 }
@@ -1592,8 +1592,10 @@ struct RenewalWait {
     /// The times in a row it did not answer.
     failures: u32,
     until: Instant,
-    /// When it last did not answer, by the record's clock: the one a
-    /// profile's `last_tested_at` is kept by, so the two are compared.
+    /// When the last request it did not answer was made (never when that
+    /// failed: a check that stopped waiting on it has counted it by then), by
+    /// the record's clock: the one a profile's `last_tested_at` is kept by,
+    /// so the two are compared.
     at_ms: Millis,
     /// What it said ([`Renewal::Away`]), told to who asks meanwhile
     /// ([`Renewal::Waiting`]).
@@ -6351,6 +6353,7 @@ impl McpHub {
         // Never while a move copies the hub, nor once it has moved: a refresh
         // token may be good once, and the copy holds this one.
         self.keys.stays().map_err(Renewal::Away)?;
+        let started_at_ms = self.record.now();
         // No scope is named: the renewal is for what was granted, which may
         // be less than was asked for (`crate::remote_mcp::refresh_tokens`).
         // The token it gives is held to this server's audience there.
@@ -6363,7 +6366,7 @@ impl McpHub {
         };
         let renewal = Renewal::of_refresh(&failed.why);
         if let Renewal::Away(why) = &renewal {
-            self.renewal_away(token_key, version, why, failed.retry_after);
+            self.renewal_away(token_key, version, why, failed.retry_after, started_at_ms);
         }
         if let Some(rotated) = failed.refresh_token.filter(|rotated| *rotated != refresh) {
             // The token was refused here, yet the server rotated: the refresh
@@ -6387,14 +6390,22 @@ impl McpHub {
         }
     }
 
+    /// Whether a renewal of the sign-in kept under `token_key` is under way:
+    /// once it is not, whatever wait it came to is kept.
+    #[cfg(test)]
+    pub(crate) fn renewing(&self, token_key: &str) -> bool {
+        self.renewals.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(token_key)
+    }
+
     fn renewal_waits(&self) -> std::sync::MutexGuard<'_, HashMap<String, RenewalWait>> {
         self.renewal_waits.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The token endpoint of the sign-in kept under `token_key` as `version`
-    /// did not answer as one, for `why`: left alone from now, as long as it
-    /// `asked` within bounds, else for longer each time in a row.
-    fn renewal_away(&self, token_key: &str, version: u64, why: &str, asked: Option<Duration>) {
+    /// did not answer as one, for `why`, a request made at `started_at_ms` (by
+    /// the record's clock): left alone from now, as long as it `asked` within
+    /// bounds, else for longer each time in a row.
+    fn renewal_away(&self, token_key: &str, version: u64, why: &str, asked: Option<Duration>, started_at_ms: Millis) {
         let now = Instant::now();
         let mut waits = self.renewal_waits();
         waits.retain(|_, wait| now.saturating_duration_since(wait.until) < RENEWAL_WAIT_QUIET);
@@ -6403,7 +6414,7 @@ impl McpHub {
             Some(asked) => asked.clamp(RENEWAL_WAIT, RENEWAL_ASKED_MOST),
             None => RENEWAL_WAIT.saturating_mul(1 << (failures - 1).min(8)).min(RENEWAL_WAIT_MOST),
         };
-        waits.insert(token_key.to_owned(), RenewalWait { version, failures, until: now + wait, at_ms: self.record.now(), why: why.to_owned() });
+        waits.insert(token_key.to_owned(), RenewalWait { version, failures, until: now + wait, at_ms: started_at_ms, why: why.to_owned() });
     }
 
     /// `kept` over the very sign-in just renewed (`spent`, as its version
@@ -12406,7 +12417,7 @@ mod tests {
         let Renewal::Away(why) = &first else { panic!("{first:?}") };
         assert!(why.ends_with("answered 429"), "{why}");
         let (until, at_ms) = hub.renewal_waits().get(&plan.token_key).map(|wait| (wait.until, wait.at_ms)).unwrap();
-        assert_eq!(at_ms, hub.record.now(), "when it said so");
+        assert_eq!(at_ms, hub.record.now(), "when it was asked");
         let waiting = Err(Renewal::Waiting { why: why.clone(), until, at_ms });
         let (a, b) = tokio::join!(renew(), renew());
         assert_eq!((&a, &b, &renew().await), (&waiting, &waiting, &waiting), "told what it said");
