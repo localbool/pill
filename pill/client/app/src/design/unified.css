@@ -2493,6 +2493,14 @@ html[data-u-at="phone"] .u-code pre,
   grid-column: 1 / -1;
 }
 
+/* Windows' High Contrast paints the block and what it stands on one colour: there it keeps an edge. A border, never an
+   outline inside its box: the numbers' sticky gutter is painted over that. */
+@media (forced-colors: active) {
+  .u-code {
+    border: 1px solid CanvasText;
+  }
+}
+
 /* Copy that answers in place (ruling 31): a check for two seconds at the same width. */
 .u-copy[data-done] > .u-ic {
   color: var(--u-text);
