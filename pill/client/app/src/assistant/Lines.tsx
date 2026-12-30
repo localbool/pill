@@ -650,20 +650,23 @@ function ChannelPage(props: { c: Row; catalog: ReturnType<typeof useCatalog> }):
   const keyRows = (): Declared[] => (fields().auth.length ? fields().auth : kept().map((k) => ({ name: k.name, label: wordsOf(k.name), kind: "secret" })));
   const setup = () => setupOf(pluginRow() ?? (pluginId() ? { id: pluginId() } : undefined), props.catalog());
   const health = () => checkOf(name());
+  // The settings last saved here, over the row as it was then: the hub's yes may come before the row it changed.
+  let savedHere: { over: unknown; settings: Readonly<Record<string, unknown>> } | null = null;
   // What `channel.check` said of the fault the hub reports now, and whether one is out (ruling 48: "Checking"). It reads
   // `missing`, `invalid` and `conflict`, sent with no secrets as the wizard sends it when it resumes (8.2).
   const { checked, checking, check } = liveCheck<PageCheck>({
     fault: createMemo(() => faultOf(props.c, health())),
     can: () => !!pluginId() && !away(),
     ask: async () => {
-      const out = await act("channel.check", resumeCheck({ name: name(), plugin: pluginId() }, settings()).args);
+      const now = savedHere && savedHere.over === props.c.rev ? savedHere.settings : settings();
+      const out = await act("channel.check", resumeCheck({ name: name(), plugin: pluginId() }, now).args);
       return out.ok ? checkOfOutput(out.output) : null;
     },
     failed: () => say(t("assistant.lines.checkFailed")),
   });
   /** Set to a place, where nothing runs it: that is its fault whatever a check says, and the hub is what mends it. */
   const away = () => placedAway(props.c);
-  /** The state as the page reads it: a check that passed wins over the fault it was asked of, which the hub may still keep. */
+  /** The state as the page reads it: a passed check the member asked for wins over that fault, which the hub may still keep. */
   const atFault = () => away() || (checked() ? !checked()!.ok : channelState(props.c, health()).fault);
   const stateWord = () => (checked()?.ok && !away() && !line().paused && props.c.setting_up !== true ? t("assistant.connected") : pageStateWord(props.c, checked() && !checked()!.ok ? { state: "down" } : health(), checking()));
   const faultKind = () => checked()?.error_kind ?? (str(health()?.error_kind) || undefined);
@@ -693,8 +696,11 @@ function ChannelPage(props: { c: Row; catalog: ReturnType<typeof useCatalog> }):
     if (atFault()) void check(false);
   };
   const saveSetting = async (f: Declared, v: string): Promise<string | null> => {
-    const out = await act("channel.update", { channel: name(), settings: settingsWith({ [f.name]: v }) });
+    const over = props.c.rev;
+    const now = settingsWith({ [f.name]: v });
+    const out = await act("channel.update", { channel: name(), settings: now });
     if (!out.ok) return out.reason;
+    savedHere = { over, settings: now };
     afterSave();
     return null;
   };

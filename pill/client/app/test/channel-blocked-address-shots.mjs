@@ -7,7 +7,8 @@
 // of the Connect bar. Then a channel saved with that address, on its own page: Needs attention, and "Change web address".
 // Last, that page already open as the channel is added (itm_01MAN7FHVSZR8ANN8127HEAY15): it reads Connected, the hub's
 // fault arrives, and its button comes to say "Change web address" with nothing pressed. Anything found is in notes.json
-// and the script exits 1. `--live`: the last part alone.
+// and the script exits 1. `--live`: that part alone, and the page's own check held: passed, it leaves the hub's fault standing;
+// an address saved meanwhile is the next one checked.
 //
 // Needs target/release's pill-hub and pill-sendblue, the client examples the demo runs, and the built app.
 //
@@ -198,6 +199,70 @@ try {
         notes.push(`${file}: ${String(e?.message ?? e).slice(0, 400)}`);
       }
     }
+  }
+
+  // The page's own check, held at the page: the hub's fault is its own, what the check answers is said here.
+  const HOLD = `(() => {
+    window.__held = [];
+    for (const P of [Worker.prototype, MessagePort.prototype]) {
+      const post = P.postMessage;
+      P.postMessage = function (...a) {
+        const m = a[0];
+        if (m?.op !== 'cmd' || m.name !== 'channel.check') return post.apply(this, a);
+        window.__held.push({ args: m.args, send: () => post.apply(this, a), say: (output) => this.dispatchEvent(new MessageEvent('message', { data: { op: 'answer', answer: { id: m.id, ok: true, rev: 0, output } } })) });
+      };
+    }
+    return true;
+  })()`;
+  const HEAD = `(document.querySelector('.asx .lnhs')?.textContent.trim() + '|' + document.querySelector('.asx .lnfault p')?.textContent.trim() + '|' + document.querySelector('.asx .lnfault button')?.textContent.trim())`;
+  const OTHER = "http://127.0.0.2:9";
+  try {
+    await size(DEVICES[0]);
+    await app.send("Page.navigate", { url: "about:blank" });
+    await wait(200);
+    await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/#/assistant/lines` });
+    await app.until(`typeof __pill !== 'undefined' && __pill.the().status.line === 'open' && !!document.querySelector('.asx')`, 45_000);
+    await app.run(`(__pill.go({ project: null, screen: { kind: 'assistant', tab: 'lines', sel: ${J(`line:${OPEN}`)} } }), true)`);
+    await wait(500);
+    await app.run(HOLD);
+    const is = async (what, want) => {
+      await wait(700);
+      const got = await app.run(HEAD);
+      if (got !== want) notes.push(`${what}: reads ${J(got)}, not ${J(want)}`);
+      console.log(`HELD ${what}: ${got}`);
+    };
+    add(OPEN, 4);
+    await app.until(`window.__held.length === 1`, 40_000);
+    await is("the page's own check out", `Checking|${SAVED.why}|Try again`);
+    await app.run(`(window.__held.shift().say({ kind: 'channel_check', ok: true, state: 'ok' }), true)`);
+    await is("the page's own check passed", `Needs attention|${SAVED.why}|Try again`);
+
+    // Try again, and the address changed while that check is out.
+    await app.run(`(document.querySelector('.asx .lnfault button').click(), true)`);
+    await app.until(`window.__held.length === 1`, 10_000);
+    await app.run(`(document.querySelector('.asx button[aria-label="Change Sendblue\'s address"]').click(), true)`);
+    await app.until(`!!document.querySelector('[role=dialog] input')`, 10_000);
+    await wait(400);
+    await app.run(`((el) => (el.focus(), el.select(), true))(document.querySelector('[role=dialog] input'))`);
+    await app.send("Input.insertText", { text: OTHER });
+    await app.run(`(document.querySelector('[role=dialog] .u-btn.pri').click(), true)`);
+    await app.until(`!document.querySelector('[role=dialog] input')`, 15_000);
+    const first = await app.run(`window.__held[0].args.settings.base_url`);
+    await app.run(`(window.__held.shift().say({ kind: 'channel_check', ok: false, state: 'invalid', error_kind: 'invalid_settings', reason: 'The old address.', invalid: ['base_url'] }), true)`);
+    await app.until(`window.__held.length === 1`, 10_000);
+    const next = await app.run(`window.__held[0].args.settings.base_url`);
+    if (first !== BLOCKED || next !== OTHER) notes.push(`checked ${J([first, next])}, not ${J([BLOCKED, OTHER])}`);
+    console.log(`HELD checked ${J([first, next])}`);
+    // The hub's own words for the fault, old or new by now: never the dropped answer's.
+    const waits = await app.run(HEAD);
+    if (!/^Checking\|Pill blocks 127\.0\.0\.[12] for this plugin\.\|Try again$/.test(waits)) notes.push(`the save's check out: reads ${J(waits)}`);
+    await app.run(`(window.__held.shift().send(), true)`);
+    // The hub may find the new address wrong by itself too, a new fault the page then asks about.
+    for (let i = 0; i < 20 && (await app.run(HEAD)).startsWith("Checking"); i++) (await app.run(`(window.__held.shift()?.send(), true)`), await wait(500));
+    await is("the saved address checked", `Needs attention|${SAVED.why.replace("127.0.0.1", "127.0.0.2")}|${SAVED.button}`);
+  } catch (e) {
+    notes.push(`the held check: ${String(e?.stack ?? e).slice(0, 1200)}`);
+    await app.shot(join(out, "error-held.png")).catch(() => {});
   }
 } finally {
   await app.close();
