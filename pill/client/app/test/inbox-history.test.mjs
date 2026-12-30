@@ -933,6 +933,9 @@ test("the hub's search knows its words by the very Chinese the app says of them,
   for (const w of ["Assistant", "Routine", "Member", "Outside"]) reads(w, () => Z.whoWord(w, undefined));
   reads("Notice", () => Z.titleWord({ kind: "notice", title: "Notice" }));
   reads("Access", () => Z.kindWord({ kind: "access_request" }));
+  // An access request's title says it in a key of its own (`asks.hist.access`), its integration's name before it.
+  const titled = each(() => Z.titleWord({ kind: "access_request", title: "Github access", integration: "github" }, "GitHub"));
+  assert.deepEqual(titled.map((w) => w.replace(/^GitHub ?/, "")), known.get("Access").map((w, i) => (i ? w : w.toLowerCase())), "asks.hist.access");
   assert.deepEqual(each(() => Z.previewWord(apart(["Changes requested:"]))).slice(1), known.get("Changes requested").slice(1));
   const phrases = ["{n} files", "Approved as a review on {forge}; not merged", "Approved as a review on {forge}; not merged. Review comment: {comment}", "Merged on {forge} ({sha}) via {method}", "Merged on {forge} via {method}"];
   assert.deepEqual([...known.keys()].sort(), [...verdicts, "Granted", "Allowed once", "Denied", "Assistant", "Routine", "Member", "Outside", "Notice", "Access", "Changes requested", "merge", "squash", "rebase", ...phrases].sort(), "none more, none less");

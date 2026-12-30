@@ -46,7 +46,7 @@ async function seed(hub) {
     cmd(hub, "thread.create", { project: where, title, harness: "claude-code" });
     return rows(hub, "thread").find((t) => t.title === title).id;
   };
-  const answer = (ask, part, value) => cmd(hub, "ask.answer", { ask, part, value, note: "", through: "web" });
+  const answer = (ask, part, value, through = "web") => cmd(hub, "ask.answer", { ask, part, value, note: "", through });
   const raise = (by, title, parts) => {
     cmd(hub, "ask.raise", { thread: by, title, context: "The spring launch is on the 14th.", parts }, by);
     return rows(hub, "ask").find((a) => a.title === title).id;
@@ -85,13 +85,14 @@ async function seed(hub) {
   answer(several, "venue", { kind: "chosen", options: ["harbor"] });
   answer(several, "band", { kind: "no" });
   // As the hub settles what was done on a pull request where another action was asked for (`settlement`): merged where a
-  // review was, changes requested and a review where a merge was; then the approval reported.
+  // review was, changes requested and a review where a merge was; then the approval reported. What was done comes by its
+  // `pr_` way, by which the hub knows the words for its own (`forge_worded`).
   const pull = (action, target, outward_kind) => ({ id: "pr", kind: "preflight_approval", category: "pull_request", action, target, undo: "Undo it on GitHub", outward_kind });
   const merged = raise(pr.thread, "Review northwind/ledger #97", [pull("Review pull request", "northwind/ledger #97", "pr_approve")]);
-  answer(merged, "pr", { kind: "text", text: "Merged on GitHub (7c1d9ab) via squash" });
+  answer(merged, "pr", { kind: "text", text: "Merged on GitHub (7c1d9ab) via squash" }, "pr_merge");
   const changes = raise(pr.thread, "Merge northwind/courier #221", [pull("Merge pull request", "northwind/courier #221", "pr_merge")]);
-  answer(changes, "pr", { kind: "text", text: `Changes requested: ${COMMENT}` });
-  answer(pr.review, "pr", { kind: "text", text: "Approved as a review on GitHub; not merged" });
+  answer(changes, "pr", { kind: "text", text: `Changes requested: ${COMMENT}` }, "pr_request_changes");
+  answer(pr.review, "pr", { kind: "text", text: "Approved as a review on GitHub; not merged" }, "pr_approve");
   answer(pr.ask, "pr", { kind: "yes" });
   const title = (id) => rows(hub, "ask").find((a) => a.id === id).title;
   return { pr: title(pr.ask), review: title(pr.review), changes: title(changes), merged: title(merged), several: "Settle the launch evening", home: "Renew the domain for two years", member: "Venue walkthrough booked", routine: ROUTINE };
