@@ -5024,7 +5024,7 @@ async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Str
         "The index alone, cut short: pass `query` (an id or a few words) for what one does and any not listed here, or `usable_only: true`."
     };
     let named = query.as_deref().is_some_and(|q| listed.first().is_some_and(|one| is_named(one, q)));
-    let rows = listed.into_iter().map(|one| FitRow { brief: index_row(&one, &["id", "name", "connected", "usable", "state", "media_render"]), full: query.is_some().then_some(one) }).collect();
+    let rows = listed.into_iter().map(|one| FitRow { brief: index_row(&one, &["id", "name", "connected", "usable", ACCESS_UNREADABLE, "state", "media_render"]), full: query.is_some().then_some(one) }).collect();
     Ok(fit_rows(rows, named, |shown| listing(shown, total, note)))
 }
 
@@ -5042,10 +5042,16 @@ fn listing(shown: &[Value], total: usize, note: &str) -> Value {
     said
 }
 
+/// Said, true, of a catalog row whose access could not be read
+/// ([`Described::unread`]): its `usable` is empty for that, never as the
+/// thread was given none. Left out of every other.
+const ACCESS_UNREADABLE: &str = "access_unreadable";
+
 /// What `thread` is told of each of `entries` ([`described`], with its
 /// [`catalog_note`]), in their order; with `usable_only`, only of those it
 /// may use now. One whose own connection or profiles do not read is left out
-/// ([`listed_rows_of`]).
+/// ([`listed_rows_of`]); one whose access does not is marked
+/// [`ACCESS_UNREADABLE`].
 async fn described_for(way: &WayIn, thread: &ThreadId, entries: Vec<Entry>, usable_only: bool) -> Result<Vec<Value>, String> {
     let (id, now) = (thread.clone(), way.clock.now());
     let tokens = crate::remote_mcp::RemoteMcpTokenStore::new(way.keys.clone());
@@ -5057,7 +5063,10 @@ async fn described_for(way: &WayIn, thread: &ThreadId, entries: Vec<Entry>, usab
             let (mut uses, mut out) = (None, Vec::new());
             for entry in &entries {
                 let Some((connection, profiles)) = listed_rows_of(store, entry, &id)? else { continue };
-                let mut one = described_with_use(&to, &mut uses, entry, connection.as_slice(), &profiles)?.said;
+                let Described { said: mut one, unread } = described_with_use(&to, &mut uses, entry, connection.as_slice(), &profiles)?;
+                if unread {
+                    one[ACCESS_UNREADABLE] = json!(true);
+                }
                 if !usable_only || one["usable"].as_array().is_some_and(|u| !u.is_empty()) {
                     if let Some(fields) = one.as_object_mut() {
                         fields.extend(catalog_note(entry));
@@ -6032,7 +6041,13 @@ const ACCESS_UNREAD_NEXT: &str = "what you may use of it could not be read from 
 async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, String> {
     let (suggested, unread) = suggested_for(way, thread, args).await?;
     say_suggestion(way, thread, args, &suggested, &unread);
-    Ok(json!({ "suggestions": suggested }))
+    let mut said = json!({ "suggestions": suggested });
+    // The card of a direct call reads this answer alone (`readSuggestion`):
+    // it is told which not to offer, as [`suggestion_entry`] is.
+    if !unread.is_empty() {
+        said["unreadable"] = json!(unread);
+    }
+    Ok(said)
 }
 
 /// What [`suggest`] answers with, and the ids of those that would be
@@ -10939,15 +10954,19 @@ pub async fn catalog_for_thread(way: &WayIn, thread: &ThreadId, args: &Value) ->
         .iter()
         .filter_map(|one| {
             let id = one["id"].as_str()?;
-            let mut brief = index_row(one, &["id", "name", "connected", "state"]);
+            let mut brief = index_row(one, &["id", "name", "connected", ACCESS_UNREADABLE, "state"]);
             if query.is_none() {
                 return Some(FitRow { brief, full: None });
             }
             brief["setup_omitted"] = json!(true);
-            let full = match plugins.remove(id) {
+            let mut full = match plugins.remove(id) {
                 Some(row) => row,
                 None => known.get(id).map(|entry| if in_app_login { catalog_entry(entry) } else { catalog_entry(&before_in_app_login(entry)) })?,
             };
+            // Its setup manifest says nothing of the thread's use of it.
+            if let Some(unread) = one.get(ACCESS_UNREADABLE) {
+                full[ACCESS_UNREADABLE] = unread.clone();
+            }
             Some(FitRow { brief, full: Some(full) })
         })
         .collect();
@@ -20079,7 +20098,7 @@ pub(crate) mod tests {
         pub(crate) node: NodeId,
         pub(crate) project: pill_proto::ProjectId,
         pub(crate) thread: ThreadId,
-        owner: Actor,
+        pub(crate) owner: Actor,
         dir: PathBuf,
     }
 
@@ -20088,7 +20107,12 @@ pub(crate) mod tests {
         /// profile (`work`) signed in, and the whole of it given the project
         /// at `standard`.
         pub(crate) async fn new(name: &str, integrations: &[&str]) -> UnreadHub {
-            let (dir, hub, owner) = crate::remote_mcp_oauth::tests::a_hub(name, None).await;
+            UnreadHub::at(name, integrations, std::sync::Arc::new(crate::ManualClock::at(1_900_000_000_000))).await
+        }
+
+        /// [`UnreadHub::new`] on a clock its test moves.
+        pub(crate) async fn at(name: &str, integrations: &[&str], clock: std::sync::Arc<crate::ManualClock>) -> UnreadHub {
+            let (dir, hub, owner) = crate::remote_mcp_oauth::tests::a_hub_at(name, None, clock).await;
             let made = async |id: String, name: &str, args: Value| match send_wiped(&hub, &owner, &id, json!({ "name": name, "args": args })).await {
                 pill_proto::Output::Created { row } => row.id,
                 _ => String::new(),
@@ -20319,6 +20343,72 @@ pub(crate) mod tests {
                 assert!(unread.is_empty() && card(&rows, &unread).is_some(), "another's {table}");
             }
         }
+        w.end().await;
+    }
+
+    /// What `integration_suggest` answers names those it could not read, by the
+    /// catalog's own ids however the agent named them, so the card of a direct
+    /// call offers none of them; with none, it says nothing of it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_suggestions_answer_names_those_that_could_not_be_read_and_only_those() {
+        let w = UnreadHub::new("suggest-unreadable", &["docker", "github"]).await;
+        let suggested = async |args: &Value| super::suggest(&w.hub.way, &w.thread, args).await.unwrap();
+        for args in [json!({ "task": "open a github pull request" }), json!({ "task": "send a whatsapp message", "integrations": ["dev.pill.GitHub"] })] {
+            let whole = suggested(&args).await;
+            assert!(whole["suggestions"].is_array() && whole.get("unreadable").is_none(), "the premise: {whole}");
+            for table in [Unread::CONNECTIONS, Unread::PROFILES] {
+                let said = w.spoiled(table, "github", suggested(&args)).await;
+                assert_eq!(said["unreadable"], json!(["github"]), "its own {table}: {said}");
+                assert_eq!(w.spoiled(table, "docker", suggested(&args)).await, whole, "another's {table}");
+            }
+            // One whose access alone does not read is told of still.
+            let said = w.spoiled(Unread::POLICIES, "github", suggested(&args)).await;
+            assert!(said.get("unreadable").is_none(), "{said}");
+        }
+        w.end().await;
+    }
+
+    /// One connected whose access does not read is marked so in each answer of
+    /// the catalog, in full or by its line of the index, a thread's setup one
+    /// too: never one that is not given, nor any other.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_catalog_tells_access_that_could_not_be_read_from_none_given() {
+        let w = UnreadHub::new("listed-unreadable", &["docker", "github"]).await;
+        let answers = async || {
+            let (named, index) = (json!({ "query": "github" }), json!({}));
+            let (setup, setup_index) = (json!({ "setup": true, "query": "github" }), json!({ "setup": true }));
+            let mut said = Vec::new();
+            for args in [&named, &index] {
+                said.push(super::list(&w.hub.way, &w.thread, args).await.unwrap());
+            }
+            for args in [&setup, &setup_index] {
+                said.push(catalog_for_thread(&w.hub.way, &w.thread, args).await.unwrap());
+            }
+            said
+        };
+        let rows = |said: &Value| ["integrations", "entries", "plugins"].iter().filter_map(|list| said[*list].as_array()).flatten().cloned().collect::<Vec<_>>();
+        let github = |said: &Value| rows(said).into_iter().find(|row| row["id"] == "github").unwrap_or_else(|| panic!("told of still: {said}"));
+        let marked = |said: &Value| rows(said).iter().filter(|row| row.get(ACCESS_UNREADABLE).is_some()).map(|row| (row["id"].as_str().unwrap().to_owned(), row[ACCESS_UNREADABLE].clone())).collect::<Vec<_>>();
+        let whole = answers().await;
+        assert!(whole[1]["truncated"] == true && whole[3]["setup_omitted"] == true, "the premise: the index alone");
+        assert!(whole.iter().all(|said| marked(said).is_empty() && github(said)["id"] == "github"), "read: none");
+
+        let unread = w.spoiled(Unread::POLICIES, "github", answers()).await;
+        for (at, said) in unread.iter().enumerate() {
+            assert_eq!(marked(said), [("github".to_owned(), json!(true))], "answer {at}");
+        }
+        for said in &unread[..2] {
+            let own = github(said);
+            assert_eq!((&own["connected"], &own["usable"]), (&json!(true), &json!([])), "{own}");
+        }
+        let another = w.spoiled(Unread::POLICIES, "docker", answers()).await;
+        assert!(another.iter().all(|said| github(said).get(ACCESS_UNREADABLE).is_none()), "another's");
+
+        w.owner("access-none", "integration.set_access", json!({ "place": { "kind": "project", "project": w.project }, "integration_id": "github", "all_profiles": false, "max_capability_tier": "standard" })).await;
+        let refused = answers().await;
+        assert!(refused.iter().all(|said| marked(said).is_empty()), "not given: none");
+        let own = github(&refused[0]);
+        assert_eq!((&own["connected"], &own["usable"]), (&json!(true), &json!([])), "not given: {own}");
         w.end().await;
     }
 

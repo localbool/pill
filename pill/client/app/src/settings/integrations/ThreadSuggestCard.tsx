@@ -65,6 +65,9 @@ export interface Suggestion {
 const idOf = (v: unknown): string => (typeof v === "string" ? v : str(obj(v).id ?? obj(v).integration ?? obj(v).catalog_id)).trim();
 const ids = (v: unknown): string[] => [...new Set(arr(v).map(idOf).filter(Boolean))];
 
+/** An id as the catalog has it: a built-in named by either of its ids, in any case (the hub's `id_as_kept`). */
+const asKept = (id: string): string => id.trim().toLowerCase().replace(/^dev\.pill\./, "");
+
 /** A tool's answer as the node kept it: JSON, or words with JSON inside. */
 export function answerOf(output: unknown): Record<string, unknown> {
   if (output && typeof output === "object") return obj(output);
@@ -85,7 +88,8 @@ export function answerOf(output: unknown): Record<string, unknown> {
  * Reads a suggestion: from the entry the hub wrote (`integrations` or `integration`, `reason`, `state`, `connected`),
  * else from the tool call (`integration_suggest`): its `task` (or `reason`) is the agent's own words, and of what it
  * returned (`suggestions`, each with `connected`, best first) the card offers the best one not connected. Where every one is connected,
- * the card says so. Null where there is nothing to offer.
+ * the card says so. One the hub could not read from its record (`unreadable`) may be connected already, and is never
+ * offered. Null where there is nothing to offer.
  */
 export function readSuggestion(entry: Row | null | undefined, detail: Row | null | undefined): Suggestion | null {
   if (entry) {
@@ -102,11 +106,16 @@ export function readSuggestion(entry: Row | null | undefined, detail: Row | null
   const input = obj(detail.input);
   const out = answerOf(detail.output);
   const listed = arr(out.suggestions ?? out.integrations).map(obj);
-  const named = ids(input.integrations ?? input.integration);
+  const unreadable = new Set(ids(out.unreadable).map(asKept));
+  const reads = (id: string): boolean => !unreadable.has(asKept(id));
+  const asked = ids(input.integrations ?? input.integration);
+  const named = asked.filter(reads);
+  // Only ones that could not be read: no card, never another in their place.
+  if (asked.length && !named.length) return null;
   // The hub ranks what may do the job, best first. Unless the agent named its own (alternatives it means: "Sentry or
   // Better Stack"), the card offers the best one alone: a ranked list is the catalog's guess, not the agent's ask.
-  const offered = listed.filter((s) => s.connected !== true).map(idOf).filter(Boolean).slice(0, 1);
-  const already = listed.filter((s) => s.connected === true).map(idOf).filter(Boolean);
+  const offered = listed.filter((s) => s.connected !== true).map(idOf).filter(Boolean).filter(reads).slice(0, 1);
+  const already = listed.filter((s) => s.connected === true).map(idOf).filter(Boolean).filter(reads);
   const integrations = named.length ? named : offered.length ? offered : already;
   if (!integrations.length) return null;
   return {

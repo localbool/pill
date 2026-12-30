@@ -1532,6 +1532,9 @@ struct Worker {
     said_broken: HashMap<RoutineId, String>,
     /// A watcher said waiting for a node, by why.
     said_waiting: HashMap<RoutineId, String>,
+    /// Why what an integration trigger's place may use could not be read, as
+    /// the hub's log last said it: said there once, while it stands.
+    said_unreadable: HashMap<RoutineId, String>,
     /// The newest line taken of each watcher on each node: its instance and
     /// its seq.
     lines: HashMap<(RoutineId, NodeId), (u64, u64)>,
@@ -1674,6 +1677,7 @@ impl Worker {
             nonces: HashMap::new(),
             said_broken: HashMap::new(),
             said_waiting: HashMap::new(),
+            said_unreadable: HashMap::new(),
             lines: HashMap::new(),
             states: HashMap::new(),
             in_flight: HashMap::new(),
@@ -1966,6 +1970,7 @@ impl Worker {
         self.nonces.remove(routine);
         self.said_broken.remove(routine);
         self.said_waiting.remove(routine);
+        self.said_unreadable.remove(routine);
         self.envs.remove(routine);
         // Its last lines may still come, for those who listen on: each is
         // still taken once ([`Fans::hearing`]).
@@ -2165,6 +2170,7 @@ impl Worker {
                     // Not to run: no reason the hub holds for it stands.
                     self.said_waiting.remove(&routine.id);
                     self.said_broken.remove(&routine.id);
+                    self.said_unreadable.remove(&routine.id);
                     continue;
                 }
                 let placed = self.place_trigger(routine, trigger, uses.get(&routine.id).unwrap_or(&TriggerUse::NotGiven), &rows, &connected).await;
@@ -3256,17 +3262,24 @@ impl Worker {
     /// that keeps its profile, as the catalog's manifest and its place's
     /// access plan it, while that node is here and runs triggers held in
     /// its own sandbox. Where what it may use could not be read it waits, its
-    /// place in what it listens to kept, and is looked at again soon.
+    /// place in what it listens to kept, and is looked at again soon: its
+    /// owner is told which integration, the hub's log why.
     async fn place_trigger(&mut self, routine: &pill_proto::Routine, trigger: &IntegrationTriggerWatch, used: &TriggerUse, rows: &Rows, connected: &[(NodeId, NodeNow)]) -> TriggerPlaced {
+        if !matches!(used, TriggerUse::Unreadable(_)) {
+            self.said_unreadable.remove(&routine.id);
+        }
         let used = match used {
             TriggerUse::Given(used) => used,
             TriggerUse::NotGiven => return TriggerPlaced::Refused(crate::integrations::ROUTINE_NOT_GIVEN.to_owned()),
             TriggerUse::Unreadable(err) => {
                 self.look_by(self.clock.now() + TELL_AGAIN_MS);
-                let why = format!("what its place may use of {} could not be read: {err}", trigger.integration_id);
-                if self.said_waiting.get(&routine.id) != Some(&why) {
-                    eprintln!("pill-hub: routines: {}'s integration trigger waits: {why}", routine.id);
+                if self.said_unreadable.get(&routine.id) != Some(err) {
+                    eprintln!("pill-hub: routines: {}'s integration trigger waits: what its place may use of {} could not be read: {err}", routine.id, trigger.integration_id);
+                    self.said_unreadable.insert(routine.id.clone(), err.clone());
                 }
+                let known = self.plugins.for_agents();
+                let name = known.get(&trigger.integration_id).map_or(trigger.integration_id.as_str(), |entry| entry.name());
+                let why = format!("what its place may use of {name} could not be read from the record: the hub's log says why");
                 return TriggerPlaced::Wait(why, None, self.fans.listened(&routine.id));
             }
         };
@@ -5287,10 +5300,15 @@ mod tests {
         assert_eq!(row().await, (RoutineState::On, away.clone()), "the premise");
         for table in [Unread::CONNECTIONS, Unread::PROFILES, Unread::POLICIES] {
             let ([why, other], looked) = w.spoiled(table, "github", looks(&mut worker)).await;
-            assert!(why.contains("could not be read") && !why.contains(ROUTINE_NOT_GIVEN), "{table}: {why}");
+            // Its owner is told of it by its name, and the hub's log why.
+            assert_eq!(why, "what its place may use of GitHub could not be read from the record: the hub's log says why", "{table}");
+            assert!(!why.contains(ROUTINE_NOT_GIVEN) && worker.said_unreadable.keys().eq([&made[0]]), "{table}");
+            let err = worker.said_unreadable[&made[0]].clone();
+            assert!(!err.is_empty() && !why.contains(&err), "{table}: {err}");
             assert_eq!((other, looked), (others.clone(), Some(now + TELL_AGAIN_MS)), "{table}: the other's as it was, and looked at again");
             assert_eq!(row().await, (RoutineState::On, why), "{table}");
             assert_eq!(looks(&mut worker).await, ([away.clone(), others.clone()], None), "{table}: read again");
+            assert!(worker.said_unreadable.is_empty(), "{table}: said again, should it come back");
             assert_eq!(row().await, (RoutineState::On, away.clone()), "{table}: read again");
         }
 
@@ -5305,6 +5323,138 @@ mod tests {
             assert!(why.contains("could not be read"), "{turn}: {why}");
             assert_eq!(row().await, (RoutineState::On, why), "{turn}");
         }
+        w.end().await;
+    }
+
+    /// A trigger that runs on its machine for two routines, whose integration
+    /// then does not read: it is stopped there and both wait, their seat kept
+    /// as it was, never as one nobody listens to. Read again, it is looked at
+    /// by itself and goes on in that same seat, as the very watcher it was.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_running_trigger_keeps_its_seat_while_its_integration_does_not_read_and_goes_on_in_it() {
+        use crate::integrations::tests::{Unread, UnreadHub};
+        use futures_util::{SinkExt, StreamExt};
+        use pill_proto::integrations_exec::{INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_SANDBOX_FEATURE};
+        use pill_proto::wire::{NodeFrame, WIRE_MIN_VERSION, WIRE_VERSION};
+        use pill_proto::RoutineWatchStatus;
+        use tokio_tungstenite::tungstenite::Message;
+        const LONG: Duration = Duration::from_secs(20);
+        const UNREAD: &str = "what its place may use of GitHub could not be read from the record: the hub's log says why";
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let w = UnreadHub::at("trigger-seat-unread", &["github"], clock.clone()).await;
+        let hub = &w.hub;
+        let mut made: Vec<RoutineId> = Vec::new();
+        for name in ["first", "second"] {
+            let routine = serde_json::json!({
+                "scope": { "kind": "project", "project": w.project },
+                "name": name,
+                "when": { "kind": "integration_trigger", "integration_id": "github", "profile_id": "work", "trigger_id": "prs.opened" },
+                "does": { "kind": "turn", "text": "Look." },
+            });
+            made.push(w.owner(&format!("routine-{name}"), "routine.create", routine).await.parse().unwrap());
+        }
+
+        // Its machine comes, once all that is written, and hands on what it is
+        // told to run; why its line ended, should it. It was paired in the
+        // record alone, so the hub is told of it here.
+        hub.settle().await;
+        crate::mirror(&hub.record, &hub.keys).await.unwrap();
+        let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{}/", hub.node_address())).await.unwrap();
+        let hello = serde_json::json!({
+            "frame": "hello", "wire": WIRE_VERSION, "min_version": WIRE_MIN_VERSION, "max_version": WIRE_VERSION,
+            "node": w.node, "key": "a-studios-key", "engine": "stand-in", "version": crate::config::VERSION, "os": "Ubuntu 24.04",
+            "features": [CAP_ROUTINE_SCRIPTS, INTEGRATION_TRIGGERS_FEATURE, INTEGRATION_TRIGGER_SHARED_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE],
+        });
+        socket.send(Message::Text(hello.to_string())).await.unwrap();
+        loop {
+            match tokio::time::timeout(LONG, socket.next()).await.expect("answered") {
+                Some(Ok(Message::Text(text))) if text.contains("\"welcome\"") => break,
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                other => panic!("its machine was not welcomed: {other:?}"),
+            }
+        }
+        let (mut says, mut hears) = socket.split();
+        let (told, mut syncs) = mpsc::unbounded_channel();
+        let hearing = tokio::spawn(async move {
+            let over = loop {
+                match hears.next().await {
+                    Some(Ok(Message::Text(text))) => {
+                        if let Ok(HubFrame::RoutineWatchSync(sync)) = serde_json::from_str(&text) {
+                            let _ = told.send(Ok(sync.watches));
+                        }
+                    }
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                    other => break format!("{other:?}"),
+                }
+            };
+            let _ = told.send(Err(over));
+        });
+        // The next it is told that runs something, or nothing.
+        let mut next = async |runs: bool| {
+            tokio::time::timeout(LONG, async {
+                loop {
+                    let watches = syncs.recv().await.expect("its line is up").unwrap_or_else(|why| panic!("its line ended: {why}"));
+                    if watches.is_empty() != runs {
+                        return watches;
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("never told to run {}", if runs { "it" } else { "nothing" }))
+        };
+        // Both routines' rows, once each stands as `wanted`.
+        let stand = async |what: &str, wanted: fn(&RoutineWatchStatus) -> bool| {
+            let until = std::time::Instant::now() + LONG;
+            loop {
+                let ids = made.clone();
+                let rows = hub.record.read(move |store| ids.iter().map(|id| store.find::<pill_proto::Routine>(id.as_str())).collect::<Result<Vec<_>, _>>()).await.unwrap();
+                let stands: Vec<(RoutineState, RoutineWatchStatus)> = rows.into_iter().flatten().map(|row| (row.state, row.watch.map(|watch| watch.status).unwrap_or_default())).collect();
+                if stands.len() == 2 && stands.iter().all(|(state, status)| *state == RoutineState::On && wanted(status)) {
+                    return;
+                }
+                assert!(std::time::Instant::now() < until, "{what}: {stands:?}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let look = async |msg: Msg| {
+            assert!(hub.routines.tx.send(msg).is_ok());
+            hub.routines.settle().await;
+        };
+        let seats = || hub.way.subscriptions.seats().unwrap();
+        let running = |spec: &RoutineWatchSpec, instance: u64| {
+            let report = RoutineWatchReport::Running { node: w.node.clone(), started_at: 1_900_000_000_000 };
+            let frame = RoutineWatchStateFrame { routine: spec.routine.clone(), fingerprint: spec.fingerprint.clone(), instance, report, parked: false, capacity_limit: false, at: 1_900_000_000_000, pid: None };
+            Message::Text(serde_json::to_string(&NodeFrame::RoutineWatchState(frame)).unwrap())
+        };
+
+        let ran = next(true).await;
+        assert!(ran.len() == 1 && made.contains(&ran[0].routine), "the premise: one watcher for both: {ran:?}");
+        says.send(running(&ran[0], 1)).await.unwrap();
+        stand("it runs", |status| matches!(status, RoutineWatchStatus::Running { .. })).await;
+        let seat = seats();
+        assert!(seat.len() == 1 && seat.values().all(|seat| seat.id == ran[0].routine && !seat.stopped && seat.routines.len() == 2), "the premise: {seat:?}");
+
+        for (turn, table) in [Unread::CONNECTIONS, Unread::PROFILES, Unread::POLICIES].into_iter().enumerate() {
+            w.spoiled(table, "github", async {
+                look(Msg::SubscriptionsChanged).await;
+                assert!(next(false).await.is_empty());
+                stand("both wait", |status| matches!(status, RoutineWatchStatus::Waiting { reason, .. } if reason == UNREAD)).await;
+                assert_eq!(seats(), seat, "{table}: kept as it was");
+                // However often it is looked at meanwhile.
+                look(Msg::SubscriptionsChanged).await;
+                assert_eq!(seats(), seat, "{table}: kept still");
+            })
+            .await;
+            // It is looked at again by its own time alone.
+            clock.advance(TELL_AGAIN_MS);
+            look(Msg::Tick).await;
+            assert_eq!(next(true).await, ran, "{table}: the very watcher it was");
+            assert_eq!(seats(), seat, "{table}: in the same seat");
+            says.send(running(&ran[0], turn as u64 + 2)).await.unwrap();
+            stand("it runs again", |status| matches!(status, RoutineWatchStatus::Running { .. })).await;
+            assert_eq!(seats(), seat, "{table}: as it runs again");
+        }
+        hearing.abort();
         w.end().await;
     }
 

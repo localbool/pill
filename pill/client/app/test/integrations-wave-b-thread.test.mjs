@@ -124,6 +124,27 @@ test("the suggestion: read from the entry, or from the call's task and what it r
   assert.deepEqual(S.answerOf('result: {"suggestions":[]}'), { suggestions: [] });
 });
 
+test("the suggestion: one the hub could not read is never offered, nor another in its place", () => {
+  const suggestions = [{ id: "notion", connected: false }, { id: "github", connected: true }];
+  const read = (input, output) => S.readSuggestion(null, { input: { task: "x", ...input }, output: JSON.stringify(output) });
+  const card = (integrations, connected = []) => ({ integrations, connected, reason: "x", state: "open" });
+  // Every one the agent named: no card, by either of a built-in's ids, in any case.
+  for (const input of [{ integration: "sentry" }, { integrations: ["sentry"] }, { integrations: ["dev.pill.Sentry", "SENTRY"] }]) {
+    assert.equal(read(input, { suggestions, unreadable: ["sentry"] }), null, JSON.stringify(input));
+    assert.equal(read(input, { suggestions: [suggestions[1]], unreadable: ["sentry"] }), null, `${JSON.stringify(input)}: nor those connected`);
+  }
+  // Some of them: the rest, as named.
+  assert.deepEqual(read({ integrations: ["sentry", "betterstack", "github"] }, { suggestions, unreadable: ["sentry"] }), card(["betterstack", "github"], ["github"]));
+  // None named: never one that could not be read, were it listed.
+  assert.deepEqual(read({}, { suggestions, unreadable: ["notion"] }), card(["github"], ["github"]));
+  assert.equal(read({}, { suggestions, unreadable: ["notion", "github"] }), null);
+  // None unread, said or not (a hub from before says nothing): as ever.
+  for (const output of [{ suggestions }, { suggestions, unreadable: [] }]) {
+    assert.deepEqual(read({ integrations: ["sentry"] }, output), card(["sentry"]));
+    assert.deepEqual(read({}, output), card(["notion"]));
+  }
+});
+
 test("the setup card's words: its question, its buttons, its first line", () => {
   assert.equal(S.askOf([{ name: "Sentry", auth: "oauth_pkce" }]), "Connect Sentry?");
   assert.equal(S.askOf([{ name: "Sentry", auth: "oauth_pkce" }, { name: "Better Stack", auth: "api_key_guided" }]), "Connect Sentry or Better Stack?");
