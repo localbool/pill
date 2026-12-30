@@ -4379,7 +4379,13 @@ mod real_git {
         assert!(walk.until >= until + Duration::from_millis(20));
         walk.until = Instant::now();
         assert_eq!(confined.nested_at(&mut walk, b"f"), late(&own));
-        assert_eq!(confined.nested_by(&mut walk, Path::new("sub"), false), late(&own.join("sub/.git")));
+        // (Before a folder with nothing in it is listed, too.)
+        let empty = own.join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        let none = Repo { git_dir: empty.clone(), common_dir: empty.clone(), work_tree: None };
+        let held_empty = Folder::open(&empty).unwrap();
+        assert_eq!(looked_through(&none, &held_empty, &held_empty, Some(soon())), Ok(()));
+        assert_eq!(looked_through(&none, &held_empty, &held_empty, Some(Instant::now())), late(&empty));
 
         // So it is for a run, by a repository that takes that long.
         let refs = own.join("sub/.git/refs");
@@ -4390,6 +4396,86 @@ mod real_git {
         };
         assert_eq!(as_met(slow, || held(&own, &["status"]).map(drop)), late(&own.join("sub/.git")));
         assert_eq!(held(&own, &["status"]).map(drop), Ok(()));
+    }
+
+    /// What is met of `all` as `path` is looked at in `own`, the first of them
+    /// for as long as there is; and what is found.
+    fn met_late(own: &Path, path: &str, all: &[&str]) -> (Vec<PathBuf>, Result<(), String>) {
+        let run = held(own, &["log"]).unwrap();
+        let confined = run.confined.as_ref().unwrap();
+        let mut walk = walk(confined);
+        let (until, all): (_, Vec<PathBuf>) = (walk.until, all.iter().map(|name| own.join(name)).collect());
+        let met = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = met.clone();
+        let slow = move |at: &Path, listed: bool| {
+            if !listed && all.iter().any(|one| one == at) {
+                seen.borrow_mut().push(at.to_path_buf());
+                std::thread::sleep(until.saturating_duration_since(Instant::now()));
+            }
+        };
+        let found = as_met(slow, || confined.nested_at(&mut walk, path.as_bytes()));
+        (met.take(), found)
+    }
+
+    /// Nor is one folder's end waited for: links in it may each take long to
+    /// be followed.
+    #[test]
+    fn links_in_one_folder_of_a_nested_repository_are_not_followed_without_end() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        let refs = repo(&own, "sub").join(".git/refs");
+        for name in ["a", "b", "c"] {
+            symlink("heads/main", refs.join(name)).unwrap();
+        }
+        let (met, found) = met_late(&own, "sub", &["sub/.git/refs/a", "sub/.git/refs/b", "sub/.git/refs/c"]);
+        assert_eq!(met.len(), 1, "{met:?}");
+        assert!(found.unwrap_err().contains("own/sub/.git: it took more than"));
+    }
+
+    /// Nor a path's, of however many folders.
+    #[test]
+    fn one_path_is_not_gone_to_the_end_of_where_that_takes_too_long() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        unfit_at(&own, "d/d/d/sub");
+        let (met, found) = met_late(&own, "d/d/d/sub", &["d", "d/d", "d/d/d"]);
+        assert_eq!(met, [own.join("d")]);
+        assert!(found.unwrap_err().contains("/own: it took more than"));
+    }
+
+    /// Nor has a path that is started again, from where a link on it leads, any
+    /// longer than was left.
+    #[test]
+    fn a_path_by_a_link_has_no_longer_than_any_other() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        std::fs::create_dir_all(own.join("in/d")).unwrap();
+        repo(&own.join("in/d"), "sub");
+        symlink("in", own.join("way")).unwrap();
+        // (`in` is met only by where the link leads.)
+        let (met, found) = met_late(&own, "way/d/sub", &["in", "in/d"]);
+        assert_eq!(met, [own.join("in")]);
+        assert!(found.unwrap_err().contains("/own: it took more than"));
+    }
+
+    /// Once git has listed again, a folder it found a repository in is the one
+    /// looked in, not one held from before that it took the place of.
+    #[test]
+    fn a_folder_put_in_anothers_place_before_git_lists_is_the_one_looked_in() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        std::fs::create_dir_all(own.join("a/b")).unwrap();
+        let run = held(&own, &["log"]).unwrap();
+        let confined = run.confined.as_ref().unwrap();
+        let mut walk = walk(confined);
+        assert_eq!(confined.nested_at(&mut walk, b"a/b/f"), Ok(()));
+        assert_eq!(walk.held.len(), 2);
+        walk.beside(|| {
+            std::fs::rename(own.join("a"), own.join("aside")).unwrap();
+            unfit_at(&own, "a/b/sub");
+        });
+        let why = confined.nested_at(&mut walk, b"a/b/sub/").unwrap_err();
+        assert!(why.contains("/a/b/sub/.git/refs/out is a link"), "{why}");
     }
 
     /// Of git's words, those on another place are not told, nor what is said

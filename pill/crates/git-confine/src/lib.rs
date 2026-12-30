@@ -668,6 +668,11 @@ struct Look<'a> {
 }
 
 impl Look<'_> {
+    /// Refuses to go on once a nested one has taken too long.
+    fn in_time(&self) -> Result<(), String> {
+        if self.nested.is_some_and(|until| Instant::now() >= until) { Err(too_long(self.own[0].path())) } else { Ok(()) }
+    }
+
     /// Every folder of it is looked through, whatever its name: git reads more
     /// of them than it is given links to (a rebase's, a merge's), and a disk
     /// that ignores case (a Mac's, Windows's) opens `REFS` as `refs`. Each is
@@ -676,12 +681,12 @@ impl Look<'_> {
     fn through(&mut self, folder: &Folder, depth: usize, no_links: bool) -> Result<(), Unlooked> {
         #[cfg(test)]
         tests::met(folder.path(), false);
-        if self.nested.is_some_and(|until| Instant::now() >= until) {
-            return Err(too_long(self.own[0].path()).into());
-        }
+        self.in_time()?;
         let mut folders: Vec<(OsString, bool)> = Vec::new();
         // (One more than may be looked at: it is refused for that one.)
         for (name, kind) in folder.entries(ENTRIES_MOST + 1 - self.looked).map_err(|e| Unlooked::at(folder.path(), &e))? {
+            // (For each: a link may take long to be followed.)
+            self.in_time()?;
             self.looked += 1;
             if self.looked > ENTRIES_MOST || depth > DEPTH_MOST {
                 return Err(format!("{} holds too much to be looked through, so {REFUSED}", self.own[0].path().display()).into());
@@ -705,6 +710,8 @@ impl Look<'_> {
                 // `HEAD`).
                 Kind::Link => {
                     let at = folder.path().join(&name);
+                    #[cfg(test)]
+                    tests::met(&at, false);
                     if no_links || own_file(self.own, &at).is_none() {
                         return Err(unfit(&at, "is a link that leads out of its repository").into());
                     }
@@ -824,8 +831,10 @@ struct Walk<'a> {
     /// only have so many open: the first ones, and the last one gone through.
     ///
     /// (One moved since is still the one looked in, as it is for a path looked
-    /// at before it was. Windows holds none, and tells the whole way anew as
-    /// the folder at its end is opened.)
+    /// at before it was, until git lists again: [`Walk::beside`]. Windows has
+    /// their paths alone, and tells the whole way anew as each folder in one is
+    /// opened: not for a path that ends at one of these, which is told no more
+    /// than it was as that one was opened.)
     held: Vec<Folder>,
     /// When it is given up: how long a path takes is up to whoever wrote the
     /// folders it is in.
@@ -838,8 +847,10 @@ impl<'a> Walk<'a> {
     }
 
     /// What `listed` gives: git's time to list is bounded by itself, and is
-    /// not taken from what is left to look at what it lists.
+    /// not taken from what is left to look at what it lists. No folder is held
+    /// meanwhile: one that git finds there may be in the place of one that was.
     fn beside<T>(&mut self, listed: impl FnOnce() -> T) -> T {
+        self.held.clear();
         let from = Instant::now();
         let given = listed();
         self.until += from.elapsed();
@@ -1918,6 +1929,12 @@ impl Confined {
         let mut parts = walk.back_to(path).iter().peekable();
         let at = loop {
             let at = walk.at();
+            #[cfg(test)]
+            tests::met(at.path(), false);
+            // (For each: a path may be of any number of folders.)
+            if Instant::now() >= until {
+                return Err(too_long(top.path()));
+            }
             let Some(part) = parts.next() else { break again(at)? };
             match at.kind(part) {
                 Ok(Kind::Folder) => {
@@ -1938,7 +1955,12 @@ impl Confined {
                 Ok(Kind::Link) if followed || may_be_one(&top.path().join(path)) => {
                     let led = top.path().join(path).canonicalize().ok().filter(|_| !followed);
                     return match led.as_deref().and_then(|led| led.strip_prefix(top.path()).ok()) {
-                        Some(led) => self.nested_by(&mut Walk::new(top, until), led, true),
+                        // (From the top, with none held: else as many again
+                        // would be.)
+                        Some(led) => {
+                            walk.held.clear();
+                            self.nested_by(walk, led, true)
+                        }
                         None => Err(not_told(&at.path().join(part), &"is the way to a repository a link in the working tree leads to")),
                     };
                 }
