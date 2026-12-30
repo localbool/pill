@@ -5928,8 +5928,8 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
             </p>
           </Show>
         </div>
-        {/* The head holds two tools and nothing else (7.2; Hive's ruling on P2-1): Copy thread ID, Terminal, Snooze and
-            Settle or Restore are in More on both frames. */}
+        {/* The head holds two tools and nothing else (7.2; Hive's ruling on P2-1): Copy thread ID, Snooze and Settle or
+            Restore are in More on both frames. */}
         {/* The sync's calm words, before the tools, when no health mark says them (waves/active #19262): once, in the
             first pane, and not here while the line under a message just sent says them (`sentSays`). */}
         <Show when={!secondPane() && !parked() && !sentSays()?.line}>

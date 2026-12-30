@@ -839,7 +839,7 @@ const AUDIT_EXPR = `(() => {
           // foot (\`.ofl-acts\`) is the same: sticky on its page's foot, over the rows that scroll under it; and so is a Settings
           // page's bar where it stays while the page scrolls (the theme builder's, which holds Save). The Desk's band while the
           // reader is scrolled away (\`.desk-band.over\`) is one only as laid over the thread's foot (absolute), opaque over
-          // the turns that scroll under it; kept in its row (over an open Terminal, or at the end too) it is not. So is the
+          // the turns that scroll under it; kept in its row (at the end too) it is not. So is the
           // question docked over a discussion's messages (\`.rdk-in\`, thread/ReadingDock.tsx), and over nothing but them: they
           // fade out under it. Meeting anything else of the pane (a preview's stop, moved there) is said.
           const FLOATING = ':popover-open, dialog[open], [role="dialog"], [role="alertdialog"], [data-slot=popover-content][data-open], [data-slot=menu-content][data-open], [data-slot=dialog-content][data-open], .u-toasts';

@@ -1,5 +1,5 @@
 /* Slice F2: what a reply can draw (charts, tables, views, commands to run),
-   the terminal, references and comments on a message, Review, Read aloud.
+   references and comments on a message, Review, Read aloud.
    Dark is the default; [data-mode=paper] is Light. Built on the app's tokens
    (--text, --text-2, --panel, --control, --line, --ground). Monochrome: no orange outside the logo. */
 
@@ -327,7 +327,6 @@
 /* ------------------------------------------------------------ output of a command */
 .jo{display:grid;min-width:0;background:var(--ground)}
 .jop{margin:0;max-height:min(360px,50vh);overflow:auto;overflow-anchor:none;padding:10px 12px;font:400 12.5px/19px var(--pd-mono);color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
-.jo.cpt .jop{max-height:220px}
 .jop:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
 .jop .er{--w:var(--fault)}
 .jos{display:flex;align-items:center;gap:8px;min-height:36px;padding:4px 8px 4px 12px;border-top:1px solid var(--line);font:500 12px/18px var(--pd-sans);color:var(--text-2)}
@@ -362,11 +361,9 @@
    clear edge forms.css leaves clear there. The command sheet's foot, whose reason wraps, keeps its own room above and
    below (thread-unified.css). */
 @media (pointer:coarse){
-  .jo.cpt>.jos{min-height:44px;padding-block:0}
   .jos{padding-inline-end:2px}
   .jos>.joa>.ib{width:44px;height:44px;padding:6px;background-clip:content-box;outline-offset:-4px}
-  .jos>.joa>.btn{height:44px;border-block:6px solid transparent;border-radius:16px/22px;background-clip:padding-box}
-  /* nothing printed yet, so no Copy after it: Stop is painted where Copy's disc ends, 8px in */
+  /* nothing printed yet, so no Copy after it: Stop is painted where Copy's disc ends, 10px in */
   .jos>.joa>.btn:last-child{margin-inline-end:6px}
 }
 

@@ -170,8 +170,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     stable("views_ux_v2", "Views: another View from the open one's name, how old its data is, an earlier version previewed, and shapes a new one starts from"),
     // Kept for parts of the app still being built.
     hidden("typed_inbox_parts", "Asks raised with typed pre-flight and secret-lease parts"),
-    // The hub and its nodes open terminals whatever is said here: unsaid, a
-    // thread's own drawer is the one way to one.
+    // The hub and its nodes open terminals whatever is said here: unsaid,
+    // the app offers no way to one, neither its screen (`#/terminal`) nor its
+    // launchers (a thread has no drawer of its own).
     stable("terminal", "Terminal: a screen of its own, and its launchers"),
     stable("vault_sync_ui", "Password manager sync in Settings, Vault"),
     // The hub waits for it too: where it is unsaid, Dashlane is neither found,

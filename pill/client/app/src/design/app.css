@@ -517,8 +517,7 @@ html[data-u-kb] .bd .app.r27.phn>.main:not(:where(.tm-host)):has(.u-phone-foot){
 .bd .app.r27.phn>.th>.msgs,.bd .app.r27.phn>.th>.home-msgs{flex:1 1 0;min-height:0;padding:8px var(--phx) 16px}
 .bd .app.r27.phn>.th>.cmp{flex:none;padding:8px var(--phx) calc(12px + var(--u-safe-b));background:var(--ground)}
 /* With strips over its box it gives up height inside the thread when it must, the strips alone (above; waves/active
-   #26622 P2-4): the class twice, over the phone's own foot rule. With none, it never shrinks (a Terminal beside it in a
-   short window gives up its own room instead). */
+   #26622 P2-4): the class twice, over the phone's own foot rule. With none, it never shrinks. */
 .bd .app.r27.phn>.th>.cmp.cmp[data-more]{flex:0 1 auto;min-height:0}
 .bd .app.r27.phn>.th>.cmp>.comp{margin:0}
 .bd .app.r27.phn .th .comp textarea{padding-left:8px}
