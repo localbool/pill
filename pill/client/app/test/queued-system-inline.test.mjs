@@ -1022,11 +1022,69 @@ test("Thread.tsx: a waiting row is marked data-q-wait beside its data-q, and its
   const ag = fn("AgentMessage");
   const said = /const said = \(\) => \{\n([\s\S]*?)\n  \};/.exec(ag)?.[1];
   assert.ok(said, "AgentMessage's said");
-  const say = (name, waiting) => new Function("props", "known", "t", said)({ waiting }, () => name, t);
+  const say = (name, waiting, batch) => new Function("props", "known", "batch", "t", said)({ waiting }, () => name, () => batch, t);
   assert.equal(say("Docs sweep", true), "Queued agent message from Docs sweep");
   assert.equal(say("", true), "Queued agent message");
   assert.equal(say("Docs sweep", false), "Agent message from Docs sweep");
   assert.equal(say("", false), "Agent message");
+  // Several agents' messages in one row: how many from how many, never one sender's name, even where one is known.
+  assert.equal(say("Docs sweep", true, { messages: 3, agents: 2 }), "3 queued peer messages from 2 agents");
+  assert.equal(say("Docs sweep", false, { messages: 3, agents: 2 }), "3 peer messages from 2 agents");
+});
+
+// What a turn takes together (`coalesce_peers`) and could not finish is put back in the queue as one message: `by` is
+// the first sender's alone, `coalesced_from` says everyone's.
+const THIRD = { kind: "thread", thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5FAX" };
+const COMBINED = "[Combined 3 queued updates from 2 agent threads (oldest to newest \u2014 later updates supersede earlier ones; none from the member):]\n\n--- Update 1/3 \u00b7 \"Lead\" \u00b7 2026-12-26 15:18:45Z ---\nOne";
+
+test("a queued message that holds several agents' says so (`batch`), never the first sender's alone; one sender's stays theirs", () => {
+  const now = Date.now();
+  const drawn = (more, by = OTHER) => {
+    const [row] = inlinePendingFor("t-batch", [], [q("failed-1", COMBINED, by, now, more)], "running", now, true, 0, null, true);
+    forget("t-batch");
+    return row;
+  };
+  const several = drawn({ coalesced_ids: ["b", "c"], coalesced_from: [OTHER, THIRD] });
+  assert.deepEqual([several.kind, several.batch, several.qid, several.nextTurn], ["agent", { messages: 3, agents: 2 }, "failed-1", true]);
+  assert.equal(several.text, COMBINED, "its words whole: whose each is stands in them");
+  // Several from one agent are that agent's; a message alone, or one from an older hub, says nothing of it.
+  for (const more of [{ coalesced_ids: ["b", "c"], coalesced_from: [OTHER] }, { coalesced_ids: [], coalesced_from: [] }, { coalesced_ids: null, coalesced_from: null }, {}]) {
+    const one = drawn(more);
+    assert.deepEqual([one.kind, one.senderThread, "batch" in one], ["agent", PEER, false], J(more));
+  }
+});
+
+test("messages a turn took together are one row at once: those the first now holds are never drawn beside it", () => {
+  const T = "t-batch-take";
+  const now = Date.now();
+  const three = [q("a", "One", OTHER, now), q("b", "Two", THIRD, now), q("c", "Three", OTHER, now)];
+  assert.deepEqual(keys(inlinePendingFor(T, [], three, "warm", now)), ["qt-a", "qt-b", "qt-c"]);
+  const one = q("a", COMBINED, OTHER, now, { coalesced_ids: ["b", "c"], coalesced_from: [OTHER, THIRD] });
+  const taken = inlinePendingFor(T, [], [one], "running", now + 10, true, 0, "a");
+  assert.deepEqual([keys(taken), taken[0].batch], [["qt-a"], { messages: 3, agents: 2 }]);
+  // Handed over: still one row, until its copy comes.
+  assert.deepEqual(keys(inlinePendingFor(T, [], [], "running", now + 20)), ["qt-a"]);
+  assert.deepEqual(inlinePendingFor(T, [agentCopy(1, COMBINED, PEER, now + 20)], [], "running", now + 30), []);
+  forget(T);
+});
+
+test("Thread.tsx: a row of several agents' messages is \"Peer messages\" and how many from how many, with no one sender's name, words or thread", () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const src = readFileSync(resolve(here, "../src/thread/Thread.tsx"), "utf8");
+  const at = src.indexOf("function AgentMessage(");
+  const body = src.slice(at, src.indexOf("\n}\n", at));
+  assert.match(body, /const sender = useRow\("thread", \(\) => \(!batch\(\) && props\.turn\.senderThread\) \|\| null\);/, "the first sender is not looked up");
+  assert.match(body, /<Show when=\{!props\.open && !batch\(\) && preview\(\)\}>/, "no one sender's first line");
+  assert.match(body, /<Show when=\{!batch\(\) && sender\(\) !== null\}>/, "no one sender's thread to open");
+  // Its name and its tag, as the source builds them, run here.
+  const nameOf = /const name = \(\) => ([^\n]*);/.exec(body)?.[1];
+  const tagOf = /const shownRole = \(\) => \{\n([\s\S]*?)\n  \};/.exec(body)?.[1];
+  assert.ok(nameOf && tagOf, "AgentMessage's name and tag");
+  const args = (batch) => [() => batch, () => "Docs sweep", () => "Docs sweep", () => "Reviewer", t];
+  const name = (batch) => new Function("batch", "known", "title", "roleName", "t", `return ${nameOf};`)(...args(batch));
+  const tag = (batch) => new Function("batch", "known", "title", "roleName", "t", tagOf)(...args(batch));
+  assert.deepEqual([name({ messages: 3, agents: 2 }), tag({ messages: 3, agents: 2 })], ["Peer messages", "3 from 2 agents"]);
+  assert.deepEqual([name(undefined), tag(undefined)], ["Docs sweep", "Reviewer"], "one sender's as before");
 });
 
 test("thread-unified.css: the Queued section is a flat hairline, its rows never overlap, a waiting name stays legible", () => {

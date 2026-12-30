@@ -1834,9 +1834,13 @@ const previewOf = (text: string, allowAttached = true, allowInline = true) => {
  * named by the thread it came from (its title, else its role's name; never its id), with its first line while folded.
  * Its words open under it; the thread it came from opens from its own button, which never folds the row, and which is
  * not drawn once that thread is known to be gone.
+ *
+ * A queued one that holds several agents' messages (`batch`) is no one agent's: "Peer messages" and how many from how
+ * many, no first line (it would be one sender's, or Pill's own) and no thread to open. Whose each is stands in its words.
  */
 function AgentMessage(props: { turn: Extract<Turn, { kind: "agent" }>; thread: string; messageable: boolean; open: boolean; onToggle: () => void; onRemove?: () => void; queued?: boolean; waiting?: boolean }): JSX.Element {
-  const sender = useRow("thread", () => props.turn.senderThread || null);
+  const batch = () => props.turn.batch;
+  const sender = useRow("thread", () => (!batch() && props.turn.senderThread) || null);
   const role = useRow("role", () => str(sender()?.role) || null);
   const title = () => {
     const t = str(sender()?.title).replace(/\s+/g, " ").trim();
@@ -1846,16 +1850,20 @@ function AgentMessage(props: { turn: Extract<Turn, { kind: "agent" }>; thread: s
   const roleName = () => cap(str(role()?.name).trim());
   const known = () => title() || roleName();
   // The name leads (T5): its title, else its role, else "Agent".
-  const name = () => known() || t("thread.pane.agent");
+  const name = () => (batch() ? t("thread.pane.peerMessages") : known() || t("thread.pane.agent"));
   // The tag after it: the role where the title is known and does not say it already; "Agent" where a name is known and
   // no role is told beside it; none where neither is known.
   const shownRole = () => {
+    const several = batch();
+    if (several) return t("thread.pane.peerMessagesOf", several);
     if (!known()) return "";
     if (title() && roleName() && !title().toLowerCase().includes(roleName().toLowerCase())) return roleName();
     return t("thread.pane.agent");
   };
   // One still waiting for a later turn says so first ("Queued agent message from …").
   const said = () => {
+    const several = batch();
+    if (several) return t(props.waiting ? "thread.pane.queuedPeerMessagesFrom" : "thread.pane.peerMessagesFrom", several);
     const from = known();
     if (!from) return t(props.waiting ? "thread.pane.queuedAgentMessage" : "thread.pane.agentMessage");
     return t(props.waiting ? "thread.pane.queuedAgentMessageFrom" : "thread.pane.agentMessageFrom", { name: from });
@@ -1897,7 +1905,7 @@ function AgentMessage(props: { turn: Extract<Turn, { kind: "agent" }>; thread: s
         >
           <button type="button" class="fold sys-btn" aria-label={said()} aria-describedby={`${body()}-at`} aria-expanded={props.open ? "true" : "false"} aria-controls={props.open ? body() : undefined} onClick={() => props.onToggle()}>
             {head()}
-            <Show when={!props.open && preview()}>
+            <Show when={!props.open && !batch() && preview()}>
               <span class="sys-pv">{preview()}</span>
             </Show>
             <span class="sys-at" id={`${body()}-at`}>
@@ -1905,7 +1913,7 @@ function AgentMessage(props: { turn: Extract<Turn, { kind: "agent" }>; thread: s
             </span>
           </button>
         </Show>
-        <Show when={sender() !== null}>
+        <Show when={!batch() && sender() !== null}>
           <button
             type="button"
             class="ib sys-go"
