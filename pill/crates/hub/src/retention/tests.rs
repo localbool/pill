@@ -1230,6 +1230,7 @@ fn a_profiles_matcher_leaves_a_script_that_only_mentions_the_integration() {
         "tool_run({ \"name\": \"integration_exec\", \"arguments\": { \"integration\": \"github\", \"profile\": \"work\", \"args\": [\"acme\"] }, })",
         "tool_run({ name: 'integration_exec', input: { integration: 'github', profile: 'work', args: ['acme'] } })",
         "tool_run({ name: 'integration_exec', input: { integration: 'acme', profile: 'home', args: ['work'] } })",
+        "tool_run({ tool: 'integration_exec', args: { integration: 'acme', profile: 'home', args: ['work'] } })",
         // A sibling's, under a comment naming the integration.
         "// List acme invoices\nintegration_exec({ integration: 'acme', profile: 'home', args: ['invoices', 'list'] })",
         "/* acme: it's\n   the `home` one */ integration_exec({ integration: 'acme', profile: 'home', args: [] }) // acme",

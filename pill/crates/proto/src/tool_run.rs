@@ -288,11 +288,18 @@ fn sent_as_text(arguments: &Value) -> bool {
     args_key(arguments).is_some_and(|key| arguments[key].is_string())
 }
 
-/// `run`, what a `tool_run` was given, with arguments sent as text
-/// ([`args_text`]) put in as the object they are, at each level of it: for
-/// what cuts a call's strings, so a long one still says what it ran.
-pub fn args_as_objects(mut run: &mut Value) {
+/// `run`, what a `tool_run` was given, made ready for what cuts a call's
+/// strings, so a long one still says what it ran. At each level of it,
+/// arguments sent as text ([`args_text`]) are put in as the object they are,
+/// and a blank `name` beside the `tool` that names it ([`name_key_in`]) is
+/// made `""`: cut to a `…`, it would be read as the name.
+pub fn ready_to_cut(mut run: &mut Value) {
     for _ in 0..RUN_DEPTH {
+        if let Some(level) = run.as_object_mut().filter(|level| name_key_in(level) != "name") {
+            if let Some(Value::String(blank)) = level.get_mut("name") {
+                blank.clear();
+            }
+        }
         let Some(key) = args_key(run) else { return };
         let nested = named(run).is_some_and(is_run);
         let args = &mut run[key];
@@ -841,7 +848,7 @@ mod tests {
         }
         // Arguments sent as text are put in under it too.
         let mut run = json!({ "tool": TOOL_RUN, "args": json!({ "tool": "board_read", "args": wait.to_string() }).to_string() });
-        args_as_objects(&mut run);
+        ready_to_cut(&mut run);
         assert_eq!(run, json!({ "tool": TOOL_RUN, "args": { "tool": "board_read", "args": wait } }));
     }
 
@@ -899,16 +906,29 @@ mod tests {
     }
 
     #[test]
-    fn args_as_objects_puts_in_each_levels_text() {
+    fn ready_to_cut_puts_in_each_levels_text_and_empties_a_blank_name() {
         let exec = json!({ "integration": "gws", "q": "{\"a\":1}" });
         let mut run = json!({ "name": "pill:tool_run", "note": "{}", "arguments": json!({ "name": "integration_exec", "args": exec.to_string() }).to_string() });
-        args_as_objects(&mut run);
+        ready_to_cut(&mut run);
         assert_eq!(run, json!({ "name": "pill:tool_run", "note": "{}", "arguments": { "name": "integration_exec", "args": exec } }));
         // Another tool's own `args` are its data; text of no object, and a
         // run with none, are let be.
         for same in [json!({ "name": "integration_exec", "args": { "args": "{}" } }), json!({ "name": "wiki_read", "args": "[1]" }), json!({ "name": TOOL_RUN, "args": "x" }), json!({ "name": TOOL_RUN }), json!("{}"), Value::Null] {
             let mut run = same.clone();
-            args_as_objects(&mut run);
+            ready_to_cut(&mut run);
+            assert_eq!(run, same);
+        }
+        // Hill-Climb Wave 11B: a blank `name` beside the `tool` that names
+        // it, at each level, one in text and one with no arguments included.
+        let blank = " ".repeat(2_000);
+        let mut run = json!({ "name": blank, "tool": TOOL_RUN, "args": json!({ "name": "\t \n", "tool": TOOL_RUN, "input": { "name": " ", "tool": "wiki_index" } }).to_string() });
+        ready_to_cut(&mut run);
+        assert_eq!(run, json!({ "name": "", "tool": TOOL_RUN, "args": { "name": "", "tool": TOOL_RUN, "input": { "name": "", "tool": "wiki_index" } } }));
+        // One that no `tool` stands in for, one that is no text, and another
+        // tool's own are let be.
+        for same in [json!({ "name": "  " }), json!({ "name": " ", "tool": " " }), json!({ "name": " ", "tool": 3 }), json!({ "name": null, "tool": "wiki_index" }), json!({ "name": 3, "tool": "wiki_index" }), json!({ "tool": "wiki_index", "args": { "name": " ", "tool": "x" } })] {
+            let mut run = same.clone();
+            ready_to_cut(&mut run);
             assert_eq!(run, same);
         }
     }

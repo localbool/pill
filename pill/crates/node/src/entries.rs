@@ -1291,7 +1291,9 @@ fn clip_input(mut input: Value) -> Value {
         return input;
     }
     // Arguments a `tool_run` was sent as text are cut as the object they
-    // are: cut as words, they would no longer say what it ran.
+    // are: cut as words, they would no longer say what it ran. Nor would a
+    // blank `name` beside its `tool`, a `…` put in it: it is emptied, too
+    // short for either cut below to put one there.
     let said = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or_default();
     let run = match said("kind") {
         "mcp" => said("server") == pill_proto::tool_run::PILL_SERVER && pill_proto::tool_run::is_run(said("tool")),
@@ -1299,7 +1301,7 @@ fn clip_input(mut input: Value) -> Value {
         _ => false,
     };
     if let Some(given) = input.get_mut("input").filter(|_| run) {
-        pill_proto::tool_run::args_as_objects(given);
+        pill_proto::tool_run::ready_to_cut(given);
     }
     fn cut(value: Value) -> Value {
         match value {
@@ -10405,6 +10407,55 @@ mod tests {
         // A name past its most is words: cut.
         let titled = clip_input(json!({ "kind": "unknown", "name": "n".repeat(900), "input": { "rows": long() } }));
         assert!(titled["name"].as_str().is_some_and(|name| name.len() <= CALL_NAME_BYTES && name.ends_with('\u{2026}')), "{titled}");
+    }
+
+    /// Hill-Climb Wave 11B: a blank `name` beside the `tool` that names a
+    /// run is never cut to a `…`, which would be read as its name: neither
+    /// one too long to keep, nor a short one its call has no room for.
+    #[test]
+    fn a_blank_name_is_never_cut_to_one_beside_the_tool_that_names_a_run() {
+        let exec = || json!({ "integration": "gws", "profile": "work" });
+        // Cut, each level still names its tool by `tool`, as it was sent.
+        let named = |call: Value, depth: usize| {
+            assert!(call.to_string().len() > TRACE_INPUT_BYTES);
+            let cut = clip_input(call);
+            assert!(cut.to_string().len() <= TRACE_INPUT_BYTES, "{cut}");
+            let mut level = &cut["input"];
+            for at in 1..=depth {
+                assert_eq!(pill_proto::tool_run::name_key_in(level.as_object().unwrap()), "tool", "{at}: {cut}");
+                assert_eq!(level["tool"], if at == depth { "integration_exec" } else { "tool_run" }, "{at}: {cut}");
+                level = &level["args"];
+            }
+            let run = crate::tools::runs(crate::tools::TOOL_RUN, &cut["input"]);
+            assert_eq!((run.tool.as_ref(), &run.arguments["integration"], &run.arguments["profile"]), ("integration_exec", &json!("gws"), &json!("work")), "{cut}");
+        };
+        for kind in [json!({ "kind": "mcp", "server": "pill", "tool": "tool_run" }), json!({ "kind": "unknown", "name": "mcp__pill__tool_run" })] {
+            let call = |input: Value| {
+                let mut call = kind.clone();
+                call["input"] = input;
+                call
+            };
+            // Past what a string is kept of: all there is to cut, and beside
+            // more than there is room for.
+            let long = " ".repeat(5_000);
+            named(call(json!({ "name": long, "tool": "integration_exec", "args": exec() })), 1);
+            named(call(json!({ "name": long, "tool": "integration_exec", "args": exec(), "rows": vec!["zephyrine".repeat(20); 40] })), 1);
+            named(call(json!({ "name": long, "tool": "tool_run", "args": { "name": long, "tool": "integration_exec", "args": exec() } })), 2);
+            // Short, crowded by more and more fields larger than it, so its
+            // share is at some point each size there is no room for it at.
+            for blank in [4, 12, 40] {
+                for fields in 170..420 {
+                    let mut given = json!({ "name": " ".repeat(blank), "tool": "integration_exec", "args": exec() });
+                    for n in 0..fields {
+                        given[format!("field_{n:04}")] = json!("zephyrine".repeat(5));
+                    }
+                    if fields % 10 == 0 {
+                        named(call(json!({ "tool": "tool_run", "args": given.clone() })), 2);
+                    }
+                    named(call(given), 1);
+                }
+            }
+        }
     }
 
     #[test]

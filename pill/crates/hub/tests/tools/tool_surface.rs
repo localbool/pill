@@ -518,6 +518,55 @@ async fn a_node_not_reading_input_as_args_is_run_it_only_where_it_does_no_harm()
     w.hub.stop().await;
 }
 
+/// Hill-Climb Wave 11B: a node that says every shape but `tool_run_tool_key`
+/// (one from before it) is run each of those, and a tool named by `tool` only
+/// for a read that does not wait long; any other is told to name it by
+/// `name`, and nothing of it is done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_not_reading_tool_as_name_is_run_it_only_for_a_short_read() {
+    let features = ["harness_ask_bare", pill_proto::wire::TOOL_RUN_SHAPES_FEATURE, pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE, pill_proto::wire::TOOL_RUN_INPUT_ARGS_FEATURE];
+    let mut w = start_saying("tool-surface-tool-key", ToolSurfaces::all(ToolSurface::Tiered), &features).await;
+    let thread = worker_thread(&mut w, "Tool key").await;
+    let tid = thread_id(&thread);
+    opened(&mut w, &thread).await;
+
+    // The shapes it reads: run, a nested command and long polls included.
+    let post = |body: &str| json!({ "channel": "chores/todo", "body": body });
+    call(&mut w, "input-nested-post", &tid, TOOL_RUN, json!({ "name": TOOL_RUN, "input": { "name": "board_post", "args": post("nested") } })).await.expect("a nested command with `input` runs");
+    let long = json!({ "channel": "chores/todo", "wait": 1 });
+    call(&mut w, "input-long", &tid, TOOL_RUN, json!({ "name": "board_read", "input": long })).await.expect("a long poll with `input` runs");
+    call(&mut w, "text-long", &tid, TOOL_RUN, json!({ "name": "board_read", "args": long.to_string() })).await.expect("a long poll with text args runs");
+    // A `tool` beside the `name` it goes by says nothing.
+    call(&mut w, "name-long", &tid, TOOL_RUN, json!({ "name": "board_read", "tool": "wiki_write", "args": long })).await.expect("a long poll by its `name` runs");
+    // Named by `tool`, a read that does not wait long: run, at any level.
+    for (id, sent) in [
+        ("key-read", json!({ "tool": "board_read", "args": { "channel": "chores/todo" } })),
+        ("key-read-blank", json!({ "name": " ", "tool": "board_read", "args": { "channel": "chores/todo" } })),
+        ("key-read-nested", json!({ "name": TOOL_RUN, "args": { "tool": "board_read", "args": { "channel": "chores/todo" } } })),
+    ] {
+        let read = call(&mut w, id, &tid, TOOL_RUN, sent).await.expect("a short read named by `tool` runs");
+        assert_eq!(read["threads"][0]["root"]["body"], "nested", "{id}: {read}");
+    }
+
+    for (id, name, sent) in [
+        ("key-long", "board_read", json!({ "tool": "board_read", "args": long })),
+        ("key-consult", "consult_model", json!({ "tool": "consult_model", "args": { "prompt": "zephyrine", "blocking": false } })),
+        ("key-post", "board_post", json!({ "tool": "board_post", "args": post("zephyrine") })),
+        ("key-post-blank", "board_post", json!({ "name": "", "tool": "board_post", "args": post("zephyrine") })),
+        ("key-nested-post", "board_post", json!({ "name": TOOL_RUN, "args": { "tool": "board_post", "args": post("zephyrine") } })),
+    ] {
+        let said = call(&mut w, id, &tid, TOOL_RUN, sent).await.unwrap_err();
+        assert_eq!(said, format!("`tool_run` runs `{name}` only named by `name` (not `tool`) on this thread's machine (update Pill on that machine to run either): {{\"name\": \"{name}\", \"args\": {{...}}}}"), "{id}");
+    }
+    let events = w.member.events();
+    let done = |id: &str| events.iter().any(|event| event["cause"]["id"] == format!("tool:{tid}:{id}").as_str());
+    assert!(done("input-nested-post"), "recorded as the command, under its call");
+    assert!(!done("key-consult") && !done("key-post") && !done("key-post-blank") && !done("key-nested-post"), "a refused call does nothing");
+
+    w.node.close().await;
+    w.hub.stop().await;
+}
+
 /// `#6794` P2-9: a tiered worker finds `thread_create` (deferred, never in
 /// its core list) with `tool_find`, starts its own helper through
 /// `tool_run`, writes to it, and stops and settles a helper of that helper,
