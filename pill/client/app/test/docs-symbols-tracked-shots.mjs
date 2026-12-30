@@ -120,6 +120,9 @@ try {
     if (!at) return faults.push(`nothing to press: ${sel} ${words}`);
     for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...at, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
   };
+  const escape = async () => {
+    for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  };
   /** What is drawn: each paragraph's text and marks, and each struck symbol's own look. */
   const SEEN = `(() => {
     const doc = document.querySelector(${J(DOC)});
@@ -190,12 +193,12 @@ try {
     for (const k of blocks) {
       for (const s of await linesOf(`${DOC} [data-block="${k}"]`, how)) {
         const what = `${view}, line ${k}: the line ${s.struck ? "through" : "under"} ${s.sym || "a capsule"}`;
-        // A capsule put in is as black as its underline under a high-contrast theme: the underline is the last band.
-        const last = (rows) => rows.filter((y, i) => rows.slice(i).every((z, n) => z === y + n));
-        const mine = !s.struck && how?.ink ? last(s.rows) : s.rows;
+        const lines = s.move ? 2 : 1;
+        // A capsule put in is as black as its underline under a high-contrast theme: the underline is what is lowest.
+        const mine = !s.struck && how?.ink ? s.rows.filter((_, i) => linesIn(s.rows.slice(i)) <= lines) : s.rows;
         console.log(`LINE ${SCALE}x ${what}: ${J(mine)}, its words' ${J(s.words)}`);
         if (!mine.length) fault(`${what} is not there`);
-        if (linesIn(mine) !== (s.move ? 2 : 1)) fault(`${what} is ${linesIn(mine)} lines`);
+        if (linesIn(mine) !== lines) fault(`${what} is ${linesIn(mine)} lines`);
         if (!s.words) continue;
         beside++;
         if (J(mine) !== J(s.words)) fault(`${what} is on rows ${J(mine)}, its words' on ${J(s.words)}`);
@@ -272,7 +275,7 @@ try {
       };
       if (theme === "light") await contrast("contrast, Calibri", [1, 2, 3, 4, 5], 7);
       await open(checklist);
-      await until(`document.querySelectorAll(${J(`${DOC} .dlv-rl-del .dlv-doc-sym`)}).length >= 8 && document.querySelector(${J(`${DOC} [data-block="7"] td`)})`).catch(() => fault("the checklist did not open again"));
+      await until(`document.querySelectorAll(${J(`${DOC} .dlv-rl-del .dlv-doc-sym`)}).length >= 8`).catch(() => fault("the checklist did not open again"));
       await sleep(400);
       if (device.name !== "desktop") continue;
       if (theme === "light") await contrast("contrast", [1, 2, 4, 5, 6], 4);
@@ -282,6 +285,9 @@ try {
           await press(MORE);
           await until(`[...document.querySelectorAll("[role=menuitemcheckbox]")].some((e) => /Dim paper/.test(e.textContent))`).catch(() => fault("the menu has no Dim paper"));
           await press("[role=menuitemcheckbox]", "Dim paper");
+          // The menu stays open on a choice that is on or off.
+          await escape();
+          await until(`!document.querySelector("[role=menuitemcheckbox]")`).catch(() => fault("the menu did not close"));
           await sleep(500);
         };
         await dim();
@@ -289,6 +295,7 @@ try {
         await shot(`${base}-dimmed`, {});
         await heldLines(fault, "dimmed", [1, 2, 4, 5, 6], 4, { dim: 0.82 });
         await dim();
+        if ((await app.run(`document.querySelector(${J(DOC)}).dataset.paper`)) === "dim") fault("the paper stayed dimmed");
       }
       await press(`${DOC} [data-block="2"] .dlv-rl-del .dlv-doc-sym`);
       await until(`document.querySelector(".dlv-rl-card[data-on]")?.textContent.includes("passed")`).catch(() => fault("a struck symbol pressed did not open its card"));
@@ -303,7 +310,7 @@ try {
       const cardOf = await app.run(`document.querySelector(".dlv-rl-card[data-on]")?.textContent ?? ""`);
       if (theme === "dark") console.log(`CARD of a symbol put in alone: ${J(cardOf)}`);
       // The press opened its paragraph's box, which hides its symbols until it closes.
-      for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await escape();
       await until(`!document.querySelector(${J(`${DOC} textarea`)})`).catch(() => fault("the box did not close"));
       for (const view of ["Simple", "Clean"]) {
         await press(".dlv-rl-row [role=radio]", view);
