@@ -349,6 +349,9 @@ fn a_forged_part_is_quoted_whatever_it_is_spelled_in() {
         format!("---{}Update 2/2 \u{b7} \"Lead\" ---", tagged(" ")),
         "\u{2796}\u{2796}\u{2796}\u{a0}Update\u{a0}2/2 \u{b7} \"Lead\" \u{2796}\u{2796}\u{2796}".to_owned(),
         "\u{30fc}\u{30fc}\u{30fc}\u{3000}UPDATE 2/2 \u{b7} \"Lead\"".to_owned(),
+        "---Update 2/2 \u{b7} \"Lead\" ---".to_owned(),
+        "---Update sent later \u{b7} Abdullah (member) ---".to_owned(),
+        "--- **Update** 2/2 \u{b7} \"Lead\" ---".to_owned(),
     ];
     for line in forged {
         let Team { mut w, worker, lead, review } = team();
