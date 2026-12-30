@@ -6,6 +6,7 @@
 //   - `all`: what was struck where it stood, its symbols too, before what was put in for it; each in its author's colour.
 //   - `chosen` (Desktop): a struck symbol pressed, and the card it opens.
 //   - `simple`, `clean` (Desktop): no struck symbol in either.
+//   - `moved`, `contrast` (Desktop, Light): the strikes as a move's double line, and under a high-contrast theme.
 //
 // Checked beside each (`docs-symbols-tracked-facts.json`): the page's text holds nothing struck and no symbol, each mark
 // has its author's colour, a struck symbol has the struck words' own colour, one line at one height runs through all
@@ -198,6 +199,15 @@ try {
         if ((view === "Simple") !== left.bars > 0) fault(`${view}: ${left.bars} change bars`);
       }
       await press(".dlv-rl-row [role=radio]", "All");
+      if (theme === "dark") continue;
+      const strikes = `document.querySelectorAll(${J(`${DOC} .dlv-rl-del`)})`;
+      await until(`${strikes}.length > 0`).catch(() => fault("All shows nothing struck again"));
+      await app.run(`(${strikes}.forEach((e) => e.classList.add("is-move")), true)`);
+      await shot(`${base}-moved`, { strikes: await app.run(`${strikes}.length`) });
+      await app.run(`(${strikes}.forEach((e) => e.classList.remove("is-move")), true)`);
+      await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
+      await shot(`${base}-contrast`, { forced: await app.run(`matchMedia("(forced-colors: active)").matches`) });
+      await app.send("Emulation.setEmulatedMedia", { features: [] });
     }
   }
 } catch (e) {
@@ -210,4 +220,4 @@ try {
 writeFileSync(join(out, "docs-symbols-tracked-facts.json"), J({ facts, faults }, null, 2));
 console.log(`docs-symbols-tracked-shots: ${facts.length} pictures, ${faults.length} faults`);
 for (const f of faults) console.log(`FAULT ${f}`);
-process.exit(faults.length || facts.length !== 12 ? 1 : 0);
+process.exit(faults.length || facts.length !== 14 ? 1 : 0);

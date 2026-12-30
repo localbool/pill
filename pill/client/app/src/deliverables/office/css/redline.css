@@ -28,14 +28,15 @@ html[data-mode="paper"] .dlv-redline{--rl-0:#1F5FBF;--rl-1:#7A3DB8;--rl-2:#0B6E6
 /* The browser sets a line by the font of what it runs through, and the symbol font's stands taller: over a tick it would
    step up from the words', and over a large symbol miss it. So a symbol struck, a box of its own that no line of theirs
    runs into, has its own at their height. A solid symbol is as dark as the line, which would be lost on it: struck, a
-   symbol is drawn lighter, and nothing is cut from it or laid on the ground behind it, whatever that is. A capsule put
-   in, which is no text, has the words' underline so too. */
+   symbol is drawn lighter, and nothing is cut from it or laid on the ground behind it, whatever that is. What is drawn
+   lighter stands over what is only in the flow, so the line is placed, to come after it. A capsule put in, which is no
+   text, has the words' underline so too. */
 .dlv-office-doc :is(.dlv-rl-del .dlv-doc-sym,.dlv-rl-ins .dlv-doc-sym.is-unknown){--_ink:var(--rl-ink);display:inline-block;white-space:nowrap}
 .dlv-office-doc .dlv-rl-del .dlv-doc-sym::before{opacity:.65}
 /* What both share says nothing of height or place: `:is()` ranks as its longer selector and would win over each one's own. */
 .dlv-office-doc :is(.dlv-rl-del .dlv-doc-sym,.dlv-rl-ins .dlv-doc-sym.is-unknown)::after{content:"";display:inline-block;inline-size:100%;margin-inline-start:-100%}
 .dlv-office-doc .dlv-rl-ins .dlv-doc-sym.is-unknown::after{block-size:1.5px;vertical-align:-3.5px;background:linear-gradient(var(--_ink),var(--_ink))}
-.dlv-office-doc .dlv-rl-del .dlv-doc-sym::after{block-size:1.5px;vertical-align:calc(.3em - .75px);background:linear-gradient(var(--_ink),var(--_ink))}
+.dlv-office-doc .dlv-rl-del .dlv-doc-sym::after{position:relative;block-size:1.5px;vertical-align:calc(.3em - .75px);background:linear-gradient(var(--_ink),var(--_ink))}
 .dlv-office-doc .dlv-rl-del.is-move .dlv-doc-sym::after{block-size:3px;vertical-align:calc(.3em - 1.5px);background:linear-gradient(var(--_ink) 1px,transparent 1px 2px,var(--_ink) 2px)}
 @media (forced-colors:active){.dlv-office-doc :is(.dlv-rl-del .dlv-doc-sym,.dlv-rl-ins .dlv-doc-sym.is-unknown){--_ink:CanvasText}}
 .dlv-office-doc :is(.dlv-rl-ins,.dlv-rl-del).is-move{text-decoration-style:double;text-decoration-thickness:1px}

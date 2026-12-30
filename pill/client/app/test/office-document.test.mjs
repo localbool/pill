@@ -582,6 +582,8 @@ test("a struck symbol is drawn inside its strike, and holds no text of the page"
   assert.match(css, /\.dlv-rl-del \.dlv-doc-sym::after\{[^}]*vertical-align:calc\(\.3em - \.75px\)/);
   // Lighter than its line, which a solid symbol would hide; never cut by paper, which shows on a chosen change's tint.
   assert.match(css, /\.dlv-rl-del \.dlv-doc-sym::before\{opacity:\.65\}/);
+  // `opacity` lifts the symbol over all that is not placed: the line is, or it would run under the symbol.
+  assert.match(css, /\.dlv-rl-del \.dlv-doc-sym::after\{position:relative;/);
   assert.doesNotMatch(css, /\.dlv-doc-sym[^{]*\{[^}]*--dlv-paper/);
   assert.match(css, /@media \(forced-colors:active\)\{\.dlv-office-doc :is\([^{]*\)\{--_ink:CanvasText\}\}/);
 });
