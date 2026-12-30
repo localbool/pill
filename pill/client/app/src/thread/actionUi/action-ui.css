@@ -70,9 +70,11 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th .na-query{position:relative;padding-block:calc((var(--na-ctl) - 20px)/2)}
 .th .na-strip>:is(.na-query,.na-status:first-child)>.ic{position:absolute;inset-block-start:calc((var(--na-ctl) - 14px)/2);inset-inline-start:-25px;width:14px;height:14px}
 .th .na-query>.ic{color:var(--u-text-2)}
-.th .na-fact{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%;padding-inline:10px;border-radius:14px;background:var(--u-control);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+/* A fact is short and its chip one line, a capsule. One that is not (a text given to a command as a flag) takes two at most,
+   with room over and under them and its name on the first: the whole of it is Raw's. */
+.th .na-fact{display:inline-flex;align-items:flex-start;gap:5px;min-width:0;max-width:100%;padding-block:calc((var(--na-ctl) - 16px)/2);padding-inline:10px;border-radius:calc(var(--na-ctl)/2);background:var(--u-control);font:var(--u-t-small);font-variant-numeric:tabular-nums}
 .th .na-k{flex:none;color:var(--u-text-2)}
-.th .na-v{min-width:0;overflow-wrap:anywhere}
+.th .na-v{display:-webkit-box;min-width:0;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
 .th .na-status{position:relative;display:inline-flex;align-items:center;gap:4px;color:var(--u-text-2);font:var(--u-t-small)}
 .th .na-status>.ic{width:13px;height:13px;color:var(--na-go)}
 .th .na-flag{white-space:nowrap}
