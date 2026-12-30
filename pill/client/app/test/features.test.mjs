@@ -462,7 +462,7 @@ test("A vault's unlock per lease: the lease's credential, the Vault row and Open
   assert.match(setup, /<Show when=\{tokenVault && offered\(\) &&/);
   // Every call that may say a vault rests asks it too, and the wire's own names hold no second word for it.
   assert.match(bare("settings/integrations/Area.tsx"), /perLease = hasFeature\("vault_lease"\)/);
-  assert.match(bare("settings/integrations/ThreadSuggestCard.tsx"), /health\(x, k, [^\n]*, hasFeature\("vault_lease"\)\)/);
+  assert.match(bare("settings/integrations/ThreadSuggestCard.tsx"), /health\(x, k, [^\n]*, hasFeature\("vault_lease"\), machines\.loaded\(\)\)/);
   for (const file of ["asks/SecretLeasePart.tsx", "asks/secretLease.ts", "settings/integrations/Detail.tsx", "settings/integrations/SetupKinds.tsx"]) assert.doesNotMatch(bare(file), /\bVAULT_LEASE\b|vaultLeaseHub/, file);
 });
 

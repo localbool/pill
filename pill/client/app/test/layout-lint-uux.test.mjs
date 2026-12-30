@@ -1014,6 +1014,29 @@ test("the scraped AUDIT_EXPR and FLOORS_EXPR still run in a page and hold a plai
   }
 });
 
+test("card-head-alignment: a card's icon and chevron beside its title's first line, however many it has, on a phone and wider; each fault said", BROWSER, async () => {
+  const p = await page(390, 844);
+  /** A card's head whose title is two lines of 20px, its icon and chevron `icon` and `chev` px down from the title's top. */
+  const card = (icon, chev, more = "") => {
+    const at = (x, y, w, h) => `position:absolute;left:${x}px;top:${y}px;width:${w}px;height:${h}px;${more}`;
+    return `<main class="main"><details open class="um-int-card"><summary class="ue-card-h" style="display:block;position:relative;height:60px"><svg class="ue-card-i" style="${at(0, icon, 16, 16)}"></svg><span class="ue-card-t" style="position:absolute;left:24px;top:6px;width:200px;height:40px;line-height:20px">Let Atlas use a name on two lines</span><svg class="ue-chev" style="${at(240, chev, 14, 14)}"></svg></summary></details></main>`;
+  };
+  const faults = async (html, frame = "phone") => {
+    await p.run(`(document.documentElement.dataset.uAt = ${JSON.stringify(frame)}, document.body.innerHTML = ${JSON.stringify(html)}, true)`);
+    return (await p.run(AUDIT_EXPR)).filter((f) => f.rule === "card-head-alignment").map((f) => f.detail.replace(/^.*: its /, ""));
+  };
+  try {
+    assert.deepEqual(await faults(card(8, 9)), [], "both on the first line");
+    assert.deepEqual(await faults(card(18, 19)), ["icon stands 10px off its title's first line", "chevron stands 10px off its title's first line"], "level with the middle of two lines");
+    assert.deepEqual(await faults(card(-14, 9)), ["icon stands -22px off its title's first line"], "on a line of its own over it");
+    assert.deepEqual(await faults(card(8, 9).replace("left:240px", "left:100px")), ["chevron is not beside its title"], "drawn over it");
+    assert.deepEqual(await faults(card(8, 9), "desk"), [], "wider, the same");
+    assert.deepEqual(await faults(card(18, 19), "desk"), ["icon stands 10px off its title's first line", "chevron stands 10px off its title's first line"]);
+  } finally {
+    await p.close();
+  }
+});
+
 // ------------------------------------------------------------------ the trails (CRUMBS_EXPR)
 test("crumb-target, crumb-line, crumb-edge, crumb-title, crumb-current, header-back: a good trail has none; each fault is caught, alone", BROWSER, async () => {
   const p = await page(1440, 900);

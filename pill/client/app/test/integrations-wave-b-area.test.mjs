@@ -927,7 +927,7 @@ test("a routine counts only while its trigger is watched: on, and in a place tha
   assert.deepEqual(used(r("on", project("prj_archived"))), []);
   assert.match(source("settings/integrations/AccessSheet.tsx"), /\.filter\(\(p\) => !p\.archived && str\(p\.state\) !== "archived" && str\(p\.id\)\)/);
   assert.match(area, /triggersUsed\(routines\(\), x\.e, places\(\)\)/);
-  assert.match(area, /unlistedRow\(x, r\.profiles\(\), m, routines\(\), places\(\)\)/);
+  assert.match(area, /unlistedRow\(x, r\.profiles\(\), m, routines\(\), places\(\), here\)/);
 });
 
 test("the triggers a connection's routines use, each once, by either id", () => {

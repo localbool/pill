@@ -893,7 +893,8 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
       >
         <header class="pgh u-trail-h">
           <ScreenTrail shape="stacked" onGo={goUp} />
-          <h1 class="tt who one akv-t u-trail-who" tabindex="-1" title={q.row() ? q.title() : undefined}>
+          {/* Whole, on as many lines as it takes: it names the profile asked for at its end, which a cut would hide. */}
+          <h1 class="tt who one akv-t u-trail-who" id={q.row() ? `${group}-t` : undefined} tabindex="-1" title={q.row() ? q.title() : undefined} data-whole="">
             <bdi>{q.row() ? q.title() : t("settingsInline.accessRequestCard.ask2")}</bdi>
           </h1>
           {actions()}
@@ -915,7 +916,7 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
             <header class="akv-h">
               <Show when={!phone()}>
                 <div class="akv-tr">
-                  <h1 class="tt akv-t" id={`${group}-t`} tabindex="-1" title={q.title()}>
+                  <h1 class="tt akv-t" id={`${group}-t`} tabindex="-1" title={q.title()} data-whole="">
                     <bdi>{q.title()}</bdi>
                   </h1>
                   {actions()}
