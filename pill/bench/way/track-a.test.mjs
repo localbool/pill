@@ -919,6 +919,13 @@ test("callsFromSessionLines reads Claude Code and Codex calls with their answers
   assert.deepEqual(foundIn(calls[0].result, ["rule_add", "rule_edit", "rule"]), ["rule_add", "rule_edit"]);
 });
 
+test("callsFromSessionLines reads a tool_run named by tool where its name is left out or blank", () => {
+  const ran = (input) => callsFromSessionLines([{ type: "tool_use", id: "t", name: "mcp__pill__tool_run", input }])[0].runs;
+  for (const input of [{ tool: "rule_add" }, { name: null, tool: "rule_add" }, { name: " ", tool: "rule_add" }, { name: "rule_add", tool: "rule_edit" }]) assert.equal(ran(input), "rule_add", JSON.stringify(input));
+  assert.equal(ran({ name: 7, tool: "rule_add" }), null);
+  assert.equal(ran({}), null);
+});
+
 test("callsFromSessionLines reads the calls a Codex Code Mode script made, once each, in the order they started", () => {
   // As codex-cli 0.179.0 writes them for gpt-6-luna.
   const item = (id, tool, args, { at, thread = "t1", server = "pill", ...more } = {}) => ({ type: "event_msg", payload: { type: "item_completed", thread_id: thread, item: { type: "McpToolCall", id, server, tool, arguments: args, status: "completed", result: { content: [{ type: "text", text: `${tool} answered` }], isError: false }, ...more }, started_at_ms: at } });

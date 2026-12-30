@@ -152,6 +152,13 @@ const parsed = (v) => {
   }
 };
 
+/** The tool a `tool_run` names: its `name`, or its `tool` where that is left out, null or blank (`pill_proto::tool_run::name_key_in`). */
+const ranName = (args) => {
+  const blank = (v) => typeof v === "string" && !v.trim();
+  const named = (args?.name == null || blank(args.name)) && typeof args?.tool === "string" && !blank(args.tool) ? args.tool : args?.name;
+  return typeof named === "string" ? named : null;
+};
+
 /** The text of a tool answer, whatever shape the harness wrote it in. */
 function answerText(v) {
   if (v == null) return "";
@@ -186,7 +193,7 @@ export function callsFromSessionLines(values = []) {
   const items = new Map();
   const take = (id, tool, input) => {
     const args = parsed(input);
-    const c = { id: id ?? null, tool, runs: tool === "tool_run" ? (typeof args?.name === "string" ? args.name : null) : tool, args: args ?? null, args_object: tool === "tool_run" ? !!args?.args && typeof args.args === "object" && !Array.isArray(args.args) : null, result: null, error: null, at: null };
+    const c = { id: id ?? null, tool, runs: tool === "tool_run" ? ranName(args) : tool, args: args ?? null, args_object: tool === "tool_run" ? !!args?.args && typeof args.args === "object" && !Array.isArray(args.args) : null, result: null, error: null, at: null };
     calls.push(c);
     if (id) byId.set(id, c);
     return c;
