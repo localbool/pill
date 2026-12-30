@@ -307,7 +307,7 @@ pub struct JobSandbox {
     /// Red or green: a later job reads this run's, never an older one's.
     #[serde(default, skip_serializing_if = "is_false")]
     pub force: bool,
-    /// `macos`, `windows` or `android`, where allowed; unset: Linux.
+    /// macos, windows, android; unset: Linux.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os: Option<String>,
 }

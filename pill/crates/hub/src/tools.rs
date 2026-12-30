@@ -3608,7 +3608,7 @@ const CROSS_PROJECT_SAID: &str = "1 to 32 changes, in one or more projects, the 
 const SINGLE_PROJECT_SAID: &str = "All in one project, or all outside projects.";
 /// What `job_start` says of a sandbox's `os`: as offered, and where Windows
 /// and Android are not ([`Catalog::without_sandbox_screens`]).
-const OS_SAID: &str = "`macos`, `windows` or `android`, where allowed; unset: Linux.";
+const OS_SAID: &str = "macos, windows, android; unset: Linux.";
 const OS_SAID_WITHOUT_SCREENS: &str = "`macos` where allowed; unset: Linux.";
 /// What both say of an icon of the View's own.
 const VIEW_ICON_SAID: &str = " Pick a fitting icon: a service's brand or your own file (`custom_icon`), else a standard `icon`.";
