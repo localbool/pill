@@ -823,10 +823,11 @@ async fn a_call_from_elsewhere_keeps_its_store_and_is_told_what_it_cannot_do() {
 
 /// On a hub that offers it, a machine that does not say it holds a browser for
 /// a call from elsewhere (an older one, Windows, a Linux kernel that cannot) is
-/// never sent one; a cloud browser's call goes as it always did.
+/// never sent one; a cloud browser's call goes as it always did, and so does one
+/// sure to open no browser, held as any other call from elsewhere is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_machine_that_holds_no_browser_is_never_sent_a_call_for_one() {
-    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
     let mut w = World::open_with("integrations-no-held-browser", &features, Runs::Laptop, |hub, plugins, _studio| {
         every_bundled(plugins);
         hub.set_env("PILL_HUB_FEATURES", pill_proto::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE);
@@ -846,6 +847,45 @@ async fn a_machine_that_holds_no_browser_is_never_sent_a_call_for_one() {
     w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ended) })).await;
     let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
     assert!(answer["hint"].as_str().is_some_and(|hint| hint.contains("cloud browser only for threads on its own machine")), "{answer}");
+
+    for argv in [&["skills", "get", "core"][..], &["--json", "skills", "list"], &["--version"], &["open", "--help"]] {
+        let call = w.call(EXEC_TOOL, json!({ "integration": "agent-browser", "args": argv })).await;
+        let order = w.studio_runs_for(&call, "said\n").await;
+        assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.proxied && !run.remote_browser && run.argv == words(argv)), "{argv:?}: {:?}", order.op);
+        let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+        assert_eq!((answer["exit_code"].as_i64(), answer["stdout"].as_str()), (Some(0), Some("said\n")), "{argv:?}: {answer}");
+    }
+    // One that fails is told nothing of browsers, whatever it was asked for.
+    let call = w.call(EXEC_TOOL, json!({ "integration": "agent-browser", "args": ["skills", "get", "launch"] })).await;
+    let order = tokio::time::timeout(QUICK, w.studio.until("the studio's order", order_of)).await.expect("the studio is asked");
+    let ended = IntegrationRunOutput { exit_code: Some(1), stderr: "✗ Skill not found: launch.".into(), ..IntegrationRunOutput::default() };
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ended) })).await;
+    let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+    assert!(answer["exit_code"] == 1 && !answer["hint"].as_str().is_some_and(|hint| hint.contains("browser")), "{answer}");
+
+    // Whatever is not sure to is still a browser's, and so is any `batch`.
+    for (argv, stdin) in [
+        (&["get", "url"][..], None),
+        (&["session", "list"], None),
+        (&["nothing-known"], None),
+        (&["skills", "install", "x"], None),
+        (&["--session", "a", "skills", "get", "core"], None),
+        (&["open", "https://example.com", "--user-agent", "--help"], None),
+        (&["open", "--", "--version"], None),
+        (&["batch", "skills get core"], None),
+        (&["batch", "skills get core", "open https://example.com"], None),
+        (&["batch", "--help"], None),
+        (&["batch"], Some(r#"[["skills", "get", "core"]]"#)),
+        (&["batch"], Some(r#"[["open", "https://example.com"]]"#)),
+    ] {
+        let mut args = json!({ "integration": "agent-browser", "args": argv });
+        if let Some(stdin) = stdin {
+            args["stdin"] = json!(stdin);
+        }
+        let why = w.refused(EXEC_TOOL, args).await;
+        assert!(why.contains("cannot open a browser for another machine or a sandbox"), "{argv:?} {stdin:?}: {why}");
+    }
+    assert!(tokio::time::timeout(Duration::from_millis(500), w.studio.until("an order", order_of)).await.is_err(), "refused before the machine is asked");
 }
 
 /// What reaches the member's own Chrome (`itm_01MAWCPG9TY5EHDT06M4WRKTX1`),
@@ -976,6 +1016,14 @@ async fn a_call_from_elsewhere_drives_a_browser_where_its_machine_holds_one() {
     w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ended) })).await;
     let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
     assert!(answer["hint"].as_str().is_some_and(|hint| hint.contains("could not start its browser")), "{answer}");
+
+    // One sure to open none is not marked so; a `batch` of the same is.
+    for (argv, held) in [(&["skills", "get", "core"][..], false), (&["--version"], false), (&["batch", "skills get core"], true)] {
+        let call = w.call(EXEC_TOOL, json!({ "integration": "agent-browser", "args": argv })).await;
+        let order = w.studio_runs_for(&call, "said\n").await;
+        assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.proxied && run.remote_browser == held), "{argv:?}: {:?}", order.op);
+        assert_eq!(w.result(&call).await.error, None);
+    }
 
     // No other integration is ever marked so.
     let call = w.call(EXEC_TOOL, json!({ "integration": "bruno", "args": ["run"] })).await;

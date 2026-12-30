@@ -3111,10 +3111,14 @@ pub(crate) const AGENT_BROWSER_CLOUD_ELSEWHERE_HINT: &str = "Web Browser drives 
 /// Whether a call from elsewhere, of the integration `entry` is, drives a
 /// browser its host holds for it: an audited built-in's that says so
 /// (`runtime.remote_browser`), and not one that names a cloud browser, itself
-/// or in its profile, which runs as any other call does.
+/// or in its profile, nor one sure to open none (`skills get core`,
+/// [`AgentBrowserCall::opens_no_browser`]): either runs held as any other call
+/// from elsewhere does, on a machine that holds no browser too.
+///
+/// [`AgentBrowserCall::opens_no_browser`]: pill_proto::AgentBrowserCall::opens_no_browser
 fn drives_held_browser(entry: &Entry, profile: Option<&IntegrationProfileRow>, argv: &[String]) -> bool {
     let manifest = &entry.manifest;
-    if !manifest.runtime.remote_browser || !manifest.built_in || manifest.tier == IntegrationTier::Custom {
+    if !manifest.runtime.remote_browser || !manifest.built_in || manifest.tier == IntegrationTier::Custom || pill_proto::AgentBrowserCall::opens_no_browser(argv) {
         return false;
     }
     let call = pill_proto::AgentBrowserCall::read(argv);
@@ -4332,7 +4336,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
             if confined && integration == "github" && out.exit_code != Some(0) && github_git_blocked_stderr(&out.stderr) {
                 answer["hint"] = json!(GITHUB_GIT_BLOCKED_HINT);
             }
-            if proxied && integration == sessions::AGENT_BROWSER && out.exit_code != Some(0) && browser_not_started(&out.stderr) {
+            if proxied && integration == sessions::AGENT_BROWSER && out.exit_code != Some(0) && browser_not_started(&out.stderr) && !pill_proto::AgentBrowserCall::opens_no_browser(&argv) {
                 answer["hint"] = json!(match (holds_browsers, held_browser) {
                     (false, _) => AGENT_BROWSER_HERE_ALONE_HINT,
                     (true, true) => AGENT_BROWSER_ELSEWHERE_HINT,
