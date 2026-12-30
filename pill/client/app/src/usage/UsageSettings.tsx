@@ -65,6 +65,12 @@ const FIRST = 12;
 /** The list an open price editor is in: "Unpriced models" or "Model prices". A model can be in both at once. */
 type OpenSlot = "unpriced" | "listed";
 
+/**
+ * `list` with the open row it no longer has back at `was`, where it was last shown (-1: at the end). Left in place it is
+ * never moved: a browser without `moveBefore` (WebKit) takes a moved row out and puts it back, and its focus is lost.
+ */
+const keptAt = <T,>(list: T[], row: T, was: number): T[] => (was < 0 ? [...list, row] : [...list.slice(0, was), row, ...list.slice(was)]);
+
 /** What `usage_settings` answers, with the built-in plans it also carries. */
 type Got = Settings & { planCatalog?: CatalogPlan[] };
 
@@ -581,12 +587,13 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
   const rowOf = (m: string): PriceRow | undefined => rows().find((r) => r.id === m || r.name === m);
   /**
    * The unpriced models, and the one open among them until it is closed: one asked for from the ledger may not be in the
-   * list yet, and a save still out when its editor was left takes the model off the list under the one opened since.
+   * list yet, and a save still out when its editor was left takes the model off the list under the one opened since. It
+   * stays where it was (`last`: what was shown before).
    */
-  const shownUnpriced = createMemo((): Unpriced[] => {
+  const shownUnpriced = createMemo<Unpriced[]>((last = []) => {
     const list = unpriced();
     const m = openIn() === "unpriced" ? open() : "";
-    return m && !list.some((u) => u.name === m) ? [...list, { key: m, name: m }] : list;
+    return m && !list.some((u) => u.name === m) ? keptAt(list, { key: m, name: m }, last.findIndex((u) => u.name === m)) : list;
   });
 
   const [q, setQ] = createSignal("");
@@ -594,9 +601,10 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
   const found = createMemo(() => searchRows(rows(), q()));
   /**
    * The first rows, and the open one wherever it sorts: a price set on another model never takes its editor away. Nor
-   * does its own last price dropped by a write from an editor left since: its row stays, with no price, until closed.
+   * does its own last price dropped by a write from an editor left since: its row stays where it was (`last`: what was
+   * listed before), with no price, until closed.
    */
-  const listed = createMemo(() => {
+  const listed = createMemo<PriceRow[]>((last = []) => {
     const short = !q().trim() && !all();
     const head = short ? found().slice(0, FIRST) : found();
     const m = openIn() === "listed" ? open() : "";
@@ -604,7 +612,7 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
     const row = rows().find((r) => r.id === m);
     if (row) return short ? [...head, row] : head;
     const gone: PriceRow = { id: m, name: openName() || m, provider: "", rates: null, rules: { contextTiers: [], peakWindows: [] }, own: null, owns: [] };
-    return [...head, ...searchRows([gone], q())];
+    return searchRows([gone], q()).length ? keptAt(head, gone, last.findIndex((r) => r.id === m)) : head;
   });
   /** Whether a model found is not listed: the open row whose price is gone is listed, but is none of those found. */
   const more = () => found().some((r) => !listed().some((l) => l.id === r.id));
@@ -723,7 +731,8 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
         </Sec>
       </Show>
 
-      <Show when={rows().length || listed().length}>
+      {/* Kept while a listed model's price is open, even one a search leaves out: the search box is in it. */}
+      <Show when={rows().length || (open() && openIn() === "listed")}>
         <Sec title={t("usage.usage.modelPrices")} id={ids.mp} class="u-set-sec r5p">
           <p class="u-set-lead">{t("usage.usageSettings.perMillionTokensOwnPrice")}</p>
           <div class="u-set-bar">

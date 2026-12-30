@@ -1166,14 +1166,19 @@ test("Usage: a model with only a price that starts later, in both lists or one, 
   }
 });
 
-test("Usage: a price being typed stays, with its field, text and focus, as a write from the editor left before moves its model to the other list", { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
+// WebKit has no `moveBefore`: there a row that is moved is taken out and put back, and loses the focus.
+for (const moves of [true, false]) test(`Usage: a price being typed stays, with its field, text, focus and place, as a write from the editor left before moves its model to the other list, ${moves ? "with" : "without"} moveBefore`, { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const app = await openApp({ width: 1440, height: 900, signal: t.signal });
   try {
     await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
     const { drawn, kept, focusOn, typed } = priceTyping(app);
     const { page, list, unpricedRow, pricedRow, setPrice, pick, press, editors, cancel, elsewhere } = crossing(app);
+    assert.equal(await app.run(`typeof Element.prototype.moveBefore`), "function", "this Chrome has moveBefore");
+    if (!moves) assert.equal(await app.run(`(delete Element.prototype.moveBefore, typeof document.body.moveBefore)`), "undefined");
     await holdPricing(app);
+    // The pricing read as from a hub with other models to price, before kimi-k3 and after it.
+    await app.run(`(() => { const p = __pill.the(), o = p.read.bind(p); p.read = (n, a) => o(n, a).then((r) => (n === 'usage.dashboard' && r?.unpricedModels ? { ...r, unpricedModels: [...r.unpricedModels, 'acme-1', 'zeta-1', 'zeta-2'].sort() } : r)); return true; })()`);
     await holdWrites(app);
     await tickable(app);
     // The hub's reply as from one that knows only the models in `__only`: thirteen, one more than are listed at first.
@@ -1185,12 +1190,15 @@ test("Usage: a price being typed stays, with its field, text and focus, as a wri
     const showAll = () => app.run(`${list}.querySelector('.r5p-all')?.textContent.trim() ?? null`);
     assert.equal(await showAll(), "Show all 13");
     const field = (label) => `[...${page}.querySelectorAll('form.r5p-ed .r5p-grid .r5p-f')].find((f) => f.querySelector('.kl').textContent.trim() === ${J(label)}).querySelector('input')`;
+    /** Where a row is in its list, and of how many. */
+    const place = (row) => app.run(`(() => { const all = [...${row}.parentElement.children]; return [all.indexOf(${row}), all.length]; })()`);
     const one = async (where, when) => {
       const now = await editors();
       assert.deepEqual([now.in, now.why], [[where], []], when);
     };
 
     // Unpriced to priced: saved, cancelled and opened again while the save is out.
+    assert.deepEqual(await place(unpricedRow), [1, 4]);
     await setPrice();
     await app.until(`!!${page}.querySelector('form.r5p-ed')`);
     assert.ok(await app.run(typeIn(field("Input"), "1.5")));
@@ -1212,6 +1220,7 @@ test("Usage: a price being typed stays, with its field, text and focus, as a wri
     await drawn();
     await kept(unpricedRow, "4.2", "saved, the pricing read in");
     await one("unpriced", "saved, the pricing read in: one editor");
+    assert.deepEqual(await place(unpricedRow), [1, 4], "saved, the pricing read in: where it was");
     await typed("5");
     await kept(unpricedRow, "4.25", "saved, typed on");
     await cancel();
@@ -1230,6 +1239,7 @@ test("Usage: a price being typed stays, with its field, text and focus, as a wri
       await pick();
       await focusOn(pricedRow);
       await typed("4.2");
+      assert.equal((await place(pricedRow))[0], 0, `${when}: an own price sorts first`);
       await answer(app, "go()");
       await app.until(`${pricedRow}?.querySelector('.r5p-own') === null && window.__held.length > 0`, 20_000);
       await drawn();
@@ -1239,6 +1249,7 @@ test("Usage: a price being typed stays, with its field, text and focus, as a wri
       await drawn();
       await kept(pricedRow, "4.2", `${when}: dropped, the pricing read in`);
       await one("listed", `${when}: dropped, one editor`);
+      assert.equal((await place(pricedRow))[0], 0, `${when}: dropped, where it was`);
       await typed("5");
       await kept(pricedRow, "4.25", `${when}: dropped, typed on`);
     };
@@ -1268,6 +1279,13 @@ test("Usage: a price being typed stays, with its field, text and focus, as a wri
     await landHeld(app);
     await app.until(`!${unpricedRow}`, 20_000);
     await dropped("the only model");
+    // A search that leaves it out leaves the search box, still typed in.
+    await app.run(`(window.__q = ${list}.querySelector('.r5p-q input'), true)`);
+    await search("zzz");
+    await drawn();
+    assert.deepEqual(await app.run(`[window.__q.isConnected, document.activeElement === window.__q, window.__q.value, ${list}.querySelectorAll('.r5p-pick').length, !!${list}.querySelector('.u-set-none')]`), [true, true, "zzz", 0, true]);
+    await search("");
+    await app.until(`!!${pricedRow}?.querySelector('form.r5p-ed')`);
     await closed("the only model");
     assert.ok(!(await app.run(`!!${list}`)), "no model to list");
   } finally {
