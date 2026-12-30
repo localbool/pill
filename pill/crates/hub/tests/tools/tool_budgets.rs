@@ -3011,18 +3011,18 @@ fn lazy_first_reached_fit_the_opening() {
     // outward edits out, `HIVE_NOTE_LAZY`, and put `job_start` in; 5B put
     // `item_hold` in); `HIVE_FULL` is the full surface's. Edited only on
     // purpose.
-    // Headroom (`LAZY-TRACE`, 2026-12-28): tiered, 19 tools in 14,715 B
-    // (1,669 B left), `job_start` (slim, 1,456 B) the last taken, so growth
-    // past 1,669 B evicts `job_start` and fails here at once; full, 23 in
-    // 16,340 B (44 B left), every one said before among them, but the seven
-    // after `wiki_index` are outside `HIVE_FULL`, so growth past 44 B evicts
+    // Headroom (`LAZY-TRACE`, 2026-12-30): tiered, 19 tools in 14,752 B
+    // (1,632 B left), `job_start` (slim, 1,496 B) the last taken, so growth
+    // past 1,632 B evicts `job_start` and fails here at once; full, 23 in
+    // 16,321 B (63 B left), every one said before among them, but the seven
+    // after `wiki_index` are outside `HIVE_FULL`, so growth past 63 B evicts
     // one of them unseen, and `HIVE_PREFIX_SPARE` is the first to fail (past
-    // 1,068 B). Either way re-weigh `HIVE_FIRST_REACHED` or trim on purpose,
+    // 1,087 B). Either way re-weigh `HIVE_FIRST_REACHED` or trim on purpose,
     // never bump a constant to pass.
     const HIVE_TIERED: &[&str] = &[
         "tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply", "thread_ask_peer",
         "thread_answer_peer", "item_stuck", "item_hold", "outcome_propose",
-        // Said slim (1.9 KB and 1.4 KB), beside every one of them.
+        // Said slim (1.3 KB and 1.5 KB), beside every one of them.
         "item_file", "job_start",
     ];
     const WORKER_FULL: &[&str] = &["thread_register", "wiki_read", "record_rows", "recall_ask", "board_read", "item_claim", "item_close", "board_post", "board_reply"];
@@ -3087,7 +3087,7 @@ fn lazy_first_reached_fit_the_opening() {
 /// integration or in a cloud sandbox. On the full surface, where every Hive
 /// is listed them, they stay lazy.
 ///
-/// What room is left (428 B after 15,956 B) goes to its smallest unranked
+/// What room is left (429 B after 15,955 B) goes to its smallest unranked
 /// tools (`node::lazy_tools::note_rank`): `integration_catalog` where listed,
 /// and `hold_release`; `integration_exec` and, in a cloud sandbox, its preview
 /// and file tools are too large for it and stay lazy. Growth in a schema said
@@ -3248,8 +3248,9 @@ const HIVE_PREFIX_SPARE: usize = 1_024;
 /// demoted, the tools it coordinates by stay in `HIVE_FIRST_REACHED`, each
 /// listed to the Hive under both surfaces and under the per-tool cap (so a
 /// lazy harness may be told it; `ask_raise` is left lazy, `HIVE_NOTE_LAZY`),
-/// and `board_post` is said in both of its openings, ranked ahead of the large `item_file` and `ask_raise`. On the
-/// full one, [`HIVE_PREFIX_SPARE`] is left after the last of [`HIVE_FULL`].
+/// and `board_post` is said in both of its openings, ranked, as `board_reply`
+/// is, ahead of the large `item_file` and `ask_raise`. On the full one,
+/// [`HIVE_PREFIX_SPARE`] is left after the last of [`HIVE_FULL`].
 #[test]
 fn a_hive_always_reaches_its_board_items_and_asks_first() {
     let first = pill_proto::command::first_reached(Core::Hive);
@@ -3257,8 +3258,10 @@ fn a_hive_always_reaches_its_board_items_and_asks_first() {
         assert!(first.contains(name), "`{name}` is not in the Hive's first reached: {first:?}");
     }
     let at = |name: &str| first.iter().position(|declared| *declared == name).unwrap();
-    for large in ["item.file", "ask.raise"] {
-        assert!(at("board.post") < at(large), "`board.post` is ranked after `{large}`");
+    for board in ["board.post", "board.reply"] {
+        for large in ["item.file", "ask.raise"] {
+            assert!(at(board) < at(large), "`{board}` is ranked after `{large}`");
+        }
     }
     let caller = AssistantCaller::Hive;
     for surface in [ToolSurface::Full, ToolSurface::Tiered] {
@@ -3349,16 +3352,23 @@ fn pi_eager(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
     (out, used)
 }
 
-/// With the hub's own schemas on the tiered surface, Pi keeps bare the
-/// tools a Hive coordinates by and the ones a thread outside every project
-/// talks with. `thread_create` ranks ahead of them and is never picked
-/// ([`PI_EAGER_SKIP`]), so the same holds however short it gets.
+/// With the hub's own schemas, Pi keeps bare the tools a Hive coordinates by
+/// and the ones a thread outside every project talks with on the tiered
+/// surface, and the ones a worker works by on the full one (its tiered list
+/// is short enough to be registered whole). `thread_create` ranks ahead of
+/// them and is never picked ([`PI_EAGER_SKIP`]), so the same holds however
+/// short it gets.
 #[test]
 fn pi_eager_tools_keep_the_board_and_channels_bare() {
     const HIVE: &[&str] = &["thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_hold", "item_renew", "board_read", "board_post", "board_reply"];
     const HOME: &[&str] = &["thread_send", "record_rows", "channel_send", "project_create", "discussion_create", "channel_unsend", "channel_edit", "channel_react"];
-    for (kind, tier, caller, wanted) in [("hive", Core::Hive, AssistantCaller::Hive, HIVE), ("home", Core::Home, AssistantCaller::Work, HOME)] {
-        let live = listed_for(held_to(every_tool(), &caller), &caller, ToolSurface::Tiered);
+    const WORKER: &[&str] = &["thread_send", "item_claim", "item_close", "board_post", "record_rows", "job_output", "thread_register", "project_check_in_state", "threads_index"];
+    for (kind, tier, caller, surface, wanted) in [
+        ("hive", Core::Hive, AssistantCaller::Hive, ToolSurface::Tiered, HIVE),
+        ("home", Core::Home, AssistantCaller::Work, ToolSurface::Tiered, HOME),
+        ("worker", Core::Worker, AssistantCaller::Worker { drafts_outward: false }, ToolSurface::Full, WORKER),
+    ] {
+        let live = listed_for(held_to(every_tool(), &caller), &caller, surface);
         let mut short = live.clone();
         let create = short.iter_mut().find(|tool| tool.name == "thread_create").unwrap_or_else(|| panic!("{kind} is not listed `thread_create`"));
         create.description = "Start a thread.".into();
@@ -3366,8 +3376,8 @@ fn pi_eager_tools_keep_the_board_and_channels_bare() {
         for (list, said) in [(&live, "live"), (&short, "short")] {
             let size = list.iter().find(|tool| tool.name == "thread_create").map(pi_registered).unwrap();
             let (eager, used) = pi_eager(list, tier);
-            eprintln!("PI {kind} Tiered: thread_create {size} B ({said}), never picked");
-            eprintln!("PI {kind} Tiered: {used} B of {PI_EAGER_BUDGET}: {}", eager.join(", "));
+            eprintln!("PI {kind} {surface:?}: thread_create {size} B ({said}), never picked");
+            eprintln!("PI {kind} {surface:?}: {used} B of {PI_EAGER_BUDGET}: {}", eager.join(", "));
             if said == "short" {
                 assert!(size < PI_EAGER_PER_TOOL_MAX / 2, "{kind}: the short `thread_create` is {size} B, not well under the cap");
             }
