@@ -378,6 +378,39 @@ describe("a pinned card's revision", () => {
     assert.equal(C.inlineRev({ head_revision: "rev_2" }, true, "rev_p3"), "rev_2");
   });
 
+  test("its drag out hands over the pinned revision, never another thread's newer head", () => {
+    // A's card pinned on its own rev_1 while B's rev_2 is the head: dragging A's card out stages A's rev_1.
+    const pinned = { head_revision: "rev_2", thread_revision: tr(30, 30, 1, true, { id: "rev_1" }) };
+    assert.equal(C.dragRev(pinned), "rev_1", "A's revision, not B's head");
+    assert.equal(C.dragsLocal(pinned), false, "the file on this computer is B's head: never handed out for A's");
+    for (const state of ["rejected", "superseded"]) {
+      const gone = { head_revision: "rev_2", thread_revision: tr(30, 30, 1, false, { id: "rev_1", state }) };
+      assert.equal(C.dragRev(gone), "rev_1", state);
+      assert.equal(C.dragsLocal(gone), false, state);
+    }
+    // Pinned on the head itself (B's later write a proposal still waiting): the head, and the local file is it.
+    const onHead = { head_revision: "rev_1", thread_revision: tr(30, 30, 1, true, { id: "rev_1" }) };
+    assert.equal(C.dragRev(onHead), "rev_1");
+    assert.equal(C.dragsLocal(onHead), true);
+    // Unpinned: the head as it moves; no revision at all: the live file.
+    const unpinned = { head_revision: "rev_2", thread_revision: tr(30, 30, 1, false, { id: "rev_1" }) };
+    assert.equal(C.dragRev(unpinned), "rev_2");
+    assert.equal(C.dragsLocal(unpinned), true);
+    assert.equal(C.dragRev({ head_revision: "rev_2" }), "rev_2");
+    assert.equal(C.dragRev({}), null);
+    assert.equal(C.dragsLocal({}), true);
+    // Wired: the stage's key and address both name `dragRev`, and the local file only while the card shows the head.
+    const card = code(read("thread/DeliverableCard.tsx"));
+    const from = card.indexOf("const dragOut = (): DragOut | null => {");
+    const body = card.slice(from, card.indexOf("const staging", from));
+    assert.ok(from > 0 && body.length > 0, "the card's dragOut");
+    assert.match(body, /if \(s && dragsLocal\(d\) && here\(\) && isLocalAbsolutePath\(s\.path\)\) return \{ kind: "local"/);
+    assert.match(body, /const rev = dragRev\(d\);/);
+    assert.match(body, /key: `dlv:\$\{d\.id\}:\$\{rev \?\? "live"\}`/);
+    assert.match(body, /fileAddressOf\(d, rev, "attachment"/);
+    assert.doesNotMatch(body, /head_revision/, "never the record's head directly");
+  });
+
   test("m-A: its detail is read again when its pin moves or lifts in place, never on nothing", () => {
     const base = { id: "dlv_1", rev: 7 };
     const pinned = { ...base, thread_revision: tr(30, 30, 1, true, { id: "rev_1" }) };
@@ -396,7 +429,9 @@ describe("a pinned card's revision", () => {
     assert.equal(C.detailKey({ ...pinned }), C.detailKey(pinned), "the same pin: the same key, no read");
     const card = code(read("thread/DeliverableCard.tsx"));
     // The pin's key and a change said elsewhere (`deliverableBus.ts`) read the detail again; the newest read wins.
-    assert.match(card, /createEffect\(\s*\(\) => `\$\{detailKey\(props\.deliverable\)\}\|\$\{changed\(\)\}`,\s*\(\) => \{\s*const n = \+\+detailAsked;/);
+    // Keyed on a memo of the two (m-D): an effect on the bare key would read again on every equal notify.
+    assert.match(card, /const detailSeen = createMemo\(\(\) => `\$\{detailKey\(props\.deliverable\)\}\|\$\{changed\(\)\}`\);\s*createEffect\(detailSeen, \(\) => \{\s*const n = \+\+detailAsked;/);
+    assert.doesNotMatch(card, /createEffect\(\s*\(\) => `\$\{detailKey\(/, "never an effect on the bare key");
   });
 
   test("Open still opens the live file; Compare and Review the pinned proposal", () => {
@@ -502,5 +537,57 @@ describe("the wiring", () => {
     assert.match(menu, /dlmi/);
     // The files' quiet heading over their rows, nothing to press.
     assert.match(menu, /<div class="mi-lbl" aria-hidden="true">\s*Deliverables\s*<\/div>/);
+  });
+});
+
+// m-D: Solid 2 effects never compare. A turn's card is updated in place (`keepPlacement`), so its row is handed again
+// whenever a sibling in the turn changes: on the bare key each equal notify read the card's detail again. Run here on
+// Solid's own client runtime with the app's own key and bus, wired as the card wires them (m-A holds that wiring).
+describe("m-D: an equal row handed again reads nothing", () => {
+  test("the card's detail: read once per pin and once per change said elsewhere, never for the same row", async () => {
+    const solid = await import(SOLID);
+    const bus = await load("deliverables/deliverableBus");
+    const base = { id: "dlv_1", rev: 7, thread_revision: tr(30, 30, 1, true, { id: "rev_1" }) };
+    // Every write notifies, an equal one too.
+    const [row, setRow] = solid.createSignal(base, { equals: false });
+    const reads = { bare: 0, memo: 0 };
+    const dispose = solid.createRoot((d) => {
+      const [changed, setChanged] = solid.createSignal(0, { ownedWrite: true });
+      solid.createEffect(() => `${C.detailKey(row())}|${changed()}`, () => void reads.bare++);
+      const detailSeen = solid.createMemo(() => `${C.detailKey(row())}|${changed()}`);
+      solid.createEffect(detailSeen, () => void reads.memo++);
+      const id = solid.createMemo(() => row().id);
+      solid.createEffect(id, (v) => bus.onDeliverableChanged(v, () => setChanged((n) => n + 1)));
+      return d;
+    });
+    const hand = (r) => (setRow(r), solid.flush());
+    /** Said changed: told a microtask later, then the signals settle. */
+    const say = async (id) => {
+      bus.notifyDeliverableChanged(id);
+      await Promise.resolve();
+      solid.flush();
+    };
+    solid.flush();
+    assert.deepEqual(reads, { bare: 1, memo: 1 }, "one read on mount");
+    for (let i = 0; i < 3; i++) hand({ ...base, name: `sibling ${i}`, thread_revision: { ...base.thread_revision, latest: { ...base.thread_revision.latest } } });
+    assert.equal(reads.memo, 1, "the same pin handed again three times: no read");
+    assert.equal(reads.bare, 4, "the bare key reads every time (what the memo closes)");
+    // The pin lifts in place: one read, and none for the same row after it.
+    const lifted = { ...base, thread_revision: { ...base.thread_revision, other_thread_later: false } };
+    hand(lifted);
+    assert.equal(reads.memo, 2, "a moved pin: one read");
+    hand({ ...lifted });
+    assert.equal(reads.memo, 2);
+    // Said changed elsewhere with the row as it was: one read each time; another file's change, none.
+    await say("dlv_1");
+    assert.equal(reads.memo, 3, "a change said elsewhere: one read");
+    await say("dlv_1");
+    assert.equal(reads.memo, 4, "said again: one more");
+    await say("dlv_2");
+    hand({ ...lifted });
+    assert.equal(reads.memo, 4, "another file's change, or the same row after it: no read");
+    dispose();
+    solid.flush();
+    assert.equal(bus.listenerCount("dlv_1"), 0, "the card gone, nothing listens");
   });
 });

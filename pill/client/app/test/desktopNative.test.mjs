@@ -385,7 +385,7 @@ test("the reader: Open in default app right after Show in…, a grip before the 
 test("a thread's card and its file chips drag out on the desktop alone; the click still opens them", () => {
   const card = code(read("thread/DeliverableCard.tsx"));
   assert.match(card, /<Show when=\{drag\.available && !release\(\) && !!dragOut\(\)\}>\s*<span\s+class="dlc-drag-handle"\s+aria-hidden="true"/);
-  assert.match(card, /if \(\(d\.source\?\.kind === "provider" && !head\) \|\| !stagesForDrag\(\)\) return null;/, "never a provider's document with no revision (M10)");
+  assert.match(card, /if \(\(d\.source\?\.kind === "provider" && !rev\) \|\| !stagesForDrag\(\)\) return null;/, "never a provider's document with no revision (M10)");
   assert.ok(card.indexOf('class="dlc-drag-handle"') > card.indexOf('<header class="dlc-head">'), "in the head");
   const sent = code(read("attach/Sent.tsx"));
   for (const chip of ["function SentFileChip(", "function SentNodeFileChip("]) {
@@ -420,7 +420,7 @@ test("a stage reads over the line no more than its cap, only on a line the shell
   for (const [file, re] of [
     ["files/Files.tsx", /if \(!stagesForDrag\(\)\) return null;[\s\S]*?mintedStage\(\(r\) => nodeFileAddress\(node, path, null, \{ most: r\.most, stopped: r\.stopped, noProbe: true \}, "attachment"\)\)/],
     ["deliverables/DeliverableView.tsx", /if \(!stagesForDrag\(\)\) return null;[\s\S]*?mintedStage\(\(read\) => mint\(rev, "attachment", \{ stopped: read\.stopped \}, read\.most\)\)/],
-    ["thread/DeliverableCard.tsx", /!stagesForDrag\(\)\) return null;\s*return \{ kind: "stage"[^\n]*fileAddressOf\(d, head, "attachment", \{ most: r\.most, stopped: r\.stopped, noProbe: true \}\)/],
+    ["thread/DeliverableCard.tsx", /!stagesForDrag\(\)\) return null;\s*return \{ kind: "stage"[^\n]*fileAddressOf\(d, rev, "attachment", \{ most: r\.most, stopped: r\.stopped, noProbe: true \}\)/],
     ["attach/Sent.tsx", /drag\.available && stagesForDrag\(\)\s*\? \{ kind: "stage"[^\n]*keptFileAddress\(id, thread \?\? null, name, \{ most: r\.most, stopped: r\.stopped, noProbe: true \}, "attachment"\)/],
   ]) assert.match(code(read(file)), re, file);
   assert.match(code(read("deliverables/DeliverableView.tsx")), /const read = most !== undefined \? \{ \.\.\.opts, most, noProbe: true \} : untrack\(isCard\) \? \{ \.\.\.opts, card: true \} : opts;/);

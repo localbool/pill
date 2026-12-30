@@ -141,6 +141,20 @@ export function inlineRev(d: Pick<DeliverableRecord, "thread_revision" | "head_r
   return release ? (d.head_revision ?? null) : proposed;
 }
 
+/**
+ * The revision a card's drag out hands over (Wave N4): the pinned one its crop shows, never another thread's newer head;
+ * else the head; null, the live file of a deliverable with no revisions.
+ */
+export function dragRev(d: Pick<DeliverableRecord, "thread_revision" | "head_revision">): string | null {
+  return pinnedRevision(d)?.id ?? d.head_revision ?? null;
+}
+
+/** Whether a card's drag out may hand over the file where it stands on this computer: only while it shows the head. */
+export function dragsLocal(d: Pick<DeliverableRecord, "thread_revision" | "head_revision">): boolean {
+  const pin = pinnedRevision(d);
+  return !pin || pin.id === d.head_revision;
+}
+
 /** How often a thread's deliverables are read again, besides every turn that settles. */
 const REREAD_MS = 20_000;
 /** How many of a thread's files are read: the newest first. */
@@ -323,15 +337,15 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
   /** Bumped when the file is said changed elsewhere (`deliverableBus.ts`): its head is read again. */
   const [changed, setChanged] = createSignal(0, { ownedWrite: true });
   let detailAsked = 0;
-  createEffect(
-    () => `${detailKey(props.deliverable)}|${changed()}`,
-    () => {
-      const n = ++detailAsked;
-      const id = untrack(() => props.deliverable.id);
-      // The newest read wins: an older one landing after it never lays an older head over a newer one.
-      void getDeliverable(id).then((d) => void (n === detailAsked && setDetail(d)), () => undefined);
-    },
-  );
+  // Keyed on a memo, as an effect never compares: the row handed again with the same pin (the list read again, a
+  // sibling's change) never reads the detail again.
+  const detailSeen = createMemo(() => `${detailKey(props.deliverable)}|${changed()}`);
+  createEffect(detailSeen, () => {
+    const n = ++detailAsked;
+    const id = untrack(() => props.deliverable.id);
+    // The newest read wins: an older one landing after it never lays an older head over a newer one.
+    void getDeliverable(id).then((d) => void (n === detailAsked && setDetail(d)), () => undefined);
+  });
   const cardId = createMemo(() => props.deliverable.id);
   createEffect(cardId, (id) => onDeliverableChanged(id, () => setChanged((n) => n + 1)));
   /** The thread's own revision the card stays on (another thread wrote after it), else none. */
@@ -431,7 +445,8 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
   /** Its crop says the file's size alone (`cardSaysSize`): a strip as tall as those words. One nothing draws has no crop. */
   const bare = createMemo(() => props.deliverable.source.kind !== "provider" && !release() && !spared() && drawn() && cardSaysSize(props.deliverable, cropBytes()));
   // Its file dragged out into Finder, Mail or the desktop from the head's grip (the desktop app, a mouse; Wave N4): the
-  // file where it is on this computer, else its latest revision staged from the hub first. Never a release.
+  // file where it is on this computer while the card shows the head, else the revision `dragRev` names (a pinned one,
+  // never another thread's newer head) staged from the hub first. Never a release.
   const drag = useNativeFileDrag();
   const source = () => {
     const s = props.deliverable.source;
@@ -444,11 +459,11 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
     if (!drag.available || release()) return null;
     const d = props.deliverable;
     const s = source();
-    if (s && here() && isLocalAbsolutePath(s.path)) return { kind: "local", path: s.path, name: d.name };
-    const head = d.head_revision ?? null;
+    if (s && dragsLocal(d) && here() && isLocalAbsolutePath(s.path)) return { kind: "local", path: s.path, name: d.name };
+    const rev = dragRev(d);
     // A provider's document with no revision has no bytes the hub holds; a line the shell cannot fetch from stages nothing.
-    if ((d.source?.kind === "provider" && !head) || !stagesForDrag()) return null;
-    return { kind: "stage", key: `dlv:${d.id}:${head ?? "live"}`, name: d.name, from: mintedStage((r) => fileAddressOf(d, head, "attachment", { most: r.most, stopped: r.stopped, noProbe: true })) };
+    if ((d.source?.kind === "provider" && !rev) || !stagesForDrag()) return null;
+    return { kind: "stage", key: `dlv:${d.id}:${rev ?? "live"}`, name: d.name, from: mintedStage((r) => fileAddressOf(d, rev, "attachment", { most: r.most, stopped: r.stopped, noProbe: true })) };
   };
   const staging = () => {
     const d = dragOut();
