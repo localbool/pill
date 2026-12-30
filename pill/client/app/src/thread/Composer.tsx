@@ -3945,12 +3945,14 @@ export function Composer(props: {
                 reachingIncomplete={threadReach().incomplete}
                 where={where()}
                 opener={(open) => (openPicker = open)}
-                // With its chip stepped out of a narrow row: over the whole shape, what is queued and attached with it.
-                stand={() => [...(box?.parentElement?.children ?? [])].find((el): el is HTMLElement => el.matches(".qs,.brc,.acs,.cmp-up,.cmp-ed,form") && el.getClientRects().length > 0)}
+                // With its chip stepped out of a narrow row: over the whole shape, what is queued and attached with it. Nothing
+                // while the row itself is not drawn (dictation has it): the picker is drawn in there, and would be open unseen.
+                stand={() => (box?.querySelector(".comp-r")?.getClientRects().length ? [...(box?.parentElement?.children ?? [])].find((el): el is HTMLElement => el.matches(".qs,.brc,.acs,.cmp-up,.cmp-ed,form") && el.getClientRects().length > 0) : undefined)}
                 // Opened by `/model`: once it closes, the words have the focus again, the caret where it was. So they do when
                 // its chip stepped out under it, never the microphone beside it: not where that brings a keyboard up.
                 onClose={(away) => {
-                  const words = pickerBySlash || (away && !touchOnly());
+                  // Nor from the bar that took the row over.
+                  const words = (pickerBySlash || (away && !touchOnly())) && !untrack(voiceOn);
                   pickerBySlash = false;
                   if (words) requestAnimationFrame(() => field?.focus(true));
                 }}
