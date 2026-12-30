@@ -40,7 +40,7 @@
 //!   middle of is said not confirmed as it starts again
 //!   ([`settle_interrupted_sends`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -875,16 +875,22 @@ fn cancelled(id: OutwardActionId, why: &str) -> pill_proto::OutwardRecord {
 /// it is said not confirmed, never left as being sent. One settled already,
 /// one whose yes is unspent, and any other outward action are left alone. So is
 /// an action that cannot be read, or whose draft's ask cannot be, and it keeps
-/// no other from being settled.
+/// no other from being settled. Each thread's asks are read once, however many
+/// of its actions are open, as the hub waits on this to start.
 pub async fn settle_interrupted_sends(record: &crate::record::Record) {
     let found = record
         .read(|store| {
-            let mut found = Vec::new();
+            let mut open: BTreeMap<ThreadId, Vec<OutwardActionId>> = BTreeMap::new();
             for action in store.outward_actions_open()? {
-                let Some(thread) = &action.thread else { continue };
-                if store.outward_asks_naming(thread, &action.id)?.iter().flat_map(|ask| &ask.parts).any(|slot| was_sending(slot, &action.id)) {
-                    found.push(action.id);
+                if let Some(thread) = action.thread {
+                    open.entry(thread).or_default().push(action.id);
                 }
+            }
+            let mut found = Vec::new();
+            for (thread, actions) in open {
+                let asks = store.outward_asks_of_thread_lenient(&thread)?;
+                let sending: BTreeSet<&OutwardActionId> = asks.iter().flat_map(|ask| &ask.parts).filter_map(was_sending).collect();
+                found.extend(actions.into_iter().filter(|action| sending.contains(action)));
             }
             Ok(found)
         })
@@ -901,18 +907,19 @@ pub async fn settle_interrupted_sends(record: &crate::record::Record) {
     }
 }
 
-/// Whether `slot` is an approved email or invite whose yes was spent and
-/// recorded `action`.
-fn was_sending(slot: &pill_proto::Part, action: &OutwardActionId) -> bool {
-    matches!(&slot.spec, PartSpec::OutwardDraft { outward_action_id: Some(of), channel: OutwardDraftChannel::Email | OutwardDraftChannel::CalendarInvite, .. } if of == action)
-        && slot.answer.as_ref().is_some_and(|given| matches!(given.value, AnswerValue::Yes) && given.used.is_some())
+/// The action `slot` recorded, where it is an approved email or invite whose
+/// yes was spent.
+fn was_sending(slot: &pill_proto::Part) -> Option<&OutwardActionId> {
+    let PartSpec::OutwardDraft { outward_action_id: Some(action), channel: OutwardDraftChannel::Email | OutwardDraftChannel::CalendarInvite, .. } = &slot.spec else { return None };
+    slot.answer.as_ref().is_some_and(|given| matches!(given.value, AnswerValue::Yes) && given.used.is_some()).then_some(action)
 }
 
 /// Whether a thread says how `action` went, on a hub that sends drafts: not
 /// where it is an approved draft's of an integration whose sends the hub
 /// makes ([`GATED`]). Any other draft's integration (a plugin's, one that
 /// sends by its own tools, none named) is called by the thread itself, so
-/// its thread alone knows. Not known (the record not read): never.
+/// its thread alone knows. Not known (the record not read, or an ask that may be
+/// its draft's): never.
 pub async fn thread_settles(record: &crate::record::Record, action: &OutwardActionId) -> bool {
     let id = action.clone();
     let hubs = record
@@ -920,10 +927,7 @@ pub async fn thread_settles(record: &crate::record::Record, action: &OutwardActi
             let Some(action) = store.find::<OutwardAction>(id.as_str())? else { return Ok(false) };
             // Whose draft it is cannot be looked up.
             let Some(thread) = action.thread else { return Ok(true) };
-            let asks = store.all_asks_of_thread(&thread)?;
-            Ok(asks.iter().flat_map(|ask| &ask.parts).any(|slot| {
-                matches!(&slot.spec, PartSpec::OutwardDraft { outward_action_id: Some(of), integration_id: Some(integration), .. } if *of == id && gated(&integration.trim().to_lowercase()))
-            }))
+            store.outward_action_is_gated_draft(&thread, &id, |integration| gated(&integration.trim().to_lowercase()))
         })
         .await;
     hubs.is_ok_and(|hubs| !hubs)

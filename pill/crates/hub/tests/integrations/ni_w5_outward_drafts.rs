@@ -1069,6 +1069,53 @@ async fn a_thread_settles_a_draft_only_its_own_tools_send() {
     }
 }
 
+/// An ask of the thread's that cannot be read keeps it from saying how its own
+/// tools' draft went only where that ask names the draft's action, and so may be
+/// its draft's. One the hub sends is the hub's to settle however its ask writes
+/// the action, and beside whatever cannot be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn who_settles_a_draft_is_known_beside_asks_that_cannot_be_read() {
+    let h = start_hub("ni-w5-thread-settles-unread").await;
+    let draft = async |integration: &str, subject: &str| {
+        let ask = h.raise(email(json!({ "integration_id": integration, "subject": subject }))).await;
+        h.yes(&ask).await;
+        ask
+    };
+    let unread = draft("resend", "Unread").await;
+    let (beside, named) = (draft("resend", "Beside").await, draft("resend", "Named").await);
+    let (escaped, gated) = (draft("emails", "Escaped").await, draft("emails", "Gated").await);
+    let actions = [h.action(&beside).await, h.action(&named).await, h.action(&escaped).await, h.action(&gated).await];
+    let [beside, named, by_escape, gated] = actions;
+
+    let db = rusqlite::Connection::open(h.hub.config.record_path()).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    // No ask's title is a number.
+    assert_eq!(db.execute("UPDATE r_ask SET body = json_set(body, '$.title', 7) WHERE id = ?1", [unread.as_str()]).unwrap(), 1);
+    assert_eq!(db.execute("UPDATE r_ask SET body = replace(body, '\"oac_', '\"\\u006fac_') WHERE id = ?1", [escaped.as_str()]).unwrap(), 1);
+    let settled = async |action: &OutwardAction| {
+        let settled = h.send(h.agent(), "outward.record", json!({ "id": action.id, "status": "resolved", "summary": "Sent" })).await;
+        let id = action.id.clone();
+        (settled, h.hub.record.read(move |store| store.find::<OutwardAction>(id.as_str())).await.unwrap().unwrap())
+    };
+
+    let (told, after) = settled(&beside).await;
+    told.expect("its own tools sent it");
+    assert_eq!((after.status, after.summary.as_str()), (OutwardActionStatus::Resolved, "Sent"));
+    for (action, why) in [(&by_escape, "escaped"), (&gated, "beside an ask that cannot be read")] {
+        let (told, after) = settled(action).await;
+        assert!(matches!(told, Err(Rejected::NotAllowed { .. })), "{why}: {told:?}");
+        assert_eq!(after, *action, "{why}");
+    }
+
+    // The one that cannot be read names that action now, however it writes it.
+    for sql in ["UPDATE r_ask SET body = json_set(body, '$.note', ?2) WHERE id = ?1", "UPDATE r_ask SET body = replace(body, '\"' || ?2, '\"\\u006f' || substr(?2, 2)) WHERE id = ?1"] {
+        assert_eq!(db.execute(sql, [unread.as_str(), named.id.as_str()]).unwrap(), 1);
+        let (told, after) = settled(&named).await;
+        assert!(told.is_err(), "it may be the hub's to send: {told:?}");
+        assert_eq!(after, named);
+    }
+}
+
 /// Microsoft 365 sends through its own tools, held as a hosted server's
 /// are: told so by the CLIs' tool, its replies and event changes refused
 /// whatever they name, and an approved email built as Graph takes it.

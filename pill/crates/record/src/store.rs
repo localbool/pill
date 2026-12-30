@@ -5160,10 +5160,18 @@ impl SqliteStore {
         refusable(crate::outward::open(&self.conn))
     }
 
-    /// The asks of `thread` that name `action` anywhere: for the hub's own
-    /// upkeep. One that cannot be read is said in the log and left out.
-    pub fn outward_asks_naming(&self, thread: &ThreadId, action: &OutwardActionId) -> Result<Vec<Ask>, StoreError> {
-        refusable(crate::outward::asks_of_thread_naming(&self.conn, thread, action))
+    /// The asks of `thread`, open, answered or withdrawn, for the hub's own
+    /// upkeep of the outward actions they recorded. One that cannot be read is
+    /// said in the log and left out, where [`Self::all_asks_of_thread`] fails.
+    pub fn outward_asks_of_thread_lenient(&self, thread: &ThreadId) -> Result<Vec<Ask>, StoreError> {
+        refusable(crate::outward::asks_of_thread(&self.conn, thread))
+    }
+
+    /// Whether `action` is what an outward draft on an ask of `thread` recorded
+    /// on its yes, one that goes through an integration that is `gated`. An ask
+    /// that cannot be read fails the look only where it may be that draft's.
+    pub fn outward_action_is_gated_draft(&self, thread: &ThreadId, action: &OutwardActionId, gated: impl Fn(&str) -> bool) -> Result<bool, StoreError> {
+        refusable(crate::outward::is_gated_draft(&self.conn, thread, action, gated))
     }
 
     /// Whether `actor` may see and change `action`: as `outward.record` holds
@@ -10155,6 +10163,104 @@ mod outward_reach_tests {
             (&gone, [false; 5]),
         ] {
             assert_eq!([0, 1, 2, 3, 4].map(|n: usize| store.outward_may_touch(who, &actions[n]).unwrap()), touches, "{who:?}");
+        }
+    }
+
+    /// Where an approved email or invite stands, and its line, are no thread's to
+    /// change: told by its thread's own asks, however they write the action, and by
+    /// those of no thread where it is none's. An ask that cannot be read is in the
+    /// way of that only where it names the action, and may be its draft's. A
+    /// message's are its thread's.
+    #[test]
+    fn an_outward_draft_is_no_threads_to_settle_beside_asks_that_cannot_be_read() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", NOW).unwrap() };
+        let n = std::cell::Cell::new(0);
+        let tried = |store: &mut SqliteStore, by: &Actor, name: &str, args: serde_json::Value| {
+            n.set(n.get() + 1);
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            store.apply(&Envelope::new(format!("c{}", n.get()), by.clone(), command), NOW).map(|applied| applied.output)
+        };
+        let send = |store: &mut SqliteStore, by: &Actor, name: &str, args: serde_json::Value| tried(store, by, name, args).unwrap_or_else(|why| panic!("{name}: {why:?}"));
+        let made = |output: Output| match output {
+            Output::Created { row } => row.id,
+            Output::Raised { ask } => ask.id.to_string(),
+            other => panic!("{other:?}"),
+        };
+        send(&mut store, &member, "harness.add", json!({ "name": "a-harness", "version": "1" }));
+        let project = made(send(&mut store, &member, "project.create", json!({ "name": "Supply" })));
+        let thread = made(send(&mut store, &member, "thread.create", json!({ "title": "Answer", "harness": "a-harness", "project": project })));
+        let by = Actor::Thread { thread: thread.parse().unwrap() };
+        // The ask of a draft the member approved, and the action that recorded.
+        let drafted = |store: &mut SqliteStore, channel: &str, subject: &str| {
+            let part = json!({ "id": "p1", "kind": "outward_draft", "channel": channel, "to": ["alex@supplier.example"], "subject": subject, "body": "We accept.", "integration_id": "gmail" });
+            let ask = made(send(store, &by, "ask.raise", json!({ "thread": thread, "title": "Send the terms", "context": "They wait on it.", "parts": [part], "blocking": false })));
+            send(store, &member, "ask.answer", json!({ "ask": ask, "part": "p1", "value": { "kind": "yes" }, "through": "the app" }));
+            let action = store.find::<Ask>(&ask).unwrap().unwrap().parts.into_iter().find_map(|part| match part.spec {
+                PartSpec::OutwardDraft { outward_action_id, .. } => outward_action_id,
+                _ => None,
+            });
+            (ask, action.expect("recorded on the yes"))
+        };
+        let (mail, sent) = drafted(&mut store, "email", "Terms");
+        let (loose, by_none) = drafted(&mut store, "calendar_invite", "Of no thread");
+        let (_, said) = drafted(&mut store, "message", "Hello");
+        let (unread, _) = drafted(&mut store, "email", "Unread");
+        let Output::OutwardAction { id: order, .. } = send(&mut store, &by, "outward.record", json!({ "kind": "order", "counterparty": "Shop", "summary": "Waits" })) else { panic!() };
+        let as_kept = |store: &SqliteStore, id: &OutwardActionId| store.find::<OutwardAction>(id.as_str()).unwrap().unwrap();
+        let count = std::cell::Cell::new(0);
+        // What the thread's word on `id` came to: whether it was taken, refused
+        // as no thread's, or not weighed. Kept only where it was taken.
+        let settles = |store: &mut SqliteStore, id: &OutwardActionId| {
+            count.set(count.get() + 1);
+            let (before, summary) = (as_kept(store, id), format!("Said {} times", count.get()));
+            let told = match tried(store, &by, "outward.record", json!({ "id": id, "summary": summary })) {
+                Ok(_) => "taken",
+                Err(Rejected::NotAllowed { .. }) => "refused",
+                Err(Rejected::Failed { .. }) => "not weighed",
+                Err(other) => panic!("{other:?}"),
+            };
+            let after = as_kept(store, id);
+            assert_eq!(after.summary, if told == "taken" { summary } else { before.summary.clone() });
+            told
+        };
+
+        for table in ["r_ask", "r_outward_action"] {
+            let id = if table == "r_ask" { loose.as_str() } else { by_none.as_str() };
+            assert_eq!(store.conn.execute(&format!("UPDATE {table} SET body = json_remove(body, '$.thread') WHERE id = ?1"), [id]).unwrap(), 1);
+        }
+        store.conn.execute("UPDATE r_ask SET thread = NULL WHERE id = ?1", [&loose]).unwrap();
+        assert_eq!([&sent, &by_none, &said, &order].map(|id| settles(&mut store, id)), ["refused", "refused", "taken", "taken"]);
+
+        // One that names none of them, though its words may say one, and one that
+        // escapes something: in the way of nothing, of the thread or of none.
+        for (prose, on) in [(format!("As {order} and {sent} say"), Some(&thread)), ("Two\nlines".to_owned(), Some(&thread)), (format!("As {by_none} says"), None)] {
+            store.conn.execute("UPDATE r_ask SET body = json_set(body, '$.title', 7, '$.context', ?2), thread = ?3 WHERE id = ?1", rusqlite::params![unread, prose, on]).unwrap();
+            assert_eq!([&sent, &by_none, &said, &order].map(|id| settles(&mut store, id)), ["refused", "refused", "taken", "taken"], "{prose}");
+        }
+        store.conn.execute("UPDATE r_ask SET thread = ?2 WHERE id = ?1", [&unread, &thread]).unwrap();
+
+        // The drafts' own asks write the action another way.
+        for ask in [&mail, &loose] {
+            assert_eq!(store.conn.execute("UPDATE r_ask SET body = replace(body, '\"oac_', '\"\\u006fac_') WHERE id = ?1", [ask]).unwrap(), 1);
+        }
+        assert_eq!([&sent, &by_none].map(|id| settles(&mut store, id)), ["refused", "refused"], "escaped");
+
+        // One that cannot be read names the action, however it writes it: it may be
+        // its draft's, unless one that can be read says it is.
+        for named in [json!(order).to_string(), json!(order).to_string().replace("oac_", "\\u006fac_")] {
+            store.conn.execute("UPDATE r_ask SET body = json_set(body, '$.context', 'x', '$.note', json(?2)) WHERE id = ?1", [&unread, &named]).unwrap();
+            let body: String = store.conn.query_row("SELECT body FROM r_ask WHERE id = ?1", [&unread], |row| row.get(0)).unwrap();
+            assert!(body.contains(&named), "the premise: {body}");
+            assert_eq!([&order, &sent, &said].map(|id| settles(&mut store, id)), ["not weighed", "refused", "taken"], "{named}");
+        }
+        // Not where it is another thread's.
+        store.conn.execute("UPDATE r_ask SET thread = NULL WHERE id = ?1", [&unread]).unwrap();
+        assert_eq!(settles(&mut store, &order), "taken");
+        // The draft's own ask is the one that cannot be read.
+        for (ask, action) in [(&mail, &sent), (&loose, &by_none)] {
+            store.conn.execute("UPDATE r_ask SET body = json_set(body, '$.title', 7) WHERE id = ?1", [ask]).unwrap();
+            assert_eq!(settles(&mut store, action), "not weighed");
         }
     }
 }

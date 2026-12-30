@@ -8190,7 +8190,7 @@ fn link_stays_the_firsts(paid: &Value, before: &Value) {
 
 /// [`link_word_unread_of_a_payment_there_is`], of Link's yes. Whose the payment
 /// is comes out only once it can be read: it is told where it stands, as the
-/// thread's whose it is, and nothing else on it moves.
+/// thread that asked, and nothing else on it moves.
 async fn link_yes_unread_of_a_payment_there_is(w: &mut World, id: &str, threads: [ThreadId; 2]) {
     let (before, _) = link_word_unread_of_a_payment_there_is(w, id, threads, &link_works_yes(id)).await;
     let paid = link_paid_as_the_firsts(w, id).await;
@@ -8382,6 +8382,60 @@ async fn the_members_check_of_a_link_request_nobody_follows_writes_over_no_other
         assert_eq!(paid["references"], json!([id, "25.00 USD", "Link account Personal", "csmrpd_card1"]), "{paid}");
     }
     link_left_alone(&mut w, "nothing is owed").await;
+}
+
+/// The thread that asked, in its own next call, once another of its project made
+/// the payment: that says where it stands, and keeps whose it is, its merchant,
+/// account and card. No later look of the hub's writes anything else there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_asking_threads_own_next_link_call_writes_over_no_other_threads_payment() {
+    let mut w = link_world("integrations-proxy-link-asker-beside").await;
+    let [first, second] = link_one_project(&mut w).await;
+    let ends = [("lsrq_650", "approved", "resolved"), ("lsrq_651", "canceled", "cancelled"), ("lsrq_652", "requires_action", "open")];
+    let mut theirs = Vec::new();
+    for (id, ..) in ends {
+        let ask = link_asked_unpaid(&mut w, id, &first).await;
+        link_left_alone(&mut w, "its watch ended at its first look").await;
+        let paid = link_paid_by_another(&mut w, id, &ask, &second).await;
+        theirs.push((ask, paid));
+    }
+    link_left_alone(&mut w, "and so did those of the other's calls").await;
+
+    w.thread = first;
+    for ((id, status, stands), (ask, before)) in ends.into_iter().zip(&theirs) {
+        let told = link_call(&mut w, "retrieve", id, link_firsts_word(id, status)).await;
+        assert_eq!((&told["pill_ask_id"], &told["pill_outward_id"]), (ask, &before["id"]), "{told}");
+        let after = link_row(&mut w, "outward_action", &before["id"]);
+        link_stays_the_firsts(&after, before);
+        assert_eq!((&after["status"], &after["summary"]), (&json!(stands), &json!(format!("Stripe Link spend request {}, 25.00 USD, Another Shop", status.replace('_', " ")))), "{after}");
+        assert_eq!(link_payments(&mut w, id).len(), 1, "{id}: one payment");
+    }
+    link_left_alone(&mut w, "nothing is owed").await;
+}
+
+/// The same of a request the member denied, Link not saying what came of it, and
+/// then the thread's own cancel: the other's payment is told that it ended, and
+/// nothing else, and so the ask is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_asking_threads_cancel_of_a_denied_link_request_writes_over_no_other_threads_payment() {
+    let mut w = link_world("integrations-proxy-link-asker-denied").await;
+    let [first, second] = link_one_project(&mut w).await;
+    let id = "lsrq_653";
+    let ask = link_asked_unpaid(&mut w, id, &first).await;
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    let before = link_paid_by_another(&mut w, id, &ask, &second).await;
+    link_left_alone(&mut w, "and so did that of the other's call").await;
+    link_deny(&mut w, &ask, id, &[Value::Null, Value::Null]).await;
+    wait("what came of the no", QUICK, || link_row(&mut w, "outward_action", &before["id"])["summary"].as_str().is_some_and(|s| s.contains("not confirmed")).then_some(()));
+
+    w.thread = first;
+    let told = link_call(&mut w, "cancel", id, link_firsts_word(id, "canceled")).await;
+    assert_eq!(told["pill_outward_id"], before["id"], "{told}");
+    let after = link_row(&mut w, "outward_action", &before["id"]);
+    link_stays_the_firsts(&after, &before);
+    assert_eq!((&after["status"], &after["summary"]), (&json!("cancelled"), &json!("Stripe Link spend request canceled, 25.00 USD, Another Shop")), "{after}");
+    assert_eq!(link_payments(&mut w, id).len(), 1, "one payment");
+    assert_eq!(link_checked(&mut w, &ask, &[]).await, ("denied".to_owned(), true), "over, and nobody is asked");
 }
 
 /// The same while whose the payment is cannot be read: the member is told that
