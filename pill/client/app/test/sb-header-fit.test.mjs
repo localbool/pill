@@ -522,6 +522,12 @@ const isBar = (list, kinds, what) => {
   const end = list.filter((c) => c.kind !== "choice").slice(kinds[0] === "icon" ? 1 : 0);
   for (let i = 1; i < end.length; i++) assert.equal(Math.round(end[i].left - end[i - 1].right), 8, `${what}: ${end[i - 1].name} and ${end[i].name} 8px apart: ${J(end)}`);
 };
+/** What tells the first icon button's circle in High Contrast; and that button pressed, so the channels are put away: closed and at rest, no edge. */
+const EDGE = `getComputedStyle(document.querySelector('.s10m .ab-bar .ab-ib')).boxShadow`;
+const putAway = async (app) => {
+  await app.run(`(document.querySelector('.s10m .ab-bar .ab-ib[aria-expanded=true]').click(), true)`);
+  await app.until(`document.querySelector('.s10m .ab-bar .ab-ib').getAttribute('aria-expanded') === 'false' && ${EDGE} === 'none'`, 5_000);
+};
 const choose = async (app, name) => {
   await app.run(`([...document.querySelectorAll('.s10m .ab-seg [data-slot=segmented-control-item]')].find((e) => e.textContent.trim() === ${J(name)}).click(), true)`);
   await app.until(`[...document.querySelectorAll('.s10m .ab-seg [aria-checked=true]')].some((e) => e.textContent.trim() === ${J(name)}) && !document.querySelector('.s10m .ab-seg[data-u-glide]')`, 10_000);
@@ -556,6 +562,9 @@ test("an iPad by touch: the board's bar is drawn as the head beside it, 36px in 
       await choose(app, "Stream");
       await force(ONES, ["hover"]);
       isBar(await app.run(BAR), WIDE, `${mode}, pointed at`);
+      // Pressed, Channel gives by a hair (`scale(.97)`): what each keeps is the clear edge its fill stands in by.
+      await force(ONES, ["hover", "active"]);
+      for (const c of await app.run(BAR)) assert.equal(Math.round(c.h - c.dh), c.kind === "choice" ? 12 : 8, `${mode}, pressed: the clear edge holds: ${J(c)}`);
     }
     for (const scheme of ["dark", "light"]) {
       const m = (name, value) => ({ name, value });
@@ -578,13 +587,17 @@ test("an iPad by touch: the board's bar is drawn as the head beside it, 36px in 
       const rings = await app.run(`[...document.querySelectorAll(${J(ONES)})].map((e) => { const own = getComputedStyle(e), a = getComputedStyle(e, '::after'), r = e.getBoundingClientRect(); return { name: e.getAttribute('aria-label') || e.textContent.trim(), own: own.outlineStyle, style: a.outlineStyle, width: a.outlineWidth, top: r.top + parseFloat(own.borderTopWidth) + parseFloat(a.top) - parseFloat(a.outlineOffset) - 2 }; })`);
       for (const r of rings) assert.ok(r.own === "none" && r.style === "solid" && r.width === "2px" && r.top >= 0, `${r.name}: one ring, whole inside the window: ${J(rings)}`);
       await force(ONES, []);
+      // The channels put away, their button has no fill of its own: pressed, a hairline tells it.
+      await putAway(app);
+      await force(".s10m .ab-bar .ab-ib", ["active"]);
+      await app.until(`${EDGE}.includes('inset')`, 3_000);
     }
   } finally {
     await app.close();
   }
 });
 
-test("the board's bar by touch where the inspector floats (1194) and on one pane (834): Inspector and Channel are 36px circles too; a phone's bar and a mouse's keep their own", async (t) => {
+test("the board's bar by touch where the inspector floats (1194) and on one pane (834): Inspector and Channel are 36px circles too; a phone's bar, upright and on its side, and a mouse's keep their own", async (t) => {
   for (const [width, height, kinds] of [[1194, 834, ["track", "choice", "choice", "channel", "icon"]], [834, 1194, ["icon", "channel"]]]) {
     const app = await openApp({ width, height, signal: t.signal });
     try {
@@ -612,6 +625,22 @@ test("the board's bar by touch where the inspector floats (1194) and on one pane
   } finally {
     await phone.close();
   }
+  // A large phone on its side: a phone still, with a board wide enough for Stream/Inspect, all of it 44 to press.
+  const side = await openApp({ width: 915, height: 412, signal: t.signal });
+  try {
+    await coarsen(side);
+    await side.run(`__pill.go({ project: ${J(side.world.projects[0])}, screen: { kind: "board" } })`);
+    await side.until(`!!document.querySelector('.app.r27.phn > .main .ab-bar .ab-seg [data-slot=segmented-control-item]')`, 20_000);
+    await sleep(300);
+    for (const name of ["Stream", "Inspect"]) {
+      await choose(side, name);
+      const list = await side.run(BAR);
+      assert.deepEqual(list.filter((c) => c.kind !== "icon").map((c) => c.kind), ["track", "choice", "choice", "channel"], `a phone on its side, ${name}: ${J(list)}`);
+      for (const c of list) assert.ok(c.h === 44 && c.w >= 44, `a phone on its side, ${name}: a press has all 44: ${J(c)}`);
+    }
+  } finally {
+    await side.close();
+  }
   const desk = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   try {
     await narrowAt(desk, { mode: "ink" });
@@ -621,7 +650,7 @@ test("the board's bar by touch where the inspector floats (1194) and on one pane
   }
 });
 
-test("an iPad with a trackpad: the head's circle rises under the pointer and casts no shade past itself", async (t) => {
+test("an iPad with a trackpad: the head's circle rises under the pointer and casts no shade past itself; in High Contrast a hairline tells the board's closed icon button under it", async (t) => {
   const app = await openApp({ width: 1366, height: 1024, signal: t.signal, chrome: ["--blink-settings=primaryHoverType=1,availableHoverTypes=3,primaryPointerType=2,availablePointerTypes=6"] });
   try {
     assert.equal(await app.run(`matchMedia('(pointer: coarse) and (any-hover: hover) and (any-pointer: fine)').matches`), true, "a finger first, a trackpad beside it");
@@ -633,6 +662,16 @@ test("an iPad with a trackpad: the head's circle rises under the pointer and cas
       isCircles(list, `${mode}, hovered`);
       assert.deepEqual([list[0].up, list[0].shadow], [-1, "none"], `${mode}: up a pixel, no shade: ${J(list[0])}`);
       await mouse(app, "mouseMoved", [1200, 900]);
+    }
+    for (const scheme of ["dark", "light"]) {
+      await app.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }, { name: "forced-colors", value: "active" }] });
+      await narrowAt(app, { mode: scheme === "dark" ? "ink" : "paper" });
+      assert.equal(await app.run(`matchMedia('(pointer: coarse) and (any-hover: hover) and (forced-colors: active)').matches`), true, "High Contrast, a finger first and a trackpad beside it");
+      await putAway(app);
+      await mouse(app, "mouseMoved", await app.run(`(() => { const r = document.querySelector('.s10m .ab-bar .ab-ib').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`));
+      await app.until(`${EDGE}.includes('inset')`, 3_000);
+      await mouse(app, "mouseMoved", [1200, 900]);
+      await app.until(`${EDGE} === 'none'`, 3_000);
     }
   } finally {
     await app.close();

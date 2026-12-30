@@ -5,6 +5,7 @@
 //   - a desktop window under a finger, and with a mouse (1440x900); an iPad upright (834x1194), each at its default
 //     column, and the mouse's Settings at 180;
 //   - a phone (390x844): its root list and Settings;
+//   - a large phone on its side (915x412): a Board wide enough for Stream/Inspect, in the phone's bar;
 //   - an iPad on its side at 1194x834, where Inspect's inspector floats and the board's bar has its button;
 //   - the iPad with a trackpad, Search under the pointer; and in Windows' High Contrast, close up.
 // Each screen whole, and its top line close up (`zoom/`); a Board's whole top line too, the head and the board's bar on it
@@ -34,6 +35,7 @@ const VIEWS = [
   { name: "desktop-1440x900-fine-col180", width: 1440, height: 900, pointer: "fine", col: 180 },
   { name: "tablet-834x1194-coarse", width: 834, height: 1194, pointer: "coarse" },
   { name: "phone-390x844-coarse", width: 390, height: 844, pointer: "coarse", phone: true },
+  { name: "phone-side-915x412-coarse", width: 915, height: 412, pointer: "coarse", only: "board" },
   { name: "ipad-landscape-1194x834-coarse", width: 1194, height: 834, pointer: "coarse" },
   { name: "ipad-landscape-1366x1024-trackpad-col180", width: 1366, height: 1024, pointer: "trackpad", col: 180 },
 ];
@@ -85,7 +87,7 @@ for (const v of VIEWS) {
     };
     for (const mode of ["ink", "paper"]) {
       for (const dir of v.rtl ? ["ltr", "rtl"] : ["ltr"]) {
-        for (const s of SCREENS) {
+        for (const s of SCREENS.filter((one) => !v.only || one.screen === v.only)) {
           await open(mode, dir, s.hash, s.ready);
           const name = `${tag}-${v.name}-${s.screen}${dir === "rtl" ? "-rtl" : ""}-${theme(mode)}`;
           if (v.pointer === "trackpad") {
