@@ -718,6 +718,10 @@ html[data-u-at="phone"] {
 .u-btn.pri > .u-ic {
   color: inherit;
 }
+/* A spinner on it is in its own ink: the surface's is the button's fill. */
+.u-btn.pri .u-spin {
+  --u-text: var(--u-on-button);
+}
 .u-btn.quiet {
   background: none;
 }

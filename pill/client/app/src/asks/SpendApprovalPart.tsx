@@ -28,7 +28,7 @@ import { expectRev } from "./expect";
 import { release } from "./held";
 import { ANSWER_EARLIER, isInactiveRefusal } from "./refusal";
 import type { BeforeSend, EnsureActive } from "./AskCard";
-import { HELD_WORD, actionWord, amountWords, answeredStatus, checkedWord, countdown, heldYes, howOften, readLinkSpend, resumesChip, settled, spendHeading, statusWord } from "./spendApproval";
+import { CANCEL_UNCONFIRMED, HELD_WORD, actionWord, amountWords, answeredStatus, checkedWord, countdown, heldYes, howOften, readLinkSpend, resumesChip, settled, spendHeading, statusWord } from "./spendApproval";
 import { useParked } from "../thread/parked";
 import "../design/stripe-link.css";
 import { t } from "../i18n/t";
@@ -110,7 +110,9 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
     if (st) setChecked(st);
     // Answered, the ask is read from the hub's record, which an older hub never says has moved.
     if (answer()) askMoved(askId());
-    toast(answer() ? t("asks.link.checked") : checkedWord(st, a.output.settled !== false));
+    // One still not known to be cancelled is said to be just that: Link may not have been reached at all.
+    if (!answer()) toast(checkedWord(st, a.output.settled !== false));
+    else toast(a.output.settled === false && unconfirmed() ? t("inbox.notConfirmedYet") : t("asks.link.checked"));
   };
 
   /** Deny: the one answer given here, in one `ask.answer` of its own. */
@@ -146,11 +148,18 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
   /** Answered no, and Link not known to have cancelled it: what is left is to look at it there, and to check again. Never
    *  another answer. */
   const unsettled = () => !!answer() && !!props.checks && heldYes(x());
-  const CheckStatus = () => (
-    <Btn aria-busy={busy() === "check" ? "true" : undefined} disabled={busy() !== ""} onClick={() => void check()}>
-      <Show when={busy() === "check"} fallback={t("asks.link.check")}>
-        <Spin label={t("asks.link.checking")} />
-      </Show>
+  /** That one where Link did not say: a check takes the no there again, so it leads, and never the page the spend could still be
+   *  approved on. */
+  const unconfirmed = () => x().next?.kind === CANCEL_UNCONFIRMED;
+  /** As wide while it checks, the spinner over its words' own place, so nothing beside it moves under a pointer. */
+  const CheckStatus = (p: { pri?: boolean }) => (
+    <Btn kind={p.pri ? "pri" : undefined} aria-busy={busy() === "check" ? "true" : undefined} disabled={busy() !== ""} onClick={() => void check()}>
+      <span class="spa-check">
+        <span class={{ "spa-check-w": true, going: busy() === "check" }}>{t("asks.link.check")}</span>
+        <Show when={busy() === "check"}>
+          <Spin label={t("asks.link.checking")} />
+        </Show>
+      </span>
     </Btn>
   );
 
@@ -218,12 +227,14 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
                   </>
                 }
               >
-                <Chip>{t("asks.link.approvedIn")}</Chip>
+                <Show when={n().kind !== CANCEL_UNCONFIRMED}>
+                  <Chip>{t("asks.link.approvedIn")}</Chip>
+                </Show>
                 <Chip class={n().kind === "not_cancelled" ? "slink-fault" : undefined}>{actionWord(n().kind)}</Chip>
               </Show>
             </div>
-            {/* Not cancelled: the heading and Open in Link say what to do already. */}
-            <Show when={n().message && n().kind !== "not_cancelled"}>
+            {/* Not cancelled, or not known to be: the heading, and Open in Link or Check status, say what to do already. */}
+            <Show when={n().message && n().kind !== "not_cancelled" && n().kind !== CANCEL_UNCONFIRMED}>
               <p class="spa-step-m">{n().message}</p>
             </Show>
             <Show when={props.live && n().url}>
@@ -241,12 +252,18 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
         fallback={
           <Show when={unsettled()}>
             <div class="spa-acts">
-              <Show when={x().approvalUrl}>
+              <Show when={x().approvalUrl && !unconfirmed()}>
                 <Btn kind="pri" icon="i-open" onClick={() => open(x().approvalUrl)}>
                   {t("asks.link.open")}
                 </Btn>
               </Show>
-              <CheckStatus />
+              {/* The one button in both, wherever it stands, so it keeps the focus when what Link did is heard. */}
+              <CheckStatus pri={unconfirmed()} />
+              <Show when={x().approvalUrl && unconfirmed()}>
+                <Btn icon="i-open" onClick={() => open(x().approvalUrl)}>
+                  {t("asks.link.open")}
+                </Btn>
+              </Show>
             </div>
           </Show>
         }

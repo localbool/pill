@@ -5187,8 +5187,8 @@ pub(crate) fn a2a_send(ctx: &mut Ctx, a: &A2aSend) -> R<Output> {
         return invalid("a spend names its amount and currency");
     }
     if let Some(spend) = &a.spend {
-        if spend.currency.trim().len() != 3 {
-            return invalid("a spend's currency is its three-letter code");
+        if !SpendLink::currency_ok(&spend.currency) {
+            return invalid("a spend's `currency` is a code of 3 to 5 letters (`EUR`, `USDC`)");
         }
     }
     // Found once, here: finding the owner's thread may start it.
@@ -5219,7 +5219,7 @@ pub(crate) fn a2a_send(ctx: &mut Ctx, a: &A2aSend) -> R<Output> {
             words.push_str(", urgent");
         }
         if let Some(spend) = &a.spend {
-            words.push_str(&format!(", spend {} {}{}", spend.currency, pill_proto::currency::minor_decimal(spend.amount, &spend.currency), spend.vendor.as_ref().map(|v| format!(" at {v}")).unwrap_or_default()));
+            words.push_str(&format!(", spend {} {}{}", spend.currency.trim(), pill_proto::currency::minor_decimal(spend.amount, &spend.currency), spend.vendor.as_ref().map(|v| format!(" at {v}")).unwrap_or_default()));
         }
         words.push_str(&format!(", message {}] {}", row.id, row.text));
         if to == A2aParty::Owner {

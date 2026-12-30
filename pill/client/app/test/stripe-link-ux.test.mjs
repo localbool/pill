@@ -249,14 +249,14 @@ test("a Link spend is told apart from a plain one, and read with https alone", (
 
 test("a yes the hub holds is told apart, by the hub's own word for it", () => {
   const rs = readFileSync(new URL("../../../crates/hub/src/integrations/stripe_link.rs", import.meta.url), "utf8");
-  const kinds = ["CURRENCY_UNREADABLE", "AMOUNT_UNREADABLE", "NOT_CANCELLED", "TERMS_CHANGED"].map((name) => new RegExp(`const ${name}: &str = "([^"]+)";`).exec(rs)[1]);
+  const kinds = ["CURRENCY_UNREADABLE", "AMOUNT_UNREADABLE", "NOT_CANCELLED", "TERMS_CHANGED", "CANCEL_UNCONFIRMED"].map((name) => new RegExp(`const ${name}: &str = "([^"]+)";`).exec(rs)[1]);
   assert.deepEqual([...S.HELD_KINDS], kinds);
   const spec = (status, k) => ({ ...SPEND, approval_status: status, next_action: { kind: k, display_message: "x" } });
   const held = (status, k) => S.heldYes(S.readLinkSpend(spec(status, k)));
   for (const kind of kinds) assert.ok(held("requires_action", kind) && !held("denied", kind), kind);
   assert.ok(!held("requires_action", "ssn_verification"));
   assert.ok(!S.heldYes(S.readLinkSpend(SPEND)));
-  assert.deepEqual(kinds.map(S.actionWord), ["Currency unreadable", "Amount unreadable", "Not cancelled", "Amount or currency changed"]);
+  assert.deepEqual(kinds.map(S.actionWord), ["Currency unreadable", "Amount unreadable", "Not cancelled", "Amount or currency changed", "Cancellation not confirmed"]);
   assert.equal(S.HELD_WORD(), "Not confirmed");
   // Its heading and its row in the Inbox send the member to look, never to approve again; a no leaves them so.
   const part = { id: "p1", required: true, spec: spec("requires_action", kinds[0]) };
@@ -300,7 +300,8 @@ test("an answered card says its state once, and one not cancelled has one red wo
   assert.ok(!view.includes("spa-done") && !source("design/stripe-link.css").includes("spa-done"));
   assert.equal(view.match(/\{word\(\)\.word\}/g).length, 1);
   assert.match(view, /<Chip class=\{word\(\)\.fault && !step\(\) \? "slink-fault" : undefined\}>\{word\(\)\.word\}<\/Chip>/);
-  assert.match(view, /<Show when=\{n\(\)\.message && n\(\)\.kind !== "not_cancelled"\}>/, "the other held kinds keep their words");
+  assert.match(view, /<Show when=\{n\(\)\.message && n\(\)\.kind !== "not_cancelled" && n\(\)\.kind !== CANCEL_UNCONFIRMED\}>/, "the other held kinds keep their words");
+  assert.match(view, /<Show when=\{n\(\)\.kind !== CANCEL_UNCONFIRMED\}>\s*<Chip>Approved in Link<\/Chip>/, "one Link was not heard on is never said to be approved there");
 });
 
 test("a check says what it found, and never an ending the ask did not take", () => {
@@ -310,7 +311,9 @@ test("a check says what it found, and never an ending the ask did not take", () 
   assert.equal(S.checkedWord("requires_action", false), "Checked");
   assert.equal(S.checkedWord("approved", false), "Checked", "approved for another amount: the ask waits on");
   assert.equal(S.checkedWord("", true), "Checked");
-  assert.match(code("asks/SpendApprovalPart.tsx"), /toast\(answer\(\) \? "Checked" : checkedWord\(st, a\.output\.settled !== false\)\)/, "after a no, never an ending as though it were the answer");
+  const view = code("asks/SpendApprovalPart.tsx");
+  assert.match(view, /if \(!answer\(\)\) toast\(checkedWord\(st, a\.output\.settled !== false\)\);\s*else toast\(a\.output\.settled === false && unconfirmed\(\) \? "Not confirmed yet" : "Checked"\);/, "after a no, never an ending as though it were the answer, nor a check that heard nothing as one that did");
+  assert.equal(view.match(/checkedWord\(/g).length, 1, "Link's word is said by a check of an ask still open alone");
 });
 
 test("status chips, the clock and the step-up", () => {

@@ -315,6 +315,17 @@
   align-items: center;
   gap: 8px;
 }
+/* Check status while it checks: the spinner stands where the words were, and they keep the button's width. */
+.spa-check {
+  display: inline-grid;
+  place-items: center;
+}
+.spa-check > * {
+  grid-area: 1 / 1;
+}
+.spa-check > .going {
+  visibility: hidden;
+}
 /* The card's own ways out (Open thread, Dismiss) are one group: it moves to a line of its own whole, never
    one of them stranded at the far end while the next wraps. */
 .spa-acts > .ask-trail {

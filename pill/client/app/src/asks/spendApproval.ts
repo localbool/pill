@@ -155,11 +155,16 @@ export function statusWord(status: string): { word: string; fault: boolean } {
   return { word: w, fault: status === "denied" || status === "expired" || status === "failed" };
 }
 
-/** Why a yes from Link is none here, in the hub's own words (`stripe_link.rs`): its currency or its amount could not be read,
- *  the member had said no and Link let it through all the same, or it was for another amount or currency than was asked. */
-export const HELD_KINDS: readonly string[] = ["currency_unreadable", "amount_unreadable", "not_cancelled", "terms_changed"];
+/** The step of one the member said no to that Link was not heard to cancel, its machine away say (`stripe_link.rs`): whether
+ *  Link approved it is not known either. */
+export const CANCEL_UNCONFIRMED = "cancel_unconfirmed";
 
-/** A yes from Link that is none here: nothing is left to approve or verify in Link, only to look at there. */
+/** Why what Link did is still to be looked at, in the hub's own words (`stripe_link.rs`). A yes that is none here: its currency
+ *  or its amount could not be read, the member had said no and Link let it through all the same, or it was for another amount
+ *  or currency than was asked. Or their no, not known to have reached Link. */
+export const HELD_KINDS: readonly string[] = ["currency_unreadable", "amount_unreadable", "not_cancelled", "terms_changed", CANCEL_UNCONFIRMED];
+
+/** One of those: nothing is left to approve or verify in Link, only to look at there. */
 export const heldYes = (x: Pick<LinkSpend, "status" | "next">): boolean => x.status === "requires_action" && HELD_KINDS.includes(x.next?.kind ?? "");
 
 /** The chip of a held yes: as an outside result Pill could not confirm reads anywhere (`outwardDraft.ts`). */
@@ -189,6 +194,7 @@ const ACTIONS: Record<string, string> = {
   get three_d_secure() { return t("inbox.spend.cardCheck"); },
   get "3ds"() { return t("inbox.spend.cardCheck"); },
   get terms_changed() { return t("inbox.spend.changed"); },
+  get [CANCEL_UNCONFIRMED]() { return t("inbox.spend.unconfirmed"); },
 };
 
 /** Words that are acronyms, said as such in a step-up's name. */
