@@ -550,13 +550,14 @@ test("a web page on the ask has no page gutter, edge, tint or scrolling frame of
   assert.match(canvas, /\.vsg\{--vt-h:32px;--vt-pad:calc\(\(var\(--u-tap,32px\) - var\(--vt-h\)\) \/ 2\);--vt-bx:min\(2px,var\(--vt-pad\)\);/);
   assert.match(canvas, /:where\(html\[data-u-at="phone"\],\.phn\) \.vsg\{--vt-h:44px\}/, "a phone paints what it presses, as its buttons do");
   // A web page's Note and Full screen, in its header, are pressed and painted as the tracks beside them are.
-  assert.match(css, /\.pgr-a\.is-view>\.btn\{box-sizing:border-box;height:auto;min-height:var\(--u-tap,32px\);border:solid transparent;border-width:var\(--vt-pad\) 0;background-clip:padding-box\}/);
+  assert.match(css, /\.pgr-a\.is-view>\.btn\{box-sizing:border-box;height:auto;min-height:var\(--u-tap,32px\);border:solid transparent;border-width:var\(--vt-pad\) 0;border-radius:calc\(var\(--vt-h\) \/ 2\) \/ calc\(var\(--u-tap,32px\) \/ 2\);background-clip:padding-box\}/);
   assert.match(canvas, /\.vsg>\[data-slot=segmented-control-item\]\{[^}]*min-width:var\(--u-tap,32px\);height:var\(--u-tap,32px\);/);
   assert.match(canvas, /\.vsg \.vtw\{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset\(50%\);white-space:nowrap\}/, "the word is read out, never taken out of the tree");
   // A track is a pill, flat: its track a tone step, the part in force the surface's tone again (the kit's `.u-seg`),
   // with no ring, no edge and no corner of a host's own.
   assert.match(canvas, /\.vsg::before\{content:"";position:absolute;inset:var\(--vt-pad\) 0;border-radius:var\(--u-r-pill,999px\);background:var\(--vt-track,var\(--u-step\)\)\}/);
-  assert.match(canvas, /\.vsg>\[data-slot=segmented-control-item\]\{[^}]*border-radius:var\(--u-r-pill,999px\);/);
+  // A corner whose two sides are not as thick says a radius for each, so what is painted inside them ends in a half circle.
+  assert.match(canvas, /\.vsg>\[data-slot=segmented-control-item\]\{[^}]*border-width:calc\(var\(--vt-pad\) \+ 2px\) var\(--vt-bx\);border-radius:calc\(var\(--vt-h\)\/2 - 2px \+ var\(--vt-bx\)\)\/calc\(var\(--u-tap,32px\)\/2\);/);
   assert.match(canvas, /\.vsg>\[data-slot=segmented-control-item\]:is\(\[aria-checked=true\],\[aria-pressed=true\]\)\{background-color:var\(--vt-on,var\(--u-surf\)\);color:var\(--u-text\)\}/);
   const views = canvas.slice(canvas.indexOf(".vsg{"), canvas.indexOf(".vev{"));
   assert.ok(views.length > 2000, "the views' own rules");
@@ -577,7 +578,7 @@ test("a web page on the ask has no page gutter, edge, tint or scrolling frame of
   // Note and Full screen are pills the tone of the tracks beside them, as they are in a host's own bar; pressed, Note
   // is a tone step deeper, flat.
   assert.match(canvas, /\.vhv \.vta>\.ib\{[^}]*border-radius:var\(--u-r-pill,999px\);background-color:var\(--vt-track\);background-clip:padding-box;/);
-  assert.match(canvas, /\.vhv \.vta \.lk\{[^}]*border-radius:var\(--u-r-pill,999px\);background-color:var\(--vt-track\);background-clip:padding-box;/);
+  assert.match(canvas, /\.vhv \.vta \.lk\{[^}]*border-width:var\(--vt-pad\) 0;border-radius:calc\(var\(--vt-h\) \/ 2\) \/ calc\(var\(--u-tap,32px\) \/ 2\);background-color:var\(--vt-track\);background-clip:padding-box;/);
   assert.match(canvas, /\.vhv \.vta \.lk\.on\{background-color:color-mix\(in srgb,var\(--text\) 18%,transparent\);color:var\(--text\)\}/);
   // Held while the host's own note box is open (PageReview `busy`), Note is faded whole to the kit's dim, as the same
   // Note is in an ask's header, with no pointer and no hover's lift: never a press that looks live and does nothing (#49944).
@@ -586,7 +587,9 @@ test("a web page on the ask has no page gutter, edge, tint or scrolling frame of
   assert.match(canvas, /\.vhv \.vta \.lk:disabled\{opacity:var\(--u-dim,\.45\);color:var\(--text-2\);cursor:default\}/);
   // Full screen's face ends the bar on the sheet's edge under a finger too: its wider target keeps its room at the
   // face's other side, inside the bar (never a margin that pulls it past the bar's end).
-  assert.match(canvas, /\.vhv:not\(\.vfull\)>\.vh \.vta>\.ib:last-child\{border-inline-end-width:0;border-inline-start-width:calc\(var\(--vt-pad\) \* 2\)\}/);
+  assert.match(canvas, /\.vhv:not\(\.vfull\)>\.vh \.vta>\.ib:last-child\{border-inline-end-width:0;border-inline-start-width:calc\(var\(--vt-pad\) \* 2\);border-start-start-radius:calc\(var\(--vt-h\) \/ 2 \+ var\(--vt-pad\) \* 2\) calc\(var\(--u-tap,32px\) \/ 2\);border-end-start-radius:calc\(var\(--vt-h\) \/ 2 \+ var\(--vt-pad\) \* 2\) calc\(var\(--u-tap,32px\) \/ 2\);border-start-end-radius:calc\(var\(--vt-h\) \/ 2\) calc\(var\(--u-tap,32px\) \/ 2\);border-end-end-radius:calc\(var\(--vt-h\) \/ 2\) calc\(var\(--u-tap,32px\) \/ 2\)\}/);
+  // Done, 36px to press with a mouse round a 32px face, is as round as the Note beside it.
+  assert.match(canvas, /\.vhv \.vhv-close\{[^}]*border-radius:calc\(var\(--vt-h,32px\) \/ 2\) \/ calc\(max\(36px,var\(--u-tap,32px\)\) \/ 2\);background-clip:padding-box;/);
   assert.doesNotMatch(canvas, /\.vta>\.ib[^{}]*\{[^}]*margin-inline-end:calc\(/, "no tool pulled past the bar's end");
   assert.match(canvas, /\.viz\.vhv:has\(>\.vh\)>\.vpw\{border-radius:calc\(var\(--vw-r\) - var\(--vw-mat\)\);overflow:clip;background:var\(--ground\)\}/);
   assert.match(canvas, /@container vhv \(max-width:540px\)\{\s*\.vhv:not\(\.vfull\)>\.vh>\.vtb\{flex:1 1 100%\}\s*\.vhv:not\(\.vfull\)>\.vh>\.vtb>\.vta\{margin-inline-start:auto\}/);

@@ -34,6 +34,7 @@ import { HC, contrast as ratio, near, pixels, rgb, typed } from "./forced-colors
 import * as wave3 from "./high-contrast-wave3-shots.mjs";
 import { DONE, GONE, KINDS, MAIN, RECORDERS, SIZES, THICK, day, openWave, phaseOf, quiet, record, seen, unrecord, waves } from "./high-contrast-wave3-shots.mjs";
 import { fours, openFour } from "./high-contrast-wave4-shots.mjs";
+import { ENDS, ROUND } from "./pill-ends.mjs";
 import * as finds from "./high-contrast-followup-shots.mjs";
 import { BLOCK, CURRENT, FILE_CURRENT, FILE_FIND, accent, draft, followups, openFollowup } from "./high-contrast-followup-shots.mjs";
 
@@ -470,7 +471,7 @@ test("the viewer's other sheets say the system's colours in High Contrast alone,
     ["deliverables/pdf/pdf-editor.css", /\.pdfe-seg/, 1, 'content:"";position:absolute;z-index:-1;inset-inline:var(--_in,0px);top:50%;height:min(100%,32px);transform:translateY(-50%);border-radius:var(--u-r-pill);'],
     ["deliverables/adapters/adapters.css", /\.dla input\[type="search"\]/, 1],
     ["deliverables/office/slides-parity.css", /\.dlv-sp-new/, 1],
-    ["design/canvas.css", /^\s*\.vsg\{/, 1, "border-radius:calc(var(--vt-h)/2 - 2px + var(--vt-bx))/calc(var(--u-tap,32px)/2);"],
+    ["design/canvas.css", /^\s*\.vsg\{/, 1],
     ["design/canvas.css", /\.vhv \.vta/, 1],
     ["thread/discussions.css", /\.rdk\[data-on\]/, 1, "height:calc(100% + 4px);"],
   ]) {
@@ -2863,6 +2864,43 @@ for (const v of [...VIEWS, SIZES.find((x) => x.side)])
               }
             }
           }
+      assert.deepEqual(wrong, []);
+    } finally {
+      await app.close();
+    }
+  });
+
+/** A web page's own bars, and how many of each pill stand in them: full screen's, a view's where it stands, an ask's page header. */
+const BARS = (f) => [
+  [f.pageFull(), { Note: [".vhv.vfull .vta .lk", 1], Done: [".vhv.vfull .vhv-close", 1], "a track's part": [".vhv.vfull .vsg > [data-slot=segmented-control-item]", 4] }],
+  [f.pageInline(), { "Full screen": [".rvpw .vhv:not(.vfull) > .vh .vta > .ib:last-child", 1], "a track's part": [".rvpw .vhv:not(.vfull) .vsg > [data-slot=segmented-control-item]", 4] }],
+  [
+    { ...f.pageFull(), name: "page-ask", act: (a) => a.until(`!!document.querySelector('.pgr-a.is-view > .pgr-note') && !!document.querySelector('.pgr-a.is-view > .pgr-full')`, 30_000) },
+    { "an ask's Note and Full screen": [".pgr-a.is-view > .btn", 2], "a track's part": [".pgr-a.is-view .vsg > [data-slot=segmented-control-item]", 4] },
+  ],
+];
+for (const v of VIEWS)
+  test(`in the app, ${v.view}: a web page's Note, Done, Full screen and tracks are painted with half circles for ends, whatever a finger's target adds round them, either way the page is read, High Contrast or not`, { skip: !live && "CHROME is not set" }, async (t) => {
+    const app = await openFour({ ...v, signal: t.signal });
+    try {
+      const wrong = [], face = v.view === "phone" ? 44 : 32;
+      for (const forced of [false, true])
+        for (const [scene, pills] of BARS(fours(app))) {
+          await stand(app, { ...v, mode: "ink", forced }, scene);
+          for (const dir of ["ltr", "rtl"]) {
+            await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+            await still(app);
+            for (const [name, [sel, count]] of Object.entries(pills)) {
+              const said = `${v.view} ${forced ? "forced" : "normal"} ${dir} ${scene.name}: ${name}`;
+              const got = await app.run(`[...document.querySelectorAll(${J(sel)})].filter((e) => e.getClientRects().length).map(${ENDS})`);
+              console.log(`${said} ${J(got)}`);
+              if (got.length !== count) wrong.push(`${said}: ${got.length} of them, not ${count}`);
+              // A track's part is a face 4px less than its track.
+              const tall = name === "a track's part" ? face - 4 : face;
+              for (const e of got) if (e.off > ROUND || Math.abs(e.h - tall) > ROUND) wrong.push(`${said}: ${J(e)}`);
+            }
+          }
+        }
       assert.deepEqual(wrong, []);
     } finally {
       await app.close();
