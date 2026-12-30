@@ -246,7 +246,8 @@
 .vev .vea{display:flex;gap:6px;margin-left:auto}
 
 /* ------------------------------------------------------------ commands to run */
-.cbk{margin:10px 0;border:1px solid var(--line);border-radius:12px;background:var(--panel);overflow:hidden;min-width:0}
+/* no line around it: the panel on the page, as a fenced block is */
+.cbk{margin:10px 0;border:0;border-radius:12px;background:var(--panel);overflow:hidden;min-width:0}
 /* the head: the language, then Wrap, Copy and Run at its end; no rule under it, and the code starts right below it */
 .cbhd{display:flex;align-items:center;gap:6px;min-height:36px;padding-block:2px;padding-inline:12px 6px;border-bottom:0}
 /* its parts step up from the block's panel (Run's pill, Wrap on), whatever --step the surface around it set; never a
@@ -259,18 +260,26 @@
 .cba{display:inline-flex;align-items:center;gap:2px;flex:none}
 /* Run breathes apart from the icon buttons before it, on the side the words come from */
 .cba>.u-ib+.cbp{margin-inline-start:4px}
-/* Wrap and Copy: quiet icons on the block, a step under them when hovered or pressed (on, for Wrap) */
+/* Wrap and Copy: quiet icons on the block, a step under them when hovered, pressed (on, for Wrap) or under the keyboard */
 .cbhd .u-ib{display:inline-grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:pointer}
 .cbhd .u-ib .u-ic{width:16px;height:16px}
 /* the fills are colours alone: a `background` shorthand resets background-clip to border-box, and these states outrank
    the finger's rules below (0,3,0 over 0,2,0), so it would paint their clear 6px edge (a 44px disc beside Copy's 32 on
    an iPad). The kit's own .u-ib:active:not(:disabled) (unified.css, 0,3,0) does fill with the shorthand (its :hover with
-   the colour alone), so the clip is said again above it (0,4,0): pressed or hovered under a finger, the disc stays 32.
+   the colour alone), so the clip is said again above it (0,4,0): pressed, hovered or focused under a finger, the disc
+   stays 32.
    A mouse's has no border, so the clip changes nothing there. */
 @media (hover:hover){.cbhd .u-ib:hover{color:var(--text);background-color:var(--step)}}
 .cbhd .u-ib:active,.cbhd .u-ib[aria-pressed="true"]{color:var(--text);background-color:var(--step)}
 .cbhd .u-ib:is(:hover,:active,[aria-pressed="true"]):not(:disabled){background-clip:padding-box}
-.cbhd .u-ib:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.cbhd .u-ib:focus-visible:not(:disabled){background-clip:padding-box}
+/* the keyboard on either: tinted as under the pointer (no rings in the app, no-focus-outline.css); on Wrap while it is on,
+   a step past the fill it already stands on, or nothing would say so. The offset is for the ring High Contrast draws
+   there: inside, or the block's rounded edge would cut it off. */
+.cbhd .u-ib:focus-visible{color:var(--text);background-color:var(--step);outline-offset:-2px}
+.cbhd .u-ib[aria-pressed="true"]:focus-visible{color:var(--text);background-color:color-mix(in srgb,var(--text) 8%,var(--step))}
+/* and on Run, which stands on the step already: that same step past it, so the keyboard shows on all three */
+.cbhd .cbp:focus-visible{background-color:color-mix(in srgb,var(--text) 8%,var(--step));outline-offset:-2px}
 .cbc{margin:0;padding:0 12px 10px;overflow-x:auto;overflow-y:hidden;font:400 12.5px/19px var(--pd-mono);color:var(--text);white-space:pre}
 /* wrapped: every line read whole in the block's width, nothing to scroll sideways */
 .cbk[data-wrap] .cbc{white-space:pre-wrap;overflow-wrap:anywhere;overflow-x:hidden}
@@ -288,7 +297,32 @@
   .cba>.u-ib+.cbp{margin-inline-start:0}
 }
 .cbk>.why{margin:0;padding:0 12px 10px}
-.cbk .jo{border-top:1px solid var(--line)}
+/* its command's output, set into the block: on the ground, where its colours are read, the block's own tone 4px round it
+   on every side (under a wide command's scrollbar too), so the two are one block where the block stands on the page itself
+   (a reply, a late answer) as in a card. Its words start where the command's do. */
+.cbk .jo{margin:4px;border-radius:8px;overflow:hidden}
+.cbk .jop{padding:10px 8px 4px}
+/* followed at its end, as many whole lines as it holds: none cut along the top */
+.cbk .jo.cpt .jop{max-height:214px}
+/* how it ended, right under its words: no rule between, as none stands under the head (and a command that printed nothing
+   would wear it along the well's rounded top) */
+.cbk .jos{padding-inline:8px 4px;border-top:0}
+/* the keyboard on the output's Copy: tinted as under the pointer (High Contrast's ring inside, as the head's) */
+.cbk .jos .ib:focus-visible{color:var(--text);background-color:var(--step);outline-offset:-2px}
+/* and on Stop, while it runs: a step past the one it stands on, as Run's */
+.cbk .jos .btn:focus-visible{background-color:color-mix(in srgb,var(--text) 8%,var(--step));outline-offset:-2px}
+/* a finger: the 44px its Copy and Stop take, painted 32 as the head's are, clear of the well's edge. Copy's clear edge is
+   padding, which High Contrast never paints as it does a border; Stop's is Run's */
+.phn .cbk .jos{min-height:44px;padding-block:0}
+.phn .cbk .jos .ib{box-sizing:border-box;width:44px;height:44px;padding:6px;background-clip:content-box}
+.phn .cbk .jos .btn{box-sizing:border-box;height:44px;border-block:6px solid transparent;background-clip:padding-box;border-radius:16px/22px}
+@media (pointer:coarse){
+  .cbk .jos{min-height:44px;padding-block:0}
+  .cbk .jos .ib{box-sizing:border-box;width:44px;height:44px;padding:6px;background-clip:content-box}
+  .cbk .jos .btn{box-sizing:border-box;height:44px;border-block:6px solid transparent;background-clip:padding-box;border-radius:16px/22px}
+}
+/* High Contrast paints the block and the ground one colour: a line says where the output is */
+@media (forced-colors:active){.cbk .jo{border:1px solid CanvasText}}
 
 /* ------------------------------------------------------------ output of a command */
 .jo{display:grid;min-width:0;background:var(--ground)}

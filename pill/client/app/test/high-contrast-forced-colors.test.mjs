@@ -249,9 +249,15 @@ test("a finger's clear border on a code block's buttons, the composer's, a task'
   }
   // So does a command's block, whose head is another (jobs/Play.tsx): it is in every rule beside the other one.
   const canvas = readFileSync(resolve(SRC, "design/canvas.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const own = [...canvas.matchAll(/([^{}]*\.cbhd \.u-ib[^{}]*)\{([^{}]*)\}/g)].flatMap(([, , body]) => [...body.matchAll(/(?:^|;)(?:background-color|color):([^;]+)/g)].map((m) => m[1]));
-  assert.ok(own.length >= 4);
-  for (const v of own) assert.match(v, /^var\(--(?:step|text|text-2)\)$/, `${v} is told`);
+  // A step past (the keyboard on a Wrap that is on, on Run and on Stop) is a mix of those same tokens, as the other one's is.
+  // Run's, and its output's Stop and Copy, are held to them too.
+  const TOLD = String.raw`var\(--(?:step|text|text-2)\)`, TELLS = new RegExp(`^(?:${TOLD}|color-mix\\(in srgb,\\s*${TOLD} \\d+%,\\s*${TOLD}\\))$`);
+  const said = (sel) => [...canvas.matchAll(/([^{}]*)\{([^{}]*)\}/g)].filter(([, s]) => sel.test(s)).flatMap(([, , body]) => [...body.matchAll(/(?:^|;)(?:background-color|color):([^;]+)/g)].map((m) => m[1]));
+  for (const [sel, least] of [[/\.cbhd \.u-ib/, 4], [/\.cbhd \.cbp/, 1], [/\.cbk \.jos \.(?:ib|btn)/, 3]]) {
+    const own = said(sel);
+    assert.ok(own.length >= least, `${sel}: ${J(own)}`);
+    for (const v of own) assert.match(v, TELLS, `${sel}: ${v} is told`);
+  }
   const both = blocksOf("design/structured-content.css", /u-wrap/).all.join("\n").match(/[^{}]*button\.u-(?:wrap|copy)[^{}]*\{/g);
   assert.equal(both.length, 5);
   for (const sel of both) assert.match(sel, /code-header[^,]*(?:\([^)]*\)[^,]*)*,\s*\.cbhd[ :]/, sel);

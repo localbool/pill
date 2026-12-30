@@ -22,7 +22,9 @@
 .peer .xa{display:flex;align-items:flex-start;gap:8px;min-width:0;margin:0;font:var(--t-ui);text-wrap:pretty;overflow-wrap:anywhere}
 .peer .xa>.ic{margin-top:1px;color:var(--text-2)}
 .peer .xa>span:not(.xn):not(.run),.peer .xa-b{min-width:0}
-.peer .xa-b{flex:0 1 auto}
+/* the row's whole width beside the mark and the time, however long its words: a block in it is as wide with Wrap on as off,
+   and its buttons stay where they are pressed */
+.peer .xa-b{flex:1 1 0%}
 /* the words as the thread draws them (code, chips, lists), at the card's size and line, not a message's */
 .peer :is(.xq,.xa-b)>.pz-w{gap:8px;font:inherit;line-height:20px;color:inherit}
 .peer :is(.xq,.xa-b)>.pz-w>p{max-width:none}
@@ -60,7 +62,7 @@
 .peer .peer-more:hover{color:var(--text);text-decoration-color:currentColor}
 /* unpainted, a late answer's toggle never reaches under what follows it */
 .peer.lt .peer-more{margin-bottom:0}
-.peer .xa .xn{margin-left:auto;padding-left:12px;font:var(--t-ui);white-space:nowrap}
+.peer .xa .xn{flex:none;margin-left:auto;padding-left:12px;font:var(--t-ui);white-space:nowrap}
 .peer .xa.xw{align-items:center}
 .peer .xa.xw>.run{margin:0 2.5px}
 .peer .xa.xw .xn{color:var(--text-2)}

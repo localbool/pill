@@ -698,6 +698,8 @@ const clippedTargets = (sheets, targets, spared) => {
  *  stale entry fails. */
 const OFF_HEAD = {
   "design/canvas.css: .vhv .vta>.ib": "HtmlView's toolbar Full screen button (viz/HtmlView.tsx): drawn only in a reply, an ask, a Deliverable, a review or a Wiki doc's body, never under .thh, .mh, .pgh or .sh",
+  "design/canvas.css: .cbk .jos .ib": "a command's output's Copy (jobs/Output.tsx) in a command's block (jobs/Play.tsx): in the output's own .jos, drawn only in a reply or a card's answer (md/Reply.tsx), never under .thh, .mh, .pgh or .sh",
+  "design/canvas.css: .phn .cbk .jos .ib": "the same Copy in the phone frame",
   "design/roles.css: .rlp .rla>.ib": "the Roles page's More button at a role row's end (roles/Roles.tsx, RoleRow): in the list's .rlp-sec, the sibling of the page's .mh or .pgh head, never under it, .thh or .sh",
   "design/roles.css: .phn .rlp .rla>.ib": "the same More button in the phone frame",
   "design/roles.css: .phw .rlp .rla>.ib": "the same More button, by the rule's other phone wrapper (a phone layer's)",
