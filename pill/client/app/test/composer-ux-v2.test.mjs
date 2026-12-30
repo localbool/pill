@@ -1501,9 +1501,9 @@ test("the pickers over a composer: Where it runs opens on the place chosen, its 
     assert.deepEqual([holders.top, holders.right], [0, 0], `the list's top and right edges are the popover's: ${J(holders)}`);
     assert.ok(holders.gutter >= 8 && !holders.fades, `the scrollbar clear of the rows, which fade under nothing: ${J(holders)}`);
 
-    step("a holder of a long name: it wraps between its words, and every harness keeps its own whole, on one line and one edge");
+    step("a holder of a long name: it wraps between its words where it has no room, and every harness keeps its own whole, on one line and one edge");
     await holdersShut();
-    for (const [width, height] of [[390, 844], [320, 700], [834, 1194]]) {
+    for (const [width, height, wraps] of [[390, 844, true], [320, 700, true], [834, 1194, false]]) {
       await taskAt(width, height, "Support");
       await holdersOpen();
       const m = await unmoved(app, `(() => {
@@ -1532,7 +1532,8 @@ test("the pickers over a composer: Where it runs opens on the place chosen, its 
       })()`);
       assert.ok(m.long && m.roles > held.length - 1, `${width}: listed: ${J(m)}`);
       assert.deepEqual([m.broken, m.wrapped, m.edges, m.over, m.past, m.sideways], [[], 0, 1, 0, 0, 0], `${width}: each word whole: ${J(m)}`);
-      assert.ok(m.long.lines > 1 && m.long.under && m.long.h >= m.long.lines * 20 && m.least >= 44, `${width}: its lines under each other, in its row: ${J(m)}`);
+      assert.equal(m.long.lines > 1, wraps, `${width}: ${J(m)}`);
+      assert.ok(m.long.under && m.long.h >= m.long.lines * 20 && m.least >= 44, `${width}: its lines under each other, in its row: ${J(m)}`);
       await holdersShut();
     }
 
