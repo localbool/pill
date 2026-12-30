@@ -307,9 +307,9 @@
 .cbk .jop{padding:10px 8px 4px}
 /* followed at its end, as many whole lines as it holds: none cut along the top */
 .cbk .jo.cpt .jop{max-height:214px}
-/* how it ended, right under its words: no rule between, as none stands under the head (and a command that printed nothing
-   would wear it along the well's rounded top) */
-.cbk .jos{padding-inline:8px 4px;border-top:0}
+.cbk .jos{padding-inline:8px}
+/* words keep 8px from the well's end; a button may stand in half of it */
+.cbk .jos>.joa{margin-inline-end:-4px}
 /* the keyboard on the output's Copy: tinted as under the pointer (High Contrast's ring inside, as the head's) */
 .cbk .jos .ib:focus-visible{color:var(--text);background-color:var(--step);outline-offset:-2px}
 /* and on Stop, while it runs: a step past the one it stands on, as Run's */
@@ -329,17 +329,20 @@
 
 /* ------------------------------------------------------------ output of a command */
 .jo{display:grid;min-width:0;background:var(--ground)}
-.jop{margin:0;max-height:min(360px,50vh);overflow:auto;overflow-anchor:none;padding:10px 12px;font:400 12.5px/19px var(--pd-mono);color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
+.jop{margin:0;max-height:min(360px,50vh);overflow:auto;overflow-anchor:none;padding:10px 12px 4px;font:400 12.5px/19px var(--pd-mono);color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
 .jop:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
 .jop .er{--w:var(--fault)}
-.jos{display:flex;align-items:center;gap:8px;min-height:36px;padding:4px 8px 4px 12px;border-top:1px solid var(--line);font:500 12px/18px var(--pd-sans);color:var(--text-2)}
+/* how it ended, right under its words, on the same tone: no line between */
+.jos{display:flex;align-items:center;gap:8px;min-height:36px;padding:4px 8px 4px 12px;font:500 12px/18px var(--pd-sans);color:var(--text-2)}
 .jos>.q{flex:1}
-/* nothing printed: the foot is the whole block, and has no line of its own */
-.jo>.jos:first-child{border-top:0}
 .jst{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .jst.done{color:var(--a2)}
 .jst.failed,.jst.stopped{color:var(--fault)}
 .joa{display:flex;align-items:center;gap:4px;margin-left:auto}
+/* Copy beside Stop before anything is printed: its place is held, so Stop never slides aside as the first words come */
+.jos>.joa>.ib:disabled{opacity:var(--u-dim,.45);background-color:transparent;color:inherit;cursor:default}
+/* High Contrast says it in the system's disabled ink, undimmed, as the kit's buttons do (unified.css) */
+@media (forced-colors:active){.jos>.joa>.ib:disabled{opacity:1;color:GrayText}}
 
 /* ANSI colours: the 16 named ones, per mode, readable on --ground. */
 :root{--a0:#9FA197;--a1:#EB5A78;--a2:#3DB06C;--a3:#D9C77A;--a4:#7FAEDB;--a5:#B584AA;--a6:#86C7C0;--a7:#D6D8CF;--a8:#9FA197;--a9:#EE889C;--a10:#8FCB9E;--a11:#E1D59E;--a12:#9CC0E4;--a13:#C8A6BF;--a14:#A7D5CF;--a15:#F4F4F1}
@@ -361,13 +364,12 @@
 
 /* A finger: an output's foot is the 44px its buttons take, and what is painted stays 32, as on a code block's head
    (.cbhd). An icon's disc is held by padding, never a clear border, which High Contrast would draw; a word's pill by the
-   clear edge forms.css leaves clear there. The command sheet's foot, whose reason wraps, keeps its own room above and
-   below (thread-unified.css). */
+   clear edge forms.css leaves clear there. A reason that wraps, in a reply and in the command sheet, has its room above
+   and below from thread-unified.css. */
 @media (pointer:coarse){
-  .jos{padding-inline-end:2px}
+  /* the clear edge of Copy's 44px stands in the foot's own end room; a reason that wraps past it keeps that room */
+  .jos>.joa{margin-inline-end:-6px}
   .jos>.joa>.ib{width:44px;height:44px;padding:6px;background-clip:content-box;outline-offset:-4px}
-  /* nothing printed yet, so no Copy after it: Stop is painted where Copy's disc ends, 10px in */
-  .jos>.joa>.btn:last-child{margin-inline-end:6px}
 }
 
 /* ------------------------------------------------------------ references and comments on a message */

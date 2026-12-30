@@ -345,22 +345,25 @@ html[data-u-at="phone"] .job-sheet .u-code-b{max-height:calc(8px + round(down,cl
   .job-sheet .jo>.jop{border:1px solid CanvasText;border-block-end:0}
   .job-sheet .jo>:is(.jos,.jos:first-child){border:1px solid CanvasText}
   /* The output's scrollbar is a square box over its round corner: both are cut to the curve, and an outline, drawn over
-     the scrollbar, closes the edge. `!important`: no-focus-outline.css takes it off while the output has the keyboard.
-     The foot comes up over the outline's own last line, so the two are parted by one line, not two. */
+     the scrollbar, closes the edge. `!important`: no-focus-outline.css takes it off while the output has the keyboard. */
   .job-sheet .jo>.jop{clip-path:inset(0 round var(--u-r-panel) var(--u-r-panel) 0 0);outline:1px solid CanvasText !important;outline-offset:-1px}
-  .job-sheet .jop+.jos{margin-block-start:-1px}
 }
-/* The output's foot in the sheet: why it ended wraps in its own column beside its state, whole, never cut mid-word or
-   pushed past the sheet's edge (a narrow phone scrolled it sideways); the actions keep the line's end. The column gives
-   way down to 6rem before anything drops to a line of its own, so on a 320px phone Copy still stands beside the words. */
-.job-sheet .jos{flex-wrap:wrap;align-items:baseline;align-content:center;row-gap:2px;min-width:0}
-.job-sheet .jos>.q.one{flex:1 1 6rem;min-width:0;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
-.job-sheet .jos>.joa{margin-inline-start:auto}
+/* The foot comes up 1px over the output: at some window heights and pixel ratios the sheet showed between the two as a
+   faint line. In High Contrast that is the outline's own last line, so the two are parted by one line, not two. */
+.job-sheet .jop+.jos{margin-block-start:-1px}
+/* The output's foot, in the sheet and in a reply's command block: why it ended wraps in its own column beside its state,
+   whole, never cut mid-word or pushed past the edge (a narrow phone scrolled the sheet sideways; a reply lost its Copy
+   past the well's end); the actions keep the line's end. The column gives way down to 6rem before anything drops to a
+   line of its own, so on a 320px phone Copy still stands beside the words. */
+.cbk .jos,.job-sheet .jos{flex-wrap:wrap;align-items:baseline;align-content:center;row-gap:2px;min-width:0}
+.cbk .jos>.q.one,.job-sheet .jos>.q.one{flex:1 1 6rem;min-width:0;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
+.cbk .jos>.joa,.job-sheet .jos>.joa{margin-inline-start:auto}
 /* The foot's words are level with the copy button's middle, whatever its size: an empty line of words stands in for its baseline. */
-.job-sheet .jop+.jos>.joa::before{content:"\200b";margin-inline-end:-4px}
-.job-sheet .jst{align-items:baseline}
-.job-sheet .jst>.run{align-self:center}
-/* a reason that wraps keeps room under it */
+.cbk .jos>.joa::before,.job-sheet .jop+.jos>.joa::before{content:"\200b";margin-inline-end:-4px}
+.cbk .jst,.job-sheet .jst{align-items:baseline}
+.cbk .jst>.run,.job-sheet .jst>.run{align-self:center}
+/* a reason that wraps keeps room under it; in a reply, whose foot has none of its own by finger, over it too */
+.cbk .jos>.q.one{padding-block:7px}
 .job-sheet .jop+.jos>.q.one{padding-block-end:7px}
 .job-sheet .jo>.jos:first-child{padding-block:8px}
 

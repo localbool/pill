@@ -732,6 +732,17 @@ async fn read(node: Arc<Node>, mut incoming: futures_util::stream::SplitStream<W
                     let _ = node.send(&say(JobOutKind::Ended { exit_code: Some(0), stopped: false })).await;
                 });
             }
+            // `stand-in:fail [silent]`: a job cut by its machine's own stop, for a reason longer than a phone's line:
+            // after it printed, or (`silent`) with nothing printed.
+            HubFrame::RunJob(order) if order.command.starts_with("stand-in:fail") => {
+                use pill_proto::wire::{JobOut, JobOutKind, JobStream, job_stopped_reason};
+                let say = |out: JobOutKind| NodeFrame::JobOut(JobOut { job: order.job.clone(), out });
+                let _ = node.send(&say(JobOutKind::Started)).await;
+                if !order.command.ends_with("silent") {
+                    let _ = node.send(&say(JobOutKind::Printed { stream: JobStream::Stdout, text: "compiling\n".into() })).await;
+                }
+                let _ = node.send(&say(JobOutKind::Failed { reason: job_stopped_reason("the node is restarting on version 0.1.1-redpill.40") })).await;
+            }
             // A command run for a thread: said as run, never run (the stand-in runs nothing),
             // in colour on stdout and a line on stderr, then done.
             HubFrame::RunJob(order) => {

@@ -146,12 +146,12 @@ const measure = (app) =>
     };
   })()`);
 
-/** The foot whole inside what the sheet's body shows, its words and Copy there to be read and pressed. `lap`: how far it comes up over the output. */
-function footShows(m, what, { lap = 0 } = {}) {
+/** The foot whole inside what the sheet's body shows, its words and Copy there to be read and pressed. It comes up 1px over the output, so no seam shows between them. */
+function footShows(m, what) {
   const said = `${what}: ${J(m)}`;
   assert.ok(m.foot.top >= m.body.top && m.foot.bottom <= m.body.bottom + 0.5, `its foot is in sight, ${said}`);
   assert.ok(m.hits.state && m.hits.copy && m.hits.why !== false, `its state, its reason and Copy are what is there, ${said}`);
-  assert.ok(Math.abs(m.out.bottom - m.foot.top - lap) < 0.1, `it stands on the output, ${said}`);
+  assert.ok(Math.abs(m.out.bottom - m.foot.top - 1) < 0.1, `it stands on the output, ${said}`);
   assert.ok(m.out.gap <= 1, `the output is at its end, ${said}`);
   assert.ok(m.wide <= 0, `nothing runs past the side, ${said}`);
 }
@@ -208,7 +208,7 @@ for (const d of DEVICES) {
           assert.equal(m.why, s.why ?? null);
           if (s.why) assert.ok(m.lines >= 2, `the reason wraps: ${J(m)}`);
           if (s.name === "short-done") {
-            // One line, its 20px of room, and nothing under the foot but the body's own.
+            // One line, its 14px of room, and nothing under the foot but the body's own.
             assert.ok(m.out.over <= 0 && m.out.h <= 40, `one line of output is as tall as it is: ${J(m)}`);
             assert.ok(Math.abs(m.body.bottom - m.foot.bottom - m.pad) < 1, `no empty room under it: ${J(m)}`);
           } else {
@@ -244,7 +244,7 @@ for (const d of DEVICES) {
       await settled(app);
       const edges = () => app.run(`['.jop', '.jos'].map((s) => { const c = getComputedStyle(document.querySelector('.job-sheet ' + s)); return ['Top', 'Right', 'Bottom', 'Left'].map((k) => c['border' + k + 'Width']).join(' ') + (s === '.jop' ? [' outline', c.outlineStyle, c.outlineWidth, c.outlineOffset, c.clipPath.startsWith('inset(0px round ')].join(' ') : ''); })`);
       const whole = ["1px 1px 0px 1px outline solid 1px -1px true", "1px 1px 1px 1px"];
-      footShows(await measure(app), "High Contrast", { lap: 1 });
+      footShows(await measure(app), "High Contrast");
       await picture(app, `${d.name}-high-contrast-long-failed`);
       assert.deepEqual(await edges(), whole);
       const focused = `document.activeElement?.matches('.job-sheet .jop:focus-visible')`;
