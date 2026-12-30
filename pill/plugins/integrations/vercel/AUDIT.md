@@ -12,9 +12,9 @@
 | Field | Value |
 |---|---|
 | Package | `vercel` (npm) |
-| Version | `69.1.0` (npm `dist-tags.latest`, published 2026-12-11T23:23:16Z: https://registry.npmjs.org/vercel) |
-| Integrity | `sha512-gGHXvd+HNYMWE/xQUfFkJ7gS/KArCZsyeeoX0yKc0MCyXTkBWQozsvaLhZVyF+eI9xa4IonolqMeFPNg/EVkuQ==` (registry `dist.integrity`, https://registry.npmjs.org/vercel/69.1.0) |
-| Platforms | macOS arm64/x64, Linux arm64/x64 (glibc and musl) via the exact-pinned optional dependencies `@vercel/vc-native-<platform>@69.1.0` |
+| Version | `69.11.1` (npm `dist-tags.latest` on 2026-12-30, published that day at 04:29:16Z: https://registry.npmjs.org/vercel) |
+| Integrity | `sha512-qQuWs+ENDhSmqf8Om4GCkG/7po7/HhrhdbmIp+ndhNaUGZ6BIskXw9Ld5c/k+QArP5VKi8ncecdsxFAFtEXWgw==` (registry `dist.integrity`, https://registry.npmjs.org/vercel/69.11.1) |
+| Platforms | macOS arm64/x64, Linux arm64/x64 (glibc and musl) via the exact-pinned optional dependencies `@vercel/vc-native-<platform>@69.11.1` |
 
 npm strategy: no per-platform URL/SHA-256 table; npm's registry integrity check applies.
 
@@ -22,9 +22,27 @@ Sandbox verification: re-checked on a clean cloud sandbox (2026-12-13). The regi
 
 How 69.x is built: the `vercel` package is now only a launcher (`dist/vc.js`). It runs the native binary from the optional dependency `@vercel/vc-native-<target>` (pinned to `69.1.0` in `optionalDependencies`), and falls back to `@vercel/cli-support` (the JS CLI) only on platforms without a native build (https://cdn.jsdelivr.net/npm/vercel@69.1.0/dist/vc.js, header comment lines 1-8 and the "Run the one package this platform maps to" comment at lines 42-48). The native binary is the JS CLI bundled with its runtime, staged from `packages/vc-native` (https://github.com/vercel/vercel/tree/main/packages/vc-native) and built by `packages/cli/native-esbuild.js`.
 
+### Moved to 69.11.1 (2026-12-30)
+
+`GHSA-4vjq-g8w9-c789` (medium; sign-in could be skipped on the root route of a Next.js app protected by its Proxy) covers `vercel` before 69.4.0. 69.11.1 is npm's latest, and OSV and the repository's advisories name nothing that covers it. The rest of this file was written from 69.1.0 and its links point there. What it rests on was checked again on 69.11.1, in a clean cloud sandbox:
+
+- **Install.** `npm install --ignore-scripts` adds two packages, `vercel` and the machine's own `@vercel/vc-native-*`, and both have verified registry signatures. The package's only script is still `build`. The launcher (`dist/vc.js`) still starts the native program.
+- **Commands.** `help.json` lists 653 commands, up from 622, and none is gone: every blocked and every Read-only command is still there. The Read-only ones gained no option that writes.
+- **Sign-in, check and triggers.** `login` still prints an address and a code and waits; it was not completed with an account. Against a local stand-in for the API, `whoami --json` and each trigger's `list` print what 69.1.0 prints, but for the version and a new `current` field.
+- **Promote and roll back.** Their help is unchanged, and so are the sentences Pill reads a promotion's outcome from.
+
+Three new blocks, for commands 69.1.0 did not have:
+
+| Blocked | Why |
+|---|---|
+| `daemons tui`, `daemon tui` | Offers to run `npm install --global @vercel/tui`, whatever version is newest, and starts the program it installs (`@vercel/cli-support` 69.11.1, `dist/commands-routing.js`, `installTui`). The same reason as `skills`. `daemon` is `daemons`' own alias. |
+| `drives mount` | Starts a helper program that mounts a drive on a folder of the machine and stays until it is interrupted. |
+
+Other new commands stay at Standard: `drives export`, `drives import` and `drives files …` read and write local files as `blob get --output` and `blob put` already did; `dns enable` moves a domain's DNS to Vercel, and the safety notes name it; `reviews … enable|disable` switches a team's automatic reviews; `buy holiday-bundle` is under the note on `vercel buy`.
+
 ## Install strategy
 
-npm, `package_spec` `vercel`, exact `69.1.0`, `allow_scripts: false`.
+npm, `package_spec` `vercel`, exact `69.11.1`, `allow_scripts: false`.
 
 - The package's only script is `build` (https://cdn.jsdelivr.net/npm/vercel@69.1.0/package.json); there is no `preinstall`/`install`/`postinstall`. `@vercel/vc-native-darwin-arm64@69.1.0` has no `scripts` at all (registry metadata). So nothing needs install scripts.
 - The native binary arrives as an npm optional dependency, which npm installs with scripts off. Pill's npm install must not use `--omit=optional` / `--no-optional`: if the native package is missing, the launcher downloads the same version's tarball from `registry.npmjs.org` into the CLI cache at first run (`fetchNativeBinary`, https://cdn.jsdelivr.net/npm/vercel@69.1.0/dist/vc.js lines ~284-360; host from `dist/native-download.js`). See Known gaps.

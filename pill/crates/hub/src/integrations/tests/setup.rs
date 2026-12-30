@@ -382,7 +382,7 @@ fn an_installs_folder_is_keyed_by_its_commit_and_shared_by_identical_built_ins()
     // Nextcloud Files and Talk: one program, one pin, one folder.
     let (files, talk) = (entry("nextcloud-files"), entry("nextcloud-talk"));
     assert_eq!(files.manifest.install, talk.manifest.install, "the shared-program guard holds");
-    let shared = ("dev.pill.nextcloud-files".to_owned(), Some("0.267.1+py312".to_owned()));
+    let shared = ("dev.pill.nextcloud-files".to_owned(), Some("0.304.0+py312".to_owned()));
     assert_eq!(folder(&files), shared);
     assert_eq!(folder(&talk), shared);
     assert_eq!(plan_install_in(&files, &catalog).unwrap().step, plan_install_in(&talk, &catalog).unwrap().step, "the same words, into the same folder");
@@ -391,10 +391,10 @@ fn an_installs_folder_is_keyed_by_its_commit_and_shared_by_identical_built_ins()
 
     // Talk pinned differently than the catalog's (a newer copy): its own folder.
     let mut raw = talk.raw.read();
-    raw["install"]["version"] = json!("0.267.2");
+    raw["install"]["version"] = json!("0.304.1");
     let manifest = IntegrationManifest::from_json(&raw.to_string()).unwrap();
     let bumped = Entry { id: talk.id.clone(), manifest, raw: raw.into(), package_dir: None };
-    assert_eq!(folder(&bumped), ("dev.pill.nextcloud-talk".to_owned(), Some("0.267.2+py312".to_owned())));
+    assert_eq!(folder(&bumped), ("dev.pill.nextcloud-talk".to_owned(), Some("0.304.1+py312".to_owned())));
 
     // A custom copy of Talk, its install the same: never shares a built-in's
     // folder, and never links the built-in's program in Pill's installs

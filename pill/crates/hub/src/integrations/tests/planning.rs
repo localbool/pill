@@ -2182,10 +2182,10 @@ fn nextcloud_talk_and_telegram_probe_with_one_read_and_install_as_pinned() {
     assert_eq!((tool.name.as_str(), tool.arguments.is_empty()), ("talk_list_conversations", true));
     let order = plan_install_in(&talk, &catalog).unwrap();
     // One install with Nextcloud Files, which runs the same program from the same pin.
-    assert_eq!((order.plugin_id.as_str(), order.program.as_deref(), order.version.as_deref()), ("dev.pill.nextcloud-files", Some("nextcloud-mcp-server"), Some("0.267.1+py312")));
+    assert_eq!((order.plugin_id.as_str(), order.program.as_deref(), order.version.as_deref()), ("dev.pill.nextcloud-files", Some("nextcloud-mcp-server"), Some("0.304.0+py312")));
     let InstallStep::Command { argv, expected_version, uv_package, bin_dir, files, .. } = &order.step else { panic!("{:?}", order.step) };
-    assert_eq!(argv, &v(&["uv", "tool", "install", "--no-cache", "--python", "3.12", "--no-build", "nextcloud-mcp-server==0.267.1"]));
-    assert_eq!((expected_version.as_str(), uv_package.as_deref(), bin_dir.as_deref()), ("0.267.1", Some("nextcloud-mcp-server"), Some("bin")));
+    assert_eq!(argv, &v(&["uv", "tool", "install", "--no-cache", "--python", "3.12", "--no-build", "nextcloud-mcp-server==0.304.0"]));
+    assert_eq!((expected_version.as_str(), uv_package.as_deref(), bin_dir.as_deref()), ("0.304.0", Some("nextcloud-mcp-server"), Some("bin")));
     assert!(files.is_empty());
 
     // Telegram: no args, its probe get_me held to a JSON check.

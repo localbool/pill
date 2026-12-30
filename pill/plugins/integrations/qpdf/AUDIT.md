@@ -1,29 +1,37 @@
 # QPDF: audit
 
-Audited 2026-12-13. Sums computed in a clean cloud sandbox.
+Audited 2026-12-13, pin moved to 12.4.4 on 2026-12-30. Sums computed in a clean cloud sandbox.
 
 | | |
 |---|---|
 | Upstream | https://github.com/qpdf/qpdf |
 | License | `Apache-2.0` |
 | Program | `qpdf` (open_source_cli, runtime `cli`) |
-| Pin | `brew_fallback` `qpdf` at `12.4.3` or later (Homebrew installs its formula's current release; the node holds the version of the Homebrew keg its program runs from to the pin as the oldest taken), `no_auto_update: true` |
+| Pin | `brew_fallback` `qpdf` at `12.4.4` or later (Homebrew installs its formula's current release; the node holds the version of the Homebrew keg its program runs from to the pin as the oldest taken), `no_auto_update: true` |
 | Auth | `none` |
 | Category | `accounting_legal` / `legal` |
 
 ## Provenance
 
-qpdf 12.4.3 (GitHub release published 2026-12-05), installed through Homebrew's `qpdf` formula, which builds exactly that release.
+qpdf 12.4.4 (GitHub release published 2026-12-20), installed through Homebrew's `qpdf` formula, which builds exactly that release.
 
 | File | SHA-256 |
 |---|---|
-| `qpdf-12.4.3.tar.gz (source, the Homebrew formula's url)` | `c65364f01a47bdbbe3347288fcb47974138192b780827ef815fc677429733563` |
-| `qpdf-12.4.3-bin-macos-arm64.zip` | `037bd95c5ebce1fea87ee4da7e4c03a0fa1dd3aba048965e0fd666280154f7bb` |
-| `qpdf-12.4.3-bin-macos-x86_64.zip` | `0cb25c87144b084f4b964c032490c89d4af174cd6fde58204194250726f29778` |
-| `qpdf-12.4.3-bin-linux-x86_64.zip` | `03de273657212297dd27d1c7d827e30b181a96dac7f0ce8466f20b38455c1781` |
-| `qpdf-12.4.3-bin-linux-aarch64.zip` | `6141a6ab3e94f48de878748981c3a14601f56d504fca972fea642dc17595d67d` |
+| `qpdf-12.4.4.tar.gz (source, the Homebrew formula's url)` | `a01a144904e591f075ffb9e9e559efb52996279badd88ac46d662d3bbc5e36ef` |
+| `qpdf-12.4.4-bin-macos-arm64.zip` | `135c637c7219a18d246360b31c4fde0d6bafb618efab39a19e9fa205bdfad1eb` |
+| `qpdf-12.4.4-bin-macos-x86_64.zip` | `4f0619fcb8acf8554034b1d7bfc9fd569cdca89d93beb393f257d88fba0e8472` |
+| `qpdf-12.4.4-bin-linux-x86_64.zip` | `97a6a97d983827e9e89694b02936c41bd832af0646a7dd0058825cb4f6da4f04` |
+| `qpdf-12.4.4-bin-linux-aarch64.zip` | `4c727247c38776f1ba154322542e6c5f6b083a3dbfcbf61863d7fd3b570e328c` |
 
-The source tarball sum was computed in the sandbox job and matches both upstream's signed `qpdf-12.4.3.sha256` and the Homebrew formula. The binary-zip sums are upstream's published values, recorded for provenance.
+All five were downloaded and hashed in the sandbox, and match upstream's signed `qpdf-12.4.4.sha256` (its signature was not checked) and GitHub's asset digests. The source tarball's is also the Homebrew formula's.
+
+## Advisories: why 12.4.4 (2026-12-30)
+
+12.4.4 fixes nine advisories that cover 12.4.3: one critical, `GHSA-m6gh-7c39-8qc3` (heap use-after-free reading a damaged file with recovery off), and eight high: `GHSA-944v-4qhg-2g4m` (`--replace-input` followed a planted symlink), `GHSA-3pf6-p758-8f9x`, `GHSA-3v42-h8mj-8q3h`, `GHSA-47qh-g4mq-h42h`, `GHSA-5fxp-mr4w-mq79`, `GHSA-qm2v-vcc2-w352`, `GHSA-rqp2-c7cw-rpm7` and `GHSA-xp7q-h22f-3xq8`. None published covers 12.4.4.
+
+- Homebrew's formula is at 12.4.4, with bottles for Apple silicon and for Linux (x86_64 and arm64). The pin is the oldest version taken, so a machine still on 12.4.3 is refused until `brew upgrade qpdf`.
+- `qpdf --help=all` is the same in 12.4.3 and 12.4.4: no option is new.
+- Run on upstream's 12.4.4 Linux x86_64 build: `--check`, a merge, a page pick, `--json`, encrypt and `--decrypt`, `--split-pages` and `--replace-input` all worked. The merge opened the PDFs it was given and nothing else in its folder.
 
 ## Telemetry
 
@@ -56,7 +64,7 @@ None needed.
 
 ## Known gaps and design notes
 
-- **Why `brew_fallback` and not `github_release`:** upstream's binary zips put `bin/qpdf` beside a shared `lib/libqpdf` it links against, but the installer stages one program file from an archive, so a staged `qpdf` could not find its library. The Linux AppImages are single files but need FUSE. Homebrew (macOS and Linuxbrew) builds the pinned 12.4.3 and pill refuses any other installed version. There is no checksum pin on this path, as the guide says.
+- **Why `brew_fallback` and not `github_release`:** upstream's binary zips put `bin/qpdf` beside a shared `lib/libqpdf` it links against, but the installer stages one program file from an archive, so a staged `qpdf` could not find its library. The Linux AppImages are single files but need FUSE. Homebrew (macOS and Linuxbrew) builds the pinned 12.4.4 and pill refuses any other installed version. There is no checksum pin on this path, as the guide says.
 - Homebrew has bottles for Apple silicon macOS and Linux only; Intel Macs build from source, and Linux nodes need Homebrew installed. The setup note says so.
 
 ## Levels (`runtime.capability_tiers`)
