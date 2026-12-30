@@ -520,11 +520,12 @@ struct Inner {
     /// while no run was live (between the failed run and its retry) found
     /// nothing to stop, and still ends the turn.
     user_stops: Mutex<HashMap<String, u64>>,
-    /// Per chat: how many turns a handoff stopped as it left the chat
-    /// draining (NH-3, [`SessionsEngine::stop_draining_turn`]). Never the
-    /// user's Stops: kept apart so they are not counted as such, and still
-    /// counted with them where a retry asks whether its turn was stopped
-    /// since ([`Inner::stop_count`]).
+    /// Per chat: how many times a handoff stopped it as it left it draining
+    /// (NH-3, [`SessionsEngine::stop_draining_turn`]), counted before each
+    /// looks for the turn to stop, as the user's are. Never the user's Stops:
+    /// kept apart so they are not counted as such, and still counted with
+    /// them where a retry asks whether its turn was stopped since
+    /// ([`Inner::stop_count`]).
     drain_stops: Mutex<HashMap<String, u64>>,
     /// Per chat: how many stops cancelled what was sent before them and is
     /// still on its way: the user's and a drain's. Not a steer's
@@ -2448,9 +2449,13 @@ impl SessionsEngine {
     /// (NH-3), where it stands, its runtime and background work kept: the
     /// stale main agent runs no further for a conversation that moved on.
     /// Never revived, never given a steer again. False when no turn runs or
-    /// its run cannot stop one in place.
+    /// its run cannot stop one in place: nothing is stopped then, nor marked
+    /// so, but what is still on its way to the chat is cancelled all the
+    /// same ([`Self::count_drain_stop`]). Ask it whether or not a turn shows:
+    /// one being handed over shows only once this has waited for it.
     pub fn stop_draining_turn(&self, chat_id: &str) -> bool {
         use std::sync::atomic::Ordering::Acquire;
+        self.count_drain_stop(chat_id);
         let turn = lock(&self.inner.runs)
             .get(chat_id)
             .filter(|h| h.stops_turn_in_place && h.started.load(Acquire) && !h.retiring.load(Acquire))
@@ -2461,9 +2466,9 @@ impl SessionsEngine {
         if !self.turn_in_flight(chat_id) {
             return false;
         }
-        // The handoff's own stop, never the user's: noted as a drain stop, so
-        // the cut turn is still neither retried nor revived.
-        self.note_drain_stop(chat_id);
+        // The handoff's own stop, never the user's: marked as a drain's, so
+        // the cut turn is still not revived.
+        self.note_drained_turn(chat_id);
         turn.stop_turn_keeping_runtime();
         true
     }
@@ -4373,16 +4378,21 @@ impl SessionsEngine {
         }
     }
 
-    /// A turn stopped as its chat is left draining (NH-3), noted before it is
-    /// stopped as [`Self::note_user_stop`] notes the user's, and kept apart
-    /// from those: counted with the drain stops ([`Inner::drain_stops`]), so
-    /// a retry started before it is still abandoned, and marked in the
-    /// journal as a drain's stop ([`RunJournal::note_drain_stop`]), so no
-    /// boot revives the cut turn.
-    fn note_drain_stop(&self, chat_id: &str) {
+    /// A drain's stop (NH-3), counted as [`Self::count_user_stop`] counts the
+    /// user's, before it looks for the turn to stop, and kept apart from
+    /// those ([`Inner::drain_stops`]): a retry started before it is still
+    /// abandoned, and what was sent before it cancelled. Look for the turn
+    /// after ([`Self::after_handover`]).
+    fn count_drain_stop(&self, chat_id: &str) {
         count_stop(&self.inner.drain_stops, chat_id);
         count_stop(&self.inner.cancelling_stops, chat_id);
         self.after_handover(chat_id);
+    }
+
+    /// A drain's stop, counted, ends the turn in flight: marked in the
+    /// journal as a drain's ([`RunJournal::note_drain_stop`]), so no boot
+    /// revives the cut turn.
+    fn note_drained_turn(&self, chat_id: &str) {
         let live = if let Some(run) = lock(&self.inner.runs).get(chat_id) {
             run.shutdown_cut
                 .store(false, std::sync::atomic::Ordering::Release);
@@ -17996,6 +18006,39 @@ mod tests {
         rig.core.sessions.shutdown().await;
     }
 
+    /// A drain's stop that stops nothing (no run, one parked between turns,
+    /// or one that stops no turn in place) says so and marks nothing: a turn
+    /// that goes on is still its chat's to revive. It is counted all the
+    /// same, for what was sent before it.
+    #[tokio::test]
+    async fn a_drains_stop_that_finds_no_turn_to_stop_marks_none() {
+        for (chat, in_place, parked) in [("chat-drain-parked", true, true), ("chat-drain-not-in-place", false, false)] {
+            let (core, runs, run_id, _dir) = held_rig_with(chat, in_place).await;
+            let inner = core.sessions.inner.clone();
+            if parked {
+                lock(&runs)[0].0.send(done(DoneStatus::Completed)).unwrap();
+                eventually("parked", || !core.sessions.turn_in_flight(chat)).await;
+            }
+            let shutdown_cut = || lock(&inner.runs).get(chat).map(|h| h.shutdown_cut.load(std::sync::atomic::Ordering::Acquire));
+            if let Some(run) = lock(&inner.runs).get(chat) {
+                run.shutdown_cut.store(true, std::sync::atomic::Ordering::Release);
+            }
+            assert!(!core.sessions.stop_draining_turn(chat), "{chat}");
+            assert!(core.sessions.is_live(chat, &run_id), "{chat}: its runtime kept");
+            assert_eq!(core.sessions.turn_in_flight(chat), !parked, "{chat}: its turn, if any, goes on");
+            assert!(!inner.journal.stopped(chat), "{chat}: no turn is marked stopped");
+            assert_eq!(shutdown_cut(), Some(true), "{chat}: still the shutdown's to revive");
+            assert_eq!((inner.user_stop_count(chat), inner.drain_stop_count(chat), inner.cancel_count(chat)), (0, 1, 1), "{chat}");
+            // An orphan sent before it never goes in; one sent since does.
+            let since = RoutedSteer { cancels_seen: 1, ..routed_orphan("m-after", false) };
+            redispatch_orphans(&core.sessions, chat, HarnessId::Mock, vec![routed_orphan("m-before", false), since]).await;
+            assert_eq!(ledger_ids(&core, chat), ["m-after"], "{chat}");
+            core.sessions.shutdown().await;
+            assert!(!core.sessions.stop_draining_turn("chat-drain-no-run"));
+            assert!(!inner.journal.stopped("chat-drain-no-run"));
+        }
+    }
+
     #[tokio::test]
     async fn work_ending_with_no_wake_turn_marks_the_held_end_after_its_grace() {
         let rig = wake_rig("chat-wait-lost", true).await;
@@ -22738,6 +22781,57 @@ mod tests {
             let found = finds.recv_timeout(std::time::Duration::from_secs(10)).expect("the Stop looked");
             assert!(found, "orphan: {orphan}: the Stop finds the turn it opened");
             assert_eq!(ledger_ids(&core, chat), ["m-1"], "orphan: {orphan}: in the mailbox");
+            core.sessions.shutdown().await;
+        }
+    }
+
+    /// As a chat is left draining, its parked runtime may just be taking a
+    /// message in. The drain's stop waits for it to be handed over, finds the
+    /// turn it opened and stops it in place, whichever way it came.
+    #[tokio::test]
+    async fn a_drains_stop_as_a_parked_runtime_is_handed_a_message_stops_its_turn() {
+        for orphan in [true, false] {
+            let chat = if orphan { "chat-drained-orphan" } else { "chat-drained-steer" };
+            let (core, runs, run_id, _dir) = held_rig_with(chat, true).await;
+            lock(&runs)[0].0.send(done(DoneStatus::Completed)).unwrap();
+            eventually("parked", || !core.sessions.turn_in_flight(chat)).await;
+            assert!(core.sessions.is_live(chat, &run_id), "the premise");
+            core.sessions.set_draining(chat, true);
+            let (stopped, stops) = std::sync::mpsc::channel();
+            let early = Arc::new(Mutex::new(None));
+            {
+                let (inner, early) = (core.sessions.inner.clone(), early.clone());
+                lock(&RUN_SEAM_HOOKS).push((
+                    chat.to_owned(),
+                    RunSeam::HandedOver,
+                    Box::new(move || {
+                        let (looked, looks) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || {
+                            let in_place = SessionsEngine { inner }.stop_draining_turn(chat);
+                            let _ = looked.send(());
+                            stopped.send(in_place).unwrap();
+                        });
+                        // Time enough for a stop that waits for nothing.
+                        *lock(&early) = Some(looks.recv_timeout(std::time::Duration::from_millis(300)).is_ok());
+                    }),
+                ));
+            }
+            if orphan {
+                redispatch_orphans(&core.sessions, chat, HarnessId::Mock, vec![routed_orphan("m-1", false)]).await;
+            } else {
+                let sent = core.sessions.steer_now(chat, "go on", Vec::new(), Some("m-1".into()), now_ms(), false).await.unwrap();
+                assert_eq!(sent, SteerOutcome::Accepted);
+            }
+            assert_eq!(*lock(&early), Some(false), "orphan: {orphan}: the stop waits for the hand-over");
+            let in_place = stops.recv_timeout(std::time::Duration::from_secs(10)).expect("the stop looked");
+            assert!(in_place, "orphan: {orphan}: the turn it opened is stopped in place");
+            let turn = lock(&runs)[0].1.turn.clone();
+            tokio::time::timeout(std::time::Duration::from_secs(10), turn.stop_requested()).await.expect("the runtime is told");
+            assert!(!turn.retires_on_deadline(), "orphan: {orphan}: never to go for it");
+            assert!(core.sessions.is_live(chat, &run_id), "orphan: {orphan}: its runtime kept");
+            let inner = &core.sessions.inner;
+            assert!(inner.journal.drain_stopped(chat) && !inner.journal.user_stopped(chat), "orphan: {orphan}: never revived");
+            assert_eq!((inner.user_stop_count(chat), inner.drain_stop_count(chat)), (0, 1), "orphan: {orphan}");
             core.sessions.shutdown().await;
         }
     }
