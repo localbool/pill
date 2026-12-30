@@ -249,7 +249,9 @@ async function click(app, sel) {
   const p = await app.run(`(() => { const r = document.querySelector(${J(sel)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
   for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...p, button: "left", clickCount: 1 });
 }
-/** Keeps back what the @ list reads (its threads, which the rest waits on), until `letGo`: the lists as asked for by it alone. */
+/** Keeps back what the @ list reads (its threads, which the rest waits on), until `letGo`: the lists as asked for by it alone.
+ *  One that has stopped watching by then is told nothing, as by the client itself: a list shut since would open next with its
+ *  threads taken as read. */
 const holdReads = (app) =>
   app.run(`(() => {
     window.__hold = true;
@@ -259,7 +261,11 @@ const holdReads = (app) =>
     const p = __pill.the(), list = p.list.bind(p), watch = p.watchList.bind(p);
     const its = (s) => window.__hold && JSON.stringify(s) === ${J(J({ kind: "thread", order: [{ field: "last_at", desc: true }] }))};
     p.list = (s) => (its(s) ? undefined : list(s));
-    p.watchList = (s, fn) => watch(s, (keys) => (its(s) ? void window.__held.push(() => fn(keys)) : fn(keys)));
+    p.watchList = (s, fn) => {
+      let on = true;
+      const stop = watch(s, (keys) => (its(s) ? void window.__held.push(() => on && fn(keys)) : fn(keys)));
+      return () => ((on = false), stop());
+    };
     return true;
   })()`);
 const letGo = (app) => app.run(`(() => { window.__hold = false; for (const f of window.__held.splice(0)) f(); return true; })()`);
@@ -938,13 +944,19 @@ test("a turn runs in a pane of any width: no chip over Stop, Queue, Steer, Send 
     const project = app.world.projects[0], studio = `node:${rows(app.hub, "node").find((n) => n.name === "Studio server").id}`;
     // The model and the count of failovers are put on the row as the page has it: set at the hub, the turn would wait for
     // an account that runs the one, or for a sandbox.
-    const astra = { model: "GPT 6.3 Astra", effort: "high", harness: "codex" }, count = { target: "sandbox:auto" };
+    const astra = { model: "GPT 6.3 Astra", effort: "high", harness: "codex" }, count = { target: "sandbox:auto" }, vm = { target: studio.replace("node:", "vm:") };
     const ROWS = [
       ["Home, a place", null, astra],
       ["Home, a failover count", null, { ...astra, ...count }],
       ["Home, no model picked, a failover count", null, count],
       ["a project's place", project, {}],
+      // One it cannot leave: a lock and the `VM` badge in the place's chip.
+      ["Home, a locked place", null, { ...astra, ...vm }],
+      ["Home, no model picked, a locked place", null, vm],
+      ["a project's locked place", project, vm],
     ];
+    /** What the place's chip shows once the row's target is drawn in it. */
+    const drawn = { [count.target]: ".cmp .u-mp-place .u-mp-place-b", [vm.target]: ".cmp .u-mp-place[data-locked] .u-mp-place-v" };
     const MOUSE = [[620, 900], [700, 900], [1440, 900]];
     const TOUCH = [[320, 844], [360, 844], [390, 844], [430, 844], [615, 1000], [664, 1000], [674, 1000], [700, 1000], [744, 1133], [810, 1080], [834, 1194]];
     /** A thread with a turn running in it, on screen. */
@@ -1019,7 +1031,7 @@ test("a turn runs in a pane of any width: no chip over Stop, Queue, Steer, Send 
         await words(app, "");
         await app.until(`(${ends}).join() === 'Stop,Send'`, 10_000).catch(say(app, ends));
         await app.run(`__still(${J(id)})`);
-        if (as.target) await app.until(`!!document.querySelector('.cmp .u-mp-place .u-mp-place-b')`, 15_000);
+        if (as.target) await app.until(`!!document.querySelector(${J(drawn[as.target])})`, 15_000);
         await sweep(touch, row, "Stop beside Send");
         await app.run(`__keep(${J(id)}, { state: "running" })`);
         await app.until(`(${ends}).join() === 'Stop'`, 5_000).catch(say(app, ends));
