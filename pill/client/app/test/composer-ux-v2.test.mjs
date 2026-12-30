@@ -989,8 +989,8 @@ test("a turn runs in a pane of any width: no chip over Stop, Queue, Steer, Send 
         if (names !== want) bad(`${names} drawn, not ${want}`);
         for (const b of m.on) {
           if (touch && b.h < 43.9) bad(`${b.name} is ${b.h} tall`);
-          // Known, and its own task: under a finger, with no model picked and nothing typed, the chips touch the microphone.
-          if (b.name === "Microphone" && row.includes("no model") && state === "nothing typed" && touch && m.room < 390) continue;
+          // Known, and its own task: under a finger, with no model picked, a failover count and nothing typed, the chips touch the microphone.
+          if (b.name === "Microphone" && row === "Home, no model picked, a failover count" && state === "nothing typed" && touch && m.room < 390) continue;
           if (b.under.length) bad(`${b.name} is under ${b.under.join(" and ")}`);
           if (b.into > 1) bad(`a chip goes ${b.into} into ${b.name}`);
         }
