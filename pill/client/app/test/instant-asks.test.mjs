@@ -296,8 +296,18 @@ test("a row's tick: the row leaves and the toast is up before the hub answers; r
     await app.run(UNFIT("ask.answer_many", two));
     await sleep(500);
     await pressable(app, `row:${two}`);
-    await app.run(`${li(two)}.querySelector(':scope > .apr').click()`);
-    await app.until(`!${li(two)} && ${toastText}.includes('Publish two')`, 5_000);
+    // Only the page's answer is held: the copy hears the refusal at once and puts the row back, often within one look of
+    // `until`. So the page itself notes the moment the row is gone with its toast up.
+    await app.run(`(() => {
+      window.__left = false;
+      const look = () => { if (!${li(two)} && ${toastText}.includes('Publish two')) { window.__left = true; seen.disconnect(); } };
+      const seen = new MutationObserver(look);
+      seen.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+      ${li(two)}.querySelector(':scope > .apr').click();
+      look();
+      return true;
+    })()`);
+    await app.until(`window.__left`, 5_000);
     await app.run(`window.__letGo()`);
     await app.until(`!!${view(two)}`, 15_000);
     assert.equal(await app.run(`${toastText}.includes('Publish two') && !!${TOAST}?.querySelector('.u-toast-a[data-undo]')`), false, "no Undo for what the hub refused");
