@@ -22,12 +22,12 @@ const J = JSON.stringify;
 
 /** What is pictured under the pointer: the page, the control, and the look over it. */
 const SHOTS = [
-  { name: "vm-chip", page: "vm-chip", at: ".comp .u-mp-place" },
+  { name: "vm-chip", page: "vm-chip", at: ".comp .u-mp-place", whole: true },
   { name: "count-chip", page: "count-chip", at: ".comp .u-mp-place" },
   { name: "model-chip", page: "discussion", at: ".comp .u-mp-chip" },
-  { name: "send", page: "draft", at: ".comp .sendc > .snd" },
+  { name: "send", page: "draft", at: ".comp .sendc > .snd", whole: true },
   { name: "send-emerald", page: "draft", at: ".comp .sendc > .snd", look: "+emerald" },
-  { name: "stop", page: "running", at: ".comp .sendc > .stp" },
+  { name: "stop", page: "running", at: ".comp .sendc > .stp", whole: true },
   { name: "steer", page: "steer", at: ".comp .sendc > .snd-st" },
   { name: "retry", page: "failed-send", at: ".me-up-retry-in" },
   { name: "mini-expand", page: "mini-pill", at: ".map .map-exp" },
@@ -46,6 +46,9 @@ for (const name of frames) {
     const ids = await seedChips(app);
     const list = pages(ids);
     const box = (sel) => app.run(`(() => { const e = [...document.querySelectorAll(${J(sel)})].find((x) => { const r = x.getBoundingClientRect(); return r.width > 8 && r.top >= 0 && r.bottom <= innerHeight && r.right <= innerWidth && !x.matches(':disabled') && x.checkVisibility({ opacityProperty: true, visibilityProperty: true }); }); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, cls: e.className }; })()`);
+    // A look just put on, or a label just called up, eases in: a picture waits for it, never past 1.5s (a reply being written
+    // eases its words in without end).
+    const eased = () => app.run(`Promise.race([Promise.allSettled(document.getAnimations().filter((a) => a.effect?.getComputedTiming().endTime !== Infinity).map((a) => a.finished)), new Promise((r) => setTimeout(r, 1500))]).then(() => true)`);
     for (const mode of ["ink", "paper"]) {
       if (!shotsOnly) {
         const looks = await looksOf(name === "phone" ? [""] : ["", "github", "+emerald"]);
@@ -75,13 +78,15 @@ for (const name of frames) {
           if (!b) throw new Error("not on the page");
           const clip = { x: Math.max(0, b.x - 60), y: Math.max(0, b.y - 36), width: Math.min(frame.width, b.w + 120), height: b.h + 72, scale: 2 };
           const save = async (what, c) => writeFileSync(join(out, `${tag}-${what}.png`), Buffer.from((await app.send("Page.captureScreenshot", { format: "png", ...(c ? { clip: c } : {}) })).data, "base64"));
+          await eased();
           await save("rest", clip);
           if (frame.pointer !== "finger") {
             await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: b.x + b.w / 2, y: b.y + b.h / 2, pointerType: "mouse" });
-            await wait(350);
+            await wait(700);
+            await eased();
             await save("hover", clip);
           }
-          if (s.name === "vm-chip") await save("whole");
+          if (s.whole) await save("whole");
         } catch (e) {
           report.push({ frame: name, mode, shot: s.name, missed: String(e.message).split("\n")[0].slice(0, 160) });
         }
