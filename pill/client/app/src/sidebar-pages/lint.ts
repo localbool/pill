@@ -200,7 +200,9 @@ const EMOJI = /\p{Extended_Pictographic}\uFE0F|\p{Emoji_Presentation}|\u20E3/u;
 const PAINT_OK = /^(?:|none|currentcolor|transparent|inherit|context-fill|context-stroke|var\(--u-[a-z0-9-]+\)|url\(#[^)]*\))$/i;
 const PAINT_ATTRS = new Set(["fill", "stroke", "stop-color", "flood-color", "lighting-color", "color", "bgcolor", "text", "link", "vlink", "alink"]);
 /** The attributes that load or go to a URL, as the hub's lint has them. */
-const URL_ATTRS = new Set(["src", "href", "srcset", "action", "formaction", "poster", "data", "xlink:href", "background", "manifest", "ping"]);
+const URL_ATTRS = new Set(["src", "href", "srcset", "imagesrcset", "action", "formaction", "poster", "data", "xlink:href", "background", "manifest", "ping"]);
+/** Of those, the ones that hold a list of addresses. */
+const SRCSETS = new Set(["srcset", "imagesrcset"]);
 const WORD_ATTRS = new Set(["title", "aria-label", "alt", "placeholder", "label", "value"]);
 const EMBEDS = new Set(["iframe", "object", "embed", "base", "frame", "frameset", "portal", "fencedframe"]);
 const GRADIENTS = new Set(["lineargradient", "radialgradient", "meshgradient"]);
@@ -409,6 +411,19 @@ function blankComments(css: string): string {
     i = stop;
   }
   return out;
+}
+
+/**
+ * CSS's backslash escapes read (`\68 ` is `h`, `\i` is `i`), as a browser reads them before it reads an address. The hub's
+ * `css_unescape` reads the same.
+ */
+function cssUnescape(css: string): string {
+  if (!css.includes("\\")) return css;
+  return css.replace(/\\(?:([0-9a-f]{1,6})[ \t\n\f\r]?|([^]?))/giu, (_, hex: string | undefined, other: string | undefined) => {
+    if (hex === undefined) return other === "\n" ? "" : (other ?? "");
+    const cp = parseInt(hex, 16);
+    return cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : "\ufffd";
+  });
 }
 
 const DECL = /(^|[{;\s])(-{0,2}[a-zA-Z][a-zA-Z0-9_-]*)\s*:\s*([^;{}]+)/g;
@@ -1160,7 +1175,7 @@ function* literals(js: string): Generator<{ text: string; at: number }> {
   }
 }
 
-/** The words before a URL in a script that load or call it. `.open(` is any object's but Pill's own ({@link loads}). */
+/** The words before a URL in a script that load or call it. An `open(` does too, but Pill's own ({@link loads}). */
 const LOADS = /fetch|websocket|eventsource|sendbeacon|xmlhttprequest|import\(|importscripts|src|href|url\(|action|location/i;
 
 /** The words just before `at` on its line, at most 80 bytes of them, as the hub counts. */
@@ -1176,35 +1191,126 @@ function before(js: string, at: number): string {
   return js.slice(from, at);
 }
 
-/** Whether the `pill` that ends at `end` is the SDK itself: no part of a longer name, and no other object's. The hub's `global_name`. */
-function pillsOwn(js: string, end: number): boolean {
+/** Whether `c` may be part of a name in a script: any letter past ASCII too (`\u00e9pill` is no `pill`), and a private name's `#`. */
+const inName = (c: string | undefined) => c !== undefined && (/[A-Za-z0-9_$#]/.test(c) || (c > "\x7f" && !isWide(c)));
+/** The spaces past ASCII, which end a name. The hub's `wide_space`. */
+const isWide = (c: string) => /[\p{White_Space}\ufeff]/u.test(c);
+
+/** Back over the spaces before `i`, and over the spaces from `i`. */
+function backJs(js: string, i: number): number {
+  while (i > 0 && (isJsSpace(js[i - 1]) || isWide(js[i - 1]!))) i--;
+  return i;
+}
+function pastJs(js: string, i: number): number {
+  while (i < js.length && (isJsSpace(js[i]) || isWide(js[i]!))) i++;
+  return i;
+}
+
+/** Whether the `pill` that ends at `end` is the global one: no part of a longer name, and no other object's. The hub's `global_pill`. */
+function globalPill(js: string, end: number): boolean {
   const at = end - 4;
-  if (at < 0 || js.slice(at, end) !== "pill") return false;
-  let i = at;
-  while (i > 0 && /[ \t\n\f\r]/.test(js[i - 1]!)) i--;
-  if (i === at && isJsIdent(js[at - 1])) return false;
-  if (js[i - 1] !== ".") return true;
-  let j = i - 1;
-  while (j > 0 && /[ \t\n\f\r]/.test(js[j - 1]!)) j--;
-  const last = j;
-  while (j > 0 && isJsIdent(js[j - 1])) j--;
-  return js[j - 1] !== "." && /^(?:window|globalThis|self|top|parent|frames|document)$/.test(js.slice(j, last));
+  if (at < 0 || js.slice(at, end) !== "pill" || inName(js[at - 1])) return false;
+  const dot = backJs(js, at);
+  if (js[dot - 1] !== ".") return true;
+  const last = backJs(js, js[dot - 2] === "?" ? dot - 2 : dot - 1);
+  let j = last;
+  while (j > 0 && inName(js[j - 1])) j--;
+  return /^(?:window|globalThis|self)$/.test(js.slice(j, last)) && js[backJs(js, j) - 1] !== ".";
+}
+
+/**
+ * Whether a script has a `pill` of its own, so that `pill.open(` in it may be anything's: one it declares (`const pill`,
+ * `function pill`), sets (`pill = …`, `[pill] = …`, `for (pill of …)`) or takes (`(pill) => …`, `catch (pill)`). One it only
+ * hands on (`draw(pill)`, `{ pill }`) is the SDK. The hub's `own_pill` answers the same.
+ */
+function ownPill(js: string): boolean {
+  if (!js.includes("pill")) return false;
+  const code = blankJs(js, false);
+  /** Each opening bracket's closing one, and each place's innermost bracket: worked out once, and only where one is needed. */
+  let nest: ReturnType<typeof nestOf> | null = null;
+  /** The brackets looked at already: they made nothing of an earlier `pill`. */
+  const seen = new Set<number>();
+  const ats = [...code.matchAll(/pill/g)].map((m) => m.index!).filter((at) => !inName(code[at - 1]) && !inName(code[at + 4]));
+  for (const at of ats) {
+    const from = backJs(code, at);
+    // A property's name (`chip.pill`), but not what a spread takes (`...pill`).
+    if (code[from - 1] === "." && code[from - 2] !== ".") continue;
+    if (/(?:^|[^\w$.#])(?:let|const|var|function|class)$/.test(code.slice(Math.max(0, from - 10), from)) && from < at) return true;
+    const to = pastJs(code, at + 4);
+    if (/^(?:(?:\*\*|<<|>>>?|&&|\|\||\?\?|[-+*/%&|^])?=(?!=)|of(?![\w$]))/.test(code.slice(to, to + 5))) return true;
+    if (!/[,)\]}]/.test(code[to] ?? "")) continue;
+    nest ??= nestOf(code, ats);
+    let open = nest.round.get(at);
+    while (open !== undefined && !seen.has(open)) {
+      seen.add(open);
+      const close = nest.closes.get(open);
+      if (close === undefined) break;
+      const next = pastJs(code, close + 1);
+      if (code[open] === "(") {
+        // What a function takes, or a `catch`: never what an `if (…) {` asks.
+        const word = backJs(code, open);
+        if (code.startsWith("=>", next) || (code[next] === "{" && !/(?:^|[^\w$.#])(?:if|while|for|await|switch|with)$/.test(code.slice(Math.max(0, word - 7), word)))) return true;
+        break;
+      }
+      // Taken out of a list or an object.
+      if (/^(?:=(?![=>])|of(?![\w$]))/.test(code.slice(next, next + 3))) return true;
+      open = nest.round.get(open);
+    }
+  }
+  return false;
+}
+
+/** The brackets of `code` (strings and comments blanked): which closes which, and what is right round each of `ats` and each bracket. */
+function nestOf(code: string, ats: readonly number[]): { closes: Map<number, number>; round: Map<number, number> } {
+  const closes = new Map<number, number>();
+  const round = new Map<number, number>();
+  const stack: number[] = [];
+  let k = 0;
+  for (let i = 0; i < code.length; i++) {
+    const c = code[i]!;
+    if (i === ats[k]) {
+      if (stack.length) round.set(i, stack[stack.length - 1]!);
+      k++;
+    } else if (c === "(" || c === "[" || c === "{") {
+      if (stack.length) round.set(i, stack[stack.length - 1]!);
+      stack.push(i);
+    } else if ((c === ")" || c === "]" || c === "}") && stack.length) closes.set(stack.pop()!, i);
+  }
+  return { closes, round };
 }
 
 /**
  * Whether a script loads or calls the URL at `at`. `pill.open(` does neither: it asks Pill to show something, a web page
- * too, where `window.open(` and `xhr.open(` reach it themselves. The hub's `loads` answers the same.
+ * too, where a bare `open(`, `window.open(` and `xhr.open(` reach it themselves. `own`: the Page has a `pill` of its own,
+ * so none is taken for Pill's. The hub's `loads` answers the same.
  */
-function loads(js: string, at: number): boolean {
+function loads(js: string, at: number, own: boolean): boolean {
   const said = before(js, at);
   if (LOADS.test(said)) return true;
   const from = at - said.length;
-  for (const m of said.matchAll(/\.open\(/gi)) {
-    const dot = from + m.index!;
+  for (const m of said.matchAll(/open[ \t]*(?:\?\.[ \t]*)?\(/gi)) {
+    const open = from + m.index!;
+    // Part of a longer name (`reopen(`).
+    if (inName(js[open - 1])) continue;
+    const dot = backJs(js, open);
     // `pill?.open(` too.
-    if (!pillsOwn(js, js[dot - 1] === "?" ? dot - 1 : dot)) return true;
+    if (own || js[dot - 1] !== "." || !globalPill(js, backJs(js, js[dot - 2] === "?" ? dot - 2 : dot - 1))) return true;
   }
   return false;
+}
+
+/** Whether a literal is a scheme and nothing after it, and nothing is joined to it (`url.protocol === "https:"`): it names no address. The hub's `bare_scheme`. */
+function bareScheme(js: string, l: { text: string; at: number }): boolean {
+  if (!/^\p{White_Space}*https?:\p{White_Space}*$/iu.test(l.text)) return false;
+  let i = l.at + l.text.length + 1;
+  for (;;) {
+    i = pastJs(js, i);
+    if (js.startsWith("//", i)) i = js.indexOf("\n", i);
+    else if (js.startsWith("/*", i)) i = js.indexOf("*/", i + 2) + 2;
+    else break;
+    if (i < 2) return true;
+  }
+  return js[i] !== "+" && !/^\??\.\s*concat(?![\w$])/.test(js.slice(i, i + 40));
 }
 
 /** Lints a Page's `index.html`. An empty list is a Page the kit accepts. */
@@ -1263,13 +1369,15 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
     const where = (i: number) => (part.fixed ? part.at : part.at + i);
     const fontAt = clean.search(/@font-face\b|@import\b/i);
     if (fontAt >= 0) add("font", where(fontAt), clean.slice(fontAt, fontAt + 12));
-    for (const m of clean.matchAll(/url\(\s*["']*/gi)) {
+    // An address is read with its escapes, as the browser reads it: `url(\68ttps://…)` is one too.
+    const plain = cssUnescape(clean);
+    for (const m of plain.matchAll(/url\(\s*["']*/gi)) {
       if (full("external-url")) break;
       const to = m.index! + m[0].length;
-      if (external(clean.slice(to, to + 200))) add("external-url", where(m.index!), clean.slice(m.index!, m.index! + 60));
+      if (external(plain.slice(to, to + 200))) add("external-url", where(m.index!), plain.slice(m.index!, m.index! + 60));
     }
     // `image-set()` names its pictures in strings, no `url()` needed.
-    for (const m of clean.matchAll(/image-set\(([^)]{0,2048})/gi)) {
+    for (const m of plain.matchAll(/image-set\(([^)]{0,2048})/gi)) {
       if (full("external-url")) break;
       const far = Array.from(m[1]!.matchAll(/(["'])(.*?)(?:\1|$)/gs), (x) => x[2]!).find(external);
       if (far !== undefined) add("external-url", where(m.index!), far);
@@ -1315,12 +1423,14 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
       if (/^(?:javascript|vbscript):/i.test(a.value.replace(/[\u0000- ]+/g, ""))) add("inline-handler", a.at, `${a.name}="${a.raw}"`);
       if (t.name === "script" && (a.name === "src" || a.name === "href" || a.name === "xlink:href")) add("script-src", t.at, `<script ${a.name}>`);
       if (PAINT_ATTRS.has(a.name) && !PAINT_OK.test(a.value.trim())) add("raw-color", a.at, `${a.name}=${a.raw}`);
-      if (URL_ATTRS.has(a.name) && !elsewhere && (a.name === "srcset" ? a.value.split(",") : [a.value]).some(external)) add("external-url", a.at, `${a.name}="${a.raw}"`);
+      if (URL_ATTRS.has(a.name) && !elsewhere && (SRCSETS.has(a.name) ? a.value.split(",") : [a.value]).some(external)) add("external-url", a.at, `${a.name}="${a.raw}"`);
       if (WORD_ATTRS.has(a.name) && EMOJI.test(a.value)) add("emoji", a.at, a.value.slice(0, 40));
       if (a.name !== "style") tokens(a.value, () => a.at);
     }
   }
 
+  // Scripts share one global scope: a `pill` of the Page's own in any of them may be what another calls.
+  const own = doc.scripts.some((s) => ownPill(s.text));
   for (const s of doc.scripts) {
     if (done()) return result();
     const scan = (rule: Rule, re: RegExp) => {
@@ -1344,7 +1454,7 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
     // An address the script loads or calls. One it shows, copies or hands to `pill.open` is words, as is a scheme alone.
     for (const l of literals(s.text)) {
       if (full("external-url")) break;
-      if (external(l.text) && !/^\p{White_Space}*https?:\p{White_Space}*$/iu.test(l.text) && loads(s.text, l.at)) add("external-url", s.at + l.at, l.text);
+      if (external(l.text) && !bareScheme(s.text, l) && loads(s.text, l.at, own)) add("external-url", s.at + l.at, l.text);
     }
   }
 

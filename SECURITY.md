@@ -781,7 +781,8 @@ The desktop app shows the hub's page in the system's own web view. A few sites a
 page (a cloud browser's or a simulator's live view, a Google document: see above), and what they run
 there is not Pill's. What holds them:
 
-- **Which sites.** The hub's content policy (`frame-src`) names them, and no other is loaded. Each frame
+- **Which sites.** The hub's content policy (`frame-src`) names them, and no other is loaded. The page
+  says the same list itself, which is what holds it in the iPhone, iPad and Android apps. Each frame
   is sandboxed and cannot move Pill's own window. On macOS and Linux the app also refuses a frame any
   plain `http` address but the hub's own, so a framed site cannot use its frame to reach what else
   answers plain `http` on your computer or your network. `https` is not refused this way. `frame-src`

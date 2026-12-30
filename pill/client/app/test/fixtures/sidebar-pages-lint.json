@@ -1565,6 +1565,211 @@
       "name": "a socket",
       "html": "<main>x</main><script>new WebSocket(\"wss://example.com\");</script>",
       "refused": true
+    },
+    {
+      "name": "a bare open",
+      "html": "<main>x</main><script>open(\"https://example.com\", \"_self\");</script>",
+      "refused": true
+    },
+    {
+      "name": "a bare open, spaced out and asked for if it is there",
+      "html": "<main>x</main><script>open ?. (\"https://example.com\");</script>",
+      "refused": true
+    },
+    {
+      "name": "window.open, spaced out",
+      "html": "<main>x</main><script>window . open (\"https://example.com\");</script>",
+      "refused": true
+    },
+    {
+      "name": "a function whose name ends the same",
+      "html": "<main>x</main><script>reopen(\"https://example.com\");</script>",
+      "refused": false
+    },
+    {
+      "name": "Pill's own, spaced out",
+      "html": "<main>x</main><script>window . pill ?. open ({ kind: \"url\", id: \"https://example.com\" });</script>",
+      "refused": false
+    },
+    {
+      "name": "a bare open after Pill's own on its line",
+      "html": "<main>x</main><script>pill.open({ kind: \"url\", id: here }); open(\"https://example.com\");</script>",
+      "refused": true
+    },
+    {
+      "name": "a pill declared",
+      "html": "<main>x</main><script>const pill = window; pill.open({ kind: \"url\", id: \"https://example.com\" });</script>",
+      "refused": true
+    },
+    {
+      "name": "a pill declared, then set",
+      "html": "<main>x</main><script>function go() { let pill; pill = window; pill.open({ kind: \"url\", id: \"https://example.com\" }); }</script>",
+      "refused": true
+    },
+    {
+      "name": "a pill set with no declaration",
+      "html": "<main>x</main><script>pill = window; pill.open({ kind: \"url\", id: \"https://example.com\" });</script>",
+      "refused": true
+    },
+    {
+      "name": "a pill set where it is missing",
+      "html": "<main>x</main><script>pill ??= window; pill.open({ kind: \"url\", id: \"https://example.com\" });</script>",
+      "refused": true
+    },
+    {
+      "name": "a pill taken out of an object",
+      "html": "<main>x</main><script>const { frames: pill } = window; pill.open({ kind: \"url\", id: \"https://example.com\" });</script>",
+      "refused": true
+    },
+    {
+      "name": "a pill taken out of a list inside an object",
+      "html": "<main>x</main><script>let { a: [pill] } = { a: [window] }; pill.open({ kind: \"url\", id: \"https://example.com\" });</script>",
+      "refused": true
+    },
+    {
+      "name": "a pill set out of a list",
+      "html": "<main>x</main><script>function go(pill) {}\n[pill] = [window]; pill.open({ kind: \"url\", id: \"https://example.com\" });</script>",
+      "refused": true
+    },
+    {
+      "name": "a pill taken by a function",
+      "html": "<main>x</main><script>function go(pill) { pill.open({ kind: \"url\", id: \"https://example.com\" }); } go(window);</script>",
+      "refused": true
+    },
+    {
+      "name": "a pill taken by an arrow",
+      "html": "<main>x</main><script>((pill) => pill.open({ kind: \"url\", id: \"https://example.com\" }))(window);</script>",
+      "refused": true
+    },
+    {
+      "name": "a pill taken bare by an arrow",
+      "html": "<main>x</main><script>[window].forEach(pill => pill.open({ kind: \"url\", id: \"https://example.com\" }));</script>",
+      "refused": true
+    },
+    {
+      "name": "a pill taken second, with a default",
+      "html": "<main>x</main><script>const go = (a, pill = window) => pill.open({ kind: \"url\", id: \"https://example.com\" });</script>",
+      "refused": true
+    },
+    {
+      "name": "a pill taken out of what a function takes",
+      "html": "<main>x</main><script>const go = ({ pill }) => { pill.open({ kind: \"url\", id: \"https://example.com\" }); };</script>",
+      "refused": true
+    },
+    {
+      "name": "a pill taken by a method",
+      "html": "<main>x</main><script>const x = { go(a, pill) { pill.open({ kind: \"url\", id: \"https://example.com\" }); } };</script>",
+      "refused": true
+    },
+    {
+      "name": "a pill caught",
+      "html": "<main>x</main><script>try { throw window; } catch (pill) { pill.open({ kind: \"url\", id: \"https://example.com\" }); }</script>",
+      "refused": true
+    },
+    {
+      "name": "a pill gone through",
+      "html": "<main>x</main><script>for (const pill of [window]) pill.open({ kind: \"url\", id: \"https://example.com\" });</script>",
+      "refused": true
+    },
+    {
+      "name": "a function named pill",
+      "html": "<main>x</main><script>function pill() {} pill.open = window.open; pill.open({ kind: \"url\", id: \"https://example.com\" });</script>",
+      "refused": true
+    },
+    {
+      "name": "a pill declared in another script",
+      "html": "<main>x</main><script>pill.open({ kind: \"url\", id: \"https://example.com\" });</script><script>let pill = window;</script>",
+      "refused": true
+    },
+    {
+      "name": "a name with a letter past ASCII before pill",
+      "html": "<main>x</main><script>const épill = window; épill.open(\"https://example.com\");</script>",
+      "refused": true
+    },
+    {
+      "name": "a name with a letter past ASCII before window",
+      "html": "<main>x</main><script>const éwindow = { pill: window }; éwindow.pill.open(\"https://example.com\");</script>",
+      "refused": true
+    },
+    {
+      "name": "a private pill",
+      "html": "<main>x</main><script>class A { #pill = window; go() { this.#pill.open(\"https://example.com\"); #pill in this; } }</script>",
+      "refused": true
+    },
+    {
+      "name": "Pill's own after a space past ASCII",
+      "html": "<main>x</main><script>const a = 1; pill.open({ kind: \"url\", id: \"https://example.com\" });</script>",
+      "refused": false
+    },
+    {
+      "name": "Pill's own, handed on and asked about",
+      "html": "<main>x</main><script>draw(pill, { pill }, [pill]); if (pill) { a(); } if (pill === b || pill >= 1) c(); const kit = pill.kit, all = { pill, kit }; pill.open({ kind: \"url\", id: \"https://example.com\" });</script>",
+      "refused": false
+    },
+    {
+      "name": "Pill's own beside another's pill",
+      "html": "<main>x</main><script>chip.pill = 1; const t = \"const pill = window\"; // let pill = window\npill.open({ kind: \"url\", id: \"https://example.com\" });</script>",
+      "refused": false
+    },
+    {
+      "name": "Pill's own beside longer names",
+      "html": "<main>x</main><script>const pills = [], pillBox = 1, spill = 2; for (const pil of pills) go(pil); pill.open({ kind: \"url\", id: \"https://example.com\" });</script>",
+      "refused": false
+    },
+    {
+      "name": "a scheme joined to a name",
+      "html": "<main>x</main><script>img.src = \"https:\" + x;</script>",
+      "refused": true
+    },
+    {
+      "name": "a scheme joined to a name after a comment",
+      "html": "<main>x</main><script>fetch('http:' /* then */\n  + x);</script>",
+      "refused": true
+    },
+    {
+      "name": "a scheme joined by concat",
+      "html": "<main>x</main><script>img.src = \"https:\".concat(x);</script>",
+      "refused": true
+    },
+    {
+      "name": "a scheme in a template with the rest",
+      "html": "<main>x</main><script>img.src = `https:${x}`;</script>",
+      "refused": true
+    },
+    {
+      "name": "a scheme set or compared, then a sum",
+      "html": "<main>x</main><script>if (el.href.startsWith(\"https:\")) n = 1 + 2;</script>",
+      "refused": false
+    },
+    {
+      "name": "a preload's set of pictures",
+      "html": "<main>x</main><link rel=\"preload\" as=\"image\" imagesrcset=\"a.png 1x, https://example.com/b.png 2x\">",
+      "refused": true
+    },
+    {
+      "name": "a picture in CSS, its scheme escaped",
+      "html": "<main>x</main><style>.a { background: url(\\68ttps://example.com/a.png); }</style>",
+      "refused": true
+    },
+    {
+      "name": "a picture in CSS, url itself escaped",
+      "html": "<main>x</main><style>.a { background: u\\72 l(\"\\000068ttps://example.com/a.png\"); }</style>",
+      "refused": true
+    },
+    {
+      "name": "a set of pictures in CSS, escaped",
+      "html": "<main>x</main><style>.a { background-image: image-set(\"\\68 ttps://example.com/a.png\" 1x); }</style>",
+      "refused": true
+    },
+    {
+      "name": "a picture in a style attribute, escaped",
+      "html": "<main style=\"background: url(\\68ttps://example.com/a.png)\">x</main>",
+      "refused": true
+    },
+    {
+      "name": "an escape in CSS that is no address",
+      "html": "<main>x</main><style>.a::before { content: \"\\2014 https\"; }</style>",
+      "refused": false
     }
   ],
   "system_colors": [

@@ -43,6 +43,9 @@
 //      places nothing against a table's row and filled the page under the table: only a run there (Playwright 1.58 or
 //      older, WebKit 26.0) shows that fault, a newer one passes without the kit's rules for it. The cells' soft corners
 //      there cut nothing of the words: a card is drawn as with none, and a cell of two lines keeps all of them.
+//  15. the app's page as the iPhone, iPad and Android apps load it, from files with no header: its own `<meta>` policy
+//      alone keeps a View's frame from asking another site for anything, however it leaves and with nothing ending the
+//      mount, where the same page without it does ask; and every site the app frames, and a `blob:` PDF, still load.
 //
 // Part of `npm test`'s browser lane: Chromium, the headless Chrome `CHROME` names, driven by the app's playwright-core
 // (playwright-launch.mjs). Alone: `CHROME=<headless Chrome> node --test test/sidebar-pages-browser.test.mjs`; with
@@ -71,6 +74,9 @@ function hubPolicy(name) {
 const APP_CSP = hubPolicy("APP_CSP");
 const SANDBOX_FRAME_CSP = hubPolicy("SANDBOX_FRAME_CSP");
 assert.match(APP_CSP, /script-src 'self' 'wasm-unsafe-eval';/, "the app's policy runs no inline script");
+/** The policy the app's page says itself (index.html), the only one it has in the iOS and Android apps. */
+const PAGE_POLICY = /<meta http-equiv="Content-Security-Policy" content="[^"]+" \/>/.exec(readFileSync(resolve(HERE, "../index.html"), "utf8"))?.[0];
+assert.ok(PAGE_POLICY, "index.html says a policy");
 const FRAME_HTML = readFileSync(resolve(HERE, "../public/sandbox/frame.html"), "utf8");
 /** Which of Playwright's browsers this runs in. */
 
@@ -298,9 +304,11 @@ before(async () => {
     const url = new URL(req.url, "http://x");
     // The app's page under the hub's own policy: no inline script runs here, so neither would a srcdoc frame's.
     if (url.pathname === "/") return res.writeHead(200, { "content-type": "text/html", "content-security-policy": APP_CSP }).end(`<!doctype html><meta charset="utf-8"><title>host</title><body><script src="/test-flag.js"></script><script type="module" src="/host.js"></script></body>`);
+    // As the iOS and Android apps load it: from files, with no header, under what index.html says or (the control) nothing.
+    if (url.pathname === "/shell/" || url.pathname === "/shell-bare/") return res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><meta charset="utf-8">${url.pathname === "/shell/" ? PAGE_POLICY : ""}<title>shell</title><body><script src="/test-flag.js"></script><script type="module" src="/host.js"></script></body>`);
     // Before the module: the hand-off keeps what each frame was handed (\`__pillFrameDoc\`).
     if (url.pathname === "/test-flag.js") return res.writeHead(200, { "content-type": "text/javascript" }).end("globalThis.__PILL_TEST__ = true;");
-    if (url.pathname === "/sandbox/frame.html") return res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": SANDBOX_FRAME_CSP, "cache-control": "no-store" }).end(FRAME_HTML);
+    if (url.pathname === "/sandbox/frame.html") return res.writeHead(200, { "content-type": "text/html; charset=utf-8", ...(req.headers["x-shell"] ? {} : { "content-security-policy": SANDBOX_FRAME_CSP }), "cache-control": "no-store" }).end(FRAME_HTML);
     if (url.pathname === "/host.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(HOST_JS);
     if (url.pathname === "/bundle.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(code);
     if (url.pathname === "/x.js") {
@@ -1188,5 +1196,84 @@ test("14. a table row's tone, pointed at or chosen, is painted on that row alone
     } finally {
       await own.close();
     }
+  }
+});
+
+test("15. with no header, as the iOS and Android apps load it, the page's own policy keeps a View's frame from asking another site for anything, and still loads every site the app frames", async () => {
+  // Another site: whatever a View's frame asks of it is counted.
+  const asked = [];
+  const site = createServer((req, res) => {
+    if (req.url !== "/favicon.ico") asked.push(req.url);
+    res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>away</title>");
+  });
+  await new Promise((r) => site.listen(0, "127.0.0.1", r));
+  const away = `http://127.0.0.1:${site.address().port}`;
+  const ways = {
+    open: (to) => `open("${to}", "_self")`,
+    href: (to) => `location.href = "${to}"`,
+    link: (to) => `const a = document.createElement("a"); a.href = "${to}"; document.body.append(a); a.click()`,
+  };
+  const framed = {
+    "https://docs.google.com/document/d/1/edit": true,
+    "https://docs.google.com/spreadsheets/d/1/edit": true,
+    "https://docs.google.com/presentation/d/1/edit": true,
+    "https://live.browser-use.com/?wss=x": true,
+    "https://ios-prod-20.run.cloud/?token=t": true,
+    "https://docs.google.com/forms/d/1": false,
+    "https://run.cloud/": false,
+    "https://example.org/": false,
+  };
+  const own = await browser.newPage();
+  try {
+    // The host page of a frame has no header there either.
+    await own.setExtraHTTPHeaders({ "x-shell": "1" });
+    const reached = [];
+    await own.route(/^https:/, (route) => {
+      reached.push(route.request().url());
+      return route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>framed</title>" });
+    });
+    for (const [path, guarded] of [["/shell-bare/", false], ["/shell/", true]]) {
+      await own.goto(`${base}${path}`);
+      await until(() => own.evaluate(() => window.hostReady === true), 10000, "the host page");
+      await own.evaluate(() => {
+        window.refused = [];
+        document.addEventListener("securitypolicyviolation", (e) => window.refused.push(e.effectiveDirective));
+      });
+      for (const [way, leave] of Object.entries(ways)) {
+        const to = `${away}${path}${way}`;
+        const html = `<main class="u-page"><script>pill.call("here", {}); setTimeout(() => { ${leave(to)}; }, 300);</script></main>`;
+        await own.evaluate(([n, h]) => window.rawMount(n, h), [way, html]);
+        await until(async () => (await own.evaluate((n) => window.rawState(n), way)).reports.length, 8000, `${path} ${way}: the View`);
+        if (!guarded) await until(() => asked.includes(`${path}${way}`), 8000, `${way}: asked, with no policy`);
+        else {
+          await until(async () => (await own.evaluate(() => window.refused.length)) > Object.keys(ways).indexOf(way), 8000, `${way}: refused`);
+          await sleep(500);
+        }
+      }
+    }
+    console.log(`  asked of another site: ${JSON.stringify(asked)}`);
+    assert.deepEqual(asked, Object.keys(ways).map((way) => `/shell-bare/${way}`), "every way out reaches the site with no policy, and none under the page's own");
+    assert.deepEqual(await own.evaluate(() => window.refused), Object.keys(ways).map(() => "frame-src"));
+
+    // What the app itself frames, each in a frame of its own.
+    reached.length = 0;
+    const said = await own.evaluate(async (sites) => {
+      window.refused = [];
+      const blob = URL.createObjectURL(new Blob(["<!doctype html><title>a file</title>"], { type: "text/html" }));
+      for (const src of [...sites, blob]) {
+        const f = document.createElement("iframe");
+        f.setAttribute("sandbox", "allow-scripts");
+        const loaded = new Promise((r) => { f.addEventListener("load", r); setTimeout(r, 3000); });
+        f.src = src;
+        document.body.append(f);
+        await loaded;
+      }
+      return window.refused;
+    }, Object.keys(framed));
+    assert.deepEqual(reached.sort(), Object.keys(framed).filter((src) => framed[src]).sort(), "each site the app frames is loaded, and no other");
+    assert.equal(said.length, Object.values(framed).filter((ok) => !ok).length, `only the others are refused, never a blob: file: ${JSON.stringify(said)}`);
+  } finally {
+    await own.close();
+    site.close();
   }
 });

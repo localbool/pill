@@ -32,7 +32,7 @@
 //! - `inline-handler`: an `on…=` attribute, or a `javascript:` URL.
 //! - `eval`: `eval(` or `new Function(`.
 //! - `external-url`: an `http(s)://`, `ws(s)://` or `//` URL a page would
-//!   load or call: in `src`, `href`, `srcset`, `action`, CSS `url()` and
+//!   load or call: in `src`, `href`, `srcset`, `imagesrcset`, `action`, CSS `url()` and
 //!   `@import`, and `fetch`, XHR, `WebSocket`, `EventSource`, `import()`;
 //!   a `<meta http-equiv="refresh">`; `location.reload`, `.assign`,
 //!   `.replace` and `location.href =`.
@@ -273,7 +273,11 @@ pub fn check_with_slots(html: &str, declared_slots: Option<&[&str]>, kit: u32) -
     } else if html.len() > pill_proto::SIDEBAR_PAGE_BUNDLE_MOST {
         found.at("size", 0, &format!("{} bytes", html.len()));
     } else {
-        for region in regions(html) {
+        let regions = regions(html);
+        // Scripts share one global scope: a `pill` of the page's own in any
+        // of them may be what another calls.
+        let own = regions.iter().any(|region| region.kind == Kind::Script && own_pill(&html[region.start..region.end]));
+        for region in regions {
             let text = &html[region.start..region.end];
             match region.kind {
                 Kind::Comment => {}
@@ -288,7 +292,7 @@ pub fn check_with_slots(html: &str, declared_slots: Option<&[&str]>, kit: u32) -
                 }
                 Kind::Script => {
                     emoji(&mut found, text, region.start);
-                    script(&mut found, text, region.start);
+                    script(&mut found, text, region.start, own);
                     kit2.script(&mut found, text, region.start, declared_slots);
                 }
             }
@@ -507,7 +511,7 @@ fn emoji(found: &mut Found, text: &str, base: usize) {
 }
 
 /// The attributes that load or go to a URL.
-const URL_ATTRS: &[&str] = &["src", "href", "srcset", "action", "formaction", "poster", "data", "xlink:href", "background", "manifest", "ping"];
+const URL_ATTRS: &[&str] = &["src", "href", "srcset", "imagesrcset", "action", "formaction", "poster", "data", "xlink:href", "background", "manifest", "ping"];
 /// The attributes that paint a color (SVG's presentation attributes, old HTML's).
 const COLOR_ATTRS: &[&str] = &["fill", "stroke", "stop-color", "flood-color", "lighting-color", "color", "bgcolor"];
 
@@ -654,7 +658,7 @@ fn tag(found: &mut Found, tag: &str, base: usize) {
             found.at("inline-handler", at, value);
         }
         if URL_ATTRS.contains(&attr.as_str()) && !script_from && !stylesheet {
-            let urls: Vec<&str> = if attr == "srcset" { value.split(',').collect() } else { vec![value] };
+            let urls: Vec<&str> = if matches!(attr.as_str(), "srcset" | "imagesrcset") { value.split(',').collect() } else { vec![value] };
             if urls.iter().any(|url| external(url)) {
                 found.at("external-url", at, &format!("{attr}=\"{value}\""));
             }
@@ -1981,9 +1985,9 @@ fn global_name(bytes: &[u8], at: usize, len: usize) -> bool {
     !held && [&b"window"[..], b"globalThis", b"self", b"top", b"parent", b"frames", b"document"].contains(&object)
 }
 
-/// The words before a URL in a script that load or call it. `.open(` is any
-/// object's but Pill's own ([`loads`]).
-const LOADS: &[&str] = &["fetch", "websocket", "eventsource", "sendbeacon", "xmlhttprequest", ".open(", "import(", "importscripts", "src", "href", "url(", "action", "location", "srcset"];
+/// The words before a URL in a script that load or call it. An `open(` does
+/// too, but Pill's own ([`loads`]).
+const LOADS: &[&str] = &["fetch", "websocket", "eventsource", "sendbeacon", "xmlhttprequest", "import(", "importscripts", "src", "href", "url(", "action", "location", "srcset"];
 
 /// The properties a color literal in a script paints with.
 const PAINTS: &[&str] = &["color", "fill", "stroke", "background", "fillstyle", "strokestyle", "bordercolor", "outlinecolor"];
@@ -2029,30 +2033,190 @@ fn before(text: &str, at: usize, most: usize) -> String {
     line.to_ascii_lowercase()
 }
 
+/// Whether a script's name is over at `c`: a space, one past ASCII too.
+fn js_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
+/// Whether `c` may be part of a name in a script: any letter past ASCII too
+/// (`épill` is no `pill`), and a private name's `#`.
+fn in_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '#') || (!c.is_ascii() && !js_space(c))
+}
+
+/// What a script says before `at`, the spaces before it left out.
+fn upto(text: &str, at: usize) -> &str {
+    text[..at].trim_end_matches(js_space)
+}
+
+/// The object `said` ends at the dot of (`pill.` or `pill?.`), without that
+/// dot: none where it ends in no dot.
+fn before_dot(said: &str) -> Option<&str> {
+    let object = said.strip_suffix('.')?;
+    Some(object.strip_suffix('?').unwrap_or(object).trim_end_matches(js_space))
+}
+
+/// Whether `said` ends in the global `pill`: no part of a longer name, and no
+/// other object's. The app's `globalPill`.
+fn global_pill(said: &str) -> bool {
+    let Some(rest) = said.strip_suffix("pill") else { return false };
+    if rest.ends_with(in_name) {
+        return false;
+    }
+    let Some(object) = before_dot(rest.trim_end_matches(js_space)) else { return true };
+    let held = object.trim_end_matches(in_name);
+    matches!(&object[held.len()..], "window" | "globalThis" | "self") && !held.trim_end_matches(js_space).ends_with('.')
+}
+
+/// Whether `said` ends in one of `words`, whole and no property's name.
+fn ends_in_word(said: &str, words: &[&str]) -> bool {
+    words.iter().any(|word| said.strip_suffix(word).is_some_and(|rest| !rest.ends_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.' | '#'))))
+}
+
+/// Whether `rest` starts by setting what stands before it: `=`, `+=`, `??=`
+/// and kin, or the `=>` of what a function takes; never `==`.
+fn sets(rest: &str) -> bool {
+    let after = ["**", "<<", ">>>", ">>", "&&", "||", "??", "-", "+", "*", "/", "%", "&", "|", "^"].iter().find_map(|op| rest.strip_prefix(op).filter(|after| after.starts_with('='))).unwrap_or(rest);
+    after.starts_with('=') && !after.starts_with("==")
+}
+
+/// Whether `rest` starts with the `of` of a `for (… of …)`.
+fn goes_through(rest: &str) -> bool {
+    rest.strip_prefix("of").is_some_and(|after| !after.starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$')))
+}
+
+/// Whether a script has a `pill` of its own, so that `pill.open(` in it may
+/// be anything's: one it declares (`const pill`, `function pill`), sets
+/// (`pill = …`, `[pill] = …`, `for (pill of …)`) or takes (`(pill) => …`,
+/// `catch (pill)`). One it only hands on (`draw(pill)`, `{ pill }`) is the
+/// SDK. The app's `ownPill` answers the same.
+fn own_pill(text: &str) -> bool {
+    if !text.contains("pill") {
+        return false;
+    }
+    let code = blank_js(text, false);
+    let ats: Vec<usize> = code.match_indices("pill").map(|(at, _)| at).filter(|at| !code[..*at].ends_with(in_name) && !code[at + 4..].starts_with(in_name)).collect();
+    // Worked out once, and only where one is needed.
+    let mut nest: Option<Nest> = None;
+    // The brackets looked at already: they made nothing of an earlier `pill`.
+    let mut seen = std::collections::HashSet::new();
+    for at in ats.iter().copied() {
+        let said = upto(&code, at);
+        // A property's name (`chip.pill`), but not what a spread takes
+        // (`...pill`).
+        if said.ends_with('.') && !said.ends_with("..") {
+            continue;
+        }
+        if said.len() < at && ends_in_word(said, &["let", "const", "var", "function", "class"]) {
+            return true;
+        }
+        let rest = code[at + 4..].trim_start_matches(js_space);
+        if sets(rest) || goes_through(rest) {
+            return true;
+        }
+        if !rest.starts_with([',', ')', ']', '}']) {
+            continue;
+        }
+        let nest = nest.get_or_insert_with(|| nest_of(&code, &ats));
+        let mut open = nest.round.get(&at).copied();
+        while let Some(bracket) = open.filter(|bracket| seen.insert(*bracket)) {
+            let Some(close) = nest.closes.get(&bracket) else { break };
+            let next = code[close + 1..].trim_start_matches(js_space);
+            if code[bracket..].starts_with('(') {
+                // What a function takes, or a `catch`: never what an
+                // `if (…) {` asks.
+                if next.starts_with("=>") || (next.starts_with('{') && !ends_in_word(upto(&code, bracket), &["if", "while", "for", "await", "switch", "with"])) {
+                    return true;
+                }
+                break;
+            }
+            // Taken out of a list or an object.
+            if (next.starts_with('=') && !next.starts_with("==") && !next.starts_with("=>")) || goes_through(next) {
+                return true;
+            }
+            open = nest.round.get(&bracket).copied();
+        }
+    }
+    false
+}
+
+/// The brackets of a script: which closes which, and what is right round each
+/// place asked about and each bracket.
+#[derive(Default)]
+struct Nest {
+    closes: std::collections::HashMap<usize, usize>,
+    round: std::collections::HashMap<usize, usize>,
+}
+
+/// The brackets of `code` (strings and comments blanked), round each of `ats`.
+fn nest_of(code: &str, ats: &[usize]) -> Nest {
+    let mut nest = Nest::default();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut ats = ats.iter().copied().peekable();
+    for (i, b) in code.bytes().enumerate() {
+        let asked = ats.next_if_eq(&i).is_some();
+        let opens = matches!(b, b'(' | b'[' | b'{');
+        if asked || opens {
+            if let Some(round) = stack.last() {
+                nest.round.insert(i, *round);
+            }
+        }
+        if opens {
+            stack.push(i);
+        } else if matches!(b, b')' | b']' | b'}') {
+            if let Some(open) = stack.pop() {
+                nest.closes.insert(open, i);
+            }
+        }
+    }
+    nest
+}
+
 /// Whether a script loads or calls what is at `at`: one of [`LOADS`] stands
-/// just before it on its line. `pill.open(` is none of them: it asks Pill to
-/// show something, a web page too, where `window.open(` and `xhr.open(`
-/// reach it themselves.
-fn loads(text: &str, at: usize) -> bool {
+/// just before it on its line, or an `open(` does. `pill.open(` is none of
+/// them: it asks Pill to show something, a web page too, where a bare
+/// `open(`, `window.open(` and `xhr.open(` reach it themselves. `own`: the
+/// page has a `pill` of its own, so none is taken for Pill's.
+fn loads(text: &str, at: usize, own: bool) -> bool {
     let said = before(text, at, 80);
     let from = at - said.len();
-    let bytes = text.as_bytes();
-    let pills = |dot: usize| {
-        // `pill?.open(` too.
-        let end = if dot > 0 && bytes[dot - 1] == b'?' { dot - 1 } else { dot };
-        end >= 4 && &bytes[end - 4..end] == b"pill" && global_name(bytes, end - 4, 4)
+    let opens = |i: usize| {
+        let blank = |c: char| c == ' ' || c == '\t';
+        let rest = said[i + "open".len()..].trim_start_matches(blank);
+        let rest = rest.strip_prefix("?.").map_or(rest, |rest| rest.trim_start_matches(blank));
+        // Part of a longer name (`reopen(`) is another function's.
+        rest.starts_with('(') && !text[..from + i].ends_with(in_name)
     };
-    LOADS.iter().any(|word| said.match_indices(word).any(|(i, _)| *word != ".open(" || !pills(from + i)))
+    LOADS.iter().any(|word| said.contains(word)) || said.match_indices("open").any(|(i, _)| opens(i) && (own || !before_dot(upto(text, from + i)).is_some_and(global_pill)))
 }
 
-/// Whether a literal is a scheme and nothing after it (`url.protocol ===
-/// "https:"`): it names no address.
-fn bare_scheme(value: &str) -> bool {
-    value.eq_ignore_ascii_case("https:") || value.eq_ignore_ascii_case("http:")
+/// Whether a literal is a scheme and nothing after it, and nothing is joined
+/// to it in the script's `rest` (`url.protocol === "https:"`): it names no
+/// address. The app's `bareScheme`.
+fn bare_scheme(value: &str, rest: &str) -> bool {
+    if !value.eq_ignore_ascii_case("https:") && !value.eq_ignore_ascii_case("http:") {
+        return false;
+    }
+    let mut rest = rest;
+    loop {
+        rest = rest.trim_start_matches(js_space);
+        let comment = if rest.starts_with("//") {
+            rest.find('\n')
+        } else if let Some(inside) = rest.strip_prefix("/*") {
+            inside.find("*/").map(|end| end + 4)
+        } else {
+            break;
+        };
+        let Some(end) = comment else { return true };
+        rest = &rest[end..];
+    }
+    let joins = rest.strip_prefix('?').unwrap_or(rest).strip_prefix('.').and_then(|rest| rest.trim_start_matches(js_space).strip_prefix("concat"));
+    !rest.starts_with('+') && !joins.is_some_and(|after| !after.starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$')))
 }
 
-/// A script: what it runs, loads and paints.
-fn script(found: &mut Found, text: &str, base: usize) {
+/// A script: what it runs, loads and paints. `own`: the page has a `pill` of
+/// its own ([`own_pill`]).
+fn script(found: &mut Found, text: &str, base: usize, own: bool) {
     let bytes = text.as_bytes();
     let lower = text.to_ascii_lowercase();
     // `eval` itself, however reached (`eval(`, `(0, eval)(`, `window.eval`),
@@ -2129,7 +2293,7 @@ fn script(found: &mut Found, text: &str, base: usize) {
         let value = literal.trim();
         let lower_value = value.to_ascii_lowercase();
         // A URL the script loads or calls.
-        if external(value) && !bare_scheme(value) && loads(text, at) {
+        if external(value) && loads(text, at, own) && !bare_scheme(value, text.get(at + literal.len() + 1..).unwrap_or_default()) {
             found.at("external-url", base + at, value);
         }
         // CSS the script writes, as a page's own.

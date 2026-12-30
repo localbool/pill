@@ -2362,12 +2362,12 @@ async fn a_view_opens_web_pages_only_where_the_hub_says_so() {
     }
 }
 
-/// Hidden until it is finished: a hub told nothing offers kit 2, says so in
-/// its guide, and publishes no page that surely needs kit 3. One that only
-/// may is a kit 2 page there.
+/// A Stable hub offers kit 2, says so in its guide, and publishes no page that
+/// surely needs kit 3. One that only may is a kit 2 page there. Told it is
+/// Stable, so this holds in a tree stamped with a Redpill version too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sidebar_page_that_needs_kit_3_is_refused_where_it_is_not_offered() {
-    let Started { _scratch, hub, mut member, owner } = start("sidebar-page-kit-2", 1_900_000_000_000).await;
+    let Started { _scratch, hub, mut member, owner } = start_with("sidebar-page-kit-2", 1_900_000_000_000, Some("stable")).await;
     let me = Actor::Member { member: owner.clone() };
     let launch = ProjectId::parse(&member.created("project.create", json!({ "name": "Spring launch" }))).unwrap();
     let worker: ThreadId = made(&apply(&hub, "worker", me, Command::ThreadCreate(thread_in(&launch, "Builds the board"))).await);

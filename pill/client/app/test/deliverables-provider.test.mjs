@@ -284,6 +284,12 @@ describe("provider sources keep the surface's rules", () => {
     const frame = /frame-src ([^;]+);/.exec(csp)[1].split(" ");
     assert.equal(/pub const APP_FRAME_SRC: &str = "([^"]+)";/.exec(front)[1], `frame-src ${frame.join(" ")};`);
     assert.deepEqual(frame, ["'self'", "blob:", "https://docs.google.com/document/", "https://docs.google.com/spreadsheets/", "https://docs.google.com/presentation/", "https://live.browser-use.com", "https://*.run.cloud"]);
+    // The page says the same list itself, first of all: it is the only policy it has in the iOS and Android apps, which
+    // load it from files with no header.
+    const index = readFileSync(resolve(APP, "index.html"), "utf8");
+    const said = [...index.matchAll(/<meta http-equiv="Content-Security-Policy" content="([^"]*)"/g)];
+    assert.deepEqual(said.map((m) => m[1]), [`frame-src ${frame.join(" ")}`]);
+    assert.ok(said[0].index < index.search(/<(?:script|link|style|body)\b/), "above everything that loads or runs");
     // The static host keeps its own, stricter one: the live view opens on its panel there.
     const policies = asEnglish(readFileSync(resolve(APP, "public/_headers"), "utf8"), { tr: "" })
       .split("\n")
