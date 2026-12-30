@@ -38,8 +38,24 @@ test("nor Pill where it is installed already, nor any other address", () => {
     assert.equal(storeAppFor({ ...AT, origin }), null, origin);
 });
 
+test("a hub's own page and the apps are never asked about the device", () => {
+  const read = [];
+  const at = (over) => storeAppFor({ ...AT, ...over, get standalone() { return read.push("standalone"), false; }, get timeZone() { return read.push("timeZone"), "Asia/Dubai"; } });
+  assert.equal(at({ kind: "ios" }), null);
+  assert.equal(at({ origin: "https://hub.tail" }), null);
+  assert.deepEqual(read, []);
+  // Nor is a computer's time zone, there being no store to look for.
+  assert.equal(at({ ua: UA.Windows }), null);
+  assert.deepEqual(read, ["standalone"]);
+  assert.equal(at({}), STORE_APPS.ios);
+  assert.deepEqual(read, ["standalone", "standalone", "timeZone"]);
+});
+
 test("nor where the store has no Pill", () => {
-  assert.deepEqual(STORE_APPS.ios.offIn, ["Europe/Paris", "Asia/Shanghai", "Asia/Urumqi"]);
+  // Monaco and France's overseas departments have no App Store of their own: an iPhone there is taken to be on France's.
+  assert.deepEqual(STORE_APPS.ios.offIn, ["Europe/Paris", "Europe/Monaco", "America/Martinique", "America/Guadeloupe", "America/Cayenne", "Indian/Reunion", "Indian/Mayotte", "Asia/Shanghai", "Asia/Urumqi"]);
+  // Each as an engine says it of a device set there: one it folds into another zone would never match.
+  for (const timeZone of STORE_APPS.ios.offIn) assert.equal(new Intl.DateTimeFormat("en", { timeZone }).resolvedOptions().timeZone, timeZone);
   for (const timeZone of STORE_APPS.ios.offIn) assert.equal(storeAppFor({ ...AT, timeZone }), null, timeZone);
   for (const timeZone of ["Asia/Hong_Kong", "Asia/Taipei", "Europe/London", "UTC", ""]) assert.equal(storeAppFor({ ...AT, timeZone }), STORE_APPS.ios, timeZone || "none said");
 });

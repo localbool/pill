@@ -145,8 +145,9 @@ import { holdReload, unsaved } from "./shell/unsaved";
 import { reads as fleetReads, sent as fleetSent } from "./fleet/data";
 import { sent } from "./assistant/act";
 import { appOnly, ask, refusesPlain } from "./home/pair";
-import { isSecretPage, takeOpenedLink, takeSecretLink } from "./home/relayLink";
+import { isSecretPage, takeOpenedLink, takeSecretLink, throughPillLink } from "./home/relayLink";
 import type { Config, Fault, Link } from "./home/SignIn";
+import type { StoreApp } from "./home/storeApps";
 import sprite from "./design/sprite.svg?raw";
 import { startViewport } from "./shell/viewport";
 import { startMotion } from "./kit/motion";
@@ -347,6 +348,8 @@ async function main() {
     const [pairing, setPairing] = createSignal<{ link: Link; at: string; n: number; trying: boolean } | null>(
       typeof c === "string" ? null : { link: c.link, at: location.origin, n: 0, trying: false },
     );
+    // Pill's app, offered before either page (below), until this page goes on without it.
+    const [offer, setOffer] = createSignal<StoreApp | null>(null);
     let tries = 0;
     // Signed in, once: a second answer, or a link opened after, changes nothing here any more.
     let finished = false;
@@ -358,6 +361,8 @@ async function main() {
       if (cur?.trying && cur.link.k === link.k && cur.link.t === link.t && cur.at === at) return;
       setFault(null);
       setPairing({ link, at, n: ++tries, trying: false });
+      // The app opens no other relay's link, so "open the link again" would be untrue of it: asked about here, and nothing kept.
+      if (!throughPillLink(link)) setOffer(null);
       // At once: a signal reads as it was until it is flushed, and until then the pairing this one replaces would still
       // pass for this screen's. Flushed, its screen is gone and its line closed.
       flush();
@@ -388,8 +393,10 @@ async function main() {
     if (typeof c !== "string" && resolveLocale(null, deviceLanguages()) !== "en") await Promise.race([own, new Promise((r) => setTimeout(r, 1500))]);
     const [{ AppOffer, Pairing, SignIn, declineOffer, offeredApp }] = await Promise.all([signInPage(), localeSettled()]);
     // A phone's browser at app.pill.link is offered the app first, decided once: neither page below is there until it goes
-    // on without it, so a pairing link is not spent meanwhile. A newer link opened then takes the first one's place.
-    const [offer, setOffer] = createSignal(offeredApp({ fault: fault(), link: pairing()?.link ?? null }));
+    // on without it, so a pairing link is not spent meanwhile. A newer link opened then takes the first one's place,
+    // and one through another relay the offer's too (`pairAnew`).
+    setOffer(offeredApp({ fault: fault(), link: pairing()?.link ?? null }));
+    flush();
     const signedIn = (got: Config) => {
       if (finished) return;
       finished = true;

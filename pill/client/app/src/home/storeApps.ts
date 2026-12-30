@@ -16,8 +16,15 @@ export interface StoreApp {
   offIn: readonly string[];
 }
 
+/**
+ * France, and Monaco and its overseas departments, each with a time zone of its own. Apple has no store for any of
+ * those (none is in App Store Connect's list of them), so an iPhone there is taken to be on France's. All of them go
+ * once Pill is on sale in France.
+ */
+const FRANCE = ["Europe/Paris", "Europe/Monaco", "America/Martinique", "America/Guadeloupe", "America/Cayenne", "Indian/Reunion", "Indian/Mayotte"];
+
 export const STORE_APPS: { readonly ios: StoreApp; readonly android: StoreApp } = {
-  ios: { device: "iPhone", store: "App Store", href: "https://apps.apple.com/app/id6851017535", live: true, offIn: ["Europe/Paris", "Asia/Shanghai", "Asia/Urumqi"] },
+  ios: { device: "iPhone", store: "App Store", href: "https://apps.apple.com/app/id6851017535", live: true, offIn: [...FRANCE, "Asia/Shanghai", "Asia/Urumqi"] },
   android: { device: "Android", store: "Google Play", href: "https://play.google.com/store/apps/details?id=dev.pill.app", live: false, offIn: [] },
 };
 
@@ -35,7 +42,8 @@ export interface OfferAt {
 /**
  * The app a page offers: on a phone alone, in a browser's tab, at pill.dev's own address (a hub's own page never
  * matches), and where the phone's store has it. An iPad says it is a Mac or an iPad, and an Android tablet leaves
- * `Mobile` out, so neither is taken for a phone.
+ * `Mobile` out, so neither is taken for a phone. The shell and the address are looked at first, and the time zone last:
+ * the page reads the device for each only as it is asked (`offeredApp`), so a hub's own page and the apps never do.
  */
 export function storeAppFor(at: OfferAt): StoreApp | null {
   if (at.kind !== "web" || at.origin !== APP_ORIGIN || at.standalone) return null;

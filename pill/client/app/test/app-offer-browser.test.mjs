@@ -136,6 +136,22 @@ test("a newer link opened with the offer up takes the first one's place", async 
   assert.equal((await hub.take(app, 0)).asked.token, "pd_newer");
 });
 
+test("another relay's link opened with the offer up: asked about at once, with nothing sent or kept, and no offer after it", async () => {
+  for (const first of [{}, hub.link("pd_first")]) {
+    await open(OFFER, first);
+    const { q, hash } = hub.link("pd_other", "https://relay.example.com");
+    await app.run(`(history.replaceState(history.state, "", ${J(`/?${q}${hash}`)}), dispatchEvent(new HashChangeEvent("hashchange")), true)`);
+    await app.until(`document.querySelector('[data-relay]')?.dataset.relay === "https://relay.example.com"`);
+    await clean("heard");
+    assert.deepEqual(await app.run(`({ offer: ${OFFER}, lines: ${lines}, kept: ${kept} })`), { offer: false, lines: [], kept: null });
+    await app.run(press("Cancel"));
+    await app.until(SIGN_IN);
+    assert.deepEqual(await app.run(`({ offer: ${OFFER}, lines: ${lines}, kept: ${kept} })`), { offer: false, lines: [], kept: null });
+  }
+  // The person never went on without the app: offered again on the next visit.
+  await open(OFFER, { keep: true });
+});
+
 test("a link through another relay is asked about at once, with no offer and nothing sent", async () => {
   await open(`!!document.querySelector('[data-relay-confirm]')`, hub.link("pd_other", "https://relay.example.com"));
   assert.deepEqual(await app.run(`({ offer: ${OFFER}, lines: ${lines}, kept: ${kept} })`), { offer: false, lines: [], kept: null });
@@ -182,6 +198,26 @@ test("a double tap on Continue: its second opens no camera, and gives no pairing
     await wait(500);
     const stands = await app.run(`({ signIn: ${SIGN_IN}, asking: ${pairing("asking")}, scanner: !!document.querySelector('.scn'), cams: __cams, closed: __lines.map((l) => l.closed) })`);
     assert.deepEqual(stands, { signIn: !link, asking: link, scanner: false, cams: 0, closed: link ? [0] : [] }, what);
+  }
+});
+
+test("an iPhone held sideways in Safari: the offer and the sign-in page after it are all on screen", async () => {
+  try {
+    for (const [size, side, bottom] of [
+      [[852, 340], 59, 21],
+      [[667, 325], 0, 0],
+    ]) {
+      const insets = { top: 0, topMax: 0, bottom, bottomMax: bottom, left: side, leftMax: side, right: side, rightMax: side };
+      await app.send("Emulation.setSafeAreaInsetsOverride", { insets });
+      const page = () => app.run(`(() => { const g = document.querySelector('.gate'); return { finger: matchMedia('(pointer: coarse)').matches, past: g.scrollHeight - g.clientHeight, least: Math.min(...[...g.querySelectorAll('.si-b, .si-f')].map((e) => e.getBoundingClientRect().height)) }; })()`);
+      await open(OFFER, { size });
+      assert.deepEqual(await page(), { finger: true, past: 0, least: 52 }, `the offer at ${size}`);
+      await app.run(press(CONTINUE));
+      await app.until(SIGN_IN);
+      assert.deepEqual(await page(), { finger: true, past: 0, least: 44 }, `the sign-in page at ${size}`);
+    }
+  } finally {
+    await app.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
   }
 });
 

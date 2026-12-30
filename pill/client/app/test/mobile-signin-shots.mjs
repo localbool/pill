@@ -37,6 +37,9 @@ const DEVICES = {
   phone: { width: 390, height: 844, touch: true, ua: IPHONE, safe: { top: 59, right: 0, bottom: 34, left: 0 } },
   small: { width: 320, height: 568, touch: true, ua: IPHONE, safe: { top: 20, right: 0, bottom: 0, left: 0 } },
   landscape: { width: 844, height: 390, touch: true, ua: IPHONE, safe: { top: 0, right: 59, bottom: 21, left: 59 } },
+  // An iPhone held sideways in Safari, its bars up: with a notch, and the smallest there is.
+  safari: { width: 852, height: 340, touch: true, ua: IPHONE, safe: { top: 0, right: 59, bottom: 21, left: 59 } },
+  "safari-small": { width: 667, height: 325, touch: true, ua: IPHONE, safe: { top: 0, right: 0, bottom: 0, left: 0 } },
   tablet: { width: 834, height: 1194, touch: true, ua: IPAD, safe: { top: 24, right: 0, bottom: 20, left: 0 } },
   desktop: { width: 1440, height: 900, touch: false, ua: MAC, safe: { top: 0, right: 0, bottom: 0, left: 0 } },
 };
@@ -98,6 +101,7 @@ const goOn = (then) => async (a) => (await a.run(press("Continue in browser")), 
 
 /** Each picture: the shell it is in (`app`, the phone app; `site`, a browser at app.pill.link; else a browser on the demo's own address), its address, what makes it, and where it is taken; `fits`: it never scrolls. A `make` that says false has no such state in this build. */
 const ALL = ["phone", "landscape", "tablet", "desktop"];
+const SAFARI = ["safari", "safari-small"];
 const STATES = [
   { name: "app-start", app: true, ready: start, on: ["phone", "small", "landscape", "tablet"] },
   { name: "app-link", app: true, ready: start, on: ["phone", "small", "landscape", "tablet"], make: (a) => a.run(press("Use a pairing link")) },
@@ -113,7 +117,7 @@ const STATES = [
   { name: "app-link-near", app: true, ready: start, on: ["phone", "small", "tablet"], make: async (a) => ((await a.run(press("Use a pairing link"))), await typeAndSubmit(a, ".gate input", `http://127.0.0.1:7420/#k=${KEY}&t=pd_demo`), a.until(`/only works on/.test(document.querySelector('#si-e')?.textContent ?? '')`)) },
   { name: "web-link-near", ready: start, on: ALL, make: async (a) => (await typeAndSubmit(a, ".gate input", `http://192.168.1.20:7420/#k=${KEY}&t=pd_demo`), a.until(`/only works on/.test(document.querySelector('#si-e')?.textContent ?? '')`)) },
   { name: "web-pairing-near", ready: start, on: ALL, make: async (a) => (await typeAndSubmit(a, ".gate input", `http://127.0.0.1:1/#k=${KEY}&t=pd_demo`), a.until(`document.querySelector('.gpr #si-e')?.textContent === 'This link only works on the computer it came from'`)) },
-  { name: "web-start", ready: start, on: [...ALL, "small"] },
+  { name: "web-start", fits: true, ready: start, on: [...ALL, "small", ...SAFARI] },
   // `see=`: the code in the picture is seen and not read, or the page would be gone from under the camera.
   { name: "web-scan", q: "cam=back&see=", ready: start, on: ["phone", "small", "landscape", "tablet"], make: scans(LIVE) },
   { name: "web-scan", q: "cam=front&see=", ready: start, on: ["desktop"], make: scans(LIVE) },
@@ -135,10 +139,10 @@ const STATES = [
   { name: "pairing-waiting-windows", ua: WINDOWS, q: "waitpair=1", hash: `#k=${KEY}&t=pd_demo`, ready: pairing("waiting"), on: ["phone", "desktop"] },
   { name: "pairing-unreachable", app: true, q: "served=1", hash: `#k=${KEY}&t=pd_demo`, ready: `document.querySelector('#si-e')?.textContent === 'No answer'`, on: ALL },
   { name: "pairing-relay", app: true, ...relayLink("https://relay.harbour-studio.example"), ready: `!!document.querySelector('[data-relay-confirm]')`, on: [...ALL, "small"] },
-  { name: "web-offer-link", site: true, fits: true, ...PILL_LINK, ready: OFFER, on: ["phone", "small", "landscape"] },
-  { name: "web-offer-start", site: true, fits: true, ready: OFFER, on: ["phone", "small", "landscape"] },
+  { name: "web-offer-link", site: true, fits: true, ...PILL_LINK, ready: OFFER, on: ["phone", "small", "landscape", ...SAFARI] },
+  { name: "web-offer-start", site: true, fits: true, ready: OFFER, on: ["phone", "small", "landscape", ...SAFARI] },
   { name: "web-offer-link-continued", site: true, ...PILL_LINK, ready: OFFER, on: ["phone", "landscape"], make: goOn(pairing("asking")) },
-  { name: "web-offer-start-continued", site: true, ready: OFFER, on: ["phone", "small"], make: goOn(start) },
+  { name: "web-offer-start-continued", site: true, fits: true, ready: OFFER, on: ["phone", "small", ...SAFARI], make: goOn(start) },
   // No phone with Pill in its store: the sign-in page at once.
   { name: "web-offer-none", site: true, ready: `${start} && !(${OFFER})`, on: ["tablet", "desktop"] },
   { name: "web-offer-none", site: true, ua: ANDROID, ready: `${start} && !(${OFFER})`, on: ["phone"] },
@@ -171,7 +175,9 @@ const MIDWAY = `(() => { for (const a of document.getAnimations()) if (a.animati
 const notes = [];
 let faults = 0;
 
-/** Drawn, and still: the capsule the same three looks running (software draws it here, a frame a second or slower). */
+/** The most looks at a page before it is measured as it is, still or not. */
+const LOOKS = 60;
+/** Drawn, and still: the capsule the same three looks running (software draws it here, a frame a second or slower). Answers how many looks that took. */
 async function still(app, flat) {
   await app.run(`document.fonts.ready.then(() => true)`);
   // The program that draws it is made in software too, which takes seconds: no flat one is taken for the picture.
@@ -179,19 +185,22 @@ async function still(app, flat) {
   // Nor one still being drawn finer, on a canvas of its own (craft/stage.ts `sharpen`): what is on screen is the same
   // meanwhile, and a frame is asked for each band. One that never stops asking is measured as it is. The drawn camera's page never stops.
   const look = () => app.run(`(() => { const c = document.querySelector('.gcp canvas'); return (document.querySelector('.scn') ? '' : (window.__frames ?? 0) + ' ') + (c && c.width > 1 ? c.toDataURL() : ''); })()`);
-  for (let was = null, same = 0, i = 0; same < 3 && i < 60; i++) {
+  let looks = 0;
+  for (let was = null, same = 0; same < 3 && looks < LOOKS; looks++) {
     await wait(900);
     const now = await look();
     same = now === was ? same + 1 : 0;
     was = now;
   }
+  return looks;
 }
 async function picture(app, name, { last, flat, fits } = {}) {
-  await still(app, flat);
+  const looks = await still(app, flat);
   if (last) await app.run(last).then(() => wait(150));
   await app.run(MIDWAY).then(() => wait(100));
   await app.shot(join(out, `${name}.png`));
-  const m = await app.run(MEASURE);
+  // How long it took to rest, so a page that is slow to is seen to be (`LOOKS`: it never did).
+  const m = { looks, ...(await app.run(MEASURE)) };
   // At rest it asks for no frame: a phone left on this page spends nothing on it.
   // (Not the drawn camera's page, which is never at rest.)
   m.idleFrames = m.scan ? 0 : await app.run(`new Promise((r) => { const was = window.__frames ?? 0; setTimeout(() => r((window.__frames ?? 0) - was), 1000); })`);
