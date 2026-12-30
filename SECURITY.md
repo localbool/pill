@@ -1654,22 +1654,35 @@ these instead, and the token leaves the page's storage once they were tried:
   the page keeps the other half, and neither opens anything alone. For each line the page trades both, at
   `POST /session/token`, for an access token good for one hello within a minute. The hub answers `/session/`
   only to a page of the very address and port asked. A cookie is replaced after 30 days of use, and ends after
-  400 days without any.
+  400 days without any. The one before stays good until its replacement is first used, and 10 minutes more, so an
+  answer that never arrived signs nobody out.
 - **A key, wherever the page is served over https or on this computer** (`app.pill.link` and the relay
-  included). The browser makes an ECDSA P-256 key it will not hand out, and signs a new challenge from the hub
-  for each line. The signature names the hub and the device, so it is no use for another. The hub keeps the
-  public half.
+  included). The browser makes an ECDSA P-256 key whose bytes no script can read, and signs a new challenge from
+  the hub for each line. The signature names the hub and the device, so it is no use for another. The hub keeps
+  the public half. It takes one only with the device's own token: a line signed in by a session or by the key
+  before gives a device no new key. The hub's log names every key it keeps, and an Inbox notice says when one took
+  another's place.
 
 `keys.db` holds only a digest of each session and the public keys. Every use is checked against the device's
-own row, so revoking a device ends all of it at once, as does signing out. Three limits:
+own row, so revoking a device ends all of it at once, wherever it is used from. "Sign out this device" revokes it
+and deletes what the browser held. "Sign in again" only deletes what the browser held: the device stays in
+Settings, Devices, until you remove it there. Four limits:
 
-- A script running in the page can still use your sign-in while the page is open. What it can't do is take the
-  session or the key away with it.
-- Until this is on for everyone, the browser also keeps the device token encrypted under a second key it won't
-  hand out, to sign in to a hub that was rolled back to an earlier version. A script in the page could have the
-  browser decrypt it. It goes when that fallback does.
+- **This protects what the browser stores, not a page that runs someone else's script.** A copy of the page's
+  storage no longer signs anyone in. But a script running in the page acts as you for as long as it runs. It can
+  read and send what you can, and pair another device, which stays until you remove it: it shows in Settings,
+  Devices. It can't read the cookie or a key's bytes. It can sign with the key, or pass the key itself (not its
+  bytes) to another page open in the same browser.
+- Until this is on for everyone, the browser also keeps the device token encrypted under a second key of that
+  kind, to sign in to a hub that was rolled back to an earlier version. A script in the page could have the
+  browser decrypt it, and use it from elsewhere, or to have the hub keep a key of the script's own. It goes when
+  that fallback does, and until then this risk is reduced, not closed.
 - Over plain http to another machine a browser offers neither `Secure` cookies nor keys. The session is all
   there is, and anyone on that network path can read it, as they can the rest of the line.
+- With the feature turned off again, the hub starts no new session and takes no key, but a session it gave before
+  stays good until it ends or its device is removed. After going back to a release from before this, the app that
+  release serves finds no token and says you are signed out: pair the browser again. An app newer than its hub
+  (`app.pill.link`) signs in with the encrypted token instead.
 
 ## The Vault password
 
