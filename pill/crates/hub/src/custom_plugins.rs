@@ -1388,6 +1388,13 @@ mod tests {
         let mut deep = mcp_manifest("com.example.askdesk");
         deep["auth"] = json!({ "flow": "api_key_guided", "secrets": [{ "name": "api_key", "env": "ASKDESK_API_KEY", "label": 5 }] });
         assert!(refused(&deep).contains("integration manifest: auth.secrets[0].label: invalid type: integer `5`, expected a string"), "{}", refused(&deep));
+        // By its name as the file has it, whatever characters are in it.
+        let mut schema = good.clone();
+        schema["$schema"] = json!(5);
+        assert!(refused(&schema).contains("integration manifest: $schema: invalid type: integer `5`, expected a string"), "{}", refused(&schema));
+        let mut adapter = good.clone();
+        adapter["adapters"] = json!({ "work.items@1": 5 });
+        assert!(refused(&adapter).contains("integration manifest: adapters.work.items@1: invalid type: integer `5`, expected "), "{}", refused(&adapter));
         // Every rule broken, each on a line of its own; one line of a plugin kept already.
         let mut rules = good.clone();
         rules["publisher"] = json!(" ");

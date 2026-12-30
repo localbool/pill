@@ -490,12 +490,34 @@ pub(crate) fn from_args<T: serde::de::DeserializeOwned>(args: Value) -> Result<T
 /// manifest, by its `from_json`). None where it reads, fails otherwise, or
 /// fails at its top. The path alone, never `T` nor serde's words, so nothing
 /// reads a caller's arguments by it past [`from_args`], and
-/// `serde_path_to_error` stays in this file.
+/// `serde_path_to_error` stays in this file. Its names are the file's own,
+/// whole (`$schema`, `adapters.work.items@1`), never made plain as [`at`]'s
+/// are: whoever reads the error looks for them there.
 pub(crate) fn error_path_for<T: serde::de::DeserializeOwned>(raw: &Value, expected_error: &str) -> Option<String> {
     match serde_path_to_error::deserialize::<_, T>(raw) {
-        Err(err) if err.inner().to_string() == expected_error => at(err.path()),
+        Err(err) if err.inner().to_string() == expected_error => at_verbatim(err.path()),
         _ => None,
     }
+}
+
+/// A path as far as it is known, every name in it as it was written: for
+/// [`error_path_for`] alone. None at the top.
+fn at_verbatim(path: &serde_path_to_error::Path) -> Option<String> {
+    use serde_path_to_error::Segment;
+    let mut at = String::new();
+    for segment in path {
+        match segment {
+            Segment::Seq { index } => at.push_str(&format!("[{index}]")),
+            Segment::Map { key: name } | Segment::Enum { variant: name } => {
+                if !at.is_empty() {
+                    at.push('.');
+                }
+                at.push_str(name);
+            }
+            Segment::Unknown => break,
+        }
+    }
+    (!at.is_empty()).then_some(at)
 }
 
 /// The most characters of one step of a path said: past any field of the
@@ -3133,6 +3155,30 @@ mod tests {
 
         let reads = json!({ "auth": { "secrets": [{ "label": "Key" }] } });
         assert_eq!(error_path_for::<File>(&reads, &why(&nested)), None, "it reads");
+    }
+
+    /// [`error_path_for`] says a file's keys as the file has them, where
+    /// [`from_args`] makes the same ones plain and cuts them.
+    #[test]
+    fn an_errors_path_keeps_the_files_own_keys_whole() {
+        #[derive(Debug, serde::Deserialize)]
+        struct File {
+            #[serde(rename = "$schema", default)]
+            _schema: Option<String>,
+            #[serde(rename = "adapters", default)]
+            _adapters: std::collections::BTreeMap<String, String>,
+        }
+        let long = "K".repeat(PATH_SEGMENT_CHARS + 12);
+        for (raw, whole, plain) in [
+            (json!({ "$schema": 5 }), "$schema".to_owned(), "?schema".to_owned()),
+            (json!({ "adapters": { "work.items@1": 5 } }), "adapters.work.items@1".to_owned(), "adapters.work.items?1".to_owned()),
+            (json!({ "adapters": { long.as_str(): 5 } }), format!("adapters.{long}"), format!("adapters.{}…", "K".repeat(PATH_SEGMENT_CHARS))),
+        ] {
+            let why = <File as serde::Deserialize>::deserialize(&raw).unwrap_err().to_string();
+            assert_eq!(error_path_for::<File>(&raw, &why), Some(whole));
+            let said = from_args::<File>(raw).unwrap_err().to_string();
+            assert!(said.starts_with(&format!("{plain}: ")), "{said}");
+        }
     }
 
     /// Every read of a caller's arguments says what is wrong in them through
