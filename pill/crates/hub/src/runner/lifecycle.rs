@@ -21,6 +21,15 @@ pub(super) fn expired_lease_failure(outcome: TurnOutcome, how: Option<wire::Turn
     outcome == TurnOutcome::Failed && !matches!(how, Some(wire::TurnEnd::Stopped | wire::TurnEnd::Cut)) && error.is_some_and(crate::grant_broker::is_local_lease_expired)
 }
 
+/// What a turn's end its node wrote says beside what a view keeps of it
+/// ([`Runner::end_said`]): the grant the turn ran on, and whether its harness
+/// wrote the prompt into its session before it failed.
+#[derive(Default)]
+struct EndSaid {
+    grant: Option<wire::TurnGrant>,
+    prompt_persisted: bool,
+}
+
 /// Why the hub ended a turn whose message its node took and never ran.
 const GHOST_WHY: &str = "the turn never started";
 
@@ -1887,10 +1896,11 @@ impl Runner {
     /// The end `view` shows of a turn begun ahead of the running one is
     /// accounted for ([`Runner::untold_ahead`]), before that one is handed:
     /// its mark, still to be taken, would end it then. Whether there was one.
-    pub(super) fn let_go_untold_ahead(&mut self, row: &Thread, view: &ThreadView) -> bool {
+    pub(super) async fn let_go_untold_ahead(&mut self, row: &Thread, view: &ThreadView) -> bool {
         let ahead = self.untold_ahead(row, view);
         if ahead {
-            self.report_untold_grant(&row.id, view);
+            let grant = self.end_said(&row.id, view.ended_seq).await.grant;
+            self.report_untold_grant(&row.id, view, grant.as_ref());
             self.let_go_ahead(&row.id, view.ended_seq);
         }
         ahead
@@ -1925,11 +1935,12 @@ impl Runner {
     }
 
     /// [`Runner::report_refused_grant`] of the last end `view` shows, one the
-    /// record was not told of: its view keeps no word of the grant it ran on,
-    /// so the lease its node holds now is taken for it.
-    fn report_untold_grant(&self, thread: &ThreadId, view: &ThreadView) {
+    /// record was not told of, run on `grant` as that end says
+    /// ([`Runner::end_said`]). None said (an older node's, or one not read):
+    /// the lease its node holds now is taken for it.
+    fn report_untold_grant(&self, thread: &ThreadId, view: &ThreadView, grant: Option<&wire::TurnGrant>) {
         if let Some(outcome) = view.outcome {
-            self.report_refused_grant(thread, outcome, view.ended_how, view.error.as_deref(), None);
+            self.report_refused_grant(thread, outcome, view.ended_how, view.error.as_deref(), grant);
         }
     }
 
@@ -2600,6 +2611,13 @@ impl Runner {
     /// with this message. Such a message is kept however often a probe of
     /// the outage fails, never counted as put back nor let go: it waits,
     /// refused, for the watch.
+    ///
+    /// Back in its queue, or let go with its notice, nothing is kept of it
+    /// on disk ([`Runner::let_go_unread`]): its turn's end, one the record
+    /// could not take yet, is settled again without it, never putting back a
+    /// second copy or running it again beside the one that waits. Only where
+    /// the record did not take it back is it kept, for that settle to try
+    /// again under the same id.
     pub(super) async fn keep_unanswered_as(&mut self, thread: &ThreadId, message: &QueuedMessage, requeues: u8, key: &str, watched: bool) -> bool {
         self.unsee_project_pulse(thread, &message.id);
         if watched || requeues < MAX_FAILED_REQUEUES {
@@ -2607,12 +2625,14 @@ impl Runner {
                 let counted = if watched { requeues } else { requeues + 1 };
                 self.requeue_tries.insert(head.clone(), (thread.clone(), counted));
                 self.refused.insert(thread.clone(), head);
+                self.let_go_unread(thread);
             }
             return true;
         }
         let row = self.thread(thread).await;
         let text = format!("{}: a message failed before the harness could answer it. Send it again if you still need it.", thread_label(row.as_ref()));
         self.notice(text, format!("failed-dropped:{thread}:{key}"), Some(thread)).await;
+        self.let_go_unread(thread);
         false
     }
 
@@ -4513,23 +4533,26 @@ impl Runner {
         }
     }
 
-    /// Whether the end its node wrote at `seq` says its harness wrote the
-    /// turn's prompt into its session (`TurnMark::Ended::prompt_persisted`),
-    /// read from the stored piece: for an end the record was never told of
-    /// ([`Runner::settle_untold_end`]), whose view keeps no such word.
-    /// Unread, it is taken as not: the message is kept, never lost.
-    pub(super) async fn end_prompt_persisted(&self, thread: &ThreadId, seq: u64) -> bool {
+    /// What the end its node wrote at `seq` says that a view keeps no word
+    /// of ([`EndSaid`]), read from the stored piece: for an end the record
+    /// was never told of ([`Runner::settle_untold_end`]). Unread, it says
+    /// nothing: the message is kept, never lost.
+    async fn end_said(&self, thread: &ThreadId, seq: u64) -> EndSaid {
         if seq == 0 {
-            return false;
+            return EndSaid::default();
         }
         let (transcripts, id) = (self.transcripts.clone(), thread.clone());
         tokio::task::spawn_blocking(move || {
-            transcripts
-                .read(&id, seq - 1, 1, false)
-                .is_ok_and(|pieces| pieces.iter().any(|piece| piece.seq == seq && matches!(piece.turn, Some(TurnMark::Ended { prompt_persisted: true, .. }))))
+            let pieces = transcripts.read(&id, seq - 1, 1, false).unwrap_or_default();
+            pieces.into_iter().filter(|piece| piece.seq == seq).find_map(|piece| match piece.turn {
+                Some(TurnMark::Ended { grant, prompt_persisted, .. }) => Some(EndSaid { grant, prompt_persisted }),
+                _ => None,
+            })
         })
         .await
-        .unwrap_or(false)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
     }
 
     /// An end its node wrote that the record was never told of
@@ -4549,15 +4572,15 @@ impl Runner {
         }
         // Nor of one its node began by itself before this one was handed.
         if self.untold_ahead(row, view) {
-            self.report_untold_grant(&row.id, view);
+            let grant = self.end_said(&row.id, view.ended_seq).await.grant;
+            self.report_untold_grant(&row.id, view, grant.as_ref());
             Box::pin(self.ahead_end(&row.id, view.ended_seq)).await;
             return true;
         }
         let (resumed_from, cut_from, unhanded) = self.untold_flags(row, view);
-        let retried = self.retrying.get(&row.id).cloned();
         // The end a turn held at a limit is run again from: its run again
         // has not begun yet, so that end ends nothing.
-        if retried.as_ref().is_some_and(|retried| !view.turn_open && view.ended_seq <= retried.seq) {
+        if self.retrying.get(&row.id).is_some_and(|retried| !view.turn_open && view.ended_seq <= retried.seq) {
             return false;
         }
         // Its node said it failed at a limit, and the record was
@@ -4573,7 +4596,10 @@ impl Runner {
             // (the end its node wrote says so): the message is in that
             // session, so what was kept of it is let go and never held or
             // given back again, as when its end is told.
-            let prompt_persisted = self.end_prompt_persisted(&row.id, view.ended_seq).await;
+            let EndSaid { grant, prompt_persisted } = self.end_said(&row.id, view.ended_seq).await;
+            // Its provider refused its key, or its lease lapsed on its node:
+            // said before it is held or run again, as when its end is told.
+            self.report_untold_grant(&row.id, view, grant.as_ref());
             let unanswered = if prompt_persisted {
                 self.let_go_unread(&row.id);
                 None
@@ -4592,6 +4618,11 @@ impl Runner {
             let probe_failed = !stopped && self.outage_probe_failed(&row.id, error);
             // One stopped runs again for nothing it hit on the way out.
             let runs_again = !stopped && !probe_failed;
+            // Held no longer unless it is held again here, as when its end is
+            // told: left, it would keep the message on disk from being taken
+            // up again ([`Runner::restore_unread`]) should this end be
+            // settled once more.
+            let retried = self.retrying.remove(&row.id);
             if runs_again && error.is_some_and(retryable) && self.hold(&row.id, view.ended_seq, error.unwrap_or_default(), retried, None).await {
                 if let Some(message) = &unanswered {
                     self.held_unread(&row.id, view.ended_seq, &message.id);
@@ -4739,7 +4770,7 @@ impl Runner {
             let how = view.outcome.map(how_of).unwrap_or(HowEnded::Completed);
             let id = format!("turn-ended:{}:{}", row.id, view.ended_seq);
             // Read before the end forgets a stop asked of it.
-            let watch_error = view.error.clone().filter(|error| how == HowEnded::Failed && stop_kind_of(error).is_some() && !stop_asked_for(self.stop_asked.get(&row.id), row.turn.as_ref()));
+            let watch_error = view.error.clone().filter(|error| how == HowEnded::Failed && view.ended_how != Some(wire::TurnEnd::Stopped) && stop_kind_of(error).is_some() && !stop_asked_for(self.stop_asked.get(&row.id), row.turn.as_ref()));
             // As when its end is told: a pickup it overtook goes or stays.
             if !sent_for_turn(&view.sent, row.turn.as_ref()) {
                 Box::pin(self.overtaking_turn_ended(&row.id, row.turn.as_ref(), view.started_seq, view.ended_seq, how == HowEnded::Completed)).await;

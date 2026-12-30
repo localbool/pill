@@ -850,6 +850,42 @@ mod tests {
         assert_eq!(opening_seq(&noted, 7, "From now on, use Postgres for storage."), Some(6));
     }
 
+    /// The look back stops at the transcript's first piece and no sooner:
+    /// with exactly a page of pieces before the turn, or one more or fewer,
+    /// a message shown by the very first is found and one never shown is not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_look_back_for_a_message_ends_at_the_first_piece() {
+        const SAID: &str = "From now on, use Postgres for storage.";
+        let dir = std::env::temp_dir().join(format!("pill-hub-decision-look-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: std::time::Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx).unwrap();
+        let mut ids = IdGen::new();
+        let (node, member): (NodeId, MemberId) = (ids.id(1), ids.id(1));
+        let page = SHOWN_PAGE as u64;
+        for before in [0, 1, page - 1, page, page + 1, 2 * page, 2 * page + 1] {
+            for shown in [true, false] {
+                let thread: ThreadId = ids.id(1);
+                for seq in 1..=before {
+                    let entry = match seq {
+                        1 if shown => EntryBody::Message { from: MessageFrom::Member { member: member.clone() }, text: SAID.into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: None },
+                        _ => EntryBody::Text { text: "Noted.".into() },
+                    };
+                    let piece = EntryFrame { thread: thread.clone(), seq, at: seq as i64, block: seq, open: false, entry: Some(entry), detail: None, turn: None, ask: None, retract: false };
+                    transcripts.take(&node, &piece);
+                    transcripts.write(&node, piece).await;
+                }
+                transcripts.flush().await;
+                let found = (shown && before > 0).then_some(1);
+                assert_eq!(shown_before_seq(&transcripts, &thread, before + 1, SAID), found, "shown {shown}, {before} pieces before");
+            }
+        }
+        drop(transcripts);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A message shown once and run again until it was answered: found
     /// where it was shown, however many silent runs failed in between, and
     /// past a whole page of pieces. A member's steer into the turn that

@@ -3977,9 +3977,9 @@ impl Runner {
     /// round in a loop. Failed (`error`) on a limit or an outage its
     /// harness's watch waits out, it is kept for the watch, never let go.
     ///
-    /// What is kept of it on disk stays until the end of its turn is told: an
-    /// end the record could not take yet is settled again from it, and puts
-    /// it back under the same id, so once.
+    /// What is kept of it on disk goes once it waits there, and stays only
+    /// where the record did not take it back
+    /// ([`Runner::keep_unanswered_as`]).
     pub(super) async fn put_back_unanswered(&mut self, thread: &ThreadId, seq: u64, message: &QueuedMessage, how: Option<wire::TurnEnd>, error: Option<&str>) {
         let flight = self.in_flight.remove(thread);
         let requeues = flight.as_ref().map_or(0, |flight| flight.requeues);
@@ -3992,6 +3992,7 @@ impl Runner {
                 let counted = if watched { requeues } else { requeues.saturating_add(1) };
                 self.requeue_tries.insert(head.clone(), (thread.clone(), counted));
                 self.refused.insert(thread.clone(), head);
+                self.let_go_unread(thread);
             }
             None => {
                 self.keep_unanswered_as(thread, message, requeues, &format!("{turn}:{seq}"), watched).await;

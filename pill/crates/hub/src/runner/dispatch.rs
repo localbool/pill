@@ -2714,7 +2714,7 @@ impl Runner {
         // there, its mark still to be taken: accounted for now, or that end
         // would be this turn's once handed. This one is looked at as just
         // started, whatever it was held back by.
-        let ahead = self.let_go_untold_ahead(&row, &view);
+        let ahead = self.let_go_untold_ahead(&row, &view).await;
         if ahead {
             view.told_seq = view.ended_seq;
         }
@@ -4946,9 +4946,17 @@ impl Runner {
                 }
             }
         } else if self.in_flight.get(thread).is_none_or(|flight| flight.message.id != message.id || (flight.turn.is_some() && flight.turn != row.turn)) {
-            let requeues = self.requeue_tries.remove(&message.id).map_or(0, |(_, tries)| tries);
-            let since_seq = self.transcripts.view(thread).map_or(0, |view| view.last_seq);
-            self.in_flight.insert(thread.clone(), InFlight { turn: row.turn.clone(), message: message.clone().taken(), requeued: None, held: false, requeues, since_seq });
+            let tries = self.requeue_tries.remove(&message.id).map(|(_, tries)| tries);
+            let view = self.transcripts.view(thread);
+            // Sent again for the same turn by a hub started again since: its
+            // node may have written it already, so it is as it was kept when
+            // first handed, never as one handed only now.
+            let kept = view.as_ref().and_then(|view| view.in_flight.as_deref()).filter(|kept| kept.message.id == message.id && row.turn.as_ref().is_some_and(|turn| kept.turn == turn.as_str()));
+            let requeues = tries.or(kept.map(|kept| kept.requeues)).unwrap_or(0);
+            let since_seq = kept.map_or_else(|| view.as_ref().map_or(0, |view| view.last_seq), |kept| kept.since_seq);
+            let mut taken = message.clone().taken();
+            taken.in_transcript |= kept.is_some_and(|kept| kept.message.in_transcript);
+            self.in_flight.insert(thread.clone(), InFlight { turn: row.turn.clone(), message: taken, requeued: None, held: false, requeues, since_seq });
             self.keep_in_flight(thread);
         }
         if !message.id.starts_with(AGAIN) {

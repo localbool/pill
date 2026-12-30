@@ -518,6 +518,131 @@ async fn a_message_answered_by_a_run_whose_end_was_missed_is_never_run_again() {
     }
 }
 
+/// The texts that wait in the thread's queue.
+fn waiting(row: &Value) -> Vec<&str> {
+    row["queued"].as_array().into_iter().flatten().filter_map(|queued| queued["text"].as_str()).collect()
+}
+
+/// A turn failed for good, its runs again spent, its message back in the
+/// queue, and the record refuses its end: that end, settled again by the
+/// sweep, puts no second copy of the message beside the first, and the
+/// message runs once more alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_put_back_is_never_run_twice_though_its_turns_end_was_refused() {
+    let scratch = Scratch::new("shown-once-end-refused");
+    let refuse = scratch.dir.join("refuse-turn-end");
+    let refuse_env = refuse.display().to_string();
+    let mut s = Shown::start_with(&scratch, &[("PILL_HUB_GHOST_TURN_MS", "1500"), ("PILL_HUB_TEST_REFUSE_TURN_END", refuse_env.as_str())]).await;
+    s.says("Count the links");
+    // Its first run, and the three a passing fault is given.
+    for run in 0..4 {
+        let turn = s.turn().await;
+        assert_eq!(turn.message.text, "Count the links", "run {run}");
+        if run == 3 {
+            std::fs::write(&refuse, b"failed").unwrap();
+        }
+        s.runs(&turn, failed(PASSING)).await;
+    }
+    wait("the turn's end refused", QUICK, || s.hub.log_text().contains("the record refused its turn's end").then_some(()));
+    let row = s.row();
+    assert_eq!((row["state"].as_str(), waiting(&row)), (Some("running"), vec!["Count the links"]), "put back, its turn not over: {row}");
+    assert!(s.kept("in_flight").is_null() && s.kept("retry")["unread"].is_null(), "waiting in its queue, it is kept nowhere else");
+    // The sweep settles that end once more: the turn goes on without the
+    // message, which waits still.
+    let next = s.turn().await;
+    std::fs::remove_file(&refuse).unwrap();
+    assert!(!next.message.text.contains("Count the links"), "{:?}", next.message.text);
+    let row = s.row();
+    assert_eq!(waiting(&row), ["Count the links"], "one copy: {row}");
+    s.answers(&next).await;
+    assert_eq!(s.put_back(), ("Count the links".into(), true));
+    s.says("Any news?");
+    for text in ["Count the links", "Any news?"] {
+        let turn = s.turn().await;
+        assert_eq!(turn.message.text, text);
+        s.answers(&turn).await;
+    }
+    let row = wait("the turn's end", QUICK, || Some(s.row()).filter(|row| row["state"] != "running"));
+    assert!(waiting(&row).is_empty(), "{row}");
+    assert_eq!(s.shown(), ["Count the links", "Any news?"]);
+}
+
+/// A turn held at a limit whose run again, or the one after that (run again
+/// on a passing fault, held no longer), fails for good unread, its end missed
+/// and the record taking neither the message back nor the end at first: the
+/// next look puts the message back, never ends the turn without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_message_the_record_would_not_take_back_is_put_back_by_the_next_look() {
+    for resumed in [false, true] {
+        let what = format!("run again on a passing fault first: {resumed}");
+        let scratch = Scratch::new(&format!("shown-once-held-refused-{resumed}"));
+        let (requeue, end) = (scratch.dir.join("refuse-requeue"), scratch.dir.join("refuse-turn-end"));
+        let (requeue_env, end_env) = (requeue.display().to_string(), end.display().to_string());
+        let env = [("PILL_HUB_GHOST_TURN_MS", "1500"), ("PILL_HUB_TEST_REFUSE_REQUEUE", requeue_env.as_str()), ("PILL_HUB_TEST_REFUSE_TURN_END", end_env.as_str())];
+        let mut s = Shown::start_missing(&scratch, &env).await;
+        s.says("Count the links");
+        let first = s.turn().await;
+        s.runs(&first, failed(LIMIT)).await;
+        let mut held = s.turn().await;
+        assert!(held.message.id.starts_with("again-"), "{what}: {}", held.message.id);
+        if resumed {
+            s.misses(&scratch, &held, None, failed(PASSING), false).await;
+            s.comes_back().await;
+            held = s.turn().await;
+        }
+        assert_eq!(held.message.text, "Count the links", "{what}");
+        std::fs::write(&end, b"failed").unwrap();
+        std::fs::write(&requeue, b"").unwrap();
+        s.misses(&scratch, &held, None, failed(REJECTED), false).await;
+        s.comes_back().await;
+        wait("neither taken by the record", QUICK, || {
+            let log = s.hub.log_text();
+            (log.contains("could not be put back in its queue: refused for a test") && log.contains("the record refused its turn's end")).then_some(())
+        });
+        // The record takes both again.
+        std::fs::remove_file(&requeue).unwrap();
+        std::fs::remove_file(&end).unwrap();
+        assert_eq!(s.put_back(), ("Count the links".into(), true), "{what}");
+        s.hears_again(&scratch);
+        assert_eq!(waiting(&s.row()), ["Count the links"], "{what}: once");
+        s.says("Any news?");
+        for text in ["Count the links", "Any news?"] {
+            let turn = s.turn().await;
+            assert_eq!(turn.message.text, text, "{what}");
+            s.answers(&turn).await;
+        }
+        assert_eq!(s.shown(), ["Count the links", "Any news?"], "{what}");
+    }
+}
+
+/// The hub restarts with a message handed to its node, which wrote it and
+/// never said so: the hub sends it again, and still knows the transcript has
+/// it once that run fails unread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_sent_again_after_a_restart_is_known_to_be_shown_already() {
+    let scratch = Scratch::new("shown-once-sent-again");
+    let mut s = Shown::start(&scratch).await;
+    s.says("Count the links");
+    let first = s.turn().await;
+    s.opens(&first).await;
+    s.restarts();
+    s.comes_back().await;
+    let again = s.turn().await;
+    assert_eq!(again.message.id, first.message.id, "sent again");
+    // Its node has it already, and writes it no second time.
+    s.node.applied(&again.id).await;
+    s.writes(None, Some(started())).await;
+    s.writes(None, Some(failed(REJECTED))).await;
+    assert_eq!(s.put_back(), ("Count the links".into(), true));
+    s.says("Any news?");
+    for text in ["Count the links", "Any news?"] {
+        let turn = s.turn().await;
+        assert_eq!(turn.message.text, text);
+        s.answers(&turn).await;
+    }
+    assert_eq!(s.shown(), ["Count the links", "Any news?"]);
+}
+
 /// A turn told how its project stands, held at a limit before its harness
 /// read any of it, its end missed: the run again is told it again, as when
 /// that end is told.
