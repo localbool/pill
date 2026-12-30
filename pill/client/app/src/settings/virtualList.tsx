@@ -162,25 +162,28 @@ const say = (el: Element, name: string, to: string | null) => {
   else el.setAttribute(name, to);
 };
 
-/** What a browser with `moveBefore` has: a row moved with the keyboard in it keeps it. */
+/** What Solid puts a list's rows in order by, where there is one. */
 type Mover = { moveBefore?: (node: Node, before: Node | null) => void };
 
 /**
- * `ul` given `moveBefore` where the browser has none (WebKit), which Solid then puts its rows in order by. A row taken out
- * and put in again loses the keyboard, so one that has it stays, and those between it and its place go to its other side.
+ * `ul` given a `moveBefore` that never moves the row with the keyboard in it: those between it and its place go to its other
+ * side. Taken out and put in again (WebKit has no `moveBefore`) it loses the keyboard; moved by the browser's own it keeps it,
+ * but Chrome then scrolls back to it, so Home or the wheel after a switch is pressed gets nowhere.
  */
 export function keepsFocus(ul: HTMLElement): void {
-  if ((ul as Mover).moveBefore) return;
+  if (Object.hasOwn(ul, "moveBefore")) return;
+  const own = (ul as Mover).moveBefore;
+  const put = (node: Node, before: Node | null) => void (own ? own.call(ul, node, before) : ul.insertBefore(node, before));
   (ul as Mover).moveBefore = (node, before) => {
     if (node === before) return;
-    if (!node.contains(document.activeElement)) return void ul.insertBefore(node, before);
+    if (!node.contains(document.activeElement)) return put(node, before);
     const after = !before || !!(node.compareDocumentPosition(before) & Node.DOCUMENT_POSITION_FOLLOWING);
-    if (after) while (node.nextSibling !== before) ul.insertBefore(node.nextSibling!, node);
+    if (after) while (node.nextSibling !== before) put(node.nextSibling!, node);
     else {
       const stop = node.nextSibling;
       for (let x: Node = before; x !== node; ) {
         const next = x.nextSibling!;
-        ul.insertBefore(x, stop);
+        put(x, stop);
         x = next;
       }
     }

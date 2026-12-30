@@ -62,7 +62,11 @@ const KIT = () => {
   const to = async (part) => ((pane.scrollTop = Math.round(pane.scrollHeight * part)), await two(), await two());
   const first = () => on().map(([k, b]) => [k, Math.round(b.top * 10) / 10])[0] ?? null;
   const touch = (type, on = document.querySelector("li")) => on.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { touches: type === "touchstart" ? [1] : [] }));
-  window.__k = { touch, frame, two, pane, rows, on, bare, scroll, to, first };
+  /** Until the scroll has stood still for a while: longer than the list waits before it gives back what it held. */
+  const settled = async () => {
+    for (let [was, since] = [pane.scrollTop, performance.now()], end = since + 15_000; performance.now() < Math.min(end, since + 700); await frame()) if (pane.scrollTop !== was) [was, since] = [pane.scrollTop, performance.now()];
+  };
+  window.__k = { settled, touch, frame, two, pane, rows, on, bare, scroll, to, first };
 };
 async function open(query, run, finger = false) {
   const ctx = await browser.newContext({ viewport: { width: 1000, height: 878 }, hasTouch: finger });
@@ -82,6 +86,10 @@ async function open(query, run, finger = false) {
     await ctx.close();
   }
 }
+/** The wheel turned `times` by `by`, as a hand does: 24 notches, or six flicks (Chrome loses its place to those alone). */
+const wheel = async (page, by, times = 24, ms = 40) => {
+  for (let i = 0; i < times; i++) await page.mouse.wheel(0, by), await new Promise((r) => setTimeout(r, ms));
+};
 const told = (t, what, got) => t.diagnostic(`${BROWSER} ${what}: ${J(got)}`);
 const still = (got, what) => assert.ok(got.jump < 1.5 && got.bare <= 0 && got.rows <= 47, `${what}: ${J(got)}`);
 const HEIGHTS = ["mixed", "grouped"];
@@ -140,6 +148,48 @@ test("the page leaps over a row with the keyboard in it, and back, and past it: 
     );
     told(t, `${heights}, leapt over`, got);
     assert.deepEqual([got.lost, got.order, got.kept], [0, true, true], J(got));
+  }
+});
+
+// By real clicks, keys and wheel: a scroll written to by a script hides what the browser does of its own to one it runs.
+test("a row's switch clicked, Home, End and the wheel go all the way, and the switch keeps the keyboard", async (t) => {
+  const all = [];
+  for (const heights of ["even", ...(BROWSER === "chromium" ? ["mixed"] : [])])
+    await open({ heights }, async (page) => {
+      for (const [what, act] of [["Home", (p) => p.keyboard.press("Home")], ["End", (p) => p.keyboard.press("End")], ["wheel up", (p) => wheel(p, -120)], ["wheel down", (p) => wheel(p, 120)], ["flicked up", (p) => wheel(p, -480, 6, 60)], ["flicked down", (p) => wheel(p, 480, 6, 60)]])
+        for (let i = 0; i < 4; i++) {
+          const at = await page.evaluate(async () => {
+            await __k.to(0.5);
+            await __k.settled();
+            const b = __k.on()[5][1];
+            window.__on = document.querySelector(`[data-model="${__k.on()[5][0]}"] button`);
+            const c = __on.getBoundingClientRect();
+            return { x: c.x + c.width / 2, y: c.y + c.height / 2, top: b.top };
+          });
+          await page.mouse.click(at.x, at.y);
+          await page.evaluate(() => {
+            // Safari on a Mac gives a button clicked no focus.
+            window.__clicked = document.activeElement === __on;
+            if (!__clicked) __on.focus({ preventScroll: true });
+            window.__lost = 0;
+            __on.addEventListener("focusout", () => __lost++);
+          });
+          await act(page);
+          const got = await page.evaluate(async (was) => {
+            await __k.settled();
+            const p = __k.pane;
+            return { top: p.scrollTop, left: Math.round(p.scrollHeight - p.clientHeight - p.scrollTop), moved: Math.round(__on.closest("li").getBoundingClientRect().top - was), bare: __k.bare(), clicked: __clicked, focus: document.activeElement === __on, lost: __lost };
+          }, at.top);
+          told(t, `${heights}, clicked, ${what}`, got);
+          all.push([heights, what, got]);
+        }
+    });
+  for (const [heights, what, got] of all) {
+    // The list puts right what it guessed of rows not met before, and Chrome moves the end of its own scroll by as much: Home
+    // and End then stop up to some tens of pixels short, with or without a click. Rows of one height leave nothing to put right.
+    const short = heights === "even" ? 1 : 132;
+    const there = what === "Home" ? got.top < short : what === "End" ? got.left <= short : Math.abs(got.moved - (/up/.test(what) ? 2880 : -2880)) < 2;
+    assert.ok(there && got.focus && !got.lost && got.bare <= 0, `${heights}, ${what}: ${J(got)}`);
   }
 });
 

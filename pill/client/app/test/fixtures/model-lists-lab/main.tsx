@@ -1,5 +1,5 @@
 // The long list alone (settings/virtualList.tsx, the real one), its rows of heights said here: under a header, over an "Add"
-// row and a footer, in a pane that scrolls, as Settings has it. `?heights=` mixed or grouped (`tall`); `plain` draws every
+// row and a footer, in a pane that scrolls, as Settings has it. `?heights=` even, mixed or grouped (`tall`); `plain` draws every
 // row, to compare with. `__lab` changes the list and the row kept drawn; read by test/model-lists-browser.test.mjs.
 
 import { render } from "@solidjs/web";
@@ -9,6 +9,7 @@ import { VirtualRows } from "../../../src/settings/virtualList";
 const q = new URLSearchParams(location.search);
 type Row = { id: string };
 const tall: Record<string, (i: number) => number> = {
+  even: () => 66,
   /** One in seven has a longer name, one in twenty-three what it can do under it. */
   mixed: (i) => 66 + (i % 7 === 3 ? 20 : 0) + (i % 23 === 5 ? 24 : 0),
   /** A provider's models are alike and stand together: sixty short ones, then sixty tall ones. */

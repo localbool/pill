@@ -52,6 +52,8 @@ async function inWebkit(app) {
     "Page.navigate": ({ url }) => page.goto(url),
     "Page.captureScreenshot": async () => ({ data: (await page.screenshot()).toString("base64") }),
     "Input.insertText": ({ text }) => page.keyboard.insertText(text),
+    "Input.dispatchKeyEvent": ({ type, key }) => (type === "keyUp" ? page.keyboard.up(key) : page.keyboard.down(key)),
+    "Input.dispatchMouseEvent": ({ type, x, y, deltaY }) => (type === "mouseWheel" ? page.mouse.wheel(0, deltaY) : type === "mousePressed" ? page.mouse.down() : type === "mouseReleased" ? page.mouse.up() : page.mouse.move(x, y)),
   };
   return {
     hub: app.hub,
@@ -108,7 +110,12 @@ const KIT = `(() => {
     took.sort((a, b) => a - b);
     return { max, blank, jump, frames: took.length, median: took[took.length >> 1], p95: took[Math.floor(took.length * 0.95)], slowest: took.at(-1), end: p.scrollTop };
   };
-  window.__k = { frame, two, rows, pane, bare, place, shown, scroll };
+  /** Until the scroll has stood still for longer than the list waits before it gives back what it held. */
+  const settled = async () => {
+    const p = pane();
+    for (let [was, since] = [p.scrollTop, performance.now()], end = since + 15000; performance.now() < Math.min(end, since + 700); await frame()) if (p.scrollTop !== was) [was, since] = [p.scrollTop, performance.now()];
+  };
+  window.__k = { settled, frame, two, rows, pane, bare, place, shown, scroll };
   return true;
 })()`;
 
@@ -357,6 +364,35 @@ async function grouped(w) {
   ok(`${say}: a search's few read to their end and the search cleared, what is read stays where it was (${J(grown)})`, grown.short > 8 && grown.short <= 50 && grown.grown > grown.whole * 3 && grown.bare <= 0 && grown.rows <= MOST && grown.moved < 1.5 && grown.rested < 1.5);
 }
 
+/**
+ * A switch clicked, then the keyboard's Home and End and the wheel, all by real input: a scroll a script writes hides what the
+ * browser does of its own to one it runs. The row clicked stays drawn, so where it stands says how far the page went.
+ */
+async function pressed(w) {
+  const mouse = (type, more = {}) => w.app.send("Input.dispatchMouseEvent", { type, x: w.at.x, y: w.at.y, ...more });
+  const key = (name, code) => async () => { for (const type of ["rawKeyDown", "keyUp"]) await w.app.send("Input.dispatchKeyEvent", { type, key: name, code: name, windowsVirtualKeyCode: code }); };
+  const wheel = (by) => async () => { for (let i = 0; i < 24; i++) await mouse("mouseWheel", { deltaX: 0, deltaY: by }), await wait(40); };
+  const far = 24 * 120;
+  for (const [what, act, there] of [["Home", key("Home", 36), (g) => g.top === 0], ["End", key("End", 35), (g) => g.left <= 1], ["the wheel up", wheel(-120), (g) => Math.abs(g.moved - far) < 2], ["the wheel down", wheel(120), (g) => Math.abs(g.moved + far) < 2]]) {
+    await w.open(PROVIDER, some);
+    const all = [];
+    for (let i = 0; i < 6; i++) {
+      w.at = await run(w, async () => {
+        const p = __k.pane(); p.scrollTop = Math.round(p.scrollHeight * 0.5); await __k.settled();
+        window.__on = document.querySelector(`.us-page li[data-model="${CSS.escape(__k.shown()[5][0])}"] [role=switch]`);
+        const b = __on.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2, was: __on.getAttribute("aria-checked") };
+      });
+      await mouse("mouseMoved");
+      for (const type of ["mousePressed", "mouseReleased"]) await mouse(type, { button: "left", clickCount: 1 });
+      // Safari on a Mac gives a switch clicked no focus.
+      const top = await run(w, async (was) => { await __k.two(); window.__click = [__on.getAttribute("aria-checked") !== was, document.activeElement === __on]; __on.focus({ preventScroll: true }); window.__lost = 0; __on.addEventListener("focusout", () => __lost++); return __on.closest("li").getBoundingClientRect().top; }, w.at.was);
+      await act();
+      all.push(await run(w, async (top) => { await __k.settled(); const p = __k.pane(); return { top: p.scrollTop, left: Math.round(p.scrollHeight - p.clientHeight - p.scrollTop), moved: Math.round((__on.closest("li").getBoundingClientRect().top - top) * 10) / 10, bare: __k.bare(), pressed: __click[0], byClick: __click[1], focus: document.activeElement === __on, lost: __lost }; }, top));
+    }
+    ok(`${w.d.name} ${w.theme}: a switch clicked, then ${what}: all the way ${all.filter(there).length} of ${all.length} times, the switch keeps the keyboard (${J(all)})`, all.every((g) => there(g) && g.pressed && g.focus && !g.lost && g.bare <= 0));
+  }
+}
+
 /** Another of the lists: as it opens, and through to its end. */
 async function other(w, name, hash, n) {
   await w.open(hash, `document.querySelectorAll('.us-page li[data-model]').length > 8`);
@@ -407,6 +443,7 @@ await world("provider_model_picker", async (w) => {
       await provider(w);
     }
     if (!MEASURE) {
+      if (!arg("only") || arg("only") === DESK.name) await w.frame(DESK, "dark"), await pressed(w);
       // The size with most of a row on one line, so those that say what they can do are taller at every size.
       await w.frame(DESK, "dark");
       const order = await listedIn(w);
