@@ -412,6 +412,30 @@ release's Mac leg passes only with code 0 **and** the smoke `pass`.
 `PILL_MATRIX_SKIP_SEATBELT_SMOKE=1` leaves the smoke out of the macOS script run
 by hand; with `--gate` it is ignored.
 
+## Live "Hi" on every harness (release gate)
+
+`release-os-harness-smoke.mjs` runs before a public release is published, once
+on each operating system it ships for, on the packaged programs themselves:
+
+```sh
+node pill/e2e/release-os-harness-smoke.mjs --hub <pill-hub> --node <pill-node> \
+  --pill <pill> --router <pill-router's address> --out report.json
+```
+
+It starts a throwaway hub with the node and gateway beside it, installs each
+harness at its pinned build in the run's own folder (`pill-node
+install-harness`), puts it on pill-router, and has each say HI in a live turn
+on a small model pill-router serves it now. It exits 0 only when each harness
+passed its first turn and the real-home guard saw no write. A failed harness is
+tried once more on another model, for the report alone.
+
+- Name the programs where they were unpacked or installed: the gateway and the
+  helpers are found beside them.
+- Run it as an ordinary user: Claude Code takes no full access as root.
+- It needs Node.js 22.4 or newer, and nothing else installed.
+- `scripts/check-linux-packages.sh <bundle-dir> --install` checks the Linux
+  packages themselves.
+
 ## Report
 
 `report.json`: `runId`, `mode`, `startedAt`, `finishedAt`, `lanes[]` (each with
@@ -470,6 +494,7 @@ lib/workspace.mjs        the smallest working workspace
 lib/secrets.mjs          fixture slots, redaction
 lib/stats.mjs            percentiles, FPS, SLOs
 lib/report.mjs           report.json schema and report.html
+lib/release-smoke.mjs    the release "Hi" gate's arguments, models and verdicts
 lib/stubs.mjs            stub pill-hub / node / rcsim / runcloud for tests
 lib/install.mjs          Lane 8: a signed fake mirror and the install scripts' cases
 lanes/lane1..8-*.mjs     the lanes
