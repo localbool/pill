@@ -5597,7 +5597,8 @@ test("#33453 Step 4 P2-1 lane A compiles no Rust: a runtime-read file plans the 
     "pill/crates/hub/src/lib.rs": "",
     "pill/crates/hub/src/sidebar_page_smoke.rs": "",
     "pill/crates/hub/src/custom_plugins.rs": "",
-    "pill/crates/hub/src/integrations.rs": "",
+    "pill/crates/hub/src/integrations/tests/planning.rs": "",
+    "pill/crates/hub/src/integrations/tests/tools.rs": "",
     "pill/crates/hub/tests/integrations/main.rs": "",
     "pill/crates/hub/tests/integrations/integrations_proxy.rs": "",
     "pill/crates/plugin/Cargo.toml": '[package]\nname = "pill-plugin"\n',
@@ -5616,7 +5617,7 @@ test("#33453 Step 4 P2-1 lane A compiles no Rust: a runtime-read file plans the 
   assert.deepEqual(names(perplexity, "A"), ["integrations: offline audit", "pill/scripts: compiled-in drift guard"]);
   for (const lane of ["B", "C", "C-leaf", undefined]) {
     assert.deepEqual(rust(route, lane), ["rust: reads pill-hub (--lib sidebar_page_smoke::)"], String(lane));
-    assert.deepEqual(rust(perplexity, lane), ["rust: reads pill-hub (--test integrations)", "rust: reads pill-hub (--lib custom_plugins:: integrations::)", "rust: reads pill-plugin (--test schema_validation)"], String(lane));
+    assert.deepEqual(rust(perplexity, lane), ["rust: reads pill-hub (--test integrations)", "rust: reads pill-hub (--lib custom_plugins:: integrations::tests::planning:: integrations::tests::tools::)", "rust: reads pill-plugin (--test schema_validation)"], String(lane));
     assert.ok(names(route, lane).includes("pill/scripts: compiled-in drift guard"), String(lane));
   }
   // Its own Rust still plans on lane A (a .rs change is no runtime read): only RUNTIME_READS' steps are off.
@@ -5925,7 +5926,8 @@ test("#33453 R1-M1 a file another crate's tests read at run time plans just the 
     "pill/crates/hub/src/lib.rs": "",
     "pill/crates/hub/src/sidebar_page_smoke.rs": "",
     "pill/crates/hub/src/custom_plugins.rs": "",
-    "pill/crates/hub/src/integrations.rs": "",
+    "pill/crates/hub/src/integrations/tests/planning.rs": "",
+    "pill/crates/hub/src/integrations/tests/tools.rs": "",
     "pill/crates/hub/tests/integrations/main.rs": "",
     "pill/crates/hub/tests/integrations/integrations_proxy.rs": "",
     "pill/crates/hub/tests/channels/main.rs": "",
@@ -5956,10 +5958,10 @@ test("#33453 R1-M1 a file another crate's tests read at run time plans just the 
   const perplexity = plan(["pill/plugins/integrations/perplexity/pill-plugin.json"]);
   assert.deepEqual(perplexity.map((s) => s.name).filter((n) => n.startsWith("rust:")), [
     "rust: reads pill-hub (--test integrations)",
-    "rust: reads pill-hub (--lib custom_plugins:: integrations::)",
+    "rust: reads pill-hub (--lib custom_plugins:: integrations::tests::planning:: integrations::tests::tools::)",
     "rust: reads pill-plugin (--test schema_validation)",
   ]);
-  assert.match(perplexity.find((s) => s.name.includes("--lib")).cmd, /cargo nextest run --locked -p pill-hub --lib custom_plugins:: integrations:: --no-tests=pass; else cargo test --locked -p pill-hub --lib -- custom_plugins:: integrations::; fi$/);
+  assert.match(perplexity.find((s) => s.name.includes("--lib")).cmd, /cargo nextest run --locked -p pill-hub --lib custom_plugins:: integrations::tests::planning:: integrations::tests::tools:: --no-tests=pass; else cargo test --locked -p pill-hub --lib -- custom_plugins:: integrations::tests::planning:: integrations::tests::tools::; fi$/);
   // A bin reads its plugin's folder.
   assert.deepEqual(names(["pill/plugins/linq/pill-plugin.json"]).filter((n) => n.startsWith("rust:")), ["rust: reads pill-plugin (--bin pill-linq)"]);
   assert.match(plan(["pill/plugins/linq/icon.svg"]).at(-1).cmd, /cargo nextest run --locked -p pill-plugin --bin pill-linq --no-tests=pass; else cargo test --locked -p pill-plugin --bin pill-linq; fi$/);

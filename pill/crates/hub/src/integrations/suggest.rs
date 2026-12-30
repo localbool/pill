@@ -1,0 +1,1021 @@
+//! What a task fits: its words weighed against each integration's
+//! ([`fit_words`], [`rank`]), what an answer tells of how to use one
+//! ([`guidance`]), and `integration_suggest` itself.
+
+use super::*;
+use super::tools::{connected_ids, described_with_use, listed_rows_of, told_of, Described, DescribedTo};
+
+/// What a task word weighs where it names an integration (a one-word id
+/// or name of more than [`SHORT_NAME_MOST`] letters).
+pub const NAME_WEIGHT: usize = 4;
+/// Where it is one of its one-word tags or capability tags, aliases or
+/// display name, or a word of a many-word id, name, tag, alias or display
+/// name the task says whole.
+pub const TAG_WEIGHT: usize = 3;
+/// Where its summary, about, summary line or recommend-when note says it,
+/// or a word of a many-word id, name or tag the task does not say whole.
+pub const TEXT_WEIGHT: usize = 2;
+/// Where only its category or shelf says it (`video` of
+/// `video_audio_images`): it adds to a fit, never makes one ([`rank`]),
+/// and never passes a veto.
+pub const CATEGORY_WEIGHT: usize = 1;
+/// What a task that names an integration ([`Words::identity`]) adds:
+/// "export my data from Notion" offers Notion before any mix of common
+/// tags. Its program or a short name (`gh`, `aws`) adds it only beside
+/// [`FIT_LEAST`] of other words ([`Identity::strong`]).
+pub const IDENTITY_BOOST: usize = 8;
+/// The least an integration a task does not name must weigh to be offered,
+/// its category and shelf words aside: a tag, or more than one word it
+/// says. One word it only mentions ("step" of FreeCAD's "export STEP",
+/// "word" of Pandoc's "Word (DOCX)"), with or without its shelf ("check"
+/// of a calendar's note and "mail" of its `mail_calendar` shelf), is not a
+/// fit.
+pub const FIT_LEAST: usize = 3;
+/// The longest one-word id or name that is no name alone (`aws`, `opa`,
+/// `wp`): like a program, it names an integration only beside other words
+/// that fit ([`Identity::strong`]), and weighs nothing alone.
+pub const SHORT_NAME_MOST: usize = 3;
+/// The shortest exclude term matched by its [`stem`] (`videos`,
+/// `animated`); a shorter one (`mov`, `gif`) is matched as written, or
+/// with an `s`, so `mov` never vetoes "move" ([`stemmed_veto`]).
+pub(super) const STEMMED_VETO_LEAST: usize = 4;
+
+/// Whether a one-word exclude term is matched by its [`stem`]: four letters
+/// or more and no `er` ending. A shorter one (`mov`) or one ending in `er`
+/// (`trailer`, `teaser`, whose stems are `trail` and `tea`) is matched only
+/// as written or with an `s`, so `trailer` never vetoes "trail", nor
+/// `teaser` "teas".
+pub(super) fn stemmed_veto(term: &str) -> bool {
+    term.chars().count() >= STEMMED_VETO_LEAST && !term.ends_with("er")
+}
+
+/// One-word exclude terms that are units: matched only right after a
+/// number, glued or spaced ("24fps", "29.97fps", "60 fps"), so a frame rate
+/// vetoes and an "FPS game" never does.
+pub(super) const NUMBERED_UNITS: &[&str] = &["fps"];
+
+/// Whether a task's words say `unit` right after a number: glued to it
+/// (`24fps`; `29.97fps` reads as `29` and `97fps`) or as the next word
+/// (`60 fps`).
+pub(super) fn numbered(raw: &[String], unit: &str) -> bool {
+    let number = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_digit());
+    raw.iter().enumerate().any(|(at, w)| w.strip_suffix(unit).is_some_and(number) || (w == unit && at > 0 && number(&raw[at - 1])))
+}
+
+/// Whether a word as said is a phrase's last word as written, or its
+/// plural or singular by an `s` ("rates" and "rate", "graphic" and
+/// "graphics"), or by an `es` after s, x, z, ch or sh ("boxes" and "box"):
+/// never another form ("walking" is no "walk", "notes" no "not").
+pub(super) fn same_number(said: &str, written: &str) -> bool {
+    let plural = |many: &str, one: &str| {
+        many.strip_suffix('s') == Some(one) || (many.strip_suffix("es") == Some(one) && ["s", "x", "z", "ch", "sh"].iter().any(|end| one.ends_with(end)))
+    };
+    said == written || plural(said, written) || plural(written, said)
+}
+
+/// Words too common to say what a task is about: never counted.
+const STOP_WORDS: &[&str] = &[
+    "the", "and", "for", "with", "from", "that", "this", "into", "onto", "your", "yours", "our", "ours", "their", "them", "they", "you", "its", "need", "needs", "want", "wants", "make", "use",
+    "uses", "used", "using", "can", "could", "would", "should", "will", "are", "was", "were", "been", "being", "has", "have", "had", "does", "did", "done", "not", "but", "all", "any", "out", "get",
+    "set", "run", "new", "add", "how", "what", "when", "where", "which", "who", "why", "help", "user", "file", "work", "something", "thing", "things", "tool", "app", "please", "about", "over",
+    "just", "like", "some", "more", "also", "then", "than", "very", "via", "per", "each", "every", "only", "own", "there", "here", "these", "those", "one", "let", "lets", "owner", "member", "other",
+    "others", "else", "nor", "off", "me", "my", "it", "is", "be", "do", "to", "of", "in", "on", "an", "or", "at", "by", "as", "if", "so", "up", "we", "us", "no",
+];
+
+/// Words ending in `s` that are no plural: never a stop word's plural, nor
+/// stemmed ("news" is never "new", nor "canvas" or "canvases" Canva).
+const NO_PLURAL: &[&str] = &["canvas", "news"];
+
+/// Words read as one, before a text is split, longest first: "to-do" is
+/// never "to" and "do", both stop words, nor "on-call" or "on call" a
+/// "call", nor "log in to", "log in as", "log in with", "log in using" or
+/// "log in and" a "log". Any other spaced "log in", and "logged in", stays
+/// as written: "the nginx log in the pod" is a log, no sign-in.
+const ONE_WORD: &[(&str, &str)] = &[
+    ("to-dos", "todos"),
+    ("to-do", "todo"),
+    ("e-mails", "emails"),
+    ("e-mail", "email"),
+    ("on-call", "oncall"),
+    ("on call", "oncall"),
+    ("logged-in", "loggedin"),
+    ("log-ins", "logins"),
+    ("log-in", "login"),
+    ("log in using", "login using"),
+    ("log in with", "login with"),
+    ("log in and", "login and"),
+    ("log in to", "login to"),
+    ("log in as", "login as"),
+    ("sign-ups", "signups"),
+    ("sign-up", "signup"),
+    ("sign up", "signup"),
+    ("sign-ins", "signins"),
+    ("sign-in", "signin"),
+    ("sign in", "signin"),
+];
+
+/// The places a law is of, by the words that name them (lower case, a
+/// name of many words matched whole, its last word also in its plural or
+/// singular), each with the place it is within: a task naming Germany
+/// names the EU too, so EU law still fits it. "US" names the United States
+/// only as a task writes it, in capitals ([`Asked::new`]), never the "us"
+/// of "help us"; a tag or alias, never a pronoun, may say `us`
+/// ([`law_places`]). "Polish" names Poland only where it is no verb
+/// ([`VERB_PLACES`]): "polish law" and "Polish Journal of Laws" are Poland,
+/// never "polish this summary" nor "Polish it". A key of "" is a region or
+/// a state whose words would otherwise say another place ("Latin American"
+/// is not American, "New South Wales" not Wales): it names no law's place.
+/// A phrase of US federal Indian law ("Indian Child Welfare", "Indian
+/// gaming", "Indian tribes", "Bureau of Indian Affairs", "Indian Health
+/// Service") is the United States, never India: the longest name said
+/// wins. "Indian reservation" is left out: it is also India's quota
+/// policy. "Congressional" ("the Congressional Record", "congressional
+/// bills") is the United States too. Words that
+/// are mostly something else ("turkey", "georgia", "jersey", "english")
+/// are left out. Read by [`Words::places`] and [`Asked::places`].
+const JURISDICTIONS: &[(&str, &[&str], Option<&str>)] = &[
+    ("eu", &["eu", "european union"], None),
+    ("at", &["austria", "austrian"], Some("eu")),
+    ("be", &["belgium", "belgian"], Some("eu")),
+    ("bg", &["bulgaria", "bulgarian"], Some("eu")),
+    ("hr", &["croatia", "croatian"], Some("eu")),
+    ("cy", &["cyprus", "cypriot"], Some("eu")),
+    ("cz", &["czechia", "czech republic", "czech"], Some("eu")),
+    ("dk", &["denmark", "danish"], Some("eu")),
+    ("ee", &["estonia", "estonian"], Some("eu")),
+    ("fi", &["finland", "finnish"], Some("eu")),
+    ("fr", &["france", "french"], Some("eu")),
+    ("de", &["germany", "german"], Some("eu")),
+    ("gr", &["greece", "greek"], Some("eu")),
+    ("hu", &["hungary", "hungarian"], Some("eu")),
+    ("ie", &["ireland", "irish"], Some("eu")),
+    ("it", &["italy", "italian"], Some("eu")),
+    ("lv", &["latvia", "latvian"], Some("eu")),
+    ("lt", &["lithuania", "lithuanian"], Some("eu")),
+    ("lu", &["luxembourg"], Some("eu")),
+    ("mt", &["malta", "maltese"], Some("eu")),
+    ("nl", &["netherlands", "dutch", "holland"], Some("eu")),
+    ("pl", &["poland", "polish"], Some("eu")),
+    ("pt", &["portugal", "portuguese"], Some("eu")),
+    ("ro", &["romania", "romanian"], Some("eu")),
+    ("sk", &["slovakia", "slovak"], Some("eu")),
+    ("si", &["slovenia", "slovenian"], Some("eu")),
+    ("es", &["spain", "spanish"], Some("eu")),
+    ("se", &["sweden", "swedish"], Some("eu")),
+    ("no", &["norway", "norwegian"], None),
+    ("ch", &["switzerland", "swiss"], None),
+    ("is", &["iceland", "icelandic"], None),
+    ("uk", &["uk", "united kingdom", "britain", "great britain", "british", "england", "scotland", "scottish", "wales", "welsh", "northern ireland", "northern irish"], None),
+    (
+        "us",
+        &[
+            "usa",
+            "united states",
+            "american",
+            "indian child welfare",
+            "indian gaming",
+            "indian tribe",
+            "indian country",
+            "american indian",
+            "federal indian",
+            "bureau of indian affairs",
+            "indian affairs",
+            "indian health service",
+            "indian civil rights",
+            "indian reorganization",
+            "indian self determination",
+            "indian removal",
+            "indian claims",
+            "congressional",
+        ],
+        None,
+    ),
+    ("ca", &["canada", "canadian"], None),
+    ("mx", &["mexico", "mexican"], None),
+    ("br", &["brazil", "brazilian"], None),
+    ("ar", &["argentina", "argentine", "argentinian"], None),
+    ("cl", &["chile", "chilean"], None),
+    ("co", &["colombia", "colombian"], None),
+    ("pe", &["peru", "peruvian"], None),
+    ("uy", &["uruguay", "uruguayan"], None),
+    ("au", &["australia", "australian"], None),
+    ("nz", &["new zealand"], None),
+    ("jp", &["japan", "japanese"], None),
+    ("kr", &["korea", "south korea", "korean"], None),
+    ("kp", &["north korea", "north korean"], None),
+    ("cn", &["china", "chinese"], None),
+    ("tw", &["taiwan", "taiwanese"], None),
+    ("hk", &["hong kong"], None),
+    ("sg", &["singapore", "singaporean"], None),
+    ("in", &["india", "indian"], None),
+    ("pk", &["pakistan", "pakistani"], None),
+    ("id", &["indonesia", "indonesian"], None),
+    ("my", &["malaysia", "malaysian"], None),
+    ("th", &["thailand", "thai"], None),
+    ("vn", &["vietnam", "vietnamese"], None),
+    ("ph", &["philippines", "philippine", "filipino"], None),
+    ("ru", &["russia", "russian"], None),
+    ("ua", &["ukraine", "ukrainian"], None),
+    ("tr", &["turkiye", "turkish"], None),
+    ("il", &["israel", "israeli"], None),
+    ("sa", &["saudi arabia", "saudi"], None),
+    ("ae", &["united arab emirates", "uae", "emirati"], None),
+    ("eg", &["egypt", "egyptian"], None),
+    ("ng", &["nigeria", "nigerian"], None),
+    ("ke", &["kenya", "kenyan"], None),
+    ("za", &["south africa", "south african"], None),
+    // A state whose words would say another place has a law of its own;
+    // New Mexico's is also US federal law (CourtListener, GovInfo).
+    ("au-nsw", &["new south wales"], None),
+    ("us-nm", &["new mexico"], Some("us")),
+    (
+        "",
+        &["europe", "european", "latin america", "latin american", "south america", "south american", "north america", "north american", "central america", "central american", "new england"],
+        None,
+    ),
+];
+
+/// The places ([`JURISDICTIONS`]) these words name, each with the place it
+/// is within where `within`, and which of the words name one: at each word
+/// the longest name said there wins ("northern ireland" is the UK, never
+/// Ireland; "south korea" one place), and a word is read once.
+fn places_named(words: &[String], within: bool) -> (std::collections::BTreeSet<&'static str>, Vec<bool>) {
+    type Name = (Vec<&'static str>, &'static str, Option<&'static str>);
+    // Each name as its words, longest first, read once.
+    static NAMES: OnceLock<Vec<Name>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        let mut names: Vec<Name> = JURISDICTIONS.iter().flat_map(|&(key, names, parent)| names.iter().map(move |&name| (name.split(' ').collect(), key, parent))).collect();
+        names.sort_by_key(|(name, ..)| std::cmp::Reverse(name.len()));
+        names
+    });
+    let (mut places, mut at) = (std::collections::BTreeSet::new(), vec![false; words.len()]);
+    let mut i = 0;
+    while i < words.len() {
+        let found = names.iter().find(|(name, ..)| {
+            let Some(run) = words.get(i..i + name.len()) else { return false };
+            let (said_last, said) = run.split_last().expect("a name has a word");
+            said.iter().zip(name).all(|(w, n)| w == n) && same_number(said_last, name[name.len() - 1])
+        });
+        let Some(&(ref name, key, parent)) = found else {
+            i += 1;
+            continue;
+        };
+        at[i..i + name.len()].fill(true);
+        if !key.is_empty() {
+            places.insert(key);
+            places.extend(parent.filter(|_| within));
+        }
+        i += name.len();
+    }
+    (places, at)
+}
+
+/// The places an integration tagged `law` or `legal` reads the law of: those
+/// its id, name, tags, capability tags, aliases and display name name
+/// ([`JURISDICTIONS`]; `us` said there is the United States, as in
+/// `us-law`), never their parents, nor what its prose says ("in Chinese"
+/// is a language). Empty for any other integration, and for a law
+/// integration of no one place (GLEIF, Women, Business and the Law).
+pub(super) fn law_places(entry: &Entry, tagged: &std::collections::BTreeSet<String>) -> std::collections::BTreeSet<&'static str> {
+    if !tagged.contains(&stem("law")) && !tagged.contains(&stem("legal")) {
+        return std::collections::BTreeSet::new();
+    }
+    let m = &entry.manifest;
+    let texts = [entry.id.as_str(), m.name.as_str()].into_iter().chain(m.tags.iter().chain(&m.agent_hints.capability_tags).chain(&m.aliases).map(String::as_str)).chain(m.display_name.as_deref());
+    texts
+        .flat_map(|text| {
+            let words: Vec<String> = raw_words(text).map(|w| if w == "us" { "usa".to_owned() } else { w }).collect();
+            places_named(&words, false).0
+        })
+        .collect()
+}
+
+/// A task's text with "US" and "U.S." as written, in capitals, read as
+/// "USA": the United States, never the "us" of "help us" ([`JURISDICTIONS`]).
+fn us_written(task: &str) -> String {
+    let mut text = task.replace("U.S.A.", "USA").replace("U.S.", "USA");
+    let mut from = 0;
+    while let Some(at) = text[from..].find("US").map(|at| at + from) {
+        let end = at + 2;
+        let whole = !text[..at].chars().next_back().is_some_and(char::is_alphanumeric) && !text[end..].chars().next().is_some_and(char::is_alphanumeric);
+        if whole {
+            text.replace_range(at..end, "USA");
+        }
+        from = end;
+    }
+    text
+}
+
+/// Place names ([`JURISDICTIONS`]) that are also a verb ("polish this
+/// summary"), in any case: one names no place where it is the task's last
+/// word or the next word is one a verb takes ([`VERB_NEXT`]: "Polish this
+/// summary", "polish it up", "polishes the draft") or joins it to another
+/// verb or a purpose with no place after ([`VERB_JOINS`]: "polish and
+/// shorten", "polish for clarity"), and the place before any other
+/// ("polish law", "Polish Journal of Laws", "Polish and German law"). A
+/// tag or alias says them in lower case ([`law_places`]).
+const VERB_PLACES: &[&str] = &["polish"];
+
+/// The words that follow a [`VERB_PLACES`] word only where it is the verb:
+/// a determiner, a pronoun or a particle.
+const VERB_NEXT: &[&str] = &[
+    "this", "that", "these", "those", "the", "a", "an", "my", "our", "your", "his", "her", "their", "its", "it", "them", "me", "us", "up", "off", "some", "all", "every", "each", "then",
+];
+
+/// The words that follow a [`VERB_PLACES`] word where it is the verb unless
+/// a place's name comes next: "polish and shorten my summary", "polish for
+/// clarity", but "Polish and German law" and "Polish and North Korean law"
+/// are Poland.
+const VERB_JOINS: &[&str] = &["and", "or", "for", "so", "until", "before", "again"];
+
+/// A task's words as [`Asked::places`] reads them: [`us_written`], in lower
+/// case, with a [`VERB_PLACES`] word (or its plural) read as the verb left
+/// empty, so it names no place nor joins a name of many words.
+fn place_words(task: &str) -> Vec<String> {
+    let words: Vec<String> = us_written(task).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+    let place_next = |from: usize| words.get(from..).is_some_and(|rest| places_named(rest, false).1.first() == Some(&true));
+    let verb = |at: usize| {
+        VERB_PLACES.iter().any(|place| same_number(&words[at], place))
+            && words.get(at + 1).is_none_or(|next| VERB_NEXT.contains(&next.as_str()) || (VERB_JOINS.contains(&next.as_str()) && !place_next(at + 2)))
+    };
+    (0..words.len()).map(|at| if verb(at) { String::new() } else { words[at].clone() }).collect()
+}
+
+/// Words any law says ("law", "article", "act"): a law of its own places
+/// ([`Words::places`]) is no fit for a task that names none of them where
+/// these are all of its words the task has, places aside ("Qatar law
+/// article 5", "employment law article 5"). Matched by [`stem`].
+const GENERIC_LAW: &[&str] = &["law", "legal", "article", "section", "act", "code", "statute", "constitution", "regulation", "legislation"];
+
+/// Whether a stem is one of [`GENERIC_LAW`]'s.
+pub(super) fn generic_law(word: &str) -> bool {
+    static STEMS: OnceLock<std::collections::BTreeSet<String>> = OnceLock::new();
+    STEMS.get_or_init(|| GENERIC_LAW.iter().map(|w| stem(w)).collect()).contains(word)
+}
+
+/// Words in a name that say what kind of program it is, not what it is
+/// for ("Nextcloud MCP Server"): never a name's word.
+pub(super) const PROGRAM_WORDS: &[&str] = &["mcp", "cli", "server", "sdk", "toolkit"];
+
+/// Two-letter words that say what a task is about: kept, where every
+/// other word under three letters is dropped.
+const SHORT_TERMS: &[&str] = &["3d", "2d", "ai", "ml", "pr", "ci", "cd", "db", "fx", "hr", "qa", "ui", "ux", "s3", "ip", "os", "js", "ts", "go", "kv", "ad", "ec"];
+
+/// What [`stem`] strips from a word's end, longest first: `ies` becomes
+/// `i`. Never `ion`: "production" is no "product", "station" no "stat",
+/// "edition" no "edit". A stem keeps at least three letters.
+const SUFFIXES: &[&str] = &["ings", "ies", "ing", "ers", "es", "ed", "er", "s", "e"];
+
+/// A word's stem, for matching plurals and forms (`diagrams` and
+/// `diagram`, `transcoding` and `transcode`, `invoices` and `invoice`,
+/// `trimming` and `trim`, `cookies` and `cookie`, `modelling` and
+/// `model`): suffixes stripped until none is left, each stem keeping three
+/// letters or more, then a last `y` after a vowel becomes `i` (`policy`
+/// and `policies`) and a last `ll` of a longer word one `l` (`modell`,
+/// `install`). A word under four letters is its own stem, and a stem is
+/// always a whole word's, never a piece from its middle (`art` never
+/// matches `start`, nor `pay` `display`). A word in `-ese` (a demonym or
+/// language: "Japanese", "Taiwanese", "Chinese") is its own stem, and
+/// its plural in `-eses` too ("cheeses" and "cheese"): never its country's
+/// ("japan") nor a piece of another word ("chin").
+pub fn stem(word: &str) -> String {
+    if NO_PLURAL.contains(&word) {
+        return word.to_owned();
+    }
+    if let Some(ese) = [word, word.strip_suffix('s').unwrap_or_default()].into_iter().find(|w| w.ends_with("ese") && w.chars().count() > 4) {
+        return ese.to_owned();
+    }
+    let once = |w: &str| -> Option<String> {
+        if w.chars().count() < 4 {
+            return None;
+        }
+        let stripped = SUFFIXES.iter().find_map(|suffix| {
+            let rest = w.strip_suffix(suffix)?;
+            if rest.chars().count() < 3 {
+                return None;
+            }
+            if *suffix == "ies" {
+                return Some(format!("{rest}i"));
+            }
+            // `trimming`, `logged`, `shipper`: one of a doubled last
+            // letter goes (never `ll`, `ss` or `zz` here: `billing`,
+            // `passed`).
+            let mut tail = rest.chars().rev();
+            let (last, before) = (tail.next(), tail.next());
+            let doubled = matches!(*suffix, "ing" | "ings" | "ed" | "er" | "ers") && last == before && last.is_some_and(|c| c.is_alphabetic() && !matches!(c, 'l' | 's' | 'z'));
+            Some(if doubled && rest.chars().count() > 3 { rest[..rest.len() - last.map_or(0, char::len_utf8)].to_owned() } else { rest.to_owned() })
+        });
+        // `policy`, `copy`: a last `y` after a vowel is an `i`, as `ies` is.
+        stripped.or_else(|| w.strip_suffix('y').filter(|rest| rest.contains(['a', 'e', 'i', 'o', 'u'])).map(|rest| format!("{rest}i")))
+    };
+    let mut word = word.to_owned();
+    // Each pass is shorter or ends in `i`, so this ends; six is past any
+    // real word's.
+    for _ in 0..6 {
+        match once(&word) {
+            Some(shorter) if !NO_PLURAL.contains(&word.as_str()) => word = shorter,
+            _ => break,
+        }
+    }
+    if word.ends_with("ll") && word.chars().count() >= 5 {
+        word.pop();
+    }
+    word
+}
+
+/// Whether a word is too common to count: a stop word, or its plural
+/// (`files`, `users`; never a longer word, so `workers` counts, nor a word
+/// that is no plural, [`NO_PLURAL`]).
+pub(super) fn stop_word(word: &str) -> bool {
+    STOP_WORDS.contains(&word) || (!NO_PLURAL.contains(&word) && word.strip_suffix('s').is_some_and(|one| one.len() >= 3 && STOP_WORDS.contains(&one)))
+}
+
+/// A text in lower case, each hyphenated word read as one ([`ONE_WORD`])
+/// where it stands whole.
+fn lowered(text: &str) -> String {
+    let mut text = text.to_lowercase();
+    for (hyphenated, one) in ONE_WORD {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(hyphenated).map(|at| at + from) {
+            let end = at + hyphenated.len();
+            let whole = !text[..at].chars().next_back().is_some_and(char::is_alphanumeric) && !text[end..].chars().next().is_some_and(char::is_alphanumeric);
+            if whole {
+                text.replace_range(at..end, one);
+                from = at + one.len();
+            } else {
+                from = end;
+            }
+        }
+    }
+    text
+}
+
+/// A text's words, lower case, split at anything not a letter or a digit,
+/// stop words and all: what [`Words::identity`] is matched on.
+pub fn raw_words(text: &str) -> impl Iterator<Item = String> {
+    lowered(text).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect::<Vec<_>>().into_iter()
+}
+
+/// A text's words that say what it is about: [`raw_words`], each of three
+/// letters or more or a two-letter term ([`SHORT_TERMS`]), and no stop
+/// word.
+pub fn task_words(text: &str) -> impl Iterator<Item = String> {
+    query_words(text).filter(|w| is_task_word(w))
+}
+
+/// Whether a word, already no stop word, is long enough to say what a task
+/// is about ([`task_words`]).
+pub(super) fn is_task_word(word: &str) -> bool {
+    !stop_word(word) && (word.chars().count() >= 3 || SHORT_TERMS.contains(&word))
+}
+
+/// A catalog query's words: [`task_words`] of any length, so a short name
+/// (`gh`, `az`) is still looked for.
+fn query_words(text: &str) -> impl Iterator<Item = String> {
+    raw_words(text).filter(|w| !stop_word(w))
+}
+
+/// A task, read once for every integration it is fitted to ([`fit_words`]):
+/// its [`task_words`]' stems once each, and its [`raw_words`], as written
+/// and as stems, for phrases ("10-K", "R Markdown", "Lean 4") and names.
+#[derive(Clone, Debug, Default)]
+pub struct Asked {
+    unique: std::collections::BTreeSet<String>,
+    pub(super) raw: Vec<String>,
+    pub(super) raw_stems: Vec<String>,
+    /// The places it names ([`JURISDICTIONS`]), each with the place it is
+    /// within ("German" is Germany and the EU); "US" only as written, and
+    /// "Polish" only where it is no verb ([`place_words`]).
+    pub(super) places: std::collections::BTreeSet<&'static str>,
+    /// The stems of its words that name a place or a region, as written or
+    /// not: "polish" in "polish this paragraph" names no place, and is
+    /// still no law's subject.
+    pub(super) place_stems: std::collections::BTreeSet<String>,
+}
+
+impl Asked {
+    pub fn new(task: &str) -> Asked {
+        let raw: Vec<String> = raw_words(task).collect();
+        let (places, _) = places_named(&place_words(task), true);
+        let placed: Vec<String> = raw_words(&us_written(task)).collect();
+        let (_, at) = places_named(&placed, false);
+        let place_stems = placed.iter().zip(at).filter(|(_, at)| *at).map(|(w, _)| stem(w)).collect();
+        Asked { unique: task_words(task).map(|w| stem(&w)).collect(), raw_stems: raw.iter().map(|w| stem(w)).collect(), raw, places, place_stems }
+    }
+}
+
+/// How an integration fits a task ([`fit_words`]), in the order
+/// [`rank`] sorts by after its score: its words the task has (its
+/// category and shelf words aside), whether the task names it, and how
+/// many of those are its tags or its note's; and what of its score only
+/// its category or shelf gives ([`CATEGORY_WEIGHT`] each), which never
+/// makes it fit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fit {
+    pub score: usize,
+    pub matched: usize,
+    pub named: bool,
+    pub tagged: usize,
+    pub shelf: usize,
+}
+
+/// Whether `whole` is a run of `words`.
+pub(super) fn says(words: &[String], whole: &[String]) -> bool {
+    !whole.is_empty() && words.windows(whole.len()).any(|run| run == whole)
+}
+
+/// How well an integration fits a task: each of the task's words, once
+/// (by its [`stem`]), weighs what it weighs where the integration has it
+/// ([`Words::weight`]), whole words and their forms only, a phrase's words
+/// [`TAG_WEIGHT`] where the task says it whole; plus [`IDENTITY_BOOST`]
+/// where the task names it. 0 where the task says what it must never be
+/// offered for ([`Words::veto`]), or, for a law integration of its own
+/// places ([`Words::places`]), where the task names places, none of them
+/// its, or has none of its words but places, or, naming none of its places,
+/// none but the words any law says ([`GENERIC_LAW`]); unless the task names
+/// it by its id or name. One entry's words, read alone: [`rank`] reads
+/// them once per catalog.
+pub fn fit(entry: &Entry, task: &str) -> usize {
+    fit_words(&entry.words(), &Asked::new(task)).map_or(0, |fit| fit.score)
+}
+
+/// [`fit`], over words and a task already read; `None` where it does not
+/// fit at all (vetoed, a law of other places, a law of its own places
+/// whose words the task has are only places or, naming none of them, only
+/// the words any law says, or nothing in common).
+pub fn fit_words(words: &Words, asked: &Asked) -> Option<Fit> {
+    let said = |known: &&Identity| says(&asked.raw, &known.words);
+    let strong = words.identity.iter().filter(said).any(|known| known.strong);
+    // The stems of its program or short name the task says: they never
+    // count toward the FIT_LEAST that lets one name it ("call Opa", "my
+    // pup").
+    let weak: std::collections::BTreeSet<String> = words.identity.iter().filter(said).filter(|known| !known.strong).flat_map(|known| known.words.iter().map(|w| stem(w))).collect();
+    if !strong && words.vetoed(asked) {
+        return None;
+    }
+    // A law of other places than the task names is no fit: "Singapore law"
+    // never offers Japan's statutes, nor "US court records" EU law.
+    let bound = !strong && !words.places.is_empty();
+    if bound && !asked.places.is_empty() && asked.places.is_disjoint(&words.places) {
+        return None;
+    }
+    let mut fit = Fit::default();
+    // What the words other than places weigh, a name, tag or text each:
+    // a law integration needs one ("translate the menu into Japanese",
+    // "Polish text into German" are no law).
+    let mut beside_places = 0;
+    // What of that is more than any law says (GENERIC_LAW): a law of its
+    // own places needs one where the task names none of them ("Qatar law
+    // article 5" is no other country's law).
+    let mut specific = 0;
+    // What the words other than its weak identity's weigh.
+    let mut beside = 0;
+    let mut counted: std::collections::BTreeSet<&String> = std::collections::BTreeSet::new();
+    // A phrase weighs only where the task says it whole: each of its words
+    // (stop words aside) once, as a tag.
+    for phrase in words.phrases.iter().filter(|phrase| says(&asked.raw_stems, phrase)) {
+        for w in phrase.iter().filter(|w| !stop_word(w)) {
+            if counted.insert(w) {
+                let weight = words.weight(w).max(TAG_WEIGHT);
+                fit.score += weight;
+                if !weak.contains(w) {
+                    beside += weight;
+                }
+                if !asked.place_stems.contains(w) {
+                    beside_places += weight;
+                    if !generic_law(w) {
+                        specific += weight;
+                    }
+                }
+                fit.matched += 1;
+                fit.tagged += 1;
+            }
+        }
+    }
+    for w in asked.unique.iter().filter(|w| !counted.contains(w)) {
+        let weight = words.weight(w);
+        if weight == CATEGORY_WEIGHT {
+            fit.score += weight;
+            fit.shelf += weight;
+        } else if weight > 0 {
+            fit.score += weight;
+            if !weak.contains(w) {
+                beside += weight;
+            }
+            if !asked.place_stems.contains(w) {
+                beside_places += weight;
+                if !generic_law(w) {
+                    specific += weight;
+                }
+            }
+            fit.matched += 1;
+        }
+        if words.tagged.contains(w) || words.recommended.contains(w) {
+            fit.tagged += 1;
+        }
+    }
+    // Its id or name names it outright; its program or a short name only
+    // beside FIT_LEAST of other words, never its own ("aws" alone weighs
+    // its tag, 3, and no boost).
+    if strong || (!weak.is_empty() && beside >= FIT_LEAST) {
+        fit.named = true;
+        fit.score += IDENTITY_BOOST;
+    }
+    if bound && (beside_places == 0 || (specific == 0 && asked.places.is_disjoint(&words.places))) {
+        return None;
+    }
+    (fit.score > 0).then_some(fit)
+}
+
+/// What an agent is told of an integration a task fits, to use it or
+/// suggest it well: what a member calls it, what sets it apart, when to
+/// reach for it, its line, its tags, examples, what to take care of and,
+/// for a cloud integration, how to make an Agent-Managed node through it.
+pub fn guidance(entry: &Entry) -> serde_json::Map<String, Value> {
+    let m = &entry.manifest;
+    let hints = &m.agent_hints;
+    let mut said = serde_json::Map::new();
+    if let Some(display) = m.display_name.as_deref().filter(|d| !d.trim().is_empty()) {
+        said.insert("display_name".into(), json!(display));
+    }
+    if let Some(about) = m.about.as_deref().filter(|a| !a.trim().is_empty()) {
+        said.insert("about".into(), json!(about));
+    }
+    if let Some(when) = entry.recommend_when() {
+        said.insert("recommend_when".into(), json!(when));
+    }
+    said.insert("summary_line".into(), json!(hints.summary_line));
+    said.insert("capability_tags".into(), json!(hints.capability_tags));
+    said.extend(usage_hints(entry, true));
+    if let Some(node) = agent_managed_node(entry) {
+        said.insert("agent_managed_node".into(), node);
+    }
+    said
+}
+
+/// An integration's examples and what to take care of, each only where its
+/// manifest says any: for a suggestion ([`guidance`]) and a narrow catalog
+/// lookup ([`CATALOG_NARROW_MOST`]). Where the hub offers no `renders`
+/// ([`media_render::FEATURE`]), a note on their tools is left out: they
+/// would be refused.
+pub(super) fn usage_hints(entry: &Entry, renders: bool) -> serde_json::Map<String, Value> {
+    let hints = &entry.manifest.agent_hints;
+    let mut said = serde_json::Map::new();
+    if !hints.quick_examples.is_empty() {
+        said.insert("quick_examples".into(), json!(hints.quick_examples));
+    }
+    if let Some(files) = files_hint(entry) {
+        said.insert("files".into(), json!(files));
+    }
+    let notes: Vec<&String> = hints.safety_notes.iter().filter(|note| renders || !media_render::names_render_tools(note)).collect();
+    if !notes.is_empty() {
+        said.insert("safety_notes".into(), json!(notes));
+    }
+    said
+}
+
+/// Which folder the file names in a program's examples are in, for one that
+/// starts in the thread's or whose examples name a file
+/// ([`names_a_file`]): an agent that gave the others a bare name would be told
+/// there is no such file, or lose what they wrote.
+pub(super) fn files_hint(entry: &Entry) -> Option<&'static str> {
+    let runtime = &entry.manifest.runtime;
+    if runtime.mode != RuntimeMode::Cli {
+        return None;
+    }
+    match runtime.run_folder {
+        Some(_) => Some("On its own machine it starts in this thread's folder, or the `folder` in it a call names. From elsewhere it starts in an empty one."),
+        None => entry.manifest.agent_hints.quick_examples.iter().any(|example| names_a_file(example)).then_some("It starts in an empty folder: put full paths in place of the file names in these examples."),
+    }
+}
+
+/// The endings of the files the built-ins' examples name. Known ones alone:
+/// a dot is in a command (`render.frame`), a resource and a site's name too.
+const EXAMPLE_FILES: &[&str] = &[
+    "bam", "bib", "bru", "csv", "docx", "excalidraw", "exe", "fa", "fasta", "glb", "gltf", "html", "ipa", "ipynb", "jpg", "json", "kicad_pcb", "kicad_sch", "lean", "log", "md", "mmd", "mov", "mp3", "mp4", "ocio", "otio", "pdf", "png", "pptx", "py", "qmd", "rego",
+    "sarif", "sol", "sql", "step", "stl", "svg", "tape", "tar", "tex", "tiff", "toml", "txt", "typ", "wav", "webp", "xlsx", "xml", "yaml", "yar", "yml", "zip",
+];
+
+/// Whether an example command names a file or a folder beside it
+/// (`report.pdf`, `-o=out.png`, `./rules`), as opposed to a full path or an
+/// address.
+pub(super) fn names_a_file(example: &str) -> bool {
+    example.split([' ', '=', ';', '\'', '"']).any(|word| {
+        let beside = !word.contains("://") && !word.starts_with(['/', '~', '$']);
+        word.starts_with("./") || (beside && word.rsplit_once('.').is_some_and(|(stem, end)| !stem.is_empty() && EXAMPLE_FILES.contains(&end)))
+    })
+}
+
+/// How an agent makes a server through a cloud, VPS or hypervisor
+/// integration and attaches it as an Agent-Managed node
+/// (`agent_hints.agent_managed_node`, wiki
+/// `architecture/agent-managed-cloud-nodes`), whole, for
+/// `integration_suggest` and `integration_catalog`. None where the
+/// manifest says nothing, or says it is not supported.
+pub fn agent_managed_node(entry: &Entry) -> Option<Value> {
+    entry.manifest.agent_hints.agent_managed_node.as_ref().filter(|node| node.supported).map(|node| json!(node))
+}
+
+/// The catalog's marker that an integration can make an Agent-Managed
+/// node: its transports alone (`{"transports": ["ssh_tunnel", ...]}`).
+/// The catalog stays compact (its note alone); `integration_suggest`
+/// ([`guidance`]) says how in full. None where [`agent_managed_node`] is.
+pub fn agent_managed_node_marker(entry: &Entry) -> Option<Value> {
+    entry.manifest.agent_hints.agent_managed_node.as_ref().filter(|node| node.supported).map(|node| json!({ "transports": node.transports }))
+}
+
+/// What the catalog says of each beside [`described`]: its display name,
+/// when to reach for it (its summary line where it says nothing) and, for a
+/// cloud integration, that it can make an Agent-Managed node, by its
+/// transports alone ([`agent_managed_node_marker`]).
+pub fn catalog_note(entry: &Entry) -> serde_json::Map<String, Value> {
+    let mut said = serde_json::Map::new();
+    if let Some(display) = entry.manifest.display_name.as_deref().filter(|d| !d.trim().is_empty()) {
+        said.insert("display_name".into(), json!(display));
+    }
+    said.insert("recommend_when".into(), json!(entry.recommend_when().unwrap_or(&entry.manifest.agent_hints.summary_line)));
+    if let Some(marker) = agent_managed_node_marker(entry) {
+        said.insert("agent_managed_node".into(), marker);
+    }
+    said
+}
+
+/// Whether an integration has every word of a catalog query, each whole
+/// or a form of it ([`stem`]), a word of a many-word alias included; a
+/// one-letter piece ("owner's" `s`) is no word. A query with no word left
+/// (stop words alone) matches nothing.
+pub fn matches_query(words: &Words, query: &str) -> bool {
+    let asked: Vec<String> = query_words(query).filter(|w| w.chars().count() >= 2).collect();
+    !asked.is_empty() && asked.iter().all(|w| words.has(&stem(w)) || words.called.contains(w))
+}
+
+/// The integrations of `catalog` a task fits, best first, at most
+/// [`SUGGEST_MOST`]: what `integration_suggest` names. One it is not
+/// named for must weigh [`FIT_LEAST`] without its category and shelf
+/// words. Ties go to the one with more of the task's words (its category
+/// and shelf aside), then the one it names, then a law of a place the task
+/// names ([`Words::places`]: "the Congressional Record" is GovInfo's, never
+/// a call recorder's), then the one with more of them among its tags and
+/// note, then the one with more of them among its names
+/// and tags as written, not as a form ("to-do" is Todoist's tag; "printer"
+/// is only a form of OpenSCAD's "printing"), then the one whose rarest name
+/// or tag the task says fewer integrations claim ("subtitles" is FFmpeg's
+/// alone, "video" many tools'), then by id. The task is read once, and each entry's words
+/// are read once per catalog.
+pub fn rank<'a>(catalog: &'a Catalog, task: &str) -> Vec<(usize, &'a Entry)> {
+    rank_among(catalog, task, |_| true)
+}
+
+/// [`rank`] without the built-ins held back
+/// ([`HIDDEN_BUILT_IN_INTEGRATIONS`]), left out before the cut so none takes
+/// the place of one that can be offered.
+pub fn rank_offered<'a>(catalog: &'a Catalog, task: &str) -> Vec<(usize, &'a Entry)> {
+    rank_among(catalog, task, |e| !is_hidden_built_in(&e.id))
+}
+
+pub(super) fn rank_among<'a>(catalog: &'a Catalog, task: &str, offered: impl Fn(&Entry) -> bool) -> Vec<(usize, &'a Entry)> {
+    let asked = Asked::new(task);
+    let claims = |words: &Words, w: &String| words.named.contains(w) || words.tagged.contains(w);
+    let claimed: BTreeMap<&String, usize> = asked.unique.iter().map(|w| (w, catalog.all_words().values().filter(|words| claims(words, w)).count())).collect();
+    let raw: std::collections::BTreeSet<&String> = asked.raw.iter().collect();
+    let mut ranked: Vec<(Fit, bool, usize, usize, &Entry)> = catalog
+        .iter()
+        .filter(|e| offered(e))
+        .filter_map(|e| {
+            let words = catalog.words(&e.id)?;
+            let fit = fit_words(words, &asked)?;
+            let written = raw.iter().filter(|w| words.written.contains(**w)).count();
+            let rarest = claimed.iter().filter(|(w, _)| claims(words, w)).map(|(_, n)| *n).min().unwrap_or(usize::MAX);
+            let placed = !words.places.is_disjoint(&asked.places);
+            Some((fit, placed, written, rarest, e))
+        })
+        .filter(|(fit, ..)| fit.named || fit.score - fit.shelf >= FIT_LEAST)
+        .collect();
+    ranked.sort_by(|(a, pa, wa, ra, x), (b, pb, wb, rb, y)| {
+        b.score.cmp(&a.score).then(b.matched.cmp(&a.matched)).then(b.named.cmp(&a.named)).then(pb.cmp(pa)).then(b.tagged.cmp(&a.tagged)).then(wb.cmp(wa)).then(ra.cmp(rb)).then_with(|| x.id.cmp(&y.id))
+    });
+    ranked.truncate(SUGGEST_MOST);
+    ranked.into_iter().map(|(fit, .., e)| (fit.score, e)).collect()
+}
+
+/// What holds a connection none of whose profiles is usable, the one the
+/// owner fixes first: a sign-in that ended (`signed_out`), else a
+/// machine's permission taken back (`permission`), else its program gone
+/// (`not_installed`), else a vault locked (`locked`).
+pub(super) fn blocked_by(states: &[pill_proto::ProfileAuthState]) -> &'static str {
+    use pill_proto::ProfileAuthState as S;
+    if states.contains(&S::Expired) {
+        "signed_out"
+    } else if states.contains(&S::PermissionRevoked) {
+        "permission"
+    } else if states.contains(&S::MissingBinary) {
+        "not_installed"
+    } else if states.contains(&S::Locked) {
+        "locked"
+    } else {
+        "signed_out"
+    }
+}
+
+/// What a suggestion says to do next: an MCP server it may use, through
+/// its MCP tools; any other, through `integration_exec`. A thread in an
+/// Isolated VM (`in_vm`) is named no test: it is refused one
+/// (`tools::VM_HELD`).
+pub(super) fn next_step(entry: &Entry, one: &Value, in_vm: bool) -> &'static str {
+    if one["usable"].as_array().is_some_and(|u| !u.is_empty()) {
+        if is_mcp(entry) { "use it through its MCP tools" } else { "use it: `integration_exec`" }
+    } else if one["state"] == "not_checked" && in_vm {
+        "it is connected but not checked yet: suggest the owner run Test connection in Settings, in plain words"
+    } else if one["state"] == "not_checked" {
+        "it is connected but not checked yet: `integration_profile_test`, or suggest the owner run Test connection in Settings, in plain words"
+    } else if one["state"] == "not_ready" {
+        match one["blocked"].as_str() {
+            Some("permission") => "its machine took back a permission it needs: suggest the owner allow it again in Settings, in plain words",
+            Some("not_installed") => "its program is not installed on the machine that keeps it: suggest the owner install it again in Settings, in plain words",
+            Some("locked") => "its vault is locked: suggest the owner unlock it, in plain words",
+            _ => "no profile of it is signed in: suggest the owner sign one in again in Settings, in plain words",
+        }
+    } else if one["connected"] == true && one["remote_ok"] != true {
+        "it runs only on the machine that keeps it: a thread there may use it"
+    } else if one["connected"] == true {
+        "ask for it: `integration_request_access`"
+    } else {
+        "suggest connecting it to the owner, in plain words"
+    }
+}
+
+/// [`next_step`] of one whose access could not be read
+/// ([`Described::unread`]): asking for more of it would not mend that.
+const ACCESS_UNREAD_NEXT: &str = "what you may use of it could not be read from the record: tell the owner, in plain words, that the hub's log says why";
+
+/// `integration_suggest`.
+pub(super) async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, String> {
+    let (suggested, unread) = suggested_for(way, thread, args).await?;
+    say_suggestion(way, thread, args, &suggested, &unread);
+    let mut said = json!({ "suggestions": suggested });
+    // The card of a direct call reads this answer alone (`readSuggestion`):
+    // it is told which not to offer, as [`suggestion_entry`] is, before
+    // anything a harness may cut ([`unreadable_first`]).
+    if !unread.is_empty() {
+        said["unreadable"] = json!(unread);
+    }
+    Ok(said)
+}
+
+/// What [`suggest`] answers with, and the ids of those that would be
+/// suggested, or that the agent named, left out as their own rows do not read.
+pub(super) async fn suggested_for(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<(Vec<Value>, BTreeSet<String>), String> {
+    let task = text_arg(args, "task").ok_or("say the `task`")?.to_owned();
+    // The built-ins and the owner's approved plugins: one in test, or held
+    // back, is never suggested.
+    let known = way.custom_plugins.for_agents();
+    let code_sign_in = way.offers_feature(CODE_SIGN_IN);
+    let connected = connected_ids(way, &known, code_sign_in).await?;
+    let renders = way.offers_feature(media_render::FEATURE);
+    let leases = way.offers_feature(vault_lease::FEATURE);
+    // Where drafts are not offered, what is said of one says nothing of them.
+    let drafts = way.offers_feature(outward_email_cal::OUTWARD_EMAIL_CAL_DRAFTS_FEATURE);
+    let said = |entry: &Entry| if drafts { entry.clone() } else { outward_email_cal::before_drafts(entry).into_owned() };
+    let ranked: Vec<(usize, Entry)> = rank_among(&known, &task, |e| !is_withheld_built_in(&e.id, |feature| way.offers_feature(feature)) && told_of(e, code_sign_in, &connected)).into_iter().map(|(score, e)| (score, said(e))).collect();
+    // Those the agent named that were not ranked: whether each reads is
+    // looked at all the same, as its card would offer to connect it.
+    let named: BTreeMap<String, Entry> = named_integrations(args).iter().filter_map(|id| known.get(&id_as_kept(id))).filter(|e| !ranked.iter().any(|(_, ranked)| ranked.id == e.id)).map(|e| (e.id.clone(), e.clone())).collect();
+    let (id, now) = (thread.clone(), way.clock.now());
+    let tokens = crate::remote_mcp::RemoteMcpTokenStore::new(way.keys.clone());
+    way.record
+        .read(move |store| {
+            let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(None) };
+            let runtime = crate::access_policy::runtime_of(store, &row)?;
+            let in_vm = crate::file_write::runs_in_vm(store, &row)?;
+            let to = DescribedTo { store, row: Some(&row), runtime: runtime.as_ref(), tokens: Some(&tokens), now };
+            let (mut uses, mut out, mut unread) = (None, Vec::new(), BTreeSet::new());
+            for entry in named.values() {
+                if listed_rows_of(store, entry, &id)?.is_none() {
+                    unread.insert(entry.id.clone());
+                }
+            }
+            for (_, entry) in &ranked {
+                let Some((connection, profiles)) = listed_rows_of(store, entry, &id)? else {
+                    unread.insert(entry.id.clone());
+                    continue;
+                };
+                let Described { said: mut one, unread: access_unread } = described_with_use(&to, &mut uses, entry, connection.as_slice(), &profiles)?;
+                // A thread on the machine that keeps it may still ask.
+                let on_host = matches!(runtime.as_ref(), Some(EffectiveRuntime::Node { node }) if hosts_of(connection.as_slice(), &profiles, &entry.id, None).contains(node));
+                let next = if access_unread {
+                    ACCESS_UNREAD_NEXT
+                } else if on_host && one["connected"] == true && one["usable"].as_array().is_some_and(Vec::is_empty) {
+                    "ask for it: `integration_request_access`"
+                } else {
+                    next_step(entry, &one, in_vm)
+                };
+                one["next"] = json!(next);
+                if let Some(fields) = one.as_object_mut() {
+                    fields.extend(guidance(entry));
+                    if !renders {
+                        fields.remove("safety_notes");
+                        fields.extend(usage_hints(entry, renders));
+                    }
+                    if !leases {
+                        vault_lease::leave_out_unlock(fields);
+                    }
+                }
+                out.push(one);
+            }
+            Ok(Some((out, unread)))
+        })
+        .await
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("there is no thread {thread}"))
+}
+
+/// A number for each suggestion said into a transcript in this run of the
+/// hub, so no two share a key.
+static SUGGEST_ENTRY_NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The id a suggestion's argument or answer names an integration by.
+fn suggested_id(v: &Value) -> Option<String> {
+    let id = match v {
+        Value::String(id) => Some(id.as_str()),
+        _ => ["id", "integration", "catalog_id"].iter().find_map(|key| v.get(*key).and_then(Value::as_str)),
+    };
+    id.map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned)
+}
+
+/// The integrations an agent named itself in a suggestion (`integrations` or
+/// `integration`), once each, as it wrote them.
+fn named_integrations(args: &Value) -> Vec<String> {
+    let listed: Vec<&Value> = match args.get("integrations").or_else(|| args.get("integration")) {
+        Some(Value::Array(items)) => items.iter().collect(),
+        Some(one @ Value::String(_)) => vec![one],
+        _ => Vec::new(),
+    };
+    let mut out: Vec<String> = Vec::new();
+    for id in listed.into_iter().filter_map(suggested_id) {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// The transcript entry of a suggestion (`integration_suggest`), offering
+/// what the card of a direct call offers (`readSuggestion` in the client's
+/// `ThreadSuggestCard.tsx`), so a call from inside a Code Mode script shows
+/// the same card: the integrations the agent named ([`named_integrations`]),
+/// else the best one suggested that is not connected, alone
+/// (a ranked list is the catalog's guess, not the agent's ask), else, where
+/// every one is connected, those, said connected. One held back
+/// ([`is_withheld_built_in`]; `offers` as there) is never shown, though the
+/// agent named it; nor is one of `unread`, whose own connection or profiles do
+/// not read: it may be connected, and is none to connect. Its reason is the
+/// agent's own words (`reason`, else `task`, else
+/// `summary`). None where there is nothing to offer.
+pub(super) fn suggestion_entry(args: &Value, suggested: &[Value], unread: &BTreeSet<String>, offers: impl Fn(&str) -> bool) -> Option<pill_proto::transcript::EntryBody> {
+    let mut named = named_integrations(args);
+    if !named.is_empty() {
+        named.retain(|id| !is_withheld_built_in(id, &offers) && !unread.contains(&id_as_kept(id)));
+        // Only ones held back or not read: no card, never another in their place.
+        if named.is_empty() {
+            return None;
+        }
+    }
+    let connected = |one: &&Value| one.get("connected") == Some(&Value::Bool(true));
+    let offered: Vec<String> = suggested.iter().filter(|one| !connected(one)).filter_map(suggested_id).take(1).collect();
+    let already: Vec<String> = suggested.iter().filter(connected).filter_map(suggested_id).collect();
+    let (integrations, connected) = if !named.is_empty() || !offered.is_empty() {
+        let integrations = if named.is_empty() { offered } else { named };
+        let connected = already.into_iter().filter(|id| integrations.contains(id)).collect();
+        (integrations, connected)
+    } else {
+        (already.clone(), already)
+    };
+    if integrations.is_empty() {
+        return None;
+    }
+    let reason = ["reason", "task", "summary"].iter().find_map(|key| args.get(*key).and_then(Value::as_str)).unwrap_or_default().trim().to_owned();
+    Some(pill_proto::transcript::EntryBody::IntegrationSuggest { integrations, connected, reason, state: Some("open".into()) })
+}
+
+/// Says a suggestion into the calling thread's transcript as an entry of
+/// its own, so its card shows with what it named whether the agent called
+/// the tool directly or from inside a Code Mode script (whose calls the
+/// thread never shows as tool calls of their own). Only on what runs the
+/// thread, where that reads such an entry
+/// ([`pill_proto::wire::INTEGRATION_SUGGEST_ENTRY_FEATURE`]) and takes the
+/// hub's entries ([`crate::consult::send_thread_entry`]): an older node
+/// would not read the frame at all. Anywhere else the call's answer is all
+/// there is, as before.
+fn say_suggestion(way: &WayIn, thread: &ThreadId, args: &Value, suggested: &[Value], unread: &BTreeSet<String>) {
+    let Some(entry) = suggestion_entry(args, suggested, unread, |feature| way.offers_feature(feature)) else { return };
+    let Some(nodes) = way.places.nodes.get() else { return };
+    let Some(runner) = way.transcripts.view(thread).and_then(|view| view.runner()) else { return };
+    if !nodes.says(&runner, pill_proto::wire::INTEGRATION_SUGGEST_ENTRY_FEATURE) {
+        return;
+    }
+    let now = way.clock.now();
+    let key = format!("integration_suggest:{now}.{}", SUGGEST_ENTRY_NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    // Where the thread's runner takes no entries of the hub's, nothing is
+    // sent: the call's answer is all there is.
+    let _ = crate::consult::send_thread_entry(nodes, &way.transcripts, now, thread, &key, false, entry);
+}

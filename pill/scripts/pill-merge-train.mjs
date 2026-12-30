@@ -1968,7 +1968,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/client/app/src/onboarding/data.ts", ["pill/crates/hub/tests/walls/local_key_gate.rs"]],
   ["pill/client/app/src/route.ts", ["pill/crates/hub/src/sidebar_page_smoke.rs"]],
   ["pill/client/app/src/settings/briefs.ts", ["pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/client/app/src/settings/integrations/catalog.ts", ["pill/crates/hub/src/integrations.rs"]],
+  ["pill/client/app/src/settings/integrations/catalog.ts", ["pill/crates/hub/src/integrations/tests/catalog.rs"]],
   // The stub-vs-bridge parity test joins the folder with types.ts and bridge.ts (#38183).
   ["pill/client/app/src/sidebar-pages/", ["pill/crates/hub/src/sidebar_page_smoke.rs"]],
   ["pill/client/app/src/sidebar-pages/frame.ts", ["pill/crates/hub/src/sidebar_page_smoke.rs", "pill/crates/hub/tests/sidebar_page_smoke.rs"]],
@@ -1980,7 +1980,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/crates/plugin/tests/fixtures/webhook-channel/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/tests/channels/channel_actions.rs", "pill/crates/hub/tests/channels/channel_cards.rs", "pill/crates/hub/tests/channels/channel_check.rs", "pill/crates/hub/tests/channels/channel_files.rs", "pill/crates/hub/tests/channels/channel_location.rs", "pill/crates/hub/tests/channels/channel_react.rs", "pill/crates/hub/tests/channels/channel_send.rs", "pill/crates/hub/tests/channels/channel_steer.rs", "pill/crates/hub/tests/channels/channels.rs", "pill/crates/hub/tests/channels/pair_finish_lane.rs", "pill/crates/hub/tests/nodes/places.rs", "pill/crates/hub/tests/restarts/startup_gate.rs"]],
   // The bridge's test looks each row type's fields up in the protocol's own source, wherever it is.
   ["pill/crates/proto/src/", ["pill/crates/hub/src/sidebar_page_bridge.rs"]],
-  ["pill/crates/proto/tests/fixtures/bsk/", ["pill/crates/hub/src/integrations.rs", "pill/crates/node/src/integrations.rs"]],
+  ["pill/crates/proto/tests/fixtures/bsk/", ["pill/crates/hub/src/integrations/tests/setup.rs", "pill/crates/node/src/integrations.rs"]],
   ["pill/desktop/Info.plist", ["pill/crates/node/src/update.rs"]],
   ["pill/mobile/test-vectors/ota-verify-vectors.json", ["pill/crates/release/tests/ota_vectors.rs"]],
   ["pill/packaging/macos-node/Info.plist", ["pill/crates/node/src/cua/os_permissions/macos.rs", "pill/crates/node/src/update.rs"]],
@@ -2002,7 +2002,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/emails/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/ffmpeg/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/flighty/pill-plugin.json", ["pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/plugins/integrations/github/pill-plugin.json", ["pill/crates/hub/src/integrations.rs", "pill/crates/hub/tests/integration_subscriptions.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
+  ["pill/plugins/integrations/github/pill-plugin.json", ["pill/crates/hub/src/integrations/tests/catalog.rs", "pill/crates/hub/tests/integration_subscriptions.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/google-analytics/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
   ["pill/plugins/integrations/google-workspace/pill-plugin.json", ["pill/crates/hub/src/remote_mcp_oauth.rs", "pill/crates/hub/tests/integration_subscriptions.rs"]],
   ["pill/plugins/integrations/imessage/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
@@ -2011,7 +2011,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/notion/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/tests/integration_subscriptions.rs"]],
   ["pill/plugins/integrations/opentofu/AUDIT.md", ["pill/crates/plugin/tests/builtin_blocked_flags.rs"]],
   ["pill/plugins/integrations/pandoc/pill-plugin.json", ["pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/plugins/integrations/perplexity/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations.rs", "pill/crates/hub/src/mcp_proxy.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/plugins/mcp_integrations_bridge.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
+  ["pill/plugins/integrations/perplexity/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations/tests/planning.rs", "pill/crates/hub/src/integrations/tests/tools.rs", "pill/crates/hub/src/mcp_proxy.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/plugins/mcp_integrations_bridge.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/quickbooks/pill-plugin.json", ["pill/crates/hub/tests/oauth_broker_cli.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/replicate/AUDIT.md", ["pill/crates/plugin/tests/macos_wave2d.rs"]],
   ["pill/plugins/integrations/run-cloud/", ["pill/crates/proto/tests/integration_sessions.rs"]],
@@ -2034,7 +2034,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/sendblue/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/src/notifications/tests.rs", "pill/crates/hub/tests/channels/replies.rs"]],
   ["pill/plugins/template-integration/README.md", ["pill/crates/plugin/tests/agent_managed_nodes.rs"]],
   ["pill/plugins/template-integration/icon.svg", ["pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/plugins/template-integration/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations.rs", "pill/crates/hub/src/integrations/vault_lease.rs", "pill/crates/hub/tests/integration_triggers.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/sandbox_links/vm_files_confinement.rs", "pill/crates/hub/tests/views/view_contracts_conformance.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
+  ["pill/plugins/template-integration/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations/tests/planning.rs", "pill/crates/hub/src/integrations/tests/setup.rs", "pill/crates/hub/src/integrations/tests/tools.rs", "pill/crates/hub/src/integrations/vault_lease.rs", "pill/crates/hub/tests/integration_triggers.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/sandbox_links/vm_files_confinement.rs", "pill/crates/hub/tests/views/view_contracts_conformance.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/scripts/audit-integrations.mjs", ["pill/crates/plugin/tests/integration_manifest.rs", "pill/crates/plugin/tests/mcp_triggers_w3v3b.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/scripts/harness-smoke-install.sh", ["crates/harness/tests/harness_contracts.rs"]],
   ["pill/scripts/install.sh", ["pill/crates/hub/src/config.rs", "pill/crates/plugin/tests/tui/shots.rs", "pill/crates/tui/src/host.rs"]],
@@ -2053,7 +2053,7 @@ export const RUNTIME_READS_LEFT_TO_CI = Object.freeze([
   // is RUNTIME_READS'.
   ["pill/plugins", "*", "the built-in catalog, read whole"],
   ["pill/plugins/integrations", "*", "the built-in integrations, read whole"],
-  ["pill/client/app/src/settings/integrations/roster.gen.ts", ["pill/crates/hub/src/integrations.rs"], "written from every built-in's manifest, so as they are"],
+  ["pill/client/app/src/settings/integrations/roster.gen.ts", ["pill/crates/hub/src/integrations/tests/catalog.rs"], "written from every built-in's manifest, so as they are"],
   ["pill/client/app/src/settings/integrations/said", ["pill/crates/hub/tests/tools/telemetry.rs"], "scanned with the rest of pill/, which is left too"],
   // Joined with install.sh and install.ps1 alone, which COMPILED_IN_ELSEWHERE plans pill-release for.
   ["pill/scripts", ["pill/crates/release-sign/tests/console.rs", "pill/crates/release/tests/cli.rs"], "the installers' folder"],
