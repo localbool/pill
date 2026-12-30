@@ -126,9 +126,9 @@ html[data-u-at="phone"] .u-set-voice .u-list .u-row.u-set-in > .u-row-e {
   font: var(--u-t-ui);
   cursor: pointer;
 }
-@media (hover: hover) {
+@media (hover: hover), (any-hover: hover) and (any-pointer: fine) {
   .u-set-voice .u-set-field > input[type="file"]::file-selector-button:hover {
-    opacity: 0.84;
+    background-image: linear-gradient(var(--u-wash), var(--u-wash));
   }
 }
 .u-set-voice .u-set-hint {
@@ -273,7 +273,7 @@ html[data-u-kb] .bd .app.r27:not(.phn)>.main.akv[data-citing] :is(.akb,.um-secre
 .slb{align-items:center;gap:2px;padding:4px;border-radius:var(--u-r-pill)}
 .slb .btn{display:inline-flex;align-items:center;gap:6px;border-radius:var(--u-r-pill);background:none;color:var(--u-text)}
 .slb .btn:is(:active,:focus-visible){background:var(--u-float-step);opacity:1}
-@media (hover:hover){.slb .btn:hover{background:var(--u-float-step);opacity:1}}
+@media (hover:hover){.slb .btn:hover{--u-wash:transparent;background:var(--u-float-step)}}
 .slb .q{padding-inline:8px 12px}
 /* Under a finger, and on a phone: 44px targets. */
 @media (any-hover:none),(pointer:coarse){.slb .btn{min-width:44px;height:44px}}

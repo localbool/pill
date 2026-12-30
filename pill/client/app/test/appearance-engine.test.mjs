@@ -72,7 +72,7 @@ test("a palette's sheet holds colors alone, for Dark and for Light, over the pag
   assert.equal(S.safeVar("--u-ground", "url(x)"), false);
   assert.equal(S.safeVar("--u-ground;x", "#000000"), false);
   // An accent over Pill Default says only what an accent takes.
-  assert.deepEqual(Object.keys(S.lookOf(P.PILL, "teal").dark), ["--u-button", "--u-on-button", "--u-caret", "--u-select", "--u-current"]);
+  assert.deepEqual(Object.keys(S.lookOf(P.PILL, "teal").dark), ["--u-button", "--u-on-button", "--u-wash-pri", "--u-caret", "--u-select", "--u-current"]);
   // A name on the agent board reads on every surface of every palette; the hues are design/app.css's own.
   const board = readFileSync(join(SRC, "design/app.css"), "utf8");
   for (const [mode, shade] of [["ink", "dark"], ["paper", "light"]]) {

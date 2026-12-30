@@ -20,6 +20,7 @@ import "./design/pierre.css";
 import "./design/dictation.css";
 import "./design/app.css";
 import "./design/unified.css";
+import "./design/hover-fill.css";
 // The Appearance choices over the tokens above: the text's scale, a palette, an accent, density, the reading width.
 import "./appearance/appearance.css";
 import "./design/places.css";

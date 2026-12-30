@@ -391,6 +391,10 @@ html[data-u-at="desk"] .u-mp-row:is(:hover, :has(:focus-visible), .u-mp-pt, .u-m
   background: color-mix(in srgb, var(--u-text) 10%, var(--u-step));
   color: var(--u-text);
 }
+/* See-through on the chip, so it steps on with the chip's own fill under the pointer. */
+.u-mp-chip-src {
+  background: color-mix(in srgb, var(--u-text) 10%, transparent);
+}
 /* On the shut chip it is whole until the line has no room; then the words two keys share give way, never what tells them
    apart (`ChipSource`). */
 .u-mp-chip-src {

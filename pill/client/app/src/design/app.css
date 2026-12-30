@@ -534,7 +534,6 @@ html[data-u-kb] .bd .app.r27.phn>.main:not(:where(.tm-host)):has(.u-phone-foot){
 .ask>.wh{margin:4px 0 0}
 .ask h3{align-items:center}
 .ask-tg{flex:1;min-width:0;display:inline-flex;align-items:baseline;text-align:start;padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}
-.ask-tg:hover{opacity:.84}
 .ask-end{margin-left:auto;display:inline-flex;align-items:center;gap:4px;flex:none}
 .ask-end .hx{margin-left:0}
 .ask-min{width:32px;height:32px;min-width:32px;min-height:32px;margin-block:-2px;border-radius:8px;color:var(--text-2)}
@@ -902,7 +901,6 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .stfr>.ilb>.tip{top:calc(100% - 2px);max-width:min(280px,calc(100vw - 48px))}
 .s10g .stf .sel,.s10g .stfv>.sel{position:relative;display:inline-flex;max-width:100%}
 .s10g .stf .sel select{min-width:0;max-width:calc(100% + 4px);height:32px;margin:0;padding:0 26px 0 12px;border:4px solid transparent;border-inline-width:0;border-radius:999px;background:var(--ctl,var(--step)) padding-box;color:var(--text);font:var(--t-ui);text-overflow:ellipsis;-webkit-appearance:none;appearance:none;field-sizing:content;cursor:pointer}
-.s10g .stf .sel select:hover{opacity:.84}
 .s10g .stf .sel select:focus-visible{outline:2px solid var(--text);outline-offset:0}
 .s10g .stf .sel .ic{position:absolute;top:50%;right:10px;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);translate:0 -50%;pointer-events:none;color:var(--text-2)}
 .s10g .stf .fld{display:flex;align-items:center;height:32px;gap:8px}
@@ -1211,7 +1209,6 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10m .ab-btn:is(.sec,.ab-sec){background:var(--ab-surface);color:var(--text)}
 .s10m .ab-btn:is(.sec,.ab-sec):hover{background:var(--ab-raised)}
 .s10m .ab-btn.inv{background:var(--text);color:var(--ground)}
-.s10m .ab-btn.inv:hover{opacity:.9}
 .s10m .ab-seg{display:inline-flex;padding:3px;border-radius:999px;background:var(--ab-surface)}
 .s10m .ab-seg>[data-slot=segmented-control-item]{height:26px;padding:0 12px;border-radius:999px;color:var(--text-2);font:500 13px/1 var(--pd-sans);cursor:pointer}
 .s10m .ab-seg>[data-slot=segmented-control-item]:is([aria-checked=true],[data-checked]){background:var(--ab-raised);color:var(--text)}
@@ -1376,7 +1373,6 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10m .ab-t{display:block;color:var(--text)}
 .s10m .ab-sub{display:block;color:var(--text-2);font:var(--t-time)}
 .s10m .ab-mini{height:24px;padding:0 8px;border:0;border-radius:999px;background:var(--ab-raised);color:var(--text);font:500 12px/1 var(--pd-sans);cursor:pointer}
-.s10m .ab-mini:hover{opacity:.85}
 
 /* the agent card, the dialogs, the toast */
 .ab-card{width:344px;max-width:calc(100vw - 16px);max-height:var(--u-pop-room,calc(var(--app-h,100dvh) - 16px));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:14px;border-radius:12px;background:var(--ab-surface,#1D1E1B);color:var(--text);box-shadow:var(--ab-float);transform-origin:var(--transform-origin)}

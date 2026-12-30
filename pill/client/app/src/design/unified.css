@@ -68,6 +68,15 @@
   --u-switch-track: color-mix(in srgb, var(--u-text) var(--u-switch-mix), transparent);
   --u-switch-track-hover: color-mix(in srgb, var(--u-text) var(--u-switch-mix-hover), transparent);
 
+  /* What a filled control takes under the pointer (hover-fill.css): a wash of the text over whatever fill it has, and its
+     quiet ink and the fault's come toward the text, so each still reads on the step. A primary's wash is its own words'
+     colour; where those would stop reading (an accent, a member's own button) the palette says another (`fillWash`,
+     appearance/color.ts). */
+  --u-wash: color-mix(in srgb, var(--u-text) 6%, transparent);
+  --u-wash-pri: color-mix(in srgb, var(--u-on-button) 14%, transparent);
+  --u-lit-2: color-mix(in srgb, var(--u-text) 50%, var(--u-text-2));
+  --u-lit-fault: color-mix(in srgb, var(--u-text) 40%, var(--u-fault));
+
   /* Only what floats has a shadow; nothing has a border and a shadow. */
   --u-shadow-pop: 0 1px 2px var(--u-shade), 0 8px 16px -8px var(--u-shade);
   --u-shadow-float: 0 1px 2px var(--u-shade), 0 12px 28px -8px var(--u-shade);
@@ -201,6 +210,10 @@ html[data-mode="paper"] .pd[data-mode="ink"] {
   --u-find-current-fg: var(--u-ground);
   --u-switch-track: color-mix(in srgb, var(--u-text) var(--u-switch-mix), transparent);
   --u-switch-track-hover: color-mix(in srgb, var(--u-text) var(--u-switch-mix-hover), transparent);
+  --u-wash: color-mix(in srgb, var(--u-text) 6%, transparent);
+  --u-wash-pri: color-mix(in srgb, var(--u-on-button) 14%, transparent);
+  --u-lit-2: color-mix(in srgb, var(--u-text) 50%, var(--u-text-2));
+  --u-lit-fault: color-mix(in srgb, var(--u-text) 40%, var(--u-fault));
   --u-shadow-pop: 0 1px 2px var(--u-shade), 0 8px 16px -8px var(--u-shade);
   --u-shadow-float: 0 1px 2px var(--u-shade), 0 12px 28px -8px var(--u-shade);
   --u-shadow-window: 0 2px 4px var(--u-shade), 0 24px 48px -16px var(--u-shade);
@@ -764,13 +777,10 @@ html[data-u-at="phone"] {
   background: var(--u-step);
   color: var(--u-text);
 }
-@media (hover: hover) {
-  .u-btn:hover:not(:disabled) {
-    opacity: 0.84;
-  }
-  .u-btn.quiet:hover:not(:disabled) {
+/* Every other button's fill steps on under the pointer, and its words stay: hover-fill.css. */
+@media (hover: hover), (any-hover: hover) and (any-pointer: fine) {
+  .u-btn.quiet:hover:not(:disabled, [aria-disabled="true"]) {
     background: var(--u-step);
-    opacity: 1;
   }
 }
 /* An icon button's hover: a mouse's, or a trackpad's beside a finger (an iPad's, whose primary pointer does not hover);
@@ -822,6 +832,10 @@ html[data-u-at="phone"] .u-btn {
   @media (hover: hover) {
     .u-btn.quiet:hover:not(:disabled, [aria-disabled="true"]) {
       box-shadow: inset 0 0 0 1px var(--u-rule);
+    }
+    /* No tone steps here: the edge says it, in the system's own colour. */
+    .u-btn:not(.quiet, .pri):hover:not(:disabled, [aria-disabled="true"]) {
+      --u-rule: Highlight;
     }
   }
   /* The system's disabled ink says it, never a dimmed one (`--u-dim`: K21's rule below and the wizard's read it). */
