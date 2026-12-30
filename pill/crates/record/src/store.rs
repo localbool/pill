@@ -54,6 +54,10 @@ pub(crate) const NOTES_OF_PAGE: &str = "json_extract(body, '$.page') = ?";
 /// ([`SqliteStore::integration_grants_of`]).
 pub(crate) const INTEGRATION_GRANTS_OF: &str = "thread = ?";
 
+/// A thread's own Allow once grants of one integration, by the same index
+/// ([`SqliteStore::integration_grants_of_in`]).
+pub(crate) const INTEGRATION_GRANTS_OF_IN: &str = "thread = ? AND integration_id = ?";
+
 /// The open items one thread claims, by the `claim_thread` index.
 pub(crate) const OPEN_ITEMS_CLAIMED_BY: &str = "claim_thread = ? AND state = 'open'";
 
@@ -1924,9 +1928,18 @@ impl SqliteStore {
     /// The Allow once grants given to `thread`, of any integration, lapsed
     /// or not (`IntegrationThreadGrant::holds_for` says which hold), read
     /// through the grants' `thread` index: no other thread's are read. What
-    /// a thread may use is resolved from its own alone, as every turn starts.
+    /// it may use of one integration is resolved from its grants of that one
+    /// alone ([`SqliteStore::integration_grants_of_in`]).
     pub fn integration_grants_of(&self, thread: &ThreadId) -> Result<Vec<IntegrationThreadGrant>, StoreError> {
         Ok(ctx::list::<IntegrationThreadGrant>(&self.conn, INTEGRATION_GRANTS_OF, &[Sql::Text(thread.to_string())])?)
+    }
+
+    /// The Allow once grants of `integration` given to `thread`, lapsed or
+    /// not, as [`SqliteStore::integration_grants_of`] reads them all: another
+    /// thread's, or one of another integration, that does not read is no
+    /// error here, and one of its own is.
+    pub fn integration_grants_of_in(&self, thread: &ThreadId, integration: &str) -> Result<Vec<IntegrationThreadGrant>, StoreError> {
+        Ok(ctx::list::<IntegrationThreadGrant>(&self.conn, INTEGRATION_GRANTS_OF_IN, &[Sql::Text(thread.to_string()), Sql::Text(integration.to_owned())])?)
     }
 
     /// The profiles of `integration`, read as the record's own changes read
@@ -9893,6 +9906,69 @@ mod integration_policies_tests {
 
         spoil(&store, "github", &IntegrationPlace::Home.key());
         assert!(store.integration_policies_of("github").is_err(), "one of its own does not read");
+    }
+}
+
+#[cfg(test)]
+mod integration_grants_tests {
+    use pill_proto::{Actor, Command, Envelope, IntegrationThreadGrant, Output, ThreadId};
+
+    use super::{RecordStore, SqliteStore};
+
+    /// A thread's Allow once grants of an integration are read alone: those
+    /// there now, none ended since, and none of another integration's, or of
+    /// another thread's, which is no error where it does not read. Its own
+    /// that does not is one.
+    #[test]
+    fn a_threads_grants_of_an_integration_are_read_past_all_but_its_own() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let owner = Actor::Member { member: store.init("A workspace", "Its owner", 1_000).unwrap() };
+        let mut sent = 0;
+        let mut tell = |store: &mut SqliteStore, actor: &Actor, name: &str, args: serde_json::Value| {
+            sent += 1;
+            let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+            match store.apply(&Envelope::new(format!("c-{sent}"), actor.clone(), command), 1_000).unwrap().output {
+                Output::Created { row } => row.id,
+                _ => String::new(),
+            }
+        };
+        let project = tell(&mut store, &owner, "project.create", serde_json::json!({ "name": "Atlas" }));
+        let [asking, sibling]: [ThreadId; 2] = ["Fix the retries", "Another task"].map(|title| tell(&mut store, &owner, "thread.create", serde_json::json!({ "title": title, "project": project })).parse().unwrap());
+        for integration in ["github", "linear"] {
+            tell(&mut store, &owner, "integration.connect", serde_json::json!({ "integration_id": integration }));
+        }
+        let mut once = |store: &mut SqliteStore, thread: &ThreadId, integration: &str| {
+            let request = tell(store, &Actor::Hub, "hub.integration_request_access", serde_json::json!({ "thread": thread, "integration_id": integration, "all_profiles": true, "requested_tier": "read_only", "reason": "To read one issue." }));
+            tell(store, &owner, "integration.resolve_access_request", serde_json::json!({ "request": request, "decision": "allow_once" }));
+        };
+        for (thread, integration) in [(&asking, "github"), (&asking, "linear"), (&sibling, "github")] {
+            once(&mut store, thread, integration);
+        }
+        let read = |store: &SqliteStore, thread: &ThreadId, integration: &str| {
+            let grants = store.integration_grants_of_in(thread, integration)?;
+            assert!(grants.iter().all(|grant| grant.thread == *thread && grant.integration_id == integration), "{grants:?}");
+            Ok::<_, super::StoreError>(grants.len())
+        };
+        assert_eq!(store.integration_grants_of(&asking).unwrap().len(), 2, "the premise: of two integrations");
+        assert_eq!([read(&store, &asking, "github").unwrap(), read(&store, &asking, "linear").unwrap(), read(&store, &sibling, "github").unwrap()], [1; 3]);
+        assert_eq!([read(&store, &sibling, "linear").unwrap(), read(&store, &asking, "notion").unwrap()], [0; 2], "given none");
+
+        let change = |store: &SqliteStore, set: &str, thread: &ThreadId, integration: &str| {
+            let sql = format!("UPDATE r_integration_thread_grant SET {set} WHERE thread = ?1 AND integration_id = ?2 AND gone = 0");
+            assert_eq!(store.conn.execute(&sql, [thread.as_str(), integration]).unwrap(), 1, "{integration} to {thread}");
+        };
+        const SPOILED: &str = "body = '~' || body";
+        change(&store, SPOILED, &asking, "linear");
+        assert!(store.integration_grants_of(&asking).is_err(), "the premise: its grant of another does not read");
+        assert_eq!(read(&store, &asking, "github").unwrap(), 1, "past its own of another integration");
+        change(&store, SPOILED, &sibling, "github");
+        assert!(store.all::<IntegrationThreadGrant>().is_err() && read(&store, &sibling, "github").is_err(), "the premise: another thread's does not read");
+        assert_eq!(read(&store, &asking, "github").unwrap(), 1, "past another thread's of the same");
+
+        change(&store, SPOILED, &asking, "github");
+        assert!(read(&store, &asking, "github").is_err(), "its own does not read");
+        change(&store, "gone = 1", &asking, "github");
+        assert_eq!(read(&store, &asking, "github").unwrap(), 0, "ended: no longer read");
     }
 }
 

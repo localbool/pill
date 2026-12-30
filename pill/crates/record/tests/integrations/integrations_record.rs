@@ -570,6 +570,49 @@ fn an_integrations_access_is_told_past_rows_that_have_no_say_in_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What a thread may use of an integration by an Allow once is told past its
+/// own Allow once of another that does not read; where the one of the
+/// integration's own does not, it is an error for the thread alone, never for
+/// its place.
+#[test]
+fn a_threads_access_is_told_past_its_grant_of_another_integration() {
+    use CapabilityTier::{ReadOnly, Standard};
+    let dir = folder("access-past-grant");
+    let path = dir.join("record.db");
+    let mut w = World::with(SqliteStore::open(&path).unwrap());
+    let studio = node(&mut w, "Mac Studio", 1);
+    let atlas = w.project("Atlas");
+    let place = project_place(&atlas);
+    let thread = w.thread(Some(&atlas), "Fix the retries");
+    let mut profiles = Vec::new();
+    for integration in ["github", "notion"] {
+        connect(&mut w, integration, Some(&studio));
+        profiles.push(profile(&mut w, integration, "Work", None, Standard));
+        w.ok(w.member(), set_access(&place, integration, Some(ReadOnly), &[]));
+        let request: IntegrationRequestId = made(&w.hub(ask_for(&thread, integration, profiles.last(), Standard)).unwrap());
+        w.ok(w.member(), answer(&request, IntegrationAccessDecision::AllowOnce));
+    }
+    let on = EffectiveRuntime::Node { node: studio };
+    // The thread's, the level it was given, and the place's.
+    let told = |integration: &str, work: &IntegrationProfileId| {
+        let level = |access: Result<Option<EffectiveIntegrationAccess>, _>| access.ok().map(|access| access.map(|access| access.capability_tier));
+        [
+            level(resolve_integration_access_for_thread(&w.store, &thread, integration, Some(work), Some(&on), w.now)),
+            integration_given_level_for_thread(&w.store, &thread, integration, Some(work), Some(&on), w.now).ok(),
+            level(resolve_integration_access_for_place(&w.store, &place, integration, Some(work), w.now)),
+        ]
+    };
+    let all = [Some(Some(Standard)), Some(Some(Standard)), Some(Some(ReadOnly))];
+    assert_eq!([told("github", &profiles[0]), told("notion", &profiles[1])], [all; 2], "the premise: the thread is given more than its place");
+
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(raw.execute("UPDATE r_integration_thread_grant SET body = '~' || body WHERE integration_id = 'notion' AND gone = 0", []).unwrap(), 1);
+    assert!(w.store.integration_grants_of(&thread).is_err(), "the premise: one of the thread's grants does not read");
+    assert_eq!(told("github", &profiles[0]), all, "past its grant of another integration");
+    assert_eq!(told("notion", &profiles[1]), [None, None, all[2]], "its own grant");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ----------------------------------------------------------- Allow once
 
 /// Open Point 1: Allow once is the asking thread's alone, never the

@@ -8504,7 +8504,7 @@ fn sign_in_ended_as(state: pill_proto::ProfileAuthState) -> bool {
 /// to be found, signed out, by a thread that would have it.
 fn access_were_it_good(store: &SqliteStore, row: &Thread, connections: &[IntegrationConnectionRow], profile: &IntegrationProfileRow, runtime: &EffectiveRuntime, now: Millis) -> Result<Option<pill_proto::EffectiveIntegrationAccess>, StoreError> {
     let good = [IntegrationProfileRow { auth_state: pill_proto::ProfileAuthState::Ok, ..profile.clone() }];
-    let (policies, thread_grants) = (store.integration_policies_of(&profile.integration_id)?, store.integration_grants_of(&row.id)?);
+    let (policies, thread_grants) = (store.integration_policies_of(&profile.integration_id)?, store.integration_grants_of_in(&row.id, &profile.integration_id)?);
     let view = pill_proto::IntegrationAccessView { connections, profiles: &good, policies: &policies, thread_grants: &thread_grants };
     let reaching = crate::reach::reaching_any(store, row)?;
     Ok(pill_proto::resolve_integration_access(&view, &pill_proto::IntegrationWork::thread(&reaching, row, Some(runtime)), &profile.integration_id, Some(&profile.id), now))
@@ -8515,10 +8515,11 @@ fn access_were_it_good(store: &SqliteStore, row: &Thread, connections: &[Integra
 /// given them, so a `stdio_mcp` run its host could not plan is left out;
 /// a call's check needs no run planned (its host was sent one, or not).
 ///
-/// Each integration's connection and profiles ([`enabled_rows_of`]), and what
-/// each place may use of it, are read alone: one whose own do not read is
-/// given to no thread, none of its profiles either, said in the hub's log,
-/// and keeps no other from being. Any other error is the whole's.
+/// Each integration's connection and profiles ([`enabled_rows_of`]), what each
+/// place may use of it, and the thread's own Allow once grants of it, are read
+/// alone: one whose own do not read is not given to the thread, none of its
+/// profiles either, said in the hub's log, and keeps no other from being. Any
+/// other error is the whole's.
 #[allow(clippy::too_many_arguments)]
 fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &EffectiveRuntime, node: Option<&NodeId>, in_place: bool, resolving: bool) -> Result<Vec<BridgedServer>, StoreError> {
     let mut out: Vec<BridgedServer> = Vec::new();
@@ -8657,7 +8658,7 @@ struct Hosted {
 /// no text at all (`ctx::list`). Only these are listed: any other (the
 /// store locked, a query it does not take, a table gone) is the store's, says
 /// nothing of a row, and is never taken for an integration that is not there.
-fn is_unreadable_row_error(err: &StoreError) -> bool {
+pub(crate) fn is_unreadable_row_error(err: &StoreError) -> bool {
     use rusqlite::Error as Sql;
     matches!(err, StoreError::Json(_) | StoreError::Sql(Sql::InvalidColumnType(..) | Sql::FromSqlConversionFailure(..) | Sql::Utf8Error(..)))
 }
@@ -20629,6 +20630,48 @@ mod tests {
             assert_eq!(given().await.unwrap(), SERVERS, "{integration}'s policy, sign-ins ended: read again");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A thread is given its Integrations' MCP servers past its Allow once of
+    /// another, a program or an MCP server, that does not read, and is
+    /// answered of each one's access all the same; of one whose own does not,
+    /// none, beside the rest and a server added by hand. So it is of those
+    /// whose sign-in ended, found signed out. A store that does not answer is
+    /// an error, never no servers.
+    #[test]
+    fn a_thread_is_given_its_servers_past_an_allow_once_that_does_not_read() {
+        use crate::integrations::tests::Unread;
+        use pill_proto::ProfileAuthState;
+        const ALL: [&str; 4] = ["exa", "github", "notion", "perplexity"];
+        let mut w = Unread::new("mcp-given-past-grant", &ALL);
+        ALL.iter().for_each(|integration| w.once(integration));
+        w.owner("mcp_server.add", serde_json::json!({ "name": "notes", "host_node": w.node, "transport": { "kind": "stdio", "command": "notes-mcp" } }));
+        let (bridge, runtime) = (Bridge::built_in(Unread::NOW), w.runtime());
+        for state in [ProfileAuthState::Ok, ProfileAuthState::Expired] {
+            ALL.iter().for_each(|integration| w.found(integration, state));
+            let w = &w;
+            let given = || bridged(&w.store, &bridge, &w.row, &runtime, None, false, false).map(|all| all.into_iter().map(|server| server.name).collect::<Vec<_>>());
+            let but = |one: &str| ALL.into_iter().filter(|of| !["github", one].contains(of)).map(str::to_owned).collect::<Vec<_>>();
+            // Those a turn is given, the one added by hand among them: none
+            // of Notion's, which nobody signed in here.
+            let turn = || resolve_with(&w.store, Some(&bridge), &w.row, Some(&runtime), &w.node, true).unwrap().into_iter().map(|server| server.name).collect::<Vec<_>>();
+            let of_turn = |one: &str| ["exa", "notes", "perplexity"].into_iter().filter(|of| *of == "notes" || (state == ProfileAuthState::Ok && *of != one)).map(str::to_owned).collect::<Vec<_>>();
+            assert_eq!((given().unwrap(), turn()), (but("none"), of_turn("none")), "{state:?}: the premise, each by its Allow once");
+            let profiles = ALL.map(|of| w.profiles(of).remove(0).id);
+            for integration in ALL {
+                w.spoiled(Unread::GRANTS, integration, || {
+                    assert_eq!((given().unwrap(), turn()), (but(integration), of_turn(integration)), "{state:?}: {integration}'s grant");
+                    for (of, profile) in ALL.into_iter().zip(&profiles) {
+                        let used = pill_record::resolve_integration_access_for_thread(&w.store, &w.row.id, of, Some(profile), Some(&runtime), Unread::NOW);
+                        let level = pill_record::integration_given_level_for_thread(&w.store, &w.row.id, of, Some(profile), Some(&runtime), Unread::NOW);
+                        let stands = (of != integration).then_some((state == ProfileAuthState::Ok).then_some(CapabilityTier::Standard));
+                        assert_eq!((used.ok().map(|access| access.map(|access| access.capability_tier)), level.ok()), (stands, stands), "{state:?}: {of}, {integration}'s grant");
+                    }
+                });
+            }
+            assert_eq!(given().unwrap(), but("none"), "{state:?}: read again");
+            w.refused_without(Unread::GRANTS, given);
+        }
     }
 
     /// A machine whose last catalog left a server out as its integration's

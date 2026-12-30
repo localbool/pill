@@ -70,7 +70,7 @@ use pill_proto::assistant::{A2aKind, A2aParty, A2aSend};
 use pill_proto::ask::{AnswerValue, Ask, AskState, PartSpec};
 use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, McpProbe};
 use pill_proto::{
-    Command, Compartment, Connection, ConnectionBackend, ConnectionId, ConnectionState, HubState, IntegrationAccessPolicy, IntegrationCheckedAt, IntegrationConnectionRow, IntegrationPlace, IntegrationProfileChecked,
+    Command, Compartment, Connection, ConnectionBackend, ConnectionId, ConnectionState, HubState, IntegrationCheckedAt, IntegrationConnectionRow, IntegrationPlace, IntegrationProfileChecked,
     IntegrationProfileId, IntegrationProfileRow, Millis, ProfileAuthState, Project, ProjectState, Reach, RuleId, ThreadReach, Workspace, WORKSPACE_KEY,
 };
 use pill_record::{RecordStore, SqliteStore, StoreError};
@@ -1083,8 +1083,8 @@ pub fn profile_scope(store: &SqliteStore, row: &IntegrationProfileRow) -> Result
     if let Some(reach) = row.git_config.as_ref().and_then(|git| git.legacy_reach.as_ref()) {
         return reach_scope(store, reach);
     }
-    for policy in store.all::<IntegrationAccessPolicy>()? {
-        if policy.integration_id != row.integration_id || !(policy.all_profiles || policy.profiles.iter().any(|grant| grant.profile == row.id)) {
+    for policy in store.integration_policies_of(&row.integration_id)? {
+        if !(policy.all_profiles || policy.profiles.iter().any(|grant| grant.profile == row.id)) {
             continue;
         }
         match &policy.place {
@@ -2556,6 +2556,20 @@ mod tests {
         }
         w.checked(&home, Found::Ok).await;
         (home, client)
+    }
+
+    /// What a sign-in reaches is said past another integration's policy that
+    /// does not read; its own that does not is an error, never nothing given.
+    #[test]
+    fn what_a_profile_reaches_is_said_past_another_integrations_policy() {
+        use super::super::tests::Unread;
+        let w = Unread::new("health-scope-past", &["github", "docker"]);
+        let row = w.profiles("github").remove(0);
+        let scope = || profile_scope(&w.store, &row);
+        assert_eq!(scope().unwrap(), ["Ops"], "the premise");
+        w.spoiled(Unread::POLICIES, "docker", || assert_eq!(scope().unwrap(), ["Ops"], "another's"));
+        w.spoiled(Unread::POLICIES, "github", || assert!(scope().is_err(), "its own"));
+        w.refused_without(Unread::POLICIES, scope);
     }
 
     /// Scenario 1: a sign-in found ended by a check is told to the owner's

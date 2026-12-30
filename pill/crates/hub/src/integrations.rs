@@ -2831,50 +2831,52 @@ pub const RUNTIME_UNKNOWN: &str = "where this thread runs is not known: it uses 
 
 /// The profiles of an integration `thread` may use where it runs, each
 /// with its access (for one with no profiles, its whole use); none for a
-/// runtime not known. A profile not listed here is invisible to it.
+/// runtime not known. A profile not listed here is invisible to it. Read
+/// from this integration's rows alone: another's that does not read is no
+/// error, and its own is.
 fn usable(store: &SqliteStore, thread: &ThreadId, integration: &str, profiles: &[IntegrationProfileRow], runtime: Option<&EffectiveRuntime>, now: pill_proto::Millis) -> Result<Vec<(Option<IntegrationProfileRow>, EffectiveIntegrationAccess)>, pill_record::StoreError> {
     if runtime.is_none() {
         return Ok(Vec::new());
     }
     let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(Vec::new()) };
-    let connections = store.all::<IntegrationConnectionRow>()?;
-    Ok(ThreadUse::read(store, &row, &connections)?.usable(integration, profiles, runtime, now))
+    let connection = store.integration_connection_of(integration)?;
+    ThreadUse::read(store, &row)?.usable(integration, connection.as_ref(), profiles, runtime, now)
 }
 
 /// What a thread's use of every integration is resolved from
 /// ([`pill_proto::resolve_integration_access`], as
-/// `pill_record::resolve_integration_access_for_thread` resolves one),
-/// read once: its opening and its list of tools ask of each integration
-/// connected as every turn starts. Its Allow once grants are read by its own
-/// index alone (`SqliteStore::integration_grants_of`), the rest from the
-/// small integration tables: fit for the record's short readers.
+/// `pill_record::resolve_integration_access_for_thread` resolves one): the
+/// reach of its work, read once, as its opening asks of each integration
+/// connected as every turn starts; and, for each asked of, what the places
+/// may use of that one (`SqliteStore::integration_policies_of`) and the
+/// thread's Allow once grants of it (`SqliteStore::integration_grants_of_in`),
+/// each by its index: fit for the record's short readers.
 struct ThreadUse<'a> {
+    store: &'a SqliteStore,
     row: &'a Thread,
     reaching: pill_proto::Reaching,
-    connections: &'a [IntegrationConnectionRow],
-    policies: Vec<pill_proto::IntegrationAccessPolicy>,
-    thread_grants: Vec<pill_proto::IntegrationThreadGrant>,
 }
 
 impl ThreadUse<'_> {
-    /// `connections`: every connection the record keeps, as read already.
-    fn read<'a>(store: &SqliteStore, row: &'a Thread, connections: &'a [IntegrationConnectionRow]) -> Result<ThreadUse<'a>, pill_record::StoreError> {
-        Ok(ThreadUse { row, reaching: crate::reach::reaching(store, row)?, connections, policies: store.all()?, thread_grants: store.integration_grants_of(&row.id)? })
+    fn read<'a>(store: &'a SqliteStore, row: &'a Thread) -> Result<ThreadUse<'a>, pill_record::StoreError> {
+        Ok(ThreadUse { store, row, reaching: crate::reach::reaching(store, row)? })
     }
 
-    /// [`usable`], from these rows and the `profiles` given.
-    fn usable(&self, integration: &str, profiles: &[IntegrationProfileRow], runtime: Option<&EffectiveRuntime>, now: pill_proto::Millis) -> Vec<(Option<IntegrationProfileRow>, EffectiveIntegrationAccess)> {
+    /// [`usable`], from the integration's `connection` and the `profiles`
+    /// given.
+    fn usable(&self, integration: &str, connection: Option<&IntegrationConnectionRow>, profiles: &[IntegrationProfileRow], runtime: Option<&EffectiveRuntime>, now: pill_proto::Millis) -> Result<Vec<(Option<IntegrationProfileRow>, EffectiveIntegrationAccess)>, pill_record::StoreError> {
         if runtime.is_none() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let view = pill_proto::IntegrationAccessView { connections: self.connections, profiles, policies: &self.policies, thread_grants: &self.thread_grants };
+        let (policies, thread_grants) = (self.store.integration_policies_of(integration)?, self.store.integration_grants_of_in(&self.row.id, integration)?);
+        let view = pill_proto::IntegrationAccessView { connections: connection.map_or(&[], std::slice::from_ref), profiles, policies: &policies, thread_grants: &thread_grants };
         let work = pill_proto::IntegrationWork::thread(&self.reaching, self.row, runtime);
         let access = |profile: Option<&IntegrationProfileRow>| pill_proto::resolve_integration_access(&view, &work, integration, profile.map(|p| &p.id), now);
         let own: Vec<&IntegrationProfileRow> = profiles.iter().filter(|p| p.integration_id == integration).collect();
         if own.is_empty() {
-            return access(None).map(|access| (None, access)).into_iter().collect();
+            return Ok(access(None).map(|access| (None, access)).into_iter().collect());
         }
-        own.into_iter().filter_map(|p| access(Some(p)).map(|access| (Some(p.clone()), access))).collect()
+        Ok(own.into_iter().filter_map(|p| access(Some(p)).map(|access| (Some(p.clone()), access))).collect())
     }
 }
 
@@ -4729,6 +4731,11 @@ fn usable_cli(entry: &Entry, mut given: Vec<(Option<IntegrationProfileRow>, Capa
 /// level of each, or left out where that says none. A workspace with none on
 /// reads its connections alone, and one with none signed in its profiles
 /// besides: never where the thread runs, nor what it is given.
+///
+/// What it is given of each is read alone ([`ThreadUse::usable`]): one whose
+/// own policies, or the thread's grants of it, do not read is left out, said
+/// in the hub's log, and keeps no other from being. Any other error is the
+/// whole's.
 fn usable_up_to<T>(
     store: &SqliteStore,
     row: &Thread,
@@ -4753,12 +4760,26 @@ fn usable_up_to<T>(
         return Ok(Vec::new());
     }
     let Some(runtime) = effective_runtime_for_opening(store, row)? else { return Ok(Vec::new()) };
-    let uses = ThreadUse::read(store, row, &connections)?;
-    let found = on.into_iter().filter_map(|(connection, entry)| {
-        let given = described_tiers(entry, reach_allowed(entry, Some(connection)), uses.usable(&entry.id, &profiles, Some(&runtime), now), Some(&runtime));
-        if given.is_empty() { None } else { said(entry, given) }
-    });
-    Ok(found.take(most).collect())
+    let uses = ThreadUse::read(store, row)?;
+    let mut found = Vec::new();
+    for (connection, entry) in on {
+        if found.len() >= most {
+            break;
+        }
+        let used = match uses.usable(&entry.id, Some(connection), &profiles, Some(&runtime), now) {
+            Ok(used) => used,
+            Err(err) if crate::mcp_proxy::is_unreadable_row_error(&err) => {
+                eprintln!("pill-hub: thread {} is not told of {}, as what it may use of it could not be read: {err}", row.id, entry.name());
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        let given = described_tiers(entry, reach_allowed(entry, Some(connection)), used, Some(&runtime));
+        if !given.is_empty() {
+            found.extend(said(entry, given));
+        }
+    }
+    Ok(found)
 }
 
 /// Whether every way in to an integration is finished with a code its page
@@ -9502,8 +9523,8 @@ fn told_of_profile(store: &SqliteStore, profile: &IntegrationProfileRow) -> bool
 /// read as one of no compartment would pass for open work.
 fn assistant_sees_integration(store: &SqliteStore, integration: &str) -> Result<bool, pill_record::StoreError> {
     let mut given = false;
-    for policy in store.all::<pill_proto::IntegrationAccessPolicy>()? {
-        if policy.integration_id != integration || !policy.all_profiles {
+    for policy in store.integration_policies_of(integration)? {
+        if !policy.all_profiles {
             continue;
         }
         let projects = match policy.place.project() {
@@ -10195,9 +10216,9 @@ pub struct RoutineUse {
 /// `at`: the runtime the use is made from (a gate's node), held to the
 /// place's runtime scope as a thread there would be
 /// (`IntegrationWork::place_at`); none for a trigger, which runs on its
-/// host's own manifest words.
+/// host's own manifest words. Read from this integration's rows alone.
 pub fn routine_use(store: &SqliteStore, scope: &pill_proto::Scope, integration: &str, profile_named: &str, at: Option<&EffectiveRuntime>, now: pill_proto::Millis) -> Result<Option<RoutineUse>, pill_record::StoreError> {
-    let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == integration).collect();
+    let profiles = store.integration_profiles_of(integration)?;
     let profile = profiles.iter().find(|p| p.id.as_str() == profile_named || p.slug == profile_named).cloned();
     if profile.is_none() && !(profiles.is_empty() && profile_named == DEFAULT_PROFILE) {
         return Ok(None);
@@ -10210,13 +10231,13 @@ pub fn routine_use(store: &SqliteStore, scope: &pill_proto::Scope, integration: 
     // where its use is made from is held to that policy's runtime scope,
     // as `IntegrationWork::place_at` holds it.
     if let Some(at) = at {
-        let scope = store.all::<pill_proto::IntegrationAccessPolicy>()?.into_iter().find(|p| p.place == place && p.integration_id == integration).map(|p| p.runtime);
+        let scope = store.integration_policies_of(integration)?.into_iter().find(|p| p.place == place).map(|p| p.runtime);
         let holds = scope.is_none_or(|runtime| pill_proto::AccessPolicy { audience: pill_proto::AudienceScope::All, runtime }.runtime_allows(Some(at)));
         if !holds {
             return Ok(None);
         }
     }
-    let owner_proxy = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == integration).and_then(|c| c.proxy_allowed);
+    let owner_proxy = store.integration_connection_of(integration)?.and_then(|c| c.proxy_allowed);
     Ok(Some(RoutineUse { profile, access, owner_proxy }))
 }
 
@@ -19430,5 +19451,185 @@ pub(crate) mod tests {
         }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A workspace whose integrations' rows are made not to read, one
+    /// integration's at a time: a machine, and a project with a thread on it.
+    pub(crate) struct Unread {
+        pub(crate) store: SqliteStore,
+        pub(crate) node: NodeId,
+        pub(crate) project: pill_proto::ProjectId,
+        /// The thread's row, as it runs on the machine.
+        pub(crate) row: Thread,
+        owner: Actor,
+        sent: u32,
+        dir: std::path::PathBuf,
+    }
+
+    impl Unread {
+        pub(crate) const NOW: pill_proto::Millis = 1_800_000_000_000;
+        pub(crate) const CONNECTIONS: &str = "r_integration_connection";
+        pub(crate) const PROFILES: &str = "r_integration_profile";
+        pub(crate) const POLICIES: &str = "r_integration_access";
+        pub(crate) const GRANTS: &str = "r_integration_thread_grant";
+
+        /// With each of `integrations` as [`Unread::give`] gives it.
+        pub(crate) fn new(name: &str, integrations: &[&str]) -> Unread {
+            let dir = crate::nodes::door_tests::scratch(name);
+            let mut store = SqliteStore::open(dir.join("record.db")).unwrap();
+            let owner = Actor::Member { member: store.init("A workspace", "Its owner", Unread::NOW).unwrap() };
+            let mut sent = 0;
+            let mut made = |name: &str, args: Value| Unread::tell(&mut store, &mut sent, &owner, name, args);
+            let node: NodeId = made("node.pair", json!({ "name": "Studio", "public_key": crate::keys::digest("a-studios-key") })).parse().unwrap();
+            let project = made("project.create", json!({ "name": "Ops" }));
+            let thread = made("thread.create", json!({ "title": "look", "project": project }));
+            let row = Thread { node: Some(node.clone()), ..store.find::<Thread>(&thread).unwrap().unwrap() };
+            let mut world = Unread { store, node, project: project.parse().unwrap(), row, owner, sent, dir };
+            integrations.iter().for_each(|integration| world.give(integration));
+            world
+        }
+
+        fn tell(store: &mut SqliteStore, sent: &mut u32, by: &Actor, name: &str, args: Value) -> String {
+            use pill_record::RecordStore;
+            *sent += 1;
+            let command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            match store.apply(&pill_proto::Envelope::new(format!("c-{sent}"), by.clone(), command), Unread::NOW).unwrap_or_else(|why| panic!("{name}: {why:?}")).output {
+                pill_proto::Output::Created { row } => row.id,
+                _ => String::new(),
+            }
+        }
+
+        /// What the owner does: the id of what it made, if anything.
+        pub(crate) fn owner(&mut self, name: &str, args: Value) -> String {
+            Unread::tell(&mut self.store, &mut self.sent, &self.owner, name, args)
+        }
+
+        pub(crate) fn hub(&mut self, name: &str, args: Value) -> String {
+            Unread::tell(&mut self.store, &mut self.sent, &Actor::Hub, name, args)
+        }
+
+        /// Connected on the machine, its one profile (`work`) signed in, and
+        /// the whole of it given the project to read.
+        pub(crate) fn give(&mut self, integration: &str) {
+            self.owner("integration.connect", json!({ "integration_id": integration, "default_node": self.node }));
+            self.owner("integration.profile_add", json!({ "integration_id": integration, "name": "Work", "slug": "work", "capability_tier": "standard" }));
+            self.found(integration, ProfileAuthState::Ok);
+            self.owner("integration.set_access", json!({ "place": { "kind": "project", "project": self.project }, "integration_id": integration, "all_profiles": true, "max_capability_tier": "read_only" }));
+        }
+
+        /// Its profile's sign-in as a check finds it.
+        pub(crate) fn found(&mut self, integration: &str, state: ProfileAuthState) {
+            let profile = self.profiles(integration).remove(0).id;
+            self.hub("hub.integration_profile_checked", json!({ "profile": profile, "auth_state": state }));
+        }
+
+        /// Allowed once to the thread, at more than its project is given.
+        pub(crate) fn once(&mut self, integration: &str) {
+            let ask = json!({ "thread": self.row.id, "integration_id": integration, "all_profiles": true, "requested_tier": "standard", "reason": "To open one issue." });
+            let request = self.hub("hub.integration_request_access", ask);
+            self.owner("integration.resolve_access_request", json!({ "request": request, "decision": "allow_once" }));
+        }
+
+        pub(crate) fn profiles(&self, integration: &str) -> Vec<IntegrationProfileRow> {
+            self.store.integration_profiles_of(integration).unwrap()
+        }
+
+        pub(crate) fn runtime(&self) -> EffectiveRuntime {
+            EffectiveRuntime::Node { node: self.node.clone() }
+        }
+
+        /// What `read` says while the one row of `integration` in `table`
+        /// does not read.
+        pub(crate) fn spoiled<T>(&self, table: &str, integration: &str, read: impl FnOnce() -> T) -> T {
+            let set = |body: &str| crate::remote_mcp_oauth::tests::in_one_row(&self.dir.join("record.db"), &format!("UPDATE {table} SET body = {body} WHERE integration_id = '{integration}'"));
+            set("'~' || body");
+            let whole = match table {
+                Unread::CONNECTIONS => self.store.all::<IntegrationConnectionRow>().map(|rows| rows.len()),
+                Unread::PROFILES => self.store.all::<IntegrationProfileRow>().map(|rows| rows.len()),
+                Unread::POLICIES => self.store.all::<pill_proto::IntegrationAccessPolicy>().map(|rows| rows.len()),
+                _ => self.store.all::<pill_proto::IntegrationThreadGrant>().map(|rows| rows.len()),
+            };
+            assert!(whole.is_err(), "{integration}'s {table}: the premise, the whole table does not read");
+            let said = read();
+            set("substr(body, 2)");
+            said
+        }
+
+        /// What `read` says while the store has no `table`: an error, and no
+        /// row's own fault.
+        pub(crate) fn refused_without<T>(&self, table: &str, read: impl FnOnce() -> Result<T, pill_record::StoreError>) {
+            let raw = rusqlite::Connection::open(self.dir.join("record.db")).unwrap();
+            raw.busy_timeout(Duration::from_secs(10)).unwrap();
+            raw.execute_batch(&format!("PRAGMA legacy_alter_table = ON; ALTER TABLE {table} RENAME TO its_away")).unwrap();
+            let said = read().map(|_| ());
+            raw.execute_batch(&format!("ALTER TABLE its_away RENAME TO {table}")).unwrap();
+            assert!(matches!(&said, Err(err @ pill_record::StoreError::Sql(_)) if !crate::mcp_proxy::is_unreadable_row_error(err)), "no {table}: {said:?}");
+        }
+    }
+
+    impl Drop for Unread {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// What a thread may use of an integration, and what its opening tells it
+    /// of, is read past another's policy, or its own Allow once of another,
+    /// that does not read. One whose own does not is an error asked of alone,
+    /// and left out of the opening alone. A store that does not answer is an
+    /// error for both.
+    #[test]
+    fn a_thread_is_told_of_its_integrations_past_one_whose_access_does_not_read() {
+        const ALL: [&str; 3] = ["docker", "github", "wacli"];
+        let mut w = Unread::new("told-past", &ALL);
+        ALL.iter().for_each(|integration| w.once(integration));
+        let (w, runtime) = (&w, w.runtime());
+        let told = || usable_clis(&w.store, &w.row, catalog(), Unread::NOW).map(|clis| clis.into_iter().map(|cli| (cli.id, cli.profiles)).collect::<Vec<_>>());
+        let but = |one: &str| ALL.into_iter().filter(|of| *of != one).map(|of| (of.to_owned(), vec![("work".to_owned(), CapabilityTier::Standard)])).collect::<Vec<_>>();
+        let used = |of: &str, profiles: &[IntegrationProfileRow]| usable(&w.store, &w.row.id, of, profiles, Some(&runtime), Unread::NOW).map(|used| used.into_iter().map(|(_, access)| access.capability_tier).collect::<Vec<_>>());
+        assert_eq!(told().unwrap(), but("none"), "the premise: each by its Allow once");
+        let profiles = ALL.map(|of| w.profiles(of));
+        for table in [Unread::POLICIES, Unread::GRANTS] {
+            for integration in ALL {
+                w.spoiled(table, integration, || {
+                    assert_eq!(told().unwrap(), but(integration), "{integration}'s {table}");
+                    assert!(has_usable_cli(&w.store, &w.row, catalog(), Unread::NOW).unwrap(), "{integration}'s {table}: another is found");
+                    for (of, profiles) in ALL.into_iter().zip(&profiles) {
+                        let said = used(of, profiles);
+                        if of == integration {
+                            assert!(matches!(&said, Err(err) if crate::mcp_proxy::is_unreadable_row_error(err)), "{of}'s own {table}: {said:?}");
+                        } else {
+                            assert_eq!(said.unwrap(), [CapabilityTier::Standard], "{of}, past {integration}'s {table}");
+                        }
+                    }
+                });
+                assert_eq!(told().unwrap(), but("none"), "{integration}'s {table}: read again");
+            }
+            w.refused_without(table, told);
+            w.refused_without(table, || used("github", &profiles[1]));
+        }
+        // Asked of alone, one is read past another's connection too.
+        w.spoiled(Unread::CONNECTIONS, "docker", || assert_eq!(used("github", &profiles[1]).unwrap(), [CapabilityTier::Standard]));
+        w.refused_without(Unread::CONNECTIONS, || used("github", &profiles[1]));
+    }
+
+    /// A routine's use of an integration, and whether the owner's assistant
+    /// may be told of one, are read past another's rows that do not read; its
+    /// own that do not are an error.
+    #[test]
+    fn a_routines_use_and_what_the_assistant_is_told_are_read_past_another_integrations_rows() {
+        let w = Unread::new("routine-past", &["github", "docker"]);
+        let (scope, runtime) = (pill_proto::Scope::Project { project: w.project.clone() }, w.runtime());
+        let used = || routine_use(&w.store, &scope, "github", "work", Some(&runtime), Unread::NOW).map(|used| used.map(|used| (used.profile.unwrap().slug, used.access.capability_tier)));
+        let sees = || assistant_sees_integration(&w.store, "github");
+        let given = Some(("work".to_owned(), CapabilityTier::ReadOnly));
+        assert_eq!((used().unwrap(), sees().unwrap()), (given.clone(), true), "the premise");
+        for table in [Unread::POLICIES, Unread::PROFILES, Unread::CONNECTIONS] {
+            w.spoiled(table, "docker", || assert_eq!((used().unwrap(), sees().unwrap()), (given.clone(), true), "another's {table}"));
+            w.spoiled(table, "github", || assert!(used().is_err(), "its own {table}"));
+            w.refused_without(table, used);
+        }
+        w.spoiled(Unread::POLICIES, "github", || assert!(sees().is_err(), "its own policy"));
+        w.refused_without(Unread::POLICIES, sees);
     }
 }
