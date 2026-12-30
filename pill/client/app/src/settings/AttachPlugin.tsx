@@ -77,13 +77,13 @@ const foundOf = (a: Row): Found[] =>
   ((a.plugins as Row[] | undefined) ?? [])
     .map((p) => ({
       id: str(p.id),
-      name: shownName(str(p.name) || str(p.id)),
+      name: shownName(str(p.name)) || shownName(str(p.id)),
       version: shownName(str(p.version)),
       path: str(p.path),
       taken: p.attached === true || p.installed === true,
       // Where it is set up outside pill.dev, as its manifest says (`plugins.available[].setup_url`, `setup_note`).
       setupUrl: safeHref(p.setup_url),
-      setupNote: str(p.setup_note),
+      setupNote: shownLine(str(p.setup_note)),
       // What its sandboxes may be (`plugins.available[].resources`, from its manifest): `GPUs`, `macOS`.
       badges: p.kind === "sandbox" ? capabilityChips(p.resources) : [],
     }))
@@ -118,7 +118,7 @@ const NAME_SHOWS = /[^\s\u2800\u200C\u200D\p{VS}]/u;
 
 /**
  * The checked plugin's own name, where it can stand as the Name field's placeholder: "" for one the hub's check failed,
- * or that would turn the field's text around, hide some of it or show nothing (a channel plugin's is not checked).
+ * or that would turn the field's text around, hide some of it or show nothing (an older hub checks no channel plugin's).
  */
 export function ownName(v: Pick<Validation, "name" | "checks"> | null): string {
   const name = v?.name.trim() ?? "";
@@ -136,6 +136,14 @@ export function shownName(name: string): string {
   const all = Array.from(name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ""));
   const blank = !all.some((c) => NAME_SHOWS.test(c) && !NAME_REFUSED.test(c));
   return all.map((c) => (c !== " " && (blank || NAME_REFUSED.test(c)) ? `\\u{${c.codePointAt(0)!.toString(16)}}` : c)).join("");
+}
+
+/**
+ * A plugin's own words on one line (its `setup_note`), as the hub's `escape_unseen_line` puts them: each run of white
+ * space with a line break or a tab in it is one space, and the rest is said as `shownName` says a name.
+ */
+export function shownLine(text: string): string {
+  return shownName(text.replace(/\p{White_Space}+/gu, (gap) => (/[\r\n\t]/.test(gap) ? " " : gap)));
 }
 
 /** The checks as rows: passed or failed, what it is, and what the hub saw. */

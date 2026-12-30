@@ -2168,14 +2168,15 @@ impl SandboxPluginManifest {
         if self.name.trim().is_empty() {
             wrong.push("`name` is empty".into());
         }
-        // What follows the numbers (`-rc.1`, `+build.5`) is plain letters,
-        // digits, `.`, `-` and `+`: a version is shown beside the name.
+        // What follows the numbers (`-rc.1`, then `+build.5`) is dotted
+        // parts of plain letters, digits and `-`, none of them empty: a
+        // version is shown beside the name.
         let semver = |v: &str| {
-            let core = v.split(['-', '+']).next().unwrap_or("");
+            let (v, build) = v.split_once('+').map_or((v, None), |(v, build)| (v, Some(build)));
+            let (core, pre) = v.split_once('-').map_or((v, None), |(core, pre)| (core, Some(pre)));
+            let dotted = |text: &str| text.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
             let parts: Vec<&str> = core.split('.').collect();
-            parts.len() == 3
-                && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-                && v[core.len()..].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+            parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) && pre.is_none_or(dotted) && build.is_none_or(dotted)
         };
         if !semver(&self.version) {
             wrong.push(format!("`version` `{}` is not a version such as `1.0.0`", self.version));
@@ -2299,6 +2300,24 @@ pub fn escape_unseen(text: &str) -> String {
         }
     }
     said
+}
+
+/// As [`escape_unseen`], of words that may run over several lines (an
+/// error, a note): the spaces around them go, and each run of white space
+/// that holds a line break or a tab is one space, so they read on along one
+/// line and still forge none.
+pub fn escape_unseen_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    let mut rest = text.trim();
+    while let Some(at) = rest.find(char::is_whitespace) {
+        let (word, after) = rest.split_at(at);
+        let (gap, next) = after.split_at(after.find(|c: char| !c.is_whitespace()).unwrap_or(after.len()));
+        line.push_str(word);
+        line.push_str(if gap.contains(['\r', '\n', '\t']) { " " } else { gap });
+        rest = next;
+    }
+    line.push_str(rest);
+    escape_unseen(&line)
 }
 
 /// The most bytes a provider's fields, packed as JSON, may be.
@@ -2720,6 +2739,27 @@ mod tests {
         }
         for same in ["", "quota: 5 of 5, see https://example.com/a?b=c", "Café 沙箱", "\u{1F468}\u{200D}\u{1F4BB} \u{2601}\u{FE0F}", "می\u{200C}خواهم", "a\\b"] {
             assert_eq!(escape_unseen(same), same);
+        }
+    }
+
+    /// Words over several lines read on along one, nothing else of them
+    /// changed but what would not be seen.
+    #[test]
+    fn a_plugins_lines_are_folded_to_one_and_the_rest_written_out() {
+        for (text, said) in [
+            ("bad key\nask for another", "bad key ask for another"),
+            ("\r\n  bad key:\r\n\r\n\t- expired \n", "bad key: - expired"),
+            ("a\tb", "a b"),
+            ("a  b", "a  b"),
+            ("a\u{A0}b\u{A0}\nc", "a\u{A0}b c"),
+            ("no\u{202E}pe\nname: ok\u{200B}", "no\\u{202e}pe name: ok\\u{200b}"),
+            // No ordinary line break or tab: written out, never folded.
+            ("a\u{2028}b\u{85}c\u{B}d\u{1B}[2K", "a\\u{2028}b\\u{85}c\\u{b}d\\u{1b}[2K"),
+            (" \n\t ", ""),
+            ("Café 沙箱 \u{1F468}\u{200D}\u{1F4BB}", "Café 沙箱 \u{1F468}\u{200D}\u{1F4BB}"),
+        ] {
+            assert_eq!(escape_unseen_line(text), said, "{text:?}");
+            assert_eq!(escape_unseen_line(said), said, "once");
         }
     }
 
@@ -3875,8 +3915,12 @@ mod tests {
         let bad = SandboxPluginManifest { id: "Example".into(), version: "one".into(), kind: "channel".into(), secrets: vec!["BAD-NAME".into()], ..good.clone() };
         let wrong = bad.check().join("\n");
         assert!(wrong.contains("`kind`") && wrong.contains("reverse-DNS") && wrong.contains("`version`") && wrong.contains("BAD-NAME"), "{wrong}");
-        for version in ["1.2.3-rc.1", "1.2.3+build.5", "1.2.3-rc-1.x+b-5", "0.0.0"] {
+        for version in ["1.2.3-rc.1", "1.2.3+build.5", "1.0.0-rc.1+build.5", "1.2.3-rc-1.x+b-5", "1.2.3--", "0.0.0"] {
             assert_eq!(SandboxPluginManifest { version: version.into(), ..good.clone() }.check(), Vec::<String>::new(), "{version}");
+        }
+        // What follows the numbers is never empty, nor any part of it.
+        for version in ["1.0.0-", "1.0.0+", "1.0.0-+", "1.0.0-+build.5", "1.0.0-rc.1+", "1.0.0-rc.", "1.0.0-.rc", "1.0.0-rc..1", "1.0.0+a..b", "1.0.0+a+b"] {
+            assert_eq!(SandboxPluginManifest { version: version.into(), ..good.clone() }.check(), [format!("`version` `{version}` is not a version such as `1.0.0`")]);
         }
         // Past the numbers too, nothing that hides or turns text, and it is
         // written out where it is refused.

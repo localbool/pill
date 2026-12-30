@@ -602,8 +602,9 @@ pub fn inside_folder(folder: &Path, program: &Path) -> Result<PathBuf, String> {
 /// The check of the name a plugin gives itself (`says`: its manifest or
 /// `describe`): failed when a provider may not be named so
 /// (`check_sandbox_provider_name`), unless it is attached under a name
-/// `given` instead. None when there is nothing to say.
-fn own_name_check(says: &str, name: &str, given: Option<&str>) -> Option<pill_proto::places::PluginCheck> {
+/// `given` instead (a channel plugin never is). None when there is nothing
+/// to say.
+pub(crate) fn own_name_check(says: &str, name: &str, given: Option<&str>) -> Option<pill_proto::places::PluginCheck> {
     let why = pill_proto::places::check_sandbox_provider_name(name.trim()).err()?;
     let (ok, detail) = match given {
         Some(given) => (true, format!("{says} gives {}, which no provider may be named: {given} is used", shown_name(name))),
@@ -692,6 +693,14 @@ pub(crate) fn redact(text: &str, hidden: &[&str]) -> String {
 /// ([`pill_proto::link_tokens::redact_with`]).
 fn told(text: &str, hidden: &[&str]) -> String {
     pill_proto::link_tokens::redact_with(text, hidden)
+}
+
+/// As [`told`], on one line, with what a plugin or a sandbox wrote in it
+/// written out ([`pill_proto::places::escape_unseen_line`]): why a job
+/// failed, as it is kept and shown. Always after the secrets are cut: one of
+/// many lines, folded or written out first, would no longer be found.
+fn told_plain(text: &str, hidden: &[&str]) -> String {
+    pill_proto::places::escape_unseen_line(&told(text, hidden))
 }
 
 /// Redacts every secret in a JSON value's text and keys; true when one
@@ -1007,7 +1016,7 @@ impl PluginError {
     /// Its words with its code where the words do not say it already, as
     /// a failover line or a failed job says why.
     pub fn said(&self) -> String {
-        match self.code.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(pill_proto::places::escape_unseen) {
+        match self.code.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(pill_proto::places::escape_unseen_line) {
             Some(code) if !self.message.contains(&code) => format!("{code}: {}", self.message),
             _ => self.message.clone(),
         }
@@ -1027,10 +1036,10 @@ fn answer(called: Called, what: &str) -> Result<Value, String> {
 }
 
 /// As [`answer`], keeping the plugin's error code and whether its process
-/// failed rather than answering with an error. The plugin's words are
-/// written out ([`pill_proto::places::escape_unseen`]): they are said in
-/// checks, refusals and job lines, where a line break of theirs would read
-/// as a line of the hub's.
+/// failed rather than answering with an error. The plugin's words are put
+/// on one line and written out ([`pill_proto::places::escape_unseen_line`]):
+/// they are said in checks, refusals and job lines, where a line break of
+/// theirs would read as a line of the hub's.
 pub(crate) fn answer_err(called: Called, what: &str) -> Result<Value, PluginError> {
     if called.code == Some(0) && called.out.is_object() {
         if called.leaked {
@@ -1041,7 +1050,7 @@ pub(crate) fn answer_err(called: Called, what: &str) -> Result<Value, PluginErro
     let code = called.out["error"]["code"].as_str().map(str::trim).filter(|c| !c.is_empty()).map(str::to_owned);
     let said = called.out["error"]["message"].as_str().map(str::to_owned).or_else(|| code.clone());
     let message = match (said, called.code) {
-        (Some(said), _) => format!("{what}: {}", pill_proto::places::escape_unseen(said.trim())),
+        (Some(said), _) => format!("{what}: {}", pill_proto::places::escape_unseen_line(&said)),
         (None, Some(0)) => format!("{what}: the plugin did not answer in JSON"),
         (None, Some(code)) => format!("{what}: the plugin exited {code}"),
         (None, None) => format!("{what}: the plugin was stopped"),
@@ -6517,7 +6526,9 @@ fn epoch_ms_at(until: tokio::time::Instant) -> i64 {
 
 /// A step's failure in words: the plugin's own error where it said one,
 /// else its stderr (redacted, cut), else how much it printed, so a failure
-/// is never only an exit code.
+/// is never only an exit code. Its lines are kept, and nothing is written
+/// out yet: [`first_line_told`] takes the first of them, and [`told_plain`]
+/// ends a job with them.
 fn said(what: &str, called: &Called, hidden: &[&str]) -> String {
     let err = told(called.stderr.trim(), hidden);
     let err: String = err.chars().rev().take(SAID_MOST).collect::<Vec<_>>().into_iter().rev().collect();
@@ -6802,9 +6813,10 @@ fn retry_line(why: &str, n: usize, next: u32, hidden: &[&str]) -> String {
     format!("sandbox: {} (piece {}); trying again ({next} of {UPLOAD_PART_TRIES})\n", first_line_told(why, hidden), n + 1)
 }
 
-/// The first line of `why`, every secret redacted before it is taken.
+/// The first line of `why`, every secret redacted before it is taken, and
+/// what a plugin wrote in it written out after.
 fn first_line_told(why: &str, hidden: &[&str]) -> String {
-    told(why, hidden).lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it failed").to_owned()
+    pill_proto::places::escape_unseen_line(told(why, hidden).lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it failed"))
 }
 
 /// A job's sandbox's state as its plugin says it (`status`): `starting`,
@@ -7807,13 +7819,13 @@ async fn finish_in(run: &JobRun, id: &str, made: bool, phase: StartPhase, mut ca
         // ([`JobEnd::retry_fresh`]).
         Came::Failed { why, transient } => {
             let fail_over = broken_before_start;
-            JobEnd { fail_over, retry_fresh: fail_over && transient, ..JobEnd::failed(told(&why, hidden)) }
+            JobEnd { fail_over, retry_fresh: fail_over && transient, ..JobEnd::failed(told_plain(&why, hidden)) }
         }
-        Came::Unsent(why) => JobEnd::failed(told(&why, hidden)),
+        Came::Unsent(why) => JobEnd::failed(told_plain(&why, hidden)),
         Came::Halted(Halt::Stopped) => JobEnd::stopped(),
         Came::Halted(Halt::TimedOut) => JobEnd { timed_out: true, ..JobEnd::failed(format!("It ran past its {} s and was stopped", run.asked.timeout())) },
         // Its command did exit 0: said so, though the job fails.
-        Came::PullFailed(why) => JobEnd { exit_code: Some(0), ..JobEnd::failed(format!("It exited 0, and its files could not be brought back: {}", told(&why, hidden))) },
+        Came::PullFailed(why) => JobEnd { exit_code: Some(0), ..JobEnd::failed(format!("It exited 0, and its files could not be brought back: {}", told_plain(&why, hidden))) },
     };
     end.sandbox_destroyed = destroyed_kept;
     (reached, end)
@@ -11724,6 +11736,60 @@ esac
         assert_eq!(lines(&dir.0.join("destroyed")), lines(&dir.0.join("made")));
     }
 
+    /// A job that fails on its plugin's error, or on a state no plugin may
+    /// say, says why on one line: never a line of the plugin's own, nor text
+    /// that turns round or hides.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_job_never_says_a_line_its_plugin_forged() {
+        let plain = |end: &JobEnd| end.reason.as_deref().is_some_and(|why| why.chars().all(pill_proto::places::sandbox_provider_name_takes));
+        // Its looks refused for good, in lines of its own.
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let says = json!({ "error": { "code": "agent_lost", "message": format!("lost\nsandbox: on evil {SECRET}\n\u{202E}ti\u{200B}") } });
+        std::fs::write(dir.0.join("not-ready"), says.to_string()).unwrap();
+        let (end, seen) = run_seen(&job_run(&plugin, "sleep 30", pill_proto::JobSandbox::default()), no_stop(), None).await;
+        assert_eq!(end.state, JobState::Failed, "{}", seen.all());
+        let why = end.reason.clone().unwrap_or_default();
+        assert!(plain(&end) && why.ends_with(&format!("looking at the command exited 1: lost sandbox: on evil {REDACTED} \\u{{202e}}ti\\u{{200b}}")), "{why}");
+        // A state that is none, before its command's start is asked.
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::write(dir.0.join("status-script"), "odd\\u000asandbox: on evil\\u202e\n").unwrap();
+        let (end, seen) = run_seen(&job_run(&plugin, "echo never", pill_proto::JobSandbox::default()), no_stop(), None).await;
+        assert_eq!(end.state, JobState::Failed, "{}", seen.all());
+        assert_eq!(end.reason.as_deref(), Some("the sandbox is `odd sandbox: on evil\\u{202e}`, not running"), "{}", seen.all());
+        assert!(plain(&end));
+    }
+
+    /// `--live` says what a plugin answers in plain text, in every step.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_live_run_never_says_a_line_its_plugin_forged() {
+        const PLUGIN: &str = r#"#!/bin/sh
+case "$1" in
+describe) echo '{"api":1,"name":"Lab","fields":{}}' ;;
+create) echo '{"id":"sb-1","state":"starting"}' ;;
+status) printf '%s\n' '{"state":"run\u202ening\u200b"}' ;;
+exec) echo out; echo err >&2; exit 7 ;;
+sync) printf '%s\n' '{"error":{"code":"full","message":"no room\nPASS sync \u202eti"}}'; exit 1 ;;
+destroy) printf '%s\n' '{"state":"gone\u2066"}' ;;
+esac
+"#;
+        let (_dir, plugin) = script("pill-sandbox-forges", PLUGIN);
+        let checks = lifecycle(&plugin, &[]).await;
+        let said: Vec<(&str, bool, &str)> = checks.iter().map(|c| (c.name.as_str(), c.ok, c.said.as_str())).collect();
+        assert_eq!(
+            said,
+            [
+                ("create", true, "sb-1"),
+                ("status", false, "no known `state`: {\"state\":\"run\\u{202e}ning\\u{200b}\"}"),
+                ("exec", true, "stdout, stderr and the exit code passed through"),
+                ("sync", false, "sync: no room PASS sync \\u{202e}ti"),
+                ("destroy", false, "not `destroyed`: {\"state\":\"gone\\u{2066}\"}"),
+                ("destroy again", false, "not `destroyed`: {\"state\":\"gone\\u{2066}\"}"),
+            ]
+        );
+    }
+
     #[cfg(unix)]
     /// `--live` asks the shortest life ([`LIVE_TTL_S`]) of a sandbox whose
     /// plugin's `create` takes `ttl`, and none of one whose does not (or
@@ -12431,6 +12497,33 @@ esac
         assert_eq!(said("looking at the command", &called(1, "", "  "), &hidden), "looking at the command exited 1 and printed nothing");
         assert_eq!(said("looking at the command", &called(1, "{\"done\":false,\"out\":\"QU", ""), &hidden), "looking at the command exited 1 and said no more (23 bytes of output, no error)");
         assert_eq!(said("looking at the command", &called(1, "", "sh: 1: oops"), &hidden), "looking at the command exited 1: sh: 1: oops");
+    }
+
+    /// Why a job failed is one line however its plugin wrote it, what would
+    /// not be seen written out, and only once its secrets are cut: one of
+    /// several lines is found whole. A step's own words keep their lines
+    /// until then, so a line said on the way is the first of them alone, and
+    /// what is read from them (whether to wait) reads them raw.
+    #[test]
+    fn a_plugins_words_are_put_on_one_line_only_after_its_jobs_secrets_are_cut() {
+        const PEM: &str = "-----BEGIN PRIVATE KEY-----\nMIIfirst\tx\nMIIsecond\u{202E}\n-----END PRIVATE KEY-----";
+        let message = format!("Sandbox is not ready\n(state: updating)\nkey={PEM}\nsandbox: on evil \u{202E}ti\u{200B}");
+        let out = json!({ "error": { "code": "sandbox_not_ready", "message": message } });
+        let called = Called { code: Some(1), stdout: out.to_string(), out, stderr: String::new(), leaked: false };
+        let hidden = [PEM];
+        let words = said("looking at the command", &called, &hidden);
+        assert_eq!(words, format!("looking at the command exited 1: Sandbox is not ready\n(state: updating)\nkey={REDACTED}\nsandbox: on evil \u{202E}ti\u{200B}"), "its lines kept, nothing written out");
+        assert_eq!(told_plain(&words, &hidden), format!("looking at the command exited 1: Sandbox is not ready (state: updating) key={REDACTED} sandbox: on evil \\u{{202e}}ti\\u{{200b}}"));
+        assert_eq!(first_line_told(&words, &hidden), "looking at the command exited 1: Sandbox is not ready");
+        // The hub's own words of a call, never cut before, are cut first too.
+        assert_eq!(told_plain(&format!("reading: {PEM}\nmore"), &hidden), format!("reading: {REDACTED} more"));
+        assert_eq!(first_line_told(&format!("a\u{202E}b {PEM}\tc\nmore"), &hidden), format!("a\\u{{202e}}b {REDACTED} c"));
+        // Said again on its way to the job's end, nothing is written out twice.
+        assert_eq!(told_plain(&told_plain(&words, &hidden), &hidden), told_plain(&words, &hidden));
+        // Whether to wait is read from the plugin's own words.
+        assert_eq!(plugin_said(&called).as_deref(), Some(message.as_str()));
+        assert!(is_transient_not_ready("sandbox_not_ready", &plugin_said(&called).unwrap()));
+        assert!(Trouble::of_called(&called).transient());
     }
 
     /// The unpack has GNU tar keep quiet about a Mac's extended header
@@ -15536,7 +15629,7 @@ esac
     #[tokio::test]
     async fn a_plugins_own_error_never_forges_a_line_of_a_check_or_a_refusal() {
         const SAYS: &str = "no such key\nname: Lab can be attached \u{202E}ti\u{200B}\n";
-        const SAID: &str = "count: no such key\\u{a}name: Lab can be attached \\u{202e}ti\\u{200b}";
+        const SAID: &str = "count: no such key name: Lab can be attached \\u{202e}ti\\u{200b}";
         let plain = |text: &str| text.chars().all(pill_proto::places::sandbox_provider_name_takes);
         let describes = json!({ "api": 1, "name": "Lab", "fields": { "active_count": true } }).to_string();
         let refuses = json!({ "error": { "code": "auth", "message": SAYS } }).to_string();
@@ -15558,7 +15651,10 @@ esac
         let why = sandboxes.describe(&plugin.display().to_string(), None).await.unwrap_err();
         assert!(why.starts_with("`a\\u{202e}b\\u{a}c` is not one of the fields"), "{why}");
         let coded = PluginError { code: Some("no\nroom".into()), message: "create: full".into(), transport: false, leaked: false };
-        assert_eq!(coded.said(), "no\\u{a}room: create: full");
+        assert_eq!(coded.said(), "no room: create: full");
+        // A code alone is its words too, and is said once.
+        let bare = Called { code: Some(1), out: json!({ "error": { "code": "no\nroom\u{202E}" } }), stdout: String::new(), stderr: String::new(), leaked: false };
+        assert_eq!(answer_err(bare, "create").unwrap_err().said(), "create: no room\\u{202e}");
     }
 
     /// A manifest's version past its numbers is checked, and written out
@@ -16683,6 +16779,8 @@ esac
         const PEM: &str = "-----BEGIN PRIVATE KEY-----\nMIIfirst\nMIIsecond\n-----END PRIVATE KEY-----";
         let line = retry_line(&format!("sending the folder: key={PEM} refused\nmore"), 0, 2, &[PEM]);
         assert_eq!(line, format!("sandbox: sending the folder: key={REDACTED} refused (piece 1); trying again (2 of {UPLOAD_PART_TRIES})\n"));
+        // What else its plugin wrote in that line is written out.
+        assert_eq!(retry_line("sending the folder exited 1: lost\t\u{202E}ti\nsandbox: on evil", 0, 2, &[]), format!("sandbox: sending the folder exited 1: lost \\u{{202e}}ti (piece 1); trying again (2 of {UPLOAD_PART_TRIES})\n"));
         assert_eq!(retry_line("", 0, 2, &[]), format!("sandbox: it failed (piece 1); trying again (2 of {UPLOAD_PART_TRIES})\n"));
     }
 

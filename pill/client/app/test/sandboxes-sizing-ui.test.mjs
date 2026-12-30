@@ -501,6 +501,24 @@ test("Attach a plugin: a plugin's own name is written out where it would turn, h
   }
 });
 
+test("Attach a plugin: a plugin's setup note reads on along one line, written out where it would turn or hide text", async () => {
+  const { shownLine } = await loadTsx("settings/AttachPlugin");
+  for (const same of ["", "Make a key on its developer page, then paste it.", "می\u200Cخواهم \u2601\uFE0F", "a  b", "a\u00A0b"]) {
+    assert.equal(shownLine(same), same);
+  }
+  // As the hub's `escape_unseen_line` (crates/proto/src/places.rs) puts them.
+  for (const [note, said] of [
+    ["Make a key.\r\n\r\n\t- Paste it. \n", "Make a key. - Paste it."],
+    ["Safe\u202Eti\u200B\nx", "Safe\\u{202e}ti\\u{200b} x"],
+    ["a\u00A0b\u00A0\nc", "a\u00A0b c"],
+    ["a\u2028b\u0085c\vd\x1B[2K", "a\\u{2028}b\\u{85}c\\u{b}d\\u{1b}[2K"],
+    [" \n\t ", ""],
+  ]) {
+    assert.equal(shownLine(note), said);
+    assert.equal(shownLine(said), said, "once");
+  }
+});
+
 test("Attach a plugin: its list and what `done` hears (the channel's \"{name} attached\") say a plugin's own name so", async () => {
   // The form run with no page: its signals kept between draws by their order, its elements as plain objects.
   const For = () => null;
@@ -515,7 +533,7 @@ test("Attach a plugin: its list and what `done` hears (the channel's \"{name} at
   const BAD = "Lab\u202Eved\nx";
   const SAID = "Lab\\u{202e}ved\\u{a}x";
   const plugin = (path, name, more = {}) => ({ id: `dev.example.${path}`, name, version: "1.0.0", path, kind: "channel", ...more });
-  const list = [plugin("good", "Lab \u{1F468}\u200D\u{1F4BB}"), plugin("bad", BAD, { version: "1.0.0-\u202Ex" }), plugin("setup", BAD, { setup_url: "https://example.com/keys", setup_note: "Make a key" }), { ...plugin("unnamed", ""), id: "dev.example\u200B" }];
+  const list = [plugin("good", "Lab \u{1F468}\u200D\u{1F4BB}"), plugin("bad", BAD, { version: "1.0.0-\u202Ex" }), plugin("setup", BAD, { setup_url: "https://example.com/keys", setup_note: "Make\u202E a\nkey" }), { ...plugin("unnamed", ""), id: "dev.example\u200B" }, plugin("spaces", " \n\u00A0")];
   for (const [typed, own, heard] of [
     ["", BAD, SAID],
     ["", " Lab \u{1F468}\u200D\u{1F4BB} ", "Lab \u{1F468}\u200D\u{1F4BB}"],
@@ -546,8 +564,9 @@ test("Attach a plugin: its list and what `done` hears (the channel's \"{name} at
     const rows = all.filter((n) => (n.tag === "label" || n.tag === "div") && n.props.class?.popt).map((n) => walk(n));
     assert.deepEqual(
       rows.map((row) => [words(row.find((n) => n.tag === "b")), words(row.filter((n) => n.tag === "span" && n.props.class === "q"))]),
-      [["Lab \u{1F468}\u200D\u{1F4BB}", "1.0.0"], [SAID, "1.0.0-\\u{202e}x"], [SAID, "1.0.0"], ["dev.example\\u{200b}", "1.0.0"], ["Another folder", ""]],
+      [["Lab \u{1F468}\u200D\u{1F4BB}", "1.0.0"], [SAID, "1.0.0-\\u{202e}x"], [SAID, "1.0.0"], ["dev.example\\u{200b}", "1.0.0"], ["dev.example.spaces", "1.0.0"], ["Another folder", ""]],
     );
+    assert.deepEqual(all.filter((n) => n.tag === "span" && n.props.class === "chxd").map(words), ["Make\\u{202e} a key"]);
     // Picked by its folder, checked, then attached: only what is said changes, never what is sent.
     all.find((n) => n.tag === "input" && n.props.value === "bad").props.onChange();
     await new Promise((r) => setTimeout(r));

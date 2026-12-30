@@ -1524,9 +1524,10 @@ pub const ATTACH_PROBE_WITHIN: Duration = Duration::from_secs(60);
 
 /// Checks a channel plugin a member built before it is attached: where it
 /// is, its manifest (its fields, its protocol, its secrets and settings,
-/// its icon), its program (inside its folder and runnable, or a program on
-/// the hub's `PATH`), and the conformance probe run against a stand-in hub
-/// within [`ATTACH_PROBE_WITHIN`]. With every check passed, the package.
+/// its icon), its name (one a provider may have), its program (inside its
+/// folder and runnable, or a program on the hub's `PATH`), and the
+/// conformance probe run against a stand-in hub within
+/// [`ATTACH_PROBE_WITHIN`]. With every check passed, the package.
 pub async fn validate_plugin(path: &str) -> (pill_proto::places::PluginValidation, Option<Package>) {
     use pill_proto::places::{PluginAttachKind, PluginCheck, PluginValidation};
     let mut v = PluginValidation { kind: Some(PluginAttachKind::Channel), path: path.to_owned(), ..PluginValidation::default() };
@@ -1575,6 +1576,11 @@ pub async fn validate_plugin(path: &str) -> (pill_proto::places::PluginValidatio
         wrong.push(pill_proto::integrations_exec::reserved_id_refused());
     }
     check(&mut v, "manifest", wrong.is_empty(), if wrong.is_empty() { format!("{} {} ({})", crate::sandboxes::shown_name(&m.name), m.version, m.id) } else { wrong.join("; ") });
+    // Held to a sandbox provider's rule, as it is shown and said in the same
+    // places. An empty one is the manifest's fault, said above.
+    if !m.name.trim().is_empty() {
+        v.checks.extend(crate::sandboxes::own_name_check("its manifest", &m.name, None));
+    }
     let command = m.run.command.trim();
     let program = if command.contains('/') {
         pill_proto::places::program_in(&dir, command).and_then(|p| crate::sandboxes::inside_folder(&dir, &p)).and_then(|p| {
@@ -1635,8 +1641,11 @@ pub fn canonical_name(name: &str) -> (String, Option<String>) {
 /// hand folded into it (newest first, then by id), with the channels of
 /// `channels` that run on it, so a member can find and remove one the
 /// picker never offers. Only the channels passed in are named: a caller
-/// passes the ones the reader may see.
+/// passes the ones the reader may see. A plugin's name is served as
+/// [`crate::sandboxes::shown_name`] says it: one attached before names were
+/// checked may hold anything.
 pub fn catalog(plugins: &[Plugin], channels: &[Channel]) -> Vec<Value> {
+    use crate::sandboxes::shown_name;
     // Each entry: its canonical name, its provider, whether pill.dev ships
     // it, the plugin offered, and every plugin folded into it (itself
     // included), so a channel added with one that is not offered is still
@@ -1700,7 +1709,7 @@ pub fn catalog(plugins: &[Plugin], channels: &[Channel]) -> Vec<Value> {
                 .filter(|p| p.source != PluginSource::BuiltIn)
                 .map(|p| {
                     let on: Vec<&str> = channels.iter().filter(|c| c.plugin.as_deref() == Some(p.id.as_str())).map(|c| c.name.as_str()).collect();
-                    json!({ "id": p.id, "name": p.name, "version": p.version, "channels": on })
+                    json!({ "id": p.id, "name": shown_name(&p.name), "version": p.version, "channels": on })
                 })
                 .collect();
             let line_setting = manifest.as_ref().and_then(|m| m.capabilities.line_setting.clone());
@@ -1717,9 +1726,9 @@ pub fn catalog(plugins: &[Plugin], channels: &[Channel]) -> Vec<Value> {
             };
             let mut entry = json!({
                 "id": plugin.id,
-                "name": name,
-                "via": via,
-                "plugin_name": plugin.name,
+                "name": shown_name(&name),
+                "via": via.as_deref().map(shown_name),
+                "plugin_name": shown_name(&plugin.name),
                 "version": plugin.version,
                 "built_in": plugin.source == PluginSource::BuiltIn,
                 // Where a member signs up with the provider and finds its
@@ -1762,7 +1771,8 @@ pub fn catalog(plugins: &[Plugin], channels: &[Channel]) -> Vec<Value> {
 /// `pill-plugin.json`), of `kind` or of every kind, built in or not, for a
 /// picker: each once by its id (the first folder wins), by name. Whether a
 /// channel plugin is installed, and whether a cloud sandbox uses a sandbox
-/// plugin, by its id or its folder.
+/// plugin, by its id or its folder. No manifest here is checked yet, so its
+/// `setup_note` is put on one line with what would not be seen written out.
 pub fn available(folders: &[PathBuf], kind: Option<pill_proto::places::PluginAttachKind>, plugins: &[Plugin], providers: &[pill_proto::places::SandboxProvider]) -> Vec<Value> {
     let mut found: Vec<Value> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -1795,7 +1805,7 @@ pub fn available(folders: &[PathBuf], kind: Option<pill_proto::places::PluginAtt
                 "path": path,
                 "built_in": manifest.get("built_in").and_then(Value::as_bool).unwrap_or(false),
                 "setup_url": manifest.get("setup_url").and_then(Value::as_str).filter(|url| pill_plugin::manifest::check_setup_url(url).is_ok()),
-                "setup_note": manifest.get("setup_note").and_then(Value::as_str),
+                "setup_note": manifest.get("setup_note").and_then(Value::as_str).map(pill_proto::places::escape_unseen_line),
                 "installed": installed,
                 "attached": attached,
             }));
@@ -2626,18 +2636,18 @@ mod tests {
         }
     }
 
-    /// A channel plugin's own name, which nothing refuses, is said in its
-    /// checks written out where it would forge, turn round or hide a line,
-    /// and as it is otherwise. (The program is one no machine has, so no
-    /// probe runs.)
+    /// A channel plugin's own name is one a provider may have, else its
+    /// check fails; it is said in its checks written out where it would
+    /// forge, turn round or hide a line, and as it is otherwise. (The
+    /// program is one no machine has, so no probe runs.)
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_channel_plugins_own_name_is_said_in_plain_text() {
         let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/template-channel");
-        for (at, (name, said)) in [
-            ("Example channel", "Example channel"),
-            (" Lab \u{1F468}\u{200D}\u{1F4BB} ", "Lab \u{1F468}\u{200D}\u{1F4BB}"),
-            ("Lab\u{202E}ved\nprogram: fine", "Lab\\u{202e}ved\\u{a}program: fine"),
-            ("\u{200D}", "\\u{200d}"),
+        for (at, (name, said, refused)) in [
+            ("Example channel", "Example channel", None),
+            (" Lab \u{1F468}\u{200D}\u{1F4BB} ", "Lab \u{1F468}\u{200D}\u{1F4BB}", None),
+            ("Lab\u{202E}ved\nprogram: fine", "Lab\\u{202e}ved\\u{a}program: fine", Some("control or invisible character")),
+            ("\u{200D}", "\\u{200d}", Some("shows nothing")),
         ]
         .into_iter()
         .enumerate()
@@ -2655,7 +2665,16 @@ mod tests {
             let (v, _) = validate_plugin(&dir.display().to_string()).await;
             let checked = v.checks.iter().find(|c| c.name == "manifest").expect("its manifest is checked");
             assert_eq!((checked.ok, checked.detail.as_str()), (true, format!("{said} 0.1.0 (dev.example.channel)").as_str()), "{name:?}");
-            assert!(v.summary.starts_with("program: `pill-no-such-program\\u{202e}` is not on the hub's PATH"), "{name:?}: {}", v.summary);
+            let program = v.checks.iter().find(|c| c.name == "program").expect("its program is checked, whatever its name");
+            assert!(program.detail.starts_with("`pill-no-such-program\\u{202e}` is not on the hub's PATH"), "{name:?}: {}", program.detail);
+            let named: Vec<_> = v.checks.iter().filter(|c| c.name == "name").collect();
+            match refused {
+                None => assert!(named.is_empty() && v.summary.starts_with("program: "), "{name:?}: {v:?}"),
+                Some(why) => {
+                    assert!(named.len() == 1 && !named[0].ok && named[0].detail.starts_with(&format!("its manifest gives {said}: ")) && named[0].detail.contains(why), "{name:?}: {v:?}");
+                    assert!(v.summary.starts_with("name: "), "{name:?}: {}", v.summary);
+                }
+            }
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
@@ -3136,6 +3155,28 @@ mod tests {
         serde_json::from_value(json!({ "id": id, "name": name, "version": "1.0.0", "kind": "channel", "manifest_hash": "sha256:00", "source": source, "package": package, "rev": rev, "created_rev": rev })).unwrap()
     }
 
+    /// A plugin attached before names were checked may be named anything:
+    /// the catalog says it in plain text, folded or not, and any other name
+    /// as it is.
+    #[test]
+    fn the_catalog_says_a_plugins_name_in_plain_text() {
+        let plugins = [
+            plugin("dev.example.bad", "Lab\u{202E}ved\nx (By\u{200B}me)", false, 9, "/nowhere"),
+            plugin("dev.example.bad.old", "Lab\u{202E}ved\nx (By\u{200B}me)", false, 2, "/nowhere"),
+            plugin("dev.example.blank", "\u{200D}", false, 3, "/nowhere"),
+            plugin("dev.example.good", "Chat \u{1F468}\u{200D}\u{1F4BB} (می\u{200C}خواهم)", false, 4, "/nowhere"),
+        ];
+        let listed = catalog(&plugins, &[]);
+        let by = |id: &str| listed.iter().find(|p| p["id"] == id).unwrap_or_else(|| panic!("{id}: {listed:?}"));
+        let bad = by("dev.example.bad");
+        assert_eq!((&bad["name"], &bad["via"], &bad["plugin_name"]), (&json!("Lab\\u{202e}ved\\u{a}x"), &json!("By\\u{200b}me"), &json!("Lab\\u{202e}ved\\u{a}x (By\\u{200b}me)")));
+        assert_eq!(bad["folded_plugins"], json!([{ "id": "dev.example.bad.old", "name": "Lab\\u{202e}ved\\u{a}x (By\\u{200b}me)", "version": "1.0.0", "channels": [] }]));
+        let blank = by("dev.example.blank");
+        assert_eq!((&blank["name"], &blank["via"], &blank["plugin_name"]), (&json!("\\u{200d}"), &json!(null), &json!("\\u{200d}")));
+        let good = by("dev.example.good");
+        assert_eq!((&good["name"], &good["via"], &good["plugin_name"]), (&json!("Chat \u{1F468}\u{200D}\u{1F4BB}"), &json!("می\u{200C}خواهم"), &json!("Chat \u{1F468}\u{200D}\u{1F4BB} (می\u{200C}خواهم)")));
+    }
+
     #[test]
     fn the_catalog_folds_an_unused_duplicate_and_says_how_a_plugin_holds_a_burst() {
         let sendblue = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/sendblue").display().to_string();
@@ -3501,6 +3542,30 @@ mod available_tests {
         assert_eq!(sandboxes[0]["path"], root.join("box").display().to_string());
         assert_eq!((sandboxes[0]["installed"].as_bool(), sandboxes[0]["attached"].as_bool()), (Some(false), Some(false)));
         assert!(sandboxes[0].get("resources").is_none(), "none said, none shown: {sandboxes:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A listed plugin's setup note is one line of plain text, whatever its
+    /// manifest, which nothing has checked, holds.
+    #[test]
+    fn a_listed_plugins_setup_note_is_one_line_of_plain_text() {
+        let root = std::env::temp_dir().join(format!("pill-available-note-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (at, (note, said)) in [
+            ("Make a key, می\u{200C}خواهم \u{2601}\u{FE0F}.", "Make a key, می\u{200C}خواهم \u{2601}\u{FE0F}."),
+            ("Make a key.\n\tThen paste it.\n", "Make a key. Then paste it."),
+            ("Safe\u{202E}ti\u{200B}\u{1B}[2K", "Safe\\u{202e}ti\\u{200b}\\u{1b}[2K"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = root.join(at.to_string());
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(pill_plugin::manifest::FILE), serde_json::json!({ "id": "dev.example.note", "name": "Note", "kind": "channel", "setup_note": note }).to_string()).unwrap();
+            let listed = available(&[root.clone()], None, &[], &[]);
+            assert_eq!(listed[0]["setup_note"], said, "{note:?}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

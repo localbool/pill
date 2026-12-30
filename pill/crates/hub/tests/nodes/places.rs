@@ -1115,8 +1115,23 @@ fn a_plugin_built_by_hand_is_checked_whole_then_attached() {
             std::fs::copy(sample.path(), chat.join("tests").join(sample.file_name())).unwrap();
         }
     }
+    // Its name is held to a provider's rule: refused where it would hide or
+    // turn round text, and otherwise said in the summary as it is kept.
+    let named = |name: &str| {
+        let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(from.join("pill-plugin.json")).unwrap()).unwrap();
+        manifest["name"] = json!(name);
+        std::fs::write(chat.join("pill-plugin.json"), manifest.to_string()).unwrap();
+    };
+    named("Chat\u{202E}ti\nx");
+    let turned = validate(&mut client, json!({ "kind": "channel", "path": chat }));
+    assert!(failed(&turned).len() == 1 && failed(&turned)[0].0 == "name" && failed(&turned)[0].1.starts_with("its manifest gives Chat\\u{202e}ti\\u{a}x: "), "{turned}");
+    assert!(!turned["checks"].as_array().unwrap().iter().any(|c| c["name"].as_str().unwrap().starts_with("probe")), "never run: {turned}");
+    let refused = client.cmd("plugin.attach", json!({ "kind": "channel", "path": chat })).expect_err("its name is refused");
+    assert!(refusal(&refused).contains("invisible character"), "{refused}");
+    named(" Chat \u{1F468}\u{200D}\u{1F4BB} ");
     let channel = validate(&mut client, json!({ "kind": "channel", "path": chat }));
     assert_eq!(channel["ok"], true, "{channel}");
+    assert_eq!(channel["summary"], "Chat \u{1F468}\u{200D}\u{1F4BB} can be attached", "{channel}");
     assert!(channel["checks"].as_array().unwrap().iter().any(|c| c["name"].as_str().unwrap().starts_with("probe: ")), "{channel}");
     assert!(channel["debounce"]["label"].as_str().is_some_and(|l| !l.is_empty()), "{channel}");
     let half = scratch.dir.join("half");
@@ -1129,6 +1144,30 @@ fn a_plugin_built_by_hand_is_checked_whole_then_attached() {
     client.done("plugin.attach", json!({ "kind": "channel", "path": chat }));
     let plugins = client.get("rows", json!({ "kind": "plugin" }));
     assert!(plugins.as_array().unwrap().iter().any(|p| p["row"]["id"] == "dev.example.channel"), "{plugins}");
+}
+
+/// A provider's new key its plugin refuses is refused by the name the
+/// provider is attached under, never the plugin's own, its words on one
+/// line; and the provider keeps what it had.
+#[cfg(unix)]
+#[test]
+fn a_refused_new_key_is_said_by_the_name_its_provider_is_attached_under() {
+    let scratch = Scratch::new("places-rekey");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_LOCAL_NODE", "off")]);
+    let mut client = hub.client();
+    let refuses = PLUGIN.replace(
+        "count) echo '{\"active\":23}' ;;",
+        "count) if [ -n \"$PILL_SANDBOX_CREDENTIAL\" ]; then printf '%s\\n' '{\"error\":{\"code\":\"auth\",\"message\":\"no such key\\nask \\u202efor another\"}}'; exit 1; fi; echo '{\"active\":23}' ;;",
+    );
+    assert_ne!(refuses, PLUGIN);
+    let folder = lab(&scratch.dir, "lab", LAB_MANIFEST, Some(&refuses));
+    client.done("plugin.attach", json!({ "kind": "sandbox", "path": folder, "name": "Bench" }));
+    let provider = workspace(&mut client)["sandbox_providers"][0].clone();
+    assert_eq!(provider["name"], "Bench", "{provider}");
+    client.get("secret", json!({ "name": "bench-key", "value": "bench-key-0123456789" }));
+    let refused = client.cmd("sandbox_provider.update", json!({ "provider": provider["id"], "credential": "bench-key" })).expect_err("its plugin refuses the key");
+    assert!(refusal(&refused).contains("Bench refused the key: count: no such key ask \\u{202e}for another"), "{refused}");
+    assert_eq!(workspace(&mut client)["sandbox_providers"][0]["credential"], provider["credential"], "nothing changed");
 }
 
 /// The reads Settings is drawn from: Pill-E and the defaults, the channel
