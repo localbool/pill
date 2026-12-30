@@ -2,7 +2,7 @@
 // (the phone's top, edge to edge), newest in front and up to two peeking 10px under it. A pointer over the stack, the
 // focus in it, or an open Details fans it out, 8px apart, with "Clear all (N)" under it when two or more are up, and
 // holds every toast's time until they leave. No timer is drawn: the time runs in the model (`toastModel.ts`) alone.
-// A card goes with ×, a swipe right (up, on the phone), or Escape when no window is open over the page; ⌘Z / Ctrl+Z
+// A card goes with ×, a swipe right or up, on every screen, or Escape when no window is open over the page; ⌘Z / Ctrl+Z
 // presses an Undo that asks for it. A toast shown again by its `id` changes in place.
 //
 // Once a toast is down its actions are gone from the page and it takes no press: nothing unseen can be pressed or
@@ -58,8 +58,6 @@ const BACK_MS = 340;
 const restHeight = (front: number, up: number): number => front + Math.min(Math.max(0, up - 1), DECK - 1) * PEEK;
 
 const reduced = (): boolean => lessMotion();
-const phoneWide = (): boolean =>
-  typeof document !== "undefined" && (document.documentElement.dataset.uAt === "phone" || (typeof matchMedia === "function" && matchMedia("(max-width: 600px)").matches));
 
 const [items, setItems] = createSignal<readonly ToastItem[]>([], { ownedWrite: true });
 const model = createToastModel((next) => setItems(next), undefined, { exitMs: () => (reduced() ? 0 : 220) });
@@ -590,11 +588,10 @@ function syncFocus(): void {
   model.release("focus");
 }
 
-/** Drag right to dismiss (left gives a little); on the phone, up too (`toastSwipe.ts`). Says how to let go of a drag under way. */
+/** Drag right or up to dismiss, on every screen (`toastSwipe.ts`). Says how to let go of a drag under way. */
 function swipe(el: HTMLElement, t: Accessor<ToastItem>): () => void {
   return wireSwipe(el as unknown as SwipeEl, {
     on: () => t().on,
-    phone: phoneWide,
     hold: () => model.hold("drag"),
     release: () => model.release("drag"),
     dismiss: () => model.dismiss(t().id, true),

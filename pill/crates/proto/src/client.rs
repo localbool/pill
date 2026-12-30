@@ -146,7 +146,10 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 /// `device_node_link`: see [`DEVICE_NODE_LINK_FEATURE`].
 ///
 /// `sidebar_page_approval_policy`: see [`PAGE_APPROVAL_POLICY_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE, CUA_FRAME_DEFERRAL_FEATURE, DEVICE_NODE_LINK_FEATURE, PAGE_APPROVAL_POLICY_FEATURE];
+///
+/// `notification_channels_v1`: see
+/// [`crate::notifications::NOTIFICATION_CHANNELS_FEATURE`].
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE, CUA_FRAME_DEFERRAL_FEATURE, DEVICE_NODE_LINK_FEATURE, PAGE_APPROVAL_POLICY_FEATURE, crate::notifications::NOTIFICATION_CHANNELS_FEATURE];
 
 /// The feature that says a hub keeps which machine a device runs on
 /// (`Device::node`, `device.set_node`). A hub that did not say so knows
@@ -3151,6 +3154,7 @@ mod tests {
             sound: Some("default".into()),
             quick_approve: None,
             quick_reply: None,
+            channel: None,
         });
         let dismiss = FeedFrame::NotifyDismiss(NotifyDismiss { collapse_id: "ask:ask_1".into(), badge: 0 });
         for (frame, t) in [(notify, "notify"), (dismiss, "notify_dismiss")] {
@@ -3159,6 +3163,17 @@ mod tests {
             assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap()["t"], t);
         }
         assert!(CLIENT_FEATURES.contains(&NOTIFICATIONS_FEATURE));
+    }
+
+    /// In-app and push apart is a feature of its own: a hub that said
+    /// `notifications_v1` alone reads neither `in_app` nor `push`, so an
+    /// app falls back to the choices both ways share.
+    #[test]
+    fn in_app_and_push_apart_is_said_as_its_own_feature() {
+        use crate::notifications::{NOTIFICATIONS_FEATURE, NOTIFICATION_CHANNELS_FEATURE};
+        assert!(CLIENT_FEATURES.contains(&NOTIFICATION_CHANNELS_FEATURE));
+        assert_ne!(NOTIFICATION_CHANNELS_FEATURE, NOTIFICATIONS_FEATURE, "never the older feature overloaded");
+        assert_eq!(NOTIFICATION_CHANNELS_FEATURE, "notification_channels_v1", "the name the app asks for");
     }
 
     /// A View's sign-in goes to the hub in a `get`, and its `Debug` (what a

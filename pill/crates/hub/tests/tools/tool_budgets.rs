@@ -518,8 +518,11 @@ mod budget {
         // for the member and each device (`OverrideChoices`), a project's
         // switches apart (`ProjectOverrideChoices`) and quiet hours'
         // `allow_in_app_assistant`; each choice's values said once on its
-        // type, never one by one. Was 2496 (2445).
-        ("member_set_notification_prefs", 4672), // 4608
+        // type, never one by one. Was 2496 (2445). In-app and push apart
+        // (itm_01MAESRC2W0KKSCG05QFDC3GS5): `in_app` and `push` on the member
+        // and each device (`ChannelOverrideChoices`, said once), and what a
+        // name already says no longer said. Was 4672 (4608).
+        ("member_set_notification_prefs", 3968), // 3871
         // The member's UI preferences, TP-3's too: since Sidebar sections
         // SB-WAIT-1 (itm_01MA56PJ8ARAPMMF56PP94C7D1) also
         // `show_waiting_section`, `hide_working_section` and
@@ -1609,6 +1612,9 @@ mod ceilings {
     // it): Hive 531, inside the same bytes.
     // `sidebar_page_allow_paths` (+1, see the worker's note): Hive 532.
     // `files_send_to_node` (+1, see the worker's note): Hive 533.
+    // In-app and push apart in `member_set_notification_prefs` (no new tool,
+    // itm_01MAESRC2W0KKSCG05QFDC3GS5): that tool is 3_871 B as sent, and the
+    // Hive's, home's and owner's lists stay within their ceilings.
     pub const HIVE_TOOLS: usize = 533;
     pub const HIVE_BYTES: usize = 554_000;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every

@@ -1054,6 +1054,16 @@ fn without_properties(input: &mut Value, gone: &[&str]) {
     }
 }
 
+/// [`without_properties`] of every object `input` describes, however deep.
+fn without_properties_anywhere(input: &mut Value, gone: &[&str]) {
+    without_properties(input, gone);
+    match input {
+        Value::Object(fields) => fields.values_mut().for_each(|field| without_properties_anywhere(field, gone)),
+        Value::Array(items) => items.iter_mut().for_each(|item| without_properties_anywhere(item, gone)),
+        _ => {}
+    }
+}
+
 /// A thread's tool shows none of the fields only the hub fills in
 /// (`pill_proto::hub_filled`): they are blanked on its call.
 fn without_hub_filled(input: &mut Value, command: &str) {
@@ -7481,6 +7491,21 @@ impl Catalog {
         self
     }
 
+    /// The tools as a hub that does not tune in-app notifications and pushes
+    /// apart ([`crate::notifications::FEATURE`]) lists them:
+    /// `member_set_notification_prefs` says nothing of `in_app` nor `push`,
+    /// the member's or a device's, so no agent sets what that hub weighs for
+    /// nothing. What a call's arguments are read against is as it was.
+    pub fn without_notification_channels(mut self) -> Catalog {
+        for spec in self.list.iter_mut().filter(|spec| spec.name == "member_set_notification_prefs") {
+            without_properties_anywhere(&mut spec.input, &["in_app", "push"]);
+            // The definition they alone used goes with them.
+            spec.input = compact_schema(std::mem::take(&mut spec.input));
+        }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The tools of a hub that does not offer Views' badges and icons of
     /// their own ([`crate::sidebar_pages::VIEW_BADGES_FEATURE`]):
     /// `sidebar_page_badge_set` is neither listed, found nor run, and the
@@ -10401,6 +10426,45 @@ pub(crate) mod tests {
         for word in ["locale", "Locale", "zh-", "language"] {
             assert!(!said.contains(word), "it says `{word}`: {said}");
         }
+    }
+
+    /// As the locale: a hub that does not tune in-app notifications and
+    /// pushes apart lists `member_set_notification_prefs` with neither, the
+    /// member's own nor a device's, and no other tool differs.
+    #[test]
+    fn the_notification_channels_are_in_no_tool_until_they_are_offered() {
+        /// How many objects in `schema` describe a property called `name`.
+        fn describes(schema: &Value, name: &str) -> usize {
+            let here = usize::from(schema["properties"].get(name).is_some());
+            here + match schema {
+                Value::Object(fields) => fields.values().map(|field| describes(field, name)).sum(),
+                Value::Array(items) => items.iter().map(|item| describes(item, name)).sum(),
+                _ => 0,
+            }
+        }
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_notification_channels());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        assert_eq!(on.list.len(), off.list.len());
+        let mut differ = Vec::new();
+        for (with, without) in on.list.iter().zip(&off.list) {
+            assert_eq!((&with.name, &with.description), (&without.name, &without.description));
+            if with.input != without.input {
+                differ.push(with.name.as_str());
+            }
+        }
+        assert_eq!(differ, ["member_set_notification_prefs"]);
+        let input = |catalog: &Catalog| catalog.list.iter().find(|tool| tool.name == "member_set_notification_prefs").unwrap().input.clone();
+        let (with, without) = (input(&on), input(&off));
+        for way in ["in_app", "push"] {
+            assert_eq!(describes(&with, way), 2, "the member's own `{way}` and a device's: {with}");
+            assert_eq!(describes(&without, way), 0, "`{way}`: {without}");
+        }
+        // The rest of both is as it was.
+        for (kept, places) in [("badge_source", 2), ("preview_privacy", 2), ("sound", 2), ("category_sounds", 2), ("device_overrides", 1), ("project_overrides", 1), ("updates_in_app", 1)] {
+            assert_eq!((describes(&with, kept), describes(&without, kept)), (places, places), "`{kept}`");
+        }
+        assert!(!without.to_string().contains("ChannelOverrideChoices"), "{without}");
     }
 
     /// `models_search` is offered only where the hub searches models.dev

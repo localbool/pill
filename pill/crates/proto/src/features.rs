@@ -324,6 +324,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // before them refuses each, so the app draws and sends them only where
     // this is said.
     stable("update_controls_v2", "Update notifications (in-app and push), scheduled auto-updates, and updates downloaded in the background"),
+    // The hub keeps `in_app` and `push` whatever is said here (it says that
+    // it can as `notifications::NOTIFICATION_CHANNELS_FEATURE`). Unsaid, it
+    // weighs neither (`pill-hub`'s `notifications::FEATURE`), and the app
+    // draws one list of switches for both ways and sends neither.
+    redpill("notification_channels", "Separate In-app and Push notification toggles globally and per device"),
     stable("roles_ux_v2", "A project's Roles redesigned: a tighter list, and a page for each role with what it is doing now"),
     // The desktop app adds itself whatever is said here, when asked: unsaid,
     // nothing in the app asks it to.

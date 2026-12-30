@@ -36,6 +36,12 @@ async fn start(name: &str, surfaces: ToolSurfaces) -> World {
 
 /// [`start`] with a node that says `features`.
 async fn start_saying(name: &str, surfaces: ToolSurfaces, features: &[&str]) -> World {
+    start_offering(name, surfaces, features, None).await
+}
+
+/// [`start_saying`] with the parts of the app the hub is told by name to
+/// offer (`PILL_HUB_FEATURES`).
+async fn start_offering(name: &str, surfaces: ToolSurfaces, features: &[&str], offered: Option<&str>) -> World {
     let scratch = Scratch::new(name);
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
@@ -43,6 +49,7 @@ async fn start_saying(name: &str, surfaces: ToolSurfaces, features: &[&str]) -> 
     let mut config = Config::at(&data);
     config.tick_ms = 50;
     config.tool_surface = surfaces;
+    config.features_override = offered.map(Into::into);
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = Hub::start(config, clock).await.unwrap();
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
@@ -1264,4 +1271,23 @@ async fn a_routine_asked_of_the_member_is_answered_short_and_kept_whole() {
     }
     w.node.close().await;
     w.hub.stop().await;
+}
+
+/// In-app notifications and pushes are an agent's to tune apart only where
+/// the hub weighs them apart: elsewhere its tool names neither way, the
+/// member's own nor a device's, for a choice of one would change nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_agent_is_told_of_notification_channels_on_a_hub_that_does_not_offer_them() {
+    for (told, apart) in [("none", false), ("notification_channels", true)] {
+        let mut w = start_offering(&format!("tool-surface-channels-{apart}"), ToolSurfaces::all(ToolSurface::Full), &["harness_ask_bare"], Some(told)).await;
+        assert_eq!(w.hub.way.offers_feature("notification_channels"), apart, "the premise");
+        let home = w.member.created("thread.create", json!({ "title": "At home", "harness": "a-harness" }));
+        let list = opened(&mut w, &home).await;
+        let input = &list.iter().find(|tool| tool.name == "member_set_notification_prefs").expect("Home sets the member's notifications").input;
+        assert!(input["properties"]["device_overrides"].is_object() && input["properties"]["categories"].is_object(), "{input}");
+        let said = input.to_string();
+        for way in ["\"in_app\":", "\"push\":"] {
+            assert_eq!(said.matches(way).count(), if apart { 2 } else { 0 }, "{told}: {way} in {said}");
+        }
+    }
 }

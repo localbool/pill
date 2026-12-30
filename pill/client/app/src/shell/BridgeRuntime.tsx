@@ -11,7 +11,7 @@ import "../i18n/catalogs/en/shell";
 import { t } from "../i18n/t";
 import { getPlatform, hashFor, setHashOpener } from "../platform";
 import { IN_APP_SURFACE, appLockOn, askSaidHere, createAppLock, followAppLock, pinsReadUnknown, pushWantedFrom, startBridgeRuntime } from "../platform/bridgeRuntime";
-import type { AppLockState, AskLike, BridgeRuntime as Runtime } from "../platform/bridgeRuntime";
+import type { AppLockState, AskLike, BridgeRuntime as Runtime, SaidMeta } from "../platform/bridgeRuntime";
 import { isForeground, onForegroundEvent } from "../platform/foreground";
 import type { DeepLinkTarget, PendingAppIntent, PendingShare, QuickReply, SharePayload, ShareTargets } from "../platform/types";
 import { replyCommandId, replyReadAt, replyRefusedForGood } from "../platform/quickReply";
@@ -299,6 +299,9 @@ function openTarget(t: DeepLinkTarget) {
 /** The ask toasts up now, by their toast's id: one whose ask the member has since gone to is taken down. */
 const shownAsks = new Map<string, { target: DeepLinkTarget; thread: string | null }>();
 
+/** The other in-app notifications up now, by their toast's id: one whose thread the member has since opened is taken down. */
+const shownSaid = new Map<string, DeepLinkTarget>();
+
 /** Takes down an ask's toast once its ask is on screen (the Inbox, its thread): it would cover what shows it. */
 function dropShownAsks(screen: { kind: string; id?: string }): void {
   for (const [id, a] of shownAsks) {
@@ -308,6 +311,43 @@ function dropShownAsks(screen: { kind: string; id?: string }): void {
       dismissToast(id);
     }
   }
+  for (const [id, target] of shownSaid) {
+    if (!isToastOpen(id)) shownSaid.delete(id);
+    else if (viewing(target, screen)) {
+      shownSaid.delete(id);
+      dismissToast(id);
+    }
+  }
+}
+
+/** Whether `screen` shows what `target` opens already: its thread or discussion open, or the Inbox for a notice. */
+function viewing(target: DeepLinkTarget | undefined, screen: { kind: string; id?: string }): boolean {
+  if (target?.kind === "inbox") return screen.kind === "needs";
+  return (target?.kind === "thread" || target?.kind === "discussion") && screen.kind === "thread" && screen.id === target.id;
+}
+
+/** The toast of an in-app notification that is no ask: one per collapse id (a later one takes its place, a dismissal names it). */
+const saidToastId = (collapseId: string): string => `notify-${collapseId}`;
+
+/** Each kind's icon in the app, and what its toast says under a title that comes with no words of its own. */
+const SAID_KIND: Record<string, { icon: string; lead?: () => string }> = {
+  inbox_notice: { icon: "i-pin", lead: () => t("shell.push.notice") },
+  thread_done: { icon: "i-check", lead: () => t("shell.push.done") },
+  discussion_done: { icon: "i-check", lead: () => t("shell.push.discussionDone") },
+  agent_activity: { icon: "i-bolt", lead: () => t("shell.push.agentActivity") },
+  task_done: { icon: "i-check", lead: () => t("shell.push.task") },
+  agent_ping: { icon: "i-at" },
+  in_app_assistant: { icon: "i-bubble" },
+};
+
+/** Takes down what was said in the app under a collapse id: dismissed elsewhere (read, answered, withdrawn). */
+function unsayHere(collapseId: string): void {
+  const ids = [saidToastId(collapseId), ...(collapseId.startsWith("ask:") ? [`push-ask-${collapseId.slice(4)}`] : [])];
+  for (const id of ids) {
+    shownAsks.delete(id);
+    shownSaid.delete(id);
+    if (isToastOpen(id)) dismissToast(id);
+  }
 }
 
 /**
@@ -316,9 +356,28 @@ function dropShownAsks(screen: { kind: string; id?: string }): void {
  * the copy yet is an ask all the same, with the notification's body under its title. Anything else is its own words,
  * with Open where it links.
  */
-function sayHere(text: string, target?: DeepLinkTarget, body?: string): void {
+function sayHere(text: string, target: DeepLinkTarget | undefined, { kind, collapseId, body }: SaidMeta): void {
   const p = the();
-  const id = target?.kind === "inbox" ? target.id : "";
+  // An ask's own card where the link opens an ask (a notice opens the Inbox too, as its own card).
+  const isAsk = kind.startsWith("inbox_ask");
+  const id = isAsk && target?.kind === "inbox" ? target.id : "";
+  // Anything but an ask: its own card, under its collapse id, with Open where it links; none while what it opens is
+  // on screen already.
+  if (!isAsk) {
+    if (viewing(target, place().screen)) return;
+    const said = SAID_KIND[kind];
+    const subtitle = (body !== text && body) || said?.lead?.();
+    const toastId = collapseId ? saidToastId(collapseId) : undefined;
+    if (toastId && target) shownSaid.set(toastId, target);
+    toast({
+      ...(toastId ? { id: toastId } : {}),
+      ...(said ? { icon: said.icon } : {}),
+      text,
+      ...(subtitle ? { subtitle, heard: noteAfter(text, subtitle) } : {}),
+      ...(target ? { actions: [{ label: t("common.open"), primary: true, run: () => openTarget(target) }] } : {}),
+    });
+    return;
+  }
   const ask = id ? p.row("ask", id) : null;
   // Already where it would be answered (the Inbox, or the thread that asked it): the page shows it, so no card covers
   // the page's own controls with it.
@@ -540,6 +599,7 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
       // As the copy catches up, never held back for a resume (`Pill.onCaughtUp`).
       onCaughtUp: (fn) => p.onCaughtUp(fn),
       say: sayHere,
+      unsay: unsayHere,
       // Read from the lock itself, never the signal: a write to it may not be read back until it settles.
       isLocked: () => lock.state().locked,
       // The device says the app is back in front: the line is checked at once, a quick reconnect kept off the screen

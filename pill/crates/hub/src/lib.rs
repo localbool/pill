@@ -995,6 +995,7 @@ impl Hub {
             let snippets = way.offers_feature(pill_proto::composer::SYNCED_SNIPPETS_FEATURE);
             let appearance = way.offers_feature(pill_proto::ui_prefs::APPEARANCE_FEATURE);
             let locale = way.offers_feature(pill_proto::ui_prefs::I18N_CHINESE_FEATURE);
+            let channels_apart = way.offers_feature(notifications::FEATURE);
             let subscriptions = way.offers_feature(integrations::subscriptions::FEATURE);
             let view_badges = way.offers_feature(sidebar_pages::VIEW_BADGES_FEATURE);
             let spotlight = way.offers_feature(pill_proto::spotlight::SPOTLIGHT_UI_FEATURE);
@@ -1018,6 +1019,8 @@ impl Hub {
                 let catalog = if appearance { catalog } else { catalog.without_appearance() };
                 // Nor of the app's language, where it speaks English alone.
                 let catalog = if locale { catalog } else { catalog.without_locale() };
+                // Nor of in-app notifications and pushes apart, where one list is weighed for both.
+                let catalog = if channels_apart { catalog } else { catalog.without_notification_channels() };
                 // Nor of Views' badges and icons of their own, which no screen draws.
                 let catalog = if view_badges { catalog } else { catalog.without_view_badges() };
                 // Nor a Mac's Spotlight exclusions, where their page is not.
@@ -2076,6 +2079,7 @@ impl Hub {
                 clock.clone(),
                 places.relay_identity(),
                 Arc::new(notifications::HttpsRelay::default()),
+                way.offers_feature(notifications::FEATURE),
             );
             way.lines.set_notifications(&notifying);
             book.set_notifications(notifying.clone());

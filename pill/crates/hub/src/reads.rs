@@ -11624,8 +11624,10 @@ mod tests {
             sound: _,
             category_sounds: _,
             updates_in_app: _,
+            in_app: _,
+            push: _,
         } = Default::default();
-        const TOLD: &[&str] = &["enabled", "categories", "quiet_hours", "suppress_when_focused_elsewhere", "badge_source", "preview_privacy", "sound", "category_sounds", "updates_in_app"];
+        const TOLD: &[&str] = &["enabled", "categories", "quiet_hours", "suppress_when_focused_elsewhere", "badge_source", "preview_privacy", "sound", "category_sounds", "updates_in_app", "in_app", "push"];
         const SCRUBBED: &[&str] = &["project_overrides"];
         let (keys, open) = pill_proto::reads::schema_keys::<pill_proto::notifications::MemberNotificationPrefs>();
         assert!(!open, "notification choices hold no key beyond their type's");
