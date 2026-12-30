@@ -2464,6 +2464,9 @@ mod tests {
         // The default is what a policy left out reads as: projects told of it.
         let read: VaultPolicy = serde_json::from_value(serde_json::json!({ "secret": "X" })).unwrap();
         assert_eq!(read, VaultPolicy { secret: "X".into(), ..Default::default() });
+        // One from before `anywhere` stays on the login's own websites.
+        assert!(!read.anywhere && serde_json::to_value(&read).unwrap().get("anywhere").is_none());
+        assert!(!VaultPolicy { anywhere: true, ..read }.is_plain());
     }
 
     #[test]
