@@ -2136,6 +2136,18 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(200)).await;
             s.link.calls()
         };
+        // A tick sends it, and it lands: its `nth` run, however long that takes.
+        let ran = |nth: usize| {
+            let s = &s;
+            async move {
+                s.actions.tick().await;
+                let until = std::time::Instant::now() + Duration::from_secs(30);
+                while (s.link.calls(), s.actions.pending()) != (nth, (0, 0)) {
+                    assert!(std::time::Instant::now() < until, "{} runs, not {nth}, with {:?} pending", s.link.calls(), s.actions.pending());
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        };
         assert_eq!(republish_as_another(&s, |a| a.schedule_ms = Some(600_000)).await, by_hand, "the same closure");
         assert_eq!(quiet().await, 0, "a tick ran a schedule nobody approved");
         for asker in [Asker::Member(s.owner.clone()), Asker::Schedule] {
@@ -2153,13 +2165,13 @@ mod tests {
         assert_eq!(s.link.calls(), 0, "nothing reached the machine");
 
         s.record.apply(approve("ten-minutes").await).await.unwrap();
-        assert_eq!(quiet().await, 1, "on the schedule he approved");
+        ran(1).await; // On the schedule he approved.
         // Shorter than he said: not run, though its time comes.
         assert_eq!(republish_as_another(&s, |a| a.schedule_ms = Some(60_000)).await, by_hand);
         s.clock.advance(700_000);
         assert_eq!(quiet().await, 1, "a tick ran a shorter schedule than was approved");
         s.record.apply(approve("one-minute").await).await.unwrap();
-        assert_eq!(quiet().await, 2);
+        ran(2).await;
         let _ = std::fs::remove_dir_all(&s.dir);
     }
 

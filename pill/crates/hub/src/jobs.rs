@@ -11828,12 +11828,16 @@ esac
         read()
     }
 
+    /// How long a test waits for what must come before it fails: far past
+    /// what a loaded machine takes. Only a failing test ever waits it out.
+    const LONGEST_WAIT: Duration = Duration::from_secs(60);
+
     /// Waits until `done`, looking often; one that never comes true within
-    /// a bound far past any machine's load fails the test there, saying
-    /// `what`, never carried on from as if it had.
+    /// [`LONGEST_WAIT`] fails the test there, saying `what`, never carried
+    /// on from as if it had.
     #[cfg(target_os = "linux")]
     async fn comes_true(what: &str, done: impl Fn() -> bool) {
-        let until = std::time::Instant::now() + Duration::from_secs(30);
+        let until = std::time::Instant::now() + LONGEST_WAIT;
         while !done() {
             assert!(std::time::Instant::now() < until, "never came true: {what}");
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -22250,13 +22254,11 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
 
     /// Waits until the job has said `line`.
     async fn said_line(jobs: &Jobs, job: &JobId, line: &str) {
-        for _ in 0..400 {
-            if all_text(jobs, job).contains(line) {
-                return;
-            }
+        let until = std::time::Instant::now() + LONGEST_WAIT;
+        while !all_text(jobs, job).contains(line) {
+            assert!(std::time::Instant::now() < until, "never said {line:?}: {}", all_text(jobs, job));
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        panic!("never said {line:?}: {}", all_text(jobs, job));
     }
 
     /// Answers every order as [`answer_until_pulled`] does, but the first
@@ -23504,13 +23506,14 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     /// Waits until `job` said `line` and its journal notes its output read.
     async fn noted_running(w: &World, jobs: &Jobs, job: &JobId, line: &str) -> crate::sandboxes::ActiveJob {
         said_line(jobs, job, line).await;
-        for _ in 0..400 {
+        let until = std::time::Instant::now() + LONGEST_WAIT;
+        loop {
             if let Some(noted) = journal(w).get(job.as_str()).filter(|a| a.read != crate::sandboxes::ReadFrom::default()) {
                 return noted;
             }
+            assert!(std::time::Instant::now() < until, "{job} was never noted running: {:?}: {}", journal(w).all(), all_text(jobs, job));
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        panic!("{job} was never noted running: {:?}: {}", journal(w).all(), all_text(jobs, job));
     }
 
     /// Waits until the disk holds all `job` printed so far.
