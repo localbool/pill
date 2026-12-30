@@ -135,12 +135,13 @@ propTest(
 );
 
 propTest(
-  "the hour is left out exactly where it is the same all along a line of days",
+  "the hour is left out exactly where it is the same all along a line of days, or of all but a live last one",
   property(gen.int({ min: 2, max: 8 }), gen.int({ min: 0, max: 1439 }), gen.int({ min: 0, max: 7 }), gen.int({ min: 0, max: 700 }), (n, minute, which, off) => {
     const ats = Array.from({ length: n }, (_, i) => Date.UTC(2026, 11, 1 + i, 0, minute) + (i === which ? off * 60_000 : 0));
     const dated = W.datedBy(ats);
-    assert.equal(dated, off && which < n ? "" : minute ? "here" : "utc");
-    for (const at of ats) assert.equal(/\d\d:\d\d/.test(W.whenAt(at, ats[0], ats.at(-1), false, dated)), !dated);
+    const live = !minute && off > 0 && which === n - 1;
+    assert.equal(dated, live ? "live" : off && which < n ? "" : minute ? "here" : "utc");
+    for (const at of ats) assert.equal(/\d\d:\d\d/.test(W.whenAt(at, ats[0], ats.at(-1), false, dated)), !dated || (live && at === ats.at(-1)));
   }),
 );
 

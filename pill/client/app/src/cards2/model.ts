@@ -66,11 +66,16 @@ const numOf = (o: Record<string, unknown>, rest: readonly number[] = []): Num | 
 
 /** Words that start with a number, and what follows it. */
 const LEADS = /^([-\u2212]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,8}))?)(.*)$/su;
+/** A letter then a letter, or a digit then a digit: one word or number still. Not before a Han one: those have no spaces. */
+const WITHIN = /^(?:[\p{L}\p{M}](?!\p{Script=Han})\p{L}|\p{Nd}\p{Nd})$/u;
+/** Whether words end with a unit, whole: "1.2M people" with "people", "$42/h" with "/h", never "5 km" with "m". */
+const endsIn = (words: string, unit: string): boolean =>
+  words.endsWith(unit) && !WITHIN.test(`${[...words.slice(0, words.length - unit.length)].at(-1) ?? ""}${[...unit][0] ?? ""}`);
 /** A figure its card gave in words, exactly so, with its currency (its sign before a digit alone) and its unit, each
- *  unless the words say it themselves ("5€", "AED 1.2M", "42 kg"). */
+ *  unless the words say it themselves ("5€", "AED 1.2M", "42 kg", "1.2M people"). */
 export const worded = (n: Num, words: string): { code: string; text: string; unit: string } => {
   const { sign, code } = signOf(n.currency);
-  return { code: words.includes(code) ? "" : code, text: sign && !words.includes(sign) ? words.replace(/^[-\u2212]?(?=\d)/, (minus) => `${minus && "\u2212"}${sign}`) : words, unit: LEADS.exec(words)?.[3]?.trim() === n.unit ? "" : n.unit };
+  return { code: words.includes(code) ? "" : code, text: sign && !words.includes(sign) ? words.replace(/^[-\u2212]?(?=\d)/, (minus) => `${minus && "\u2212"}${sign}`) : words, unit: endsIn(words, n.unit) ? "" : n.unit };
 };
 export const wordedSaid = (n: Num, words: string): string => {
   const w = worded(n, words);

@@ -86,6 +86,33 @@ test("a minus stands before the currency's sign in words too; with no sign the w
   assert.equal(said("-4,200", "USD"), M.said({ value: -4200, currency: "USD", unit: "", decimals: 0 }), "as a number is");
 });
 
+test("a unit the words end with is said once, after a scale or a leading sign too; a part of a word is no unit", () => {
+  const said = (words, unit, currency = "") => M.wordedSaid({ value: 0, currency, unit, decimals: 0 }, words);
+  for (const [words, unit, is, currency] of [
+    ["1.2M people", "people", "1.2M people"],
+    ["$42/h", "/h", "$42/h", "USD"],
+    ["42/h", "/h", "$42/h", "USD"],
+    ["-$42/h", "/h", "-$42/h", "USD"],
+    ["$42/h", "h", "$42/h"],
+    ["AED 1.2M / month", "/ month", "AED 1.2M / month", "AED"],
+    ["12-14 days", "days", "12-14 days"],
+    ["42kg", "kg", "42kg"],
+    ["98.6 °F", "°F", "98.6 °F"],
+    ["about 12%", "%", "about 12%"],
+    ["120\u4e07\u4eba", "\u4eba", "120\u4e07\u4eba"],
+    // Not that unit, or only the end of another word or number.
+    ["1.2M", "people", "1.2M people"],
+    ["5 km", "m", "5 km m"],
+    ["3 teams", "ms", "3 teams ms"],
+    ["1,250", "50 g", "1,250 50 g"],
+    ["250", "50", "250 50"],
+    ["1.2M people a day", "people", "1.2M people a day people"],
+    ["1.2M", "", "1.2M"],
+  ]) assert.equal(said(words, unit, currency), is, `${words} in ${unit || "nothing"}`);
+  const b = M.blocksOf("stat", { value: "1.2M people", unit: "people" })[0];
+  assert.deepEqual(M.worded(b.num, b.words), { code: "", text: "1.2M people", unit: "" }, "nor is it drawn");
+});
+
 test("a scale in a figure's words is each of its points' too, where they are written in it", () => {
   const under = (value, points, more = {}) => {
     const b = M.blocksOf("stat", { value, points, ...more })[0];
@@ -308,6 +335,55 @@ test("points a day apart at one time of day are their dates alone; any other tim
   assert.deepEqual(say([odd[0], odd[0] + 20_000]), ["00:00", "00:00"]);
 });
 
+test("plain dates that end on a live point are those dates still; the live one alone is by this device's clock", () => {
+  const was = process.env.TZ;
+  const say = (ats, end = false) => ats.map((at) => W.whenAt(at, ats[0], ats.at(-1), end, W.datedBy(ats)));
+  const dec = (d, h = 0, m = 0) => Date.UTC(2026, 11, d, h, m);
+  try {
+    for (const [zone, hour, late] of [["America/New_York", "10:20", ["23 Dec, 21:00", "23 Dec"]], ["Asia/Dubai", "19:20", ["24 Dec, 06:00", "24 Dec"]]]) {
+      process.env.TZ = zone;
+      const month = [dec(1), dec(10), dec(20), dec(24, 15, 20)];
+      assert.equal(W.datedBy(month), "live");
+      for (const end of [false, true]) assert.deepEqual(say(month, end), ["1 Dec", "10 Dec", "20 Dec", "24 Dec"], zone);
+      assert.deepEqual(say(month.map((x) => x / 1000)), ["1 Dec", "10 Dec", "20 Dec", "24 Dec"], `${zone}, in seconds`);
+      // A short line: the live one's hour is its own, and is said under a hand.
+      const week = [dec(22), dec(23), dec(24, 15, 20)];
+      assert.deepEqual([say(week), say(week, true)], [["22 Dec", "23 Dec", `24 Dec, ${hour}`], ["22 Dec", "23 Dec", "24 Dec"]], zone);
+      assert.deepEqual(say([dec(23), dec(24, 2)]), ["23 Dec", late[0]], `${zone}, two of them, never an hour alone beside a date`);
+      assert.deepEqual(say([dec(22), dec(24, 2)], true), ["22 Dec", late[1]], `${zone}, the live one's own date here`);
+      // Some seconds past midnight is live too, not one time of day.
+      assert.equal(W.datedBy([dec(22), dec(23), dec(24) + 20_000]), "live");
+      // Within a day of the first there are no days to tell: hours, as before.
+      assert.equal(W.datedBy([dec(24), dec(24, 15)]), "");
+      assert.match(say([dec(24), dec(24, 15)])[0], /^\d\d:00$/);
+    }
+    // The device's own midnights, the last after its clocks change, are no live line.
+    process.env.TZ = "Europe/London";
+    const march = [27, 28, 29].map((d) => new Date(2027, 2, d).getTime());
+    assert.deepEqual(say(march), ["27 Mar", "28 Mar", "29 Mar"]);
+  } finally {
+    if (was === undefined) delete process.env.TZ;
+    else process.env.TZ = was;
+  }
+});
+
+test("a line of plain dates up to the last date there can be is still written", () => {
+  const was = process.env.TZ;
+  const D = 86_400_000;
+  const most = 8.64e15;
+  try {
+    for (const zone of ["America/New_York", "UTC", "Asia/Dubai", "Pacific/Kiritimati", "Etc/GMT+12"]) {
+      process.env.TZ = zone;
+      for (const ats of [[most - 2 * D, most - D, most], [most - 900 * D, most], [most - 2 * D, most - D], [most, most], [most]])
+        for (const end of [false, true]) for (const at of ats) assert.match(W.whenAt(at, ats[0], ats.at(-1), end, W.datedBy(ats)), /\d/, `${zone}, ${(most - at) / D} days before it`);
+      assert.equal(W.whenAt(most - D, most - 2 * D, most, false, W.datedBy([most - 2 * D, most - D, most])), new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }).format(most - D), zone);
+    }
+  } finally {
+    if (was === undefined) delete process.env.TZ;
+    else process.env.TZ = was;
+  }
+});
+
 test("points all at midnight UTC are those dates in every zone, on a line of any length and at both its ends", () => {
   const was = process.env.TZ;
   const all = (ats) => [false, true].map((end) => ats.map((at) => W.whenAt(at, ats[0], ats.at(-1), end, W.datedBy(ats))));
@@ -327,10 +403,10 @@ test("points all at midnight UTC are those dates in every zone, on a line of any
       assert.deepEqual(all(months), both(names), zone);
       assert.deepEqual(all(months.slice(-6)).map((w) => w.at(-1)), ["1 Dec", "1 Dec"], `${zone}, half a year`);
     }
-    // One point at another time, and they are moments, by this device's clock.
+    // One before the last at another time, and they are moments, by this device's clock.
     process.env.TZ = "America/New_York";
-    const moments = [Date.UTC(2026, 11, 21), Date.UTC(2026, 11, 22), Date.UTC(2026, 11, 24, 15)];
-    assert.deepEqual(all(moments)[0], ["20 Dec, 19:00", "21 Dec, 19:00", "24 Dec, 10:00"]);
+    const moments = [Date.UTC(2026, 11, 21), Date.UTC(2026, 11, 22, 15), Date.UTC(2026, 11, 24)];
+    assert.deepEqual(all(moments)[0], ["20 Dec, 19:00", "22 Dec, 10:00", "23 Dec, 19:00"]);
     // The device's own midnights are its own dates still.
     assert.deepEqual(all([21, 22, 24].map((d) => new Date(2026, 11, d).getTime())), both(["21 Dec", "22 Dec", "24 Dec"]));
   } finally {
