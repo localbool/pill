@@ -318,23 +318,51 @@ test("the faces are in the app with their licenses, IBM's own files unchanged, a
   const { createHash } = await import("node:crypto");
   const css = readFileSync(join(SRC, "design/fonts.css"), "utf8");
   const urls = [...css.matchAll(/url\(([^)]+)\)/g)].map((m) => m[1]);
-  assert.equal(urls.length, 9);
+  assert.equal(urls.length, 10);
   for (const u of urls) {
     assert.match(u, /^\/fonts\/[\w-]+\.woff2$/, "from the app alone");
     assert.ok(statSync(join(APP, "public", u)).size < 70_000, u);
     assert.equal(readFileSync(join(APP, "public", u)).subarray(0, 4).toString("latin1"), "wOF2");
   }
   // Under a name of ours: a document or a brand page that names Inter keeps the reader's own, at its own size. The two
-  // the app is drawn in are named as they always were.
+  // the app is drawn in are named as they always were, Instrument Sans's companion as it is.
   const faces = [...css.matchAll(/@font-face\{font-family:"([^"]+)"/g)].map((m) => m[1]);
   assert.equal(faces.length, css.match(/@font-face/g).length - (css.match(/@font-face\b(?!\{)/g)?.length ?? 0));
-  assert.deepEqual([...new Set(faces)], ["JetBrains Mono", "Pill Inter", "Pill Atkinson Hyperlegible Next", "Pill Newsreader", "Pill Fira Code", "Pill IBM Plex Mono"]);
+  assert.deepEqual([...new Set(faces)], ["Instrument Sans", "JetBrains Mono", "Pill Inter", "Pill Atkinson Hyperlegible Next", "Pill Newsreader", "Pill Fira Code", "Pill IBM Plex Mono"]);
   const stacks = readFileSync(join(SRC, "appearance/appearance.css"), "utf8");
-  for (const f of new Set(faces.slice(1))) assert.ok(stacks.includes(`: "${f}",`), `${f} is what its choice draws with`);
+  for (const f of new Set(faces.filter((x) => x.startsWith("Pill ")))) assert.ok(stacks.includes(`: "${f}",`), `${f} is what its choice draws with`);
   assert.doesNotMatch(stacks, /"(?:Inter|Atkinson[^"]*|Newsreader|Fira Code|IBM Plex Mono)"/);
   for (const f of ["Inter", "AtkinsonHyperlegibleNext", "Newsreader", "FiraCode", "IBMPlexMono", "InstrumentSans", "JetBrainsMono"]) assert.match(readFileSync(join(APP, `public/fonts/OFL-${f}.txt`), "utf8"), /SIL OPEN FONT LICENSE Version 1\.1/i, f);
   const sum = (f) => createHash("sha256").update(readFileSync(join(APP, "public/fonts", f))).digest("hex");
   assert.deepEqual(["Regular", "Medium", "SemiBold"].map((w) => sum(`IBMPlexMono-${w}-Latin1.woff2`)), PLEX);
   const html = readFileSync(join(APP, "index.html"), "utf8");
   assert.deepEqual([...html.matchAll(/\/fonts\/([\w-]+)\.woff2/g)].map((m) => m[1]), ["InstrumentSans-latin", "InstrumentSans-latin"]);
+});
+
+test("Instrument Sans's companion: 38 signs it has not drawn, asked for only by a page that has one", async () => {
+  const { createHash } = await import("node:crypto");
+  const css = readFileSync(join(SRC, "design/fonts.css"), "utf8");
+  const html = readFileSync(join(APP, "index.html"), "utf8");
+  const companion = [...css.matchAll(/@font-face\{font-family:"Instrument Sans";([^}]+)\}/g)].map((m) => m[1]);
+  assert.equal(companion.length, 1);
+  const said = (rule) => Object.fromEntries(rule.split(";").map((d) => [d.slice(0, d.indexOf(":")), d.slice(d.indexOf(":") + 1)]));
+  const own = said(companion[0]);
+  assert.equal(own.src, 'url(/fonts/InstrumentSans-companion.woff2) format("woff2")');
+  assert.equal(own["font-display"], "swap", "words wait on no second file");
+  // A face of other weights or widths would be the better match for some words, and the other face never looked at.
+  const main = said(/@font-face\{font-family:"Instrument Sans";([^}]+)\}/.exec(html)[1]);
+  assert.deepEqual([own["font-weight"], own["font-stretch"]], [main["font-weight"], main["font-stretch"]]);
+  const cps = own["unicode-range"].split(",").flatMap((r) => {
+    const [a, b = a] = r.replace("U+", "").split("-").map((x) => parseInt(x, 16));
+    return Array.from({ length: b - a + 1 }, (_, i) => a + i);
+  });
+  const signs = "¹²³⁰⁴⁵⁶⁷⁸⁹⁻¼½¾⅓⅔⅛⅜⅝⅞±µ′″≠≤≥≈₹₩₺₽₴₪฿₫₱₦";
+  assert.deepEqual(cps, [...signs].map((c) => c.codePointAt(0)).sort((a, b) => a - b));
+  assert.equal(new Set(cps).size, 38);
+  // The file is the one tools/fonts/instrument-companion.py makes and checks (its last line is this hash).
+  const file = readFileSync(join(APP, "public/fonts/InstrumentSans-companion.woff2"));
+  assert.ok(file.length <= 8 * 1024, `${file.length} bytes`);
+  assert.equal(createHash("sha256").update(file).digest("hex"), "79e71992596052d74225bb787ae045de5140ca13e991ee4db34c024f4d5e9328");
+  const tool = readFileSync(join(APP, "tools/fonts/instrument-companion.py"), "utf8");
+  for (const c of signs) assert.ok(tool.includes(c), c);
 });

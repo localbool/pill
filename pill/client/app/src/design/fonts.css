@@ -1,4 +1,9 @@
 /* Instrument Sans is declared in index.html, beside its preload: a face from this sheet is not fetched again by a reloaded page, and the preload then goes unused. */
+/* The signs Instrument Sans has not drawn (² ³ ½ ± µ ₹ …), cut from Inter and sized, weighed and lined up for it in the
+   file itself (tools/fonts/instrument-companion.py, whose --range this is; src/views/fonts.ts says it again). Not
+   preloaded: fetched once a page has one of them. The same weights and widths as index.html's face, or one of the two
+   would be picked over the other. */
+@font-face{font-family:"Instrument Sans";src:url(/fonts/InstrumentSans-companion.woff2) format("woff2");font-weight:400 700;font-stretch:75% 100%;font-display:swap;unicode-range:U+B1-B3,U+B5,U+B9,U+BC-BE,U+E3F,U+2032-2033,U+2070,U+2074-2079,U+207B,U+20A6,U+20A9-20AB,U+20B1,U+20B4,U+20B9-20BA,U+20BD,U+2153-2154,U+215B-215E,U+2248,U+2260,U+2264-2265}
 @font-face{font-family:"JetBrains Mono";src:url(/fonts/JetBrainsMono-latin.woff2) format("woff2");font-weight:100 800;font-display:swap}
 /* The faces the Appearance choices offer (wiki design/appearance-and-theming/ui-and-palettes/type-and-scale): in the
    app, never fetched from anywhere else, and not at all until words are drawn in one. `size-adjust` gives each the

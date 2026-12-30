@@ -117,6 +117,7 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
   const COLOUR_KEYS = ["color", "colors", "colour", "colours", "fill", "fills", "stroke", "strokes", "palette", "theme", "background", "backgroundColor", "borderColor", "style", "gradient"];
   const DASHES = ["", "6 4", "2 3"];
   const MINUS = "−";
+  const LABEL_FONT = '500 11px "Instrument Sans"';
   const fail = (why: string): never => {
     throw new Error(`pill.charts: ${why}`);
   };
@@ -483,7 +484,7 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
         ctx.fill();
       } else {
         ctx.fillStyle = colors[p.tone];
-        ctx.font = p.label ? `500 11px "Instrument Sans", ${W.sans}` : `400 11px "JetBrains Mono", ${W.mono}`;
+        ctx.font = p.label ? `${LABEL_FONT}, ${W.sans}` : `400 11px "JetBrains Mono", ${W.mono}`;
         ctx.textAlign = p.anchor === "middle" ? "center" : p.anchor === "end" ? "right" : "left";
         ctx.fillText(p.text, p.x, p.y);
       }
@@ -520,11 +521,30 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
     let w = 0;
     let xs: number[] = [];
     let canvas: HTMLCanvasElement | null = null;
+    let destroyed = false;
+    let asked = "";
+    // A canvas keeps the face its words were drawn in, and drawing on one that is in no line of the page may not fetch
+    // the face a sign needs (`m²`, `₹`): asked for here, once for the same names, and drawn again when it is in. Before
+    // the drawing: WebKit's `check` counts a face a drawing has begun to fetch as one that is in.
+    const faces = () => {
+      const words = n.series.length > 1 ? n.series.map((s) => s.name).join(" ") : "";
+      if (words === asked) return;
+      asked = words;
+      const fonts = doc.fonts;
+      if (!words || !fonts || fonts.check(LABEL_FONT, words)) return;
+      fonts.load(LABEL_FONT, words).then(
+        (got) => {
+          if (got.length && !destroyed && asked === words && n.renderer === "canvas") draw();
+        },
+        () => {},
+      );
+    };
     const draw = () => {
       w = Math.max(n.type === "sparkline" ? 40 : 160, Math.round(plot.clientWidth || host.clientWidth || (n.type === "sparkline" ? 120 : 640)));
       const h = n.height;
       plot.setAttribute("aria-label", summary(n));
       if (n.renderer === "canvas") {
+        faces();
         if (!canvas) {
           plot.textContent = "";
           canvas = doc.createElement("canvas");
@@ -616,6 +636,7 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
       },
       select,
       destroy() {
+        destroyed = true;
         if (ro) ro.disconnect();
         plot.removeEventListener("pointermove", onPoint as EventListener);
         plot.removeEventListener("pointerdown", onPoint as EventListener);

@@ -527,6 +527,14 @@ test("P1-1: the frame's faces are data: rules for the faces that loaded", async 
   assert.equal(F.faceRule("Instrument Sans", "400 700", ""), "");
   const rule = F.faceRule("Instrument Sans", "400 700", "AAAA");
   assert.match(rule, /^@font-face\{font-family:"Instrument Sans";src:url\(data:font\/woff2;base64,AAAA\) format\("woff2"\);font-weight:400 700;/);
+  // Instrument Sans's companion: the same family and weights, for its own signs alone, in the range the app gives it.
+  assert.doesNotMatch(rule, /unicode-range/);
+  assert.equal(F.faceRule("Instrument Sans", "400 700", "AAAA", "U+B2"), rule.replace(/\}$/, ";unicode-range:U+B2}"));
+  assert.equal(F.faceRule("Instrument Sans", "400 700", "", "U+B2"), "");
+  const [main, companion] = F.FACES.filter((f) => f.family === "Instrument Sans");
+  assert.deepEqual([main.unicodeRange, companion.file, companion.weight], [undefined, "/fonts/InstrumentSans-companion.woff2", main.weight]);
+  const css = (await import("node:fs")).readFileSync(new URL("../src/design/fonts.css", import.meta.url), "utf8");
+  assert.ok(css.includes(`url(${companion.file}) format("woff2");font-weight:${companion.weight};font-stretch:75% 100%;font-display:swap;unicode-range:${companion.unicodeRange}}`));
 });
 
 test("P2-1: a moved View or pin follows the slug the hub answered with", async () => {

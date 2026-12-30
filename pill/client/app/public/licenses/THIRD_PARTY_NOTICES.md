@@ -881,6 +881,15 @@ Each is under the **SIL Open Font License 1.1**, whose full text ships beside it
 
 - Inter (`OFL-Inter.txt`), Copyright 2020 The Inter Project Authors; the Latin
   file of `@fontsource-variable/inter` 6.0.0, unchanged.
+- Instrument Sans's companion (`InstrumentSans-companion.woff2`), 38 signs
+  Instrument Sans has not drawn (`²`, `½`, `₹` and the like), a modified Inter:
+  Inter 4.1 (`InterVariable.ttf` of [rsms/inter](https://github.com/rsms/inter)'s
+  `v4.1` release), Copyright 2016 The Inter Project Authors, under the same
+  license (`OFL-Inter.txt`), which reserves no font name. It was cut to those
+  signs, sized, weighed and spaced to stand beside Instrument Sans's figures and
+  renamed "Pill Instrument Companion" by
+  `pill/client/app/tools/fonts/instrument-companion.py`, which makes the same
+  file again from the same input.
 - Atkinson Hyperlegible Next (`OFL-AtkinsonHyperlegibleNext.txt`), Copyright
   2020-2024 The Atkinson Hyperlegible Next Project Authors; the Latin file of
   `@fontsource-variable/atkinson-hyperlegible-next` 6.0.0, unchanged.
