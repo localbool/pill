@@ -2790,7 +2790,10 @@ fn a_model_no_node_lists_any_more_is_pill_routers_own_and_holds_no_turn() {
 }
 
 /// The same before pill-router has listed any model: the row is kept, up,
-/// for its first look to say, and goes with a look that does not route it.
+/// and is pill-router's own at once. A first look that routes it keeps it,
+/// and one that does not lets it go. It may go sooner: any other look at
+/// pill-router's rows finds it not routed yet
+/// (`a_model_handed_to_pill_router_before_its_first_look_goes_with_a_failed_one`).
 #[test]
 fn a_model_no_node_lists_any_more_waits_up_for_pill_routers_first_look() {
     for routed in [true, false] {
@@ -2808,6 +2811,41 @@ fn a_model_no_node_lists_any_more_waits_up_for_pill_routers_first_look() {
         let first = if routed { "muse-spark-1.3" } else { "glm-5" };
         w.hub(looked(vec![http_model(first, &[PillRouterWire::OpenaiChat], &[])])).unwrap();
         assert_eq!(w.store.find::<Model>("muse-spark-1.3").unwrap().is_some(), routed);
+    }
+}
+
+/// A row handed to pill-router before it has listed any model goes with a
+/// look that fails, and with a change of what is on pill-router, not only
+/// with a first look that does not route it: it is pill-router's, and not
+/// routed. Only the row goes: what names it is left as it is, a turn of Muse
+/// Code on it still starts, and it is back, up, once pill-router lists it.
+#[test]
+fn a_model_handed_to_pill_router_before_its_first_look_goes_with_a_failed_one() {
+    for failed_look in [true, false] {
+        let mut w = World::new();
+        for harness in ["muse", "opencode", "pi"] {
+            w.harness(harness);
+        }
+        listed_by(&mut w, "muse", &["muse-spark-1.3"]);
+        w.ok(w.member(), connect(URL, false));
+        w.ok(w.member(), set_auth("opencode", AuthMode::PillRouter, None));
+        let thread: ThreadId = made(&thread_on(&mut w, "muse-spark-1.3", "muse").unwrap());
+        none_listed(&mut w, "muse");
+        let row = model_row(&w, "muse-spark-1.3");
+        assert!(row.from_pill_router && row.from_harness.is_none() && row.state == ModelState::Up, "{row:?}");
+
+        let gone = if failed_look { w.hub(synced(false, &[])).unwrap() } else { w.ok(w.member(), set_auth("pi", AuthMode::PillRouter, None)) };
+        assert!(router(&w).unwrap().models.is_empty(), "failed look {failed_look}: nothing listed yet");
+        assert!(w.store.find::<Model>("muse-spark-1.3").unwrap().is_none(), "failed look {failed_look}: not routed");
+        assert_eq!(events_of(&gone.events, EventKind::ModelRemoved)[0].detail["from_pill_router"], true);
+        assert!(events_of(&gone.events, EventKind::ThreadModelCleared).is_empty(), "{:?}", gone.events);
+        assert_eq!(thread_row(&w, &thread).model.as_deref(), Some("muse-spark-1.3"));
+        let wanted = w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+        assert_eq!(wanted.output, Output::Started, "failed look {failed_look}");
+
+        w.hub(looked(vec![http_model("muse-spark-1.3", &[PillRouterWire::OpenaiChat], &[])])).unwrap();
+        let row = model_row(&w, "muse-spark-1.3");
+        assert!(row.from_pill_router && row.state == ModelState::Up, "failed look {failed_look}: {row:?}");
     }
 }
 

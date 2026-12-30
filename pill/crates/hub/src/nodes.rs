@@ -8127,7 +8127,14 @@ mod harness_models_tests {
         let first = rests().await;
         assert!(lists.held().owed.contains("codex"), "owed still");
         lists.wake.notify_one();
-        assert!(rests().await > first, "tried again at the next word");
+        // The writer may be slow to run on a busy machine: it is seen to
+        // look again before it is seen to rest.
+        let until = tokio::time::Instant::now() + Duration::from_secs(10);
+        while clock.reads.load(Ordering::SeqCst) <= first {
+            assert!(tokio::time::Instant::now() < until, "not tried again at the next word");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(rests().await > first, "at rest again, after it tried");
         assert!(lists.held().owed.contains("codex"));
         writer.abort();
     }

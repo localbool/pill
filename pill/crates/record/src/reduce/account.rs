@@ -3387,10 +3387,12 @@ fn harness_models_plain(models: &[pill_proto::wire::DiscoveredHarnessModel]) -> 
 /// longer lists does, and its list bounds nothing
 /// ([`pill_proto::api::harness_native_models`]). One pill-router still
 /// supplies ([`pill_router_supports_model`]) stays then, pill-router's own
-/// from here (`from_pill_router`), as its next look would have made it: it
-/// follows pill-router, and goes once that no longer routes it. Up or off as
-/// it was, never put off: the harness is still added and may run it yet, and
-/// a turn waits on a row that is off.
+/// from here (`from_pill_router`): it follows pill-router, and goes once
+/// that does not route it ([`pill_router_model_rows`]). Its `names` are kept
+/// on purpose, where a row pill-router makes starts with none: a turn still
+/// running in the harness may go by them. Up or off as it was, never put
+/// off: the harness is still added and may run it yet, and a turn waits on
+/// a row that is off.
 pub(crate) fn hub_harness_models_discovered(ctx: &mut Ctx, a: &HarnessModelsDiscovered) -> R<Output> {
     let harness = pill_proto::api::harness_id(&a.harness);
     if !pill_proto::api::discovers_models_on_nodes(&harness) {
@@ -5138,13 +5140,22 @@ fn pill_router_model_rows(ctx: &mut Ctx) -> R<()> {
 /// (incident `bugs/triage #36185`). That errs on the side of keeping: with
 /// a harness of any family on pill-router (OpenCode, Pi), no removal
 /// prunes until pill-router has listed something, and an id it then never
-/// lists stays, off, until the member removes it.
+/// lists stays, off, until the member removes it (but for a row handed to
+/// pill-router, below).
 ///
-/// A row kept so is the row it was: never made pill-router's own
+/// A row kept as its account, its API provider or its harness is removed
+/// (`harness.remove`) is the row it was: never made pill-router's own
 /// (`from_pill_router` stays false), so it keeps the efforts it had
 /// ([`pill_router_efforts`] leaves it) and is never removed by a look that
 /// no longer routes it, as with a row whose last account stopped serving
-/// it ([`serves_no_longer`]).
+/// it ([`serves_no_longer`]). One kept as no node lists its harness's
+/// models any more (`none_listed`, [`hub_harness_models_discovered`]), the
+/// harness still added, is handed to pill-router instead
+/// (`from_pill_router`), its state as it was: it takes pill-router's
+/// efforts from then on, and goes the next time pill-router's rows are
+/// looked at ([`pill_router_model_rows`]) with pill-router not routing it.
+/// Before pill-router has listed any model that is after a failed look or a
+/// change of routing too.
 pub(crate) fn pill_router_supports_model(model: &Model, pr: Option<&PillRouter>, on_pr: &[String], routing: &Routing) -> bool {
     if model.member_off {
         return false;
