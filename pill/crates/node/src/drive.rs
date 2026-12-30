@@ -3696,6 +3696,14 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
         // What is held for the thread stays where it is as it moves to another
         // chat, from before the turn in the chat it leaves is stopped.
         let mut moving = None;
+        // A draining slot taken up again in a chat of its own: what runs in the
+        // chat it leaves is ended first, which is awaited, so nothing goes
+        // there from before that until the thread has moved. An error on the
+        // way lets what is held go where it was.
+        let _leaving = match &promoted {
+            Some((slot, _)) if !drain && slot.chat_id != held.chat => Some(threads::leaving(node, &row.thread).await),
+            _ => None,
+        };
         if drain {
             // Let go only once the thread has moved, below: a message released
             // in between would run in the chat it leaves. Nothing is awaited
