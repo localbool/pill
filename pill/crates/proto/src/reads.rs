@@ -2047,6 +2047,12 @@ pub struct InboxHistoryEntry {
     pub thread_title: Option<String>,
     /// Who asked or posted it.
     pub who: String,
+    /// Whether `who` is a role's or a person's own name, to be shown as
+    /// written. Left out where it is Pill's own word for one with no name,
+    /// which an app may say in its own language, and by a hub that does not
+    /// say which.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub who_own: bool,
     pub title: String,
     /// The answer, the outcome or the words after the title, plain and short.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -3632,6 +3638,18 @@ mod tests {
         let said = serde_json::json!([{ "text": "Approved" }, { "text": "No; later", "own": true }]);
         assert_eq!(of(two.clone()), said);
         assert_eq!(serde_json::from_value::<Vec<InboxHistoryAnswer>>(said).unwrap(), two);
+    }
+
+    #[test]
+    fn an_inbox_history_entry_says_a_name_is_its_own_only_where_it_is() {
+        let bare = serde_json::json!({ "kind": "notice", "id": "ntc_1", "status": "active", "at": 1, "raised_at": 1, "who": "Member", "title": "Shipped" });
+        let older: InboxHistoryEntry = serde_json::from_value(bare.clone()).unwrap();
+        assert!(!older.who_own, "a hub that does not say it");
+        assert_eq!(serde_json::to_value(&older).unwrap(), bare, "left out where it is Pill's word");
+        let named = InboxHistoryEntry { who_own: true, ..older };
+        let said = serde_json::to_value(&named).unwrap();
+        assert_eq!(said["who_own"], true);
+        assert_eq!(serde_json::from_value::<InboxHistoryEntry>(said).unwrap(), named);
     }
 
     #[test]

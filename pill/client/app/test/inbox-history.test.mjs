@@ -859,6 +859,14 @@ test("who raised it: the hub's own names in Chinese; Pill, Hive, a role's name a
     assert.deepEqual(each(() => Z.whoWord(who, "prj_1")), [who, cn, tw], `${who} in a project`);
 });
 
+test("a role or a person named as the hub's own words are keeps that name, where the hub says it is one", () => {
+  for (const [who, cn, tw] of [["Member", "成员", "成員"], ["Routine", "自动化", "自動化"], ["Outside", "外部人员", "外部人員"], ["Assistant", "助手", "助理"], ["Hive", "Hive", "Hive"]]) {
+    for (const project of [undefined, "prj_1"]) assert.deepEqual(each(() => Z.whoWord(who, project, true)), [who, who, who], `${who}, a name`);
+    // The hub's own word, and an older hub's, which says neither.
+    for (const own of [false, undefined]) assert.deepEqual(each(() => Z.whoWord(who, undefined, own)), [who, cn, tw], `${who}, ${own}`);
+  }
+});
+
 test("an entry's title: an access request by the catalog's name, else the id as the hub writes it; a notice with no words; any other as written", () => {
   const request = { kind: "access_request", title: "Github access", integration: "github", preview: "Granted" };
   assert.deepEqual(each(() => Z.titleWord(request, "GitHub")), ["GitHub access", "GitHub 访问权限", "GitHub 存取權限"]);
@@ -895,6 +903,7 @@ test("the hub still says what is known here: every answer, decision and sender i
   assert.deepEqual(names, ["Hive", "Assistant", "Pill", "Routine", "Member", "Outside"]);
   for (const w of names) assert.equal(chinese(() => Z.whoWord(w, undefined)), !["Hive", "Pill"].includes(w), w);
   assert.match(fn(history, "thread_who"), /None if project\.is_some\(\) => Who::hubs\("Hive"\),\s*None => Who::hubs\("Assistant"\)/, "an Assistant of the hub's is in no project");
+  for (const entry of ["ask_entry", "notice_entry", "request_entry"]) assert.match(fn(history, entry), /who_own: !who\.hubs,/, `${entry} says whose the name is`);
   assert.match(fn(history, "notice_entry"), /title: if title\.is_empty\(\) \{ "Notice"\.into\(\) \}/);
 
   const forge = rust("integrations/git_forge.rs");
@@ -952,8 +961,8 @@ test("History's rows say the hub's words through these, never as they came", () 
   const row = page.slice(page.indexOf("const row = (e: HistoryEntry)"), page.indexOf("const select = "));
   assert.match(row, /<Show when=\{e\.deliverable_name \|\| previewWord\(e\)\}>/);
   assert.match(row, /<Show when=\{previewWord\(e\)\}>\{\(p\) => <span class="ih-pv">\{p\(\)\}<\/span>\}<\/Show>/);
-  assert.match(row, /metaWords\(!where && placeWords\(e\), whoWord\(e\.who, e\.project\)\)/);
+  assert.match(row, /metaWords\(!where && placeWords\(e\), whoWord\(e\.who, e\.project, e\.who_own\)\)/);
   assert.match(row, /<span class="ih-title" dir="auto">\{titleOf\(e\)\}<\/span>/);
   assert.match(page, /const titleOf = \(e: HistoryEntry\) => titleWord\(e, /);
-  assert.doesNotMatch(row.replaceAll("previewWord(e)", "").replaceAll("whoWord(e.who, e.project)", ""), /\be\.(?:preview|who|title)\b/, "none of them raw");
+  assert.doesNotMatch(row.replaceAll("previewWord(e)", "").replaceAll("whoWord(e.who, e.project, e.who_own)", ""), /\be\.(?:preview|who|title)\b/, "none of them raw");
 });

@@ -467,7 +467,7 @@ fn ask_entry(names: &mut Names, sight: &Sight, ask: &Ask) -> Result<Found, Store
             words.extend(attached_names(w));
         }
         for part in &ask.parts {
-            part_words(part, &mut words);
+            part_words(part, ask.state == AskState::Answered, &mut words);
         }
         words.extend(project_name.clone());
         words.extend(thread_title.clone());
@@ -493,6 +493,7 @@ fn ask_entry(names: &mut Names, sight: &Sight, ask: &Ask) -> Result<Found, Store
         project_name,
         thread: ask.thread.clone().filter(|t| sight.sees_thread_id(t)),
         thread_title,
+        who_own: !who.hubs,
         who: who.name,
         title: told(plain(&ask.title)),
         preview: short(&preview),
@@ -511,8 +512,9 @@ fn unsaid(part: &Part) -> bool {
 }
 
 /// What a part asks and how it was answered, for the search: never a
-/// secret's or a private part's answer or note.
-fn part_words(part: &Part, words: &mut Vec<String>) {
+/// secret's or a private part's answer or note, and that it was given or
+/// declined only once the ask is `answered`, when its row says so.
+fn part_words(part: &Part, answered: bool, words: &mut Vec<String>) {
     match &part.spec {
         PartSpec::Choice { question, options, .. } => {
             words.push(question.clone());
@@ -550,7 +552,7 @@ fn part_words(part: &Part, words: &mut Vec<String>) {
     }
     let Some(answer) = &part.answer else { return };
     let said = answer_said(part);
-    if let Some(said) = said.as_deref().filter(|said| !own_words(part, said)) {
+    if let Some(said) = said.as_deref().filter(|said| (answered || !unsaid(part)) && !own_words(part, said)) {
         answer_chinese(said, words);
     }
     if unsaid(part) {
@@ -699,6 +701,7 @@ fn notice_entry(names: &mut Names, sight: &Sight, notice: &Notice) -> Result<Fou
         project_name,
         thread,
         thread_title,
+        who_own: !who.hubs,
         who: who.name,
         title: if title.is_empty() { "Notice".into() } else { title },
         preview: short(&rest),
@@ -735,14 +738,19 @@ fn request_entry(names: &mut Names, sight: &Sight, request: &IntegrationAccessRe
     let preview = match (answered, decision) {
         (true, Some(said)) if !reason.is_empty() => format!("{said}: {reason}"),
         (true, Some(said)) => said.to_owned(),
-        _ => reason,
+        _ => reason.clone(),
     };
     let words = if names.search {
         let mut words = vec![request.id.to_string(), integration.clone(), request.reason.clone(), "access".into()];
         who.searched(&mut words);
-        words.extend(decision.map(str::to_owned));
-        for said in decision.into_iter().chain(["Access"]) {
-            chinese_words(said, [&[], &[]], &mut words);
+        // As the row reads: a decision only once it is answered, and the
+        // reason without its Markdown.
+        words.push(preview.clone());
+        // In Chinese as the app joins them: the title with no space, as it
+        // may be typed, and the decision before its reason (`i18n/join.ts`).
+        words.extend(chinese("Access").into_iter().flatten().map(|label| format!("{integration}{label}")));
+        for label in decision.filter(|_| answered).and_then(chinese).into_iter().flatten() {
+            words.push(if reason.is_empty() { label.to_owned() } else { format!("{label}：{reason}") });
         }
         words.extend(project_name.clone());
         words.extend(thread_title.clone());
@@ -760,6 +768,7 @@ fn request_entry(names: &mut Names, sight: &Sight, request: &IntegrationAccessRe
         project_name,
         thread: Some(request.thread.clone()).filter(|t| sight.sees_thread_id(t)),
         thread_title,
+        who_own: !who.hubs,
         who: who.name,
         title: format!("{} access", capitalized(&integration)),
         preview: short(&preview),
@@ -906,8 +915,13 @@ mod tests {
     }
 
     fn found(part: &Part) -> String {
+        found_in(part, true)
+    }
+
+    /// What a part is found by, in an ask `answered` or not.
+    fn found_in(part: &Part, answered: bool) -> String {
         let mut words = Vec::new();
-        part_words(part, &mut words);
+        part_words(part, answered, &mut words);
         searched(words)
     }
 
@@ -1010,6 +1024,30 @@ mod tests {
         let secret = answered(json!({ "kind": "secret", "name": "KEY", "what": "A key", "service": "" }), json!({ "kind": "given" }), "web", "hush-note");
         assert!(finds(&secret, "已保存机密") && finds(&secret, "已儲存機密"));
         assert!(!finds(&secret, "hush-note") && !finds(&secret, "secret saved"), "{}", found(&secret));
+    }
+
+    #[test]
+    fn a_hushed_parts_verdict_is_found_only_once_its_ask_is_answered() {
+        let secret = json!({ "kind": "secret", "name": "KEY", "what": "A key", "service": "" });
+        let private = json!({ "kind": "private", "what": "A key" });
+        for (spec, value, cn, tw) in [
+            (&secret, "given", "已保存机密", "已儲存機密"),
+            (&secret, "no", "已拒绝", "已拒絕"),
+            (&private, "given", "已提供", "已提供"),
+            (&private, "no", "已拒绝", "已拒絕"),
+        ] {
+            let part = answered(spec.clone(), json!({ "kind": value }), "web", "hush-note");
+            let (open, done) = (found_in(&part, false), found_in(&part, true));
+            for shown in [cn, tw] {
+                assert!(done.contains(shown) && !open.contains(shown), "{shown}: {open:?}, {done:?}");
+            }
+            for words in [open, done] {
+                assert!(words.contains("a key") && !words.contains("hush-note"), "{words:?}");
+            }
+        }
+        // Any other part's is found as it was.
+        let approve = answered(json!({ "kind": "approve", "action": "Book it", "does": "Holds the hall" }), json!({ "kind": "yes" }), "web", "");
+        assert_eq!(found_in(&approve, false), found_in(&approve, true));
     }
 
     #[test]

@@ -42,6 +42,8 @@ export interface HistoryEntry {
   thread?: string;
   thread_title?: string;
   who: string;
+  /** Whether `who` is a role's or a person's own name, else the hub's word for one with none. None from an older hub. */
+  who_own?: boolean;
   title: string;
   preview?: string;
   /** An answered ask's answers, each part's apart: `own` in a person's or an agent's words, else the hub's. None from an older hub. */
@@ -357,10 +359,11 @@ const WHO: Readonly<Record<string, () => string>> = {
 };
 
 /**
- * Who raised an entry, in the app's language; a role's name and a person's as they are, and Pill's. The hub's own
- * `Assistant` is outside every project (`thread_who`): in one (`project`), it is a role's name.
+ * Who raised an entry, in the app's language; a role's name and a person's (`whoOwn`) as they are, and Pill's. An older
+ * hub does not say whose a name is, but its own `Assistant` is outside every project (`thread_who`): in one (`project`),
+ * it is a role's name.
  */
-export const whoWord = (who: string, project: string | undefined): string => (localeNow() === "en" || (project && who === "Assistant") ? who : (wordIn(WHO, who) ?? who));
+export const whoWord = (who: string, project: string | undefined, whoOwn?: boolean): string => (localeNow() === "en" || whoOwn || (project && who === "Assistant") ? who : (wordIn(WHO, who) ?? who));
 
 /** An id as the hub writes it in a title (`capitalized`). */
 const capitalized = (id: string): string => id.trim().replace(/^./u, (c) => c.toUpperCase());

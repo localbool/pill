@@ -440,6 +440,13 @@ async fn change_ask(hub: &Hub, ask: &str, change: impl FnOnce(&mut pill_proto::A
     raw(hub).execute("UPDATE r_ask SET body = ?2 WHERE id = ?1", rusqlite::params![ask, serde_json::to_string(&row).unwrap()]).unwrap();
 }
 
+async fn change_request(hub: &Hub, request: &str, change: impl FnOnce(&mut pill_proto::IntegrationAccessRequestRow) + Send + 'static) {
+    let key = request.to_owned();
+    let mut row = hub.record.read(move |store| store.find::<pill_proto::IntegrationAccessRequestRow>(&key)).await.unwrap().expect("the request's row");
+    change(&mut row);
+    raw(hub).execute("UPDATE r_integration_access_request SET body = ?2 WHERE id = ?1", rusqlite::params![request, serde_json::to_string(&row).unwrap()]).unwrap();
+}
+
 fn answer(member: &mut Client, ask: &str, part: &str, value: Value, through: &str) {
     member.done("ask.answer", json!({ "ask": ask, "part": part, "value": value, "through": through }));
 }
@@ -556,6 +563,34 @@ async fn a_row_is_found_by_the_hubs_own_words_in_chinese() {
         assert_eq!(found(&mut w.member, query), holds.into_iter().map(irq).collect::<Vec<_>>(), "{query}");
     }
 
+    // As its row reads, and as it may be typed: the title with no space, the decision before a reason that was Markdown.
+    access_request_for(&w.hub, &irq(5), &w.launch_thread, &w.launch, T0 + 9_000, Some("grant_to_project"), "**Open** the _repo_ `main`");
+    access_request_for(&w.hub, &irq(6), &w.launch_thread, &w.launch, T0 + 9_000, None, "Re**open** it");
+    // One open again keeps no decision its row could say.
+    access_request_for(&w.hub, &irq(7), &w.launch_thread, &w.launch, T0 + 9_000, Some("deny"), "Later");
+    change_request(&w.hub, &irq(7), |row| row.state = pill_proto::IntegrationRequestState::Open).await;
+    let all = read(&mut w.member, json!({ "limit": 100 }));
+    assert_eq!(entry(&all, &irq(5))["preview"], "Granted: Open the _repo_ main");
+    assert_eq!((entry(&all, &irq(7))["status"].as_str(), entry(&all, &irq(7))["preview"].as_str()), (Some("open"), Some("Later")));
+    for (query, holds) in [
+        ("GitHub访问权限", (0..8).collect::<Vec<_>>()),
+        ("GitHub存取權限", (0..8).collect()),
+        ("GitHub 访问权限", (0..8).collect()),
+        ("已授权：Open", vec![5]),
+        ("已授權：Open", vec![5]),
+        ("Granted: Open", vec![5]),
+        ("已授权：Open the _repo_ main", vec![5]),
+        ("未允许：Read the PR", vec![3]),
+        ("未允許：Read the PR", vec![3]),
+        ("已授权", vec![0, 5]),
+        ("reopen", vec![6]),
+        ("denied", vec![2, 3]),
+        ("未允许", vec![2, 3]),
+        ("未允許", vec![2, 3]),
+    ] {
+        assert_eq!(found(&mut w.member, query), holds.into_iter().map(irq).collect::<Vec<_>>(), "{query}");
+    }
+
     // Senders: the hub's own Assistant is Home's; a project's role of that name is a role.
     let home = w.member.created("thread.create", json!({ "title": "Errands", "harness": "a-harness" }));
     let homes = ask(&mut w.member, &home, "Buy stamps", choice());
@@ -599,4 +634,124 @@ async fn a_row_is_found_by_the_hubs_own_words_in_chinese() {
     let untitled = notice(&w.hub, "n-untitled", &w.launch, &w.launch_thread, "---").await;
     assert_eq!(entry(&read(&mut w.member, json!({ "limit": 100 })), &untitled)["title"], "Notice");
     assert_eq!(found(&mut w.member, "通知"), sorted(&[&untitled]));
+}
+
+/// An ask of several parts with its secret and private ones answered: not
+/// found by what became of them while it is open or once it is withdrawn,
+/// when its row says none of it, nor ever by what was given.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hushed_parts_verdict_is_searched_only_once_the_ask_is_answered() {
+    let mut w = world("inbox-history-hushed").await;
+    let holds = |member: &mut Client, query: &str, id: &str| ids(&read(member, json!({ "query": query, "limit": 100 }))).iter().any(|found| found == id);
+    let parts = json!([
+        { "id": "key", "kind": "secret", "name": "DESK_KEY", "what": "The desk's key" },
+        { "id": "code", "kind": "private", "what": "The door code" },
+        { "id": "when", "kind": "text", "question": "When?" },
+    ]);
+    let asked = ask(&mut w.member, &w.launch_thread, "Open the desk", parts.clone());
+    let dropped = ask(&mut w.member, &w.launch_thread, "Open the shed", parts);
+    let value: pill_proto::AnswerValue = serde_json::from_value(json!({ "kind": "given" })).unwrap();
+    let declined: pill_proto::AnswerValue = serde_json::from_value(json!({ "kind": "no" })).unwrap();
+    for id in [&asked, &dropped] {
+        let given = w.member.cmd("ask.answer", json!({ "ask": id, "part": "key", "value": { "kind": "given", "secret": SECRET, "replace": true }, "through": "web" }));
+        assert!(given.is_ok(), "the premise: a secret is answered over the member's line: {given:?}");
+        // The private part as answered beside it, with a note.
+        let value = value.clone();
+        change_ask(&w.hub, id, move |row| {
+            let mut answer = row.parts[0].answer.clone().expect("answered");
+            answer.value = value;
+            answer.note = "hush-note".into();
+            row.parts[1].answer = Some(answer);
+        })
+        .await;
+    }
+    w.member.done("ask.withdraw", json!({ "ask": dropped, "note": "No longer needed" }));
+    let all = read(&mut w.member, json!({ "limit": 100 }));
+    assert_eq!((entry(&all, &asked)["status"].as_str(), entry(&all, &dropped)["status"].as_str()), (Some("open"), Some("withdrawn")), "the premise");
+    let given = ["已保存机密", "已儲存機密", "已提供"];
+    for id in [&asked, &dropped] {
+        assert!(holds(&mut w.member, "door code", id), "found by what it asks");
+        for query in given {
+            assert!(!holds(&mut w.member, query, id), "{query}: {id}");
+        }
+    }
+
+    answer(&mut w.member, &asked, "when", json!({ "kind": "text", "text": "Friday" }), "web");
+    let all = read(&mut w.member, json!({ "limit": 100 }));
+    assert_eq!(entry(&all, &asked)["preview"], "Secret saved; Given; Friday");
+    for query in given {
+        assert!(holds(&mut w.member, query, &asked) && !holds(&mut w.member, query, &dropped), "{query}");
+    }
+    // Declined, the same: open, then answered.
+    change_ask(&w.hub, &asked, move |row| {
+        row.parts[1].answer.as_mut().expect("answered").value = declined;
+        row.state = pill_proto::AskState::Open;
+    })
+    .await;
+    for query in ["已拒绝", "已拒絕"] {
+        assert!(!holds(&mut w.member, query, &asked), "{query}, open");
+    }
+    change_ask(&w.hub, &asked, |row| row.state = pill_proto::AskState::Answered).await;
+    for query in ["已拒绝", "已拒絕"] {
+        assert!(holds(&mut w.member, query, &asked), "{query}, answered");
+    }
+    for never in [SECRET, "hush-note"] {
+        assert!(ids(&read(&mut w.member, json!({ "query": never, "limit": 100 }))).is_empty(), "{never}");
+    }
+}
+
+/// An entry says its `who` is a role's or a person's own name, whatever the
+/// name; the hub's own word for one with none is left unsaid (`who_own`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entry_says_whether_its_sender_is_a_name_of_their_own() {
+    let mut w = world("inbox-history-who-own").await;
+    let launch = w.launch.clone();
+    let request = "irq_01ARZ3NDEKTSV4RRFFQ69G5F00";
+    let home = w.member.created("thread.create", json!({ "title": "Errands", "harness": "a-harness" }));
+    let asked = ask(&mut w.member, &home, "Buy stamps", choice());
+    let who = |member: &mut Client, id: &str| {
+        let all = read(member, json!({ "limit": 100 }));
+        let row = entry(&all, id);
+        (row["who"].as_str().unwrap().to_owned(), row.get("who_own").cloned())
+    };
+    let own = |name: &str| (name.to_owned(), Some(json!(true)));
+    let hubs = |name: &str| (name.to_owned(), None);
+
+    // Threads of no role: an ask, a notice and an access request. (One the
+    // member starts in a project has its Hive role, which is a name.)
+    assert_eq!(who(&mut w.member, &w.notice_active), own("Hive"));
+    change_thread(&w.hub, &w.launch_thread, |row| row.role = None).await;
+    access_request(&w.hub, request, &w.launch_thread, &launch, T0 + 9_000, None);
+    let raised = |thread: &str| Actor::Thread { thread: ThreadId::parse(thread).unwrap() };
+    let by = raised(&home);
+    change_ask(&w.hub, &asked, move |row| row.raised.by = by).await;
+    assert_eq!(who(&mut w.member, &asked), hubs("Assistant"));
+    assert_eq!(who(&mut w.member, &w.notice_active), hubs("Hive"));
+    assert_eq!(who(&mut w.member, request), hubs("Hive"));
+
+    // The same threads, of roles named as the hub's own words are.
+    for name in ["Member", "Routine", "Outside", "Assistant"] {
+        let role = w.member.created("role.create", json!({ "scope": { "kind": "project", "project": launch }, "name": name, "harness": "a-harness" }));
+        change_thread(&w.hub, &w.launch_thread, move |row| row.role = Some(role.parse().unwrap())).await;
+        let by = raised(&w.launch_thread);
+        change_ask(&w.hub, &w.open, move |row| row.raised.by = by).await;
+        for id in [w.open.as_str(), w.notice_active.as_str(), request] {
+            assert_eq!(who(&mut w.member, id), own(name), "{id}");
+        }
+    }
+
+    // Anyone else who raised one.
+    for (by, said) in [
+        (json!({ "kind": "outside", "name": "Member" }), own("Member")),
+        (json!({ "kind": "outside", "name": " " }), hubs("Outside")),
+        (json!({ "kind": "routine", "routine": "rtn_01ARZ3NDEKTSV4RRFFQ69G5F01" }), hubs("Routine")),
+        (json!({ "kind": "hub" }), hubs("Pill")),
+    ] {
+        let by: Actor = serde_json::from_value(by).expect("who raised it");
+        change_ask(&w.hub, &asked, move |row| row.raised.by = by).await;
+        assert_eq!(who(&mut w.member, &asked), said);
+    }
+    let posted = w.member.done("notice.post", json!({ "text": "Call the florist", "thread": w.launch_thread }));
+    let members = posted["output"]["row"]["id"].as_str().unwrap_or_else(|| panic!("no notice: {posted}")).to_owned();
+    assert_eq!(who(&mut w.member, &members), hubs("Member"));
 }
