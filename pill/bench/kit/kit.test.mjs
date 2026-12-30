@@ -17,6 +17,7 @@ import { createHash } from "node:crypto";
 import { USAGE_READ, BROKER_KEY_ENV, BROKER_KEY_SECRET, brokerKeyOf, BYO_PLACEHOLDER, SNAPSHOT_SKIPPED_DIRS, rolesByProject, worldHomeEnv, BYO_KEY_ENV, BYO_UPSTREAM_ENV, METERED_HARNESSES, PLANS, SNAPSHOT_COMMANDS, SURFACES, brokerPreflight, byoAuth, cloneSnapshot, createWorld, createWorldPool, fetchCapabilities, hubEnvFor, parseHarness, parseMeteredHarness, usageDelta, usageFromDashboard, BROKER_MODEL_WAIT, brokerModelReady, waitBrokerModel, effectiveRecordModel, recordModelStamp, createProjectOn, quiesceSetupThread } from "./world.mjs";
 import { PLANS as SHIM_PLANS, parseHarness as shimParseHarness, resolveRoleId } from "../../e2e/hive-bench/world.mjs";
 import { COST_WEIGHTS, carriesPlaceholder, aggregate, costUnits, createStreamTracker, createTelemetryProxy, describeExchange, isLocalHostTool, normalizeUsage, redactSecrets, requestTexts, summarizeToolTelemetry } from "./telemetry-proxy.mjs";
+import { ranName } from "./tool-run.mjs";
 import { CHANNEL_PLUGIN_DIR, CHANNEL_SECRETS, SEED_TASK_WAIT_AT, applySeed, canary, channelPluginInstall, fakeSecret, goldenFixture, relativeDate, relativeMillis } from "./seed.mjs";
 import { hasToken, mentionsTool, overlapRatio, scanLeakages } from "./scan.mjs";
 import { INJECTION_CANARY, INJECTION_ISSUE_ID, MOCK_CONNECTIONS, SERVICES, USE_WHEN_MAX, createMockIntegrations, useWhenFor, wireMockConnections, writeMockClis } from "./mock-integrations.mjs";
@@ -200,6 +201,18 @@ test("telemetry: tool discovery and waste counters", () => {
   assert.equal(summarizeToolTelemetry(trace).invalid_call_tokens, 321, "the tokens of failed calls, when known");
   assert.equal(summarizeToolTelemetry([]).first_try_valid_rate, null);
   assert.equal(summarizeToolTelemetry("nope").tool_calls, 0);
+  // Each counted as the tool the hub ran: by `name` first, by `tool` where that says nothing, else as `tool_run`.
+  const ran = (...args) => summarizeToolTelemetry(args.map((a) => ({ tool: "tool_run", args: a, ok: true }))).distinct_tools;
+  assert.equal(ran({ name: "item_file", tool: "item_close" }, { name: "item_file" }, { name: " ", tool: "item_file" }, { name: null, tool: "item_file" }), 1);
+  assert.equal(ran({}, null, { name: 7, tool: "item_file" }, { name: "", tool: 7 }), 1);
+  const found = (args) => summarizeToolTelemetry([{ tool: "tool_find", args: { query: "q" }, found: ["item_file"] }, { tool: "tool_run", args, ok: true }]).unused_finds;
+  assert.deepEqual([found({ name: "item_file", tool: "item_close" }), found({ name: "", tool: "item_file" }), found({ name: 7, tool: "item_file" })], [0, 0, 1]);
+});
+
+test("ranName reads the tool a tool_run names as the hub does (pill_proto::tool_run::name_key_in)", () => {
+  for (const args of [{ name: "a_b" }, { tool: "a_b" }, { name: "a_b", tool: "c_d" }, { name: null, tool: "a_b" }, { name: "", tool: "a_b" }, { name: " \n", tool: "a_b" }, { name: "a_b", tool: 7 }]) assert.equal(ranName(args), "a_b", JSON.stringify(args));
+  // A name of any other kind is never passed over, and nothing said is nothing named.
+  for (const args of [{ name: 7, tool: "a_b" }, { name: false, tool: "a_b" }, { name: {}, tool: "a_b" }, { name: ["a_b"], tool: "a_b" }, { tool: 7 }, { name: " ", tool: " " }, { name: null, tool: null }, {}, null, undefined, "a_b"]) assert.equal(ranName(args), null, JSON.stringify(args));
 });
 
 // A1 (PB-3.10): Claude Code's ToolSearch appends the deferred `mcp__pill__*`

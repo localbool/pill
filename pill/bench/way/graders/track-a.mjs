@@ -26,6 +26,7 @@ import { fileURLToPath } from "node:url";
 import { nodeSqlite } from "../../check-in/timewarp.mjs";
 import { scanLeakages } from "../../kit/scan.mjs";
 import { CONTACT_SEED_WAIT, fakeSecret, postHookUntilTaken, readHooksAddr } from "../../kit/seed.mjs";
+import { ranName } from "../../kit/tool-run.mjs";
 import { CRATES_DIR, SOURCES, inPlay, parseSettingCommands, readSource, stripComments } from "../coverage.mjs";
 import { InfraError, upstreamFailure } from "./observe.mjs";
 
@@ -150,13 +151,6 @@ const parsed = (v) => {
   } catch {
     return null;
   }
-};
-
-/** The tool a `tool_run` names: its `name`, or its `tool` where that is left out, null or blank (`pill_proto::tool_run::name_key_in`). */
-const ranName = (args) => {
-  const blank = (v) => typeof v === "string" && !v.trim();
-  const named = (args?.name == null || blank(args.name)) && typeof args?.tool === "string" && !blank(args.tool) ? args.tool : args?.name;
-  return typeof named === "string" ? named : null;
 };
 
 /** The text of a tool answer, whatever shape the harness wrote it in. */

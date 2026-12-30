@@ -589,6 +589,10 @@ test("invokedCheck: every mapped tool needs one successful call, a tool_run coun
   const coverage = { tools: { a_x: { scenarios: ["s"] }, b_y: { scenarios: ["s"] }, c_z: { exempt: "never run" } } };
   assert.deepEqual(invokedCheck({ coverage, calls: [{ tool: "a_x", ok: true }, { tool: "b_y", ok: false }] }), { pass: false, mapped: 2, invoked: 1, never: ["b_y"] });
   assert.equal(invokedCheck({ coverage, calls: [{ tool: "a_x", ok: true }, { tool: "tool_run", ok: true, args: { name: "b_y" } }] }).pass, true);
+  // By `tool` where its `name` is left out, null or blank; never past a name of another kind.
+  const never = (args) => invokedCheck({ coverage, calls: [{ tool: "a_x", ok: true }, { tool: "tool_run", ok: true, args }] }).never;
+  for (const args of [{ tool: "b_y" }, { name: null, tool: "b_y" }, { name: " ", tool: "b_y" }, { name: "b_y", tool: "a_x" }]) assert.deepEqual(never(args), [], JSON.stringify(args));
+  for (const args of [{ name: "a_x", tool: "b_y" }, { name: 7, tool: "b_y" }, { name: "", tool: "" }, {}, null]) assert.deepEqual(never(args), ["b_y"], JSON.stringify(args));
   assert.equal(invokedCheck({ coverage: { tools: {} }, calls: [] }).pass, false);
 });
 

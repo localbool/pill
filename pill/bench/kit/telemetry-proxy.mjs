@@ -35,6 +35,7 @@ import { request as httpsRequest } from "node:https";
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import * as zlib from "node:zlib";
+import { ranName } from "./tool-run.mjs";
 
 /**
  * The Hive blocks pill-hub writes into a turn, by the literal it opens with.
@@ -591,7 +592,7 @@ const normQuery = (q) => String(q ?? "").toLowerCase().replace(/\s+/g, " ").trim
  * `trace` is a list of `{ tool, args, ok, error?, found?, tokens? }`
  * (`found`: the tool names a `tool_find` answered; `tokens`: what the call
  * cost, when known). A call through `tool_run` counts as a call of the tool
- * it names (`args.tool` or `args.name`).
+ * it names (`ranName`).
  *
  * - `tool_find_hops`: `tool_find` calls;
  * - `unused_finds`: finds none of whose found tools was ever called after;
@@ -602,7 +603,7 @@ const normQuery = (q) => String(q ?? "").toLowerCase().replace(/\s+/g, " ").trim
  */
 export function summarizeToolTelemetry(trace = []) {
   const calls = (Array.isArray(trace) ? trace : []).filter((c) => c && typeof c.tool === "string");
-  const target = (c) => (c.tool === "tool_run" ? String(c.args?.tool ?? c.args?.name ?? "tool_run") : c.tool);
+  const target = (c) => (c.tool === "tool_run" ? (ranName(c.args) ?? "tool_run") : c.tool);
   const seenQueries = new Set();
   const firstCall = new Map();
   let hops = 0;

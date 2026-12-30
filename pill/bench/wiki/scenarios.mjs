@@ -19,6 +19,7 @@ import { spawnSync } from "node:child_process";
 import { madeId } from "../../e2e/lib/hub.mjs";
 import { sleep } from "../../e2e/lib/proc.mjs";
 import { callsFromSessionLines, findNodeData, mostOf, readSessionFiles, tally, withoutFirst } from "../way/graders/track-a.mjs";
+import { ranName } from "../kit/tool-run.mjs";
 import * as G from "./graders.mjs";
 import { COMPANIES, FIXTURES } from "./fixtures.mjs";
 
@@ -1100,7 +1101,8 @@ function callsWithIds(lines = []) {
   // Claude Code's and Codex's calls named `pill_*` or run through `pill_call_tool` are read here too.
   for (const c of out) {
     const name = pillName(c.tool);
-    if (RUNNERS.has(name) && c.args && typeof c.args === "object" && c.args.name) Object.assign(c, { tool: pillName(c.args.name), args: (() => { const a = c.args.args ?? c.args.arguments ?? null; try { return typeof a === "string" ? JSON.parse(a) : a; } catch { return null; } })() });
+    const ran = RUNNERS.has(name) ? ranName(c.args) : null;
+    if (ran) Object.assign(c, { tool: pillName(ran), args: (() => { const a = c.args.args ?? c.args.arguments ?? null; try { return typeof a === "string" ? JSON.parse(a) : a; } catch { return null; } })() });
     else c.tool = name;
   }
   const parse = (v) => {
@@ -1117,7 +1119,7 @@ function callsWithIds(lines = []) {
     if (v.type === "toolCall" && typeof v.name === "string") {
       const name = pillName(v.name);
       const args = parse(v.arguments ?? v.input ?? v.args);
-      out.push(RUNNERS.has(name) ? { id: v.id ?? null, tool: pillName(args?.name ?? name), args: parse(args?.args ?? args?.arguments ?? null) } : { id: v.id ?? null, tool: name, args });
+      out.push(RUNNERS.has(name) ? { id: v.id ?? null, tool: pillName(ranName(args) ?? name), args: parse(args?.args ?? args?.arguments ?? null) } : { id: v.id ?? null, tool: name, args });
       return;
     }
     Object.values(v).forEach(visit);

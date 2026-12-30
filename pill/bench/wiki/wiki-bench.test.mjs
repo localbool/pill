@@ -442,6 +442,13 @@ test("P2-8: Pi's toolCall entries are read; no call found is unmeasured (null), 
     { type: "message", message: { role: "toolResult", toolCallId: "t1", content: [{ type: "text", text: "ok" }], isError: false } },
   ];
   assert.deepEqual(callsOfSessions(pi), [{ tool: "wiki_index", args: { cursor: "c2" } }, { tool: "wiki_read", args: { slug: "glossary" } }, { tool: "wiki_verify", args: { slug: "docks" } }]);
+  // A runner's tool named by `tool`, its `name` left out, null or blank; one naming none is the runner's own call.
+  const ran = (name, args) => callsOfSessions([{ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "t", name, arguments: args }] } }])[0].tool;
+  for (const named of [{ tool: "wiki_verify" }, { name: null, tool: "wiki_verify" }, { name: " ", tool: "wiki_verify" }, { name: "wiki_verify", tool: "wiki_read" }]) assert.equal(ran("tool_run", { ...named, args: {} }), "wiki_verify", JSON.stringify(named));
+  for (const none of [{}, { name: 7, tool: "wiki_verify" }, { name: "", tool: " " }]) assert.equal(ran("tool_run", { ...none, args: {} }), "tool_run", JSON.stringify(none));
+  const bridged = (input) => callsOfSessions([{ type: "assistant", message: { content: [{ type: "tool_use", id: "u", name: "mcp__pill__pill_call_tool", input }] } }])[0].tool;
+  assert.equal(bridged({ name: "pill_wiki_verify", args: {} }), "wiki_verify");
+  assert.equal(bridged({ name: "", tool: "wiki_verify", args: {} }), "wiki_verify");
   const claude = [{ type: "assistant", message: { content: [{ type: "tool_use", id: "u1", name: "mcp__pill__wiki_read", input: { slug: "a" } }] } }];
   assert.deepEqual(callsOfSessions(claude), [{ tool: "wiki_read", args: { slug: "a" } }]);
   assert.equal(callsOfSessions([]), null);

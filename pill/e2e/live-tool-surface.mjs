@@ -30,6 +30,7 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { ranName } from "../bench/kit/tool-run.mjs";
 import { createIsolationGuard } from "./lib/isolation.mjs";
 import { madeId, readTranscript, startHub, waitNodeOnline } from "./lib/hub.mjs";
 import { scrubEnv } from "./lib/sandbox.mjs";
@@ -222,7 +223,7 @@ function harnessCalls(nodeData, harness) {
         args = null;
       }
     }
-    calls.push({ tool, runs: tool === "tool_run" ? (args?.name ?? null) : tool, args_object: tool === "tool_run" ? !!args?.args && typeof args.args === "object" && !Array.isArray(args.args) : null });
+    calls.push({ tool, runs: tool === "tool_run" ? ranName(args) : tool, args_object: tool === "tool_run" ? !!args?.args && typeof args.args === "object" && !Array.isArray(args.args) : null });
   };
   const visit = (v) => {
     if (Array.isArray(v)) return v.forEach(visit);
