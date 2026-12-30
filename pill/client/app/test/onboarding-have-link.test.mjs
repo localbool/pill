@@ -165,8 +165,9 @@ test("the welcome as a phone has it, with no line: its last button 8 off the foo
         await openWelcome(app, phone, mode, false, LAST);
         if (SHOTS && lang !== "zh-TW") await picture(app, `no-line-320x568-${lang}-${mode === "ink" ? "dark" : "light"}`);
       }
+      // With pictures the capsules are drawn, seconds of work a size: then the size pictured alone.
       const over = [];
-      for (const width of WIDTHS) for (const height of HEIGHTS) {
+      for (const width of SHOTS ? [phone.width] : WIDTHS) for (const height of SHOTS ? [phone.height] : HEIGHTS) {
         const m = (bare[`no line ${width}x${height} ${lang}`] = await sized(app, width, height, NO_LINE));
         assert.deepEqual([m.line, m.keys], [false, false], `${width}x${height} ${lang}: no line, and no keyboard: ${J(m)}`);
         if (J([m.first, m.agentFromFirst, m.agent, m.foot, m.pastSides, m.scrolls]) !== J([52, 6, 44, 8, 0, 0])) over.push({ width, height, ...m });
