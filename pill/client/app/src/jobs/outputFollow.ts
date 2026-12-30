@@ -1,4 +1,4 @@
-// A job's output follows its end as it streams (jobs/Output.tsx: a Play's, the terminal's, the job sheet's): held there
+// A job's output follows its end as it streams (jobs/Output.tsx: a Play's, the job sheet's): held there
 // (`stuck`) from the moment it is drawn, whatever it already printed, and through every piece that comes after; let go
 // of by the reader's own scroll up alone, at once, and never written to again until they come back down to its end.
 // No framework here: a box, its events and its frames, so a unit test drives it line for line (test/output-follow).

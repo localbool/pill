@@ -130,14 +130,12 @@ html[data-ground="paper"][data-mode="ink"] .scr[data-mode="ink"]{color-scheme:li
    width less the panel), the turns' scroller spans the pane, the amount its padding, and the head spans the pane on
    the 16px gutter (`--th-g`, below). Only the rows that stand in
    the column, by name: what the pane also holds in place but draws over the window (a sheet and its scrim, the
-   selection's menu, the side panels; all fixed or absolute, where `100%` is the window's) keeps its own box. The
-   Terminal keeps its own 12px inside the column. `html` outranks the lineage's and a Deliverable's rules, loaded after
-   this sheet. */
+   selection's menu, the side panels; all fixed or absolute, where `100%` is the window's) keeps its own box. `html`
+   outranks the lineage's and a Deliverable's rules, loaded after this sheet. */
 html .bd .app.r27:not(.phn)>.th{--th-g:var(--u-gutter,16px);--th-pe:0px;--th-col:768px;--th-x:max(var(--th-g),calc((100% - var(--th-col)) / 2));padding-inline:0 var(--th-pe)}
 html .bd .app.r27:not(.phn)>.th.pane[data-lin="beside"]{--th-pe:var(--u-ctx,320px);padding-inline:0 var(--th-pe)}
 html .bd .app.r27:not(.phn)>.th.pane[data-dl="beside"]{--th-pe:var(--dl-w,440px);padding-inline:0 var(--th-pe)}
 html .bd .app.r27:not(.phn)>.th>:is(.tf-strip,.tf-dock,.sy-off:not(.sy-fix),.hv-chips,.th-slot,.tf-foot,.desk,.th-foot,.cmp){margin-inline:var(--th-x)}
-html .bd .app.r27:not(.phn)>.th>.term{margin-inline:calc(var(--th-x) + 12px)}
 html .bd .app.r27:not(.phn)>.th>:is(.msgs,.home-msgs){padding-inline:var(--th-x)}
 /* The header spans the whole pane (to a side panel's edge beside it, the pane's own end padding), its hairline with it,
    on the 16px gutter; only what is read below it keeps to the 768 column. */

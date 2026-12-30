@@ -548,7 +548,6 @@ export const thread: Translated<typeof en> = {
   "menu.newWindow": "在新窗口中打开",
   "menu.fork": "分叉会话",
   "menu.moveTo": "移动到",
-  "menu.terminal": "终端",
   "menu.unsnooze": "取消延后",
   "menu.snooze": "延后：{when}",
   "menu.settle": "归档",

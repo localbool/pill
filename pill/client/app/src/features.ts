@@ -133,7 +133,7 @@ capsulesSaidBy(() => (status()?.features ? hasFeature("capsules") : null));
 chineseOfferedBy(() => (status()?.features ? hasFeature("i18n_chinese") : null));
 // And what says what a machine's Remote commands switch covers (no gated part: every hub that holds threads back says it).
 remoteThreadsSaidBy(() => status()?.features?.includes(REMOTE_THREADS_FEATURE) === true);
-// And those that tell the Terminal's screen from a thread's Terminal drawer.
+// And those that lead to the Terminal's screen, or draw it.
 terminalOfferedBy(() => hasFeature("terminal"));
 // And what words a View's briefs: the kit an agent makes it with, and the shapes it may start from.
 kit3OfferedBy(() => hasFeature("views_kit_3"));

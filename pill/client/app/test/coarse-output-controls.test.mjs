@@ -1,15 +1,13 @@
-// What a finger presses under a command's output (Copy, Stop) and in a thread's Terminal drawer (Clear, Close, Run, the
-// command line itself): 44px on an iPad as on a phone, the rows no taller than that, what is painted still 32
-// (design/canvas.css). The command sheet's Copy is the same press, in a foot that keeps its room and stays level with it
-// (design/thread-unified.css). A mouse keeps its compact 32. And a command run there is marked with one `$`, as the line
-// it was typed on is, over the same first letter, and copied without it.
+// What a finger presses under a command's output (Copy, Stop), in a reply's command block: 44px on an iPad as on a phone,
+// the rows no taller than that, what is painted still 32 (design/canvas.css). The command sheet's Copy is the same press,
+// in a foot that keeps its room and stays level with it (design/thread-unified.css). A mouse keeps its compact 32.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cmd, openAppWithRoom, rows } from "./browser.mjs";
+import { cmd, openAppWithRoom, ownThread, rows } from "./browser.mjs";
 import { forcedColors } from "./ring.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -17,55 +15,49 @@ const J = JSON.stringify;
 const near = (a, b) => Math.abs(a - b) < 0.75;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** A thread with one command run in its reply, and the Terminal, which lists it, open on two more: one done, one still running. */
+/**
+ * A thread whose reply has two command blocks, both run: the first done, the second still printing (the stand-in node's
+ * `stand-in:stream`, its first words 250ms in).
+ */
 async function open(app) {
-  const project = app.world.projects[0];
-  const thread = (await app.run(`__pill.the().send("thread.create", { project: ${J(project)}, title: "Canvas", harness: "claude-code" }).answer`))?.output?.row?.id;
-  await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(thread)} } })`);
-  await app.until(`!!document.querySelector('.th #msg')`, 20_000);
-  await app.run(`__pill.the().send("thread.send", { thread: ${J(thread)}, text: "Show me the canvas" }).answer`);
-  const block = `[...document.querySelectorAll('.th .cbk')].at(-1)`;
-  await app.until(`!!${block}?.querySelector('.cbp')`, 40_000);
-  await app.run(`${block}.querySelector('.cbp').click()`);
-  await app.until(`!!${block}.querySelector('.jo[data-state=done] .joa>.ib')`, 20_000);
-  await app.run(`document.querySelector('.thh [aria-label=More]').click()`);
-  const item = `[...document.querySelectorAll('[data-slot=menu-content]:popover-open .mi')].find((m) => m.textContent.trim() === 'Terminal')`;
-  await app.until(`!!${item}`, 8_000);
-  await app.run(`${item}.click()`);
-  await app.until(`!!document.querySelector('.term .tri input')`, 8_000);
-  const type = (words) => app.run(`(() => { const i = document.querySelector('.term .tri input'); i.value = ${J(words)}; i.dispatchEvent(new Event('input', { bubbles: true })); i.form.requestSubmit(); return true; })()`);
-  await type("npm run check");
+  await app.until(`!!__pill.the().status?.member`, 30_000);
+  const member = { kind: "member", member: await app.run(`__pill.the().status.member`) };
+  const { id } = await ownThread(app, "Canvas");
+  const text = ["npm run check", "stand-in:stream 600"].map((c) => `\`\`\`sh\n${c}\n\`\`\``).join("\n\nThen:\n\n");
+  const entries = [{ kind: "message", from: member, text: "How is it checked?" }, { kind: "text", text }];
+  const said = await fetch(`http://127.0.0.1:${app.port}/__demo/say`, { method: "POST", headers: { "content-type": "application/json" }, body: J({ thread: id, entries, every_ms: 3, chunk: 400 }) }).then((r) => r.json());
+  assert.ok(said.ok, `say: ${J(said)}`);
+  await app.run(`(__pill.go({ project: null, screen: { kind: "thread", id: ${J(id)} } }), true)`);
+  await app.until(`document.querySelectorAll('.th .msgs .cbk .cbp').length === 2`, 40_000);
+  const [done, running] = [0, 1].map((i) => `document.querySelectorAll('.th .msgs .cbk')[${i}]`);
+  await app.run(`${done}.querySelector('.cbp').click()`);
   // Ended, not only printed: its last words can be drawn before its end is, and until then it has a Stop of its own.
-  const stand = (...states) => app.until(`${J(states.join())} === [...document.querySelectorAll('.trj .jo')].map((o) => o.dataset.state + ':' + [...o.querySelectorAll('.joa>button')].map((b) => (b.classList.contains('ib') ? 'copy' : 'stop')).join('+')).join()`, 20_000);
-  await stand("done:copy", "done:copy");
+  await app.until(`!!${done}.querySelector('.jo[data-state=done] .joa>.ib') && !${done}.querySelector('.joa>.btn')`, 20_000);
   // Before it prints, Stop has no Copy after it: measured the moment it is drawn so, as the first words come 250ms in.
   await app.run(`(() => {
     const look = () => {
-      const stop = document.querySelector('.trj .jo[data-state=running] .joa>.btn:only-child');
+      const stop = ${running}.querySelector('.jo[data-state=running] .joa>.btn:only-child');
       if (stop) (window.__quiet = stop.closest('.jos').getBoundingClientRect().right - stop.getBoundingClientRect().right), seen.disconnect();
     };
     const seen = new MutationObserver(look);
-    seen.observe(document.querySelector('.term'), { subtree: true, childList: true, attributes: true, attributeFilter: ['data-state'] });
+    seen.observe(${running}, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-state'] });
     return true;
   })()`);
-  await type("stand-in:stream 600");
-  await stand("done:copy", "done:copy", "running:stop+copy");
-  return block;
+  await app.run(`${running}.querySelector('.cbp').click()`);
+  await app.until(`!!${running}.querySelector('.jo[data-state=running] .joa>.btn+.ib')`, 20_000);
 }
 
-/** Every control there: its press, and what it paints (an icon's disc, a word's pill). */
-const measure = (app, block) =>
+/** Every control under the two outputs: its press, and what it paints (an icon's disc, a word's pill). */
+const measure = (app) =>
   app.run(`(() => {
     const own = (e) => {
       const r = e.getBoundingClientRect(), s = getComputedStyle(e), px = (k) => parseFloat(s[k]) || 0;
       const clip = s.backgroundClip, edge = (a) => (clip === 'border-box' ? 0 : px('border' + a + 'Width')) + (clip === 'content-box' ? px('padding' + a) : 0);
-      return { name: e.getAttribute('aria-label') || e.textContent.trim() || e.tagName, icon: e.classList.contains('ib'), field: e.tagName === 'INPUT', w: r.width, h: r.height, painted: r.height - edge('Top') - edge('Bottom') };
+      return { name: e.getAttribute('aria-label') || e.textContent.trim() || e.tagName, w: r.width, h: r.height, painted: r.height - edge('Top') - edge('Bottom') };
     };
-    const all = (root, sel) => [...root.querySelectorAll(sel)].map(own);
-    const h = (sel) => document.querySelector(sel).getBoundingClientRect().height;
-    const copy = document.querySelector('.trj .jo[data-state=running] .joa>.ib'), c = getComputedStyle(copy);
+    const copy = document.querySelector('.cbk .jo[data-state=running] .joa>.ib'), c = getComputedStyle(copy);
     const ends = copy.closest('.jos').getBoundingClientRect().right - copy.getBoundingClientRect().right + (c.backgroundClip === 'content-box' ? parseFloat(c.paddingRight) : 0);
-    return { ends, quiet: window.__quiet ?? null, reply: all(${block}, '.jos button'), drawer: all(document.querySelector('.term'), 'button, input'), head: h('.term .trh'), line: h('.term .tri'), foot: h('.trj .jos'), wide: document.documentElement.scrollWidth - innerWidth };
+    return { ends, quiet: window.__quiet ?? null, controls: [...document.querySelectorAll('.cbk .jos button')].map(own), feet: [...document.querySelectorAll('.cbk .jos')].map((e) => e.getBoundingClientRect().height), wide: document.documentElement.scrollWidth - innerWidth };
   })()`);
 
 /**
@@ -86,7 +78,7 @@ async function openSheet(app) {
   const ran = execFileSync(HUB, ["cmd", "job.start", J({ thread, command: "npm run lint", node: studio }), "--as-thread-id", thread, "--data", app.hub]).toString();
   for (let i = 0; i < 100 && !job; i++) (job = rows(app.hub, "job").find((r) => r.thread === thread && r.state === "done")?.id) || (await sleep(200));
   assert.ok(job, `its command, done: ${ran.slice(0, 300)}`);
-  await app.run(`(document.querySelector('.term button[aria-label="Close the terminal"]')?.click(), __pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(thread)} } }), true)`);
+  await app.run(`(__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(thread)} } }), true)`);
   await app.until(
     `(() => {
       const b = document.querySelector('.th .msgs .bgl[data-k*="${job}"] .act-b') || document.querySelector('li.lnr[data-key="job:${job}"] .lnr-b');
@@ -105,8 +97,8 @@ async function openSheet(app) {
   })()`);
 }
 
-/** Stop, alone at the foot's end while nothing is printed, is painted as far from the edge as Copy's disc is after it. */
-const stopHolds = (m) => assert.ok(near(m.ends, 8) && m.quiet !== null && near(m.quiet, m.ends), `Stop alone ends where Copy does: ${J({ stop: m.quiet, copy: m.ends })}`);
+/** Stop, alone at the foot's end while nothing is printed, is painted as far from the edge (`end`) as Copy's disc is after it. */
+const stopHolds = (m, end) => assert.ok(near(m.ends, end) && m.quiet !== null && near(m.quiet, m.ends), `Stop alone ends where Copy does: ${J({ stop: m.quiet, copy: m.ends })}`);
 
 /** Its foot: the state's words level with the copy button's middle, whatever its size, and room above and below them. */
 function footHolds(sheet, press) {
@@ -121,32 +113,30 @@ async function finger(app, width, height) {
   assert.equal(await app.run(`matchMedia('(any-hover: none) and (pointer: coarse)').matches`), true, "the page is a touch screen");
 }
 
-const NAMES = ["Clear", "Close the terminal", "Copy output", "Copy output", "Stop", "Copy output", "INPUT", "Run"];
+const NAMES = ["Copy output", "Stop", "Copy output"];
 
 for (const [what, width, height, phone] of [
   ["an iPad", 834, 1194, false],
   ["a phone", 390, 844, true],
 ]) {
-  test(`${what} by touch: an output's and the Terminal's controls are 44px, painted 32, in rows no taller than they are`, async (t) => {
+  test(`${what} by touch: an output's controls are 44px, painted 32, in rows no taller than they are`, async (t) => {
     const app = await openAppWithRoom({ width, height, remoteCommands: true, signal: t.signal });
     try {
       await finger(app, width, height);
-      const block = await open(app);
+      await open(app);
       assert.equal(await app.run(`document.querySelector('.app.r27').classList.contains('phn')`), phone);
-      const m = await measure(app, block);
-      assert.deepEqual(m.drawer.map((c) => c.name), NAMES);
-      assert.equal(m.reply.length, 1, J(m.reply));
-      for (const c of [...m.reply, ...m.drawer]) {
+      const m = await measure(app);
+      assert.deepEqual(m.controls.map((c) => c.name), NAMES);
+      for (const c of m.controls) {
         assert.ok(c.h >= 44 && c.w >= 44, `${c.name}: ${J(c)}`);
-        if (!c.field) assert.ok(near(c.painted, 32), `${c.name} is painted 32: ${J(c)}`);
+        assert.ok(near(c.painted, 32), `${c.name} is painted 32: ${J(c)}`);
       }
-      // 44, and the one line each of the first two has.
-      assert.ok(near(m.head, 45) && near(m.line, 45) && near(m.foot, 44), J(m));
-      stopHolds(m);
+      assert.ok(m.feet.length === 2 && m.feet.every((h) => near(h, 44)), J(m));
+      stopHolds(m, 10);
       assert.ok(m.wide <= 0, "nothing wider than the screen");
       // A clear edge is never a border on an icon's button: High Contrast draws one.
       await forcedColors(app, true);
-      assert.deepEqual(await app.run(`[...document.querySelectorAll('.term .ib, .jos .ib')].map((e) => getComputedStyle(e).borderTopWidth).filter((w) => w !== '0px')`), []);
+      assert.deepEqual(await app.run(`[...document.querySelectorAll('.jos .ib')].map((e) => getComputedStyle(e).borderTopWidth).filter((w) => w !== '0px')`), []);
       await forcedColors(app, false);
 
       // The same output in the command sheet.
@@ -157,25 +147,16 @@ for (const [what, width, height, phone] of [
   });
 }
 
-test("a desktop with a mouse: the same controls keep their compact 32px; each command has one prompt, never copied", async (t) => {
+test("a desktop with a mouse: the same controls keep their compact 32px", async (t) => {
   const app = await openAppWithRoom({ width: 1440, height: 900, hover: true, remoteCommands: true, signal: t.signal });
   try {
     assert.equal(await app.run(`matchMedia('(any-hover: hover) and (pointer: fine)').matches`), true, "a mouse");
-    const block = await open(app);
-    const m = await measure(app, block);
-    assert.deepEqual(m.drawer.map((c) => c.name), NAMES);
-    for (const c of [...m.reply, ...m.drawer].filter((c) => !c.field)) assert.ok(near(c.h, 32) && near(c.painted, 32), `${c.name}: ${J(c)}`);
-    assert.ok(near(m.head, 41) && near(m.line, 41) && near(m.foot, 40), J(m));
-    stopHolds(m);
-
-    const said = await app.run(`[...document.querySelectorAll('.term .trc')].map((p) => {
-      const s = getSelection(); s.selectAllChildren(p); const copied = s.toString().trim(); s.removeAllRanges();
-      const drawn = ['::before', '::after'].map((k) => getComputedStyle(p, k).content).filter((c) => c !== 'none' && c !== 'normal');
-      return { words: p.textContent, drawn, copied, at: p.querySelector('code').getBoundingClientRect().left };
-    })`);
-    assert.deepEqual(said.map((s) => [s.words, s.drawn, s.copied]), ["npm test", "npm run check", "stand-in:stream 600"].map((c) => [`$${c}`, [], c]));
-    const typed = await app.run(`document.querySelector('.term .tri input').getBoundingClientRect().left + parseFloat(getComputedStyle(document.querySelector('.term .tri input')).paddingLeft)`);
-    for (const s of said) assert.ok(Math.abs(s.at - typed) <= 2.5, `a command starts where the line's words do: ${s.at} and ${typed}`);
+    await open(app);
+    const m = await measure(app);
+    assert.deepEqual(m.controls.map((c) => c.name), NAMES);
+    for (const c of m.controls) assert.ok(near(c.h, 32) && near(c.painted, 32), `${c.name}: ${J(c)}`);
+    assert.ok(m.feet.length === 2 && m.feet.every((h) => near(h, 40)), J(m));
+    stopHolds(m, 4);
 
     footHolds(await openSheet(app), 32);
   } finally {

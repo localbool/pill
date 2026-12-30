@@ -10,10 +10,9 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Roles as it was is drawn only on a hub that does not offer the redesigned one (`roles/RolesScreen.tsx`), and a
-// thread's own terminal only where the hub has no Terminal of its own (`terminal/offered.ts`): the demo's is told to
-// leave both out.
-process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-roles_ux_v2,-terminal" });
+// Roles as it was is drawn only on a hub that does not offer the redesigned one (`roles/RolesScreen.tsx`): the demo's is
+// told to leave that out.
+process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-roles_ux_v2" });
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -37,16 +36,12 @@ test("sidebar-ux.css: the pane starts on the sidebar's end, s10h pages keep the 
   assert.match(s2, /\.bd \.app\.r27:not\(\.phn\)>\.main\.s10h\.fill\{padding-inline:max\(var\(--u-gutter,16px\),calc\(\(100% - 768px\) \/ 2\)\)\}/);
   // The composer's foot: the gutter, and an iPad's home indicator (its safe area) under it.
   assert.match(s2, /\.bd \.app\.r27:not\(\.phn\)>\.th>\.cmp\{padding-bottom:calc\(var\(--u-gutter,16px\) \+ var\(--u-safe-b,0px\)\)\}/);
-  // A short window and a window the on-screen keyboard shortens keep the gutter alone (no safe area stacked under it),
-  // and with the Terminal open there the foot is 0: the Terminal keeps its 160px floor and the turns are already down to
-  // their own padding (about 31px), so any foot put the composer under the window's edge.
-  assert.match(s2, /@media \(max-height:500px\)\{\s*\.bd \.app\.r27:not\(\.phn\)>\.th>\.cmp\{padding-bottom:var\(--u-gutter,16px\)\}\s*\.bd \.app\.r27:not\(\.phn\)>\.th>\.term~\.cmp\{padding-bottom:0\}\s*\}/);
+  // A short window and a window the on-screen keyboard shortens keep the gutter alone (no safe area stacked under it).
+  assert.match(s2, /@media \(max-height:500px\)\{\s*\.bd \.app\.r27:not\(\.phn\)>\.th>\.cmp\{padding-bottom:var\(--u-gutter,16px\)\}\s*\}/);
   // The keys and an iPad's Shortcuts Bar alike (data-u-kb-bar: Undo, Redo, Paste over the home indicator) fold it.
   assert.match(s2, /^html:is\(\[data-u-kb\],\[data-u-kb-bar\]\) \.bd \.app\.r27:not\(\.phn\)>\.th>\.cmp\{padding-bottom:var\(--u-gutter,16px\)\}$/m);
-  assert.match(s2, /^html:is\(\[data-u-kb\],\[data-u-kb-bar\]\) \.bd \.app\.r27:not\(\.phn\)>\.th>\.term~\.cmp\{padding-bottom:0\}$/m);
-  // The short window's rules come after the gutter's own (the same 0,6,0 for the plain one: the later wins).
+  // The short window's rule comes after the gutter's own (the same 0,6,0: the later wins).
   assert.ok(s2.indexOf("@media (max-height:500px)") > s2.indexOf(".bd .app.r27:not(.phn)>.th>.cmp{padding-bottom:calc("), "the short window's foot after the gutter's");
-  assert.match(source("design/canvas.css"), /\.term\s*\{[^}]*min-height:\s*160px/);
   // Roles' More, which the gutter shows sooner, is a finger's 44 on the desktop frame too.
   assert.match(s2, /@media \(pointer:coarse\)\{\.bd \.app\.r27:not\(\.phn\)>\.main\.rlp \.rl-more\{min-width:44px;min-height:44px;text-align:start\}\}/);
   // The thread's column keeps the gutter from the pane's edges, and from the lineage panel beside it.
@@ -357,7 +352,7 @@ for (const [width, height, finger] of [[1440, 900, false], [834, 1194, true]]) {
   });
 }
 
-/** A long thread's history told in full (demo/run.mjs `--long`), so the Terminal opens beside real turns. */
+/** A long thread's history told in full (demo/run.mjs `--long`), so the composer stands under real turns. */
 async function longThread(app) {
   const long = app.world.long[0];
   for (let i = 0; ; i++) {
@@ -371,23 +366,11 @@ async function longThread(app) {
 /** The composer against the shell and the pane: where its band and its form end, its foot, and the safe area now. */
 const FIT = `(() => { const th = document.querySelector('.app.r27>.th'); const c = th.querySelector(':scope>.cmp'); const f = c.querySelector('.comp'); const p = th.getBoundingClientRect(), cr = c.getBoundingClientRect(), fr = f.getBoundingClientRect();
   const probe = document.createElement('div'); probe.style.cssText = 'position:fixed;visibility:hidden;padding-bottom:var(--u-safe-b,0px)'; document.querySelector('.bd').appendChild(probe); const safe = parseFloat(getComputedStyle(probe).paddingBottom); probe.remove();
-  return { H: innerHeight, pane: Math.round(p.bottom), cmp: Math.round(cr.bottom), comp: Math.round(fr.bottom), pb: parseFloat(getComputedStyle(c).paddingBottom), safe, kb: 'uKb' in document.documentElement.dataset, term: !!th.querySelector(':scope>.term') }; })()`;
-const openTerminal = async (app) => {
-  await app.run(`document.querySelector('.app.r27>.th>.thh [aria-label=More]').click()`);
-  await app.until(`[...document.querySelectorAll('[data-slot=menu-content]:popover-open .mi')].some((m) => m.textContent.trim() === 'Terminal')`, 8_000);
-  await app.run(`[...document.querySelectorAll('[data-slot=menu-content]:popover-open .mi')].find((m) => m.textContent.trim() === 'Terminal').click()`);
-  await app.until(`!!document.querySelector('.app.r27>.th>.term .tri input')`, 8_000);
-  await sleep(300);
-};
-const closeTerminal = async (app) => {
-  await app.run(`document.querySelector('.term button[aria-label="Close the terminal"]').click()`);
-  await app.until(`!document.querySelector('.app.r27>.th>.term')`, 8_000);
-  await sleep(200);
-};
+  return { H: innerHeight, pane: Math.round(p.bottom), cmp: Math.round(cr.bottom), comp: Math.round(fr.bottom), pb: parseFloat(getComputedStyle(c).paddingBottom), safe, kb: 'uKb' in document.documentElement.dataset }; })()`;
 /** The bottom safe area a device reports (`viewport-fit=cover`: an iPhone's or an iPad's home indicator). */
 const safeArea = (app, bottom) => app.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 0, left: 0, right: 0, bottom, bottomMax: bottom } });
 
-test("short landscape 844x390 to a finger, with no safe area and with an iPhone's 21px: the gutter alone with the Terminal closed, 0 with it open, the composer inside the window", { skip: !live && "CHROME is not set" }, async (t) => {
+test("short landscape 844x390 to a finger, with no safe area and with an iPhone's 21px: the gutter alone, the composer inside the window", { skip: !live && "CHROME is not set" }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const app = await openApp({ width: 1440, height: 900, long: 1, entries: 40, signal: t.signal });
   try {
@@ -402,21 +385,14 @@ test("short landscape 844x390 to a finger, with no safe area and with an iPhone'
       step(`844x390, ${inset}px of safe area`);
       await safeArea(app, inset);
       await sleep(400);
-      const closed = await app.run(FIT);
-      assert.equal(closed.safe, inset, `the safe area the device reports is the shell's ${J(closed)}`);
-      assert.ok(!closed.term && closed.pb === 16, `${inset}: the Terminal closed: the gutter alone, no safe area stacked ${J(closed)}`);
-      assert.ok(closed.cmp <= closed.H + 0.5 && closed.cmp <= closed.pane + 0.5 && Math.abs(closed.H - closed.comp - 16) <= 0.5, `${inset}: the Terminal closed: the composer inside the window, 16 off its floor ${J(closed)}`);
-      await openTerminal(app);
-      const open = await app.run(FIT);
-      assert.ok(open.term && open.pb === 0, `${inset}: the Terminal open: no foot ${J(open)}`);
-      assert.ok(open.cmp <= open.H + 0.5 && open.cmp <= open.pane + 0.5 && open.comp <= open.H + 0.5, `${inset}: the Terminal open: the composer inside the window and the pane ${J(open)}`);
-      await closeTerminal(app);
-      const again = await app.run(FIT);
-      assert.ok(again.pb === 16 && again.cmp <= again.H + 0.5, `${inset}: the Terminal closed again: the gutter back ${J(again)}`);
+      const fit = await app.run(FIT);
+      assert.equal(fit.safe, inset, `the safe area the device reports is the shell's ${J(fit)}`);
+      assert.ok(fit.pb === 16, `${inset}: the gutter alone, no safe area stacked ${J(fit)}`);
+      assert.ok(fit.cmp <= fit.H + 0.5 && fit.cmp <= fit.pane + 0.5 && Math.abs(fit.H - fit.comp - 16) <= 0.5, `${inset}: the composer inside the window, 16 off its floor ${J(fit)}`);
     }
 
     // An iPad (834x1194, its 20px home indicator): the gutter and the safe area under the composer; with the keys up
-    // (data-u-kb, as shell/viewport.ts says it) the gutter alone, and with the Terminal open then, no foot.
+    // (data-u-kb, as shell/viewport.ts says it) the gutter alone.
     step("834x1194, 20px of safe area, the keyboard up and down");
     await app.send("Emulation.setDeviceMetricsOverride", { width: 834, height: 1194, deviceScaleFactor: 2, mobile: true });
     await safeArea(app, 20);
@@ -435,15 +411,7 @@ test("short landscape 844x390 to a finger, with no safe area and with an iPhone'
     assert.ok(!tall.kb && tall.safe === 20 && tall.pb === 36, `the keys down: the gutter and the home indicator ${J(tall)}`);
     const keys = await fitWith("uKb");
     assert.ok(keys.kb && keys.pb === 16, `the keys up: the gutter alone, not 36 ${J(keys)}`);
-    await openTerminal(app);
-    const keysTerm = await fitWith("uKb");
-    assert.ok(keysTerm.kb && keysTerm.term && keysTerm.pb === 0, `the keys up, the Terminal open: no foot ${J(keysTerm)}`);
-    const tallTerm = await fitWith();
-    assert.ok(!tallTerm.kb && tallTerm.term && tallTerm.pb === 36, `the keys down, the Terminal open in a tall window: the gutter and the home indicator ${J(tallTerm)}`);
     // An iPad's Shortcuts Bar alone (data-u-kb-bar, a keyboard's case with something to paste): folded as for the keys.
-    const barTerm = await fitWith("uKbBar");
-    assert.ok(!barTerm.kb && barTerm.term && barTerm.pb === 0, `the Shortcuts Bar, the Terminal open: no foot ${J(barTerm)}`);
-    await closeTerminal(app);
     const bar = await fitWith("uKbBar");
     assert.ok(!bar.kb && bar.pb === 16, `the Shortcuts Bar: the gutter alone, not 36 ${J(bar)}`);
     await fitWith();

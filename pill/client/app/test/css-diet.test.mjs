@@ -280,7 +280,7 @@ test("no sheet has every turn on the page styled again as one is drawn or let go
     return /[.#[]/.test(without(own)) || lists.some((l) => l.every(held));
   };
   const asked = (c) => /^\.th(?![\w-])/.test(c) && /:has\(/.test(c) && !/\.(?:fresh|home-th)(?![\w-])/.test(without(c));
-  for (const c of [".th:has(>.term)", ".th:not(.fresh):has(>.term)", ".th:not(.home-th,.fresh):not(:has(>.term))"]) assert.ok(asked(c), c);
+  for (const c of [".th:has(>.x)", ".th:not(.fresh):has(>.x)", ".th:not(.home-th,.fresh):not(:has(>.x))"]) assert.ok(asked(c), c);
   for (const c of [".th.fresh[data-calm]:has(>.sy-off:not([hidden]))", ".th.home-th:has(.x)", ".th:not(.fresh)", ".thh:has(.x)"]) assert.ok(!asked(c), c);
   const TAGS_FREE = /^(?:li|td|th)(?![\w-])/i;
   // What a compound styles with nothing to hold it: 2 anything at all, 1 any of a tag that costs, 0 neither. An `:is()`

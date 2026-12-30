@@ -1,7 +1,7 @@
 // The standalone Terminal (Wave 2, `#/terminal`) against a real hub and a real `pill-node` with a real PTY
 // (`integrations-live-node.mjs`; the stand-in node has none), in the built app:
 // - the hub offers the Terminal (`feat:terminal`): Home's "···" menu opens it, and neither the list nor the rail has it;
-//   Search's Go to finds it, and a thread's More has no Terminal (its drawer gives way to the screen);
+//   Search's Go to finds it, and a thread's More has no Terminal;
 // - `#/terminal/<node>?cwd=` opens a real login shell there, and the address becomes the session's;
 // - `cd` holds across a route switch (Home and back), and its output is there again; ANSI colours are drawn from the
 //   palette; Ctrl+C interrupts a running program; Find (Ctrl+Shift+F off Apple) counts its matches;
@@ -15,7 +15,7 @@
 // it is drawn again; and how the screen stands through a lag, a refused watch, a close elsewhere, a machine that can't be
 // typed into, a restart beside another, a close its machine can't speak for.
 // And on a hub that does not offer it, as every hub until told to: no way to it anywhere, its address drawn as Home and
-// kept, nothing of it asked of the hub, xterm.js never loaded, and a thread's More → Terminal drawer as it was.
+// kept, nothing of it asked of the hub, xterm.js never loaded, and no Terminal in a thread's More either.
 // With PILL_TERMINAL_SHOTS set, pictures of each surface (Desktop 1440x900, Tablet 834x1194 and Phone 390x844 by a
 // finger, Dark and Light) are written there.
 
@@ -90,7 +90,7 @@ test("the standalone Terminal on a real PTY: shell, cd across routes, Ctrl+C, co
     assert.deepEqual(await inSidebar(app), [], "none while it is open either");
     assert.equal(await app.run(`document.querySelector('.rail [aria-current=page]')?.getAttribute('aria-label') ?? null`), "Home", "it is Home's, as Deliverables is");
 
-    step("a thread's More has no Terminal: its drawer gives way to the screen");
+    step("a thread's More has no Terminal");
     const threadId = app.world.threads?.[0];
     if (threadId) {
       const t = rows(app.hub, "thread").find((r) => r.id === threadId);
@@ -100,7 +100,6 @@ test("the standalone Terminal on a real PTY: shell, cd across routes, Ctrl+C, co
       await app.until(`!!document.querySelector('[data-slot=menu-content]:popover-open .mi')`, 8_000);
       const items = await app.run(`[...document.querySelectorAll('[data-slot=menu-content]:popover-open .mi')].map((m) => m.textContent.trim())`);
       assert.ok(!items.some((t) => /^Terminal/.test(t)), `no Terminal in a thread's More: ${J(items)}`);
-      assert.equal(await app.run(`document.querySelectorAll('.term, .tri, .trj').length`), 0);
       await key(app, "Escape", "Escape", 27);
     }
 
@@ -752,7 +751,7 @@ test("a program's output never reads the clipboard nor answers for this device, 
   }
 });
 
-test("on a hub that does not offer the Terminal: no way to it, its address drawn as Home, nothing asked, and a thread's drawer as it was", { skip: why || false, timeout: 300_000 }, async (t) => {
+test("on a hub that does not offer the Terminal: no way to it, its address drawn as Home, nothing asked, and none in a thread's More", { skip: why || false, timeout: 300_000 }, async (t) => {
   const app = await appOn(t, false, { width: 1440, height: 900, listen: true });
   let node;
   try {
@@ -813,24 +812,16 @@ test("on a hub that does not offer the Terminal: no way to it, its address drawn
     assert.ok(scripts.length > 0, "the page's fetches were heard");
     assert.deepEqual(scripts.filter((u) => /TerminalScreen|TerminalView|xterm/i.test(u)), [], "no Terminal chunk");
 
-    step("a thread's More → Terminal: the drawer, as it was");
-    const thread = await (async () => {
-      for (const t of rows(app.hub, "thread").filter((t) => t.project && !t.archived).slice(0, 12)) {
-        await app.run(`__pill.go({ project: ${J(t.project)}, screen: { kind: "thread", id: ${J(t.id)} } })`);
-        if (!(await app.until(`!!document.querySelector('.th .thh [aria-label="More"]')`, 10_000).then(() => true, () => false))) continue;
-        assert.ok(await press(app, ".thh button", /^More$/), "More pressed");
-        await app.until("!!document.querySelector('[data-slot=menu-content]:popover-open .mi')", 8_000);
-        if (await app.run("!!document.querySelector('[data-slot=menu-content]:popover-open .mi[value=terminal], [data-slot=menu-content]:popover-open .mi[data-value=terminal]') || [...document.querySelectorAll('[data-slot=menu-content]:popover-open .mi')].some((m) => m.textContent.trim() === 'Terminal')")) return t.id;
-        await key(app, "Escape", "Escape", 27);
-      }
-      return null;
-    })();
-    assert.ok(thread, "a thread's More has Terminal");
-    await app.run("[...document.querySelectorAll('[data-slot=menu-content]:popover-open .mi')].find((m) => m.textContent.trim() === 'Terminal').click()");
-    await app.until("!!document.querySelector('section.term[aria-label=Terminal] .tri input')", 8_000);
-    await picture(app, "desktop-dark-off-thread-drawer", { surface: "desktop", viewport: "1440x900", theme: "dark" });
-    assert.ok(await press(app, ".term button", /^Close the terminal$/), "its × pressed");
-    await app.until("!document.querySelector('section.term')", 8_000);
+    step("a thread's More has no Terminal");
+    const thread = rows(app.hub, "thread").find((t) => t.project && !t.archived);
+    assert.ok(thread, "a thread");
+    await app.run(`__pill.go({ project: ${J(thread.project)}, screen: { kind: "thread", id: ${J(thread.id)} } })`);
+    await app.until(`!!document.querySelector('.th .thh [aria-label="More"]')`, 20_000);
+    assert.ok(await press(app, ".thh button", /^More$/), "More pressed");
+    await app.until("!!document.querySelector('[data-slot=menu-content]:popover-open .mi')", 8_000);
+    const inMore = await app.run("[...document.querySelectorAll('[data-slot=menu-content]:popover-open .mi')].map((m) => m.textContent.trim())");
+    assert.ok(inMore.length > 0 && !inMore.some((m) => /^Terminal/.test(m)), `no Terminal in a thread's More: ${J(inMore)}`);
+    await key(app, "Escape", "Escape", 27);
 
     step("a phone: no Terminal in More");
     await frame(app, { width: 390, height: 844, finger: true, mode: "ink", hash: "#/" });

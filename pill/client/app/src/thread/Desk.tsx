@@ -103,9 +103,6 @@ export interface DeskProps {
   errorAtEnd?: boolean;
   /** Pill Pals are drawn (left out: they are); false with capsules on. */
   pals?: boolean;
-  /** A Terminal is open over the thread's foot: a band there only because the reader scrolled away keeps its row, so it
-   *  never covers the Terminal. */
-  terminal?: boolean;
 }
 
 export function Desk(props: DeskProps): JSX.Element {
@@ -189,8 +186,8 @@ export function Desk(props: DeskProps): JSX.Element {
   // reader's first scroll up came (and again on Jump to latest). Both of the thread's follows read that resize (Thread's
   // `endNow`, the long list's `restore`): the end written back under the reader's scroll, the turn read nudged 44px. A
   // band shown at the end too (the owner working on a narrow pane, what stopped) stays in the flow: away, it only gains
-  // its button. Over an open Terminal it keeps its row too, never covering the Terminal's foot.
-  const over = () => !props.terminal && deskOver(facts());
+  // its button.
+  const over = () => deskOver(facts());
   const onBand = () => place().onBand;
   const sideOwner = () => place().sideOwner;
   const status = () => place().status;

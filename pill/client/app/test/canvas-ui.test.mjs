@@ -10,12 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openAppWithRoom as openApp, synced } from "./browser.mjs";
 import { reportPdf } from "./pdf-fixture.mjs";
-import { forcedColors } from "./ring.mjs";
 import { outOf } from "./crumbs-up.mjs";
-
-// A thread's own terminal is there only where the hub has no Terminal of its own (`terminal/offered.ts`): the demo's is
-// told to leave that out.
-process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-terminal" });
 
 const CANVAS_ASK = "Show me the canvas";
 const th = `document.querySelector('.th')`;
@@ -139,7 +134,7 @@ const noOverflow = `document.scrollingElement.scrollWidth <= document.scrollingE
 /** The page's words, but for a thread's kept out of sight for coming back to (shell/keptPanes.ts). */
 const ON_SCREEN = `(() => { const b = document.body.cloneNode(true); b.querySelectorAll('[data-parked]').forEach((p) => p.remove()); return b.textContent; })()`;
 
-test("Dark at 1440: a reply's blocks, a view's event, Pick, Play, the terminal, references, Review and read aloud", async (t) => {
+test("Dark at 1440: a reply's blocks, a view's event, Pick, Play, references, Review and read aloud", async (t) => {
   const app = await openApp({ width: 1440, height: 900, signal: t.signal });
   try {
     await app.listen();
@@ -259,7 +254,7 @@ test("Dark at 1440: a reply's blocks, a view's event, Pick, Play, the terminal, 
     await app.until(`!${viewTurn}.querySelector('iframe') && ${viewTurn}.querySelector('.vgo')?.textContent.includes('closed')`, 10_000);
     assert.equal(await app.run(`${viewTurn}.querySelector('.vpk')`), null, "Comment stays on a closed view");
 
-    // ---------------------------------------------------------- Play and the terminal
+    // ---------------------------------------------------------- Play
     const block = `[...document.querySelectorAll('.th .cbk')].at(-1)`;
     assert.equal(await app.run(`${block}.querySelector('.cbl').textContent`), "sh");
     await app.run(`${block}.querySelector('.cbp').click()`);
@@ -267,40 +262,6 @@ test("Dark at 1440: a reply's blocks, a view's event, Pick, Play, the terminal, 
     await played(app, block);
     assert.ok(await app.run(`!!${block}.querySelector('.jop .f2')`), "the colour the command printed");
     assert.ok(await app.run(`[...${block}.querySelectorAll('.jop .er')].some((s) => s.textContent.includes('stderr'))`), "stderr apart");
-    // The terminal: a command typed, run in the thread's place, its output streamed in.
-    // Terminal is in the head's More (U2-B, 7.2).
-    await app.run(`document.querySelector('.thh [aria-label=More]').click()`);
-    await app.until(`[...document.querySelectorAll('[data-slot=menu-content]:popover-open .mi')].some((m) => m.textContent.trim() === 'Terminal')`);
-    await app.run(`[...document.querySelectorAll('[data-slot=menu-content]:popover-open .mi')].find((m) => m.textContent.trim() === 'Terminal').click()`);
-    await app.until(`!!document.querySelector('.term')`);
-    // Its command line holds the keyboard with no ring round it (no-focus-outline.css: a native app draws none), in
-    // Dark and Light, and in Windows' forced colors too.
-    const tri = `document.querySelector('.term .tri')`;
-    await app.run(`(${tri}.scrollIntoView({ block: 'nearest' }), ${tri}.querySelector('input').focus(), true)`);
-    // Dark and Light as the CSS reads them: the page's and the app's own data-mode (the app sets its own from the theme).
-    const modesWere = await app.run(`[document.documentElement.dataset.mode ?? null, ...[...document.querySelectorAll('.pd')].map((e) => e.dataset.mode ?? null)]`);
-    const paint = (ms) => app.run(`(() => { const ms = ${JSON.stringify(ms)}; [document.documentElement, ...document.querySelectorAll('.pd')].forEach((e, i) => { const m = ms[Math.min(i, ms.length - 1)]; if (m === null) delete e.dataset.mode; else e.dataset.mode = m; }); return true; })()`);
-    try {
-      for (const m of ["ink", "paper"]) {
-        await paint([m]);
-        for (const forced of [false, true]) {
-          await forcedColors(app, forced);
-          try {
-            assert.equal(await app.run(`${tri}.matches(':focus-within')`), true, `${m}: the command line holds the keyboard`);
-            const ring = await app.run(`(() => { const out = {}; for (const [k, e] of [['line', ${tri}], ['field', ${tri}.querySelector('input')]]) { const s = getComputedStyle(e); out[k] = [s.outlineStyle, s.outlineWidth]; } return out; })()`);
-            for (const [k, [style, width]] of Object.entries(ring)) assert.ok(style === "none" || width === "0px", `${m}${forced ? ", forced colors" : ""}: no ring on the command line's ${k}: ${JSON.stringify(ring)}`);
-          } finally {
-            await forcedColors(app, false);
-          }
-        }
-      }
-    } finally {
-      await paint(modesWere);
-    }
-    await app.run(`(() => { const i = document.querySelector('.term .tri input'); i.value = 'echo hello'; i.dispatchEvent(new Event('input', { bubbles: true })); i.form.requestSubmit(); })()`);
-    await app.until(`[...document.querySelectorAll('.term .trj')].some((j) => j.textContent.includes('ran echo hello'))`, 20_000);
-    await app.run(`document.querySelector('.term button[aria-label="Close the terminal"]').click()`);
-    await app.until(`!document.querySelector('.term')`);
 
     // ---------------------------------------------------------- references
     // Attach is the system file chooser itself: the composer's own file input, many files, and no window of its own.
@@ -444,7 +405,7 @@ test("Dark at 1440: a reply's blocks, a view's event, Pick, Play, the terminal, 
   }
 });
 
-test("Light at 390: the blocks fit, the terminal opens from the menu, Review fills the screen", async (t) => {
+test("Light at 390: the blocks fit, Review fills the screen", async (t) => {
   const app = await openApp({ width: 390, height: 844, signal: t.signal });
   try {
     await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });

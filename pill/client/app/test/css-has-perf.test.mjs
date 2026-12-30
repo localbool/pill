@@ -599,7 +599,7 @@ test("no :has() on a thread's pane, its list, its composer, a turn or a message'
       for (const c of compounds(sel)) if (holdsHas(c) && !c.startsWith(".th.fresh[data-calm]:") && parts(c).some((p) => THREAD_ANCHOR.test(p))) found.push([`${name}  ${sel.replace(/\s+/g, " ")}`, line]);
     }
   }
-  assert.deepEqual(found.filter(([k]) => !THREAD_ALLOW.has(k)), [], "say the state on the element (an attribute set where the part is drawn) or read a sibling (`.term~.cmp`)");
+  assert.deepEqual(found.filter(([k]) => !THREAD_ALLOW.has(k)), [], "say the state on the element (an attribute set where the part is drawn) or read a sibling (`.x~.cmp`)");
   assert.match(src("App.tsx"), /<section class="th pane fresh" ref=\{\(el: HTMLElement\) => seedPane\(el\)\} data-calm=/);
   assert.doesNotMatch(src("thread/Thread.tsx"), /data-calm/, "never a thread's");
 });
@@ -717,10 +717,10 @@ test("each attribute a thread's rule reads is set by the condition that draws th
   assert.match(src("thread/BriefHeader.tsx"), /return \(\s*<section class="brc" /);
   assert.match(composer, /<AttachedChips draft=\{draftKey\(\)\} \/>/);
   assert.match(src("attach/Chips.tsx"), /<Show when=\{carriesChips\(props\.draft\)\}>\s*<ul class="acs" aria-label="Attached">/);
-  // The Terminal and the Desk stand before the composer in the pane, so `~` reads them.
+  // The Desk stands before the composer in the pane, so `~` reads it.
   const pane = thread.slice(thread.indexOf('"th pane"'));
   const at = (t) => (assert.ok(pane.includes(t), t), pane.indexOf(t));
-  assert.ok(at("<Terminal thread=") < at("<Desk\n") && at("<Desk\n") < at("<Composer\n"));
+  assert.ok(at("<Desk\n") < at("<Composer\n"));
   // `.th[data-desked]`: the Desk is drawn once the thread's row is there, always with the foot after it.
   assert.match(pane, /data-desked=\{row\(\) \? "" : undefined\}/);
   assert.match(pane, /<Show when=\{row\(\)\}>\s*<Desk\n/);

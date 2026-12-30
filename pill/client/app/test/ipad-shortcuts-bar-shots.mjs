@@ -7,7 +7,8 @@
 //   native app says it (`keyboard.onInset`, the viewport unchanged), and with the full keyboard (336px): the composer's
 //   form ends at or above the bar's (or the keys') top, `data-u-kb-bar` (not `data-u-kb`) for the bar, and the home
 //   indicator's 20px folded into the gutter under it (16, not 36);
-// - iPad on its side 1194x834: the Shortcuts Bar with the thread's Terminal open (no foot, the composer above the bar);
+// - iPad on its side 1194x834: the Shortcuts Bar, as Safari and as the native app say it (the composer above the bar, 16
+//   under it);
 // - phone 390x844 (a finger, its 34px home indicator): the full keyboard (336px) and Safari's 44px toolbar, which
 //   never takes the dock away (`data-u-kb` off).
 // itm_01MA75243CX1CJWZJY3KXN3AKV (#30300 Review 1 residuals): on the iPad upright, a 69pt bar hovering 20pt over the
@@ -109,21 +110,12 @@ const FIT = `(() => {
     top: d.style.getPropertyValue('--vv-top'),
     uKb: d.hasAttribute('data-u-kb'),
     bar: d.hasAttribute('data-u-kb-bar'),
-    term: !!th.querySelector(':scope>.term'),
     dock: dock ? getComputedStyle(dock).display !== 'none' : null,
     H: innerHeight,
   };
 })()`;
 const focusComposer = `(() => { const f = document.querySelector('.app.r27>.th form.comp .rte [contenteditable], .app.r27>.th form.comp .rte'); if (!f) return false; f.focus(); return true; })()`;
 const safeArea = (app, bottom) => app.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 0, left: 0, right: 0, bottom, bottomMax: bottom } });
-const openTerminal = async (app) => {
-  await app.run(`document.querySelector('.app.r27>.th>.thh [aria-label=More]').click()`);
-  await app.until(`[...document.querySelectorAll('[data-slot=menu-content]:popover-open .mi')].some((m) => m.textContent.trim() === 'Terminal')`, 8_000);
-  await app.run(`[...document.querySelectorAll('[data-slot=menu-content]:popover-open .mi')].find((m) => m.textContent.trim() === 'Terminal').click()`);
-  await app.until(`!!document.querySelector('.app.r27>.th>.term')`, 8_000);
-  await wait(300);
-};
-
 for (const [device, width, height, finger, safe] of [
   ["desktop", 1440, 900, false, 0],
   ["ipad-portrait", 834, 1194, true, 20],
@@ -253,16 +245,13 @@ for (const [device, width, height, finger, safe] of [
       }
 
       if (device === "ipad-landscape") {
-        await scene("the Shortcuts Bar with the Terminal open", async () => {
-          await openThread();
-          await openTerminal(app);
+        await scene("the Shortcuts Bar", async () => {
           await typing(`(${viewport(height - BAR)}, ${band(BAR, "Shortcuts Bar (simulated)")})`, isBar(height - BAR), async (f) => {
-            check(`${theme} bar + Terminal: data-u-kb-bar, the Terminal open`, !!f && f.bar && !f.uKb && f.term, f);
-            check(`${theme} bar + Terminal: no foot under the composer`, !!f && f.pb === 0, f);
-            check(`${theme} bar + Terminal: the composer above the bar (form foot <= ${height - BAR})`, !!f && f.comp <= height - BAR + 0.5 && f.compTop >= 0, f);
-            await shot(`${tag}-shortcuts-bar-${BAR}px-terminal`);
+            check(`${theme} bar: data-u-kb-bar, not data-u-kb`, !!f && f.bar && !f.uKb, f);
+            check(`${theme} bar: the gutter alone (16)`, !!f && f.pb === 16, f);
+            check(`${theme} bar: the composer above the bar (form foot <= ${height - BAR})`, !!f && f.comp <= height - BAR + 0.5 && f.compTop >= 0, f);
+            await shot(`${tag}-shortcuts-bar-${BAR}px`);
           });
-          await app.run(`document.querySelector('.term button[aria-label="Close the terminal"]')?.click(); true`);
         });
         await scene("the Shortcuts Bar (native)", async () => {
           await typing(`(window.__pillKeyboardInset(${BAR}, { duration: 0 }), ${band(BAR, "Shortcuts Bar (simulated, native app)")})`, isBar(height - BAR), async (f) => {

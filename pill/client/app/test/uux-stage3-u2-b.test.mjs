@@ -628,10 +628,10 @@ test("P1-4: a run's screen draws its trail on both frames, and no sheet hides or
   for (const f of ["design/app.css", "thread/thread-lineage.css"]) assert.doesNotMatch(css(f), /\.th[^{},]*\.bk\b/, f);
 });
 
-test("P2-1: the head holds two tools; Copy thread ID, Terminal, Snooze and Settle are in More on both frames", () => {
+test("P2-1: the head holds two tools; Copy thread ID, Snooze and Settle are in More on both frames", () => {
   const th = source("thread/Thread.tsx");
   assert.doesNotMatch(th, /<CopyIdButton|<SnoozeMenu|aria-label="Settle"|aria-label="Terminal"/);
-  assert.match(th, /<Show when=\{!isolated\(\) && !terminalOffered\(\)\}>\s*<MenuItem class="mi" value="terminal">/, "Terminal only where the hub has no Terminal screen");
+  assert.doesNotMatch(th, /value="terminal"|jobs\/Terminal/, "no Terminal of a thread's own: it is a screen (#/terminal)");
   assert.match(th, /<Show when=\{!settled\(\)\}>\s*<Show when=\{wake\(\)\}>/);
   assert.match(th, /value="copy">\s*Copy thread ID/);
 });

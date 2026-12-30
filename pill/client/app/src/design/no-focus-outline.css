@@ -41,7 +41,6 @@ html{-webkit-tap-highlight-color:transparent}
 .pal:focus-within,
 .pgh>.pf:focus-within,
 .rfm:focus-within,
-.tri:focus-within,
 .aop .aop-o:has(>input:focus-visible),
 .anote:has(textarea:focus-visible),
 :root[data-kbd] .bd .app ul.al.akrl>li.akr.cur>.ar,

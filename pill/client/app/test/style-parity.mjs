@@ -225,15 +225,6 @@ async function main() {
     const on = await page.evaluate(`${M}.matches(':hover')`);
     if (!on) return "the pointer is not on it";
   };
-  const terminal = async (page) => {
-    await page.evaluate(`document.querySelector('.thh button[aria-label="More"], .thh [data-slot=menu-trigger]')?.click()`);
-    for (let i = 0; i < 40; i++) {
-      if (await page.evaluate(`(() => { const m = [...document.querySelectorAll('[data-slot=menu-content] .mi')].find((x) => x.textContent.trim() === 'Terminal'); m?.click(); return !!m; })()`)) break;
-      await sleep(100);
-    }
-    await sleep(700);
-    if (!(await page.evaluate(`!!document.querySelector('.th>.term')`))) return "no Terminal opened";
-  };
   const find = async (page) => {
     // WebKit says it is a Mac, whose Find is Cmd+F.
     for (const k of ["Control+f", "Meta+f"]) if (!(await page.evaluate(`!!document.querySelector('.tf-in')`))) await page.keyboard.press(k), await sleep(400);
@@ -259,8 +250,6 @@ async function main() {
     ["thread:run:open", thread(run), TH, click(".th .btw .fold.wk")],
     ["thread:live-queued", thread(live), TH],
     ["thread:live-queued:open", thread(live), TH, async (p) => { for (const s of [".qs .qh", ".th-qnext button", ".tray button"]) await click(s)(p), await sleep(200); }],
-    ["thread:terminal", thread(steps), TH, terminal, (v) => v.id !== "phone"],
-    ["thread:live-terminal", thread(live), TH, terminal, (v) => v.id !== "phone"],
     ["thread:keys", thread(live), TH, keys, handheld],
     ["thread:new-keys", thread(empty), "!!document.querySelector('.th>.desk[data-desk=new]')", keys, handheld],
     ["thread:empty", thread(empty), "!!document.querySelector('.th>.desk[data-desk=new]')"],

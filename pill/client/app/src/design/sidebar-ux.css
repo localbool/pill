@@ -335,13 +335,9 @@ html[data-u-platform="android"] .bd .app.r27:not(.phn)>.sft{padding-bottom:calc(
 /* A short window (844x390: a phone on its side, a Stage Manager window) and a window the on-screen keyboard shortens
    (data-u-kb, shell/viewport.ts) keep the gutter alone: a landscape phone's thin home indicator (21px of safe area)
    or the keys below already clear the composer, and gutter and safe area stacked (37px, 36 on an iPad with the keys up)
-   is room the turns need. With the thread's Terminal open there the foot is 0: the Terminal keeps its 160px floor
-   (canvas.css) and the turns are already down to their own padding (about 31px), so any foot put the composer under
-   the window's edge (16px did by 15, 16 + 21 would by 36). The Terminal's rule outranks the gutter's in every pairing
-   (kb with the Terminal, 0,8,1; a short window's, 0,7,0, after the gutter's 0,6,0 here). */
+   is room the turns need. */
 @media (max-height:500px){
   .bd .app.r27:not(.phn)>.th>.cmp{padding-bottom:var(--u-gutter,16px)}
-  .bd .app.r27:not(.phn)>.th>.term~.cmp{padding-bottom:0}
 }
 /* The phone's frame (`phone()`, route.ts: 600px wide or less, or a finger on a screen with a phone's short side, a
    phone on its side included) is as wide as the window: board9c's own `.phn` is 328px wide, and its 600px rule never
@@ -351,18 +347,8 @@ html[data-u-platform="android"] .bd .app.r27:not(.phn)>.sft{padding-bottom:calc(
 .bd .app.r27.phn{box-sizing:border-box;max-width:none;width:100%}
 .bd .app.r27.phn.side{padding-left:calc(12px + var(--u-safe-l));padding-right:calc(12px + var(--u-safe-r))}
 .bd .app.r27.phn.phn:not(.side){padding-left:var(--u-safe-l);padding-right:var(--u-safe-r)}
-/* A short phone window (a phone on its side, 390px tall) with the thread's Terminal open: the phone's head (85px), the
-   desk's band (44), the Terminal and the composer's 44px controls fit only with the Terminal's floor at 120px, not
-   canvas.css's 160, and no foot under the composer, as the desk's short window keeps none (above). Without them the
-   composer ended 47px under the window's edge. The Terminal still grows to what it asks for, to its own ceiling, where
-   there is room. Not in board9c.css: that board's rules stop at the thread (its `@scope`). */
-@media (max-height:500px){
-  .bd .app.r27.phn>.th>.term{min-height:120px;margin-bottom:0}
-  .bd .app.r27.phn>.th>.term~.cmp{padding-top:4px;padding-bottom:0}
-}
-/* On its side, with the Terminal closed, the composer keeps the gutter alone under it, as the desk's short window does
-   (above): a landscape phone's thin home indicator (21px) already clears it, and the two stacked are room the turns
-   need. The Terminal's own foot (0, above) outranks it. */
+/* A phone on its side: the composer keeps the gutter alone under it, as the desk's short window does (above): a
+   landscape phone's thin home indicator (21px) already clears it, and the two stacked are room the turns need. */
 @media (max-height:500px) and (orientation:landscape){
   .bd .app.r27.phn>.th>.cmp{padding-bottom:var(--u-gutter,16px)}
 }
@@ -376,7 +362,6 @@ html[data-u-platform="android"] .bd .app.r27:not(.phn)>.sft{padding-bottom:calc(
    area stacked over the bar. The phone's dock and safe area answer to data-u-kb and to the native app's bar
    (data-u-kb-bar="native"), never to a bar read off the web's viewport. */
 html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.cmp{padding-bottom:var(--u-gutter,16px)}
-html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{padding-bottom:0}
 /* A thread's column (its messages, its composer; its head spans the pane, app.css) keeps the gutter from the pane's
    edges too: centred at 768 (board9a), it met them once the pane was under 800 (an iPad beside the sidebar), and the
    composer ran to the window's edge. With the lineage beside the pane (thread-lineage.css), the same floor on both sides of the

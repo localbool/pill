@@ -6,7 +6,6 @@
 //     across the words;
 //   - a pane with no gutter (1100x900 beside the sidebar), scrolled up: the button alone, floating over the words, which
 //     fade out under it: no fill behind it, so no strip there either, and neither fade drawn over its face;
-//   - a Terminal open in either: no fade, and the band, a row again, under the Terminal and never on it;
 //   - a turn running on a tablet: its band ("cargo build") is a row in the Desk, the fade wholly above it.
 //
 // "Never covered" is read from pixels: the same clip drawn with the fades (the Desk's own, and the taller one of a band
@@ -41,7 +40,7 @@ const FOOT = `(() => {
   return {
     wide: desk.hasAttribute('data-wide'), state: desk.dataset.desk, desk: d, band: box(band), over: !!band?.classList.contains('over'),
     fill: band ? getComputedStyle(band).backgroundColor : null, says: band?.querySelector('.desk-st')?.textContent ?? null,
-    jump: box(desk.querySelector('.desk-dn')), comp: box(document.querySelector('.th form.comp')), term: box(document.querySelector('.th>.term')),
+    jump: box(desk.querySelector('.desk-dn')), comp: box(document.querySelector('.th form.comp')),
     fade: drawn ? { y: d.b - parseFloat(fade.bottom) - parseFloat(fade.height), b: d.b - parseFloat(fade.bottom) } : null,
     under: foot === null ? null : { y: foot - parseFloat(own.height), b: foot, x: b.left + parseFloat(own.left), r: b.right - parseFloat(own.right) },
   };
@@ -54,9 +53,8 @@ const face = (b) => {
   return { x: b.x + i, y: b.y + i, w: b.w - 2 * i, h: b.h - 2 * i };
 };
 
-test("the thread's foot: the jump button alone, in a wide gutter or over the words, and a fade that never covers it, a band's words or a Terminal", { timeout: 600_000 }, async (t) => {
-  // A thread's own terminal is there only where the hub has no Terminal of its own (`terminal/offered.ts`).
-  const app = await onHub(`${PALS},-terminal`, () => openApp({ long: 1, entries: 600, width: 1440, height: 900, signal: t.signal }));
+test("the thread's foot: the jump button alone, in a wide gutter or over the words, and a fade that never covers it or a band's words", { timeout: 600_000 }, async (t) => {
+  const app = await onHub(PALS, () => openApp({ long: 1, entries: 600, width: 1440, height: 900, signal: t.signal }));
   const clip = async (b) => (await app.send("Page.captureScreenshot", { format: "png", clip: { x: b.x, y: b.y, width: b.w, height: b.h, scale: 1 } })).data;
   const styled = async (css) => {
     await app.run(`(() => { let s = document.querySelector('#foot-probe'); if (!s) { s = document.createElement('style'); s.id = 'foot-probe'; document.head.append(s); } s.textContent = ${J(css)}; return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))); })()`);
@@ -127,23 +125,6 @@ test("the thread's foot: the jump button alone, in a wide gutter or over the wor
         if (wide) assert.equal(f.under, null, `${at}: no fade of the band's in the gutter: ${J(f)}`);
         else assert.ok(f.under && Math.abs(f.under.b - f.desk.y) <= 1 && f.under.y <= f.jump.y - 8 && f.under.x <= f.comp.x && f.under.r >= f.comp.r, `${at}: the words fade out from above the button to the Desk, across the thread: ${J(f)}`);
         await uncovered(wide ? f.jump : face(f.jump), `${at}: Jump to latest`, !wide);
-
-        step(`${at}: a Terminal open`);
-        await app.run(`(document.querySelector('.app.r27>.th>.thh [aria-label=More]').click(), true)`);
-        const item = `[...document.querySelectorAll('[data-slot=menu-content]:popover-open .mi')].find((m) => m.textContent.trim() === 'Terminal')`;
-        await app.until(`!!${item}`, 8_000);
-        await app.run(`(${item}.click(), true)`);
-        await app.until(`!!document.querySelector('.th>.term .tri input')`, 8_000);
-        await sleep(700);
-        await app.run(`(document.activeElement?.blur(), true)`);
-        const o = await app.run(FOOT);
-        console.log(`measured: ${at}, Terminal: ${J(o)}`);
-        await shot(`foot-${mode}-${width}-terminal`);
-        assert.equal(o.fade, null, `${at}: no fade by a Terminal: ${J(o)}`);
-        assert.ok(!o.band || (!o.over && o.band.y >= o.term.b - 1), `${at}: the band under the Terminal, never on it: ${J(o)}`);
-        await uncovered(o.term, `${at}: the Terminal`);
-        await app.run(`(document.querySelector('.term button[aria-label="Close the terminal"]').click(), true)`);
-        await app.until(`!document.querySelector('.th>.term')`, 8_000);
       }
     }
 
