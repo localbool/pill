@@ -2947,7 +2947,7 @@ impl StartsUnderway {
     fn enter(self: &Arc<Self>, thread: &ThreadId, message: &str) -> StartUnderway {
         let of = (thread.clone(), message.to_owned());
         self.starts().of.entry(of.clone()).or_default().underway += 1;
-        StartUnderway { starts: self.clone(), of }
+        StartUnderway { starts: self.clone(), of, left: false }
     }
 
     /// What never began is still to be cut until this is dropped: what comes
@@ -2976,18 +2976,17 @@ impl StartsUnderway {
     }
 
     /// Whether a run of `message` is on its way though it was cut in
-    /// `turn_id`: `to_end` says its row has a turn still to end, so it was
-    /// asked for again since. A start still under way says the cut itself
-    /// should it give nothing.
+    /// `turn_id`: a start of it is under way, whether or not its row says so
+    /// yet, or `to_end` says its row has a turn still to end, so it was asked
+    /// for again since. A start still under way says the cut itself should it
+    /// give nothing.
     pub(crate) fn comes_after(&self, thread: &ThreadId, message: &str, turn_id: Option<&TurnId>, to_end: impl FnOnce() -> bool) -> bool {
         let mut starts = self.starts();
-        if !to_end() {
-            return false;
-        }
         if let Some(start) = starts.of.get_mut(&(thread.clone(), message.to_owned())).filter(|start| start.underway > 0) {
             start.owed = Some(OwedCut { turn_id: turn_id.cloned() });
+            return true;
         }
-        true
+        to_end()
     }
 }
 
@@ -2996,32 +2995,46 @@ impl StartsUnderway {
 struct StartUnderway {
     starts: Arc<StartsUnderway>,
     of: (ThreadId, String),
+    /// Over, and out of the starts under way.
+    left: bool,
 }
 
 impl StartUnderway {
     /// The start is over, and `gave` its message to the engine or did not.
-    /// The cut it is to see to, if any.
-    fn over(self, gave: bool) -> Option<OwedCut> {
-        let mut starts = self.starts.starts();
+    /// The cut it is to see to, if any: it is under way no more from the
+    /// moment that is taken, so none is left to it after.
+    fn over(mut self, gave: bool) -> Option<OwedCut> {
+        let underway = self.starts.clone();
+        let mut starts = underway.starts();
         let start = starts.of.get_mut(&self.of)?;
         start.gave = Some(gave || start.gave == Some(true));
-        if gave {
+        // What another start of it gave is not cut either.
+        if start.gave == Some(true) {
             start.owed = None;
         }
         // Another start of it may still give it, and sees to it if not.
-        if start.underway > 1 { None } else { start.owed.take() }
+        let owed = if start.underway > 1 { None } else { start.owed.take() };
+        self.leave(&mut starts);
+        owed
     }
-}
 
-impl Drop for StartUnderway {
-    fn drop(&mut self) {
-        let mut starts = self.starts.starts();
+    fn leave(&mut self, starts: &mut Starts) {
+        self.left = true;
         let kept = starts.cuts_due > 0;
         if let Some(start) = starts.of.get_mut(&self.of) {
             start.underway -= 1;
             if start.underway == 0 && !(kept && start.gave.is_some()) {
                 starts.of.remove(&self.of);
             }
+        }
+    }
+}
+
+impl Drop for StartUnderway {
+    fn drop(&mut self) {
+        if !self.left {
+            let underway = self.starts.clone();
+            self.leave(&mut underway.starts());
         }
     }
 }
@@ -3647,8 +3660,11 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
             // Left draining (NH-3): its process goes on in its own chat, its
             // wake turns cut off, the tool key it holds no longer the
             // thread's (its calls refused), watched until its work ends.
+            // Its turn is stopped whether or not one shows: a message its
+            // process is just being handed opens one that shows only once the
+            // stop has waited for it.
             node.engine.set_draining(&held.chat, true);
-            if node.engine.turn_running(&held.chat) && !node.engine.stop_draining_turn(&held.chat) {
+            if !node.engine.stop_draining_turn(&held.chat) && node.engine.turn_running(&held.chat) {
                 tracing::warn!(thread = %row.thread, from = %held.harness, chat = %held.chat, "a turn still running in the harness it leaves could not be stopped in place: its tool calls are refused from now");
             }
             let key = node.store().retire_tools_key(&row.thread)?;
@@ -12868,6 +12884,73 @@ mod tests {
         node.engine.shutdown().await;
     }
 
+    /// A message cut in its row is asked for again, and its thread reads of
+    /// the cut before that start has looked at the row, which says still that
+    /// no turn is to end: the cut says nothing, of a turn of no name too, and
+    /// is left to the start. Given, the newer turn runs and nothing is said
+    /// cut. Failed on the way, or found in the engine already, the cut is
+    /// said after all, once and never without a name.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cut_read_before_its_messages_newer_start_looks_at_its_row_is_left_to_it() {
+        use pill_proto::wire::AskBefore;
+        let place = crate::node::test_node::Place::new("cut-read-before-row");
+        let node = place.node().await;
+        let mut ids = pill_proto::IdGen::new();
+        let [first, second]: [TurnId; 2] = [ids.id(1), ids.id(2)];
+        let starts = &node.shared.starts_underway;
+        for own in [Some(&first), None] {
+            for listed in [false, true] {
+                for comes_to in ["given", "failed", "in the engine"] {
+                    let what = format!("{own:?}, listed: {listed}, {comes_to}");
+                    let row = place.thread(node.store(), "before-row", None);
+                    let thread = &row.thread;
+                    left_unbegun(&node, &row, &["m1"], own, listed).await;
+                    // As [`cut_unbegun`] does, its note still to be read.
+                    assert!(node.store().cut_unbegun(thread, "m1", own).unwrap(), "{what}: the premise");
+                    // As [`start`] does before anything else.
+                    let started = starts.enter(thread, "m1");
+                    let says = || (node.store().message_answered(thread, "m1").unwrap(), node.store().may_run_again(thread, "m1").unwrap());
+                    threads::ensure(&node, thread);
+                    threads::note(&node, thread, threads::Note::NeverBegan { message: "m1".into(), why: None, turn_id: own.cloned(), let_go: false, marked: vec!["m1".into()] });
+                    let owed = || starts.starts().of.get(&(thread.clone(), "m1".to_owned())).is_some_and(|start| start.owed == Some(OwedCut { turn_id: own.cloned() }));
+                    until(&format!("{what}: left to the start"), owed).await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    assert_eq!(turns_over(&node, thread), (0, false), "{what}: nothing said");
+                    assert_eq!(says(), (true, true), "{what}: the row is as the cut left it");
+                    let merge_of = || serde_json::from_str::<MergeState>(&node.store().thread(thread).unwrap().unwrap().merge).unwrap();
+                    if comes_to == "given" {
+                        let mut order = StartTurn { ask_before: Some(AskBefore::Nothing), ..asks_m1(&row, &second) };
+                        order.message.text = "/fanout 200".into();
+                        in_time(&what, start(&node, order, None)).await.unwrap();
+                        assert_eq!(started.over(false), None, "{what}: nothing is left to say");
+                        until(&format!("{what}: it runs"), || turns_over(&node, thread) == (0, true)).await;
+                        assert_eq!(merge_of().turn_id.as_ref(), Some(&second), "{what}");
+                        assert!(node.engine.end_processes(&row.chat).await.unwrap(), "{what}");
+                        continue;
+                    }
+                    let named = if comes_to == "failed" {
+                        own.unwrap_or(&second)
+                    } else {
+                        // Looked at now, and then found in the engine.
+                        node.store().turn_asked_again(thread, "m1", Some(&second)).unwrap();
+                        &second
+                    };
+                    let left = started.over(false).expect("the cut is this start's to say");
+                    cut_owed(&node, thread, "m1".into(), left, Some(second.clone()));
+                    until(&format!("{what}: it ends"), || turns_over(&node, thread) == (1, false)).await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let ended = ends_said(&node, thread);
+                    assert!(ended.len() == 1 && ended[0].contains("\"how\":\"cut\"") && ended[0].contains(named.as_str()), "{what}: {ended:?}");
+                    assert_eq!(says(), (true, true), "{what}");
+                    let merge = merge_of();
+                    assert_eq!((merge.waiting.len(), merge.yet_to_begin.len(), merge.waiting_turn, merge.waiting_member), (0, 0, None, false), "{what}");
+                }
+            }
+        }
+        assert!(starts.starts().of.is_empty());
+        node.engine.shutdown().await;
+    }
+
     /// The engine wrote a message down and died before running it. The hub
     /// asks for it again, in a newer turn: its start finds the engine has it,
     /// and gives nothing. No run of it is coming, so what never began is cut
@@ -12957,6 +13040,13 @@ mod tests {
             }
             assert!(!answered() && starts.starts().of.is_empty(), "{gives}");
         }
+        // One gave it, and a cut is left to the other after that: its run is
+        // on its way all the same.
+        let [gives, other] = [starts.enter(thread, "m1"), starts.enter(thread, "m1")];
+        assert_eq!(gives.over(true), None);
+        assert!(starts.comes_after(thread, "m1", Some(&first), || true));
+        assert_eq!(other.over(false), None);
+        assert!(starts.starts().of.is_empty());
         let gives_nothing = starts.enter(thread, "m1");
         cut_unbegun(&node, thread, &row.chat, unbegun_of(&node, thread));
         assert_eq!(gives_nothing.over(false), Some(OwedCut { turn_id: Some(first.clone()) }));
