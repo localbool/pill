@@ -117,7 +117,7 @@ export function installSays(i: PluginRuns["install"], command = ""): string {
     case "npm":
       return t("settingsInline.pluginRuns.npmPackageScriptsOff", { pkg, v: v ? `@${v}` : "" });
     case "uv":
-      return t("settingsInline.pluginRuns.pythonPackageUv", { pkg, v: v ? `==${v}` : "" });
+      return i.python ? t("settingsInline.pluginRuns.pythonPackageUvOn", { pkg, v: v ? `==${v}` : "", python: visible(i.python) }) : t("settingsInline.pluginRuns.pythonPackageUv", { pkg, v: v ? `==${v}` : "" });
     case "cargo":
       return t("settingsInline.pluginRuns.rustCrateCargo", { pkg, v: v ? ` ${v}` : "" });
     case "brew_fallback":

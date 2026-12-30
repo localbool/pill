@@ -1362,6 +1362,8 @@ test("N1: a plugin's technical details, the same on its page, in Approve's confi
   assert.equal(W.installSays(runs.install), "Downloads version 1.4.2, checked by SHA-256");
   assert.equal(W.installSays({ strategy: "npm", package: "weatherdesk", version: "1.0.0", downloads: [], constraints: [] }), "npm package weatherdesk@1.0.0, scripts off");
   assert.equal(W.installSays({ strategy: "uv", package: "edgartools[ai]", version: "2.0", downloads: [], constraints: [] }), "Python package edgartools[ai]==2.0, with uv");
+  assert.equal(W.installSays({ strategy: "uv", package: "edgartools[ai]", version: "2.0", downloads: [], constraints: [], python: "3.13" }), "Python package edgartools[ai]==2.0, with uv on Python 3.13");
+  assert.equal(W.installSays({ strategy: "uv", package: "edgartools", downloads: [], constraints: [], python: "3.1\u202e3" }), "Python package edgartools, with uv on Python 3.1\\u{202e}3");
   assert.equal(W.installSays({ strategy: "system_binary", downloads: [], constraints: [] }, "ffmpeg"), "Nothing: uses ffmpeg already on the machine");
   assert.equal(W.installSays({ strategy: "remote_mcp", downloads: [], constraints: [] }), "Nothing: the server is hosted");
   assert.equal(W.everySays({ kind: "poll", every_secs: 60 }), "Polls every 1 min");
@@ -1911,6 +1913,10 @@ test("a hub's own plugins: listed even when there are none, each with its kind a
   // A way in's own variables, with their values; an empty one, or anything else said there, is none.
   assert.deepEqual(API.readRuns({ provider_env_overrides: { work: { ORG: "true", "": "x" }, home: {}, odd: "x" } }).provider_env_overrides, { work: { ORG: "true" } });
   assert.ok(!("provider_env_overrides" in API.readRuns({})));
+  // The Python a uv install pins, and none said for one that pins none or from a hub before it.
+  const uv = { strategy: "uv", package: "weatherdesk", version: "1.4.2" };
+  assert.deepEqual(API.readRuns({ install: { ...uv, python: "3.13" } }).install, { ...uv, downloads: [], constraints: [], python: "3.13" });
+  for (const odd of [{}, { python: "" }, { python: 3.13 }, { python: null }]) assert.deepEqual(API.readRuns({ install: { ...uv, ...odd } }).install, { ...uv, downloads: [], constraints: [] });
   const bare = API.readCatalogAnswer({ plugins: [{ id: "x.y", name: "Y", state: "ok" }] }).plugins[0];
   assert.deepEqual([bare.runs, bare.manifest_sha256], [undefined, undefined]);
   assert.equal(API.readRuns(null), undefined);

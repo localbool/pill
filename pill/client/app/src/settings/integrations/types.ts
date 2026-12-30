@@ -507,7 +507,8 @@ export interface PluginRuns {
   exec_helpers?: string[];
   /** No call of it reaches the network, as the hub judges it (a built-in's `runtime.offline`). */
   offline?: boolean;
-  install?: { strategy: string; version?: string; package?: string; downloads: { platform: string; url: string; sha256?: string }[]; constraints: string[] };
+  /** `python`: the Python a uv install's manifest pins; none for the default, or from a hub that does not say it. */
+  install?: { strategy: string; version?: string; package?: string; downloads: { platform: string; url: string; sha256?: string }[]; constraints: string[]; python?: string };
   triggers: { id: string; name: string; kind: string; args: string[]; every_secs?: number }[];
   /** Its sign-in, check, sign-out, vault and extension steps: held to none of the blocklists agents are. */
   setup: { step: string; provider?: string; args: string[]; mcp_tool?: string }[];

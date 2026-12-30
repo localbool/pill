@@ -1318,6 +1318,10 @@ pub struct PluginInstallPlan {
     /// Bounds on its dependencies' versions (uv).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<String>,
+    /// The Python its environment is made with, where its manifest pins one
+    /// (uv, `install.python`): none for the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub python: Option<String>,
 }
 
 /// One artifact a plugin's install downloads.
@@ -2882,6 +2886,20 @@ mod tests {
         let said = serde_json::to_value(&run).unwrap();
         assert_eq!(said["offline"], true);
         assert_eq!(serde_json::from_value::<PluginExecution>(said).unwrap(), run);
+    }
+
+    /// An install says the Python its manifest pins, and nothing where it
+    /// pins none, as a hub from before said it.
+    #[test]
+    fn an_install_says_the_python_it_pins() {
+        let older = serde_json::json!({ "strategy": "uv", "version": "0.1.0", "package": "weatherdesk-mcp" });
+        let plain: PluginInstallPlan = serde_json::from_value(older.clone()).unwrap();
+        assert_eq!(plain.python, None);
+        assert_eq!(serde_json::to_value(&plain).unwrap(), older);
+        let pinned = PluginInstallPlan { python: Some("3.13".into()), ..plain };
+        let said = serde_json::to_value(&pinned).unwrap();
+        assert_eq!(said["python"], "3.13");
+        assert_eq!(serde_json::from_value::<PluginInstallPlan>(said).unwrap(), pinned);
     }
 
     /// `Output` is tagged by `kind`, so a plugin's own kind is said as

@@ -1828,14 +1828,14 @@ fn set_lines(set: &std::collections::BTreeMap<String, String>) -> Vec<PluginLine
 /// hash a download is held to is the manifest's, which the checksum holds.
 fn install_lines(install: Option<&PluginInstallPlan>, command: Option<&str>) -> Vec<PluginLine> {
     use PluginLine::{Code, Head, Say};
-    let Some(PluginInstallPlan { strategy, version, package, downloads, constraints }) = install else { return vec![Say("Nothing".to_owned())] };
+    let Some(PluginInstallPlan { strategy, version, package, downloads, constraints, python }) = install else { return vec![Say("Nothing".to_owned())] };
     let package = visible(package.as_deref().or(command).unwrap_or_default());
     let version = version.as_deref().map(visible).unwrap_or_default();
     let with = |before: &str| if version.is_empty() { String::new() } else { format!("{before}{version}") };
     let mut lines = vec![Say(match strategy.as_str() {
         "github_release" => format!("Downloads {}, checked by SHA-256", if version.is_empty() { "it".to_owned() } else { format!("version {version}") }),
         "npm" => format!("npm package {package}{}, scripts off", with("@")),
-        "uv" => format!("Python package {package}{}, with uv", with("==")),
+        "uv" => format!("Python package {package}{}, with uv{}", with("=="), python.as_deref().map(|python| format!(" on Python {}", visible(python))).unwrap_or_default()),
         "cargo" => format!("Rust crate {package}{}, with cargo", with(" ")),
         "brew_fallback" => format!("Homebrew package {package}{}", with(", version ")),
         "system_binary" if package.is_empty() => "Nothing: uses a program already on the machine".to_owned(),

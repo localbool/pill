@@ -4046,9 +4046,10 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   `rgb()`/`rgba()`; never scripts, links, styles, images, `url(...)` or
   `var(...)`. An icon with anything else shows the default one. The hub then holds the
   manifest to every check above: the `custom` tier, no `allow_scripts`, no
-  `max_download_bytes` or `max_unpacked_bytes`, an id of your
-  own (never `dev.pill.` or a built-in's). A machine whose pill.dev is from
-  before plugins of your own is told to update first.
+  `git_url` or `git_rev`, no `with`, no `max_download_bytes` or
+  `max_unpacked_bytes`, an id of your own (never `dev.pill.` or a
+  built-in's). A machine whose pill.dev is from before plugins of your own
+  is told to update first.
 - **Added as checked.** **Check file** says what the plugin adds: its
   name, kind and icon, the machine or hosted server it runs on (**Hosted
   server** where a profile gives the server's host), and where it is
@@ -4058,7 +4059,8 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   manifest gives any setup field it names (every value of a `select`, so
   every host it can lead to is read there; the default of a field, or of a
   `host` field's `port`), the variables set on
-  every run, what installing it downloads or installs, each trigger's
+  every run, what installing it downloads or installs (with the Python a
+  `uv` install pins, `install.python`), each trigger's
   arguments, the files and variables each profile adds (**More variables**:
   `profiles.config_dir_env`, `.extra_dir_envs`, `.file_envs`, each
   field's, and `profiles.profile_env_var` only under the

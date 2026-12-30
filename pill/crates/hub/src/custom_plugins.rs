@@ -414,6 +414,7 @@ pub fn execution_of(manifest: &IntegrationManifest) -> PluginExecution {
         package: install.package_spec.clone(),
         downloads: install.download_urls.iter().map(|(platform, url)| PluginDownload { platform: word(platform), url: url.clone(), sha256: install.sha256.get(platform).cloned() }).collect(),
         constraints: install.constraints.clone(),
+        python: install.python.clone(),
     });
     PluginExecution {
         mode: word(&runtime.mode),
@@ -1738,6 +1739,20 @@ mod tests {
         assert!(!pin_matches("", &text));
     }
 
+    /// The Python a uv install pins is said, and one that pins none says
+    /// none: the default is not the manifest's word.
+    #[test]
+    fn the_python_a_plugin_pins_is_read_from_its_manifest() {
+        let mut m = manifest("com.example.weatherdesk");
+        m["install"] = json!({ "strategy": "uv", "package_spec": "weatherdesk", "version": "1.4.2", "no_auto_update": true });
+        let said = |m: &Value| execution_of(&custom_entry(&m.to_string(), &Catalog::default()).unwrap_or_else(|why| panic!("{why}")).manifest).install.unwrap();
+        let plain = said(&m);
+        assert_eq!((plain.strategy.as_str(), plain.python.as_deref()), ("uv", None));
+        assert!(serde_json::to_value(&plain).unwrap().get("python").is_none());
+        m["install"]["python"] = json!("3.13");
+        assert_eq!(said(&m).python.as_deref(), Some("3.13"));
+    }
+
     /// N1: what a plugin runs, read from its checked manifest: its program
     /// and fixed arguments, its variables, whether other machines may call
     /// it, each download with its hash, and each trigger's arguments.
@@ -1763,6 +1778,7 @@ mod tests {
         assert_eq!(install.downloads.len(), 3);
         let mac = install.downloads.iter().find(|d| d.platform == "darwin_arm64").unwrap();
         assert!(mac.url.ends_with("darwin_arm64.tar.gz") && mac.sha256.as_deref().is_some_and(|h| h.len() == 64));
+        assert_eq!(install.python, None, "uv's alone");
         let failed = run.triggers.iter().find(|t| t.id == "deploys.failed").unwrap();
         assert_eq!((failed.kind.as_str(), failed.every_secs, failed.args.first().map(String::as_str)), ("poll", Some(60), Some("deploys")));
 

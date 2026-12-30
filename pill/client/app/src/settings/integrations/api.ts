@@ -390,6 +390,7 @@ export function readRuns(raw: unknown): PluginRuns | undefined {
               .filter((d) => str(d.url))
               .map((d) => ({ platform: str(d.platform), url: str(d.url), ...(str(d.sha256) ? { sha256: str(d.sha256) } : {}) })),
             constraints: words(i.constraints),
+            ...(str(i.python) ? { python: str(i.python) } : {}),
           },
         }
       : {}),
