@@ -4,7 +4,7 @@
 //
 // - `session`, on a page the hub itself serves: an `HttpOnly` cookie no script reads, traded, with the page's half of it
 //   (`bind`), for an access token good for one hello;
-// - `key`, everywhere the page has WebCrypto: a P-256 key the browser will not hand out (`extractable: false`, kept in
+// - `key`, everywhere the page has WebCrypto: a P-256 key whose bytes no script reads (`extractable: false`, kept in
 //   IndexedDB), which signs the challenge the hub gives each line;
 // - `token`, the device's own token, sealed under a second such key: the way back while a hub from before this may still
 //   be the one that answers. It goes once no supported hub needs it.
@@ -52,7 +52,7 @@ class NoChallenge extends Error {}
 
 /** One device's ways in, over the lines of one engine. */
 export class Credentials {
-  /** Ways the hub would not take, or that the browser no longer has: not tried again until the page mends them (`Status.auth`). */
+  /** Ways the hub would not take, or that the browser no longer has: not tried again until the page mends them (`Status.authLost`). */
   private readonly out = new Set<AuthWay>();
   /** The hub is one from before proofs, until one that takes them welcomes this device: the key is as good as ever. */
   private noProofs = false;

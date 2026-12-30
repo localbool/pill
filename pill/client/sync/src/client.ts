@@ -1758,9 +1758,10 @@ export class Pill {
 
   /**
    * Has the hub keep the public half of this browser's own key: what it calls it, and the hub's key each proof is made
-   * for. Null where it did not (not reached, or a hub that keeps none). One at a time.
+   * for. It takes one with the device's own `token` alone, however the line was let in. Null where it did not (not
+   * reached, or a hub that keeps none). One at a time.
    */
-  addDeviceKey(publicKey: string, ms = 10_000): Promise<{ name: string; hub: string } | null> {
+  addDeviceKey(publicKey: string, token: string, ms = 10_000): Promise<{ name: string; hub: string } | null> {
     return new Promise((resolve) => {
       const end = (kept: { key?: string; hub_key?: string } | null) => {
         clearTimeout(timer);
@@ -1770,7 +1771,7 @@ export class Pill {
       const timer = setTimeout(() => end(null), ms);
       this.keyKept?.(null);
       this.keyKept = end;
-      this.post({ op: "device_key_add", public_key: publicKey });
+      this.post({ op: "device_key_add", public_key: publicKey, token });
     });
   }
 

@@ -5,7 +5,7 @@ import "fake-indexeddb/auto";
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 
-import { newDeviceKey, openToken, originOf, proofMessage, readKeys, sealToken, writeKeys } from "../src/browserKeys.js";
+import { askSession, dropKeysBut, newDeviceKey, openToken, originOf, proofMessage, readKeys, sealToken, writeKeys } from "../src/browserKeys.js";
 import type { DeviceAuth, KeyRecord, SessionAnswer } from "../src/browserKeys.js";
 import { Credentials, authOf } from "../src/deviceAuth.js";
 import type { AuthReach } from "../src/deviceAuth.js";
@@ -107,14 +107,14 @@ async function browser(more: Partial<DeviceAuth> = {}): Promise<{ auth: DeviceAu
 const asked: Array<{ url: string; bind: string | null }> = [];
 const realFetch = globalThis.fetch;
 /** The hub's `/session/token`, as `answers` says each time. */
-function sessions(...answers: Array<{ status: number; token?: string } | "unreached">) {
+function sessions(...answers: Array<{ status: number; token?: string; gone?: true } | "unreached">) {
   asked.length = 0;
   globalThis.fetch = (async (url: string, init: RequestInit) => {
     const headers = new Headers(init.headers);
     asked.push({ url: String(url), bind: headers.get("x-pill-bind") });
     const now = answers.length > 1 ? answers.shift()! : answers[0]!;
     if (now === "unreached") throw new TypeError("failed to fetch");
-    return new Response(JSON.stringify(now.token ? { token: now.token } : { error: "no" }), { status: now.status });
+    return new Response(JSON.stringify(now.token ? { token: now.token } : { error: "no", ...(now.gone ? { session: "gone" } : {}) }), { status: now.status });
   }) as typeof fetch;
 }
 afterEach(() => {
@@ -213,7 +213,7 @@ test("a hub rolled back to before all this signs out no browser that has only a 
 test("a session gone falls back to the key; one the hub forgot as it started again is asked for anew", async () => {
   const gone = await browser({ session: { origin: "http://127.0.0.1:9" } });
   const one = fakeHub({ publicKey: gone.publicKey });
-  sessions({ status: 401 });
+  sessions({ status: 401, gone: true });
   const a = await start(one.socket, gone.auth);
   try {
     await until(() => one.hub.welcomes === 1 && a.pill.status.line === "open", 5_000, "welcomed by its key");
@@ -248,6 +248,60 @@ test("a hub not reached signs nobody out", async () => {
   } finally {
     await close();
   }
+});
+
+test("only the hub's own word that a session is gone is taken for it, and nothing a proxy answers in its place", async () => {
+  const answered = async (status: number, body: string) => {
+    globalThis.fetch = (async () => new Response(body, { status })) as typeof fetch;
+    const said = await askSession("http://127.0.0.1:9", "token", "ab".repeat(32));
+    assert.equal(said.ok, false);
+    return !said.ok && said.gone;
+  };
+  const gone = JSON.stringify({ error: "no session of this page's", session: "gone" });
+  assert.equal(await answered(401, gone), true);
+  for (const status of [400, 403, 404, 405, 407, 408, 409, 421, 425, 429, 500, 502, 503]) assert.equal(await answered(status, gone), false, `${status}`);
+  for (const body of ["", "<html>sign in to the network</html>", "null", '{"error":"no"}', '{"session":true}']) assert.equal(await answered(401, body), false, `a 401 of something else's: ${body}`);
+  assert.equal(await answered(200, "{}"), false, "an answer with no token in it");
+
+  // A browser that has only its session, as over plain http: waited for through all of them, and never signed out.
+  const { auth } = await browser({ session: { origin: "http://127.0.0.1:9" } });
+  const { key: _key, sealed: _sealed, ...alone } = auth;
+  const { hub, socket } = fakeHub({ tokens: new Set(["pat_late"]) });
+  sessions({ status: 429 }, { status: 403 }, { status: 408 }, { status: 401 }, { status: 200, token: "pat_late" });
+  const { pill, close } = await start(socket, alone);
+  try {
+    await until(() => hub.welcomes === 1, 5_000, "welcomed once the session answers");
+    assert.equal(hellos(hub).length, 1, "no hello said nothing meanwhile");
+    assert.deepEqual([pill.status.signedOut, pill.status.authLost], [undefined, []]);
+  } finally {
+    await close();
+  }
+});
+
+test("a key goes to the hub with the device's own token", async () => {
+  const { auth, publicKey } = await browser();
+  const { hub, socket } = fakeHub({ publicKey });
+  const { pill, close } = await start(socket, auth);
+  try {
+    await until(() => pill.status.line === "open", 5_000, "welcomed");
+    const kept = pill.addDeviceKey("a-public-key", TOKEN);
+    await until(() => hub.said.some((f) => f.t === "device_key_add"), 5_000, "said");
+    const { t: _t, ...said } = hub.said.find((f) => f.t === "device_key_add")!;
+    assert.deepEqual(said, { public_key: "a-public-key", token: TOKEN });
+    hub.open!.push({ t: "device_key_kept", key: "k2", hub_key: HUB });
+    assert.deepEqual(await kept, { name: "k2", hub: HUB });
+  } finally {
+    await close();
+  }
+});
+
+test("records of keys no config names are let go of once they are old, and never one just written", async () => {
+  const now = Date.now();
+  await writeKeys({ id: "mine", at: 1 });
+  await writeKeys({ id: "stray", at: now - 10 });
+  await writeKeys({ id: "another-tabs-pairing" });
+  await dropKeysBut("mine", now);
+  assert.deepEqual([!!(await readKeys("mine")), !!(await readKeys("stray")), !!(await readKeys("another-tabs-pairing"))], [true, false, true]);
 });
 
 test("a device signed out is refused every way it has, and then signed out", async () => {

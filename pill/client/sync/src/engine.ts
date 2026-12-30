@@ -3269,7 +3269,7 @@ export class Engine {
         if (this.notificationsV1 && this.line.open) this.line.send({ t: "unregister_push" });
         break;
       case "device_key_add":
-        if (this.line.open && this.features?.includes(WEB_TOKEN_HARDENING)) this.line.send({ t: "device_key_add", public_key: message.public_key });
+        if (this.line.open && this.features?.includes(WEB_TOKEN_HARDENING)) this.line.send({ t: "device_key_add", public_key: message.public_key, token: message.token });
         else this.post({ op: "device_key_kept", kept: { error: "the hub is not reached, or keeps no device keys" } });
         break;
       case "auth":

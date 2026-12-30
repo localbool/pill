@@ -1,6 +1,11 @@
-// What a browser holds for its device where no script of a page can take it out, and how a page asks the hub for its
+// What a browser holds for its device beside what a page keeps in `localStorage`, and how a page asks the hub for its
 // session (`deviceAuth.ts` says what all of it is for): the keys, their store, and `/session/…`. Nothing here knows the
 // line, so a leaf of the app may use it.
+//
+// What `extractable: false` is worth: no script reads a key's bytes, so none is found in a copy of what the browser
+// stores, nor sent anywhere as text. It does not hold a script that runs in the page back from using a key while it
+// runs, nor from handing the key itself (a `CryptoKey` may be cloned) to another page open in this browser. Nor is the
+// sealed token out of such a script's reach: it can have the browser open it (`openToken`), until that copy is retired.
 
 /** The hub's word that it takes all this (`pill_proto::features::WEB_TOKEN_HARDENING_FEATURE`), as its welcome says it. */
 export const WEB_TOKEN_HARDENING = "feat:web_token_hardening";
@@ -28,9 +33,11 @@ export interface DeviceAuth {
   sealed?: boolean;
 }
 
-/** What the browser keeps for a device where no script can take it out. */
+/** What the browser keeps for a device: keys whose bytes no script reads, and what one of them sealed. */
 export interface KeyRecord {
   id: string;
+  /** When it was written (ms since 1970): one no config names is let go of once it is old enough (`dropKeysBut`). */
+  at?: number;
   sign?: CryptoKey;
   seal?: CryptoKey;
   iv?: Uint8Array<ArrayBuffer>;
@@ -59,13 +66,13 @@ export const SIGNING = { name: "ECDSA", hash: "SHA-256" } as const;
 /** Whether this page may keep a key: WebCrypto is only given to a secure context, IndexedDB not to every private window. */
 export const canKeepKeys = (): boolean => typeof crypto !== "undefined" && !!crypto.subtle && typeof indexedDB !== "undefined";
 
-/** A new signing key, its private half not to be taken out of the browser, and its public half as the hub is told it. */
+/** A new signing key, the bytes of its private half read by no script, and its public half as the hub is told it. */
 export async function newDeviceKey(): Promise<{ sign: CryptoKey; publicKey: string }> {
   const pair = (await crypto.subtle.generateKey(ECDSA, false, ["sign", "verify"])) as CryptoKeyPair;
   return { sign: pair.privateKey, publicKey: base64url(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey))) };
 }
 
-/** The device's token, sealed under a key of its own that cannot be taken out either, for the record `id` alone. */
+/** The device's token, sealed under a key of its own whose bytes no script reads either, for the record `id` alone. */
 export async function sealToken(id: string, token: string): Promise<Required<Pick<KeyRecord, "seal" | "iv" | "sealed">>> {
   const seal = (await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"])) as CryptoKey;
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -113,18 +120,38 @@ function withStore<T>(mode: IDBTransactionMode, ask: (store: IDBObjectStore) => 
 }
 
 export const readKeys = (id: string): Promise<KeyRecord | null> => withStore<KeyRecord | undefined>("readonly", (s) => s.get(id) as IDBRequest<KeyRecord | undefined>).then((r) => r ?? null);
-export const writeKeys = (record: KeyRecord): Promise<void> => withStore("readwrite", (s) => s.put(record)).then(() => undefined);
+export const writeKeys = (record: KeyRecord): Promise<void> => withStore("readwrite", (s) => s.put({ ...record, at: record.at ?? Date.now() })).then(() => undefined);
 export const dropKeys = (id: string): Promise<void> => withStore("readwrite", (s) => s.delete(id)).then(() => undefined);
+
+/**
+ * Lets go of every record but `keep`'s written before `before`: what a sign-out cut short, or a pairing never kept,
+ * left behind. One written since may be a pairing another tab is only now making. A browser that never kept any is
+ * given no database for the asking.
+ */
+export async function dropKeysBut(keep: string | null, before: number): Promise<void> {
+  const all = await indexedDB.databases?.();
+  if (all ? !all.some((db) => db.name === AUTH_DATABASE) : !keep) return;
+  const held = await withStore<KeyRecord[]>("readonly", (s) => s.getAll() as IDBRequest<KeyRecord[]>);
+  for (const record of held) if (record.id !== keep && (record.at ?? 0) < before) await dropKeys(record.id);
+}
 
 // --------------------------------------------------------------------------------------------------- the session
 
-/** What asking the hub for something of the session came to. */
-export type SessionAnswer = { ok: true; token: string; device?: string } | { ok: false; gone: boolean };
+/** What asking the hub for something of the session came to; `status` where anything answered at all. */
+export type SessionAnswer = { ok: true; token: string; device?: string } | { ok: false; gone: boolean; status?: number };
+
+/** Whether an answer is the hub's own word that the page has no session: a 401 that says so (`device_auth.rs` `Answer::gone`). */
+async function saysGone(res: Response): Promise<boolean> {
+  if (res.status !== 401) return false;
+  const said = (await res.json().catch(() => null)) as { session?: unknown } | null;
+  return said?.session === "gone";
+}
 
 /**
- * `POST <origin>/session/<what>`, from the page the hub serves at `origin`. `gone`: the hub says there is no such
- * session; otherwise it was not reached, could not say just now, or is one from before sessions (404, 405), which says
- * nothing of this one: a hub rolled back is soon the newer one again.
+ * `POST <origin>/session/<what>`, from the page the hub serves at `origin`. `gone`: the hub itself says there is no such
+ * session. Nothing else says it: a hub not reached, one that could not say just now or is from before sessions (404,
+ * 405), and whatever a proxy between answers for a reason of its own (403, 408, 429, a 401 that is not the hub's), all
+ * of which pass.
  */
 export async function askSession(origin: string, what: "start" | "token" | "end", bind: string, token?: string, ms = 5_000): Promise<SessionAnswer> {
   const stop = new AbortController();
@@ -141,10 +168,10 @@ export async function askSession(origin: string, what: "start" | "token" | "end"
       // Signing out loads the page again at once.
       ...(what === "end" ? { keepalive: true } : {}),
     });
-    if (!res.ok) return { ok: false, gone: res.status < 500 && res.status !== 404 && res.status !== 405 };
+    if (!res.ok) return { ok: false, gone: await saysGone(res), status: res.status };
     const said = (await res.json()) as { token?: unknown; device?: unknown };
     if (what === "end") return { ok: true, token: "" };
-    if (typeof said.token !== "string" || !said.token) return { ok: false, gone: true };
+    if (typeof said.token !== "string" || !said.token) return { ok: false, gone: false, status: res.status };
     return { ok: true, token: said.token, ...(typeof said.device === "string" ? { device: said.device } : {}) };
   } catch {
     return { ok: false, gone: false };

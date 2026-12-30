@@ -430,8 +430,8 @@ export interface Hello {
 export interface DeviceProof { device: string; key: string; sig: string }
 /** Before a hello, from a device that proves its key: answered `device_challenge`. Only to a hub that offers `web_token_hardening`. */
 export interface DeviceProve { t: "device_prove" }
-/** The public half of this device's key (an uncompressed P-256 point, unpadded base64url): answered `device_key_kept`. */
-export interface DeviceKeyAdd { t: "device_key_add"; public_key: string }
+/** The public half of this device's key (an uncompressed P-256 point, unpadded base64url), taken with the device's own token alone: answered `device_key_kept`. */
+export interface DeviceKeyAdd { t: "device_key_add"; public_key: string; token: string }
 export interface View { t: "view"; project?: string | null }
 export interface Open { t: "open"; thread: string; have: number }
 export interface Close { t: "close"; thread: string }
@@ -1211,7 +1211,7 @@ export const CLIENT_FIELDS: Readonly<Record<ClientFrame["t"], readonly string[]>
   register_push: ["provider", "environment", "device_token", "push_public_key", "topic"],
   unregister_push: [],
   device_prove: [],
-  device_key_add: ["public_key"],
+  device_key_add: ["public_key", "token"],
 };
 
 export const HUB_FIELDS: Readonly<Record<Exclude<HubFrame["t"], "unknown">, readonly string[]>> = {

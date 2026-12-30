@@ -283,8 +283,8 @@ export type ToWorker =
   | { op: "register_push"; reg: Omit<RegisterPushFrame, "t"> }
   /** This device takes no more pushes: the kept registration is forgotten. */
   | { op: "unregister_push" }
-  /** The public half of this browser's own key, for the hub to keep: answered `device_key_kept`. */
-  | { op: "device_key_add"; public_key: string }
+  /** The public half of this browser's own key, for the hub to keep, with the device's token: answered `device_key_kept`. */
+  | { op: "device_key_add"; public_key: string; token: string }
   /** How this browser says which device it is from the next line on (`deviceAuth.ts`). */
   | { op: "auth"; auth: DeviceAuth }
   | { op: "stats"; req: number }
@@ -569,7 +569,7 @@ export type ToPage =
   | { op: "sidebar_page_auth_changed"; change: PageAuthChange }
   /** A View's Data Contract slot changed (`view_contract_changed`): passed on as it came, kept nowhere. */
   | { op: "view_contract_changed"; change: ViewContractChange }
-  /** The worker could not start its engine (`worker.ts`): `Pill.start` fails with these words rather than wait. */
   /** The hub kept this browser's key, or why not. */
   | { op: "device_key_kept"; kept: Omit<DeviceKeyKept, "t"> }
+  /** The worker could not start its engine (`worker.ts`): `Pill.start` fails with these words rather than wait. */
   | { op: "boot_error"; message: string };
