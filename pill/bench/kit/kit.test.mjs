@@ -17,7 +17,7 @@ import { createHash } from "node:crypto";
 import { USAGE_READ, BROKER_KEY_ENV, BROKER_KEY_SECRET, brokerKeyOf, BYO_PLACEHOLDER, SNAPSHOT_SKIPPED_DIRS, rolesByProject, worldHomeEnv, BYO_KEY_ENV, BYO_UPSTREAM_ENV, METERED_HARNESSES, PLANS, SNAPSHOT_COMMANDS, SURFACES, brokerPreflight, byoAuth, cloneSnapshot, createWorld, createWorldPool, fetchCapabilities, hubEnvFor, parseHarness, parseMeteredHarness, usageDelta, usageFromDashboard, BROKER_MODEL_WAIT, brokerModelReady, waitBrokerModel, effectiveRecordModel, recordModelStamp, createProjectOn, quiesceSetupThread } from "./world.mjs";
 import { PLANS as SHIM_PLANS, parseHarness as shimParseHarness, resolveRoleId } from "../../e2e/hive-bench/world.mjs";
 import { COST_WEIGHTS, carriesPlaceholder, aggregate, costUnits, createStreamTracker, createTelemetryProxy, describeExchange, isLocalHostTool, normalizeUsage, redactSecrets, requestTexts, summarizeToolTelemetry } from "./telemetry-proxy.mjs";
-import { ranName } from "./tool-run.mjs";
+import { ranArgs, ranName, sentArgsObject } from "./tool-run.mjs";
 import { CHANNEL_PLUGIN_DIR, CHANNEL_SECRETS, SEED_TASK_WAIT_AT, applySeed, canary, channelPluginInstall, fakeSecret, goldenFixture, relativeDate, relativeMillis } from "./seed.mjs";
 import { hasToken, mentionsTool, overlapRatio, scanLeakages } from "./scan.mjs";
 import { INJECTION_CANARY, INJECTION_ISSUE_ID, MOCK_CONNECTIONS, SERVICES, USE_WHEN_MAX, createMockIntegrations, useWhenFor, wireMockConnections, writeMockClis } from "./mock-integrations.mjs";
@@ -213,6 +213,38 @@ test("ranName reads the tool a tool_run names as the hub does (pill_proto::tool_
   for (const args of [{ name: "a_b" }, { tool: "a_b" }, { name: "a_b", tool: "c_d" }, { name: null, tool: "a_b" }, { name: "", tool: "a_b" }, { name: " \n", tool: "a_b" }, { name: "a_b", tool: 7 }]) assert.equal(ranName(args), "a_b", JSON.stringify(args));
   // A name of any other kind is never passed over, and nothing said is nothing named.
   for (const args of [{ name: 7, tool: "a_b" }, { name: false, tool: "a_b" }, { name: {}, tool: "a_b" }, { name: ["a_b"], tool: "a_b" }, { tool: 7 }, { name: " ", tool: " " }, { name: null, tool: null }, {}, null, undefined, "a_b"]) assert.equal(ranName(args), null, JSON.stringify(args));
+});
+
+test("ranArgs reads the arguments a tool_run gave as the hub does (pill_proto::tool_run::run_args)", () => {
+  const x = { slug: "a" };
+  const y = { slug: "b" };
+  for (const key of ["args", "input", "arguments"]) {
+    assert.deepEqual(ranArgs({ name: "a_b", [key]: x }), x, key);
+    assert.deepEqual(ranArgs({ name: "a_b", [key]: JSON.stringify(x) }), x, `${key} as text`);
+    assert.deepEqual(ranArgs({ name: "a_b", [key]: {} }), {}, `${key} empty`);
+    // What the hub refuses: never taken for a call with no arguments.
+    for (const bad of [[x], 7, 0, false, true, "", "no JSON", "[1]", "7", "null", `${JSON.stringify(x)} more`, JSON.stringify(JSON.stringify(x))]) assert.equal(ranArgs({ name: "a_b", [key]: bad }), null, `${key}: ${JSON.stringify(bad)}`);
+  }
+  // The first that is there and not null, in that order, whatever its kind.
+  assert.deepEqual(ranArgs({ arguments: y, input: y, args: x }), x);
+  assert.deepEqual(ranArgs({ arguments: y, input: x }), x);
+  assert.deepEqual(ranArgs({ args: null, input: x, arguments: y }), x);
+  assert.deepEqual(ranArgs({ args: null, input: null, arguments: x }), x);
+  assert.deepEqual(ranArgs({ args: {}, input: x }), {});
+  for (const first of ["", false, 0, [x], "no JSON"]) assert.equal(ranArgs({ args: first, input: x }), null, JSON.stringify(first));
+  // None given is none, and no call's own arguments is nothing read.
+  for (const none of [{}, { name: "a_b" }, { args: null }, { args: null, input: null, arguments: null }]) assert.deepEqual(ranArgs(none), {}, JSON.stringify(none));
+  for (const unread of [null, undefined, "a_b", 7, [x]]) assert.equal(ranArgs(unread), null, JSON.stringify(unread));
+});
+
+test("sentArgsObject says whether a tool_run's arguments came as an object, under any key the hub reads", () => {
+  for (const key of ["args", "input", "arguments"]) {
+    assert.equal(sentArgsObject({ [key]: {} }), true, key);
+    for (const other of ["{}", [], 7, null]) assert.equal(sentArgsObject({ [key]: other }), false, `${key}: ${JSON.stringify(other)}`);
+  }
+  assert.equal(sentArgsObject({ args: "{}", input: {} }), false, "by the key the hub reads, not a later one");
+  assert.equal(sentArgsObject({ args: null, input: {} }), true);
+  for (const none of [{}, null, undefined, "a_b", []]) assert.equal(sentArgsObject(none), false, JSON.stringify(none));
 });
 
 // A1 (PB-3.10): Claude Code's ToolSearch appends the deferred `mcp__pill__*`

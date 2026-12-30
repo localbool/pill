@@ -930,6 +930,23 @@ test("callsFromSessionLines reads a tool_run named by tool where its name is lef
   assert.equal(ran({}), null);
 });
 
+test("a tool_run's arguments are read under args, input or arguments, from the session to the trace", () => {
+  const read = (given) => {
+    const calls = callsFromSessionLines([{ type: "tool_use", id: "t", name: "mcp__pill__tool_run", input: { name: "rule_add", ...given } }]);
+    const { trace } = mergeTrace([{ tool: "rule_add", ok: true }], calls, ["rule_add"]);
+    return [trace[0].args, calls[0].args_object];
+  };
+  const x = { text: "x" };
+  for (const key of ["args", "input", "arguments"]) {
+    assert.deepEqual(read({ [key]: x }), [x, true], key);
+    assert.deepEqual(read({ [key]: JSON.stringify(x) }), [x, false], `${key} as text`);
+    assert.deepEqual(read({ [key]: [x] }), [null, false], `${key}: a list`);
+  }
+  assert.deepEqual(read({ args: x, input: { text: "y" }, arguments: { text: "z" } }), [x, true]);
+  assert.deepEqual(read({ args: null, input: x, arguments: { text: "z" } }), [x, true]);
+  assert.deepEqual(read({}), [{}, false], "none given");
+});
+
 test("callsFromSessionLines reads the calls a Codex Code Mode script made, once each, in the order they started", () => {
   // As codex-cli 0.179.0 writes them for gpt-6-luna.
   const item = (id, tool, args, { at, thread = "t1", server = "pill", ...more } = {}) => ({ type: "event_msg", payload: { type: "item_completed", thread_id: thread, item: { type: "McpToolCall", id, server, tool, arguments: args, status: "completed", result: { content: [{ type: "text", text: `${tool} answered` }], isError: false }, ...more }, started_at_ms: at } });

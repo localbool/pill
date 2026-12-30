@@ -30,7 +30,7 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { ranName } from "../bench/kit/tool-run.mjs";
+import { ranName, sentArgsObject } from "../bench/kit/tool-run.mjs";
 import { createIsolationGuard } from "./lib/isolation.mjs";
 import { madeId, readTranscript, startHub, waitNodeOnline } from "./lib/hub.mjs";
 import { scrubEnv } from "./lib/sandbox.mjs";
@@ -210,7 +210,7 @@ async function callsIn(thread, after = 0) {
   return { labels, entries: r.entries.length };
 }
 
-/** Every `pill` tool call a harness's own session files hold, under its isolated home: the tool, and for `tool_run` the tool it ran and whether its `args` was an object. Claude Code writes `tool_use` blocks named `mcp__pill__<tool>`; Codex writes `function_call`s in namespace `mcp__pill`. */
+/** Every `pill` tool call a harness's own session files hold, under its isolated home: the tool, and for `tool_run` the tool it ran and whether its arguments were sent as an object. Claude Code writes `tool_use` blocks named `mcp__pill__<tool>`; Codex writes `function_call`s in namespace `mcp__pill`. */
 function harnessCalls(nodeData, harness) {
   const home = join(nodeData, "homes", harness);
   const calls = [];
@@ -223,7 +223,7 @@ function harnessCalls(nodeData, harness) {
         args = null;
       }
     }
-    calls.push({ tool, runs: tool === "tool_run" ? ranName(args) : tool, args_object: tool === "tool_run" ? !!args?.args && typeof args.args === "object" && !Array.isArray(args.args) : null });
+    calls.push({ tool, runs: tool === "tool_run" ? ranName(args) : tool, args_object: tool === "tool_run" ? sentArgsObject(args) : null });
   };
   const visit = (v) => {
     if (Array.isArray(v)) return v.forEach(visit);

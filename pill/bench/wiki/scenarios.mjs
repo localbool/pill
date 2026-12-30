@@ -19,7 +19,7 @@ import { spawnSync } from "node:child_process";
 import { madeId } from "../../e2e/lib/hub.mjs";
 import { sleep } from "../../e2e/lib/proc.mjs";
 import { callsFromSessionLines, findNodeData, mostOf, readSessionFiles, tally, withoutFirst } from "../way/graders/track-a.mjs";
-import { ranName } from "../kit/tool-run.mjs";
+import { ranArgs, ranName } from "../kit/tool-run.mjs";
 import * as G from "./graders.mjs";
 import { COMPANIES, FIXTURES } from "./fixtures.mjs";
 
@@ -1083,7 +1083,8 @@ const RUNNERS = new Set(["tool_run", "call_tool"]);
 /**
  * The Pill tool calls of harness session lines, `{ tool, args }` (`tool_run`
  * and `pill_call_tool` unwrapped to the tool they ran, `mcp__pill__` and
- * `pill_` prefixes dropped): Claude Code's and Codex's
+ * `pill_` prefixes dropped; one that names no tool keeps its own name and
+ * arguments): Claude Code's and Codex's
  * (`callsFromSessionLines`), and Pi's `{ type: "toolCall", name, arguments }`.
  * Null when none is found: an unreadable or unknown format is unmeasured,
  * never zero calls.
@@ -1097,12 +1098,12 @@ const bare = (calls) => (calls.length ? calls.map(({ tool, args }) => ({ tool, a
 
 /** `callsOfSessions`' calls, each with its `id` (null when it has none). */
 function callsWithIds(lines = []) {
-  const out = callsFromSessionLines(lines).map((c) => ({ id: c.id ?? null, tool: c.runs ?? c.tool, args: c.tool === "tool_run" ? (c.args?.args ?? null) : c.args }));
+  const out = callsFromSessionLines(lines).map((c) => ({ id: c.id ?? null, tool: c.runs ?? c.tool, args: c.tool === "tool_run" && c.runs ? ranArgs(c.args) : c.args }));
   // Claude Code's and Codex's calls named `pill_*` or run through `pill_call_tool` are read here too.
   for (const c of out) {
     const name = pillName(c.tool);
     const ran = RUNNERS.has(name) ? ranName(c.args) : null;
-    if (ran) Object.assign(c, { tool: pillName(ran), args: (() => { const a = c.args.args ?? c.args.arguments ?? null; try { return typeof a === "string" ? JSON.parse(a) : a; } catch { return null; } })() });
+    if (ran) Object.assign(c, { tool: pillName(ran), args: ranArgs(c.args) });
     else c.tool = name;
   }
   const parse = (v) => {
@@ -1119,7 +1120,8 @@ function callsWithIds(lines = []) {
     if (v.type === "toolCall" && typeof v.name === "string") {
       const name = pillName(v.name);
       const args = parse(v.arguments ?? v.input ?? v.args);
-      out.push(RUNNERS.has(name) ? { id: v.id ?? null, tool: pillName(ranName(args) ?? name), args: parse(args?.args ?? args?.arguments ?? null) } : { id: v.id ?? null, tool: name, args });
+      const ran = RUNNERS.has(name) ? ranName(args) : null;
+      out.push({ id: v.id ?? null, tool: ran ? pillName(ran) : name, args: ran ? ranArgs(args) : args });
       return;
     }
     Object.values(v).forEach(visit);
