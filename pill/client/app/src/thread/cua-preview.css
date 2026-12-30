@@ -209,7 +209,7 @@
    pointer it steps as they do, not as a filled button (`inherit`: the page's `--u-wash`, hover-fill.css). */
 .lsp-big .btn.lsp-audio{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:var(--u-r-pill,999px)}
 .lsp-big .btn.lsp-audio>.ic{flex:none}
-.lsp-big .btn.lsp-audio[aria-pressed="true"]{--u-wash:inherit;background:color-mix(in srgb,var(--u-text,var(--text)) 20%,var(--u-ground,var(--ground)));color:var(--u-text,var(--text))}
+.lsp-big .btn.lsp-audio[aria-pressed="true"]{background:color-mix(in srgb,var(--u-text,var(--text)) 20%,var(--u-ground,var(--ground)));color:var(--u-text,var(--text));--u-wash:inherit}
 /* The same on the phone's fold and in the enlarged head, both on the ground: the switch's one shown, and the pill of
    either preview (Reconnecting, Offline, Failed), take the ground's control tone, seen in Light too. */
 .cua-fold.lsp .lsp-sw-b[aria-checked="true"],.cua-fold .cua-pill,.cua-big .cua-pill{background:var(--u-control-g,var(--control-g))}

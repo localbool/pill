@@ -946,7 +946,7 @@ input:placeholder-shown~.dlv-clear{display:none}
 html[data-u-at="phone"] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-height:44px;padding:0 12px}
 /* While updates wait, Send updates to thread is the one primary: the notice's Dismiss beside it steps back (saved edits
    or not; NoticeView only knows the saved ones). Expanded here; the notice's column and the phone's in ask-view.css. */
-.dlv-host-foot.has-tray .akn-actions .btn.pri{--u-wash:inherit;background:var(--u-step);color:var(--u-text)}
+.dlv-host-foot.has-tray .akn-actions .btn.pri{background:var(--u-step);color:var(--u-text);--u-wash:inherit}
 /* Notes open as a sheet (under 720px of surface): the file keeps the room above it, so a film's controls, a slide, a
    picture or code lines stay in view and in reach while a note is written (#19158 V4). */
 @container dlv (max-width:719px){
