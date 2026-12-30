@@ -510,6 +510,14 @@ impl Shared {
         // An isolated turn assigns its VM as it starts: one asleep is booted
         // then, in room already free, so its first command finds it up.
         vm.set_auto_prewarm(true);
+        // (Every thread, not only those followed now: one at rest over the restart runs again.)
+        vm.see_who_is_out(|| match store.thread_chats() {
+            Ok(rows) => rows.into_iter().map(|(thread, _)| thread).collect(),
+            Err(err) => {
+                tracing::warn!(error = %format!("{err:#}"), "the threads could not be listed: which run on this machine is not known should the VMs' disk go");
+                Vec::new()
+            }
+        });
         let cua = crate::cua::CuaRuntime::for_node(&config.data);
         // The hub's MCP servers hosted here: an Integration's is prepared in
         // this node's own folder (its installs, profiles and secrets).
@@ -4185,6 +4193,63 @@ mod tests {
             assert!(!runs(&shared, row).unwrap().env.contains_key("PILL_VM"), "{}", row.title);
             assert_eq!(shared.thread_desktop_refusal(&row.thread), None, "{}", row.title);
         }
+    }
+
+    /// While the disk the VMs are kept on is away, a thread that was never isolated runs on
+    /// the machine still, and so do its helpers, from before or made since: none of them has a
+    /// turn of its own to be let out by. One under an isolated thread does not. Of a node that
+    /// starts then only what came after is known.
+    #[cfg(unix)]
+    #[test]
+    fn helpers_of_threads_never_isolated_run_while_the_vms_disk_is_away() {
+        let place = test_node::Place::new("vm-disk-away");
+        let (vm, disk, away) = (place.data().join("vm"), place.work().join("disk"), place.work().join("away"));
+        std::fs::create_dir(&disk).unwrap();
+        std::os::unix::fs::symlink(&disk, &vm).unwrap();
+        let shared = place.shared();
+        let parent = place.thread(&shared.store, "parent", None);
+        let helper = place.thread(&shared.store, "helper", Some(&parent));
+        let boxed = place.thread(&shared.store, "boxed", None);
+        let under = place.thread(&shared.store, "under", Some(&boxed));
+        shared.vm.keep_in(boxed.thread.as_str()).unwrap();
+        drop(shared);
+        let why = |shared: &Shared, row: &crate::store::ThreadRow| shared.before_run("mock", Some(&row.chat)).err();
+        let made = |shared: &Shared, name: &str, parent: &crate::store::ThreadRow| {
+            let row = place.thread(&shared.store, name, Some(parent));
+            shared.vm.made(row.thread.as_str());
+            row
+        };
+        let untold = || Some(crate::vm::VM_DISK_AWAY.to_owned());
+
+        // Gone as the node runs, none of them asked about since it started.
+        let shared = place.shared();
+        std::fs::rename(&disk, &away).unwrap();
+        for row in [&parent, &helper, &made(&shared, "made", &parent)] {
+            assert_eq!(why(&shared, row), None, "{}", row.title);
+        }
+        assert_eq!(why(&shared, &boxed), untold());
+        for row in [&under, &made(&shared, "made-under", &boxed)] {
+            assert!(why(&shared, row).unwrap().contains(boxed.thread.as_str()), "{}", row.title);
+        }
+        drop(shared);
+
+        // Not there as it starts.
+        let shared = place.shared();
+        for row in [&parent, &helper, &boxed, &under] {
+            assert_eq!(why(&shared, row), untold(), "{}", row.title);
+        }
+        shared.vm.let_out(parent.thread.as_str()).unwrap();
+        assert_eq!(why(&shared, &parent), None);
+        assert_eq!(why(&shared, &made(&shared, "made-again", &parent)), None);
+        assert!(why(&shared, &made(&shared, "made-under-again", &boxed)).unwrap().contains(boxed.thread.as_str()));
+        assert_eq!(why(&shared, &helper), untold(), "it may have had a VM of its own");
+        shared.vm.let_out(helper.thread.as_str()).unwrap();
+        assert_eq!(why(&shared, &helper), None);
+
+        std::fs::rename(&away, &disk).unwrap();
+        assert_eq!(why(&shared, &helper), None);
+        assert_eq!(why(&shared, &boxed).as_deref(), Some(crate::vm::VM_GONE));
+        assert!(why(&shared, &under).is_some());
     }
 
     /// Where what is above a thread cannot be told (threads above each other,

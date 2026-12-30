@@ -1859,6 +1859,10 @@ async fn create(node: &Arc<Node>, order: CreateThread) -> anyhow::Result<()> {
     node.store().set_allowed_threads(&row.thread, &order.folder_threads)?;
     // The node's own row first: the engine may lose what it is about to be told.
     node.store().add_thread(&row)?;
+    // (One that moved here may have run here before.)
+    if !order.moved {
+        node.shared.vm.made(row.thread.as_str());
+    }
     // Not noted: the sweep notes it from the repository before it takes
     // the worktree, as for a thread from before. Never a reason to fail a
     // thread whose row is written.
@@ -3380,7 +3384,10 @@ fn none_left_up(thread: &ThreadId, chats: &std::collections::BTreeSet<String>, u
 /// keeps it ([`crate::checkpoints::left_to_vm`]).
 async fn end_bare_helpers(node: &Arc<Node>, thread: &ThreadId) -> anyhow::Result<()> {
     for helper in node.store().helpers_under(thread)? {
-        if !node.shared.is_vm_isolated(&helper.thread) {
+        // Left only where that is plainly said: one taken for it because nobody can tell
+        // ([`crate::vm::VmManager::is_kept_in`]) would run on where the guest writes.
+        let (vm, key) = (&node.shared.vm, helper.thread.as_str());
+        if vm.id_for(key).is_none() && !vm.has_mark(key) {
             end_all_for_vm(node, &helper).await?;
             anyhow::ensure!(crate::checkpoints::left_to_vm(&helper.thread).await, "the end of a turn of the thread {} is still being kept on this machine, and the turn runs in an Isolated VM only once it is", helper.thread);
         }
@@ -8574,6 +8581,45 @@ mod tests {
         assert!(up(&own_vm), "a helper in a VM of its own was ended");
         assert!(up(&beside), "a thread not under it was ended");
         assert!(node.shared.vm.keep_in(parent.thread.as_str()).unwrap(), "all of it ended, the thread is settled in");
+        node.engine.shutdown().await;
+    }
+
+    /// So are those that only may run in a VM of their own, for the disk that says so is away:
+    /// one with a VM, or plainly said to be kept in, is left.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bare_helpers_are_ended_where_it_cannot_be_told_which_are() {
+        let place = crate::node::test_node::Place::new("vm-entry-away");
+        let (disk, away) = (place.work().join("disk"), place.work().join("away"));
+        std::fs::create_dir(&disk).unwrap();
+        std::os::unix::fs::symlink(&disk, place.data().join("vm")).unwrap();
+        let node = place.node().await;
+        let parent = place.thread(node.store(), "parent", None);
+        let bare = place.thread(node.store(), "bare", Some(&parent));
+        crate::node::test_node::run_up(&node, &bare).await;
+        std::fs::rename(&disk, &away).unwrap();
+        // (As one from before the node started, of which nothing is known.)
+        let _ = node.shared.vm.keep_in(bare.thread.as_str());
+        assert!(node.shared.is_vm_isolated(&bare.thread), "the premise");
+        end_bare_helpers(&node, &parent.thread).await.unwrap();
+        assert!(!node.engine.has_process(&bare.chat), "it runs on where the guest writes");
+        node.engine.shutdown().await;
+    }
+
+    /// A thread made while the disk the VMs are kept on is away was never kept in; one that
+    /// moved here may have been, before.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_made_while_the_vms_disk_is_away_is_on_the_machine() {
+        let place = crate::node::test_node::Place::new("made-away");
+        std::os::unix::fs::symlink(place.work().join("no-disk"), place.data().join("vm")).unwrap();
+        let node = place.node().await;
+        for moved in [false, true] {
+            let thread = node.new_id::<ThreadId>();
+            let order = json!({ "id": uuid::Uuid::new_v4().to_string(), "thread": thread, "title": "made", "harness": "mock", "moved": moved });
+            create(&node, serde_json::from_value(order).unwrap()).await.unwrap();
+            assert_eq!(node.shared.vm.is_kept_in(thread.as_str()), moved);
+        }
         node.engine.shutdown().await;
     }
 
