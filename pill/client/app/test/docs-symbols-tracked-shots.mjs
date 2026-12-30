@@ -10,7 +10,8 @@
 //
 // Checked beside each (`docs-symbols-tracked-facts.json`): the page's text holds nothing struck and no symbol, each mark
 // has its author's colour, a struck symbol has the struck words' own colour, one line at one height runs through all
-// that was struck together (read off the pixels), no sideways scroll. Exits 1 on any fault.
+// that was struck together (read off the pixels; two for a move, and still there under a high-contrast theme), no
+// sideways scroll. Exits 1 on any fault.
 //
 //   CHROME=… node test/docs-symbols-tracked-shots.mjs <folder>
 
@@ -114,9 +115,10 @@ try {
    * line through it is seen. None where the line steps from the words to a symbol, or is lost on a solid one. A line
    * under it stands past 0.6.
    */
-  const lineOf = async (sel) => {
+  const lineOf = async (sel, as) => {
     const at = await app.run(`(() => { const e = document.querySelector(${J(sel)}); const b = e.getBoundingClientRect(); const c = getComputedStyle(e).textDecorationColor.match(/\\d+/g).map(Number); return { x: b.left, y: b.top - 14, width: b.width, height: b.height + 28, ink: c.slice(0, 3) }; })()`);
-    const { ink, ...clip } = at;
+    const { ink: own, ...clip } = at;
+    const ink = as ?? own;
     const { data } = await app.send("Page.captureScreenshot", { format: "png", clip: { ...clip, scale: 1 } });
     const px = pngPixels(Buffer.from(data, "base64"));
     const rows = [];
@@ -127,6 +129,9 @@ try {
     }
     return rows;
   };
+
+  /** How many lines those rows are: rows that touch are one. */
+  const linesIn = (rows) => rows.filter((y, i) => !i || y - rows[i - 1] > 0.016).length;
 
   /** How many pixels inside `sel` are bare paper: none in a change that is chosen, which its tint fills. */
   const paperIn = async (sel) => {
@@ -200,13 +205,27 @@ try {
       }
       await press(".dlv-rl-row [role=radio]", "All");
       if (theme === "dark") continue;
+      /** One run of `lines` lines through all that was struck together, in `view`. */
+      const struckBy = async (view, lines, ink) => {
+        for (const k of [1, 2, 4, 5, 6]) {
+          const rows = await lineOf(`${DOC} [data-block="${k}"] .dlv-rl-del`, ink);
+          console.log(`LINE ${base} ${view} ${k}: ${J(rows)}`);
+          if (linesIn(rows) !== lines || rows[0] < 0.38 || rows.at(-1) > 0.58) fault(`${view}, line ${k}: what was struck is lined through at ${J(rows)}`);
+        }
+      };
       const strikes = `document.querySelectorAll(${J(`${DOC} .dlv-rl-del`)})`;
       await until(`${strikes}.length > 0`).catch(() => fault("All shows nothing struck again"));
       await app.run(`(${strikes}.forEach((e) => e.classList.add("is-move")), true)`);
       await shot(`${base}-moved`, { strikes: await app.run(`${strikes}.length`) });
+      await struckBy("moved", 2);
       await app.run(`(${strikes}.forEach((e) => e.classList.remove("is-move")), true)`);
       await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
       await shot(`${base}-contrast`, { forced: await app.run(`matchMedia("(forced-colors: active)").matches`) });
+      await struckBy("contrast", 1, [0, 0, 0]);
+      // The capsule put in is as black as its underline: two bands, or the underline is gone.
+      const under = await lineOf(`${DOC} [data-block="5"] .dlv-rl-ins`, [0, 0, 0]);
+      console.log(`UNDER ${base} contrast: ${J(under)}`);
+      if (linesIn(under) !== 2) fault(`contrast: the capsule put in is underlined at ${J(under)}`);
       await app.send("Emulation.setEmulatedMedia", { features: [] });
     }
   }
