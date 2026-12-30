@@ -956,18 +956,17 @@ pub fn ensure(node: &Arc<Node>, thread: &ThreadId) {
         if release {
             release_live_on_exit(&node, &thread, &chat);
         }
-        drop(rx);
+        stranded |= held.left_unread(rx);
         // Nothing watches the thread now: a turn or work it last said it
         // held is not left standing at the hub.
         let idle = if node.engine.has_process(&chat) { LiveState::Warm } else { LiveState::Asleep };
         node.link.state_idle(&thread, idle);
         remove_closed_task(&node.threads, &thread);
         // It failed, or moved to a chat whose row could not be read, with
-        // something held: a follower started for it is told again, a moment
-        // later. Not one for a thread that is gone; and never round and round:
-        // one that fails before it reads that word, as one does whose chat
-        // still cannot be followed, holds nothing here to tell again, and one
-        // that fails after it waits longer each time, and only so many times
+        // something held, or ended before it read that something is: a
+        // follower started for it is told again, a moment later. Not one for a
+        // thread that is gone; and never round and round: one that fails again
+        // waits longer each time, and only so many times
         // ([`Threads::stranded_again`]).
         if !stranded {
             node.threads.not_stranded(&thread);
@@ -1078,10 +1077,17 @@ where
 
 /// Tell a thread's task something, starting the task if need be.
 pub fn note(node: &Arc<Node>, thread: &ThreadId, note: Note) {
-    ensure(node, thread);
-    let tasks = node.threads.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(tx) = tasks.get(thread) {
-        let _ = tx.send(note);
+    let mut note = note;
+    // Twice at most: a task that ends in between reads nothing more, and one
+    // started for it since does.
+    for _ in 0..2 {
+        ensure(node, thread);
+        let tasks = node.threads.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(tx) = tasks.get(thread) else { return };
+        match tx.send(note) {
+            Ok(()) => return,
+            Err(mpsc::error::SendError(unsent)) => note = unsent,
+        }
     }
 }
 
@@ -3644,6 +3650,25 @@ struct HeldOver {
     /// What is held has the member's message from a channel in it, to go past
     /// an action in progress ([`Note::ChannelBypass`]).
     channel_bypass: bool,
+}
+
+impl HeldOver {
+    /// Takes in what a follower that has ended was told is held and never
+    /// read, and says whether there was any. `notes` closes first, so whatever
+    /// is told the thread from here goes to another follower ([`note`]).
+    fn left_unread(&mut self, mut notes: mpsc::UnboundedReceiver<Note>) -> bool {
+        notes.close();
+        let mut unread = false;
+        while let Ok(note) = notes.try_recv() {
+            let on_channel = matches!(note, Note::ChannelBypass);
+            if on_channel || matches!(note, Note::Held) {
+                unread = true;
+                self.holding = true;
+                self.channel_bypass |= on_channel;
+            }
+        }
+        unread
+    }
 }
 
 /// One thread, for as long as it is live.
@@ -7003,6 +7028,73 @@ mod held_across_a_move {
         assert!(untouched(&node, &new.chat));
     }
 
+    /// A turn that leaves its thread's harness draining, a release under way as
+    /// it comes: the turn in the chat it leaves is stopped only once that is
+    /// over, or what it was giving could begin another there.
+    ///
+    /// The engine's stand-in reads what it plays from the environment, so this
+    /// runs in a process of its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_chat_is_left_draining_only_once_the_release_under_way_is_over() {
+        const OWN: &str = "PILL_TEST_DRAINS_UNDER_A_RELEASE";
+        if std::env::var_os(OWN).is_none() {
+            let never = std::env::temp_dir().join(format!("pill-agent-never-done-{}", uuid::Uuid::new_v4()));
+            let ran = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "threads::held_across_a_move::a_chat_is_left_draining_only_once_the_release_under_way_is_over", "--nocapture"])
+                .env(OWN, "1")
+                .env("ZERON_MOCK_BACKGROUND_AGENT", never)
+                .env("ZERON_MOCK_DELAY_MS", "600000")
+                .kill_on_drop(true)
+                .output()
+                .await
+                .unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success() && said.contains("1 passed"), "{said}\n{}", String::from_utf8_lossy(&ran.stderr));
+            return;
+        }
+        let place = Place::new("held-left-draining");
+        let node = place.node().await;
+        let old = place.thread(node.store(), "drains", None);
+        let thread = &old.thread;
+        made(&node, &old).await;
+        let request = json!({ "prompt": "hi", "harness": "mock", "model": null, "reasoning": null, "cwd": old.folder, "sandbox": "workspace-write", "autoApprove": true, "access": "full-access", "resume": null });
+        node.engine.call(engine::CALL_COMMAND, json!({ "chatId": old.chat, "command": { "kind": "run", "messageId": uuid::Uuid::new_v4().to_string(), "request": request } })).await.unwrap();
+        until("a turn runs, with work in the background", async || node.engine.turn_running(&old.chat) && node.engine.holds_work(&old.chat)).await;
+        let _told = claim_follower(&node.threads, thread, || Ok(true)).unwrap();
+        hold(&node, thread, members("D", None)).await;
+        let slot = pill_proto::wire::foreground_slot("devin");
+        let order: pill_proto::wire::StartTurn = serde_json::from_value(json!({
+            "id": uuid::Uuid::new_v4().to_string(),
+            "thread": thread,
+            "message": { "id": "m1", "from": { "kind": "system" }, "text": "go on" },
+            "token": "a-token",
+            "ask_before": pill_proto::wire::AskBefore::Nothing,
+            "harness": "devin",
+            "slot_id": slot,
+            "generation": 7,
+            "handoff": { "generation": 7, "from_harness": "mock", "to_harness": "devin", "from_slot": pill_proto::wire::foreground_slot("mock"), "to_slot": slot, "earlier": "Member: hi", "carried_tokens": 1, "thread_version": 1, "through_seq": 3, "drains": true },
+        }))
+        .unwrap();
+        let under_way = node.threads.held.lock(thread).await;
+        let starts = tokio::spawn({
+            let node = node.clone();
+            async move { crate::drive::start_for_test(&node, order).await }
+        });
+        // Its slot is kept as left draining right before the chat is.
+        let from = pill_proto::wire::foreground_slot("mock");
+        until("the slot is to drain", async || node.store().harness_session(thread, &from).unwrap().is_some_and(|slot| slot.state == crate::store::HarnessSlotState::Draining) || starts.is_finished()).await;
+        assert!(!starts.is_finished(), "{:?}", starts.await);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(node.engine.turn_running(&old.chat), "its turn is not stopped under the release");
+        assert_eq!(node.store().thread(thread).unwrap().unwrap().chat, old.chat);
+        drop(under_way);
+        until("the thread moves", async || node.store().thread(thread).unwrap().unwrap().chat != old.chat).await;
+        until("the turn it leaves is stopped", async || !node.engine.turn_running(&old.chat)).await;
+        assert!(node.engine.has_process(&old.chat) && node.engine.holds_work(&old.chat), "its work goes on");
+        starts.abort();
+        assert_eq!(held(&node, thread).await, ["D"], "held for the chat it moved to");
+    }
+
     /// A turn that takes a draining slot up again, from a chat of another
     /// harness's: `old` as its thread stands, `new` the slot's.
     async fn switches_back(place: &Place, node: &Arc<Node>, name: &str) -> (ThreadRow, ThreadRow, pill_proto::wire::StartTurn) {
@@ -7109,8 +7201,11 @@ mod held_across_a_move {
         turn_starts(node, &row.thread, "go on").await;
         runs(node, &row.chat).await;
         until("its turn is over", async || !node.engine.turn_running(&row.chat)).await;
-        drop(away);
+        // In place before the thread can be followed: a word of the turn's end
+        // that comes late starts a follower, and one let keep what it read
+        // would leave the next nothing to fail on.
         node.store().hold_db_for_test().execute_batch("CREATE TRIGGER stuck BEFORE UPDATE OF merge ON threads BEGIN SELECT RAISE(ABORT, 'stuck'); END;").unwrap();
+        drop(away);
         row
     }
 
@@ -7148,6 +7243,32 @@ mod held_across_a_move {
         until("nothing is counted any more", async || stranded(&node, thread).is_none()).await;
     }
 
+    /// A follower told that something is held once it no longer reads what it
+    /// is told, and which then fails: another is started for it all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_a_failing_follower_is_told_too_late_to_read_is_not_lost() {
+        let place = Place::new("held-follower-told-late");
+        let node = place.node().await;
+        let row = unread_turn(&place, &node, "told-late").await;
+        let thread = &row.thread;
+        // It fails only after a good second or more of keeping what it read.
+        node.store()
+            .hold_db_for_test()
+            .execute_batch(
+                "DROP TRIGGER stuck;
+                 CREATE VIEW slow AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000000) SELECT count(*) AS n FROM n;
+                 CREATE TRIGGER stuck BEFORE UPDATE OF merge ON threads WHEN (SELECT n FROM slow) > 0 BEGIN SELECT RAISE(ABORT, 'stuck'); END;",
+            )
+            .unwrap();
+        hold(&node, thread, members("D", None)).await;
+        ensure(&node, thread);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        note(&node, thread, Note::Held);
+        until("it is started again for what is held", async || stranded(&node, thread).is_some()).await;
+        unstick(&node);
+        until("it goes from what is held", async || held(&node, thread).await.is_empty()).await;
+    }
+
     /// The last time it is started again fails too: no more are, nothing is
     /// left counted, and what is held stays held for the next that is told
     /// anything.
@@ -7178,6 +7299,24 @@ mod stranded_followers {
 
     fn thread(n: u8) -> ThreadId {
         ThreadId::parse(&format!("thr_01ARZ3NDEKTSV4RRFFQ69G5FA{n}")).unwrap()
+    }
+
+    /// What a follower was told is held and never read, as it ended, is held
+    /// still; any other word it did not read says nothing of that.
+    #[test]
+    fn what_a_follower_never_read_is_held_still() {
+        let told = |notes: Vec<Note>| {
+            let (tx, rx) = mpsc::unbounded_channel();
+            notes.into_iter().for_each(|note| tx.send(note).unwrap());
+            let mut held = HeldOver::default();
+            let unread = held.left_unread(rx);
+            assert!(tx.is_closed() && tx.send(Note::Held).is_err(), "nothing more is told it");
+            (unread, held)
+        };
+        assert_eq!(told(vec![]), (false, HeldOver::default()));
+        assert_eq!(told(vec![Note::Look]), (false, HeldOver::default()));
+        assert_eq!(told(vec![Note::Look, Note::Held]), (true, HeldOver { holding: true, channel_bypass: false }));
+        assert_eq!(told(vec![Note::ChannelBypass, Note::Held]), (true, HeldOver { holding: true, channel_bypass: true }));
     }
 
     /// One failure is tried again after the base wait, and the next, once a
