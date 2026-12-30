@@ -2821,6 +2821,7 @@ mod tests {
     }
 
     /// What a [`Flaky`] sandbox does to a script it is asked to run.
+    #[cfg(target_os = "linux")]
     #[derive(Clone)]
     enum Fault {
         /// The plugin could not run or reach it (`exec` itself failed).
@@ -2841,18 +2842,21 @@ mod tests {
     /// What a plugin says on stderr of an `exec` it stopped past its time.
     const RAN_PAST: &str = "pill-sandbox-home: the command ran past 57 s and was stopped";
 
+    #[cfg(target_os = "linux")]
     fn network(message: &'static str) -> Fault {
         Fault::Plugin { code: "network", message, exit: 1, stderr: "" }
     }
 
     /// [`Local`], with faults set for scripts (`probe`, `stage <n>`,
     /// `finish`), each taken once, in order; every run noted.
+    #[cfg(target_os = "linux")]
     struct Flaky {
         local: Local,
         faults: Mutex<Vec<(String, Fault)>>,
         runs: Mutex<Vec<String>>,
     }
 
+    #[cfg(target_os = "linux")]
     impl Flaky {
         fn new(home: &Path, faults: &[(&str, Fault)]) -> Flaky {
             Flaky { local: Local { home: home.to_path_buf(), path: None }, faults: Mutex::new(faults.iter().map(|(at, f)| ((*at).to_owned(), f.clone())).collect()), runs: Mutex::default() }
@@ -2885,6 +2889,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     impl Exec for Flaky {
         async fn run(&self, script: &str, args: &[&str], stdin: Option<Vec<u8>>, within: Duration) -> Result<(Option<i32>, String, String), String> {
             let at = match script {
@@ -2908,6 +2913,7 @@ mod tests {
     /// A push of the stand-in program at `bin` into `exec`'s home, as it
     /// is (so its parts are known: 60 000 bytes and a little more are three
     /// of 25 000), in parts of `chunk` bytes, tried again at once.
+    #[cfg(target_os = "linux")]
     async fn push_parts(exec: &impl Exec, data: &Path, bin: &Path, chunk: usize) -> Result<(), EnsureError> {
         probe_with(exec, NO_WAIT).await?;
         let made = payload(data, bin, false).map_err(EnsureError::unavailable)?;
@@ -3714,7 +3720,7 @@ mod tests {
         let there = home.join("bin/pill-node");
         std::fs::create_dir_all(there.parent().unwrap()).unwrap();
         std::fs::write(&there, "the older one").unwrap();
-        let exec = Flaky::new(&home, &[]);
+        let exec = Local { home: home.clone(), path: None };
         let limiter = PushLimiter::new(1).with_breaker(1, Duration::from_secs(30));
         let a = provider_id(1);
         for may in [false, true] {

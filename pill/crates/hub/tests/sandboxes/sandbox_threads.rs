@@ -2496,6 +2496,7 @@ async fn a_provider_removed_while_it_makes_a_sandbox_keeps_none_and_never_takes_
 /// asks, the bootstrap, there, in a session of its own, as a sandbox
 /// elsewhere is: the hub ends the plugin's own process group once a call
 /// returns, never what runs in the sandbox. `destroy` ends its processes.
+#[cfg(target_os = "linux")]
 const REAL_NODE_PLUGIN: &str = r#"#!/bin/sh
 here=$(dirname "$0"); root="$here/boxes"; mkdir -p "$root"
 c="$1"; shift
@@ -2519,6 +2520,7 @@ esac
 
 /// Waits for the thread to be at rest past `after`; failing, says how the
 /// thread stands and what each real sandbox server logged.
+#[cfg(target_os = "linux")]
 async fn real_at_rest(m: &mut Many, here: &Path, thread: &str, after: u64, within: Duration) {
     let until = tokio::time::Instant::now() + within;
     loop {
@@ -2542,8 +2544,10 @@ async fn real_at_rest(m: &mut Many, here: &Path, thread: &str, after: u64, withi
 
 /// Ends every process a real-node provider's sandboxes left, however the
 /// test ends.
+#[cfg(target_os = "linux")]
 struct EndsBoxes(PathBuf);
 
+#[cfg(target_os = "linux")]
 impl Drop for EndsBoxes {
     fn drop(&mut self) {
         let _ = std::process::Command::new("pkill").arg("-f").arg(self.0.join("boxes")).status();

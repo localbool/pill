@@ -1475,8 +1475,7 @@ impl Sandboxes {
     /// In tests alone: [`Sandboxes::clear_provider_paused`], and paused again
     /// before anybody told of it can look: whoever wakes finds the new pause,
     /// never a moment without one.
-    #[cfg(test)]
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn provider_paused_anew(&self, provider_id: &SandboxProviderId, why: &str) {
         let mut paused = self.paused.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         self.unpaused.send_modify(|said| *said.entry(provider_id.to_string()).or_default() += 1);
@@ -10619,6 +10618,7 @@ esac
     #[derive(Default, Clone)]
     struct Seen(Arc<Mutex<Vec<(pill_proto::wire::JobStream, String)>>>);
 
+    #[cfg(target_os = "linux")]
     impl Seen {
         fn text(&self, stream: pill_proto::wire::JobStream) -> String {
             self.0.lock().unwrap().iter().filter(|(s, _)| *s == stream).map(|(_, t)| t.as_str()).collect()
@@ -10900,6 +10900,7 @@ esac
     }
 
     /// A job in the kept sandbox `sb-kept`, sent `archive` (or no folder).
+    #[cfg(target_os = "linux")]
     fn kept_job(plugin: &Path, command: &str, archive: Option<PathBuf>) -> JobRun {
         let named = pill_proto::JobSandbox { sandbox: Some("sb-kept".into()), ..pill_proto::JobSandbox::default() };
         let mut run = job_run(plugin, command, named);
@@ -10909,6 +10910,7 @@ esac
 
     /// Every file and folder under `root`, relative to it, sorted; a
     /// folder's name ends with `/`.
+    #[cfg(target_os = "linux")]
     fn tree(root: &Path) -> Vec<String> {
         fn walk(dir: &Path, root: &Path, into: &mut Vec<String>) {
             for entry in std::fs::read_dir(dir).unwrap() {
@@ -11860,6 +11862,7 @@ esac
     /// it is updating.
     const UPDATING_REFUSAL: &str = r#"{"error":{"code":"sandbox_not_ready","message":"boat.dev answered 409 (sandbox_not_ready): Sandbox is not ready (state: updating)"}}"#;
 
+    #[cfg(target_os = "linux")]
     fn not_ready_notices(seen: &Seen) -> usize {
         seen.text(Stderr).matches("to be ready again").count()
     }
@@ -12625,10 +12628,10 @@ esac
         (out, sent, job)
     }
 
-    #[cfg(unix)]
     /// A `bin` in `dir` holding a `python3` and a `perl` that never run,
     /// so a job's command runs under neither muxer ([`RUN_COMMAND`]): only
     /// `python3` where `perl_too` is false.
+    #[cfg(target_os = "linux")]
     fn no_muxers(dir: &Path, perl_too: bool) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let bin = dir.join("no-muxer-bin");
@@ -12642,6 +12645,7 @@ esac
     }
 
     /// Whether `probe` runs here: a muxer a test cannot try where it does not.
+    #[cfg(target_os = "linux")]
     fn runs_here(probe: &str) -> bool {
         std::process::Command::new("sh").arg("-c").arg(format!("{probe} > /dev/null 2>&1")).status().is_ok_and(|s| s.success())
     }
@@ -12688,6 +12692,7 @@ esac
     /// `command` started as a job in `job` ([`start_line`]), `bin` first on
     /// its `PATH`, waited for up to `within`: how it exited (as its `exit`
     /// file says), and how long it took to.
+    #[cfg(target_os = "linux")]
     fn run_to_exit(job: &Path, command: &str, bin: Option<&Path>, within: Duration) -> (Option<String>, Duration) {
         let mut sh = std::process::Command::new("sh");
         sh.arg("-c").arg(start_line(&job.to_string_lossy(), command, None, false)).current_dir(job.parent().unwrap());
@@ -12706,10 +12711,10 @@ esac
         (None, begun.elapsed())
     }
 
-    #[cfg(unix)]
     /// The muxers a test runs a job under here, each with the `bin` that
     /// makes its command run under it ([`no_muxers`]): Python's, then
     /// Perl's, each only where it runs.
+    #[cfg(target_os = "linux")]
     fn muxers(dir: &Path) -> Vec<(&'static str, Option<PathBuf>)> {
         let mut muxers = Vec::new();
         if runs_here("python3 -I -c pass") {
@@ -13006,6 +13011,7 @@ esac
 
     /// As [`run_to_exit`] with none of this process's environment: only a
     /// plain `PATH` (`bin` first) and `env`.
+    #[cfg(target_os = "linux")]
     fn run_to_exit_bare(job: &Path, command: &str, bin: Option<&Path>, env: &[(&str, &str)], within: Duration) -> Option<String> {
         let path = format!("{}/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", bin.map(|b| format!("{}:", b.display())).unwrap_or_default());
         let out = std::process::Command::new("sh")
@@ -13118,6 +13124,7 @@ esac
 
     /// What the job printed itself, the runner's notes (`sandbox: ...`)
     /// left out, in the order it was shown.
+    #[cfg(target_os = "linux")]
     fn job_said(seen: &Seen) -> String {
         seen.0.lock().unwrap().iter().filter(|(s, t)| !(*s == Stderr && t.starts_with("sandbox: "))).map(|(_, t)| t.as_str()).collect()
     }
@@ -13769,10 +13776,12 @@ esac
     }
 
     /// The command writes its own pid where the test reads it.
+    #[cfg(target_os = "linux")]
     fn sleeper(dir: &Path) -> String {
         format!("echo $$ > {}; exec sleep 30", sh_quote(&dir.join("pid").to_string_lossy()))
     }
 
+    #[cfg(target_os = "linux")]
     async fn pid_in(path: &Path) -> i32 {
         for _ in 0..100 {
             if let Some(pid) = std::fs::read_to_string(path).ok().and_then(|t| t.trim().parse().ok()) {
@@ -14617,6 +14626,7 @@ esac
     }
 
     /// A job's `pull`, run against `plugin` with its archive kept beside it.
+    #[cfg(target_os = "linux")]
     fn pulling(plugin: &Path, command: &str, paths: &[&str]) -> JobRun {
         let asked = pill_proto::JobSandbox { pull: Some(pill_proto::sandbox_jobs::JobPull { paths: paths.iter().map(|p| (*p).to_owned()).collect(), to: None }), ..pill_proto::JobSandbox::default() };
         let mut run = job_run(plugin, command, asked);
@@ -16635,6 +16645,7 @@ esac
 
     /// Where a run says the sandbox it keeps ([`JobRun::on_kept`]), and each
     /// it said.
+    #[cfg(target_os = "linux")]
     fn kept_told() -> (KeptSink, Arc<Mutex<Vec<String>>>) {
         let told: Arc<Mutex<Vec<String>>> = Arc::default();
         let into = told.clone();
@@ -16694,6 +16705,7 @@ esac
     }
 
     /// A small folder's archive, sent in one piece.
+    #[cfg(target_os = "linux")]
     fn small_archive(dir: &Path) -> PathBuf {
         let src = dir.join("small-src");
         std::fs::create_dir_all(&src).unwrap();
@@ -16705,6 +16717,7 @@ esac
 
     /// A folder's archive of about `bytes` that does not compress, so it
     /// is sent in as many pieces as `bytes` fills ([`UPLOAD_PIECE`]).
+    #[cfg(target_os = "linux")]
     fn noisy_archive(dir: &Path, name: &str, bytes: usize) -> PathBuf {
         let src = dir.join(format!("{name}-src"));
         std::fs::create_dir_all(&src).unwrap();
@@ -17774,8 +17787,10 @@ esac
     }
 
     /// What a sandbox paused while its disk grows says of a look.
+    #[cfg(target_os = "linux")]
     const PAUSED_LOOK: &str = r#"{"error":{"code":"sandbox_unresponsive","message":"the sandbox is paused while its disk grows; it resumes by itself"}}"#;
 
+    #[cfg(target_os = "linux")]
     fn unresponsive_notices(seen: &Seen) -> usize {
         seen.text(Stderr).matches("is busy/unresponsive; waiting for look to answer\n").count()
     }
@@ -17844,6 +17859,7 @@ esac
     }
 
     /// What a plugin says of a look at a sandbox that is not there.
+    #[cfg(target_os = "linux")]
     const NOT_FOUND_LOOK: &str = r#"{"error":{"code":"not_found","message":"no such sandbox"}}"#;
 
     #[cfg(unix)]
@@ -17879,6 +17895,7 @@ esac
     }
 
     /// The sizes a pull's reads asked for, in order.
+    #[cfg(target_os = "linux")]
     fn read_sizes(dir: &Path) -> Vec<usize> {
         lines(&dir.join("reads")).iter().map(|l| l.split("head -c ").nth(1).and_then(|n| n.split_whitespace().next()).unwrap().parse().unwrap()).collect()
     }
@@ -18520,6 +18537,7 @@ esac
 
     /// A job's run, noted in a journal in `dir`, its output seen: on a task
     /// of its own, so a test can stop it as a hub's crash stops it.
+    #[cfg(target_os = "linux")]
     fn noted_run(run: &mut JobRun, dir: &Path) -> Arc<ActiveJobs> {
         let journal = Arc::new(ActiveJobs::new(dir.join("sandbox-active-jobs.json")));
         let entry = ActiveJob { job: run.job.clone(), provider_id: run.provider_id.clone(), sandbox_id: String::new(), made: false, keep: run.asked.keep, state_dir: run.state_dir.clone(), phase: ActivePhase::Running, deadline_epoch_ms: 0, node_id: None, isolated: false, project: None, receipt: None, git: None, read: ReadFrom::default(), exited: None, thread: None, notify_thread: None, created_at_ms: None };
@@ -18528,6 +18546,7 @@ esac
     }
 
     /// Waits until `f`, for a while.
+    #[cfg(target_os = "linux")]
     async fn until(what: &str, mut f: impl FnMut() -> bool) {
         for _ in 0..600 {
             if f() {
@@ -18647,10 +18666,12 @@ esac
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn held_while_gate(gate: &Path) -> String {
         format!("while [ -e '{}' ]; do sleep 0.05; done", gate.display())
     }
 
+    #[cfg(target_os = "linux")]
     fn lines_of(path: &Path) -> Vec<String> {
         lines(path)
     }
