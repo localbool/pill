@@ -284,11 +284,11 @@ export function useStand(open: () => boolean, chip: () => HTMLElement | null | u
 /**
  * Never wider than what it stands on, so it stays in its own pane, as wide as that is now: a window or a pane that narrows
  * or widens under it takes it along. On its chip, its own sheet's width. What it stands on gone from the page, or not
- * drawn, says no width: the last one is kept.
+ * drawn, says no width: the last one is kept. Followed only while it is `open`; it leaves as wide as it was.
  */
-export function useStandWidth(stand: () => HTMLElement | undefined): () => { "max-width": string | undefined } {
+export function useStandWidth(open: () => boolean, stand: () => HTMLElement | undefined): () => { "max-width": string | undefined } {
   const [resized, setResized] = createSignal(0, { ownedWrite: true });
-  createEffect(stand, (el) => {
+  createEffect(() => (open() ? stand() : undefined), (el) => {
     if (!el || typeof ResizeObserver === "undefined") return;
     const seen = new ResizeObserver(() => setResized((n) => n + 1));
     seen.observe(el);
@@ -296,6 +296,8 @@ export function useStandWidth(stand: () => HTMLElement | undefined): () => { "ma
   });
   const width = createMemo((was?: number): number | undefined => {
     const el = stand();
+    // Read afresh as it opens: nothing followed it while it was shut.
+    if (!open()) return was;
     resized();
     return el ? el.offsetWidth || was : undefined;
   });
@@ -374,7 +376,7 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
   const [panel, setPanel] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
   let chip: HTMLElement | undefined;
   const stand = useStand(open, () => chip, () => props.stand?.());
-  const standWidth = useStandWidth(stand);
+  const standWidth = useStandWidth(open, stand);
   // The view the panel shows: the one it opens on (PickPanel's own `openingView`), then each the strip picks. And
   // what its dock holds (the chosen model's efforts, speeds or second harness): the box holds the dock's room only then.
   let at: string | null = null;

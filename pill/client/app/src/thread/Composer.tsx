@@ -3950,9 +3950,9 @@ export function Composer(props: {
                 stand={() => (box?.querySelector(".comp-r")?.getClientRects().length ? [...(box?.parentElement?.children ?? [])].find((el): el is HTMLElement => el.matches(".qs,.brc,.acs,.cmp-up,.cmp-ed,form") && el.getClientRects().length > 0) : undefined)}
                 // Opened by `/model`: once it closes, the words have the focus again, the caret where it was. So they do when
                 // its chip stepped out under it, never the microphone beside it: not where that brings a keyboard up.
-                onClose={(away) => {
-                  // Nor from the bar that took the row over.
-                  const words = (pickerBySlash || (away && !touchOnly())) && !untrack(voiceOn);
+                onClose={(away, left) => {
+                  // Nor from the bar that took the row over, nor as the address or the pane changes under it.
+                  const words = !left && (pickerBySlash || (away && !touchOnly())) && !untrack(voiceOn);
                   pickerBySlash = false;
                   if (words) requestAnimationFrame(() => field?.focus(true));
                 }}
