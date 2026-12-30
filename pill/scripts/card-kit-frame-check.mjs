@@ -8,8 +8,8 @@
 // the page's own sheet wins on what it wrote itself and takes nothing from what
 // the kit draws; that figures side by side on a phone neither overlap nor leave
 // the page, and keep their size where no smaller one would help; that a figure
-// changed moves nothing the reader has scrolled; and that a hand on a chart reads
-// its values.
+// changed moves nothing the reader has scrolled; that a scroll its page starts
+// comes to its end; and that a hand on a chart reads its values.
 //   node card-kit-frame-check.mjs <pill folder>
 // With CARDS_SHOTS=<folder>, pictures go there. Exits 1 on any failure.
 import { readFileSync } from "node:fs";
@@ -93,6 +93,7 @@ const PAIRS = {
   "a box taller than what is in it": `<body class="stack"><div style="height:300px;overflow-y:auto"><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
   "an app's main part, not yet full": `<style>body{box-sizing:border-box;height:500px;display:flex;flex-direction:column}main{flex:1;overflow-y:auto}</style><body><main><div class="row"><div>${A}</div><div>${B}</div></div></main></body>`,
   "a box that scrolls either way, as tall as what is in it": `<style>.box{overflow:auto !important}</style><body class="stack"><div class="box"><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
+  "a box that scrolls down by where it stands on its page": `<style>body > :nth-child(2){overflow-y:auto}</style><body class="stack"><p>Loan</p><div><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
   "a page where everything takes its time to change": `<style>*{transition:all .2s}</style><body class="stack"><div class="row"><div>${A}</div><div>${B}</div></div></body>`,
   "a box that cuts off what is past it": `<body class="stack"><div style="overflow:hidden;border-radius:16px"><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
 };
@@ -112,6 +113,8 @@ const KEPT = {
   "a row of large tiles that scrolls sideways": [46, tiles(A, "")],
   "six tiles in a row, in a box that scrolls sideways": [24, wrapped(tile(MID).repeat(6))],
   "three tiles in a row, in a box that scrolls sideways": [24, wrapped(tile(MID).repeat(3))],
+  "six tiles in a row, in a box that scrolls either way": [24, wrapped(tile(MID).repeat(6)).replace("overflow-x", "overflow")],
+  "five tiles in a row, in a box that scrolls either way": [24, wrapped(tile(MID).repeat(5)).replace("overflow-x", "overflow")],
   "three large tiles in a row, in a box that scrolls sideways": [46, wrapped(tile(A).repeat(3))],
   "three figures alone in a row, in a box that scrolls sideways": [46, wrapped(A.repeat(3))],
   "three large tiles in a row, in a box that scrolls sideways and says it never does down": [46, wrapped(tile(A).repeat(3)).replace("overflow-x:auto", "overflow-x:auto;overflow-y:hidden")],
@@ -134,10 +137,22 @@ const STAYS = {
   "a box at its foot, the pair in another in it": `<body class="stack"><div id="s" style="height:300px;overflow-y:auto"><div style="overflow-y:auto">${PAIR}</div>${FOOT}</div></body>`,
   "a box at its foot that cuts off its sides, the pair in it": `<body class="stack"><div id="s" style="height:300px;overflow:hidden auto">${PAIR}${FOOT}</div></body>`,
 };
-// What the page scrolls itself: as it is read, before the kit has looked at it.
+// What the page scrolls itself: as it is read, before the kit has looked at it. `[the page, its box's own style]`.
+const ROW = "display:flex;gap:12px;overflow-x:auto";
 const LOADS = {
-  "a row of tiles": `<body class="stack"><div id="s" style="display:flex;gap:12px;overflow-x:auto">${tile(A).repeat(4)}</div><script>document.getElementById("s").scrollTo(120, 0)</script></body>`,
-  "a box that scrolls down": `<body class="stack"><div id="s" style="height:300px;overflow-y:auto">${A}<div style="height:900px"></div></div><script>document.getElementById("s").scrollTo(0, 120)</script></body>`,
+  "a row of tiles": [`<body class="stack"><div id="s" style="${ROW}">${tile(A).repeat(4)}</div><script>document.getElementById("s").scrollTo(120, 0)</script></body>`, ROW],
+  "a row of tiles, dressed by a class": [`<style>.tiles{${ROW}}</style><body class="stack"><div id="s" class="tiles">${tile(A).repeat(4)}</div><script>document.getElementById("s").scrollTo(120, 0)</script></body>`, null],
+  "a row of tiles, dressed by where it stands": [`<style>body > :nth-child(2){${ROW}}</style><body class="stack"><p>Loans</p><div id="s">${tile(A).repeat(4)}</div><script>document.getElementById("s").scrollTo(120, 0)</script></body>`, null],
+  "a box that scrolls down": [`<body class="stack"><div id="s" style="height:300px;overflow-y:auto">${A}<div style="height:900px"></div></div><script>document.getElementById("s").scrollTo(0, 120)</script></body>`, "height:300px;overflow-y:auto"],
+};
+// What a page scrolls smoothly before the kit has looked at the row: to 400 each time, by its `go()`. `[the page, how often]`.
+const smooth = (inner, script) => `<body class="stack">${inner}<script>const s = document.getElementById("s"); const to = () => s.scrollTo({ left: 400, behavior: "smooth" }); ${script}</script></body>`;
+const SMOOTH = {
+  "as its page is read": [smooth(`<div id="s" style="${ROW}">${tile(A).repeat(4)}</div>`, "to(); const go = () => {}"), 1],
+  "as its page is read, a pair on it": [smooth(`${PAIR}<div id="s" style="${ROW}">${tile(A).repeat(4)}</div>`, "to(); const go = () => {}"), 1],
+  "as its page is read, by its style": [smooth(`<div id="s" style="${ROW};scroll-behavior:smooth">${tile(A).repeat(4)}</div>`, "s.scrollLeft = 400; const go = () => {}"), 1],
+  "each time its page draws it again": [smooth(`<div id="list"></div>`, `const go = () => { list.innerHTML = '<div style="${ROW}">' + ${JSON.stringify(tile(A).repeat(4))} + "</div>"; list.firstChild.id = "s"; document.getElementById("s").scrollTo({ left: 400, behavior: "smooth" }); }`), 3],
+  "as its first figure is put in it": [smooth(`<div id="s" style="${ROW}">${tile("").repeat(9)}</div>`, `const go = () => { s.insertAdjacentHTML("beforeend", ${JSON.stringify(tile(A))}); to(); }`), 1],
 };
 
 let failed = 0;
@@ -232,11 +247,27 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
       const small = await frame.evaluate(() => parseFloat(getComputedStyle(document.querySelector("pill-figure")).fontSize));
       check(was[0] + was[1] > 100 && small < 46 && moved.every((m) => m.join() === was.join()), `${what} stays where it is as a figure changes (${was}; ${moved.join(" / ")})`);
     }
-    for (const [what, html] of Object.entries(LOADS)) {
+    for (const [what, [html, style]] of Object.entries(LOADS)) {
       frame = await put(page, html, { width: 390 });
-      const at = await frame.evaluate(() => { const s = document.getElementById("s"); return [s.scrollLeft + s.scrollTop, s.getAttribute("style").includes("visible")]; });
-      check(at.join() === "120,false", `${what} its page scrolled as it was read is where it was put (${at})`);
+      const at = await frame.evaluate(() => { const s = document.getElementById("s"); return [s.scrollLeft + s.scrollTop, s.getAttribute("style")]; });
+      check(at[0] === 120 && at[1] === style, `${what} its page scrolled as it was read is where it was put, its style as written (${JSON.stringify(at)})`);
     }
+    for (const [what, [html, times]] of Object.entries(SMOOTH)) {
+      frame = await put(page, html, { width: 390 });
+      const ends = [];
+      for (let i = 0; i < times; i++) {
+        ends.push(await frame.evaluate(async () => {
+          go();
+          await new Promise((done) => setTimeout(done, 2000));
+          return Math.round(document.getElementById("s").scrollLeft);
+        }));
+      }
+      check(ends.every((e) => e === 400), `a row of tiles scrolls on smoothly to 400 ${what} (${ends})`);
+    }
+    // A page's own element round it all is started once, and what the kit asks of its boxes leaves nothing on the page.
+    frame = await put(page, `<body class="stack"><script>let made = 0; customElements.define("x-app", class extends HTMLElement { connectedCallback() { made++; this.innerHTML = ${JSON.stringify(`<div style="overflow-y:auto">${PAIR}</div>`)}; } })</script><x-app></x-app></body>`, { width: 390 });
+    const once = await frame.evaluate(() => [made, document.querySelectorAll("body").length, document.querySelectorAll("pill-figure").length, parseFloat(getComputedStyle(document.querySelector("pill-figure")).fontSize)]);
+    check(once.slice(0, 3).join() === "1,1,2" && once[3] < 46, `a page's own element is started once, and its pair fits (${once})`);
     // A press that scrolls a row of tiles smoothly and changes a figure, which changes again on the way.
     frame = await put(page, `<body class="stack">${PAIR}<div id="s" style="display:flex;gap:12px;overflow-x:auto">${tile(A).repeat(4)}</div></body>`, { width: 390 });
     const gone = await frame.evaluate(async () => {
