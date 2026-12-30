@@ -89,6 +89,8 @@ const SENT = { press: ".vf-send .pri" };
 const REFUSED = { see: ".vpf-why:not([hidden])" };
 // The form's own line, or the page that comes in its place: a form shut too soon is drawn and told by `why`.
 const ANSWERED = { see: '.vpf-why:not([hidden]), [data-state="fault"]' };
+// Pressed with a pointer, as a person does: the button has the focus after, unless the form moves it.
+const DENY = { click: ".vf-send .quiet" };
 const UNREAD = "the hub could not read this request: try again";
 const LAST_TRY = { ok: false, error: "that is not the Vault password", spec: { attempts_remaining: 1 } };
 const NEW = [{ type: "not a real one", in: "#vf-np-new" }, { type: "not a real one", in: "#vf-np-again" }, SENT, { state: "recovery" }];
@@ -131,6 +133,12 @@ const SHOTS = [
   { name: "unlock-untold-then-done", spec: UNLOCK, steps: [TYPED, SENT, ANSWERED, TYPED, SENT, { state: "done" }], replies: [{ ok: false, error: UNREAD }], kept: { name: "AIRLINE_LOGIN", kind: "password" } },
   // Any other refusal is not said to be worth another try.
   { name: "unlock-refused", spec: UNLOCK, steps: [TYPED, SENT, REFUSED], why: "Not unlocked", replies: [{ ok: false, error: "it was not kept", spec: {} }] },
+  // A no that was not taken, its link still good: said as a no's, never as an unlock's, with no tries beside it (a no is not
+  // one) and the focus left where it was. The count is kept: a try after it that tells none has the same number.
+  { name: "unlock-deny-untold", spec: { ...UNLOCK, attempts_remaining: 2 }, steps: [DENY, ANSWERED], why: "Not sent. Try again", focus: DENY.click, replies: [{ ok: false, error: UNREAD }] },
+  { name: "unlock-deny-refused", spec: { ...UNLOCK, attempts_remaining: 2 }, steps: [DENY, ANSWERED], why: "Not sent. Try again", focus: DENY.click, replies: [{ ok: false, error: "the hub is being copied for its move: try again in a moment", spec: {} }] },
+  { name: "unlock-deny-untold-then-denied", title: "Denied", spec: { ...UNLOCK, attempts_remaining: 2 }, steps: [DENY, ANSWERED, DENY, { state: "done" }], replies: [{ ok: false, error: UNREAD }], kept: { name: "AIRLINE_LOGIN", kind: "password", denied: true } },
+  { name: "unlock-deny-untold-then-untold", spec: { ...UNLOCK, attempts_remaining: 2 }, steps: [DENY, ANSWERED, TYPED, SENT, REFUSED], why: "Not unlocked. Try again2 tries left", focus: TYPED.in, replies: [{ ok: false, error: UNREAD }, { ok: false, error: UNREAD }] },
   { name: "unlock-recovery", spec: UNLOCK, steps: [{ press: ".vpf-alt" }, { type: "PRK1-0000", in: "#vf-proof" }, { press: ".vpf-eye" }] },
   { name: "unlock-purchase", amount: "\u20ac64.80", spec: { ...UNLOCK, action: "card_fill", what: "Two seats, Lisbon to Porto", name: "TRAVEL_CARD", label: "Travel card", card_label: "Visa 4242", secret_kind: "card", target: "Comboios de Portugal", amount: 6480, currency: "EUR" } },
   // An older hub takes any words for a currency: none are drawn, the figure standing alone.
@@ -370,6 +378,10 @@ for (const finger of [false, true]) {
           if (Date.now() - t0 > 10_000) throw new Error(`${shot.name}: never ${s.see}`);
           await sleep(50);
         }
+      } else if (s.click) {
+        const at = await run(`(() => { const el = document.querySelector(${J(s.click)}); el.scrollIntoView({ block: "nearest" }); const b = el.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+        for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
+        await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
       } else if (s.press) await run(`document.querySelector(${J(s.press)}).click()`);
       else {
         await run(`document.querySelector(${J(s.in)}).focus()`);
@@ -403,6 +415,11 @@ for (const finger of [false, true]) {
       const drawn = await run(`document.querySelector(".vpf-why:not([hidden])")?.textContent`);
       if (drawn !== shot.why) findings.push(`what was wrong: ${J(drawn)}, not ${J(shot.why)}`);
     }
+    if (shot.title) {
+      const drawn = await run(`document.querySelector("#vf-h")?.textContent.trim()`);
+      if (drawn !== shot.title) findings.push(`its title: ${J(drawn)}`);
+    }
+    if (shot.focus && !(await run(`document.activeElement.matches(${J(shot.focus)})`))) findings.push(`the focus is not on ${shot.focus}: ${await run("document.activeElement.id || document.activeElement.outerHTML.slice(0, 80)")}`);
     for (const [k, v] of Object.entries(shot.rows ?? {})) {
       const drawn = await run(`[...document.querySelectorAll(".vf-r")].find((r) => r.querySelector("dt").textContent === ${J(k)})?.querySelector("dd").textContent`);
       if (drawn !== v) findings.push(`${k}: ${J(drawn)}`);

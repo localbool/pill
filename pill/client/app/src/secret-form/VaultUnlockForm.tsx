@@ -68,6 +68,8 @@ export function VaultUnlockForm(props: {
   const [busy, setBusy] = createSignal<"" | "unlock" | "deny">("");
   const [filled, setFilled] = createSignal(false, { ownedWrite: true });
   const [why, setWhy] = createSignal("");
+  /** The last press was a no: what is said is of it. A no is no try, so none are said beside it; the count is kept. */
+  const [denied, setDenied] = createSignal(false);
   /** The tries left as the hub's last answer told them: undefined before any, null where it told none or was lost. */
   const [left, setLeft] = createSignal<number | null | undefined>(undefined);
   const tries = () => triesLeft(left(), props.spec.attempts_remaining);
@@ -85,6 +87,7 @@ export function VaultUnlockForm(props: {
     // Out of the field as the press is taken: a refusal asks for it again, never keeps it.
     proof?.wipe();
     setWhy("");
+    setDenied(deny);
     setBusy(deny ? "deny" : "unlock");
     try {
       const kept = await props.send(typed ?? { deny: true });
@@ -102,6 +105,8 @@ export function VaultUnlockForm(props: {
       // Good no more, or never here: said in the form's place. Told to wait, or not read, the link is as good as it was.
       if (no.why !== "wait" && no.why !== "unread" && (!again || no.why === "changed" || no.why === "app")) return props.onOver(no.words ? { word: no.words } : /expired/i.test(e.message) ? { over: "expired" } : { word: say("fault.refused") });
       if (again) setLeft(again.attempts_remaining ?? null);
+      // A no that was not taken is still to be said: never as an unlock's, nor with the password asked for.
+      if (deny) return void setWhy(no.words || say("share.refusal.notSent"));
       setWhy(no.words || say(no.why === "unread" ? "unlock.notRead" : "unlock.not"));
       proof?.focus();
     }
@@ -162,7 +167,7 @@ export function VaultUnlockForm(props: {
           id="vf-proof"
           busy={!!busy()}
           why={why()}
-          whyEnd={tries() !== null && tries()! < 3 ? triesWords(tries()!) : undefined}
+          whyEnd={!denied() && tries() !== null && tries()! < 3 ? triesWords(tries()!) : undefined}
           onFilled={setFilled}
           onEdit={() => setWhy("")}
           onEnter={() => void go(false)}

@@ -103,6 +103,8 @@ test("the tries left are the hub's last word: an answer that tells none leaves n
   const form = code("secret-form/VaultUnlockForm.tsx");
   assert.match(form, /if \(again\) setLeft\(again\.attempts_remaining \?\? null\);/, "left out or null, it is told as none");
   assert.match(form, /!e\.refused\) \{\s*setLeft\(null\);\s*return void setWhy\(say\("noAnswer"\)\);/, "an answer lost tells none either");
+  assert.match(form, /if \(deny\) return void setWhy\(no\.words \|\| say\("share\.refusal\.notSent"\)\);/, "a no not taken is said as a no's, the focus left where it is");
+  assert.match(form, /whyEnd=\{!denied\(\) && tries\(\) !== null/, "and with no tries beside it, for it is not one");
   assert.match(form, /const tries = \(\) => triesLeft\(left\(\), props\.spec\.attempts_remaining\);/);
   assert.equal(form.match(/props\.spec\.attempts_remaining/g).length, 1, "read nowhere else");
 });
