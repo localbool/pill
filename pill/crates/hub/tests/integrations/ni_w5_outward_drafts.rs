@@ -487,7 +487,7 @@ async fn a_refusal_before_the_provider_keeps_the_yes_and_a_failure_after_cancels
     // Known never to have begun: said so whatever its words, though the same
     // ones from a machine that refused it may mean it had.
     let why = "an earlier sign-in there could not be removed: its wipe timed out after 50s";
-    for (key, said) in [(outward::NOT_SENT, "Not sent: "), ("refused", "Not confirmed: ")] {
+    for (key, said) in [(outward::NOT_SENT_KEY, "Not sent: "), ("refused", "Not confirmed: ")] {
         let ask = h.raise(email(json!({}))).await;
         h.yes(&ask).await;
         let told = outward::send_via(&h.hub.way, &h.thread, &json!({ "ask": ask, "part": "p1" }), |_, claim| async move {

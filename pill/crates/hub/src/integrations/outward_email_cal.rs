@@ -765,7 +765,7 @@ const UNCONFIRMED: &str = "unconfirmed: ";
 /// run is known never to have begun ([`super::exec_claiming`]): its machine
 /// refused it as it restarted or stopped, or it was never sent there. Never
 /// weighed as a refusal's words are, and never said to be unconfirmed.
-pub const NOT_SENT: &str = "not_sent";
+pub const NOT_SENT_KEY: &str = "not_sent";
 
 /// How a cancelled outward action's summary starts: Inbox's card reads
 /// which it was from it (`client/app/src/asks/outwardDraft.ts`).
@@ -1303,7 +1303,7 @@ where
     }
     let outcome = match &ran {
         // Known never to have begun, whatever its words.
-        Ok(answer) if answer.get(NOT_SENT).is_some() => Err(one_line(answer[NOT_SENT].as_str().unwrap_or("it never reached the machine"), 240)),
+        Ok(answer) if answer.get(NOT_SENT_KEY).is_some() => Err(one_line(answer[NOT_SENT_KEY].as_str().unwrap_or("it never reached the machine"), 240)),
         // The machine refused the run: said not sent, unless its words say
         // the program had started (it ran out of time, or its end was lost).
         Ok(answer) if answer.get("refused").is_some() => {

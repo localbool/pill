@@ -4244,7 +4244,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
             let why = preflight::refused_unsent(&mut preflight, why.into_message());
             // The hub's own send, its yes spent, is told it never ran: an
             // error alone is a lost answer there (`outward_email_cal::send_via`).
-            return if claimed { Ok(json!({ (outward_email_cal::NOT_SENT): why })) } else { Err(why) };
+            return if claimed { Ok(json!({ (outward_email_cal::NOT_SENT_KEY): why })) } else { Err(why) };
         }
         Err(why) => return Err(why.into_message()),
     };
