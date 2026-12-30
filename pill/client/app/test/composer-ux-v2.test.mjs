@@ -1400,6 +1400,23 @@ test("the pickers over a composer: Where it runs opens on the place chosen, its 
       const focus = await app.run(`(() => { const e = document.activeElement; return { words: e === ${M}, chip: e === document.querySelector(${J(at)}), is: e?.className ?? null }; })()`);
       assert.deepEqual([focus.words, focus.chip], [false, true], `${what}: ${J(focus)}`);
     }
+
+    step("a phone: a task's holders, more than there is room for, which share these lists' rules: scrolled to the one chosen, out to the popover's own edges");
+    const scope = { kind: "project", project }, held = ["Researcher", "Copy editor", "Data analyst", "Bookkeeper", "Translator", "Release manager", "Support", "Archivist"].map((name, i) => made(app, "role.create", { scope, name, harness: i % 2 ? "codex" : "claude-code" }));
+    const task = rows(app.hub, "item").find((i) => i.title === "Restart the dashboard proxy on dev"), outcome = rows(app.hub, "outcome").find((o) => o.title === "Companion app v1");
+    made(app, "item.hold", { item: task.id, holder: { kind: "agent", role: held[6] }, auto_dispatch: false });
+    await app.run(`(__pill.go(${J({ project, screen: { kind: "outcome", id: outcome.id, item: task.id } })}), true)`);
+    await app.until(`document.querySelector('.itm .chip')?.textContent.includes('Support')`, 20_000).catch(say(app, `document.querySelector('.itm')?.textContent`));
+    await app.run(`(document.querySelector('.itm .chip').click(), true)`);
+    await app.until(`[...document.querySelectorAll('.hdp[data-open] [role=option]')].some((r) => r.textContent.includes('Archivist'))`, 10_000);
+    const holders = await unmoved(app, `(() => {
+      const p = document.querySelector('.hdp[data-open]'), list = p.querySelector('.pkl'), on = list.querySelector('[role=option][aria-selected=true]'), c = getComputedStyle(list);
+      const n = (x) => Math.round(x * 10) / 10, [P, L, R] = [p, list, on].map((e) => e?.getBoundingClientRect());
+      return { chosen: on?.querySelector('.pkn').textContent.trim(), long: list.scrollHeight > list.clientHeight + 1, at: list.scrollTop, panel: p.scrollTop, top: n(L.top - P.top), right: n(P.right - L.right), gutter: R && n(L.right - R.right), seen: !!R && R.top >= L.top - 0.5 && R.bottom <= L.bottom + 0.5, fades: (c.maskImage || c.webkitMaskImage) !== 'none' };
+    })()`);
+    assert.ok(holders.long && holders.at > 0 && holders.panel === 0 && holders.chosen === "Support" && holders.seen, `its list scrolled to the holder chosen: ${J(holders)}`);
+    assert.deepEqual([holders.top, holders.right], [0, 0], `the list's top and right edges are the popover's: ${J(holders)}`);
+    assert.ok(holders.gutter >= 8 && !holders.fades, `the scrollbar clear of the rows, which fade under nothing: ${J(holders)}`);
   } finally {
     chain?.done();
     await app.close();
