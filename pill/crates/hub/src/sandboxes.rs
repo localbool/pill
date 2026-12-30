@@ -94,6 +94,18 @@ impl SandboxEndpoint {
     }
 }
 
+/// A thread's sandbox as its `create` answered
+/// ([`Sandboxes::create_thread_sandbox_ready`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadSandboxMade {
+    pub id: String,
+    /// The base it says it started from.
+    pub image: Option<String>,
+    /// Whether it says it runs already.
+    pub running: bool,
+    pub endpoint: Option<SandboxEndpoint>,
+}
+
 /// What `endpoint-revoke` (v1.4) did: no private link to the port made
 /// before works now; `was_open`, whether there was one to end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1895,6 +1907,24 @@ impl Sandboxes {
     /// says it started from (`image` in its answer, optional), so a thread
     /// that named one is never left on another.
     pub async fn create_thread_sandbox_said(&self, provider: &SandboxProvider, asked: &ThreadSandbox) -> Result<(String, Option<String>), PluginError> {
+        self.create_thread_sandbox_out(provider, asked).await.map(|(id, out)| (id, image_said(&out)))
+    }
+
+    /// As [`Sandboxes::create_thread_sandbox_said`], with what else the
+    /// plugin may say of it at once, so it is not asked again: whether it
+    /// runs already, and the private address of `port` in it (`endpoint`,
+    /// optional, as the call of that name answers, its `port` said). An
+    /// address is held to all [`Sandboxes::private_endpoint`]'s is: one that
+    /// is not is none said, never a refusal, and is asked for as before.
+    pub async fn create_thread_sandbox_ready(&self, provider: &SandboxProvider, asked: &ThreadSandbox, port: u16, loopback_http: bool) -> Result<ThreadSandboxMade, PluginError> {
+        let (id, out) = self.create_thread_sandbox_out(provider, asked).await?;
+        let said = &out["endpoint"];
+        let endpoint = (said["port"].as_u64() == Some(u64::from(port))).then(|| self.endpoint_said(provider, said, loopback_http).ok()).flatten();
+        Ok(ThreadSandboxMade { id, image: image_said(&out), running: out["state"].as_str() == Some("running"), endpoint })
+    }
+
+    /// Makes a thread's sandbox: its id, and the plugin's whole answer.
+    async fn create_thread_sandbox_out(&self, provider: &SandboxProvider, asked: &ThreadSandbox) -> Result<(String, Value), PluginError> {
         // A size's name is no base: a thread's sandbox is always of the
         // provider's base size, and its plugin would read it as a size.
         if let Some(image) = asked.image.as_deref().filter(|i| *i != pill_proto::sandbox_jobs::SANDBOX_IMAGE_DEFAULT && provider.names_size(i)) {
@@ -1932,7 +1962,7 @@ impl Sandboxes {
         let id = out["id"].as_str().ok_or_else(|| refused("create: the plugin gave no sandbox `id`".into()))?;
         let id = sandbox_id(id).map_err(refused)?.to_owned();
         self.forget_lists(provider);
-        Ok((id, image_said(&out)))
+        Ok((id, out))
     }
 
     /// The private HTTPS address of `port` in a sandbox (v1.1 `endpoint`),
@@ -1957,6 +1987,12 @@ impl Sandboxes {
         let sandbox = sandbox_id(sandbox)?;
         let port = port.to_string();
         let out = self.run(provider, &["endpoint", "--", sandbox, "--port", &port]).await.map_err(|why| redact_token(&why))?;
+        self.endpoint_said(provider, &out, loopback_http)
+    }
+
+    /// The private address a plugin's answer says, checked
+    /// ([`Sandboxes::private_endpoint`]).
+    fn endpoint_said(&self, provider: &SandboxProvider, out: &Value, loopback_http: bool) -> Result<SandboxEndpoint, String> {
         if out["public"].as_bool() != Some(false) {
             return Err("endpoint: the plugin did not say the address is private".into());
         }

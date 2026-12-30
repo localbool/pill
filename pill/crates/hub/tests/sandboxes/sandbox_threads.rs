@@ -9013,8 +9013,9 @@ async fn a_threads_own_repository_that_could_never_be_seeded_is_said_before_any_
 
 /// A fresh sandbox the thread's own repository could not be seeded into
 /// for the sandbox's own doing (its workspace could not be made) is let go
-/// at once, never connected, and the next provider is tried; with none
-/// left, why each failed is said.
+/// at once and the next provider is tried; with none left, why each failed
+/// is said. Its server is started and reached while it is seeded, so it may
+/// have been dialled by then: it is never the thread's, nor given a turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_fresh_sandbox_that_fails_its_seeding_is_let_go_and_the_next_provider_tried() {
     let mut m = setup_many("sandbox-seed-failover", &[("Lab Sandbox", CLOUD), ("Mock Cloud", CLOUD)]).await;
@@ -9029,10 +9030,21 @@ async fn a_fresh_sandbox_that_fails_its_seeding_is_let_go_and_the_next_provider_
     let why = m.hub.sandbox_links.ensure_ready(&thread, &providers, EnsureOpts { contact: false, project: Some(project), image: None }).await.expect_err("never made ready");
     assert!(why.contains("Lab Sandbox") && why.contains("Mock Cloud") && why.contains("its workspace could not be made"), "{why}");
     assert!(!why.contains("ghp_seedKeyNeverSaid9"), "{why}");
-    for p in &m.provs {
+    assert_eq!(why.matches("its workspace could not be made").count(), 2, "each says that, never that its server was not reached: {why}");
+    assert!(m.hub.sandbox_links.binding(&thread).is_none() && m.hub.sandbox_links.live(&thread).is_none(), "neither is the thread's");
+    for p in &mut m.provs {
         assert_eq!(lines(&p.here.join("created-args")).len(), 1, "{}: made once", p.provider.name);
         assert_eq!(lines(&p.here.join("destroyed")).len(), 1, "{}: let go at once", p.provider.name);
-        assert!(lines(&p.here.join("endpoints")).is_empty(), "{}: never connected", p.provider.name);
+        // One reached all the same was closed, with nothing asked of it.
+        while let Ok(mut conn) = p.sandboxd.conns.try_recv() {
+            let ended = loop {
+                match conn.next().await {
+                    Ok(frame) => assert!(!matches!(frame, HubFrame::CreateThread(_) | HubFrame::StartTurn(_)), "{}: given a turn", p.provider.name),
+                    Err(why) => break why,
+                }
+            };
+            assert!(ended.starts_with("closed"), "{}: {ended}", p.provider.name);
+        }
     }
 }
 
