@@ -808,6 +808,72 @@ fn the_legacy_webhook_fields_are_marked_deprecated() {
     assert!(validator.validate(&legacy).is_empty());
 }
 
+/// One rule for a version, wherever a manifest is read: the published
+/// schema, the record's and the hub's own check, and the check of each kind
+/// of manifest take and refuse the same ones.
+#[test]
+fn a_version_is_one_to_the_schema_and_to_every_check_alike() {
+    let schema = schema();
+    let pattern = Regex::new(schema["properties"]["version"]["pattern"].as_str().unwrap()).unwrap();
+    let validator = Validator::new(&schema);
+    let cases = [
+        ("0.0.0", true),
+        ("0.1.0", true),
+        ("10.20.30", true),
+        ("1.0.0-rc.1", true),
+        ("1.0.0+build.5", true),
+        ("1.0.0-rc.1+build.5", true),
+        ("1.0.0-0.3.7", true),
+        ("1.0.0-rc-1.x+b-5", true),
+        ("1.0.0--", true),
+        // A date: numbers may start with 0, as they always might.
+        ("2026.01.05", true),
+        ("", false),
+        ("1", false),
+        ("1.0", false),
+        ("1.0.0.0", false),
+        ("v1.0.0", false),
+        ("1.0.x", false),
+        (" 1.0.0", false),
+        ("1.0.0 ", false),
+        ("1.0.0\n", false),
+        ("1.0.0-", false),
+        ("1.0.0+", false),
+        ("1.0.0-+", false),
+        ("1.0.0-+build.5", false),
+        ("1.0.0-rc.", false),
+        ("1.0.0-.rc", false),
+        ("1.0.0-rc..1", false),
+        ("1.0.0-rc.1+", false),
+        ("1.0.0+a..b", false),
+        ("1.0.0+a+b", false),
+        ("1.0.0-rc_1", false),
+        ("1.0.0-rc\n1", false),
+        ("1.0.0-\u{202E}x", false),
+        ("1.0.0-é", false),
+        // Digits, and not ASCII's.
+        ("\u{661}.0.0", false),
+    ];
+    for (version, ok) in cases {
+        assert_eq!(pattern.is_match(version), ok, "the schema: {version:?}");
+        assert_eq!(pill_proto::places::plugin_version_ok(version), ok, "the record and the hub: {version:?}");
+        let with = |mut manifest: Value| {
+            manifest["version"] = json!(version);
+            manifest
+        };
+        for base in [channel(), template(), sandbox()] {
+            let wrong = validator.validate(&with(base));
+            assert_eq!(wrong.is_empty(), ok, "{version:?}: {}", list(&wrong));
+        }
+        let versioned = |wrong: &[String]| !wrong.iter().any(|why| why.contains("version"));
+        let said: pill_plugin::manifest::Manifest = serde_json::from_value(with(channel())).unwrap();
+        assert_eq!(versioned(&said.check(None)), ok, "a channel's: {version:?}: {:?}", said.check(None));
+        assert_eq!(rust_verdict(&with(template())).unwrap().is_ok(), ok, "an integration's: {version:?}");
+        let said = pill_proto::places::SandboxPluginManifest { id: "dev.example.lab".into(), name: "Lab".into(), version: version.into(), kind: "sandbox".into(), run: pill_proto::places::SandboxPluginRun { command: "./lab".into() }, secrets: Vec::new(), setup_url: None, setup_note: None };
+        assert_eq!(versioned(&said.check()), ok, "a sandbox provider's: {version:?}: {:?}", said.check());
+    }
+}
+
 #[test]
 fn every_package_and_fixture_validates() {
     let schema = schema();

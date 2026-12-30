@@ -2475,14 +2475,14 @@ struct SandboxPace {
 /// default asks for none): `said` by its provider and another, or not said
 /// by a provider it went to past the one it asked first (one it is pinned
 /// to, or its first, is the one it asked for that base). None otherwise.
-/// Each name is shown with no control character (none can forge a line of
-/// its own), hidden through `hide` both before (a secret that holds one,
+/// Each name is shown with no control, bidi or invisible character (none can
+/// forge a line of its own, or turn one round), hidden through `hide` both before (a secret that holds one,
 /// such as one of many lines, is hidden whole) and after (a secret one
 /// split is never joined again unhidden).
 fn image_warning(provider: &str, asked: Option<&str>, said: Option<&str>, reason: pill_proto::sandbox_jobs::PlacementReason, hide: impl Fn(&str) -> String) -> Option<String> {
     use pill_proto::sandbox_jobs::PlacementReason;
     let wanted = asked.map(str::trim).filter(|i| !i.is_empty() && !i.eq_ignore_ascii_case(pill_proto::sandbox_jobs::SANDBOX_IMAGE_DEFAULT))?;
-    let shown = |text: &str| hide(&hide(text).chars().filter(|c| !c.is_control()).collect::<String>());
+    let shown = |text: &str| hide(&hide(text).chars().filter(|c| pill_proto::places::sandbox_provider_name_takes(*c)).collect::<String>());
     match said {
         Some(said) if !pill_proto::places::started_from(wanted, said) => Some(format!("sandbox: warning: {} has no `{}` base; it started from `{}` instead\n", shown(provider), shown(wanted), shown(said))),
         None if reason != PlacementReason::Primary && reason != PlacementReason::Pinned => {
@@ -2498,7 +2498,7 @@ fn image_warning(provider: &str, asked: Option<&str>, said: Option<&str>, reason
 /// (`provider`) starts from another base: `asked` of it, or `said` by it.
 /// None where the two are alike. Shown and hidden as [`image_warning`]'s.
 fn default_image_warning(first: (&str, &str), provider: &str, asked: &str, said: Option<&str>, hide: impl Fn(&str) -> String) -> Option<String> {
-    let shown = |text: &str| hide(&hide(text).chars().filter(|c| !c.is_control()).collect::<String>());
+    let shown = |text: &str| hide(&hide(text).chars().filter(|c| pill_proto::places::sandbox_provider_name_takes(*c)).collect::<String>());
     let (name, template) = first;
     let started = said.unwrap_or(asked);
     if pill_proto::places::started_from(template, started) {
@@ -20729,6 +20729,9 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert!(!forged.trim_end_matches('\n').chars().any(char::is_control), "{forged:?}");
         let forged = image_warning("Mo\u{1b}ck", Some("pill-rust"), None, Failover, plain).unwrap();
         assert!(forged.contains(" Mock did not say") && !forged.trim_end_matches('\n').chars().any(char::is_control), "{forged:?}");
+        // Nor is one turned round or cut by what does not show.
+        let turned = image_warning("Mo\u{202E}ck", Some("pill-\u{200B}rust"), Some("def\u{2066}ault"), Failover, plain).unwrap();
+        assert_eq!(turned, "sandbox: warning: Mock has no `pill-rust` base; it started from `default` instead\n");
         // A secret of many lines is hidden whole, before its line breaks go.
         let many = |text: &str| crate::sandboxes::redact(text, &["line-one\nline-two"]);
         for said in [Some("default"), None] {

@@ -37,6 +37,24 @@ pub(crate) fn plugin_name_plain(name: &str) -> R<()> {
     pill_proto::places::check_plain_name("the plugin's name", name.trim()).or_else(invalid)
 }
 
+/// What an ask to install or update a plugin says of it in the ask's title
+/// beside its name: its version, one its manifest may say
+/// (`places::plugin_version_ok`), and what it asks to reach and read, each
+/// plain text on one line. A thread's is refused before it is asked, and
+/// the command itself here, whoever sends it.
+pub(crate) fn plugin_said_plain(version: &str, permissions: &PluginPermissions) -> R<()> {
+    named(version, "the plugin's version")?;
+    if !pill_proto::places::plugin_version_ok(version) {
+        return invalid("the plugin's version is not one such as `1.0.0` or `1.0.0-rc.1`: MAJOR.MINOR.PATCH, in plain letters, digits, `.`, `-` and `+`");
+    }
+    for (asked, what) in [(&permissions.network, "a host it may reach"), (&permissions.files, "a file it may read")] {
+        for one in asked {
+            pill_proto::places::check_plain_name(what, one).or_else(invalid)?;
+        }
+    }
+    Ok(())
+}
+
 fn plugin_parts(a: &PluginInstall) -> R<()> {
     let id = a.id.trim();
     if id.is_empty()
@@ -63,14 +81,11 @@ fn offered(
     permissions: &PluginPermissions,
     offers: &PluginOffers,
 ) -> R<()> {
-    named(version, "the plugin's version")?;
+    plugin_said_plain(version, permissions)?;
     if !hash.starts_with("sha256:") || hash.len() <= "sha256:".len() {
         return invalid("the manifest's hash is `sha256:` and its digest");
     }
     named(package, "the folder the package is in")?;
-    for host in &permissions.network {
-        named(host, "a host it may reach")?;
-    }
     for kind in &offers.addresses {
         if !ADDRESS_KINDS.contains(&kind.as_str()) {
             return invalid(format!(

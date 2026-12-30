@@ -225,7 +225,6 @@ macro_rules! pattern {
 }
 
 pattern!(reverse_dns, r"^[a-z][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$");
-pattern!(semver, r"^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$");
 pattern!(env_name, r"^[A-Z_][A-Z0-9_]*$");
 pattern!(snake, r"^[a-z][a-z0-9_]*$");
 pattern!(tag, r"^[a-z][a-z0-9_-]*$");
@@ -5261,7 +5260,7 @@ impl Header<'_> {
         if self.name.trim().is_empty() {
             wrong.push("name is empty".into());
         }
-        if !semver().is_match(self.version) {
+        if !pill_proto::places::plugin_version_ok(self.version) {
             wrong.push(format!("version {:?} is not MAJOR.MINOR.PATCH", self.version));
         }
         if self.kind != expected_kind {

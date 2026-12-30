@@ -2301,17 +2301,7 @@ impl SandboxPluginManifest {
         if self.name.trim().is_empty() {
             wrong.push("`name` is empty".into());
         }
-        // What follows the numbers (`-rc.1`, then `+build.5`) is dotted
-        // parts of plain letters, digits and `-`, none of them empty: a
-        // version is shown beside the name.
-        let semver = |v: &str| {
-            let (v, build) = v.split_once('+').map_or((v, None), |(v, build)| (v, Some(build)));
-            let (core, pre) = v.split_once('-').map_or((v, None), |(core, pre)| (core, Some(pre)));
-            let dotted = |text: &str| text.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
-            let parts: Vec<&str> = core.split('.').collect();
-            parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) && pre.is_none_or(dotted) && build.is_none_or(dotted)
-        };
-        if !semver(&self.version) {
+        if !plugin_version_ok(&self.version) {
             wrong.push(format!("`version` `{}` is not a version such as `1.0.0`", self.version));
         }
         if self.run.command.trim().is_empty() {
@@ -2325,6 +2315,23 @@ impl SandboxPluginManifest {
         }
         wrong.iter().map(|why| escape_unseen(why)).collect()
     }
+}
+
+/// Whether `version` is one a plugin of any kind may say (`version` in its
+/// `pill-plugin.json`): three numbers, then optionally a pre-release
+/// (`-rc.1`) and a build (`+build.5`), in that order, each of dotted parts of
+/// ASCII letters, digits and `-`, none of them empty. It is shown beside the
+/// plugin's name, an ask's title included, so nothing else is in it. The one
+/// rule: the record, the hub and every manifest's check ask this, and the
+/// published schema's `pattern` (docs/plugins/pill-plugin.schema.json) is
+/// held to it by a test. Wider than semver in one thing: a number may start
+/// with `0`, as in a date (`2026.01.05`), since no version is ordered here.
+pub fn plugin_version_ok(version: &str) -> bool {
+    let (rest, build) = version.split_once('+').map_or((version, None), |(rest, build)| (rest, Some(build)));
+    let (core, pre) = rest.split_once('-').map_or((rest, None), |(core, pre)| (core, Some(pre)));
+    let dotted = |text: &str| text.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    let numbers: Vec<&str> = core.split('.').collect();
+    numbers.len() == 3 && numbers.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) && pre.is_none_or(dotted) && build.is_none_or(dotted)
 }
 
 /// Whether `program` (a manifest's `run.command`) stays inside `folder`:
@@ -2422,6 +2429,16 @@ pub fn sandbox_provider_name_takes(c: char) -> bool {
 pub fn sandbox_provider_name_shows(c: char) -> bool {
     let shapes = matches!(c, '\u{200C}' | '\u{200D}' | '\u{180B}'..='\u{180D}' | '\u{180F}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}');
     sandbox_provider_name_takes(c) && !(c.is_whitespace() || c == '\u{2800}' || shapes)
+}
+
+/// Whether a sandbox's id may hold `c`: a character that shows on its own
+/// ([`sandbox_provider_name_shows`]) or a plain space. No control character
+/// (a line break, a tab, NUL), no bidi or invisible mark, and no joiner or
+/// blank either: an id is told apart by reading it, and is said in a job's
+/// `sandbox:` lines. The sandbox SDK's `sandbox_id`, which the providers'
+/// plugins check theirs with, holds the same set (a test there).
+pub fn sandbox_id_takes(c: char) -> bool {
+    c == ' ' || sandbox_provider_name_shows(c)
 }
 
 /// Text a plugin wrote, as a check, a refusal or a job's line says it: each
@@ -2897,6 +2914,29 @@ mod tests {
         for same in ["", "quota: 5 of 5, see https://example.com/a?b=c", "Café 沙箱", "\u{1F468}\u{200D}\u{1F4BB} \u{2601}\u{FE0F}", "می\u{200C}خواهم", "a\\b"] {
             assert_eq!(escape_unseen(same), same);
         }
+    }
+
+    /// A version is three numbers with, past them, dotted parts none of
+    /// which is empty: never a character an ask's title would hide or turn.
+    #[test]
+    fn a_plugins_version_is_numbers_and_dotted_parts_in_plain_ascii() {
+        for good in ["0.0.0", "10.20.30", "1.0.0-rc.1", "1.0.0+build.5", "1.0.0-rc.1+build.5", "1.0.0-0.3.7", "1.0.0--", "1.0.0+a-b", "2026.01.05"] {
+            assert!(plugin_version_ok(good), "{good:?}");
+        }
+        for bad in ["", " ", "1", "1.0", "1.0.0.0", "v1.0.0", "1..0", "1.0.x", " 1.0.0", "1.0.0 ", "1.0.0\n", "1.0.0-", "1.0.0+", "1.0.0-rc.", "1.0.0-.rc", "1.0.0-rc..1", "1.0.0+a..b", "1.0.0+a+b", "1.0.0-+b", "1.0.0-rc_1", "1.0.0-\u{202E}x", "\u{661}.0.0"] {
+            assert!(!plugin_version_ok(bad), "{bad:?}");
+        }
+    }
+
+    /// An id holds what shows on its own, and a plain space.
+    #[test]
+    fn a_sandboxs_id_holds_only_what_is_seen() {
+        assert!("pill-thr_01.a:b/c@d 沙é".chars().all(sandbox_id_takes));
+        for c in ['\0', '\t', '\n', '\r', '\u{1B}', '\u{7F}', '\u{85}', '\u{A0}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{202E}', '\u{2028}', '\u{2066}', '\u{2800}', '\u{3000}', '\u{3164}', '\u{FE0F}', '\u{FEFF}', '\u{E0041}'] {
+            assert!(!sandbox_id_takes(c), "U+{:04X}", c as u32);
+        }
+        // Whatever a name refuses, an id does too.
+        assert!((char::MIN..=char::MAX).all(|c| sandbox_provider_name_takes(c) || !sandbox_id_takes(c)));
     }
 
     /// Words over several lines read on along one, nothing else of them

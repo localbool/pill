@@ -1784,16 +1784,18 @@ fn dirty_paths_said(lines: &[&str]) -> Vec<String> {
 }
 
 /// A sandbox's id as a plugin is given it (after `--`): never one it could
-/// take for an option, nor one that breaks a line.
+/// take for an option, nor one that breaks a line, turns it round or hides
+/// some of it ([`crate::places::sandbox_id_takes`]). The one rule: a job's
+/// ask, the hub and what a plugin answers are held to it.
 pub fn sandbox_id_ok(id: &str) -> Result<&str, String> {
     if id.is_empty() {
         return Err("name the sandbox: `sandbox`".into());
     }
+    if !id.chars().all(crate::places::sandbox_id_takes) {
+        return Err("a sandbox's id holds no line break, control or invisible character".into());
+    }
     if id.starts_with('-') {
         return Err(format!("`{id}` is not a sandbox's id: it starts with `-`"));
-    }
-    if id.contains(['\0', '\n', '\r']) {
-        return Err("a sandbox's id holds no line break or NUL".into());
     }
     Ok(id)
 }

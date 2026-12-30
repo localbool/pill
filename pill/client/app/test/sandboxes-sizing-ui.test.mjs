@@ -15,6 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { asEnglish } from "./i18n-english.mjs";
 import { hubHidden } from "./hub-hidden.mjs";
+import { load } from "./ts.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
@@ -26,13 +27,16 @@ const stub = new Proxy(function () {}, {
   construct: () => stub,
 });
 
+/** How a plugin's own words are shown: a module with nothing of a page in it, so always the real one. */
+const SHOWN = await load("settings/shownText");
+
 /** `src/<rel>.tsx` with no page: JSX draws nothing (or what `h` makes of it), imports are `stub` but those named in `real`. */
 async function loadTsx(rel, real = {}, h = () => null) {
   const js = ts.transpileModule(source(`${rel}.tsx`), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__h", jsxFragmentFactory: "__F" },
   }).outputText;
   const deps = `__sp0b_${Math.random().toString(36).slice(2)}`;
-  globalThis[deps] = { real, stub, h };
+  globalThis[deps] = { real: { "./shownText": SHOWN, ...real }, stub, h };
   const body = js
     .replace(/^import\s+["'][^"']+["'];?\s*$/gm, "")
     .replace(/^import\s+\{([^}]*)\}\s+from\s+["']([^"']+)["'];?\s*$/gm, (_, names, spec) => {

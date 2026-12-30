@@ -872,8 +872,7 @@ impl Manifest {
         if self.name.trim().is_empty() {
             wrong.push("name is empty".into());
         }
-        let version = Regex::new(r"^\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$").unwrap();
-        if !version.is_match(&self.version) {
+        if !pill_proto::places::plugin_version_ok(&self.version) {
             wrong.push(format!("version {:?} is not MAJOR.MINOR.PATCH", self.version));
         }
         if self.kind != "channel" {

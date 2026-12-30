@@ -4401,7 +4401,17 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
             PluginAttachKind::Sandbox => super::places::provider_named,
             PluginAttachKind::Channel => super::channel::plugin_name_plain,
         }),
-        Command::PluginInstall(a) => super::channel::plugin_name_plain(&a.name),
+        // What its ask's title says: the name, the version and what it asks
+        // for that it did not before. An update names the plugin by its id,
+        // as sent, there or not.
+        Command::PluginInstall(a) => {
+            super::channel::plugin_name_plain(&a.name)?;
+            super::channel::plugin_said_plain(&a.version, &a.permissions)
+        }
+        Command::PluginUpdate(a) => {
+            pill_proto::places::check_plain_name("the plugin's id", &a.plugin).or_else(invalid)?;
+            super::channel::plugin_said_plain(&a.version, &a.permissions)
+        }
         // The name first: it is the thread's own words, and says nothing of
         // the provider. Then a size its provider does not have, or a number
         // past its own: only of a provider the thread reaches, never told of
@@ -8837,6 +8847,56 @@ mod tests {
             for (command, args) in named(name) {
                 let sent = s.send(&inside, command, args);
                 assert!(matches!(sent, Ok(Output::Raised { .. })), "{command} {name:?}: {sent:?}");
+            }
+        }
+    }
+
+    /// What an ask to install or update a plugin says in its title beside the
+    /// name (the version, the plugin's id, what it newly asks to reach and
+    /// read) is plain text too: refused to a thread now, never asked.
+    #[test]
+    fn a_plugin_asks_title_never_holds_what_would_forge_or_turn_it() {
+        let mut s = Sizing::new();
+        let inside = s.inside.clone();
+        let install = json!({ "id": "dev.example.chat", "name": "Chat", "version": "1.0.0", "kind": "channel", "manifest_hash": "sha256:9f2a", "source": { "kind": "file", "path": "/opt/plugins/chat" }, "package": "/opt/plugins/chat" });
+        let update = json!({ "plugin": "dev.example.chat", "version": "1.1.0", "manifest_hash": "sha256:9f2b", "package": "/opt/plugins/chat" });
+        let commands = [("plugin.install", &install), ("plugin.update", &update)];
+        let mut refused = |command: &str, args: Value, why: &str| match s.send(&inside, command, args.clone()) {
+            Err(Rejected::Invalid { reason }) => {
+                assert!(reason.contains(why), "{command} {args}: {reason}");
+                assert!(reason.chars().all(pill_proto::places::sandbox_provider_name_takes), "{reason:?}");
+            }
+            other => panic!("{command} {args}: {other:?}"),
+        };
+        for (command, args) in commands {
+            for version in ["", "  ", "1", "1.0.0 ", "1.0.0\nApproved: yes", "1.0.0\u{202E}x", "1.0.0-\u{200B}", "1.0.0\t", "1.0.0-rc.", "1.0.0-rc..1", "1.0.0+a+b"] {
+                let mut args = args.clone();
+                args["version"] = json!(version);
+                refused(command, args, "the plugin's version");
+            }
+            for (field, what) in [("network", "a host it may reach"), ("files", "a file it may read")] {
+                for bad in ["", "ok.example\nforged", "ok.example\u{202E}x"] {
+                    let mut args = args.clone();
+                    args["permissions"] = json!({ field: [bad] });
+                    refused(command, args, what);
+                }
+            }
+        }
+        for id in ["", "dev.example.chat\nforged", "dev.example.\u{202E}chat"] {
+            let mut args = update.clone();
+            args["plugin"] = json!(id);
+            refused("plugin.update", args, "the plugin's id");
+        }
+        assert_eq!(s.store.all::<Ask>().unwrap().len(), 0, "none raised");
+        for (command, args) in commands {
+            for version in ["1.0.0-rc.1+build.5", "2026.01.05"] {
+                let mut args = args.clone();
+                args["version"] = json!(version);
+                args["permissions"] = json!({ "network": ["api.example.com", "*.example.com"], "files": ["~/Library/Café notes"] });
+                match s.send(&inside, command, args) {
+                    Ok(Output::Raised { ask }) => assert!(ask.title.contains(version), "{}", ask.title),
+                    other => panic!("{command} {version}: {other:?}"),
+                }
             }
         }
     }
