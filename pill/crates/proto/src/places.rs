@@ -1894,6 +1894,36 @@ impl OverflowPolicy {
     }
 }
 
+/// The longest a provider is kept to pinned jobs before it goes back to
+/// normal by itself, in seconds: 7 days. Longer is until turned off.
+pub const PINNED_FOR_MOST_S: u32 = 7 * 24 * 3600;
+
+/// `pinned_only`: only jobs naming it or its sandbox.
+///
+/// Which heavy jobs a sandbox provider takes; `normal`: any. The line above
+/// is all a tool list says of it, once: a line for each value, or another
+/// on the field that takes it, costs every list more.
+///
+/// Never said in what a thread is told each turn ([`heavy_jobs_rule_for`]
+/// reads the providers alone, and this is kept beside their limits): a
+/// provider set aside and given back changes no prompt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderJobRouting {
+    #[default]
+    Normal,
+    PinnedOnly,
+}
+
+impl ProviderJobRouting {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProviderJobRouting::Normal => "normal",
+            ProviderJobRouting::PinnedOnly => "pinned_only",
+        }
+    }
+}
+
 /// One provider's sandbox job limits, as the member set them. What is left
 /// out is the default ([`ProviderJobLimits::max_jobs`] and the others).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1920,6 +1950,14 @@ pub struct ProviderJobLimits {
     /// Sandbox minutes a calendar month. None: no budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monthly_minutes: Option<u32>,
+    /// Which heavy jobs it takes, as set. None: normal. Read it with the
+    /// time ([`ProviderJobLimits::effective_routing`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<ProviderJobRouting>,
+    /// When a pinned-only provider is normal again by itself. None: once
+    /// it is turned off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_until: Option<Millis>,
 }
 
 impl ProviderJobLimits {
@@ -1953,6 +1991,35 @@ impl ProviderJobLimits {
 
     pub fn overflow_wait_s(&self) -> u32 {
         self.overflow_wait_s.unwrap_or(OVERFLOW_WAIT_DEFAULT_S).min(OVERFLOW_WAIT_MOST_S)
+    }
+
+    /// Its routing as set, its time left aside.
+    pub fn routing(&self) -> ProviderJobRouting {
+        self.routing.unwrap_or_default()
+    }
+
+    /// Its routing at `now_ms`: normal from the moment its time is up,
+    /// whether or not the record was told yet.
+    pub fn effective_routing(&self, now_ms: Millis) -> ProviderJobRouting {
+        if self.is_pinned_only(now_ms) { ProviderJobRouting::PinnedOnly } else { ProviderJobRouting::Normal }
+    }
+
+    /// Whether at `now_ms` it takes only jobs that name it or a sandbox of
+    /// it.
+    pub fn is_pinned_only(&self, now_ms: Millis) -> bool {
+        self.routing == Some(ProviderJobRouting::PinnedOnly) && self.pinned_until.is_none_or(|until| now_ms < until)
+    }
+
+    /// How long it is still pinned-only at `now_ms`. None: it is not, or
+    /// has no end.
+    pub fn pinned_remaining_ms(&self, now_ms: Millis) -> Option<Millis> {
+        self.pinned_until.filter(|_| self.is_pinned_only(now_ms)).map(|until| until.saturating_sub(now_ms))
+    }
+
+    /// When its pinned-only time ran out, for one the record still holds as
+    /// pinned-only at `now_ms`. None: it runs on, has no end, or is normal.
+    pub fn pinned_ran_out(&self, now_ms: Millis) -> Option<Millis> {
+        self.pinned_until.filter(|until| self.routing == Some(ProviderJobRouting::PinnedOnly) && now_ms >= *until)
     }
 }
 
@@ -3777,6 +3844,32 @@ mod tests {
         assert!(!lab.allows_macos());
         lab.resources.macos = Some(SandboxMacosSpec::default());
         assert!(lab.allows_macos());
+    }
+
+    /// A provider's routing is read with the time: pinned-only until it is
+    /// turned off, or until its time is up, whether or not the record was
+    /// told. Unset, it is written nowhere.
+    #[test]
+    fn a_provider_is_pinned_only_until_its_time_is_up() {
+        let unset = ProviderJobLimits::default();
+        assert_eq!((unset.routing(), unset.effective_routing(5), unset.is_pinned_only(5), unset.pinned_remaining_ms(5), unset.pinned_ran_out(5)), (ProviderJobRouting::Normal, ProviderJobRouting::Normal, false, None, None));
+        assert_eq!(serde_json::to_string(&unset).unwrap(), "{}");
+        let kept = ProviderJobLimits { routing: Some(ProviderJobRouting::PinnedOnly), ..Default::default() };
+        assert!(!kept.is_empty() && kept.is_pinned_only(Millis::MAX));
+        assert_eq!((kept.pinned_remaining_ms(5), kept.pinned_ran_out(Millis::MAX)), (None, None), "it has no end");
+        assert_eq!(serde_json::to_string(&kept).unwrap(), r#"{"routing":"pinned_only"}"#);
+        let timed = ProviderJobLimits { pinned_until: Some(1_000), ..kept.clone() };
+        assert_eq!((timed.is_pinned_only(999), timed.pinned_remaining_ms(999), timed.pinned_ran_out(999)), (true, Some(1), None));
+        assert_eq!((timed.effective_routing(999), timed.effective_routing(1_000), timed.routing()), (ProviderJobRouting::PinnedOnly, ProviderJobRouting::Normal, ProviderJobRouting::PinnedOnly));
+        assert_eq!((timed.pinned_remaining_ms(1_000), timed.pinned_ran_out(1_000)), (None, Some(1_000)));
+        // A time kept with no routing says nothing.
+        let stray = ProviderJobLimits { pinned_until: Some(1_000), ..Default::default() };
+        assert_eq!((stray.is_pinned_only(1), stray.pinned_remaining_ms(1), stray.pinned_ran_out(2_000)), (false, None, None));
+        for (routing, word) in [(ProviderJobRouting::Normal, "normal"), (ProviderJobRouting::PinnedOnly, "pinned_only")] {
+            assert_eq!((routing.as_str(), serde_json::to_value(routing).unwrap()), (word, serde_json::json!(word)));
+        }
+        // A row from before reads as it did.
+        assert_eq!(serde_json::from_str::<ProviderJobLimits>(r#"{"max_jobs":3}"#).unwrap(), ProviderJobLimits { max_jobs: Some(JobCap::Count(3)), ..Default::default() });
     }
 
     /// The rule says nothing of macOS, not a byte, until a heavy-job

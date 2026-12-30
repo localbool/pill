@@ -692,7 +692,10 @@ mod budget {
         // sizing fields (`max_size`, `max_vcpu`, `max_ram_gb`); lazy tool,
         // never core. Measured 2228 B on boat.dev.
         // Its default template (`default_image`): was 2240 (2228).
-        ("sandbox_provider_update", 2368),
+        // Kept to pinned jobs (#92347, itm_01MB36E04NGTVZ45HXXNXNNBDK,
+        // 2026-12-30): `routing`, its one line said by its type alone, and
+        // `pinned_for_s`. Was 2368.
+        ("sandbox_provider_update", 2624), // 2623
         // Cards v2 V2 (itm_01MARBXCY83PS7WVX8DXQG2KB5, 2026-12-28): `data`'s
         // `blocks`, what each of the ten kinds is for and takes, and three
         // worked examples; offered by a hub that says `feat:cards_ux_v2`

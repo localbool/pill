@@ -13355,6 +13355,8 @@ mod tests {
                 overflow_wait_s: None,
                 daily_minutes: None,
                 monthly_minutes: None,
+                routing: None,
+                pinned_for_s: None,
                 max_size: None,
                 max_vcpu: None,
                 max_ram_gb: None,
@@ -13403,6 +13405,8 @@ mod tests {
             serde_json::json!({ "max_vcpu": 16 }),
             serde_json::json!({ "max_ram_gb": 0 }),
             serde_json::json!({ "max_size": "large", "use_for_heavy_jobs": true }),
+            serde_json::json!({ "routing": "pinned_only", "pinned_for_s": 3600 }),
+            serde_json::json!({ "routing": "normal" }),
         ] {
             assert!(super::sizing_by_member_only(&thread, &of(asked.clone())).is_ok(), "{asked}");
         }

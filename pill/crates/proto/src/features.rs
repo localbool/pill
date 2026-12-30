@@ -405,6 +405,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Unsaid, a browser goes on keeping its token as it did, and a hub takes
     // tokens from every device whatever is said here.
     hidden("web_token_hardening", "A browser's sign-in kept in an HttpOnly cookie or a key that never leaves it, not as a token a page can read"),
+    // The record takes and keeps a provider's routing, and the scheduler holds
+    // to it, whatever is said here; a hub from before it drops the fields
+    // unsaid, so the app draws and sends them only where this is said.
+    redpill("sandbox_provider_pinned_only", "Pinned-only routing mode with optional auto-expiry timer for heavy-job sandbox providers"),
 ];
 
 /// The features a hub says, and what it was told that names none.

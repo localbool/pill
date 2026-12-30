@@ -1277,6 +1277,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubFleetAutoStart(_)
         | Command::HubSandboxCounted(_)
         | Command::HubSandboxDescribed(_)
+        | Command::HubSandboxRoutingExpire(_)
         | Command::HubSandboxStatus(_)
         | Command::HubLeaseWait(_)
         | Command::HubTurnSandboxWait(_)
@@ -4421,6 +4422,7 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         // another.
         Command::SandboxProviderUpdate(a) => {
             a.name.as_deref().map_or(Ok(()), super::places::provider_named)?;
+            super::places::routing_asked(a)?;
             super::places::linux_sizing_checked(ctx, mine, a)
         }
         Command::NodeSetSkills(a) => super::upkeep::node_set_skills_checked(a),
@@ -9095,6 +9097,8 @@ mod tests {
             ("overflow_wait_s", json!(90)),
             ("daily_minutes", json!(0)),
             ("monthly_minutes", json!(0)),
+            ("routing", json!("normal")),
+            ("pinned_for_s", json!(0)),
         ] {
             let mut args = json!({ "max_size": "small" });
             args[field] = value;
