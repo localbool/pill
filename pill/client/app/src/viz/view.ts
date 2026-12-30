@@ -16,7 +16,7 @@
 // click one element and says what it is.
 
 import { HTML_MOST, STYLE_EMPTY as PICK_EMPTY, STYLE_KEYS as PICK_STYLES } from "../review/marks";
-import { guardSource, watchLoads } from "../shell/frameGuard";
+import { LEFT, guardSource, watchLoads, watchUnload } from "../shell/frameGuard";
 import type { GuardClock } from "../shell/frameGuard";
 import { activePalette } from "../appearance/active";
 import { withAlpha } from "../appearance/color";
@@ -345,88 +345,7 @@ const heardByTest = (): ((frame: HTMLIFrameElement, m: unknown) => void) | undef
 };
 
 /** Why a view's frame was ended, beyond its loads (`LOAD_ENDS`). */
-export const LEFT = "the page left for another document";
-
-/**
- * How long after the app's window says it may go (`beforeunload`), or is back (`pageshow`), a frame's `leave` may still be
- * the app's own doing. The frame hears the same event after the app does, in a process of its own in some browsers, and
- * says so over a port: it is heard after a `setTimeout(0)` of the app's in Chromium, WebKit and Firefox alike, and one
- * said as the app was put away is heard only once it is back, after `pageshow`.
- */
-export const UNLOAD_SETTLE_MS = 1000;
-
-const timeouts: GuardClock = {
-  set: (fn, ms) => setTimeout(fn, ms),
-  clear: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
-};
-
-export interface UnloadWatch {
-  /** Whether a frame's `leave`, heard now, is told of the app's own going: each of the app's events excuses one. */
-  excuses(): boolean;
-  /** Hears no more; its wait is cleared. */
-  stop(): void;
-}
-
-/**
- * Tells a frame's `leave` that the app itself caused (it reloads, closes or goes elsewhere, and every frame in it hears
- * `beforeunload` and `pagehide` too) from a page's own navigation. Only the app's window (`ear`) is believed, never the
- * frame. The app's `beforeunload` excuses one `leave` and its `pagehide` one, as a frame says one for each; a page that
- * navigates says two of its own (as it starts, as it goes), so even one that does so in that moment is ended by the
- * second. An excuse not used is taken back `UNLOAD_SETTLE_MS` after an unload that never came (cancelled, a download) and
- * after the app is back from the back/forward cache. The port stays open throughout: what the page still says is heard.
- */
-export function watchUnload(ear: Pick<Window, "addEventListener" | "removeEventListener">, clock: GuardClock = timeouts): UnloadWatch {
-  let asked = false;
-  let hidden = false;
-  let timer: unknown = null;
-  const clear = () => {
-    if (timer !== null) clock.clear(timer);
-    timer = null;
-  };
-  // Counted from the app's next turn: a "Leave site?" dialog holds the app's timers, and all that came due while it was
-  // open would run at once as it closes, before what the frame said is heard.
-  const settle = () => {
-    clear();
-    timer = clock.set(() => {
-      timer = clock.set(() => {
-        timer = null;
-        asked = hidden = false;
-      }, UNLOAD_SETTLE_MS);
-    }, 0);
-  };
-  const onBeforeUnload = () => {
-    asked = true;
-    settle();
-  };
-  const onPageHide = () => {
-    clear();
-    hidden = true;
-  };
-  const onPageShow = () => {
-    if (asked || hidden) settle();
-  };
-  ear.addEventListener("beforeunload", onBeforeUnload, true);
-  ear.addEventListener("pagehide", onPageHide, true);
-  ear.addEventListener("pageshow", onPageShow, true);
-  return {
-    excuses() {
-      if (asked) {
-        asked = false;
-        return true;
-      }
-      const was = hidden;
-      hidden = false;
-      return was;
-    },
-    stop() {
-      clear();
-      asked = hidden = false;
-      ear.removeEventListener("beforeunload", onBeforeUnload, true);
-      ear.removeEventListener("pagehide", onPageHide, true);
-      ear.removeEventListener("pageshow", onPageShow, true);
-    },
-  };
-}
+export { LEFT };
 
 export interface ViewLink {
   /** Pick: on or off, over the port (asked before it opens, as it opens). */
@@ -440,7 +359,8 @@ export interface ViewLink {
  * frame's `hello`, from that frame's window, with `token` and a port; everything after goes over that port, which no
  * other document holds. Its loads are watched (`watchLoads`): the second counts only once the bridge's guard vouches for
  * it, and a third, a `reset`, an unvouched second or the page saying it leaves ends the frame (`onEnd`, once), but not a
- * `leave` of the app's own going (`watchUnload`, on `ear` too). `onMessage` hears the rest. A frame that never says hello is the caller's to time out (its host page never started).
+ * `leave` of the app's own going (`watchUnload`, on `ear` too), after which the guard is asked to vouch again. `onMessage`
+ * hears the rest. A frame that never says hello is the caller's to time out (its host page never started).
  */
 export function linkView(o: {
   frame: HTMLIFrameElement;
@@ -460,7 +380,12 @@ export function linkView(o: {
     ms: o.loadedMs,
     clock: o.clock,
   });
-  const unload = watchUnload(o.ear, o.clock);
+  const unload = watchUnload({
+    ear: o.ear,
+    ask: () => (port && loads.vouched ? (port.postMessage({ t: "vouch" }), true) : false),
+    end: (detail) => end(detail),
+    clock: o.clock,
+  });
   const stop = () => {
     if (done) return;
     done = true;
@@ -484,6 +409,7 @@ export function linkView(o: {
     if (!m) return;
     heardByTest()?.(o.frame, m);
     if (m.t === "leave") return unload.excuses() ? undefined : end(LEFT);
+    if (m.t === "loaded") unload.heard();
     if (m.t === "loaded" || m.t === "reset") return loads.heard(m.t);
     o.onMessage(m);
   };

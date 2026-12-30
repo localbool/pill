@@ -18,7 +18,11 @@
 //      page ran and does Pick's DOM work in a later task, so Pick and the vouch still work, no trap is ever handed the
 //      port, and a later wipe still ends the view.
 //   5. the app's own going (a reload, a navigation that never comes, its `pagehide` and `pageshow`) never ends an
-//      html-view, and one that navigates itself is still ended, in that moment and after it.
+//      html-view, and one that navigates itself is still ended, in that moment and after it; nor does it end a diagram
+//      frame, which still draws after it;
+//   6. an html-view that navigates on the excuse a cancelled "Leave site?" dialog left, then hangs its own process so it
+//      never says it goes, is ended: asked to vouch from then on, it cannot;
+//   7. that ask on a clock of the test's own: held while the app is put away, asked again once it is back.
 //
 // Part of `npm test`'s browser lane: Chromium, the headless Chrome `CHROME` names, driven by the app's playwright-core
 // (playwright-launch.mjs). Alone: `CHROME=<headless Chrome> node --test test/sandbox-frames-browser.test.mjs`; with
@@ -56,7 +60,7 @@ async function bundle() {
   writeFileSync(
     entry,
     [
-      `export { LOAD_ENDS, watchLoads } from ${src("shell/frameGuard.ts")};`,
+      `export { LOAD_ENDS, watchLoads, watchUnload } from ${src("shell/frameGuard.ts")};`,
       `export { LEFT, linkView, viewPage } from ${src("viz/view.ts")};`,
       `export { frameToken, framePage, readReply } from ${src("wiki/diagramFrame.ts")};`,
       `export { emptyFrame, frameSrc, handDoc } from ${src("shell/sandboxFrame.ts")};`,
@@ -120,15 +124,17 @@ window.mountDiagram = (name, mermaid, opts = {}) => {
   let port;
   rec.drawn = [];
   const loads = b.watchLoads({ ask: () => (port ? (port.postMessage({ token, t: "vouch" }), true) : false), end: (d) => (port?.close(), end(d)), ...opts });
+  const unload = b.watchUnload({ ear: window, ask: () => (port && loads.vouched ? (port.postMessage({ token, t: "vouch" }), true) : false), end: (d) => (port?.close(), end(d)) });
   addEventListener("message", (e) => {
     if (rec.ended || e.source !== f.contentWindow || e.source === null) return;
     const r = b.readReply(e.data, token);
     if (!r) return;
-    if (r.t === "leave") return (port?.close(), end(b.LEFT));
+    if (r.t === "leave") return unload.excuses() ? undefined : (port?.close(), unload.stop(), end(b.LEFT));
     if (r.t !== "ready" || port || !r.ok || !e.ports[0]) return;
     port = e.ports[0];
     port.onmessage = (ev) => {
       const p = b.readReply(ev.data, token);
+      if (p?.t === "loaded") unload.heard();
       if (p?.t === "loaded" || p?.t === "reset") loads.heard(p.t);
       else if (p?.t === "drawn") rec.drawn.push(p.ok);
     };
@@ -159,7 +165,7 @@ const EVIL_HTML = `<!doctype html><title>away</title><script>
 
 let server;
 let base;
-const hits = { away: 0 };
+const hits = { away: 0, beat: 0 };
 let browser;
 let page;
 
@@ -168,6 +174,14 @@ before(async () => {
   server = createServer((req, res) => {
     const url = new URL(req.url, "http://x");
     if (url.pathname === "/") return res.writeHead(200, { "content-type": "text/html", "content-security-policy": APP_CSP }).end(`<!doctype html><meta charset="utf-8"><title>host</title><body><script type="module" src="/host.js"></script></body>`);
+    // The app's page with no policy on what its frames may load (the mobile shells), so a view can reach another site.
+    if (url.pathname === "/open") return res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><meta charset="utf-8"><title>host</title><body><script type="module" src="/host.js"></script></body>`);
+    // A page that shows at once and never finishes loading, answered late; it beats for as long as it lives.
+    if (url.pathname === "/endless") {
+      const to = `http://${req.headers.host}/beat`;
+      return void setTimeout(() => res.writeHead(200, { "content-type": "text/html" }).write(`<!doctype html><p>not the view</p><script>setInterval(() => fetch("${to}", { mode: "no-cors" }), 100)</script>${" ".repeat(4096)}`), 400);
+    }
+    if (url.pathname === "/beat") return hits.beat++, void res.end("ok");
     if (url.pathname === "/sandbox/frame.html") return res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": SANDBOX_FRAME_CSP, "cache-control": "no-store" }).end(FRAME_HTML);
     if (url.pathname === "/host.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(HOST_JS);
     if (url.pathname === "/bundle.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(code);
@@ -424,7 +438,7 @@ test("4. html-view: nothing of the page's (a MessageEvent `data` getter, an elem
 test("5. html-view: the app's own reload, a navigation of its that never comes and its pagehide/pageshow never end one; a view that navigates itself is still ended", async () => {
   const own = await browser.newPage();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const settled = 1300; // past UNLOAD_SETTLE_MS (viz/view.ts)
+  const settled = 1300; // past UNLOAD_SETTLE_MS (shell/frameGuard.ts)
   try {
     const ready = () => until(() => own.evaluate(() => window.hostReady === true).catch(() => false), 10000, "the host page");
     const at = (name) => own.evaluate((n) => window.stateOf(n), name);
@@ -467,13 +481,21 @@ test("5. html-view: the app's own reload, a navigation of its that never comes a
 
     await mount("after");
     await mount("during");
+    const M = 'window.mermaid = { initialize() {}, render: async () => ({ svg: "<svg xmlns=\\"http://www.w3.org/2000/svg\\"/>" }) };';
+    await own.evaluate((m) => window.mountDiagram("dia", m), M);
+    await until(async () => (await at("dia")).ready && (await at("dia")).loads === 2, 9000, "the diagram frame");
     await appGoesNowhere();
+    await stays("dia", "a navigation of the app's that never came");
     await stays("after", "a navigation of the app's that never came");
     await stays("during", "a navigation of the app's that never came");
     await leaves("during");
     await ended("during");
     await sleep(settled);
     await stays("after", "past the wait");
+    await own.evaluate(() => window.mounts.dia.draw());
+    await until(async () => (await at("dia")).drawn.length > 0, 5000, "the diagram frame to draw after it");
+    await inView("dia", (to) => void setTimeout(() => (location.href = to), 0), `${base}/hang`);
+    await until(async () => (await at("dia")).ends.length > 0, 4000, "the diagram frame, gone elsewhere, to be taken down");
     await leaves("after");
     await ended("after");
 
@@ -506,4 +528,106 @@ test("5. html-view: the app's own reload, a navigation of its that never comes a
   } finally {
     await own.close();
   }
+});
+
+test("6. html-view: one that navigates on the excuse a cancelled dialog left, then hangs so it never says it goes, is ended", { skip: BROWSER === "chromium" ? false : "only Chromium puts the view in a process of its own here: elsewhere a view that hangs hangs the app" }, async () => {
+  const apart = await launchBrowser({ flags: ["--site-per-process", "--enable-features=IsolateSandboxedIframes"] });
+  try {
+    const own = await apart.newPage();
+    await own.goto(`${base}/open`);
+    await until(() => own.evaluate(() => window.hostReady === true).catch(() => false), 10000, "the host page");
+    const at = () => own.evaluate(() => window.stateOf("v"));
+    await own.evaluate(() => window.mountView("v", "<p>v</p>"));
+    await until(async () => (await at()).loads === 2, 9000, "the view");
+    await new Promise((r) => setTimeout(r, 300));
+    await own.mouse.click(5, 5);
+    const asked = own.waitForEvent("dialog");
+    await own.evaluate(() => {
+      addEventListener("beforeunload", (e) => (e.preventDefault(), (e.returnValue = "x")), { once: true });
+      setTimeout(() => (location.href = "/away.html"), 0);
+    });
+    await (await asked).dismiss();
+    hits.beat = 0;
+    const view = await (await own.$('iframe[title="v"]')).contentFrame();
+    await view.evaluate((to) => {
+      setTimeout(() => (location.href = to), 0);
+      setTimeout(() => { for (;;); }, 100);
+    }, `${base.replace("127.0.0.1", "localhost")}/endless`);
+    await until(() => hits.beat > 0, 5000, "the other page to show");
+    assert.deepEqual((await at()).ends, [], "nothing but the vouch can tell");
+    await until(async () => (await at()).ends.length > 0, 9000, "the view to be ended");
+    const s = await at();
+    assert.deepEqual([s.ends, s.framed, s.loads], [["the page left for another document"], false, 2]);
+    await new Promise((r) => setTimeout(r, 500));
+    const beats = hits.beat;
+    await new Promise((r) => setTimeout(r, 1000));
+    assert.equal(hits.beat, beats, "the other page is gone");
+  } finally {
+    await apart.close();
+  }
+});
+
+test("7. the vouch asked for after an excused leave: held while the app is put away, asked again once back, a sleep of the machine no silence, no answer the end", async () => {
+  const r = await page.evaluate(() => {
+    const mk = (answers) => {
+      let now = 0;
+      let id = 0;
+      const timers = new Map();
+      const clock = { set: (fn, ms) => (timers.set(++id, { fn, at: now + ms }), id), clear: (t) => void timers.delete(t) };
+      const run = (ms) => {
+        const to = now + ms;
+        for (;;) {
+          const next = [...timers].filter(([, t]) => t.at <= to).sort((a, b) => a[1].at - b[1].at)[0];
+          if (!next) break;
+          timers.delete(next[0]);
+          now = Math.max(now, next[1].at);
+          next[1].fn();
+        }
+        now = to;
+      };
+      const ear = new EventTarget();
+      const s = { asks: 0, ends: [], answers, pending: () => timers.size, run, say: (t) => ear.dispatchEvent(new Event(t)), jump: (ms) => ((now += ms), run(0)) };
+      // Answered before `ask` returns, as nothing real does: heard all the same.
+      s.w = window.b.watchUnload({ ear, clock, ask: () => (s.answers === "unloaded" ? false : (s.asks++, s.answers === true && s.w.heard(), true)), end: (d) => (s.ends.push(d), s.w.stop()) });
+      return s;
+    };
+    const out = {};
+    const a = mk(true);
+    out.none = a.w.excuses();
+    a.say("beforeunload");
+    out.once = [a.w.excuses(), a.w.excuses()];
+    a.run(20000);
+    out.answering = { asks: a.asks, ends: a.ends };
+    a.say("pagehide");
+    out.away = a.pending();
+    a.run(60000);
+    const before = a.asks;
+    a.say("pageshow");
+    out.back = a.asks - before;
+    a.answers = false;
+    a.run(6000);
+    out.stillWaiting = a.ends.length;
+    a.run(2000);
+    out.silent = a.ends;
+    out.left = a.pending();
+    const z = mk(false);
+    z.say("beforeunload");
+    z.w.excuses();
+    z.jump(3600000);
+    out.slept = z.ends.length;
+    const u = mk("unloaded");
+    u.say("beforeunload");
+    u.w.excuses();
+    u.run(19000);
+    out.unloaded = [u.ends.length, (u.run(1000), u.ends.length)];
+    // A clock that runs at once what it is given: nothing is kept as still to run, and nothing hangs.
+    const cleared = [];
+    const ear = new EventTarget();
+    const now = window.b.watchUnload({ ear, ask: () => true, end: () => {}, clock: { set: (fn) => (fn(), "ran"), clear: (t) => cleared.push(t) } });
+    ear.dispatchEvent(new Event("beforeunload"));
+    out.atOnce = [now.excuses(), (now.stop(), cleared)];
+    return out;
+  });
+  const LEFT = "the page left for another document";
+  assert.deepEqual(r, { none: false, once: [true, false], answering: { asks: 11, ends: [] }, away: 0, back: 1, stillWaiting: 0, silent: [LEFT], left: 0, slept: 0, unloaded: [0, 1], atOnce: [false, []] });
 });
