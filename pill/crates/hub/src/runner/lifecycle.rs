@@ -1125,10 +1125,11 @@ impl Runner {
                 // node took that one's frame all the same, so the files it
                 // brought are the session's, though it was given up unheard.
                 // By its name alone: never the running turn's frame, nor,
-                // unread, anyone's.
-                if let Some(turn) = of.as_ref().filter(|turn| stands == MarkStands::Astray && !self.compaction_ahead_of(&thread, turn)) {
+                // unread, anyone's; nor where it is of a compaction handed
+                // ahead of that turn ([`inline::SessionInline::compacts_ahead`]).
+                if let Some(turn) = of.as_ref().filter(|_| stands == MarkStands::Astray) {
                     if let Some(held) = self.inline_spent.get_mut(&thread) {
-                        held.begun(Some(turn));
+                        held.begun(Some(turn), seq);
                     }
                 }
             }
@@ -1180,7 +1181,7 @@ impl Runner {
                 // its answer: the files it brought are the session's. Never
                 // said by a compaction's start (above), which brought none.
                 if let Some(held) = self.inline_spent.get_mut(&thread) {
-                    held.begun(of.as_ref());
+                    held.begun(of.as_ref(), seq);
                 }
                 // Begun on a server as its thread left it: let go of there,
                 // so no machine runs it now.
@@ -1764,16 +1765,6 @@ impl Runner {
             Some(view) => view.record_turn(Some(named)).cloned(),
             None => Some(named.clone()),
         }
-    }
-
-    /// Whether what `thread`'s node was handed last is a compaction of the
-    /// hub's own ahead of `turn`: a start naming that turn is the
-    /// compaction's then, which brought no files.
-    fn compaction_ahead_of(&self, thread: &ThreadId, turn: &TurnId) -> bool {
-        self.transcripts.view(thread).is_some_and(|view| {
-            let (sent_turn, message) = sent_parts(&view.sent);
-            message.starts_with(COMPACT_MESSAGE) && sent_turn == Some(turn.as_str())
-        })
     }
 
     /// Whose `mark`, at `seq`, of the record's turn `of` is

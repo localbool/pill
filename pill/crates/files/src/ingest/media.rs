@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use pill_proto::{AttachmentClass, AttachmentMeta, Derivative};
 
-use super::{finished, hold, ingest_file, private_dir, real_dir, run_held, sniff, uploads_root, Cancel, IngestOptions, HEAD, INCOMING};
+use super::{finished, hold, ingest_file, private_dir, real_dir, run_held, sniff, uploads_root, Cancel, IngestOptions, Ran, HEAD, INCOMING};
 
 /// The largest copy kept: under the least any model that hears or watches
 /// takes inline (10 MiB), so it fits wherever any does.
@@ -362,7 +362,7 @@ fn said_by(cmd: &mut Command, limit: Duration, most: u64, cancel: &Cancel) -> Op
     });
     let ended = finished(&mut child, limit, cancel);
     let said = reader.join().ok()?;
-    if !ended || said.len() as u64 > most {
+    if ended != Ran::Well || said.len() as u64 > most {
         return None;
     }
     String::from_utf8(said).ok()
@@ -443,7 +443,7 @@ pub(super) fn convert_within(source: &Path, mime: &str, kind: Kind, work: &Path,
     let out = work.join(format!("preview.{}", recipe.ext()));
     let _ = std::fs::remove_file(&out);
     // One try: an encoder killed is never tried again under another.
-    if !run_held(&mut encoder(&ffmpeg, source, format, &recipe, &out), limit, MEDIA_CPU_SECONDS, cancel) || !made_as(&out, recipe.mime()) {
+    if run_held(&mut encoder(&ffmpeg, source, format, &recipe, &out), limit, MEDIA_CPU_SECONDS, cancel) != Ran::Well || !made_as(&out, recipe.mime()) {
         return None;
     }
     let back = probe(&ffprobe, &out, recipe.format(), left().min(PROBE_FOR), cancel).and_then(|p| p.seconds);

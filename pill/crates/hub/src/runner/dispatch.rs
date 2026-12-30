@@ -8568,6 +8568,12 @@ impl Runner {
         self.transcripts.set(thread, Meta::Sent(sent_value(row.turn.as_ref(), &message)));
         self.compacting_let_go.remove(thread);
         self.compacting.insert(thread.clone(), Compacting { message: message.clone(), node: node.clone(), connection, turn: row.turn.clone(), after_seq, waiting, carried_ask });
+        // Its start may name the turn it goes ahead of, and come once that is
+        // given up and another runs: never said to be of the files sent for
+        // that turn before.
+        if let Some((turn, held)) = row.turn.as_ref().zip(self.inline_spent.get_mut(thread)) {
+            held.compacts_ahead(turn, after_seq);
+        }
         // What an earlier one carried off with its node is over.
         self.carried_away.remove(thread);
         // A standalone one meets a member's ask only once it completes

@@ -1411,37 +1411,46 @@ fn end_of(turn: Option<&pill_proto::TurnId>) -> TurnMark {
     TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: turn.cloned() }
 }
 
+/// A turn handed with a PDF of 60 pages ([`World::hands_a_deck`]), its line
+/// lost with no word of it, and a compaction handed ahead of it on the next:
+/// taken by the node, its start not said; that turn.
+async fn compacted_ahead_of_the_deck(name: &str) -> (World, Dialled, pill_proto::TurnId) {
+    let compacts: Vec<&str> = TAKES_FILES.iter().copied().chain([HUB_COMPACT_FEATURE]).collect();
+    let world = World::with_files_as(name, "claude-code", |config| config.cold_boundary_ms = 1_000).await;
+    let (mut old, go) = world.dial_into_the_window(&compacts).await;
+    world.up(&go).await;
+    world.ran(&mut old).await;
+    let (_, deck) = world.hands_a_deck(&mut old).await;
+    // Its line gone with no word of it, and the thread idle past its
+    // cache's lifetime by when its node is back: it is compacted ahead
+    // of that turn, made again.
+    let world = world.parted(false, old).await;
+    let role = world.made("role", world.owner.clone(), "role.create", json!({ "scope": { "kind": "project", "project": world.project }, "name": "Worker", "harness": "claude-code", "model": "m-files", "auto_compact_cold_over": 50_000 })).await;
+    {
+        let record = rusqlite::Connection::open(world.hub.config.record_path()).unwrap();
+        record.busy_timeout(SOON).unwrap();
+        let with = json!({ "role": role, "context": { "used": 60_000, "limit": 1_000_000 } }).to_string();
+        assert_eq!(record.execute("UPDATE r_thread SET body = json_patch(body, ?1) WHERE id = ?2", [with.as_str(), world.thread.as_str()]).unwrap(), 1);
+    }
+    world.clock.advance(2_000);
+    let (mut line, go) = world.dial_into_the_window(&compacts).await;
+    world.up(&go).await;
+    let compaction = line.turn().await;
+    assert!(compaction.compact.is_some(), "the premise: compacted first: {compaction:?}");
+    assert_eq!(world.row().await.turn.as_ref(), Some(&deck), "ahead of that very turn");
+    line.applied(&compaction.id).await;
+    world.hub.settle().await;
+    (world, line, deck)
+}
+
 /// The start of a compaction the hub hands ahead of a turn whose frame was
 /// sent before, and never taken, says nothing of that frame's files, whether
 /// it names no turn or that very one: the turn stopped behind it, they are
 /// not the session's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_compactions_start_takes_no_files_of_the_turn_it_goes_ahead_of() {
-    let compacts: Vec<&str> = TAKES_FILES.iter().copied().chain([HUB_COMPACT_FEATURE]).collect();
     for names in [false, true] {
-        let world = World::with_files_as(&format!("compaction-start-{names}"), "claude-code", |config| config.cold_boundary_ms = 1_000).await;
-        let (mut old, go) = world.dial_into_the_window(&compacts).await;
-        world.up(&go).await;
-        world.ran(&mut old).await;
-        let (_, deck) = world.hands_a_deck(&mut old).await;
-        // Its line gone with no word of it, and the thread idle past its
-        // cache's lifetime by when its node is back: it is compacted ahead
-        // of that turn, made again.
-        let world = world.parted(false, old).await;
-        let role = world.made("role", world.owner.clone(), "role.create", json!({ "scope": { "kind": "project", "project": world.project }, "name": "Worker", "harness": "claude-code", "model": "m-files", "auto_compact_cold_over": 50_000 })).await;
-        {
-            let record = rusqlite::Connection::open(world.hub.config.record_path()).unwrap();
-            record.busy_timeout(SOON).unwrap();
-            let with = json!({ "role": role, "context": { "used": 60_000, "limit": 1_000_000 } }).to_string();
-            assert_eq!(record.execute("UPDATE r_thread SET body = json_patch(body, ?1) WHERE id = ?2", [with.as_str(), world.thread.as_str()]).unwrap(), 1);
-        }
-        world.clock.advance(2_000);
-        let (mut line, go) = world.dial_into_the_window(&compacts).await;
-        world.up(&go).await;
-        let compaction = line.turn().await;
-        assert!(compaction.compact.is_some(), "the premise: compacted first: {compaction:?}");
-        assert_eq!(world.row().await.turn.as_ref(), Some(&deck), "ahead of that very turn");
-        line.applied(&compaction.id).await;
+        let (world, mut line, deck) = compacted_ahead_of_the_deck(&format!("compaction-start-{names}")).await;
         line.piece(4, None, Some(start_of(names.then_some(&deck)))).await;
         world.shows_open(true).await;
         world.hub.settle().await;
@@ -1462,14 +1471,47 @@ async fn a_compactions_start_takes_no_files_of_the_turn_it_goes_ahead_of() {
     }
 }
 
+/// The same compaction, its turn stopped before it began, so the hub lets go
+/// of both and hands the next turn: its start comes only then, by the name of
+/// the turn it went ahead of. The files sent for that turn are still not the
+/// session's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_compactions_start_come_after_the_next_turn_was_handed_takes_no_files() {
+    let (world, mut line, deck) = compacted_ahead_of_the_deck("compaction-late").await;
+    let sent = || world.hub.transcripts.view(&world.thread).unwrap().sent;
+    assert!(sent().starts_with(&format!("{deck}:{COMPACT_MESSAGE}")), "the premise: handed ahead of it: {}", sent());
+    world.command("stop", "thread.interrupt", json!({ "thread": world.thread })).await;
+    let Some(HubFrame::Interrupt(stop)) = line.next(SOON).await else { panic!("not stopped") };
+    line.applied(&stop.id).await;
+    world.row_is("its turn ended, the compaction not begun", |row| row.turn.is_none()).await;
+    world.hub.settle().await;
+    assert_eq!(sent(), "", "the premise: let go of");
+    world.command("next", "thread.send", json!({ "thread": world.thread, "text": "Something else" })).await;
+    let next = line.turn().await;
+    assert!(next.compact.is_none() && native(&next.message).0 == 0, "{next:?}");
+    let named = world.row().await.turn.expect("the next turn runs");
+    assert!(named != deck && sent().starts_with(named.as_str()), "the premise: handed last: {}", sent());
+
+    // Only now does its node say that the compaction began, and ended.
+    line.piece(4, None, Some(start_of(Some(&deck)))).await;
+    world.shows_open(true).await;
+    world.hub.settle().await;
+    line.piece(5, None, Some(end_of(Some(&deck)))).await;
+    world.shows_open(false).await;
+    world.hub.settle().await;
+    line.begin(&next, 6).await;
+    assert!(!world.holds_the_deck(&mut line).await);
+    world.end().await;
+}
+
 /// A turn given up unheard, the turn after it running: its start come late,
 /// by its name, says its node took it after all, so its files count. One that
-/// names no turn, one that cannot be read against the record, and one of a
-/// compaction handed ahead of that turn say nothing of them.
+/// names no turn, one that cannot be read against the record, and another
+/// turn's say nothing of them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_given_up_turns_late_start_counts_its_files_by_its_name_alone() {
     use super::super::lifecycle::stands_for_test;
-    for (what, counts) in [("named", true), ("unnamed", false), ("unread", false), ("compaction", false), ("another", false)] {
+    for (what, counts) in [("named", true), ("unnamed", false), ("unread", false), ("another", false)] {
         let world = World::with_files(&format!("late-start-{what}")).await;
         let (mut line, go) = world.dial_into_the_window(TAKES_FILES).await;
         world.up(&go).await;
@@ -1493,13 +1535,6 @@ async fn a_given_up_turns_late_start_counts_its_files_by_its_name_alone() {
             "unread" => {
                 stands_for_test::unread(&world.thread);
                 late(start_of(Some(&deck))).await;
-            }
-            "compaction" => {
-                // As its node was last handed one ahead of the turn given up.
-                let sent = world.hub.transcripts.view(&world.thread).unwrap().sent;
-                world.hub.transcripts.set(&world.thread, Meta::Sent(format!("{deck}:{COMPACT_MESSAGE}1")));
-                late(start_of(Some(&deck))).await;
-                world.hub.transcripts.set(&world.thread, Meta::Sent(sent));
             }
             _ => late(start_of(Some(&pill_proto::IdGen::new().id(7)))).await,
         }
