@@ -302,6 +302,10 @@ pub fn check_with_slots(html: &str, declared_slots: Option<&[&str]>, kit: u32) -
                     script(&mut found, text, region.start, own);
                     kit2.script(&mut found, text, region.start, declared_slots);
                 }
+                Kind::Text => {
+                    emoji(&mut found, text, region.start);
+                    kit2.text(&mut found, text);
+                }
             }
         }
         kit2.finish(&mut found);
@@ -323,6 +327,8 @@ pub fn report(linted: &Linted, kit: u32) -> Option<String> {
     if linted.total == 0 {
         return None;
     }
+    // How to fix a rule's problems is said once, at the first of them.
+    let mut fixes = std::collections::HashSet::new();
     let told: Vec<String> = linted
         .issues
         .iter()
@@ -332,12 +338,13 @@ pub fn report(linted: &Linted, kit: u32) -> Option<String> {
             let whole = matches!(issue.rule, "empty" | "size");
             let at = if issue.line > 0 && !whole { format!("line {}", issue.line) } else { "the page".to_owned() };
             let found = if issue.found.is_empty() { String::new() } else { format!(" `{}`", issue.found) };
-            format!("- {at} [{}]{found}: {}", issue.rule, fix_of(issue.rule, kit))
+            let fix = if fixes.insert(issue.rule) { format!(": {}", fix_of(issue.rule, kit)) } else { String::new() };
+            format!("- {at} [{}]{found}{fix}", issue.rule)
         })
         .collect();
     let more = linted.total.saturating_sub(told.len());
     let mut text = format!(
-        "the page was not published: {} lint problem{} (fix each and publish again; `sidebar_page_guide` has every rule)\n{}",
+        "the page was not published: {} lint problem{} (fix each and publish again; a rule's fix is said once; `sidebar_page_guide` has every rule)\n{}",
         linted.total,
         if linted.total == 1 { "" } else { "s" },
         told.join("\n")
@@ -384,6 +391,9 @@ enum Kind {
     Comment,
     Style,
     Script,
+    /// What a `<title>` or a `<textarea>` holds: words, whatever they look
+    /// like.
+    Text,
 }
 
 struct Region {
@@ -422,7 +432,8 @@ fn comment_end(html: &str, from: usize) -> usize {
     }
 }
 
-/// Where a raw-text element's end tag (`</script`, `</style`) is from
+/// Where the end tag of an element whose body is no markup (`</script`,
+/// `</style`, `</title`, `</textarea`) is from
 /// `from`, as HTML finds it: the name whole, then whitespace, `/` or `>`
 /// (`</scriptx>` ends nothing).
 fn end_tag(html: &str, close: &str, from: usize) -> Option<usize> {
@@ -438,28 +449,64 @@ fn end_tag(html: &str, close: &str, from: usize) -> Option<usize> {
     None
 }
 
-/// The end of a tag that starts at `at` (`<`): just past its `>`, quotes
-/// kept whole.
+/// Where the name of a tag that starts at `at` (`<`) ends, as HTML ends it:
+/// at whitespace, `/` or `>`.
+fn tag_name_end(bytes: &[u8], at: usize) -> usize {
+    bytes[at + 1..].iter().position(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>')).map_or(bytes.len(), |end| at + 1 + end)
+}
+
+/// The end of a start tag at `at` (`<`), as HTML ends it: just past the
+/// first `>` that is in no attribute's quoted value. A quote opens a value
+/// only right after `=`, so a stray one (`<p it's>`) hides nothing of the
+/// page after it; a value left open runs to the page's end. The app's
+/// `tagEnd` ends it alike.
 fn tag_end(html: &str, at: usize) -> usize {
     let bytes = html.as_bytes();
-    let mut quote: Option<u8> = None;
-    let mut i = at + 1;
+    let space = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_whitespace);
+    let mut i = tag_name_end(bytes, at);
     while i < bytes.len() {
-        let b = bytes[i];
-        match quote {
-            Some(q) if b == q => quote = None,
-            Some(_) => {}
-            None if b == b'"' || b == b'\'' => quote = Some(b),
-            None if b == b'>' => return i + 1,
-            None => {}
+        if bytes[i] == b'>' {
+            return i + 1;
         }
+        if space(i) || bytes[i] == b'/' {
+            i += 1;
+            continue;
+        }
+        // An attribute's name, whose first character may be anything.
         i += 1;
+        while i < bytes.len() && !space(i) && !matches!(bytes[i], b'/' | b'>' | b'=') {
+            i += 1;
+        }
+        let mut j = i;
+        while space(j) {
+            j += 1;
+        }
+        if bytes.get(j) != Some(&b'=') {
+            continue;
+        }
+        j += 1;
+        while space(j) {
+            j += 1;
+        }
+        i = match bytes.get(j).copied() {
+            Some(quote @ (b'"' | b'\'')) => match bytes[j + 1..].iter().position(|b| *b == quote) {
+                Some(close) => j + 1 + close + 1,
+                None => return bytes.len(),
+            },
+            _ => {
+                while j < bytes.len() && !space(j) && bytes[j] != b'>' {
+                    j += 1;
+                }
+                j
+            }
+        };
     }
     bytes.len()
 }
 
-/// The page split into markup, comments, and the inside of its `<style>`
-/// and `<script>` elements.
+/// The page split into markup, comments, the inside of its `<style>` and
+/// `<script>` elements, and that of its `<title>`s and `<textarea>`s. A tag
+/// is passed over whole: a `<script>` in an attribute's value opens nothing.
 fn regions(html: &str) -> Vec<Region> {
     let mut out = Vec::new();
     let bytes = html.as_bytes();
@@ -483,27 +530,27 @@ fn regions(html: &str) -> Vec<Region> {
             i = end;
             continue;
         }
-        let rest = &bytes[i + 1..];
-        let opens = |name: &str| {
-            rest.len() > name.len() && rest[..name.len()].eq_ignore_ascii_case(name.as_bytes()) && !rest[name.len()].is_ascii_alphanumeric()
-        };
-        let element = if opens("script") {
-            Some(("</script", Kind::Script))
-        } else if opens("style") {
-            Some(("</style", Kind::Style))
-        } else {
-            None
-        };
-        if let Some((close, kind)) = element {
-            let open_end = tag_end(html, i);
-            push(&mut out, Kind::Markup, markup_from, open_end);
-            let body_end = end_tag(html, close, open_end).unwrap_or(bytes.len());
-            push(&mut out, kind, open_end, body_end);
-            markup_from = body_end;
-            i = body_end.max(i + 1);
+        if !bytes.get(i + 1).is_some_and(u8::is_ascii_alphabetic) {
+            i += 1;
             continue;
         }
-        i += 1;
+        // By its whole name: a `<script-box>` is no script.
+        let name = &bytes[i + 1..tag_name_end(bytes, i)];
+        let open_end = tag_end(html, i);
+        let element = [("</script", Kind::Script), ("</style", Kind::Style), ("</title", Kind::Text), ("</textarea", Kind::Text)]
+            .into_iter()
+            .find(|(close, _)| name.eq_ignore_ascii_case(&close.as_bytes()[2..]))
+            // An SVG's `<title/>` holds nothing, and what follows is markup.
+            .filter(|(_, kind)| *kind != Kind::Text || !html[..open_end].ends_with("/>"));
+        let Some((close, kind)) = element else {
+            i = open_end;
+            continue;
+        };
+        push(&mut out, Kind::Markup, markup_from, open_end);
+        let body_end = end_tag(html, close, open_end).unwrap_or(bytes.len());
+        push(&mut out, kind, open_end, body_end);
+        markup_from = body_end;
+        i = body_end;
     }
     push(&mut out, Kind::Markup, markup_from, bytes.len());
     out
@@ -729,7 +776,8 @@ fn attributes(text: &str, base: usize) -> Vec<(&str, Option<&str>, usize)> {
 
 /// Each element of a page that has the settings block's `id`, by where its
 /// tag starts, and whether a script comes before it. Its `id` is read as the
-/// browser reads it; what is in a comment, a style or a script is none.
+/// browser reads it; what is in a comment, a style, a script, a `<title>` or
+/// a `<textarea>` is none.
 fn customize_tags(html: &str) -> Vec<(usize, bool)> {
     let mut out = Vec::new();
     let mut script_seen = false;
@@ -3458,6 +3506,49 @@ mod tests {
         }
     }
 
+    /// A tag ends where HTML ends it, so nothing an earlier one says hides
+    /// what follows from the rules on scripts.
+    #[test]
+    fn a_tag_ends_where_html_ends_it_and_hides_no_script() {
+        for (tag, rest) in [
+            ("<p>", ">"), ("<p a='>' b=\">\">", ">"), ("<p a = '>'>", ">"), ("<p it's>", "'>"), ("<p a=b\"c>", "\">"), ("<p a==\"b>", "\">"), ("<p =\"b>", "\">"),
+            ("<p a/=\"b>", "\">"), ("<p a=>", ">"), ("<p\"a>", "\">"), ("<p/a='>'/>", ">"),
+        ] {
+            assert_eq!(tag_end(&format!("{tag}{rest}"), 0), tag.len(), "{tag}");
+        }
+        for open in ["<p a=\"b>c", "<p a='", "<p a=", "<p a", "<p", "<"] {
+            assert_eq!(tag_end(open, 0), open.len(), "{open}");
+        }
+        let eval = "<script>eval(\"1\"); pill.ready();</script>";
+        for before in ["<p it's>x</p>", "<div title=\"<script>\"></div>", "<script-box></script-box>", "<textarea aria-label=\"a\">'</textarea>", "<svg><title/></svg>", "<title>a</title>"] {
+            let linted = check(&format!("{before}{eval}"));
+            assert_eq!(linted.issues.iter().map(|issue| issue.rule).collect::<Vec<_>>(), ["eval"], "{before}");
+        }
+        // What a title or a textarea holds is words: no tag, and still held
+        // to those on words.
+        let linted = check("<textarea aria-label=\"a\"><h1>\u{1F680}</h1></textarea><script>pill.ready();</script>");
+        assert_eq!(linted.issues.iter().map(|issue| issue.rule).collect::<Vec<_>>(), ["emoji"]);
+    }
+
+    /// A rule's fix is said once however many break it; and a bad block is
+    /// told however much else is wrong (the app's `lint: a bad settings block
+    /// is told however much else is wrong before it`).
+    #[test]
+    fn a_bad_settings_block_is_told_however_much_else_is_wrong() {
+        let block = |controls: &str| format!("{}{{\"v\":1,\"controls\":[{controls}]}}</script>\n<script>pill.ready();</script>", crate::sidebar_page_customize::BLOCK_OPEN);
+        let linted = check(&block("{\"id\":\"a\"},{\"id\":\"b\"},{\"id\":\"c\"}"));
+        let told = report(&linted, 3).unwrap();
+        assert_eq!((linted.total, told.matches("[customize]").count(), told.matches(fix_of("customize", 3)).count()), (3, 3, 1), "{told}");
+        assert!(told.lines().last().unwrap().ends_with("[customize] `c: `at` is show, layout or badge`"), "{told}");
+        // Each rule has its own.
+        let two = report(&check("<h1>A</h1><h1>B</h1><iframe></iframe><script>pill.ready();</script>"), 3).unwrap();
+        assert_eq!((two.matches(fix_of("h1", 3)).count(), two.matches(fix_of("embed", 3)).count()), (1, 1), "{two}");
+        let more = "<h1>A</h1><iframe></iframe><p onclick=\"a()\" style=\"box-shadow: 0 0 1px; border-radius: 3px; position: fixed\">x</p><a href=\"https://a.example\">x</a><button><svg></svg></button>\n".repeat(6);
+        let linted = check(&format!("{more}{}", block("1")));
+        assert!(linted.total > TOLD_MOST);
+        assert_eq!(linted.issues.iter().filter(|issue| issue.rule == "customize").map(|issue| issue.found.as_str()).collect::<Vec<_>>(), ["control 1: not an object"]);
+    }
+
     /// Kit 3's names, each enough by itself; and the words of a rule name
     /// none of them where the hub offers kit 2.
     #[test]
@@ -3480,14 +3571,17 @@ mod tests {
         assert!(!fix_of("icon", 2).contains("kit_icons") && !fix_of("status-dot", 2).contains("pill-icon data-tone"));
     }
 
-    /// Every stock View this release ships needs kit 2, so an app one
-    /// release behind opens each, and passes under either kit.
+    /// Every stock View this release ships needs the kit its manifest says,
+    /// no newer and no older, so an app that has that kit opens it, and passes
+    /// under that one and each after it.
     #[test]
-    fn sidebar_page_stock_views_need_kit_2_and_pass_under_either() {
+    fn sidebar_page_stock_views_need_the_kit_they_say_and_pass_under_it_and_later() {
+        let newest = pill_proto::SIDEBAR_PAGE_KIT_VERSION;
         assert_eq!(crate::stock_views::STOCK_VIEWS.len(), 56);
         for spec in crate::stock_views::STOCK_VIEWS {
-            assert_eq!(kit3_sign(spec.html), None, "{}", spec.template_id);
-            for kit in [2, 3] {
+            assert!((pill_proto::SIDEBAR_PAGE_KIT_LEAST..=newest).contains(&spec.kit), "{}: kit {}", spec.template_id, spec.kit);
+            assert_eq!(kit_needed(spec.html, newest), spec.kit, "{}: {:?}", spec.template_id, kit3_sign(spec.html));
+            for kit in spec.kit..=newest {
                 assert_eq!(check_with_slots(spec.html, None, kit), Linted::default(), "{} under kit {kit}", spec.template_id);
             }
         }

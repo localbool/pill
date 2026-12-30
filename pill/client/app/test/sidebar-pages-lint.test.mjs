@@ -101,6 +101,14 @@ test("lint: customize finds every bad settings block at the hub's line in the hu
   }
 });
 
+// The hub's `a_bad_settings_block_is_told_however_much_else_is_wrong`.
+test("lint: a bad settings block is told however much else is wrong before it", () => {
+  const more = ["<h1>A</h1>", '<iframe></iframe>', '<p onclick="a()">x</p>', '<a href="https://a.example">x</a>', '<p style="box-shadow: 0 0 1px; border-radius: 3px; position: fixed">x</p>', "<button><svg></svg></button>"].map((x) => `${x}\n`.repeat(6)).join("");
+  const found = lintPage(`${more}<script type="application/json" id="pill-customize">{}</script>\n<script>pill.ready();</script>`);
+  assert.equal(found.length, 30);
+  assert.deepEqual(found.filter((x) => x.rule === "customize").map((x) => x.excerpt), ["`v` is 1"]);
+});
+
 test("lint: a settings block is read as the hub's JSON reader reads it", () => {
   const nested = (n) => `{"v":1,"controls":[],"x":${"[".repeat(n - 1)}1${"]".repeat(n - 1)}}`;
   assert.deepEqual(blockProblems(nested(127)), ["no key `x` in a block"]);
@@ -134,14 +142,16 @@ test("lint: each rule's words name nothing the kit lacks", () => {
   assert.ok(ground.message.endsWith("a ground takes its tint, var(--u-tint-merged)."), ground.message);
 });
 
-test("lint: every stock View needs kit 2 and passes under either kit", () => {
+test("lint: every stock View needs the kit its manifest says and passes under it and each later one", () => {
   const root = resolve(HERE, "../../../crates/hub/stock_views");
   const views = readdirSync(root, { recursive: true }).filter((f) => f.endsWith("index.html"));
   assert.equal(views.length, 56);
   for (const f of views) {
     const html = readFileSync(resolve(root, f), "utf8");
-    assert.equal(kitNeeded(html), 2, f);
-    for (const kit of [2, 3]) assert.deepEqual(lintPage(html, { kit }), [], `${f} under kit ${kit}`);
+    const { kit: said } = JSON.parse(readFileSync(resolve(root, f, "../manifest.json"), "utf8"));
+    assert.ok(said >= KIT_LEAST && said <= KIT_VERSION, `${f}: kit ${said}`);
+    assert.equal(kitNeeded(html), said, f);
+    for (let kit = said; kit <= KIT_VERSION; kit++) assert.deepEqual(lintPage(html, { kit }), [], `${f} under kit ${kit}`);
   }
 });
 

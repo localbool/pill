@@ -174,16 +174,21 @@ impl Block {
     }
 
     /// A change (`sidebar_page.customize`'s `set`) held to these settings,
-    /// each name put as the setting's id now, or why it is refused. `null`
-    /// puts a setting back, so what was chosen under its earlier ids goes
-    /// too, else that would hold again. One this version has no setting for
-    /// may only be let go of, and only where something is `kept`.
-    pub fn settle(&self, set: BTreeMap<String, Value>, kept: &BTreeMap<String, Value>) -> Result<BTreeMap<String, Value>, String> {
+    /// each name put as the setting's id now, or why it is refused. What was
+    /// chosen under a setting's earlier ids goes with any change of it: put
+    /// back, that would hold again, and given a value, it would be kept twice.
+    /// One this version has no setting for may only be let go of.
+    ///
+    /// Never told what is chosen now, which the change itself alters: the
+    /// same command sent again, its answer lost, settles to the same change,
+    /// as the record holds a command's id to. Letting go of what nothing is
+    /// kept for changes nothing there.
+    pub fn settle(&self, set: BTreeMap<String, Value>) -> Result<BTreeMap<String, Value>, String> {
         let mut out = BTreeMap::new();
         let mut named = BTreeSet::new();
         for (name, value) in set {
             let Some(control) = self.named(&name) else {
-                if value.is_null() && kept.contains_key(&name) {
+                if value.is_null() && is_id(&name) {
                     out.insert(name, value);
                     continue;
                 }
@@ -197,11 +202,10 @@ impl Block {
             if !named.insert(control.id.as_str()) {
                 return Err(format!("the setting `{}` is named twice: by its id and one it had before", control.id));
             }
-            if value.is_null() {
-                out.extend(control.was.iter().filter(|was| kept.contains_key(*was)).map(|was| (was.clone(), Value::Null)));
-            } else {
+            if !value.is_null() {
                 control.takes.check(&value).map_err(|takes| format!("the setting `{}` takes {takes}", control.id))?;
             }
+            out.extend(control.was.iter().map(|was| (was.clone(), Value::Null)));
             out.insert(control.id.clone(), value);
         }
         Ok(out)
@@ -414,10 +418,9 @@ mod tests {
     #[test]
     fn a_change_is_held_to_what_each_setting_takes() {
         let board = board();
-        let none = BTreeMap::new();
-        let fine = values(json!({ "start": "proof", "owners": ["Ana", "Ben"], "columns": ["owner", "checks"], "stale_days": 1.5, "compact": true, "note": "" }));
-        assert_eq!(board.settle(fine.clone(), &none), Ok(fine));
-        assert_eq!(board.settle(values(json!({ "owners": [], "columns": [] })), &none), Ok(values(json!({ "owners": [], "columns": [] }))), "a set may be empty");
+        let fine = values(json!({ "owners": ["Ana", "Ben"], "columns": ["owner", "checks"], "stale_days": 1.5, "compact": true, "note": "" }));
+        assert_eq!(board.settle(fine.clone()), Ok(fine));
+        assert_eq!(board.settle(values(json!({ "owners": [], "columns": [] }))), Ok(values(json!({ "owners": [], "columns": [] }))), "a set may be empty");
         for (set, why) in [
             (json!({ "start": "late" }), "the setting `start` takes one of `all`, `proof`"),
             (json!({ "start": ["all"] }), "the setting `start` takes one of `all`, `proof`"),
@@ -433,27 +436,29 @@ mod tests {
             (json!({ "note": false }), "the setting `note` takes text"),
             (json!({ "sort": "age" }), "this View has no setting `sort`: it has `start`, `owners`, `columns`, `stale_days`, `compact`, `note`"),
         ] {
-            let told = board.settle(values(set.clone()), &none).unwrap_err();
+            let told = board.settle(values(set.clone())).unwrap_err();
             assert!(told.contains(why), "{set}: {told}");
         }
-        assert_eq!(Block::default().settle(values(json!({ "start": "all" })), &none).unwrap_err(), "this View has no settings, so no `start`");
+        assert_eq!(Block::default().settle(values(json!({ "start": "all" }))).unwrap_err(), "this View has no settings, so no `start`");
     }
 
-    /// A rename keeps what was chosen, whichever name a change uses; put
-    /// back, it is put back under every name it had.
+    /// A rename keeps what was chosen, whichever name a change uses; changed
+    /// or put back, it is let go of under every name it had. Said the same
+    /// whatever is kept, so a change sent twice is the same one.
     #[test]
     fn a_renamed_setting_keeps_its_value_and_is_put_back_whole() {
         let board = board();
         let kept = values(json!({ "tab": "proof" }));
         assert_eq!(board.chosen(&kept), values(json!({ "start": "proof" })));
-        assert_eq!(board.settle(values(json!({ "tab": "all" })), &kept), Ok(values(json!({ "start": "all" }))), "said by its earlier id, kept by its own");
+        for name in ["start", "tab", "first"] {
+            assert_eq!(board.settle(values(json!({ name: "all" }))), Ok(values(json!({ "start": "all", "tab": null, "first": null }))), "{name}: kept by its own id alone");
+            assert_eq!(board.settle(values(json!({ name: null }))), Ok(values(json!({ "start": null, "tab": null, "first": null }))), "{name}: put back whole");
+        }
         let both = values(json!({ "tab": "proof", "start": "all" }));
         assert_eq!(board.chosen(&both), values(json!({ "start": "all" })), "its own id's first");
         assert_eq!(board.chosen(&values(json!({ "tab": "all", "first": "proof" }))), values(json!({ "start": "all" })), "then its earlier ones, as listed");
-        for name in ["start", "tab"] {
-            assert_eq!(board.settle(values(json!({ name: null })), &both), Ok(values(json!({ "start": null, "tab": null }))), "{name}");
-        }
-        assert!(board.settle(both, &BTreeMap::new()).unwrap_err().contains("named twice"));
+        assert!(board.settle(both).unwrap_err().contains("named twice"));
+        assert!(board.settle(values(json!({ "start": "all", "tab": null }))).unwrap_err().contains("named twice"));
     }
 
     /// What an update drops is kept and does not hold: the setting's default
@@ -467,10 +472,12 @@ mod tests {
         assert_eq!(board.chosen(&values(json!({ "columns": ["gone"] }))), BTreeMap::new(), "none of them left: the default");
         assert_eq!(board.chosen(&values(json!({ "columns": [] }))), values(json!({ "columns": [] })), "none chosen is a choice");
         assert_eq!(kept, before);
-        // One dropped may be let go of, and nothing else.
-        assert_eq!(board.settle(values(json!({ "sort": null })), &kept), Ok(values(json!({ "sort": null }))));
-        assert!(board.settle(values(json!({ "sort": null })), &BTreeMap::new()).unwrap_err().contains("no setting `sort`"));
-        assert!(board.settle(values(json!({ "sort": "name" })), &kept).unwrap_err().contains("no setting `sort`"));
+        // One dropped may be let go of, and nothing else; a name no setting
+        // could have is refused either way.
+        assert_eq!(board.settle(values(json!({ "sort": null }))), Ok(values(json!({ "sort": null }))));
+        assert_eq!(Block::default().settle(values(json!({ "sort": null }))), Ok(values(json!({ "sort": null }))));
+        assert!(board.settle(values(json!({ "sort": "name" }))).unwrap_err().contains("no setting `sort`"));
+        assert!(board.settle(values(json!({ "Sort by": null }))).unwrap_err().contains("no setting `Sort by`"));
     }
 
     /// What a read answers is what the page wrote.

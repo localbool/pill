@@ -164,7 +164,7 @@ event_kinds! {
     SidebarPageDatasetPut => "sidebar_page.dataset_put",
     /// A page's status badge was set, or cleared (`badge` null): `{page, project, badge, by}`.
     SidebarPageBadgeSet => "sidebar_page.badge_set",
-    /// A page's settings were changed, by their ids alone, never a value (`rev` 0: none is chosen any more): `{page, project, rev, set, removed, by}`.
+    /// A page's settings were changed, by their ids alone, never a value (`rev`: one more than the change before, a reset's too): `{page, project, rev, set, removed, by}`.
     SidebarPageCustomized => "sidebar_page.customized",
     /// A page sent a command through its bridge as the member viewing it: `{page, version, title, tool, command, via, by}`.
     SidebarPageCalled => "sidebar_page.called",

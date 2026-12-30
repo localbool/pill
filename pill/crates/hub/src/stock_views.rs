@@ -542,6 +542,7 @@ mod tests {
             contracts: spec.contracts(),
             author: None,
             custom: None,
+            custom_rev: 0,
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         }

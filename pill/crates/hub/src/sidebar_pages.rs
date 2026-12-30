@@ -781,6 +781,9 @@ pub const VIEW_CUSTOMIZE_NOT_OFFERED: &str = "this hub does not offer Views' set
 /// that no screen shows. A View the caller may not change, or a pin, is left
 /// to the record, whose refusal is then all it hears.
 ///
+/// Settled from the bundle alone, never from what is chosen now, so the same
+/// command sent again is the same to the record, which then answers as it did.
+///
 /// A version published between this and the record's own word may take a
 /// value no more: such a value is kept and does not hold, as one an update
 /// leaves behind ([`crate::sidebar_page_customize::Block::chosen`]).
@@ -794,16 +797,15 @@ async fn settle_custom(record: &Record, pages: &SidebarPages, actor: &Actor, cha
         .read(move |store| {
             let Some(page) = store.find::<pill_proto::SidebarPage>(id.as_str())? else { return Ok(None) };
             let sees = matches!(who, Actor::Member { .. } | Actor::Hub) || store.sidebar_page_names_blob(&who, &page.id, &page.bundle_sha256)?;
-            Ok((sees && !page.is_pin()).then_some((page.bundle_sha256, page.custom)))
+            Ok((sees && !page.is_pin()).then_some(page.bundle_sha256))
         })
         .await
         .map_err(|err| failed(err.to_string()))?;
-    let Some((bundle, custom)) = found else { return Ok(()) };
+    let Some(bundle) = found else { return Ok(()) };
     let pages = pages.clone();
     let block = tokio::task::spawn_blocking(move || pages.settings(&bundle)).await.map_err(|err| failed(err.to_string()))?;
     let block = block.ok_or_else(|| refused("the View's bundle is not kept on this hub, so its settings cannot be read: publish it again"))?;
-    let kept = custom.map(|custom| custom.values).unwrap_or_default();
-    change.set = block.settle(std::mem::take(&mut change.set), &kept).map_err(refused)?;
+    change.set = block.settle(std::mem::take(&mut change.set)).map_err(refused)?;
     Ok(())
 }
 
@@ -892,13 +894,23 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
             let (rev, answer) = record.read(move |store| Ok((store.revision(), store.sidebar_page_read(&who, &asked, now)))).await.map_err(|err| err.to_string())?;
             let (mut page, bundle, version) = answer.map_err(|err| err.to_string())?;
             page["rev"] = json!(rev);
-            // The settings the version read has, and what is chosen for each:
-            // worked out here, never kept twice. A pin has none.
-            if let Some(way) = with.way.filter(|way| way.sidebar_pages.customizes() && !bundle.is_empty()) {
+            // The settings the version read has, what is chosen for each, and
+            // the revision a change of them is made from, which a reset does
+            // not start again: worked out here, never kept twice. A pin has
+            // none. Nor is any said where the bundle is not kept: which it has
+            // is not known, and a change is refused for the same reason.
+            if let Some(way) = with.way.filter(|way| way.sidebar_pages.customizes()) {
                 let (pages, blob) = (way.sidebar_pages.clone(), bundle.clone());
-                let block = tokio::task::spawn_blocking(move || pages.settings(&blob)).await.map_err(|err| err.to_string())?.unwrap_or_default();
-                let kept = page["custom"]["values"].as_object().map(|values| values.clone().into_iter().collect()).unwrap_or_default();
-                page["customize"] = json!({ "controls": block.controls(), "values": block.chosen(&kept) });
+                let block = if bundle.is_empty() { None } else { tokio::task::spawn_blocking(move || pages.settings(&blob)).await.map_err(|err| err.to_string())? };
+                if let Some(block) = block {
+                    let kept = page["custom"]["values"].as_object().map(|values| values.clone().into_iter().collect()).unwrap_or_default();
+                    let at = page["custom_rev"].as_u64().unwrap_or_default().max(page["custom"]["rev"].as_u64().unwrap_or_default());
+                    page["customize"] = json!({ "controls": block.controls(), "values": block.chosen(&kept), "rev": at });
+                }
+            } else if let Some(row) = page.as_object_mut() {
+                // Chosen while they were offered: nothing is said of them now.
+                row.remove("custom");
+                row.remove("custom_rev");
             }
             if html {
                 let way = with.way.ok_or("a page's bundle is read on the hub")?;

@@ -654,8 +654,9 @@ pub struct SidebarPageCustom {
     /// Who changed it last.
     pub by: Actor,
     pub at: Millis,
-    /// Its own revision, one more with each change: what
-    /// [`SidebarPageCustomize::expected_rev`] is compared with.
+    /// Its own revision, one more with each change, a reset too: what
+    /// [`SidebarPageCustomize::expected_rev`] is compared with
+    /// ([`SidebarPage::customized_rev`]).
     pub rev: u64,
 }
 
@@ -745,6 +746,12 @@ pub struct SidebarPage {
     /// What was chosen for its settings; none where nothing is, and on a pin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom: Option<SidebarPageCustom>,
+    /// The revision of its settings' last change, kept when every setting is
+    /// put back and `custom` is none: it never starts again, so a change made
+    /// from what was read before a reset is still told apart
+    /// ([`SidebarPage::customized_rev`]). 0 where none was ever changed.
+    #[serde(default, skip_serializing_if = "never_customized")]
+    pub custom_rev: u64,
     pub rev: Revision,
     pub created_rev: Revision,
 }
@@ -755,7 +762,19 @@ fn ever_pinned_before() -> bool {
     true
 }
 
+/// Whether a page's settings were never changed: its row then says no
+/// revision of them, and reads as it did before there were any.
+fn never_customized(rev: &u64) -> bool {
+    *rev == 0
+}
+
 impl SidebarPage {
+    /// The revision its settings are at: their last change's, a reset's too;
+    /// 0 where none was ever changed.
+    pub fn customized_rev(&self) -> u64 {
+        self.custom_rev.max(self.custom.as_ref().map_or(0, |custom| custom.rev))
+    }
+
     /// Whether it pins a deliverable rather than publishing a bundle.
     pub fn is_deliverable(&self) -> bool {
         self.deliverable.is_some()
@@ -1308,7 +1327,7 @@ pub struct SidebarPageCustomize {
     /// Put every setting back first, then apply `set`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clear: bool,
-    /// `custom.rev` as you read it (`0`: nothing chosen yet); left out, last write wins.
+    /// `customize.rev` as you read it (`0`: never changed); left out, last write wins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_rev: Option<u64>,
 }
@@ -3290,6 +3309,7 @@ mod tests {
             contracts: Vec::new(),
             author: None,
             custom: None,
+            custom_rev: 0,
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         };
@@ -3545,6 +3565,7 @@ mod tests {
             contracts: Vec::new(),
             author: None,
             custom: None,
+            custom_rev: 0,
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         }
@@ -3602,7 +3623,7 @@ mod tests {
     #[test]
     fn a_page_with_no_settings_chosen_is_written_as_before() {
         let plain = serde_json::to_value(view()).unwrap();
-        assert!(plain.get("custom").is_none(), "{plain}");
+        assert!(plain.get("custom").is_none() && plain.get("custom_rev").is_none(), "{plain}");
         let chosen = SidebarPage {
             custom: Some(SidebarPageCustom { values: BTreeMap::from([("start".to_owned(), Value::from("proof")), ("stale_days".to_owned(), Value::from(7))]), by: Actor::Hub, at: 5, rev: 3 }),
             ..view()
@@ -3610,6 +3631,12 @@ mod tests {
         let text = serde_json::to_value(&chosen).unwrap();
         assert_eq!(text["custom"], serde_json::json!({ "values": { "stale_days": 7, "start": "proof" }, "by": { "kind": "hub" }, "at": 5, "rev": 3 }));
         assert_eq!(serde_json::from_value::<SidebarPage>(text).unwrap(), chosen);
+        // Put back, the row says how far they got and no more.
+        let reset = SidebarPage { custom_rev: 4, ..view() };
+        let text = serde_json::to_value(&reset).unwrap();
+        assert!(text.get("custom").is_none() && text["custom_rev"] == 4, "{text}");
+        assert_eq!(serde_json::from_value::<SidebarPage>(text).unwrap(), reset);
+        assert_eq!([view(), chosen.clone(), reset].map(|page| page.customized_rev()), [0, 3, 4]);
         // The command says only what it was given.
         let sent: SidebarPageCustomize = serde_json::from_value(serde_json::json!({ "page": chosen.id, "set": { "start": null } })).unwrap();
         assert_eq!((sent.set.get("start"), sent.clear, sent.expected_rev), (Some(&Value::Null), false, None));

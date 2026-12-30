@@ -1373,6 +1373,69 @@
         "start: `at` is show, layout or badge",
         "stale_days: `default` is no value of it"
       ]
+    },
+    {
+      "rule": "customize",
+      "name": "a bad block after a quoted <script> in an earlier tag",
+      "html": "<div title=\"<script>\"></div>\n<script type=\"application/json\" id=\"pill-customize\">{}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`v` is 1"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a bad block after an element whose name starts as a script's",
+      "html": "<script-box></script-box><style-box></style-box>\n<script type=\"application/json\" id=\"pill-customize\">{}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`v` is 1"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a bad block after a stray quote in an earlier tag",
+      "html": "<p it's class=a\"b>Rows</p>\n<script type=\"application/json\" id=\"pill-customize\">{}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`v` is 1"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a bad block after a quote inside a bare value in an earlier tag",
+      "html": "<p data-of=a=\"b>Rows</p>\n<script type=\"application/json\" id=\"pill-customize\">{}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`v` is 1"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a bad block after another in a textarea",
+      "html": "<textarea aria-label=\"Paste\"><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"decoy\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script></textarea>\n<script type=\"application/json\" id=\"pill-customize\">{}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`v` is 1"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a bad block after another in a title",
+      "html": "<title><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"decoy\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script></title>\n<script type=\"application/json\" id=\"pill-customize\">{}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`v` is 1"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a bad block after an SVG's empty title",
+      "html": "<svg><title/></svg>\n<script type=\"application/json\" id=\"pill-customize\">{}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`v` is 1"
+      ]
     }
   ],
   "customize_ok": [
@@ -1411,6 +1474,54 @@
       "html": "<!-- <script type=\"application/json\" id=\"pill-customize\">{}</script> -->\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  const said = document.getElementById(\"pill-customize\");\n  pill.ready();\n</script>",
       "needs": 2,
       "controls": null
+    },
+    {
+      "name": "a block after a quoted <script> in an earlier tag",
+      "needs": 2,
+      "controls": 1,
+      "html": "<div title=\"<script>\"></div>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"dense\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>"
+    },
+    {
+      "name": "a block after an element whose name starts as a script's",
+      "needs": 2,
+      "controls": 1,
+      "html": "<script-box></script-box><style-box></style-box>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"dense\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>"
+    },
+    {
+      "name": "a block after a stray quote in an earlier tag",
+      "needs": 2,
+      "controls": 1,
+      "html": "<p it's class=a\"b>Rows</p>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"dense\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>"
+    },
+    {
+      "name": "a block after a quote inside a bare value in an earlier tag",
+      "needs": 2,
+      "controls": 1,
+      "html": "<p data-of=a=\"b>Rows</p>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"dense\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>"
+    },
+    {
+      "name": "a block after another in a textarea",
+      "needs": 2,
+      "controls": 1,
+      "html": "<textarea aria-label=\"Paste\"><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"decoy\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script></textarea>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"dense\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>"
+    },
+    {
+      "name": "a block after another in a title",
+      "needs": 2,
+      "controls": 1,
+      "html": "<title><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"decoy\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script></title>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"dense\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>"
+    },
+    {
+      "name": "a block after an SVG's empty title",
+      "needs": 2,
+      "controls": 1,
+      "html": "<svg><title/></svg>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"dense\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>"
+    },
+    {
+      "name": "its tag only in a textarea and a title",
+      "needs": 2,
+      "controls": null,
+      "html": "<title><script type=\"application/json\" id=\"pill-customize\">{}</script></title>\n<textarea aria-label=\"Paste\"><script type=\"application/json\" id=\"pill-customize\">{}</script></textarea>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>"
     }
   ],
   "kits": [

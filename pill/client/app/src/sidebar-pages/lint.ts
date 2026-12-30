@@ -269,27 +269,36 @@ function decode(s: string): string {
 const isSpace = (c: string | undefined) => c === " " || c === "\n" || c === "\t" || c === "\r" || c === "\f";
 
 /**
- * Where a start tag ends: after its `>`. A quote opens a value only after `=`, as the HTML parser reads it, so a stray
- * quote in a name cannot hide the rest of the bundle; an unclosed value runs to the end (the parser drops it all).
+ * Where a start tag ends, `from` just past its name: after the first `>` that is in no quoted value. A quote opens a value
+ * only right after `=`, as the HTML parser reads it, so a stray quote in a name or in a bare value cannot hide the rest of
+ * the bundle; an unclosed value runs to the end (the parser drops it all). The hub's `tag_end` ends it alike.
  */
 function tagEnd(html: string, from: number): number {
   const n = html.length;
   let i = from;
   while (i < n) {
-    const c = html[i];
-    if (c === ">") return i + 1;
-    if (c === "=") {
+    if (html[i] === ">") return i + 1;
+    if (isSpace(html[i]) || html[i] === "/") {
       i++;
-      while (i < n && isSpace(html[i])) i++;
-      const q = html[i];
-      if (q === '"' || q === "'") {
-        const close = html.indexOf(q, i + 1);
-        if (close < 0) return n;
-        i = close + 1;
-      }
       continue;
     }
+    // An attribute's name, whose first character may be anything.
     i++;
+    while (i < n && !isSpace(html[i]) && html[i] !== "/" && html[i] !== ">" && html[i] !== "=") i++;
+    let j = i;
+    while (j < n && isSpace(html[j])) j++;
+    if (html[j] !== "=") continue;
+    j++;
+    while (j < n && isSpace(html[j])) j++;
+    const q = html[j];
+    if (q === '"' || q === "'") {
+      const close = html.indexOf(q, j + 1);
+      if (close < 0) return n;
+      i = close + 1;
+    } else {
+      while (j < n && !isSpace(html[j]) && html[j] !== ">") j++;
+      i = j;
+    }
   }
   return n;
 }
@@ -1411,6 +1420,8 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
 
   const doc = parse(html);
   if (!doc.content) add("empty", 0, html.trim().slice(0, 120) || "(nothing)");
+  // First of the rules, so its problems are told however many others the Page has: the hub counts each rule by itself.
+  customize(html, doc, add);
 
   /** The kit's tokens used in `text`, held to `raw-color`: a name the kit lacks, and an ink of kit 3's as a ground. */
   const tokens = (text: string, where: (i: number) => number) => {
@@ -1534,7 +1545,6 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
   }
 
   if (!done()) kit2(doc, add, kit, opts.declaredSlots);
-  customize(html, doc, add);
 
   return result();
 }

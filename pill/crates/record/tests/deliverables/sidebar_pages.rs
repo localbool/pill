@@ -4384,7 +4384,12 @@ fn customize(page: &SidebarPageId, set: serde_json::Value) -> SidebarPageCustomi
 
 /// The values chosen for a page's settings, and their revision.
 fn chosen(w: &World, id: &SidebarPageId) -> (serde_json::Value, u64) {
-    page(w, id).custom.map_or((json!({}), 0), |custom| (json!(custom.values), custom.rev))
+    let page = page(w, id);
+    let rev = page.customized_rev();
+    if let Some(custom) = &page.custom {
+        assert_eq!((custom.rev, page.custom_rev), (rev, rev), "one revision, said alike");
+    }
+    (page.custom.map_or(json!({}), |custom| json!(custom.values)), rev)
 }
 
 #[test]
@@ -4407,7 +4412,7 @@ fn a_views_settings_are_changed_key_by_key_and_nothing_else_of_it_changes() {
     assert_eq!((json!(custom.values), &custom.by, custom.at, custom.rev), (json!({ "owners": ["Ana"], "stale_days": 7, "start": "proof" }), &me, w.now, 1));
     // No edit of the View: its version, bundle, history, author and when it
     // was last updated stay.
-    assert_eq!(SidebarPage { custom: None, rev: made.rev, ..now.clone() }, made);
+    assert_eq!(SidebarPage { custom: None, custom_rev: 0, rev: made.rev, ..now.clone() }, made);
 
     // By key: the rest stay. `null` puts one back.
     let member = w.member();
@@ -4435,9 +4440,45 @@ fn a_views_settings_are_changed_key_by_key_and_nothing_else_of_it_changes() {
     assert_eq!(chosen(&w, &id), (json!({ "compact": true }), 3));
     let gone = w.ok(member.clone(), Command::SidebarPageCustomize(SidebarPageCustomize { clear: true, ..customize(&id, json!({})) }));
     let told = &events_of(&gone.events, EventKind::SidebarPageCustomized)[0].detail;
-    assert_eq!((&told["rev"], &told["removed"]), (&json!(0), &json!(["compact"])));
-    assert_eq!(page(&w, &id).custom, None);
-    assert!(w.ok(member, Command::SidebarPageCustomize(SidebarPageCustomize { clear: true, ..customize(&id, json!({})) })).events.is_empty());
+    assert_eq!((&told["rev"], &told["removed"]), (&json!(4), &json!(["compact"])));
+    assert_eq!((page(&w, &id).custom, chosen(&w, &id).1), (None, 4), "none chosen, and its revision goes on");
+    // Nothing to put back: nothing written, and no revision of it.
+    for nothing in [SidebarPageCustomize { clear: true, ..customize(&id, json!({})) }, customize(&id, json!({ "compact": null }))] {
+        assert!(w.ok(member.clone(), Command::SidebarPageCustomize(nothing)).events.is_empty());
+    }
+    assert_eq!(chosen(&w, &id), (json!({}), 4));
+}
+
+/// A change made from what was read before a reset is refused after it: the
+/// revision of a View's settings goes on through one, never back to what
+/// somebody read (`expected_rev`).
+#[test]
+fn a_change_read_before_a_reset_never_passes_for_one_read_after_it() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let member = w.member();
+    let stale = |refused: Rejected, at: u64, said: u64| assert!(matches!(&refused, Rejected::Conflict { reason } if reason.contains(&format!("at revision {at}, not {said}"))), "{refused:?}");
+    let resets = |id: &SidebarPageId| [SidebarPageCustomize { clear: true, ..customize(id, json!({})) }, customize(id, json!({ "start": null }))];
+    for n in 0..2 {
+        let (id, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(publish(Some(&launch), &format!("prs-{n}"), 1))));
+        let at = |rev: u64, set: serde_json::Value| Command::SidebarPageCustomize(SidebarPageCustomize { expected_rev: Some(rev), ..customize(&id, set) });
+        w.ok(member.clone(), at(0, json!({ "start": "all" })));
+        assert_eq!(chosen(&w, &id), (json!({ "start": "all" }), 1));
+        w.ok(member.clone(), Command::SidebarPageCustomize(resets(&id)[n].clone()));
+        assert_eq!((page(&w, &id).custom, chosen(&w, &id)), (None, (json!({}), 2)));
+        // Read when nothing was ever chosen, and read before the reset.
+        stale(w.refused(member.clone(), at(0, json!({ "start": "proof" }))), 2, 0);
+        stale(w.refused(member.clone(), at(1, json!({ "start": "proof" }))), 2, 1);
+        // Read after it.
+        w.ok(member.clone(), at(2, json!({ "start": "proof" })));
+        assert_eq!(chosen(&w, &id), (json!({ "start": "proof" }), 3));
+        stale(w.refused(member.clone(), at(1, json!({ "start": "all" }))), 3, 1);
+        stale(w.refused(member.clone(), at(2, json!({ "start": "all" }))), 3, 2);
+        // An update keeps it, chosen or not.
+        w.ok(member.clone(), Command::SidebarPageCustomize(resets(&id)[n].clone()));
+        w.ok(member.clone(), Command::SidebarPageUpsert(publish(Some(&launch), &format!("prs-{n}"), 2)));
+        assert_eq!(chosen(&w, &id), (json!({}), 4));
+    }
 }
 
 #[test]

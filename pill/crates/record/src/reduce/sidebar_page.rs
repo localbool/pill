@@ -873,6 +873,7 @@ fn pin_wiki_create(ctx: &mut Ctx, caller: &Caller, a: &SidebarPageUpsert, doc: &
         contracts: Vec::new(),
         author: None,
         custom: None,
+        custom_rev: 0,
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
@@ -979,6 +980,7 @@ fn pin_create(ctx: &mut Ctx, caller: &Caller, a: &SidebarPageUpsert, del: &Deliv
         contracts: Vec::new(),
         author: None,
         custom: None,
+        custom_rev: 0,
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
@@ -1049,6 +1051,7 @@ fn create(ctx: &mut Ctx, a: &SidebarPageUpsert, project: Option<ProjectId>, slug
         contracts,
         author: Some(SidebarPageAuthor::next(None, &ctx.actor, 1, None)),
         custom: None,
+        custom_rev: 0,
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
@@ -1538,7 +1541,7 @@ pub(crate) fn customize(ctx: &mut Ctx, a: &SidebarPageCustomize) -> R<Output> {
     if page.is_pin() {
         return pin_refuses(&page, "settings");
     }
-    let at = page.custom.as_ref().map_or(0, |custom| custom.rev);
+    let at = page.customized_rev();
     if let Some(expected) = a.expected_rev {
         if expected != at {
             return no(Rejected::Conflict { reason: format!("the View's settings are at revision {at}, not {expected}: read them again (`sidebar_page_read`) and change them from what they are now") });
@@ -1568,10 +1571,13 @@ pub(crate) fn customize(ctx: &mut Ctx, a: &SidebarPageCustomize) -> R<Output> {
     }
     let set: Vec<&String> = values.iter().filter(|(id, value)| had.get(*id) != Some(*value)).map(|(id, _)| id).collect();
     let removed: Vec<&String> = had.keys().filter(|id| !values.contains_key(*id)).collect();
-    let rev = if values.is_empty() { 0 } else { at + 1 };
+    // Counted on through a reset: a change made from what was read before one
+    // never passes for one made after it.
+    let rev = at + 1;
     // Their ids alone: a value may be the member's own words.
     let detail = json!({ "page": page.id, "project": page.project, "rev": rev, "set": set, "removed": removed, "by": ctx.actor });
-    page.custom = (rev > 0).then(|| SidebarPageCustom { values, by: ctx.actor.clone(), at: ctx.now, rev });
+    page.custom_rev = rev;
+    page.custom = (!values.is_empty()).then(|| SidebarPageCustom { values, by: ctx.actor.clone(), at: ctx.now, rev });
     ctx.put(&mut page)?;
     ctx.emit(EventKind::SidebarPageCustomized, ctx::row_ref(&page), detail);
     Ok(output(&page, false))
