@@ -260,7 +260,7 @@ impl Places {
     }
 
     /// As once the hub that ran the sandboxes is gone.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn lose_sandbox_links_for_tests(&self) {
         self.sandbox_links.lost_for_tests();
     }

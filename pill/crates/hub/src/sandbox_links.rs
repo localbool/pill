@@ -1284,7 +1284,7 @@ impl HeldLinks {
     }
 
     /// As once the hub that held them is gone, where none were set yet.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn lost_for_tests(&self) {
         assert!(self.0.set(Weak::new()).is_ok(), "set already");
     }

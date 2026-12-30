@@ -289,10 +289,12 @@ async fn world(name: &str) -> World {
     World { _scratch: scratch, hub, member, node, machine, docs, agent: ThreadId::parse(&agent).unwrap(), elsewhere: ThreadId::parse(&elsewhere).unwrap(), calls: 0 }
 }
 
+#[cfg(unix)]
 const VIEW: &str = "<!doctype html><html><body><main class=\"u-page\"><h2>Board</h2></main><script>pill.ready();</script></body></html>";
 
 /// Publishes a View of one action as `thread`: where the action runs, and
 /// whether the publish approved it.
+#[cfg(unix)]
 async fn published(w: &mut World, thread: &ThreadId, args: Value) -> (NodeId, bool) {
     let made = w.call(thread, "sidebar_page_upsert", args).await.unwrap_or_else(|why| panic!("not published: {why}"));
     let text = made.to_string();
