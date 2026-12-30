@@ -969,6 +969,86 @@ fn antigravity_on_pill_router_runs_what_the_grant_broker_leases_whatever_maker()
     assert!(thread_on(&mut w, "claude-sonnet-4-6", "antigravity").is_err());
 }
 
+fn tiered(id: &str, wires: &[PillRouterWire], harnesses: &[&str], kinds: &[&str]) -> PillRouterModel {
+    PillRouterModel { tier_kinds: kinds.iter().map(|k| (*k).to_owned()).collect(), ..http_model(id, wires, harnesses) }
+}
+
+/// Muse Code on pill-router runs whatever maker's models pill-router names
+/// it for over the Responses API: those on a subscription at once, those on
+/// an API key once it turns them on, its own list bounding neither; and
+/// never one it is not named for. The gateway's view withholds the same.
+/// Back on its own account it runs Meta's alone.
+#[test]
+fn muse_code_on_pill_router_runs_what_it_is_named_for_subscriptions_first() {
+    use pill_proto::api::PILL_ROUTER_GATEWAY_OPENAI_RESPONSES as RESPONSES;
+    use PillRouterWire::*;
+    let mut w = World::new();
+    for harness in ["muse", "codex", "opencode"] {
+        w.harness(harness);
+    }
+    // Its node lists Meta's models: a list that bounds nothing here.
+    w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered {
+        harness: "muse".into(),
+        models: vec![pill_proto::wire::DiscoveredHarnessModel { id: "muse-spark-1.3".into(), ..Default::default() }],
+        keep_unlisted: false,
+        none_listed: false,
+    }))
+    .unwrap();
+    w.ok(w.member(), connect(URL, false));
+    let wires = [OpenaiResponses, OpenaiChat];
+    w.hub(synced_with(vec![
+        tiered("gpt-6-sol", &wires, &["codex", "muse", "opencode"], &["subscription", "api"]),
+        tiered("gpt-6-api", &wires, &["codex", "muse", "opencode"], &["api"]),
+        tiered("glm-5.3", &wires, &["opencode"], &["subscription"]),
+    ]))
+    .unwrap();
+    for harness in ["muse", "opencode"] {
+        w.ok(w.member(), set_auth(harness, AuthMode::PillRouter, None));
+    }
+    let withheld = |w: &World, harness: &str| w.store.accounts().unwrap().into_iter().find(|v| v.name == RESPONSES).unwrap().withheld.get(harness).cloned().unwrap_or_default();
+    thread_on(&mut w, "gpt-6-sol", "muse").expect("on a subscription: on");
+    assert!(thread_on(&mut w, "gpt-6-api", "muse").is_err(), "on an API key alone: off until turned on");
+    assert!(thread_on(&mut w, "glm-5.3", "muse").is_err(), "not named for it");
+    assert_eq!(withheld(&w, "muse"), ["glm-5.3", "gpt-6-api"]);
+    assert!(withheld(&w, "opencode").is_empty());
+    thread_on(&mut w, "gpt-6-api", "opencode").expect("the default is Muse Code's alone");
+    assert_eq!(model_row(&w, "gpt-6-api").state, ModelState::Up, "its row is there to be turned on");
+    // Turned on for itself, and refused what it is not named for.
+    let set = |model: &str| Command::HarnessSetModel(HarnessSetModel { harness: "muse".into(), source: None, model: model.into(), enabled: Some(true) });
+    w.ok(w.member(), set("gpt-6-api"));
+    thread_on(&mut w, "gpt-6-api", "muse").expect("turned on");
+    assert_eq!(withheld(&w, "muse"), ["glm-5.3"]);
+    assert!(invalid(w.refused(w.member(), set("glm-5.3"))).contains("cannot run"));
+    // Back on its own account: Meta's alone.
+    w.ok(w.member(), set_auth("muse", AuthMode::Account, None));
+    for model in ["gpt-6-sol", "gpt-6-api"] {
+        assert!(thread_on(&mut w, model, "muse").is_err(), "{model}: Meta's alone on its own account");
+    }
+    thread_on(&mut w, "muse-spark-1.3", "muse").expect("its own");
+}
+
+/// Whether pill-router says any model's tiers is read across every model it
+/// routes, those the views leave out among them (a row a member turned
+/// off): one that says none stays off for Muse Code in the gateway's view
+/// as in the record.
+#[test]
+fn a_view_that_leaves_models_out_keeps_muse_codes_defaults() {
+    use pill_proto::api::PILL_ROUTER_GATEWAY_OPENAI_RESPONSES as RESPONSES;
+    let mut w = World::new();
+    w.harness("muse");
+    w.ok(w.member(), connect(URL, false));
+    let wires = [PillRouterWire::OpenaiResponses];
+    w.hub(synced_with(vec![tiered("gpt-6-sol", &wires, &["muse"], &["subscription"]), tiered("gpt-6-unsaid", &wires, &["muse"], &[])])).unwrap();
+    w.ok(w.member(), set_auth("muse", AuthMode::PillRouter, None));
+    // A member turns the one that says its tiers off, by its row.
+    w.ok(w.member(), named_cmd("model.update", serde_json::json!({ "model": "gpt-6-sol", "accounts": [] })));
+    assert_eq!(model_row(&w, "gpt-6-sol").state, ModelState::Off);
+    let view = w.store.accounts().unwrap().into_iter().find(|v| v.name == RESPONSES).unwrap();
+    assert_eq!(view.models.keys().collect::<Vec<_>>(), ["gpt-6-unsaid"], "the other is left out");
+    assert_eq!(view.withheld.get("muse"), Some(&vec!["gpt-6-unsaid".to_owned()]));
+    assert!(thread_on(&mut w, "gpt-6-unsaid", "muse").is_err(), "as the record has it");
+}
+
 fn named_cmd(name: &str, args: serde_json::Value) -> Command {
     serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}"))
 }

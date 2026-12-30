@@ -37,7 +37,7 @@ import { SetupWait } from "../kit/States";
 import { Code } from "../kit/Code";
 import { Row as LRow, Sec } from "../kit/Row";
 import { Toggle } from "../kit/Field";
-import { couldRun, hiddenFromHarness, nativeBound, sourceKey } from "../thread/modelHarnesses";
+import { couldRun, hiddenFromHarness, nativeBound, offByDefault, pillRouterModelDefaultFor, sourceKey } from "../thread/modelHarnesses";
 import { PillRouterConnectPage, PillRouterHarnessPanel, PillRouterPage, usePillRouter } from "./PillRouter";
 import { BankedRows } from "./Resets";
 import { Confirm } from "./Overlay";
@@ -1383,8 +1383,11 @@ export function harnessModelsOf(routing: Row | null | undefined, harness: string
   return (source && all[harnessId(harness)]?.[source]) || {};
 }
 
-/** Whether a source's own switch has a model on (the switch every harness on it shares), as the hub reads it. */
-export function sourceModelOn(auth: Auth, model: string, pillRouter: Row | null): boolean {
+/**
+ * Whether a source has a model on for a harness with no word of its own, as the hub reads it: the switch every harness
+ * on it shares and, on pill-router, what is on for this one by default (`pillRouterModelDefaultFor`).
+ */
+export function sourceModelOn(auth: Auth, model: string, pillRouter: Row | null, harness: string): boolean {
   const key = model.trim();
   const catalogOn = (account: Row | null | undefined): boolean => {
     if (!account) return false;
@@ -1396,7 +1399,7 @@ export function sourceModelOn(auth: Auth, model: string, pillRouter: Row | null)
   };
   if (auth.mode === "pill_router") {
     const m = ((pillRouter?.models ?? {}) as Record<string, Row>)[key];
-    return !m || typeof m !== "object" || m.enabled !== false;
+    return !m || typeof m !== "object" || pillRouterModelDefaultFor(pillRouter, harness, m);
   }
   if (auth.mode === "api") return !!auth.provider && catalogOn(auth.provider);
   if (auth.mode === "account" && auth.account) {
@@ -1440,7 +1443,7 @@ function HarnessModels(props: { harness: string; auth: Auth; d: ReturnType<typeo
   const native = createMemo(() => nativeBound(props.harness, props.auth, models(), props.d.accounts(), props.d.pillRouter()));
   const listed = createMemo(() =>
     models().filter(
-      (m) => native()(m) && !hiddenFromHarness(props.harness, m, props.d.accounts(), props.auth, props.d.pillRouter()) && (couldRun(m, added(), props.d.accounts(), props.d.authOf, props.d.pillRouter()).includes(props.harness) || words()[str(m.name)] !== undefined),
+      (m) => native()(m) && !hiddenFromHarness(props.harness, m, props.d.accounts(), props.auth, props.d.pillRouter()) && (couldRun(m, added(), props.d.accounts(), props.d.authOf, props.d.pillRouter()).includes(props.harness) || offByDefault(m, props.harness, props.d.accounts(), props.auth, props.d.pillRouter()) || words()[str(m.name)] !== undefined),
     ),
   );
   const switches = createModelSwitches({
@@ -1452,10 +1455,11 @@ function HarnessModels(props: { harness: string; auth: Auth; d: ReturnType<typeo
   // On an API provider a model goes by the name the provider's own list gives it, as in the Add models sheet.
   const labels = createMemo(() => (props.auth.mode === "api" && props.auth.provider ? modelLabels(catalogOf(props.auth.provider).models) : new Map<string, string>()));
   const labelOf = (m: Row) => labels().get(str(m.name)) || str(m.label) || str(m.name);
-  // Its models are picked from what the provider lists: the way back to that sheet, whatever is on.
-  const picks = () => picksModels() && props.auth.mode === "api" && !!props.auth.provider && runnable(props.auth, props.d.pillRouter());
+  // Its models are picked from what the provider lists, or pill-router names Muse Code for: the way back to that sheet,
+  // whatever is on.
+  const picks = () => picksModels() && ((props.auth.mode === "api" && !!props.auth.provider) || (props.auth.mode === "pill_router" && harnessId(props.harness) === "muse")) && runnable(props.auth, props.d.pillRouter());
   /** Each model on or off by the hub's word, whatever is pressed since. */
-  const enabled = createMemo(() => new Map(listed().map((m) => [str(m.name), harnessModelOn(words()[str(m.name)], sourceModelOn(props.auth, str(m.name), props.d.pillRouter()))] as const)));
+  const enabled = createMemo(() => new Map(listed().map((m) => [str(m.name), harnessModelOn(words()[str(m.name)], sourceModelOn(props.auth, str(m.name), props.d.pillRouter(), props.harness))] as const)));
   const on = (m: Row) => switches.on(str(m.name), enabled().get(str(m.name)) ?? false);
   const count = createMemo(() => switches.tally(enabled()));
   // Switched here, a row stays though it is no longer what is shown, until something else is asked for.

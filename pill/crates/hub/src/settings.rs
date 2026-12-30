@@ -782,6 +782,23 @@ mod tests {
         assert!(formats_of(&[], &[], None, &on_it).is_empty());
     }
 
+    /// A model whose every upstream speaks chat completions alone is told as
+    /// that, though pill-router serves it in every wire; one a subscription
+    /// serves besides, in its first wire's format.
+    #[test]
+    fn a_model_served_from_chat_upstreams_alone_is_told_as_chat() {
+        let model = |id: &str, tiers: serde_json::Value| serde_json::json!({ "id": id, "wires": ["anthropic", "openai_responses", "openai_chat"], "input": { "modalities": ["text"], "tiers": tiers } });
+        let chat = serde_json::json!({ "kind": "api", "provider": "api:openai_chat", "dialect": "openai_chat", "source": "static" });
+        let sub = serde_json::json!({ "kind": "subscription", "provider": "claude_code", "source": "probe" });
+        let pr: pill_proto::PillRouter = serde_json::from_value(serde_json::json!({ "url": "http://127.0.0.1:8317", "models": { "glm-5": model("glm-5", serde_json::json!([chat])), "mixed": model("mixed", serde_json::json!([sub, chat])) } })).unwrap();
+        for harness in ["opencode", "pi"] {
+            let mut routing = pill_proto::Routing::default();
+            routing.harnesses.insert(harness.into(), pill_proto::api::HarnessAuth { mode: pill_proto::api::AuthMode::PillRouter, provider: None });
+            let formats = formats_of(&[], &[], Some(&pr), &routing);
+            assert_eq!((formats["glm-5"].as_str(), formats["mixed"].as_str()), ("chat", "messages"), "{harness}");
+        }
+    }
+
     /// An API provider's harness keeps the format its provider serves a
     /// model in while pill-router, routing the same model in another, has no
     /// harness on it through the gateway.

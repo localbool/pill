@@ -201,7 +201,7 @@ test("a harness's own switch for each model: gated on the hub's record of settin
   assert.equal(G.harnessModelsTaken([{ commands: [{ name: "harness.set_model", args: { type: "object", properties: { harness: {}, model: {} } } }] }]), false);
   assert.equal(G.harnessModelsTaken([{ commands: [{ name: "harness.set_model", args: withSource }] }]), true);
   assert.equal(G.harnessModelsTaken([{ commands: [{ name: "harness.set_model", args: { allOf: [{ $ref: "#/x" }, withSource] } }] }]), true);
-  const F = pick(H, ["harnessModelsOf", "harnessModelOn", "sourceModelOn"], ['const harnessId = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-");']);
+  const F = pick(H, ["harnessModelsOf", "harnessModelOn", "sourceModelOn"], ['const harnessId = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-");', 'const pillRouterModelDefaultFor = (pr, h, m) => m.enabled !== false && !(h === "muse" && m.tier_kinds?.join() === "api");']);
   // The source keys as the hub keys them: the page reads `sourceKey` itself (pinned in model-harnesses.test.mjs), so a
   // provider since removed, or Pi not set up, has no source and its page never says "0 of 0 on" (#14045 Minor; R1 M1).
   assert.doesNotMatch(H, /function sourceKeyOf\(/);
@@ -237,14 +237,20 @@ test("a harness's own switch for each model: gated on the hub's record of settin
   assert.equal(F.harnessModelOn(false, true), false);
   assert.equal(F.harnessModelOn(true, false), true);
   const zen = { mode: "api", name: "Zen", provider: { catalog: { models: { "glm-5": { enabled: true }, "kimi-3": { enabled: false } } } } };
-  assert.equal(F.sourceModelOn(zen, "glm-5", null), true);
-  assert.equal(F.sourceModelOn(zen, "kimi-3", null), false);
-  assert.equal(F.sourceModelOn({ mode: "api", name: "Gone", provider: null }, "glm-5", null), false);
+  assert.equal(F.sourceModelOn(zen, "glm-5", null, "pi"), true);
+  assert.equal(F.sourceModelOn(zen, "kimi-3", null, "pi"), false);
+  assert.equal(F.sourceModelOn({ mode: "api", name: "Gone", provider: null }, "glm-5", null, "pi"), false);
   const router = { models: { "opus-5": { enabled: false }, "gpt-6": { enabled: true } } };
-  assert.equal(F.sourceModelOn({ mode: "pill_router" }, "opus-5", router), false);
-  assert.equal(F.sourceModelOn({ mode: "pill_router" }, "gpt-6", router), true);
-  assert.equal(F.sourceModelOn({ mode: "account", account: { catalog: { models: { "opus-5": { enabled: false } } } } }, "opus-5", null), false);
-  assert.equal(F.sourceModelOn({ mode: "account", account: {} }, "sonnet-5", null), true);
+  assert.equal(F.sourceModelOn({ mode: "pill_router" }, "opus-5", router, "pi"), false);
+  assert.equal(F.sourceModelOn({ mode: "pill_router" }, "gpt-6", router, "pi"), true);
+  // On pill-router, what is on for this harness by default (`pillRouterModelDefaultFor`, held in model-harnesses.test.mjs).
+  const byKey = { models: { "gpt-6": { enabled: true, tier_kinds: ["api"] } } };
+  assert.deepEqual(["muse", "pi"].map((h) => F.sourceModelOn({ mode: "pill_router" }, "gpt-6", byKey, h)), [false, true]);
+  // Muse Code's are picked in the Add models sheet on pill-router too, and those off by default are listed to turn on.
+  assert.match(H, /const picks = \(\) => picksModels\(\) && \(\(props\.auth\.mode === "api" && !!props\.auth\.provider\) \|\| \(props\.auth\.mode === "pill_router" && harnessId\(props\.harness\) === "muse"\)\) && runnable\(/);
+  assert.match(H, /\|\| offByDefault\(m, props\.harness, props\.d\.accounts\(\), props\.auth, props\.d\.pillRouter\(\)\) \|\|/);
+  assert.equal(F.sourceModelOn({ mode: "account", account: { catalog: { models: { "opus-5": { enabled: false } } } } }, "opus-5", null, "pi"), false);
+  assert.equal(F.sourceModelOn({ mode: "account", account: {} }, "sonnet-5", null, "pi"), true);
   // Models stands between where its models come from and Installation, and Remove is last; Skills & MCP servers go.
   assert.match(H, /\{props\.models\}[\s\S]*?<InstallationSection[\s\S]*?<RemoveSection/);
   assert.doesNotMatch(H, /ToolsSection|Skills &amp; MCP servers|>\s*Skills & MCP servers/);

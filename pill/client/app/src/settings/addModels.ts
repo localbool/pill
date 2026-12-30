@@ -6,7 +6,7 @@ import { catalogOf, contextWords, modelLabels } from "./authModel";
 import type { CatalogEntry } from "./authModel";
 import { harnessId, isAiLab, isApiProvider, pillRouterModels, tierKinds } from "./harnessAuth";
 import type { Auth } from "./harnessAuth";
-import { harnessModelOverride, namedHarnesses, nativeBound, nativeModels, pillRouterRunsIn, sourceKey, speaksWith, wayWords } from "../thread/modelHarnesses";
+import { harnessModelOverride, namedHarnesses, nativeBound, nativeModels, pillRouterModelDefaultFor, pillRouterRunsIn, runsOnProvider, sourceKey, speaksWith, wayWords } from "../thread/modelHarnesses";
 import { familyOf, modelFamily, runsFamily } from "../thread/modelFamily";
 import "../i18n/catalogs/en/fleet";
 import "../i18n/catalogs/en/settings";
@@ -73,10 +73,11 @@ export const byName = (a: AddEntry, b: AddEntry) => a.label.localeCompare(b.labe
 const inOrder = (rows: AddEntry[]) => rows.sort((a, b) => Number(b.on) - Number(a.on) || byName(a, b));
 
 /** Whether the hub would take a listed model turned on for a harness (`provider_model_runs_in`): one it refuses fails the whole batch. */
-function runsOn(harness: string, model: string, id: string, row: Row | undefined, accounts: readonly Row[]): boolean {
-  if (!row) return runsFamily(harness, modelFamily(model) ?? modelFamily(id));
-  const named = namedHarnesses(row);
-  return named.length ? named.some((h) => harnessId(h) === harnessId(harness)) : runsFamily(harness, familyOf(row, accounts));
+function runsOn(harness: string, auth: Auth, model: string, id: string, row: Row | undefined, accounts: readonly Row[]): boolean {
+  const named = row ? namedHarnesses(row) : [];
+  if (named.length) return named.some((h) => harnessId(h) === harnessId(harness));
+  const family = row ? familyOf(row, accounts) : (modelFamily(model) ?? modelFamily(id));
+  return auth.mode === "api" ? runsOnProvider(harness, family) : runsFamily(harness, family);
 }
 
 export interface EntriesInput {
@@ -101,7 +102,7 @@ export function harnessEntries(i: EntriesInput): AddEntry[] {
       return inOrder(
         all
           .filter((m) => pillRouterRunsIn(i.harness, m) && speaksWith(i.harness, m))
-          .map((m) => make(str(m.id), m.enabled !== false, { label: str(m.id), origins: tierKinds(m).map((k) => ORIGIN[k]!), caps: routedCaps(m), context: contextOf(rows.get(str(m.id))), available: m.available !== false })),
+          .map((m) => make(str(m.id), pillRouterModelDefaultFor(i.pillRouter, i.harness, m), { label: str(m.id), origins: tierKinds(m).map((k) => ORIGIN[k]!), caps: routedCaps(m), context: contextOf(rows.get(str(m.id))), available: m.available !== false })),
       );
     }
     const account = auth.mode === "account" ? auth.account : auth.mode === "api" ? auth.provider : null;
@@ -112,7 +113,7 @@ export function harnessEntries(i: EntriesInput): AddEntry[] {
     const native = nativeBound(i.harness, auth, i.models, i.accounts, i.pillRouter);
     return inOrder(
       listed
-        .filter((m) => runsOn(i.harness, m.name, m.id ?? "", rows.get(m.name), i.accounts) && native(rows.get(m.name) ?? ({ name: m.name } as Row)))
+        .filter((m) => runsOn(i.harness, auth, m.name, m.id ?? "", rows.get(m.name), i.accounts) && native(rows.get(m.name) ?? ({ name: m.name } as Row)))
         .map((m) =>
           make(m.name, !!m.enabled, {
             ...(m.id && m.id !== m.name ? { id: m.id } : {}),
@@ -284,10 +285,11 @@ export interface NamedOn {
 
 /**
  * The API providers among a harness's sources a model may be named on by its ID. None for an AI lab's harness whose own
- * list is known: it runs nothing that list lacks, so what the provider lists of it is all there is.
+ * list is known: it runs nothing that list lacks, so what the provider lists of it is all there is. Muse Code's bounds
+ * nothing off its own account (`nativeBound`).
  */
 export function namedOn(i: Pick<EntriesInput, "harness" | "auths" | "models" | "accounts">): NamedOn[] {
-  if (isAiLab(i.harness) && nativeModels(i.harness, i.models, i.accounts)) return [];
+  if (isAiLab(i.harness) && harnessId(i.harness) !== "muse" && nativeModels(i.harness, i.models, i.accounts)) return [];
   return i.auths.flatMap((a) => {
     const source = a.mode === "api" && a.provider && isApiProvider(a.provider) ? sourceKey(i.harness, a) : null;
     if (!source) return [];
@@ -306,12 +308,12 @@ export function freshEntry(on: NamedOn, known: KnownModel): AddEntry {
 
 /** What models.dev found that the harness may run and the provider does not have, as rows. */
 export const knownEntries = (found: readonly KnownModel[], on: NamedOn, harness: string): AddEntry[] =>
-  found.filter((m) => m.id && runsFamily(harness, modelFamily(m.id)) && !on.has.has(m.id)).map((m) => freshEntry(on, m));
+  found.filter((m) => m.id && runsOnProvider(harness, modelFamily(m.id)) && !on.has.has(m.id)).map((m) => freshEntry(on, m));
 
 /** What was typed as an ID to add on a provider: none while it has a space in it, is one the list has, or may not run. */
 export function typedEntry(typed: string, on: NamedOn, harness: string): AddEntry | null {
   const id = typed.trim();
-  if (id.length < 2 || /\s/.test(id) || !runsFamily(harness, modelFamily(id)) || on.has.has(id)) return null;
+  if (id.length < 2 || /\s/.test(id) || !runsOnProvider(harness, modelFamily(id)) || on.has.has(id)) return null;
   return freshEntry(on, { id });
 }
 

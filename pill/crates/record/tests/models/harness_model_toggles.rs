@@ -949,6 +949,34 @@ fn muse_code_toggles_models_on_metas_api_and_on_pill_router() {
     assert!(!kept.contains_key("pill_router") && kept.contains_key("api:Meta") && kept.contains_key("account"));
 }
 
+/// Muse Code on an API provider runs whatever maker's models the provider
+/// serves, though its node lists Meta's alone, each on or off for it by its
+/// own switch, and the gateway withholds none of them; Codex there is held
+/// to its own family.
+#[test]
+fn muse_code_on_an_api_provider_runs_any_makers_model_it_serves() {
+    let mut w = World::new();
+    for harness in ["muse", "codex"] {
+        w.harness(harness);
+    }
+    w.hub(muse_listed(&["muse-spark-1.3"], &["low"])).unwrap();
+    w.ok(w.member(), provider("Router", &["muse", "codex"], &["gpt-6-sol", "claude-opus-5-5", "glm-5.3"]));
+    for harness in ["muse", "codex"] {
+        w.ok(w.member(), on_api(harness, "Router"));
+    }
+    for model in ["gpt-6-sol", "claude-opus-5-5", "glm-5.3"] {
+        assert!(runs(&mut w, model, "muse"), "{model}");
+    }
+    assert!(!runs(&mut w, "muse-spark-1.3", "muse"), "its own, which the provider does not serve");
+    assert!(runs(&mut w, "gpt-6-sol", "codex") && !runs(&mut w, "claude-opus-5-5", "codex"));
+    assert_eq!(withheld(&w, "Router"), BTreeMap::from([("codex".to_owned(), vec!["claude-opus-5-5".to_owned()])]));
+    w.ok(w.member(), set_model("muse", None, "claude-opus-5-5", false));
+    assert!(!runs(&mut w, "claude-opus-5-5", "muse"));
+    w.ok(w.member(), set_model("muse", None, "claude-opus-5-5", true));
+    assert!(runs(&mut w, "claude-opus-5-5", "muse"));
+    assert!(invalid(w.refused(w.member(), set_model("codex", None, "claude-opus-5-5", true))).contains("cannot run"));
+}
+
 /// A catalog model's efforts (as its provider lists them) and its
 /// `refused_off` (refused while off, served for a harness alone) are kept
 /// side by side: through a listing, a refusal, a listing again and the

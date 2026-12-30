@@ -300,6 +300,8 @@ test("an AI lab's harness off its own account is held to the models it lists its
   const served = api("P", ["gpt-named"]);
   served.models["gpt-named"] = "gpt-6-sol";
   assert.deepEqual(sees("codex", { mode: "api", provider: served, name: "P", explicit: true }, [codex, served], [model("gpt-named")]), ["gpt-named"], "by the id it is served as");
+  const muse = signIn("muse", ["muse-spark-1.3"]);
+  for (const auth of [router, { mode: "api", provider: served, name: "P", explicit: true }]) assert.deepEqual(sees("muse", auth, [muse, served], [model("gpt-6-sol"), model("muse-spark-1.3")]), ["gpt-6-sol", "muse-spark-1.3"], "Muse Code's bounds nothing off its account");
 });
 
 test("where pill-router serves a model from: its word alone, and one left off is none", () => {
