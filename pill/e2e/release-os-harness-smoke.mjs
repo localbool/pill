@@ -11,7 +11,12 @@
 //   3. the hub is connected to pill-router (`pill_router.connect`), and each
 //      harness is put on it (`harness.set_auth`, mode `pill_router`);
 //   4. each harness runs one real turn, in a thread of its own, on a small
-//      model pill-router serves it now.
+//      model pill-router serves it now and the hub lets it run. Which model
+//      it ran is read from its usage, never from what it was asked.
+//
+// A program that crashes fails the run, whether or not a turn felt it: the
+// hub starts its node and gateway again by itself. So does a process still
+// there once the hub has stopped.
 //
 // A person's own harness homes and Pill data are never written: an isolation
 // guard lists them before and after. On Linux the run has a home of its own.
@@ -27,7 +32,8 @@ import { dirname, join, resolve } from "node:path";
 import { eventsSince, madeId, readTranscript, startHub, textOfKind, kindOf, waitNodeOnline } from "./lib/hub.mjs";
 import { createIsolationGuard } from "./lib/isolation.mjs";
 import { onAbort, runCommand, sleep } from "./lib/proc.mjs";
-import { PROMPT, USAGE, candidateModels, judgeTurn, lastFailure, modelsRun, parseArgs, pooled, wrongModel } from "./lib/release-smoke.mjs";
+import { createTracker, listProcesses } from "./lib/processes.mjs";
+import { PROMPT, USAGE, candidateModels, checkModel, crashesIn, evidenceOf, failedTries, isolationSaid, judgeTurn, modelsNoted, parseArgs, pooled, verdict } from "./lib/release-smoke.mjs";
 import { assertNotProtected, scrubEnv } from "./lib/sandbox.mjs";
 
 let opts;
@@ -48,6 +54,7 @@ try {
   process.exit(2);
 }
 
+/** What happens, as it does; the summary alone goes to standard output. */
 const log = (line) => console.error(line);
 const mac = process.platform === "darwin";
 /** Harnesses installed, then turned, at once: a machine's cores, kept from being swamped. */
@@ -100,11 +107,26 @@ const report = {
   pill_router: null,
   harnesses: [],
   hub_exit: null,
-  leftovers: [],
+  supervised: null,
+  crashes: [],
+  leftovers: null,
+  process_error: null,
   isolation: null,
   error: null,
+  why: [],
+  complete: false,
   pass: false,
 };
+/** Written first as a run that never finished, so a bad path is known at once and an older report never passes for this one's. */
+const writeReport = (more = {}) => opts.out && writeFileSync(opts.out, `${JSON.stringify({ ...report, ...more }, null, 2)}\n`);
+try {
+  if (opts.out) mkdirSync(dirname(resolve(opts.out)), { recursive: true });
+  writeReport({ error: "the run did not finish" });
+} catch (err) {
+  rmSync(root, { recursive: true, force: true });
+  console.error(`--out: ${err.message}`);
+  process.exit(2);
+}
 const guard = createIsolationGuard({ mode: opts.guard, markers: [marker, root] });
 
 const must = (out, what) => {
@@ -122,17 +144,20 @@ async function until(ms, check, every = 1000) {
   }
 }
 
-/** The run's processes still there, by the folder in their command line. */
+/** The run's processes, followed from the hub's start: some name the run's folder nowhere a listing shows. */
+const tracker = createTracker({ list: () => listProcesses({ mark: `PILL_E2E_RUN=${marker}` }), folder: root });
+const LOOK_EVERY = 2000;
+/** Those there now; null, and why in the report, when they could not be listed. */
 function running() {
-  const out = spawnSync("ps", ["-axo", "pid=,command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).stdout ?? "";
-  return out
-    .split("\n")
-    .map((line) => line.trim().match(/^(\d+)\s+(.*)$/))
-    .filter((m) => m && Number(m[1]) !== process.pid && m[2].includes(root))
-    .map((m) => ({ pid: Number(m[1]), command: m[2].slice(0, 300) }));
+  try {
+    return tracker.look();
+  } catch (err) {
+    report.process_error ??= String(err.message || err).slice(0, 600);
+    return null;
+  }
 }
 function killLeft() {
-  for (const { pid } of running()) {
+  for (const { pid } of running() ?? []) {
     try {
       process.kill(pid, "SIGKILL");
     } catch {}
@@ -140,8 +165,11 @@ function killLeft() {
 }
 const removeRoot = () => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
 onAbort(
-  () => {
+  (sig) => {
     killLeft();
+    try {
+      writeReport({ error: `stopped by ${sig}` });
+    } catch {}
     if (!opts.keep) removeRoot();
   },
   { order: 90, name: "release smoke" },
@@ -171,40 +199,81 @@ function logTails(most = 4000) {
 
 let hub = null;
 
-/** One live turn of `harness` on `model`, in a thread of its own. */
-async function turn(harness, model) {
-  const row = { model, ran: [], thread: null, elapsed_ms: null, ended: null, reply: null, pass: false, why: null };
+/** The models of a thread's usage so far, by the names the hub keeps them under. */
+async function modelsUsed(thread) {
+  const out = await hub.read("usage.thread", { thread });
+  return (out?.result?.threads?.[0]?.byModel ?? []).map((m) => m.model);
+}
+/** How long usage may take to come: the node reads Antigravity's session files every 30 s, the gateway sends its records at once. */
+const usageMs = (harness) => (harness === "antigravity" ? 75_000 : 20_000);
+
+/** One live turn of `harness` in a thread of its own, on the first of `models` the hub lets it run. */
+async function turn(harness, models) {
+  const row = { model: null, refused: [], models_noted: [], models_used: [], model_verified: false, model_evidence: null, thread: null, elapsed_ms: null, ended: null, reply: null, failed_tries: [], pass: false, why: null };
   const started = Date.now();
   try {
-    const made = await hub.cmd("thread.create", { title: `Hi ${harness}`, harness, model });
-    row.thread = madeId(made);
-    if (!row.thread) throw new Error(`thread.create: ${JSON.stringify(made).slice(0, 600)}`);
+    // The hub keeps rules of its own over pill-router's (`runs_family`): it is asked, never second-guessed.
+    for (const model of models) {
+      const made = await hub.cmd("thread.create", { title: `Hi ${harness}`, harness, model });
+      row.thread = madeId(made);
+      if (row.thread) {
+        row.model = model;
+        break;
+      }
+      if (made?.rejected?.why !== "harness_needed") {
+        row.model = model;
+        throw new Error(`thread.create: ${JSON.stringify(made).slice(0, 600)}`);
+      }
+      row.refused.push({ model, error: made.error });
+    }
+    if (!row.thread) throw new Error(`the hub lets it run none of the ${models.length} models pill-router serves it (${models.slice(0, 6).join(", ")}): ${row.refused[0].error}`);
     must(await hub.cmd("thread.send", { thread: row.thread, text: PROMPT }), "thread.send");
     row.ended = await until(opts.turnMs, async () => {
       if (hub.proc.exited) throw new Error(`pill-hub stopped mid-turn: ${JSON.stringify(hub.proc.exited)}`);
       const ends = (await eventsSince(hub)).filter((e) => e.kind === "thread.turn_ended" && e.row?.id === row.thread);
       return ends.at(-1)?.detail ?? null;
     });
+    row.elapsed_ms = Date.now() - started;
     const { entries } = await readTranscript(hub, row.thread);
     row.reply = textOfKind(entries).trim().slice(0, 400);
     const actions = [...new Set(entries.filter((e) => kindOf(e) === "action").map((e) => e.block))];
-    row.ran = modelsRun(entries);
+    row.models_noted = modelsNoted(entries);
+    row.failed_tries = failedTries(entries);
     Object.assign(row, judgeTurn({ ended: row.ended, reply: row.reply, actions }));
-    const wrong = row.ran.length || row.pass ? wrongModel(harness, model, row.ran) : null;
+    row.models_used = (await until(row.pass ? usageMs(harness) : 0, async () => {
+      const used = await modelsUsed(row.thread);
+      return used.length ? used : null;
+    })) ?? [];
+    const { verified, wrong } = checkModel(harness, row.model, { used: row.models_used, noted: row.models_noted });
+    row.model_verified = verified;
+    row.model_evidence = row.models_used.length ? evidenceOf(harness) : null;
     if (wrong) Object.assign(row, { pass: false, why: [wrong, row.why].filter(Boolean).join("; ") });
-    const failure = row.ended ? null : lastFailure(entries);
-    if (failure) row.why += `; its last try failed: ${failure.slice(0, 400)}`;
+    if (!row.ended && row.failed_tries.length) row.why += `; its last try failed: ${row.failed_tries.at(-1).slice(0, 400)}`;
     if (!row.pass) row.last_entries = entries.slice(-8);
   } catch (err) {
     row.why = String(err.message || err).slice(0, 1000);
   }
-  row.elapsed_ms = Date.now() - started;
+  row.elapsed_ms ??= Date.now() - started;
   if (!row.pass && row.thread) row.thread_row = (await hub.get("thread", { thread: row.thread }))?.result ?? null;
   return row;
 }
 
+/** One turn in a line: its model, whether that is proved, its reply, and the tries that failed before it. */
+function turnSaid(t) {
+  const model = t.model ? `${t.model} (${t.model_verified ? "verified" : "not verified"})` : "no model";
+  const tries = t.failed_tries.length ? `; ${t.failed_tries.length} failed ${t.failed_tries.length === 1 ? "try" : "tries"} first: ${t.failed_tries[0].slice(0, 200)}` : "";
+  const refused = t.model && t.refused.length ? `; the hub refused it ${t.refused.map((r) => r.model).join(", ")}` : "";
+  return `${t.pass ? "PASS" : "FAIL"} ${model} ${t.elapsed_ms} ms ${JSON.stringify(t.reply)}${t.why ? ` (${t.why})` : ""}${tries}${refused}`;
+}
+
+/** The hub's own process, whether or not it got ready. */
+let hubProc = null;
+let looking = null;
+
 try {
   guard.start();
+  // Asked before anything starts: a run whose processes cannot be seen could never say that none was left.
+  if (!running()) throw new Error(report.process_error);
   for (const name of ["hub", "node", "pill"]) {
     if (!opts[name]) continue;
     const said = versionOf(opts[name]);
@@ -223,7 +292,12 @@ try {
     return row;
   });
 
-  hub = await startHub(sandbox, { bins: { dir: dirname(opts.hub), hub: opts.hub, node: opts.node }, bundledNode: true, gateway: true, workspace: "release-smoke", owner: "Release smoke" });
+  hub = await startHub(sandbox, { bins: { dir: dirname(opts.hub), hub: opts.hub, node: opts.node }, bundledNode: true, gateway: true, workspace: "release-smoke", owner: "Release smoke", keep: 4_000_000, onSpawn: (proc) => {
+    hubProc = proc;
+    tracker.follow(proc.pid);
+    running();
+    looking = setInterval(running, LOOK_EVERY);
+  } });
   await waitNodeOnline(hub, null, 120_000);
 
   must(await hub.cmd("pill_router.connect", { url: opts.router }), "pill_router.connect");
@@ -235,7 +309,9 @@ try {
   report.pill_router = { version: synced.status.version ?? null, antigravity_broker: !!synced.status.antigravity_broker, models: Object.keys(synced.models).length };
   log(`pill-router ${report.pill_router.version}: ${report.pill_router.models} models`);
   // The hub keeps neither which harness a model is for nor whether it is dry now.
-  const capabilities = await (await fetch(`${opts.router}/v1/capabilities`, { signal: AbortSignal.timeout(20_000) })).json();
+  const asked = await fetch(`${opts.router}/v1/capabilities`, { signal: AbortSignal.timeout(20_000) });
+  if (!asked.ok) throw new Error(`pill-router's /v1/capabilities answered ${asked.status}: ${(await asked.text()).slice(0, 300)}`);
+  const capabilities = await asked.json();
 
   const ready = report.harnesses.filter((r) => r.install.ok);
   for (const { harness } of ready) {
@@ -250,14 +326,14 @@ try {
       log(`${row.harness}: FAIL ${why}`);
       return;
     }
-    const say = (t, what) => log(`${row.harness}: ${what}${t.pass ? "PASS" : "FAIL"} ${t.model} ${t.elapsed_ms} ms ${JSON.stringify(t.reply)}${t.why ? ` (${t.why})` : ""}`);
-    row.turn = await turn(row.harness, models[0]);
-    say(row.turn, "");
+    row.turn = await turn(row.harness, models);
+    log(`${row.harness}: ${turnSaid(row.turn)}`);
     Object.assign(row, { pass: row.turn.pass, why: row.turn.why });
     // A second model tells a provider that is down from a harness that is broken. The harness has failed all the same.
-    if (!row.pass && models[1] && !hub.proc.exited) {
-      row.second_try = await turn(row.harness, models[1]);
-      say(row.second_try, "second try, for the report alone: ");
+    const others = row.turn.thread ? models.slice(models.indexOf(row.turn.model) + 1) : [];
+    if (!row.pass && others.length && !hub.proc.exited) {
+      row.second_try = await turn(row.harness, others);
+      log(`${row.harness}: second try, for the report alone: ${turnSaid(row.second_try)}`);
     }
   });
   if (hub.proc.exited) throw new Error(`pill-hub stopped by itself: ${JSON.stringify(hub.proc.exited)}`);
@@ -267,32 +343,60 @@ try {
   for (const row of report.harnesses) row.carried = carried.find((h) => h.name === row.harness || h.name.toLowerCase().replaceAll(" ", "-") === row.harness) ?? null;
 } catch (err) {
   report.error = String(err.message || err).slice(0, 2000);
+  // A hub that never got ready is stopped by then, its gateway too.
+  report.hub_exit = err.hub ?? null;
   log(`the run: ${report.error}`);
 } finally {
   if (hub) {
-    if (report.error || report.harnesses.some((h) => !h.pass)) {
-      report.logs = logTails();
-      report.hub_output = `${hub.proc.stdout.slice(-4000)}\n${hub.proc.stderr.slice(-4000)}`;
-    }
+    // As the hub has them while it still runs them.
+    const [nodes, gateway] = [await hub.get("nodes"), await hub.get("gateway")];
+    const kept = (p) => p && { pid: p.pid, starts: p.starts, last_exit: p.last_exit, ...(p.recycled === undefined ? {} : { recycled: p.recycled }) };
+    report.supervised = { node: kept(nodes?.result?.local) ?? null, gateway: kept(gateway?.result?.process) ?? null };
+    running();
     const before = hub.proc.exited;
-    report.hub_exit = { by_itself: !!before, ...(await hub.stop()) };
+    report.hub_exit = { by_itself: !!before, ...(await hub.stop(30_000)) };
     // The gateway outlives its hub on purpose, and a running hub starts it again: ended last, as a person ends it.
     report.gateway_stop = await hub.cli(["gateway", "stop"]);
   }
+  clearInterval(looking);
+  report.crashes = crashesIn(hubProc?.stderr);
   // The node ends with its hub; what is still there after a moment is said, then stopped.
-  await until(10_000, async () => running().length === 0, 500);
+  await until(10_000, async () => !running()?.length, 500);
   report.leftovers = running();
   killLeft();
-  report.isolation = guard.finish();
-  report.finished = new Date().toISOString();
-  report.pass = !report.error && report.isolation.pass && report.harnesses.length === opts.harnesses.length && report.harnesses.every((h) => h.pass);
-  if (opts.keep) log(`kept: ${root}`);
-  else removeRoot();
-  if (opts.out) {
-    mkdirSync(dirname(resolve(opts.out)), { recursive: true });
-    writeFileSync(opts.out, `${JSON.stringify(report, null, 2)}\n`);
+  try {
+    report.isolation = guard.finish();
+  } catch (err) {
+    log(`isolation: ${err.message}`);
   }
-  log(`isolation: ${report.isolation.pass ? "PASS" : "FAIL"} (${report.isolation.violations.length} violations, ${opts.guard}); leftovers: ${report.leftovers.length}`);
-  log(`${report.pass ? "PASS" : "FAIL"} ${report.harnesses.filter((h) => h.pass).length}/${opts.harnesses.length} on ${report.platform}${opts.out ? `; report: ${opts.out}` : ""}`);
+  report.finished = new Date().toISOString();
+  Object.assign(report, verdict(report, { harnesses: opts.harnesses, strictIsolation: opts.strictIsolation }));
+  if (!report.pass) {
+    try {
+      report.logs = logTails();
+    } catch {}
+    if (hubProc) report.hub_output = `${hubProc.stdout.slice(-4000)}\n${hubProc.stderr.slice(-8000)}`;
+  }
+  // Before the folder goes: a report that cannot be written leaves what it is of.
+  let unwritten = null;
+  try {
+    writeReport();
+  } catch (err) {
+    unwritten = err;
+  }
+  if (opts.keep || unwritten) log(`kept: ${root}`);
+  else removeRoot();
+  const passed = report.harnesses.filter((h) => h.pass);
+  for (const row of report.harnesses) console.log(`${row.harness}: ${row.turn ? turnSaid(row.turn) : `FAIL ${row.why}`}`);
+  console.log(`models: ${passed.filter((h) => h.turn.model_verified).length} of ${passed.length} passed turns verified by their usage`);
+  console.log(`programs: ${report.crashes.length ? report.crashes.map((c) => `${c.program} CRASHED (${c.said})`).join("; ") : "no crash seen"}; hub exit: ${JSON.stringify(report.hub_exit)}; leftovers: ${report.leftovers ? report.leftovers.length : `NOT KNOWN (${report.process_error})`}`);
+  console.log(`isolation: ${isolationSaid(report.isolation)}, ${report.isolation?.violations.length ?? "?"} violations, ${opts.guard}`);
+  if (!report.complete) console.log(`complete: false (${opts.harnesses.length} harnesses asked for, not all)`);
+  for (const why of report.why) console.log(`fails: ${why}`);
+  console.log(`${report.pass ? "PASS" : "FAIL"} ${passed.length}/${opts.harnesses.length} on ${report.platform}${opts.out ? `; report: ${opts.out}` : ""}`);
+  if (unwritten) {
+    console.error(`the report could not be written: ${unwritten.message}`);
+    process.exit(1);
+  }
 }
 process.exit(report.pass ? 0 : 1);
