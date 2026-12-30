@@ -1603,9 +1603,9 @@ function inlineKind(q: Row, text: string, thread?: string): { kind: "sys"; summa
 const joinedIds = (q: Row): string[] => (Array.isArray(q.coalesced_ids) ? (q.coalesced_ids as unknown[]).filter((id): id is string => typeof id === "string") : []);
 
 /** What a queued message holds where it is several agents' (`coalesced_from`: its `by` is the first's alone); none for one sender's. */
-function batchOf(q: Row): { messages: number; agents: number } | undefined {
-  const agents = Array.isArray(q.coalesced_from) ? q.coalesced_from.length : 0;
-  return agents > 1 ? { messages: joinedIds(q).length + 1, agents } : undefined;
+function batchOf(q: Row): { messages: number; from: string[] } | undefined {
+  const from = (Array.isArray(q.coalesced_from) ? (q.coalesced_from as (Row | null)[]) : []).map((by) => (typeof by?.thread === "string" ? by.thread : ""));
+  return from.length > 1 ? { messages: joinedIds(q).length + 1, from } : undefined;
 }
 
 /** An attachment's id, as `blocks.ts::filesOf` reads one: any other a queued message lists is no file its copy has. */
@@ -1859,6 +1859,11 @@ export function inlinePendingFor(
   const inQueue = new Set(queued.map((q) => String(q.id)));
   // Those another now holds (`coalesced_ids`): drawn in its row, and no copy of their own ever comes.
   const joined = new Set(queued.flatMap(joinedIds));
+  // The first of those keeps its id until the hub puts them back, under a new one that no list says is the same
+  // message: it is, where its sender sent it at the same moment (`at`, which the hub keeps).
+  const sentAs = (sender: unknown, at: unknown) => `${String(sender)} ${Number(at)}`;
+  const firsts = new Set(queued.filter((q) => putBack(String(q.id)) && joinedIds(q).length > 0).map((q) => sentAs((q.by as Row | null | undefined)?.thread, q.at)));
+  const heldByBack = (x: InlineTurn) => x.kind === "agent" && firsts.has(sentAs(x.senderThread, x.at));
   // One the transcript shows already (`in_transcript`: put back by the hub once the turn that wrote it there failed) is
   // its row there, never drawn a second time while it waits, nor kept for a copy once a turn takes it: none comes.
   const live = queued.map((q) => ({ id: String(q.id), text: textOf(q), x: shownAlready(q) ? null : inlineTurn(q, thread, now) }));
@@ -1905,8 +1910,8 @@ export function inlinePendingFor(
   // Those a turn took before, the oldest first: kept until their copies come.
   const held: Held[] = [];
   for (const h of was?.held ?? []) {
-    // Back in the queue under its own id: drawn from there, once.
-    if (inQueue.has(h.qid)) continue;
+    // Back in the queue under its own id, or held by another there: drawn from there, once.
+    if (inQueue.has(h.qid) || joined.has(h.qid)) continue;
     // A wake drawn ahead of the hub: kept only until the hub's copy comes (drawn from there alone), it was refused, or a
     // beat has passed; a told one only while a turn starts or runs (the hub steers into a running turn).
     if (h.ahead) {
@@ -1934,7 +1939,7 @@ export function inlinePendingFor(
         continue;
       }
     }
-    if (putBackFor(h.turn)) continue;
+    if (putBackFor(h.turn) || heldByBack(h.turn)) continue;
     if (now - h.left > GIVE_UP_MS || (ready && h.since >= 0 && windowStart > h.since) || !holding) continue;
     held.push(h);
   }
@@ -1971,7 +1976,7 @@ export function inlinePendingFor(
         continue;
       }
     }
-    if (!holding || putBackFor(x)) continue;
+    if (!holding || putBackFor(x) || heldByBack(x)) continue;
     held.push({ turn: x, qid: id, left: now, ...(ready ? mark() : { since: -1 }) });
   }
 

@@ -160,6 +160,16 @@
 .th .th-qnext-l>.sys{overflow-wrap:anywhere}
 :is(.phn,.phw) .th .th-qnext-h{min-height:44px}
 :is(.phn,.phw) .th .th-qnext-l{--_l:min(308px,calc(var(--app-h,100dvh) * 0.34),var(--foot-one,100dvh))}
+/* Both lists fade over 24px at an edge they can still scroll to (`rail-fade`, sidebar-ux.css, driven by their own
+   scroll), in place of a bar that covered the rows' chevrons or took their room: one that fits keeps both edges sharp.
+   An engine with no scroll timelines keeps its bar. */
+@supports (animation-timeline:scroll()){
+  .th :is(.th-qnext-l,.tray-l){scrollbar-width:none;
+    -webkit-mask-image:linear-gradient(to bottom,transparent,#000 var(--rail-s),#000 calc(100% - var(--rail-e)),transparent);
+    mask-image:linear-gradient(to bottom,transparent,#000 var(--rail-s),#000 calc(100% - var(--rail-e)),transparent);
+    animation:rail-fade linear both;animation-timeline:scroll(self block)}
+  .th :is(.th-qnext-l,.tray-l)::-webkit-scrollbar{display:none}
+}
 /* Queued and the background group both open: they share the foot's room, each list half as tall, so the transcript
    and the composer keep theirs. */
 .th>.th-foot:has(>.th-qnext[data-open]):has(>.tray[data-open]) :is(.th-qnext-l,.tray-l){--_l:min(132px,var(--foot-two,100dvh))}

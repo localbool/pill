@@ -1929,16 +1929,26 @@ a .limg-xl .limg-err-n{text-decoration-line:underline}
 
 .sys-pv{flex:1 1 0;padding-inline-start:8px;border-inline-start:1px solid var(--line,var(--control-g));color:var(--text-2);font-weight:400}
 /* What tells an agent's row from the hub's and the member's own: a quiet tag, in the control's ground. */
-.sys-tag{flex:none;display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:6px;background:var(--control);color:var(--text);font:var(--t-time);white-space:nowrap}
+.sys-tag{flex:none;display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:var(--u-r-pill,999px);background:var(--control);color:var(--text);font:var(--t-time);font-variant-numeric:tabular-nums;white-space:nowrap}
 
 .th .sys-h>.sys-ts{flex:none}
 .th .sys-go{flex:none;color:var(--text-2)}
 .th .sys-go:hover{color:var(--text);background:var(--control)}
 .th .sys-go:focus-visible{outline:2px solid var(--text);outline-offset:2px}
-.sys-body{display:grid;gap:8px;min-width:0;margin-top:6px;padding:10px 14px;border-radius:10px;background:var(--panel);color:var(--text);font:var(--t-ui);overflow-wrap:anywhere}
-.sys-body>*{min-width:0}
+.sys-body{display:grid;gap:8px;min-width:0;margin-top:6px;padding:10px 14px;border-radius:var(--u-r-panel,12px);background:var(--panel);color:var(--text);font:var(--t-ui);overflow-wrap:anywhere}
+.sys-body>*,.sys-part>*{min-width:0}
 /* Its words read as a message's do (`.me p`); the row above them keeps the interface's face. */
 .sys-body p{margin:0;font:var(--t-read)}
+/* Several agents' messages in one row (Thread.tsx `AgentParts`): each under its sender's chip and its time, set apart by
+   room alone (no card in the panel, no line between). */
+.sys-part{display:grid;gap:4px;min-width:0}
+.sys-part+.sys-part{margin-top:8px} /* 16px with the body's gap */
+.sys-part-h{display:flex;align-items:center;gap:8px;min-width:0}
+.sys-part-h>.ts{flex:none;margin-inline-start:auto;font:var(--t-time);color:var(--text-2)}
+@media (pointer:coarse){
+  .sys-part-h>.ech{position:relative;min-height:32px}
+  .sys-part-h>.ech::after{content:"";position:absolute;inset:-6px 0}
+}
 /* A message with nothing to open: its line alone, no chevron, nothing to press. */
 .th .sys-still{display:inline-flex;align-items:center;cursor:default}
 .th .sys-still:hover{color:var(--text-2)}

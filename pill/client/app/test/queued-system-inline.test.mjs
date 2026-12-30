@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const [pending, order, back] = await loadMany(["thread/pending", "thread/queuedOrder", "thread/takeBack"]);
+const [pending, order, back, B] = await loadMany(["thread/pending", "thread/queuedOrder", "thread/takeBack", "thread/peerConsultBlocks"]);
 const J = JSON.stringify;
 const SOLID = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
 const solid = await import(SOLID);
@@ -37,6 +37,9 @@ const PAGE = { kind: "page", page: "spg_1", member: "mem_1" };
 const SELF = { kind: "thread", thread: ME };
 const OTHER = { kind: "thread", thread: PEER };
 const MEMBER = { kind: "member", member: "mem_1" };
+const THIRD = { kind: "thread", thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5FAX" };
+/** What a queued row says of three messages of two agents, taken together (`batch`). */
+const SEVERAL = { messages: 3, from: [PEER, THIRD.thread] };
 
 const CHECK_IN = "What happened:\n- Check-in: place ready, unclaimed items in roles with free room (`at_once`); look over running work.";
 const WAKE = "Your wake wak_01ARZ3NDEKTSV4RRFFQ69G5FAV fired: check CI";
@@ -626,7 +629,7 @@ test("Thread.tsx: SystemMessage ends on its chevron in AgentMessage's slot, afte
     const at = src.indexOf(`function ${name}(`);
     return src.slice(at, src.indexOf("\n}\n", at));
   };
-  const slot = /<RemoveQueued onRemove=\{props\.onRemove\} \/>\s*(?:\{\/\*[\s\S]*?\*\/\}\s*)?<Show when=\{opens\(\)\}>\s*<span class="act-c sys-chv" aria-hidden="true" onClick=\{\(\) => props\.onToggle\(\)\}>\s*<Ic i="i-chev" class="ic s chv" \/>\s*<\/span>\s*<\/Show>\s*<\/div>/;
+  const slot = /<RemoveQueued onRemove=\{props\.onRemove\}(?: all=\{batch\(\)\?\.messages\})? \/>\s*(?:\{\/\*[\s\S]*?\*\/\}\s*)?<Show when=\{opens\(\)\}>\s*<span class="act-c sys-chv" aria-hidden="true" onClick=\{\(\) => props\.onToggle\(\)\}>\s*<Ic i="i-chev" class="ic s chv" \/>\s*<\/span>\s*<\/Show>\s*<\/div>/;
   for (const name of ["SystemMessage", "AgentMessage"]) {
     const body = fn(name);
     assert.match(body, slot, `${name}: Remove, then the chevron, last in the row`);
@@ -1022,19 +1025,18 @@ test("Thread.tsx: a waiting row is marked data-q-wait beside its data-q, and its
   const ag = fn("AgentMessage");
   const said = /const said = \(\) => \{\n([\s\S]*?)\n  \};/.exec(ag)?.[1];
   assert.ok(said, "AgentMessage's said");
-  const say = (name, waiting, batch) => new Function("props", "known", "batch", "t", said)({ waiting }, () => name, () => batch, t);
+  const say = (name, waiting, batch) => new Function("props", "known", "batch", "names", "t", said)({ waiting }, () => name, () => batch, () => "Docs sweep, API review", t);
   assert.equal(say("Docs sweep", true), "Queued agent message from Docs sweep");
   assert.equal(say("", true), "Queued agent message");
   assert.equal(say("Docs sweep", false), "Agent message from Docs sweep");
   assert.equal(say("", false), "Agent message");
-  // Several agents' messages in one row: how many from how many, never one sender's name, even where one is known.
-  assert.equal(say("Docs sweep", true, { messages: 3, agents: 2 }), "3 queued peer messages from 2 agents");
-  assert.equal(say("Docs sweep", false, { messages: 3, agents: 2 }), "3 peer messages from 2 agents");
+  // Several agents' messages in one row: how many, and all who sent them, never the first sender's name alone.
+  assert.equal(say("Docs sweep", true, SEVERAL), "3 queued agent messages from Docs sweep, API review");
+  assert.equal(say("Docs sweep", false, SEVERAL), "3 agent messages from Docs sweep, API review");
 });
 
 // What a turn takes together (`coalesce_peers`) and could not finish is put back in the queue as one message: `by` is
 // the first sender's alone, `coalesced_from` says everyone's.
-const THIRD = { kind: "thread", thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5FAX" };
 const COMBINED = "[Combined 3 queued updates from 2 agent threads (oldest to newest \u2014 later updates supersede earlier ones; none from the member):]\n\n--- Update 1/3 \u00b7 \"Lead\" \u00b7 2026-12-26 15:18:45Z ---\nOne";
 
 test("a queued message that holds several agents' says so (`batch`), never the first sender's alone; one sender's stays theirs", () => {
@@ -1045,8 +1047,10 @@ test("a queued message that holds several agents' says so (`batch`), never the f
     return row;
   };
   const several = drawn({ coalesced_ids: ["b", "c"], coalesced_from: [OTHER, THIRD] });
-  assert.deepEqual([several.kind, several.batch, several.qid, several.nextTurn], ["agent", { messages: 3, agents: 2 }, "failed-1", true]);
+  assert.deepEqual([several.kind, several.batch, several.qid, several.nextTurn], ["agent", SEVERAL, "failed-1", true]);
   assert.equal(several.text, COMBINED, "its words whole: whose each is stands in them");
+  // One this device may not know (the hub leaves its id out) still counts, and is named by no one else's.
+  assert.deepEqual(drawn({ coalesced_ids: ["b"], coalesced_from: [OTHER, { kind: "thread" }] }).batch, { messages: 2, from: [PEER, ""] });
   // Several from one agent are that agent's; a message alone, or one from an older hub, says nothing of it.
   for (const more of [{ coalesced_ids: ["b", "c"], coalesced_from: [OTHER] }, { coalesced_ids: [], coalesced_from: [] }, { coalesced_ids: null, coalesced_from: null }, {}]) {
     const one = drawn(more);
@@ -1061,30 +1065,128 @@ test("messages a turn took together are one row at once: those the first now hol
   assert.deepEqual(keys(inlinePendingFor(T, [], three, "warm", now)), ["qt-a", "qt-b", "qt-c"]);
   const one = q("a", COMBINED, OTHER, now, { coalesced_ids: ["b", "c"], coalesced_from: [OTHER, THIRD] });
   const taken = inlinePendingFor(T, [], [one], "running", now + 10, true, 0, "a");
-  assert.deepEqual([keys(taken), taken[0].batch], [["qt-a"], { messages: 3, agents: 2 }]);
+  assert.deepEqual([keys(taken), taken[0].batch], [["qt-a"], SEVERAL]);
   // Handed over: still one row, until its copy comes.
   assert.deepEqual(keys(inlinePendingFor(T, [], [], "running", now + 20)), ["qt-a"]);
   assert.deepEqual(inlinePendingFor(T, [agentCopy(1, COMBINED, PEER, now + 20)], [], "running", now + 30), []);
   forget(T);
 });
 
-test("Thread.tsx: a row of several agents' messages is \"Peer messages\" and how many from how many, with no one sender's name, words or thread", () => {
+// A turn took them together and failed before this device saw it take them: what comes back holds them all, under a new
+// id (`failed-`), the first one's own named by no list. Its sender and the moment it was sent say which it is.
+test("messages put back as one are drawn once, whatever of the hop this device saw", () => {
+  const now = Date.now();
+  const a = q("a", "One", OTHER, now - 50);
+  const b = q("b", "Two", THIRD, now - 40);
+  const back = (more = {}) => q("failed-1", COMBINED, OTHER, now - 50, { coalesced_ids: ["b"], coalesced_from: [OTHER, THIRD], ...more });
+  const run = (...steps) => {
+    const T = "t-batch-back";
+    let xs = [];
+    steps.forEach((queued, i) => (xs = inlinePendingFor(T, [], queued, "running", now + i * 10, true, 0, null, true)));
+    forget(T);
+    return keys(xs);
+  };
+  assert.deepEqual(run([a, b], [back()]), ["qt-failed-1"], "a, b, then put back");
+  assert.deepEqual(run([a, b], [], [back()]), ["qt-failed-1"], "a, b, none, then put back");
+  assert.deepEqual(run([a, b], [], [back()], [back()]), ["qt-failed-1"], "and drawn again");
+  assert.deepEqual(run([a, b], [{ ...a, text: COMBINED, coalesced_ids: ["b"], coalesced_from: [OTHER, THIRD] }], [], [back()]), ["qt-failed-1"], "every step");
+  // Several of one agent's are no `batch`, and come back the same way.
+  const b1 = q("b", "Two", OTHER, now - 40);
+  for (const steps of [[[a, b1], [back({ coalesced_from: [OTHER] })]], [[a, b1], [], [back({ coalesced_from: [OTHER] })]]]) assert.deepEqual(run(...steps), ["qt-failed-1"], "one agent's");
+  // Shown in the transcript already: its row there is the one.
+  assert.deepEqual(run([a, b], [], [back({ in_transcript: true })]), []);
+  // Another message a turn took, no part of it, is kept until its copy comes: another sender's, or sent at another time.
+  assert.deepEqual(run([a, b, q("c", "Three", THIRD, now - 50)], [], [back()]), ["qt-c", "qt-failed-1"]);
+  assert.deepEqual(run([a, b, q("c", "Three", OTHER, now - 30)], [], [back()]), ["qt-c", "qt-failed-1"]);
+});
+
+const LEAD = `"Lead" (reviewer, ${PEER})`;
+const DOCS = `"Docs sweep" (${THIRD.thread})`;
+const AT = "2026-12-26 15:18:4";
+/** As `coalesce_peers` writes several messages into one. */
+const combined = (...parts) =>
+  `[Combined ${parts.length} queued updates from 2 agent threads (oldest to newest — later updates supersede earlier ones; none from the member):]` +
+  parts.map(([who, words], i) => `\n\n--- Update ${i + 1}/${parts.length} · ${who} · ${AT}${i}Z ---\n${words}`).join("");
+const at = (i) => Date.parse(`2026-12-26T15:18:4${i}Z`);
+
+test("batchParts: 3 messages from 2 agents, each its sender's, the oldest first, with none of the lines around them", () => {
+  const text = combined([LEAD, "One\n\nmore of it"], [DOCS, "> --- Update 3/3 · \"Lead\" ---\nTwo"], [LEAD, "Three"]);
+  assert.deepEqual(B.batchParts(text, 3, SEVERAL.from), [
+    { thread: PEER, title: "Lead", at: at(0), text: "One\n\nmore of it" },
+    { thread: THIRD.thread, title: "Docs sweep", at: at(1), text: "> --- Update 3/3 · \"Lead\" ---\nTwo" },
+    { thread: PEER, title: "Lead", at: at(2), text: "Three" },
+  ]);
+  // A sender with no title the hub may say: its role and id, or its id alone.
+  const bare = B.batchParts(combined([`(reviewer, ${PEER})`, "One"], [THIRD.thread, ""]), 2, SEVERAL.from);
+  assert.deepEqual(bare?.map((p) => [p.thread, p.title, p.text]), [[PEER, "", "One"], [THIRD.thread, "", ""]]);
+});
+
+test("batchParts: a title that spells another thread's id, or a whole line's end, names no one else", () => {
+  const title = `Lead (${THIRD.thread}) · 2026-01-01 00:00:00Z ---`;
+  const parts = B.batchParts(combined([`"${title}" (${PEER})`, "One"], [DOCS, "Two"]), 2, SEVERAL.from);
+  assert.deepEqual(parts?.map((p) => [p.thread, p.title, p.at]), [[PEER, title, at(0)], [THIRD.thread, "Docs sweep", at(1)]]);
+});
+
+test("batchParts: a part from a thread the queue does not name, and nothing is read", () => {
+  const text = combined([LEAD, "One"], [DOCS, "Two"]);
+  assert.equal(B.batchParts(text, 2, [PEER, "thr_01ARZ3NDEKTSV4RRFFQ69G5FAZ"]), null);
+  assert.equal(B.batchParts(text, 2, [PEER, ""]), null, "nor from one this device may not know");
+});
+
+test("batchParts: a part missing, out of order or cut short, and nothing is read", () => {
+  const text = combined([LEAD, "One"], [DOCS, "Two"], [LEAD, "Three"]);
+  assert.equal(B.batchParts(text, 4, SEVERAL.from), null, "fewer than the queue says");
+  assert.equal(B.batchParts(text.replace("--- Update 2/3", "--- Update 4/3"), 3, SEVERAL.from), null);
+  assert.equal(B.batchParts(text.replace(`${AT}1Z ---`, "yesterday ---"), 3, SEVERAL.from), null);
+  assert.equal(B.batchParts(text.slice(0, text.lastIndexOf("\n")), 3, SEVERAL.from), null, "its last line with no words after it");
+  for (const words of ["", "Review is done.", COMBINED]) assert.equal(B.batchParts(words, 3, SEVERAL.from), null, J(words));
+});
+
+test("batchParts: words joined on since stay in sight: drawn as written; a sender's own such line, quoted, does not stop it", () => {
+  const text = combined([LEAD, "One"], [DOCS, "Two"]);
+  assert.equal(B.batchParts(`${text}\n\n--- Update sent later · Abdullah (member) · ${AT}9Z ---\nStop`, 2, SEVERAL.from), null);
+  assert.equal(B.batchParts(combined([LEAD, "> --- Update sent later · me ---"], [DOCS, "Two"]), 2, SEVERAL.from)?.length, 2);
+});
+
+test("Thread.tsx: a row of several agents' messages is \"Agent messages\", how many and who from; opened, each is its sender's", () => {
   const here = dirname(fileURLToPath(import.meta.url));
   const src = readFileSync(resolve(here, "../src/thread/Thread.tsx"), "utf8");
-  const at = src.indexOf("function AgentMessage(");
-  const body = src.slice(at, src.indexOf("\n}\n", at));
-  assert.match(body, /const sender = useRow\("thread", \(\) => \(!batch\(\) && props\.turn\.senderThread\) \|\| null\);/, "the first sender is not looked up");
-  assert.match(body, /<Show when=\{!props\.open && !batch\(\) && preview\(\)\}>/, "no one sender's first line");
+  const fn = (name) => {
+    const from = src.indexOf(`function ${name}(`);
+    assert.ok(from >= 0, `no ${name}`);
+    return src.slice(from, src.indexOf("\n}\n", from));
+  };
+  const body = fn("AgentMessage");
+  assert.match(body, /useAgentName\(\(\) => \(!batch\(\) && props\.turn\.senderThread\) \|\| null\);/, "the first sender is not looked up as the row's");
+  assert.match(body, /<Show when=\{!props\.open && line\(\)\}>\s*<span class="sys-pv">\{line\(\)\}<\/span>/, "its senders where a first line stands, while folded");
+  assert.match(body, /const line = \(\) => \(batch\(\) \? names\(\) : preview\(\)\);/);
   assert.match(body, /<Show when=\{!batch\(\) && sender\(\) !== null\}>/, "no one sender's thread to open");
-  // Its name and its tag, as the source builds them, run here.
+  assert.match(body, /<RemoveQueued onRemove=\{props\.onRemove\} all=\{batch\(\)\?\.messages\} \/>/);
+  // Its name, its tag and its senders, as the source builds them, run here.
   const nameOf = /const name = \(\) => ([^\n]*);/.exec(body)?.[1];
   const tagOf = /const shownRole = \(\) => \{\n([\s\S]*?)\n  \};/.exec(body)?.[1];
-  assert.ok(nameOf && tagOf, "AgentMessage's name and tag");
+  const namesOf = /const names = \(\) => \{\n([\s\S]*?)\n  \};/.exec(body)?.[1];
+  assert.ok(nameOf && tagOf && namesOf, "AgentMessage's name, tag and names");
   const args = (batch) => [() => batch, () => "Docs sweep", () => "Docs sweep", () => "Reviewer", t];
   const name = (batch) => new Function("batch", "known", "title", "roleName", "t", `return ${nameOf};`)(...args(batch));
   const tag = (batch) => new Function("batch", "known", "title", "roleName", "t", tagOf)(...args(batch));
-  assert.deepEqual([name({ messages: 3, agents: 2 }), tag({ messages: 3, agents: 2 })], ["Peer messages", "3 from 2 agents"]);
+  assert.deepEqual([name(SEVERAL), tag(SEVERAL)], ["Agent messages", "3"]);
   assert.deepEqual([name(undefined), tag(undefined)], ["Docs sweep", "Reviewer"], "one sender's as before");
+  assert.match(src, /const NAMED = 3;/);
+  const names = (...known) => new Function("batch", "first", "NAMED", "t", namesOf)(() => ({ messages: 9, from: known }), [0, 1, 2].map((i) => ({ known: () => known[i] ?? "" })), 3, t);
+  assert.equal(names("Docs sweep", "API review"), "Docs sweep, API review");
+  assert.equal(names("Docs sweep", "", "Release notes"), "Docs sweep, Agent, Release notes");
+  assert.equal(names("Docs sweep", "API review", "Release notes", "d", "e", "f", "g"), "Docs sweep, API review, Release notes +4");
+  // Opened: read apart only where the queue says it holds several, else drawn as before.
+  assert.match(body, /return several \? batchParts\(props\.turn\.text, several\.messages, several\.from\) : null;/);
+  assert.equal(src.split("batchParts(").length, 2, "read nowhere else, never from a transcript's words alone");
+  const parts = fn("AgentParts");
+  assert.match(parts, /<EntityChip kind="thread" id=\{p\.thread\} sure label=\{p\.title \|\| t\("thread\.pane\.agent"\)\} \/>\s*<Stamp at=\{p\.at\} \/>/, "who and when, in local time, never hidden as the row's is (sys-ts)");
+  assert.ok(parts.indexOf("<Said ") < parts.indexOf("moreTags().length") && parts.indexOf("moreTags().length") < parts.indexOf("<SentFiles "), "each message's words, then the tags and files left, once");
+  // Its Remove takes them all, and says so.
+  const said = /const said = \(\) => ([^\n]*);/.exec(fn("RemoveQueued"))?.[1];
+  const remove = (all) => new Function("props", "t", `return ${said};`)({ all }, t);
+  assert.deepEqual([remove(3), remove(undefined)], ["Remove all 3 from queue", "Remove from queue"]);
 });
 
 test("thread-unified.css: the Queued section is a flat hairline, its rows never overlap, a waiting name stays legible", () => {
@@ -1173,8 +1275,14 @@ test("thread-unified.css: the Queued section is a flat hairline, its rows never 
   assert.doesNotMatch(css.slice(css.indexOf(".th .th-qnext{"), css.indexOf(OPEN_END)), /opacity/);
   assert.equal(rule(".th .sys[data-q-wait] .fold.sys-btn:hover :is(.sys-who,.sys-tag),.th .sys[data-q-wait][data-open] :is(.sys-who,.sys-tag)"), "color:var(--text)");
   assert.doesNotMatch(css, /\.th \.sys\[data-q-wait\] \.sys-btn:hover/, "never any .sys-btn: a still row stays flat");
-  // Tokens only: no hue in the section's rules.
-  const block = css.slice(css.indexOf(".th .th-qnext{"), css.indexOf("}", css.indexOf(OPEN_END)) + 1);
+  // Both lists fade at an edge they can still scroll to, with no bar over their rows' chevrons, only where the engine
+  // can drive it by their scroll: elsewhere they keep the bar.
+  const fade = css.slice(css.indexOf("@supports (animation-timeline:scroll()){"), css.indexOf(".th :is(.th-qnext-l,.tray-l)::-webkit-scrollbar{display:none}"));
+  assert.match(fade, /^@supports \(animation-timeline:scroll\(\)\)\{\s*\.th :is\(\.th-qnext-l,\.tray-l\)\{scrollbar-width:none;/);
+  assert.match(fade, /[^-]mask-image:linear-gradient\(to bottom,transparent,#000 var\(--rail-s\),#000 calc\(100% - var\(--rail-e\)\),transparent\);/);
+  assert.match(fade, /animation:rail-fade linear both;animation-timeline:scroll\(self block\)\}/);
+  // Tokens only: no hue in the section's rules (a mask's #000 is how much shows, never a colour).
+  const block = css.slice(css.indexOf(".th .th-qnext{"), css.indexOf("}", css.indexOf(OPEN_END)) + 1).replace(/mask-image:[^;]*;/g, "");
   assert.doesNotMatch(block, /#[0-9a-f]{3,8}\b|rgb|hsl|orange/i);
 });
 

@@ -255,8 +255,8 @@ import { FILE_HASH, filesPlaceAt, filesPlaceOf, openKeptFile, openThreadFile, pa
 import type { ActionDetail, Block, HandoffTurn, SubagentRun, SubagentTraceItem, TraceRow, Turn, WorkItem } from "./blocks";
 import { HandoffSeam } from "./HandoffSeam";
 import { STATE } from "./blocks";
-import type { ConsultBlock, PeerAnswerBlock, PeerAskBlock } from "./peerConsultBlocks";
-import { parseQueuedPeerAnswer } from "./peerConsultBlocks";
+import type { BatchPart, ConsultBlock, PeerAnswerBlock, PeerAskBlock } from "./peerConsultBlocks";
+import { batchParts, parseQueuedPeerAnswer } from "./peerConsultBlocks";
 import { briefDeliverable, mayCarryBrief, splitBrief, stripBriefContext, type BriefDeliverableTarget } from "./brief";
 import { fileIcon, fileKind } from "../attach/fileIcon";
 import { actionsTranslated } from "./actionWords";
@@ -1737,15 +1737,19 @@ const sysBodyId = (thread: string, key: string) => `sy-${idPart(thread)}-${idPar
 /** Whether a message has anything to open: words, or files. One with neither is a row that does not open. */
 const hasBody = (turn: { text: string; files?: SentFile[] }) => turn.text.trim().length > 0 || (turn.files?.length ?? 0) > 0;
 
-/** A queued inline row's own way off the queue (`onRemove`): a quiet button beside its line, never inside its fold. */
-function RemoveQueued(props: { onRemove?: () => void }): JSX.Element {
+/**
+ * A queued inline row's own way off the queue (`onRemove`): a quiet button beside its line, never inside its fold. `all`:
+ * how many messages go with it, on a row that holds several agents'.
+ */
+function RemoveQueued(props: { onRemove?: () => void; all?: number }): JSX.Element {
+  const said = () => (props.all ? t("thread.pane.removeAllFromQueue", { n: props.all }) : t("thread.pane.removeFromQueue"));
   return (
     <Show when={!!props.onRemove}>
       <button
         type="button"
         class="ib sys-go"
-        aria-label={t("thread.pane.removeFromQueue")}
-        title={t("thread.pane.removeFromQueue")}
+        aria-label={said()}
+        title={said()}
         onClick={(e) => {
           e.stopPropagation();
           props.onRemove?.();
@@ -1829,33 +1833,90 @@ const previewOf = (text: string, allowAttached = true, allowInline = true) => {
   return firstLine(words.replace(RAW_IDS, " ").replace(/[`*#>]+/g, " ").replace(MD_UNDERSCORE, "$1 ")).replace(/\s+/g, " ").trim();
 };
 
+/** An agent as a row names it, by its thread (`id`): that thread's title, else its role's name; `known` is "" for neither. */
+function useAgentName(id: () => string | null) {
+  const row = useRow("thread", id);
+  const role = useRow("role", () => str(row()?.role) || null);
+  const title = () => {
+    const t = str(row()?.title).replace(/\s+/g, " ").trim();
+    // Never an id: a title that is only one (a thread not named yet) reads as unnamed.
+    return t && !RAW_ID.test(t) ? t : "";
+  };
+  const roleName = () => cap(str(role()?.name).trim());
+  return { row, title, roleName, known: () => title() || roleName() };
+}
+
+/** The most agents a row that holds several's messages names. */
+const NAMED = 3;
+
+/**
+ * Several agents' messages in one queued row, opened (`batchParts`): each under who sent it, a chip that opens that
+ * thread, and when, the oldest first. What they tag or carry that no message's own words show comes once, after the last.
+ */
+function AgentParts(props: { parts: BatchPart[]; mentions: Row[]; files: SentFile[]; allowAttached: boolean; thread: string; messageable: boolean }): JSX.Element {
+  // Each as `Said` reads it: its words apart from its block, the quotes in them left out.
+  const read = createMemo(() =>
+    props.parts.map((p) => {
+      const block = props.allowAttached ? readAttached(p.text) : null;
+      const words = readInterleavedCitations(block?.words ?? p.text)
+        .flatMap((x) => (x.kind === "text" ? [x.text] : []))
+        .join("\n\n");
+      return { shown: hidePastes(words), files: new Set([...inlineIds(words), ...(block?.attachments ?? []).map((a) => a.id)]) };
+    }),
+  );
+  const tags = (i: number) => props.mentions.filter((m) => !unshown(read()[i]?.shown ?? "", [m]).length);
+  const moreTags = () => props.mentions.filter((m) => read().every((p) => unshown(p.shown, [m]).length > 0));
+  const moreFiles = () => props.files.filter((f) => !read().some((p) => p.files.has(f.id)));
+  return (
+    <>
+      <For each={props.parts}>
+        {(p, i) => (
+          <div class="sys-part">
+            <div class="sys-part-h">
+              <EntityChip kind="thread" id={p.thread} sure label={p.title || t("thread.pane.agent")} />
+              <Stamp at={p.at} />
+            </div>
+            <Said text={p.text} mentions={tags(i())} thread={props.thread} messageable={props.messageable} allowAttached={props.allowAttached} allowDictated={false} />
+          </div>
+        )}
+      </For>
+      <Show when={moreTags().length > 0}>
+        <p class="mnr">
+          <For each={moreTags()}>{(m) => <Tag mention={m} />}</For>
+        </p>
+      </Show>
+      <SentFiles files={moreFiles()} thread={props.thread} messageable={props.messageable} />
+    </>
+  );
+}
+
 /**
  * A message another agent's thread sent this one: a quiet row inline as the hub's own are, tagged as an agent's and
  * named by the thread it came from (its title, else its role's name; never its id), with its first line while folded.
  * Its words open under it; the thread it came from opens from its own button, which never folds the row, and which is
  * not drawn once that thread is known to be gone.
  *
- * A queued one that holds several agents' messages (`batch`) is no one agent's: "Peer messages" and how many from how
- * many, no first line (it would be one sender's, or Pill's own) and no thread to open. Whose each is stands in its words.
+ * A queued one that holds several agents' messages (`batch`) is no one agent's: "Agent messages", how many, and who
+ * sent them in place of a first line. Opened, each message is under its own sender (`AgentParts`), whose thread opens
+ * from there.
  */
 function AgentMessage(props: { turn: Extract<Turn, { kind: "agent" }>; thread: string; messageable: boolean; open: boolean; onToggle: () => void; onRemove?: () => void; queued?: boolean; waiting?: boolean }): JSX.Element {
   const batch = () => props.turn.batch;
-  const sender = useRow("thread", () => (!batch() && props.turn.senderThread) || null);
-  const role = useRow("role", () => str(sender()?.role) || null);
-  const title = () => {
-    const t = str(sender()?.title).replace(/\s+/g, " ").trim();
-    // Never an id: a title that is only one (a thread not named yet) reads as unnamed.
-    return t && !RAW_ID.test(t) ? t : "";
+  const { row: sender, title, roleName, known } = useAgentName(() => (!batch() && props.turn.senderThread) || null);
+  // Who a batch is from, the first to write first: the most a row names, then how many more.
+  const first = Array.from({ length: NAMED }, (_, i) => useAgentName(() => batch()?.from[i] || null));
+  const names = () => {
+    const from = batch()?.from ?? [];
+    const said = first.slice(0, from.length).map((agent) => agent.known() || t("thread.pane.agent"));
+    return said.join(t("thread.pane.nameSep")) + (from.length > NAMED ? ` +${from.length - NAMED}` : "");
   };
-  const roleName = () => cap(str(role()?.name).trim());
-  const known = () => title() || roleName();
   // The name leads (T5): its title, else its role, else "Agent".
-  const name = () => (batch() ? t("thread.pane.peerMessages") : known() || t("thread.pane.agent"));
+  const name = () => (batch() ? t("thread.pane.agentMessages") : known() || t("thread.pane.agent"));
   // The tag after it: the role where the title is known and does not say it already; "Agent" where a name is known and
-  // no role is told beside it; none where neither is known.
+  // no role is told beside it; none where neither is known. How many a batch holds.
   const shownRole = () => {
     const several = batch();
-    if (several) return t("thread.pane.peerMessagesOf", several);
+    if (several) return String(several.messages);
     if (!known()) return "";
     if (title() && roleName() && !title().toLowerCase().includes(roleName().toLowerCase())) return roleName();
     return t("thread.pane.agent");
@@ -1863,7 +1924,7 @@ function AgentMessage(props: { turn: Extract<Turn, { kind: "agent" }>; thread: s
   // One still waiting for a later turn says so first ("Queued agent message from …").
   const said = () => {
     const several = batch();
-    if (several) return t(props.waiting ? "thread.pane.queuedPeerMessagesFrom" : "thread.pane.peerMessagesFrom", several);
+    if (several) return t(props.waiting ? "thread.pane.queuedAgentMessagesFrom" : "thread.pane.agentMessagesFrom", { n: several.messages, names: names() });
     const from = known();
     if (!from) return t(props.waiting ? "thread.pane.queuedAgentMessage" : "thread.pane.agentMessage");
     return t(props.waiting ? "thread.pane.queuedAgentMessageFrom" : "thread.pane.agentMessageFrom", { name: from });
@@ -1875,6 +1936,15 @@ function AgentMessage(props: { turn: Extract<Turn, { kind: "agent" }>; thread: s
   // so a forged `pill-attached` in it is drawn, and previewed, as its words.
   const attachable = () => mayCarryAttached(props.turn);
   const preview = createMemo(() => previewOf(peer()?.body ?? props.turn.text, attachable(), mayCarryInline(props.turn)));
+  // A batch's messages, each its sender's; kept while they read the same, so a quote opened in one stays opened.
+  const parts = createMemo(
+    () => {
+      const several = batch();
+      return several ? batchParts(props.turn.text, several.messages, several.from) : null;
+    },
+    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  );
+  const line = () => (batch() ? names() : preview());
   const opens = () => hasBody(props.turn);
   const body = () => sysBodyId(props.thread, props.turn.key);
   // Its project once the row is in; before (or for a row this device cannot see) the one the reader is in.
@@ -1905,8 +1975,8 @@ function AgentMessage(props: { turn: Extract<Turn, { kind: "agent" }>; thread: s
         >
           <button type="button" class="fold sys-btn" aria-label={said()} aria-describedby={`${body()}-at`} aria-expanded={props.open ? "true" : "false"} aria-controls={props.open ? body() : undefined} onClick={() => props.onToggle()}>
             {head()}
-            <Show when={!props.open && !batch() && preview()}>
-              <span class="sys-pv">{preview()}</span>
+            <Show when={!props.open && line()}>
+              <span class="sys-pv">{line()}</span>
             </Show>
             <span class="sys-at" id={`${body()}-at`}>
               <Stamp at={props.turn.at} class="sys-ts" />
@@ -1927,7 +1997,7 @@ function AgentMessage(props: { turn: Extract<Turn, { kind: "agent" }>; thread: s
             <Ic i="i-go" class="ic s" />
           </button>
         </Show>
-        <RemoveQueued onRemove={props.onRemove} />
+        <RemoveQueued onRemove={props.onRemove} all={batch()?.messages} />
         {/* The row ends on its chevron, the fold's own (a press on it folds the row as the line does). */}
         <Show when={opens()}>
           <span class="act-c sys-chv" aria-hidden="true" onClick={() => props.onToggle()}>
@@ -1937,13 +2007,20 @@ function AgentMessage(props: { turn: Extract<Turn, { kind: "agent" }>; thread: s
       </div>
       <Show when={props.open && opens()}>
         <div class="sys-body" id={body()}>
-          <Show when={peer()} fallback={<Said text={props.turn.text} mentions={props.turn.mentions} thread={props.thread} messageable={props.messageable} allowAttached={attachable()} allowDictated={false} files={props.turn.files} filesLast />}>
-            {(p) => (
-              <>
-                <Reply text={p().body} live={false} id={body()} thread={props.thread} messageable={props.messageable} />
-                <SentFiles files={props.turn.files ?? []} thread={props.thread} messageable={props.messageable} />
-              </>
-            )}
+          <Show
+            when={parts()}
+            fallback={
+              <Show when={peer()} fallback={<Said text={props.turn.text} mentions={props.turn.mentions} thread={props.thread} messageable={props.messageable} allowAttached={attachable()} allowDictated={false} files={props.turn.files} filesLast />}>
+                {(p) => (
+                  <>
+                    <Reply text={p().body} live={false} id={body()} thread={props.thread} messageable={props.messageable} />
+                    <SentFiles files={props.turn.files ?? []} thread={props.thread} messageable={props.messageable} />
+                  </>
+                )}
+              </Show>
+            }
+          >
+            {(several) => <AgentParts parts={several()} mentions={props.turn.mentions} files={props.turn.files ?? []} allowAttached={attachable()} thread={props.thread} messageable={props.messageable} />}
           </Show>
         </div>
       </Show>
