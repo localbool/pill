@@ -151,6 +151,9 @@ html[data-u-at="phone"] .s10e .tkf>.tkfd[data-has-cr]>dt{padding-block:0}
    where Closes' words do (a phone's chip is 6px roomier); the 12px between the columns takes the hang. */
 .s10e .tkf>.tkfd>dd>.cr .chip{margin-inline-start:-16px}
 html[data-u-at="phone"] .s10e .tkf>.tkfd>dd>.cr .chip{margin-inline-start:-22px}
+/* A name with no room is cut short inside its pill, before the chevron: whole in the list the chip opens. */
+.s10e .tkf>.tkfd>dd>.cr>.chip>.hdn{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.s10e .tkf>.tkfd>dd>.cr>.chip>:is(svg,.pg){flex:none}
 /* Windows' High Contrast draws the chip's clear border in its own ink, a thick ring round it, under a mouse too: opted
    out, it stays clear, and its pill is told by an edge inside it. */
 @media (forced-colors:active){

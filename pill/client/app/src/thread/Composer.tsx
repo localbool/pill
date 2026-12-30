@@ -1807,7 +1807,7 @@ export function Composer(props: {
   // Another draft shown under it (a new thread's place switched): the picker was the last one's.
   createEffect(draftKey, () => void setVaultOpen(false));
   // The model picker's own open (`Picker` `opener`), and whether `/model` opened it: its close gives the words the focus.
-  let openPicker: (() => boolean) | null = null;
+  let openPicker: ((mine?: boolean) => boolean) | null = null;
   let pickerBySlash = false;
   const slashEffects: SlashEffects = {
     insert: (words) => field?.insertBlock(words),
@@ -1818,7 +1818,7 @@ export function Composer(props: {
       // Only a picker drawn now: one gone with the composer's row (a thread whose roles are still read) opens nothing.
       if (!openPicker || !box?.querySelector(".comp-r")?.getClientRects().length) return false;
       pickerBySlash = true;
-      if (openPicker()) return true;
+      if (openPicker(true)) return true;
       pickerBySlash = false;
       return false;
     },
