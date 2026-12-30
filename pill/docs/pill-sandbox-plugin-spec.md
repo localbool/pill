@@ -155,7 +155,7 @@ account is on, as every pill plugin does:
 | Command | Output |
 | --- | --- |
 | `describe` | the handshake above |
-| `create --image <base> --thread <id>` | `{"id": "...", "state": "starting"}`; optional `"image"`: the base it actually started from, so a job can say when it is not the one asked for |
+| `create --image <base> --thread <id>` | `{"id": "...", "state": "starting"}`; optional `"image"`: the base it actually started from, so a job can say when it is not the one asked for. For a thread's sandbox, `"state": "running"` and an optional `"endpoint"` spare further calls: see [Creating a thread's sandbox](#creating-a-threads-sandbox) |
 | `status -- <id>` | `{"id": "...", "state": "starting" \| "running" \| "stopped"}` |
 | `exec -- <id> <cmd...>` | stdin, stdout and stderr streamed, the exit code passed through |
 | `sync --to <path> -- <id>` | `{"bytes": 0}` once work is copied back |
@@ -204,6 +204,25 @@ Send neither for a thread's own sandbox.
 
 A command for a field you did not declare exits 3 with
 `{"error": {"code": "unsupported"}}`.
+
+## Creating a thread's sandbox
+
+A thread's sandbox (`capabilities.endpoint: true`) is made with the same
+`create`, and what it answers is taken at its word:
+
+- `"state": "running"` means `exec` works in it already. pill does not call
+  `status`, and runs its first commands at once. Answer `"starting"` until
+  then: pill calls `status` until it says `running`.
+- `"endpoint"` (optional) is the private address of the sandbox server's
+  port, so pill need not call `endpoint` before it first connects. It is an
+  object, as `endpoint` answers it, with its `port`:
+  `{"url": "https://...", "port": 41932, "public": false, "headers": {}}`.
+  It is held to the same checks: `https://`, `"public": false`, and headers
+  `endpoint` may give. One that fails a check, names another port, or is not
+  an object (a string cannot say that it is private) is passed over, and
+  `endpoint` is called as before. Give one only if it answers once a server
+  listens on that port: pill waits on it, and calls `endpoint` for any later
+  connection.
 
 ## Jobs in a sandbox
 

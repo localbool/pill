@@ -467,7 +467,13 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   only to a repository on that account's own forge. It reaches Git on the hub alone, through a
   one-shot askpass that answers only that forge's address and reads the key from a `0600` file
   written in the clone's folder just before each Git run and removed when Git is done; that folder
-  is removed once the clone is sent, and emptied of any left over when the hub starts. The packed
+  is removed once the clone is sent, and emptied of any left over when the hub starts. The clone
+  may be sent compressed (zstd or gzip). Where the sandbox's disk came with a checkout the hub
+  seeded before, untouched since, and at another commit, the hub also asks that forge, the same way
+  and with the same key, for the commit the sandbox says it has. That is taken as a commit id alone,
+  and a forge that refuses it drops nothing cached. The sandbox is then sent a Git bundle of what
+  the forge's `HEAD` has that this commit does not, in place of the whole clone, and never the key.
+  The packed
   clone, never its key, is also kept in a seed cache beside it (`<data>/seeding-cache/`: the folder
   `0700`, its files `0600`), named by a SHA-256 of the repository's address and the key it was
   cloned with (or none), so it is never sent for another key or for none. A cached clone is sent

@@ -1916,7 +1916,15 @@ impl Sandboxes {
     /// optional, as the call of that name answers, its `port` said). An
     /// address is held to all [`Sandboxes::private_endpoint`]'s is: one that
     /// is not is none said, never a refusal, and is asked for as before.
+    /// Nothing is made where `port` could never be reached.
     pub async fn create_thread_sandbox_ready(&self, provider: &SandboxProvider, asked: &ThreadSandbox, port: u16, loopback_http: bool) -> Result<ThreadSandboxMade, PluginError> {
+        let refused = |why: String| PluginError { code: None, message: why, transport: false, leaked: false };
+        if !provider.supports_threads() {
+            return Err(refused(format!("{} gives no address into its sandboxes", provider.name)));
+        }
+        if port == 0 {
+            return Err(refused("a port is 1 to 65535".into()));
+        }
         let (id, out) = self.create_thread_sandbox_out(provider, asked).await?;
         let said = &out["endpoint"];
         let endpoint = (said["port"].as_u64() == Some(u64::from(port))).then(|| self.endpoint_said(provider, said, loopback_http).ok()).flatten();

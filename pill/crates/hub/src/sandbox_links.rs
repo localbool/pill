@@ -485,15 +485,15 @@ impl Store {
         put
     }
 
-    /// Moves the thread's sandbox to `state`. In any but running, no shell
-    /// noted open in it ([`Store::shell_at`]) is left: every wake passes
-    /// through one, so none noted before a sleep outlives it.
     /// Where the thread of `b` works in its sandbox: nothing else of its
     /// binding changes, which moves on meanwhile.
     fn set_workspace(&self, b: &Binding, at: &str) {
         let _ = self.conn().execute("UPDATE thread_sandboxes SET workspace = ?1 WHERE thread_id = ?2 AND link_id = ?3", params![at, b.thread.as_str(), b.link.as_str()]);
     }
 
+    /// Moves the thread's sandbox to `state`. In any but running, no shell
+    /// noted open in it ([`Store::shell_at`]) is left: every wake passes
+    /// through one, so none noted before a sleep outlives it.
     pub fn set_state(&self, thread: &ThreadId, state: BindingState) {
         let conn = self.conn();
         let _ = conn.execute("UPDATE thread_sandboxes SET state = ?1, shell_at = CASE WHEN ?1 = 'running' THEN shell_at ELSE 0 END WHERE thread_id = ?2", params![state.as_str(), thread.as_str()]);
@@ -1786,6 +1786,8 @@ pub struct SandboxTiming {
     pub create_ms: u64,
     /// Its status asked until it runs; 0 where its `create` said so.
     pub running_poll_ms: u64,
+    /// Its workspace made, and what its disk came with looked at.
+    pub prepare_ms: u64,
     pub git_clone_ms: u64,
     pub git_send_ms: u64,
     pub git_checkout_ms: u64,
@@ -1800,10 +1802,11 @@ pub struct SandboxTiming {
 
 impl SandboxTiming {
     /// Each step's name and time.
-    pub fn steps(&self) -> [(&'static str, u64); 10] {
+    pub fn steps(&self) -> [(&'static str, u64); 11] {
         [
             ("create_ms", self.create_ms),
             ("running_poll_ms", self.running_poll_ms),
+            ("prepare_ms", self.prepare_ms),
             ("git_clone_ms", self.git_clone_ms),
             ("git_send_ms", self.git_send_ms),
             ("git_checkout_ms", self.git_checkout_ms),
@@ -1868,6 +1871,7 @@ impl Drop for Timed<'_> {
             repo_delta_hit: times.seed.delta_hit.load(Ordering::Relaxed),
             create_ms: times.create.ms(),
             running_poll_ms: times.poll.ms(),
+            prepare_ms: times.seed.prepare.ms(),
             git_clone_ms: times.seed.clone.ms(),
             git_send_ms: times.seed.send.ms(),
             git_checkout_ms: times.seed.checkout.ms(),
@@ -9730,6 +9734,7 @@ pub(crate) mod tests {
             repo_delta_hit: false,
             create_ms: 7,
             running_poll_ms: 0,
+            prepare_ms: 0,
             git_clone_ms: 0,
             git_send_ms: 0,
             git_checkout_ms: 0,
@@ -9740,7 +9745,7 @@ pub(crate) mod tests {
             total_ms: 9,
         };
         let (count, steps) = summarize_timings(std::slice::from_ref(&one));
-        assert_eq!((count, steps.len(), steps[0]), (1, 10, StepSummary { step: "create_ms", p50_ms: 7, p95_ms: 7 }));
+        assert_eq!((count, steps.len(), steps[0]), (1, 11, StepSummary { step: "create_ms", p50_ms: 7, p95_ms: 7 }));
         // 100, 99, … 1: in any order.
         let many: Vec<SandboxTiming> = (1..=100).rev().map(|n| SandboxTiming { total_ms: n, ..one.clone() }).collect();
         let (count, steps) = summarize_timings(&many);
@@ -11671,7 +11676,7 @@ esac
             assert_eq!((w.noted("statuses").len(), w.noted("endpoints").len()), (1, 2), "asked its address alone");
             let timings = w.links().timings();
             assert_eq!(timings.len(), 2);
-            assert!(timings.iter().all(|t| t.outcome == "ready" && t.provider == w.provider.id && t.create_ms > 0 && t.bootstrap_ms > 0 && t.total_ms >= t.create_ms + t.bootstrap_ms), "{timings:?}");
+            assert!(timings.iter().all(|t| t.outcome == "ready" && t.provider == w.provider.id && t.create_ms > 0 && t.prepare_ms > 0 && t.bootstrap_ms > 0 && t.total_ms >= t.create_ms + t.bootstrap_ms), "{timings:?}");
             assert!(timings[0].running_poll_ms > 0 && timings[1].running_poll_ms == 0, "{timings:?}");
             assert_eq!(timings[1].thread, thread);
             assert!(!timings[1].warm_base_hit && !timings[1].repo_delta_hit);
@@ -11693,6 +11698,16 @@ esac
                 assert_eq!(w.noted("endpoints").len(), asked, "{n}: {endpoint}");
             }
             assert_eq!(w.links().timings()[0].endpoint_ms, 0);
+
+            // Nothing is made where no address could be given, or none asked.
+            let made = w.noted("created").len();
+            let mut none = w.provider.clone();
+            none.capabilities.endpoint = false;
+            let asked = ThreadSandbox { image: None, thread: "thr_x".into(), project: None, from: None, inbound: None, isolated: false, ttl: None };
+            for (provider, port) in [(&none, port), (&w.provider, 0)] {
+                assert!(w.links().sandboxes().create_thread_sandbox_ready(provider, &asked, port, true).await.is_err());
+            }
+            assert_eq!(w.noted("created").len(), made);
         }
 
         /// Its server is started and welcomed while its workspace is still
