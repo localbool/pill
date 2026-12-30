@@ -593,8 +593,12 @@ pub struct Files {
     /// Searches waiting for their matches (`files.grep`), by the node asked
     /// and the order's id: each [`pill_proto::wire::SearchFound`] it sends
     /// goes on to the one waiting, until the last.
-    searching: Mutex<HashMap<(NodeId, String), (u64, tokio::sync::mpsc::UnboundedSender<pill_proto::wire::SearchFound>)>>,
+    searching: Mutex<HashMap<(NodeId, String), SearchWaiting>>,
 }
+
+/// A search waiting for its matches: the connection its order was sent on,
+/// and where what the node finds goes.
+type SearchWaiting = (u64, tokio::sync::mpsc::UnboundedSender<pill_proto::wire::SearchFound>);
 
 /// What a node said of harness updates at its welcome
 /// ([`Files::note_features`]).
