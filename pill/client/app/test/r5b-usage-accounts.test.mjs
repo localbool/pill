@@ -788,6 +788,85 @@ test("Usage: a price being typed keeps its field, its text and the focus as the 
   }
 });
 
+test("Usage: an own price moved to another start day says nothing while it saves, and only why when its old day is not dropped", { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    const model = await app.run(`__pill.the().usageSettings().then((s) => s.models.find((m) => Array.isArray(m) && m[0])[0])`);
+    await app.run(`__pill.the().usageSettings(${J({ op: "price", model, tier: 0, from: "2025-06-01", usd_in: 1.25, usd_out: 5 })}).then(() => true)`);
+    const owns = () => app.run(`__pill.the().usageSettings().then((s) => s.prices.filter((p) => p.model === ${J(model)} && (p.tier ?? 0) === 0).map((p) => p.from).sort())`);
+    assert.deepEqual(await owns(), ["2025-06-01"]);
+    // Every write is noted, and a drop waits to be let through or refused.
+    await app.run(`(() => { const p = __pill.the(), o = p.usageSettings.bind(p); window.__writes = []; window.__drop = null; p.usageSettings = (c) => { if (c) window.__writes.push([c.op, c.from]); if (c?.op !== 'drop_price') return o(c); return new Promise((go, no) => (window.__drop = { go, no })).then(() => o(c)); }; return true; })()`);
+    await openPage(app, "prices");
+    const list = `document.querySelector('.us-page .r5p')`;
+    const ed = `${list}.querySelector('form.r5p-ed')`;
+    await app.until(`(${list}?.querySelectorAll('.r5p-pick').length ?? 0) > 0`, 20_000);
+    await app.run(typeIn(`${list}.querySelector('.r5p-q input')`, model));
+    const row = `[...${list}.querySelectorAll('.r5p-row')].find((r) => r.querySelector('.r5p-own'))`;
+    await app.until(`!!${row}`, 15_000);
+    // Every problem said in the list, however briefly: each is a node put in as it is said.
+    await app.run(`(() => { window.__said = []; const note = (n) => { for (const e of n.nodeType === 1 ? [...(n.matches('.why') ? [n] : []), ...n.querySelectorAll('.why')] : []) window.__said.push(e.textContent.trim()); }; new MutationObserver((ms) => { for (const m of ms) { m.addedNodes.forEach(note); const at = m.target.nodeType === 3 ? m.target.parentElement : m.target; if (at?.closest('.why')) window.__said.push(at.closest('.why').textContent.trim()); } }).observe(${list}, { childList: true, subtree: true, characterData: true }); return true; })()`);
+    const drawn = () => app.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => r(true), 50))))`);
+    const whys = () => app.run(`[...${ed}.querySelectorAll('.why')].map((e) => e.textContent.trim())`);
+    const take = (name) => app.run(`(() => { const was = window.${name}; window.${name} = []; return was; })()`);
+    const save = () => app.run(`[...${ed}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Save').click()`);
+    /** The open price moved to start on `day` and saved, as far as its old day's drop, which waits. */
+    const moveTo = async (day) => {
+      await app.until(`!!${ed}`);
+      assert.ok(await app.run(typeIn(`${ed}.querySelector('input[type=date]')`, day)));
+      await save();
+      await app.until(`!!window.__drop`, 20_000);
+      // The new day has landed in the editor's own list, beside the old one still to be dropped.
+      await app.until(`[...${ed}.querySelectorAll('.r5p-dd')].some((e) => e.textContent === ${J(day)})`);
+      await drawn();
+      assert.deepEqual(await whys(), [], "a problem said while the old day is being dropped");
+      assert.ok(await app.run(`[...${ed}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Save').disabled`), "Save waits for the drop");
+    };
+    const answer = (how) => app.run(`(() => { const d = window.__drop; window.__drop = null; d.${how}; return true; })()`);
+
+    // Refused: only why, and the editor is on the day the price now starts.
+    await app.run(`${row}.querySelector('.r5p-pick').click()`);
+    await moveTo("2025-07-01");
+    assert.deepEqual(await take("__said"), [], "a problem flashed between the two writes");
+    assert.deepEqual(await take("__writes"), [["price", "2025-07-01"], ["drop_price", "2025-06-01"]]);
+    await answer("no(new Error(''))");
+    const still = "Saved. The price from 2025-06-01 is still there";
+    await app.until(`!!${ed}?.querySelector('.why') && ${ed}.querySelector('.r5p-dated li[aria-current=true] .r5p-dd')?.textContent === '2025-07-01'`);
+    await drawn();
+    assert.deepEqual(await whys(), [still]);
+    assert.deepEqual([...new Set(await take("__said"))], [still], "nothing else was said on the way");
+    assert.deepEqual(await app.run(`[${ed}.querySelector('input[type=date]').value, [...${ed}.querySelectorAll('.r5p-dd')].map((e) => e.textContent)]`), ["2025-07-01", ["2025-06-01", "2025-07-01"]]);
+    // Save again: sent, and closed.
+    await save();
+    await app.until(`!${ed}`, 20_000);
+    assert.deepEqual(await take("__writes"), [["price", "2025-07-01"]]);
+    assert.deepEqual(await take("__said"), []);
+    assert.deepEqual(await owns(), ["2025-06-01", "2025-07-01"]);
+
+    // Let through: closed with nothing said, and the old day is gone.
+    await app.run(`${row}.querySelector('.r5p-pick').click()`);
+    await moveTo("2025-08-01");
+    await answer("go()");
+    await app.until(`!${ed}`, 20_000);
+    await drawn();
+    assert.deepEqual(await take("__said"), [], "a problem flashed as the move was saved");
+    assert.deepEqual(await take("__writes"), [["price", "2025-08-01"], ["drop_price", "2025-07-01"]]);
+    assert.deepEqual(await owns(), ["2025-06-01", "2025-08-01"]);
+
+    // A day another own price starts on is still refused, before anything is sent.
+    await app.run(`${row}.querySelector('.r5p-pick').click()`);
+    await app.until(`!!${ed}`);
+    assert.ok(await app.run(typeIn(`${ed}.querySelector('input[type=date]')`, "2025-06-01")));
+    await save();
+    await app.until(`!!${ed}?.querySelector('.why')`);
+    assert.deepEqual(await whys(), ["Another price starts that day"]);
+    assert.deepEqual(await take("__writes"), []);
+  } finally {
+    await app.close();
+  }
+});
+
 test("Usage in a comma locale (de-DE): a comma is the decimal separator, full-width digits type too, and the price saves exactly", { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const app = await openApp({ width: 390, height: 844, signal: t.signal });
