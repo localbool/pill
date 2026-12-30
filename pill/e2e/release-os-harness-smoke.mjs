@@ -71,7 +71,9 @@ const sandbox = {
       ...scrubEnv(process.env),
       ...ownHome,
       TMPDIR: join(root, "tmp"),
+      // The person's npm settings are not the release's: one holding back new packages (`min-release-age`) refuses a fresh pin.
       npm_config_cache: join(root, "npm-cache"),
+      npm_config_userconfig: join(root, "npmrc"),
       // Harnesses are installed and looked for in the run's folder alone: none from the person's login shell, or an image's.
       PATH: [join(harnessesDir, "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
       ZERON_NO_LOGIN_SHELL: "1",
