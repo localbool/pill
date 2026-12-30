@@ -1104,6 +1104,11 @@ impl Manifest {
             if file.split(['/', '\\']).any(|part| part == "..") {
                 wrong.push(format!("permissions.files {file:?} goes back up (..): name the file itself"));
             }
+            // As the record holds it when the plugin is attached: one that
+            // passes here is not refused there.
+            if let Err(why) = pill_proto::places::check_plain_name("a file it may read", file) {
+                wrong.push(format!("permissions.files {file:?}: {why}"));
+            }
         }
         wrong
     }
@@ -1144,6 +1149,20 @@ mod tests {
         assert_eq!(wrong(&manifest), 0);
         manifest.permissions.files = ["/srv/../hub/keys.db", "~/..", "..", "C:\\a\\..\\hub", "/srv/x/.."].map(String::from).to_vec();
         assert_eq!(wrong(&manifest), 5);
+    }
+
+    #[test]
+    fn a_file_asked_for_is_plain_text_as_the_record_holds_it() {
+        let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/template-channel/pill-plugin.json");
+        let mut manifest: Manifest = serde_json::from_str(&std::fs::read_to_string(template).unwrap()).unwrap();
+        for bad in ["", " ", "/srv/a\nforged", "/srv/a\tb", "/srv/\u{202E}a", "/srv/a\u{200B}", "\u{200D}"] {
+            manifest.permissions.files = vec![bad.into()];
+            let wrong = manifest.check(None);
+            assert!(matches!(wrong.as_slice(), [why] if why.starts_with("permissions.files") && why.contains("a file it may read")), "{bad:?}: {wrong:?}");
+            assert!(wrong[0].chars().all(pill_proto::places::sandbox_provider_name_takes), "{wrong:?}");
+        }
+        manifest.permissions.files = vec!["~/Library/Café notes".into(), "/srv/沙箱".into()];
+        assert_eq!(manifest.check(None), Vec::<String>::new());
     }
 
     #[test]

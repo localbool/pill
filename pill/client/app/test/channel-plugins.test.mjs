@@ -273,4 +273,6 @@ test("M4 (#14434): one built-in predicate for a channel's removal and the plugin
   assert.match(lines, /const byHand = attachedByHand\(entry\(\), pluginRow\(\)\);/, "a channel's removal");
   assert.match(lines, /const bundled = \(\) => shipsWithPill\(entry\(\), row\(\)\);/, "the plugin page");
   assert.doesNotMatch(lines, /!entry\(\)!\.builtIn|entry\(\)\?\.builtIn \|\|/, "no second predicate of its own");
+  assert.match(lines, /shownName\(str\(pluginRow\(\)\?\.name\)\) \|\| shownName\(pluginId\(\)\)\}/, "a plugin with no name is said by its id in plain text");
+  assert.match(lines, /shownName\(str\(row\(\)\?\.name\)\) \|\| shownName\(props\.id\)\)/, "on its own page too");
 });

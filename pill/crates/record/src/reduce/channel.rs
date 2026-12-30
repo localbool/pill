@@ -37,6 +37,14 @@ pub(crate) fn plugin_name_plain(name: &str) -> R<()> {
     pill_proto::places::check_plain_name("the plugin's name", name.trim()).or_else(invalid)
 }
 
+/// A plugin's id as a command names it: plain text on one line, since an
+/// ask's title and the app say it where the plugin has no name. Held to as
+/// one comes in and as a thread's ask is raised, never on a row kept from
+/// before: the member still updates or removes that.
+pub(crate) fn plugin_id_plain(id: &str) -> R<()> {
+    pill_proto::places::check_plain_name("the plugin's id", id).or_else(invalid)
+}
+
 /// What an ask to install or update a plugin says of it in the ask's title
 /// beside its name: its version, one its manifest may say
 /// (`places::plugin_version_ok`), and what it asks to reach and read, each
@@ -63,6 +71,7 @@ fn plugin_parts(a: &PluginInstall) -> R<()> {
     {
         return invalid("a plugin's id is reverse-DNS, such as `dev.pill.sendblue`");
     }
+    plugin_id_plain(id)?;
     named(&a.name, "the plugin's name")?;
     named(&a.kind, "the plugin's kind")?;
     offered(

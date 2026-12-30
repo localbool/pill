@@ -715,6 +715,10 @@ test("a catalog an older hub serves raw is said in plain text, and one written o
   assert.deepEqual(e.setup_steps, [{ text: SAID, copy: "/new\\u{202e}bot\n  /next", url: "https://example.com" }]);
   assert.deepEqual(e.tips, [{ title: SAID, text: SAID, copy: "/set\\u{200b}" }]);
   assert.deepEqual(e.folded_plugins, [{ id: "x.old", name: "Lab\\u{202e}ved", version: "1\\u{202e}0", channels: [] }]);
+  // What stands in for words left out is said so too; the value sent stays as it is.
+  const bare = M.entryOf({ id: "x.bare", settings: [{ name: "plan", options: [{ value: "a\u202Eb" }] }], folded_plugins: [{ id: "x.\u202Eold\u200B" }] });
+  assert.deepEqual(bare.settings[0].options, [{ value: "a\u202Eb", label: "a\\u{202e}b" }]);
+  assert.deepEqual([bare.folded_plugins[0].id, bare.folded_plugins[0].name], ["x.\u202Eold\u200B", "x.\\u{202e}old\\u{200b}"]);
   // As the hub serves it, and as every one Pill ships reads: nothing changes.
   assert.deepEqual(M.entryOf({ ...e, pairing: { ...e.pairing } }), e);
   for (const p of CATALOG) {

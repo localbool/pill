@@ -824,7 +824,7 @@ function ChannelPage(props: { c: Row; catalog: ReturnType<typeof useCatalog> }):
         <Show when={pluginId()}>
           <LRow name={t("assistant.plugin")}>
             <button type="button" class="u-btn quiet lnlink" onClick={() => ctx.pick("lines", LINES_SEL.plugin(pluginId()))}>
-              <span>{entry() ? entryName(entry()!, props.catalog()?.plugins ?? []) : shownName(str(pluginRow()?.name)) || pluginId()}</span>
+              <span>{entry() ? entryName(entry()!, props.catalog()?.plugins ?? []) : shownName(str(pluginRow()?.name)) || shownName(pluginId())}</span>
               <Ic i="i-chev" class="u-ic" />
             </button>
           </LRow>
@@ -1052,7 +1052,7 @@ function PluginPage(props: { id: string; catalog: ReturnType<typeof useCatalog> 
   const plugins = useRows("plugin", () => ({ kind: "plugin" }));
   const entry = () => props.catalog()?.plugins.find((p) => p.id === props.id);
   const row = () => plugins().find((p) => str(p.id) === props.id);
-  const name = () => (entry() ? entryName(entry()!, props.catalog()?.plugins ?? []) : shownName(str(row()?.name)) || props.id);
+  const name = () => (entry() ? entryName(entry()!, props.catalog()?.plugins ?? []) : shownName(str(row()?.name)) || shownName(props.id));
   const channels = createMemo(() => ctx.d.channels().filter((c) => pluginIdOf(c, props.catalog()) === props.id));
   const bundled = () => shipsWithPill(entry(), row());
   const setup = () => setupOf(row() ?? { id: props.id }, props.catalog());

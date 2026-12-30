@@ -21,7 +21,9 @@
 //! - Anything it printed of a secret it was given is redacted, from stdout,
 //!   stderr and the error it answered; an answer that held one is dropped.
 //! - A sandbox's id is never taken for an option: it comes after `--`, and
-//!   one that starts with `-` or holds a line break or NUL is refused.
+//!   one that starts with `-` or holds a line break, a control character or
+//!   one that does not show is refused ([`sandbox_id`]). `destroy` alone
+//!   still takes one kept from before that rule (`sandbox_id_let_go`).
 //!
 //! What the record keeps of a provider is only what it reports; its
 //! sandboxes are read from it when they are looked at, paged here, and
@@ -466,6 +468,18 @@ pub fn sandbox_id(id: &str) -> Result<&str, String> {
     pill_proto::sandbox_jobs::sandbox_id_ok(id)
 }
 
+/// A sandbox's id as `destroy` is given it: [`sandbox_id`]'s, or one kept
+/// from before an id was held to what shows, which might hold a tab, say, or
+/// a bidi mark. Refused, that sandbox would be left running and its destroy
+/// tried again for ever. Never one that could be taken for an option or that
+/// breaks a line, as before.
+pub(crate) fn sandbox_id_let_go(id: &str) -> Result<&str, String> {
+    if id.is_empty() || id.starts_with('-') || id.contains(['\0', '\n', '\r']) {
+        return sandbox_id(id);
+    }
+    Ok(id)
+}
+
 /// The environment a provider's kept secret is given in: whole, as
 /// `PILL_SANDBOX_CREDENTIAL`, and under the one variable a plugin declares
 /// (whole there too: a plugin reads a key, or its JSON, from either). A
@@ -604,17 +618,9 @@ pub(crate) fn own_name_check(says: &str, what: &str, name: &str, given: Option<&
     Some(pill_proto::places::PluginCheck { name: "name".into(), ok, detail })
 }
 
-/// A plugin's own name as a check says it, without the spaces around it, as
-/// it is kept: each character a provider's name may not hold written out
-/// ([`pill_proto::places::escape_unseen`]), so none forges or hides a line.
-/// Of a name that shows nothing, every one but a plain space is, so what it
-/// holds is seen.
+/// A plugin's own name as a check says it ([`pill_proto::places::shown_name`]).
 pub(crate) fn shown_name(name: &str) -> String {
-    let name = name.trim();
-    if name.chars().any(pill_proto::places::sandbox_provider_name_shows) {
-        return pill_proto::places::escape_unseen(name);
-    }
-    name.chars().map(|c| if c == ' ' { c.to_string() } else { c.escape_unicode().to_string() }).collect()
+    pill_proto::places::shown_name(name)
 }
 
 /// Every check's words with what a plugin wrote in them written out
@@ -979,13 +985,16 @@ fn base_refused(e: PluginError, image: Option<&str>) -> PluginError {
 
 /// The base a `create`'s answer says its sandbox started from (`image`,
 /// optional): a name on one line, or none. One that holds a control
-/// character is no name; what else would not be seen in it (a bidi or
-/// invisible mark) is written out, so it is told apart from the base asked
-/// for and said as what it is.
+/// character or shows nothing is no name; what else would not be seen in it
+/// (a bidi or invisible mark) is written out, so it is told apart from the
+/// base asked for and said as what it is. Its length is as it is said.
 fn image_said(out: &Value) -> Option<String> {
     let said = out["image"].as_str()?.trim();
-    let named = !said.is_empty() && said.len() <= pill_proto::sandbox_jobs::SANDBOX_IMAGE_MOST && !said.chars().any(char::is_control);
-    named.then(|| pill_proto::places::escape_unseen(said))
+    if said.chars().any(char::is_control) || !said.chars().any(pill_proto::places::sandbox_provider_name_shows) {
+        return None;
+    }
+    let said = pill_proto::places::escape_unseen(said);
+    (said.chars().count() <= pill_proto::sandbox_jobs::SANDBOX_IMAGE_MOST).then_some(said)
 }
 
 impl PluginError {
@@ -1845,7 +1854,7 @@ impl Sandboxes {
     /// many ([`destroy_leftovers`]), or a thread's sandbox let go
     /// (`sandbox_links`), never kept waiting on a `status` that may hang.
     pub(crate) async fn destroy_gone_ok_fast(&self, provider: &SandboxProvider, sandbox: &str) -> Result<bool, String> {
-        let sandbox = sandbox_id(sandbox)?;
+        let sandbox = sandbox_id_let_go(sandbox)?;
         let (program, env) = self.env(provider).await?;
         let called = call(&program, &["destroy", "--", sandbox], &env, CALL_WITHIN).await.map_err(|why| redact_token(&why));
         self.forget_lists(provider);
@@ -1858,7 +1867,7 @@ impl Sandboxes {
 
     /// Destroys a sandbox (idempotent, as the spec says).
     pub async fn destroy(&self, provider: &SandboxProvider, sandbox: &str) -> Result<(), String> {
-        let sandbox = sandbox_id(sandbox)?;
+        let sandbox = sandbox_id_let_go(sandbox)?;
         let done = self.run(provider, &["destroy", "--", sandbox]).await.map(|_| ());
         self.forget_lists(provider);
         done
@@ -9210,7 +9219,7 @@ pub async fn destroy_leftovers_skipping(sandboxes: &Sandboxes, providers: &[Sand
             }
             Err(why) => {
                 ledger.doom(&leased.provider, &leased.sandbox);
-                eprintln!("pill-hub: {}'s sandbox {} a job left could not be destroyed yet: {why}", provider.name, leased.sandbox);
+                eprintln!("pill-hub: {}'s sandbox {} a job left could not be destroyed yet: {why}", provider.name, pill_proto::places::escape_unseen(&leased.sandbox));
             }
         }
     }
@@ -10153,6 +10162,48 @@ mod tests {
             assert_eq!(sandbox_id(unseen).unwrap_err(), "a sandbox's id holds no line break, control or invisible character");
         }
         assert_eq!(sandbox_id("-x").unwrap_err(), "`-x` is not a sandbox's id: it starts with `-`");
+        // `destroy` takes one kept from before too, never an option nor a line.
+        for kept in ["sb-1", "a\tb", "a\u{1B}[2Kb", "a\u{202E}b", "a\u{200B}b", "\u{200D}", "a\u{A0}b"] {
+            assert_eq!(sandbox_id_let_go(kept), Ok(kept));
+        }
+        for bad in ["", "-rf", "-\t", "a\nb", "a\rb", "a\0b", "\u{202E}\n"] {
+            assert_eq!(sandbox_id_let_go(bad).unwrap_err(), sandbox_id(bad).unwrap_err(), "{bad:?}");
+        }
+    }
+
+    /// A sandbox kept from before ids were held to what shows is destroyed
+    /// by the id it has, each way there is, and a sweep lets go of it: never
+    /// left running with its destroy tried again for ever. Nothing else is
+    /// asked of its plugin under such an id.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sandbox_kept_under_an_old_id_is_still_destroyed() {
+        const PLUGIN: &str = r#"#!/bin/sh
+here=$(dirname "$0"); c="$1"; shift
+echo "$c" >> "$here/calls"
+case "$c" in
+destroy) shift; printf '%s\n' "$1" >> "$here/destroyed"; echo '{"state":"destroyed"}' ;;
+*) echo '{"error":{"code":"unsupported"}}'; exit 3 ;;
+esac
+"#;
+        let (dir, plugin) = script("pill-sandbox-old-ids", PLUGIN);
+        let keys = Arc::new(Keys::open(&dir.0.join("keys.db"), &dir.0.join("local.key")).unwrap());
+        let sandboxes = Sandboxes::new(keys);
+        let provider = mock_provider(&plugin);
+        let ids = ["sb-\ttab", "sb-\u{202E}turned", "sb-hid\u{200B}den", "sb-\u{202E}left"];
+        for id in ids {
+            assert!(sandboxes.status(&provider, id).await.is_err(), "{id:?}");
+        }
+        assert_eq!(sandboxes.destroy_gone_ok(&provider, ids[0]).await, Ok(true));
+        assert_eq!(sandboxes.destroy_gone_ok_fast(&provider, ids[1]).await, Ok(true));
+        assert_eq!(sandboxes.destroy(&provider, ids[2]).await, Ok(()));
+        let ledger = Ledger::new(dir.0.join("data/sandbox-jobs.json"));
+        ledger.add(Leased { provider: provider.id.to_string(), sandbox: ids[3].into(), job: "job_1".into(), doomed: true, kept: false });
+        let swept = destroy_leftovers(&sandboxes, std::slice::from_ref(&provider), &ledger, true).await;
+        assert_eq!(swept.iter().map(|l| l.sandbox.as_str()).collect::<Vec<_>>(), [ids[3]]);
+        assert!(ledger.all().is_empty(), "never tried again");
+        assert_eq!(lines(&dir.0.join("destroyed")), ids);
+        assert!(lines(&dir.0.join("calls")).iter().all(|c| c == "destroy"), "nothing else reached it");
     }
 
     /// The base a plugin says it started from is a name on one line, what
@@ -10167,8 +10218,15 @@ mod tests {
         let forged = said("pill-rust\u{202E}\u{200B}").unwrap();
         assert_eq!(forged, "pill-rust\\u{202e}\\u{200b}");
         assert!(!pill_proto::places::started_from("pill-rust", &forged));
-        for none in ["", " \n", "a\nsandbox: on evil", "a\u{1B}[2K", "a\tb"] {
+        // One that shows nothing is none, never said as a blank.
+        for none in ["", " \n", "a\nsandbox: on evil", "a\u{1B}[2K", "a\tb", "\u{200D}", "\u{2800}", "\u{FE0F}\u{200C}", "\u{202E}"] {
             assert_eq!(said(none), None, "{none:?}");
+        }
+        // As long as it is said, in characters: what is written out counts whole.
+        let most = pill_proto::sandbox_jobs::SANDBOX_IMAGE_MOST;
+        for (longest, over) in [("x".repeat(most), "x".repeat(most + 1)), ("沙".repeat(most), "沙".repeat(most + 1)), ("x".repeat(most - 8) + "\u{202E}", "x".repeat(most - 7) + "\u{202E}")] {
+            assert_eq!(said(&longest).map(|s| s.chars().count()), Some(most), "{longest:?}");
+            assert_eq!(said(&over), None, "{over:?}");
         }
     }
 

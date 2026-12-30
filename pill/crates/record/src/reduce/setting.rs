@@ -4402,16 +4402,18 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
             PluginAttachKind::Channel => super::channel::plugin_name_plain,
         }),
         // What its ask's title says: the name, the version and what it asks
-        // for that it did not before. An update names the plugin by its id,
-        // as sent, there or not.
+        // for that it did not before. An update or a removal names the plugin
+        // by its id, as sent, there or not; an install keeps the id it gives.
         Command::PluginInstall(a) => {
+            super::channel::plugin_id_plain(a.id.trim())?;
             super::channel::plugin_name_plain(&a.name)?;
             super::channel::plugin_said_plain(&a.version, &a.permissions)
         }
         Command::PluginUpdate(a) => {
-            pill_proto::places::check_plain_name("the plugin's id", &a.plugin).or_else(invalid)?;
+            super::channel::plugin_id_plain(&a.plugin)?;
             super::channel::plugin_said_plain(&a.version, &a.permissions)
         }
+        Command::PluginRemove(a) => super::channel::plugin_id_plain(&a.plugin),
         // The name first: it is the thread's own words, and says nothing of
         // the provider. Then a size its provider does not have, or a number
         // past its own: only of a provider the thread reaches, never told of
@@ -8882,12 +8884,20 @@ mod tests {
                 }
             }
         }
-        for id in ["", "dev.example.chat\nforged", "dev.example.\u{202E}chat"] {
+        for id in ["", "dev.example.chat\nforged", "dev.example.\u{202E}chat", "dev.example.\u{0}chat", "dev.example.\u{1B}[2Kchat", "dev.example.\u{200B}chat", "dev.example.chat\u{FEFF}"] {
             let mut args = update.clone();
             args["plugin"] = json!(id);
             refused("plugin.update", args, "the plugin's id");
+            refused("plugin.remove", json!({ "plugin": id }), "the plugin's id");
+            let mut args = install.clone();
+            args["id"] = json!(id);
+            refused("plugin.install", args, "the plugin's id");
         }
         assert_eq!(s.store.all::<Ask>().unwrap().len(), 0, "none raised");
+        match s.send(&inside, "plugin.remove", json!({ "plugin": "dev.example.chat" })) {
+            Ok(Output::Raised { ask }) => assert!(ask.title.contains("dev.example.chat"), "{}", ask.title),
+            other => panic!("{other:?}"),
+        }
         for (command, args) in commands {
             for version in ["1.0.0-rc.1+build.5", "2026.01.05"] {
                 let mut args = args.clone();

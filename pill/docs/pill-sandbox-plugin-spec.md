@@ -36,7 +36,9 @@ paired yet, the command line adds one too:
   read as an option. pill refuses an id that starts with `-` or holds a line
   break, a tab, any other control character, or one that does not show (a
   bidi or zero-width mark, a joiner, a blank other than a plain space). The
-  `create` answer's `id` follows the same rule.
+  `create` answer's `id` follows the same rule. `destroy` alone may still be
+  given an id kept from before this rule, with a tab or such a mark in it, so
+  that the sandbox is let go of.
 - **Limits.** pill reads at most 4 MiB of stdout and of stderr per call. A
   longer answer is refused; stderr past it is dropped. A read or a stop has 30 seconds
   (`describe` 2). The plugin runs in its own process group, and pill kills

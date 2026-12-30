@@ -61,12 +61,26 @@ pub fn sandbox_id(id: &str) -> Result<&str, Fail> {
     Ok(id)
 }
 
+/// A sandbox id as `destroy` takes one: [`sandbox_id`]'s, or one kept from
+/// before an id was held to what shows (a tab in it, a bidi mark), as the hub
+/// still asks for it to be destroyed. Never one that starts with `-` or holds
+/// a line break or NUL.
+fn sandbox_id_let_go(id: &str) -> Result<&str, Fail> {
+    if id.is_empty() || id.starts_with('-') || id.contains(['\0', '\n', '\r']) {
+        return sandbox_id(id);
+    }
+    Ok(id)
+}
+
 /// The id after `--`: what came before it, the id, and what follows it.
+/// `what` is the command: `destroy` alone takes an id kept from before
+/// (`sandbox_id_let_go`).
 pub fn after_dashes<'a>(args: &'a [String], what: &str) -> Result<(&'a [String], &'a str, &'a [String]), Fail> {
     let at = args.iter().position(|a| a == "--").ok_or_else(|| Fail::usage(format!("`{what}` takes the sandbox's id after `--`")))?;
     let (before, after) = (&args[..at], &args[at + 1..]);
     let id = after.first().ok_or_else(|| Fail::usage(format!("`{what}` takes the sandbox's id after `--`")))?;
-    Ok((before, sandbox_id(id)?, &after[1..]))
+    let id = if what == "destroy" { sandbox_id_let_go(id)? } else { sandbox_id(id)? };
+    Ok((before, id, &after[1..]))
 }
 
 /// `--name value` options, each one of `known` and given once.
@@ -219,6 +233,21 @@ mod tests {
         }
         let apart: Vec<char> = (char::MIN..=char::MAX).filter(|c| id_takes(*c) != pill_proto::places::sandbox_id_takes(*c)).collect();
         assert!(apart.is_empty(), "{apart:?}");
+    }
+
+    /// One kept from before the rule is still destroyed, and nothing else.
+    #[test]
+    fn destroy_alone_takes_an_id_kept_from_before() {
+        for kept in ["a\tb", "a\u{202E}b", "a\u{200B}b"] {
+            let args = v(&["--", kept]);
+            assert_eq!(after_dashes(&args, "destroy").unwrap().1, kept);
+            for other in ["status", "exec", "stop", "kill", "resume", "sync", "endpoint", "warm save"] {
+                assert_eq!(after_dashes(&args, other).unwrap_err().code, "bad_args", "{other}: {kept:?}");
+            }
+        }
+        for bad in ["", "-rf", "-\t", "a\nb", "a\rb", "a\0b"] {
+            assert_eq!(after_dashes(&v(&["--", bad]), "destroy").unwrap_err().code, "bad_args", "{bad:?}");
+        }
     }
 
     #[test]

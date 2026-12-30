@@ -27,7 +27,7 @@ function authOf(f: Row): AuthField {
 
 function settingOf(f: Row): SettingField {
   const options = list(f.options)
-    .map((o) => ({ value: str(o.value), label: shownLine(str(o.label)) || str(o.value) }))
+    .map((o) => ({ value: str(o.value), label: shownLine(str(o.label)) || shownLine(str(o.value)) }))
     .filter((o) => o.value);
   return {
     name: str(f.name),
@@ -75,7 +75,7 @@ export function entryOf(p: Row): Entry {
     channels: (Array.isArray(p.channels) ? p.channels : []).map(str).filter(Boolean),
     // An older hub says nothing of them: none.
     folded_plugins: list(p.folded_plugins)
-      .map((f) => ({ id: str(f.id), name: shownName(str(f.name)) || str(f.id), version: shownName(str(f.version)), channels: strs(f.channels).filter(Boolean) }))
+      .map((f) => ({ id: str(f.id), name: shownName(str(f.name)) || shownName(str(f.id)), version: shownName(str(f.version)), channels: strs(f.channels).filter(Boolean) }))
       .filter((f) => f.id),
   };
 }

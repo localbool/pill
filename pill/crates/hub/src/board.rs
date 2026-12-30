@@ -2852,6 +2852,7 @@ fn forget_destroyed_uploads(data: &std::path::Path, provider: &pill_proto::Sandb
 
 /// What anyone is told of a sandbox they may not reach, or that is not there.
 fn no_kept_sandbox(sandbox: &str) -> String {
+    let sandbox = pill_proto::places::escape_unseen(sandbox);
     format!("no sandbox a job of yours kept is `{sandbox}` (`sandbox`, as its job said: `kept <id>`)")
 }
 
@@ -3159,9 +3160,10 @@ fn working_owner_refusal(sandbox: &str, owner: &Thread) -> Option<String> {
 /// kept ([`hive_reaches`]: never across a sealed wall); never a contact's
 /// conversation, never another project's, never one no job kept (a thread's
 /// own cloud sandbox among them). One not reached is said not to be there,
-/// whether it is or not.
+/// whether it is or not. One kept from before ids were held to what shows is
+/// reached too, to be destroyed: any other call to its provider refuses it.
 async fn kept_sandbox_reached(record: &Record, actor: &Actor, sandbox: &str, provider: Option<&pill_proto::SandboxProviderId>) -> Result<(pill_proto::SandboxProvider, pill_proto::Job), String> {
-    crate::sandboxes::sandbox_id(sandbox)?;
+    crate::sandboxes::sandbox_id_let_go(sandbox)?;
     let (who, id, named) = (actor.clone(), sandbox.to_owned(), provider.cloned());
     record.read(move |store| kept_sandbox_for(store, &who, &id, named.as_ref())).await.map_err(|err| err.to_string())?
 }

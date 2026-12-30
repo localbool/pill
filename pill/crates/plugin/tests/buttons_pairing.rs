@@ -465,7 +465,7 @@ async fn the_conformance_test_sends_buttons_and_edits_and_deletes_where_declared
 async fn the_conformance_test_refuses_a_name_the_hub_would() {
     use pill_plugin::conformance::{run, Options};
     const CHECK: &str = "its name is plain text";
-    for (at, (name, why)) in [("Chat\u{202E}ti\nforged", "Chat\\u{202e}ti forged: the plugin's name holds a control or invisible character"), ("\u{200D}", "the plugin's name shows nothing")].into_iter().enumerate() {
+    for (at, (name, why)) in [("Chat\u{202E}ti\nforged", "Chat\\u{202e}ti\\u{a}forged: the plugin's name holds a control or invisible character"), ("\u{200D}", "\\u{200d}: the plugin's name shows nothing"), ("\u{2800}", "\\u{2800}: the plugin's name shows nothing")].into_iter().enumerate() {
         let dir = scratch(&format!("conformance-name-{at}"));
         let package = chat_copy(&dir, |m| m["name"] = json!(name));
         let report = run(&package, Options::default()).await;
@@ -473,7 +473,7 @@ async fn the_conformance_test_refuses_a_name_the_hub_would() {
         assert!(!report.passed());
         let check = report.checks.iter().find(|check| check.name == CHECK).unwrap();
         assert!(check.detail.contains(why), "{check:?}");
-        assert!(!report.text().contains('\u{202E}') && report.text().contains("starts and takes configure"), "{}", report.text());
+        assert!(!report.text().contains(['\u{202E}', '\u{200D}', '\u{2800}']) && report.text().contains("starts and takes configure"), "{}", report.text());
         let report = run(&package, Options { name_checked: true, ..Options::default() }).await;
         assert!(report.passed() && !report.checks.iter().any(|check| check.name == CHECK), "{}", report.text());
         let _ = std::fs::remove_dir_all(&dir);

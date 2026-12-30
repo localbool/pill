@@ -2458,6 +2458,18 @@ pub fn escape_unseen(text: &str) -> String {
     said
 }
 
+/// A plugin's own name as a check says it, without the spaces around it, as
+/// it is kept: each character a provider's name may not hold written out
+/// ([`escape_unseen`]), so none forges or hides a line. Of a name that shows
+/// nothing, every one but a plain space is, so what it holds is seen.
+pub fn shown_name(name: &str) -> String {
+    let name = name.trim();
+    if name.chars().any(sandbox_provider_name_shows) {
+        return escape_unseen(name);
+    }
+    name.chars().map(|c| if c == ' ' { c.to_string() } else { c.escape_unicode().to_string() }).collect()
+}
+
 /// As [`escape_unseen`], of words that may run over several lines (an
 /// error, a note): the spaces around them go, and each run of white space
 /// that holds a line break or a tab is one space, so they read on along one

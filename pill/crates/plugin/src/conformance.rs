@@ -156,7 +156,7 @@ pub async fn run(dir: &Path, options: Options) -> Report {
     // checked all the same, as it can still be attached under another.
     if !options.name_checked {
         let plain = pill_proto::places::check_plain_name("the plugin's name", manifest.name.trim());
-        report.check("its name is plain text", plain.is_ok(), plain.err().map(|why| format!("{}: {why}", pill_proto::places::escape_unseen_line(&manifest.name))).unwrap_or_default());
+        report.check("its name is plain text", plain.is_ok(), plain.err().map(|why| format!("{}: {why}", pill_proto::places::shown_name(&manifest.name))).unwrap_or_default());
     }
 
     // Secret values: the ones given, else made up.
