@@ -145,7 +145,7 @@ const isScale = (tail: string): boolean => [...tail].length <= 3 || SCALES.has(t
 /** What words may call a currency: "US$" before the "$" it ends with. */
 const namesOf = (currency: string): string[] => [currency === "USD" ? "US$" : "", signOf(currency).sign, currency].filter(Boolean);
 /** Words less what they end with, and less a "+", which is that number's alone. */
-const less = (words: string, end = ""): string => words.slice(0, words.length - end.length).replace(/\s*\+?\s*$/, "");
+const less = (words: string, end = ""): string => words.slice(0, words.length - end.length).trimEnd().replace(/\+$/, "").trimEnd();
 /**
  * The scale a figure's words are written in ("1.2M": "M", to one decimal), where its line's points are in it too: the
  * words start with the last point's own number, and what follows has no digit and is three characters at most, or a

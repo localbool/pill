@@ -492,6 +492,16 @@ test("points at one time of day here are its own dates over a change of the cloc
   }
 });
 
+test("a stat's words with a long run of spaces in them are read in one pass", () => {
+  // The hub keeps 2,000 characters of a stat's words, and trims only their ends.
+  const started = performance.now();
+  for (const gap of [" ", "\n", "\u00a0", "\t "]) for (const [lead, end] of [["1.2", "x"], ["On", "track"], ["1.2M", "+ people"], ["1.2M", "AED"], ["1.2 +", "+ x"]]) {
+    const value = lead + gap.repeat(1990 / gap.length) + end;
+    for (const more of [{}, { unit: "people" }, { currency: "AED" }]) assert.equal(M.blocksOf("stat", { value, points: [0.8, 1.2], ...more })[0].ranges[0].pts.length, 2);
+    assert.ok(performance.now() - started < 2000, "never cubic");
+  }
+});
+
 test("now, in the first minute of a day that starts here as it does in UTC, is that day's date alone", () => {
   const was = process.env.TZ;
   const say = (ats, end = false) => ats.map((at) => W.whenAt(at, ats[0], ats.at(-1), end, W.datedBy(ats)));
