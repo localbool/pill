@@ -4274,6 +4274,16 @@ printf '{{\"started\":true,\"boot_id\":\"%s\",\"init_start\":\"%s\",\"oom_kills\
     )
 }
 
+/// The kernel's boot as `sh` reads it, whether a start notes it
+/// ([`START_SIGNS`]) or a look or an end compares it with the one noted
+/// ([`REBOOTED`]): only ever of characters a boot is written in, in both,
+/// so a sandbox whose own is of others too is never taken for restarted.
+macro_rules! boot_read {
+    () => {
+        "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -cd '0-9a-fA-F-')"
+    };
+}
+
 /// Reads what tells a sandbox that restarted, or ran out of memory, from
 /// one that did not, into shell variables no command is given (none is
 /// exported): the kernel's boot (`_pill_boot`), when its first process
@@ -4287,10 +4297,14 @@ printf '{{\"started\":true,\"boot_id\":\"%s\",\"init_start\":\"%s\",\"oom_kills\
 /// sees the root cgroup too, and there the count is its whole host's. Each
 /// is empty where it cannot be read, only ever of characters JSON takes as
 /// they are, and none fails the line it is in.
-const START_SIGNS: &str = r#"_pill_boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -cd '0-9a-fA-F-'); \
+const START_SIGNS: &str = concat!(
+    "_pill_boot=",
+    boot_read!(),
+    r#"; \
 _pill_init=$(sed 's/.*) //' /proc/1/stat 2>/dev/null | cut -d' ' -f20 | tr -cd '0-9'); \
 _pill_kills=$({ cat /sys/fs/cgroup/memory.events || cat /sys/fs/cgroup/memory/memory.oom_control || \
-{ [ -e /sys/fs/cgroup/cgroup.controllers ] && [ ! -e /sys/fs/cgroup/cgroup.type ] && cat /proc/vmstat; }; } 2>/dev/null | sed -n 's/^oom_kill //p' | tr -cd '0-9'); "#;
+{ [ -e /sys/fs/cgroup/cgroup.controllers ] && [ ! -e /sys/fs/cgroup/cgroup.type ] && cat /proc/vmstat; }; } 2>/dev/null | sed -n 's/^oom_kill //p' | tr -cd '0-9'); "#,
+);
 
 /// Defines `_pill_stat`, which reads what `/proc` says of process (or
 /// thread) `$1`: all of it (`_pill_l`), its state (`_pill_z`), its process
@@ -4308,9 +4322,9 @@ const STAT_OF: &str = concat!(
 /// whose files are in `$d` did, so no process there is the job's any more.
 /// False where either boot is not known.
 const REBOOTED: &str = concat!(
-    r#"_pill_rebooted() { _pill_a=; _pill_b=; { read -r _pill_a < "$d/boot_id"; } 2>/dev/null; "#,
-    r#"{ read -r _pill_b < /proc/sys/kernel/random/boot_id; } 2>/dev/null; "#,
-    r#"[ -n "$_pill_a" ] && [ -n "$_pill_b" ] && [ "$_pill_a" != "$_pill_b" ]; }; "#,
+    r#"_pill_rebooted() { _pill_a=; { read -r _pill_a < "$d/boot_id"; } 2>/dev/null; [ -n "$_pill_a" ] || return 1; _pill_b="#,
+    boot_read!(),
+    r#"; [ -n "$_pill_b" ] && [ "$_pill_a" != "$_pill_b" ]; }; "#,
 );
 
 /// Notes in the job's files (`$d/cgroup`) the cgroup (v2) its command is
@@ -16976,39 +16990,44 @@ esac
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(bin.join("ps"), "#!/bin/sh\n: > \"$(dirname \"$0\")/ps-ran\"\necho Z\n").unwrap();
         std::fs::set_permissions(bin.join("ps"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let d = dir.0.join("pill-job-p");
-        std::fs::create_dir_all(&d).unwrap();
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-        let look = || {
-            let out = std::process::Command::new("sh").arg("-c").arg(look_line(&d.to_string_lossy(), 0, 0, 1024)).env("PATH", &path).output().unwrap();
-            serde_json::from_slice::<Value>(&out.stdout).unwrap()
-        };
-        let mut child = std::process::Command::new("sleep").arg("20").spawn().unwrap();
-        std::fs::write(d.join("pid"), child.id().to_string()).unwrap();
-        let seen = look();
-        assert_eq!((seen["dead"].clone(), seen["done"].clone()), (json!(false), json!(false)), "{seen}");
-        assert!(alive(child.id() as i32), "it runs");
-        // Killed and not yet reaped: a zombie `kill -0` still finds, told
-        // dead by `/proc` alone.
-        let _ = child.kill();
-        let pid = child.id();
-        let mut zombie = false;
-        for _ in 0..200 {
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-            if stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z')) {
-                zombie = true;
-                break;
+        // Told by its number alone (an older hub's), and by its start too.
+        for noted in [false, true] {
+            let d = dir.0.join(format!("pill-job-p-{noted}"));
+            let look = || {
+                let out = std::process::Command::new("sh").arg("-c").arg(look_line(&d.to_string_lossy(), 0, 0, 1024)).env("PATH", &path).output().unwrap();
+                serde_json::from_slice::<Value>(&out.stdout).unwrap()
+            };
+            let mut child = std::process::Command::new("sleep").arg("20").spawn().unwrap();
+            let pid = child.id() as i32;
+            let start = started(pid);
+            assert!(start.is_some());
+            noted_job(&d, pid, start.filter(|_| noted), noted);
+            let seen = look();
+            assert_eq!((seen["dead"].clone(), seen["done"].clone()), (json!(false), json!(false)), "{noted}: {seen}");
+            assert!(alive(pid), "it runs");
+            // Killed and not yet reaped: a zombie `kill -0` still finds, told
+            // dead by `/proc` alone.
+            let _ = child.kill();
+            let mut zombie = false;
+            for _ in 0..200 {
+                let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+                if stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z')) {
+                    zombie = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
             }
-            std::thread::sleep(Duration::from_millis(10));
+            assert!(zombie, "the killed child is a zombie until it is reaped");
+            assert!(!alive(pid), "a zombie is not running");
+            assert_eq!(started(pid), start, "its start is still the job's: only its state says it is gone");
+            let seen = look();
+            assert_eq!((seen["dead"].clone(), seen["done"].clone()), (json!(true), json!(false)), "a zombie, {noted}: {seen}");
+            let _ = child.wait();
+            assert!(!alive(pid), "nor is one reaped");
+            let seen = look();
+            assert_eq!(seen["dead"], json!(true), "{noted}: {seen}");
         }
-        assert!(zombie, "the killed child is a zombie until it is reaped");
-        assert!(!alive(pid as i32), "a zombie is not running");
-        let seen = look();
-        assert_eq!((seen["dead"].clone(), seen["done"].clone()), (json!(true), json!(false)), "a zombie: {seen}");
-        let _ = child.wait();
-        assert!(!alive(pid as i32), "nor is one reaped");
-        let seen = look();
-        assert_eq!(seen["dead"], json!(true), "{seen}");
         assert!(!bin.join("ps-ran").exists(), "ps never ran");
         let line = look_line("/tmp/x", 0, 0, 1);
         assert!(line.contains("if [ -r \"/proc/$p/stat\" ]; then [ \"$(sed 's/.*) //' \"/proc/$p/stat\" 2>/dev/null | cut -c1)\" = Z ]; else [ \"$(ps -o stat= -p \"$p\" 2>/dev/null | cut -c1)\" = Z ]; fi;"), "{line}");
@@ -17256,6 +17275,116 @@ esac
         let at = |what: &str| line.find(what).unwrap_or_else(|| panic!("no {what}: {line}"));
         assert!(at("> \"$d/boot_id\"") < at("run='"), "{line}");
         assert!(at("> \"$2/pid_pgrp\"") < at("mv \"$2/pid.tmp\" \"$2/pid\"") && at("> \"$2/pid_start\"") < at("mv \"$2/pid.tmp\" \"$2/pid\""), "{line}");
+    }
+
+    /// A job's line reading `at` where it reads `path` of `/proc`: what a
+    /// sandbox's own may say, and this one's does not.
+    #[cfg(target_os = "linux")]
+    fn reading(line: &str, path: &str, at: &Path) -> String {
+        assert!(line.contains(path), "no {path}: {line}");
+        line.replace(path, &at.to_string_lossy())
+    }
+
+    /// Where `/proc` is of other processes than the job's (a sandbox showing
+    /// its host's, so its own number there is not the one it has), a start
+    /// notes the job's number alone, and it is looked at and ended by that.
+    /// In every `sh` here.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_start_notes_no_start_from_a_proc_of_other_processes() {
+        let dir = tempdir::Dir::new("host-proc");
+        for (shell, bin) in shells(&dir.0) {
+            for hosts in [true, false] {
+                let case = format!("{shell}, its host's {hosts}");
+                let at = dir.0.join(format!("{shell}-{hosts}"));
+                let (job, proc) = (at.join("job"), at.join("proc"));
+                std::fs::create_dir_all(&proc).unwrap();
+                if hosts {
+                    // This test's own line: a process there is, so never the
+                    // number of the job's shell.
+                    std::fs::create_dir(proc.join("self")).unwrap();
+                    std::fs::write(proc.join("self/stat"), std::fs::read("/proc/self/stat").unwrap()).unwrap();
+                } else {
+                    std::os::unix::fs::symlink("/proc/self", proc.join("self")).unwrap();
+                }
+                let start = reading(&start_line(&job.to_string_lossy(), "sleep 60", None, false), "/proc/$1/stat", &proc.join("$1/stat"));
+                assert!(said_started(sh_says(&start, Some(&bin), &at).as_bytes()), "{case}");
+                let pid: i32 = std::fs::read_to_string(job.join("pid")).unwrap().trim_end().parse().unwrap();
+                assert!(alive(pid), "{case}");
+                for file in ["pid_start", "pid_pgrp"] {
+                    assert_eq!(job.join(file).exists(), !hosts, "{case}: {file}");
+                }
+                assert!(!looks_dead(&job, Some(&bin)), "{case}");
+                assert_eq!(sh_says(&end_line(&job.to_string_lossy()), Some(&bin), &at), "{}\n", "{case}");
+                assert!(gone_soon(pid) && !job.exists(), "{case}");
+            }
+        }
+    }
+
+    /// A job whose start is noted, but that `/proc` does not show (mounted
+    /// with `hidepid`, say), is running as long as a signal finds it, and
+    /// dead once none does. In every `sh` here.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_job_proc_does_not_show_is_dead_only_once_no_signal_finds_it() {
+        let dir = tempdir::Dir::new("hidden");
+        let (job, hidden) = (dir.0.join("job"), dir.0.join("proc"));
+        std::fs::create_dir_all(&hidden).unwrap();
+        let look = reading(&look_line_with_log(&job.to_string_lossy(), 0, 0, 0, 1024), "/proc/$1/stat", &hidden.join("$1/stat"));
+        for (shell, bin) in shells(&dir.0) {
+            let dead = || {
+                let seen: Value = serde_json::from_str(&sh_says(&look, Some(&bin), &dir.0)).unwrap();
+                assert_eq!(seen["done"], json!(false), "{shell}: {seen}");
+                seen["dead"].clone()
+            };
+            let mut held = Held::sleeps(true);
+            noted_job(&job, held.pid(), started(held.pid()), true);
+            assert!(job.join("pid_start").exists(), "{shell}");
+            assert_eq!(dead(), json!(false), "{shell}: it runs");
+            held.0.kill().unwrap();
+            assert!(held.ends(), "{shell}");
+            assert_eq!(dead(), json!(true), "{shell}: it is gone");
+        }
+    }
+
+    /// A kernel's boot written with characters no boot has is noted without
+    /// them, and compared so: its job is seen running and is ended, and
+    /// another boot is still another. In every `sh` here.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_boot_of_other_characters_is_the_same_boot_until_it_is_another() {
+        const BOOT: &str = "/proc/sys/kernel/random/boot_id";
+        let dir = tempdir::Dir::new("odd-boot");
+        let boot = dir.0.join("boot");
+        for (shell, bin) in shells(&dir.0) {
+            let job = dir.0.join(format!("{shell}-job"));
+            let at = job.to_string_lossy();
+            let look = reading(&look_line(&at, 0, 0, 1024), BOOT, &boot);
+            let end = reading(&end_line(&at), BOOT, &boot);
+            let dead = || serde_json::from_str::<Value>(&sh_says(&look, Some(&bin), &dir.0)).unwrap()["dead"].clone();
+            let start = || {
+                std::fs::write(&boot, "sandbox_boot-01\n").unwrap();
+                assert!(said_started(sh_says(&reading(&start_line(&at, "sleep 60", None, false), BOOT, &boot), Some(&bin), &dir.0).as_bytes()), "{shell}");
+                assert_eq!(std::fs::read_to_string(job.join("boot_id")).unwrap(), "adbb-01\n", "{shell}");
+                std::fs::read_to_string(job.join("pid")).unwrap().trim_end().parse::<i32>().unwrap()
+            };
+            let pid = start();
+            assert_eq!(dead(), json!(false), "{shell}: the same boot");
+            assert!(alive(pid), "{shell}");
+            assert_eq!(sh_says(&end, Some(&bin), &dir.0), "{}\n", "{shell}");
+            assert!(gone_soon(pid) && !job.exists(), "{shell}: ended");
+
+            // Another boot: whoever has its number now is not the job.
+            let pid = start();
+            std::fs::write(&boot, "sandbox_boot-02\n").unwrap();
+            assert_eq!(dead(), json!(true), "{shell}: another boot");
+            assert_eq!(sh_says(&end, Some(&bin), &dir.0), "{}\n", "{shell}");
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(alive(pid) && !job.exists(), "{shell}: sent nothing");
+            // SAFETY: killpg sends a signal and touches no memory.
+            assert_eq!(unsafe { libc::killpg(pid, libc::SIGKILL) }, 0, "{shell}");
+            assert!(gone_soon(pid), "{shell}");
+        }
     }
 
     /// A process, or a thread of one, that has a gone job's number is not
