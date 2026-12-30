@@ -206,17 +206,19 @@ for (const [view, width, height, finger] of VIEWS) {
     })()`);
     check(`${view}: the thread's pill says Hetzner Cloud, web-prod-1, Agent Managed`, pill.words.some((w) => /Hetzner Cloud/.test(w) && /web-prod-1/.test(w) && /Agent Managed/.test(w)) && !/·/.test(pill.words.join(" ")), pill);
     check(`${view}: the composer shows the pill, no place picker, not a button`, pill.chip && !pill.chipButton && pill.picker === 0, pill);
-    // The header's pill: the integration's name whole wherever there is room; on a phone left out (no empty part, no
-    // doubled gap), the server's label always there.
+    // The header's pill: the integration's name whole wherever all of it fits (`needs`: cloud, name, label, chip and
+    // their gaps; always so on a desktop, on a tablet as the state's word leaves room), else out; on a phone left out
+    // (no empty part, no doubled gap). The server's label and the chip are always there, whole.
     const head = await app.run(`(() => {
       const p = document.querySelector('.thh .exw .exl-am');
-      const i = p?.querySelector('.exl-i'), t = p?.querySelector('.exl-t');
+      const i = p?.querySelector('.exl-i'), t = p?.querySelector('.exl-t'), b = p?.querySelector('.exl-b');
       const w = (e) => (e ? Math.round(e.getBoundingClientRect().width * 10) / 10 : null);
       // Seen, not only drawn: short of room it wraps under the pill's one row, out of sight.
       const seen = (e, q) => getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().top < q.getBoundingClientRect().bottom - 0.5 && e.getBoundingClientRect().bottom > q.getBoundingClientRect().top + 0.5;
-      return p ? { shown: seen(i, p), cut: i.scrollWidth > i.clientWidth + 1, iw: [i.scrollWidth, i.clientWidth], label: t.textContent, labelCut: t.scrollWidth > t.clientWidth + 1, pill: w(p), exw: w(p.parentElement), line: w(p.closest('.th-q')), maxW: getComputedStyle(p).maxWidth } : null;
+      return p ? { shown: seen(i, p), cut: i.scrollWidth > i.clientWidth + 1, iw: [i.scrollWidth, i.clientWidth], label: t.textContent, labelCut: t.scrollWidth > t.clientWidth + 1, chipCut: b.scrollWidth > b.clientWidth || b.getBoundingClientRect().right > p.parentElement.getBoundingClientRect().right + 0.5, needs: 20 + w(i) + 6 + w(t) + 6 + w(b), pill: w(p), exw: w(p.parentElement), line: w(p.closest('.th-q')), maxW: getComputedStyle(p).maxWidth } : null;
     })()`);
-    check(`${view}: the header pill keeps the label whole and the integration's name ${view === "phone" ? "out" : "whole"}`, !!head && head.label === "web-prod-1" && !head.labelCut && (view === "phone" ? !head.shown : head.shown && !head.cut), head);
+    const whole = view === "desktop" || (view === "tablet" && !!head && head.needs <= head.exw);
+    check(`${view}: the header pill keeps the label and the chip whole and the integration's name ${view === "phone" ? "out" : view === "tablet" ? "whole where it fits, else out" : "whole"}`, !!head && head.label === "web-prod-1" && !head.labelCut && !head.chipCut && (whole ? head.shown && !head.cut : !head.shown), head);
     for (const [m, word] of MODES) {
       await setMode(app, m);
       await measure(app, `${view} ${word} thread`, ".thh", finger, { targets: false });
