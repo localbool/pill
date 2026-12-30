@@ -518,7 +518,7 @@ export function PillRouterPage(props: { harnesses: string[]; routes?: RouteRow[]
                   return (
                   <li class="acx-m" data-model={str(m().id)}>
                     <LRow
-                      class={says() ? undefined : "acx-one"}
+                      class={says() ? undefined : "pr-bare"}
                       name={str(m().id)}
                       second={
                         says() ? (

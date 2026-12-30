@@ -868,7 +868,7 @@ html[data-u-at="phone"] .acx .acx-rows .u-row {
   min-height: 44px;
 }
 html[data-u-at="phone"] .acx .u-row:is(.acx-rows:where(:not(.acx-ml)) *):has(.u-row-s),
-html[data-u-at="phone"] .acx .acx-ml .u-row:not(.acx-one) {
+html[data-u-at="phone"] .acx .acx-ml .u-row:not(.pr-bare) {
   min-height: 56px;
 }
 /* The phone (390): a row's words go over what it ends with when that is a value with its button, so neither squeezes. */

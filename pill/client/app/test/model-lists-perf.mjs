@@ -3,13 +3,15 @@
 // being read stays put as rows are met from below, an open editor and the keyboard's place outlive a scroll away, a
 // switch redraws its own row alone; and how long each thing takes. On a real hub (demo/run.mjs) with stand-in providers.
 //
-//   CHROME=… node test/model-lists-perf.mjs <folder> [--dist <built app>] [--measure] [--against <facts.json>] [--slow 4] [--only desktop]
+//   CHROME=… node test/model-lists-perf.mjs <folder> [--dist <built app>] [--measure] [--against <facts.json>] [--slow 4] [--only desktop] [--engine webkit]
 //
 // --measure: times and facts alone, nothing held to (an app built before the lists were windowed). --against: the rows on
-// screen stand where that run's facts.json has them. --only: one size. Writes <folder>/*.png and facts.json; exits 1 when a check failed.
+// screen stand where that run's facts.json has them. --only: one size. --engine webkit: read in Playwright's WebKit
+// (PLAYWRIGHT_DIR, a folder where `npm i playwright` ran), the hub and its app as ever: every iPhone and iPad's. Writes <folder>/*.png and facts.json; exits 1 when a check failed.
 
 import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -22,6 +24,7 @@ const arg = (name) => (process.argv.includes(`--${name}`) ? process.argv[process
 const out = resolve(process.argv[2] ?? "shots/model-lists");
 const MEASURE = process.argv.includes("--measure");
 const SLOW = Number(arg("slow")) || 1;
+const WEBKIT = arg("engine") === "webkit";
 const against = arg("against") ? JSON.parse(readFileSync(arg("against"), "utf8")) : null;
 mkdirSync(out, { recursive: true });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -39,29 +42,67 @@ const ok = (what, yes) => {
   if (!yes && !MEASURE) failures.push(what);
 };
 
+/** `app` read in WebKit: what is asked of its page below, asked of one there. A size named with its theme is a device of its own. */
+async function inWebkit(app) {
+  const browser = await createRequire(join(resolve(process.env.PLAYWRIGHT_DIR ?? "."), "package.json"))("playwright").webkit.launch();
+  console.log(`webkit ${browser.version()}`);
+  const said = [];
+  let page = null;
+  const does = {
+    "Page.navigate": ({ url }) => page.goto(url),
+    "Page.captureScreenshot": async () => ({ data: (await page.screenshot()).toString("base64") }),
+    "Input.insertText": ({ text }) => page.keyboard.insertText(text),
+  };
+  return {
+    hub: app.hub,
+    port: app.port,
+    said,
+    send: (name, args) => does[name](args),
+    run: (expression) => page.evaluate(expression),
+    until: (expression, timeout = 10_000) => page.waitForFunction(expression, null, { timeout, polling: 50 }),
+    async frame(d, anew) {
+      if (!anew) return page.setViewportSize({ width: d.width, height: d.height });
+      await page?.context().close();
+      const ctx = await browser.newContext({ viewport: { width: d.width, height: d.height }, deviceScaleFactor: 1, hasTouch: !!d.finger, isMobile: d.width <= 600, reducedMotion: "reduce" });
+      await ctx.addInitScript("globalThis.__PILL_TEST__ = true;");
+      page = await ctx.newPage();
+      page.on("pageerror", (e) => said.push({ level: "error", text: `${e}` }));
+      page.on("console", (m) => m.type() === "error" && said.push({ level: "error", text: m.text() }));
+    },
+    close: async () => (await browser.close(), await app.close()),
+  };
+}
+
 /** What the page is asked, put there once a page load. */
 const KIT = `(() => {
   const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
   const two = async () => { await frame(); await frame(); };
   const rows = () => [...document.querySelectorAll('.us-page li[data-model]')];
-  const pane = () => { for (let e = document.querySelector('.us-page li[data-model]')?.parentElement; e; e = e.parentElement) if (/auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 1) return e; return document.scrollingElement; };
+  /** What scrolls the list: the box with the furthest to go, as one in it may have a pixel or two over. */
+  const pane = () => { let [box, far] = [document.scrollingElement, 1]; for (let e = document.querySelector('.us-page li[data-model]')?.parentElement; e && e !== document.body; e = e.parentElement) if (/auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight - e.clientHeight > far) [box, far] = [e, e.scrollHeight - e.clientHeight]; return box; };
+  const touch = (type) => { const on = rows()[0], one = { identifier: 1, target: on, clientX: 200, clientY: 300, pageX: 200, pageY: 300 }; on.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { touches: type === 'touchstart' ? [one] : [], targetTouches: [], changedTouches: [one] })); };
   /** How much of the screen is a bare spacer (px). */
   const bare = () => { const p = pane().getBoundingClientRect(); return Math.max(0, ...[...document.querySelectorAll('.us-page .acx-vpad')].map((e) => { const b = e.getBoundingClientRect(); return Math.min(b.bottom, p.bottom, innerHeight) - Math.max(b.top, p.top, 0); })); };
   const place = (key) => document.querySelector('.us-page li[data-model="' + CSS.escape(key) + '"]')?.getBoundingClientRect().top;
   const shown = () => rows().filter((e) => { const b = e.getBoundingClientRect(); return b.bottom > 60 && b.top < innerHeight; }).map((e) => { const b = e.getBoundingClientRect(); const s = e.querySelector('[role=switch]').getBoundingClientRect(); return [e.dataset.model, b.top, b.left, b.width, b.height, s.right, s.top].map((v) => typeof v === 'number' ? Math.round(v * 10) / 10 : v); });
   /** Scrolled \`by\` a frame until \`to\`: the most rows on the page, the barest frame, the frames' times, the biggest jump of a row beyond the scroll. */
   const scroll = async (by, to, most = 4000) => {
+    // WebKit's touch emulation leaves \`maxTouchPoints\` at 0: the first touch says there is a finger.
+    if (window.__finger && !navigator.maxTouchPoints) for (const t of ['touchstart', 'touchend']) touch(t);
     const p = pane(); let [max, blank, jump] = [0, 0, 0]; const took = []; let t = performance.now();
     for (let i = 0; i < most; i++) {
       if (by > 0 ? p.scrollTop >= to - 1 : p.scrollTop <= to + 1) break;
       const was = p.scrollTop;
       const at = new Map(rows().map((e) => [e.dataset.model, e.getBoundingClientRect().top]));
+      const read = shown().map(([key]) => key);
       p.scrollTop = by > 0 ? Math.min(was + by, to) : Math.max(was + by, to);
       const moved = p.scrollTop - was;
       if (!moved) break;
       await two();
       const now = performance.now(); took.push((now - t) / 2); t = now;
       for (const e of rows()) { const b = e.getBoundingClientRect(); if (at.has(e.dataset.model) && b.bottom > 0 && b.top < innerHeight) jump = Math.max(jump, Math.abs(at.get(e.dataset.model) - moved - b.top)); }
+      // None of what was on screen is there still, nor was it scrolled off: the page went somewhere else altogether.
+      if (read.length > 3 && Math.abs(by) < innerHeight / 2) { const now = new Set(shown().map(([key]) => key)); if (!read.some((key) => now.has(key))) jump = 1e6; }
       max = Math.max(max, rows().length); blank = Math.max(blank, bare());
     }
     took.sort((a, b) => a - b);
@@ -74,7 +115,8 @@ const KIT = `(() => {
 async function world(features, run) {
   const stand = await standIns();
   process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: features, PILL_MODELS_DEV_URL: stand.dev });
-  const app = await openApp({ bare: true, width: 1440, height: 900, hover: true, scale: 2, webgl: true, quiet: true, listen: true, stallMs: 120_000, dist: arg("dist") });
+  const chrome = await openApp({ bare: true, width: 1440, height: 900, hover: true, scale: 2, webgl: true, quiet: true, listen: true, stallMs: 120_000, dist: arg("dist") });
+  const app = WEBKIT ? await inWebkit(chrome) : chrome;
   const hub = async (name, args) => {
     const { stdout } = await promisify(execFile)(HUB, ["cmd", name, J(args), "--data", app.hub], { timeout: 120_000 }).catch((e) => ({ stdout: J({ ok: false, why: `${e.stderr || e.stdout || e.message}` }) }));
     const got = JSON.parse(stdout);
@@ -92,7 +134,9 @@ async function world(features, run) {
     },
     d: DESK, theme: "dark",
     async frame(d, theme = w.theme) {
+      const anew = arguments.length > 1;
       Object.assign(w, { d, theme });
+      if (WEBKIT) return app.frame(d, anew);
       await app.send("Emulation.setDeviceMetricsOverride", { width: d.width, height: d.height, deviceScaleFactor: 2, mobile: d.width <= 600 });
       await app.send("Emulation.setTouchEmulationEnabled", d.finger ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
       const m = (name, value) => ({ name, value });
@@ -104,6 +148,7 @@ async function world(features, run) {
       await app.until(`typeof __pill !== 'undefined' && !!(${ready})`, 60_000);
       await app.run(`document.fonts.ready.then(() => true)`);
       await app.run(KIT);
+      await app.run(`window.__finger = ${!!w.d.finger}`);
       await wait(700);
     },
     async shot(name) {
@@ -147,6 +192,13 @@ const PROVIDER = "#/settings/models/provider/OpenRouter";
 const some = `document.querySelector('.us-page li[data-model]')`;
 const run = (w, f, ...a) => w.app.run(`(${f})(${a.map((x) => J(x)).join(", ")})`);
 
+/**
+ * How far a row may move by more than a scroll of `step` (px). Not at all where the scroll itself can be put right: in Chrome,
+ * and with no touch screen. Under a finger on an iPhone or iPad it is never written to, and what the rows came out other than
+ * guessed goes into how fast they move.
+ */
+const jumpOf = (w, step, share = 0.1) => (WEBKIT && w.d.finger ? Math.max(1.5, step * share) : 1.5);
+
 /** A provider's page of 460: the whole of it. */
 async function provider(w) {
   const { app } = w;
@@ -183,11 +235,11 @@ async function provider(w) {
   ok(`${say}: jumped to the middle, the rows there stay, nothing bare (${J(middle)})`, middle.rows <= MOST && middle.bare <= 0 && middle.moved < 1.5 && middle.off < 0.1);
   await w.shot("provider-middle");
   const up = await run(w, async () => { const p = __k.pane(); return __k.scroll(-90, p.scrollTop - 5000); });
-  ok(`${say}: read upwards over rows never drawn before, none jumped (${J(up)})`, up.jump < 1.5 && up.blank <= 0 && up.max <= MOST);
+  ok(`${say}: read upwards over rows never drawn before, none jumped (${J(up)})`, up.jump < jumpOf(w, 90) && up.blank <= 0 && up.max <= MOST);
   const still = await run(w, async () => { const row = __k.shown()[2][0]; const at = __k.place(row); let off = 0; const t = performance.now(); while (performance.now() - t < 900) { await __k.frame(); off = Math.max(off, Math.abs(__k.place(row) - at)); } return off; });
   ok(`${say}: and at rest nothing moves (${still})`, still < 1.5);
   const top = await run(w, async () => { const r = await __k.scroll(-240, 0); await __k.two(); return { ...r, over: document.querySelector(".us-page .acx-ml").firstElementChild.dataset.model ?? "" }; });
-  ok(`${say}: back at the top the first row is first (${J(top)})`, !!top.over && top.blank <= 0);
+  ok(`${say}: back at the top the first row is first, none jumped on the way (${J(top)})`, !!top.over && top.blank <= 0 && top.jump < jumpOf(w, 240));
 
   // A switch in the middle of it: itself alone.
   await run(w, async () => { const p = __k.pane(); p.scrollTop = 6000; await __k.two(); });
@@ -260,6 +312,51 @@ async function provider(w) {
   if (SLOW > 1) await app.send("Emulation.setCPUThrottlingRate", { rate: 1 });
 }
 
+/** The provider's 460 in the order they are listed in. */
+async function listedIn(w) {
+  await w.open(PROVIDER, some);
+  return run(w, async () => { const p = __k.pane(), at = []; for (let was = -1; p.scrollTop !== was; ) { was = p.scrollTop; for (const e of __k.rows()) at[e.getAttribute("aria-posinset") - 1] = e.dataset.model; p.scrollTop += 700; await __k.two(); } return at; });
+}
+
+/** Its rows in groups, sixty short and sixty tall in turn, so none over the screen are as high as those met last. */
+async function grouped(w) {
+  const say = `grouped ${w.d.name} ${w.theme}`;
+  for (const part of [0.6, 0.3, 0.12]) {
+    await w.open(PROVIDER, some);
+    const up = await run(w, async (part) => { const p = __k.pane(), at = __k.place(__k.rows()[0].dataset.model), first = __k.rows()[0].dataset.model; p.scrollTop = Math.round(p.scrollHeight * part); await __k.two(); await __k.two(); const r = await __k.scroll(-240, 0); await __k.two(); const off = Math.abs(__k.place(first) - at); await new Promise((r) => setTimeout(r, 500)); return { ...r, off, rested: Math.abs(__k.place(first) - at) }; }, part);
+    ok(`${say}: jumped to ${part} and read up to the top with no rest, the first row at its place, nothing bare, none jumped (${J(up)})`, up.jump < jumpOf(w, 240, 0.4) && up.blank <= 0 && up.max <= MOST + 2 && up.off < 1.5 && up.rested < 1.5);
+  }
+  for (const by of ["editor", "keyboard"])
+    for (const way of [60, -60]) {
+      await w.open(PROVIDER, some);
+      const on = await run(w, async (by, way) => {
+        const p = __k.pane(); p.scrollTop = Math.round(p.scrollHeight * 0.6); await __k.two(); await __k.two();
+        const key = __k.shown()[3][0], row = () => document.querySelector(`.us-page li[data-model="${CSS.escape(key)}"]`);
+        if (by === "editor") { row().querySelector("button[aria-expanded]").click(); await new Promise((r) => setTimeout(r, 700)); }
+        else row().querySelector("[role=switch]").focus({ preventScroll: true });
+        const r = await __k.scroll(way, p.scrollTop + 72 * way);
+        return { ...r, kept: !!row(), focus: by === "editor" || !!document.activeElement.closest("li[data-model]") && document.activeElement.closest("li[data-model]") === row() };
+      }, by, way);
+      ok(`${say}: a row kept by its ${by}, read on ${way} a step, none jumped (${J(on)})`, on.jump < jumpOf(w, 60, 0.4) && on.blank <= 0 && on.max <= MOST + 2 && on.kept && on.focus);
+    }
+  // Searched down to a short list, scrolled to its end, and the search cleared: 50 or fewer rows are 460 again.
+  await w.open(PROVIDER, some);
+  const grown = await run(w, async (q) => {
+    const field = document.querySelector(".us-page input[type=search]"), p = __k.pane();
+    const type = async (v) => { field.value = v; field.dispatchEvent(new InputEvent("input", { bubbles: true })); };
+    await type(q); await new Promise((r) => setTimeout(r, 300));
+    const short = __k.rows().length;
+    p.scrollTop = 1e9; await new Promise((r) => setTimeout(r, 600));
+    // The page scrolls on by what comes in over the rows read, so it is they that say whether anything moved.
+    const at = p.scrollTop, whole = p.scrollHeight, was = new Map(__k.shown().map(([key, top]) => [key, top])); let [bare, moved] = [0, 0];
+    const off = () => { const both = __k.shown().filter(([key]) => was.has(key)); return both.length ? Math.max(...both.map(([key, top]) => Math.abs(top - was.get(key)))) : Math.abs(p.scrollTop - at); };
+    await type(""); for (let i = 0; i < 6; i++) { await __k.frame(); bare = Math.max(bare, __k.bare()); moved = Math.max(moved, off()); }
+    await new Promise((r) => setTimeout(r, 700));
+    return { short, at, moved, rested: off(), same: __k.shown().filter(([key]) => was.has(key)).length, now: p.scrollTop, whole, grown: p.scrollHeight, bare, rows: __k.rows().length };
+  }, "atlas");
+  ok(`${say}: a search's few read to their end and the search cleared, what is read stays where it was (${J(grown)})`, grown.short > 8 && grown.short <= 50 && grown.grown > grown.whole * 3 && grown.bare <= 0 && grown.rows <= MOST && grown.moved < 1.5 && grown.rested < 1.5);
+}
+
 /** Another of the lists: as it opens, and through to its end. */
 async function other(w, name, hash, n) {
   await w.open(hash, `document.querySelectorAll('.us-page li[data-model]').length > 8`);
@@ -270,7 +367,7 @@ async function other(w, name, hash, n) {
   const down = await run(w, () => __k.scroll(160, 1e9));
   const n0 = await run(w, () => __k.rows().at(-1).getAttribute("aria-setsize"));
   ok(`${name} ${w.d.name} ${w.theme}: long enough to be windowed (${n0})`, Number(n0) === n);
-  ok(`${name} ${w.d.name} ${w.theme}, ${n} models: ${down.max} rows at most, nothing bare, nothing jumped (${J(down)})`, down.max <= MOST && down.blank <= 0 && down.jump < 1.5);
+  ok(`${name} ${w.d.name} ${w.theme}, ${n} models: ${down.max} rows at most, nothing bare, nothing jumped (${J(down)})`, down.max <= MOST && down.blank <= 0 && down.jump < 1.5 && down.end > n * 40);
   if (MEASURE) return;
   // At its very end, the window made another size and back: each row wraps anew, and the end of the scroll moves by itself.
   const d = w.d;
@@ -308,6 +405,18 @@ await world("provider_model_picker", async (w) => {
     for (const [d, theme] of EACH) {
       await w.frame(d, theme);
       await provider(w);
+    }
+    if (!MEASURE) {
+      // The size with most of a row on one line, so those that say what they can do are taller at every size.
+      await w.frame(DESK, "dark");
+      const order = await listedIn(w);
+      ok(`all ${order.length} listed in order`, order.length === N && order.every(Boolean));
+      const tall = order.filter((_, i) => Math.floor(i / 60) % 2 === 1);
+      for (let i = 0; i < tall.length; i += 8) await Promise.all(tall.slice(i, i + 8).map((m) => w.hub("account.set_model", { account: "OpenRouter", model: m, caps: { supports_tools: true, supports_reasoning: true, supports_vision: true, context_window: 200000 } })));
+      for (const [d, theme] of EACH.filter(([, theme]) => theme === "dark")) {
+        await w.frame(d, theme);
+        await grouped(w);
+      }
     }
     await w.hub("pill_router.connect", { url: router.url });
     await w.settle("pill-router synced", () => Object.keys(w.rows("workspace")[0]?.pill_router?.models ?? {}).length === N);

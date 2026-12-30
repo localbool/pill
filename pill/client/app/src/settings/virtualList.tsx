@@ -3,9 +3,11 @@
 // rows or fewer is drawn whole, with no spacer. And the search over one (`createFind`).
 //
 // A row's height is measured once it is drawn; until then it is taken to be as tall as those measured are on average. The
-// page scrolls natively and is never written to while it does: a write mid-fling is what an iPhone draws as the list
-// yanked back. Rows met from below (after a jump down) may come out other than guessed: the spacer over them takes that
-// up (`shift`), so the row being read stays put, and gives it back with one write once the scroll has rested.
+// page scrolls natively, and under a finger on an iPhone or iPad it is never written to while it does: a write mid-fling is
+// what they draw as the list yanked back. Rows met from below (after a jump down) may come out other than guessed: the
+// spacer over them takes that up (`shift`), so the row being read stays put, and gives it back with one write once the
+// scroll has rested. Read on up to the top with no rest, it has to go on the way: under such a finger bit by bit (`eased`),
+// the rows a little faster or slower than it; where a scroll takes a write at any time, by one as the first row comes near.
 
 import { For, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
@@ -29,6 +31,8 @@ const GUESS = 76;
 const GUESS_PHONE = 108;
 /** With no scroll for this long, and no finger on it, the list is at rest. */
 const REST_MS = 320;
+/** Chrome's scroll takes a write and flings on, Android's as well; no other's is known to under a finger. */
+const FLINGS_ON = /Chrome\//.test(globalThis.navigator?.userAgent ?? "");
 /** Typed in a long list, how long the filter waits for the next letter. */
 const TYPING_MS = 50;
 
@@ -84,32 +88,58 @@ export interface Span {
 }
 export type Part = { row: number } | { gap: number; id: string };
 
-/** The list from its top: its rows drawn, `pins` among them wherever they are, and a spacer for each run left out. */
+/**
+ * The list from its top: its rows drawn, `pins` among them wherever they are, and a spacer for each run left out. All that is
+ * over `start`, rows kept there and spacers, comes to `off[start] + shift`, however few spacers there are to hold it.
+ */
 export function partsOf(off: Float64Array, span: Span, pins: readonly number[]): Part[] {
   const n = off.length - 1;
   const [start, end] = [Math.min(span.start, n), Math.min(span.end, n)];
-  const out: Part[] = [];
-  let next = 0;
-  let gaps = 0;
-  const gapTo = (to: number) => {
-    const px = off[to]! - off[next]! + (to === start && to > 0 ? span.shift : 0);
-    // Named by its side and its place there, so a spacer is one element however the rows by it change.
-    if (to > next && px > 0) out.push({ gap: px, id: `${to <= start ? "above" : "below"}-${gaps++}` });
-    next = to;
-  };
-  const draw = (i: number) => {
-    gapTo(i);
-    out.push({ row: i });
-    next = i + 1;
-  };
   const kept = [...new Set(pins)].filter((i) => i >= 0 && i < n).sort((a, b) => a - b);
-  for (const i of kept) if (i < start) draw(i);
-  gapTo(start);
-  gaps = 0;
-  for (let i = start; i < end; i++) draw(i);
-  for (const i of kept) if (i >= end) draw(i);
-  gapTo(n);
-  return out;
+  const run = (from: number, to: number, rows: readonly number[], id: (slot: number) => string) => {
+    const out: Part[] = [];
+    let next = from;
+    [...rows, to].forEach((i, slot) => {
+      if (off[i]! > off[next]!) out.push({ gap: off[i]! - off[next]!, id: id(slot) });
+      if (slot < rows.length) out.push({ row: i });
+      next = i + 1;
+    });
+    return out;
+  };
+  // A spacer is named by its place from the list's own end on its side. So the one there stays as the window leaves a kept
+  // row behind, and the new one comes between those two: that row is never moved in the page, which takes the keyboard off it.
+  const over = run(0, start, kept.filter((i) => i < start), (slot) => `above-${slot}`);
+  const under = kept.filter((i) => i >= end);
+  // The spacer nearest the window takes the shift, those further up what is more than it can give.
+  let left = span.shift;
+  for (let i = over.length - 1; i >= 0 && left; i--) {
+    const p = over[i]!;
+    if (!("gap" in p)) continue;
+    const gap = p.gap + left;
+    over[i] = { gap: Math.max(0, gap), id: p.id };
+    // All of it, or what is over: never the rest of a sum, which would be a spacer of its own.
+    left = Math.min(0, gap);
+  }
+  // None there to take it: one over them all.
+  if (left > 0) over.unshift({ gap: left, id: "lead" });
+  const drawn = Array.from({ length: end - start }, (_, i): Part => ({ row: start + i }));
+  return [...over, ...drawn, ...run(end, n, under, (slot) => `below-${under.length - slot}`)].filter((p) => "row" in p || p.gap > 0);
+}
+
+/** The most the spacers over `start` can give up (px): what is there but for the rows `pins` keeps drawn. */
+export function roomOver(off: Float64Array, start: number, pins: readonly number[]): number {
+  let room = off[start] ?? 0;
+  for (const i of new Set(pins)) if (i >= 0 && i < start) room -= off[i + 1]! - off[i]!;
+  return Math.max(0, room);
+}
+
+/**
+ * The shift still held once the screen's top has gone from `from` to `lo` in the list. Down, or where it is: all of it. Up:
+ * as much less as the way left to `end` is shorter, so it comes to nothing there and never goes in one step.
+ */
+export function eased(shift: number, from: number, lo: number, end: number): number {
+  if (!shift || lo >= from) return shift;
+  return from > end ? (shift * Math.max(0, lo - end)) / (from - end) : 0;
 }
 
 // ------------------------------------------------------------ the list
@@ -131,6 +161,31 @@ const say = (el: Element, name: string, to: string | null) => {
   if (to === null) el.removeAttribute(name);
   else el.setAttribute(name, to);
 };
+
+/** What a browser with `moveBefore` has: a row moved with the keyboard in it keeps it. */
+type Mover = { moveBefore?: (node: Node, before: Node | null) => void };
+
+/**
+ * `ul` given `moveBefore` where the browser has none (WebKit), which Solid then puts its rows in order by. A row taken out
+ * and put in again loses the keyboard, so one that has it stays, and those between it and its place go to its other side.
+ */
+export function keepsFocus(ul: HTMLElement): void {
+  if ((ul as Mover).moveBefore) return;
+  (ul as Mover).moveBefore = (node, before) => {
+    if (node === before) return;
+    if (!node.contains(document.activeElement)) return void ul.insertBefore(node, before);
+    const after = !before || !!(node.compareDocumentPosition(before) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (after) while (node.nextSibling !== before) ul.insertBefore(node.nextSibling!, node);
+    else {
+      const stop = node.nextSibling;
+      for (let x: Node = before; x !== node; ) {
+        const next = x.nextSibling!;
+        ul.insertBefore(x, stop);
+        x = next;
+      }
+    }
+  };
+}
 
 const sameList = (a: readonly string[], b: readonly string[]) => a === b || (a.length === b.length && a.every((k, i) => k === b[i]));
 
@@ -161,6 +216,7 @@ export function VirtualRows<T extends object>(props: { each: readonly T[]; by: (
   };
 
   type Now = Span & { focus: string; heights: number };
+  /** The window found last. `span` says it changed; one found as the list is drawn (`stand`) is read here alone. */
   let now: Now = { start: 0, end: FIRST, shift: 0, focus: "", heights: 0 };
   const [span, setSpan] = createSignal<Now>(now, { ownedWrite: true });
   const put = (next: Now) => {
@@ -176,12 +232,18 @@ export function VirtualRows<T extends object>(props: { each: readonly T[]; by: (
     if (!p) held.set(item, (p = { key: by(item), item }));
     return p;
   };
+  const pinned = (at: ReadonlyMap<string, number>, keep: string | undefined, focus: string) => [keep, focus].map((k) => (k ? (at.get(k) ?? -1) : -1));
+  /** The keys last drawn from: another list than those has its window found before the rows on screen go. */
+  let from: readonly string[] | null = null;
   const pieces = createMemo((): Piece<T>[] => {
     const all = each();
+    const names = keys();
+    const was = from;
+    from = names;
     if (all.length <= VIRTUAL_ABOVE) return all.map(pieceOf);
-    const s = span();
-    const pins = [props.keepKey, s.focus].map((k) => (k ? (places().get(k) ?? -1) : -1));
-    return partsOf(offsets(keys()), s, pins).map((p) => ("row" in p ? pieceOf(all[p.row]!) : { key: `\u0000${p.id}`, gap: p.gap }));
+    span();
+    if (was && was !== names) untrack(() => stand(names));
+    return partsOf(offsets(names), now, pinned(places(), props.keepKey, now.focus)).map((p) => ("row" in p ? pieceOf(all[p.row]!) : { key: `\u0000${p.id}`, gap: p.gap }));
   });
 
   // ---------------------------------------------------------- measured, and moved as the page scrolls
@@ -190,17 +252,27 @@ export function VirtualRows<T extends object>(props: { each: readonly T[]; by: (
   const keyOf = new WeakMap<Element, string>();
   const watched = new Set<Element>();
   let list: HTMLElement | null = null;
-  /** Everything around the list that may cut it off: the pane that scrolls it among them. */
+  /** Everything around the list that scrolls, and so cuts it off. */
   let cuts: HTMLElement[] = [];
+  /** What the list keeps over its first row and under its last (px). */
+  let pads = { over: 0, under: 0 };
+  /** Those of them told not to hold the page still: see `free`. */
+  let freed: HTMLElement[] = [];
   /** The row at the top of the screen, and where in the list it stands (px): it stays there whatever is measured. */
   let reading: { key: string; at: number } | null = null;
+  /** Where in the list the top of the screen was at the last look, and how far over it the rows were drawn. */
+  let last = { lo: 0, over: 0 };
   let width = 0;
   let frame = 0;
   /** Looks since the last frame, each brought on by what the one before it drew. */
   let tries = 0;
   let resting: ReturnType<typeof setTimeout> | undefined;
   let touched = false;
+  /** Scrolled by a finger, or a pad on what has a touch screen, where a write would stop its fling. */
+  let finger = !FLINGS_ON && navigator.maxTouchPoints > 0;
   let giving = false;
+  /** How tall the list is held to be (px): see `hold`. */
+  let tallest = 0;
 
   const measured = (key: string, h: number) => {
     if (h <= 0 || Math.abs((sizes.get(key) ?? 0) - h) < 0.05) return;
@@ -218,30 +290,118 @@ export function VirtualRows<T extends object>(props: { each: readonly T[]; by: (
   /** What the spacer above has to take up for the row being read to stay where it is. */
   const shiftFor = (off: Float64Array) => {
     const i = reading && untrack(places).get(reading.key);
-    return now.start > 0 && i !== undefined && i !== null ? reading!.at - off[i]! : 0;
+    return i === undefined || i === null ? 0 : reading!.at - off[i]!;
+  };
+  /** A shift the rows over `start` have the room for: over the first row there may be more than its place, never less. */
+  const roomed = (off: Float64Array, start: number, shift: number, focus: string) => Math.max(shift, -roomOver(off, start, pinned(untrack(places), untrack(() => props.keepKey), focus)));
+  /** From where to where in `el`, the list, the screen shows. */
+  const screenOn = (el: HTMLElement) => {
+    const box = el.getBoundingClientRect();
+    if (!box.width) return null;
+    let [top, bottom] = [0, innerHeight];
+    for (const c of cuts) {
+      const b = c.getBoundingClientRect();
+      [top, bottom] = [Math.max(top, b.top), Math.min(bottom, b.bottom)];
+    }
+    bottom = Math.max(top, bottom);
+    const first = box.top + pads.over;
+    return { lo: top - first, hi: bottom - first, top, bottom };
+  };
+  /** The row with the keyboard in it. */
+  const focused = () => {
+    let row: Element | null = document.activeElement;
+    while (row && row.parentElement !== list) row = row.parentElement;
+    return (row && keyOf.get(row)) ?? "";
+  };
+  /**
+   * Another list, still to be drawn: its window is found from where the screen is, before the rows there now are taken from
+   * under it. The row being read stays put where it is among the new ones too; else the page stays scrolled as far as it is.
+   */
+  const stand = (all: readonly string[]) => {
+    reading = null;
+    now = { ...now, shift: 0 };
+    const ul = drawn.values().next().value?.parentElement;
+    if (!ul?.isConnected) return;
+    if (ul !== list) listen(ul);
+    rewrapped();
+    // Drawn whole until now, its rows were never measured, or not since they changed.
+    drawn.forEach(measure);
+    const seen = screenOn(ul);
+    if (!seen) return;
+    hold(ul);
+    // Laid out as held before any row goes.
+    ul.getBoundingClientRect();
+    free();
+    const { start, end } = windowOf(offsets(all), seen.lo, seen.hi);
+    now = { start, end, shift: 0, focus: focused(), heights };
+    last = { lo: seen.lo, over: 0 };
+    for (const [key, el] of drawn) {
+      const b = el.getBoundingClientRect();
+      const i = b.bottom > seen.top && b.top < seen.bottom ? places().get(key) : undefined;
+      const at = b.top - seen.top + seen.lo;
+      if (i !== undefined && i >= start && i < end && (!reading || at < reading.at)) reading = { key, at };
+    }
+  };
+  /**
+   * While the list moves, the browser is not to hold the page still by what is on it (scroll anchoring, WebKit's too by now):
+   * it would by "Add a model", say, once the rows over that are others, and add its own to the shift. At rest it may again.
+   */
+  const free = () => {
+    freed = cuts;
+    for (const c of freed) c.style.overflowAnchor = "none";
+    wait();
+  };
+  const bind = () => {
+    for (const c of freed) c.style.overflowAnchor = "";
+    freed = [];
+  };
+  /** What scrolls the list: the box with the furthest to go, not one in it that a pixel or two stick out of. */
+  const paneNow = () => {
+    const far = (el: Element) => el.scrollHeight - el.clientHeight;
+    return cuts.reduce<Element | null>((a, c) => (a && far(a) >= far(c) ? a : c), document.scrollingElement);
+  };
+  /**
+   * The list never shorter than it is now. WebKit may lay the page out with rows taken out and those for them not there yet:
+   * the page is that much shorter for a moment, and one scrolled further than that is cut off there and stays so.
+   */
+  const hold = (el: HTMLElement) => {
+    const end = el.lastElementChild?.getBoundingClientRect().bottom;
+    const tall = end === undefined ? 0 : end + pads.under - el.getBoundingClientRect().top;
+    if (Math.abs(tall - tallest) < 0.5) return;
+    tallest = tall;
+    el.style.alignContent = "start";
+    el.style.boxSizing = "border-box";
+    el.style.minHeight = `${tall}px`;
+  };
+  const release = (el: HTMLElement) => {
+    tallest = 0;
+    el.style.alignContent = el.style.boxSizing = el.style.minHeight = "";
   };
   /** Finds the rows to draw for where the screen is now. */
   const look = () => {
     const all = untrack(keys);
     if (giving || all.length <= VIRTUAL_ABOVE || !list?.isConnected) return;
-    const box = list.getBoundingClientRect();
-    if (!box.width) return;
-    let [top, bottom] = [0, innerHeight];
-    for (const el of cuts) {
-      const b = el.getBoundingClientRect();
-      [top, bottom] = [Math.max(top, b.top), Math.min(bottom, b.bottom)];
-    }
     rewrapped();
+    const seen = screenOn(list);
+    if (!seen) return;
+    hold(list);
+    const { lo, hi } = seen;
     const off = offsets(all);
-    let shift = shiftFor(off);
-    const [lo, hi] = [top - box.top, Math.max(top, bottom) - box.top];
-    const { start, end } = steady(now, windowOf(off, lo - shift, hi - shift), all.length);
-    shift = start ? Math.max(shift, -off[start]!) : 0;
-    const at = rowAt(off, lo - shift);
-    reading = { key: all[at]!, at: off[at]! + shift };
-    let row: Element | null = document.activeElement;
-    while (row && row.parentElement !== list) row = row.parentElement;
-    put({ start, end, shift, focus: (row && keyOf.get(row)) ?? "", heights });
+    let shift = lo > 0 ? shiftFor(off) : 0;
+    // A shift down is gone by the first row, over which there is room for it; one up, by the last row over the window.
+    if (finger) shift = eased(shift, last.lo, lo, shift > 0 ? 0 : last.over + (SLACK * off[all.length]!) / all.length);
+    const y = lo - shift;
+    const { start, end } = steady(now, windowOf(off, y, hi - shift), all.length);
+    const focus = focused();
+    // What the spacers are not to hold, the scroll does, before either is painted: in whole pixels, as it may take no other.
+    const by = finger ? 0 : Math.round((start ? roomed(off, start, shift, focus) : 0) - shift);
+    const holds = finger ? roomed(off, start, shift, focus) : shift + by;
+    const at = rowAt(off, y);
+    reading = { key: all[at]!, at: off[at]! + holds };
+    last = { lo: y + holds, over: y - off[start]! };
+    put({ start, end, shift: holds, focus, heights });
+    const scrolled = by && paneNow();
+    if (scrolled) scrolled.scrollTop += by;
   };
   const soon = () => {
     frame ||= requestAnimationFrame(() => {
@@ -251,19 +411,19 @@ export function VirtualRows<T extends object>(props: { each: readonly T[]; by: (
   };
   /** At rest, what the spacer took up is given back: it and the scroll change together, so nothing moves on screen. */
   const rest = () => {
-    const el = reading && drawn.get(reading.key);
-    if (!now.shift || !el) return;
     if (touched) return wait();
-    const was = el.getBoundingClientRect().top;
-    reading!.at -= now.shift;
-    // The rows stay as they are until the scroll is written: it brings the next look.
-    giving = true;
-    put({ ...now, shift: 0 });
-    flush();
-    giving = false;
-    const by = el.getBoundingClientRect().top - was;
-    const pane = cuts.find((c) => c.scrollHeight > c.clientHeight + 1) ?? document.scrollingElement;
-    if (pane && Math.abs(by) >= 0.5) pane.scrollTop += by;
+    const by = Math.round(now.shift);
+    const scrolled = by && reading && paneNow();
+    if (scrolled) {
+      reading!.at -= by;
+      // The rows stay as they are until the scroll is written: it brings the next look.
+      giving = true;
+      put({ ...now, shift: now.shift - by });
+      flush();
+      giving = false;
+      scrolled.scrollTop -= by;
+    }
+    bind();
   };
   const wait = () => {
     clearTimeout(resting);
@@ -272,7 +432,9 @@ export function VirtualRows<T extends object>(props: { each: readonly T[]; by: (
 
   const sizer = new ResizeObserver((seen) => {
     const was = heights;
+    const wide = width;
     rewrapped();
+    if (list && tallest) hold(list);
     for (const e of seen) {
       const key = keyOf.get(e.target);
       if (key === undefined || !e.contentRect.width) continue;
@@ -280,24 +442,31 @@ export function VirtualRows<T extends object>(props: { each: readonly T[]; by: (
     }
     if (heights === was) return;
     // The spacers now, before this frame is painted; other rows in the next one, as an observer never sees those it adds.
+    // (Its width changed, every row did: then at once, as those drawn may be far too few.)
+    if (width === wide) tries = TRIES;
     const off = offsets(untrack(keys));
-    put({ ...now, shift: Math.max(shiftFor(off), -(off[now.start] ?? 0)), heights });
+    put({ ...now, shift: roomed(off, now.start, shiftFor(off), now.focus), heights });
     soon();
     if (now.shift) wait();
   });
 
   const onScroll = (e: Event) => {
-    if (!list || !(e.target as Node).contains(list)) return;
+    if (!list || untrack(keys).length <= VIRTUAL_ABOVE || !(e.target as Node).contains(list)) return;
     soon();
-    wait();
+    free();
   };
   const cutsOf = (el: HTMLElement) => {
     const out: HTMLElement[] = [];
-    for (let x = el.parentElement; x && x !== document.body; x = x.parentElement) if (getComputedStyle(x).overflowY !== "visible") out.push(x);
+    for (let x = el.parentElement; x && x !== document.body; x = x.parentElement) if (/auto|scroll/.test(getComputedStyle(x).overflowY)) out.push(x);
     return out;
   };
+  const around = (el: HTMLElement) => {
+    cuts = cutsOf(el);
+    const c = getComputedStyle(el);
+    pads = { over: parseFloat(c.paddingTop) + parseFloat(c.borderTopWidth) || 0, under: parseFloat(c.paddingBottom) + parseFloat(c.borderBottomWidth) || 0 };
+  };
   const onResize = () => {
-    if (list) cuts = cutsOf(list);
+    if (list) around(list);
     soon();
   };
   // Its end is told to what was touched alone, which may have left the page by then: heard there, never from the window.
@@ -307,6 +476,7 @@ export function VirtualRows<T extends object>(props: { each: readonly T[]; by: (
   };
   const onTouch = (e: TouchEvent) => {
     touched = true;
+    finger = !FLINGS_ON;
     for (const k of ["touchend", "touchcancel"] as const) (e.target as HTMLElement).addEventListener(k, onLift, { passive: true });
   };
   const passive = { passive: true, capture: true } as const;
@@ -319,10 +489,13 @@ export function VirtualRows<T extends object>(props: { each: readonly T[]; by: (
       addEventListener("touchstart", onTouch, passive);
     }
     list = el;
-    cuts = cutsOf(el);
+    around(el);
+    keepsFocus(el);
   };
   onCleanup(() => {
     sizer.disconnect();
+    if (list) release(list);
+    bind();
     cancelAnimationFrame(frame);
     clearTimeout(resting);
     removeEventListener("scroll", onScroll, passive);
@@ -331,11 +504,6 @@ export function VirtualRows<T extends object>(props: { each: readonly T[]; by: (
     removeEventListener("touchstart", onTouch, passive);
   });
 
-  // Another list (searched, or one more found): the row being read is no measure of where this one stands.
-  createEffect(keys, () => {
-    reading = null;
-    put({ ...now, shift: 0 });
-  });
   // Drawn: what is new is measured before it is painted, and the window found again from what it came to.
   createEffect(
     () => [pieces(), keys().length] as const,
@@ -343,6 +511,7 @@ export function VirtualRows<T extends object>(props: { each: readonly T[]; by: (
       const long = n > VIRTUAL_ABOVE;
       const ul = drawn.values().next().value?.parentElement;
       if (long && ul && ul !== list) listen(ul);
+      if (!long && tallest && list) release(list);
       const at = untrack(places);
       drawn.forEach((el, key) => {
         if (long && !watched.has(el)) {
@@ -353,6 +522,12 @@ export function VirtualRows<T extends object>(props: { each: readonly T[]; by: (
         say(el, "aria-posinset", long ? `${(at.get(key) ?? 0) + 1}` : null);
         say(el, "aria-setsize", long ? `${n}` : null);
       });
+      // What the list ends with, below its rows ("Add a model"), may open and close.
+      const end = long && ul?.lastElementChild;
+      if (end && !watched.has(end) && !keyOf.has(end) && !end.classList.contains("acx-vpad")) {
+        watched.add(end);
+        sizer.observe(end);
+      }
       // Measured once all is written, so the page is laid out once and not again for each row.
       if (long) drawn.forEach((el, key) => sizes.has(key) || measure(el, key));
       // Found again at once, before the paint; should it still not settle, in the next frame, so it can never hold up the page.

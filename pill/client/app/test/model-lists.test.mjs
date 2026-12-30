@@ -70,8 +70,50 @@ test("what is left out is as tall as its rows, and the whole as tall as all of t
 
 test("a row kept stays drawn wherever the screen is, in its own place", () => {
   const off = V.offsetsOf(keysOf(10), new Map(), 10);
-  assert.equal(text(V.partsOf(off, { start: 4, end: 6, shift: 5 }, [1, -1, 8, 8, 5])), "above-0:10 1 above-1:25 4 5 below-0:20 8 below-1:10");
+  assert.equal(text(V.partsOf(off, { start: 4, end: 6, shift: 5 }, [1, -1, 8, 8, 5])), "above-0:10 1 above-1:25 4 5 below-1:20 8 below-0:10");
   assert.equal(text(V.partsOf(off, { start: 4, end: 6, shift: 0 }, [3, 6])), "above-0:30 3 4 5 6 below-0:30", "beside the window, no spacer between");
+  // The window gone on, up or down: the spacer at the list's own end is the one that was there, the kept row between it and a new one.
+  assert.equal(text(V.partsOf(off, { start: 2, end: 9, shift: 0 }, [8])), "above-0:20 2 3 4 5 6 7 8 below-0:10");
+  assert.equal(text(V.partsOf(off, { start: 1, end: 7, shift: 0 }, [8])), "above-0:10 1 2 3 4 5 6 below-1:10 8 below-0:10");
+});
+
+test("all that is over the window comes to its rows' heights and the shift, whichever rows are kept there", () => {
+  const off = V.offsetsOf(keysOf(460), new Map([["m198", 120], ["m3", 40]]), 76);
+  const over = (parts, start) => parts.slice(0, parts.findIndex((p) => p.row === start)).reduce((sum, p) => sum + ("row" in p ? off[p.row + 1] - off[p.row] : p.gap), 0);
+  for (const start of [1, 3, 5, 200])
+    for (const shift of [0, 5, 250, 5000, -5, -98, -174, -250, -5000])
+      for (const back of [[], [1], [2], [3], [1, 2], [2, 3], [1, 3], [1, 2, 3], [40], [1, 200]]) {
+        const kept = back.map((b) => start - b);
+        const held = Math.max(shift, -V.roomOver(off, start, kept));
+        const parts = V.partsOf(off, { start, end: start + 30, shift: held }, kept);
+        const said = `${start}, shift ${shift}, kept ${kept}: ${text(parts.slice(0, 8))}`;
+        assert.ok(Math.abs(over(parts, start) - (off[start] + held)) < 1e-6, said);
+        assert.ok(parts.every((p) => "row" in p || p.gap > 0), said);
+        assert.deepEqual(parts.filter((p) => "row" in p && p.row < start).map((p) => p.row), kept.filter((i) => i >= 0).sort((a, b) => a - b), said);
+        assert.equal(new Set(parts.filter((p) => "gap" in p).map((p) => p.id)).size, parts.filter((p) => "gap" in p).length, said);
+        if (start === 200 && shift > -5000) assert.equal(held, shift, "far down there is room for all of it");
+      }
+  // Over the first row there is room for more, never for less.
+  assert.equal(text(V.partsOf(off, { start: 0, end: 2, shift: 12 }, [])).split(" ").slice(0, 3).join(" "), "lead:12 0 1");
+  // Heights are no round numbers: what a sum of them leaves over is no spacer.
+  for (let shift = -9.3; shift < 9; shift += 0.0137) assert.deepEqual(V.partsOf(off, { start: 4, end: 6, shift }, []).map((p) => p.id ?? p.row), ["above-0", 4, 5, "below-0"], `${shift}`);
+  assert.equal(V.roomOver(off, 0, []), 0);
+});
+
+test("what was held for the row being read is given back on the way up, all of it by the top and never in one step", () => {
+  assert.equal(V.eased(300, 9000, 9000, 0), 300, "where it is, nothing");
+  assert.equal(V.eased(300, 9000, 9400, 0), 300, "nor on the way down");
+  for (const shift of [655, -655]) {
+    let [lo, held, most] = [11000, shift, 0];
+    while (lo > 900) {
+      const next = V.eased(held, lo, lo - 240, 900);
+      most = Math.max(most, Math.abs(next - held));
+      [lo, held] = [lo - 240, next];
+    }
+    assert.equal(Math.abs(held), 0);
+    assert.ok(most <= 655 / ((11000 - 900) / 240) + 0.01, `each step its share: ${most}`);
+  }
+  assert.equal(V.eased(20, 700, 690, 900), 0, "past the end there is nothing to hold it by");
 });
 
 /** A search over `rows`, and how often a row's words were read. */
