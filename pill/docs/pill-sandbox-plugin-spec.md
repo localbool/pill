@@ -550,7 +550,10 @@ them stays readable by an older hub, and an older plugin by a newer hub.
   sandbox asked no size gets; and the GPU types `--gpu` takes, in the
   order a member's GPU ceiling is read in. A size or GPU name is 1 to 64
   letters, digits, `-`, `_`, `.` or `:`, never starting with `-`; a hub
-  drops any other.
+  drops any other. A size's `ram_gb` and `default_ram_gb` may be a positive
+  fraction of a GiB, to the MiB (`0.5` is 512 MiB); say whole ones as
+  integers (`4`), all that a hub from before fractions reads. `max_ram_gb`
+  and `--ram-gb` are whole GiB.
 - **`describe.resources.templates`** (optional, left out when empty): the
   templates its Linux sandboxes start from by name, in the order pill
   shows them: `["t3os", "agent-browser"]`. Each is 1 to 64 letters,
@@ -594,7 +597,10 @@ them stays readable by an older hub, and an older plugin by a newer hub.
   They are passed only for a heavy job that asks for them (`job_start`'s
   `sandbox: { size, vcpu, ram_gb, gpu }`): a thread's sandbox is always
   made at the provider's base size. A plugin refuses a size or GPU it
-  does not have with `invalid_input` (exit 2).
+  does not have with `invalid_input` (exit 2), and one its provider refuses
+  for this account or template with `size_refused` (exit 1), only when a
+  size was asked for and nothing was made: E2B's `400` where resizable
+  templates are not enabled. The next provider is then tried.
 - **Max job size.** pill holds every heavy job to a ceiling per provider
   before `create`: the member's (Settings, Places, a provider's Max job
   size; Max vCPU and Max RAM where the provider says numbers), else its

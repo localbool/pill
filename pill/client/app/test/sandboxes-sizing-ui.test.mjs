@@ -136,6 +136,26 @@ test("max job size: the words threads read, the size named only while the member
   assert.deepEqual(sb.maxJobParts(row("boat.dev"), INTEGRATED), ["default", "4c/8G"]);
 });
 
+test("a fraction of a GiB is said as it is: E2B's stock 0.5 GiB sandbox", () => {
+  const e2b = {
+    id: "e2b.dev",
+    name: "E2B",
+    resources: {
+      sizes: [size("default", 2, 0.5), size("small", 1, 1), size("medium", 2, 4), size("large", 4, 8), size("xlarge", 8, 8)],
+      default_vcpu: 2,
+      default_ram_gb: 0.5,
+    },
+  };
+  const all = [...INTEGRATED, e2b];
+  assert.equal(sb.maxJobWords(row("e2b.dev"), all), "default \u00b7 2c/0.5G");
+  assert.deepEqual(sb.maxJobParts(row("e2b.dev"), all), ["default", "2c/0.5G"]);
+  assert.equal(sb.maxJobWords(row("e2b.dev", { max_size: "medium" }), all), "medium \u00b7 2c/4G");
+  assert.deepEqual(sb.sizeChoices(sb.effectiveResources(row("e2b.dev"), all)).slice(0, 2), [
+    { value: "", name: "default, 2 vCPU, 0.5 GiB" },
+    { value: "small", name: "small, 1 vCPU, 1 GiB" },
+  ]);
+});
+
 test("GPUs: a range in the provider's order, only while GPU jobs are on", () => {
   assert.equal(sb.supportsGpus(row("modal.com"), INTEGRATED), true);
   assert.equal(sb.supportsGpus(row("boat.dev"), INTEGRATED), false);

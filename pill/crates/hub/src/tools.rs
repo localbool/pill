@@ -7016,10 +7016,11 @@ fn larger_jobs_note(provider: &pill_proto::SandboxProvider) -> Option<String> {
         ways.push(format!("`max_size` ({}; the largest is {}c/{}G)", names.join(", "), largest.vcpu, largest.ram_gb));
     }
     // A number with no ceiling now is refused until one is set.
-    for (most, now, field, unit) in [(res.max_vcpu, vcpu, "max_vcpu", ""), (res.max_ram_gb, ram, "max_ram_gb", " GiB")] {
-        if let Some(most) = most.filter(|most| now.is_none_or(|now| *most > now)) {
-            ways.push(format!("`{field}` (up to {most}{unit})"));
-        }
+    if let Some(most) = res.max_vcpu.filter(|most| vcpu.is_none_or(|now| *most > now)) {
+        ways.push(format!("`max_vcpu` (up to {most})"));
+    }
+    if let Some(most) = res.max_ram_gb.filter(|most| ram.is_none_or(|now| pill_proto::places::RamGb::gib(*most) > now)) {
+        ways.push(format!("`max_ram_gb` (up to {most} GiB)"));
     }
     if ways.is_empty() {
         return None;
@@ -11731,6 +11732,9 @@ pub(crate) mod tests {
         // Numbers too (modal.com).
         let note = larger_jobs_note(&provider("modal.com", json!({}))).expect("modal.com has larger sizes");
         assert!(note.contains("`max_size` (`large`, `xlarge`, `max`; the largest is 16c/32G) or `max_vcpu` (up to 16) or `max_ram_gb` (up to 32 GiB)"), "{note}");
+        // A default of a fraction of a GiB (E2B), said as it is.
+        let note = larger_jobs_note(&provider("e2b.dev", json!({}))).expect("e2b.dev has larger sizes");
+        assert!(note.contains("at most default · 2c/0.5G now") && note.contains("`max_size` (`small`, `medium`, `large`, `xlarge`; the largest is 8c/8G)"), "{note}");
         // Numbers alone, with no default said: they are set first.
         let note = larger_jobs_note(&provider("/opt/lab", json!({ "kind": "custom", "resources": { "max_vcpu": 32 } }))).expect("a ceiling to set");
         assert!(note.contains("at most default now") && note.contains("propose `max_vcpu` (up to 32) with") && !note.contains("max_size") && !note.contains("max_ram_gb"), "{note}");

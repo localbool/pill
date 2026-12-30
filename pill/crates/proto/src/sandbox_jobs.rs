@@ -2046,7 +2046,7 @@ fn named(providers: &[&SandboxProvider]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::places::{SandboxAndroidSpec, SandboxFields, SandboxKind, SandboxResources, SandboxSizeSpec, SandboxWindowsSpec};
+    use crate::places::{RamGb, SandboxAndroidSpec, SandboxFields, SandboxKind, SandboxResources, SandboxSizeSpec, SandboxWindowsSpec};
 
     /// P0-B: a sandbox job reuses a fresh green receipt by default; `force`,
     /// `reuse_verified: false`, a kept or named sandbox, no folder sent, or
@@ -2255,7 +2255,7 @@ mod tests {
     fn a_windows_or_android_job_goes_only_where_it_may() {
         let os = |os: &str| JobSandbox { os: Some(os.into()), ..JobSandbox::default() };
         let names = |v: Vec<&SandboxProvider>| v.into_iter().map(|p| p.name.clone()).collect::<Vec<_>>();
-        let linux = SandboxResources { sizes: vec![SandboxSizeSpec::new("default", 4, 8)], default_vcpu: Some(4), default_ram_gb: Some(8), ..Default::default() };
+        let linux = SandboxResources { sizes: vec![SandboxSizeSpec::new("default", 4, 8)], default_vcpu: Some(4), default_ram_gb: Some(RamGb::gib(8)), ..Default::default() };
         let mut plain = provider(A, "Linux", true);
         plain.resources = linux.clone();
         let mut both = provider(B, "Both", true);
@@ -2434,7 +2434,7 @@ mod tests {
     fn a_sized_job_may_overflow_to_a_provider_that_names_its_sizes_otherwise() {
         let sizes = [("small", 2, 4), ("medium", 4, 8), ("large", 8, 16), ("xlarge", 16, 32)].map(|(n, c, r)| SandboxSizeSpec::new(n, c, r)).to_vec();
         let mut own = provider(A, "Custom Heavy", true);
-        own.resources = SandboxResources { sizes, default_vcpu: Some(4), default_ram_gb: Some(8), max_vcpu: Some(16), max_ram_gb: Some(32), ..Default::default() };
+        own.resources = SandboxResources { sizes, default_vcpu: Some(4), default_ram_gb: Some(RamGb::gib(8)), max_vcpu: Some(16), max_ram_gb: Some(32), ..Default::default() };
         own.sizing.max_size = Some("xlarge".into());
         let standard = SandboxProvider { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), ..provider(B, "boat.dev", true) };
         let mut boat = standard.clone();
