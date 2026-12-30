@@ -240,7 +240,7 @@ import { OPEN_MS, OPEN_WHOLE_MS, createThreadFollow } from "./follow";
 import { leaveOver, watchOver } from "./turnOver";
 import { BREATH, IDLE, approach as anchorApproach, awaits as anchorAwaits, copyUnseen, holds, live as anchorLive, measure as anchorMeasure, pendingN, pickPrompt, release as anchorRelease, send as anchorSend, turnOver as anchorTurnOver, unanswered as anchorUnanswered, unheldAt } from "./promptAnchor";
 import type { PromptAnchor, SentUnheld } from "./promptAnchor";
-import { markLast } from "./paneMarks";
+import { lastMark } from "./paneMarks";
 import { failureNews } from "./failureNews";
 import { RETRY_MS } from "./stopping";
 import { autoMore, newPager, resetPager } from "./autoMore";
@@ -4403,6 +4403,8 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
       if (has === "whole") follow.opened(Math.max(OPEN_WHOLE_MS, OPEN_MS - (performance.now() - turnsIn)));
     },
   );
+  // The thread's last child, marked for the sheets (`data-last`) as it is drawn, before anything here reads the page.
+  const lastDrawn = lastMark(() => scroller);
   // Only the turns near the screen are drawn (a thread can hold thousands).
   const list = useVirtual({
     items: turns,
@@ -4413,6 +4415,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     // A live reply updates its turn piece by piece: scrolled up, the list measures it once a frame, not once a piece.
     streaming: live,
     after: () => (window() as Window | undefined)?.after ?? 0,
+    onDrawn: lastDrawn.mark,
     // The list keeping the turn read in place scrolled the thread: that scroll is not the reader's.
     onAdjust: follow.noteTop,
     // The list's own reads of how tall the turns are (its look lays the page out): a turn shorter for that moment (the
@@ -4692,12 +4695,8 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     if (anchorFrame) cancelAnimationFrame(anchorFrame);
     anchorFrame = 0;
   });
-  // Before the look below: the last turn is marked first, so a held prompt is measured with the turns as they are drawn.
-  onSettled(() => {
-    const list = scroller;
-    if (!list) return;
-    return markLast(list);
-  });
+  // Before the look below: what comes or goes at the end by itself is marked first, so a held prompt is measured with it.
+  onSettled(() => lastDrawn.watch());
   // The thread's own children come and go (the bubble drawn as sent taken away as its copy comes, drawn elsewhere in
   // the list): looked at before the frame is drawn, while a prompt is held, so its copy is held at the top from the
   // first frame it is in. A turn added or taken resizes nothing the resize watch is told of until a frame later.
@@ -4898,6 +4897,8 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     // for access and requests. Kept at the end through each of them while it follows.
     () => [turns(), sentAhead(), inlineQueued(), looseAsks(), perchOn(), desk(), placed(), live(), liveEndKind(), ownLine(), sentSays(), inlineCurrent(), inlineNext(), cuaActive(), waiting(), access(), requests(), uploading()],
     () => {
+      // Drawn just now: marked before a message just sent, or the end, is measured.
+      lastDrawn.mark();
       // A message the reader just sent from here takes them to the end, wherever they were reading. One that only
       // comes into the transcript (a queued message the turn took, the copy of one sent a while ago, one sent from
       // another tab or device) moves nothing: at the end it is followed, scrolled up the screen stays where it is.
