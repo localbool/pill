@@ -11,7 +11,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::TOLD;
+use pill_record::{CheckInRetention, SqliteStore, CHECK_IN_IDLE_GRACE, TOLD};
 
 const SETTLED: &str = "its item was closed or dropped";
 
@@ -23,7 +23,16 @@ struct Desk {
 }
 
 fn desk() -> Desk {
-    let mut w = World::new();
+    desk_in(World::new())
+}
+
+/// A desk whose hub sweeps its idle hidden workers at every tick.
+fn sweeping_desk() -> Desk {
+    let keep = CheckInRetention { idle_grace: Some(CHECK_IN_IDLE_GRACE), kept_for: None, kept_most: None, at_most: 25 };
+    desk_in(World::with(SqliteStore::in_memory().unwrap().with_check_in_sweep_ms(0).with_check_in_retention(keep)))
+}
+
+fn desk_in(mut w: World) -> Desk {
     let project = w.project("Spring launch");
     let outcome = w.outcome(&project, "The press kit");
     let peer = w.thread(Some(&project), "Writer");
@@ -40,6 +49,10 @@ fn wants(thread: &ThreadId) -> Command {
 
 fn send(to: &ThreadId, text: &str) -> Command {
     Command::ThreadSend(ThreadText { thread: to.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
+}
+
+fn drop_it(item: &ItemId) -> Command {
+    Command::ItemDrop(ItemNote { item: item.clone(), note: "Not needed".into(), retention_sources: Default::default() })
 }
 
 fn close(item: &ItemId, result: Option<&str>) -> Command {
@@ -77,6 +90,39 @@ impl Desk {
         for text in texts {
             self.w.ok(World::agent(&self.peer), send(to, text));
         }
+    }
+
+    /// Hive's role runs one turn at a time.
+    fn hive_runs_one(&mut self) {
+        let hive = self.w.project_role(&self.project, ProjectRole::Hive);
+        let one: Command = serde_json::from_value(serde_json::json!({ "name": "role.update", "args": { "role": hive, "at_once": 1 } })).unwrap();
+        self.w.ok(self.w.member(), one);
+    }
+
+    /// An item whose first worker is archived, and the fresh one a late
+    /// report to that one opened: it holds the report alone and never ran.
+    fn reopened(&mut self, title: &str) -> (ItemId, ThreadId) {
+        let (item, first) = self.item(title);
+        run(&mut self.w, &first);
+        end(&mut self.w, &first);
+        assert_eq!(row(&self.w, &first).state, ThreadState::Archived, "the premise");
+        let sent = self.w.ok(World::agent(&self.peer), send(&first, "A late report"));
+        let fresh: ThreadId = events_of(&sent.events, EventKind::ThreadMessageQueued)[0].row.id.parse().unwrap();
+        assert_ne!(fresh, first, "the premise");
+        assert!(row(&self.w, &fresh).last_turn.is_none(), "the premise: it never ran");
+        let waits = texts(&self.w, &fresh);
+        assert!(waits.len() == 1 && waits[0].ends_with("A late report"), "the premise: {waits:?}");
+        (item, fresh)
+    }
+
+    /// An item its running worker claims itself, held for no other role.
+    fn claimed(&mut self, title: &str) -> (ItemId, ThreadId) {
+        let (item, worker) = self.item(title);
+        let held: Command = serde_json::from_value(serde_json::json!({ "name": "item.hold", "args": { "item": item, "holder": { "kind": "none" } } })).unwrap();
+        self.w.ok(self.w.member(), held);
+        run(&mut self.w, &worker);
+        self.w.claim(&worker, &item, 60 * 60 * 1000).unwrap();
+        (item, worker)
     }
 
     /// An item whose worker is at rest, a report left waiting for it.
@@ -167,13 +213,11 @@ fn a_dropped_items_worker_waits_for_no_turn_and_a_shown_thread_keeps_its_own() {
     d.reports(&shown, &["Kept"]);
     // Hive runs one at a time, and another of its workers runs.
     let (_, busy) = d.item("The copy");
-    let hive = d.w.project_role(&d.project, ProjectRole::Hive);
-    let one: Command = serde_json::from_value(serde_json::json!({ "name": "role.update", "args": { "role": hive, "at_once": 1 } })).unwrap();
-    d.w.ok(d.w.member(), one);
+    d.hive_runs_one();
     run(&mut d.w, &busy);
     d.w.hub(wants(&worker)).unwrap();
     assert_eq!(row(&d.w, &worker).state, ThreadState::Queued, "the premise: no room");
-    let dropped = d.w.ok(d.w.member(), Command::ItemDrop(ItemNote { item, note: "Not needed".into(), retention_sources: Default::default() }));
+    let dropped = d.w.ok(d.w.member(), drop_it(&item));
     assert_eq!(let_go(&dropped, &worker), 1);
     assert!(events_of(&dropped.events, EventKind::QueueCancelled).iter().any(|e| e.row.id == format!("thread:{worker}")), "{:?}", dropped.events);
     assert_eq!(row(&d.w, &worker).state, ThreadState::Archived);
@@ -191,4 +235,100 @@ fn a_skipped_items_worker_lets_go_too() {
     let closed = d.w.ok(d.w.member(), close(&review, Some("approve")));
     assert_eq!(d.w.item(&fix).state, ItemState::Dropped, "the premise: skipped by rule");
     assert_eq!(let_go(&closed, &worker), 1);
+}
+
+/// A worker that never ran, its one report gone with its dropped item, is
+/// archived at once: no turn's end or sweep would ever do it.
+#[test]
+fn a_worker_that_never_ran_is_archived_as_its_item_is_dropped() {
+    let mut d = sweeping_desk();
+    let (item, fresh) = d.reopened("The photos");
+    let dropped = d.w.ok(d.w.member(), drop_it(&item));
+    assert_eq!(let_go(&dropped, &fresh), 1);
+    let at = row(&d.w, &fresh);
+    assert_eq!((at.state, at.queued.len()), (ThreadState::Archived, 0));
+}
+
+/// So is one that waits for room to run, and its wait ends with it.
+#[test]
+fn a_worker_that_never_ran_and_waits_for_room_is_archived_too() {
+    let mut d = sweeping_desk();
+    let (item, fresh) = d.reopened("The photos");
+    let (_, busy) = d.item("The copy");
+    d.hive_runs_one();
+    run(&mut d.w, &busy);
+    d.w.hub(wants(&fresh)).unwrap();
+    assert_eq!(row(&d.w, &fresh).state, ThreadState::Queued, "the premise: no room");
+    let dropped = d.w.ok(d.w.member(), drop_it(&item));
+    assert_eq!(let_go(&dropped, &fresh), 1);
+    assert!(events_of(&dropped.events, EventKind::QueueCancelled).iter().any(|e| e.row.id == format!("thread:{fresh}")), "{:?}", dropped.events);
+    assert_eq!(row(&d.w, &fresh).state, ThreadState::Archived);
+}
+
+/// And one whose item closes with a follow-up that starts by rule, so that
+/// nobody is told of the close.
+#[test]
+fn a_worker_that_never_ran_is_archived_as_a_follow_up_starts_by_rule() {
+    let mut d = sweeping_desk();
+    let (item, fresh) = d.reopened("The photos");
+    let role = d.w.project_role(&d.project, ProjectRole::Workhorse);
+    let mut next = item_under(&d.outcome, "Publish");
+    next.holder = Some(Holder::Agent { role: Some(role) });
+    next.waits_on = vec![waits_on_item(&item)];
+    d.w.file(d.w.member(), next);
+    let closed = d.w.ok(d.w.member(), close(&item, None));
+    assert_eq!(let_go(&closed, &fresh), 1);
+    assert_eq!(row(&d.w, &fresh).state, ThreadState::Archived);
+}
+
+/// Its own claim on the item it closes holds nothing back.
+#[test]
+fn a_worker_that_claims_the_item_it_closes_lets_go() {
+    let mut d = desk();
+    let (item, worker) = d.claimed("The photos");
+    d.reports(&worker, &["one"]);
+    let closed = d.w.ok(World::agent(&worker), close(&item, None));
+    assert_eq!(let_go(&closed, &worker), 1);
+    end(&mut d.w, &worker);
+    assert_eq!(row(&d.w, &worker).state, ThreadState::Archived);
+}
+
+/// A worker that still claims another open item keeps what it was sent:
+/// it may be about that one.
+#[test]
+fn a_worker_that_holds_another_item_keeps_its_reports() {
+    let mut d = desk();
+    let (item, worker) = d.item("The photos");
+    run(&mut d.w, &worker);
+    let (other, _) = d.w.file(d.w.member(), item_under(&d.outcome, "The captions"));
+    d.w.claim(&worker, &other, 60 * 60 * 1000).unwrap();
+    let asked = "The captions: two names are wrong, which spelling do you want?";
+    d.reports(&worker, &[asked]);
+    let closed = d.w.ok(World::agent(&worker), close(&item, None));
+    assert_eq!(let_go(&closed, &worker), 0);
+    end(&mut d.w, &worker);
+    assert_eq!(d.w.item(&other).claim.map(|c| c.thread), Some(worker.clone()), "the premise: it still holds it");
+    assert_eq!(texts(&d.w, &worker), [asked]);
+}
+
+/// A cut turn waiting for room to go on keeps its place, though the reports
+/// behind it go and its carry-on is not in the queue yet.
+#[test]
+fn a_cut_turn_waiting_for_room_keeps_its_place() {
+    let mut d = desk();
+    let (item, worker) = d.item("The photos");
+    let (_, busy) = d.item("The copy");
+    run(&mut d.w, &worker);
+    run(&mut d.w, &busy);
+    d.reports(&worker, &["one"]);
+    d.hive_runs_one();
+    let turn = row(&d.w, &worker).turn.unwrap();
+    d.w.hub(Command::HubTurnCut(TurnCut { thread: worker.clone(), turn, reason: "its node went down".into() })).unwrap();
+    let waiting = row(&d.w, &worker);
+    assert_eq!(waiting.state, ThreadState::Queued, "the premise: no room");
+    let dropped = d.w.ok(d.w.member(), drop_it(&item));
+    assert_eq!(let_go(&dropped, &worker), 1);
+    let at = row(&d.w, &worker);
+    assert_eq!((at.state, at.turn, at.queued.len()), (ThreadState::Queued, waiting.turn, 0));
+    assert!(events_of(&dropped.events, EventKind::QueueCancelled).is_empty(), "{:?}", dropped.events);
 }

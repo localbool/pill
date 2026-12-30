@@ -8838,11 +8838,18 @@ const ITEM_SETTLED: &str = "its item was closed or dropped";
 /// cut turn's carry-on, and the message a running turn takes ([`waits`]).
 ///
 /// A worker at rest with nothing left is archived now, one that runs as its
-/// turn ends (`run::archive_done_check_in`), and one that waited in the
-/// queue for these alone waits no more. What is sent once the item is over
-/// is read as ever, and a thread anyone sees keeps all it holds.
+/// turn ends (`run::archive_done_check_in`), and one that never ran a turn
+/// and holds nothing now too, at rest or waiting for room (nothing else
+/// would end it: the sweep reads a last turn). One that waited in the queue
+/// for these alone waits no more, save for a cut turn's carry-on, which
+/// keeps its place. What is sent once the item is over is read as ever, a
+/// worker that still claims another open item keeps all it holds (a report
+/// may be about that one), and so does a thread anyone sees.
 fn prune_settled_backlog(ctx: &mut Ctx, project: &ProjectId, item: &ItemId) -> R<()> {
     for mut worker in scope_workers(ctx, project, &ReactionScope::Item { item: item.clone() })? {
+        if ctx.count(RowKind::Item, crate::store::OPEN_ITEMS_CLAIMED_BY, &[Sql::Text(worker.id.to_string())])? > 0 {
+            continue;
+        }
         let carries_on = worker.cut_for.as_ref().and_then(|cut| cut.message.clone());
         let stale = |m: &QueuedMessage| {
             (crate::reduce::run::plain_peer_message(&worker, m) || job_ended_waiting(&worker, m))
@@ -8856,16 +8863,35 @@ fn prune_settled_backlog(ctx: &mut Ctx, project: &ProjectId, item: &ItemId) -> R
         if gone.is_empty() {
             continue;
         }
-        if worker.state == ThreadState::Queued && gone.len() == worker.queued.len() {
+        let id = worker.id.clone();
+        let waits_in_queue = worker.state == ThreadState::Queued;
+        // Left with nothing to take a turn on: a cut turn's carry-on, which
+        // the hub may not have put in the queue yet, is something.
+        let emptied = gone.len() == worker.queued.len()
+            && !(waits_in_queue && crate::reduce::run::queued_turn_origin(ctx, &worker)? == crate::reduce::run::QueuedOrigin::Carried);
+        let never_ran = emptied
+            && worker.last_turn.is_none()
+            && (waits_in_queue
+                || (matches!(worker.state, ThreadState::Warm | ThreadState::Asleep) && worker.turn.is_none() && !crate::reduce::check_ins::queued(ctx, &id)?))
+            && worker.cut_for.is_none()
+            && worker.waiting_on.is_none()
+            && worker.waits_on_helpers.is_empty()
+            && !worker.helper_wait_indefinite
+            && !crate::reduce::run::check_in_holds(ctx, &worker)?
+            && !crate::reduce::check_ins::helper_live(ctx, &id)?;
+        if never_ran {
+            // From its row as it was: `let_go` reads whose run its wait was.
+            crate::reduce::run::archive_idle_check_in(ctx, worker, ITEM_SETTLED)?;
+        } else if waits_in_queue && emptied {
             crate::reduce::run::cancel_queued_turn_wait(ctx, &mut worker, ITEM_SETTLED)?;
         } else {
             worker.queued.retain(|m| !gone.contains(&m.id));
             crate::reduce::run::put_queue_changed(ctx, &mut worker)?;
         }
         for message in &gone {
-            ctx.emit(EventKind::ThreadQueuedCancelled, ctx::row_ref(&worker), json!({ "message": message, "why": ITEM_SETTLED }));
+            ctx.emit(EventKind::ThreadQueuedCancelled, RowRef::new(RowKind::Thread, id.to_string()), json!({ "message": message, "why": ITEM_SETTLED }));
         }
-        crate::reduce::run::archive_done_check_in(ctx, &worker.id)?;
+        crate::reduce::run::archive_done_check_in(ctx, &id)?;
     }
     Ok(())
 }
