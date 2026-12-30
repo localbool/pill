@@ -13,8 +13,8 @@
 //!   are capped; made-up pairing tries lock no real screen out;
 //! - a new relay address is a new connection; a move takes the key with the
 //!   snapshot and the machine left behind lets go of it, and of the relay;
-//! - a relay that goes away, and each try to reach it after, is on the hub's
-//!   log, with no key, token or address.
+//! - a relay that goes away, the tries to reach it after and its return are
+//!   on the hub's log, with no key, token or address.
 //!
 //! Run with `cargo test -p pill-hub --test link relay::`.
 
@@ -36,8 +36,12 @@ const QUICK: Duration = Duration::from_secs(15);
 const UNAUTH_MS: u64 = 1500;
 
 async fn relay() -> RunningRelay {
+    relay_at("127.0.0.1:0".parse().unwrap()).await
+}
+
+async fn relay_at(listen: std::net::SocketAddr) -> RunningRelay {
     let config = Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
+        listen,
         ping_interval: Duration::from_secs(1),
         shutdown_grace: Duration::from_secs(2),
         rate_tunnel: Rate::UNLIMITED,
@@ -554,9 +558,9 @@ async fn turned_off_and_on_again_quickly_the_hub_still_connects_anew() {
     assert!(status["connected_since"].as_i64().unwrap() > before, "{status}");
 }
 
-/// The relay gone: the hub's log says why its connection ended and each try
-/// that failed after, and never the relay's address, the hub's id or key, or
-/// a pairing token.
+/// The relay gone, then back: the hub's log says why its connection ended,
+/// the tries that failed after and that it was reached again, and never the
+/// relay's address, the hub's id or key, or a pairing token.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_relay_that_goes_away_is_said_on_the_hubs_log_with_no_secret() {
     let relay = relay().await;
@@ -565,24 +569,32 @@ async fn a_relay_that_goes_away_is_said_on_the_hubs_log_with_no_secret() {
     let (_device, token) = a_device(&mut client, "Pixel");
     let _line = welcomed(&relay, &key, &token).await;
     let hub_id = relay_status(&mut client)["hub_id"].as_str().expect("the hub's id at the relay").to_owned();
-    let addr = relay.addr().to_string();
+    let listen = relay.addr();
+    let addr = listen.to_string();
     relay.shutdown().await.expect("the relay stops");
     let log = scratch.dir.join("hub.log");
     let said = |opens: &str| -> Vec<String> { std::fs::read_to_string(&log).unwrap_or_default().lines().filter(|l| l.starts_with(opens)).map(str::to_owned).collect() };
     const ENDED: &str = "pill-hub: the relay connection ended: ";
     const UNREACHED: &str = "pill-hub: the relay was not reached: ";
+    const AGAIN: &str = "pill-hub: the relay was reached again: ";
     let unreached = until("two tries that failed on the log", || Some(said(UNREACHED)).filter(|lines| lines.len() >= 2)).await;
     let ended = said(ENDED);
     assert_eq!(ended.len(), 1, "one connection, ended once: {ended:?}");
     for field in ["code=", " reason=\"", " uptime_ms=", " replaced_streak=0"] {
         assert!(ended[0].contains(field), "{field}: {}", ended[0]);
     }
-    for line in ended.iter().chain(&unreached) {
+    assert_eq!(said(AGAIN), [""; 0], "not back yet");
+    let _relay = relay_at(listen).await;
+    let again = until("the relay reached again on the log", || Some(said(AGAIN)).filter(|lines| !lines.is_empty())).await;
+    assert_eq!(again.len(), 1, "said once: {again:?}");
+    let failed: usize = again[0].split(' ').find_map(|f| f.strip_prefix("failed_tries=")).expect("how many tries failed").parse().unwrap();
+    assert!(failed >= unreached.len() && again[0].contains(" outage_ms="), "{}", again[0]);
+    for line in ended.iter().chain(&unreached).chain(&again) {
         for secret in [hub_id.as_str(), &key.to_string(), &token, &addr] {
             assert!(!line.contains(secret), "{line}");
         }
     }
-    for line in &unreached {
-        assert!(line.contains("error=\"") && line.contains(" backoff_ms="), "{line}");
+    for (n, line) in unreached.iter().enumerate() {
+        assert!(line.contains("error=\"") && line.contains(" backoff_ms=") && line.ends_with(&format!(" tries={}", n + 1)), "{line}");
     }
 }

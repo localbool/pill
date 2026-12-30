@@ -145,6 +145,9 @@ pub fn card_tasks(max_streams: u32) -> usize {
 /// The waits between tries to reach the relay.
 const BACKOFF_FIRST: Duration = Duration::from_millis(250);
 const BACKOFF_MOST: Duration = Duration::from_secs(30);
+/// How often a relay still not reached is said again on the hub's log, once
+/// the waits between tries grow no longer.
+const UNREACHED_SAID_EVERY: Duration = Duration::from_secs(15 * 60);
 
 /// The hub's relay key, kept sealed in `keys.db` ([`Keys::relay_identity_seed`])
 /// and made the first time. A seed an earlier build left in its own file
@@ -488,6 +491,7 @@ impl Relay {
         let mut replaced = 0u32;
         let most_replaced = self.options.stop_after_replaced.max(1);
         let mut last_error: Option<String> = None;
+        let mut outage: Option<Outage> = None;
         loop {
             if *stop.borrow() {
                 return;
@@ -502,6 +506,9 @@ impl Relay {
                 Ok(mut connection) => {
                     let since = Instant::now();
                     self.set(RelayState::Connected, Some(&origin), None);
+                    if let Some(over) = outage.take() {
+                        eprintln!("{}", reached_again_line(over.tries, over.since.elapsed()));
+                    }
                     // Card requests answered at once on this connection.
                     let card_slots = Arc::new(Semaphore::new(card_tasks(connection.welcome().limits.max_streams)));
                     // Cards (and downloads, on the same queue) are waited
@@ -607,7 +614,11 @@ impl Relay {
             let jitter = Duration::from_millis(u64::from(rand_u16()) % (half.as_millis() as u64).max(1));
             let wait = half + jitter;
             if !reached {
-                eprintln!("{}", unreached_line(last_error.as_deref().unwrap_or_default(), wait));
+                let now = Instant::now();
+                let outage = outage.get_or_insert_with(|| Outage::new(now));
+                if outage.failed(backoff, now) {
+                    eprintln!("{}", unreached_line(last_error.as_deref().unwrap_or_default(), wait, outage.tries));
+                }
             }
             tokio::select! {
                 _ = tokio::time::sleep(wait) => {}
@@ -699,10 +710,44 @@ fn dropped_line(why: Option<&pill_link_client::Disconnect>, uptime: Duration, st
     format!("pill-hub: the relay connection ended: code={code} reason={} uptime_ms={} replaced_streak={streak}", quoted(reason), uptime.as_millis())
 }
 
-/// What the hub's log says of a relay it could not connect to, tried again
-/// after `wait`.
-fn unreached_line(error: &str, wait: Duration) -> String {
-    format!("pill-hub: the relay was not reached: error={} backoff_ms={}", quoted(error), wait.as_millis())
+/// What the hub's log says of a relay it could not connect to, `tries` times
+/// running (those not said among them), tried again after `wait`.
+fn unreached_line(error: &str, wait: Duration, tries: u32) -> String {
+    format!("pill-hub: the relay was not reached: error={} backoff_ms={} tries={tries}", quoted(error), wait.as_millis())
+}
+
+/// What the hub's log says of a relay reached after `tries` that failed, the
+/// first of them `outage` ago.
+fn reached_again_line(tries: u32, outage: Duration) -> String {
+    format!("pill-hub: the relay was reached again: failed_tries={tries} outage_ms={}", outage.as_millis())
+}
+
+/// Tries to reach the relay that failed, one after another, and which of them
+/// go on the hub's log: the first, each whose wait has grown, then one every
+/// [`UNREACHED_SAID_EVERY`], so a relay gone for days does not fill it.
+struct Outage {
+    /// When the first of them failed.
+    since: Instant,
+    tries: u32,
+    /// The last one said: the backoff it was at, and when.
+    said: Option<(Duration, Instant)>,
+}
+
+impl Outage {
+    fn new(since: Instant) -> Outage {
+        Outage { since, tries: 0, said: None }
+    }
+
+    /// One more try failed at `now`, with the waits grown to `backoff` (before
+    /// its jitter): whether it is said.
+    fn failed(&mut self, backoff: Duration, now: Instant) -> bool {
+        self.tries = self.tries.saturating_add(1);
+        let says = self.said.is_none_or(|(at, when)| at != backoff || now.saturating_duration_since(when) >= UNREACHED_SAID_EVERY);
+        if says {
+            self.said = Some((backoff, now));
+        }
+        says
+    }
 }
 
 /// What the relay wants now: an origin, and which turn on of the relay
@@ -1082,8 +1127,33 @@ mod tests {
             r#"pill-hub: the relay connection ended: code=4013 reason="taken\npill-hub: made up \"line\"\u{1b}[31m" uptime_ms=1234 replaced_streak=2"#
         );
         assert_eq!(dropped_line(None, Duration::ZERO, 0), r#"pill-hub: the relay connection ended: code=none reason="" uptime_ms=0 replaced_streak=0"#);
-        assert_eq!(unreached_line("timed out: connecting to the relay", Duration::from_millis(250)), r#"pill-hub: the relay was not reached: error="timed out: connecting to the relay" backoff_ms=250"#);
+        assert_eq!(unreached_line("timed out: connecting to the relay", Duration::from_millis(250), 3), r#"pill-hub: the relay was not reached: error="timed out: connecting to the relay" backoff_ms=250 tries=3"#);
+        assert_eq!(reached_again_line(12, Duration::from_millis(61_500)), "pill-hub: the relay was reached again: failed_tries=12 outage_ms=61500");
         assert_eq!(quoted(&"é".repeat(1_000)).chars().count(), SAID_MOST + 2);
+    }
+
+    /// A relay gone for a day: each longer wait is said, then four lines an
+    /// hour, not one for each of thousands of tries.
+    #[test]
+    fn a_long_outage_is_said_as_its_waits_grow_then_only_now_and_then() {
+        let start = Instant::now();
+        let mut outage = Outage::new(start);
+        let (mut at, mut backoff) = (start, BACKOFF_FIRST);
+        let mut said = Vec::new();
+        while at - start < Duration::from_secs(24 * 60 * 60) {
+            if outage.failed(backoff, at) {
+                said.push((outage.tries, backoff, at));
+            }
+            at += backoff;
+            backoff = (backoff * 2).min(BACKOFF_MOST);
+        }
+        let growing: Vec<(u32, u128)> = said.iter().take(8).map(|(tries, backoff, _)| (*tries, backoff.as_millis())).collect();
+        assert_eq!(growing, [(1, 250), (2, 500), (3, 1_000), (4, 2_000), (5, 4_000), (6, 8_000), (7, 16_000), (8, 30_000)]);
+        assert!(outage.tries > 2_800, "{}", outage.tries);
+        assert_eq!(said.len(), 8 + 95, "every 15 minutes after");
+        assert!(said[7..].windows(2).all(|two| two[1].2 - two[0].2 == UNREACHED_SAID_EVERY));
+        // The next outage starts over, its waits already long or not.
+        assert!(Outage::new(at).failed(BACKOFF_MOST, at));
     }
 
     #[test]
