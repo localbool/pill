@@ -222,11 +222,12 @@ impl DeviceAuth {
             }
         };
         let name = key_name(&public_key);
-        match self.keys.put_device_key(&device, &public_key, self.record.now()) {
+        let now = self.record.now();
+        match self.keys.put_device_key(&device, &public_key, now) {
             Ok(None) => eprintln!("pill-hub: device {device} signs in with a key of its own, {name}"),
             Ok(Some(before)) => {
                 eprintln!("pill-hub: device {device} signs in with another key, {name}, in place of {}", key_name(&before));
-                self.tell_replaced(&own, &name).await;
+                self.tell_replaced(&own, &name, now).await;
             }
             Err(why) => {
                 eprintln!("pill-hub: a device's key was not kept: {why}");
@@ -237,9 +238,11 @@ impl DeviceAuth {
     }
 
     /// Says in the Inbox that a device's key was replaced: seldom the
-    /// browser's own doing, so the member is to know.
-    async fn tell_replaced(&self, device: &PairedDevice, name: &str) {
-        let key = format!("device-key:{}:{name}", device.id);
+    /// browser's own doing, so the member is to know, each time: `at` tells
+    /// one from another, as the same key may be put back after the browser
+    /// mended its own.
+    async fn tell_replaced(&self, device: &PairedDevice, name: &str, at: Millis) {
+        let key = format!("device-key:{}:{name}:{at}", device.id);
         let text = format!("{} has a new key to sign in to this Pill with, in place of the one it had. If you did not expect this, remove that device in Settings, Devices, and pair it again.", device.name);
         let notice = pill_proto::Command::NoticePost(pill_proto::command::NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text, key: Some(key.clone()), project: None, thread: None, supersedes: Vec::new() });
         if let Err(err) = self.record.hub(format!("notice:{key}"), notice).await {
@@ -719,6 +722,51 @@ mod tests {
         }
     }
 
+    /// A next cookie first used when it is itself a month old is replaced at
+    /// once, while the one before it is still good: three of one browser's.
+    #[tokio::test]
+    async fn signing_out_by_any_of_three_cookies_in_a_row_ends_them_all_and_no_other_browsers() {
+        let w = World::new("end-family").await;
+        let other = w.started(&bind(1)).await;
+        for by in 0..3 {
+            let first = w.started(&bind(1)).await;
+            w.clock.advance(SESSION_TURNS);
+            let second = said_back(&token(&w, &first).await);
+            w.clock.advance(SESSION_TURNS);
+            let third = said_back(&token(&w, &second).await);
+            let row = [&first, &second, &third];
+            for cookie in row {
+                assert_eq!(token(&w, cookie).await.status, 200, "all three are good for now");
+            }
+            w.ask("end", &[(BIND_HEADER, &bind(1)), ("Cookie", row[by])]).await;
+            for (n, cookie) in row.into_iter().enumerate() {
+                assert_eq!(token(&w, cookie).await.status, 401, "{n}, ended by {by}");
+            }
+            assert_eq!(token(&w, &other).await.status, 200);
+        }
+    }
+
+    /// The same three, let go of as the oldest a device has.
+    #[tokio::test]
+    async fn the_oldest_session_let_go_of_takes_all_of_its_cookies_with_it() {
+        let w = World::new("drop-family").await;
+        let first = w.started(&bind(1)).await;
+        w.clock.advance(SESSION_TURNS);
+        let second = said_back(&token(&w, &first).await);
+        w.clock.advance(SESSION_TURNS);
+        let third = said_back(&token(&w, &second).await);
+        for _ in 0..SESSIONS_MOST {
+            for cookie in [&first, &second, &third] {
+                assert_eq!(token(&w, cookie).await.status, 200);
+            }
+            w.clock.advance(1);
+            w.started(&bind(1)).await;
+        }
+        for cookie in [&first, &second, &third] {
+            assert_eq!(token(&w, cookie).await.status, 401);
+        }
+    }
+
     /// Over plain http a browser has nothing but its session, and gave its
     /// token up for it.
     #[tokio::test]
@@ -855,6 +903,12 @@ mod tests {
         assert!(w.auth.keep_key(device, &theirs.add()).await.key.is_some());
         let told = notices().await;
         assert!(told.len() == 1 && format!("{told:?}").contains("A browser has a new key"), "{told:?}");
+        // The browser mends its own, and the very same key is put in its place again: told again.
+        for (key, told) in [(&own, 2), (&theirs, 3)] {
+            w.clock.advance(1);
+            assert!(w.auth.keep_key(device, &key.add()).await.key.is_some());
+            assert_eq!(notices().await.len(), told);
+        }
     }
 
     #[tokio::test]

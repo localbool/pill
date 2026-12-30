@@ -410,9 +410,9 @@ pub fn digest(key: &str) -> String {
     format!("sha256:{}", hex(&Sha256::digest(key.as_bytes())))
 }
 
-/// Keeps the newest `most` sessions of a device. One whose next is kept
-/// counts as that one, and goes with it: it is still good until the next is
-/// used, and a little after.
+/// Keeps the newest `most` sessions of a device. Those before it that a
+/// cookie's replacing left (its family) count as that one, and go with it:
+/// each is still good until its next is used, and a little after.
 fn only_so_many_sessions(conn: &Connection, device: &str, most: usize) -> rusqlite::Result<()> {
     conn.execute(
         "DELETE FROM device_session WHERE device_id = ?1 AND salt IS NULL AND digest NOT IN \
@@ -420,8 +420,8 @@ fn only_so_many_sessions(conn: &Connection, device: &str, most: usize) -> rusqli
         params![device, most as i64],
     )?;
     conn.execute(
-        "DELETE FROM device_session WHERE device_id = ?1 AND salt IS NOT NULL AND digest NOT IN \
-         (SELECT follows FROM device_session WHERE device_id = ?1 AND follows IS NOT NULL)",
+        "DELETE FROM device_session WHERE device_id = ?1 AND family NOT IN \
+         (SELECT family FROM device_session WHERE device_id = ?1 AND salt IS NULL)",
         [device],
     )?;
     Ok(())
@@ -591,7 +591,7 @@ impl Keys {
                 device_id TEXT PRIMARY KEY, public_key BLOB NOT NULL, added_at INTEGER NOT NULL);\
              CREATE TABLE IF NOT EXISTS device_session (\
                 digest TEXT PRIMARY KEY, device_id TEXT NOT NULL, made_at INTEGER NOT NULL, ends_at INTEGER NOT NULL,\
-                salt TEXT, follows TEXT);\
+                salt TEXT, follows TEXT, family TEXT NOT NULL);\
              CREATE INDEX IF NOT EXISTS device_session_of ON device_session (device_id, made_at);\
              CREATE TABLE IF NOT EXISTS page_auth (\
                 member TEXT NOT NULL, scope TEXT NOT NULL, provider TEXT NOT NULL, kind TEXT NOT NULL, account_label TEXT,\
@@ -2109,7 +2109,7 @@ impl Keys {
         (|| {
             let tx = conn.transaction()?;
             tx.execute("DELETE FROM device_session WHERE ends_at <= ?", [now])?;
-            tx.execute("INSERT INTO device_session (digest, device_id, made_at, ends_at) VALUES (?, ?, ?, ?)", params![digest, device.as_str(), now, ends_at])?;
+            tx.execute("INSERT INTO device_session (digest, device_id, made_at, ends_at, family) VALUES (?1, ?2, ?3, ?4, ?1)", params![digest, device.as_str(), now, ends_at])?;
             only_so_many_sessions(&tx, device.as_str(), most)?;
             tx.commit()
         })()
@@ -2130,9 +2130,12 @@ impl Keys {
         let mut conn = self.conn_to_write()?;
         (|| {
             let tx = conn.transaction()?;
-            let kept: Option<(String, Millis, Option<String>)> =
-                tx.query_row("SELECT device_id, made_at, salt FROM device_session WHERE digest = ? AND ends_at > ?", params![digest, now], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
-            let Some((device, made_at, turned)) = kept else { return Ok(None) };
+            let kept: Option<(String, Millis, Option<String>, String)> = tx
+                .query_row("SELECT device_id, made_at, salt, family FROM device_session WHERE digest = ? AND ends_at > ?", params![digest, now], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
+                .optional()?;
+            let Some((device, made_at, turned, family)) = kept else { return Ok(None) };
             tx.execute(
                 "UPDATE device_session SET ends_at = ?1 WHERE ends_at > ?1 AND digest = (SELECT follows FROM device_session WHERE digest = ?2)",
                 params![now + by.overlap, digest],
@@ -2146,8 +2149,8 @@ impl Keys {
                 None => {
                     tx.execute("UPDATE device_session SET salt = ? WHERE digest = ?", params![salt, digest])?;
                     tx.execute(
-                        "INSERT INTO device_session (digest, device_id, made_at, ends_at, follows) VALUES (?, ?, ?, ?, ?)",
-                        params![next(salt), device, now, now + by.lasts, digest],
+                        "INSERT INTO device_session (digest, device_id, made_at, ends_at, follows, family) VALUES (?, ?, ?, ?, ?, ?)",
+                        params![next(salt), device, now, now + by.lasts, digest, family],
                     )?;
                     tx.execute("DELETE FROM device_session WHERE ends_at <= ?", [now])?;
                     only_so_many_sessions(&tx, &device, by.most)?;
@@ -2178,11 +2181,11 @@ impl Keys {
         self.conn().query_row("SELECT EXISTS (SELECT 1 FROM device_session)", [], |row| row.get(0)).map_err(|err| format!("keys.db: {err}"))
     }
 
-    /// Ends a session, with the one it follows and the one in its place: they
-    /// are one browser's.
+    /// Ends a session, with every one before it and after it that is still
+    /// good, however many (its family): they are one browser's.
     pub(crate) fn remove_device_session(&self, digest: &str) -> Result<(), String> {
         self.conn_to_write()?
-            .execute("DELETE FROM device_session WHERE digest = ?1 OR follows = ?1 OR digest = (SELECT follows FROM device_session WHERE digest = ?1)", [digest])
+            .execute("DELETE FROM device_session WHERE family = (SELECT family FROM device_session WHERE digest = ?)", [digest])
             .map(|_| ())
             .map_err(|err| format!("keys.db: {err}"))
     }
