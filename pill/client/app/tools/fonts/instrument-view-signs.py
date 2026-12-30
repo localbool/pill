@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The signs a View types where an icon would stand (▾ ⋯ → …), for its frame alone: one more face of Instrument Sans for its
-words, and one of JetBrains Mono for its code.
+"""The signs a View types where an icon would stand (▾ ⋯ → …): one more face of Instrument Sans for its words, and one of
+JetBrains Mono for its code. The app itself takes the four arrows from them, and no more (src/design/fonts.css).
 
 A View is written by an agent or ships with Pill, and types these in its own words: `button("Decide ▾")`, `button("⋯")`,
 "W12 → W14". The Latin files the app ships have none of them, so each was drawn in whatever face the machine had, and as an

@@ -13,6 +13,8 @@ import { load } from "./ts.mjs";
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const STOCK = resolve(APP, "../../crates/hub/stock_views");
 const SIGNS = "←→↔↗⋮⋯▴▸▾◂";
+/** The ones the app takes from the same files. */
+const ARROWS = "←→↔↗";
 const chars = (s) => new Set([...s].map((c) => c.codePointAt(0)));
 
 /** The code points a WOFF2 file draws: its `cmap`, formats 4 and 12 (WOFF2 stores that table as it is). */
@@ -68,8 +70,29 @@ test("the signs' faces: ten signs each, in every View's frame, one beside its wo
     assert.equal(createHash("sha256").update(file).digest("hex"), FILES[f.family][1], f.file);
   }
   for (const f of FACES) if (!own.includes(f)) for (const c of drawn(f.file)) assert.ok(!SIGNS.includes(String.fromCodePoint(c)), `${f.file} draws U+${c.toString(16)} itself now: take it out of the signs`);
-  // The app draws icons there, and asks for none of these.
-  assert.ok(!readFileSync(join(APP, "src/design/fonts.css"), "utf8").includes("view-signs"));
+});
+
+test("the app has its arrows from the same two files, and no other sign of them: it draws icons there", () => {
+  const css = readFileSync(join(APP, "src/design/fonts.css"), "utf8");
+  const html = readFileSync(join(APP, "index.html"), "utf8");
+  const rules = [...(html + css).matchAll(/@font-face\{([^}]+)\}/g)].map((m) => Object.fromEntries(m[1].split(";").map((d) => [d.slice(0, d.indexOf(":")), d.slice(d.indexOf(":") + 1)])));
+  const own = rules.filter((r) => r.src.includes("view-signs"));
+  assert.deepEqual(own.map((r) => [r["font-family"], r.src]), Object.entries(FILES).map(([family, [file]]) => [`"${family}"`, `url(${file}) format("woff2")`]));
+  for (const r of own) {
+    assert.deepEqual(rangeOf(r["unicode-range"]), chars(ARROWS), r["font-family"]);
+    assert.equal(r["font-display"], "swap", "words wait on no second file");
+    // As the companion's: with other weights or widths than the face it stands in, one of the two is never looked at.
+    const main = rules.find((x) => x["font-family"] === r["font-family"] && /-latin\.woff2/.test(x.src));
+    assert.deepEqual([r["font-weight"], r["font-stretch"]], [main["font-weight"], main["font-stretch"]], r["font-family"]);
+    // Said after it: of two faces that hold a letter, the later is asked first.
+    assert.ok(rules.indexOf(r) > rules.indexOf(main), r["font-family"]);
+  }
+});
+
+test("a terminal is measured as its letters come and again as its arrows do: xterm.js keeps each as it first drew it", () => {
+  const view = readFileSync(join(APP, "src/terminal/TerminalView.tsx"), "utf8");
+  assert.match(view, /document\.fonts\?\.check\?\.\(face, "0→"\)/);
+  assert.match(view, /for \(const c of \["0", "0→"\]\) void document\.fonts\?\.load\?\.\(face, c\)\.then\(again, /);
 });
 
 test("the icons the signs were cut from are the icons Pill draws", () => {

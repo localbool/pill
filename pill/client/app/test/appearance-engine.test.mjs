@@ -430,7 +430,7 @@ test("the faces are in the app with their licenses, IBM's own files unchanged, a
   const { createHash } = await import("node:crypto");
   const css = readFileSync(join(SRC, "design/fonts.css"), "utf8");
   const urls = [...css.matchAll(/url\(([^)]+)\)/g)].map((m) => m[1]);
-  assert.equal(urls.length, 10);
+  assert.equal(urls.length, 12);
   for (const u of urls) {
     assert.match(u, /^\/fonts\/[\w-]+\.woff2$/, "from the app alone");
     assert.ok(statSync(join(APP, "public", u)).size < 70_000, u);
@@ -455,7 +455,8 @@ test("Instrument Sans's companion: 38 signs it has not drawn, asked for only by 
   const { createHash } = await import("node:crypto");
   const css = readFileSync(join(SRC, "design/fonts.css"), "utf8");
   const html = readFileSync(join(APP, "index.html"), "utf8");
-  const companion = [...css.matchAll(/@font-face\{font-family:"Instrument Sans";([^}]+)\}/g)].map((m) => m[1]);
+  // The other of its rules here is its arrows (test/view-signs.test.mjs).
+  const companion = [...css.matchAll(/@font-face\{font-family:"Instrument Sans";([^}]+)\}/g)].map((m) => m[1]).filter((r) => !r.includes("view-signs"));
   assert.equal(companion.length, 1);
   const said = (rule) => Object.fromEntries(rule.split(";").map((d) => [d.slice(0, d.indexOf(":")), d.slice(d.indexOf(":") + 1)]));
   const own = said(companion[0]);
