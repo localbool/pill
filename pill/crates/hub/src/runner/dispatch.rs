@@ -4162,8 +4162,9 @@ impl Runner {
             }
         };
         if makes_it {
-            let (rename, by_model) = if carryover || is_fork { (None, None) } else { first_naming(&row.title, row.named_by, &message.text) };
-            let title = rename.clone().unwrap_or_else(|| row.title.clone());
+            let (rename, by_model) = if carryover || is_fork { (None, None) } else { first_naming(&row.title, row.named_by, &message) };
+            // One still with no name is told as untitled.
+            let title = rename.clone().unwrap_or_else(|| if row.title.trim().is_empty() { title_from("") } else { row.title.clone() });
             // Its node is told that name now. The record is, and a better one
             // is asked of the small model Naming runs on (for a thread named
             // from its words), only once the turn is on its way

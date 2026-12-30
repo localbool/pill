@@ -226,10 +226,16 @@ pub(super) const NAMING_WITHIN: Duration = Duration::from_secs(crate::asker::NAM
 /// from its first message, where it has none yet, and the quick title the
 /// small model may better. A thread named from its words (`NamedBy::Auto`,
 /// which `thread.send` names before its turn starts) is named by the model;
-/// a title a member or the Hive gave is kept as it is.
-pub(super) fn first_naming(title: &str, named_by: pill_proto::NamedBy, text: &str) -> (Option<String>, Option<String>) {
+/// a title a member or the Hive gave is kept as it is. What the hub tells it
+/// ([`pill_record::hub_tells`]) names nothing: other threads read a thread's
+/// name, and it may quote an ask they may not be shown. One with no name yet
+/// is named by `thread.send` from the first message sent to it.
+pub(super) fn first_naming(title: &str, named_by: pill_proto::NamedBy, message: &QueuedMessage) -> (Option<String>, Option<String>) {
+    if pill_record::hub_tells(message) {
+        return (None, None);
+    }
     if title.trim().is_empty() {
-        let title = title_from(text);
+        let title = title_from(&message.text);
         return (Some(title.clone()), Some(title));
     }
     match named_by {

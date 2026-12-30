@@ -1105,7 +1105,8 @@ fn started_now(ctx: &Ctx) -> Vec<String> {
 /// - a project's thread with no registration yet registers now, as the
 ///   hub's: from the first message waiting with words in it from the
 ///   member, the hub, or a thread that answers for it (a discussion the
-///   hub opened, a board wake), else from its title alone (a helper, or a
+///   hub opened, a board wake; never what the hub tells it,
+///   [`crate::hub::hub_tells`]), else from its title alone (a helper, or a
 ///   first message with only attachments); its task's paths its focus
 ///   paths. A Home thread is registered only from the member's words.
 /// - one the record registered from its first message, untouched since,
@@ -1144,14 +1145,18 @@ fn at_first_turn(ctx: &mut Ctx) -> R<()> {
 /// What a project's thread registers as its first turn starts: the first
 /// message waiting with words in it, typed in the thread (no `via`) by the
 /// member, the hub or a thread that answers for it; else its title, as its
-/// title and its description. Nothing when it has neither.
+/// title and its description. Nothing when it has neither. What the hub
+/// tells it ([`crate::hub::hub_tells`]) is passed over, and the answered
+/// asks a worker's opening quotes are left out: every thread reads a
+/// registration, and an ask may be put behind a sealed wall later.
 fn first_turn_fields(conn: &Connection, row: &Thread) -> R<Option<RegFields>> {
     for waiting in &row.queued {
-        let from = (waiting.via.is_none() && matches!(waiting.by, Actor::Hub)) || typed_in(conn, row, waiting)?;
-        if !from {
+        let by_hub = waiting.via.is_none() && matches!(waiting.by, Actor::Hub);
+        if crate::hub::hub_tells(waiting) || !(by_hub || typed_in(conn, row, waiting)?) {
             continue;
         }
-        if let Some(fields) = auto_fields(row, &waiting.text) {
+        let text = if by_hub { crate::hub::before_approved(&waiting.text) } else { &waiting.text };
+        if let Some(fields) = auto_fields(row, text) {
             return Ok(Some(fields));
         }
     }
@@ -1433,6 +1438,72 @@ fn purge(conn: &Connection, thread: &str) -> R<()> {
     Ok(())
 }
 
+/// The name a registration takes when neither it nor its thread has one fit
+/// to show.
+const UNNAMED: &str = "Untitled";
+
+/// Takes out of the registrations the record wrote what an older build put
+/// there of the hub's word to a thread ([`crate::hub::hub_tells`]: an ask's
+/// title, question and answer), and of the answered asks a worker's opening
+/// quotes. Told words give way to the thread's title; an opening is cut
+/// before the asks. Wherever those very words stand they go: the revision
+/// written from them, later ones that kept them, the search, what the thread
+/// says now, and the events that told of it. Everything else, its times and
+/// who wrote it too, stays.
+///
+/// Run on every open, as [`super::remote::keep_said_off`] is, not as a
+/// schema step: no table changes, so an older build may still open the
+/// record, and what one writes meanwhile is taken out the next time.
+pub(crate) fn unquote_told(conn: &Connection) -> rusqlite::Result<()> {
+    use crate::hub::{before_approved, APPROVED_HEAD, TOLD_HEAD};
+    let hub = json!(Actor::Hub).to_string();
+    let written: Vec<(String, String, String, Option<String>)> = {
+        let mut stmt = conn.prepare(
+            "SELECT h.thread_id, h.title, h.short_desc, json_extract(t.body, '$.title') \
+             FROM thread_registry_history h LEFT JOIN r_thread t ON t.id = h.thread_id \
+             WHERE h.seq = 1 AND h.reason = ?1 AND h.by_json = ?2 \
+             AND (instr(h.title, ?3) = 1 OR instr(h.short_desc, ?3) = 1 OR instr(h.short_desc, ?4) > 0)",
+        )?;
+        let rows = stmt.query_map(params![RegReason::Initial.as_str(), hub, TOLD_HEAD, APPROVED_HEAD], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    if written.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    for (thread, title, desc, name) in written {
+        let name = name.filter(|name| !name.trim_start().starts_with(TOLD_HEAD)).unwrap_or_default();
+        let named = |max: usize| Some(clipped_line(&name, max)).filter(|name| !name.is_empty()).unwrap_or_else(|| UNNAMED.to_owned());
+        let new_title = if title.starts_with(TOLD_HEAD) { named(MAX_REG_TITLE_CHARS) } else { title.clone() };
+        let new_desc = if desc.starts_with(TOLD_HEAD) { named(MAX_REG_DESC_CHARS) } else { before_approved(&desc).to_owned() };
+        for (field, was, now) in [("title", &title, &new_title), ("short_desc", &desc, &new_desc)] {
+            if was == now {
+                continue;
+            }
+            let current = if field == "title" { "current_title" } else { "current_desc" };
+            // The search first: it is found by the history's own words.
+            for sql in [
+                format!(
+                    "UPDATE thread_registry_fts SET {field} = ?3 WHERE rowid IN \
+                     (SELECT fts_rowid FROM thread_registry_history WHERE thread_id = ?1 AND {field} = ?2 AND fts_rowid IS NOT NULL)"
+                ),
+                format!("UPDATE thread_registry_history SET {field} = ?3 WHERE thread_id = ?1 AND {field} = ?2"),
+                format!("UPDATE thread_registry SET {current} = ?3 WHERE thread_id = ?1 AND {current} = ?2"),
+            ] {
+                tx.execute(&sql, params![thread, was, now])?;
+            }
+            tx.execute(
+                &format!(
+                    "UPDATE events SET detail = json_set(detail, '$.{field}', ?3) \
+                     WHERE row_kind = ?4 AND row_id = ?1 AND kind = ?5 AND json_extract(detail, '$.{field}') = ?2"
+                ),
+                params![thread, was, now, RowKind::Thread.as_str(), EventKind::ThreadRegistered.as_str()],
+            )?;
+        }
+    }
+    tx.commit()
+}
+
 /// Text on one line: every run of whitespace or control characters is one
 /// space, none at either end; then at most `max` characters, the last an
 /// ellipsis when it was cut.
@@ -1674,6 +1745,36 @@ mod tests {
 
     fn id(n: u32) -> ThreadId {
         ThreadId::parse(&format!("thr_01JD00000000000000000000{n:02}")).unwrap()
+    }
+
+    /// What a project's thread registers from the hub's own message as its
+    /// first turn starts: the words of one that says what it is for or that
+    /// it is woken, never of one that tells it something, whatever it says
+    /// and even of a kind not known here; and of a worker's opening nothing
+    /// of the answered asks it quotes.
+    #[test]
+    fn a_first_turn_registers_only_the_hubs_words_that_are_not_told() {
+        let conn = Connection::open_in_memory().unwrap();
+        let mut row = thread(&id(1), None, None);
+        row.project = Some("prj_01JD0000000000000000000001".parse().unwrap());
+        row.title = "Press kit".into();
+        row.named_by = NamedBy::Hive;
+        let mut said = |id: &str, by: &Actor, text: &str| {
+            row.queued = vec![serde_json::from_value(json!({ "id": id, "text": text, "by": by, "at": 0 })).unwrap()];
+            first_turn_fields(&conn, &row).unwrap().expect("it has a title").short_desc
+        };
+        for stem in ["", "dispatch:", "setup:", "wiki-review:", "board:", "wake:", "job-ended:"] {
+            assert_eq!(said(&format!("{stem}01JD"), &Actor::Hub, "Look at the flyers"), "Look at the flyers", "`{stem}`");
+            assert_eq!(said(&format!("{stem}01JD"), &Actor::Hub, "What happened:\n- The member answered"), "Press kit", "`{stem}`, told");
+        }
+        for stem in ["told:", "folded-", "failed-", "bundle-lapsed:", "setting-refused:", "a-kind-made-later:"] {
+            assert_eq!(said(&format!("{stem}01JD"), &Actor::Hub, "The member said yes"), "Press kit", "`{stem}`");
+        }
+        let opening = "The hub started you as `dev` on this task: Go.\nApproved (its gated action may go ahead, within any note):\n- Ship it? (`ask_1`), for `deploy`; with: the new key";
+        assert_eq!(said("dispatch:01JD", &Actor::Hub, opening), "The hub started you as `dev` on this task: Go.");
+        // The member's own words are his, however they begin.
+        let member = Actor::Member { member: "mem_01JD0000000000000000000001".parse().unwrap() };
+        assert_eq!(said("01JD", &member, "What happened: the press jammed"), "What happened: the press jammed");
     }
 
     /// The states `stale_work`'s view reads a project's open threads in

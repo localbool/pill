@@ -9604,7 +9604,7 @@ fn tell_owner(ctx: &mut Ctx, owner: &Thread, item: &ItemId, lines: &[&str]) -> R
             }
             crate::reduce::run::put_queue_changed(ctx, &mut row)?;
         }
-        None => push_told(ctx, &mut row, format!("What happened:\n{}\n- {OWNER_REACT_LINE}", fresh.join("\n")), &[], None, None)?,
+        None => push_told(ctx, &mut row, format!("{TOLD_HEAD}\n{}\n- {OWNER_REACT_LINE}", fresh.join("\n")), &[], None, None)?,
     }
     if matches!(row.state, ThreadState::Warm | ThreadState::Asleep) {
         reserve_for_owner(ctx, item, &row.id)?;
@@ -10013,6 +10013,38 @@ fn scope_worker(ctx: &Ctx, project: &ProjectId, scope: &ReactionScope, why: &str
 /// The id of a message the hub queues on a Hive thread for what it is told.
 pub const TOLD: &str = "told:";
 
+/// How the text of what a thread is told begins, a line for each thing.
+pub(crate) const TOLD_HEAD: &str = "What happened:";
+
+/// How the ids of the hub's messages that say what a thread is for, or what
+/// it set itself to be woken by, begin. Any other id with a stem is of a
+/// message that tells a thread something ([`hub_tells`]).
+const SAYS_WHAT_FOR: [&str; 6] = [DISPATCHED, crate::reduce::PROJECT_SETUP_OPENING, crate::reduce::wiki::REVIEW_MESSAGE, crate::reduce::board::BOARD_WAKE, THREAD_WAKE, JOB_ENDED_MSG];
+
+/// Whether `message` is the hub telling its thread what happened elsewhere
+/// (an answer to its ask, a helper's end, a setting's ask that lapsed), told
+/// now or put back after its turn. Its words are that thread's alone: they
+/// may quote what a sealed wall keeps from others later, so they never stand
+/// where other threads read of it (its registration, its name). A stem not
+/// known here is taken for one, the safe side; a bare id is `thread.send`'s,
+/// the hub's opening of a discussion, unless its text reads as told.
+pub fn hub_tells(message: &QueuedMessage) -> bool {
+    use crate::reduce::run::{FAILED, FOLDED};
+    let id = message.id.as_str();
+    let put_back = id.starts_with(FOLDED) || id.starts_with(FAILED);
+    let stem_of_another = id.contains(':') && !SAYS_WHAT_FOR.iter().any(|stem| id.starts_with(stem));
+    matches!(message.by, Actor::Hub) && (put_back || stem_of_another || message.text.trim_start().starts_with(TOLD_HEAD))
+}
+
+/// What a worker's opening says before the answered asks that approved its
+/// item's gates, each with its title and note ([`handoff_text`]).
+pub(crate) const APPROVED_HEAD: &str = "Approved (its gated action may go ahead, within any note):";
+
+/// `text` up to the answered asks a worker's opening quotes, if it does.
+pub(crate) fn before_approved(text: &str) -> &str {
+    text.find(APPROVED_HEAD).map_or(text, |at| text[..at].trim_end())
+}
+
 /// How a line Hive is told starts when another agent has a question for
 /// it: such a turn is an agent calling on Hive, not project maintenance.
 pub const QUESTION_FROM: &str = "A question from ";
@@ -10138,7 +10170,7 @@ pub(crate) fn notify_lease_lapsed(ctx: &mut Ctx, item: &Item, thread: &ThreadId)
         crate::check_in::cut(&item.title, crate::check_in_ops::TITLE_CHARS)
     );
     let id = format!("{TOLD}{}", ctx.ids.ulid(ctx.now));
-    let text = format!("What happened:\n- {line}");
+    let text = format!("{TOLD_HEAD}\n- {line}");
     crate::reduce::run::steer_running(ctx, &row, &id, &text, &Actor::Hub, json!({ "ephemeral": true }))?;
     Ok(())
 }
@@ -10638,7 +10670,7 @@ fn told_carrying_marked(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_ste
         return Ok(());
     }
     let lines: String = whys.iter().map(|why| format!("\n- {why}")).collect();
-    let text = format!("What happened:{lines}");
+    let text = format!("{TOLD_HEAD}{lines}");
     // Steered into the running turn, unless something it was told before
     // still waits in its queue: it then joins that, in order, never
     // overtaking it. (A told message still queued may be the one the
@@ -18323,7 +18355,7 @@ pub(crate) fn handoff_text(ctx: &Ctx, item: &Item, role: &Role, how: &WorkerStar
     // terms, so the worker goes ahead within them.
     let approvals = approvals_of(ctx, item)?;
     if !approvals.is_empty() {
-        out.push_str(&format!("\nApproved (its gated action may go ahead, within any note):\n{}", approvals.join("\n")));
+        out.push_str(&format!("\n{APPROVED_HEAD}\n{}", approvals.join("\n")));
     }
     // Its structured handoff, as data: a board message read again now, and
     // told only while it is there and this role may read it.

@@ -1239,6 +1239,7 @@ impl SqliteStore {
         schema::create_timed(&conn, &mut laps, check)?;
         schema::verify(&conn)?;
         crate::reduce::remote::keep_said_off(&conn)?;
+        crate::reduce::registry::unquote_told(&conn)?;
         laps.lap("verify");
         let (rev, seq) = last(&conn)?;
         laps.lap("last");
