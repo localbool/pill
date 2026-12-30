@@ -646,7 +646,7 @@ impl Threads {
     /// given to it or was within [`TOKEN_KEPT`]: true when it was taken out.
     /// Decided and done under the same lock a mark is taken under, so a give
     /// either sees the token gone or keeps it.
-    fn clear_token_unless_giving(&self, thread: &ThreadId, clear: impl FnOnce() -> anyhow::Result<()>) -> anyhow::Result<bool> {
+    pub(crate) fn clear_token_unless_giving(&self, thread: &ThreadId, clear: impl FnOnce() -> anyhow::Result<()>) -> anyhow::Result<bool> {
         let mut giving = self.giving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if giving.get(thread).is_some_and(|stands| stands.now > 0 || stands.ended.is_some_and(|ended| ended.elapsed() < TOKEN_KEPT)) {
             return Ok(false);

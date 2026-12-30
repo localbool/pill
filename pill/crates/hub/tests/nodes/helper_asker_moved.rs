@@ -278,6 +278,10 @@ async fn a_machine_its_thread_left_is_told_no_for_a_helper_it_holds_the_token_of
         assert_eq!(checks(&mut w.mac.1, &parent, helper, &format!("stays:{helper}")).await, Ok(()));
     }
     assert_eq!(w.stand(&all).await, before, "nothing is written of a yes");
+    // One the record has not is no thread a token could be held of.
+    let unknown = w.new_id();
+    assert_eq!(checks(&mut w.mac.1, &parent, &unknown, "unknown").await, Err("that thread is not one the hub knows".to_owned()));
+    assert_eq!((w.row(&unknown).await, w.lives_on(&unknown)), (None, None), "nothing is made of it");
     // The studio runs neither.
     assert_eq!(checks(&mut w.studio.1, &parent, &running, "elsewhere").await, Err(NOT_HERE.to_owned()));
 
@@ -299,6 +303,12 @@ async fn a_machine_its_thread_left_is_told_no_for_a_helper_it_holds_the_token_of
     w.hub.transcripts.set(&parent, Meta::NoNode);
     assert_eq!(checks(&mut w.mac.1, &parent, &running, "nowhere").await, Err(NOT_HERE.to_owned()));
     assert_eq!(checks(&mut w.studio.1, &parent, &running, "nowhere").await, Err(NOT_HERE.to_owned()));
+
+    // Nor is a yes said for one whose row cannot be read.
+    assert_eq!(checks(&mut w.mac.1, &beside, &resting, "read").await, Ok(()), "the premise");
+    w.patch("threads", resting.as_str(), &json!({ "title": 7 })).await;
+    let unread = checks(&mut w.mac.1, &beside, &resting, "unread").await.expect_err("it could not be read");
+    assert!(unread.contains("could not be read"), "{unread}");
     w.hub.stop().await;
 }
 

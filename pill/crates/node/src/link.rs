@@ -1288,7 +1288,7 @@ impl Link {
     /// ([`loose_goes`]), and a live one marked as on the line. None once
     /// every loose frame has gone. The lock is never held while a frame is
     /// looked at.
-    fn next_loose(&self, tools: &crate::tools::Tools) -> Option<NodeFrame> {
+    pub(crate) fn next_loose(&self, tools: &crate::tools::Tools) -> Option<NodeFrame> {
         loop {
             let frame = self.loose.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop_front()?;
             if loose_goes(tools, &frame)

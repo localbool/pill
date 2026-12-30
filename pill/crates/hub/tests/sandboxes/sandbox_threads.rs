@@ -1943,6 +1943,89 @@ async fn helps_over(conn: &mut Conn, parent: &ThreadId, helper: &ThreadId) -> Re
     .await
 }
 
+/// What `conn`, holding the token of `helper`, is told of a run in it asked for
+/// in `parent`'s name.
+async fn checks_over(conn: &mut Conn, parent: &ThreadId, helper: &ThreadId) -> Result<(), String> {
+    let id = format!("asker:{parent}:{helper}:{}", IdGen::new().id::<ThreadId>(now_ms()));
+    let asked = pill_proto::wire::AskerCheck { id: id.clone(), thread: helper.clone(), parent: parent.clone(), at: now_ms(), in_vm: None };
+    conn.send(&NodeFrame::AskerCheck(asked)).await;
+    conn.until("whether it may ask", |f| match f {
+        HubFrame::AskerChecked(said) if said.id == id => Some(if said.ok { Ok(()) } else { Err(said.reason.clone()) }),
+        _ => None,
+    })
+    .await
+}
+
+/// A sandbox's link that holds the tokens of all it runs is told yes for a run
+/// in a helper only where the thread that asks started that very helper, as for
+/// leave: not for one beside it, for the thread over it, or for one further
+/// down. Nor for a thread that is not on the link, or once the thread that asks
+/// has moved off it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_link_is_told_yes_only_for_the_askers_own_helper() {
+    const NOT_ITS_OWN: &str = "that thread was not started from the thread this sandbox runs";
+    let mut m = setup_many("sandbox-asker-check", &[("Mock Cloud", CLOUD)]).await;
+    let at = format!("sandbox:{}", m.provs[0].provider.id);
+    let root = thread_at(&mut m, "With helpers", &at);
+    m.member.done("thread.send", json!({ "thread": root, "text": "Start" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let seq = start_turn(&mut conn, &root).await;
+    wait_for("the turn to be open", || m.hub.transcripts.view(&root).is_some_and(|v| v.turn_open && v.last_seq >= seq)).await;
+    let link = m.hub.sandbox_links.binding(&root).unwrap().link;
+    // Two helpers of its own, and one that the first started.
+    let mut ids = IdGen::new();
+    let [first, second, deeper]: [ThreadId; 3] = std::array::from_fn(|_| ids.id(now_ms()));
+    for (parent, helper) in [(&root, &first), (&root, &second), (&first, &deeper)] {
+        assert_eq!(helps_over(&mut conn, parent, helper).await, Ok(()));
+        conn.send(&NodeFrame::Entry(mark_piece(helper, 1, started()))).await;
+        wait_for("the helper's piece", || m.hub.transcripts.view(helper).is_some_and(|v| v.last_seq >= 1)).await;
+        assert_eq!(m.hub.transcripts.view(helper).unwrap().link, Some(link.clone()), "the premise: it runs on the link");
+    }
+
+    for (parent, helper) in [(&root, &first), (&root, &second), (&first, &deeper)] {
+        assert_eq!(checks_over(&mut conn, parent, helper).await, Ok(()), "its own helper");
+    }
+    for (what, parent, thread) in [
+        ("one beside it", &first, &second),
+        ("the thread over it", &first, &root),
+        ("the thread at the top", &deeper, &root),
+        ("its starter", &deeper, &first),
+        ("a helper's helper", &root, &deeper),
+    ] {
+        assert_eq!(checks_over(&mut conn, parent, thread).await, Err(NOT_ITS_OWN.to_owned()), "{what}");
+        assert_eq!(helps_over(&mut conn, parent, thread).await, Err(NOT_ITS_OWN.to_owned()), "{what}: as for leave");
+    }
+    assert_eq!(checks_over(&mut conn, &root, &root).await, Err("a thread is not its own helper".to_owned()));
+
+    // Not on the link: another of the workspace's, one the record has not, a
+    // helper of its own that never ran, and one a machine holds.
+    let other = ThreadId::parse(&m.member.created("thread.create", json!({ "title": "Not the sandbox's", "harness": "a-harness" }))).unwrap();
+    let unplaced = ThreadId::parse(&m.member.created("thread.create", json!({ "title": "Never ran", "harness": "a-harness", "parent": { "thread": root, "as": "helper" } }))).unwrap();
+    let unknown: ThreadId = ids.id(now_ms());
+    assert_eq!(checks_over(&mut conn, &root, &other).await, Err(NOT_ITS_OWN.to_owned()));
+    assert_eq!(checks_over(&mut conn, &root, &unknown).await, Err("that thread is not one the hub knows".to_owned()));
+    assert_eq!(checks_over(&mut conn, &root, &unplaced).await, Err("that thread does not run in this sandbox".to_owned()));
+    for thread in [&other, &unknown, &unplaced] {
+        assert_eq!(m.hub.transcripts.view(thread).and_then(|view| view.runner()), None, "nothing is noted of it");
+    }
+    let machine: NodeId = ids.id(now_ms());
+    m.hub.transcripts.set(&second, Meta::Node(machine.clone()));
+    assert_eq!(checks_over(&mut conn, &root, &second).await, Err("that thread lives on another machine".to_owned()));
+
+    // The thread that asks is on its way to a machine: the link asks for
+    // nothing in its name. Its helper, still there, asks for its own.
+    m.hub.transcripts.set(&root, Meta::Node(machine));
+    assert_eq!(checks_over(&mut conn, &root, &first).await, Err("a sandbox starts runs only from the thread it runs".to_owned()));
+    assert_eq!(checks_over(&mut conn, &first, &deeper).await, Ok(()));
+    // Gone from the link, it is not the link's to speak for: no answer at all.
+    m.hub.transcripts.set(&root, Meta::Link(None));
+    let before = m.hub.nodes.foreign_link_frames();
+    let asked = pill_proto::wire::AskerCheck { id: "gone".into(), thread: first.clone(), parent: root.clone(), at: now_ms(), in_vm: None };
+    conn.send(&NodeFrame::AskerCheck(asked)).await;
+    wait_for("the question, dropped", || m.hub.nodes.foreign_link_frames() > before).await;
+    assert_eq!(checks_over(&mut conn, &first, &deeper).await, Ok(()), "the next is answered");
+}
+
 /// A helper a sandbox's link ran, run on a machine since and then let go of
 /// by it, is nobody's after a restart, never the link's again. Given leave
 /// over the link once more, it is noted as last run there, and is the link's
