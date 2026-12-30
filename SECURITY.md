@@ -1671,8 +1671,10 @@ Settings, Devices, until you remove it there. Four limits:
 - **This protects what the browser stores, not a page that runs someone else's script.** A copy of the page's
   storage no longer signs anyone in. But a script running in the page acts as you for as long as it runs. It can
   read and send what you can, and pair another device, which stays until you remove it: it shows in Settings,
-  Devices. It can't read the cookie or a key's bytes. It can sign with the key, or pass the key itself (not its
-  bytes) to another page open in the same browser.
+  Devices. It can also send an access token elsewhere, and a connection opened with it there within its minute
+  can outlast the page: it ends when it closes, or when you remove the device. The script can't read the cookie or
+  a key's bytes. It can sign with the key, or pass the key itself (not its bytes) to another page open in the same
+  browser.
 - Until this is on for everyone, the browser also keeps the device token encrypted under a second key of that
   kind, to sign in to a hub that was rolled back to an earlier version. A script in the page could have the
   browser decrypt it, and use it from elsewhere, or to have the hub keep a key of the script's own. It goes when
