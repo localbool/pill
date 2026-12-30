@@ -117,8 +117,9 @@ account is on, as every pill plugin does:
   shows both for a plugin found on disk, and its `resources` (v1.2, v1.3
   and v1.6, as `describe` says them: `sizes`, `gpus`, `macos`, `windows`,
   `android`) when its
-  `pill-plugin.json` declares them, so Attach a plugin badges it `GPUs`
-  and `macOS` before it is attached. The hub reads them from the manifest
+  `pill-plugin.json` declares them, so Attach a plugin badges it `GPUs`,
+  `macOS`, `Windows` and `Android` before it is attached; `"capabilities":
+  { "screen": true }` there badges it `Screens`. The hub reads them from the manifest
   alone (the plugin is never run to list it), keeps only sane values (as
   a described catalog), and leaves them out when none are said; once
   attached, its own `describe` is what counts. Only an `https://` address with a

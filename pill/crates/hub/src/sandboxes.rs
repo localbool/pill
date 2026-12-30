@@ -528,6 +528,8 @@ pub fn integrated() -> Vec<Value> {
                 // Its sizes and GPUs, as its plugin says them: what a row of
                 // it shows until its own plugin was read.
                 "resources": pill_proto::places::integrated_resources(id),
+                // What they can do: a screen, among it, is a badge there.
+                "capabilities": pill_proto::places::integrated_capabilities(id),
             })
         })
         .collect()
