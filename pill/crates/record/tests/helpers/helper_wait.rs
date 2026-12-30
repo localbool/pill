@@ -3320,6 +3320,11 @@ enum Went {
     Purged,
 }
 
+/// No event says a word of the sealed helper but those of its own row.
+fn no_event_names(events: &[Event], sealed: &ThreadId) {
+    assert!(!events.iter().any(|e| e.detail.to_string().contains(sealed.as_str())), "{events:?}");
+}
+
 /// Its wait over, with no trace of it.
 fn waits_on_nothing(w: &World, parent: &ThreadId) {
     let parent = row(w, parent);
@@ -3565,30 +3570,97 @@ fn a_helper_parked_for_its_sandbox_outlasts_ticks_until_it_is_given_up() {
 #[test]
 fn a_tick_lets_go_of_a_helper_that_never_ran_once_its_claim_lapses() {
     let mut s = shop();
-    let project = row(&s.w, &s.first).project.expect("its project");
-    let outcome = s.w.outcome(&project, "The release");
-    let (item, _) = s.w.file(s.w.member(), item_under(&outcome, "Write the notes"));
-    s.w.hub(wants(&s.first)).unwrap();
-    let mut create = new_thread(None, "The writer");
-    create.parent = Some(ThreadParent { thread: s.first.clone(), parent_as: ParentAs::Helper });
-    create.role = Some(s.scouts.clone());
-    create.claim_item = Some(item.clone());
-    let writer: ThreadId = made(&s.w.ok(World::agent(&s.first), Command::ThreadCreate(create)));
-    s.w.ok(World::agent(&s.first), wait_helpers(json!({ "helpers": [writer] })));
-    ended(&mut s.w, &s.first);
-    let never = row(&s.w, &writer);
-    assert!(never.last_turn.is_none() && never.turn.is_none() && never.queued.is_empty(), "the premise: never ran: {never:?}");
+    let first = s.first.clone();
+    s.w.hub(wants(&first)).unwrap();
+    let (writer, item) = claims_and_never_runs(&mut s, &first);
+    ended(&mut s.w, &first);
     s.w.pass(1_000);
     s.w.tick();
-    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![writer.clone()], "its claim is live");
+    assert_eq!(row(&s.w, &first).waits_on_helpers, vec![writer.clone()], "its claim is live");
 
-    s.w.now = s.w.item(&item).claim.expect("its claim").lease_until + 1;
-    let mut events = s.w.tick();
-    s.w.pass(1_000);
-    events.extend(s.w.tick());
-    assert!(!events_of(&events, EventKind::ThreadResumeQueued).iter().any(|e| e.row.id == s.first.as_str()), "{events:?}");
-    waits_on_nothing(&s.w, &s.first);
-    assert!(!said(&s.w, &s.first).contains(writer.as_str()));
+    let events = claim_lapses(&mut s.w, &item);
+    assert!(!events_of(&events, EventKind::ThreadResumeQueued).iter().any(|e| e.row.id == first.as_str()), "{events:?}");
+    waits_on_nothing(&s.w, &first);
+    assert!(!said(&s.w, &first).contains(writer.as_str()));
+}
+
+/// A helper of `parent`, whose turn runs, that holds a claim, never ran and
+/// is waited on: it, and the item it claims.
+fn claims_and_never_runs(s: &mut Shop, parent: &ThreadId) -> (ThreadId, ItemId) {
+    let project = row(&s.w, parent).project.expect("its project");
+    let outcome = s.w.outcome(&project, "The release");
+    let (item, _) = s.w.file(s.w.member(), item_under(&outcome, "Write the notes"));
+    let mut create = new_thread(None, "The writer");
+    create.parent = Some(ThreadParent { thread: parent.clone(), parent_as: ParentAs::Helper });
+    create.role = Some(s.scouts.clone());
+    create.claim_item = Some(item.clone());
+    let writer: ThreadId = made(&s.w.ok(World::agent(parent), Command::ThreadCreate(create)));
+    s.w.ok(World::agent(parent), wait_helpers(json!({ "helpers": [writer] })));
+    let never = row(&s.w, &writer);
+    assert!(never.last_turn.is_none() && never.turn.is_none() && never.queued.is_empty(), "the premise: never ran: {never:?}");
+    assert_eq!(row(&s.w, parent).waits_on_helpers, vec![writer.clone()], "the premise: waited on");
+    (writer, item)
+}
+
+/// The claim on `item` lapses: the tick that finds it so, and the next.
+fn claim_lapses(w: &mut World, item: &ItemId) -> Vec<Event> {
+    w.now = w.item(item).claim.expect("its claim").lease_until + 1;
+    let mut events = w.tick();
+    w.pass(1_000);
+    events.extend(w.tick());
+    events
+}
+
+/// One that never ran and claims an item that waits on another first is
+/// still to run: the hub starts it once that is over. It is waited on while
+/// its claim is live, and let go of with nothing told once that lapsed.
+#[test]
+fn a_tick_keeps_a_helper_that_never_ran_while_its_claimed_item_waits() {
+    let mut s = shop();
+    let first = s.first.clone();
+    s.w.hub(wants(&first)).unwrap();
+    let (writer, item) = claims_and_never_runs(&mut s, &first);
+    ended(&mut s.w, &first);
+    let outcome = s.w.item(&item).outcome.expect("its outcome");
+    let (step, _) = s.w.file(s.w.member(), item_under(&outcome, "Agree the wording"));
+    s.w.ok(s.w.member(), Command::ItemWait(ItemWait { item: item.clone(), on: vec![waits_on_item(&step)], replace: false }));
+    let claimed = s.w.item(&item);
+    assert!(claimed.open_waits().next().is_some() && claimed.claim.is_some_and(|claim| claim.thread == writer), "the premise: claimed, and waiting");
+    for _ in 0..3 {
+        s.w.pass(1_000);
+        s.w.tick();
+        assert_eq!(row(&s.w, &first).waits_on_helpers, vec![writer.clone()], "its claim is live");
+    }
+
+    let events = claim_lapses(&mut s.w, &item);
+    assert!(!events_of(&events, EventKind::ThreadResumeQueued).iter().any(|e| e.row.id == first.as_str()), "{events:?}");
+    waits_on_nothing(&s.w, &first);
+    assert!(!said(&s.w, &first).contains(writer.as_str()));
+}
+
+/// A helper parked for its sandbox that is let go of its own last wait has
+/// not finished: its parent is told nothing of it, until it is given up, as
+/// failed.
+#[test]
+fn a_parked_helper_let_go_of_its_own_wait_is_not_told_as_finished() {
+    let mut s = shop();
+    let first = s.first.clone();
+    let [middle] = parked_on_errands(&mut s, ["The survey"], json!({ "mode": "each" }));
+    let (_, item) = claims_and_never_runs(&mut s, &middle);
+    let cut = parked_for_its_sandbox(&mut s.w, &middle);
+
+    let events = claim_lapses(&mut s.w, &item);
+    waits_on_nothing(&s.w, &middle);
+    assert!(events_of(&events, EventKind::ThreadHelperEnded).is_empty() && events_of(&events, EventKind::ThreadResumeQueued).is_empty(), "{events:?}");
+    let parent = row(&s.w, &first);
+    assert_eq!(parent.waits_on_helpers, vec![middle.clone()], "it is still to go on");
+    assert!(parent.helper_wait_armed && parent.queued.is_empty(), "{parent:?}");
+
+    let a = given_up(&mut s.w, &middle, &cut);
+    assert_eq!(events_of(&a.events, EventKind::ThreadResumeQueued).len(), 1, "{:?}", a.events);
+    let text = said(&s.w, &first);
+    assert!(text.contains(&format!("({middle}) failed: its sandbox stayed away too long")) && !text.contains("finished"), "{text}");
+    waits_on_nothing(&s.w, &first);
 }
 
 /// One archived or removed with its parent never let go of it: the parent is
@@ -3659,6 +3731,7 @@ fn a_tick_lets_go_of_a_sealed_helper_unnamed() {
             let events = k.tick();
             assert_eq!(events_of(&events, EventKind::ThreadResumeQueued).len(), usize::from(beside), "{how:?} {beside}: {events:?}");
             never_named(&k.s.w, &first, &sealed);
+            no_event_names(&events, &sealed);
             if beside {
                 assert!(told_of(&k.s.w, &first, &open.iter().collect::<Vec<_>>()), "{how:?}: {:?}", told(&k.s.w, &first));
             } else {
@@ -3669,6 +3742,56 @@ fn a_tick_lets_go_of_a_sealed_helper_unnamed() {
             k.settled_for_good();
         }
     }
+}
+
+/// A sealed helper whose last turn was told already, the last waited on, is
+/// let go with the open answers that waited for it: neither what its parent
+/// is told nor the event of that wake names it.
+#[test]
+fn a_tick_lets_go_of_a_sealed_helper_told_already_unnamed() {
+    let mut k = kept("sealed-told-already");
+    let first = k.s.first.clone();
+    let (one, two) = parked_on_two(&mut k.s, Some(HelperWaitMode::All));
+    let sealed = straddler(&mut k.s, json!({ "helpers": [] }));
+    ended(&mut k.s.w, &one);
+    ended(&mut k.s.w, &two);
+    k.settles_untold(&sealed);
+    k.set(&first, "helper_turns_told", json!([last_turn(&k.s.w, &sealed)]));
+    let parent = row(&k.s.w, &first);
+    assert_eq!((&parent.waits_on_helpers, &parent.helper_answers_pending), (&vec![sealed.clone()], &vec![one.clone(), two.clone()]), "the premise");
+
+    let events = k.tick();
+    assert_eq!(events_of(&events, EventKind::ThreadResumeQueued).len(), 1, "{events:?}");
+    assert!(events_of(&events, EventKind::ThreadHelperEnded).is_empty(), "told already: {events:?}");
+    assert!(told_of(&k.s.w, &first, &[&one, &two]), "{:?}", told(&k.s.w, &first));
+    never_named(&k.s.w, &first, &sealed);
+    no_event_names(&events, &sealed);
+    waits_on_nothing(&k.s.w, &first);
+    k.settled_for_good();
+}
+
+/// A helper that waited on a sealed one alone settles as that one ends,
+/// untold of it: its own parent hears of it at once, with no tick between.
+#[test]
+fn a_sealed_helpers_end_settles_the_helper_that_waited_on_it() {
+    let mut s = shop();
+    let top = s.first.clone();
+    let [middle] = parked_on_errands(&mut s, ["The survey"], json!({ "mode": "each" }));
+    s.first = middle.clone();
+    let sealed = straddler(&mut s, json!({ "helpers": [] }));
+    let rests = ended(&mut s.w, &middle);
+    assert!(events_of(&rests.events, EventKind::ThreadResumeQueued).is_empty(), "its own helper is still out: {:?}", rests.events);
+
+    let over = ended(&mut s.w, &sealed);
+    let resumed = events_of(&over.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1, "{:?}", over.events);
+    assert_eq!((resumed[0].row.id.as_str(), &resumed[0].detail["from"]), (top.as_str(), &json!(middle)));
+    assert!(told_of(&s.w, &top, &[&middle]), "{:?}", told(&s.w, &top));
+    waits_on_nothing(&s.w, &middle);
+    waits_on_nothing(&s.w, &top);
+    never_named(&s.w, &top, &sealed);
+    never_named(&s.w, &middle, &sealed);
+    no_event_names(&over.events, &sealed);
 }
 
 /// Waiting for any one, a helper that settled is the first to settle though
@@ -3737,4 +3860,47 @@ fn a_tick_drops_waits_that_were_never_its_own() {
     waits_on_nothing(&k.s.w, &first);
     let parent = row(&k.s.w, &first);
     assert!(parent.state == ThreadState::Archived && !parent.helper_wait_indefinite, "{parent:?}");
+}
+
+/// Another's thread is never a parent's to wait on, whatever it does: at
+/// work, held up, cut short for now or archived, it is let go of on the tick
+/// with nothing told, and goes on as it was.
+#[test]
+fn a_tick_drops_a_wait_on_anothers_thread_still_at_work() {
+    let cases: [(&str, StillOut); 5] = [
+        ("its turn runs", |_, _| {}),
+        ("a blocking ask", |s, t| {
+            blocking_ask(&mut s.w, t);
+            ended(&mut s.w, t);
+        }),
+        ("a pending wake", |s, t| {
+            wakes_later(&mut s.w, t);
+            ended(&mut s.w, t);
+        }),
+        ("a turn cut short for now", |s, t| {
+            parked_for_its_sandbox(&mut s.w, t);
+        }),
+        ("archived", |s, t| {
+            ended(&mut s.w, t);
+            s.w.ok(s.w.member(), Command::ThreadArchive(OnThread { thread: t.clone() }));
+        }),
+    ];
+    for (n, (what, still_out)) in cases.into_iter().enumerate() {
+        let mut k = kept(&format!("anothers-{n}"));
+        let (first, other) = (k.s.first.clone(), k.s.second.clone());
+        assert_eq!(k.s.w.hub(wants(&first)).unwrap().output, Output::Started);
+        ended(&mut k.s.w, &first);
+        assert_eq!(k.s.w.hub(wants(&other)).unwrap().output, Output::Started);
+        still_out(&mut k.s, &other);
+        k.set(&first, "waits_on_helpers", json!([other]));
+        k.set(&first, "helper_wait_armed", json!(true));
+        let before = row(&k.s.w, &other);
+
+        let events = k.tick();
+        assert!(events_of(&events, EventKind::ThreadResumeQueued).is_empty() && events_of(&events, EventKind::ThreadHelperEnded).is_empty(), "{what}: {events:?}");
+        assert!(row(&k.s.w, &first).queued.is_empty(), "{what}");
+        waits_on_nothing(&k.s.w, &first);
+        assert_eq!(row(&k.s.w, &other), before, "{what}: it goes on as it was");
+        k.settled_for_good();
+    }
 }

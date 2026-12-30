@@ -700,14 +700,28 @@ fn guard_b_background_work_a_wait_and_jobs_keep_it() {
 
 #[test]
 fn guard_c_helpers_peers_and_claims_keep_it() {
-    // Helpers it waits on, still at work: a wait on one that is not is let go
-    // of on the tick (`run::sweep_settled_helpers`).
-    let mut r = Rec::on("waits-on-helpers", HOUR);
-    let t = r.home("Waiting on helpers");
-    let helper = r.home("Its helper");
-    r.set_state(&helper, "running");
-    r.set_json(&t, "$.waits_on_helpers", json!([helper]));
-    r.guarded(&t, "helpers it waits on", |r| r.set_json(&t, "$.waits_on_helpers", json!([])));
+    // Helpers it waits on, still to go on: a wait on one that is not, or is
+    // no helper of its, is let go of on the tick
+    // (`run::sweep_settled_helpers`). One at work keeps it by itself too;
+    // one at rest, its turn cut short for now, only as it is waited on.
+    for running in [true, false] {
+        let mut r = Rec::on(&format!("waits-on-helpers-{running}"), HOUR);
+        let t = r.home("Waiting on helpers");
+        let helper = r.home("Its helper");
+        r.set_json(&helper, "$.parent", json!({ "thread": t, "as": "helper" }));
+        if running {
+            r.set_state(&helper, "running");
+        } else {
+            r.set_json(&helper, "$.last_turn", json!({ "turn": "trn_01JD0000000000000000000077", "how": "interrupted", "at": START }));
+        }
+        r.set_json(&t, "$.waits_on_helpers", json!([helper]));
+        r.guarded(&t, "helpers it waits on", |r| {
+            r.set_json(&t, "$.waits_on_helpers", json!([]));
+            if running {
+                r.set_state(&helper, "warm");
+            }
+        });
+    }
 
     // A helper of its own still at work: running, holding background work,
     // or held itself (a wake of its own).
