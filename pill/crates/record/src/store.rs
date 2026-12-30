@@ -3887,26 +3887,39 @@ impl SqliteStore {
         refusable(done)
     }
 
+    /// [`Self::curated`] of what a search or a read by ids found: the
+    /// documents whose words are there, the next open told where one's are
+    /// not.
+    fn curated_found(&self, done: R<crate::curated::Found>) -> Result<Vec<crate::curated::CuratedHit>, StoreError> {
+        let found = self.curated(done)?;
+        if let Some(err) = &found.damage {
+            crate::curated::note_damage(&self.conn, self.reader, err);
+        }
+        Ok(found.hits)
+    }
+
     /// Memory's curated tier (`curated_fts`, schema 5): the documents of
     /// `kinds` that hold any of `words` (as [`Self::curated_terms`] takes
     /// them), best first by BM25, said within `[after, before)`, at most
     /// `limit`. Only what `reach` lets in is ever read: audience, project
     /// and its memory's start, and a rule's role are held in SQL, and each
     /// board post's channel to its board's gate, before a document is
-    /// given. None for a reach of nothing.
+    /// given. None for a reach of nothing. One whose words are gone from a
+    /// damaged index is left out, and the next open puts it right.
     #[allow(clippy::too_many_arguments)]
     pub fn curated_search(&self, reach: &crate::curated::CuratedReach, words: &str, kinds: &[&str], after: Option<Millis>, before: Option<Millis>, limit: u32) -> Result<Vec<crate::curated::CuratedHit>, StoreError> {
         let terms = recall_terms(words);
-        self.curated(crate::curated::search(&self.conn, reach, &terms, kinds, after, before, limit))
+        self.curated_found(crate::curated::search(&self.conn, reach, &terms, kinds, after, before, limit))
     }
 
     /// The documents named by `ids` (`<kind>:<row id>`, three at most) of
     /// `kinds`, said within `[after, before)`, each only where `reach` lets
     /// it in, held in SQL as [`Self::curated_search`] holds what it finds:
     /// an id from outside the record (a planner's answer) never reads a
-    /// document the caller could not have found.
+    /// document the caller could not have found. One whose words are gone
+    /// from a damaged index is left out, and the next open puts it right.
     pub fn curated_get_by_ids(&self, reach: &crate::curated::CuratedReach, ids: &[String], kinds: &[&str], after: Option<Millis>, before: Option<Millis>) -> Result<Vec<crate::curated::CuratedHit>, StoreError> {
-        self.curated(crate::curated::get_by_ids(&self.conn, reach, ids, kinds, after, before))
+        self.curated_found(crate::curated::get_by_ids(&self.conn, reach, ids, kinds, after, before))
     }
 
     /// The catalogue Memory's planner chooses from: ids, kinds, titles and

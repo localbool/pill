@@ -1039,17 +1039,82 @@ pub(crate) fn create_curated(conn: &Connection) -> rusqlite::Result<()> {
 /// - Where looking at it fails in SQL, or a search or a change failed on it
 ///   since ([`crate::curated::doubted`]), what a search finds documents by
 ///   is made again first ([`crate::curated::mend`]), in a transaction of its
-///   own. Where that fails (a page of the file is damaged, which can be
-///   neither cleared nor dropped), all of it is rolled back and the tier is
-///   brought in step as it is: searches go on failing, the record opens, and
-///   `curated_state` stays `dirty`, so the next open tries again.
+///   own; where a page of that is damaged, which can be neither cleared nor
+///   dropped, in tables of its own beside the damaged ones
+///   ([`crate::curated::mend_aside`]). Where that fails for damage too, no
+///   search and no change of a document would work, so the tier is not left
+///   as it is ([`past_damage`]); for anything else, all of it is rolled back
+///   and the tier is brought in step as it is, and `curated_state` stays
+///   `dirty`, so the next open tries again. Never where its documents are
+///   damaged ([`crate::curated::docs_sound`]): the tier is made again, that
+///   with it.
+/// - Where an open before this one put it out of use
+///   ([`crate::curated::put_out`]), it is made again from the live rows:
+///   what it holds was not followed since, a purge least of all.
 /// - Where its tables are not the shape this build makes
 ///   ([`crate::curated::shaped_as_built`]), or bringing them in step fails
 ///   (a table of its own gone, a trigger an older build left), what that did
-///   is rolled back and the tier is made again from the live rows. Only
-///   where that fails too is the record not opened: who may be given each
-///   document could not be checked.
+///   is rolled back and the tier is made again from the live rows.
+/// - Where that fails for damage too, the damaged tables are left where they
+///   are under another name, and the tier made again beside them; and where
+///   not even that can be done, the record opens with the tier out of use
+///   ([`past_damage`]). So it is where nothing fails, but a page of what is
+///   to be dropped or cleared is not proven to be the tier's alone.
+///
+/// What says nothing of the tier (busy, a full disk, an I/O error) fails the
+/// open wherever it happens, with the tier as it was: the next one tries
+/// again.
 pub(crate) fn ensure_curated(conn: &Connection, check: bool) -> rusqlite::Result<()> {
+    match bring_curated(conn, check) {
+        // Never in a caller's transaction: after a damaged page SQLite takes
+        // no write until the whole of it is rolled back.
+        Err(err) if conn.is_autocommit() && crate::curated::damaged(&err) => past_damage(conn, &err),
+        done => done,
+    }
+}
+
+/// Opens the record past a curated tier that can be neither brought in step
+/// nor dropped and made again (`err`): a page under one of its tables is
+/// damaged.
+///
+/// All of its tables are set aside, renamed and never read, and it is made
+/// again from the live rows, in one transaction
+/// ([`crate::curated::set_tier_aside`]): searches and changes work at once,
+/// and only what enrichments wrote is let go, as wherever it is made again.
+/// Where that fails (its index over `curated_doc` is damaged, or has pages
+/// that may be another's, and SQLite cannot rename it; a live row's own
+/// table is damaged), all of it is
+/// rolled back and the tier is put out of use until an open can make it
+/// ([`crate::curated::put_out`]): nothing is found in it, since who may be
+/// given each document could not be checked, and no change is held up by it.
+/// Only where that cannot be written either is the record not opened.
+fn past_damage(conn: &Connection, err: &rusqlite::Error) -> rusqlite::Result<()> {
+    eprintln!("pill-record: warning: the curated tier is damaged and could not be made again in place ({err}): set aside, and made again beside it from the live rows (what enrichments wrote is let go)");
+    let beside = |conn: &Connection| {
+        crate::curated::set_tier_aside(conn)?;
+        make_curated(conn)
+    };
+    let err = match in_savepoint(conn, "curated_aside", beside) {
+        Ok(()) => {
+            crate::curated::drop_aside(conn);
+            return Ok(());
+        }
+        Err(err) if transient(&err) => return Err(err),
+        Err(err) => err,
+    };
+    eprintln!("pill-record: warning: the curated tier could not be made again ({err}): Memory finds nothing in it until it is, tried at the next open; what is damaged may be the tier, or a table of the record's own it is made from");
+    match in_savepoint(conn, "curated_out", |conn| crate::curated::put_out(conn, false)) {
+        Err(err) if !transient(&err) => {
+            in_savepoint(conn, "curated_out", |conn| crate::curated::put_out(conn, true))?;
+            crate::curated::drop_aside(conn);
+            Ok(())
+        }
+        done => done,
+    }
+}
+
+/// [`ensure_curated`], but for damage the tier cannot be made again over.
+fn bring_curated(conn: &Connection, check: bool) -> rusqlite::Result<()> {
     let there: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('curated_doc', 'curated_fts')", [], |row| row.get(0))?;
     if there != 2 {
         return in_savepoint(conn, "curated_create", make_curated);
@@ -1057,6 +1122,16 @@ pub(crate) fn ensure_curated(conn: &Connection, check: bool) -> rusqlite::Result
     if !crate::curated::shaped_as_built(conn)? {
         eprintln!("pill-record: the curated tier's tables are not the shape this build makes: made again from the live rows (what enrichments wrote is let go)");
         return in_savepoint(conn, "curated_rebuild", make_curated);
+    }
+    match crate::curated::out_of_use(conn) {
+        Ok(true) => {
+            eprintln!("pill-record: the curated tier was out of use: made again from the live rows (what enrichments wrote is let go)");
+            return in_savepoint(conn, "curated_rebuild", make_curated);
+        }
+        Err(err) if transient(&err) => return Err(err),
+        // What does not say so does not take what bringing it in step says
+        // either, so that fails and it is made again.
+        Ok(false) | Err(_) => {}
     }
     if !check {
         match crate::curated::in_step(conn) {
@@ -1071,20 +1146,23 @@ pub(crate) fn ensure_curated(conn: &Connection, check: bool) -> rusqlite::Result
         Err(err) if transient(&err) => return Err(err),
         Err(_) => true,
     };
+    let again = |err: &rusqlite::Error| {
+        eprintln!("pill-record: warning: the curated tier could not be brought in step ({err}): rolled back, and made again from the live rows (what enrichments wrote is let go)");
+        in_savepoint(conn, "curated_rebuild", make_curated)
+    };
+    // Before anything is made again for documents that are not to be kept.
+    if doubted {
+        match crate::curated::docs_sound(conn) {
+            Ok(()) => {}
+            Err(err) if transient(&err) => return Err(err),
+            Err(err) => return again(&err),
+        }
+    }
     // Never inside another transaction, the check's below or a caller's:
     // where it fails on a damaged page, SQLite takes no write after it, not
     // even past a rollback to a savepoint, until the whole transaction is
     // rolled back. An open has none here; a caller's leaves it to the next.
-    let mended = !doubted
-        || conn.is_autocommit()
-            && match in_savepoint(conn, "curated_mend", crate::curated::mend) {
-                Ok(()) => true,
-                Err(err) if transient(&err) => return Err(err),
-                Err(err) => {
-                    eprintln!("pill-record: warning: what Memory's curated index is searched by could not be made again ({err}): left as it is, to be tried again at the next open");
-                    false
-                }
-            };
+    let mended = !doubted || conn.is_autocommit() && mend_curated(conn)?;
     // In one transaction where none is open (one commit, not one a
     // write); inside the caller's where one is. A failure is rolled back
     // to here, never half applied.
@@ -1102,9 +1180,30 @@ pub(crate) fn ensure_curated(conn: &Connection, check: bool) -> rusqlite::Result
             eprintln!("pill-record: the curated tier could not be brought in step ({err}): rolled back and kept, to be tried again at the next open");
             Err(err)
         }
+        Err(err) => again(&err),
+    }
+}
+
+/// What a search finds documents by made again from their words, in place
+/// or, where a page of it is damaged, beside it: whether it was. Nothing is
+/// changed where it was not; fails where that is for damage.
+fn mend_curated(conn: &Connection) -> rusqlite::Result<bool> {
+    let mut mended = in_savepoint(conn, "curated_mend", crate::curated::mend);
+    if mended.as_ref().is_err_and(crate::curated::damaged) {
+        mended = in_savepoint(conn, "curated_mend_aside", crate::curated::mend_aside);
+        if mended.is_ok() {
+            eprintln!("pill-record: warning: what Memory's curated index is searched by was damaged: set aside, and made again beside it from the words kept");
+            crate::curated::drop_aside(conn);
+        }
+    }
+    match mended {
+        Ok(()) => Ok(true),
+        // Damaged and not to be replaced: every search and every change of a
+        // document would fail on it, so it is not left in use.
+        Err(err) if transient(&err) || crate::curated::damaged(&err) => Err(err),
         Err(err) => {
-            eprintln!("pill-record: warning: the curated tier could not be brought in step ({err}): rolled back, and made again from the live rows (what enrichments wrote is let go)");
-            in_savepoint(conn, "curated_rebuild", make_curated)
+            eprintln!("pill-record: warning: what Memory's curated index is searched by could not be made again ({err}): left as it is, to be tried again at the next open");
+            Ok(false)
         }
     }
 }
@@ -1120,7 +1219,7 @@ fn make_curated(conn: &Connection) -> rusqlite::Result<()> {
 /// Whether an error says nothing of the tier itself, only of this moment:
 /// another connection holds the database or a table, the disk is full, an
 /// I/O call failed, or memory ran out. Tried again, it may pass.
-fn transient(err: &rusqlite::Error) -> bool {
+pub(crate) fn transient(err: &rusqlite::Error) -> bool {
     use rusqlite::ErrorCode::*;
     matches!(err.sqlite_error_code(), Some(DatabaseBusy | DatabaseLocked | DiskFull | SystemIoFailure | OutOfMemory))
 }
@@ -1740,6 +1839,11 @@ fn check_partial(conn: &Connection, index: &str, predicate: &str) -> Result<(), 
 /// indexes on columns and on what is inside its JSON, and the tables beside
 /// the rows, with each partial index's `WHERE` ([`PARTIAL_INDEXES`]). Run on every open, so a record whose shape has drifted from
 /// the code is caught there and not by a query that fails later.
+///
+/// Not Memory's curated tier where it is out of use
+/// ([`crate::curated::out_of_use`]): it may be damaged or partly gone, even
+/// to be looked at (FTS5 reads its tables to say what columns it has), and
+/// nothing reads or writes it until an open makes it again.
 pub fn verify(conn: &Connection) -> Result<(), SchemaError> {
     for kind in RowKind::ALL {
         let name = table(*kind);
@@ -1762,10 +1866,12 @@ pub fn verify(conn: &Connection) -> Result<(), SchemaError> {
             }
         }
     }
-    for (table, cols) in CORE_TABLES {
+    let out = crate::curated::out_of_use(conn)?;
+    let left_be = |name: &str| out && crate::curated::CURATED_OBJECTS.contains(&name);
+    for (table, cols) in CORE_TABLES.iter().filter(|(table, _)| !left_be(table)) {
         check_table(conn, table, cols)?;
     }
-    for (index, cols) in CORE_INDEXES {
+    for (index, cols) in CORE_INDEXES.iter().filter(|(index, _)| !left_be(index)) {
         check_index(conn, index, cols)?;
     }
     for (index, predicate) in PARTIAL_INDEXES {
@@ -1782,6 +1888,23 @@ mod tests {
         rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), Some("synthetic".into()))
     }
 
+    /// The curated tier's shape is checked as any table's is, but where the
+    /// tier is said to be out of use: not where nothing says so.
+    #[test]
+    fn a_curated_tier_out_of_use_is_not_looked_at() {
+        for gone in ["DROP INDEX curated_doc_scope", "DROP TABLE curated_doc", "DROP TABLE curated_fts"] {
+            let conn = &Connection::open_in_memory().unwrap();
+            create(conn).unwrap();
+            verify(conn).unwrap();
+            conn.execute_batch(gone).unwrap();
+            assert!(matches!(verify(conn), Err(SchemaError::Drift(_))), "{gone}: in use");
+            crate::curated::put_out(conn, false).unwrap();
+            verify(conn).unwrap();
+            conn.execute_batch("DROP TABLE curated_state").unwrap();
+            assert!(matches!(verify(conn), Err(SchemaError::Drift(_))), "{gone}: nothing says it is out of use");
+        }
+    }
+
     /// Only an error about the tier itself makes it again from nothing: a
     /// lock, a full disk or an I/O failure is passed on with the tier kept.
     #[test]
@@ -1794,6 +1917,67 @@ mod tests {
             assert!(!transient(&sqlite_error(code)), "{code} says something of the tier");
         }
         assert!(!transient(&rusqlite::Error::QueryReturnedNoRows));
+    }
+
+    /// Damage the tier is set aside for, met while the record is held by
+    /// another or the disk is full: the open fails for that, and nothing of
+    /// the tier is touched, named otherwise or put out of use. Once it has
+    /// passed, the next open makes the tier again.
+    #[test]
+    fn a_passing_error_leaves_a_damaged_curated_tier_as_it_is() {
+        use rusqlite::ErrorCode::{DatabaseBusy, DiskFull};
+        const POSTS: i64 = 60;
+        let path = std::env::temp_dir().join(format!("pill-curated-passing-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let conn = Connection::open(&path).unwrap();
+        create(&conn).unwrap();
+        for n in 0..POSTS {
+            let id = format!("bpo_01MA{n:022}");
+            let post = serde_json::json!({
+                "id": id, "seq": n, "channel": "bch_01M97JDN156SG6Y6BCW7BDJDYG", "project": "prj_01M9KZ0000000000000000000P", "path": "dev/hub",
+                "by": { "kind": "hub" }, "body": format!("Plover tally {n} {}", "roost ".repeat(300)), "at": 1, "rev": 1, "created_rev": 1,
+            });
+            conn.execute("INSERT INTO r_board_post (id, rev, created_rev, gone, body, project) VALUES (?1, 1, 1, 0, ?2, 'prj_01M9KZ0000000000000000000P')", rusqlite::params![id, post.to_string()]).unwrap();
+        }
+        ensure_curated(&conn, true).unwrap();
+        let root: i64 = conn.query_row("SELECT rootpage FROM sqlite_master WHERE name = 'curated_fts_content'", [], |row| row.get(0)).unwrap();
+        let size: i64 = conn.query_row("PRAGMA page_size", [], |row| row.get(0)).unwrap();
+        drop(conn);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[((root - 1) * size) as usize..(root * size) as usize].fill(0);
+        std::fs::write(&path, bytes).unwrap();
+
+        let left = |conn: &Connection| -> (Vec<String>, i64, bool) {
+            let names = conn.prepare("SELECT name || coalesce(sql, '') FROM sqlite_master ORDER BY 1").unwrap().query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+            let docs = conn.query_row("SELECT count(*) FROM curated_doc", [], |row| row.get(0)).unwrap();
+            (names, docs, conn.query_row("SELECT stamp LIKE 'derived=%' FROM curated_state", [], |row| row.get(0)).unwrap())
+        };
+        let was = left(&Connection::open(&path).unwrap());
+        assert_eq!((was.1, was.2), (POSTS, true));
+
+        let holder = Connection::open(&path).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let conn = Connection::open(&path).unwrap();
+        conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let busy = ensure_curated(&conn, false).unwrap_err();
+        assert_eq!(busy.sqlite_error_code(), Some(DatabaseBusy), "{busy}");
+        holder.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(left(&conn), was, "held by another");
+
+        let pages: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0)).unwrap();
+        conn.query_row(&format!("PRAGMA max_page_count = {pages}"), [], |_| Ok(())).unwrap();
+        let full = ensure_curated(&conn, false).unwrap_err();
+        assert_eq!(full.sqlite_error_code(), Some(DiskFull), "{full}");
+        assert!(conn.is_autocommit(), "nothing left open");
+        assert_eq!(left(&conn), was, "a full disk");
+        drop(conn);
+
+        let conn = Connection::open(&path).unwrap();
+        ensure_curated(&conn, false).unwrap();
+        let found: i64 = conn.query_row("SELECT count(*) FROM curated_fts JOIN curated_doc d ON d.fts = curated_fts.rowid WHERE curated_fts MATCH 'plover'", [], |row| row.get(0)).unwrap();
+        assert_eq!(found, POSTS, "made again once it has passed");
+        drop((conn, holder));
+        let _ = std::fs::remove_file(&path);
     }
 
     /// How SQLite will read a query, in its own words.
