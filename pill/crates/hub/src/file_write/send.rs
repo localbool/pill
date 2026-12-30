@@ -13,24 +13,27 @@
 //! 3. The source looked up ([`look`]): that the thread may read it, that it
 //!    is not too large, nor (by its name) the file it would be sent over.
 //!    Nothing of it stays open, and none of the few saves held whole at once
-//!    is taken, for the member may be asked next.
+//!    is taken, for the member may be asked next: at most a live file's
+//!    first piece is kept.
 //! 4. The member's yes, where his approvals ask for one: to this file, sent
 //!    this way, alone.
-//! 5. The source looked up again, held to be the one he was asked about,
-//!    and opened; the thread and the machine looked at again.
+//! 5. Where he was asked, for this or for the source, the source looked up
+//!    again and held to be the one he was asked about; then opened, before
+//!    any folder is made for it; the thread and the machine looked at again.
 //! 6. The folder made, the file there read and its lease minted.
 //! 7. Every chunk staged, its hash worked out as it goes and held to the
 //!    record's where it names one; the stage dropped on any failure.
 //! 8. The thread and the machine looked at once more, and the save put in
-//!    place in one go, what it replaces kept first
-//!    ([`Writes::agent_commit`]).
+//!    place in one go over the version read in step 6, what it replaces
+//!    kept first ([`Writes::agent_commit`]): a file changed, made or deleted
+//!    there while the bytes came is left as it is, and the call refused.
 
 use pill_proto::{AttachmentId, AttachmentMeta, ContactId, DeliverableId, DeliverableRevisionId, WikiAsset};
 use serde_json::{json, Value};
 
 use super::*;
 use crate::deliverables::{Deliverables, Found, Picked, ToolError};
-use crate::file_save::{kept_attachment, same_file, stage, too_large, wiki_picture, wiki_picture_source, SaveError, Source, SAVE_FILE_MOST};
+use crate::file_save::{kept_attachment, same_file_on, stage, too_large, wiki_picture, wiki_picture_source, SaveError, Source, SAVE_FILE_MOST};
 use crate::files::{AgentPieces, HostGrant};
 use crate::way_in::WayIn;
 
@@ -187,23 +190,29 @@ impl<'a> Looked<'a> {
     }
 
     /// Whether it is, by its name, the very file at `path` on `node`.
-    fn is_at(&self, node: &NodeId, path: &str) -> bool {
+    async fn is_at(&self, record: &Record, node: &NodeId, path: &str) -> bool {
         match self {
             Looked::Workspace { pieces, .. } => {
                 let (at, from) = pieces.at();
-                at == node && same_file(from, path)
+                at == node && same_file_on(record, node, from, path).await
             }
-            Looked::Deliverable { found, .. } => found.is_at(node, path),
+            Looked::Deliverable { found, .. } => found.is_at(record, node, path).await,
             Looked::Attachment { .. } | Looked::Wiki(_) => false,
         }
     }
 
+    /// Whether the member was asked for it, and so waited for, as it was
+    /// looked up.
+    fn asked(&self) -> bool {
+        matches!(self, Looked::Deliverable { found: Found::Live(live), .. } if live.asked())
+    }
+
     /// Refused where it is too large, or the file it would be sent over.
-    fn sends_to(&self, node: &NodeId, path: &str) -> Result<(), String> {
+    async fn sends_to(&self, record: &Record, node: &NodeId, path: &str) -> Result<(), String> {
         if let Some(size) = self.size().filter(|size| *size > SAVE_FILE_MOST) {
             return Err(too_large(size));
         }
-        if self.is_at(node, path) {
+        if self.is_at(record, node, path).await {
             return Err(format!("{path} is the file it would be sent from: nothing was sent"));
         }
         Ok(())
@@ -288,25 +297,27 @@ impl Writes<'_> {
         let target = self.agent_target(way, thread, asked.node.as_deref(), asked.place.as_ref(), &[&asked.path]).await?;
         no_secret_named(&target.paths)?;
 
-        // The source, looked up and let go of: nothing of it is held while
-        // the member is asked.
+        // The source, looked up and not opened: no file, and no place among
+        // the few held whole, is held while the member is asked.
         let files = way.files().ok_or("this hub reaches no machines")?;
-        let looked = look(way, files, thread, &from, None).await?;
-        looked.sends_to(&target.node, &target.paths[0])?;
+        let mut looked = look(way, files, thread, &from, None).await?;
+        looked.sends_to(&way.record, &target.node, &target.paths[0]).await?;
         let identity = looked.identity();
-        let grant = looked.grant();
 
         let flags = [u8::from(asked.create_only), u8::from(asked.create_parents)];
         let mut parts: Vec<&[u8]> = vec![SEND_TOOL.as_bytes(), &flags, asked.expected_sha256.as_deref().unwrap_or_default().as_bytes()];
         parts.extend(identity.iter().map(String::as_bytes));
-        let target = self.agent_confirmed(way, thread, HostOp::Write, target, &change_of(&parts)).await?;
+        let (target, waited) = self.agent_asked(way, thread, HostOp::Write, target, &change_of(&parts)).await?;
 
-        // Looked up afresh: read no more by the thread, or another file by
-        // now, it is not sent.
-        let looked = look(way, files, thread, &from, grant).await?;
-        looked.sends_to(&target.node, &target.paths[0])?;
-        if looked.identity() != identity {
-            return Err(SOURCE_CHANGED.into());
+        // The member was waited for, by this ask or by the look's own: looked
+        // up afresh. Read no more by the thread, or another file by now, it
+        // is not sent. With no one waited for, the look just made stands.
+        if waited || looked.asked() {
+            looked = look(way, files, thread, &from, looked.grant()).await?;
+            looked.sends_to(&way.record, &target.node, &target.paths[0]).await?;
+            if looked.identity() != identity {
+                return Err(SOURCE_CHANGED.into());
+            }
         }
         let said = looked.said();
         let own = match &looked {
@@ -314,6 +325,9 @@ impl Writes<'_> {
             Looked::Deliverable { found: Found::Live(live), .. } => live.answered.clone(),
             _ => None,
         };
+        // Before any folder is made or the file there is read, though one held
+        // whole then keeps its place through both: only opening it tells that
+        // it can be read, and one that cannot leaves no empty folder behind.
         let (mut source, expected_source) = looked.open(way, thread).await?;
 
         // Opening it may have waited: what the thread may write there now.
@@ -328,11 +342,16 @@ impl Writes<'_> {
         }
         let reply = self.agent_stat_to_write(&target, &path).await?;
         // By the path the machine resolved, too.
-        if own.is_some_and(|(node, from)| node == target.node.as_str() && same_file(&from, &reply.path)) {
-            return Err(format!("{} is the file it would be sent from: nothing was sent", reply.path));
+        if let Some((node, from)) = &own {
+            if node == target.node.as_str() && same_file_on(&way.record, &target.node, from, &reply.path).await {
+                return Err(format!("{} is the file it would be sent from: nothing was sent", reply.path));
+            }
         }
         let created = !reply.version.exists;
-        let expected = expected_there(&reply, asked.create_only, asked.expected_sha256.as_deref())?;
+        // Over the version read here whatever the call says of it: a large
+        // file may take minutes to come, and one changed there meanwhile is
+        // never replaced unseen (nor `created` said of one made meanwhile).
+        let expected = expected_there(&reply, asked.create_only, asked.expected_sha256.as_deref())?.unwrap_or_else(|| reply.version.clone());
         let lease = self.agent_lease(&target, reply, who, actor)?;
 
         let mut token = None;
@@ -349,7 +368,7 @@ impl Writes<'_> {
             }
         };
         let note = asked.note.unwrap_or_else(|| SEND_TOOL.to_owned());
-        let (new_version, snapshot_id) = self.agent_commit(way, thread, &lease, &path, &token, expected, note).await?;
+        let (new_version, snapshot_id) = self.agent_commit(way, thread, &lease, &path, &token, Some(expected), note).await?;
         Ok(json!({
             "node": lease.node,
             "path": lease.path,

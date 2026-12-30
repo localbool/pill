@@ -1801,18 +1801,24 @@ impl Writes<'_> {
     /// Having waited for it, that the thread may still change files at all,
     /// and what it may write there, are read again.
     async fn agent_confirmed(&self, way: &crate::way_in::WayIn, thread: &ThreadId, op: HostOp, target: AgentTarget, change: &str) -> Result<AgentTarget, String> {
+        self.agent_asked(way, thread, op, target, change).await.map(|(target, _)| target)
+    }
+
+    /// [`Writes::agent_confirmed`], and whether the member was asked, and so
+    /// waited for.
+    async fn agent_asked(&self, way: &crate::way_in::WayIn, thread: &ThreadId, op: HostOp, target: AgentTarget, change: &str) -> Result<(AgentTarget, bool), String> {
         no_secret_named(&target.paths)?;
         let paths: Vec<&str> = target.paths.iter().map(String::as_str).collect();
         let asked = self.files.confirm_host_file(&way.record, &Actor::Thread { thread: thread.clone() }, op, &target.node, &paths, change).await?;
         self.agent_may(way, thread).await?;
         if !asked {
-            return Ok(target);
+            return Ok((target, false));
         }
         let now = Box::pin(self.agent_target(way, thread, Some(target.node.as_str()), None, &paths)).await?;
         if now.node != target.node {
             return Err("this machine is no longer the one named".into());
         }
-        Ok(now)
+        Ok((now, true))
     }
 
     /// A file's version on `node` for an agent's change, and whether it

@@ -383,7 +383,11 @@ impl<'a> NodeSource<'a> {
     }
 
     /// With the member's yes to this very file, given to an earlier look at
-    /// it in the same call ([`NodeSource::grant`]): he is asked once.
+    /// it in the same call ([`NodeSource::grant`]): he is asked once a call.
+    /// A yes is to one call and never outlives it: where a send
+    /// ([`crate::file_write::SEND_TOOL`]) then waits too long for his yes to
+    /// the write, the same send made again asks him for this file again, and
+    /// waits on the ask of the write still open.
     pub(crate) fn granted(mut self, grant: Option<crate::files::HostGrant>) -> NodeSource<'a> {
         self.granted = grant;
         self
@@ -392,6 +396,11 @@ impl<'a> NodeSource<'a> {
     /// Let go of, but for the member's yes to its file, if he was asked.
     pub(crate) fn grant(self) -> Option<crate::files::HostGrant> {
         self.granted
+    }
+
+    /// Whether the member was asked for its file, and so waited for.
+    pub(crate) fn asked(&self) -> bool {
+        self.granted.as_ref().is_some_and(crate::files::HostGrant::asked)
     }
 
     /// Its size, once its first piece is read ([`NodeSource::first`]).
@@ -785,7 +794,7 @@ async fn files_save_from_node(way: &WayIn, thread: &ThreadId, asked: NodeSaveArg
     // a file is never saved over itself by the same name.
     node.first().await?;
     let (source_node, named) = node.answered.clone().unwrap_or_default();
-    if !hub && source_node == dest.node.as_str() && same_file(&named, lease.path()) {
+    if !hub && source_node == dest.node.as_str() && same_file_on(&way.record, &dest.node, &named, lease.path()).await {
         return Err(format!("{} is the file it would be saved from: nothing was saved", lease.path()));
     }
     let mut source = Source::Node(Box::new(node));
@@ -850,9 +859,33 @@ async fn wiki_asset_save(way: &WayIn, thread: &ThreadId, asked: WikiAssetSaveArg
 
 /// Whether two paths name one file as written: the same, `file://` and a
 /// trailing separator aside (neither resolved nor followed through a link).
-pub(crate) fn same_file(a: &str, b: &str) -> bool {
-    let norm = |p: &str| p.trim().strip_prefix("file://").unwrap_or(p.trim()).trim_end_matches(['/', '\\']).to_owned();
+fn same_file(a: &str, b: &str) -> bool {
+    let norm = |p: &str| bare(p).trim_end_matches(['/', '\\']).to_owned();
     norm(a) == norm(b)
+}
+
+/// A path as named, `file://` aside.
+fn bare(path: &str) -> &str {
+    let path = path.trim();
+    path.strip_prefix("file://").unwrap_or(path)
+}
+
+/// Whether two paths name one file on `node`: as written ([`same_file`]), or
+/// with `~` written out as the home folder that machine said is its own
+/// ([`pill_proto::same_folder`]). Never guessed: with none said, `~/a` is
+/// not told to be `/Users/ana/a`, and a save of the one over the other goes
+/// on, whole and what it replaces kept.
+pub(crate) async fn same_file_on(record: &crate::record::Record, node: &NodeId, a: &str, b: &str) -> bool {
+    if same_file(a, b) {
+        return true;
+    }
+    let (a, b) = (bare(a), bare(b));
+    if !a.starts_with('~') && !b.starts_with('~') {
+        return false;
+    }
+    let id = node.clone();
+    let home = record.read_fast(move |store| Ok(store.find::<pill_proto::Node>(id.as_str())?.and_then(|row| row.home))).await.ok().flatten();
+    home.is_some_and(|home| pill_proto::same_folder(a, b, &home))
 }
 
 #[cfg(test)]
@@ -886,6 +919,7 @@ mod tests {
     fn the_same_file_is_told_apart_from_another() {
         assert!(same_file("/a/b.txt", "/a/b.txt") && same_file("file:///a/b.txt", " /a/b.txt"));
         assert!(!same_file("/a/b.txt", "/a/c.txt"));
+        assert!(!same_file("~/b.txt", "/Users/ana/b.txt"), "`~` is told by a home alone (`same_file_on`)");
     }
 
     /// A kept file is read a chunk of at most 1 MiB at a time, and bytes

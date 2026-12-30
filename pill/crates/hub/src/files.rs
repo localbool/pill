@@ -2871,8 +2871,8 @@ impl Files {
         match once {
             Some(held) => {
                 if !held.as_ref().is_some_and(|grant| grant.node == node && grant.path == path) {
-                    self.confirm_host_file_access(record, actor, HostOp::Save, &node, &[&path]).await?;
-                    *held = Some(HostGrant { node: node.clone(), path: path.clone() });
+                    let asked = self.confirm_host_file(record, actor, HostOp::Save, &node, &[&path], "").await?;
+                    *held = Some(HostGrant { node: node.clone(), path: path.clone(), asked });
                 }
             }
             None => self.confirm_host_file_access(record, actor, if matches!(order, Order::List { .. }) { HostOp::List } else { HostOp::Read }, &node, &[&path]).await?,
@@ -5844,6 +5844,15 @@ fn said_path(path: &str) -> String {
 pub(crate) struct HostGrant {
     node: NodeId,
     path: String,
+    /// Whether he was asked, and so waited for: not where his approvals ask
+    /// nothing of it.
+    asked: bool,
+}
+
+impl HostGrant {
+    pub(crate) fn asked(&self) -> bool {
+        self.asked
+    }
 }
 
 /// What a thread does with another machine's files, as the member is asked

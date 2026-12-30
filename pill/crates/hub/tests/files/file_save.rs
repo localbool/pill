@@ -130,9 +130,15 @@ pub(super) fn serve_machine(mut node: StandIn, machine: Arc<Mutex<Machine>>) {
                         let mut held = machine.lock().unwrap();
                         held.commits.push(order.clone());
                         let path = order.args.path.clone();
-                        let replaced = held.saved.insert(path, staged.clone()).is_some();
-                        let snapshot_id = (replaced && !order.args.without_snapshot).then(|| "1-0123456789ab".to_owned());
-                        FileCommitOutcome::Committed { new_version: version(&staged), snapshot_id, lease_epoch: order.lease_epoch }
+                        let current = version(held.saved.get(&path).map_or(&[][..], Vec::as_slice));
+                        // As a node does: only over the version named.
+                        if order.args.expected_version.as_ref().is_some_and(|expected| !expected.same_content(&current)) {
+                            FileCommitOutcome::Conflict { current }
+                        } else {
+                            let replaced = held.saved.insert(path, staged.clone()).is_some();
+                            let snapshot_id = (replaced && !order.args.without_snapshot).then(|| "1-0123456789ab".to_owned());
+                            FileCommitOutcome::Committed { new_version: version(&staged), snapshot_id, lease_epoch: order.lease_epoch }
+                        }
                     };
                     node.send(&NodeFrame::FileCommitResult(FileCommitResult { id: order.id, outcome: Some(outcome), error: None })).await;
                 }
@@ -182,6 +188,12 @@ pub(super) fn noise_png(width: u32, height: u32) -> Vec<u8> {
 }
 
 pub(super) const SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\"><rect width=\"1\" height=\"1\"/></svg>";
+
+/// `node` said its home folder is `home`.
+pub(super) async fn said_home(hub: &pill_hub::Hub, node: &NodeId, home: &str) {
+    let said = pill_proto::command::NodeReported { node: node.clone(), os: "macOS 27".into(), sandbox: None, capacity: None, threads_dir: None, home: Some(home.into()) };
+    hub.record.hub(format!("home-said-{node}"), pill_proto::Command::HubNodeReported(said)).await.unwrap();
+}
 
 /// `node`'s place, once it said hello.
 pub(super) fn place_of(member: &mut Client, node: &NodeId) -> Value {
@@ -367,11 +379,15 @@ async fn a_machines_file_is_saved_a_piece_at_a_time() {
     assert_eq!((empty["bytes"].as_u64(), empty["sha256"].as_str()), (Some(0), Some(sha(b"").as_str())), "{empty}");
     assert_eq!(w.machine.lock().unwrap().stages.last().map(|stage| (stage.args.base64.is_empty(), stage.args.last)), Some((true, true)));
 
-    // Over itself: refused before anything is staged.
+    // Over itself, under `~` too once the machine said its home: refused
+    // before anything is staged.
     w.machine.lock().unwrap().source = bytes.clone();
+    said_home(&w.hub, &node, "/srv").await;
     let (_, _, stages, commits) = w.orders();
-    let why = w.call(&agent, "files_save_from_node", json!({ "node": node, "path": format!("{FOLDER}/same.bin"), "to": "same.bin" })).await.unwrap_err();
-    assert!(why.contains("the file it would be saved from"), "{why}");
+    for path in [format!("{FOLDER}/same.bin"), "~/finance/same.bin".to_owned()] {
+        let why = w.call(&agent, "files_save_from_node", json!({ "node": node, "path": path, "to": "same.bin" })).await.unwrap_err();
+        assert!(why.contains("the file it would be saved from"), "{path}: {why}");
+    }
     let (_, _, stages_after, commits_after) = w.orders();
     assert_eq!((stages_after, commits_after), (stages, commits), "nothing staged or committed");
 

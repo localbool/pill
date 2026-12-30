@@ -11207,7 +11207,7 @@ pub(crate) mod tests {
             assert!(allowed(tool, &caller), "{tool}");
         }
         assert!(CONTACT_RUN_TOOLS.is_empty(), "no other run tool is a contact's");
-        for never in ["thread_handoff", "thread_fork", "thread_move", "thread_link", "thread_set_target", "thread_set_vm_network", "discussion_create", "item_file", "item_claim", "board_post", "board_read", "project_create", "places_list", "settings_set", "record_rows", "threads_search", "thread_find", "files_list_on_node", "files_read_from_node", "files_find", "files_grep", "files_write_on_node", "files_edit_on_node", "files_move_on_node", "files_delete_on_node", "files_mkdir_on_node", "job_start", "sandbox_destroy", "sandbox_preview", "ask_raise", "routine_create", "wake_set", "account_add", "assistant_contact_approve"] {
+        for never in ["thread_handoff", "thread_fork", "thread_move", "thread_link", "thread_set_target", "thread_set_vm_network", "discussion_create", "item_file", "item_claim", "board_post", "board_read", "project_create", "places_list", "settings_set", "record_rows", "threads_search", "thread_find", "files_list_on_node", "files_read_from_node", "files_find", "files_grep", "files_write_on_node", "files_edit_on_node", "files_move_on_node", "files_delete_on_node", "files_mkdir_on_node", "files_send_to_node", "job_start", "sandbox_destroy", "sandbox_preview", "ask_raise", "routine_create", "wake_set", "account_add", "assistant_contact_approve"] {
             assert!(!allowed(never, &caller), "{never} is never a contact's");
         }
         let mut others = vec![ContactCaller::default(), ContactCaller::from(trusted.caps), ContactCaller { caps: pill_proto::Capabilities { run_tools: false, ..trusted.caps }, ..trusted }];

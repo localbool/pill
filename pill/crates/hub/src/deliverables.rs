@@ -2738,10 +2738,12 @@ pub(crate) enum Found<'a> {
 }
 
 impl Found<'_> {
-    /// Whether it is, by its name, the live file at `path` on `node`.
-    pub(crate) fn is_at(&self, node: &pill_proto::NodeId, path: &str) -> bool {
-        match self {
-            Found::Live(live) => live.answered.as_ref().is_some_and(|(at, named)| at == node.as_str() && crate::file_save::same_file(named, path)),
+    /// Whether it is, by its name, the live file at `path` on `node`
+    /// ([`crate::file_save::same_file_on`]).
+    pub(crate) async fn is_at(&self, record: &Record, node: &pill_proto::NodeId, path: &str) -> bool {
+        let Found::Live(live) = self else { return false };
+        match &live.answered {
+            Some((at, named)) if at == node.as_str() => crate::file_save::same_file_on(record, node, named, path).await,
             _ => false,
         }
     }
@@ -3001,7 +3003,7 @@ impl Deliverables {
         let (dest, lease) = crate::file_save::prepare(way, files, thread, &asked.to).await.map_err(save_refused)?;
         let found = self.found(way, files, thread, &picked, None).await?;
         // Never the file saved over itself: before anything is staged.
-        if found.is_at(&dest.node, lease.path()) {
+        if found.is_at(record, &dest.node, lease.path()).await {
             return Err(save_refused(format!("{} is the deliverable's own file: nothing was saved", lease.path())));
         }
         let (mut source, expected) = self.opened(record, thread, &picked, found).await?;

@@ -16,7 +16,7 @@ use crate::common;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::file_save::{binary, noise_png, place_of, serve_machine, sha, world as suite_world, Machine, World as Suite, FOLDER, SOURCE, SVG, T0};
+use super::file_save::{binary, noise_png, place_of, said_home, serve_machine, sha, world as suite_world, Machine, World as Suite, FOLDER, SOURCE, SVG, T0};
 use common::{Greeted, StandIn};
 use pill_hub::attachments::{keep_upload, Stores};
 use pill_proto::node_files::STAGE_CHUNK_MOST;
@@ -161,6 +161,7 @@ async fn a_threads_own_file_is_sent_in_chunks_and_never_shown() {
         let near = t.w.machine.lock().unwrap();
         assert!(near.reads.iter().all(|read| read.path == format!("{FOLDER}/out/take.bin") && read.thread.as_ref() == Some(&agent) && read.allowed_threads == Some(vec![agent.to_string()]) && read.length.unwrap() <= STAGE_CHUNK_MOST), "{:?}", near.reads);
         assert_eq!((near.stats.len(), near.stages.len(), near.commits.len()), (0, 0, 0), "nothing written where it runs");
+        assert_eq!(near.reads.len(), 4, "looked at once, no one being asked, then read in three chunks");
         let far = t.far.lock().unwrap();
         let walled = WriteAuthority::agent(vec![agent.to_string()]);
         assert_eq!(far.mkdirs.iter().map(|made| (made.args.path.as_str(), made.args.parents)).collect::<Vec<_>>(), [("/srv/inbox", true)]);
@@ -168,6 +169,7 @@ async fn a_threads_own_file_is_sent_in_chunks_and_never_shown() {
         assert!(far.stages.iter().all(|stage| pill_hub::pictures::base64_decode(&stage.args.base64).unwrap().len() as u64 <= STAGE_CHUNK_MOST && stage.authority == walled));
         let commit = far.commits.last().unwrap();
         assert_eq!((&commit.authority, commit.actor.as_str(), commit.args.note.as_deref(), commit.args.without_snapshot, commit.lease_epoch), (&walled, format!("thread:{agent}").as_str(), Some("the first take"), false, 3), "the hub's lease, past what wrote it");
+        assert_eq!(commit.args.expected_version.as_ref().map(|version| version.exists), Some(false), "over the version read: none");
         assert!(far.reads.is_empty() && far.aborts == 0);
     }
 
@@ -331,6 +333,14 @@ async fn what_a_thread_may_not_read_it_may_not_send() {
     meta["runs_at"] = json!(format!("node:{}", t.studio));
     std::fs::write(&index, meta.to_string()).unwrap();
     assert_eq!(t.refused(json!({ "attachment": away })).await, missing);
+    // The owner's assistant, who may read any file of his: told where it is.
+    t.w.member.harness("a-harness");
+    t.w.member.done("channel.add", json!({ "name": "Line", "kind": "example", "assistant": true }));
+    let assistant = t.w.hub.record.read(|store| Ok(store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.and_then(|w| w.assistant_thread))).await.unwrap().expect("the owner's assistant thread");
+    let before = t.asked();
+    let why = t.start(&assistant, json!({ "attachment": away })).await.unwrap().unwrap_err();
+    assert!(why.contains("that file is kept on another machine"), "{why}");
+    assert_eq!(t.asked(), before, "the studio was asked");
 
     let theirs = t.w.asset(&other, SVG, "theirs.svg");
     let nowhere = format!("was_{}", "0".repeat(26));
@@ -377,10 +387,10 @@ async fn one_too_large_or_changed_on_the_way_is_never_committed() {
     }
     t.w.machine.lock().unwrap().says_size = None;
 
-    // Looked at twice, a byte each; its first chunk is staged once its
-    // second is read, and its third says another size.
+    // Looked at once, a byte; its first chunk is staged once its second is
+    // read, and its third says another size.
     let (reads, before) = (t.w.orders().0, t.asked());
-    t.w.machine.lock().unwrap().resizes = Some((reads + 5, long.len() as u64 + 1));
+    t.w.machine.lock().unwrap().resizes = Some((reads + 4, long.len() as u64 + 1));
     let why = t.send(json!({ "from": "grows.bin" })).await.unwrap_err();
     assert!(why.contains("the file changed while it was read"), "{why}");
     let after = t.asked();
@@ -400,7 +410,8 @@ async fn one_too_large_or_changed_on_the_way_is_never_committed() {
     let docs = t.w.docs.clone();
     let logo = t.w.asset(&docs, SVG, "logo.svg");
     std::fs::write(t.w.asset_file(SVG), b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
-    let why = t.refused(json!({ "wiki_asset": logo })).await;
+    // Found out as it is opened, before the folder it would be in is made.
+    let why = t.refused(json!({ "wiki_asset": logo, "create_parents": true })).await;
     assert!(why.contains("no longer kept"), "{why}");
     assert_eq!(t.there(THERE), None);
     t.w.hub.stop().await;
@@ -408,7 +419,8 @@ async fn one_too_large_or_changed_on_the_way_is_never_committed() {
 
 /// A file is never sent over itself: by the path the call names, before
 /// anything is asked to be written, or by the one the machine resolves it
-/// to, before anything is staged.
+/// to, before anything is staged; `~` read as the home that machine said is
+/// its own, and never as any other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_file_is_never_sent_over_itself() {
     let mut t = world("send-itself").await;
@@ -430,6 +442,163 @@ async fn a_file_is_never_sent_over_itself() {
     t.far.lock().unwrap().resolves = None;
     let sent = t.start(&there, json!({ "from": "same.bin", "path": format!("{FOLDER}/copy.bin") })).await.unwrap().unwrap();
     assert_eq!(sent["bytes"], 2_000, "{sent}");
+
+    // Under `~`: told by the home the machine said, once it said one.
+    let under_home = t.on_node(&studio, "~/live.bin");
+    let (tilde, whole) = ("~/same.bin", "/Users/ana/same.bin");
+    t.start(&there, json!({ "from": tilde, "path": whole })).await.unwrap().expect("no home said: never guessed");
+    said_home(&t.w.hub, &studio, "/Users/ana").await;
+    for (args, asked) in [
+        (json!({ "from": tilde, "path": whole }), 0),
+        (json!({ "from": whole, "path": tilde }), 0),
+        (json!({ "from": tilde, "path": format!("file://{whole}") }), 0),
+        (json!({ "deliverable": under_home, "path": "/Users/ana/live.bin" }), 0),
+        (json!({ "from": tilde, "path": "/link/same.bin" }), 1),
+        (json!({ "deliverable": under_home, "path": "/link/live.bin" }), 1),
+    ] {
+        let resolved = if args.get("from").is_some() { whole } else { "/Users/ana/live.bin" };
+        t.far.lock().unwrap().resolves = (asked == 1).then(|| resolved.to_owned());
+        let before = t.asked();
+        let why = t.start(&there, args.clone()).await.unwrap().unwrap_err();
+        assert!(why.contains("the file it would be sent from"), "{args}: {why}");
+        let after = t.asked();
+        assert_eq!((after.0 - before.0, after.2, after.3), (asked, before.2, before.3), "{args}: nothing staged");
+    }
+    t.far.lock().unwrap().resolves = None;
+    t.start(&there, json!({ "from": tilde, "path": "/Users/bo/same.bin" })).await.unwrap().expect("another's home is another file");
+    // The same name on another machine is another file.
+    let on_suite = t.on_node(&t.w.node.clone(), "~/live.bin");
+    t.w.machine.lock().unwrap().source = binary(700);
+    t.start(&there, json!({ "deliverable": on_suite, "path": "/Users/ana/live.bin" })).await.unwrap().expect("another machine's");
+    t.w.hub.stop().await;
+}
+
+/// A send that says nothing of the file there lands only over the one it
+/// found: made or changed there while the bytes came, it is left as it is,
+/// the stage dropped; sent again, it is replaced and kept first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_changed_there_while_the_bytes_come_is_not_replaced() {
+    let mut t = world("send-meanwhile").await;
+    let take = binary((1 << 20) + 777);
+    let kept = t.w.keep(&take, "take.bin", "application/octet-stream");
+    for theirs in [b"made meanwhile".to_vec(), b"changed meanwhile".to_vec()] {
+        let (far, now) = (t.far.clone(), theirs.clone());
+        t.far.lock().unwrap().before_last_staged = Some(Box::pin(async move {
+            far.lock().unwrap().saved.insert(THERE.into(), now);
+        }));
+        let before = t.asked();
+        let why = t.send(json!({ "attachment": kept })).await.unwrap_err();
+        assert!(why.contains(THERE) && why.contains("changed meanwhile"), "{why}");
+        let after = t.asked();
+        assert_eq!((after.3 - before.3, after.4 - before.4), (1, 1), "refused by its machine, and its stage dropped");
+        assert_eq!(t.there(THERE), Some(theirs), "left as it is");
+    }
+    let sent = t.send(json!({ "attachment": kept })).await.unwrap();
+    assert_eq!((&sent["created"], &sent["snapshot_id"]), (&json!(false), &json!("1-0123456789ab")), "{sent}");
+    assert_eq!(t.there(THERE), Some(take));
+    t.w.hub.stop().await;
+}
+
+/// A deliverable's revision the hub keeps no file of is made again whole
+/// and sent: a proposal's patch over the kept file, and a machine's file
+/// standing in for its snapshot. One whose bytes are no longer the
+/// revision's is refused before any folder is made there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revision_kept_as_no_file_is_made_again_and_sent() {
+    const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    let mut t = world("send-rebuilt").await;
+    let agent = t.w.agent.clone();
+    let book = keep_upload(&Stores::under(&t.w.hub.config.data), &pill_office::blank_xlsx(), Some("plan.xlsx"), Some(XLSX), T0).unwrap();
+    let made = t.w.member.done("deliverable.register", json!({ "project": t.w.docs, "name": "plan.xlsx", "media_type": XLSX, "source": { "kind": "artifact", "attachment": book.id } }));
+    let plan = made["output"]["deliverable"]["deliverable"].as_str().unwrap().to_owned();
+    let base = t.revise(&plan, &book, None);
+    let patches = json!([{ "op": "xlsx_set_cell", "sheet": "Sheet1", "cell": "A1", "value": 5.0 }]);
+    let proposed = t.w.call(&agent, "deliverable_propose", json!({ "deliverable": plan, "base_revision": base, "patches": patches, "summary": "Five" })).await.unwrap();
+    let revision = proposed["revision_id"].as_str().unwrap_or_else(|| panic!("{proposed}")).to_owned();
+    let sent = t.send(json!({ "deliverable": plan, "revision": revision })).await.unwrap();
+    assert_eq!((&sent["source"], &sent["sha256"]), (&json!({ "kind": "deliverable", "deliverable": plan, "revision": revision }), &proposed["sha256"]), "{sent}");
+    let there = t.there(THERE).unwrap();
+    assert!(json!(sha(&there)) == proposed["sha256"] && sha(&there) != book.sha256, "the patched workbook, not the one under it");
+
+    let suite = t.w.node.clone();
+    let take = binary(3_000);
+    t.w.machine.lock().unwrap().source = take.clone();
+    let on_suite = t.on_node(&suite, SOURCE);
+    let made = t.w.member.done("deliverable.commit_revision", json!({ "deliverable": on_suite, "content_ref": { "kind": "node_snapshot", "node": suite, "path": SOURCE }, "sha256": sha(&take), "byte_size": take.len(), "summary": "As it is" }));
+    let revision = made["output"]["deliverable"]["revision"].as_str().unwrap().to_owned();
+    let sent = t.send(json!({ "deliverable": on_suite, "revision": revision })).await.unwrap();
+    assert_eq!((&sent["source"]["revision"], &sent["sha256"]), (&json!(revision), &json!(sha(&take))), "{sent}");
+    t.w.machine.lock().unwrap().source = binary(3_001);
+    let why = t.refused(json!({ "deliverable": on_suite, "revision": revision, "path": "/srv/new/take.bin", "create_parents": true })).await;
+    assert!(why.contains("no longer holds"), "{why}");
+    t.w.hub.stop().await;
+}
+
+/// Approvals that ask everything, and a deliverable that is another
+/// machine's live file: the member is asked for the copy, then for the
+/// write, and the yes to the copy holds for the whole send, though the file
+/// is looked up again after the second. It is to that one call: where he
+/// does not answer the second in time, the same send made again asks for the
+/// copy again and waits on the write's ask still open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_live_deliverables_copy_is_asked_for_once_a_send() {
+    let mut t = world("send-live-asked").await;
+    let files = t.w.hub.way.files().unwrap().clone();
+    files.set_host_ask_wait(Duration::from_secs(20));
+    let (agent, studio, suite) = (t.w.agent.clone(), t.studio.clone(), t.w.node.clone());
+    let bytes = binary(5_000);
+    t.far.lock().unwrap().source = bytes.clone();
+    let live = t.on_node(&studio, SOURCE);
+    t.w.member.done("workspace.set_asks_first", json!({ "asks_first": "everything" }));
+    let reads = |t: &World| t.far.lock().unwrap().reads.len();
+    let about = |asks: Vec<Ask>, what: &str| asks.into_iter().find(|ask| ask.title.starts_with(what)).unwrap_or_else(|| panic!("not asked to {what}"));
+
+    let pending = t.start(&agent, json!({ "deliverable": live }));
+    let copy = about(t.open_asks(1).await, "Copy");
+    assert!(copy.title.contains(SOURCE) && reads(&t) == 0, "asked before it is read: {}", copy.title);
+    t.answer(&copy, "yes");
+    let write = about(t.open_asks(1).await, "Write");
+    assert!(write.title.contains(THERE), "{}", write.title);
+    t.answer(&write, "yes");
+    let sent = pending.await.unwrap().unwrap();
+    assert_eq!((&sent["sha256"], t.asks().await.len()), (&json!(sha(&bytes)), 2), "asked once for each: {sent}");
+    assert_eq!(reads(&t), 2, "looked at before he was asked of the write, and again after");
+
+    // The write not answered in time.
+    let args = json!({ "deliverable": live, "path": "/srv/inbox/later.bin" });
+    let pending = t.start(&agent, args.clone());
+    let copy = about(t.open_asks(1).await, "Copy");
+    // Its own wait began with the ask; only the next is made short.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    files.set_host_ask_wait(Duration::from_millis(500));
+    t.answer(&copy, "yes");
+    let why = pending.await.unwrap().unwrap_err();
+    assert!(why.contains("Write /srv/inbox/later.bin") && why.contains("has not answered yet"), "{why}");
+    files.set_host_ask_wait(Duration::from_secs(20));
+    let write = about(t.open_asks(1).await, "Write");
+    let pending = t.start(&agent, args);
+    let again = about(t.open_asks(2).await, "Copy");
+    assert_ne!(again.id, copy.id, "a yes is to one call");
+    t.answer(&again, "yes");
+    t.answer(&write, "yes");
+    pending.await.unwrap().expect("sent, on the write's first ask");
+    assert_eq!(t.asks().await.len(), 5, "the copy asked twice, the write once");
+
+    // From another machine to the thread's own: the copy alone is asked for,
+    // and he was waited for, so the file is looked up again.
+    let place = place_of(&mut t.w.member, &studio);
+    let there = ThreadId::parse(&t.w.member.created("thread.create", json!({ "project": t.w.docs, "title": "On the studio", "folder": FOLDER, "place": place }))).unwrap();
+    t.w.machine.lock().unwrap().source = bytes.clone();
+    let near = t.on_node(&suite, SOURCE);
+    let pending = t.start(&there, json!({ "deliverable": near, "path": "/srv/inbox/near.bin" }));
+    let copy = about(t.open_asks(1).await, "Copy");
+    t.answer(&copy, "yes");
+    pending.await.unwrap().unwrap();
+    assert_eq!((t.asks().await.len(), t.w.orders().0), (6, 2), "looked up again once he answered");
+    // No one asked: looked at once, its first piece the one sent.
+    t.w.member.done("workspace.set_asks_first", json!({ "asks_first": "nothing" }));
+    t.start(&there, json!({ "deliverable": near, "path": "/srv/inbox/near.bin" })).await.unwrap().unwrap();
+    assert_eq!((t.asks().await.len(), t.w.orders().0), (6, 3), "read once");
     t.w.hub.stop().await;
 }
 
