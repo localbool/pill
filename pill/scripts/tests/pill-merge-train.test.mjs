@@ -38,6 +38,8 @@ import {
   touchesPdfWasm,
   WINDOWS_DESKTOP_SURFACE,
   WINDOWS_DESKTOP_TEST,
+  OFFLINE_SHARDS_SURFACE,
+  OFFLINE_SHARDS_TEST,
   CLIENT_LICENSES,
   PDF_FONT_PINS,
   touchesClientLicenses,
@@ -621,6 +623,18 @@ test("planVerification: what the Windows installer is made of runs its test, wit
   assert.deepEqual(planned(["pill/desktop/windows/installer-hooks.nsh", "pill/scripts/build-windows-desktop.sh"]), [want], "once");
   for (const file of ["pill/desktop/tauri.conf.json", "pill/desktop/tauri.windows.conf.json.md", "pill/desktop/windowsill.nsh", "pill/desktop/src/main.rs"]) assert.deepEqual(planned([file]), [], file);
   assert.deepEqual(planned(["pill/desktop/windows/installer-hooks.nsh"], fakeFs({})), [], "a tree without the test");
+});
+
+test("planVerification: the offline tests' splitter and ci.yml run the test of CI's shards and their gate", () => {
+  const fs = fakeFs({ [OFFLINE_SHARDS_TEST]: "" });
+  const want = { name: "pill/scripts: offline-tests.sh", cwd: ".", cmd: `bash ${OFFLINE_SHARDS_TEST}`, keys: ["scripts:offline-tests"] };
+  const planned = (files, tree = fs) => planVerification(files, tree).filter((s) => s.name === want.name);
+  for (const file of ["pill/scripts/ci/offline-tests.sh", ".github/workflows/ci.yml", OFFLINE_SHARDS_TEST]) assert.deepEqual(planned([file]), [want], file);
+  // Each is there: a file moved away would plan nothing, and say nothing.
+  for (const path of [...OFFLINE_SHARDS_SURFACE, OFFLINE_SHARDS_TEST]) assert.ok(existsSync(new URL(`../../../${path}`, import.meta.url)), path);
+  assert.deepEqual(planned([...OFFLINE_SHARDS_SURFACE, OFFLINE_SHARDS_TEST]), [want], "once");
+  for (const file of [".github/workflows/release.yml", "pill/scripts/ci/apt-install.sh", "docs/ci.yml"]) assert.deepEqual(planned([file]), [], file);
+  assert.deepEqual(planned([".github/workflows/ci.yml"], fakeFs({})), [], "a tree without the test");
 });
 
 test("planVerification: a change to pill-pdf-wasm, its prebuilt files or the toolchain pin runs its client-wasm-sources.sh --check (no build)", () => {

@@ -2,9 +2,10 @@
 # Tests of pill/scripts/tear-browser.sh, offline: a stand-in playwright-core folder (TEAR_BROWSER_PW_DIR: a
 # browsers.json naming chromium-headless-shell r1234, and a cli.js whose `install` makes the executable), a stand-in
 # tear-run (TEAR_RUN_BIN) that logs its arguments and the PLAYWRIGHT_BROWSERS_PATH it sees, and a HOME and
-# PLAYWRIGHT_BROWSERS_PATH of their own, so nothing here needs npm, tear or Chromium. Checks: no tear-browser
+# PLAYWRIGHT_BROWSERS_PATH of their own, and a PATH with no chrome-headless-shell of the machine's (sandbox images have
+# one in /usr/local/bin), so nothing here needs npm, tear or Chromium, nor finds one. Checks: no tear-browser
 # installed or no Chromium found skips with exit 0 (exit 3 with TEAR_BROWSER_REQUIRED=1) and runs nothing; the
-# headless shell where Playwright looks is used as it is; one named in TEAR_BROWSER_CHROME or CHROME, or in
+# headless shell where Playwright looks is used as it is; one named in TEAR_BROWSER_CHROME or CHROME, on PATH, or in
 # ~/.local/share/pill-chrome (before the older ~/.cache/pill-chrome), is linked under a scratch PLAYWRIGHT_BROWSERS_PATH
 # removed afterwards; TEAR_BROWSER_INSTALL=1
 # installs with the stand-in cli.js; --which prints the choice and runs nothing; arguments and the exit code pass
@@ -37,6 +38,23 @@ is() { # <name> <got> <want>
 says() { # <name> <file> <text>
   if grep -qF -- "$3" "$2"; then ok "$1"; else bad "$1: '$3' not in output: $(tail -n 6 "$2" | tr '\n' ' ')"; fi
 }
+
+# The caller's PATH without its chrome-headless-shell: a folder that has one is stood in for by links to all else in it
+# (node may well be beside it).
+hidden="" n=0
+IFS=: read -ra path_dirs <<<"$PATH"
+for d in ${path_dirs[@]+"${path_dirs[@]}"}; do
+  if [ -e "$d/chrome-headless-shell" ]; then
+    n=$((n + 1))
+    mkdir -p "$tmp/path/$n"
+    ln -s "$(cd "$d" && pwd -P)"/* "$tmp/path/$n/" || exit 1
+    rm "$tmp/path/$n/chrome-headless-shell"
+    d="$tmp/path/$n"
+  fi
+  hidden="$hidden${hidden:+:}$d"
+done
+export PATH="$hidden"
+is "no chrome-headless-shell of the machine's on PATH" "$(command -v chrome-headless-shell)" ""
 
 pw="$tmp/playwright-core"
 mkdir -p "$pw"
@@ -171,6 +189,11 @@ is "TEAR_BROWSER_CHROME before CHROME" "$(EXTRA_ENV="TEAR_BROWSER_CHROME=$tmp/sh
 linked $tmp/shells/other"
 is "CHROME not executable: none" "$(EXTRA_ENV="CHROME=$tmp/shells/missing" run "$tmp/out" --which; cat "$tmp/out")" "0
 none"
+exe "$tmp/onpath/chrome-headless-shell"
+is "chrome-headless-shell on PATH: linked" "$(PATH="$tmp/onpath:$PATH" run "$tmp/out" --which; cat "$tmp/out")" "0
+linked $tmp/onpath/chrome-headless-shell"
+is "CHROME before the one on PATH" "$(PATH="$tmp/onpath:$PATH" EXTRA_ENV="CHROME=$tmp/shells/chrome-headless-shell" run "$tmp/out" --which; cat "$tmp/out")" "0
+linked $tmp/shells/chrome-headless-shell"
 is "exit code passes through" "$(EXTRA_ENV="CHROME=$tmp/shells/chrome-headless-shell FAKE_EXIT=1" run "$tmp/out" test a.tear.tsx)" 1
 
 # --- bench/chrome.sh's cache: ~/.local/share/pill-chrome, then the older ~/.cache/pill-chrome -------------
