@@ -8,8 +8,8 @@ import { Words } from "../../../md/Words";
 import { Ic, ago } from "../../../ui";
 import { dayClock, isoTime } from "../../../times";
 import { clipPatch } from "../parsers/coding";
-import type { MatchFile, RecordRow, ResultRow, Section } from "../types";
-import { W } from "../words";
+import type { MatchFile, RecordRow, ResultRow, Section, Status } from "../types";
+import { say, statusSaid } from "../words";
 import { Block, More, Parted, useFirst } from "./parts";
 
 type Of<K extends Section["kind"]> = Extract<Section, { kind: K }>;
@@ -68,7 +68,7 @@ function Records(props: { s: Of<"records"> }): JSX.Element {
         </For>
       </ul>
       <Show when={list.long()}>
-        <More open={list.open()} all={W.all(props.s.rows.length)} onPress={list.toggle} />
+        <More open={list.open()} all={say("thread.native.showAll", { n: props.s.rows.length })} onPress={list.toggle} />
       </Show>
     </>
   );
@@ -98,7 +98,7 @@ function Results(props: { s: Of<"results"> }): JSX.Element {
         </For>
       </ol>
       <Show when={list.long()}>
-        <More open={list.open()} all={W.all(props.s.rows.length)} onPress={list.toggle} />
+        <More open={list.open()} all={say("thread.native.showAll", { n: props.s.rows.length })} onPress={list.toggle} />
       </Show>
     </>
   );
@@ -150,7 +150,7 @@ function Matches(props: { s: Of<"matches">; onOpenFile?: (path: string) => void 
         </For>
       </ul>
       <Show when={list.long()}>
-        <More open={list.open()} all={W.all(props.s.files.length)} onPress={list.toggle} />
+        <More open={list.open()} all={say("thread.native.showAll", { n: props.s.files.length })} onPress={list.toggle} />
       </Show>
     </>
   );
@@ -166,7 +166,7 @@ function Change(props: { s: Of<"diff"> }): JSX.Element {
         <Diff name={props.s.path} before="" after="" patch={patch()} numbered={props.s.numbered} label={props.s.path} overflow={overflowFor(props.s.path)} />
       </div>
       <Show when={list.long()}>
-        <More open={list.open()} all={W.allLines(props.s.lines)} onPress={list.toggle} />
+        <More open={list.open()} all={say("thread.pane.showAllLines", { n: props.s.lines })} onPress={list.toggle} />
       </Show>
     </>
   );
@@ -181,7 +181,7 @@ function Paper(props: { lines: number; children: JSX.Element }): JSX.Element {
         {props.children}
       </div>
       <Show when={list.long()}>
-        <More open={list.open()} all={W.allLines(props.lines)} onPress={list.toggle} />
+        <More open={list.open()} all={say("thread.pane.showAllLines", { n: props.lines })} onPress={list.toggle} />
       </Show>
     </>
   );
@@ -203,12 +203,19 @@ function Table(props: { s: Of<"table"> }): JSX.Element {
         </Show>
         <tbody>
           <For each={list.shown()}>
-            {(row) => (
-              <tr data-timed={props.s.cols.some((c) => c.time) ? "" : undefined}>
+            {(row, line) => (
+              <tr data-timed={props.s.cols.some((c) => c.time) ? "" : undefined} data-go={props.s.hrefs?.[line()] ? "" : undefined}>
                 <For each={props.s.cols}>
                   {(c, at) => (
-                    <td data-num={c.num ? "" : undefined} data-time={c.time ? "" : undefined} data-flag={c.flag ? (row[at()] === W.yes ? c.label : "") : undefined}>
-                      <Cell col={c} v={row[at()] ?? ""} />
+                    <td data-num={c.num ? "" : undefined} data-time={c.time ? "" : undefined} data-flag={c.flag ? (row[at()] === "yes" ? c.label : "") : undefined}>
+                      {/* What names the row leads to its page, and the whole row is its press. */}
+                      <Show when={at() === 0 && props.s.hrefs?.[line()]} fallback={<Cell col={c} v={row[at()] ?? ""} />}>
+                        {(href) => (
+                          <a class="na-row" href={href()} target="_blank" rel="noopener noreferrer">
+                            <Cell col={c} v={row[at()] ?? ""} />
+                          </a>
+                        )}
+                      </Show>
                     </td>
                   )}
                 </For>
@@ -218,7 +225,7 @@ function Table(props: { s: Of<"table"> }): JSX.Element {
         </tbody>
       </table>
       <Show when={list.long()}>
-        <More open={list.open()} all={W.all(props.s.rows.length)} onPress={list.toggle} />
+        <More open={list.open()} all={say("thread.native.showAll", { n: props.s.rows.length })} onPress={list.toggle} />
       </Show>
     </>
   );
@@ -232,10 +239,10 @@ function Cell(props: { col: Of<"table">["cols"][number]; v: string }): JSX.Eleme
         <When at={at()} />
       </Match>
       <Match when={props.col.flag}>
-        <Show when={props.v === W.yes} fallback={<span aria-hidden="true">–</span>}>
+        <Show when={props.v === "yes"} fallback={<span aria-hidden="true">–</span>}>
           <Ic i="i-check" class="ic s" />
         </Show>
-        <span class="sr">{props.v}</span>
+        <span class="sr">{props.v === "yes" ? say("thread.native.yes") : say("thread.native.no")}</span>
       </Match>
     </Switch>
   );
@@ -244,15 +251,28 @@ function Cell(props: { col: Of<"table">["cols"][number]; v: string }): JSX.Eleme
 function Grid(props: { s: Of<"facts"> }): JSX.Element {
   return (
     <dl class="na-grid">
-      <For each={props.s.rows}>
+      <For each={props.s.rows} keyed={false}>
         {(f) => (
-          <div>
-            <dt>{f.k}</dt>
-            <dd class={f.mono ? "na-mono" : undefined}>
-              <Show when={f.mono} fallback={<bdi>{f.v}</bdi>}>
-                <bdi dir="ltr">
-                  <Parted text={f.v} />
-                </bdi>
+          <div data-link={f().href ? "" : undefined}>
+            <dt>{f().k}</dt>
+            <dd class={f().mono ? "na-mono" : undefined}>
+              <Show
+                when={f().href}
+                fallback={
+                  <Show when={f().mono} fallback={<bdi>{f().v}</bdi>}>
+                    <bdi dir="ltr">
+                      <Parted text={f().v} />
+                    </bdi>
+                  </Show>
+                }
+              >
+                {(href) => (
+                  <a class="na-href" href={href()} target="_blank" rel="noopener noreferrer">
+                    <bdi dir="ltr">
+                      <Parted text={f().v} />
+                    </bdi>
+                  </a>
+                )}
               </Show>
             </dd>
           </div>
@@ -262,8 +282,8 @@ function Grid(props: { s: Of<"facts"> }): JSX.Element {
   );
 }
 
-/** `told`: whether the line this opened from says a word already. */
-export function SectionView(props: { s: Section; told: (word: string) => boolean; onOpenFile?: (path: string) => void }): JSX.Element {
+/** `told`: whether the line this opened from says how it stands already. */
+export function SectionView(props: { s: Section; told: (status: Status) => boolean; onOpenFile?: (path: string) => void }): JSX.Element {
   const as = <K extends Section["kind"]>(k: K) => (props.s.kind === k ? (props.s as Of<K>) : null);
   return (
     <Switch>
@@ -287,9 +307,7 @@ export function SectionView(props: { s: Section; told: (word: string) => boolean
         {(s) => (
           <div class="na-sent">
             <p class="na-bubble" dir="auto">{s().body}</p>
-            <Show when={s().said && !props.told(s().said)}>
-              <span class="na-said">{s().said}</span>
-            </Show>
+            <Show when={s().said && !props.told(s().said!) && s().said}>{(status) => <span class="na-said">{statusSaid(status())}</span>}</Show>
           </div>
         )}
       </Match>

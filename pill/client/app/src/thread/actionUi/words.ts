@@ -1,34 +1,48 @@
-// The drawers' own words, in one place: NA-1 moves them into the three thread catalogs (`i18n/catalogs/*/thread.ts`).
+// How the drawers say a number of things. The words themselves are the thread's catalogs' (`thread.native.*`), said in the
+// app's language as they are drawn. A noun a command gave (`6 records`, `2 instances`) is its own word, and stays it.
 
-export const W = {
-  raw: "Raw",
-  command: "Command",
-  input: "Input",
-  output: "Output",
-  copy: "Copy",
-  copied: "Copied",
-  open: "Open",
-  less: "Show less",
-  all: (n: number) => `Show all ${n}`,
-  allLines: (n: number) => `Show all ${n} lines`,
-  to: "To",
-  from: "From",
-  sent: "Sent",
-  delivered: "Delivered",
-  started: "Started",
-  line: (n: number) => (n === 1 ? "1 line" : `${n} lines`),
-  prs: (n: number) => (n === 1 ? "1 PR" : `${n} PRs`),
-  issues: (n: number) => (n === 1 ? "1 issue" : `${n} issues`),
-  results: (n: number) => (n === 1 ? "1 result" : `${n} results`),
-  matches: (n: number) => (n === 1 ? "1 match" : `${n} matches`),
-  rows: (n: number) => (n === 1 ? "1 row" : `${n} rows`),
-  of: (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`,
-  sandbox: (size: string) => `${size} sandbox`,
-  files: (n: number) => (n === 1 ? "1 file" : `${n} files`),
-  exit: (n: number) => `Exit ${n}`,
-  yes: "Yes",
-  no: "No",
-  added: (n: number) => `${n} added`,
-  removed: (n: number) => `${n} removed`,
-  states: { open: "Open", draft: "Draft", merged: "Merged", closed: "Closed" },
-} as const;
+import { t as say } from "../../i18n/t";
+import "../../i18n/catalogs/en/thread";
+import type { Status } from "./types";
+
+export { say };
+
+/** One of a noun of a command's as many: `policy` is `policies`, `address` `addresses`. */
+export const manyOf = (one: string): string => (/[^aeiou]y$/.test(one) ? one.replace(/y$/, "ies") : /(?:s|x|ch|sh)$/.test(one) ? `${one}es` : `${one}s`);
+
+/** `n` of a thing: one the app has words for, else the command's own noun. */
+export function counted(unit: string, n: number): string {
+  switch (unit) {
+    case "pr":
+      return n === 1 ? say("thread.native.prs.one") : say("thread.native.prs.many", { n });
+    case "issue":
+      return n === 1 ? say("thread.native.issues.one") : say("thread.native.issues.many", { n });
+    case "result":
+      return n === 1 ? say("thread.native.results.one") : say("thread.native.results.many", { n });
+    case "match":
+      return n === 1 ? say("thread.native.matches.one") : say("thread.native.matches.many", { n });
+    case "file":
+      return n === 1 ? say("thread.native.files.one") : say("thread.native.files.many", { n });
+    case "row":
+      return n === 1 ? say("thread.native.rows.one") : say("thread.native.rows.many", { n });
+    default:
+      return say("thread.native.counted", { n, noun: n === 1 ? unit : manyOf(unit) });
+  }
+}
+
+/** A code is a name, not an amount: never `1,000`. */
+export const exitSaid = (code: number): string => say("thread.native.exit", { code: String(code) });
+
+/** How an action stands, in a word. */
+export function statusSaid(status: Status): string {
+  switch (status) {
+    case "sent":
+      return say("thread.native.sent");
+    case "delivered":
+      return say("thread.native.delivered");
+    case "started":
+      return say("thread.native.started");
+    case "exit 0":
+      return exitSaid(0);
+  }
+}

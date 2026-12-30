@@ -22,7 +22,12 @@ export interface Fact {
   mono?: boolean;
   /** Left out where the line's own words already say its value (the channel in `Posted to releases`). */
   once?: boolean;
+  /** Where its value is itself an address: `https:`, checked by the parser that says it (`httpsHref`). */
+  href?: string;
 }
+
+/** How an action stands, where its answer or its return says so: said in the app's words (`statusSaid`). */
+export type Status = "sent" | "delivered" | "started" | "exit 0";
 
 /** What the action was about, first in its drawer. */
 export interface Subject {
@@ -73,12 +78,13 @@ export type Section =
   | { kind: "records"; rows: RecordRow[] }
   | { kind: "diff"; path: string; patch: string; numbered: boolean; lines: number }
   | { kind: "mail"; subject: string; body: string }
-  | { kind: "bubble"; body: string; said: string }
+  | { kind: "bubble"; body: string; said?: Status }
   | { kind: "results"; rows: ResultRow[] }
   | { kind: "matches"; query: string; files: MatchFile[]; total: number }
   | { kind: "words"; body: string }
   | { kind: "console"; command: string; output: string }
-  | { kind: "table"; cols: TableCol[]; rows: string[][] }
+  /** `hrefs`: each row's own page, "" for one with none. A `flag` column's cells are `yes`, `no` or "". */
+  | { kind: "table"; cols: TableCol[]; rows: string[][]; hrefs?: string[] }
   | { kind: "facts"; rows: Fact[] }
   | { kind: "text"; text: string };
 
@@ -93,7 +99,8 @@ export interface ActionPresentation {
   tally?: string[];
   /** How it stands, where the action's own line does not say it (Sent, Delivered, Started, Exit 0): the
    * drawer leaves it out where the line does. */
-  status?: string;
+  status?: Status;
+  /** Its answer. A call that failed has none, but for a command's: what it ran and printed is what it is opened for. */
   sections: Section[];
   /** The call as it was made: a command to paste, or its input as JSON, and each argument of several lines (a patch, a
    * post) as it was written, never as one escaped line. */

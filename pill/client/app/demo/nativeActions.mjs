@@ -1,7 +1,8 @@
 // One turn whose actions show the native drawers (src/thread/actionUi): a pull request list, code found, changed and
 // tested, the web searched, records read from an integration nothing here knows (Cloudflare, AWS), one that failed, an
-// email and a text sent, a post and a job. All of it made up; the pages the search found are public ones. Told by the
-// demo's node as a harness's would tell it: each action's line, and beside it what it was given and what came back.
+// email and a text sent, a post and a job; tests that failed, a subagent's run, and a script of three calls. All of it
+// made up; the pages the search found are public ones. Told by the demo's node as a harness's would tell it: each
+// action's line with its hint (`row_hint`), and beside it what it was given and what came back.
 //
 // PILL_DEMO_NATIVE_REPO: the repository the pull requests are listed from (`owner/name`), for a picture of a member's own.
 
@@ -9,6 +10,8 @@
 export const NATIVE_ACTIONS_ASK = "ready for the settlement release";
 /** The turn's last words: it is all told once these are in. */
 export const NATIVE_ACTIONS_END = "Ready to merge once **#771** is reviewed. The load test is running in its sandbox.";
+/** Its subagent's run, as its address names it (`/in/<run>`). */
+export const NATIVE_ACTIONS_RUN = "run_na1";
 
 const REPO = /^[\w.-]+\/[\w.-]+$/.test(process.env.PILL_DEMO_NATIVE_REPO ?? "") ? process.env.PILL_DEMO_NATIVE_REPO : "northwind/trading-core";
 const MIN = 60_000;
@@ -139,6 +142,36 @@ test tests::the_quote_asset_says_the_scale ... ok
 
 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s`;
 
+/** What the ledger's tests print where one fails: longer than its console shows at first, how it went at its end. */
+const FAILED = `running 14 tests
+${Array.from({ length: 13 }, (_, i) => `test ledger::entry_${String(i + 1).padStart(2, "0")} ... ok`).join("\n")}
+test ledger::residue_is_kept ... FAILED
+
+failures:
+
+---- ledger::residue_is_kept stdout ----
+thread 'ledger::residue_is_kept' panicked at crates/ledger/src/entry.rs:88:9:
+assertion \`left == right\` failed: the residue is lost on a partial fill
+  left: 0
+ right: 0.00000003
+
+test result: FAILED. 13 passed; 1 failed; 0 ignored; 0 measured; finished in 0.04s
+error: test failed, to rerun pass \`-p ledger --lib\``;
+
+/** Kubernetes' own table, as it prints one. */
+const PODS = `NAME                         READY   STATUS             RESTARTS   AGE
+settlement-6f7c9b5d4-x2x9q   1/1     Running            0          3d
+settlement-6f7c9b5d4-k8wzt   1/1     Running            0          3d
+ledger-0                     1/1     Running            1          12d
+reconcile-28911840-p5v7m     0/1     CrashLoopBackOff   6          9m`;
+
+/** Issues as another service's tool answers with them: each has a page of its own. */
+const TICKETS = [
+  ["SET-214", "Partial fills lose their residue", "In progress", "High"],
+  ["SET-209", "Show the scale beside every settled amount", "Todo", "Medium"],
+  ["SET-201", "Statements before the change keep two places", "Done", "Low"],
+];
+
 const PAGES = [
   ["rust_decimal::RoundingStrategy", "https://docs.rs/rust_decimal/latest/rust_decimal/enum.RoundingStrategy.html", "", "The strategies for rounding a decimal, among them MidpointNearestEven, also known as banker's rounding."],
   ["Rounding", "https://en.wikipedia.org/wiki/Rounding", "", "Rounding half to even has no bias towards or away from zero, so it is the default in IEEE 754."],
@@ -206,9 +239,27 @@ const dns = (now) =>
 export function nativeActionsWork(text, member, now = Date.now()) {
   const said = (block, words) => ({ block, wait_ms: 60, entry: { kind: "text", text: words } });
   const act = (block, label, category, tool_id, detail, more = {}) => ({ block, wait_ms: 60, entry: { kind: "action", label, state: "done", category, tool_id, ...more }, detail });
-  const exec = (block, label, integration, args, output, more = {}) =>
-    act(block, label, "integration", "integration_exec", { tool: "pill: integration_exec", input: { kind: "mcp", server: "pill", tool: "integration_exec", input: { integration, args } }, output }, { integration, ...more });
-  const pill = (block, label, category, tool, input, output) => act(block, label, category, tool, { tool: `pill: ${tool}`, input: { kind: "mcp", server: "pill", tool, input }, output });
+  const ran = (integration, args) => ({ kind: "mcp", server: "pill", tool: "integration_exec", input: { integration, args } });
+  const exec = (block, label, integration, args, output, more = {}) => act(block, label, "integration", "integration_exec", { tool: "pill: integration_exec", input: ran(integration, args), output }, { integration, ...more });
+  const pill = (block, label, category, tool, input, output, more = {}) => act(block, label, category, tool, { tool: `pill: ${tool}`, input: { kind: "mcp", server: "pill", tool, input }, output }, more);
+  const pods = ["get", "pods", "--namespace", "payments"];
+  const tickets = JSON.stringify({ issues: TICKETS.map(([identifier, title, status, priority], i) => ({ identifier, title, status, priority, url: `https://linear.app/northwind/issue/${identifier}`, updatedAt: new Date(now - (i + 1) * DAY).toISOString() })) });
+  const edit = { kind: "editFile", path: "crates/ledger/src/entry.rs", old_string: "        Self { amount, residue: Decimal::ZERO }", new_string: "        // What a partial fill leaves stays on its entry.\n        Self { amount, residue }" };
+  const trace = [
+    { kind: "prompt", text: "Find why the ledger loses a partial fill's residue, and fix it." },
+    { kind: "tool_call", callId: "a1", label: "Searched for residue", tool: "search", category: "search", input: { kind: "search", pattern: "residue", path: "crates/ledger" } },
+    { kind: "tool_result", callId: "a1", text: "crates/ledger/src/entry.rs:31:    pub residue: Decimal,\ncrates/ledger/src/entry.rs:88:        Self { amount, residue: Decimal::ZERO }" },
+    { kind: "tool_call", callId: "a2", label: "Listed pods on Kubernetes", tool: "pill: integration_exec", category: "integration", integration: "kubectl", input: ran("kubectl", pods) },
+    { kind: "tool_result", callId: "a2", text: PODS },
+    { kind: "tool_call", callId: "a3", label: "Read entry.rs", tool: "readFile", category: "read", input: { kind: "readFile", path: "crates/ledger/src/entry.rs" } },
+    { kind: "tool_result", callId: "a3", text: "impl Entry {\n    pub fn settle(amount: Decimal, residue: Decimal) -> Self {\n        Self { amount, residue: Decimal::ZERO }\n    }\n}" },
+    { kind: "tool_call", callId: "a4", label: "Edited entry.rs", tool: "editFile", category: "edit", input: edit },
+    { kind: "tool_result", callId: "a4", text: "Edited 1 place" },
+    { kind: "tool_call", callId: "a5", label: "Ran ledger tests", tool: "exec", category: "run", input: { kind: "exec", command: "cargo test -p ledger" } },
+    { kind: "tool_result", callId: "a5", text: FAILED, isError: true },
+    { kind: "reply", text: "The residue is kept now. One test still expects the old amount." },
+    { kind: "done", status: "completed", text: "" },
+  ].map((t) => ({ ...t, at: now }));
   return [
     { block: "m", entry: { kind: "message", from: { kind: "member", member }, text: String(text ?? "") } },
     said("t1", "Looking at what is open before I change anything."),
@@ -218,9 +269,10 @@ export function nativeActionsWork(text, member, now = Date.now()) {
       "github",
       ["pr", "list", "--repo", REPO, "--state", "all", "--limit", "14", "--json", "number,state,isDraft,headRefOid,updatedAt,title", "--jq", ".[] | [.number, .state, .isDraft, .headRefOid[0:7], .updatedAt, .title] | @tsv"],
       PULLS.map(([n, state, draft, sha, ago, title]) => [n, state, draft, sha, new Date(now - ago).toISOString(), title].join("\t")).join("\n"),
+      { row_hint: { target: REPO.split("/")[1], count: PULLS.length, unit: "pr" } },
     ),
-    act("grep", "Searched for settle(", "search", "search", { tool: "search", input: { kind: "search", pattern: "settle(", path: "crates/" }, output: FOUND }),
-    act("edit", "Edited rounding.rs", "edit", "apply_patch", { tool: "applyPatch", input: { kind: "applyPatch", path: PATH, patch: PATCH }, output: "Done" }),
+    act("grep", "Searched for settle(", "search", "search", { tool: "search", input: { kind: "search", pattern: "settle(", path: "crates/" }, output: FOUND }, { row_hint: { count: 6, unit: "match" } }),
+    act("edit", "Edited rounding.rs", "edit", "apply_patch", { tool: "applyPatch", input: { kind: "applyPatch", path: PATH, patch: PATCH }, output: "Done" }, { row_hint: { added: 42, removed: 8 } }),
     act("run", "Ran the settlement tests", "run", "exec", { tool: "exec", input: { kind: "exec", command: "cargo test -p settlement rounding" }, output: TESTS, exit_code: 0 }),
     said("t2", "The rounding fix is in. Checking it against how others settle, then the records the release touches."),
     act(
@@ -229,16 +281,51 @@ export function nativeActionsWork(text, member, now = Date.now()) {
       "integration",
       "mcp:exa:web_search_exa",
       { tool: "exa: web_search_exa", input: { kind: "mcp", server: "exa", tool: "web_search_exa", input: { query: "round half to even for settling partial fills", numResults: 6 } }, output: PAGES.map(([title, url, date, words]) => `Title: ${title}\nURL: ${url}\nPublished Date: ${date}\nText: ${words}\n`).join("\n") },
-      { integration: "exa" },
+      { integration: "exa", row_hint: { count: PAGES.length, unit: "result" } },
     ),
-    exec("dns", "Listed Cloudflare DNS records", "cloudflare", ["dns", "records", "list", "--zone", "northwind.example", "--json"], JSON.stringify(dns(now))),
-    exec("aws", "Checked the AWS account", "aws", ["sts", "get-caller-identity", "--profile", "staging"], JSON.stringify({ UserId: "AIDAEXAMPLE7QX2:release", Account: "111122223333", Arn: "arn:aws:sts::111122223333:assumed-role/release/staging" }, null, 4)),
+    exec("dns", "Listed Cloudflare DNS records", "cloudflare", ["dns", "records", "list", "--zone", "northwind.example", "--json"], JSON.stringify(dns(now)), { row_hint: { target: "northwind.example", count: 6, unit: "record" } }),
+    exec("aws", "Checked the AWS account", "aws", ["sts", "get-caller-identity", "--profile", "staging"], JSON.stringify({ UserId: "AIDAEXAMPLE7QX2:release", Account: "111122223333", Arn: "arn:aws:sts::111122223333:assumed-role/release/staging" }, null, 4), { row_hint: { target: "staging" } }),
     exec("purge", "Purged the Cloudflare cache", "cloudflare", ["cache", "purge", "--zone", "northwind.example", "--everything"], "Error 10000: Authentication error. The token has no Cache Purge permission on this zone.", { state: "failed" }),
     said("t3", "The token can't purge the cache, and the release does not need it to. Telling the people it changes something for."),
-    exec("mail", "Sent an email", "emails", ["message", "send", MAIL], "Message successfully sent!"),
+    exec("mail", "Sent an email", "emails", ["message", "send", MAIL], "Message successfully sent!", { row_hint: { target: "Maya Lindqvist" } }),
     exec("text", "Sent an iMessage", "imessage", ["send", "--to", "+14155550132", "--text", TEXT], JSON.stringify({ status: "delivered" })),
-    pill("post", "Posted to releases/settlement", "board", "board_post", { channel: "releases/settlement", body: POST, labels: { kind: "handoff", release: "2.8" } }, JSON.stringify({ output: { kind: "posted", seq: 4182 } })),
-    pill("job", "Started the settlement load test", "run", "job_start", { command: "cargo run --release -p loadtest -- --scenario settlement --fills 2000000", sandbox: { size: "large", folder: "/workspace/trading-core" } }, JSON.stringify({ output: { kind: "created" } })),
+    pill("post", "Posted to releases/settlement", "board", "board_post", { channel: "releases/settlement", body: POST, labels: { kind: "handoff", release: "2.8" } }, JSON.stringify({ output: { kind: "posted", seq: 4182 } }), { row_hint: { count: 4182, unit: "post" } }),
+    pill("job", "Started the settlement load test", "run", "job_start", { command: "cargo run --release -p loadtest -- --scenario settlement --fills 2000000", sandbox: { size: "large", folder: "/workspace/trading-core" } }, JSON.stringify({ output: { kind: "created" } }), { row_hint: { target: "large", unit: "sandbox" } }),
+    said("t4", "One more pass over the ledger before I hand it on."),
+    act("broke", "Ran the ledger tests", "run", "exec", { tool: "exec", input: { kind: "exec", command: "cargo test -p ledger" }, output: FAILED, exit_code: 101 }, { state: "failed" }),
+    act("lint", "Checked the ledger's formatting", "run", "exec", { tool: "exec", input: { kind: "exec", command: "cargo fmt -p ledger -- --check" }, output: "Diff in crates/ledger/src/entry.rs:88:\n-        Self { amount, residue }\n+        Self { amount, residue, }", exit_code: 1 }, { row_hint: { count: 1, unit: "exit" } }),
+    act("read", "Read rounding.rs", "read", "read_file", { tool: "readFile", input: { kind: "readFile", path: PATH }, output: "use rust_decimal::Decimal;\nuse rust_decimal::RoundingStrategy::MidpointNearestEven;" }),
+    act(
+      "agent",
+      "Agent: Fix the lost residue",
+      "agent",
+      "Agent",
+      { tool: "unknown", input: { kind: "unknown", name: "Agent", input: { description: "Fix the lost residue", prompt: trace[0].text } }, output: "The residue is kept now. One test still expects the old amount.", subagent_trace: trace },
+      { subagent: { id: NATIVE_ACTIONS_RUN, task: "Fix the lost residue", steps: 5, failed: 1, last: "Ran ledger tests", state: "done" } },
+    ),
+    said("t5", "Checking what is still open against it."),
+    act(
+      "script",
+      "Listed issues on Linear and 1 more",
+      "integration",
+      "codemode",
+      {
+        tool: "unknown",
+        input: { kind: "unknown", name: "codemode", input: { code: "const issues = await tools.linear.list_issues({ team: 'Settlement' });\nawait tools.pill.integration_exec({ integration: 'kubectl', args });" } },
+        output: "done",
+        code_mode_calls: [
+          { id: "c1", toolId: "mcp:linear:list_issues", label: "Listed issues on Linear", category: "integration", integration: "linear", ok: true, durationMs: 640, input: { kind: "mcp", server: "linear", tool: "list_issues", input: { team: "Settlement" } }, output: tickets },
+          { id: "c2", toolId: "integration_exec", label: "Listed pods on Kubernetes", category: "integration", integration: "kubectl", ok: true, durationMs: 410, input: ran("kubectl", pods), output: PODS },
+        ],
+      },
+      {
+        inner_tools: ["mcp:linear:list_issues", "integration_exec"],
+        inner_calls: [
+          { id: "c1", toolId: "mcp:linear:list_issues", label: "Listed issues on Linear", category: "integration", integration: "linear", ok: true, durationMs: 640, rowHint: { count: TICKETS.length, unit: "issue" } },
+          { id: "c2", toolId: "integration_exec", label: "Listed pods on Kubernetes", category: "integration", integration: "kubectl", ok: true, durationMs: 410, rowHint: { target: "payments", count: 4, unit: "pod" } },
+        ],
+      },
+    ),
     said("end", NATIVE_ACTIONS_END),
   ];
 }

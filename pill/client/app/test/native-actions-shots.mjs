@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Native action drawers (thread/actionUi, architecture/native-action-ui) for the owner's visual sign-off: on the real app
 // and a real hub (demo/run.mjs), one thread whose turn (demo/nativeActions.mjs) lists pull requests, finds, changes and
-// tests code, searches the web, reads records from integrations nothing here knows, fails once, writes to people and posts.
+// tests code, searches the web, reads records from integrations nothing here knows, fails twice, writes to people, posts,
+// starts a subagent and runs a script. The hub is told to offer the part (`native_action_ui`, hidden in every build).
 // At Desktop (1440x900, mouse), Tablet (834x1194, finger) and Phone (390x844, finger), in Dark (ink) and Light (paper):
-// every line folded; each line opened; Raw; and, as `before`, the same lines without the native drawers.
+// every line folded; each line opened; Raw; and the subagent's run opened as a thread, its steps folded and opened.
 //
 //   CHROME=/path/to/chrome node test/native-actions-shots.mjs --out /tmp/native [--stamp "<branch> <sha>"]
 // On the phone in Dark, two of them right to left too (`-rtl`): the page's direction turned, its words as they are.
@@ -13,8 +14,10 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { NATIVE_ACTIONS_END } from "../demo/nativeActions.mjs";
-import { openAppWithRoom as openApp, rows } from "./browser.mjs";
+import { NATIVE_ACTIONS_END, NATIVE_ACTIONS_RUN } from "../demo/nativeActions.mjs";
+
+process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "native_action_ui" });
+const { openAppWithRoom: openApp, rows } = await import("./browser.mjs");
 
 const argv = process.argv.slice(2);
 const arg = (flag, fallback) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : fallback);
@@ -49,6 +52,20 @@ const LINES = [
   ["text", "Sent an iMessage", false],
   ["post", "Posted to", false],
   ["job", "Started the settlement", false],
+  ["broke", "Ran the ledger tests", true],
+  ["exit", "Checked the ledger", false],
+  ["read", "rounding.rs", false, "Read"],
+  ["step-issues", "Listed issues on Linear", false],
+  ["step-pods", "Listed pods on Kubernetes", true],
+].filter(([n]) => !only || only.includes(n));
+
+/** The run's own steps. */
+const STEPS = [
+  ["run-grep", "Searched for residue"],
+  ["run-pods", "Listed pods on Kubernetes"],
+  ["run-read", "Read"],
+  ["run-edit", "Edited"],
+  ["run-broke", "Ran ledger tests"],
 ].filter(([n]) => !only || only.includes(n));
 
 const app = await openApp({ width: 1440, height: 900, listen: true });
@@ -69,16 +86,12 @@ await app.until(`(__pill.the().thread(${J(THREAD)})?.pieces ?? []).some((p) => p
 await sleep(800);
 
 const settle = () => app.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
-let script = null;
 let touched = false;
-async function frame(f, mode, on) {
+async function frame(f, mode) {
   if (!f.finger && touched) {
     await app.renew();
-    script = null;
     touched = false;
   }
-  if (script) await app.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
-  script = (await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `globalThis.__PILL_NATIVE_ACTIONS__ = ${on};` }))?.identifier ?? null;
   await app.send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: 0, mobile: f.finger });
   await app.send("Emulation.setEmulatedMedia", { features: f.finger ? [{ name: "pointer", value: "coarse" }, { name: "any-pointer", value: "coarse" }, { name: "hover", value: "none" }, { name: "any-hover", value: "none" }] : [] });
   if (f.finger) {
@@ -95,23 +108,24 @@ async function frame(f, mode, on) {
   // Every run of work opened, so each line is there to press.
   await app.run(`(() => { for (const b of document.querySelectorAll('.th article.ag .btw .wkh .fold[aria-expanded=false]')) b.click(); return true; })()`);
   await app.until(`document.querySelectorAll('.th .al').length >= 12`, 10_000).catch(() => manifest.notes.push(`${f.name}: not every line is drawn`));
-  if (on) await app.until(`document.querySelectorAll('.th .al[data-na]').length >= 12`, 10_000).catch(() => manifest.notes.push(`${f.name}: not every line is native`));
+  await app.until(`document.querySelectorAll('.th .al[data-na]').length >= 12`, 10_000).catch(() => manifest.notes.push(`${f.name}: not every line is native`));
   await sleep(500);
 }
 
-const LINE = (words) => `[...document.querySelectorAll('.th .al')].find((l) => l.querySelector('.alh')?.textContent.includes(${J(words)}))`;
-const press = (words) => app.run(`(() => { const l = ${LINE(words)}; const b = l?.querySelector('.alh-t') ?? l?.querySelector('button.alh'); b?.click(); return !!b; })()`);
+/** The line of these words; a file's, by its verb too where more than one names it. */
+const LINE = (words, verb = "") => `[...document.querySelectorAll('.th .al')].find((l) => { const h = l.querySelector('.alh'); return h?.textContent.includes(${J(words)}) && (!${J(verb)} || h.textContent.startsWith(${J(verb)})); })`;
+const press = (words, verb) => app.run(`(() => { const l = ${LINE(words, verb)}; const b = l?.querySelector('.alh-t') ?? l?.querySelector('button.alh'); b?.click(); return !!b; })()`);
 /** The line and what it opened in the middle of the pane, or its top near the pane's where it is taller. */
-const show = async (words, block = "") => {
+const show = async (words, block = "", verb = "") => {
   await settle();
-  await app.run(`(() => { const l = ${LINE(words)}; if (!l) return false; const tall = l.getBoundingClientRect().height > innerHeight * 0.62; l.style.scrollMarginTop = '84px'; l.scrollIntoView({ block: ${block ? J(block) : "tall ? 'start' : 'center'"} }); return true; })()`);
+  await app.run(`(() => { const l = ${LINE(words, verb)}; if (!l) return false; const tall = l.getBoundingClientRect().height > innerHeight * 0.62; l.style.scrollMarginTop = '84px'; l.scrollIntoView({ block: ${block ? J(block) : "tall ? 'start' : 'center'"} }); return true; })()`);
   await settle();
 };
 /** What no picture says: anything wider than the page, a control a finger would miss, words cut with no way to read them. */
 const FACTS = `(() => {
   const coarse = matchMedia('(pointer: coarse)').matches;
   const wide = [...document.querySelectorAll('.th .na, .th .na *, .th .na-chip')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && (r.right > innerWidth + 0.5 || r.left < -0.5); }).map((e) => e.className || e.tagName);
-  const small = !coarse ? [] : [...document.querySelectorAll('.th .na :is(a, button)')].flatMap((e) => { const r = e.getBoundingClientRect(); const a = getComputedStyle(e, '::after'); const more = a.content !== 'none' && a.position === 'absolute' ? -parseFloat(a.top) - parseFloat(a.bottom) : 0; return r.height && r.height + (more || 0) < 43.5 ? [(e.className || e.tagName) + ' ' + Math.round(r.height + (more || 0))] : []; });
+  const small = !coarse ? [] : [...document.querySelectorAll('.th .na :is(a, button)')].flatMap((e) => { const r = e.getBoundingClientRect(); if (e.matches('.na-row')) { const h = e.closest('tr').getBoundingClientRect().height; return h && h < 43.5 ? ['na-row ' + Math.round(h)] : []; } const a = getComputedStyle(e, '::after'); const more = a.content !== 'none' && a.position === 'absolute' ? -parseFloat(a.top) - parseFloat(a.bottom) : 0; return r.height && r.height + (more || 0) < 43.5 ? [(e.className || e.tagName) + ' ' + Math.round(r.height + (more || 0))] : []; });
   // A folded line's words or its chip cut short, by however little (an ellipsis needs no whole pixel). The first part of
   // a chip that gave way is not one: it is on the line above the one that shows, out whole.
   const wide1 = (e) => { const r = document.createRange(); r.selectNodeContents(e); const hidden = e.querySelector('.sr'); if (hidden) r.setEndBefore(hidden); return r.getBoundingClientRect().width; };
@@ -139,27 +153,27 @@ async function shot(surface, f, theme) {
 
 for (const [mode, theme] of MODES) {
   for (const f of FRAMES) {
-    await frame(f, mode, true);
+    await frame(f, mode);
     if (!only || only.includes("stream")) {
       await show("Checked pull requests", "start");
       await shot("stream", f, theme);
     }
-    for (const [name, words, raw] of LINES) {
-      if (!(await press(words))) {
+    for (const [name, words, raw, verb] of LINES) {
+      if (!(await press(words, verb))) {
         manifest.notes.push(`${name}-${f.name}-${theme}: no line`);
         continue;
       }
-      await app.until(`!!${LINE(words)}?.querySelector('.na')`, 5_000).catch(() => manifest.notes.push(`${name}-${f.name}-${theme}: no native drawer`));
+      await app.until(`!!${LINE(words, verb)}?.querySelector('.na')`, 5_000).catch(() => manifest.notes.push(`${name}-${f.name}-${theme}: no native drawer`));
       if (name === "diff") await app.until(`!!${LINE(words)}?.querySelector('.pz-d')?.shadowRoot || !!${LINE(words)}?.querySelector('.pz-d diffs-container')`, 8_000).catch(() => manifest.notes.push(`${name}-${f.name}-${theme}: the change is not highlighted`));
       await sleep(name === "diff" || name === "post" ? 700 : 100);
-      await show(words);
+      await show(words, "", verb);
       await shot(name, f, theme);
       if (raw) {
-        await app.run(`${LINE(words)}.querySelector('.na-raw').click()`);
-        await show(words);
+        await app.run(`${LINE(words, verb)}.querySelector('.na-raw').click()`);
+        await show(words, "", verb);
         await shot(`${name}-raw`, f, theme);
       }
-      await press(words);
+      await press(words, verb);
       await settle();
     }
     if (theme === "dark" && f.name === "phone" && !only) {
@@ -171,16 +185,27 @@ for (const [mode, theme] of MODES) {
       await show("Checked pull requests");
       await shot("pr-rtl", f, theme);
       await press("Checked pull requests");
+      await app.run(`(document.documentElement.dir = 'ltr', true)`);
     }
-    if (theme === "dark" && f.name !== "tablet" && !only) {
-      await frame(f, mode, false);
-      for (const [name, words] of [["pr", "Checked pull requests"], ["dns", "Listed Cloudflare"]]) {
-        await press(words);
-        await sleep(500);
-        await show(words);
-        await shot(`before-${name}`, f, theme);
-        await press(words);
+    if (!STEPS.length) continue;
+    // The subagent's run, opened as a thread of its own: the same line and drawer for each step it took.
+    await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(THREAD)}, run: ${J(NATIVE_ACTIONS_RUN)} } })`);
+    await app.until(`!!document.querySelector('#th-run-title') && [...document.querySelectorAll('button.fold.wk')].some((b) => !b.closest('[data-work]'))`, 10_000);
+    await app.run(`(() => { [...document.querySelectorAll('button.fold.wk[aria-expanded=false]')].find((b) => !b.closest('[data-work]'))?.click(); return true; })()`);
+    await app.until(`document.querySelectorAll('#run-steps .al[data-na]').length >= 5`, 10_000).catch(() => manifest.notes.push(`run-${f.name}: not every step is native`));
+    await sleep(300);
+    await shot("run-stream", f, theme);
+    for (const [name, words] of STEPS) {
+      if (!(await press(words))) {
+        manifest.notes.push(`${name}-${f.name}-${theme}: no step`);
+        continue;
       }
+      await app.until(`!!${LINE(words)}?.querySelector('.na')`, 5_000).catch(() => manifest.notes.push(`${name}-${f.name}-${theme}: no native drawer`));
+      await sleep(name === "run-edit" ? 700 : 100);
+      await show(words);
+      await shot(name, f, theme);
+      await press(words);
+      await settle();
     }
   }
 }

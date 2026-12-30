@@ -2,11 +2,12 @@
 // writes, or gh's own tab separated list. A column no command names is read by what is in it.
 
 import type { ActionPresentation, Hue, RecordRow } from "../types";
-import { W } from "../words";
-import { bag, flagFacts, flagOf, httpsHref, jqColumns, jsonOf, listOf, tabRows, timeOf, word } from "./universal";
+import { counted, say } from "../words";
+import { bag, flagFacts, flagOf, httpsHref, isCut, jqColumns, jsonOf, listOf, scopeOf, tabRows, timeOf, word } from "./universal";
 import type { Bag, CliCall } from "./universal";
 
-type State = keyof typeof W.states;
+type State = "open" | "draft" | "merged" | "closed";
+const stateSaid = (s: State): string => say(`thread.native.state.${s}`);
 const GLYPH: Readonly<Record<State, [icon: string, hue: Hue]>> = { open: ["i-pr", "go"], draft: ["i-pr-draft", "rest"], merged: ["i-pr-merged", "done"], closed: ["i-pr-closed", "stop"] };
 const ISSUE: Readonly<Record<State, [icon: string, hue: Hue]>> = { ...GLYPH, open: ["i-ring", "go"], closed: ["i-check", "done"] };
 const ORDER: readonly State[] = ["open", "draft", "merged", "closed"];
@@ -57,7 +58,7 @@ export function githubList(call: CliCall, output: string): Omit<ActionPresentati
   const repo = flagOf(call, "repo");
   const columns = jqColumns(flagOf(call, "jq") || flagOf(call, "q"));
   const json = jsonOf(output);
-  const from = listOf(json) ?? tabRows(output, columns.length ? columns : PLAIN) ?? [];
+  const from = listOf(json) ?? (isCut(output) ? null : tabRows(output, columns.length ? columns : PLAIN)) ?? [];
   const read = from.map((r) => readRecord(bag(r)!)).filter((r) => r !== null);
   // One row it cannot read is a list it cannot read: the universal view says it whole.
   if (from.length && read.length !== from.length) return null;
@@ -69,18 +70,19 @@ export function githubList(call: CliCall, output: string): Omit<ActionPresentati
     hue: marks[r.state][1],
     id: `#${r.number}`,
     title: r.title,
-    state: W.states[r.state],
+    state: stateSaid(r.state),
     ...(r.sha ? { code: r.sha } : {}),
     ...(r.at !== undefined ? { at: r.at } : {}),
     ...(r.href || REPO.test(repo) ? { href: r.href || `https://github.com/${repo}/${path}/${r.number}` } : {}),
   }));
   const tally = ORDER.flatMap((s) => {
     const n = read.filter((r) => r.state === s).length;
-    return n ? [`${n} ${W.states[s].toLowerCase()}`] : [];
+    return n ? [say(`thread.native.tally.${s}`, { n })] : [];
   });
-  const count = noun === "pr" ? W.prs(rows.length) : W.issues(rows.length);
+  const count = counted(noun, rows.length);
+  const target = scopeOf(call);
   return {
-    chip: { ...(repo ? { target: repo.split("/").pop()! } : {}), ...(output.trim() ? { count } : {}) },
+    chip: target || rows.length ? { ...(target ? { target } : {}), ...(rows.length ? { count } : {}) } : null,
     subject: repo ? { text: repo, ...(REPO.test(repo) ? { href: `https://github.com/${repo}` } : {}) } : null,
     facts: flagFacts(call, ["repo"]),
     tally: tally.length > 1 ? tally : rows.length ? [count] : [],

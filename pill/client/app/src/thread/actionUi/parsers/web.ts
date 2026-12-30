@@ -1,7 +1,7 @@
 // A search of the web: what was asked, and the pages that came back, whether as JSON or as Exa's `Title:` / `URL:` words.
 
 import type { ActionPresentation, ResultRow } from "../types";
-import { W } from "../words";
+import { counted } from "../words";
 import { httpsHref, jsonOf, listOf, timeOf, word } from "./universal";
 import type { ToolCall } from "./universal";
 
@@ -34,5 +34,5 @@ export function webSearch(call: ToolCall, output: string): Omit<ActionPresentati
   const query = word(call.args.query);
   const rows = readResults(output);
   if (!query || (output.trim() && !rows.length)) return null;
-  return { chip: rows.length ? { count: W.results(rows.length) } : null, subject: { text: query, query: true }, facts: [], sections: rows.length ? [{ kind: "results", rows }] : [] };
+  return { chip: rows.length ? { count: counted("result", rows.length) } : null, subject: { text: query, query: true }, facts: [], sections: rows.length ? [{ kind: "results", rows }] : [] };
 }

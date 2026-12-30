@@ -216,6 +216,22 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th:not([data-pw~="ge600"]) .na-table td[data-flag]>*{display:none}
 .th:not([data-pw~="ge600"]) .na-table td[data-flag]::after{content:attr(data-flag)}
 
+/* A row whose name has a page of its own is one press whole, as a record's is; an address alone is its own link. */
+.th .na-table tr[data-go]{position:relative}
+.th .na-row{color:inherit;text-decoration:none;-webkit-tap-highlight-color:transparent}
+.th .na-row::after{content:"";position:absolute;inset:0 -4px;border-radius:8px}
+.th .na-row:is(:focus-visible,:active)::after{background:color-mix(in srgb,var(--u-text) 6%,transparent)}
+@media (hover:hover){.th .na-row:hover::after{background:color-mix(in srgb,var(--u-text) 5%,transparent)}}
+.th .na-href{position:relative;color:inherit;text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 35%,transparent);text-underline-offset:3px}
+@media (hover:hover){.th .na-href:hover{text-decoration-color:currentColor}}
+
+/* What opens a file it was on, first in the strip where a subject is: a control as tall as the rest of it. */
+.th .na .ald-file{position:relative;grid-template-columns:14px minmax(0,1fr) auto;column-gap:8px;width:auto;max-width:100%;min-height:var(--na-ctl);align-content:center;padding:calc((var(--na-ctl) - 20px)/2) 10px;border-radius:calc(var(--na-ctl)/2);background:var(--u-control)}
+.th .na .ald-file:is(:hover,:active,:focus-visible){background:color-mix(in srgb,var(--u-text) 8%,var(--u-control))}
+.th .na .ald-file>.ald-fo{height:20px}
+.th .na .ald-files{flex:1 0 100%}
+.th .na .ald-files .alf{border-radius:var(--u-r-pill,999px);background:var(--u-control)}
+
 .th .na-grid{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 20px}
 .th .na .na-grid{padding-inline-start:28px}
 .th .na-grid>div{display:contents}
@@ -243,7 +259,14 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
   .th .na-more{height:32px}
   .th .na-more::after{inset:-6px}
   .th .na-path::after{content:"";position:absolute;inset:-10px 0}
+  .th .na .ald-file{min-height:var(--na-ctl)}
+  .th .na .ald-file::after{content:"";position:absolute;inset:-8px 0}
   .th .na-files{gap:16px}
+  .th .na-table tr[data-go]>td{padding-block:12px}
+  .th:not([data-pw~="ge600"]) .na-table tr[data-go]{min-height:44px;box-sizing:border-box;align-content:center}
+  .th:not([data-pw~="ge600"]) .na-table tr[data-go]>td{padding-block:0}
+  .th .na-grid>[data-link]>*{padding-block:12px}
+  .th .na-href::after{content:"";position:absolute;inset:-12px 0}
   .th .na-r{padding-block:8px}
   .th[data-pw~="ge600"] .na-rec{padding-block:12px}
 }

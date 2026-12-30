@@ -175,6 +175,7 @@ const EXEMPT = new Map([
   ["design/settle-touch.css :: .bd .app .col li.trw:not([data-sw])>.ra.ra.ra.ra,.bd .app li.swr:not([data-sw])>.ra.ra.ra", "a row's actions kept for its swipe and a screen reader"],
   ["design/thread-tools.css :: .th .hdt>.hdt-c", "the thread header's title words"],
   ["onboarding/flow/flow.css :: .ofl .acx-one>.acx-said:empty", "an empty status line, kept for what it says next"],
+  ['thread/actionUi/action-ui.css :: .th:not([data-pw~="ge600"]) .na-table thead', "a native action's table head on a narrow pane, its column names kept for a screen reader"],
   ["runs/runs2.css :: .rt-col-runs > h2", "a routine's Runs heading, at its column's start, where the Runs / Setup choice over it says the word"],
 ]);
 

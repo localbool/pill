@@ -230,9 +230,9 @@ import "../design/thread-unified.css";
 import "./discussions.css";
 import "./actionUi/action-ui.css";
 import { ActionView } from "./actionUi/kit/ActionView";
-import { LineChip } from "./actionUi/kit/parts";
-import { nativeActionsOn } from "./actionUi/gate";
-import { present } from "./actionUi/registry";
+import { LineChip, Parted } from "./actionUi/kit/parts";
+import { chipOf } from "./actionUi/chip";
+import { STEP_BYTES, TRACE_BYTES, cutTo, present } from "./actionUi/registry";
 import { turnEstimator } from "./turnHeight";
 import { BETWEEN, useVirtual } from "./virtual";
 import { OPEN_MS, OPEN_WHOLE_MS, createThreadFollow } from "./follow";
@@ -687,14 +687,18 @@ function FileChip(props: { file: string; onOpen: () => Promise<void> | void }): 
   );
 }
 
-/** An opened line's file, its whole path, as a bar that opens it. */
-function FileBar(props: { target: ActionFileTarget; kind: "read" | "edit"; onOpen: () => void }): JSX.Element {
+/** An opened line's file, its whole path, as a bar that opens it. `bare`: by its open mark alone, as a line's file chip is. */
+function FileBar(props: { target: ActionFileTarget; kind: "read" | "edit"; bare?: boolean; onOpen: () => void }): JSX.Element {
   return (
     <button type="button" class="ald-file" aria-label={t("thread.pane.openNamed", { name: props.target.path })} title={props.target.path} onClick={() => props.onOpen()}>
       <Ic i={fileKindIcon(props.target.path, props.kind)} class="ic ald-fi" />
-      <span class="ald-fp">{props.target.path}</span>
+      <span class="ald-fp">
+        <Show when={props.bare} fallback={props.target.path}>
+          <Parted text={props.target.path} />
+        </Show>
+      </span>
       <span class="ald-fo">
-        {t("thread.pane.open")}
+        <Show when={!props.bare}>{t("thread.pane.open")}</Show>
         <Ic i="i-open" />
       </span>
     </button>
@@ -713,6 +717,20 @@ function PatchFiles(props: { thread: string; targets: ActionFileTarget[]; messag
         </For>
       </div>
     </div>
+  );
+}
+
+/** What opens the files a call was on, in a native drawer with no path of its own to say: the one it names as a bar, a patch's several as chips. */
+function ActionFiles(props: { thread: string; input: unknown; parts: FileActionParts | null; messageable: boolean }): JSX.Element {
+  const target = createMemo(() => (props.parts ? fileTargetOfInput(props.input, props.parts) : null));
+  const several = createMemo(() => (target() ? [] : fileTargetsOfInput(props.input)));
+  return (
+    <>
+      <Show when={target()}>{(t) => <FileBar target={t()} kind={props.parts?.kind ?? "read"} bare onOpen={() => void openActionFile(props.thread, t(), props.messageable)} />}</Show>
+      <Show when={several().length > 0}>
+        <PatchFiles thread={props.thread} targets={several()} messageable={props.messageable} />
+      </Show>
+    </>
   );
 }
 
@@ -1054,15 +1072,14 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
     if (!t) return void couldNotOpen(p.file);
     await openActionFile(props.thread, t, props.messageable !== false);
   };
-  // What it is drawn as, once its detail is here (actionUi): its chip on this line, its drawer under it. Off, neither.
-  // The chip reads the detail as the line is drawn: a stand-in for the hint the node will send with the line (NA-1).
-  const nativeLine = nativeActionsOn() && !untrack(() => props.agent);
-  const native = createMemo(() => (nativeLine && isAction() && !step() ? present({ toolId: props.item.toolId, integration: props.item.integration, state: props.item.state }, detail()) : null));
-  if (nativeLine)
-    createEffect(
-      () => (isAction() && !step() && !running() ? (props.item.seq ?? null) : null),
-      (seq) => void (seq !== null && ensure().catch(() => {})),
-    );
+  // What it is drawn as where the hub offers it (actionUi): its chip on this line, its drawer under it. The chip is the
+  // entry's own hint: a folded line never asks the hub for its detail. One from a node that sent none has a chip once its
+  // detail was read to open it. A subagent, a computer's step and a script drawn whole keep the line and drawer they have.
+  const offered = createMemo(() => hasFeature("native_action_ui"));
+  const nativeLine = () => offered() && isAction() && !props.agent && !step() && props.item.more === undefined && !isCodeModeCall(props.item.toolId, props.item);
+  const native = createMemo(() => (nativeLine() ? present({ toolId: props.item.toolId, integration: props.item.integration, state: props.item.state }, detail(), !!props.item.codeModeStepId && cutTo(detail()?.output, STEP_BYTES)) : null));
+  const chip = createMemo(() => (nativeLine() && !bad() ? (chipOf(props.item.rowHint) ?? native()?.chip ?? null) : null));
+  const drawnNative = () => nativeLine() && (!open() || !!native() || (detail() === undefined && !failed()));
   // Opened to why it failed, the fault mark is on the reason and the line has its own again: one of them, never two.
   const toldWhy = () => open() && !!native() && !!failReason(detail());
   const took = () => (props.item.end ?? 0) - (props.item.at ?? props.item.end ?? 0) >= 1000;
@@ -1087,7 +1104,7 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
     </span>
   );
   return (
-    <li class={props.agent ? "al sa" : step() ? "al cua-al" : "al"} data-open={open() ? "" : undefined} data-na={native() ? "" : undefined} data-state={isAction() ? props.item.state || undefined : undefined}>
+    <li class={props.agent ? "al sa" : step() ? "al cua-al" : "al"} data-open={open() ? "" : undefined} data-na={drawnNative() ? "" : undefined} data-state={isAction() ? props.item.state || undefined : undefined}>
       <Show
         when={parts()}
         fallback={
@@ -1125,7 +1142,7 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
                   </Show>
                 </Show>
               </span>
-              <Show when={!open() && native()?.chip}>{(c) => <LineChip chip={c()} />}</Show>
+              <Show when={!open() && chip()}>{(c) => <LineChip chip={c()} />}</Show>
             </span>
             <Show when={bad()} fallback={<Show when={props.agent && props.agent.steps > 0}>{<span class="as num">{stepsSaid(props.agent!)}</span>}</Show>}>
               <span class="as st bad">{t("thread.pane.failed")}</span>
@@ -1148,7 +1165,7 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
                 </button>{" "}
                 <FileChip file={p().file} onOpen={openFile} />
                 {saidVerb(p().verb).after}
-                <Show when={!open() && native()?.chip}>{(c) => <LineChip chip={c()} />}</Show>
+                <Show when={!open() && chip()}>{(c) => <LineChip chip={c()} />}</Show>
               </span>
             </span>
             <Span from={props.item.at} to={props.item.end} running={running()} class="alts" hidden />
@@ -1168,7 +1185,7 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
           when={step()}
           fallback={
             <Show when={native()} fallback={<ActionBody item={props.item} detail={detail()} failed={failed()} agent={props.agent} id={id} thread={props.thread} parts={parts()} messageable={props.messageable} />}>
-              {(v) => <ActionView id={id} view={v()} said={shownLabel(props.item)} output={str(detail()?.output)} when={took() ? spanTitle(props.item.at, props.item.end, running(), now()) : ""} failed={bad()} reason={failReason(detail())} onOpenFile={openNamed} />}
+              {(v) => <ActionView id={id} view={v()} said={shownLabel(props.item)} output={str(detail()?.output)} when={took() ? spanTitle(props.item.at, props.item.end, running(), now()) : ""} failed={bad()} reason={failReason(detail())} files={native()?.subject ? undefined : <ActionFiles thread={props.thread} input={detail()?.input} parts={parts()} messageable={props.messageable !== false} />} onOpenFile={openNamed} />}
             </Show>
           }
         >
@@ -2150,7 +2167,7 @@ function RunClipped(props: { text: string; most: number; tail?: boolean; what: s
 }
 
 /** One step of the run, as a work line: a call opened for what it was given and what came back, or a thought. */
-function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpen?: (open: boolean) => void; found?: boolean; messageable?: boolean }): JSX.Element {
+function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpen?: (open: boolean) => void; found?: string; messageable?: boolean }): JSX.Element {
   const [open, setOpen] = createSignal(false, { ownedWrite: true });
   // Words Find found in what the drawer holds (a longer thought, what a call was given or gave back) open it, so they
   // are drawn and stepped onto; the reader can still fold it again (Review 2 P2-1r).
@@ -2217,6 +2234,23 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
     const c = call();
     return c && !file() ? integrationIconOf({ integration: c.integration, toolId: c.tool }) : null;
   });
+  // Drawn as a work line is (actionUi). The run's trace is here already, so its chip is read from the step itself.
+  const offered = createMemo(() => hasFeature("native_action_ui"));
+  const kept = (): ActionDetail => ({ input: call()?.input, output: str(call()?.result?.text) });
+  // The run is read again every RUN_REFRESH_MS, each step a new object: one that says the same is not read into a view again.
+  const says = createMemo(
+    () => {
+      const c = call();
+      return offered() && c ? [c.tool, c.integration ?? "", failed() ? "failed" : waiting() ? "running" : "done", str(c.result?.text), JSON.stringify(c.input ?? null)] : null;
+    },
+    { equals: (a, b) => a === b || (!!a && !!b && a.every((x, i) => x === b[i])) },
+  );
+  const native = createMemo(() => {
+    const s = says();
+    return s ? present({ toolId: s[0], ...(s[1] ? { integration: s[1] } : {}), state: s[2] }, untrack(kept), cutTo(s[3], TRACE_BYTES)) : null;
+  });
+  const reason = createMemo(() => (failed() ? failReason(kept()) : ""));
+  const toldWhy = () => open() && !!native() && !!reason();
   const mark = () => (
     <span class="alc" aria-hidden="true">
       <Show when={call()}>
@@ -2226,7 +2260,7 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
               <i />
             </span>
           </Match>
-          <Match when={failed()}>
+          <Match when={failed() && !toldWhy()}>
             <Ic i="i-fault" class="ic flt" />
           </Match>
           <Match when={brand()}>{(def) => <IconGlyph def={def()} class="int-ic" />}</Match>
@@ -2235,7 +2269,7 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
     </span>
   );
   return (
-    <li class="al" data-open={open() ? "" : undefined} data-state={call() ? (failed() ? "failed" : waiting() ? "running" : "done") : undefined}>
+    <li class="al" data-open={open() ? "" : undefined} data-na={native() ? "" : undefined} data-state={call() ? (failed() ? "failed" : waiting() ? "running" : "done") : undefined}>
       <Show
         when={file()}
         fallback={
@@ -2247,6 +2281,7 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
                   {saidRow()}
                 </Show>
               </span>
+              <Show when={!open() && !failed() && native()?.chip}>{(c) => <LineChip chip={c()} />}</Show>
             </span>
             <Show when={failed()}>
               <span class="as st bad">{t("thread.pane.failed")}</span>
@@ -2265,12 +2300,29 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
                 </button>{" "}
                 <FileChip file={p().file} onOpen={openFile} />
                 {saidVerb(p().verb).after}
+                <Show when={!open() && !failed() && native()?.chip}>{(c) => <LineChip chip={c()} />}</Show>
               </span>
             </span>
           </div>
         )}
       </Show>
-      <Show when={open()}>
+      <Show when={open() && native()}>
+        {(v) => (
+          <ActionView
+            id={id}
+            view={v()}
+            said={label()}
+            output={str(call()?.result?.text)}
+            when=""
+            failed={failed()}
+            reason={reason()}
+            files={v().subject ? undefined : <ActionFiles thread={props.thread} input={call()?.input} parts={file()} messageable={props.messageable !== false} />}
+            find={props.found}
+            onOpenFile={(path) => void openActionFile(props.thread, { path }, props.messageable !== false)}
+          />
+        )}
+      </Show>
+      <Show when={open() && !native()}>
         <div class="ald" id={id}>
           <Show when={call()} fallback={<Words text={text()} />}>
             <Show when={file() && target()}>
@@ -2348,6 +2400,8 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
   const [failedRead, setFailedRead] = createSignal(false, { ownedWrite: true });
   /** The steps whose drawers Find opened, by key. */
   const [foundRows, setFoundRows] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
+  /** What it opened them for. */
+  const [foundFor, setFoundFor] = createSignal("", { ownedWrite: true });
   // Find in what the run drew (Wave F): a run has no transcript of its own to ask the hub of. Its steps are held as
   // data (`trace`) and drawn only once their fold is open: words found in a folded step open that fold (Review 1 P2-1).
   let flow: HTMLDivElement | undefined;
@@ -2361,6 +2415,7 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
       // Each step whose words hold the query: its list's fold and its own drawer open (Review 2 P2-1r).
       const shown = foundSteps(untrack(shownSteps), q);
       const inside = foundSteps(untrack(internalSteps), q);
+      setFoundFor(q);
       setFoundRows(new Set([...shown, ...inside]));
       if (shown.size || inside.size) setStepsOpen(true);
       if (inside.size) setInternalOpen(true);
@@ -2543,7 +2598,7 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
             <Show when={singleStep() || stepsOpen()}>
               <ul class={singleStep() ? "wl wl-one" : "wl"} id="run-steps">
                 <For each={listedSteps()} keyed={(r) => r.key}>
-                  {(r) => <RunStep row={r()} running={live()} thread={props.thread} messageable={props.messageable} onOpen={(o) => singleStep() && setStepsOpen(o)} found={foundRows().has(r().key)} />}
+                  {(r) => <RunStep row={r()} running={live()} thread={props.thread} messageable={props.messageable} onOpen={(o) => singleStep() && setStepsOpen(o)} found={foundRows().has(r().key) ? foundFor() : ""} />}
                 </For>
                 <Show when={!singleStep() && !onlyInternal() && internalSteps().length > 0}>
                   <li class="al al-int" data-open={internalOpen() ? "" : undefined}>
@@ -2558,7 +2613,7 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
                     <Show when={internalOpen()}>
                       <ul class="wl wl-int" id="run-steps-int">
                         <For each={internalSteps()} keyed={(r) => r.key}>
-                          {(r) => <RunStep row={r()} running={live()} thread={props.thread} messageable={props.messageable} found={foundRows().has(r().key)} />}
+                          {(r) => <RunStep row={r()} running={live()} thread={props.thread} messageable={props.messageable} found={foundRows().has(r().key) ? foundFor() : ""} />}
                         </For>
                       </ul>
                     </Show>

@@ -3,7 +3,7 @@
 
 import { parsePatch } from "../../../md/patch";
 import type { ActionPresentation, MatchFile } from "../types";
-import { W } from "../words";
+import { counted, exitSaid, say } from "../words";
 import { word } from "./universal";
 import type { Bag, ToolCall } from "./universal";
 
@@ -34,7 +34,8 @@ export function clipPatch(patch: string, most: number): string {
   return out.join("\n");
 }
 
-const EDITS = /^(?:edit_?file|write_?file|apply_?patch|edit|write|str_replace)$/i;
+/** The tools that change a file. */
+export const EDITS = /^(?:edit_?file|write_?file|apply_?patch|edit|write|str_replace)$/i;
 
 export function fileChange(call: ToolCall): Omit<ActionPresentation, "raw"> | null {
   if (!EDITS.test(call.tool)) return null;
@@ -75,21 +76,23 @@ export function codeSearch(call: ToolCall, output: string): Omit<ActionPresentat
   if (!/^(?:search|grep)$/i.test(call.tool)) return null;
   const query = word(call.args.pattern) || word(call.args.query);
   const files = readMatches(output);
-  if (!query || !files) return null;
-  const total = files.reduce((n, f) => n + f.lines.length, 0);
+  // Nothing back yet, or nothing found and nothing said: what was looked for, all the same.
+  if (!query || (!files && output.trim())) return null;
+  const total = (files ?? []).reduce((n, f) => n + f.lines.length, 0);
   const path = word(call.args.path);
   return {
-    chip: { count: W.matches(total) },
+    chip: total ? { count: counted("match", total) } : null,
     subject: { text: query, mono: true, query: true },
-    facts: path ? [{ k: "In", v: path, mono: true }] : [],
-    tally: [W.matches(total), W.files(files.length)],
-    sections: [{ kind: "matches", query, files, total }],
+    facts: path ? [{ k: say("thread.native.fact.in"), v: path, mono: true }] : [],
+    ...(files ? { tally: [counted("match", total), counted("file", files.length)] } : {}),
+    sections: files ? [{ kind: "matches", query, files, total }] : [],
   };
 }
 
+/** A command and what it printed. One that failed is this too, its exit beside why: the output is what a reader opens it for. */
 export function commandRun(call: ToolCall, output: string, exit: number | null): Omit<ActionPresentation, "raw"> | null {
   if (call.tool !== "exec") return null;
   const command = word(call.args.command);
   if (!command) return null;
-  return { chip: exit ? { count: W.exit(exit) } : null, subject: null, facts: exit ? [{ v: W.exit(exit) }] : [], status: exit === 0 ? W.exit(0) : undefined, sections: [{ kind: "console", command, output }] };
+  return { chip: exit ? { count: exitSaid(exit) } : null, subject: null, facts: exit ? [{ v: exitSaid(exit) }] : [], status: exit === 0 ? "exit 0" : undefined, sections: [{ kind: "console", command, output }] };
 }

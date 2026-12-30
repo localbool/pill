@@ -72,8 +72,8 @@ test("code found is gathered by file, a web search by page", () => {
 
 test("a message says who it went to, and Delivered only where the answer did", () => {
   const m = read("mail");
-  assert.deepEqual([m.chip.target, m.person.address, m.status, m.sections[0].subject], ["Maya Lindqvist", "maya@northwind.example", "Sent", "Settlement rounding changes on Thursday"]);
-  assert.equal(read("text").sections[0].said, "Delivered");
+  assert.deepEqual([m.chip.target, m.person.address, m.status, m.sections[0].subject], ["Maya Lindqvist", "maya@northwind.example", "sent", "Settlement rounding changes on Thursday"]);
+  assert.equal(read("text").sections[0].said, "delivered");
   assert.equal(read("text").chip, null, "a bare number is never on the folded line");
   assert.equal(read("text").person.address, "+14155550132");
   assert.deepEqual(M.person("maya@northwind.example"), { name: "maya@northwind.example", address: "maya@northwind.example" });
@@ -84,7 +84,7 @@ test("a post says its number, a job where it runs and never how it ended", () =>
   assert.deepEqual([b.chip.count, b.subject.text], ["#4182", "#4182"]);
   assert.deepEqual(b.facts.find((f) => f.once), { k: "Channel", v: "releases/settlement", once: true }, "left out where the line says it");
   const j = read("job");
-  assert.deepEqual([j.chip.target, j.status], ["large sandbox", "Started"]);
+  assert.deepEqual([j.chip.target, j.status], ["large sandbox", "started"]);
 });
 
 test("an integration nothing here knows: its records as a table, ids and what every row says alike left out of it", () => {
@@ -120,7 +120,7 @@ test("Raw says an argument of several lines as it was written", () => {
 test("a command that went well says nothing on its line; one that did not says its exit", () => {
   const p = read("run");
   assert.equal(p.chip, null);
-  assert.equal(p.status, "Exit 0", "its drawer says how it ended, which its line does not");
+  assert.equal(p.status, "exit 0", "its drawer says how it ended, which its line does not");
   assert.deepEqual([p.sections[0].kind, p.sections[0].command], ["console", "cargo test -p settlement rounding"]);
   assert.match(p.sections[0].output, /5 passed/);
   assert.equal(p.raw.command, "cargo test -p settlement rounding");
@@ -135,10 +135,19 @@ test("a failure is what went wrong, then what more was said of it", () => {
   assert.deepEqual(P.reasonOf("Could not reach api.example.com at v2.1 today"), { what: "Could not reach api.example.com at v2.1 today", more: "" }, "a dot inside a name or a number ends no sentence");
 });
 
-test("a failed call has no answer and no chip", () => {
+test("a failed call of an integration's has no answer and no chip; a failed command keeps its console, its exit beside why", () => {
   const p = read("purge");
-  assert.equal(p.chip, null);
-  assert.deepEqual(p.sections, []);
+  assert.deepEqual([p.chip, p.sections, p.status], [null, [], undefined]);
+  const b = read("broke");
+  assert.equal(b.chip, null, "its line says Failed, and no more");
+  assert.deepEqual(b.facts, [{ v: "Exit 101" }]);
+  assert.deepEqual([b.sections[0].kind, b.sections[0].command], ["console", "cargo test -p ledger"]);
+  assert.match(b.sections[0].output, /residue is lost[\s\S]*13 passed; 1 failed/);
+  const sh = (detail, input = { kind: "exec", command: "gh pr merge 7" }) => present({ state: "failed", integration: "github" }, { input, ...detail });
+  assert.equal(sh({ output: "not mergeable", exit_code: 1 }).sections[0].kind, "console", "typed in a shell, whatever it ran");
+  assert.deepEqual(sh({ output: "", exit_code: 1 }).facts, [], "its exit is the reason then, said once");
+  assert.equal(sh({ output: "x", exit_code: 1 }, { kind: "unknown", name: "run_command", input: { CommandLine: "false" } }).sections[0].command, "false", "by a harness's own name for a shell");
+  assert.deepEqual(present({ state: "failed" }, { input: { kind: "mcp", server: "pill", tool: "job_start", input: { command: "x" } }, output: "refused" }).sections.map((s) => s.kind).includes("table"), false);
 });
 
 test("an answer cut short, a lone word, and nothing kept", () => {
