@@ -5957,7 +5957,7 @@ mod direct_line_tests {
         let (frames, _) = rest(&mut line.from).await;
         assert!(matches!(frames.last(), Some(FeedFrame::Bye(Bye { why: ByeWhy::Hello, .. }))), "{frames:?}");
         // Nothing but a hello answers one: no pairing, and no secret form.
-        let pair = ClientFrame::Pair(Pair { token: "t".into(), name: "A browser".into(), hub_key: None, os: None, client: None });
+        let pair = ClientFrame::Pair(pill_proto::client::Pair { token: "t".into(), name: "A browser".into(), hub_key: None, os: None, client: None });
         let form = ClientFrame::SecretIntake(pill_proto::vault::SecretIntake::GetSpec { token: "sit_0123456789abcdef".into(), hub_key: None });
         for other in [ClientFrame::DeviceProve, pair, form, ClientFrame::Ping(pill_proto::client::Ping { n: 1 })] {
             let (mut line, _) = challenged().await;
