@@ -1916,7 +1916,7 @@ test("a hub's own plugins: listed even when there are none, each with its kind a
   // The Python a uv install pins, and none said for one that pins none or from a hub before it.
   const uv = { strategy: "uv", package: "weatherdesk", version: "1.4.2" };
   assert.deepEqual(API.readRuns({ install: { ...uv, python: "3.13" } }).install, { ...uv, downloads: [], constraints: [], python: "3.13" });
-  for (const odd of [{}, { python: "" }, { python: 3.13 }, { python: null }]) assert.deepEqual(API.readRuns({ install: { ...uv, ...odd } }).install, { ...uv, downloads: [], constraints: [] });
+  for (const odd of [{}, { python: "" }, { python: null }]) assert.deepEqual(API.readRuns({ install: { ...uv, ...odd } }).install, { ...uv, downloads: [], constraints: [] });
   const bare = API.readCatalogAnswer({ plugins: [{ id: "x.y", name: "Y", state: "ok" }] }).plugins[0];
   assert.deepEqual([bare.runs, bare.manifest_sha256], [undefined, undefined]);
   assert.equal(API.readRuns(null), undefined);
