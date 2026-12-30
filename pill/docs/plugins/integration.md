@@ -492,7 +492,14 @@ keeps the defaults.
   `--name=x`, is fine), or a separate value that itself starts with `-`,
   every later word is held to the full check. So is a word starting with `-`
   after a standalone `--`, and every word after a `--` in a flag's value
-  place. Checked on the hub and again on the node; a hub or node from before
+  place. It is only for a CLI whose flags take at most one value each, as
+  Go's `pflag` reads them. Never use it where a flag takes two values or a
+  list (Click's `nargs=2`, a yargs array: in `--pair a b`, `b` would read as
+  positional), nor where long names take a single dash (Go's `flag`:
+  `-input` would read as `-i` with `nput` attached). List each value flag
+  once and name each subcommand once, none the start of another (`search`
+  beside `search code`): the manifest check refuses rules that would merge.
+  Checked on the hub and again on the node; a hub or node from before
   it holds every word to the full check. Never name a subcommand that opens
   a file its positional words name (`gh gist create`). Never on `remote_mcp`
   or `stdio_mcp`.

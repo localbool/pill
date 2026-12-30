@@ -2201,6 +2201,7 @@ fn a_non_path_positional_is_scoped_to_a_subcommand_and_only_for_a_cli() {
     for flag in ["-", "--", "-qx", "--owner=", "owner", ""] {
         cases.refused(&format!("the value flag {flag:?}"), template(), |m| m["runtime"]["non_path_positionals"] = json!([{ "subcommand": ["search"], "value_flags": [flag] }]), "/runtime/non_path_positionals/0/value_flags/0", "pattern");
     }
+    cases.refused("a value flag twice", template(), |m| m["runtime"]["non_path_positionals"] = json!([{ "subcommand": ["search"], "value_flags": ["--owner", "-L", "--owner"] }]), "/runtime/non_path_positionals/0/value_flags", "uniqueItems");
     cases.refused("a leading slash as a word", template(), |m| m["runtime"]["non_path_positionals"] = json!([{ "subcommand": ["search"], "allow_leading_slash": "yes" }]), "/runtime/non_path_positionals/0/allow_leading_slash", "type");
     cases.refused("an unknown field", template(), |m| m["runtime"]["non_path_positionals"] = json!([{ "subcommand": ["search"], "flag": "--jq" }]), "/runtime/non_path_positionals/0/flag", "false");
 }

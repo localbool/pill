@@ -1073,13 +1073,17 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
     (`runtime.non_path_flags`: GitHub's `--jq` filter and read `--template`s, the script AWS's
     `ssm send-command --parameters` hands a remote machine) is not split at `=` or
     read as a short-flag cluster, and is still refused host paths, `..` traversal, `@`-files and a
-    `file:/` or `fileb:/` address anywhere in it; a
-    flag spoofed into its value place, or a `--` anywhere, puts every word after it back under the
-    full check. The positional words of a subcommand the manifest declares takes no paths
-    (`runtime.non_path_positionals`: GitHub's `search` queries, `gh search code /tx/info`) are read
-    the same way and may start with one `/`; no flag's value is relaxed by it, and any flag the
-    manifest does not account for puts every word after it back under the full check. One address is
-    let by: exactly `file:///dev/stdin`, a word of its own or a long flag's `=` value
+    `file:/` or `fileb:/` address anywhere in it; a word starting with `-` in its value place is
+    held to the full check, and, in a call none of the positional rules below hold for, so is every
+    word after a `--` anywhere. The positional words of a subcommand the manifest declares takes no
+    paths (`runtime.non_path_positionals`: GitHub's `search` queries, `gh search code /tx/info`) are
+    read the same way and, where it says so, may start with one `/`. No flag's value is relaxed by
+    it. Any flag the manifest does not account for, other than a long one with its value attached
+    (`--name=x`, which takes no other word), puts every later positional word back under the full
+    check, as does a separate value that starts with `-`. After a standalone `--`, words that do not
+    start with `-` are still read as positional, unless the full check already held; a `--` in a
+    flag's value place puts every word after it under that check. One address is let by: exactly
+    `file:///dev/stdin`, a word of its own or a long flag's `=` value
     (`--template-body=file:///dev/stdin`), the call's own standard input, which a CLI such as AWS's
     reads by no other name. It opens what the call piped, or nothing where it piped none, and no
     file of the machine's. It is refused, as every other spelling and device always is, on a Windows

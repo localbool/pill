@@ -2785,6 +2785,14 @@ pub fn non_path_flag_ok(flag: &str) -> bool {
     }
 }
 
+/// Whether `word` is one a `non_path_flags` or `non_path_positionals`
+/// rule's `subcommand` may hold: not empty, not a flag, no whitespace. A
+/// rule holding any other, a wire spec no manifest check read, is never
+/// read.
+fn subcommand_word_ok(word: &str) -> bool {
+    !word.is_empty() && !word.starts_with('-') && !word.chars().any(char::is_whitespace)
+}
+
 /// The hosting machine's own proof that a screen is on it (Ruling 44): a
 /// random token the node keeps in a file only its own user can read. A
 /// screen that read it is on that machine; it never prints itself.
@@ -9024,11 +9032,11 @@ pub struct NonPathReading {
 /// by [`escapes_non_path_value_with`] and every other word by
 /// [`escapes_with`]; the hub's check before it sends a call and the node's
 /// again. A rule is read only when its flag is one ([`non_path_flag_ok`])
-/// and, scoped to a subcommand, only when the caller's words start with
-/// exactly its words, no flag before them (`pr list`, never `-R x pr list`
-/// or `pr create`); a rule that allows a leading `/` or takes several
-/// values is read only so scoped, never everywhere. Rules naming the same
-/// flag are merged. Its value is the next word (`--jq .x`; one starting
+/// and, scoped to a subcommand, only when each of its words is one
+/// ([`subcommand_word_ok`]) and the caller's words start with exactly them,
+/// no flag before them (`pr list`, never `-R x pr list` or `pr create`);
+/// a rule that allows a leading `/` or takes several values is read only
+/// so scoped, never everywhere. Rules naming the same flag are merged. Its value is the next word (`--jq .x`; one starting
 /// with `-` is held to the full check, so `-X --jq --input=/etc/passwd` is
 /// still refused, and it is consumed either way), or attached (`--jq=.x`,
 /// `-q.x`, `-q=.x`; never a cluster's `-Fq=.x`). An attached short value
@@ -9060,9 +9068,8 @@ impl<'r> PositionalReading<'r> {
     /// with an empty or malformed subcommand is never read, nor a malformed
     /// value flag: a wire spec no manifest check read.
     fn of(argv: &[String], rules: &'r [NonPathPositionalRule]) -> Option<Self> {
-        let word_ok = |word: &String| !word.is_empty() && !word.starts_with('-') && !word.chars().any(char::is_whitespace);
         let mut merged: Option<Self> = None;
-        for rule in rules.iter().filter(|rule| !rule.subcommand.is_empty() && rule.subcommand.iter().all(word_ok) && argv.starts_with(&rule.subcommand)) {
+        for rule in rules.iter().filter(|rule| !rule.subcommand.is_empty() && rule.subcommand.iter().all(|word| subcommand_word_ok(word)) && argv.starts_with(&rule.subcommand)) {
             let merged = merged.get_or_insert_with(|| Self { start: 0, reading: NonPathReading::default(), value_flags: Vec::new() });
             merged.start = merged.start.max(rule.subcommand.len());
             merged.reading.allow_leading_slash |= rule.allow_leading_slash;
@@ -9072,12 +9079,14 @@ impl<'r> PositionalReading<'r> {
     }
 
     /// Whether `word` is a flag with its value attached, so it takes no
-    /// other word: any long one with an `=` (`--limit=30`), or a short value
-    /// flag (`-L30`), never a cluster only holding it (`-wL`), nor one with
-    /// only whitespace after it (`"-L "`: `-L` to a CLI that trims it).
+    /// other word: any long one with an `=` after a whole name
+    /// ([`non_path_flag_ok`]: `--limit=30`, never `---limit=30` or
+    /// `--/a=x`), or a short value flag (`-L30`), never a cluster only
+    /// holding it (`-wL`), nor one with only whitespace after it (`"-L "`:
+    /// `-L` to a CLI that trims it).
     fn attached(&self, word: &str) -> bool {
         match word.strip_prefix("--") {
-            Some(rest) => rest.find('=').is_some_and(|at| at > 0),
+            Some(rest) => rest.find('=').is_some_and(|at| non_path_flag_ok(&word[..2 + at])),
             None => self.value_flags.iter().any(|flag| flag.len() == 2 && word.strip_prefix(flag).is_some_and(|value| !value.trim().is_empty())),
         }
     }
@@ -9094,11 +9103,15 @@ impl<'r> PositionalReading<'r> {
 ///   attached. Its value is never relaxed (`--owner /etc/passwd`).
 /// - A long flag with an attached value (`--name=x`), which takes no other.
 ///
+/// So it is only for a CLI whose flags take at most one value, never two
+/// (Click's `nargs=2`) or a yargs array's, and that has no single-dash long names
+/// (`-input`, which would read as `-i` with `nput` attached).
+///
 /// After any other flag (`--web`, `-w`, `-wL`), or a flag's separate value
 /// that itself starts with `-` (`--template --input /etc/passwd`: a program
-/// that reads `--template` as a switch reads the path as `--input`'s value),
-/// every later word is held to the full check. The subcommand's own words
-/// always are. After a standalone `--`, a word is positional unless it
+/// that reads `--template` as a switch reads the path as `--input`'s value;
+/// the first of a `multiple` flag's too), every later word is held to the
+/// full check. The subcommand's own words always are. After a standalone `--`, a word is positional unless it
 /// starts with `-` or the full check already holds; a `--` in a flag's
 /// value place puts every word after it under that check.
 ///
@@ -9114,7 +9127,7 @@ pub fn proxied_escaping_word_with<'a>(argv: &'a [String], opts: EscapeOptions, n
             && match &rule.subcommand {
                 // Never everywhere: a wire spec no manifest check read.
                 None => !(rule.allow_leading_slash || rule.multiple),
-                Some(sub) => !sub.is_empty() && argv.starts_with(sub),
+                Some(sub) => !sub.is_empty() && sub.iter().all(|word| subcommand_word_ok(word)) && argv.starts_with(sub),
             }
     }) {
         match active.iter_mut().find(|(flag, _)| *flag == rule.flag) {
@@ -9157,6 +9170,13 @@ pub fn proxied_escaping_word_with<'a>(argv: &'a [String], opts: EscapeOptions, n
         }
         let reading = reading_of(word);
         if let Some(reading) = reading.filter(|reading| reading.multiple) {
+            // Its first value's place, read as a single value's is below.
+            if let Some(first) = argv.get(i + 1) {
+                if first.trim() == "--" {
+                    return argv[i + 2..].iter().find(|word| escapes_with(word, opts));
+                }
+                unknown_flag |= dashed(first);
+            }
             let mut j = i + 1;
             while let Some(value) = argv.get(j).filter(|value| !dashed(value) && value.trim() != "--") {
                 if escapes_non_path_value_with(value, opts, reading) {
@@ -18096,7 +18116,7 @@ mod tests {
             }
         }
         // After a flag not accounted for, every later word gets the full check, for good.
-        for unknown in ["--web", "-w", "-wL", "-x3", "--input", "--=x", "--limitless"] {
+        for unknown in ["--web", "-w", "-wL", "-x3", "--input", "--=x", "--limitless", "---name=x", "--\t=x", "--a b=x", "--/a=x"] {
             refused(&["search", "code", "/ok", unknown, "/etc/passwd"], "/etc/passwd");
             refused(&["search", "code", unknown, "plain", "--owner", "x", "/etc/passwd"], "/etc/passwd");
             refused(&["search", "code", unknown, "--", "/etc/passwd"], "/etc/passwd");
@@ -18178,6 +18198,55 @@ mod tests {
         // An empty call, and one shorter than the rule.
         assert_eq!(proxied_escaping_word_with(&[], o, &[], &merged), None);
         assert_eq!(proxied_escaping_word_with(&v(&["s"]), o, &[], &[rule(&["s", "c"], true, &[])]), None);
+    }
+
+    /// A `multiple` flag beside a positional rule: a `--` or a `-` word in
+    /// its first value's place is read as in a single value's; a `--` that
+    /// ends its list ends the flags alone.
+    #[test]
+    fn a_list_flags_first_value_place_is_read_as_a_single_values() {
+        let o = EscapeOptions::default();
+        let rules = [NonPathPositionalRule { subcommand: v(&["s"]), allow_leading_slash: true, value_flags: Vec::new() }];
+        for (multiple, allow_leading_slash) in [(false, false), (true, false), (true, true)] {
+            let flags = [NonPathFlagRule { subcommand: Some(v(&["s"])), flag: "--names".into(), allow_leading_slash, multiple }];
+            let check = |argv: &[&str]| proxied_escaping_word_with(&v(argv), o, &flags, &rules).cloned();
+            for ends in ["--", " -- ", "--\t"] {
+                assert_eq!(check(&["s", "--names", ends, "/etc/passwd"]).as_deref(), Some("/etc/passwd"), "{multiple} {ends:?}");
+                assert_eq!(check(&["s", "--names", ends, "plain", "a=/etc/passwd"]).as_deref(), Some("a=/etc/passwd"), "{multiple} {ends:?}");
+                assert_eq!(check(&["s", "--names", ends, "plain"]), None, "{multiple} {ends:?}");
+            }
+            for dashed in ["--input", "-", "-x", " --input", "--ok=x"] {
+                assert_eq!(check(&["s", "--names", dashed, "/etc/passwd"]).as_deref(), Some("/etc/passwd"), "{multiple} {dashed:?}");
+            }
+            assert_eq!(check(&["s", "--names"]), None, "{multiple}");
+            assert_eq!(check(&["s", "--names", "a", "--", "/tx/info"]), None, "{multiple}");
+            assert_eq!(check(&["s", "--names=a", "--", "/tx/info"]), None, "{multiple}");
+        }
+        let flags = [NonPathFlagRule { subcommand: Some(v(&["s"])), flag: "--names".into(), allow_leading_slash: false, multiple: true }];
+        let check = |argv: &[&str]| proxied_escaping_word_with(&v(argv), o, &flags, &rules).cloned();
+        assert_eq!(check(&["s", "--names", "a", "b", "--", "/tx/info"]), None);
+        assert_eq!(check(&["s", "--names", "a", "b", "--", "--input=/etc/passwd"]).as_deref(), Some("--input=/etc/passwd"));
+        assert_eq!(check(&["s", "--names", "a", "/etc/passwd"]).as_deref(), Some("/etc/passwd"), "still its value");
+        // A flag not accounted for never turns its values' own reading off,
+        // with a positional rule or none (AWS).
+        let aws = aws_non_path_flags();
+        let argv = v(&["ssm", "get-parameters", "--with-decryption", "--names", "/a", "/b"]);
+        assert_eq!(proxied_escaping_word(&argv, o, &aws), None);
+        let rules = [NonPathPositionalRule { subcommand: v(&["ssm", "get-parameters"]), allow_leading_slash: true, value_flags: Vec::new() }];
+        assert_eq!(proxied_escaping_word_with(&argv, o, &aws, &rules), None);
+    }
+
+    /// A `non_path_flags` rule whose subcommand holds a word that is none is
+    /// never read, though the call's words start with it.
+    #[test]
+    fn a_flag_rule_with_a_malformed_subcommand_is_never_read() {
+        let o = EscapeOptions::default();
+        let rule = |sub: &[&str]| [NonPathFlagRule { subcommand: Some(v(sub)), flag: "--name".into(), allow_leading_slash: true, multiple: false }];
+        for sub in [&["-x"][..], &[""], &["a b"], &["a\t"], &["s", "-x"], &["s", "--"], &["s", ""]] {
+            let argv = v(&[sub, &["--name", "/etc/passwd"]].concat());
+            assert_eq!(proxied_escaping_word(&argv, o, &rule(sub)), argv.last(), "{sub:?}");
+        }
+        assert_eq!(proxied_escaping_word(&v(&["s", "--name", "/key"]), o, &rule(&["s"])), None);
     }
 
     /// Whatever the words, a host path that passes is one `gh` reads as a

@@ -326,7 +326,7 @@ What is still refused (tests in `crates/proto`, `crates/plugin`, `crates/hub` an
 
 - A path in any flag's value: `search code --owner /etc/passwd`, `--owner=/etc/passwd`.
 - A leading-`/` term after a switch or a flag not listed (`search code --web /tx/info`): put the term before it, or after the listed flags. The same after a separate value that starts with `-` (`--template --input /etc/passwd`).
-- A term holding a `..` component, `file:/` or `fileb:/` anywhere, or starting, itself or after an `@`, at `//`, `/\`, `\`, `~`, a drive or a variable that expands to a path.
+- A term holding a `..` component, `file:/` or `fileb:/` anywhere, or starting, itself or after an `@`, at `//`, `/\`, `\`, `~`, a drive or a variable that expands to a path. After an `@`, a single `/` is refused too (`a@/x`).
 - After a standalone `--`, a word starting with `-` that names a path; after a `--` in a flag's value place, any word that does.
 - The same words under any other subcommand (`gist create /etc/passwd`), or with a flag before `search`.
 - A hub or node from before this field sends or reads no rules, and holds every word to the full check (fail closed).

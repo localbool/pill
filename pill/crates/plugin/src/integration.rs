@@ -1965,16 +1965,17 @@ impl NonPathFlag {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NonPathPositional {
-    /// The subcommand words that start the call, one or more.
+    /// The subcommand words that start the call, one or more. No two entries
+    /// name the same words, nor one the start of another's.
     pub subcommand: Vec<String>,
     /// A positional word may start with one `/` (`gh search code /tx/info`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_leading_slash: bool,
     /// The subcommand's flags that always take exactly one value, each a
     /// long flag's whole name or one short letter
-    /// ([`NON_PATH_FLAG_PATTERN`]): what tells a positional word from a
-    /// value. Never a switch. Their values are held to the full check, and
-    /// so is every word after a flag not named.
+    /// ([`NON_PATH_FLAG_PATTERN`]), named once: what tells a positional word
+    /// from a value. Never a switch. Their values are held to the full
+    /// check, and so is every word after a flag not named.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub value_flags: Vec<String>,
 }
@@ -6483,6 +6484,13 @@ impl IntegrationManifest {
             }
             for (j, flag) in entry.value_flags.iter().enumerate().filter(|(_, flag)| !pill_proto::integrations_exec::non_path_flag_ok(flag)) {
                 wrong.push(format!("runtime.non_path_positionals[{i}].value_flags[{j}] {flag:?} is not one flag: -- then a whole name, or - then one letter or digit (--owner, -L), with no = or whitespace"));
+            }
+            unique(&format!("runtime.non_path_positionals[{i}].value_flags"), &entry.value_flags, wrong);
+            // Two rules that hold for one call merge: each says all of it alone.
+            for (k, earlier) in runtime.non_path_positionals[..i].iter().enumerate().filter(|(_, earlier)| !earlier.subcommand.is_empty() && !entry.subcommand.is_empty()) {
+                if entry.subcommand.starts_with(&earlier.subcommand) || earlier.subcommand.starts_with(&entry.subcommand) {
+                    wrong.push(format!("runtime.non_path_positionals[{i}].subcommand {:?} overlaps runtime.non_path_positionals[{k}].subcommand {:?}: name each subcommand once, none the start of another", entry.subcommand.join(" "), earlier.subcommand.join(" ")));
+                }
             }
         }
         if let Some(levels) = &runtime.tier_subcommands {
@@ -11202,6 +11210,17 @@ mod non_path_positional_tests {
             let said = wrong("github", json!([{ "subcommand": ["search"], "value_flags": ["--ok", flag] }]));
             assert!(said.iter().any(|why| why.contains("runtime.non_path_positionals[0].value_flags[1]")), "{flag:?}: {said:?}");
         }
+        let said = wrong("github", json!([{ "subcommand": ["search"], "value_flags": ["--owner", "-L", "--owner"] }]));
+        assert!(said.iter().any(|why| why.contains("runtime.non_path_positionals[0].value_flags lists an entry twice")), "{said:?}");
+        // Rules that would merge: the same words, or one the start of another's, either way round.
+        for (a, b) in [(json!(["search", "code"]), json!(["search", "code"])), (json!(["search"]), json!(["search", "code"])), (json!(["search", "code"]), json!(["search"]))] {
+            let said = wrong("github", json!([{ "subcommand": ["api"] }, { "subcommand": a }, { "subcommand": b }]));
+            let overlaps: Vec<_> = said.iter().filter(|why| why.contains("overlaps")).collect();
+            assert_eq!(overlaps.len(), 1, "{a} {b}: {said:?}");
+            assert!(overlaps[0].starts_with("runtime.non_path_positionals[2].subcommand") && overlaps[0].contains("runtime.non_path_positionals[1].subcommand"), "{a} {b}: {said:?}");
+        }
+        let apart = with("github", json!([{ "subcommand": ["search", "code"], "value_flags": ["-L"] }, { "subcommand": ["search", "codespaces"], "value_flags": ["-L"] }])).unwrap();
+        assert_eq!(apart.check(None, true), Ok(()), "whole words, each rule's flags its own");
         for folder in ["buildkite", "alpha-vantage"] {
             let said = wrong(folder, json!([{ "subcommand": ["search"] }]));
             assert!(said.iter().any(|why| why.contains("runtime.non_path_positionals is for runtime.mode cli alone")), "{folder}: {said:?}");

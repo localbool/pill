@@ -1209,7 +1209,8 @@ pub fn plan_run_for_tier(entry: &Entry, profile: &str, tier: CapabilityTier, arg
 /// `text:/etc/passwd`; the value of one of its `non_path_flags`, `gh`'s
 /// `--jq` filter, and a positional word of one of its
 /// `non_path_positionals`, `gh search code /tx/info`, read with fewer
-/// heuristics); the node refuses them again. A run on the caller's own machine is its own to name paths on.
+/// heuristics); the node refuses them again. A run on the caller's own
+/// machine is its own to name paths on.
 /// Held as on a macOS or Linux host ([`proxied_path_check_for_os`] with no
 /// OS said): where the hosting machine is known, say its OS.
 pub(crate) fn proxied_path_check(run: &IntegrationRunSpec) -> Result<(), String> {
