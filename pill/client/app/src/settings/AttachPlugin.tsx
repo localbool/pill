@@ -154,6 +154,15 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
   const other = () => found() !== null && (!found()!.length || picked() === "");
   const at = () => path().trim();
   const current = () => (checked()?.path === at() ? checked()!.v : null);
+  // Whether it can be attached: every check passed, or only a sandbox plugin's own name failed and another is typed
+  // (the hub checks that one as it attaches).
+  const ready = () => {
+    const v = current();
+    if (!v) return false;
+    if (v.ok) return true;
+    const failed = v.checks.filter((c) => !c.ok);
+    return props.kind === "sandbox" && !!name().trim() && failed.length > 0 && failed.every((c) => c.name === "name");
+  };
   let n = 0;
   const validate = async () => {
     if (!at() || checking()) return;
@@ -172,7 +181,7 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
     }
   };
   const attach = async () => {
-    if (!current()?.ok || attaching()) return;
+    if (!ready() || attaching()) return;
     setAttaching(true);
     setWhy("");
     try {
@@ -197,7 +206,7 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
       aria-label={t("settings.sandboxes.attachPlugin")}
       onSubmit={(e) => {
         e.preventDefault();
-        void (current()?.ok ? attach() : validate());
+        void (ready() ? attach() : validate());
       }}
     >
       <div class="stfb">
@@ -304,11 +313,11 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
           {t("settingsInline.form.cancel")}
         </button>
         <span class="sp" />
-        <button type={current()?.ok ? "button" : "submit"} class="btn ton" disabled={!at() || checking()} data-busy={checking() ? "" : undefined} onClick={current()?.ok ? () => void validate() : undefined}>
+        <button type={ready() ? "button" : "submit"} class="btn ton" disabled={!at() || checking()} data-busy={checking() ? "" : undefined} onClick={ready() ? () => void validate() : undefined}>
           {checking() ? t("settingsInline.updates.checking") : current() ? t("settingsInline.places.checkAgain") : t("settings.attachPlugin.validate")}
         </button>
         {/* The hub probes the plugin again as it attaches (up to a minute): the button says so meanwhile. */}
-        <button type={current()?.ok ? "submit" : "button"} class="btn pri" disabled={!current()?.ok || attaching()} data-busy={attaching() ? "" : undefined}>
+        <button type={ready() ? "submit" : "button"} class="btn pri" disabled={!ready() || attaching()} data-busy={attaching() ? "" : undefined}>
           {attaching() ? t("settings.attachPlugin.attaching") : t("settings.attachPlugin.attach")}
         </button>
       </div>

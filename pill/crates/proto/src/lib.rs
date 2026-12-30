@@ -98,6 +98,7 @@ pub mod integrations;
 pub mod integrations_exec;
 pub mod integration_sessions;
 pub mod integration_subscriptions;
+mod invisible;
 pub mod json_line;
 pub mod link_queue;
 pub mod link_tokens;

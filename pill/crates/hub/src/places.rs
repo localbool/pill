@@ -562,7 +562,7 @@ impl Places {
                 a.checked = None;
                 let checked = match a.kind {
                     PluginAttachKind::Sandbox => {
-                        let (validation, found) = self.sandboxes.validate(a.path.trim(), a.credential.as_deref()).await;
+                        let (validation, found) = self.sandboxes.validate(a.path.trim(), a.name.as_deref(), a.credential.as_deref()).await;
                         let Some((program, described)) = found.filter(|_| validation.ok) else {
                             return Err(Rejected::invalid(validation.refusal()));
                         };

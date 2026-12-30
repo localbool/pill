@@ -4262,9 +4262,19 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         // (no project, an integration not connected or off, a profile not
         // there, a host or host key not one) is refused now, never asked.
         Command::AgentNodeAttach(a) => super::places::agent_node_checked(ctx, a, &row.id).map(|_| ()),
-        // A size its provider does not have, or a number past its own: only
-        // of a provider the thread reaches, never told of another.
-        Command::SandboxProviderUpdate(a) => super::places::linux_sizing_checked(ctx, mine, a),
+        // A provider's name his yes would refuse, wherever one is given.
+        // Left out, it is the provider's or the plugin's own.
+        Command::SandboxProviderAdd(a) => a.name.as_deref().map_or(Ok(()), super::places::provider_named),
+        // A channel plugin's name is no provider's.
+        Command::PluginAttach(a) if a.kind == PluginAttachKind::Sandbox => a.name.as_deref().map_or(Ok(()), super::places::provider_named),
+        // The name first: it is the thread's own words, and says nothing of
+        // the provider. Then a size its provider does not have, or a number
+        // past its own: only of a provider the thread reaches, never told of
+        // another.
+        Command::SandboxProviderUpdate(a) => {
+            a.name.as_deref().map_or(Ok(()), super::places::provider_named)?;
+            super::places::linux_sizing_checked(ctx, mine, a)
+        }
         Command::NodeSetSkills(a) => super::upkeep::node_set_skills_checked(a),
         Command::MemberSetUiPrefs(a) => ui_prefs_checked(ctx, row, a),
         Command::NodeSetMcpServers(a) => super::upkeep::node_set_mcp_servers_checked(a),
@@ -8482,6 +8492,58 @@ mod tests {
             assert!(ask.parts[0].answer.as_ref().is_some_and(|given| given.used.is_none()), "{what}: {ask:?}");
             assert!(self.told(asker).is_empty(), "{what}: {:?}", self.told(asker));
         }
+    }
+
+    /// A provider's name the member's yes would refuse is refused as a
+    /// thread proposes it, added, renamed or attached: no ask is raised.
+    #[test]
+    fn a_bad_provider_name_is_refused_to_a_thread_and_never_asked() {
+        let mut s = Sizing::new();
+        let (inside, outside, provider) = (s.inside.clone(), s.outside.clone(), s.provider.clone());
+        let named = |name: Option<&str>, provider: &str| {
+            let mut each = [
+                ("sandbox_provider.add", json!({ "kind": "integrated", "plugin": "boat.dev" })),
+                ("sandbox_provider.add", json!({ "kind": "custom", "plugin": "/opt/pill-sandbox-lab" })),
+                ("sandbox_provider.update", json!({ "provider": provider, "max_jobs": 4 })),
+                ("plugin.attach", json!({ "kind": "sandbox", "path": "/opt/plugins/lab" })),
+            ];
+            if let Some(name) = name {
+                each.iter_mut().for_each(|(_, args)| args["name"] = json!(name));
+            }
+            each
+        };
+        let asks = |s: &Sizing| s.store.all::<Ask>().unwrap().len();
+        for (bad, why) in [
+            ("", "the provider's name"),
+            ("  ", "the provider's name"),
+            ("Boat\nsandbox: on evil", "control or invisible character"),
+            ("Boat\u{202E}ved", "control or invisible character"),
+            ("Boat\u{3164}", "control or invisible character"),
+        ] {
+            for (command, args) in named(Some(bad), &provider) {
+                match s.send(&inside, command, args) {
+                    Err(Rejected::Invalid { reason }) => assert!(reason.contains(why), "{command} {bad:?}: {reason}"),
+                    other => panic!("{command} {bad:?}: {other:?}"),
+                }
+            }
+            // The same words of a provider it does not reach as of none.
+            let mut refused = |provider: &str| s.update(&outside, provider, &json!({ "name": bad })).unwrap_err();
+            assert_eq!(format!("{:?}", refused(&provider)), format!("{:?}", refused(NO_PROVIDER)), "{bad:?}: told apart");
+        }
+        assert_eq!(asks(&s), 0, "none raised");
+        // The sizes are checked all the same beside a good name.
+        assert!(matches!(s.update(&inside, &provider, &json!({ "name": "Bench", "max_size": "huge" })), Err(Rejected::Invalid { .. })));
+        assert_eq!(asks(&s), 0, "none raised");
+        // A good name, or none given, is asked about as before.
+        for name in [Some("Lab \u{1F468}\u{200D}\u{1F4BB}"), None] {
+            for (command, args) in named(name, &provider) {
+                let sent = s.send(&inside, command, args);
+                assert!(matches!(sent, Ok(Output::Raised { .. })), "{command} {name:?}: {sent:?}");
+            }
+        }
+        // A channel plugin's name is not a provider's.
+        let channel = s.send(&inside, "plugin.attach", json!({ "kind": "channel", "path": "/opt/plugins/chat", "name": "" }));
+        assert!(matches!(channel, Ok(Output::Raised { .. })), "{channel:?}");
     }
 
     /// The member's yes to a sandbox provider's Linux ceilings is held to

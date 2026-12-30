@@ -62,6 +62,9 @@ paired yet, the command line adds one too:
 }
 ```
 
+`name` (here and in `pill-plugin.json`) is plain text on one line: no
+control character, line or paragraph separator, or invisible format character.
+
 Declare only what the provider really reports. pill shows nothing for a
 field set to false: no empty columns and no placeholders.
 

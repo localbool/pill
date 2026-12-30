@@ -2350,28 +2350,13 @@ pub fn wiki_asset_kind(bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// A character that shows nothing or turns text around: a control, or one
-/// of the invisible Unicode format characters (zero-width ones, the soft
-/// hyphen, bidirectional marks, overrides and isolates, the word joiner and
-/// invisible operators, the Mongolian vowel separator, the byte order mark,
-/// interlinear annotation marks, tags), with which a name or alt text could
-/// read as something it is not. Format characters a script shows (the
-/// Arabic number signs, the Syriac abbreviation mark, the Kaithi number
-/// signs) are ordinary text and pass. The app's cleanup holds the same set.
+/// of the shared set ([`crate::invisible::hidden`]), the joiners among them,
+/// with which a name or alt text could read as something it is not. Format
+/// characters a script shows (the Arabic number signs, the Syriac
+/// abbreviation mark, the Kaithi number signs) are ordinary text and pass.
+/// The app's cleanup (`INVISIBLE` in `wiki/editing.ts`) holds the same set.
 fn invisible(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{00AD}'
-                | '\u{061C}'
-                | '\u{180E}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{206F}'
-                | '\u{FEFF}'
-                | '\u{FFF9}'..='\u{FFFB}'
-                | '\u{E0000}'..='\u{E007F}'
-        )
+    c.is_control() || crate::invisible::hidden(c, crate::invisible::Joiners::Refused)
 }
 
 /// An asset's file name, checked: one name (no folders), at most
@@ -4525,6 +4510,8 @@ After the fence [[old/slug]].";
             '\u{200B}', '\u{200F}', '\u{202A}', '\u{202E}', '\u{2066}', '\u{2069}', '\u{FEFF}',
             // The rest of the format characters (`Cf`).
             '\u{00AD}', '\u{061C}', '\u{180E}', '\u{2060}', '\u{2062}', '\u{2064}', '\u{206F}', '\u{FFF9}', '\u{E0001}', '\u{E0041}', '\u{E007F}',
+            // The joiners, and the fillers that draw as blank.
+            '\u{200C}', '\u{200D}', '\u{034F}', '\u{115F}', '\u{1160}', '\u{17B4}', '\u{17B5}', '\u{3164}', '\u{FFA0}', '\u{1BCA0}', '\u{1D17A}',
         ] {
             assert!(wiki_asset_filename(&format!("logo{c}gvs.png")).is_err(), "{:?}", c);
             assert!(wiki_asset_words(Some(&format!("The {c}mark")), "alt").is_err(), "{:?}", c);

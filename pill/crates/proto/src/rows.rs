@@ -6283,7 +6283,7 @@ pub fn preview_of(text: &str) -> Option<String> {
             ']' => Some(')'),
             '"' => Some('\''),
             c if c.is_whitespace() => Some(' '),
-            c if c.is_control() || invisible(c) => None,
+            c if c.is_control() || crate::invisible::hidden(c, crate::invisible::Joiners::Allowed) => None,
             c => Some(c),
         })
         .collect();
@@ -6298,18 +6298,6 @@ pub fn preview_of(text: &str) -> Option<String> {
     cut.truncate(cut.trim_end().len());
     cut.push('…');
     Some(cut)
-}
-
-/// A character that changes how text reads without showing: zero-width
-/// spaces and marks, direction overrides and isolates, the Arabic letter
-/// and Mongolian vowel marks, and tag characters (text hidden in plain
-/// sight). Never the zero-width joiner and non-joiner, which hide nothing
-/// and hold emoji sequences and Persian or Indic words together.
-pub(crate) fn invisible(c: char) -> bool {
-    matches!(
-        c,
-        '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}' | '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{E0000}'..='\u{E007F}'
-    )
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -11922,6 +11910,9 @@ mod tests {
         // Tag characters (text hidden in plain sight), the Arabic letter
         // mark and the Mongolian vowel separator go too.
         assert_eq!(preview_of("hi\u{E0049}\u{E0067}\u{E006E}\u{E007F} there\u{061C}\u{180E}").as_deref(), Some("hi there"));
+        // So do deprecated format controls, annotation marks and fillers.
+        assert_eq!(preview_of("a\u{206A}b\u{206F}c\u{FFF9}d\u{FFFB}e\u{3164}f\u{115F}g\u{1D173}").as_deref(), Some("abcdefg"));
+        assert_eq!(preview_of("\u{3164}\u{FFA0}"), None);
         // The joiners stay: an emoji sequence and a Persian word whole.
         assert_eq!(preview_of("👩\u{200D}💻 می\u{200C}خواهم").as_deref(), Some("👩\u{200D}💻 می\u{200C}خواهم"));
         assert_eq!(preview_of(" \n\t\u{200B} "), None);

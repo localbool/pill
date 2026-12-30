@@ -599,6 +599,32 @@ pub fn inside_folder(folder: &Path, program: &Path) -> Result<PathBuf, String> {
     Ok(real)
 }
 
+/// The check of the name a plugin gives itself (`says`: its manifest or
+/// `describe`): failed when a provider may not be named so
+/// (`check_sandbox_provider_name`), unless it is attached under a name
+/// `given` instead. None when there is nothing to say.
+fn own_name_check(says: &str, name: &str, given: Option<&str>) -> Option<pill_proto::places::PluginCheck> {
+    let why = pill_proto::places::check_sandbox_provider_name(name.trim()).err()?;
+    let (ok, detail) = match given {
+        Some(given) => (true, format!("{says} gives {}, which no provider may be named: {given} is used", shown_name(name))),
+        None => (false, format!("{says} gives {}: {why}", shown_name(name))),
+    };
+    Some(pill_proto::places::PluginCheck { name: "name".into(), ok, detail })
+}
+
+/// A plugin's own name as a check says it: each character a provider's name
+/// may not hold written out (`\u{202e}`), so none forges or hides a line.
+fn shown_name(name: &str) -> String {
+    let mut said = String::with_capacity(name.len());
+    for c in name.chars() {
+        match pill_proto::places::check_sandbox_provider_name(c.encode_utf8(&mut [0; 4])) {
+            Ok(()) => said.push(c),
+            Err(_) => said.extend(c.escape_unicode()),
+        }
+    }
+    said
+}
+
 /// A probe of a sandbox plugin: it describes itself in time, answers a
 /// command it does not know with a JSON error, never prints its secret,
 /// and with a key and a count, counts.
@@ -612,7 +638,7 @@ async fn probe(program: &Path, key: Option<&str>) -> (Vec<pill_proto::places::Pl
     let watch = key.map(secret_values).unwrap_or_default();
     let d = match describe_watching(program, &watch, DESCRIBE_AT_WORK).await {
         Ok(d) => {
-            push("describe", true, format!("{} answered in {} ms", d.name, started.elapsed().as_millis()));
+            push("describe", true, format!("{} answered in {} ms", shown_name(&d.name), started.elapsed().as_millis()));
             d
         }
         Err(why) => {
@@ -986,7 +1012,10 @@ pub(crate) fn answer_err(called: Called, what: &str) -> Result<Value, PluginErro
     Err(PluginError { code, message, transport, leaked: false })
 }
 
-/// A `describe` answer, checked: API 1, a name, and only known fields.
+/// A `describe` answer, checked: API 1, a name, and only known fields. A
+/// name no provider may have passes here, as an attached provider is
+/// described again every minute and keeps its own name: it is refused where
+/// a plugin is checked ([`Sandboxes::validate`], [`conformance`]).
 pub fn described(out: &Value) -> Result<Described, String> {
     if out["api"].as_u64() != Some(1) {
         return Err("the plugin does not speak the Pill Sandbox Plugin API 1 (`api` is not 1)".into());
@@ -1498,8 +1527,9 @@ impl Sandboxes {
     /// does not know with a JSON error, and with a key, counts). Bounded by
     /// [`PROBE_WITHIN`]. With every check passed, the program and what it
     /// said of itself.
-    pub async fn validate(&self, path: &str, credential: Option<&str>) -> (pill_proto::places::PluginValidation, Option<(PathBuf, Described)>) {
+    pub async fn validate(&self, path: &str, name: Option<&str>, credential: Option<&str>) -> (pill_proto::places::PluginValidation, Option<(PathBuf, Described)>) {
         use pill_proto::places::{PluginAttachKind, PluginCheck, PluginValidation, SandboxPluginManifest};
+        let given = name.map(str::trim).filter(|n| !n.is_empty());
         let mut v = PluginValidation { kind: Some(PluginAttachKind::Sandbox), path: path.to_owned(), ..PluginValidation::default() };
         let check = |v: &mut PluginValidation, name: &str, ok: bool, detail: String| v.checks.push(PluginCheck { name: name.into(), ok, detail });
         let finish = |mut v: PluginValidation, found: Option<(PathBuf, Described)>| {
@@ -1519,6 +1549,10 @@ impl Sandboxes {
                 return finish(v, None);
             }
         };
+        if let Some(Err(why)) = given.map(pill_proto::places::check_sandbox_provider_name) {
+            check(&mut v, "name", false, why);
+            return finish(v, None);
+        }
         let mut manifest: Option<SandboxPluginManifest> = None;
         let program = if place.is_dir() {
             let file = place.join(pill_plugin::manifest::FILE);
@@ -1536,12 +1570,15 @@ impl Sandboxes {
             if pill_proto::integrations_exec::is_reserved_built_in_id(&m.id) {
                 wrong.push(pill_proto::integrations_exec::reserved_id_refused());
             }
-            check(&mut v, "manifest", wrong.is_empty(), if wrong.is_empty() { format!("{} {} ({})", m.name, m.version, m.id) } else { wrong.join("; ") });
+            check(&mut v, "manifest", wrong.is_empty(), if wrong.is_empty() { format!("{} {} ({})", shown_name(&m.name), m.version, m.id) } else { wrong.join("; ") });
             (v.id, v.name, v.version, v.secrets) = (Some(m.id.clone()), Some(m.name.clone()), Some(m.version.clone()), m.secrets.clone());
             // A manifest that is wrong stops here: its program is never run.
             if !wrong.is_empty() {
                 return finish(v, None);
             }
+            // A bad name alone does not: the rest is checked too, as the
+            // plugin can still be attached under another.
+            v.checks.extend(own_name_check("its manifest", &m.name, given));
             let inside = pill_proto::places::program_in(&place, &m.run.command).and_then(|p| inside_folder(&place, &p));
             manifest = Some(m);
             match inside {
@@ -1579,9 +1616,10 @@ impl Sandboxes {
                 }
             }
             if m.name.trim() != d.name {
-                v.checks.push(PluginCheck { name: "name".into(), ok: true, detail: format!("its manifest says {} and `describe` says {}: the manifest's is used", m.name, d.name) });
+                v.checks.push(PluginCheck { name: "name".into(), ok: true, detail: format!("its manifest says {} and `describe` says {}: the manifest's is used", shown_name(&m.name), shown_name(&d.name)) });
             }
         } else {
+            v.checks.extend(own_name_check("`describe`", &d.name, given));
             (v.name, v.secrets) = (Some(d.name.clone()), d.secrets.clone());
         }
         let name = v.name.clone().unwrap_or_else(|| d.name.clone());
@@ -9071,7 +9109,10 @@ pub async fn conformance(program: &std::path::Path, env: &[(String, String)]) ->
             let took = started.elapsed();
             match answer(c, "describe").and_then(|o| described(&o)) {
                 Ok(d) => {
-                    push("describe", true, format!("{} in {} ms", d.name, took.as_millis()));
+                    push("describe", true, format!("{} in {} ms", shown_name(&d.name), took.as_millis()));
+                    if let Some(bad) = own_name_check("`describe`", &d.name, None) {
+                        push("name", false, bad.detail);
+                    }
                     Some(d)
                 }
                 Err(why) => {
@@ -15222,11 +15263,62 @@ esac
             let manifest = json!({ "id": id, "name": "Custom", "version": "1.0.0", "kind": "sandbox", "run": { "command": "./pill-no-such-provider" } });
             std::fs::write(plugin.join(pill_plugin::manifest::FILE), manifest.to_string()).unwrap();
             let keys = Arc::new(Keys::open(&dir.0.join("keys.db"), &dir.0.join("local.key")).unwrap());
-            let (v, found) = Sandboxes::new(keys).validate(&plugin.display().to_string(), None).await;
+            let (v, found) = Sandboxes::new(keys).validate(&plugin.display().to_string(), None, None).await;
             assert!(!v.ok && found.is_none(), "{id}: no program to run either way");
             let checked = v.checks.iter().find(|c| c.name == "manifest").expect("its manifest is checked");
             assert_eq!(checked.detail.contains(&pill_proto::integrations_exec::reserved_id_refused()), reserved, "{id}: {}", checked.detail);
             assert_eq!(checked.ok, !reserved, "{id}: {}", checked.detail);
+        }
+    }
+
+    /// A plugin whose own name no provider may have fails its check by
+    /// `name`, whether its manifest or `describe` gives it, with the rest
+    /// checked too; under another name it passes, and is found under its
+    /// own as before. `describe` itself is not refused for it, so a
+    /// provider attached already is still described.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_plugin_whose_own_name_no_provider_may_have_fails_its_check_by_name() {
+        let answers = |name: &str| {
+            let said = json!({ "api": 1, "name": name, "fields": {} }).to_string();
+            format!("#!/bin/sh\nif [ \"$1\" = describe ]; then\ncat <<'EOF'\n{said}\nEOF\nexit 0\nfi\necho '{{\"error\":{{\"code\":\"unsupported\",\"message\":\"no\"}}}}'\nexit 2\n")
+        };
+        let failed = |v: &pill_proto::places::PluginValidation| v.failed().iter().map(|c| (c.name.clone(), c.detail.clone())).collect::<Vec<_>>();
+        for bad in ["Lab\nsandbox: on evil", "Lab\u{202E}ved", "Lab\u{3164}x", "Lab\u{FFF9}x"] {
+            // A program alone: `describe` names it.
+            let (dir, plugin) = script("pill-sandbox-named", &answers(bad));
+            // A folder: its manifest does, whatever `describe` says.
+            let folder = dir.0.join("folder");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::copy(&plugin, folder.join("provider")).unwrap();
+            let manifest = |name: &str| {
+                let text = json!({ "id": "dev.example.named", "name": name, "version": "1.0.0", "kind": "sandbox", "run": { "command": "./provider" } });
+                std::fs::write(folder.join(pill_plugin::manifest::FILE), text.to_string()).unwrap();
+            };
+            manifest(bad);
+            let sandboxes = Sandboxes::new(Arc::new(Keys::open(&dir.0.join("keys.db"), &dir.0.join("local.key")).unwrap()));
+            for (path, says) in [(plugin.display().to_string(), "`describe`"), (folder.display().to_string(), "its manifest")] {
+                let (v, found) = sandboxes.validate(&path, None, None).await;
+                assert!(!v.ok && found.is_none(), "{bad:?}: {v:?}");
+                let why = failed(&v);
+                assert!(why.len() == 1 && why[0].0 == "name" && why[0].1.starts_with(says) && why[0].1.contains("control or invisible character"), "{bad:?}: {why:?}");
+                assert!(v.checks.iter().any(|c| c.name == "errors" && c.ok), "the rest is checked too: {v:?}");
+                assert!(v.checks.iter().all(|c| pill_proto::places::check_sandbox_provider_name(&c.detail).is_ok()), "said in plain text: {v:?}");
+                // Blank is none given; one that is bad itself is no way round.
+                assert!(!sandboxes.validate(&path, Some("  "), None).await.0.ok);
+                assert_eq!(failed(&sandboxes.validate(&path, Some(bad), None).await.0)[0].0, "name");
+                let (v, found) = sandboxes.validate(&path, Some(" Lab "), None).await;
+                assert!(v.ok && found.is_some(), "{bad:?}: attached under another name: {v:?}");
+                assert!(v.checks.iter().any(|c| c.name == "name" && c.ok && c.detail.ends_with("Lab is used")), "{v:?}");
+            }
+            // The manifest's name wins: a bad one in `describe` is never used.
+            manifest("Lab");
+            let (v, found) = sandboxes.validate(&folder.display().to_string(), None, None).await;
+            assert!(v.ok && found.is_some_and(|(_, d)| d.name == "Lab"), "{bad:?}: {v:?}");
+            assert_eq!(sandboxes.describe(&plugin.display().to_string(), None).await.unwrap().name, bad, "described all the same");
+            // `pill-hub plugin test` says so too.
+            let checks = conformance(&plugin, &[]).await;
+            assert!(checks.iter().any(|c| c.name == "name" && !c.ok), "{:?}", checks.iter().map(|c| (&c.name, c.ok, &c.said)).collect::<Vec<_>>());
         }
     }
 

@@ -268,7 +268,7 @@ test("pictures: a file's name made one the hub keeps before it is sent: nothing 
   assert.equal(E.cleanFilename("tab\there\u0007\u0085.png"), "tabhere.png", "controls");
   assert.equal(E.cleanFilename("tagged\u{E0067}\u{E007F}\u061C\u180E\uFFF9.png"), "tagged.png", "tags and the rest of the set");
   // Every one the hub's `invisible` names, and nothing it doesn't.
-  for (const c of ["\u00AD", "\u061C", "\u180E", "\u200B", "\u200F", "\u202A", "\u202E", "\u2060", "\u2064", "\u2066", "\u206F", "\uFEFF", "\uFFF9", "\uFFFB", "\u{E0000}", "\u{E007F}", "\u0000", "\u001F", "\u007F", "\u009F"])
+  for (const c of ["\u00AD", "\u061C", "\u180E", "\u200B", "\u200F", "\u202A", "\u202E", "\u2060", "\u2064", "\u2066", "\u206F", "\uFEFF", "\uFFF9", "\uFFFB", "\u034F", "\u115F", "\u1160", "\u17B4", "\u17B5", "\u3164", "\uFFA0", "\u{1BCA0}", "\u{1BCA3}", "\u{1D173}", "\u{1D17A}", "\u{E0000}", "\u{E007F}", "\u0000", "\u001F", "\u007F", "\u009F"])
     assert.equal(E.cleanFilename(`a${c}b.png`), "ab.png", `U+${c.codePointAt(0).toString(16)}`);
   // Format marks that show (Arabic number signs, Syriac and Kaithi marks) stay.
   for (const c of ["\u0600", "\u0605", "\u06DD", "\u070F", "\u0890", "\u0891", "\u08E2", "\u{110BD}", "\u{110CD}"]) assert.equal(E.cleanFilename(`a${c}b.png`), `a${c}b.png`, `U+${c.codePointAt(0).toString(16)}`);

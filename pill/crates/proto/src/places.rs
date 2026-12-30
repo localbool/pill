@@ -2248,11 +2248,13 @@ fn plain_key_ok(id: &str, name: &str, key: &str) -> Result<(), String> {
 /// no control character (C0, DEL or C1: a line break, a tab, an escape
 /// sequence's start), no line or paragraph separator, and no invisible mark
 /// that reorders or hides what it says (a bidi override or isolate, a
-/// zero-width space). A name is said in job and status lines (`sandbox: on
+/// zero-width space, a filler that draws as blank: the set
+/// `invisible::hidden` holds). A name is said in job and status lines (`sandbox: on
 /// {name}`), where such a character would forge or hide a line. Spaces,
-/// punctuation and any other text, emoji sequences included, pass.
+/// punctuation and any other text pass, emoji sequences and Persian or Indic
+/// words with their joiners included.
 pub fn check_sandbox_provider_name(name: &str) -> Result<(), String> {
-    if name.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || crate::rows::invisible(c)) {
+    if name.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || crate::invisible::hidden(c, crate::invisible::Joiners::Allowed)) {
         return Err("the provider's name holds a control or invisible character: name it in plain text on one line".into());
     }
     Ok(())
@@ -2591,7 +2593,7 @@ mod tests {
 
     #[test]
     fn a_sandbox_providers_name_holds_no_control_or_invisible_character() {
-        for good in ["boat.dev", "Boat", "My lab (eu-west, #2)", "Café Sandbox", "沙箱", "Lab \u{1F468}\u{200D}\u{1F4BB}", "a – b: c/d"] {
+        for good in ["boat.dev", "Boat", "My lab (eu-west, #2)", "Café Sandbox", "沙箱", "Lab \u{1F468}\u{200D}\u{1F4BB}", "Lab \u{2601}\u{FE0F}", "می\u{200C}خواهم", "क्\u{200D}ष", "a – b: c/d"] {
             assert_eq!(check_sandbox_provider_name(good), Ok(()), "{good:?}");
         }
         for bad in [
@@ -2610,6 +2612,20 @@ mod tests {
             "Bo\u{200B}at",
             "Boat\u{200F}",
             "\u{FEFF}Boat",
+            "Boat\u{206A}",
+            "Boat\u{206F}",
+            "Boat\u{FFF9}x\u{FFFB}",
+            "Bo\u{034F}at",
+            "Boat\u{115F}",
+            "Boat\u{1160}",
+            "Boat\u{17B4}",
+            "Boat\u{17B5}",
+            "Boat\u{3164}",
+            "Boat\u{FFA0}",
+            "Boat\u{1BCA0}",
+            "Boat\u{1BCA3}",
+            "Boat\u{1D173}",
+            "Boat\u{1D17A}",
         ] {
             let said = check_sandbox_provider_name(bad).unwrap_err();
             assert!(said.contains("control or invisible character"), "{bad:?}: {said}");
