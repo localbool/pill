@@ -2006,3 +2006,214 @@ fn a_command_only_if_allowed_is_refused_at_every_wall_as_it_was() {
     let why = format!("{:?}", refused(&mut w, "a contact's conversation", &maya, &remote(&maya, &mac, "ls")));
     assert!(!why.contains("if_allowed"), "{why}");
 }
+
+/// A command a thread may not send unasked for what it names or where it is
+/// kept is refused with `if_allowed` for that very reason: at a place kept
+/// for another project's work, on a machine closed to the cloud sandbox its
+/// Hive runs in, and from sealed work, which his direct word does not carry
+/// to a machine.
+#[test]
+fn a_local_command_only_if_allowed_is_refused_beyond_its_reach_its_containment_or_his_word() {
+    let same = |w: &mut World, by: &ThreadId, job: &JobStart| {
+        let why = skipped(w, by, job);
+        assert_eq!(why, why_asked(&w.ok(World::agent(by), start(job.clone()))), "`{}`", job.command);
+        why
+    };
+
+    // Out of its reach.
+    let mut w = World::new();
+    let web = w.project("Web");
+    let ops = w.project("Ops");
+    let quiet = w.place("Quiet room", 2);
+    let reach = Reach { projects: ProjectReach::Only { projects: vec![ops] }, ..Reach::nowhere() };
+    w.ok(w.member(), Command::ReachSet(ReachSet { target: ReachTarget::Place { place: quiet.clone() }, reach: Some(reach), force: true, inherit: false }));
+    let worker = w.thread(Some(&web), "Worker");
+    let there = JobStart { place: Some(quiet), ..local(&worker, "ls") };
+    assert_eq!(same(&mut w, &worker, &there), "a named target, place, or machine is outside what this thread reaches unasked");
+
+    // Kept in a cloud sandbox: its worker's machine takes no commands from
+    // there.
+    let mut w = World::new();
+    let mac = pair(&mut w, "MacBook Pro", 1);
+    let web = w.project("Web");
+    let hive = w.hive(&web);
+    let on_mac = thread_on(&mut w, &mac, Some(&web), "On the Mac");
+    heavy_jobs_provider(&mut w);
+    w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: hive.clone(), target: Some(ExecTarget::SandboxAuto), continue_with: None }));
+    w.ok(w.member(), configure(&mac, false));
+    assert_eq!(same(&mut w, &hive, &local(&on_mac, "ls")), "this thread's containment requires approval before running commands on a machine");
+
+    // On his word, which carries no sealed work's command to a machine.
+    let mut w = World::new();
+    let vault: CompartmentId = made(&w.ok(w.member(), json_command(serde_json::json!({ "name": "compartment.create", "args": { "name": "Clients", "sealed": true } }))));
+    let client = w.project("Client A");
+    w.ok(w.member(), json_command(serde_json::json!({ "name": "project.set_compartment", "args": { "project": client, "compartment": vault } })));
+    // A place kept for the sealed work, or its turn would wait for one.
+    let room = w.place("Clients' room", 1);
+    let reach = Reach { projects: ProjectReach::Compartments { compartments: vec![vault] }, ..Reach::nowhere() };
+    w.ok(w.member(), Command::ReachSet(ReachSet { target: ReachTarget::Place { place: room }, reach: Some(reach), force: true, inherit: false }));
+    let sealed = w.thread(Some(&client), "Behind the wall");
+    his_turn(&mut w, &sealed, "Look around");
+    assert!(w.store.find::<Thread>(sealed.as_str()).unwrap().unwrap().directed_by.is_some(), "the premise: on his direct word");
+    assert_eq!(same(&mut w, &sealed, &local(&sealed, "ls")), "the member's direct instruction does not reach commands from this thread's scope");
+}
+
+/// A refusal with `if_allowed` keeps nothing under its command's id (an
+/// idempotency key's, `idem:…`): once the member allows the command, the very
+/// same envelope starts it, and sent again is given back that job.
+#[test]
+fn a_command_only_if_allowed_refused_leaves_its_idempotency_key_free() {
+    let mut w = World::new();
+    let mac = pair(&mut w, "MacBook Pro", 1);
+    let web = w.project("Web");
+    let worker = w.thread(Some(&web), "Worker");
+    let envelope = Envelope::new(format!("idem:{worker}:job.start:uptime-1"), World::agent(&worker), only_if_allowed(&remote(&worker, &mac, "uptime")));
+    let why = not_allowed(w.store.apply(&envelope, w.now).unwrap_err());
+    assert!(why.contains("no active standing approval covers remote commands"), "{why}");
+    assert_eq!((asks(&w), jobs(&w).len()), (0, 0));
+
+    allow(&mut w, &mac, &web, Limits::default());
+    let ran = w.store.apply(&envelope, w.now).unwrap();
+    assert!(matches!(ran.output, Output::Created { .. }) && !ran.replayed, "{ran:?}");
+    let again = w.store.apply(&envelope, w.now).unwrap();
+    assert!(again.output == ran.output && again.replayed, "{again:?}");
+    assert_eq!((asks(&w), jobs(&w).len(), uses(&w)), (0, 1, 1));
+}
+
+// ------------------------------------ a blind retry under a standing approval
+
+/// The member's standing approval for `project`'s commands on `machine`.
+fn allow(w: &mut World, machine: &NodeId, project: &ProjectId, limits: Limits) {
+    w.ok(w.member(), standing_rule(Scope::Project { project: project.clone() }, format!("job.remote:{machine}:{project}"), limits));
+}
+
+/// How often the one standing approval for remote commands was used.
+fn uses(w: &World) -> u32 {
+    let rules = remote_rules(w);
+    assert_eq!(rules.len(), 1, "one standing approval");
+    rules[0].uses
+}
+
+const LIMITS: &str = "the standing approval for remote commands on this machine is currently within its rate limit or outside its allowed window";
+
+/// Once in an hour.
+fn once() -> Limits {
+    Limits { at_most: Some(AtMost { count: 1, period: 3_600_000 }), ..Limits::default() }
+}
+
+/// Moves a job on, as its node says.
+fn job_is(w: &mut World, job: &JobId, state: JobState) {
+    let exit_code = state.ended().then_some(0);
+    w.hub(Command::HubJobState(JobStateSet { job: job.clone(), state, exit_code, reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false })).unwrap();
+}
+
+/// A worker's `uptime` on a machine, started under a standing approval of
+/// `limits`, which it used once.
+fn started_under(limits: Limits) -> (World, NodeId, ThreadId, JobStart, JobId) {
+    let mut w = World::new();
+    let mac = pair(&mut w, "MacBook Pro", 1);
+    let web = w.project("Web");
+    let worker = w.thread(Some(&web), "Worker");
+    allow(&mut w, &mac, &web, limits);
+    let job = remote(&worker, &mac, "uptime");
+    let first: JobId = made(&w.ok(World::agent(&worker), start(job.clone())));
+    assert_eq!(uses(&w), 1);
+    (w, mac, worker, job, first)
+}
+
+/// A thread whose `job_start` timed out sends it again under a new call,
+/// the first still queued or running: it is given that job back, though the
+/// first used up what the standing approval allows, with `if_allowed` or
+/// not. Nobody is asked, no job is made, no use is counted, nothing is
+/// written.
+#[test]
+fn a_blind_retry_under_a_used_up_standing_approval_is_given_its_job_back() {
+    let gap = Limits { min_gap: Some(60_000), ..Limits::default() };
+    let twice = Limits { at_most: Some(AtMost { count: 2, period: 3_600_000 }), ..Limits::default() };
+    for limits in [once(), gap, twice.clone()] {
+        let (mut w, mac, worker, job, first) = started_under(limits.clone());
+        for state in [JobState::Queued, JobState::Running] {
+            if state == JobState::Running {
+                job_is(&mut w, &first, state);
+            }
+            let stands = (w.store.revision(), asks(&w), jobs(&w).len());
+            for again in [only_if_allowed(&job), start(job.clone())] {
+                let applied = w.ok(World::agent(&worker), again);
+                assert_eq!(made::<JobId>(&applied), first, "{state:?}, {limits:?}");
+                assert!(applied.events.is_empty() && !applied.replayed, "{state:?}, {limits:?}: {applied:?}");
+                assert_eq!((w.store.revision(), asks(&w), jobs(&w).len()), stands, "{state:?}, {limits:?}");
+                assert_eq!(uses(&w), 1, "{state:?}, {limits:?}: used once");
+            }
+        }
+        // Where the approval allows one more, the retries took none of it.
+        if limits == twice {
+            runs(&mut w, &worker, &remote(&worker, &mac, "df -h"));
+            assert_eq!(uses(&w), 2);
+            assert_eq!(skipped(&mut w, &worker, &remote(&worker, &mac, "ls")), LIMITS);
+        }
+    }
+}
+
+/// Only its own live job is given back: one that ended, that the thread
+/// stopped itself, or started too long ago to be a retry's, and a start that
+/// differs in anything or is another thread's, is weighed as any other: past
+/// the approval's limits it is refused with `if_allowed`, else asked.
+#[test]
+fn only_a_live_job_of_its_own_is_given_back_past_a_standing_approvals_limits() {
+    // Ended, whichever way.
+    for state in [JobState::Done, JobState::Failed, JobState::Stopped] {
+        let (mut w, _, worker, job, first) = started_under(once());
+        job_is(&mut w, &first, JobState::Running);
+        job_is(&mut w, &first, state);
+        assert_eq!(skipped(&mut w, &worker, &job), LIMITS, "{state:?}");
+        assert_eq!(why_asked(&w.ok(World::agent(&worker), start(job))), LIMITS, "{state:?}: left out, it is asked");
+    }
+    // Stopped by the thread itself, still ending.
+    let (mut w, _, worker, job, first) = started_under(once());
+    job_is(&mut w, &first, JobState::Running);
+    w.ok(World::agent(&worker), Command::JobStop(OnJob { job: first.clone() }));
+    let row = w.store.find::<Job>(first.as_str()).unwrap().unwrap();
+    assert!(row.state == JobState::Running && row.self_stopped, "the premise: {row:?}");
+    assert_eq!(skipped(&mut w, &worker, &job), LIMITS);
+
+    // Longer after than a retry comes.
+    let (mut w, _, worker, job, _) = started_under(once());
+    w.pass(60_001);
+    assert_eq!(skipped(&mut w, &worker, &job), LIMITS);
+
+    // Another command, folder, wake or thread's.
+    let (mut w, _, worker, job, _) = started_under(once());
+    for other in [
+        JobStart { command: "uptime -p".into(), ..job.clone() },
+        JobStart { folder: Some("/srv".into()), ..job.clone() },
+        JobStart { notify_on_end: Some(false), ..job.clone() },
+    ] {
+        assert_eq!(skipped(&mut w, &worker, &other), LIMITS, "{other:?}");
+    }
+    let web = w.store.find::<Thread>(worker.as_str()).unwrap().unwrap().project.unwrap();
+    let sibling = w.thread(Some(&web), "Sibling");
+    assert_eq!(skipped(&mut w, &sibling, &JobStart { thread: sibling.clone(), ..job.clone() }), LIMITS);
+    // Its Hive answers for the worker, but the job is not the Hive's own.
+    let hive = w.hive(&web);
+    assert_eq!(skipped(&mut w, &hive, &job), LIMITS);
+    // Given secrets, it is never the job that was given none.
+    let mut keyed = job;
+    keyed.secrets.insert("GH_TOKEN".into(), "github-token".into());
+    assert_eq!(skipped(&mut w, &worker, &keyed), "this command is given secrets, so each run requires approval");
+}
+
+/// A retry is given its job back only after every wall: with approvals that
+/// ask everything since, or remote commands turned off, it is held as any
+/// command is, its job still live.
+#[test]
+fn a_blind_retry_is_weighed_at_every_wall_before_its_job_is_given_back() {
+    let (mut w, mac, worker, job, first) = started_under(Limits::default());
+    w.ok(w.member(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Everything }));
+    assert_eq!(skipped(&mut w, &worker, &job), "approvals for this thread ask before every command on a machine");
+    w.ok(w.member(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Nothing }));
+    assert_eq!(made::<JobId>(&w.ok(World::agent(&worker), only_if_allowed(&job))), first);
+    w.ok(w.member(), configure(&mac, false));
+    let why = not_allowed(w.refused(World::agent(&worker), only_if_allowed(&job)));
+    assert!(why.contains("Remote commands are off"), "{why}");
+    assert_eq!((jobs(&w).len(), uses(&w)), (1, 1));
+}

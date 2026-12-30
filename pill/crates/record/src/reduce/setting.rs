@@ -6027,6 +6027,14 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
             } else if uncovered {
                 BEYOND
             } else {
+                // Its own blind retry of a job it just started, still
+                // queued or running, is given that job back before the
+                // approval's limits, which that very job may have used up,
+                // are weighed: no second use, no ask, no refusal.
+                let from_routine = super::routine::routine_mark(ctx, &ctx.actor.clone())?;
+                if let Some(job) = super::job::blind_retry_match(ctx, a, &target, Some(&node.id), None, from_routine.as_ref(), false)? {
+                    return Ok(super::created(&job));
+                }
                 match super::remote::cover_check(ctx, &row, &target, a, &node.id)? {
                     Ok(rule) => {
                         super::rule::used(ctx, &RuleUsed { rule: rule.id, thread: Some(thread.clone()), item: None, thing: None, reason: None })?;

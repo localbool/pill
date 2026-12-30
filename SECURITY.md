@@ -712,7 +712,9 @@ dials nothing you did not ask for.
 ## Trust, approvals and containment
 
 An agent in a thread can change most settings through the same tools you use. The record, not the
-agent, decides whether a call applies at once or raises an ask in your Inbox. Four things decide it.
+agent, decides whether a call applies at once or raises an ask in your Inbox. (A `job_start` sent with
+`if_allowed: true` is refused instead, with no ask, wherever your approval would be needed.) Four things
+decide it.
 
 **1. Your direct word.** A thread applies one of your settings itself only while its turn runs on your
 own message, or on the same request carried on (a helper it started, a peer's answer to it, your yes to

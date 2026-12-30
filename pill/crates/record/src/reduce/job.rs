@@ -1777,40 +1777,17 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
     let folder_out = folder_out(ctx, a, &thread, caller.as_ref(), approved.as_ref())?;
     let notify_on_end = a.notify_on_end.unwrap_or(caller.is_some() || approved.is_some());
     let notify_thread = notify_on_end.then(|| asker.or(caller).unwrap_or_else(|| thread.id.clone()));
-    let place = a.place.clone().or_else(|| thread.pinned_place.clone()).or_else(|| thread.place.clone());
-    // The machine it runs on when that is not the thread's own, and the
-    // folder it runs in when named: read once, for a retry and the job.
+    let place = kept_place(a, &thread);
+    // The machine it runs on when that is not the thread's own.
     let node = remote.as_ref().map(|n| n.id.clone());
-    let folder = a.folder.as_deref().map(str::trim).map(str::to_owned);
+    let folder = kept_folder(a);
     // The hub's own word as it starts one, never read from what was sent; one
     // a yes starts later was asked for, and is the member's to have kept.
     let for_screen = ctx.shown == pill_proto::Shown::ForScreen && approved.is_none() && sandbox.as_ref().is_some_and(|s| s.keep);
-    // A thread's blind retry of the job it just started (its call timed
-    // out while the record kept it): the job, still queued or running,
-    // comes back, and nothing is written or told again.
-    if a.id.is_none() && minted.is_none() && approved.is_none() && matches!(ctx.actor, Actor::Thread { .. }) {
-        let same = |job: &Job| {
-            matches!(job.state, JobState::Queued | JobState::Running)
-                // One its own thread stopped is ending: started again, it
-                // is a new run, never the dying one (its stop wakes nobody).
-                && !job.self_stopped
-                && job.by.as_ref() == Some(&ctx.actor)
-                && job.thread == thread.id
-                && job.command == command
-                && job.place == place
-                // As it is kept: a kept sandbox named with no provider is
-                // pinned to the one it resolves to above.
-                && job.sandbox == sandbox
-                && job.node == node
-                && job.folder == folder
-                && job.secrets == a.secrets
-                && job.secret_ask == a.secret_ask
-                && job.notify_on_end == notify_on_end
-                && job.notify_thread == notify_thread
-                && job.from_routine == from_routine
-                && job.for_screen == for_screen
-        };
-        if let Some(job) = recent_jobs(ctx, &thread.id)?.into_iter().find(same) {
+    // A thread's blind retry of the job it just started: that job comes
+    // back, and nothing is written or told again.
+    if minted.is_none() && approved.is_none() {
+        if let Some(job) = blind_retry_match(ctx, a, &thread, node.as_ref(), sandbox.as_ref(), from_routine.as_ref(), for_screen)? {
             return Ok(created(&job));
         }
     }
@@ -1931,6 +1908,59 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
 /// The field of a `job.asked` naming the thread on whose turn a job was
 /// started as the member ([`taken_for`]).
 const TURN_OF: &str = "turn_of";
+
+/// The place a job of `thread`'s is kept with: the one it names, else the
+/// one its thread is pinned to, else at.
+fn kept_place(a: &JobStart, thread: &Thread) -> Option<PlaceId> {
+    a.place.clone().or_else(|| thread.pinned_place.clone()).or_else(|| thread.place.clone())
+}
+
+/// The folder a job is kept with, when it names one.
+fn kept_folder(a: &JobStart) -> Option<String> {
+    a.folder.as_deref().map(str::trim).map(str::to_owned)
+}
+
+/// The job a thread's `job_start` is a blind retry of (its call timed out
+/// while the record kept the job): the very same one the calling thread
+/// itself started within `THREAD_RETRY_DEDUP_WINDOW_MS`, still queued or
+/// running. It only reads: it starts, asks and allows nothing, so whoever
+/// calls it has weighed every wall first ([`check_as`]). None for anyone
+/// but a thread, and for a job given an id. `node`, `sandbox`,
+/// `from_routine` and `for_screen` are what the job would be kept with: the
+/// machine a remote command runs on, a kept sandbox pinned to its provider,
+/// the routine whose run starts it, and whether the hub makes it for a
+/// screen.
+pub(super) fn blind_retry_match(ctx: &Ctx, a: &JobStart, thread: &Thread, node: Option<&NodeId>, sandbox: Option<&JobSandbox>, from_routine: Option<&RoutineId>, for_screen: bool) -> R<Option<Job>> {
+    let Actor::Thread { thread: caller } = &ctx.actor else { return Ok(None) };
+    if a.id.is_some() {
+        return Ok(None);
+    }
+    let command = a.command.trim();
+    let (place, folder) = (kept_place(a, thread), kept_folder(a));
+    // A thread's own job wakes its caller, unless it says not to.
+    let notify_on_end = a.notify_on_end.unwrap_or(true);
+    let notify_thread = notify_on_end.then_some(caller);
+    let same = |job: &Job| {
+        matches!(job.state, JobState::Queued | JobState::Running)
+            // One its own thread stopped is ending: started again, it is a
+            // new run, never the dying one (its stop wakes nobody).
+            && !job.self_stopped
+            && job.by.as_ref() == Some(&ctx.actor)
+            && job.thread == thread.id
+            && job.command == command
+            && job.place == place
+            && job.sandbox.as_ref() == sandbox
+            && job.node.as_ref() == node
+            && job.folder == folder
+            && job.secrets == a.secrets
+            && job.secret_ask == a.secret_ask
+            && job.notify_on_end == notify_on_end
+            && job.notify_thread.as_ref() == notify_thread
+            && job.from_routine.as_ref() == from_routine
+            && job.for_screen == for_screen
+    };
+    Ok(recent_jobs(ctx, &thread.id)?.into_iter().find(same))
+}
 
 /// How long after a thread starts a job the very same job started again
 /// by it is taken for a retry of the first: twice the 30 s a call waits

@@ -2487,7 +2487,7 @@ mod tests {
 
         let on_machine = json!({ "sandbox": null, "node": node });
         let kept = json!({ "sandbox": { "upload": false, "keep": true } });
-        for (call, over, held_by) in [("c1", &on_machine, "this command is given secrets, so each run requires approval"), ("c2", &kept, "")] {
+        for (call, over, held_by) in [("c1", &on_machine, "this command is given secrets, so each run requires approval"), ("c2", &kept, "keeping a sandbox without a bounded ttl_s requires approval")] {
             let mut only = over.clone();
             only["if_allowed"] = json!(true);
             let why = w.start(call, only).await.unwrap_err();
@@ -2505,6 +2505,41 @@ mod tests {
         assert_eq!(raised["output"]["kind"], "raised", "{raised}");
         assert!(w.holds());
         assert_eq!(rows().await, (before.0 + 1, before.1));
+        w.end();
+    }
+
+    /// `if_allowed` with `wait_ms`: a command that would be asked is refused
+    /// at once, with no job to wait for, nobody asked and no job made. Nor is
+    /// its idempotency key taken by the refusal: once the member allows the
+    /// command, the same call under the same key starts it, once.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_start_only_if_allowed_never_waits_nor_spends_its_key_when_refused() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let w = Lent::new("if-allowed-wait", &thread, &["app-key-value-0"]).await;
+        w.asks_first().await;
+        let paired = w.way.send(w.member.clone(), None, "node.pair", json!({ "name": "the mac", "public_key": crate::keys::digest("if-allowed-wait") }), vec![]).await.unwrap();
+        let Output::Created { row } = paired.output else { panic!() };
+        let node = NodeId::parse(&row.id).unwrap();
+        let _seen = stand_in(&w.way, &node, "unused");
+        let rows = async || w.way.record.read(|store| Ok((store.all::<Ask>()?.len(), store.all::<pill_proto::Job>()?.len()))).await.unwrap();
+        let before = rows().await;
+
+        let only = json!({ "command": "uptime", "sandbox": null, "secret_leases": [], "node": node, "if_allowed": true, "idempotency_key": "uptime-1" });
+        let mut waits = only.clone();
+        waits["wait_ms"] = json!(600_000);
+        // Well under the ten minutes it would wait for a job's end.
+        let why = tokio::time::timeout(Duration::from_secs(60), w.start("c1", waits)).await.expect("refused, never waited on").unwrap_err();
+        assert!(why.contains("approval required (skipped because `if_allowed: true`; no ask was raised): no active standing approval covers remote commands"), "{why}");
+        assert_eq!(rows().await, before, "nobody asked, no job made");
+
+        let standing = json!({ "scope": { "kind": "workspace" }, "text": "Commands on the mac", "kind": { "kind": "standing", "standing": { "gate": format!("job.remote:{node}:-") } } });
+        w.way.send(w.member.clone(), None, "rule.add", standing, vec![]).await.unwrap();
+        let ran = w.start("c2", only.clone()).await.unwrap();
+        assert!(ran["output"]["kind"] == "created" && ran["replayed"].is_null(), "the refusal was not kept under its key: {ran}");
+        let again = w.start("c3", only).await.unwrap();
+        assert!(again["output"]["row"]["id"] == ran["output"]["row"]["id"] && again["replayed"] == true, "{again}");
+        assert_eq!(rows().await, (before.0, before.1 + 1), "one job, nobody asked");
         w.end();
     }
 

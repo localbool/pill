@@ -5439,6 +5439,8 @@ pub struct JobStart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_ask: Option<AskId>,
     /// Wake the thread once it ends (default).
+    // The default is a thread's own: a job the member starts himself wakes
+    // nobody unless this says so (`reduce::job::start`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_on_end: Option<bool>,
     /// Another machine (id or name, `places_list`) allowing remote commands. Not with `sandbox`.
