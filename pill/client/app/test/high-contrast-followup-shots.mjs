@@ -416,10 +416,16 @@ export function beside(older) {
   }
   return { dist, swap };
 }
+/** The whole page painted again: on a swap of sheets Chrome may keep the old paint of a part whose `forced-color-adjust` changed (an author's bar), while its style says the new. Hidden and back before a frame is drawn, so the keyboard stays where it is. */
+export const repaint = (app) => app.run(`(() => { const h = document.documentElement, was = h.style.visibility; h.style.visibility = 'hidden'; for (const e of document.querySelectorAll('*')) getComputedStyle(e).visibility; h.style.visibility = was; getComputedStyle(h).visibility; return true; })()`);
 /**
  * The page drawn by the older sheets (`true`) or its own again. Both stand on the page side by side, one of the two in
  * force: a sheet taken away is put back by the loader of the next script that needs it (Vite's), and one that comes late
  * (chunks.ts) is held to the same. Throws unless every sheet that differs is as asked; answers how many do.
+ *
+ * `.pdfe-seg` stands `relative` under both. The older sheet has it `static`, and a swap that turned it in a strip that
+ * scrolls would set off a fault of Chrome's no one using the app can (the page blank, or an arrow's edge smoothed another
+ * way). The older page's own picture is the same with it and without.
  */
 export async function dress(app, swap, old) {
   const n = await app.run(`(async () => {
@@ -430,6 +436,7 @@ export async function dress(app, swap, old) {
       return new Promise((ok, no) => { was.onload = ok; was.onerror = () => no(new Error(swap[name(l)])); l.after(was); });
     };
     const wear = () => { for (const l of links()) if (l.hcOlder) { l.media = globalThis.hcOld ? 'not all' : 'all'; l.hcOlder.media = globalThis.hcOld ? 'all' : 'not all'; } };
+    globalThis.hcStill ??= document.head.appendChild(Object.assign(document.createElement('style'), { textContent: '.pdfe-seg{position:relative}' }));
     globalThis.hcOld = ${!!old};
     globalThis.hcSeen ??= new MutationObserver(() => { for (const l of links()) pair(l); wear(); });
     globalThis.hcSeen.observe(document.head, { childList: true });
@@ -441,6 +448,7 @@ export async function dress(app, swap, old) {
   await wait(500);
   const wrong = await app.run(`(() => { const swap = ${J(swap)}, now = Object.keys(swap), was = Object.values(swap); return [...document.styleSheets].filter((s) => s.href).map((s) => [s.href.split('/').pop(), s.media.mediaText !== 'not all']).filter(([n, on]) => (now.includes(n) && on === ${!!old}) || (was.includes(n) && on !== ${!!old})).map(([n]) => n); })()`);
   if (!n || wrong.length) throw new Error(`the ${old ? "older" : "newer"} sheets are not the ones in force: ${n} differ, wrong: ${J(wrong)}`);
+  await repaint(app);
   return n;
 }
 

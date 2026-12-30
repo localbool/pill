@@ -277,9 +277,15 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
 @media (pointer:coarse){
   @container deck (width > 600px){
     .dlv[data-short-wide=true] .dlv-od-film>li.dlv-sp-new-li{padding-block:0 4px}
-    .dlv[data-short-wide=true] .dlv-sp-new{margin-inline:0 -6px;border:6px solid transparent;background-clip:padding-box}
+    .dlv[data-short-wide=true] .dlv-sp-new{--u-clear:6px;margin-inline:0 -6px;border:6px solid transparent;background-clip:padding-box}
     .dlv[data-short-wide=true] .dlv-sp-new>.dlv-tool{margin-block:-6px;border-block:6px solid transparent;background-clip:padding-box}
     .dlv[data-short-wide=true] .dlv-sp-new>.dlv-sp-new-add{border-start-start-radius:16px 22px;border-end-start-radius:16px 22px}
     .dlv[data-short-wide=true] .dlv-sp-new>.dlv-sp-new-menu{border-start-end-radius:16px 22px;border-end-end-radius:16px 22px}
   }
+}
+/* Windows' High Contrast: New slide is one button in two halves, its edge the pill's and a line between them. */
+@media (forced-colors:active){
+  .dlv-sp-new{forced-color-adjust:none;background-color:ButtonFace;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .dlv-sp-new>.dlv-tool.dlv-sp-new-menu{box-shadow:inset 1px 0 0 ButtonBorder,inset 0 0 0 1px var(--_line)!important}
+  .dlv-sp-new>.dlv-tool.dlv-sp-new-menu:is([dir=rtl],[dir=rtl] *){box-shadow:inset -1px 0 0 ButtonBorder,inset 0 0 0 1px var(--_line)!important}
 }

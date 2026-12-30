@@ -1191,7 +1191,7 @@ describe("Step 4 addendum (#43660 Design Reads C and D): a failed save in the fa
     assert.match(css, /\n\.dlv-save\.is-error\{color:var\(--u-fault\)\}/);
     assert.match(css, /\n\.dlv-bar \.dlv-save\.is-error\{color:var\(--u-fault\)\}/);
     assert.match(css, /\n\.dlv-retry\{[^}]*border:0;border-radius:var\(--u-r-pill,999px\);background-color:var\(--u-control\)/);
-    assert.match(css, /@media \(pointer:coarse\)\{\.dlv-retry\{min-height:44px;box-sizing:border-box;border:6px solid transparent;background-clip:padding-box\}\}/, "a 32px face in a 44px target");
+    assert.match(css, /@media \(pointer:coarse\)\{\.dlv-retry\{--u-clear:6px;min-height:44px;box-sizing:border-box;border:6px solid transparent;background-clip:padding-box\}\}/, "a 32px face in a 44px target");
     for (const [f, re] of [
       ["deliverables/adapters/editChrome.tsx", /class="dlv-retry" onClick=\{\(\) => void props\.edit\.retry\(\)\}/],
       ["deliverables/office/OfficeView.tsx", /class="dlv-retry" onClick=\{retry\}/],

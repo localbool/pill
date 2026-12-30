@@ -505,6 +505,22 @@ button.acb:focus-visible{outline:2px solid var(--text);outline-offset:2px;border
 @media (forced-colors:active){
   .vm,.vd{forced-color-adjust:none}
 }
+/* A web page's tools (`.vsg` and `.vta`, above) in Windows' High Contrast: one edge round a track, the part in force the
+   system's selection. Its clear edge is thicker above than beside: the corners say so, or the fill is an egg. */
+@media (forced-colors:active){
+  .vsg{forced-color-adjust:none}
+  .vsg::before{background:ButtonFace;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .vsg>[data-slot=segmented-control-item]{border-radius:calc(var(--vt-h)/2 - 2px + var(--vt-bx))/calc(var(--u-tap,32px)/2);background-color:transparent!important;color:ButtonText!important}
+  .vsg>[data-slot=segmented-control-item]:is([aria-checked=true],[aria-pressed=true]){background-color:Highlight!important;color:HighlightText!important}
+  .vsg>[data-slot=segmented-control-item]:is(:disabled,[aria-disabled=true]){background-color:transparent!important;color:GrayText!important;opacity:1}
+}
+/* And Note and Full screen each the system's button, its edge inside its face. A clear border that is not as wide on every
+   side (Note's, Full screen's, Done's) has the keyboard's ring on a layer round the face (no-focus-outline.css). */
+@media (forced-colors:active){
+  .vhv .vta :is(.ib,.lk){forced-color-adjust:none;background-color:ButtonFace!important;color:ButtonText!important;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .vhv .vta .lk.on{background-color:Highlight!important;color:HighlightText!important;box-shadow:none}
+  .vhv .vta .lk:disabled{color:GrayText!important;box-shadow:inset 0 0 0 1px GrayText;opacity:1}
+}
 
 /* ------------------------------------------------------------ prompt-to-top (thread/promptAnchor.ts)
    The room below a message just sent: how far down the thread may scroll, from the scroller's top, an empty box out

@@ -100,6 +100,12 @@ html .bd .app.r27:not(.phn)>.th>.rdk{margin-inline:var(--th-x)}
 .rdk-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (hover:hover){.rdk-q:hover{background:var(--control);color:var(--text)}}
 .rdk-q:focus-visible{background:var(--control);color:var(--text)}
+/* Windows' High Contrast draws no gradient and no fill of the capsule's own: the question ran into the rows under it. A
+   plain ground there, as tall as the capsule and the room over it, and the capsule the system's button. */
+@media (forced-colors:active){
+  .rdk[data-on]>.rdk-in::before{height:calc(100% + 4px);forced-color-adjust:none;background:Canvas}
+  .rdk .rdk-q{forced-color-adjust:none;background:ButtonFace;color:ButtonText;box-shadow:inset 0 0 0 1px ButtonBorder}
+}
 @media (pointer:coarse){.rdk .rdk-q{height:36px}.rdk .rdk-q::after{content:"";position:absolute;inset:-4px 0}}
 /* A finger's swipe that begins on it is the messages' to scroll; its tap is taken where it lands (ReadingDock.tsx). Only
    where a finger is the main pointer: a mouse or a trackpad on a touch laptop keeps its hover and the whole question's title. */

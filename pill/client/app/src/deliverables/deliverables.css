@@ -125,8 +125,7 @@ html[data-mode="paper"] .dlv-bottom{--dlv-track:color-mix(in srgb,var(--u-text) 
 .dlv-retry:focus-visible{background-color:color-mix(in srgb,var(--u-text) 8%,var(--u-control))}
 .dlv-retry:disabled{opacity:.52;cursor:default}
 /* Under a finger, as the bar's own buttons are: a 32px face in a 44px target, the clear edge round it 6px. */
-@media (pointer:coarse){.dlv-retry{min-height:44px;box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}}
-@media (pointer:coarse){.dlv-retry{--u-clear:6px}}
+@media (pointer:coarse){.dlv-retry{--u-clear:6px;min-height:44px;box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}}
 /* On a narrow surface (a phone, a narrow side panel) a word at rest (Pinned, Delivered, Read-only, Proposed) is not
    drawn, so it is never cut to a letter; it stays the live region, read out as before. A word that needs the member
    (Conflict, Save failed) is drawn, unless the line under the bar says it with its ways out and stays until it is
@@ -1586,29 +1585,29 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
    A field typed in has its edge at 2px in the selection's colour, as every field (design/no-focus-outline.css); a ring is
    inside its button, where the bar would cut it. A phone's Replace says its pressed step by more weight (office.css). */
 @media (forced-colors:active){
-  .dlv-find-input:not(.dlv-find-well>*),.dlv-find-well,.dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dlv-mfind) .dlv-input,.dlv .dlv-formula>.dlv-input,.dlv-sheet-find .dlv-input,.dlv-mfind :is(.dlv-mfind-field,.dlv-mfind-by){--u-text:FieldText;--u-text-2:FieldText;forced-color-adjust:none;background-color:Field!important;color:FieldText!important;caret-color:FieldText;box-shadow:inset 0 0 0 var(--_fw,1px) var(--_fl,ButtonBorder)!important}
-  .dlv :is(.dlv-find-well,.dlv-mfind-field):has(>input:focus-visible),.dlv :is(.dlv-find,.dlv-docfind,.dlv-ss-find,.dlv-sp-find,.dlv-sheet-find) .dlv-input:focus-visible,.dlv .dlv-formula>.dlv-input:focus-visible{--_fw:2px;--_fl:Highlight}
-  :is(.dlv-find,.dlv-docfind,.dlv-ss-find,.dlv-sp-find,.dlv-sheet-find) .dlv-input::placeholder{color:GrayText!important}
+  .dlv-find-input:not(.dlv-find-well>*),.dlv-find-well,.dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dlv-mfind) .dlv-input,.dlv .dlv-formula>.dlv-input,.dlv-sheet-find .dlv-input,.dlv-mfind :is(.dlv-mfind-field,.dlv-mfind-by),.dlv-sp-font-input,.dlv-filter-search{--u-text:FieldText;--u-text-2:FieldText;forced-color-adjust:none;background-color:Field!important;color:FieldText!important;caret-color:FieldText;box-shadow:inset 0 0 0 var(--_fw,1px) var(--_fl,ButtonBorder)!important}
+  .dlv :is(.dlv-find-well,.dlv-mfind-field):has(>input:focus-visible),.dlv :is(.dlv-find,.dlv-docfind,.dlv-ss-find,.dlv-sp-find,.dlv-sheet-find) .dlv-input:focus-visible,.dlv .dlv-formula>.dlv-input:focus-visible,:is(.dlv-sp-font-input,.dlv-filter-search):focus-visible{--_fw:2px;--_fl:Highlight}
+  :is(.dlv-find,.dlv-docfind,.dlv-ss-find,.dlv-sp-find,.dlv-sheet-find) .dlv-input::placeholder,:is(.dlv-sp-font-input,.dlv-filter-search)::placeholder{color:GrayText!important}
   @media not (pointer:coarse){.dlv :is(.dlv-find,.dlv-docfind,.dlv-ss-find,.dlv-sp-find) .is-icon:not([aria-pressed=true]):focus-visible{outline-offset:-2px}}
   /* A tablet's Find on the row under the bar has no clear edge to hold its ring, and the row cuts what is past it. */
   .dlv :is(.dlv-mfind-foot .dlv-btn,.dlv-tool-row .dlv-find .is-icon):focus-visible{outline-offset:-2px}
 }
 @media (forced-colors:active){
-  :is(.dlv-btn,.dlv-tool,.dlv-icon-btn,.dlv-tab,.dlv-rev-btn,.dlv-retry,.dlv-sheet-stat-pick,.dla-tool,.dla-review-chip,.dlv-prov-mode,.dlv-prov-conflict){
+  :is(.dlv-btn,.dlv-tool,.dlv-icon-btn,.dlv-tab,.dlv-tab-add,.dlv-rev-btn,.dlv-retry,.dlv-sheet-stat-pick,.dla-tool,.dla-review-chip,.dlv-prov-mode,.dlv-prov-conflict,.pdfe-tool,.pdfe-chip,.pdfe-mini,.pdfe-act,:where(.dlv-notes-list) .dlv-link,:where(.dlv-filter-bulk)>.dlv-link){
     --_bare:ButtonFace;--_face:var(--_bare);--_ink:ButtonText;--_off:GrayText;--_line:ButtonBorder;
     --u-text:var(--_ink);--u-text-2:var(--_ink);--u-fault:var(--_ink);--u-on-button:var(--_ink);
     forced-color-adjust:none;background-color:var(--_face)!important;color:var(--_ink)!important;box-shadow:inset 0 0 0 1px var(--_line)!important;
-    &:where(.is-icon,.is-quiet,.dlv-icon-btn,.dlv-rev-btn,.dlv-compare-btn,.dlv-notes-btn,:is([data-strip],.dlv-rl-bar,.dlv-doc-picbar,.dlv-prov-row,.dlv-sheet-foot,.dla-stepper,.pdfe-size,.dla-seg,.dlv-office-viewswitch) *){--_bare:transparent;--_off:transparent;--_line:transparent}
+    &:where(.is-icon,.is-quiet,.dlv-icon-btn,.dlv-rev-btn,.dlv-compare-btn,.dlv-notes-btn,.dlv-link:not(.is-primary),.pdfe-tool,.pdfe-chip:not(.pdfe-apply-redactions),.pdfe-mini,.pdfe-act,:is([data-strip],.dlv-rl-bar,.dlv-doc-picbar,.dlv-prov-row,.dlv-sheet-foot,.dlv-sp-new,.dla-stepper,.dla-zoomer,.dla-seg,.dlv-office-viewswitch) *){--_bare:transparent;--_off:transparent;--_line:transparent}
     &:where(:active,[aria-expanded=true],.dlv-tab-edit){--_line:ButtonBorder}
     @media (hover:hover){&:where(:hover){--_line:ButtonBorder}}
-    &:where(:is(.dla-seg,.dlv-office-viewswitch) *){--_line:transparent}
-    &:where([aria-pressed=true],[aria-checked=true],[aria-selected=true],[data-selected],.is-primary:not(.dlv-prov-row *),.dlv-sp-present-btn){--_face:Highlight;--_ink:HighlightText;--_line:transparent}
+    &:where(:is(.dla-seg,.dlv-office-viewswitch,.pdfe-seg:not(.pdfe-size,.pdfe-fsheet-steps,.pdfe-apply-seg)) *){--_line:transparent}
+    &:where([aria-pressed=true],[aria-checked=true],[aria-selected=true],[data-selected],.is-primary:not(.dlv-prov-row *,.dlv-link),.dlv-sp-present-btn){--_face:Highlight;--_ink:HighlightText;--_line:transparent}
     &:where(:disabled,[aria-disabled=true],.is-blocked,.is-off){--_face:var(--_bare);--_ink:GrayText;--_line:var(--_off);opacity:1!important}
     /* Twice, to outweigh a screen's own `.scr :focus-visible{outline-offset:2px}`: in its @scope (board9c.css) it wins a draw. */
     &:focus-visible:focus-visible{outline-offset:calc(2px - var(--u-clear,0px))}
   }
   .dlv-proposal-pill:not(.is-static)>.dlv-pill-plate,.dlv-sig-btn>.dlv-sig-face{--u-text:ButtonText;--u-text-2:ButtonText;--u-fault:ButtonText;forced-color-adjust:none;background-color:ButtonFace!important;color:ButtonText!important;box-shadow:inset 0 0 0 1px ButtonBorder}
-  :is(.dlv-office-viewswitch,.dla-seg,.dla-stepper,.pdfe-size)::before{forced-color-adjust:none;background:ButtonFace;box-shadow:inset 0 0 0 var(--_fw,1px) var(--_fl,ButtonBorder)}
+  :is(.dlv-office-viewswitch,.dla-seg,.dla-stepper,.pdfe-size,.dla-zoomer)::before{forced-color-adjust:none;background:ButtonFace;box-shadow:inset 0 0 0 var(--_fw,1px) var(--_fl,ButtonBorder)}
   .dla-stepper:has(input:focus-visible){--_fw:2px;--_fl:Highlight}
   .dla-stepper .dla-pageno input{forced-color-adjust:none;background-color:transparent!important;color:ButtonText;caret-color:ButtonText}
   .dlv .seg.dlv-seg{forced-color-adjust:none;background:ButtonFace!important;box-shadow:inset 0 0 0 1px ButtonBorder}

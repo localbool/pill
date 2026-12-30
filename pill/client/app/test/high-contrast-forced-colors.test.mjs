@@ -29,7 +29,8 @@ import { LOCKUPS, STOP, compose, openPr, key, keyTo, openMenu, places } from "./
 import { seedLongThread } from "./thread-ergonomics-shots.mjs";
 import { askOf, cmd, madeId, seedAsks } from "./asks-interactive-world.mjs";
 import { HC, contrast as ratio, near, pixels, rgb, typed } from "./forced-colors-pixels.mjs";
-import { DONE, KINDS, MAIN, RECORDERS, SIZES, THICK, day, openWave, phaseOf, quiet, record, seen, stand, unrecord, waves } from "./high-contrast-wave3-shots.mjs";
+import { DONE, GONE, KINDS, MAIN, RECORDERS, SIZES, THICK, day, openWave, phaseOf, quiet, record, seen, stand, unrecord, waves } from "./high-contrast-wave3-shots.mjs";
+import { fours, openFour } from "./high-contrast-wave4-shots.mjs";
 import { BLOCK, CURRENT, FILE_CURRENT, FILE_FIND, accent, draft, fileFind, fileStep, followups, openFollowup, wikiFind, wikiStep } from "./high-contrast-followup-shots.mjs";
 
 // Roles as it was and Cloud sandboxes' Jobs section are drawn only on a hub that does not offer what took their place
@@ -233,7 +234,7 @@ test("a finger's clear border on a code block's buttons, the composer's, a task'
     ["design/composer-next.css", /\.sendc>\.ib\.tn/, 1],
     ["design/outcome-ledger.css", /\.cr \.chip/, 1],
     // The file viewer's buttons where each is made, and beside them Find's fields.
-    ["deliverables/deliverables.css", /^\s*:is\(\.dlv-btn,\.dlv-tool,\.dlv-icon-btn,\.dlv-tab,\.dlv-rev-btn,\.dlv-retry,\.dlv-sheet-stat-pick,\.dla-tool,\.dla-review-chip,\.dlv-prov-mode,\.dlv-prov-conflict\)\{/, 1],
+    ["deliverables/deliverables.css", /^\s*:is\(\.dlv-btn,\.dlv-tool,\.dlv-icon-btn,\.dlv-tab,\.dlv-tab-add,\.dlv-rev-btn,\.dlv-retry,\.dlv-sheet-stat-pick,\.dla-tool,\.dla-review-chip,\.dlv-prov-mode,\.dlv-prov-conflict,\.pdfe-tool,\.pdfe-chip,\.pdfe-mini,\.pdfe-act,:where\(\.dlv-notes-list\) \.dlv-link,:where\(\.dlv-filter-bulk\)>\.dlv-link\)\{/, 1],
     ["deliverables/deliverables.css", /\.dlv-find-well/, 1],
     ["design/dictation-wave.css", /\.vcb > \.ib\.tn\.vcb-done/, 1],
     ["design/thread-unified.css", /\.desk-dn/, 1],
@@ -273,47 +274,161 @@ test("a finger's clear border on a code block's buttons, the composer's, a task'
   for (const sel of both) assert.match(sel, /code-header[^,]*(?:\([^)]*\)[^,]*)*,\s*\.cbhd[ :]/, sel);
 });
 
-test("a clear border is opted out, and says how wide it is beside it, so it is never a ring and the keyboard's stands 2px off the fill whatever the border", () => {
-  const css = (file) => readFileSync(resolve(SRC, file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const rulesOf = (file) => [...css(file).matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => [sel.trim(), body]);
-  /** A list of selectors' own, its commas inside `:is()` and `:not()` left alone; and one's parts, the last the element it is of. */
-  const cut = (sel, at) => { const out = [""]; let deep = 0; for (const c of sel) { deep += c === "(" || c === "[" ? 1 : c === ")" || c === "]" ? -1 : 0; if (!deep && at.test(c)) out.push(""); else out[out.length - 1] += c; } return out.map((s) => s.trim()).filter(Boolean); };
-  /** What a part is named by: its own names, or, where it has none, each of those its `:is()` offers. */
-  const named = (part) => { const own = part.replace(/:[\w-]+\((?:[^()]|\([^()]*\))*\)/g, "").match(/\.[\w-]+|\[[^\]]+\]|^[a-z]+/g); return own ? [own] : cut(part.match(/^:(?:is|where)\((.*)\)/)?.[1] ?? "", /,/).map((s) => named(cut(s, /[\s>+~]/).at(-1))[0]); };
-  // What the viewer, the way back and Done opt out, by name.
-  const outs = (file) => [...css(file).matchAll(/forced-color-adjust: ?none/g)].map(({ index }) => css(file).slice(0, css(file).lastIndexOf("{", index)).match(/[^{};]+$/)[0].trim());
-  const opted = new Set(["deliverables/deliverables.css", "deliverables/adapters/adapters.css", "deliverables/office/css/redline.css", "design/thread-unified.css", "design/dictation-wave.css"].flatMap(outs).flatMap((sel) => cut(sel, /,/)).flatMap((s) => named(cut(s, /[\s>+~]/).at(-1))).flat());
-  assert.ok([".dlv-btn", ".dlv-retry", ".dlv-sheet-stat-pick", ".desk-dn", ".vcb-done"].every((n) => opted.has(n)), [...opted].join());
-  // Every clear edge of the viewer's three sheets, a field's too: each is of a thing opted out, or right inside one (it is inherited).
-  let edges = 0;
-  for (const [file, own] of [["deliverables/deliverables.css", /./], ["deliverables/adapters/adapters.css", /./], ["deliverables/office/css/redline.css", /./], ["design/thread-unified.css", /\.desk-dn$/], ["design/composer-next.css", /\.vcb-done/], ["design/in-app.css", /\.vcb-done/]])
-    for (const [sel, body] of rulesOf(file)) {
-      if (!own.test(sel) || !/(?:^|[;\s])border(?:-block|-inline)?: ?(?:solid (?:\d+px|calc\([^;]*\))|\d+px solid) transparent/.test(body)) continue;
-      for (const one of cut(sel, /,/)) {
-        const [parent, part] = [undefined, ...cut(one, /[\s>+~]/)].slice(-2);
-        edges++;
-        for (const names of named(part)) assert.ok(names.some((n) => opted.has(n)) || (parent && named(parent).every((up) => up.some((n) => opted.has(n)))), `${file}: ${one} has a clear edge High Contrast would draw`);
+// ---- selectors, read as what they match: enough of CSS for the sheets below
+
+/** `sel` cut where `at` matches outside any bracket. */
+const cut = (sel, at) => {
+  const out = [""];
+  let deep = 0;
+  for (const c of sel) {
+    deep += c === "(" || c === "[" ? 1 : c === ")" || c === "]" ? -1 : 0;
+    if (!deep && at.test(c)) out.push("");
+    else out[out.length - 1] += c;
+  }
+  return out.map((s) => s.trim()).filter(Boolean);
+};
+/** One element of a selector as its parts (`.a`, `[b=c]`, `:not(…)`, `::before`), quotes left out of what is compared. */
+const partsOf = (compound) => (compound.match(/::?[\w-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[^\]]*\]|[.#]?[\w-]+|\*|&/g) ?? []).map((p) => p.replace(/["']/g, ""));
+/** Every plain selector `sel` stands for, each `:is()` and `:where()` of it opened: its elements, outermost first, each `{ by, parts }`, `by` how it hangs on the one before it (` ` or `>`). */
+function plain(sel) {
+  return cut(sel, /,/).flatMap((one) => {
+    const steps = [];
+    let by = " ";
+    for (const token of one.replace(/\s*>\s*/g, " > ").match(/(?:[^\s([]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|\[[^\]]*\])+/g) ?? []) {
+      if (token === ">") by = ">";
+      else {
+        steps.push([by, partsOf(token)]);
+        by = " ";
       }
     }
-  assert.ok(edges >= 28, `${edges} clear edges`);
+    // The ways to say each element: an `:is()` whose own selectors are several elements long brings those before it.
+    return steps.reduce((all, [how, parts]) => {
+      let ways = [{ before: [], parts: [] }];
+      for (const p of parts) {
+        const open = p.match(/^:(?:is|where)\(([\s\S]*)\)$/);
+        const more = open ? plain(open[1]).map((c) => ({ before: c.slice(0, -1), hang: c.at(-1).by, parts: c.at(-1).parts })) : [{ before: [], parts: [p] }];
+        ways = ways.flatMap((w) => more.map((m) => ({ before: [...w.before, ...m.before], hang: m.before.length ? m.hang : w.hang, parts: [...w.parts, ...m.parts] })));
+      }
+      return all.flatMap((chain) => ways.map((w) => (w.before.length ? [...chain, ...w.before, { by: w.hang, parts: w.parts }] : [...chain, { by: how, parts: w.parts }])));
+    }, [[]]);
+  });
+}
+/** What a name says of its element beside itself: an archive is the adapter's own element, its Hidden a tool of it (ArchiveView.tsx) and a web page's Done a button (HtmlView.tsx). */
+const ALSO = { ".dlva": [".dla"], ".dlva-hidden": [".dla-tool"], ".vhv-close": [".btn"] };
+/** Whether whatever `one` matches, `by` matches too: the same element, inside the same ones. Never by a name alone. */
+function covers(by, one) {
+  const on = (a, b) => a.parts.every((p) => p === "*" || b.parts.includes(p) || b.parts.some((q) => ALSO[q]?.includes(p)));
+  const from = (i, k) => {
+    if (i < 0) return true;
+    if (by[i + 1].by === ">") return k > 0 && one[k].by === ">" && on(by[i], one[k - 1]) && from(i - 1, k - 1);
+    for (let n = k - 1; n >= 0; n--) if (on(by[i], one[n]) && from(i - 1, n)) return true;
+    return false;
+  };
+  return on(by.at(-1), one.at(-1)) && from(by.length - 2, one.length - 1);
+}
+const cssOf = (file) => readFileSync(resolve(SRC, file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+const rulesIn = (file) => [...cssOf(file).matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => [sel.trim(), body]);
+/** The selectors a sheet opts out of the forced colours, as they are said. */
+const optedIn = (file) => { const css = cssOf(file); return [...css.matchAll(/forced-color-adjust: ?none/g)].map(({ index }) => css.slice(0, css.lastIndexOf("{", index)).match(/[^{};]+$/)[0].trim()); };
+/** A border drawn clear: all round, or over and under, or at the sides. */
+const CLEAR_EDGE = /(?:^|[;\s])border(?:-block|-inline)?: ?(?:solid (?:\d+px|calc\([^;]*\)) transparent|\d+px solid transparent|solid transparent)/;
+/** Every sheet of the file viewer, a Word page's, a workbook's and a deck's own among them, and what else is drawn in it or beside it. */
+const VIEWER_SHEETS = [...readdirSync(resolve(SRC, "deliverables"), { recursive: true }).filter((f) => f.endsWith(".css")).map((f) => `deliverables/${f}`), "design/canvas.css"];
+
+test("one selector covers another where whatever the other matches it matches, in the same place: never by a name alone", () => {
+  const does = (by, one) => plain(one).every((o) => plain(by).some((b) => covers(b, o)));
+  for (const [by, one] of [
+    [".dlv-btn", ".dlv .x > .dlv-btn.is-primary"],
+    [".dlv .dlv-formula>.dlv-input", ".dlv[data-short-wide=true] .dlv-formula>.dlv-input"],
+    [":where(.dlv-notes-list) .dlv-link", ".dlv-notes-list .a > .dlv-link"],
+    [":is(.a,.b) .c", ".b .d .c"],
+    [':is(.pdfe-type-field input,.k) ', ".pdfe-type-field > input"],
+    ['.dla input[type="search"]', ".dlva .dlva-field>input[type=search]"],
+    [".a:not(.b) .c", ".a:not(.b) .c"],
+  ]) assert.ok(does(by, one), `${by} covers ${one}`);
+  for (const [by, one] of [
+    // The formula's own opt-out gone, another field's of the same name is none for it.
+    [".dlv .dlv-sheet-find .dlv-input", ".dlv .dlv-formula>.dlv-input"],
+    [".dlv-notes-list .dlv-link", ".dlv-filter-bulk>.dlv-link"],
+    [".a>.c", ".a .c"],
+    [".a>.c", ".a>.b>.c"],
+    [":is(.a,.b) .c", ":is(.a,.d) .c"],
+    [".c:focus-visible", ".c"],
+    [".a:not(.b) .c", ".a .c"],
+    [".c::before", ".c"],
+  ]) assert.ok(!does(by, one), `${by} does not cover ${one}`);
+});
+
+test("a clear border is opted out where it is, and says how wide it is beside it, so it is never a ring and the keyboard's stands 2px off the fill whatever the border", () => {
+  const files = [...VIEWER_SHEETS, "design/thread-unified.css", "design/dictation-wave.css", "design/forms.css"];
+  const opted = files.flatMap(optedIn).flatMap(plain);
+  const out = (chain) => opted.some((by) => covers(by, chain));
+  for (const sel of [".dlv-btn", ".dlv-retry", ".dlv-sheet-stat-pick", ".dlv-tab-add", ".pdfe-tool", ".pdfe-swatch", ".dlv .dlv-formula>.dlv-input"]) assert.ok(plain(sel).every(out), `${sel} is opted out`);
+  // Every clear edge of the viewer's sheets, a field's too: each is of a thing opted out, or inside one (it is inherited).
+  let edges = 0;
+  const bare = [];
+  // A command's block, in canvas.css too, is held to it above.
+  for (const [file, own] of [...VIEWER_SHEETS.map((f) => [f, f === "design/canvas.css" ? /\.vsg|\.vhv/ : /./]), ["design/thread-unified.css", /\.desk-dn$/], ["design/composer-next.css", /\.vcb-done/], ["design/in-app.css", /\.vcb-done/]])
+    for (const [sel, body] of rulesIn(file)) {
+      if (!own.test(sel) || !CLEAR_EDGE.test(body)) continue;
+      for (const one of plain(sel)) {
+        edges++;
+        if (!one.some((_, i) => out(one.slice(0, i + 1)))) bare.push(`${file}: ${sel}`);
+      }
+    }
+  assert.deepEqual([...new Set(bare)], [], "a clear edge High Contrast would draw");
+  assert.ok(edges >= 90, `${edges} clear edges`);
   // Every button of the viewer's with the same clear border all round (a field has no ring), the way back's and Done's: the width said is the border's own.
+  const FIELD = /(?:\.dlv-input|\.dlv-find-well|\.dlv-sp-font-input|\binput(?:\[[^\]]*\])?(?::focus)?|\.dlv-input\.dlv-mfind-by\))$/;
   for (const [file, own, least] of [
-    ["deliverables/deliverables.css", /^(?!.*(?:\.dlv-input|\.dlv-find-well)$)/, 8],
+    ["deliverables/deliverables.css", /./, 8],
     ["deliverables/adapters/adapters.css", /./, 5],
     ["deliverables/office/css/redline.css", /./, 1],
+    ["deliverables/office/css/sheet-po2b.css", /./, 1],
+    ["deliverables/office/sheets-parity.css", /./, 1],
+    ["deliverables/office/slides-parity.css", /./, 1],
+    ["deliverables/pdf/pdf-editor.css", /^(?!\.pdfe-thumb-grip$)/, 7],
+    ["deliverables/notes/notes-rail.css", /./, 2],
+    ["deliverables/archive/archive.css", /./, 2],
     ["design/thread-unified.css", /\.desk-dn$/, 1],
     ["design/composer-next.css", /\.vcb-done/, 2],
     ["design/in-app.css", /\.vcb-done/, 1],
   ]) {
-    const all = rulesOf(file), rules = all.map(([sel, body]) => [sel, body, body.match(/(?:^|[;\s])border: ?(?:solid (\d+)px|(\d+)px solid) transparent/)]).filter(([sel, , edge]) => edge && own.test(sel));
+    const all = rulesIn(file), rules = all.map(([sel, body]) => [sel, body, body.match(/(?:^|[;\s])border: ?(?:solid (\d+)px|(\d+)px solid) transparent/)]).filter(([sel, , edge]) => edge && own.test(sel) && !FIELD.test(sel));
     assert.ok(rules.length >= least, `${file}: ${rules.length} clear borders`);
     for (const [sel, body, edge] of rules) assert.equal([body, ...all.filter(([s]) => s === sel).map(([, b]) => b)].join(";").match(/--u-clear: ?(\d+)px/)?.[1], edge[1] ?? edge[2], `${file}: ${sel}`);
   }
+  // A phone's new note fills its composer's end: no clear border, and it says so, or the wider one's would be its.
+  assert.match(cssOf("deliverables/notes/notes-rail.css"), /\.dlv-compose-box \.dlv-btn\{--u-clear:0px;margin-inline-end:0;border:0\}/);
   // The one sum, with a border of nothing where none is said.
   const sum = "outline-offset:calc(2px - var(--u-clear,0px))";
-  assert.equal(css("deliverables/deliverables.css").split(sum).length, 3);
-  assert.equal(css("design/thread-unified.css").split(sum).length, 2);
-  assert.doesNotMatch([css("deliverables/deliverables.css"), css("design/thread-unified.css"), css("design/no-focus-outline.css")].join(), /var\(--u-clear\)/);
+  assert.equal(cssOf("deliverables/deliverables.css").split(sum).length, 3);
+  assert.equal(cssOf("deliverables/pdf/pdf-editor.css").split(sum).length, 2);
+  assert.equal(cssOf("design/thread-unified.css").split(sum).length, 2);
+  assert.doesNotMatch([...VIEWER_SHEETS, "design/thread-unified.css", "design/no-focus-outline.css"].map(cssOf).join(), /var\(--u-clear\)/);
+});
+
+test("the viewer's other sheets say the system's colours in High Contrast alone, on what they opt out, and move nothing", () => {
+  for (const [file, own, count, layer = ""] of [
+    ["deliverables/pdf/pdf-editor.css", /\.pdfe-seg/, 1, 'content:"";position:absolute;z-index:-1;inset-inline:0;top:50%;height:min(100%,32px);transform:translateY(-50%);border-radius:var(--u-r-pill);'],
+    ["deliverables/adapters/adapters.css", /\.dla input\[type="search"\]/, 1],
+    ["deliverables/office/slides-parity.css", /\.dlv-sp-new/, 1],
+    ["design/canvas.css", /^\s*\.vsg\{/, 1, "border-radius:calc(var(--vt-h)/2 - 2px + var(--vt-bx))/calc(var(--u-tap,32px)/2);"],
+    ["design/canvas.css", /\.vhv \.vta/, 1],
+    ["thread/discussions.css", /\.rdk\[data-on\]/, 1, "height:calc(100% + 4px);"],
+  ]) {
+    const { all, rest } = blocksOf(file, own), block = all.join("\n");
+    assert.equal(all.length, count, file);
+    assert.match(block, /forced-color-adjust:none/, file);
+    if (layer) assert.ok(block.includes(layer), `${file}: ${layer}`);
+    // What is said of a layer alone moves nothing of the page.
+    assert.doesNotMatch(block.replace(layer, ""), /[\s;{](?:border|height|width|padding|margin|inset|min-|max-)[\w-]*:/, `${file}: nothing moves`);
+    // Nor is anything placed there: words out of sight that stand by it would move, and Chrome can blank the page for it.
+    assert.doesNotMatch(block.replace(layer, ""), /[\s;{]position:/, `${file}: nothing is placed`);
+    assert.doesNotMatch(block, /outline(?!-offset)|#[0-9a-f]{3,8}\b|rgba?\(/i, `${file}: the system's colours alone, and an outline goes with the focus`);
+    assert.doesNotMatch(rest.replace(/@media \(forced-colors: ?active\)[\s\S]*?\n\}/g, ""), /\b(?:Button(?:Face|Text|Border)|HighlightText|GrayText|FieldText)\b/, file);
+  }
+  assert.match(cssOf("deliverables/office/css/sheet.css"), /@media \(forced-colors:active\)\{\.dlv-sheet-find-i\{forced-color-adjust:none;color:FieldText\}\}/);
 });
 
 test("the elements a file's match stands in are marked for High Contrast alone, by names of their own, in the page as in a shadow root", async () => {
@@ -2393,67 +2508,66 @@ for (const v of VIEWS)
 
 // ------------------------------------------------------------ the file viewer's buttons, and a recording's Done
 
-/** Next: a PDF editor's own tools, their colours and their rings. */
-const PDFE = '[class*="pdfe-"]';
-/** Rings left for the next wave, by the sheet each clear edge is said in. One leaves this list as its sheet is mended. */
-const NEXT = [
-  PDFE, // pdf-editor.css
-  ".dlv-notes-list .dlv-link", // notes-rail.css: a note's Reply and Resolve
-  ".vsg > [data-slot=segmented-control-item]", // canvas.css: a page's Preview and Source, its size and its theme
-  ".dlv[data-short-wide=true] .dlv-sp-new", // slides-parity.css: New slide, on a phone on its side
-  ".dlv-sp-font-input", // slides-parity.css: the size of a slide's words
-  ".dlva-field > input[type=search]", // archive.css: the search of what an archive holds
-  ".dlv-filter-bulk > .dlv-link", // sheet-po2b.css: a column's filter, all of it or none
-].join(", ");
+/** Rings left for a later wave, by the sheet each clear edge is said in: none. The sweep below reads every control of the viewer. */
+const NEXT = [];
 /** The viewer's buttons, by where each is made (deliverables.css). */
-const VIEWER = [".dlv-btn", ".dlv-tool", ".dlv-icon-btn", ".dlv-tab", ".dlv-rev-btn", ".dla-tool", ".dla-review-chip", ".dlv-prov-mode", ".dlv-sheet-stat-pick", ".dlv-retry"].map((s) => `${MAIN} ${s}`).join(", ");
+const VIEWER = [".dlv-btn", ".dlv-tool", ".dlv-icon-btn", ".dlv-tab", ".dlv-rev-btn", ".dla-tool", ".dla-review-chip", ".dlv-prov-mode", ".dlv-sheet-stat-pick", ".dlv-retry", ".pdfe-tool", ".pdfe-chip", ".pdfe-mini", ".pdfe-act", ".dlv-notes-list .dlv-link"].map((s) => `${MAIN} ${s}`).join(", ");
 /** Pill's mode, and the system's palette the other way: what is left of Pill's own colours shows most there. */
 const CROSSED = MODES.map((mode) => ({ mode, scheme: MODES.find((m) => m !== mode), forced: true }));
 
-for (const v of SIZES)
-  test(`in the app, ${v.view}: no control of any kind of file has a ring 2px thick or more in High Contrast, and each button of the viewer's is in the system's colours`, { skip: !live && "CHROME is not set" }, async (t) => {
-    // A model is drawn in 3D, which this Chrome does only when asked.
-    const app = await openWave({ ...v, webgl: true, signal: t.signal });
-    try {
-      await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
-      const w = waves(app), scenes = [...KINDS.map((k) => w.file(k)), w.older(), w.proposal(), w.range(), w.redline(), w.notes(), w.find(), w.sheetFind(), ...(v.view === "phone" || v.view === "landscape" ? [] : [w.compare()])];
-      const wrong = [];
-      let read = 0, buttons = 0;
-      for (const o of CROSSED)
-        for (const scene of scenes) {
-          const tag = `${v.view}, ${o.mode} on the other palette, ${scene.name}`;
-          // A place that doesn't open is one of what is wrong; the rest are read all the same.
-          const lost = await stand(app, { ...v, ...o }, scene).then(() => null, (e) => e);
-          if (lost) {
-            wrong.push(`${tag}: not opened: ${lost.message}`);
-            continue;
-          }
-          await app.run(`(document.activeElement?.blur(), true)`);
-          if (!v.finger) await away(app);
-          await quiet(app);
-          const sys = await app.run(HC), got = await app.run(THICK(NEXT));
-          if (got.n < 2) wrong.push(`${tag}: ${got.n} controls`);
-          read += got.n;
-          for (const x of got.thick) wrong.push(`${tag}: ${x.is} (${x.name}): ${x.by} ${x.colour}`);
-          // And on the screen: over a control, in the middle of its clear border, no line of the edges' colour.
-          const points = Object.fromEntries(got.tops.flatMap((c, i) => c.at.map((p, k) => [`${i} ${k}`, J(p)]))), seen = got.tops.length ? (await pixels(app, { at: points })).at : {};
-          got.tops.forEach((c, i) => {
-            const lit = c.at.filter((_, k) => [sys.ButtonBorder, sys.CanvasText].some((ink) => near(seen[`${i} ${k}`], rgb(ink)))).length;
-            if (lit > c.at.length / 2) wrong.push(`${tag}: ${c.is} (${c.name}): a ring on the screen`);
-          });
-          // A chosen one, or a primary, is the selection; any other the system's button, or bare on what it stands on.
-          for (const e of await app.run(`[...document.querySelectorAll(${J(VIEWER)})].filter((e) => e.checkVisibility({ checkVisibilityCSS: true }) && !e.closest(${J(PDFE)})).map((e) => ({ is: e.className, name: (e.getAttribute('aria-label') ?? e.textContent.trim()).slice(0, 30), off: e.matches(':disabled, [aria-disabled=true], .is-blocked, .is-off'), on: e.matches('[aria-pressed=true], [aria-checked=true], [aria-selected=true], [data-selected]'), opted: getComputedStyle(e).forcedColorAdjust, ...__hc(e) }))`)) {
-            buttons++;
-            const chosen = e.bg === sys.Highlight, ok = e.opted === "none" && e.opacity === "1" && (chosen ? e.ink === sys.HighlightText && !e.off : [CLEAR, sys.ButtonFace].includes(e.bg) && e.ink === (e.off ? sys.GrayText : sys.ButtonText)) && (!e.on || e.off || chosen);
-            if (!ok) wrong.push(`${tag}: ${e.is} (${e.name}): ${J(e)}`);
-          }
-        }
-      console.log(`${v.view}: ${read} controls and ${buttons} of the viewer's buttons read in ${scenes.length} places`);
-      assert.deepEqual([...new Set(wrong)], []);
-    } finally {
-      await app.close();
+/** Every place of `scenes`, in either of Pill's modes on the system's other palette: what of its controls has a thick ring, by its style and on the screen, and which of the viewer's buttons are not the system's. */
+async function sweep(app, v, scenes) {
+  const wrong = [];
+  let read = 0, buttons = 0;
+  for (const o of CROSSED)
+    for (const scene of scenes) {
+      const tag = `${v.view}, ${o.mode} on the other palette, ${scene.name}`;
+      // A place that doesn't open is one of what is wrong; the rest are read all the same.
+      const lost = await stand(app, { ...v, ...o }, scene).then(() => null, (e) => e);
+      if (lost) {
+        wrong.push(`${tag}: not opened: ${lost.message}`);
+        continue;
+      }
+      await app.run(`(document.activeElement?.blur(), true)`);
+      if (!v.finger) await away(app);
+      await quiet(app);
+      const sys = await app.run(HC), got = await app.run(THICK(NEXT));
+      if (got.n < 2) wrong.push(`${tag}: ${got.n} controls`);
+      read += got.n;
+      for (const x of got.thick) wrong.push(`${tag}: ${x.is} (${x.name}): ${x.by} ${x.colour}`);
+      // And on the screen: over a control, in the middle of its clear border, no line of the edges' colour.
+      const points = Object.fromEntries(got.tops.flatMap((c, i) => c.at.map((p, k) => [`${i} ${k}`, J(p)]))), seen = got.tops.length ? (await pixels(app, { at: points })).at : {};
+      got.tops.forEach((c, i) => {
+        const lit = c.at.filter((_, k) => [sys.ButtonBorder, sys.CanvasText].some((ink) => near(seen[`${i} ${k}`], rgb(ink)))).length;
+        if (lit > c.at.length / 2) wrong.push(`${tag}: ${c.is} (${c.name}): a ring on the screen`);
+      });
+      // A chosen one, or a primary, is the selection; any other the system's button, or bare on what it stands on.
+      for (const e of await app.run(`[...document.querySelectorAll(${J(VIEWER)})].filter((e) => e.checkVisibility({ checkVisibilityCSS: true })).map((e) => ({ is: e.className, name: (e.getAttribute('aria-label') ?? e.textContent.trim()).slice(0, 30), off: e.matches(':disabled, [aria-disabled=true], .is-blocked, .is-off'), on: e.matches('[aria-pressed=true], [aria-checked=true], [aria-selected=true], [data-selected]'), opted: getComputedStyle(e).forcedColorAdjust, ...__hc(e) }))`)) {
+        buttons++;
+        const chosen = e.bg === sys.Highlight, ok = e.opted === "none" && e.opacity === "1" && (chosen ? e.ink === sys.HighlightText && !e.off : [CLEAR, sys.ButtonFace].includes(e.bg) && e.ink === (e.off ? sys.GrayText : sys.ButtonText)) && (!e.on || e.off || chosen);
+        if (!ok) wrong.push(`${tag}: ${e.is} (${e.name}): ${J(e)}`);
+      }
     }
-  });
+  console.log(`${v.view}: ${read} controls and ${buttons} of the viewer's buttons read in ${scenes.length} places`);
+  return [...new Set(wrong)];
+}
+const third = (w, v) => [...KINDS.map((k) => w.file(k)), w.older(), w.proposal(), w.range(), w.redline(), w.notes(), w.find(), w.sheetFind(), ...(v.view === "phone" || v.view === "landscape" ? [] : [w.compare()])];
+/** The fourth wave's places, those a size has: a form's field is typed in place where it is as tall as a press, and what stands on a page is drawn on one tall enough to press. */
+const fourth = (f, v) => [f.pdfDraw(), f.pdfText(), f.pdfStamp(), f.pdfFind(), f.csvFind(), f.page(), f.pageInline(), f.pageFull(), f.noted(), f.replying(), f.archive(), f.archiveFile(), f.slideText(), f.newSlide(), f.filter(), f.addSheet(), f.picture(), ...(v.view === "landscape" ? [] : [f.pdfRedact(), f.pdfMark(), f.pdfWords(), f.pdfPages(), f.pdfSign(), ...(v.view === "phone" ? [f.pdfForm()] : [])])];
+
+for (const v of SIZES)
+  for (const [what, open, places] of [["any kind of file", openWave, (app) => third(waves(app), v)], ["a PDF's editor, notes, an archive, a web page, or an Office file's own", openFour, (app) => fourth(fours(app), v)]])
+    test(`in the app, ${v.view}: no control of ${what} has a ring 2px thick or more in High Contrast, and each button of the viewer's is in the system's colours`, { skip: !live && "CHROME is not set" }, async (t) => {
+      // A model is drawn in 3D, which this Chrome does only when asked.
+      const app = await open({ ...v, webgl: true, signal: t.signal });
+      try {
+        await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+        assert.deepEqual(NEXT, [], "nothing is left out");
+        assert.deepEqual(await sweep(app, v, places(app)), []);
+      } finally {
+        await app.close();
+      }
+    });
 
 test("in the app, a phone on its side: Replace and All in the bar are the system's button, pressed or with the keyboard on them, their ring whole inside the bar", { skip: !live && "CHROME is not set" }, async (t) => {
   const v = SIZES.find((x) => x.side), app = await openWave({ ...v, signal: t.signal });
@@ -2556,36 +2670,235 @@ for (const v of VIEWS)
           }
           await stand(app, o, w.failed());
           await button(`${MAIN} .dlv-save-notice .dlv-retry`, "Retry", (sys) => ({ bg: sys.ButtonFace, ink: sys.ButtonText, shadow: HAIR(sys.ButtonBorder) }));
-          await gone(app);
         }
     } finally {
       await app.close();
     }
   });
 
-/**
- * Leaves a page that asks first (a save is out), waited on until the blank page is there: `at` goes on to the app at
- * once, and Chrome never answers a second `Page.navigate` sent while it is still leaving such a page for the first.
- */
-async function gone(app) {
-  await app.send("Page.navigate", { url: "about:blank" });
-  await app.until(`location.href === "about:blank"`, 10_000);
-}
-
-/** `sel` with the keyboard on it: its ring ends `out` past its fill all round (4: 2px off it), in the page's ink, and is whole on the screen. */
-async function ringed(app, sel, sys, said, out = 4) {
+/** `sel` with the keyboard on it: its ring ends `out` past its fill all round (4: 2px off it; 0: inside it), in the page's ink or `ink`, and is `whole` on the screen. */
+async function ringed(app, sel, sys, said, out = 4, { ink = "CanvasText", whole = true } = {}) {
   assert.ok((await focused(app, sel)).on, `${said} focused`);
   await wait(300);
   const r = await ring(app, sel), box = { at: [r.at[3], r.at[0], r.at[1], r.at[2]], wide: [4, 4, 4, 4] };
   const where = await app.run(`({ w: innerWidth, h: innerHeight })`);
-  assert.deepEqual([r.style, r.width, r.colour], ["solid", 2, sys.CanvasText], `${said}: ${J(r)}`);
+  assert.deepEqual([r.style, r.width, r.colour], ["solid", 2, sys[ink]], `${said}: ${J(r)}`);
   // A bare one has no fill to read it from: its ring is 2px round the face inside its clear border all the same.
   const [e] = await app.run(EDGED(sel)), face = [e.at[1] + e.wide[0], e.at[2] - e.wide[1], e.at[3] - e.wide[2], e.at[0] + e.wide[3]];
   assert.deepEqual([face[0] - r.at[0], r.at[1] - face[1], r.at[2] - face[2], face[3] - r.at[3]].map((n) => Math.round(n * 10) / 10), Array(4).fill(out), `${said}: its ring ends ${out}px out from its face: ${J({ face, ring: r.at })}`);
   assert.ok(r.at[0] >= 0 && r.at[3] >= 0 && r.at[1] <= where.w && r.at[2] <= where.h, `${said}: its ring is on the screen: ${J(r.at)}`);
-  const line = await share(app, box, 1, sys.CanvasText);
+  if (!whole) return;
+  const line = await share(app, box, 1, sys[ink]);
   assert.ok(line >= 0.95, `${said}: its ring is whole: ${line}`);
 }
+
+const BARE = (sys) => ({ bg: CLEAR, ink: sys.ButtonText, shadow: HAIR(CLEAR) }), FACED = (sys) => ({ bg: sys.ButtonFace, ink: sys.ButtonText, shadow: HAIR(sys.ButtonBorder) }), TAKEN = (sys) => ({ bg: sys.Highlight, ink: sys.HighlightText, shadow: HAIR(CLEAR) });
+const unlined = (look) => (sys) => ({ ...look(sys), shadow: "none" });
+const FILL = { ink: "HighlightText" };
+/**
+ * The fourth wave's buttons, by place: each what it is, how it is painted (none said: as its kind is, swept for above), how
+ * far past its face its ring ends with a finger and with a mouse (a strip or a track that would cut it has it inside), and
+ * its ring's ink where that is the selection's.
+ */
+const PDF = `${MAIN} .pdfe-bar`, NOTE = `${MAIN} .dlv-notes-list`;
+const BUTTONS = (f, v) => [
+  [f.pdfDraw(), [
+    ["a PDF's tool", `${PDF} .pdfe-groups .pdfe-tool:not([aria-pressed=true], :disabled)`, BARE, [4, 0]],
+    ["a PDF's tool that is on", `${PDF} .pdfe-groups .pdfe-tool[aria-pressed=true]`, TAKEN, [4, -2], v.finger ? {} : FILL],
+    ["a choice", `${PDF} .pdfe-seg > [role=radio][aria-checked=false]`, BARE, [0, 0]],
+    ["the choice made", `${PDF} .pdfe-seg > [role=radio][aria-checked=true]`, TAKEN, [-2, -2], FILL],
+  ]],
+  [f.pdfText(), [["a step of the text's size", `${PDF} .pdfe-size > .pdfe-chip:not(:disabled)`, BARE, [0, 0]]]],
+  [f.pdfRedact(), [["Apply redactions", ".pdfe-apply-redactions", FACED, [4, 0]]]],
+  [f.pdfMark(), [["a chosen mark's action", ".pdfe-sel-actions .pdfe-act", BARE, [4, 0]]]],
+  [f.pdfPages(), [["a page's own tool", ".pdfe-thumb .pdfe-mini:not(:disabled)", BARE, [4, 0]]]],
+  [f.pdfSign(), [["Draw, of a signature", ".pdfe-dialog-head .pdfe-chip[aria-selected=false]", BARE, [0, 0]], ["Type, chosen", ".pdfe-dialog-head .pdfe-chip[aria-selected=true]", TAKEN, [-2, -2], FILL]]],
+  [f.noted(), [["Reply", `${NOTE} .dlv-note-acts > .dlv-link.is-primary`, FACED, [4, 4]], ["Resolve", `${NOTE} .dlv-note-acts > .dlv-link:not(.is-primary)`, BARE, [4, 4]]]],
+  [f.replying(), [["a reply's send", `${NOTE} .dlv-reply-compose .dlv-btn`, null, [4, 4]], ["its Cancel", `${NOTE} .dlv-reply-compose .dlv-link`, BARE, [4, 4]]]],
+  [f.archive(), [["what an archive hides", `${MAIN} .dlva-hidden`, FACED, [4, 4]]]],
+  [f.archiveFile(), [["an archive's head button", `${MAIN} .dlva-preview .dlva-head > .dla-tool`, null, [4, 4]]]],
+  [f.page(), [["Source, of a web page", `${MAIN} .vsg > [data-slot=segmented-control-item][aria-checked=false]`, unlined(BARE), [0, 0]], ["Preview, chosen", `${MAIN} .vsg > [data-slot=segmented-control-item][aria-checked=true]`, unlined(TAKEN), [-2, -2], FILL]]],
+  [f.pageInline(), [["a view's Full screen", ".rvpw .vhv .vta > .ib", FACED, [4, 4]]]],
+  [f.pageFull(), [["a page's Note", ".vhv.vfull .vta .lk", FACED, [4, 4]], ["a page's Done", ".vhv.vfull .vhv-close", null, [4, 4]]]],
+  [f.newSlide(), [["New slide", `${MAIN} .dlv-sp-new-add`, BARE, [0, 0], { whole: false }], ["New slide's layouts", `${MAIN} .dlv-sp-new-menu`, null, [0, 0], { whole: false }]]],
+  [f.filter(), [["a filter's Select all", ".dlv-filter-bulk > .dlv-link", BARE, [4, 4]]]],
+  [f.addSheet(), [["Add a sheet", `${MAIN} .dlv-sheet-foot .dlv-tab-add`, BARE, [4, 0]]]],
+  [f.picture(), [["a picture's Alt text", `${MAIN} .dlv-doc-picalt`, BARE, [0, 0]]]],
+];
+/** Its fields: each says its own edge, and the keyboard in it; `glyph` the mark drawn in it. */
+const TYPED = (f, v) => [
+  [f.pdfSign(), "a signature's name", ".pdfe-type-field input"],
+  ...(v.view === "phone" ? [[f.pdfForm(), "a form's field", ".pdfe-fsheet .pdfe-fsheet-input"]] : []),
+  [f.slideText(), "the size of a slide's words", `${MAIN} .dlv-sp-font-input`],
+  [f.archive(), "an archive's search", `${MAIN} .dlva-field > input`, `${MAIN} .dlva-field > .ic`],
+  [f.pdfFind(), "Find in a PDF", `${MAIN} .dla-search input`, `${MAIN} .dla-search .dla-field > .ic`],
+  [f.csvFind(), "a table's filter", `${MAIN} .dla-filter input`, `${MAIN} .dla-filter > .ic`],
+  [f.filter(), "the search of a filter's values", ".dlv-filter-search"],
+];
+const center = (app, sel) => app.run(`([...document.querySelectorAll(${J(sel)})].find((e) => e.getClientRects().length)?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'instant' }), true)`);
+
+for (const v of [...VIEWS, SIZES.find((x) => x.side)])
+  test(`in the app, ${v.view}: a PDF's editor, notes, an archive, a web page and an Office file's own buttons are the system's, their clear borders clear and their rings where nothing cuts them; nothing moves`, { skip: !live && "CHROME is not set" }, async (t) => {
+    const app = await openFour({ ...v, signal: t.signal });
+    try {
+      await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      const was = {}, wrong = [];
+      // A phone on its side: what only it lays out its own way.
+      const only = v.side ? /^(?:pptx-new|page-tools|pdf-draw|archive-list|xlsx-tabs)$/ : /./;
+      for (const mode of MODES)
+        for (const forced of [false, true])
+          for (const [scene, buttons] of BUTTONS(fours(app), v).filter(([s]) => only.test(s.name))) {
+            await stand(app, { ...v, mode, forced }, scene);
+            for (const [name, sel, look, [finger, fine], more] of buttons) {
+              const said = `${v.view} ${mode} ${forced ? "forced" : "normal"}: ${name}`;
+              // Each is told, whatever another of them does.
+              try {
+                await app.run(`(document.activeElement?.blur(), true)`);
+                await center(app, sel);
+                if (!v.finger) await away(app);
+                await wait(300);
+                const sys = await app.run(PROBE), it = await pin(app, sel, "wave4"), [e] = await app.run(EDGED(it));
+                assert.ok(e?.seen, `${said}: in sight, nothing over it: ${J(e)}`);
+                if (!forced) {
+                  was[`${mode} ${name}`] = [e.box, e.wide];
+                  assert.equal(e.opted, "auto", `${said}: left alone`);
+                  continue;
+                }
+                assert.deepEqual([e.box, e.wide], was[`${mode} ${name}`], `${said}: nothing moves`);
+                assert.deepEqual([e.opted, e.opacity], ["none", "1"], said);
+                if (look) assert.deepEqual(paint(e), look(sys), said);
+                e.wide.forEach((n, i) => n > 0 && assert.equal(e.drawn[i], CLEAR, `${said}: its clear border is clear`));
+                await ringed(app, it, sys, said, v.finger ? finger : fine, more);
+              } catch (e) {
+                wrong.push(e.message);
+              }
+            }
+          }
+      assert.deepEqual(wrong, []);
+    } finally {
+      await app.close();
+    }
+  });
+
+for (const v of VIEWS)
+  test(`in the app, ${v.view}: a PDF's, a slide's, an archive's and a table's fields have an edge, and say the keyboard is in them; a search's glyph is the field's ink; a PDF's colours are themselves`, { skip: !live && "CHROME is not set" }, async (t) => {
+    const app = await openFour({ ...v, signal: t.signal });
+    try {
+      await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      const wrong = [], colours = {};
+      const check = async (said, body) => body().catch((e) => wrong.push(`${said}: ${e.message}`));
+      for (const mode of MODES) {
+        for (const [scene, name, sel, glyph] of TYPED(fours(app), v)) {
+          const said = `${v.view} ${mode}: ${name}`;
+          await check(said, async () => {
+            const sizes = [];
+            for (const forced of [false, true]) {
+              await stand(app, { ...v, mode, forced }, scene);
+              await app.run(`(document.activeElement?.blur(), true)`);
+              await center(app, sel);
+              await wait(300);
+              const sys = await app.run(PROBE), rest = await read(app, sel);
+              const hint = await app.run(`((e) => e.placeholder ? getComputedStyle(e, '::placeholder').color : null)(${seen(sel)})`), on = await focused(app, sel);
+              assert.ok(on.on, `${said}: takes the keyboard`);
+              // A popover has an edge of its own with High Contrast, all over the app: what stands in it has that much less room.
+              const edge = await app.run(`((p) => p ? ((s) => parseFloat(s.borderLeftWidth) + parseFloat(s.borderRightWidth))(getComputedStyle(p)) : 0)(${seen(sel)}.closest('.upop'))`);
+              sizes.push([rest.w + edge, rest.h, ...rest.border], [on.w + edge, on.h, ...on.border]);
+              if (!forced) continue;
+              assert.deepEqual(paint(rest), { bg: sys.Field, ink: sys.FieldText, shadow: HAIR(sys.ButtonBorder) }, `${said}: at rest`);
+              assert.deepEqual(paint(on), { bg: sys.Field, ink: sys.FieldText, shadow: LINE(sys.Highlight) }, `${said}: the keyboard in it`);
+              if (hint) assert.equal(hint, sys.GrayText, `${said}: its hint`);
+              if (rest.border.some((n) => n > 0)) assert.equal(rest.edge, CLEAR, `${said}: its clear border is clear`);
+              if (glyph) assert.deepEqual(await app.run(`((s) => [s.forcedColorAdjust, s.color])(getComputedStyle(${seen(glyph)}))`), ["none", sys.FieldText], `${said}: its glyph`);
+            }
+            for (const s of sizes) assert.deepEqual(s, sizes[0], `${said}: nothing moves`);
+          });
+        }
+        for (const forced of [false, true]) {
+          const said = `${v.view} ${mode} ${forced ? "forced" : "normal"}`;
+          await check(said, async () => {
+            await stand(app, { ...v, mode, forced }, fours(app).pdfDraw());
+            const sys = await app.run(PROBE);
+            const dots = await app.run(`[...document.querySelectorAll('.pdfe-bar .pdfe-swatch')].map((e) => { const s = getComputedStyle(e), dot = getComputedStyle(e, '::after'), ring = getComputedStyle(e, '::before'); return { fill: dot.backgroundColor + dot.backgroundImage, edge: dot.boxShadow, on: e.matches('[aria-checked=true], [data-checked]'), ring: ring.boxShadow, clear: parseFloat(s.borderTopWidth) ? s.borderTopColor : 'rgba(0, 0, 0, 0)', bg: s.backgroundColor }; })`);
+            assert.ok(dots.length >= 6 && dots.filter((d) => d.on).length === 1, `${said}: ${J(dots)}`);
+            if (!forced) return void (colours[mode] = dots.map((d) => d.fill));
+            assert.deepEqual(dots.map((d) => d.fill), colours[mode], `${said}: each colour is itself`);
+            for (const d of dots) assert.deepEqual([d.edge, d.clear, d.bg, ...(d.on ? [d.ring] : [])], [`${sys.CanvasText} 0px 0px 0px 1px`, CLEAR, CLEAR, ...(d.on ? [`${sys.Highlight} 0px 0px 0px 1.5px`] : [])], `${said}: a colour`);
+            // The one that takes any colour is a field no one sees: its swatch has the ring.
+            assert.ok((await focused(app, ".pdfe-bar .pdfe-color")).on, `${said}: any colour takes the keyboard`);
+            assert.deepEqual(await app.run(`((s) => [s.outlineStyle, s.outlineWidth, s.outlineColor])(getComputedStyle(document.querySelector('.pdfe-bar .pdfe-swatch-custom')))`), ["solid", "2px", sys.CanvasText], `${said}: any colour, the keyboard on it`);
+            await stand(app, { ...v, mode, forced }, fours(app).pdfText());
+            await app.run(PROBE);
+            const pill = () => app.run(`getComputedStyle(document.querySelector('.pdfe-bar .pdfe-size'), '::before').boxShadow`);
+            assert.equal(await pill(), HAIR(sys.ButtonBorder), `${said}: the size's pill`);
+            assert.ok((await focused(app, ".pdfe-bar .pdfe-size-pick select")).on, `${said}: the size takes the keyboard`);
+            assert.equal(await pill(), LINE(sys.Highlight), `${said}: the size's pill, the keyboard in it`);
+          });
+        }
+        if (v.view !== "phone")
+          await check(`${v.view} ${mode}: a workbook's Find`, async () => {
+            await stand(app, { ...v, mode, forced: true }, fours(app).bookFind());
+            const sys = await app.run(PROBE);
+            assert.deepEqual(await app.run(`((s) => [s.forcedColorAdjust, s.color])(getComputedStyle(${seen(`${MAIN} .dlv-sheet-find-i`)}))`), ["none", sys.FieldText], "its glyph");
+          });
+      }
+      assert.deepEqual(wrong, []);
+    } finally {
+      await app.close();
+    }
+  });
+
+for (const v of [...VIEWS, SIZES.find((x) => x.side)])
+  test(`in the app, ${v.view}: High Contrast turned on with a file open, its page is still drawn`, { skip: !live && "CHROME is not set" }, async (t) => {
+    const app = await openFour({ ...v, signal: t.signal });
+    try {
+      const lost = [], only = v.side ? /^(?:pptx-new|page-tools|pdf-draw|archive-list|xlsx-tabs)$/ : /./;
+      const tell = async (forced) => (await app.send("Emulation.setEmulatedMedia", { features: media({ ...v, mode: "ink", forced }) }), await wait(200));
+      for (const [scene] of BUTTONS(fours(app), v).filter(([s]) => only.test(s.name))) {
+        await stand(app, { ...v, mode: "ink", forced: false }, scene);
+        assert.equal(await app.run(GONE), false, `${v.view}: ${scene.name}: drawn to begin with`);
+        for (let i = 1; i <= 3; i++) {
+          await tell(true);
+          if (await app.run(GONE)) lost.push(`${scene.name}, turned on ${i}`);
+          await tell(false);
+        }
+      }
+      assert.deepEqual(lost, []);
+    } finally {
+      await app.close();
+    }
+  });
+
+for (const v of VIEWS)
+  test(`in the app, ${v.view}: the question held over a thread stands on plain ground, no row of words running into it; without High Contrast it is as it was`, { skip: !live && "CHROME is not set" }, async (t) => {
+    const app = await openFour({ ...v, signal: t.signal });
+    try {
+      await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      for (const mode of MODES)
+        for (const forced of [false, true]) {
+          const said = `${v.view} ${mode} ${forced ? "forced" : "normal"}`;
+          await stand(app, { ...v, mode, forced }, fours(app).held());
+          if (!v.finger) await away(app);
+          const sys = await app.run(PROBE);
+          const got = await app.run(`(() => { const q = document.querySelector('.th .rdk-q'), g = getComputedStyle(q.closest('.rdk-in'), '::before'), b = q.getBoundingClientRect(), d = q.closest('.rdk').getBoundingClientRect(); return { opted: getComputedStyle(q).forcedColorAdjust, ...__hc(q), ground: g.backgroundColor, image: g.backgroundImage, tall: parseFloat(g.height), box: [b.left, b.top, b.right, b.bottom], from: d.left, top: d.top }; })()`);
+          if (!forced) {
+            assert.deepEqual([got.opted, got.shadow, got.tall], ["auto", "none", 72], said);
+            assert.match(got.image, /^linear-gradient/, said);
+            continue;
+          }
+          assert.deepEqual({ ...paint(got), opted: got.opted, ground: got.ground, image: got.image }, { ...FACED(sys), opted: "none", ground: sys.Canvas, image: "none" }, said);
+          assert.ok(Math.abs(got.top + got.tall - got.box[3] - 4) < 0.6, `${said}: the ground ends 4px under the capsule: ${J(got)}`);
+          // Beside the capsule, as far as the messages reach, nothing shows through.
+          const [left, top, , foot] = got.box, points = {};
+          for (let x = got.from + 2; x < left - 4; x += 3) for (const y of [top + 4, (top + foot) / 2, foot - 4]) points[`${Math.round(x)} ${Math.round(y)}`] = J([x, y]);
+          const seenAt = Object.entries((await pixels(app, { at: points })).at);
+          assert.ok(seenAt.length > 6, `${said}: there is room beside it: ${J(got.box)}`);
+          assert.deepEqual(seenAt.filter(([, c]) => !near(c, rgb(sys.Canvas))).map(([k]) => k), [], `${said}: words run into it`);
+          await ringed(app, ".th .rdk-q", sys, `${said}: the question`);
+        }
+    } finally {
+      await app.close();
+    }
+  });
 
 for (const v of VIEWS)
   test(`in the app, ${v.view}: Jump to latest is the system's button, its clear border clear and its ring 2px off it; nothing moves`, { skip: !live && "CHROME is not set" }, async (t) => {
