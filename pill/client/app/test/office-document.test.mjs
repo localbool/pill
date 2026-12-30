@@ -573,8 +573,10 @@ test("a struck symbol is drawn inside its strike, and holds no text of the page"
   assert.match(src, /"is-rule": isRule\(b, engine\(\)\) && !inline\(\)/, "no rule is drawn through what is shown struck");
   const css = readFileSync(resolve(OFFICE, "css/redline.css"), "utf8");
   assert.match(css, /\.dlv-rl-del>\[data-words\]::before,\.dlv-rl-del::before\{content:attr\(data-words\)/);
-  // A capsule is no text, so no line of the words' runs through it: it has its own, in High Contrast too.
-  assert.match(css, /:is\(\.dlv-rl-ins,\.dlv-rl-del\) \.dlv-doc-sym\.is-unknown::after\{content:"";[^}]*background:var\(--rl-ink\)\}/);
+  // The browser would set a line through a symbol by the symbol font, off the words' own: it has one of its own at theirs.
+  assert.match(css, /:is\(\.dlv-rl-del \.dlv-doc-sym,\.dlv-rl-ins \.dlv-doc-sym\.is-unknown\)\{[^}]*display:inline-block;white-space:nowrap\}/);
+  assert.match(css, /\.dlv-rl-del \.dlv-doc-sym::after\{[^}]*vertical-align:calc\(\.3em - 1\.75px\)/);
+  assert.match(css, /@media \(forced-colors:active\)\{\.dlv-office-doc :is\([^{]*\)\{--_ink:CanvasText;--_paper:Canvas\}\}/);
 });
 
 test("an edit draws again only what it changed: every block that reads as it did is the same object, in both engines' answers", async () => {

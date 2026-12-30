@@ -8,8 +8,8 @@
 //   - `simple`, `clean` (Desktop): no struck symbol in either.
 //
 // Checked beside each (`docs-symbols-tracked-facts.json`): the page's text holds nothing struck and no symbol, each mark
-// has its author's colour, a struck symbol is lined through in the struck words' own colour, a capsule has a line of its
-// own, no sideways scroll. Exits 1 on any fault.
+// has its author's colour, a struck symbol has the struck words' own colour, one line at one height runs through all
+// that was struck together (read off the pixels), no sideways scroll. Exits 1 on any fault.
 //
 //   CHROME=… node test/docs-symbols-tracked-shots.mjs <folder>
 
@@ -17,6 +17,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
 import { cmd, registerKept, rows } from "./deliverables-seed.mjs";
+import { apart, pngPixels } from "./docs-paper-selection-probe.mjs";
 import { docxOf, para, section } from "./docx-fixture.mjs";
 
 const J = JSON.stringify;
@@ -61,7 +62,7 @@ const LINES = [
   [line(say("Security review: "), del(MAYA, TICK + gone(" yes")), say(" signed off on Friday")), "Security review:  signed off on Friday", [[MAYA, true, "\u2713 yes"]]],
   [line(say("Load test: "), del(MAYA, TICK + gone(" passed")), ins(DANIEL, CROSS + say(" failed twice"))), "Load test:  failed twice", [[MAYA, true, "\u2713 passed"], [DANIEL, false, "\u{1F5F6}"], [DANIEL, false, " failed twice"]]],
   [line(say("Rollback plan "), ins(MAYA, say("written ")), ins(DANIEL, TICK), ins(MAYA, say(" and rehearsed"))), "Rollback plan written  and rehearsed", [[MAYA, false, "written "], [DANIEL, false, "\u2713"], [MAYA, false, " and rehearsed"]]],
-  [line(say("Draft "), del(DANIEL, sym("Wingdings", "F0E8") + gone(" Review ") + sym("Wingdings", "F0E8") + gone(" Legal")), say(" Approved")), "Draft  Approved", [[DANIEL, true, "\u{1F872} Review \u{1F872} Legal"]]],
+  [line(say("Draft "), del(DANIEL, sym("Wingdings", "F0E8") + gone(" Review ") + sym("Wingdings", "F0E8") + gone(" Legal")), say(" Approved")), "Draft  Approved", [[DANIEL, true, "\u{1F87A} Review \u{1F87A} Legal"]]],
   [line(say("Runs on "), del(MAYA, LOGO), say(" and "), ins(DANIEL, LOGO)), "Runs on  and ", [[MAYA, true, ""], [DANIEL, false, ""]]],
   [line(del(DANIEL, sym("Webdings", "F059", { size: 36 }) + sym("Wingdings", "F0AB", { size: 36 }))), "", [[DANIEL, true, "\u{1F394}\u2605"]]],
 ];
@@ -100,12 +101,30 @@ try {
       text: lines.map((e) => e.querySelector("[data-text]").textContent),
       marks: lines.map(marks),
       cells: ["1:2", "2:2"].map((c) => marks(doc.querySelector('td[data-cell="' + c + '"]'))),
-      struck: [...doc.querySelectorAll(".dlv-rl-del .dlv-doc-sym")].filter((e) => e.getClientRects().length).map((e) => { const d = e.closest("del"); const line = getComputedStyle(e, "::after"); return { sym: e.dataset.sym, own: getComputedStyle(e).color === getComputedStyle(d).color, through: getComputedStyle(d).textDecorationLine, wide: e.getBoundingClientRect().width, ...(e.matches(".is-unknown") ? { line: [line.width, line.height, line.backgroundColor === getComputedStyle(d).textDecorationColor] } : {}) }; }),
+      struck: [...doc.querySelectorAll(".dlv-rl-del .dlv-doc-sym")].filter((e) => e.getClientRects().length).map((e) => { const d = e.closest("del"); return { sym: e.dataset.sym, own: getComputedStyle(e).color === getComputedStyle(d).color, wide: e.getBoundingClientRect().width, line: parseFloat(getComputedStyle(e, "::after").width) }; }),
       bars: doc.querySelectorAll(".dlv-rl-changebar").length,
       size: getComputedStyle(lines[6].querySelector(".dlv-doc-sym") ?? doc).fontSize,
       overflowX: document.documentElement.scrollWidth > innerWidth + 1,
     };
   })()`;
+
+  /**
+   * The rows of `sel` that are its author's colour from side to side, as shares of its height from the top: where the
+   * line through it is seen. None where the line steps from the words to a symbol, or is lost on a solid one.
+   */
+  const lineOf = async (sel) => {
+    const at = await app.run(`(() => { const e = document.querySelector(${J(sel)}); const b = e.getBoundingClientRect(); const c = getComputedStyle(e).textDecorationColor.match(/\\d+/g).map(Number); return { x: b.left, y: b.top - 14, width: b.width, height: b.height + 28, ink: c.slice(0, 3) }; })()`);
+    const { ink, ...clip } = at;
+    const { data } = await app.send("Page.captureScreenshot", { format: "png", clip: { ...clip, scale: 1 } });
+    const px = pngPixels(Buffer.from(data, "base64"));
+    const rows = [];
+    for (let y = 0; y < px.h; y++) {
+      let hit = 0;
+      for (let x = 3; x < px.w - 3; x++) if (apart(px.rgb(x, y), ink) < 40) hit++;
+      if (hit / (px.w - 6) > 0.97) rows.push(Math.round((y / px.h) * 1000) / 1000);
+    }
+    return rows;
+  };
 
   for (const device of DEVICES) {
     await app.send("Emulation.setDeviceMetricsOverride", { width: device.width, height: device.height, deviceScaleFactor: 2, mobile: device.mobile });
@@ -133,7 +152,12 @@ try {
       }
       if (new Set(colours.values()).size !== 2) fault(`two people, colours ${J([...colours])}`);
       if (J(seen.cells.map((c) => c.map(([, s, d]) => [s, d]))) !== J([[[true, "\u2713"], [false, "\u{1F5F6}"]], [[true, "\u2713 with notes"]]])) fault(`the cells are marked ${J(seen.cells)}`);
-      for (const s of seen.struck) if (!s.own || s.through !== "line-through" || s.wide < 3 || (s.line && (!s.line[2] || parseFloat(s.line[0]) < 8 || s.line[1] !== "1.5px"))) fault(`a struck symbol ${J(s)}`);
+      for (const s of seen.struck) if (!s.own || s.wide < 3 || Math.abs(s.line - s.wide) > 0.5) fault(`a struck symbol ${J(s)}`);
+      for (const k of [1, 2, 4, 5, 6]) {
+        const rows = await lineOf(`${DOC} [data-block="${k}"] .dlv-rl-del`);
+        console.log(`LINE ${base} ${k}: ${J(rows)}`);
+        if (!rows.length || rows[0] < 0.3 || rows.at(-1) > 0.7) fault(`line ${k}: what was struck is lined through at ${J(rows)}`);
+      }
       if (seen.bars) fault(`${seen.bars} change bars beside changes the words show`);
       if (seen.overflowX) fault("scrolls sideways");
 
@@ -145,6 +169,9 @@ try {
       await press(`${DOC} [data-block="3"] .dlv-rl-ins .dlv-doc-sym`);
       const cardOf = await app.run(`document.querySelector(".dlv-rl-card[data-on]")?.textContent ?? ""`);
       if (theme === "dark") console.log(`CARD of a symbol put in alone: ${J(cardOf)}`);
+      // The press opened its paragraph's box, which hides its symbols until it closes.
+      for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await until(`!document.querySelector(${J(`${DOC} textarea`)})`).catch(() => fault("the box did not close"));
       for (const view of ["Simple", "Clean"]) {
         await press(".dlv-rl-row [role=radio]", view);
         await until(`!document.querySelector(${J(`${DOC} .dlv-rl-del`)})`).catch(() => fault(`${view} shows words struck`));
