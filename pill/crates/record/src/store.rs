@@ -2357,6 +2357,14 @@ impl SqliteStore {
         self.reading(now, |ctx| crate::reduce::sight::Viewer::routine(ctx, routine)?.sees_thread_id(ctx, thread))
     }
 
+    /// Whether a routine reads through a connection kept for sealed work
+    /// outside its scope (`reduce::routine::reads_reach_now`, #12146 P2-2):
+    /// the record's own check, so the hub's reader weighs the wall first,
+    /// before anything it says of a refused start names the connection.
+    pub fn routine_reads_cross_wall(&self, routine: &Routine, now: Millis) -> Result<bool, StoreError> {
+        self.reading(now, |ctx| Ok(crate::reduce::routine::reads_reach_now(ctx, routine)?.is_err()))
+    }
+
     /// A routine's newest run that touched items: what it filed or joined
     /// last time, for a routine that skips while that is still open.
     pub fn newest_filing_run_of(&self, routine: &RoutineId) -> Result<Option<Run>, StoreError> {

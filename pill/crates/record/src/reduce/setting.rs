@@ -11207,6 +11207,31 @@ mod tests {
             .unwrap()
     }
 
+    /// What `command` is refused with, done as the member and read by the
+    /// owner's assistant thread (`Ctx::read_by`). Nothing of it is kept.
+    fn read_by_the_assistant(fleet: &mut super::super::plain::fleet::Fleet, command: &Command) -> Option<Rejected> {
+        let member = fleet.member.clone();
+        fleet
+            .store
+            .in_test_ctx(member, |ctx| {
+                ctx.read_by = super::super::assistant::ensure_assistant_thread(ctx, None)?;
+                assert!(ctx.read_by.is_some(), "the owner's assistant");
+                match super::super::run(ctx, command) {
+                    Ok(_) => Ok(None),
+                    Err(Stop::No(why)) => Ok(Some(why)),
+                    Err(other) => Err(other),
+                }
+            })
+            .unwrap()
+    }
+
+    /// The assistant's yes to a wall's change (`ask::moves_wall`): never its
+    /// to give, whatever stands in the way, and told nothing of that.
+    fn assert_walls_are_the_members(why: Option<Rejected>, at: &str) {
+        let reason = "a wall's change is the member's own to answer: the owner answers this himself, in the app";
+        assert_eq!(why, Some(Rejected::NotAllowed { reason: reason.into() }), "{at}");
+    }
+
     /// What stands in the way of a setting the owner's assistant thread says
     /// yes to for the member is named to it as to any thread, by what it
     /// sees; the member's own yes is told each. What it may approve is the
@@ -11299,7 +11324,8 @@ mod tests {
     /// A compartment the assistant says yes to removing or sealing for the
     /// member, still in use: its yes is refused by the name of nothing it is
     /// not told of, neither a project, its work nor a resource. The member's
-    /// own yes is told each.
+    /// own yes is told each. Sealing one is a wall's change, not its to answer
+    /// at all, and is worded by its sight even so.
     #[test]
     fn a_yes_on_a_compartment_names_to_the_assistant_only_what_it_is_told_of() {
         use super::super::plain::fleet::Fleet;
@@ -11338,7 +11364,13 @@ mod tests {
             let why = why.unwrap_or_else(|| panic!("{name}: made")).to_string();
             assert!(secrets.iter().all(|secret| why.contains(secret)), "{name}, to the member: {why}");
             assert_eq!(left.state, AskState::Open, "{name}");
-            let (why, left) = yes_by(&mut fleet, &ask, None, Some(command));
+            let (why, left) = yes_by(&mut fleet, &ask, None, Some(command.clone()));
+            let why = if name == "compartment.update" {
+                assert_walls_are_the_members(why, name);
+                read_by_the_assistant(&mut fleet, &command)
+            } else {
+                why
+            };
             assert_eq!(why, Some(Rejected::Conflict { reason: told.into() }), "{name}, to the assistant");
             assert_eq!(left.state, AskState::Open, "{name}");
         }
