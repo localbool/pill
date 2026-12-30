@@ -5519,6 +5519,21 @@ impl ArgsWrong {
     pub fn shape_if(wrong: bool) -> ArgsWrong {
         if wrong { ArgsWrong::Shape } else { ArgsWrong::None }
     }
+
+    /// A command the record refused: its shape only where `sent`, the
+    /// arguments it was given (never the call's own, before another name or
+    /// a list sent as text was read as meant), cannot be read as `command`
+    /// at all (`WayIn`'s "`name`: …"). A refusal of what they asked (an id a
+    /// thread may not choose, a policy) read them whole, though it may
+    /// begin the same: one that says a value back (a skill's slug) begins
+    /// with whatever was sent.
+    fn of_rejected(rejected: &Rejected, command: &str, sent: &Value) -> ArgsWrong {
+        match rejected {
+            Rejected::Invalid { reason } if reason.starts_with(&format!("`{command}`: ")) && crate::tool_args::command(command, sent.clone()).is_err() => ArgsWrong::Shape,
+            Rejected::Invalid { .. } | Rejected::AskRefused { .. } => ArgsWrong::Refused,
+            _ => ArgsWrong::None,
+        }
+    }
 }
 
 /// What a call whose arguments were wrong is told: its error, then, where
@@ -9244,6 +9259,9 @@ impl Tools {
         let heavy_jobs_to = heavy_jobs_given(command, &arguments);
         // What a refusal of it may yet be answered by (`refused_calls`).
         let asked = crate::refused_calls::Asked::of(command, &arguments);
+        // The arguments as the record is given them, for how a refusal bears
+        // on them: kept only where they are not the call's own as it came.
+        let read_as = (arguments != frame.arguments).then(|| arguments.clone());
         // Boxed: a command's send (an answer the hub finishes, many asks at
         // once) is a deep future, kept off the worker thread's stack.
         let sent = Box::pin(self.way.send_shown(start.shown(command), actor, Some(id), command, arguments, Vec::new())).await;
@@ -9403,16 +9421,7 @@ impl Tools {
                 if let (Some(by), Some(jobs)) = (&staged_by, self.way.files().and_then(|files| files.jobs())) {
                     jobs.unstage_by(by);
                 }
-                // Wrong in shape only where the record could not read the
-                // arguments as the command at all (`WayIn`'s "`name`: …",
-                // and the arguments as sent read the same); a refusal of
-                // what they asked (an id a thread may not choose, a policy)
-                // read them whole.
-                let wrong = match &rejected {
-                    Rejected::Invalid { reason } if reason.starts_with(&format!("`{command}`: ")) && crate::tool_args::command(command, frame.arguments.clone()).is_err() => ArgsWrong::Shape,
-                    Rejected::Invalid { .. } | Rejected::AskRefused { .. } => ArgsWrong::Refused,
-                    _ => ArgsWrong::None,
-                };
+                let wrong = ArgsWrong::of_rejected(&rejected, command, read_as.as_ref().unwrap_or(&frame.arguments));
                 let mut why = refusal(&rejected);
                 if !offers_leases {
                     why = crate::integrations::vault_lease::without_unlock_said(&why);
@@ -17634,6 +17643,41 @@ pub(crate) mod tests {
             assert!(waits.settle_op(&thread, question, PeerOutcome::Answered { by, text: (*text).into() }, Some(fallback)), "taken from the runner");
         }
         (hub, thread, dir)
+    }
+
+    /// A refusal of what a call asked is never told as its shape, though it
+    /// begins as a shape's does and the call's own arguments, before they
+    /// were read as meant (a list sent as text, another name for a field),
+    /// could not be read as the command: a skill whose slug is its command's
+    /// own name is refused saying the slug back. What cannot be read still
+    /// is, whatever was read as meant in it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_refusal_of_rewritten_arguments_is_told_by_what_the_record_was_given() {
+        let (hub, thread, dir) = hub_with_answers("refused-as-read", &[]).await;
+        let files = json!([{ "path": "SKILL.md", "utf8": "# Figures" }]);
+        let text = files.to_string();
+        // The list as a list, and as text: refused alike.
+        for (call, files) in [("list", files.clone()), ("text", json!(text))] {
+            let sent = json!({ "slug": "skill.create", "name": "Figures", "files": files });
+            assert_eq!(crate::tool_args::command("skill.create", sent.clone()).is_err(), call == "text", "the premise: the text alone cannot be read as sent");
+            let (_, why) = hub.tools.call_as_thread(&thread, call, "skill_create", sent).await;
+            let why = why.expect("refused");
+            assert!(why.starts_with("`skill.create`: a skill's slug is "), "the premise, a refusal that begins as a shape's: {why}");
+            assert!(!why.contains("\nExpected: "), "{call}: {why}");
+        }
+        // A field missing beside a list sent as text, or another name read.
+        let (_, why) = hub.tools.call_as_thread(&thread, "no-slug", "skill_create", json!({ "name": "Figures", "files": text })).await;
+        let why = why.expect("refused");
+        assert!(why.starts_with("`skill.create`: missing field `slug`") && why.contains("\nExpected: skill_create("), "{why}");
+        let (_, why) = hub.tools.call_as_thread(&thread, "no-text", "thread_send", json!({ "Recipient": thread })).await;
+        let why = why.expect("refused");
+        assert!(why.starts_with("`thread.send`: missing field `text`") && why.contains("\nExpected: thread_send("), "{why}");
+        // Another name read, and refused for what it asked.
+        let (_, why) = hub.tools.call_as_thread(&thread, "blank", "thread_send", json!({ "Recipient": thread, "Message": " " })).await;
+        let why = why.expect("refused");
+        assert!(!why.contains("\nExpected: "), "{why}");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Runs `call` of `tool` and answers it, as a node's frame is.
