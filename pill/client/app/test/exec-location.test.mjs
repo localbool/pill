@@ -11,7 +11,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
 import { MP, chipName, chipOf, isOpen, openPicker, pickRow } from "./model-picker-ui.mjs";
@@ -915,13 +915,7 @@ test("an unclaimed task held for a role runs as that role, and waits on it while
 // so read as is it says where its role, project or workspace runs for a moment, then moves: `ExecWhere` reads a row
 // still held cut as not in yet (`whole` false), nothing at all, and the worker's own place once it is whole.
 test("a claiming worker's row still held cut says nothing, then the worker's own place once whole", async () => {
-  const framesJs = ts.transpileModule(readFileSync(resolve(here, "../../sync/src/frames.ts"), "utf8"), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
-  }).outputText;
-  const dir = mkdtempSync(join(tmpdir(), "pill-frames-"));
-  writeFileSync(join(dir, "frames.mjs"), framesJs);
-  const { cut, SLIM_THREAD } = await import(pathToFileURL(join(dir, "frames.mjs")).href);
-  rmSync(dir, { recursive: true, force: true });
+  const { cut, SLIM_THREAD } = await load("../../sync/src/frames");
 
   const nodes = [node(N1, "Studio server"), node(N2, "Home server")];
   const role = { id: "rol_01JD0000000000000000000001" };

@@ -312,6 +312,12 @@ test("smart paste: more than 40 lines, its kind and facts, kept with the draft a
   P.pruneOrphanPastes(key, `x [[pill:paste:${named.id}]]`, { forget: true });
   assert.equal(P.pasteOf(orphan.id), null);
   assert.ok(P.pasteOf(named.id));
+  // A send with no words given back names none: the draft's pastes all go, and this page's copies.
+  const sent = P.addPaste(key, "sent");
+  P.pruneOrphanPastes(key, "", { forget: true });
+  assert.deepEqual(P.pastesFor(key), []);
+  assert.equal(P.pasteOf(named.id), null);
+  assert.equal(P.pasteOf(sent.id), null);
   P.clearPastes("thr_never_had_any");
 
   // Off the device (words that look like a secret while one is asked for): this page's copy still goes with the words that
@@ -470,7 +476,8 @@ test("composer wiring: the secret guard reads each paste in place, a paste open 
   assert.match(src, /sendLater\(how, \{ spoken, citedNow, x, b, pasted, dictation \}\)/, "and so does one waiting on its dictation");
   assert.match(src, /if \(dictation && looksSecret\(withoutVaultChips\(expandInlinePastes\(text, pasted\)\.text\)\)/, "whose late secret check reads each paste's words, never its token");
   assert.match(src, /signedIf\(pastesToSend\(vaultsAsLinks\(text\.trim\(\)\), pasted\)\.text, spoken\)/, "and puts each in place as it goes");
-  assert.match(src, /clearPastes\(draftKey\(\), \{ forget: !keepPasteCopies \}\);/, "a send clears them with the draft, and this page's copy unless an Edit back may come");
+  assert.match(src, /pruneOrphanPastes\(draftKey\(\), returned, \{ forget: !keepPasteCopies \}\);/, "a send clears them with the draft but those words given back name, and this page's copy unless an Edit back may come");
+  assert.match(src, /if \(!keepPasteCopies\) forgetPastes\(was, returned\);/, "and this page's copy of those the draft never kept");
   assert.match(src, /draft=\{wordsExpanded\(text\(\)\)\}/, "Save draft as snippet takes each paste's words, never its token");
   assert.match(src, /const draft = wordsExpanded\(/, "and so does a command's draft");
   assert.ok(!/SmartPasteTray|sp-tray/.test(src), "no tray above the composer");
