@@ -409,7 +409,8 @@ fi
 gnu_tar() {
   local t
   for t in tar gtar; do
-    if "$t" --version 2>/dev/null | grep -q 'GNU tar'; then echo "$t"; return 0; fi
+    # Read whole, then matched: no early-closed pipe under pipefail.
+    if [[ "$("$t" --version 2>/dev/null)" == *'GNU tar'* ]]; then echo "$t"; return 0; fi
   done
   echo "build-release.sh: GNU tar is needed (gtar on macOS)" >&2
   return 1
@@ -882,9 +883,11 @@ for t in ${build_targets[@]+"${build_targets[@]}"}; do
     # ld-prime and removed -ld_classic.
     if [ "$t" = aarch64-apple-darwin ]; then
       ld_v="$(ld -v 2>&1 || true)"
-      if printf '%s\n' "$ld_v" | grep -qE 'PROJECT:(ld|dyld)-(10|11)[0-9]{2}\.'; then
+      # Here-strings: a pipe grep -q closes early reads as no match under
+      # pipefail, and two builds could then link differently.
+      if grep -qE 'PROJECT:(ld|dyld)-(10|11)[0-9]{2}\.' <<<"$ld_v"; then
         ld_classic_v="$(ld -ld_classic -v 2>&1 || true)"
-        if printf '%s\n' "$ld_classic_v" | grep -q 'PROJECT:ld64-'; then
+        if grep -q 'PROJECT:ld64-' <<<"$ld_classic_v"; then
           export RUSTFLAGS="$RUSTFLAGS -C link-arg=-Wl,-ld_classic"
         fi
       fi

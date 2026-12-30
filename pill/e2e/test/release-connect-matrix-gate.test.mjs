@@ -344,6 +344,13 @@ test("gate: hub settings are dropped and anything still naming pill.tail is refu
     assert.match(r.err, /dropping PILL_HUB_URL/);
     assert.match(r.err, /dropping PILL_DEMO_HUB_ENV/);
     assert.match(r.err, /refusing: the environment still names pill\.tail \(SOME_REMOTE \)/);
+    // Named among more than a pipe holds, wherever it comes in the list.
+    const many = Object.fromEntries(Array.from({ length: 24 }, (_, i) => [`FILLER_${i}`, "x".repeat(20_000)]));
+    for (const name of ["A_REMOTE", "SOME_REMOTE", "Z9_REMOTE", "REMOTE_B", "OTHER"]) {
+      const big = gate(["--force", "--tier1-only", "--bin-dir", bins, "--out", join(dir, "out")], { env: { ...many, [name]: "https://pill.tail/x" } });
+      assert.equal(big.code, 2, `${name}: ${big.err}`);
+      assert.match(big.err, new RegExp(`still names pill\\.tail \\(${name} \\)`));
+    }
     assert.throws(() => readFileSync(join(bins, "pill-hub.ran")), /ENOENT/);
   } finally {
     rmSync(dir, { recursive: true, force: true });

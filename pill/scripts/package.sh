@@ -43,9 +43,11 @@ here="$(cd "$(dirname "$0")" && pwd)"
 pill="$(cd "$here/.." && pwd)"
 repo="$(cd "$pill/.." && pwd)"
 
+# Read whole, then matched: no early-closed pipe under pipefail.
+is_gnu_tar() { [[ "$("$1" --version 2>/dev/null)" == *'GNU tar'* ]]; }
 tar=tar
-tar --version 2>/dev/null | grep -q 'GNU tar' || tar=gtar
-"$tar" --version 2>/dev/null | grep -q 'GNU tar' || { echo "package.sh: GNU tar is needed (gtar on macOS)" >&2; exit 2; }
+is_gnu_tar tar || tar=gtar
+is_gnu_tar "$tar" || { echo "package.sh: GNU tar is needed (gtar on macOS)" >&2; exit 2; }
 
 exe=""
 [ "$os" = windows ] && exe=".exe"

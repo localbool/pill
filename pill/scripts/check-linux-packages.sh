@@ -179,7 +179,9 @@ if [ -f /usr/share/mime/magic ] && [ -x /usr/bin/file ] && (PATH="$host_path"; c
 else
   echo "skip xdg-mime's answer: no xdg-utils, file or shared-mime-info"
 fi
-if ldd "$root/usr/bin/pill-desktop" 2>/dev/null | grep -Eq 'lib(ssl|crypto)\.so'; then fail "pill-desktop links OpenSSL"; else pass "pill-desktop links no OpenSSL"; fi
+# ldd and dpkg are read whole, then matched, here and below: a pipe grep -q
+# closes early reads as no match under pipefail.
+if grep -Eq 'lib(ssl|crypto)\.so' <<<"$(ldd "$root/usr/bin/pill-desktop" 2>/dev/null)"; then fail "pill-desktop links OpenSSL"; else pass "pill-desktop links no OpenSSL"; fi
 
 is_elf() { [ -f "$1" ] && [ "$(head -c 4 "$1" | od -An -tx1 | tr -d ' \n')" = 7f454c46 ]; }
 
@@ -279,14 +281,15 @@ if [ "$install" = 1 ]; then
   "${as_root[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$deb" >/dev/null 2>"$work/apt.err" \
     || { cat "$work/apt.err" >&2; fail ".deb does not install"; }
   pkg="$(dpkg-deb -f "$deb" Package)"
-  dpkg -s "$pkg" | grep -q '^Status: install ok installed' && pass ".deb is installed as $pkg" || fail ".deb is not installed"
+  grep -q '^Status: install ok installed' <<<"$(dpkg -s "$pkg")" && pass ".deb is installed as $pkg" || fail ".deb is not installed"
   for p in /usr/bin/pill-desktop /usr/lib/pill/libkrun.so.1 /etc/apparmor.d/pill-vm-krun /usr/share/doc/pill/LICENSE-libkrun; do
     [ -e "$p" ] && pass "installed: $p" || fail "not installed: $p"
   done
   for b in "${sidecars[@]}"; do [ -x "/usr/bin/$b" ] && pass "installed: /usr/bin/$b" || fail "not installed: /usr/bin/$b"; done
   for p in "${cua_progs[@]}"; do [ -x "$p" ] && pass "installed: $p" || fail "not installed: $p"; done
   for p in "${cua_docs[@]}"; do [ -s "$p" ] && pass "installed: $p" || fail "not installed: $p"; done
-  if ldd /usr/bin/pill-desktop | grep -q 'not found'; then fail "pill-desktop misses a library: $(ldd /usr/bin/pill-desktop | grep 'not found' | tr '\n' ' ')"; else pass "pill-desktop finds every library it links"; fi
+  libs="$(ldd /usr/bin/pill-desktop 2>&1)" || true
+  if grep -q 'not found' <<<"$libs"; then fail "pill-desktop misses a library: $(grep 'not found' <<<"$libs" | tr '\n' ' ')"; else pass "pill-desktop finds every library it links"; fi
   # It starts: a window needs a display, so it runs under a virtual one for
   # a few seconds, and has to be still running then (or end cleanly).
   if command -v xvfb-run >/dev/null 2>&1; then
@@ -297,7 +300,7 @@ if [ "$install" = 1 ]; then
     echo "skip launch: no xvfb-run"
   fi
   "${as_root[@]}" dpkg -r "$pkg" >/dev/null
-  dpkg -s "$pkg" 2>/dev/null | grep -q '^Status: install ok installed' && fail ".deb is still installed" || pass ".deb removes cleanly"
+  grep -q '^Status: install ok installed' <<<"$(dpkg -s "$pkg" 2>/dev/null)" && fail ".deb is still installed" || pass ".deb removes cleanly"
   [ ! -e /usr/bin/pill-desktop ] && [ ! -e /usr/lib/pill/libkrun.so.1 ] && pass "its files are gone" || fail "files are left after dpkg -r"
   "${as_root[@]}" dpkg -P "$pkg" >/dev/null 2>&1 || true
 

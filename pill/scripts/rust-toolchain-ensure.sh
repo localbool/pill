@@ -107,7 +107,9 @@ whole() { # the toolchain, its pinned components and std all answer
   local installed c
   installed="$(RUSTUP_AUTO_INSTALL=0 rustup component list --toolchain "$toolchain" --installed 2>/dev/null)" || return 1
   for c in $components; do
-    printf '%s\n' "$installed" | grep -Eq "^$c(-|\$| )" || return 1
+    # A here-string: a pipe grep -q closes early reads as a component left
+    # out under pipefail, and the whole toolchain would be removed.
+    grep -Eq "^$c(-|\$| )" <<<"$installed" || return 1
   done
 }
 

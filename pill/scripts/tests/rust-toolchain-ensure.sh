@@ -141,6 +141,8 @@ run() {
   case "$setup" in
     whole) mkdir -p "$t"; : >"$t/whole"; printf 'cargo-x\nrust-std-x\nrustfmt-x86_64-unknown-linux-gnu\nclippy-x86_64-unknown-linux-gnu\n' >"$t/components" ;;
     partial) mkdir -p "$t/share/doc" "$t/lib/rustlib" "$d/home/downloads"; : >"$t/partial"; : >"$t/lib/rustlib/libaddr2line-8a038b7c45db2de3.rlib"; : >"$d/home/update-hashes/1.100.1-x86_64-unknown-linux-gnu"; mkdir -p "$d/home/tmp/old_dir/bk"; : >"$d/home/downloads/abc.partial"; : >"$d/home/downloads/kept" ;;
+    # whole, with more components after the pinned ones than a pipe holds.
+    many-whole) mkdir -p "$t"; : >"$t/whole"; awk 'BEGIN { print "rustfmt-x86_64-unknown-linux-gnu"; print "clippy-x86_64-unknown-linux-gnu"; for (i = 0; i < 20000; i++) print "another-component-" i "-x86_64-unknown-linux-gnu" }' >"$t/components" ;;
     # whole, as CI's setup-rust.sh leaves it: minimal, no rustfmt or clippy.
     bare-whole) mkdir -p "$t"; : >"$t/whole"; printf 'cargo-x\nrust-std-x\nrustc-x\n' >"$t/components" ;;
     # not a rustup home (RUSTUP_HOME=$HOME or /): no toolchains/, a tmp of its own.
@@ -157,6 +159,10 @@ lacks "a whole toolchain: no install" "$log" "toolchain install"
 lacks "a whole toolchain: no uninstall" "$log" "toolchain uninstall"
 has "a whole toolchain: says so" "$err" "1.100.1 is whole"
 has "a whole toolchain: std is built on (a static library is checked)" "$log" "run 1.100.1 rustc --edition 2021 --crate-type staticlib"
+
+run many-whole; status "a whole toolchain of many components: exit 0" 0 $? "$err"
+lacks "a whole toolchain of many components: left alone" "$log" "toolchain uninstall"
+lacks "a whole toolchain of many components: no install" "$log" "toolchain install"
 
 run none; status "no toolchain: exit 0" 0 $? "$err"
 count "no toolchain: installed once" "$log" "toolchain install" 1

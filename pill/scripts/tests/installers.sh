@@ -502,9 +502,13 @@ cat >"$root/stubs/file" <<'STUB'
 #!/bin/sh
 echo "$1: ELF 64-bit LSB pie executable"
 STUB
-# Finds the libkrun beside pill-vm-krun, until there is a `no-run-path`.
+# Finds the libkrun beside pill-vm-krun, until there is a `no-run-path`; and
+# OpenSSL first of more libraries than a pipe holds, once there is an `openssl`.
+# (`exec`, so that a pipe closed early ends the stub itself, not a child of it.)
+awk 'BEGIN { print "\tlibssl.so.3 => /lib/libssl.so.3 (0x0)"; for (i = 0; i < 20000; i++) print "\tlibother" i ".so.1 => /lib/libother" i ".so.1 (0x0)" }' >"$root/openssl-libs"
 cat >"$root/stubs/ldd" <<STUB
 #!/bin/sh
+case "\$1" in */pill-desktop) [ ! -e "$root/openssl" ] || exec cat "$root/openssl-libs" ;; esac
 case "\$1" in */pill-vm-krun) [ -e "$root/no-run-path" ] || echo "	libkrun.so.1 => \${1%/*}/../lib/libkrun.so.1 (0x0)" ;; esac
 STUB
 chmod +x "$root/stubs/"*
@@ -540,6 +544,11 @@ if command -v cpio >/dev/null 2>&1; then
   (cd "$root/repo" && PATH="$root/stubs:$PATH" "$bash_bin" "$here/check-linux-packages.sh" bundle) >"$tmp/linux-krun.out" 2>&1
   grep -q "^FAIL .AppImage's pill-vm-krun does not find its own libkrun" "$tmp/linux-krun.out" && ok "linux packages: a pill-vm-krun that finds no libkrun fails" || bad "linux packages: a pill-vm-krun that finds no libkrun passed"
   rm "$root/no-run-path"
+  # And a pill-desktop that links OpenSSL, however much else it links.
+  : >"$root/openssl"
+  (cd "$root/repo" && PATH="$root/stubs:$PATH" "$bash_bin" "$here/check-linux-packages.sh" bundle) >"$tmp/linux-ssl.out" 2>&1
+  grep -q "^FAIL pill-desktop links OpenSSL" "$tmp/linux-ssl.out" && ok "linux packages: a pill-desktop that links OpenSSL fails" || bad "linux packages: a pill-desktop that links OpenSSL passed"
+  rm "$root/openssl"
   # The static sidecars, on Linux: real ELF programs of this machine's arch,
   # written here byte by byte.
   case "$(uname -s)-$(uname -m)" in Linux-x86_64 | Linux-aarch64) elves=1 ;; *) elves=0 ;; esac

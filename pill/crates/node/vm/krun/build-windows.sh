@@ -221,11 +221,13 @@ for f in pill-vm-krun.exe krun.dll libkrunfw.dll; do
   # Every PE file here imports KERNEL32.dll at load: one whose load table
   # reads as without it means the tables were not read, and the C runtime
   # check below would pass on nothing.
-  if ! table "$out/$f" load | grep -qixE 'kernel32(\.dll)?'; then
+  # Each table is read whole, then matched, here and below: a pipe grep -q
+  # closes early reads as no match under pipefail.
+  if ! grep -qixE 'kernel32(\.dll)?' <<<"$(table "$out/$f" load)"; then
     echo "build-windows.sh: $f lists no KERNEL32.dll among its load-time imports: its import tables were not read" >&2
     failed=1
   fi
-  if imports "$out/$f" | grep -iqE '^(vcruntime|msvcp|ucrtbase|concrt|vcomp|api-ms-win-crt-)'; then
+  if grep -iqE '^(vcruntime|msvcp|ucrtbase|concrt|vcomp|api-ms-win-crt-)' <<<"$(imports "$out/$f")"; then
     echo "build-windows.sh: $f imports the C runtime's DLLs; it must link it in (+crt-static)" >&2
     failed=1
   fi
@@ -247,13 +249,13 @@ for f in pill-vm-krun.exe krun.dll libkrunfw.dll; do
   done
 done
 echo "build-windows.sh: pill-vm-krun.exe imports at load: $(table "$out/pill-vm-krun.exe" load | tr '\n' ' '); delay-loads: $(table "$out/pill-vm-krun.exe" delay | tr '\n' ' ')" >&2
-table "$out/pill-vm-krun.exe" delay | grep -qix 'krun.dll' || { echo "build-windows.sh: pill-vm-krun.exe does not delay-load krun.dll" >&2; failed=1; }
-if table "$out/pill-vm-krun.exe" load | grep -qix 'krun.dll'; then
+grep -qix 'krun.dll' <<<"$(table "$out/pill-vm-krun.exe" delay)" || { echo "build-windows.sh: pill-vm-krun.exe does not delay-load krun.dll" >&2; failed=1; }
+if grep -qix 'krun.dll' <<<"$(table "$out/pill-vm-krun.exe" load)"; then
   echo "build-windows.sh: pill-vm-krun.exe imports krun.dll at load: probe would fail without WinHvPlatform.dll" >&2
   failed=1
 fi
 for s in krunfw_get_version krunfw_get_kernel; do
-  exports "$out/libkrunfw.dll" | grep -qx "$s" || { echo "build-windows.sh: libkrunfw.dll does not export $s" >&2; failed=1; }
+  grep -qx "$s" <<<"$(exports "$out/libkrunfw.dll")" || { echo "build-windows.sh: libkrunfw.dll does not export $s" >&2; failed=1; }
 done
 echo "build-windows.sh: libkrunfw.dll exports: $(exports "$out/libkrunfw.dll" | tr '\n' ' ')" >&2
 echo "build-windows.sh: krun.dll exports $(exports "$out/krun.dll" | grep -c '^krun_') krun_* symbols" >&2

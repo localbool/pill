@@ -133,7 +133,9 @@ retry "$rw" hdiutil create -quiet -srcfolder "$stage" -volname "$volname" -fs HF
 mount="$work/mnt"
 mkdir -p "$mount"
 attached="$(hdiutil attach -readwrite -noverify -noautoopen -nobrowse -mountpoint "$mount" "$rw")"
-device="$(printf '%s\n' "$attached" | awk '/^\/dev\// {print $1; exit}')"
+# A here-string: awk stops at the first device, and a pipe it closes early
+# would end the script under pipefail with the image still attached.
+device="$(awk '/^\/dev\// {print $1; exit}' <<<"$attached")"
 [ -n "$device" ] && [ -d "$mount/$name" ] || { say "the image did not attach: $attached"; exit 1; }
 
 # The volume's icon: the custom-icon bit on the volume's root.

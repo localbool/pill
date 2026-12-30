@@ -180,7 +180,10 @@ jobs:
           pr="$PWD/target/release/pill-release"
           "$pr" root test >"$RUNNER_TEMP/test-root.json"
           "$pr" allowed-signers --root "$RUNNER_TEMP/test-root.json" | awk '{print $NF}' >"$RUNNER_TEMP/test-keys"
-          if "$pr" allowed-signers | grep -qFf "$RUNNER_TEMP/test-keys"; then
+          # Read whole, then matched: no early-closed pipe under pipefail,
+          # which would read as no test key.
+          signers="$("$pr" allowed-signers)"
+          if grep -qFf "$RUNNER_TEMP/test-keys" <<<"$signers"; then
             echo "::error::the built pill-release trusts a test key: nothing it verifies is mirrored"
             exit 1
           fi

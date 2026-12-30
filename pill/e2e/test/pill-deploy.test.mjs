@@ -66,6 +66,15 @@ const shim = (name, body) => {
   chmodSync(join(shims, name), 0o755);
 };
 
+// ldd: the stand-in programs are scripts, which it says and fails on; the one
+// named by FAKE_LDD_MISSING misses a library, first of thousands of lines.
+shim(
+  "ldd",
+  String.raw`case "$1" in */"\${FAKE_LDD_MISSING:-none}") ;; *) echo "	not a dynamic executable" >&2; exit 1 ;; esac
+echo "	libgone.so.1 => not found"
+exec awk 'BEGIN { for (i = 0; i < 20000; i++) print "\tlibother" i ".so.1 => /lib/libother" i ".so.1 (0x0)" }'`,
+);
+
 // The host's unit: its state, main process, cgroup and /proc.
 writeFileSync(
   join(shims, "unit.sh"),
@@ -1016,6 +1025,14 @@ test("the host fails closed on anything changed on the way: nothing live is touc
     assert.ok(of(r, "home-rust").includes("home-rust delete hsb_1"));
     assert.deepEqual(readdirSync(r.tmp), []);
   }
+});
+
+test("pre-flight reads all of what ldd says: a library missing first of more lines than a pipe holds", { skip: linuxOnly }, () => {
+  const r = newRun();
+  const out = deploy(r, ["hub", ...hostArgs(r)], { FAKE_LDD_MISSING: "pill-hub" });
+  assert.equal(out.status, 1, out.stderr);
+  assert.match(out.stderr, /pill-hub cannot run here: \s*libgone\.so\.1 => not found ; nothing changed/);
+  untouched(r);
 });
 
 test("pre-flight on the host refuses before any change: a program that cannot run, a stopped service, a backup already there, a symlinked folder", { skip: linuxOnly }, () => {

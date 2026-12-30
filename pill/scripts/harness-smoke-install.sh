@@ -96,7 +96,8 @@ if [ "$wanted" = all ]; then
 else
   names="$(printf '%s\n' "$wanted" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -v '^$' || true)"
   for name in $names; do
-    printf '%s\n' "$all_names" | grep -qx "$name" || die "unknown harness: $name"
+    # A here-string: no early-closed pipe under pipefail.
+    grep -qx "$name" <<<"$all_names" || die "unknown harness: $name"
   done
 fi
 [ -n "$names" ] || die "no harnesses named"

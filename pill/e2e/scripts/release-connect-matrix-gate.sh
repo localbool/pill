@@ -270,7 +270,9 @@ for v in $(env | sed -n 's/^\(PILL_HUB_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(PILL_DEMO_H
   unset "$v"
 done
 export PILL_HUB_RELEASE_CHECK_MS=0
-if env | grep -qi 'pill\.tail'; then
+# Read whole, then matched: no early-closed pipe under pipefail, which would
+# read as an environment that names none.
+if grep -qi 'pill\.tail' <<<"$(env)"; then
   bad="$(env | grep -i 'pill\.tail' | cut -d= -f1 | tr '\n' ' ')"
   verdict --error "refused: the environment names pill.tail ($bad)" >/dev/null || true
   die "refusing: the environment still names pill.tail ($bad)"
