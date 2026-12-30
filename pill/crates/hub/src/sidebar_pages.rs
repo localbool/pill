@@ -1023,7 +1023,7 @@ const BADGES_SAID: [&str; 3] = [
 /// ([`VIEW_OPEN_LINKS_FEATURE`]).
 const WEB_PAGE_SAID: [&str; 2] = [
     " (never a web page: copy its address with `pill.clipboard.write`, under a `link` icon)",
-    ", or in a press a web page (`kind: \"url\"`, `id` its `https://` address; answers whether it opened)",
+    ", or in a press a web page (`kind: \"url\"`, `id` its `https://` address; `true` once allowed)",
 ];
 
 /// [`guide_text`] where the hub has Views open web pages. Kit 2's says
