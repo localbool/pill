@@ -56,6 +56,7 @@ import { picksModels } from "./picksModels";
 import { connectProvider } from "./connectProvider";
 import { customWhere } from "./addProvider";
 import { SwitchSays, createModelSwitches } from "./modelSwitches";
+import { VirtualRows, createFind } from "./virtualList";
 import type { Added } from "./addProvider";
 import { routingRead, sourcesOn } from "./sourcesOn";
 import "../i18n/catalogs/en/fleet";
@@ -1453,18 +1454,18 @@ function HarnessModels(props: { harness: string; auth: Auth; d: ReturnType<typeo
   const labelOf = (m: Row) => labels().get(str(m.name)) || str(m.label) || str(m.name);
   // Its models are picked from what the provider lists: the way back to that sheet, whatever is on.
   const picks = () => picksModels() && props.auth.mode === "api" && !!props.auth.provider && runnable(props.auth, props.d.pillRouter());
-  const on = (m: Row) => switches.on(str(m.name), harnessModelOn(words()[str(m.name)], sourceModelOn(props.auth, str(m.name), props.d.pillRouter())));
+  /** Each model on or off by the hub's word, whatever is pressed since. */
+  const enabled = createMemo(() => new Map(listed().map((m) => [str(m.name), harnessModelOn(words()[str(m.name)], sourceModelOn(props.auth, str(m.name), props.d.pillRouter()))] as const)));
+  const on = (m: Row) => switches.on(str(m.name), enabled().get(str(m.name)) ?? false);
+  const count = createMemo(() => switches.tally(enabled()));
   // Switched here, a row stays though it is no longer what is shown, until something else is asked for.
   const [stays, setStays] = createSignal<ReadonlySet<string>>(new Set<string>(), { ownedWrite: true });
   // Another source by its key: an effect compares nothing, so on `source` itself every row the hub writes would clear it.
   const from = createMemo(source);
   createEffect(from, () => void setStays(new Set<string>()));
-  const [q, setQ] = createSignal("");
+  const { q, type, asked, found } = createFind(listed, (m) => `${str(m.name)} ${labelOf(m)}`);
   const [show, setShow] = createSignal<"on" | "all">("all");
-  const shown = () => {
-    const w = q().trim().toLowerCase();
-    return listed().filter((m) => (show() === "all" || on(m) || stays().has(str(m.name))) && (!w || `${str(m.name)} ${labelOf(m)}`.toLowerCase().includes(w)));
-  };
+  const shown = createMemo(() => (show() === "all" ? found() : found().filter((m) => on(m) || stays().has(str(m.name)))));
   const rev = () => Number(props.d.m.workspace()?.rev ?? 0);
   const set = (m: Row, enabled: boolean) => {
     setStays((was) => new Set(was).add(str(m.name)));
@@ -1483,20 +1484,20 @@ function HarnessModels(props: { harness: string; auth: Auth; d: ReturnType<typeo
           </div>
         </Show>
         <Show when={listed().length}>
-          <span class="u-set-note">{t("settings.harnesses.modelsOn", { n: listed().filter(on).length, n2: listed().length })}</span>
+          <span class="u-set-note">{t("settings.harnesses.modelsOn", { n: count(), n2: listed().length })}</span>
         </Show>
         <Show when={listed().length > 8}>
           <div class="u-set-bar">
             <label class="u-set-find">
               <span class="sr">{t("settings.harnesses.searchModels")}</span>
-              <input class="u-input" type="search" autocorrect="off" spellcheck="false" value={q()} placeholder={t("settings.harnesses.searchModels")} onInput={(e) => (setStays(new Set<string>()), setQ(e.currentTarget.value))} />
+              <input class="u-input" type="search" autocorrect="off" spellcheck="false" value={q()} placeholder={t("settings.harnesses.searchModels")} onInput={(e) => (setStays(new Set<string>()), type(e.currentTarget.value))} />
             </label>
             <Select aria-label={t("settings.updates.show")} value={show()} options={[{ value: "on", name: t("settings.places.on") }, { value: "all", name: t("settingsInline.advancedWords.all") }]} onChange={(v) => (setStays(new Set<string>()), setShow(v as "on" | "all"))} />
           </div>
         </Show>
-        <Show when={shown().length} fallback={<p class="u-set-none">{q().trim() ? t("settings.harnesses.noModelCalled", { q: q().trim() }) : t("settings.harnesses.noModel")}</p>}>
+        <Show when={shown().length} fallback={<p class="u-set-none">{asked() ? t("settings.harnesses.noModelCalled", { q: asked() }) : t("settings.harnesses.noModel")}</p>}>
           <ul class="u-list" aria-labelledby={sid}>
-            <For each={shown()} keyed={(m) => str(m.name)}>
+            <VirtualRows each={shown()} by={(m) => str(m.name)}>
               {(m) => {
                 const said = uid("hms");
                 return (
@@ -1512,7 +1513,7 @@ function HarnessModels(props: { harness: string; auth: Auth; d: ReturnType<typeo
                   </li>
                 );
               }}
-            </For>
+            </VirtualRows>
           </ul>
         </Show>
       </Sec>
