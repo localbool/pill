@@ -3601,6 +3601,8 @@ mod tests {
             for key in pill_proto::tool_run::RUN_ARGS_KEYS {
                 let run = |arguments: &Value| json!({ "name": tool, key: arguments });
                 assert_eq!(replayed(frame(TOOL_RUN, run(&sent)), ms(elapsed)), frame(TOOL_RUN, run(&wanted)), "{tool} {sent} in {key} after {elapsed}");
+                let by_tool = |arguments: &Value| json!({ "tool": tool, key: arguments });
+                assert_eq!(replayed(frame(TOOL_RUN, by_tool(&sent)), ms(elapsed)), frame(TOOL_RUN, by_tool(&wanted)), "{tool} {sent} by `tool` in {key} after {elapsed}");
                 let nested = |arguments: &Value| json!({ "name": TOOL_RUN, "args": run(arguments) });
                 assert_eq!(replayed(frame(TOOL_RUN, nested(&sent)), ms(elapsed)), frame(TOOL_RUN, nested(&wanted)), "{tool} {sent} nested after {elapsed}");
             }
@@ -4256,6 +4258,12 @@ mod tests {
         assert_eq!(read(TOOL_RUN, run("board_read", json!({ "wait": 5 }))), ("board_read".into(), json!({ "wait": 5 })));
         assert_eq!(read("board_read", json!({ "wait": 5 })), ("board_read".into(), json!({ "wait": 5 })));
         assert_eq!(read(TOOL_RUN, json!({ "args": {} })).0, TOOL_RUN, "no name: the call as it is");
+        // Its tool named by `tool` (Hill-Climb Wave 11B): `name` first.
+        assert_eq!(read(TOOL_RUN, json!({ "tool": "board_read", "args": { "wait": 5 } })), ("board_read".into(), json!({ "wait": 5 })));
+        assert_eq!(read(TOOL_RUN, json!({ "name": "board_read", "tool": "recall_ask" })).0, "board_read");
+        assert_eq!(wait_for(TOOL_RUN, &json!({ "tool": "board_read", "args": { "wait": 120 } }), settings), secs(120) + LONG_POLL_GRACE);
+        assert_eq!(wait_for(TOOL_RUN, &json!({ "name": " ", "tool": "recall_ask" }), settings), RECALL_ASK_WAIT);
+        assert_eq!(call_kind(&[], TOOL_RUN, &json!({ "tool": "item_file", "args": {} })), call_kind(&[], TOOL_RUN, &run("item_file", json!({}))), "a late command is told as one");
 
         assert_eq!(wait_for(TOOL_RUN, &run("board_read", json!({ "wait": 120 })), settings), secs(120) + LONG_POLL_GRACE);
         assert_eq!(wait_for(TOOL_RUN, &run("board_task_claim", json!({ "ready": "chores/", "wait": 600 })), settings), secs(600) + LONG_POLL_GRACE);

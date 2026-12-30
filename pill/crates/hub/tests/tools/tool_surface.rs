@@ -256,9 +256,15 @@ async fn a_tiered_worker_finds_runs_and_calls_its_other_tools_as_a_direct_call_w
         }
         // Named where no tool is read from, or with a call half written into
         // `name`: told the call's shape, never that the hub has such a tool.
-        for (shape, arguments) in [("key", json!({ "tool": name })), ("case", json!({ "Name": name, "args": {} })), ("written", json!({ "name": format!("{name}\"") }))] {
+        for (shape, arguments) in [("case", json!({ "Name": name, "args": {} })), ("written", json!({ "name": format!("{name}\"") }))] {
             let hint = call(&mut w, &format!("no-hint-{shape}-{n}"), &tid, TOOL_RUN, arguments).await.unwrap_err();
             assert!(hint.contains("{\"name\": \"<tool>\", \"args\": {...}}") && !hint.contains(name), "{name} by {shape}: {hint}");
+        }
+        // Named by `tool`, a command for this older node: to name it by
+        // `name`, as one there is no such tool for is told too.
+        for named in [name, "no_such_tool"] {
+            let held = call(&mut w, &format!("no-key-{named}-{n}"), &tid, TOOL_RUN, json!({ "tool": named })).await.unwrap_err();
+            assert_eq!(held, format!("`tool_run` runs `{named}` only named by `name` (not `tool`) on this thread's machine (update Pill on that machine to run either): {{\"name\": \"{named}\", \"args\": {{...}}}}"));
         }
     }
     let typo = call(&mut w, "typo", &tid, TOOL_RUN, json!({ "name": "wiki_indx" })).await.unwrap_err();
@@ -327,14 +333,14 @@ async fn a_tiered_worker_finds_runs_and_calls_its_other_tools_as_a_direct_call_w
     assert!(refusal["code"] == json!("invalid_arguments") && !typed.contains("Expected:"), "{typed}");
     let bad = call(&mut w, "bad-1", &tid, TOOL_RUN, json!({ "args": {} })).await.unwrap_err();
     assert!(bad.contains("needs `name`"), "{bad}");
-    // The tool named under another key: told the keys and that tool's call,
-    // and nothing is written.
+    // A command named by `tool`, which this older node reads as no call of
+    // it: told that tool's call, and nothing is written.
     let bad = call(&mut w, "bad-tool-key", &tid, TOOL_RUN, json!({ "tool": "wiki_write", "input_file": "page.json", "args": { "slug": "never-written", "body": "b" } })).await.unwrap_err();
-    assert!(bad.contains("got keys `args`, `input_file`, `tool`: {\"name\": \"wiki_write\", \"args\": {...}}"), "{bad}");
+    assert!(bad.contains("(not `tool`)") && bad.contains("{\"name\": \"wiki_write\", \"args\": {...}}"), "{bad}");
     let unwritten = call(&mut w, "bad-tool-key-read", &tid, "wiki_read", json!({ "slug": "never-written" })).await.unwrap_err();
     assert!(unwritten.contains("never-written"), "{unwritten}");
     let cause = format!("tool:{tid}:bad-tool-key");
-    assert!(!w.member.events().iter().any(|event| event["cause"]["id"] == cause.as_str()), "a call with no `name` does nothing");
+    assert!(!w.member.events().iter().any(|event| event["cause"]["id"] == cause.as_str()), "a call held back does nothing");
 
     w.node.close().await;
     w.hub.stop().await;
@@ -347,7 +353,7 @@ async fn a_tiered_worker_finds_runs_and_calls_its_other_tools_as_a_direct_call_w
 /// longer says it, the same machine is held to the canonical shape again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_reading_every_shape_is_run_every_shape() {
-    let features = ["harness_ask_bare", pill_proto::wire::TOOL_RUN_SHAPES_FEATURE, pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE, pill_proto::wire::TOOL_RUN_INPUT_ARGS_FEATURE];
+    let features = ["harness_ask_bare", pill_proto::wire::TOOL_RUN_SHAPES_FEATURE, pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE, pill_proto::wire::TOOL_RUN_INPUT_ARGS_FEATURE, pill_proto::wire::TOOL_RUN_TOOL_KEY_FEATURE];
     let mut w = start_saying("tool-surface-shapes", ToolSurfaces::all(ToolSurface::Tiered), &features).await;
     let thread = worker_thread(&mut w, "Every shape").await;
     let tid = thread_id(&thread);
@@ -367,6 +373,28 @@ async fn a_node_reading_every_shape_is_run_every_shape() {
     call(&mut w, "shape-input-post", &tid, TOOL_RUN, json!({ "name": "board_post", "input": { "channel": "chores/todo", "body": "as input" } })).await.expect("a command with `input` runs");
     let cause = format!("tool:{tid}:shape-input-post");
     assert!(w.member.events().iter().any(|event| event["cause"]["id"] == cause.as_str()), "recorded as the command, under the call");
+    // Hill-Climb Wave 11B: `tool` for `name`, a read, a long poll and a
+    // command; a tool it may not call is refused as by its `name`.
+    let by_tool = call(&mut w, "shape-tool", &tid, TOOL_RUN, json!({ "tool": "threads_index", "args": {} })).await.expect("a read named by `tool` runs");
+    assert!(by_tool.is_object(), "{by_tool}");
+    let long = call(&mut w, "shape-tool-long", &tid, TOOL_RUN, json!({ "name": "", "tool": "board_read", "args": { "channel": "chores/todo", "wait": 1 } })).await.expect("a long poll named by `tool` runs");
+    assert_eq!(long["channel"]["path"], "chores/todo", "{long}");
+    call(&mut w, "shape-tool-post", &tid, TOOL_RUN, json!({ "tool": "board_post", "args": { "channel": "chores/todo", "body": "by tool" } })).await.expect("a command named by `tool` runs");
+    let cause = format!("tool:{tid}:shape-tool-post");
+    assert!(w.member.events().iter().any(|event| event["cause"]["id"] == cause.as_str()), "recorded as the command, under the call");
+    let named = call(&mut w, "shape-tool-no-name", &tid, TOOL_RUN, json!({ "name": "node_pair" })).await.unwrap_err();
+    let by_tool = call(&mut w, "shape-tool-no-key", &tid, TOOL_RUN, json!({ "tool": "node_pair" })).await.unwrap_err();
+    assert_eq!(by_tool, named);
+    // Antigravity's own names for a message (Hill-Climb Wave 11B), sent
+    // through `tool_run` too, reach the thread they name.
+    let peer = worker_thread(&mut w, "Told by another name").await;
+    let sent = call(&mut w, "shape-recipient", &tid, TOOL_RUN, json!({ "name": "thread_send", "args": { "Recipient": peer, "Message": "zephyrine" } })).await;
+    sent.expect("a message by Antigravity's own names is sent");
+    let cause = format!("tool:{tid}:shape-recipient");
+    assert!(w.member.events().iter().any(|event| event["cause"]["id"] == cause.as_str()), "recorded as the message");
+    // And `record_rows`' `kind` for its `collection`.
+    let rows = call(&mut w, "shape-kind", &tid, TOOL_RUN, json!({ "tool": "record_rows", "args": { "kind": "outcomes" } })).await.expect("rows by `kind`");
+    assert_eq!(rows["collection"], "outcomes", "{rows}");
     // Hill-Climb Wave 23D: `args` as the JSON text of an object, a read and
     // a command, recorded as the command.
     let text_read = call(&mut w, "shape-text-read", &tid, TOOL_RUN, json!({ "name": "board_read", "args": "{\"channel\":\"chores/todo\",\"wait\":1}" })).await.expect("a long poll with text args runs");

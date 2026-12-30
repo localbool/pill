@@ -653,6 +653,8 @@ fn a_nodes_call_envelope_is_matched_by_the_call_it_carries() {
     assert!(whole.matches(pill_proto::tool_run::TOOL_RUN, Some(&wrapped)));
     // As a subagent's step names it (`server: tool`).
     assert!(whole.matches("pill: tool_run", Some(&wrapped)));
+    let by_tool = json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "tool": "integration_exec", "args": { "integration": "gws" } } });
+    assert!(whole.matches("tool_run", Some(&by_tool)), "its tool named by `tool`");
     // An `unknown` call through `tool_run` (a harness's own name for it).
     let unknown = json!({ "kind": "unknown", "name": "tool_run", "input": { "name": "integration_exec", "arguments": { "integration": "gws" } } });
     assert!(whole.matches("integration_exec", Some(&unknown)));
@@ -1277,6 +1279,7 @@ fn a_profiles_matcher_takes_a_script_whose_runs_it_cannot_tell_apart() {
         ("integration_exec({ integration: 'github', args: [await integration_exec({ integration: 'acme', profile: 'work' })] })", true, false),
         ("`${await integration_exec({ integration: 'acme', profile: 'work' })}`", true, false),
         ("tool_run({ name: 'integration_exec', args: { integration: 'acme', profile: 'work' } })", true, false),
+        ("tool_run({ tool: 'integration_exec', args: { integration: 'acme', profile: 'work' } })", true, false),
         ("tool_run({ name: 'integration_exec', input: { integration: 'acme', profile: 'work' } })", true, false),
         // Two of them given: which is read is not told apart.
         ("tool_run({ name: 'integration_exec', input: { integration: 'acme', profile: 'home' }, args: { integration: 'acme', profile: 'work' } })", true, false),

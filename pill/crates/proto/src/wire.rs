@@ -358,6 +358,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     TOOL_RUN_SHAPES_FEATURE,
     TOOL_RUN_TEXT_ARGS_FEATURE,
     TOOL_RUN_INPUT_ARGS_FEATURE,
+    TOOL_RUN_TOOL_KEY_FEATURE,
     SESSION_ROTATION_FEATURE,
     FILES_AGENT_READS_FEATURE,
     FILES_AGENT_WRITES_FEATURE,
@@ -447,8 +448,9 @@ pub const JOB_ENV_FEATURE: &str = "job_env";
 /// `tool_run_shapes`: the node reads a `tool_run` call in every shape the
 /// hub runs it in ([`crate::tool_run::unwrap`]: `arguments` for `args`,
 /// prefixed or dotted names, `tool_run` of `tool_run`, a call written into
-/// `name`) but `args` sent as JSON text or under `input`, which
-/// [`TOOL_RUN_TEXT_ARGS_FEATURE`] and [`TOOL_RUN_INPUT_ARGS_FEATURE`] say it
+/// `name`) but `args` sent as JSON text or under `input`, and a tool named
+/// by `tool`, which [`TOOL_RUN_TEXT_ARGS_FEATURE`],
+/// [`TOOL_RUN_INPUT_ARGS_FEATURE`] and [`TOOL_RUN_TOOL_KEY_FEATURE`] say it
 /// reads, so it waits for, sends
 /// again and tells a late answer of the tool the hub runs. A hub holds back,
 /// for a node without it, the shapes that node reads as another call (the
@@ -470,6 +472,12 @@ pub const TOOL_RUN_TEXT_ARGS_FEATURE: &str = "tool_run_text_args";
 /// `input`, and, nested in another `tool_run`, only for a read (that node
 /// could not say a late command may still be done).
 pub const TOOL_RUN_INPUT_ARGS_FEATURE: &str = "tool_run_input_args";
+
+/// `tool_run_tool_key`: the node reads a `tool_run`'s `tool` as its `name`
+/// where it has none ([`crate::tool_run::name_key_in`]), as the hub does. A
+/// node without it takes such a call for a refused one, so the hub runs one
+/// for it only where that does no harm: a read that does not wait long.
+pub const TOOL_RUN_TOOL_KEY_FEATURE: &str = "tool_run_tool_key";
 
 /// The feature that says a node reads [`Steer::only_running`]: see
 /// [`WIRE_FEATURES`].

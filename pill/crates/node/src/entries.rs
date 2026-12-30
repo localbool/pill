@@ -1348,11 +1348,13 @@ enum Level {
 /// smallest first, else put in words and cut; any with no room left is
 /// counted under `…`.
 fn clip_fields(map: &serde_json::Map<String, Value>, most: usize, level: Level) -> serde_json::Map<String, Value> {
-    use pill_proto::tool_run::{args_key_in, is_run, PILL_SERVER, RUN_DEPTH};
+    use pill_proto::tool_run::{args_key_in, is_run, name_key_in, PILL_SERVER, RUN_DEPTH};
     let said = |key: &str| map.get(key).and_then(Value::as_str).unwrap_or_default();
     // The key a `tool_run`'s arguments are read from: another beside it is no
     // more than any other field.
     let args = args_key_in(map);
+    // And the key it names its tool by.
+    let named = name_key_in(map);
     // What names the call, what carries more of it, and the levels of
     // `tool_run` left to read there.
     let (names, carrier, runs): (&[&str], Option<&str>, usize) = match level {
@@ -1364,7 +1366,7 @@ fn clip_fields(map: &serde_json::Map<String, Value>, most: usize, level: Level) 
         },
         Level::Given { runs: 0 } => (&["integration", "profile"], None, 0),
         // An integration's id beside `args` is no run's: only one in them is.
-        Level::Given { runs } => (&["name"], args, if is_run(said("name")) { runs - 1 } else { 0 }),
+        Level::Given { runs } => (std::slice::from_ref(&named), args, if is_run(said(named)) { runs - 1 } else { 0 }),
     };
     // A field as JSON: its key, `:`, its value and a `,`.
     let size = |key: &str, value: &Value| Value::from(key).to_string().len() + value.to_string().len() + 2;
@@ -1374,7 +1376,7 @@ fn clip_fields(map: &serde_json::Map<String, Value>, most: usize, level: Level) 
     let mut kept = serde_json::Map::new();
     for key in names {
         let Some(value) = map.get(*key).filter(|value| value.is_string()) else { continue };
-        let written = *key == "name" && matches!(level, Level::Given { .. }) && !is_run(said("name"));
+        let written = *key == named && matches!(level, Level::Given { .. }) && !is_run(said(named));
         let cap = if written { CALL_NAME_BYTES.max(within(key, left / 2)) } else { CALL_NAME_BYTES };
         let value = if value.to_string().len() <= cap { value.clone() } else { clip_words(value, cap) };
         // One there is no room for is cut as any other field is.
@@ -10344,6 +10346,9 @@ mod tests {
             (json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": "integration_exec", "input": exec(), "arguments": { "rows": long() } } }), "/input/input"),
             (json!({ "kind": "unknown", "name": "tool_run", "input": { "name": "tool_run", "input": { "name": "integration_exec", "input": exec() } } }), "/input/input/input"),
             (json!({ "kind": "unknown", "name": "tool_run", "input": { "name": "tool_run", "input": { "name": "integration_exec", "args": exec() } } }), "/input/input/args"),
+            // Its tool named by `tool`, at either level (Hill-Climb Wave 11B).
+            (json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "tool": "integration_exec", "args": exec(), "rows": long() } }), "/input/args"),
+            (json!({ "kind": "unknown", "name": "tool_run", "input": { "name": "", "tool": "tool_run", "args": { "tool": "integration_exec", "args": exec() } } }), "/input/args/args"),
         ] {
             let cut = clipped(call);
             let given = cut.pointer(path).unwrap_or_else(|| panic!("{path}: {cut}"));

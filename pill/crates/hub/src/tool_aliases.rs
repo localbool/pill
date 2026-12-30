@@ -2,7 +2,8 @@
 //! (Hill-Climb Wave 4).
 //!
 //! Agents send `board_post` its words as `text`, and `thread_send` its as
-//! `body` or `message`: serde refuses the call for its missing field, and
+//! `body` or `message` (or as Antigravity's own `send_message` takes them,
+//! `Recipient` and `Message`, Wave 11B): serde refuses the call for its missing field, and
 //! the agent reads the schema again to send what it meant. Each such name is
 //! read here as the field it stands for before anything reads the
 //! arguments. No schema says these names, so no tool's schema grows: the
@@ -23,7 +24,8 @@ use serde_json::{Map, Value};
 fn aliases_of(tool: &str) -> &'static [(&'static str, &'static [&'static str])] {
     match tool {
         "board_post" | "board_reply" => &[("body", &["text"])],
-        "thread_send" => &[("text", &["body", "message"])],
+        "thread_send" => &[("thread", &["Recipient"]), ("text", &["body", "message", "Message"])],
+        "thread_steer" => &[("thread", &["Recipient"]), ("text", &["Message"])],
         _ => &[],
     }
 }
@@ -55,7 +57,7 @@ fn one_field(tool: &str, fields: &mut Map<String, Value>, field: &str, others: &
     if let Some((name, _)) = named.iter().find(|(_, value)| *value != first) {
         let names: Vec<String> = named.iter().map(|(n, _)| format!("`{n}`")).collect();
         return Err(format!(
-            "the arguments of `{tool}`: {} say different things (`{name}` differs); `{field}` is the field: send the words once, as `{field}`",
+            "the arguments of `{tool}`: {} say different things (`{name}` differs); `{field}` is the field: send it once, as `{field}`",
             names.join(" and ")
         ));
     }
@@ -160,6 +162,48 @@ mod tests {
         assert!(why.contains("`body` and `message` say different things") && why.contains("`text` is the field"), "{why}");
         let mut differ = json!({ "thread": thread, "text": "go", "message": "stop" });
         assert!(read_aliases("thread_send", &mut differ).is_err());
+    }
+
+    /// Hill-Climb Wave 11B: Antigravity's own `send_message` names,
+    /// `Recipient` and `Message`, are the `thread` and `text` of a message
+    /// sent or steered, read as the record reads them; two that differ are
+    /// refused, naming the field.
+    #[test]
+    fn a_message_by_antigravitys_own_names_is_its_thread_and_text() {
+        let (thread, other) = ("thr_01M9MYSZ810B9B9QGWMNZF7PY7", "thr_01M9GPZBWX6NV6QXY0TV476KHK");
+        let wanted = json!({ "thread": thread, "text": "go" });
+        for (tool, command) in [("thread_send", "thread.send"), ("thread_steer", "thread.steer")] {
+            for sent in [
+                wanted.clone(),
+                json!({ "Recipient": thread, "Message": "go" }),
+                json!({ "thread": thread, "Message": "go" }),
+                json!({ "Recipient": thread, "text": "go" }),
+                json!({ "thread": null, "Recipient": thread, "text": null, "Message": "go" }),
+                json!({ "thread": thread, "Recipient": thread, "text": "go", "Message": "go" }),
+            ] {
+                let mut args = sent.clone();
+                read_aliases(tool, &mut args).unwrap();
+                assert_eq!(args, wanted, "{tool} {sent}");
+                let read = match crate::tool_args::command(command, args) {
+                    Ok(pill_proto::Command::ThreadSend(read) | pill_proto::Command::ThreadSteer(read)) => read,
+                    other => panic!("{tool}: {other:?}"),
+                };
+                assert_eq!((read.thread.as_str(), read.text.as_str()), (thread, "go"), "{tool} {sent}");
+            }
+            for (sent, names, field) in [
+                (json!({ "thread": thread, "Recipient": other, "text": "go" }), "`thread` and `Recipient` say different things", "`thread` is the field"),
+                (json!({ "thread": thread, "text": "go", "Message": "stop" }), "`text` and `Message` say different things", "`text` is the field"),
+            ] {
+                let why = read_aliases(tool, &mut sent.clone()).unwrap_err();
+                assert!(why.contains(names) && why.contains(field) && !why.contains(other) && !why.contains("stop"), "{why}");
+            }
+        }
+        // No other tool's, and no other case or spelling of them.
+        for (tool, sent) in [("thread_ask_peer", json!({ "Recipient": thread, "Message": "go" })), ("thread_send", json!({ "recipient": thread, "thread_id": thread })), ("thread_steer", json!({ "thread": thread, "body": "go" }))] {
+            let mut args = sent.clone();
+            read_aliases(tool, &mut args).unwrap();
+            assert_eq!(args, sent, "{tool}: as sent");
+        }
     }
 
     /// No `collection` and a prefixed `id`: the collection it names, put

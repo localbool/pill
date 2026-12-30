@@ -2285,16 +2285,23 @@ fn scrub_input(input: &mut serde_json::Value, run: bool) -> bool {
 
 /// A call's own arguments without their words: the ids at their top kept
 /// ([`ACTION_IDS_KEPT`]); through a `tool_run` (`run`), the tool it ran
-/// (`name`, [`kept_run_name`]) too, and its run's arguments (under any of
+/// (`name`, or `tool` where that names it, [`pill_proto::tool_run::name_key_in`];
+/// [`kept_run_name`]) too, and its run's arguments (under any of
 /// [`pill_proto::tool_run::RUN_ARGS_KEYS`]) scrubbed so in turn, a `tool_run` again where it names one.
 /// Whether it changed.
 fn scrub_args(map: &mut serde_json::Map<String, serde_json::Value>, run: bool) -> bool {
-    let ran = map.get("name").and_then(serde_json::Value::as_str).filter(|_| run).and_then(kept_run_name);
+    let named = pill_proto::tool_run::name_key_in(map);
+    let ran = map.get(named).and_then(serde_json::Value::as_str).filter(|_| run).and_then(kept_run_name);
     let inner_run = ran.as_deref() == Some(pill_proto::tool_run::TOOL_RUN);
     let mut changed = false;
     for (key, value) in map.iter_mut() {
-        if run && key == "name" && value.is_string() {
+        if run && key == named && value.is_string() {
             changed |= keep_name(value, ran.clone());
+            continue;
+        }
+        // A blank `name` beside the `tool` that names it says nothing, and
+        // stays so: scrubbed, it would be read as the name.
+        if run && key == "name" && value.is_string() {
             continue;
         }
         if ACTION_IDS_KEPT.contains(&key.as_str()) && value.is_string() {
@@ -17921,6 +17928,12 @@ mod tests {
                 (j!({ "name": "tool_run", "input": { "name": "integration_exec", "input": text } }), j!({ "name": "tool_run", "input": { "name": "integration_exec", "input": kept } })),
                 (j!({ "name": "tool_run", "input": j!({ "name": "integration_exec", "args": text }).to_string() }), j!({ "name": "tool_run", "input": { "name": "integration_exec", "args": kept } })),
                 (j!({ "name": "integration_exec", "input": "{\"integration\": zephyrine" }), j!({ "name": "integration_exec", "input": r })),
+                // Its tool named by `tool` (Hill-Climb Wave 11B), a blank
+                // `name` beside it let be, at either level; beside a `name`,
+                // `tool` is words as any other field's.
+                (j!({ "tool": "integration_exec", "args": text }), j!({ "tool": "integration_exec", "args": kept })),
+                (j!({ "name": " ", "tool": "tool_run", "args": { "tool": "integration_exec", "args": text } }), j!({ "name": " ", "tool": "tool_run", "args": { "tool": "integration_exec", "args": kept } })),
+                (j!({ "name": "integration_exec", "tool": "zephyrine", "args": text }), j!({ "name": "integration_exec", "tool": r, "args": kept })),
             ] {
                 assert_eq!(scrubbed(j!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": sent }), "integration_exec"), j!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": wanted }));
             }

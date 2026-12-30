@@ -6236,9 +6236,21 @@ fn waits_long(tool: &str, args: &Value) -> bool {
 /// one that is not `blocking` too: that node takes it for a blocking one
 /// with no arguments, and where it sends the call again (a reconnect, a busy
 /// hub) writes it anew with a `wait_ms` alone, what it was given lost.
+/// Any, unless it says [`pill_proto::wire::TOOL_RUN_TOOL_KEY_FEATURE`],
+/// reads a call naming its tool by `tool` as refused, as the first do text:
+/// only a read that does not wait long runs so for it.
 fn held_back(shape: &Shape, tool: &str, args: &Value, reads: &dyn Fn(&str) -> bool, node: NodeReads) -> Option<String> {
-    let Shape::ToolRun { depth, canonical, text, input } = *shape else { return None };
+    let Shape::ToolRun { depth, canonical, text, input, by_tool } = *shape else { return None };
     if node == NodeReads::EveryShape {
+        return None;
+    }
+    if by_tool && (waits_long(tool, args) || !reads(tool)) {
+        return Some(format!(
+            "`tool_run` runs `{tool}` only named by `name` (not `tool`) on this thread's machine (update Pill on that machine to run either): {}",
+            run_shape(Some(tool))
+        ));
+    }
+    if node == NodeReads::NoToolKey {
         return None;
     }
     if text && node != NodeReads::NoInput && (waits_long(tool, args) || !reads(tool)) {
@@ -6268,16 +6280,20 @@ fn held_back(shape: &Shape, tool: &str, args: &Value, reads: &dyn Fn(&str) -> bo
 /// Whether a call's node reads every `tool_run` shape the hub runs
 /// ([`pill_proto::wire::TOOL_RUN_SHAPES_FEATURE`],
 /// [`pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE`],
-/// [`pill_proto::wire::TOOL_RUN_INPUT_ARGS_FEATURE`]): what [`unwrapped`]
+/// [`pill_proto::wire::TOOL_RUN_INPUT_ARGS_FEATURE`],
+/// [`pill_proto::wire::TOOL_RUN_TOOL_KEY_FEATURE`]): what [`unwrapped`]
 /// holds back for one that does not ([`held_back`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NodeReads {
     /// Every shape, as [`pill_proto::tool_run::unwrap`] reads it.
     EveryShape,
-    /// Every shape but `input` for `args`: a node from before Hill-Climb
+    /// Every shape but `tool` for `name`: a node from before Hill-Climb
+    /// Wave 11B.
+    NoToolKey,
+    /// Neither that nor `input` for `args`: a node from before Hill-Climb
     /// Wave 9A.
     NoInput,
-    /// Neither that nor `args` sent as JSON text: a node from before
+    /// None of those nor `args` sent as JSON text: a node from before
     /// Hill-Climb Wave 23D.
     ObjectArgs,
     /// Only the canonical shape ([`pill_proto::tool_run::legacy_reads`]):
@@ -8171,6 +8187,8 @@ impl Tools {
                     NodeReads::ObjectArgs
                 } else if !nodes.says_now(&node, pill_proto::wire::TOOL_RUN_INPUT_ARGS_FEATURE) {
                     NodeReads::NoInput
+                } else if !nodes.says_now(&node, pill_proto::wire::TOOL_RUN_TOOL_KEY_FEATURE) {
+                    NodeReads::NoToolKey
                 } else {
                     NodeReads::EveryShape
                 }
@@ -15338,12 +15356,12 @@ pub(crate) mod tests {
             assert!(matches!(via, Via::BadToolRun(_)), "{wrong}");
             assert_eq!(same.tool, TOOL_RUN);
         }
-        // The tool named under a key that is no `name` is shown in the
-        // call's shape, and never run.
+        // The tool named under a key that is no `name` or `tool` is shown in
+        // the call's shape, and never run.
         for (wrong, keys, tool) in [
-            (json!({ "tool": "wiki_write", "input_file": "page.json" }), "`input_file`, `tool`", "wiki_write"),
+            (json!({ "Name": "wiki_write", "input_file": "page.json" }), "`Name`, `input_file`", "wiki_write"),
             (json!({ "Name": "record_rows", "Arguments": { "collection": "items" } }), "`Arguments`, `Name`", "record_rows"),
-            (json!({ "tool": "no_such_tool", "input": {} }), "`input`, `tool`", "<tool>"),
+            (json!({ "Name": "no_such_tool", "input": {} }), "`Name`, `input`", "<tool>"),
         ] {
             let (same, via) = unwrap_call(TOOL_RUN, wrong.clone());
             assert_eq!((same.tool.as_str(), &same.arguments), (TOOL_RUN, &wrong));
@@ -15546,6 +15564,47 @@ pub(crate) mod tests {
         }
     }
 
+    /// Hill-Climb Wave 11B: `tool` for `name`, `name` first. A node that does
+    /// not say `tool_run_tool_key` takes such a call for a refused one, so
+    /// for it only a read that does not wait long runs so, at any level; the
+    /// rest are told to name the tool by `name`, and it runs what does.
+    #[test]
+    fn a_tool_named_by_tool_runs_for_an_older_node_only_where_it_reads_it_harmlessly() {
+        let older = [NodeReads::NoToolKey, NodeReads::NoInput, NodeReads::ObjectArgs, NodeReads::Canonical];
+        for (name, args, harmless) in [
+            ("board_read", json!({ "channel": "x" }), true),
+            ("wiki_index", json!({}), true),
+            ("board_read", json!({ "channel": "x", "wait": 30 }), false),
+            ("recall_ask", json!({ "question": "q" }), false),
+            ("board_post", json!({ "channel": "x", "body": "b" }), false),
+            ("consult_model", json!({ "prompt": "p", "blocking": false }), false),
+        ] {
+            for sent in [json!({ "tool": name, "args": args }), json!({ "name": null, "tool": name, "args": args }), json!({ "name": TOOL_RUN, "args": { "tool": name, "args": args } })] {
+                let (inner, via) = unwrap_call(TOOL_RUN, sent.clone());
+                assert_eq!((inner.tool.as_str(), &inner.arguments, via), (name, &args, Via::ToolRun), "today's node: {sent}");
+                for node in older {
+                    let (frame, via) = unwrapped(frame(TOOL_RUN, sent.clone()), &known, &reads, node);
+                    if harmless {
+                        assert_eq!((frame.tool.as_str(), &frame.arguments, via), (name, &args, Via::ToolRun), "{node:?} {sent}");
+                    } else {
+                        assert!(matches!(&via, Via::BadToolRun(why) if why.contains("(not `tool`)") && why.contains(&run_shape(Some(name)))), "{node:?} {sent}: {via:?}");
+                        assert_eq!((frame.tool.as_str(), &frame.arguments), (TOOL_RUN, &sent), "{node:?}: as it came");
+                    }
+                }
+            }
+            // By its `name`, whatever `tool` says beside it, it is no such call.
+            let both = json!({ "name": name, "tool": "wiki_write", "args": args });
+            for node in older.into_iter().chain([NodeReads::EveryShape]) {
+                let (frame, via) = unwrapped(frame(TOOL_RUN, both.clone()), &known, &reads, node);
+                assert_eq!((frame.tool.as_str(), &frame.arguments, via), (name, &args, Via::ToolRun), "{node:?}");
+            }
+        }
+        // Every other shape still runs for a node from just before it.
+        for sent in [json!({ "name": "board_read", "input": { "wait": 30 } }), json!({ "name": "board_post", "args": "{\"channel\":\"x\",\"body\":\"b\"}" }), json!({ "name": TOOL_RUN, "input": { "name": "board_post", "args": { "channel": "x", "body": "b" } } })] {
+            assert_eq!(unwrapped(frame(TOOL_RUN, sent.clone()), &known, &reads, NodeReads::NoToolKey).1, Via::ToolRun, "{sent}");
+        }
+    }
+
     /// Wave 23D: a node that does not say `tool_run_text_args` takes a call
     /// whose `args` are JSON text for a refused one, so it would give a long
     /// wait up early and never warn that a late command may still be done:
@@ -15669,7 +15728,14 @@ pub(crate) mod tests {
             ("mcp_pill_call_tool", json!({ "name": "pill:tool_run", "args": { "name": "mcp_pill_wiki_index" } })),
             (TOOL_RUN, json!({ "name": "mcp_pill_cua_click" })),
             (TOOL_RUN, json!({})),
+            // Its tool named by `tool` (Hill-Climb Wave 11B).
             (TOOL_RUN, json!({ "tool": "wiki_write", "input_file": "page.json" })),
+            (TOOL_RUN, json!({ "tool": "threads_index", "args": { "project": "p" } })),
+            (TOOL_RUN, json!({ "name": "board_read", "tool": "wiki_write", "args": { "wait": 30 } })),
+            (TOOL_RUN, json!({ "name": " ", "tool": "mcp_pill_board_read", "args": { "wait": 30 } })),
+            (TOOL_RUN, json!({ "name": TOOL_RUN, "args": { "tool": "board_post", "args": { "channel": "x", "body": "b" } } })),
+            (TOOL_RUN, json!({ "name": 3, "tool": "board_read" })),
+            (TOOL_RUN, json!({ "tool": "" })),
             (TOOL_RUN, json!({ "Name": "record_rows", "Arguments": { "collection": "items" } })),
             ("board_read", json!({ "wait": 5 })),
             ("pill_search_tools", json!({ "query": "q" })),
@@ -16464,8 +16530,8 @@ pub(crate) mod tests {
         assert!(said.contains("missing field `text`\nNot in its schema: `question`\nExpected: thread_ask_peer("), "{said}");
         assert!(!said.contains("Which port"), "{said}");
         // Another case of a field is not the field.
-        let said = told("thread_send", "`thread.send`: missing field `thread`", json!({ "Recipient": "a", "Message": "b" }));
-        assert!(said.contains("\nNot in its schema: `Message`, `Recipient`\n"), "{said}");
+        let said = told("thread_send", "`thread.send`: missing field `thread`", json!({ "Thread": "a", "Text": "b" }));
+        assert!(said.contains("\nNot in its schema: `Text`, `Thread`\n"), "{said}");
         // Capped, and a key that is no plain name made one.
         let many: serde_json::Map<String, Value> = (0..9).map(|n| (format!("k{n}`\n{}", "x".repeat(60)), json!("a secret"))).collect();
         let said = told("board_label", why, Value::Object(many));
