@@ -610,8 +610,8 @@ mod tests {
         assert!(!sockets.exec().parent().unwrap().exists() && parent_in(&deep.local).is_dir(), "another node's may be beside it");
     }
 
-    /// Only what no VM of the node's has a folder for goes, whichever of the
-    /// three is left of it.
+    /// Only what is of a VM nothing is kept of any more goes, its own folder there still or
+    /// not, whichever of the three is left of it.
     #[test]
     fn what_is_left_of_vms_that_are_no_more_is_swept() {
         let deep = Deep::new();
