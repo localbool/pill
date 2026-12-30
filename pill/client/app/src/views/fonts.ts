@@ -73,7 +73,7 @@ export function sansFont(most = 1500): Promise<string> {
 }
 
 /** How the hub starts every card's page (`cards::app::with_bridge`): its doctype, then its policy, whole. */
-const POLICY_FIRST = /^<!doctype html><meta http-equiv="Content-Security-Policy" content="[^"<>]*">/;
+export const POLICY_FIRST = /^<!doctype html><meta http-equiv="Content-Security-Policy" content="[^"<>]*">/;
 
 /** `page` with `rules` in a sheet of their own right after its policy, never before it; as it came where it does not start with one, or there are none. */
 export function afterPolicy(page: string, rules: string): string {
