@@ -3067,6 +3067,14 @@ async fn serve(inner: Arc<Inner>, mut say: impl Say, mut hear: impl Hear, mut he
         // It may be a secret form's, sending what was typed at once.
         Ok(Some(mut message)) => match read_once(&mut message, hello_inflate) {
             Ok(ClientFrame::Hello(hello)) => hello,
+            // A line that asked for a challenge is a device's: a hello alone
+            // answers it.
+            Ok(other) if nonce.is_some() => {
+                if let ClientFrame::SecretIntake(intake) = other {
+                    drop(WipedIntake(intake));
+                }
+                return refuse(&inner, &mut say, ByeWhy::Hello, "a challenge is answered with a hello").await;
+            }
             // A screen with a pairing link: paired, given its token, and
             // the line closes. It says hello again with the token.
             Ok(ClientFrame::Pair(pair)) => return pair_line(&inner, say, hear, pair, held).await,
@@ -5948,11 +5956,30 @@ mod direct_line_tests {
         line.to.send(proof("good:n0")).await.unwrap();
         let (frames, _) = rest(&mut line.from).await;
         assert!(matches!(frames.last(), Some(FeedFrame::Bye(Bye { why: ByeWhy::Hello, .. }))), "{frames:?}");
-        let (mut line, _) = challenged().await;
-        line.to.send(message(&ClientFrame::DeviceProve)).await.unwrap();
-        let (frames, _) = rest(&mut line.from).await;
-        assert!(matches!(frames.last(), Some(FeedFrame::Bye(Bye { why: ByeWhy::Hello, .. }))), "{frames:?}");
-        assert!(!line.let_in.load(Ordering::Relaxed));
+        // Nothing but a hello answers one: no pairing, and no secret form.
+        let pair = ClientFrame::Pair(Pair { token: "t".into(), name: "A browser".into(), hub_key: None, os: None, client: None });
+        let form = ClientFrame::SecretIntake(pill_proto::vault::SecretIntake::GetSpec { token: "sit_0123456789abcdef".into(), hub_key: None });
+        for other in [ClientFrame::DeviceProve, pair, form, ClientFrame::Ping(pill_proto::client::Ping { n: 1 })] {
+            let (mut line, _) = challenged().await;
+            line.to.send(message(&other)).await.unwrap();
+            let (frames, _) = rest(&mut line.from).await;
+            assert!(matches!(&frames[..], [FeedFrame::Bye(Bye { why: ByeWhy::Hello, .. })]), "{other:?}: {frames:?}");
+            assert!(!line.let_in.load(Ordering::Relaxed));
+        }
+        feed.stop();
+    }
+
+    /// What an app from before keeps no token of its own says, where the
+    /// browser it runs in was moved off its token by a newer one: read as a
+    /// hello, and answered as any device that is not paired.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hello_with_an_empty_token_is_told_it_is_not_paired_and_not_that_it_does_not_read() {
+        let feed = feed(Config::default()).await;
+        let mut line = dial(&feed);
+        line.to.send(hello("")).await.unwrap();
+        let (frames, close) = rest(&mut line.from).await;
+        assert!(matches!(frames.last(), Some(FeedFrame::Bye(Bye { why: ByeWhy::Token, .. }))), "{frames:?}");
+        assert!(matches!(close, Some((4001, _))));
         feed.stop();
     }
 

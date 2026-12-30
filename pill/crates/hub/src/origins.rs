@@ -102,7 +102,7 @@ fn dialled(origin: &str, head: &Head) -> bool {
 pub(crate) fn own_page(head: &Head) -> Option<bool> {
     let mut said = head.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("origin"));
     let (origin, None) = (plain(&said.next()?.1)?, said.next()) else { return None };
-    if head.header("sec-fetch-site").is_some_and(|site| site != "same-origin") {
+    if head.headers.iter().any(|(name, site)| name.eq_ignore_ascii_case("sec-fetch-site") && site != "same-origin") {
         return None;
     }
     let (scheme, _) = web(&origin)?;

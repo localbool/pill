@@ -247,7 +247,7 @@ pub const PHYSICAL_OR_SECURITY_ONLY: &[KernelEntry] = &[
     entry(Surface::ClientFrame, "secret_intake", RawSecret, "a one-use intake link's own form, the secret typed in: no device's line, no agent's", &["secret_intake_link"]),
     entry(Surface::ClientFrame, "pace", ClientTransport, "whether the screen's line is on a slow link now: how the feed gathers and packs what it sends that screen, and which live pictures it holds back at the screen's own word, never what it may send", &[]),
     entry(Surface::ClientFrame, "device_prove", ClientTransport, "a screen asks for the challenge its own key signs, in place of saying its token: an agent holds no device's key", &[]),
-    entry(Surface::ClientFrame, "device_key_add", AntiSelfForgery, "the public half of a screen's own key, taken only from that screen's own line: nobody else gives a device a way in", &[]),
+    entry(Surface::ClientFrame, "device_key_add", AntiSelfForgery, "the public half of a screen's own key, taken only from that screen's own line with its device's own token: nobody else gives a device a way in", &[]),
     entry(Surface::ClientFrame, "unknown", ClientTransport, "a frame from a newer client this hub does not know: ignored, no capability at all", &[]),
     // ------------------------------------------------------ kinds of row
     entry(Surface::RowKind, "integration_session", CoveredAlias, "a metered session as the member's chip and strip show it: a thread asks the integration itself how its own stands", &["integration_exec"]),

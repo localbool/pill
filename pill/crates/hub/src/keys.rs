@@ -188,7 +188,23 @@ pub struct PairedDevice {
 pub(crate) struct DeviceSession {
     pub device: DeviceId,
     pub made_at: Millis,
-    pub ends_at: Millis,
+    /// Another cookie was made in its place, whether or not it was used yet.
+    pub turned: bool,
+    /// It took the place of one before it.
+    pub follows: bool,
+}
+
+/// When a session's cookie is replaced by another ([`Keys::turn_device_session`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Turning {
+    /// How old it is by then.
+    pub after: Millis,
+    /// How long the next one lasts, not used.
+    pub lasts: Millis,
+    /// How long the one before is still taken once the next was used.
+    pub overlap: Millis,
+    /// The most sessions a device has.
+    pub most: usize,
 }
 
 pub struct Keys {
@@ -394,6 +410,23 @@ pub fn digest(key: &str) -> String {
     format!("sha256:{}", hex(&Sha256::digest(key.as_bytes())))
 }
 
+/// Keeps the newest `most` sessions of a device. One whose next is kept
+/// counts as that one, and goes with it: it is still good until the next is
+/// used, and a little after.
+fn only_so_many_sessions(conn: &Connection, device: &str, most: usize) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM device_session WHERE device_id = ?1 AND salt IS NULL AND digest NOT IN \
+         (SELECT digest FROM device_session WHERE device_id = ?1 AND salt IS NULL ORDER BY made_at DESC, rowid DESC LIMIT ?2)",
+        params![device, most as i64],
+    )?;
+    conn.execute(
+        "DELETE FROM device_session WHERE device_id = ?1 AND salt IS NOT NULL AND digest NOT IN \
+         (SELECT follows FROM device_session WHERE device_id = ?1 AND follows IS NOT NULL)",
+        [device],
+    )?;
+    Ok(())
+}
+
 /// Compares without stopping at the first byte that differs.
 fn same(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
@@ -557,7 +590,8 @@ impl Keys {
              CREATE TABLE IF NOT EXISTS device_key (\
                 device_id TEXT PRIMARY KEY, public_key BLOB NOT NULL, added_at INTEGER NOT NULL);\
              CREATE TABLE IF NOT EXISTS device_session (\
-                digest TEXT PRIMARY KEY, device_id TEXT NOT NULL, made_at INTEGER NOT NULL, ends_at INTEGER NOT NULL);\
+                digest TEXT PRIMARY KEY, device_id TEXT NOT NULL, made_at INTEGER NOT NULL, ends_at INTEGER NOT NULL,\
+                salt TEXT, follows TEXT);\
              CREATE INDEX IF NOT EXISTS device_session_of ON device_session (device_id, made_at);\
              CREATE TABLE IF NOT EXISTS page_auth (\
                 member TEXT NOT NULL, scope TEXT NOT NULL, provider TEXT NOT NULL, kind TEXT NOT NULL, account_label TEXT,\
@@ -2046,16 +2080,22 @@ impl Keys {
     // ------------------------------------------- a browser's way in, SEC-5C
 
     /// Keeps the public half of a device's own key
-    /// ([`crate::device_auth`]), in place of any before.
-    pub(crate) fn put_device_key(&self, device: &DeviceId, public_key: &[u8], now: Millis) -> Result<(), String> {
-        self.conn_to_write()?
-            .execute(
+    /// ([`crate::device_auth`]), in place of any before: the one it took the
+    /// place of, if that was another.
+    pub(crate) fn put_device_key(&self, device: &DeviceId, public_key: &[u8], now: Millis) -> Result<Option<Vec<u8>>, String> {
+        let mut conn = self.conn_to_write()?;
+        (|| {
+            let tx = conn.transaction()?;
+            let before: Option<Vec<u8>> = tx.query_row("SELECT public_key FROM device_key WHERE device_id = ?", [device.as_str()], |row| row.get(0)).optional()?;
+            tx.execute(
                 "INSERT INTO device_key (device_id, public_key, added_at) VALUES (?, ?, ?) \
                  ON CONFLICT(device_id) DO UPDATE SET public_key = excluded.public_key, added_at = excluded.added_at",
                 params![device.as_str(), public_key, now],
-            )
-            .map(|_| ())
-            .map_err(|err| format!("keys.db: {err}"))
+            )?;
+            tx.commit()?;
+            Ok(before.filter(|before| before != public_key))
+        })()
+        .map_err(|err: rusqlite::Error| format!("keys.db: {err}"))
     }
 
     pub(crate) fn device_key(&self, device: &DeviceId) -> Result<Option<Vec<u8>>, String> {
@@ -2070,33 +2110,81 @@ impl Keys {
             let tx = conn.transaction()?;
             tx.execute("DELETE FROM device_session WHERE ends_at <= ?", [now])?;
             tx.execute("INSERT INTO device_session (digest, device_id, made_at, ends_at) VALUES (?, ?, ?, ?)", params![digest, device.as_str(), now, ends_at])?;
-            tx.execute(
-                "DELETE FROM device_session WHERE device_id = ?1 AND digest NOT IN \
-                 (SELECT digest FROM device_session WHERE device_id = ?1 ORDER BY made_at DESC, rowid DESC LIMIT ?2)",
-                params![device.as_str(), most as i64],
-            )?;
+            only_so_many_sessions(&tx, device.as_str(), most)?;
             tx.commit()
+        })()
+        .map_err(|err: rusqlite::Error| format!("keys.db: {err}"))
+    }
+
+    /// A session just asked with, in one step whatever else asks with it at
+    /// once: the one it follows is let go of soon, now that this one was
+    /// used; and one old enough is given the next in its place. `next` works
+    /// a session's digest out from a salt, kept with the one before: however
+    /// often that one is asked with, and however many at once, there is one
+    /// next, which can be said again when the first word of it was lost. Until
+    /// it is used the one before stays as it was.
+    ///
+    /// None: the session is no more. Else the salt its next is made with and
+    /// when that ends, if it has one. `salt` is taken where it had none.
+    pub(crate) fn turn_device_session(&self, digest: &str, salt: &str, now: Millis, by: Turning, next: impl Fn(&str) -> String) -> Result<Option<Option<(String, Millis)>>, String> {
+        let mut conn = self.conn_to_write()?;
+        (|| {
+            let tx = conn.transaction()?;
+            let kept: Option<(String, Millis, Option<String>)> =
+                tx.query_row("SELECT device_id, made_at, salt FROM device_session WHERE digest = ? AND ends_at > ?", params![digest, now], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
+            let Some((device, made_at, turned)) = kept else { return Ok(None) };
+            tx.execute(
+                "UPDATE device_session SET ends_at = ?1 WHERE ends_at > ?1 AND digest = (SELECT follows FROM device_session WHERE digest = ?2)",
+                params![now + by.overlap, digest],
+            )?;
+            let salt = match turned {
+                Some(salt) => salt,
+                None if now - made_at < by.after => {
+                    tx.commit()?;
+                    return Ok(Some(None));
+                }
+                None => {
+                    tx.execute("UPDATE device_session SET salt = ? WHERE digest = ?", params![salt, digest])?;
+                    tx.execute(
+                        "INSERT INTO device_session (digest, device_id, made_at, ends_at, follows) VALUES (?, ?, ?, ?, ?)",
+                        params![next(salt), device, now, now + by.lasts, digest],
+                    )?;
+                    tx.execute("DELETE FROM device_session WHERE ends_at <= ?", [now])?;
+                    only_so_many_sessions(&tx, &device, by.most)?;
+                    salt.to_owned()
+                }
+            };
+            let ends: Option<Millis> = tx.query_row("SELECT ends_at FROM device_session WHERE digest = ? AND ends_at > ?", params![next(&salt), now], |row| row.get(0)).optional()?;
+            tx.commit()?;
+            Ok(Some(ends.map(|ends| (salt, ends))))
         })()
         .map_err(|err: rusqlite::Error| format!("keys.db: {err}"))
     }
 
     /// The session of this digest, unless it ended.
     pub(crate) fn device_session(&self, digest: &str, now: Millis) -> Result<Option<DeviceSession>, String> {
-        let kept: Option<(String, Millis, Millis)> = self
+        let kept: Option<(String, Millis, bool, bool)> = self
             .conn()
-            .query_row("SELECT device_id, made_at, ends_at FROM device_session WHERE digest = ? AND ends_at > ?", params![digest, now], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .query_row("SELECT device_id, made_at, salt IS NOT NULL, follows IS NOT NULL FROM device_session WHERE digest = ? AND ends_at > ?", params![digest, now], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
             .optional()
             .map_err(|err| format!("keys.db: {err}"))?;
-        Ok(kept.and_then(|(device, made_at, ends_at)| DeviceId::parse(&device).ok().map(|device| DeviceSession { device, made_at, ends_at })))
+        Ok(kept.and_then(|(device, made_at, turned, follows)| DeviceId::parse(&device).ok().map(|device| DeviceSession { device, made_at, turned, follows })))
     }
 
-    /// Has a session end at `ends_at`, if it was to last longer.
-    pub(crate) fn end_device_session(&self, digest: &str, ends_at: Millis) -> Result<(), String> {
-        self.conn_to_write()?.execute("UPDATE device_session SET ends_at = min(ends_at, ?) WHERE digest = ?", params![ends_at, digest]).map(|_| ()).map_err(|err| format!("keys.db: {err}"))
+    /// Whether any browser has a session here.
+    pub(crate) fn has_device_sessions(&self) -> Result<bool, String> {
+        self.conn().query_row("SELECT EXISTS (SELECT 1 FROM device_session)", [], |row| row.get(0)).map_err(|err| format!("keys.db: {err}"))
     }
 
+    /// Ends a session, with the one it follows and the one in its place: they
+    /// are one browser's.
     pub(crate) fn remove_device_session(&self, digest: &str) -> Result<(), String> {
-        self.conn_to_write()?.execute("DELETE FROM device_session WHERE digest = ?", [digest]).map(|_| ()).map_err(|err| format!("keys.db: {err}"))
+        self.conn_to_write()?
+            .execute("DELETE FROM device_session WHERE digest = ?1 OR follows = ?1 OR digest = (SELECT follows FROM device_session WHERE digest = ?1)", [digest])
+            .map(|_| ())
+            .map_err(|err| format!("keys.db: {err}"))
     }
 
     /// Lets go of a device's key and sessions: it was revoked. Nothing rests

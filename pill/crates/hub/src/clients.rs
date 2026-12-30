@@ -2006,7 +2006,7 @@ impl Devices for PairedDevices {
     }
 
     fn keep_key(&self, device: Option<String>, key: pill_proto::client::DeviceKeyAdd) -> Fut<'_, pill_proto::client::DeviceKeyKept> {
-        Box::pin(async move { self.way.device_auth.keep_key(device.as_deref(), &key) })
+        Box::pin(async move { self.way.device_auth.keep_key(device.as_deref(), &key).await })
     }
 
     fn who(&self, token: String) -> Fut<'_, Result<Option<Who>, String>> {
@@ -2925,6 +2925,7 @@ mod hello_and_revoke_tests {
         let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
         let mut config = crate::Config::at(&dir);
         config.clients = feed.then(|| "127.0.0.1:0".into());
+        config.features_override = Some(pill_proto::features::WEB_TOKEN_HARDENING_FEATURE.into());
         let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
         let hub = crate::Hub::start(config, clock).await.unwrap();
         let mut paired = Vec::new();
@@ -2999,6 +3000,32 @@ mod hello_and_revoke_tests {
             hub.stop().await;
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// An access token a page was given for its session, its device revoked
+    /// before the hello that says it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_device_revoked_between_its_access_token_and_its_hello_is_not_let_in() {
+        use pill_sync::needs::Devices as _;
+        let (dir, hub, owner, phone) = hub("race-access", false).await;
+        let devices = devices(&hub, hub.record.clone());
+        let bind = "ab".repeat(32);
+        let given = || async {
+            let lines = [("Host", "localhost:7420"), ("Origin", "http://localhost:7420"), (crate::device_auth::BIND_HEADER, &bind), (crate::device_auth::TOKEN_HEADER, PHONE)];
+            let headers = lines.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect();
+            let head = crate::front::Head { method: "POST".into(), path: "/session/start".into(), version: "HTTP/1.1".into(), headers };
+            hub.way.device_auth.answer(&head).await.unwrap().body["token"].as_str().expect("an access token").to_owned()
+        };
+        let (good, late) = (given().await, given().await);
+        let says = |token: String| {
+            let devices = devices.clone();
+            LINE.scope(hub.way.lines.open(), async move { devices.who(token).await })
+        };
+        assert_eq!(says(good).await.unwrap().expect("let in while it is live").device, Some(phone.to_string()));
+        hub.way.send_now(Actor::Member { member: owner }, None, "device.revoke", serde_json::json!({ "device": phone }), Vec::new()).await.unwrap();
+        assert!(matches!(says(late).await, Ok(None)));
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The same where the record alone knows of the revoke (the read after

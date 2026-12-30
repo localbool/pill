@@ -23,7 +23,15 @@
 //!
 //! What is kept is kept in `keys.db`: a session's digest, a key's public half.
 //! Nothing here is a secret that opens anything. The device's own token is
-//! still taken, so no device is signed out by any of this.
+//! still taken, so no device is signed out by any of this. Nor is one by the
+//! feature being turned off: no session is begun and no key taken then, but a
+//! session given before is still good, as over plain http it is all a browser
+//! has.
+//!
+//! A line let in by either gives the device no further way in: only the
+//! device's own token has a key kept ([`DeviceAuth::keep_key`]). A script that
+//! runs in the page has both ways at hand, and could otherwise have a key of
+//! its own kept, to use from elsewhere once the page is closed.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -35,7 +43,7 @@ use pill_proto::{DeviceId, Millis};
 use sha2::{Digest, Sha256};
 
 use crate::front::Head;
-use crate::keys::{digest, random_hex, Keys, PairedDevice};
+use crate::keys::{digest, random_hex, DeviceSession, Keys, PairedDevice, Turning};
 use crate::record::Record;
 
 /// Every path here begins so.
@@ -57,7 +65,9 @@ const ACCESS_MOST: usize = 16;
 pub const SESSION_LASTS: Millis = 400 * DAY;
 /// How long one cookie is used before another takes its place.
 pub const SESSION_TURNS: Millis = 30 * DAY;
-/// How long the cookie before is still taken: another tab may be asking with it.
+/// How long the cookie before is still taken once the next was used: another
+/// tab may be asking with it. Until then it is as good as it was, as the answer
+/// that said the next one may never have come.
 pub const SESSION_OVERLAP: Millis = 10 * MINUTE;
 /// The most sessions a device has: its oldest goes for one more. More than one,
 /// as two tabs may be given one each at once.
@@ -101,6 +111,13 @@ impl Answer {
     fn said(status: u16, why: &str) -> Answer {
         Answer { status, cookie: None, body: serde_json::json!({ "error": why }) }
     }
+
+    /// The page has no session here, and asking again gives none: the one
+    /// answer a page gives its session up on. `session` tells it from the 401
+    /// of something in between.
+    fn gone() -> Answer {
+        Answer { status: 401, cookie: None, body: serde_json::json!({ "error": "no session of this page's", "session": "gone" }) }
+    }
 }
 
 /// Whether `text` is `bytes` random bytes in hex, as this hub and its pages
@@ -112,6 +129,24 @@ fn is_hex(text: &str, bytes: usize) -> bool {
 /// What a session is kept as: both halves in one digest.
 fn session_digest(cookie: &str, bind: &str) -> String {
     digest(&format!("pill-session-v1:{cookie}:{bind}"))
+}
+
+/// The cookie that takes `cookie`'s place: the same one each time it is worked
+/// out. Neither the salt, which is all that is kept of it, nor the cookie
+/// before says it alone.
+fn next_cookie(cookie: &str, bind: &str, salt: &str) -> String {
+    digest(&format!("pill-session-next-v1:{salt}:{cookie}:{bind}")).trim_start_matches("sha256:").to_owned()
+}
+
+/// Whether `bytes` are a point of P-256's curve, uncompressed, as a browser
+/// exports one: `ring` reads a peer's key so before it agrees on anything.
+fn is_point(bytes: &[u8]) -> bool {
+    use ring::agreement::{agree_ephemeral, EphemeralPrivateKey, UnparsedPublicKey, ECDH_P256};
+    if bytes.len() != 65 || bytes[0] != 4 {
+        return false;
+    }
+    let Ok(own) = EphemeralPrivateKey::generate(&ECDH_P256, &ring::rand::SystemRandom::new()) else { return false };
+    agree_ephemeral(own, &UnparsedPublicKey::new(&ECDH_P256, bytes), |_| ()).is_ok()
 }
 
 /// What a device's key is called: the first half of its digest.
@@ -160,25 +195,55 @@ impl DeviceAuth {
         Ok((key_name(&public_key) == proof.key && signed(&public_key, &message, &proof.sig)).then_some(device))
     }
 
-    /// Keeps the public half of `device`'s key, in place of any before.
-    pub fn keep_key(&self, device: Option<&str>, key: &DeviceKeyAdd) -> DeviceKeyKept {
+    /// Keeps the public half of `device`'s key, in place of any before, when
+    /// the device's own token came with it. Not on the word of the line, which
+    /// a session or the key before may have let in, nor on a signature by the
+    /// key before: a script in the page can come by all three. The hub's log
+    /// says each key kept, and the Inbox one that took another's place.
+    pub async fn keep_key(&self, device: Option<&str>, key: &DeviceKeyAdd) -> DeviceKeyKept {
         let refused = |why: &str| DeviceKeyKept { error: Some(why.to_owned()), ..Default::default() };
         if !self.offered {
             return refused("this hub keeps no device keys");
         }
         let Some(Ok(device)) = device.map(DeviceId::parse) else { return refused("this line is no paired device's") };
-        // An uncompressed point, as a browser exports one. One that is not on
-        // the curve is kept and proves nothing: `ring` refuses it.
         let public_key = match URL_SAFE_NO_PAD.decode(&key.public_key) {
-            Ok(bytes) if bytes.len() == 65 && bytes[0] == 4 => bytes,
+            Ok(bytes) if is_point(&bytes) => bytes,
             _ => return refused("that is no device key"),
         };
-        match self.keys.put_device_key(&device, &public_key, self.record.now()) {
-            Ok(()) => DeviceKeyKept { key: Some(key_name(&public_key)), hub_key: Some(self.hub_key.clone()), error: None },
+        let own = match crate::clients::paired_device(&self.keys, &self.record, &key.token).await {
+            Ok(Some(own)) if own.id == device => own,
+            Ok(_) => {
+                eprintln!("pill-hub: a key for device {device} was refused: its token did not come with it");
+                return refused("a device's key is kept on its own token alone");
+            }
             Err(why) => {
                 eprintln!("pill-hub: a device's key was not kept: {why}");
-                refused("the key could not be kept just now")
+                return refused("the key could not be kept just now");
             }
+        };
+        let name = key_name(&public_key);
+        match self.keys.put_device_key(&device, &public_key, self.record.now()) {
+            Ok(None) => eprintln!("pill-hub: device {device} signs in with a key of its own, {name}"),
+            Ok(Some(before)) => {
+                eprintln!("pill-hub: device {device} signs in with another key, {name}, in place of {}", key_name(&before));
+                self.tell_replaced(&own, &name).await;
+            }
+            Err(why) => {
+                eprintln!("pill-hub: a device's key was not kept: {why}");
+                return refused("the key could not be kept just now");
+            }
+        }
+        DeviceKeyKept { key: Some(name), hub_key: Some(self.hub_key.clone()), error: None }
+    }
+
+    /// Says in the Inbox that a device's key was replaced: seldom the
+    /// browser's own doing, so the member is to know.
+    async fn tell_replaced(&self, device: &PairedDevice, name: &str) {
+        let key = format!("device-key:{}:{name}", device.id);
+        let text = format!("{} has a new key to sign in to this Pill with, in place of the one it had. If you did not expect this, remove that device in Settings, Devices, and pair it again.", device.name);
+        let notice = pill_proto::Command::NoticePost(pill_proto::command::NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text, key: Some(key.clone()), project: None, thread: None, supersedes: Vec::new() });
+        if let Err(err) = self.record.hub(format!("notice:{key}"), notice).await {
+            eprintln!("pill-hub: the notice of a device's new key could not be written: {err}");
         }
     }
 
@@ -207,34 +272,43 @@ impl DeviceAuth {
         Ok(serde_json::json!({ "token": token, "expires_ms": ACCESS_LASTS }))
     }
 
-    /// The name of this hub's cookie. It says which hub's it is, as two hubs
-    /// on one machine share a cookie jar whatever their ports; over https its
-    /// prefix has the browser hold it to this very host, `Secure`.
-    fn cookie_name(&self, https: bool) -> String {
-        let hub: String = Sha256::digest(self.hub_key.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        format!("{}pill_{hub}", if https { "__Host-" } else { "" })
+    /// The name of this hub's cookie for the page of `bind`. It says which
+    /// hub's it is, as two hubs on one machine share a cookie jar whatever
+    /// their ports, and whose half it goes with: two tabs that each begin a
+    /// session at once then never hold one's half and the other's cookie. Over
+    /// https its prefix has the browser hold it to this very host, `Secure`.
+    fn cookie_name(&self, https: bool, bind: &str) -> String {
+        let short = |text: &str, bytes: usize| -> String { Sha256::digest(text.as_bytes()).iter().take(bytes).map(|b| format!("{b:02x}")).collect() };
+        format!("{}pill_{}_{}", if https { "__Host-" } else { "" }, short(&self.hub_key, 8), short(&format!("pill-session-name-v1:{bind}"), 4))
     }
 
-    fn cookie(&self, https: bool, value: &str, lasts: Millis) -> String {
+    fn cookie(&self, https: bool, bind: &str, value: &str, lasts: Millis) -> String {
         // Over plain http no prefix is to be had, so the path at least keeps
         // it from requests for anything else.
         let rest = if https { "Path=/; Secure" } else { "Path=/session" };
-        format!("{}={value}; Max-Age={}; {rest}; HttpOnly; SameSite=Strict", self.cookie_name(https), lasts / 1000)
+        format!("{}={value}; Max-Age={}; {rest}; HttpOnly; SameSite=Strict", self.cookie_name(https, bind), lasts / 1000)
     }
 
-    /// The values of this hub's cookie a request came with.
-    fn cookies(&self, head: &Head, https: bool) -> Vec<String> {
-        let name = self.cookie_name(https);
+    /// The values of this hub's cookie for `bind` a request came with.
+    fn cookies(&self, head: &Head, https: bool, bind: &str) -> Vec<String> {
+        let name = self.cookie_name(https, bind);
         let said = head.headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("cookie")).flat_map(|(_, v)| v.split(';'));
         said.filter_map(|pair| pair.trim().split_once('=')).filter(|(n, v)| *n == name && is_hex(v, 32)).map(|(_, v)| v.to_owned()).take(COOKIES_MOST).collect()
     }
 
     /// Answers `POST /session/start`, `/session/token` or `/session/end`.
-    /// None where nothing here is offered, or there is no such path.
+    /// None where nothing here is offered and no browser has a session from
+    /// when it was, or there is no such path.
     pub async fn answer(&self, head: &Head) -> Option<Answer> {
         let path = head.path.split('?').next().unwrap_or("/");
         let asked = path.strip_prefix(PATH_PREFIX)?;
-        if !self.offered || !matches!(asked, "start" | "token" | "end") {
+        let taken = match asked {
+            "start" => self.offered,
+            // Read or not, there may be one.
+            "token" | "end" => self.offered || self.keys.has_device_sessions().unwrap_or(true),
+            _ => false,
+        };
+        if !taken {
             return None;
         }
         if head.method != "POST" {
@@ -269,42 +343,55 @@ impl DeviceAuth {
         self.keys.put_device_session(&device.id, &session_digest(&cookie, bind), now, now + SESSION_LASTS, SESSIONS_MOST)?;
         let mut body = self.give_access(&device.id, now)?;
         body["device"] = device.id.as_str().into();
-        Ok(Answer { status: 200, cookie: Some(self.cookie(https, &cookie, SESSION_LASTS)), body })
+        Ok(Answer { status: 200, cookie: Some(self.cookie(https, bind, &cookie, SESSION_LASTS)), body })
     }
 
     /// An access token for the session whose two halves came.
     async fn token(&self, head: &Head, https: bool, bind: &str) -> Result<Answer, String> {
         let now = self.record.now();
-        for cookie in self.cookies(head, https) {
+        for cookie in self.cookies(head, https, bind) {
             let kept_as = session_digest(&cookie, bind);
             let Some(session) = self.keys.device_session(&kept_as, now)? else { continue };
             let Some(device) = self.live(&session.device).await? else {
                 self.keys.remove_device_session(&kept_as)?;
                 continue;
             };
-            let body = self.give_access(&device.id, now)?;
-            // Used a while: another cookie takes its place, this one taken a
-            // little longer. One on its way out already is not turned again.
-            let turned = now - session.made_at >= SESSION_TURNS && session.ends_at > now + SESSION_OVERLAP;
-            let cookie = if turned {
-                let next = random_hex(32)?;
-                self.keys.put_device_session(&device.id, &session_digest(&next, bind), now, now + SESSION_LASTS, SESSIONS_MOST)?;
-                self.keys.end_device_session(&kept_as, now + SESSION_OVERLAP)?;
-                Some(self.cookie(https, &next, SESSION_LASTS))
-            } else {
-                None
+            let next = match self.turned(&session, &kept_as, &cookie, bind, now) {
+                Ok(Some(next)) => next,
+                // Ended while the device was looked up.
+                Ok(None) => continue,
+                // The session is good all the same: its cookie is replaced the
+                // next time it is asked with.
+                Err(why) => {
+                    eprintln!("pill-hub: a browser's session keeps its cookie for now: {why}");
+                    None
+                }
             };
-            return Ok(Answer { status: 200, cookie, body });
+            let cookie = next.map(|(next, ends)| self.cookie(https, bind, &next, ends - now));
+            return Ok(Answer { status: 200, cookie, body: self.give_access(&device.id, now)? });
         }
-        Ok(Answer::said(401, "no session of this page's"))
+        Ok(Answer::gone())
+    }
+
+    /// The cookie to take the place of a session's own, and when it ends:
+    /// used a month, it is given the next with each answer until that one was
+    /// used ([`Keys::turn_device_session`]). None: the session is no more.
+    #[allow(clippy::type_complexity)]
+    fn turned(&self, session: &DeviceSession, kept_as: &str, cookie: &str, bind: &str, now: Millis) -> Result<Option<Option<(String, Millis)>>, String> {
+        if !session.turned && !session.follows && now - session.made_at < SESSION_TURNS {
+            return Ok(Some(None));
+        }
+        let by = Turning { after: SESSION_TURNS, lasts: SESSION_LASTS, overlap: SESSION_OVERLAP, most: SESSIONS_MOST };
+        let turned = self.keys.turn_device_session(kept_as, &random_hex(32)?, now, by, |salt| session_digest(&next_cookie(cookie, bind, salt), bind))?;
+        Ok(turned.map(|next| next.map(|(salt, ends)| (next_cookie(cookie, bind, &salt), ends))))
     }
 
     /// Signed out here: the session goes, and its cookie.
     fn end(&self, head: &Head, https: bool, bind: &str) -> Result<Answer, String> {
-        for cookie in self.cookies(head, https) {
+        for cookie in self.cookies(head, https, bind) {
             self.keys.remove_device_session(&session_digest(&cookie, bind))?;
         }
-        Ok(Answer { status: 200, cookie: Some(self.cookie(https, "", 0)), body: serde_json::json!({}) })
+        Ok(Answer { status: 200, cookie: Some(self.cookie(https, bind, "", 0)), body: serde_json::json!({}) })
     }
 
     /// The device, while it and its member have access as the record says now.
@@ -317,6 +404,9 @@ impl DeviceAuth {
 pub const ACCESS_PREFIX: &str = "pat_";
 
 #[cfg(test)]
+pub(crate) use tests::World as WorldForTests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::clock::ManualClock;
@@ -325,12 +415,12 @@ mod tests {
     use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 
     const HUB: &str = "hpk_0123456789abcdef0123";
-    const TOKEN: &str = "the-browsers-token";
+    pub(crate) const TOKEN: &str = "the-browsers-token";
     const HERE: &str = "http://localhost:7420";
 
-    struct World {
+    pub(crate) struct World {
         dir: std::path::PathBuf,
-        auth: DeviceAuth,
+        pub(crate) auth: Arc<DeviceAuth>,
         clock: Arc<ManualClock>,
         owner: MemberId,
         device: DeviceId,
@@ -338,7 +428,7 @@ mod tests {
     }
 
     impl World {
-        async fn new(name: &str) -> World {
+        pub(crate) async fn new(name: &str) -> World {
             World::offering(name, true).await
         }
 
@@ -349,7 +439,7 @@ mod tests {
             let clock = Arc::new(ManualClock::at(1_800_000_000_000));
             let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
             let (record, owner, transcripts) = crate::clients::workspace_for_tests(&dir, clock.clone());
-            let auth = DeviceAuth::new(keys, record, offered, HUB.into());
+            let auth = Arc::new(DeviceAuth::new(keys, record, offered, HUB.into()));
             let mut world = World { dir, auth, clock, device: DeviceId::parse("dev_01JD0000000000000000000001").unwrap(), owner, _transcripts: transcripts };
             world.device = world.pair("A browser", TOKEN).await;
             world
@@ -397,6 +487,11 @@ mod tests {
         Head { method: "POST".into(), path: format!("{PATH_PREFIX}{what}"), version: "HTTP/1.1".into(), headers }
     }
 
+    /// `World`'s hub, with the feature turned off since.
+    fn turned_off(w: &World) -> DeviceAuth {
+        DeviceAuth::new(w.auth.keys.clone(), w.auth.record.clone(), false, HUB.into())
+    }
+
     fn said_back(answer: &Answer) -> String {
         answer.cookie.as_deref().expect("a cookie").split(';').next().unwrap().to_owned()
     }
@@ -433,7 +528,15 @@ mod tests {
         let cookie = w.started(&bind(1)).await;
         assert_eq!(w.ask("token", &[(BIND_HEADER, &bind(2)), ("Cookie", &cookie)]).await.status, 401, "the cookie with another bind");
         assert_eq!(w.ask("token", &[("Cookie", &cookie)]).await.status, 400, "the cookie alone");
-        assert_eq!(w.ask("token", &[(BIND_HEADER, &bind(1))]).await.status, 401, "the bind alone");
+        let alone = w.ask("token", &[(BIND_HEADER, &bind(1))]).await;
+        assert_eq!((alone.status, &alone.body["session"]), (401, &"gone".into()), "the bind alone, which the page is told in so many words");
+        // Two tabs that begin at once: each half's cookie has a name of its own, so neither takes the other's place.
+        let other = w.started(&bind(2)).await;
+        assert_ne!(cookie.split_once('=').unwrap().0, other.split_once('=').unwrap().0);
+        let both = format!("{cookie}; {other}");
+        for half in [1, 2] {
+            assert_eq!(w.ask("token", &[(BIND_HEADER, &bind(half)), ("Cookie", &both)]).await.status, 200);
+        }
         assert_eq!(w.ask("token", &[(BIND_HEADER, &bind(1)), ("Cookie", &cookie)]).await.status, 200);
     }
 
@@ -453,6 +556,9 @@ mod tests {
         let mut crossed = head("token", HERE, "localhost:7420", &lines);
         crossed.headers.push(("Sec-Fetch-Site".into(), "same-site".into()));
         assert_eq!(w.auth.answer(&crossed).await.unwrap().status, 403, "the browser says it is another page's");
+        let mut twice = head("token", HERE, "localhost:7420", &lines);
+        twice.headers.extend(["same-origin", "cross-site"].map(|site| ("Sec-Fetch-Site".to_owned(), site.to_owned())));
+        assert_eq!(w.auth.answer(&twice).await.unwrap().status, 403, "in any of its words");
         let mut got = head("token", HERE, "localhost:7420", &lines);
         got.method = "GET".into();
         assert_eq!(w.auth.answer(&got).await.unwrap().status, 405);
@@ -469,7 +575,7 @@ mod tests {
         assert!(secure.starts_with("__Host-pill_") && secure.ends_with("Path=/; Secure; HttpOnly; SameSite=Strict"), "{secure}");
         // Two hubs on one machine share its cookies: each has a name of its own.
         let other = DeviceAuth::new(w.auth.keys.clone(), w.auth.record.clone(), true, "hpk_another".into());
-        assert_ne!(w.auth.cookie_name(false), other.cookie_name(false));
+        assert_ne!(w.auth.cookie_name(false, &bind(1)), other.cookie_name(false, &bind(1)));
     }
 
     #[tokio::test]
@@ -494,20 +600,141 @@ mod tests {
         assert_eq!(w.ask("token", &[(BIND_HEADER, &bind(1)), ("Cookie", &cookie)]).await.status, 401);
     }
 
+    /// What a page asks with one cookie.
+    async fn token(w: &World, cookie: &str) -> Answer {
+        w.ask("token", &[(BIND_HEADER, &bind(1)), ("Cookie", cookie)]).await
+    }
+
     #[tokio::test]
-    async fn a_cookie_used_a_month_is_replaced_and_the_one_before_soon_ends() {
+    async fn a_cookie_used_a_month_is_replaced_and_the_one_before_ends_soon_after_the_next_is_used() {
         let w = World::new("turns").await;
         let first = w.started(&bind(1)).await;
-        w.clock.advance(SESSION_TURNS);
-        let answer = w.ask("token", &[(BIND_HEADER, &bind(1)), ("Cookie", &first)]).await;
-        let next = said_back(&answer);
+        w.clock.advance(SESSION_TURNS - 1);
+        assert_eq!(token(&w, &first).await.cookie, None);
+        w.clock.advance(1);
+        let next = said_back(&token(&w, &first).await);
         assert_ne!(first, next);
-        // Another tab, asking with the one before: taken, and given no third.
-        let tab = w.ask("token", &[(BIND_HEADER, &bind(1)), ("Cookie", &first)]).await;
-        assert_eq!((tab.status, tab.cookie), (200, None));
+        // Another tab, asking with the one before: taken, and told the same next, never a third.
+        assert_eq!(said_back(&token(&w, &first).await), next);
+        assert_eq!(token(&w, &next).await.cookie, None, "used, and good for a month of its own");
+        w.clock.advance(SESSION_OVERLAP - 1);
+        assert_eq!(token(&w, &first).await.status, 200, "a request on its way as the next was used");
+        w.clock.advance(1);
+        assert_eq!(token(&w, &first).await.status, 401);
+        assert_eq!(token(&w, &next).await.status, 200);
+        // And that one is replaced in its turn.
+        w.clock.advance(SESSION_TURNS);
+        let third = said_back(&token(&w, &next).await);
+        assert_eq!(token(&w, &third).await.status, 200);
+    }
+
+    /// Over plain http the session is all a browser has: an answer lost (the
+    /// hub slow, the phone asleep, the tab closed) must not cost it that.
+    #[tokio::test]
+    async fn a_next_cookie_that_never_came_is_said_again_however_long_after() {
+        let w = World::new("lost").await;
+        let first = w.started(&bind(1)).await;
+        w.clock.advance(SESSION_TURNS);
+        let lost = said_back(&token(&w, &first).await);
+        w.clock.advance(SESSION_OVERLAP * 2);
+        let again = token(&w, &first).await;
+        assert_eq!((again.status, said_back(&again)), (200, lost.clone()), "still signed in, and told it again");
+        w.clock.advance(100 * DAY);
+        let again = token(&w, &first).await;
+        assert_eq!((again.status, said_back(&again)), (200, lost.clone()));
+        assert!(again.cookie.unwrap().contains(&format!("Max-Age={};", (SESSION_LASTS - 100 * DAY - SESSION_OVERLAP * 2) / 1000)), "as long as it is kept here");
+        assert_eq!(token(&w, &lost).await.status, 200);
+    }
+
+    #[tokio::test]
+    async fn a_device_with_all_the_sessions_it_may_have_keeps_the_one_being_replaced() {
+        let w = World::new("full").await;
+        let mut held = Vec::new();
+        for _ in 0..SESSIONS_MOST {
+            held.push(w.started(&bind(1)).await);
+            w.clock.advance(1);
+        }
+        w.clock.advance(SESSION_TURNS);
+        let next = said_back(&token(&w, &held[0]).await);
+        assert_eq!(token(&w, &next).await.status, 200);
+        for cookie in &held {
+            assert_eq!(token(&w, cookie).await.status, 200, "none went for it");
+        }
         w.clock.advance(SESSION_OVERLAP);
-        assert_eq!(w.ask("token", &[(BIND_HEADER, &bind(1)), ("Cookie", &first)]).await.status, 401);
-        assert_eq!(w.ask("token", &[(BIND_HEADER, &bind(1)), ("Cookie", &next)]).await.status, 200);
+        assert_eq!(token(&w, &held[0]).await.status, 401);
+        // One more begun: the oldest goes, with the next it was given and never used.
+        let unused = said_back(&token(&w, &held[1]).await);
+        w.clock.advance(1);
+        for _ in 0..SESSIONS_MOST {
+            w.started(&bind(1)).await;
+        }
+        for cookie in [&held[1], &unused] {
+            assert_eq!(token(&w, cookie).await.status, 401);
+        }
+    }
+
+    /// More renewals at once than a device has sessions, each having read the
+    /// session before any replaced it, their answers coming in any order.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn any_number_of_renewals_at_once_come_to_one_next_cookie() {
+        let w = World::new("burst").await;
+        let first = w.started(&bind(1)).await;
+        w.clock.advance(SESSION_TURNS);
+        let value = first.split_once('=').unwrap().1.to_owned();
+        let kept_as = session_digest(&value, &bind(1));
+        let read = w.auth.keys.device_session(&kept_as, w.auth.record.now()).unwrap().unwrap();
+        let most = SESSIONS_MOST * 2;
+        let gate = Arc::new(std::sync::Barrier::new(most));
+        let renewals: Vec<_> = (0..most)
+            .map(|_| {
+                let (auth, read, kept_as, value, gate) = (w.auth.clone(), read.clone(), kept_as.clone(), value.clone(), gate.clone());
+                std::thread::spawn(move || {
+                    gate.wait();
+                    auth.turned(&read, &kept_as, &value, &bind(1), auth.record.now()).unwrap().expect("still a session").expect("a next cookie").0
+                })
+            })
+            .collect();
+        let given: Vec<String> = renewals.into_iter().map(|renewal| renewal.join().unwrap()).collect();
+        assert!(given.iter().all(|next| *next == given[0]), "one next, whichever answer comes last: {given:?}");
+        let name = first.split_once('=').unwrap().0;
+        // The browser keeps the one that came last: the first given.
+        assert_eq!(token(&w, &format!("{name}={}", given[0])).await.status, 200);
+        w.clock.advance(SESSION_OVERLAP);
+        assert_eq!(token(&w, &format!("{name}={}", given[0])).await.status, 200, "and signs in by it alone");
+        assert_eq!(token(&w, &first).await.status, 401);
+    }
+
+    #[tokio::test]
+    async fn signing_out_ends_the_cookie_before_and_the_one_after_too() {
+        let w = World::new("end-both").await;
+        for by_the_next in [true, false] {
+            let first = w.started(&bind(1)).await;
+            w.clock.advance(SESSION_TURNS);
+            let next = said_back(&token(&w, &first).await);
+            assert_eq!(token(&w, &next).await.status, 200);
+            w.ask("end", &[(BIND_HEADER, &bind(1)), ("Cookie", if by_the_next { &next } else { &first })]).await;
+            for cookie in [&first, &next] {
+                assert_eq!(token(&w, cookie).await.status, 401);
+            }
+        }
+    }
+
+    /// Over plain http a browser has nothing but its session, and gave its
+    /// token up for it.
+    #[tokio::test]
+    async fn a_session_is_still_good_once_the_feature_is_turned_off_and_no_other_is_begun() {
+        let w = World::new("off").await;
+        let off = turned_off(&w);
+        assert!(off.answer(&head("token", HERE, "localhost:7420", &[(BIND_HEADER, &bind(1))])).await.is_none(), "nobody has one");
+        let cookie = w.started(&bind(1)).await;
+        let lines = [(BIND_HEADER, bind(1)), ("Cookie", cookie), (TOKEN_HEADER, TOKEN.to_owned())];
+        let lines: Vec<(&str, &str)> = lines.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        let answer = off.answer(&head("token", HERE, "localhost:7420", &lines)).await.unwrap();
+        assert_eq!(off.take_access(&access(&answer)), Some(w.device.clone()));
+        assert!(off.answer(&head("start", HERE, "localhost:7420", &lines)).await.is_none());
+        assert!(off.challenge().is_none());
+        assert_eq!(off.answer(&head("end", HERE, "localhost:7420", &lines)).await.unwrap().status, 200);
+        assert!(off.answer(&head("token", HERE, "localhost:7420", &lines)).await.is_none(), "nobody has one any more");
     }
 
     #[tokio::test]
@@ -544,7 +771,10 @@ mod tests {
             BrowserKey(EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, made.as_ref(), &random).unwrap())
         }
         fn add(&self) -> DeviceKeyAdd {
-            DeviceKeyAdd { public_key: URL_SAFE_NO_PAD.encode(self.0.public_key().as_ref()) }
+            self.add_with(TOKEN)
+        }
+        fn add_with(&self, token: &str) -> DeviceKeyAdd {
+            DeviceKeyAdd { public_key: URL_SAFE_NO_PAD.encode(self.0.public_key().as_ref()), token: token.into() }
         }
         fn proof(&self, device: &DeviceId, key: &str, message: &[u8]) -> DeviceProof {
             let sig = self.0.sign(&ring::rand::SystemRandom::new(), message).unwrap();
@@ -557,7 +787,7 @@ mod tests {
         let w = World::new("proof").await;
         let other = w.pair("Another", "another-token").await;
         let own = BrowserKey::new();
-        let kept = w.auth.keep_key(Some(w.device.as_str()), &own.add());
+        let kept = w.auth.keep_key(Some(w.device.as_str()), &own.add()).await;
         let (key, hub) = (kept.key.unwrap(), kept.hub_key.unwrap());
         let nonce = w.auth.challenge().unwrap();
         assert_ne!(nonce, w.auth.challenge().unwrap());
@@ -573,19 +803,58 @@ mod tests {
         assert_eq!(w.auth.proved(&stranger, &nonce).unwrap(), None, "another key");
         // A key kept after takes the place of the one before.
         let next = BrowserKey::new();
-        assert_ne!(w.auth.keep_key(Some(device.as_str()), &next.add()).key, Some(key));
+        assert_ne!(w.auth.keep_key(Some(device.as_str()), &next.add()).await.key, Some(key));
         assert_eq!(w.auth.proved(&good, &nonce).unwrap(), None);
     }
 
     #[tokio::test]
-    async fn only_a_point_from_a_devices_own_line_is_kept() {
+    async fn only_a_point_of_the_curve_from_a_devices_own_line_is_kept() {
         let w = World::new("keys").await;
         let own = BrowserKey::new().add();
-        assert!(w.auth.keep_key(None, &own).error.is_some());
-        for bad in ["", "AAAA", "not base64!"] {
-            assert!(w.auth.keep_key(Some(w.device.as_str()), &DeviceKeyAdd { public_key: bad.into() }).error.is_some(), "{bad:?}");
+        assert!(w.auth.keep_key(None, &own).await.error.is_some());
+        // 65 bytes that begin as a point does, and are none of the curve's.
+        let mut off = URL_SAFE_NO_PAD.decode(&own.public_key).unwrap();
+        off[64] ^= 1;
+        let off = URL_SAFE_NO_PAD.encode(off);
+        for bad in ["", "AAAA", "not base64!", &off, &URL_SAFE_NO_PAD.encode([4u8; 65])] {
+            let kept = w.auth.keep_key(Some(w.device.as_str()), &DeviceKeyAdd { public_key: bad.into(), token: TOKEN.into() }).await;
+            assert_eq!(kept.error.as_deref(), Some("that is no device key"), "{bad:?}");
         }
         assert!(w.auth.keys.device_key(&w.device).unwrap().is_none());
+    }
+
+    /// A script in the page has the line, a session's access token and
+    /// signatures by the key at hand. None of them has a key of its own kept,
+    /// which it could sign in with from elsewhere.
+    #[tokio::test]
+    async fn a_key_is_kept_on_the_devices_own_token_alone_and_one_replaced_is_told() {
+        let w = World::new("key-proof").await;
+        w.pair("Another", "another-token").await;
+        let device = Some(w.device.as_str());
+        let session = w.ask("start", &[(BIND_HEADER, &bind(1)), (TOKEN_HEADER, TOKEN)]).await;
+        let theirs = BrowserKey::new();
+        let refused = |what: &'static str, kept: DeviceKeyKept| assert!(kept.key.is_none() && kept.error.is_some(), "{what}: {kept:?}");
+        for (what, token) in [("none", ""), ("a session's access token", access(&session).as_str()), ("another device's", "another-token"), ("nobody's", "guessed")] {
+            refused(what, w.auth.keep_key(device, &theirs.add_with(token)).await);
+        }
+        assert!(w.auth.keys.device_key(&w.device).unwrap().is_none(), "a session alone never comes to a key");
+
+        let own = BrowserKey::new();
+        let key = w.auth.keep_key(device, &own.add()).await.key.expect("kept, with its token");
+        for token in ["", access(&session).as_str()] {
+            refused("in place of the one it has", w.auth.keep_key(device, &theirs.add_with(token)).await);
+        }
+        let nonce = w.auth.challenge().unwrap();
+        let proof = own.proof(&w.device, &key, &device_proof_message(HUB, w.device.as_str(), &nonce));
+        assert_eq!(w.auth.proved(&proof, &nonce).unwrap(), Some(w.device.clone()), "its own is as it was");
+
+        // Its own key said again is no news; another in its place is, once.
+        let notices = || async { w.auth.record.read(|store| store.all::<pill_proto::Notice>()).await.unwrap() };
+        w.auth.keep_key(device, &own.add()).await;
+        assert_eq!(notices().await.len(), 0);
+        assert!(w.auth.keep_key(device, &theirs.add()).await.key.is_some());
+        let told = notices().await;
+        assert!(told.len() == 1 && format!("{told:?}").contains("A browser has a new key"), "{told:?}");
     }
 
     #[tokio::test]
@@ -593,7 +862,7 @@ mod tests {
         let w = World::offering("unoffered", false).await;
         assert!(w.auth.answer(&head("start", HERE, "localhost:7420", &[(BIND_HEADER, &bind(1)), (TOKEN_HEADER, TOKEN)])).await.is_none());
         assert!(w.auth.challenge().is_none());
-        assert!(w.auth.keep_key(Some(w.device.as_str()), &BrowserKey::new().add()).error.is_some());
+        assert!(w.auth.keep_key(Some(w.device.as_str()), &BrowserKey::new().add()).await.error.is_some());
         let on = World::new("no-such-path").await;
         assert!(on.auth.answer(&head("other", HERE, "localhost:7420", &[])).await.is_none());
     }

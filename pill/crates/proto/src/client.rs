@@ -500,9 +500,9 @@ pub enum ClientFrame {
     /// signs. It names no device, so it tells whoever asks nothing. Only to a
     /// hub that offered [`crate::features::WEB_TOKEN_HARDENING_FEATURE`].
     DeviceProve,
-    /// The public half of this device's own key, from a line already let in as
-    /// the device: kept beside it, in place of any before. Answered
-    /// [`FeedFrame::DeviceKeyKept`].
+    /// The public half of this device's own key, with the device's own token,
+    /// from a line already let in as the device: kept beside it, in place of
+    /// any before. Answered [`FeedFrame::DeviceKeyKept`].
     DeviceKeyAdd(DeviceKeyAdd),
     /// A frame from a newer client.
     #[serde(other)]
@@ -666,9 +666,18 @@ pub struct DeviceChallenge {
 
 /// A device's public key: an uncompressed P-256 point (65 bytes), unpadded
 /// base64url.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceKeyAdd {
     pub public_key: String,
+    /// The device's own token. A line may have been let in by less (a session,
+    /// or the key before), which gives a device no new way in.
+    pub token: String,
+}
+
+impl std::fmt::Debug for DeviceKeyAdd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceKeyAdd").field("public_key", &self.public_key).finish_non_exhaustive()
+    }
 }
 
 /// Whether the hub kept a device's key: its name and the hub's key every
@@ -3182,7 +3191,7 @@ mod tests {
                 max_version: Some(CLIENT_VERSION),
                 features: vec!["catch_up_parts".into()],
                 low_bandwidth: true,
-            proof: None,
+                proof: None,
             }),
             ClientFrame::Pace(Pace { low_bandwidth: true, ..Pace::default() }),
             ClientFrame::Pace(Pace { low_bandwidth: true, defer_live_screens: true, live_screen_threads: vec![thread()], live_screens_received: Vec::new() }),
@@ -3650,7 +3659,7 @@ mod tests {
                 "device_token": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "push_public_key": "JrNeZCB99ODs0DEw6jiIBM4iXNmPlVfEQkZEsvQvDTo", "topic": "dev.pill.app"})),
             ("client-unregister_push", json!({"t": "unregister_push"})),
             ("client-device_prove", json!({"t": "device_prove"})),
-            ("client-device_key_add", json!({"t": "device_key_add", "public_key": "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"})),
+            ("client-device_key_add", json!({"t": "device_key_add", "public_key": "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU", "token": "0123456789abcdef"})),
             ("client-hello-proof", json!({"t": "hello", "token": "", "have": {"core": 1, "open": 2, "threads": 3}, "project": null,
                 "proof": {"device": "dev_01JD0000000000000000000016", "key": "0123456789abcdef", "sig": "c2ln"}})),
             ("client-secret_intake-get_spec", json!({"t": "secret_intake", "op": "get_spec", "token": "sit_0123456789abcdef", "hub_key": "hpk_0123456789abcdef0123"})),
