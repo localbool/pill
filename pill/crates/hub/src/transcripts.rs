@@ -135,6 +135,22 @@ pub struct ThreadView {
     /// nor holds the turn running now with it, whatever that turn waits
     /// for and after a restart too. Kept on disk.
     pub told_seq: u64,
+    /// The last end that was one the hub had cut, come late
+    /// ([`ThreadView::cut_seq`]), by its piece: no other end is ever it,
+    /// told or not. In memory only, as the three below: zero after a restart.
+    #[serde(skip)]
+    pub cut_ended_seq: u64,
+    /// How many starts and how many ends of turns were written, each once
+    /// however often its node sends it: what tells one turn since from
+    /// several.
+    #[serde(skip)]
+    pub starts: u64,
+    #[serde(skip)]
+    pub ends: u64,
+    /// The last start written before the last end was: past a start seen
+    /// earlier, that end is of a turn begun since.
+    #[serde(skip)]
+    pub ended_started_seq: u64,
     /// How the last turn ended.
     pub outcome: Option<TurnOutcome>,
     pub error: Option<String>,
@@ -3165,6 +3181,10 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
                     started_seq: row.get::<_, i64>(8)? as u64,
                     ended_seq: ended_seq as u64,
                     told_seq: row.get::<_, i64>(23)? as u64,
+                    cut_ended_seq: 0,
+                    starts: 0,
+                    ends: 0,
+                    ended_started_seq: 0,
                     outcome: outcome.as_deref().and_then(outcome_of),
                     error: row.get(11)?,
                     live: live.as_deref().and_then(live_of),
@@ -6002,6 +6022,13 @@ struct Derived {
     /// See [`ThreadView::told_seq`]: a cut turn's late end, kept and told
     /// nobody, is accounted for in the same write.
     told_seq: u64,
+    /// See [`ThreadView::cut_ended_seq`].
+    cut_ended_seq: u64,
+    /// See [`ThreadView::starts`].
+    starts: u64,
+    ends: u64,
+    /// See [`ThreadView::ended_started_seq`].
+    ended_started_seq: u64,
     /// This write saw the thread's context compacted (a compaction done,
     /// new here) and no opening sent since: what the thread's node has of
     /// its opening is gone with it, so the next turn says it all again.
@@ -6383,6 +6410,10 @@ impl Writer {
                 // Every end copied is the source's, told long ago: never
                 // told again as the fork's.
                 told_seq: finish.ended_seq,
+                cut_ended_seq: 0,
+                starts: 0,
+                ends: 0,
+                ended_started_seq: finish.started_seq,
                 // How the source's turn ended is never the fork's: nothing
                 // of it is taken up again.
                 ended_how: None,
@@ -6588,6 +6619,10 @@ impl Writer {
                                 cut_seq: view.cut_seq,
                                 cut_ended: false,
                                 told_seq: view.told_seq,
+                                cut_ended_seq: view.cut_ended_seq,
+                                starts: view.starts,
+                                ends: view.ends,
+                                ended_started_seq: view.ended_started_seq,
                                 compacted: false,
                                 compacted_seq: view.compacted_seq,
                                 nudge_at: if view.nudged_seq == view.started_seq { view.nudge_at } else { 0 },
@@ -6662,6 +6697,19 @@ impl Writer {
                     // node was away: the piece is kept, the turn stays as the
                     // hub recorded it, and nobody is told of an end again.
                     let cut_end = matches!(piece.turn, Some(TurnMark::Ended { .. })) && derived.cut_seq != 0 && piece.seq > derived.cut_seq;
+                    // Counted as they are first written alone: one already
+                    // held (a node sending it again) is no other turn's.
+                    match &piece.turn {
+                        Some(TurnMark::Started { .. }) if fresh > 0 => derived.starts += 1,
+                        Some(TurnMark::Ended { .. }) if fresh > 0 => {
+                            derived.ends += 1;
+                            derived.ended_started_seq = derived.started_seq;
+                            if cut_end {
+                                derived.cut_ended_seq = piece.seq;
+                            }
+                        }
+                        _ => {}
+                    }
                     match &piece.turn {
                         Some(TurnMark::Started { .. }) => {
                             derived.turn_open = true;
@@ -8019,6 +8067,10 @@ impl Writer {
                         view.started_seq = derived.started_seq;
                         view.ended_seq = derived.ended_seq;
                         view.told_seq = view.told_seq.max(derived.told_seq);
+                        view.cut_ended_seq = derived.cut_ended_seq;
+                        view.starts = derived.starts;
+                        view.ends = derived.ends;
+                        view.ended_started_seq = derived.ended_started_seq;
                         view.outcome = derived.outcome;
                         view.error = derived.error.clone();
                         view.ended_how = derived.ended_how;
@@ -13890,6 +13942,75 @@ mod tests {
         assert_eq!(told_on_disk(&dir), vec![(thread.to_string(), 3, 3)]);
         let (store, _out, _marks) = self::store(&dir, &node);
         assert_eq!(store.view(&thread).unwrap().told_seq, 3, "kept across a restart");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `itm_01MB4AJ34CW8X67K7EAAJ23N63`: starts and ends are counted once each,
+    /// however often sent, each end with the last start before it; a cut turn's
+    /// late end is known for that, and no other end is, accounted for or not.
+    /// None of it is kept: a restart counts afresh, and says none of it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn starts_and_ends_are_counted_once_and_a_cut_turns_end_is_known() {
+        let dir = scratch("turn-counts");
+        let mut ids = IdGen::new();
+        let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
+        let (store, _out, _marks) = store(&dir, &node);
+        let ended = || TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
+        // Starts, ends, the last end's start, the last cut one's end.
+        let counts = |store: &Transcripts| {
+            let view = store.view(&thread).unwrap();
+            (view.starts, view.ends, view.ended_started_seq, view.cut_ended_seq)
+        };
+        // Two turns' in one write.
+        hand(&store, &node, vec![mark(&thread, 1, started()), mark(&thread, 2, ended()), mark(&thread, 3, started())]).await;
+        store.flush().await;
+        assert_eq!(counts(&store), (2, 1, 1, 0));
+        // Its node sends them again: held already.
+        for piece in [mark(&thread, 2, ended()), mark(&thread, 3, started())] {
+            store.write(&node, piece).await;
+        }
+        store.flush().await;
+        assert_eq!(counts(&store), (2, 1, 1, 0), "sent again");
+        // Cut, its end late, and sent again once it is held.
+        store.set_durable(&thread, Meta::Cut(3)).await;
+        store.set_durable(&thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: None }).await;
+        hand(&store, &node, vec![mark(&thread, 4, ended())]).await;
+        store.flush().await;
+        assert_eq!(counts(&store), (2, 2, 3, 4), "the cut one's");
+        store.write(&node, mark(&thread, 4, ended())).await;
+        store.flush().await;
+        assert_eq!(counts(&store), (2, 2, 3, 4), "sent again");
+        // An end with no start, then a turn's: neither a cut one's, though
+        // accounted for.
+        hand(&store, &node, vec![mark(&thread, 5, ended()), mark(&thread, 6, started()), mark(&thread, 7, ended())]).await;
+        store.flush().await;
+        store.set_durable(&thread, Meta::Told(7)).await;
+        assert_eq!(counts(&store), (3, 4, 6, 4));
+        let said = serde_json::to_value(store.view(&thread).unwrap()).unwrap();
+        for field in ["starts", "ends", "ended_started_seq", "cut_ended_seq"] {
+            assert!(said.get(field).is_none(), "{field} is never told");
+        }
+        // A cut one that is gone on from has no end still to come.
+        hand(&store, &node, vec![mark(&thread, 8, started())]).await;
+        store.flush().await;
+        store.set_durable(&thread, Meta::Cut(8)).await;
+        hand(&store, &node, vec![mark(&thread, 9, started()), mark(&thread, 10, ended())]).await;
+        store.flush().await;
+        assert_eq!(counts(&store), (5, 5, 9, 4), "the newer one's own end");
+
+        // A copy counts none of its source's, and begins past its last start.
+        let dest: ThreadId = ids.id(2);
+        store.fork_copy(&thread, &dest, &[], 1, None).await.unwrap();
+        let view = store.view(&dest).unwrap();
+        assert_eq!((view.starts, view.ends, view.cut_ended_seq), (0, 0, 0));
+        assert!(view.started_seq != 0 && view.ended_started_seq == view.started_seq, "{view:?}");
+        drop(store);
+        let (store, _out, _marks) = self::store(&dir, &node);
+        assert_eq!(counts(&store), (0, 0, 0, 0), "counted afresh");
+        hand(&store, &node, vec![mark(&thread, 11, started()), mark(&thread, 12, ended())]).await;
+        store.flush().await;
+        assert_eq!(counts(&store), (1, 1, 11, 0));
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
