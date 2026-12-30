@@ -190,7 +190,9 @@
 .th .foot-sheet-l{display:grid;min-width:0}
 .th .foot-sheet-l>.act+.act{margin-top:0}
 .th .foot-sheet-l .sys-body{margin-bottom:8px;background:var(--control)}
-.foot-sheet-u{display:grid;margin:0;padding:0;list-style:none}
+/* (A background row's fill reaches 8px past its words: out into the sheet's margin, so they line up with the title.
+   Named by its parent too: a sheet's lists have no margin of their own, unified.css.) */
+.foot-sheet-l>.foot-sheet-u{display:grid;margin:0 -8px;padding:0;list-style:none}
 :is(.phn,.phw) .th .foot-sheet-l .sys-btn{min-height:56px}
 /* A row still waiting reads quieter by its name and its tag alike (--text-2 keeps 4.5:1; never a fade), full again under
    the pointer on a fold that opens, or open. A row with nothing to open (.sys-still) stays flat under the pointer. */
@@ -456,9 +458,11 @@ html[data-u-kb] .bd .app.r27.phn>.th[data-ph~=lt342]>.th-foot:has(>.th-qnext):ha
   .th>.desk:not([data-wide])>.desk-band>.desk-dn{--u-clear:4px;box-sizing:border-box;margin-inline-end:-4px;border:4px solid transparent;background-clip:padding-box}
   .th>.desk:not([data-wide])>.desk-band.over:not([data-says])>.desk-dn::after{inset:-4px}
 }
-/* Over messages too short for them (`data-short`, Desk.tsx): no fade as tall as they are, on the header over them. Under
-   44px of them the Desk's own goes too. */
-.bd .app.r27>.th>.desk[data-short]:not([data-wide])>.desk-band.over:not([data-says])::before,.bd .app.r27>.th>.desk[data-short=all]::before{display:none}
+/* Over messages too short for them (`data-short`, Desk.tsx): no fade as tall as they are, on the header over them. The
+   Desk's own stays, or a card scrolled there ends in a square edge right over the composer: under 44px of them it is 24px
+   tall, which they always are (a phone's own padding, 8 + 16px, app.css; 30px elsewhere). */
+.bd .app.r27>.th>.desk[data-short]:not([data-wide])>.desk-band.over:not([data-says])::before{display:none}
+.bd .app.r27>.th>.desk[data-short=all]::before{height:24px}
 /* A band with words on it (what works, what failed) keeps its ground, and the thread fades into it (canvas.css). */
 /* The thread's own scroll keeps clear of a band laid over its foot (Thread.tsx `msgs-over`, the band 44px, 50px with an
    ask in it): what the keyboard's focus or a find brings into view is brought above the band, never under it (WCAG 2.2

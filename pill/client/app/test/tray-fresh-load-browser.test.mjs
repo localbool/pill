@@ -268,7 +268,7 @@ function Pane() {
   const { peerHolding, trayItems } = useTrayRows({ id: () => ${J(ME)}, row, turns: () => TURNS as any, jobs: () => [], running: () => true, waitingByAction: () => false, startedRows, started, children });
   // The foot has room for its list (\`thread/footRoom.ts\`).
   const [open, setOpen] = createSignal(false, { ownedWrite: true });
-  const room = { drawn: () => open(), fits: () => true, open: (_: string, on: boolean) => void setOpen(on) };
+  const room = { drawn: () => open(), fits: () => true, press: (_: string, on: boolean) => void setOpen(on), fold: () => void setOpen(false) };
   return (
     <main>
       <p id="peer">{peerHolding() ?? ""}</p>

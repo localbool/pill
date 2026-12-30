@@ -37,10 +37,10 @@ export function QueuedNext<T extends { key: string }>(props: {
   const [sheet, setSheet] = createSignal(false, { ownedWrite: true });
   // Never both: a list its room comes back to under the sheet is drawn once that closes.
   const open = () => !sheet() && props.room.drawn("queued");
-  const setOpen = (on: boolean) => untrack(() => props.room).open("queued", on);
+  const fold = () => untrack(() => props.room).fold("queued");
   const press = () => {
-    if (open()) setOpen(false);
-    else if (props.room.fits()) setOpen(true);
+    if (open()) props.room.press("queued", false);
+    else if (props.room.fits()) props.room.press("queued", true);
     else setSheet(true);
   };
   // Another thread opened in the pane: folded again.
@@ -48,14 +48,14 @@ export function QueuedNext<T extends { key: string }>(props: {
     () => props.thread,
     (_, was) => {
       if (was === undefined) return;
-      setOpen(false);
+      fold();
       setSheet(false);
     },
   );
   // Emptied: folded again, so what is queued next starts folded.
   createEffect(
     () => props.items.length === 0,
-    (empty) => void (empty && setOpen(false)),
+    (empty) => void (empty && fold()),
   );
   let head: HTMLButtonElement | undefined;
   // The row the focus is on, by its `data-q`, or "head": when it leaves, the section's line takes the focus; when the
@@ -127,7 +127,8 @@ export function QueuedNext<T extends { key: string }>(props: {
           </Show>
         </section>
       </Show>
-      {/* A row that opens its sender's thread moves the address, which closes the sheet (K18). */}
+      {/* A row that opens its sender's thread moves the address, which closes the sheet (K18); a file, a picture or a long
+          paste in its words does not, and has it close first (kit/sheetAway.ts). */}
       <FootSheet
         open={sheet()}
         title={`${t("composer.box.queued")} ${props.items.length}`}

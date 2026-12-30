@@ -4,7 +4,8 @@
 // The room is the stylesheet's own sum (thread-unified.css `--foot-one`, `--foot-two`, `--foot-row`), read once the pane's
 // marks are written, so what is drawn and what caps it never differ. A list left open where its room goes (the keys come
 // up, a title takes a second line) is drawn folded, and is back as the room is; where there is room for one of two, the
-// one opened last is drawn. No sheet opens by itself.
+// one opened last is drawn. A press there says what both are: opened, that one is the only one left open; folded, neither
+// is, so the other never springs open in its place. No sheet opens by itself.
 
 import { createMemo, createSignal, flush, onSettled } from "solid-js";
 import { onPaneMarks } from "../shell/viewport";
@@ -16,8 +17,11 @@ export interface FootRoom {
   drawn: (line: FootLine) => boolean;
   /** Whether a press on the line would open its list there: room for one whole row. */
   fits: () => boolean;
-  /** Left open (drawn as the room allows), or folded. */
-  open: (line: FootLine, on: boolean) => void;
+  /** The line pressed: its list left open (drawn as the room allows), or folded; the other one's folded too, where there
+   *  is no room for two. */
+  press: (line: FootLine, on: boolean) => void;
+  /** Folded, not by a press (its thread left, its rows gone): the other one's list stays as it is. */
+  fold: (line: FootLine) => void;
 }
 
 /** `pane`: the thread's pane. `has`: whether the line is there. */
@@ -56,6 +60,10 @@ export function createFootRoom(o: { pane: () => HTMLElement | undefined; has: (l
   return {
     drawn: (line) => shown().includes(line),
     fits: () => room().one,
-    open: (line, on) => setLeft((now) => (on ? [line, ...now.filter((l) => l !== line)] : now.filter((l) => l !== line))),
+    press: (line, on) => {
+      const { two } = room();
+      setLeft((now) => [...(on ? [line] : []), ...(two ? now.filter((l) => l !== line) : [])]);
+    },
+    fold: (line) => setLeft((now) => now.filter((l) => l !== line)),
   };
 }

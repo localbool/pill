@@ -913,8 +913,10 @@ test("QueuedNext.tsx: folded by default to one disclosure line with its count, r
   assert.match(room, /const \[left, setLeft\] = createSignal<readonly FootLine\[\]>\(\[\], \{ ownedWrite: true \}\);/, "starts folded");
   assert.match(code, /const open = \(\) => !sheet\(\) && props\.room\.drawn\("queued"\);/);
   // Folded again on another thread, and once the queue for the next turn empties.
-  assert.match(code, /createEffect\(\s*\(\) => props\.thread,\s*\(_, was\) => \{\s*if \(was === undefined\) return;\s*setOpen\(false\);\s*setSheet\(false\);\s*\},\s*\);/);
-  assert.match(code, /createEffect\(\s*\(\) => props\.items\.length === 0,\s*\(empty\) => void \(empty && setOpen\(false\)\),\s*\);/);
+  assert.match(code, /createEffect\(\s*\(\) => props\.thread,\s*\(_, was\) => \{\s*if \(was === undefined\) return;\s*fold\(\);\s*setSheet\(false\);\s*\},\s*\);/);
+  assert.match(code, /createEffect\(\s*\(\) => props\.items\.length === 0,\s*\(empty\) => void \(empty && fold\(\)\),\s*\);/);
+  // Neither is a press: the background group's list stays as it is (R5, #93106).
+  assert.match(code, /const fold = \(\) => untrack\(\(\) => props\.room\)\.fold\("queued"\);/);
   // Shown only with rows; the section and its one button, as the background group's line.
   assert.match(code, /<Show when=\{props\.items\.length > 0\}>\s*<section class="th-qnext" aria-label=\{t\("composer\.box\.queued"\)\} onFocusIn=\{onFocusIn\} onFocusOut=\{onFocusOut\} data-open=\{open\(\) \? "" : undefined\}>/);
   const btn = code.slice(code.indexOf("<button"), code.indexOf("</button>"));
@@ -923,7 +925,7 @@ test("QueuedNext.tsx: folded by default to one disclosure line with its count, r
   assert.match(btn, /aria-expanded=\{open\(\) \? "true" : "false"\}/);
   assert.match(btn, /aria-controls=\{open\(\) \? id : undefined\}/);
   // Pressed: folded, open where one whole row has room, else its sheet; and it says so before (R3, #91990).
-  assert.match(code, /const press = \(\) => \{\s*if \(open\(\)\) setOpen\(false\);\s*else if \(props\.room\.fits\(\)\) setOpen\(true\);\s*else setSheet\(true\);\s*\};/);
+  assert.match(code, /const press = \(\) => \{\s*if \(open\(\)\) props\.room\.press\("queued", false\);\s*else if \(props\.room\.fits\(\)\) props\.room\.press\("queued", true\);\s*else setSheet\(true\);\s*\};/);
   assert.match(btn, /onClick=\{press\}/);
   assert.match(btn, /aria-haspopup=\{!open\(\) && !props\.room\.fits\(\) \? "dialog" : undefined\}/);
   // One icon, the chevron (no clock), then the word and the count, always (its rows are hidden while folded), in one

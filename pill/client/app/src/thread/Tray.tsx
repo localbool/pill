@@ -23,7 +23,8 @@ import { KIND, MODE, STATE, trayHeaderWords, traySayer } from "./blocks";
 import type { TrayItem } from "./blocks";
 import { t } from "../i18n/t";
 import { pair } from "./pair";
-import { FootSheet, afterSheet } from "./FootSheet";
+import { sheetAway } from "../kit/sheetAway";
+import { FootSheet } from "./FootSheet";
 import { fadeEnd } from "./footFade";
 import type { FootRoom } from "./footRoom";
 import "../i18n/catalogs/en/composer";
@@ -56,10 +57,10 @@ export function Tray(props: {
   const [sheet, setSheet] = createSignal(false, { ownedWrite: true });
   // Never both: a list its room comes back to under the sheet is drawn once that closes.
   const open = () => !sheet() && props.room.drawn("tray");
-  const setOpen = (on: boolean) => untrack(() => props.room).open("tray", on);
+  const fold = () => untrack(() => props.room).fold("tray");
   const toggle = () => {
-    if (open()) setOpen(false);
-    else if (props.room.fits()) setOpen(true);
+    if (open()) props.room.press("tray", false);
+    else if (props.room.fits()) props.room.press("tray", true);
     else setSheet(true);
   };
   // Another thread opened in the pane: folded again.
@@ -67,7 +68,7 @@ export function Tray(props: {
     () => props.thread,
     (_, was) => {
       if (was === undefined) return;
-      setOpen(false);
+      fold();
       setSheet(false);
     },
   );
@@ -144,17 +145,10 @@ export function Tray(props: {
     else if (item.thread) openThread(item.thread, item.project ?? null);
     else if (item.block) props.onShow(item.block);
   };
-  // From the sheet: it closes first, and what the row opens comes once the page has the focus again. Its focus goes back to
-  // the line until then, and gives way to what was opened.
-  let leaving = false;
+  // From the sheet: it closes first, and what the row opens comes once the page has the focus again.
   const pressInSheet = (item: TrayItem) => {
     const line = head;
-    leaving = true;
-    setSheet(false);
-    afterSheet(line, () => {
-      leaving = false;
-      press(item, line ?? document.body);
-    });
+    void sheetAway()?.then(() => press(item, line ?? document.body));
   };
   return (
     <>
@@ -209,7 +203,7 @@ export function Tray(props: {
         title={trayHeaderWords(props.items.length, !!props.waiting)}
         keys={props.items.map((i) => i.key)}
         onClose={() => setSheet(false)}
-        returnTo={() => (leaving ? null : head?.isConnected ? head : props.field())}
+        returnTo={() => (head?.isConnected ? head : props.field())}
       >
         <ul class="foot-sheet-u">
           <TrayRows items={props.items} onPress={pressInSheet} />

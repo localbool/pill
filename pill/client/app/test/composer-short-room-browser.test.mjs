@@ -2,8 +2,8 @@
 //
 // - What lies over the messages lies over them alone (Thread.tsx `msgsRoom`): with a queued message or a note over the box
 //   the keys leave 24px of them, and the docked question's fade (`.rdk`) washed out the composer's top, Jump to latest's
-//   the header's line. Under 44px of them nothing is there; from 44 the button alone; from 72 the Desk's band and fade; from
-//   120 the question. Never on what is beside them, at rest or while the composer slides with the keys.
+//   the header's line. Under 44px of them only the Desk's own fade is there, never from above them; from 44 the button too;
+//   from 72 the Desk's band and its fade; from 120 the question. Never on what is beside them, at rest or while the composer slides with the keys.
 // - The composer's tool row is whole above the keys, every button of it under a finger, whatever stands over it: the
 //   Queued and background lines, folded or open, a queued message, a note, a long draft. An open list gives up its height
 //   first (thread-unified.css `--foot-one`), under a title of one line or two; where even the folded line has no room
@@ -11,6 +11,7 @@
 // - An open list is whole rows, then a peek at the next one that fades out while there is more; its last row is whole at the
 //   end of the scroll. Where not one row has room (a phone on its side) the line opens them in a sheet instead
 //   (thread/footRoom.ts), and room for one list of two draws the one opened last.
+//   Folded there, neither is open; a file or a long paste a sheet's row opens closes the sheet first.
 // - A short open list takes no more of a long draft than it stands on (`--th-lists`): 240px of it on a desktop and a tablet.
 //
 //   PILL_SHOTS=<dir>: a picture of each state too.
@@ -96,7 +97,7 @@ const washed = (l) =>
       : null;
 /** What is over them, by the height they have (`msgsRoom`), the reader scrolled up. */
 const laid = (l) => {
-  const got = [l.jump, l.fades, l.dock !== null], want = [l.msgs >= 44, l.msgs >= 44, l.msgs >= 120];
+  const got = [l.jump, l.fades, l.dock !== null], want = [l.msgs >= 44, true, l.msgs >= 120];
   return J(got) === J(want) ? null : `over ${l.msgs}px of messages: ${J(got)}, not ${J(want)} (the button, the Desk's fade, the question)`;
 };
 /** A phone's open list: whole rows, a peek only at one that fades, the last one whole at the end of the scroll. */
@@ -256,8 +257,30 @@ test("the tool row stays whole above the keys under the Queued and background li
   await keys(457);
   await app.run(`(${TH}.querySelector('.th-qnext-h').click(), true)`);
   await app.until(`!!${TH}.querySelector('.th-foot .th-qnext-l') && !${TH}.querySelector('.th-foot .tray-l')`, 3_000);
-  await keys(0);
+  // And the one folded there leaves none: the other never springs open in its place, now or as the room comes back.
+  const drawn = async () => (await app.run(LOOK)).lists.map((x) => x.of);
+  await open(".tray-h", true);
+  assert.deepEqual(await drawn(), ["tray-l"], "one of the two");
   await open(".tray-h", false);
+  await sleep(300);
+  assert.deepEqual(await drawn(), [], "the one folded, neither open");
+  await keys(0);
+  assert.deepEqual(await drawn(), [], "nor once the keys are gone");
+  // Both left open with the room for them, the keys up, and the one still drawn folded: the same.
+  await open(".th-qnext-h", true);
+  await open(".tray-h", true);
+  await keys(457);
+  assert.deepEqual(await drawn(), ["tray-l"], "the one opened last");
+  await open(".tray-h", false);
+  await sleep(300);
+  assert.deepEqual(await drawn(), [], "that one folded, neither open");
+  await keys(0);
+  assert.deepEqual(await drawn(), [], "nor once the keys are gone");
+  // Room for both: folding one leaves the other.
+  await open(".th-qnext-h", true);
+  await open(".tray-h", true);
+  await open(".tray-h", false);
+  assert.deepEqual(await drawn(), ["th-qnext-l"], "each its own where both fit");
   // Strips over the box: the member's own queued message, and a note.
   await send(B, "And say which is cheaper");
   await app.until(`!!${TH}.querySelector(':scope>.cmp>.qs')`, 20_000);
@@ -289,6 +312,9 @@ const SHEET = `(() => { const s = [...document.querySelectorAll('.u-sheet')].fil
 const tapLine = (sel) => app.run(`(() => { const h = ${TH}.querySelector(${J(sel)}); h.focus(); h.click(); return true; })()`);
 const closed = () => app.until(`![...document.querySelectorAll('.u-sheet')].some((e) => e.getClientRects().length)`, 5_000);
 const focusOn = (sel) => app.until(`!!document.activeElement?.matches(${J(sel)})`, 5_000);
+/** From here on, the most sheets seen up at once (`window.__most`). */
+const countSheets = () =>
+  app.run(`(() => { window.__most = 0; window.__sheets?.disconnect(); (window.__sheets = new MutationObserver(() => { window.__most = Math.max(window.__most, [...document.querySelectorAll('.u-sheet')].filter((e) => e.getClientRects().length).length); })).observe(document.body, { childList: true, subtree: true, attributes: true }); return true; })()`);
 const turnTo = async (d) => {
   await app.send("Emulation.setDeviceMetricsOverride", { width: d.width, height: d.height, deviceScaleFactor: 2, mobile: true });
   await sleep(700);
@@ -339,8 +365,12 @@ test("the sheet's rows: one that opens a card closes it first; Remove keeps it u
   await sleep(400);
   const s = await app.run(SHEET), said = await app.run(`${TH}.querySelector('.tray-n').textContent.trim()`);
   assert.deepEqual([s.n, s.title], [1, said], J(s));
+  // Its rows' marks stand under the title's first letter, their fill reaching out past them, with nothing to scroll sideways.
+  const lined = await app.run(`(() => { const o = document.querySelector('.foot-sheet'), x = (e) => e.getBoundingClientRect().left, b = o.querySelector('.u-sheet-b'); return { off: x(o.querySelector('.tray-r').firstElementChild) - x(o.querySelector('.u-sheet-h h2')), wide: b.scrollWidth - b.clientWidth }; })()`);
+  assert.ok(Math.abs(lined.off) <= 2 && lined.wide <= 0, J(lined));
   await shot("side-background-sheet");
-  await app.run(`(window.__most = 0, new MutationObserver(() => { window.__most = Math.max(window.__most, [...document.querySelectorAll('.u-sheet')].filter((e) => e.getClientRects().length).length); }).observe(document.body, { childList: true, subtree: true, attributes: true }), document.querySelector('.foot-sheet .tray-r').click(), true)`);
+  await countSheets();
+  await app.run(`(document.querySelector('.foot-sheet .tray-r').click(), true)`);
   await app.until(`!!document.activeElement?.closest('.msgs [data-mc-key]')`, 8_000);
   await sleep(1_200);
   const after = await app.run(`({ card: !!document.activeElement?.closest('.msgs [data-mc-key]'), two: window.__most > 1, foot: !!document.querySelector('.foot-sheet') })`);
@@ -358,6 +388,37 @@ test("the sheet's rows: one that opens a card closes it first; Remove keeps it u
   await closed();
   await app.until(`!!document.activeElement?.closest('.cmp')`, 5_000);
   assert.equal(await app.run(`!!${TH}.querySelector('.th-qnext')`), false, "the line is gone too");
+  await turnTo(PHONE);
+});
+
+test("a file or a long paste opened from a queued row in the sheet: the sheet closes first, and the focus comes back to the line", async () => {
+  await go(C);
+  const log = Array.from({ length: 40 }, (_, i) => `2026-12-30T10:00:${String(i).padStart(2, "0")}Z INFO sweep: page ${i}`).join("\n");
+  cmd("thread.send", { thread: C, text: `The chart is in [chart.png](pill-file:///%2Fwork%2Fchart.png), and the log follows.\n\n<!-- pill:paste:sp_a -->\n${log}\n<!-- /pill:paste:sp_a -->` }, PEER);
+  await app.until(`!!${TH}.querySelector('.th-foot .th-qnext-h')`, 20_000);
+  await turnTo(side(844, 390));
+  await countSheets();
+  const middle = (sel) => app.run(`!!document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest(${J(sel)})`);
+  for (const [what, chip, opened, close] of [
+    ["a file", ".ech:not([data-paste])", ".dlo", `document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`],
+    ["a long paste", ".ech[data-paste]", ".u-sheet:not(.foot-sheet)", `document.querySelector('.u-sheet:not(.foot-sheet) .u-sheet-x').click()`],
+  ]) {
+    await tapLine(".th-qnext-h");
+    await app.until(`!!document.querySelector('.foot-sheet .foot-sheet-l .sys')`, 5_000);
+    await app.run(`(() => { const b = document.querySelector('.foot-sheet .sys-btn'); if (b.getAttribute('aria-expanded') !== 'true') b.click(); return true; })()`);
+    await app.until(`!!document.querySelector('.foot-sheet .sys-body ${chip}')`, 5_000);
+    await sleep(400);
+    await shot(`side-row-${what.split(" ").at(-1)}-before`);
+    await app.run(`(() => { const c = document.querySelector('.foot-sheet .sys-body ${chip}'); c.focus(); c.click(); return true; })()`);
+    await app.until(`!!document.querySelector('${opened}')`, 8_000);
+    await sleep(600);
+    assert.deepEqual([await app.run(`!!document.querySelector('.foot-sheet')`), await middle(opened)], [false, true], `${what}: on top, the sheet gone`);
+    assert.equal(await app.run(`window.__most`), 1, `${what}: never two sheets`);
+    await shot(`side-row-${what.split(" ").at(-1)}`);
+    await app.run(`(${close}, true)`);
+    await app.until(`!document.querySelector('${opened}')`, 5_000);
+    await focusOn(".th-qnext-h");
+  }
   await turnTo(PHONE);
 });
 
