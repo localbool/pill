@@ -640,6 +640,9 @@ test("a struck symbol is drawn inside its strike, and holds no text of the page"
   assert.match(src, /"is-rule": isRule\(b, engine\(\)\) && !inline\(\)/, "no rule is drawn through what is shown struck");
   const css = readFileSync(resolve(OFFICE, "css/redline.css"), "utf8");
   assert.match(css, /\.dlv-rl-del>\[data-words\]::before,\.dlv-rl-del::before\{content:attr\(data-words\)/);
+  // In pieces, each has its own line: the change's, drawn for them all, would stand by the change's size and not theirs.
+  assert.match(css, /\.dlv-rl-del:not\(\[data-words\]\)\{text-decoration-line:none\}/);
+  assert.match(css, /\.dlv-rl-del>\[data-words\]\{text-decoration:inherit;text-decoration-line:line-through\}/);
   // The browser would set a line through a symbol by the symbol font, off the words' own: it has one of its own at theirs.
   assert.match(css, /:is\(\.dlv-rl-del \.dlv-doc-sym,\.dlv-rl-ins \.dlv-doc-sym\.is-unknown\)\{[^}]*display:inline-block;white-space:nowrap\}/);
   // The browser's own, as the words' is, on spaces of their font: a line drawn otherwise stands off theirs by the font and the screen.

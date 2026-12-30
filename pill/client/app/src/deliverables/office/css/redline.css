@@ -25,6 +25,10 @@ html[data-mode="paper"] .dlv-redline{--rl-0:#1F5FBF;--rl-1:#7A3DB8;--rl-2:#0B6E6
 .dlv-office-doc .dlv-rl-del{color:var(--rl-struck);text-decoration:line-through solid var(--rl-ink) 1.5px}
 /* Words struck are no text of the page: drawn from their attribute, so no offset, copy, Find or note ever counts them. */
 .dlv-rl-del>[data-words]::before,.dlv-rl-del::before{content:attr(data-words);white-space:pre-wrap}
+/* Struck in pieces, words have their line each, as a symbol has: one drawn for them all stands by the change's own size,
+   not theirs, and over larger words would be too high. */
+.dlv-office-doc .dlv-rl-del:not([data-words]){text-decoration-line:none}
+.dlv-office-doc .dlv-rl-del>[data-words]{text-decoration:inherit;text-decoration-line:line-through}
 /* The browser sets a line by the font of what it runs through, and the symbol font's stands taller: over a tick it would
    step up from the words', and over a large symbol miss it. So a symbol struck, a box of its own that no line of theirs
    runs into, has its own: the browser's line again, through spaces in the words' font laid over it, so of their line's
