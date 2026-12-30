@@ -762,7 +762,7 @@ describe("a hub that offers views_ux_v2", { skip: !process.env.CHROME && "CHROME
     await go({ kind: "views" });
     await press("New view", ".vw-index");
     await app.until("!!document.querySelector('.vw-new .vw-start')", 10_000);
-    assert.deepEqual(await all(".vw-new .vw-start .vw-ln"), ["Tracker", "Dashboard", "Board", "Calendar", "Table", "Timeline"]);
+    assert.deepEqual(await all(".vw-new .vw-start .vw-ln"), ["Workbench", "Tracker", "Dashboard", "Board", "Calendar", "Table"]);
     await app.run("([...document.querySelectorAll('.vw-new .vw-start')].find((b) => b.textContent.includes('Board')).click(), true)");
     await app.until("document.querySelector('.brc .brk')?.textContent === 'New view'", 15_000);
     assert.match(await text(".brc"), /Make a new board/);

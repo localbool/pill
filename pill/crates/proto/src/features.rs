@@ -187,7 +187,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub takes `vault.replace_secret_for_ask` whatever is said here; one
     // from before does not know it, so the app asks for the password only
     // where this is said, and is refused in the ask as before where it is not.
-    redpill("vault_ask_replace_unlock", "A login the Vault password locks replaced from its ask, with the password typed there"),
+    stable("vault_ask_replace_unlock", "A login the Vault password locks replaced from its ask, with the password typed there"),
     // The hub holds its tool, commands and read to this too: unsaid, no
     // thread is offered `secret_store`, and one sent is refused.
     stable("agent_vault_writes", "Agents save new credentials into Vault and rotate agent-created ones"),
@@ -378,7 +378,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // record keeps the kit each needs. Unsaid, the hub publishes no View that
     // needs kit 3, and its guide and its lint are kit 2's
     // (`sidebar_pages::SidebarPages::with_kit`).
-    redpill("views_kit_3", "Views: the workbench kit, its colours and icons, and the Workbench shape"),
+    stable("views_kit_3", "Views: the workbench kit, its colours and icons, and the Workbench shape"),
     // The app opens the page, once the person has pressed for it and said
     // yes to the site; the hub keeps who publishes a View
     // (`SidebarPage::author`) whatever is said here. Unsaid, the app refuses
@@ -591,7 +591,7 @@ mod tests {
             crate::spotlight::SPOTLIGHT_UI_FEATURE, "linux_appimage_integration", "sidebar_view_badges",
             "outward_email_cal_drafts", "vault_login_anywhere", crate::wire::INTEGRATION_MCP_TRIGGERS_FEATURE, crate::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE,
             "asks_notices_ux_v2", "terminal", "antigravity_verification", "device_last_active", "view_references",
-            crate::vault::VAULT_CARD_SAVE_FEATURE, "multimodal_input_controls",
+            crate::vault::VAULT_CARD_SAVE_FEATURE, "multimodal_input_controls", "vault_ask_replace_unlock", "views_kit_3",
         ] {
             let token = format!("{FEATURE_PREFIX}{id}");
             for version in ["0.1.1", "1.0.0", "0.1.0-0123456789ab", "0.1.1-redpill.49"] {
@@ -671,17 +671,16 @@ mod tests {
         }
     }
 
-    /// Approved for Redpill by the owner, and lived with there first: a public
-    /// build offers kit 3 only when told to by its name or with the track.
+    /// Lived with on Redpill and approved: every build offers kit 3, told its
+    /// track or nothing, and one told to leave it out by name does not.
     #[test]
-    fn views_kit_3_is_offered_by_a_redpill_build_and_no_public_one() {
+    fn views_kit_3_is_offered_by_every_build_and_turned_off_by_name() {
         const ID: &str = "views_kit_3";
-        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Stable));
         let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
-        assert!(offers("1.0.4-redpill.7", None) && !offers("1.0.4-redpill.7", Some(&format!("-{ID}"))));
-        for public in ["0.1.1", "1.0.4", "0.1.0-0123456789ab"] {
-            assert!(!offers(public, None) && !offers(public, Some("stable")), "{public}");
-            assert!(offers(public, Some(ID)) && offers(public, Some("redpill")), "{public}, told to");
+        for version in ["0.1.1", "1.0.4", "0.1.0-0123456789ab", "1.0.4-redpill.7"] {
+            assert!(offers(version, None) && offers(version, Some("stable")) && offers(version, Some("redpill")), "{version}");
+            assert!(!offers(version, Some(&format!("-{ID}"))) && !offers(version, Some(&format!("stable,-{ID}"))), "{version}, told not to");
         }
     }
 
