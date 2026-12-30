@@ -277,7 +277,7 @@ async fn a_page_has_the_kit_only_when_it_is_made_to_have_it() {
     // Refused: another kit, a card with no page; and nothing is made or changed.
     let two = call(&s, &worker, "card_create", merge(loan.clone(), json!({ "kit": 2 }))).await.unwrap_err();
     assert_eq!(two, "`kit` is 1, the one there is, not 2");
-    assert!(call(&s, &worker, "card_create", merge(loan.clone(), json!({ "kit": "1" }))).await.unwrap_err().contains("`kit`"));
+    assert!(call(&s, &worker, "card_create", merge(loan.clone(), json!({ "kit": "1" }))).await.unwrap_err().contains("kit: invalid type"));
     assert!(call(&s, &worker, "card_create", merge(lunch(), json!({ "kit": 1 }))).await.unwrap_err().contains("alone: leave it out"));
     let poll = id_of(&call(&s, &worker, "card_create", lunch()).await.unwrap());
     assert!(call(&s, &worker, "card_update", json!({ "card": poll, "kit": 1 })).await.unwrap_err().contains("alone: leave it out"));
