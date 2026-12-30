@@ -79,6 +79,8 @@ export async function seed(app) {
 export const webkit = () => (process.env.PLAYWRIGHT_DIR ? createRequire(join(resolve(process.env.PLAYWRIGHT_DIR), "package.json"))("playwright").webkit : null);
 
 const COL = ".app.r27 > .col";
+/** The count on Home's In-app card, of the assistant's messages not read yet. */
+const CARD_COUNT = ".ia-card > .np";
 /** One of each thing that stands on a row's first line: the seed puts every one of them in the sidebar. */
 const KINDS = [".nvi", ".np", ".run.mv", ".dft", ".tr-at", ".wk", ".ogh", ".og-tag", ".ndx"];
 /** A phone's project list has no Inbox row, so no count to answer: its dock has them. */
@@ -116,6 +118,13 @@ export async function open(browser, port, s, v, { theme = "dark", rtl = false } 
     });
     if (!v.finger) await page.mouse.move(rtl ? 200 : v.width - 200, 60);
     await page.evaluate(`(document.activeElement?.blur?.(), document.querySelector('${COL}').scrollTop = 0, document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))))`);
+  };
+  // Home's list, its In-app card holding a count: the app's own stand-in conversation, one message not read yet.
+  app.home = async () => {
+    const feed = { rev: 1, thread: "thr_stand_in", typing: false, in_app_read_at: 1, messages: [{ message_id: "m1", side: "in", text: "Moved to Thursday, 15:00.", at: Date.now() - 60_000 }], reactions: {} };
+    await page.evaluate(`__pill.inApp.standIn(${J({ feed })}).then(() => (__pill.go({ project: null, screen: { kind: "none" } }), document.documentElement.dir = ${J(rtl ? "rtl" : "ltr")}, true))`);
+    await until(`!!document.querySelector('${COL} ${CARD_COUNT}')`);
+    await page.evaluate("document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))");
   };
   return app;
 }
@@ -188,7 +197,7 @@ export const TILES = `(() => {
   if (home && !home.querySelector('.rail-n')) { made = document.createElement('b'); made.className = 'rail-n num'; made.textContent = '3'; home.append(made); }
   const out = [...document.querySelectorAll('.app.r27 > :is(.rail, .sft) .pic.ltr, .app.r27 > .rail .rail-n, .app.r27 > .col .np')].filter(seen).map((e) => {
     const b = box(e), l = line1(e);
-    return { what: e.matches('.pic') ? (e.closest('.wsb') ? 'member tile' : 'project tile') : e.matches('.np') ? 'count pill' : 'rail count', text: e.textContent.trim().slice(0, 3), w: r2(b.width), h: r2(b.height), off: r2(l.mid - (b.top + b.height / 2)), out: r2(Math.max(0, b.top - l.top, l.bottom - b.bottom, b.left - l.left, l.right - b.right)) };
+    return { what: e.matches('.pic') ? (e.closest('.wsb') ? 'member tile' : 'project tile') : e.matches('${CARD_COUNT}') ? 'card count' : e.matches('.np') ? 'count pill' : 'rail count', text: e.textContent.trim().slice(0, 3), w: r2(b.width), h: r2(b.height), off: r2(l.mid - (b.top + b.height / 2)), out: r2(Math.max(0, b.top - l.top, l.bottom - b.bottom, b.left - l.left, l.right - b.right)) };
   });
   made?.remove();
   return out;

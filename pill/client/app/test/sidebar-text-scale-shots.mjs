@@ -3,7 +3,8 @@
 //
 //   CHROME=… [PLAYWRIGHT_DIR=…] node test/sidebar-text-scale-shots.mjs <out> [--dist <built app>] [--engines webkit,chrome] [--sizes 100,125,150]
 //
-// Writes <out>/<engine>-<view>-<size>-<theme>[-rtl].png (the window), …-side.png (the sidebar alone) and measures.json.
+// Writes <out>/<engine>-<view>-<size>-<theme>[-rtl].png (the window), …-side.png (the sidebar alone), …-home.png and …-card.png
+// (Home, and its In-app card with a count) and measures.json.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -38,6 +39,11 @@ try {
           const c = await at.page.locator(".app.r27 > .col").boundingBox();
           const right = rtl ? v.width : Math.ceil(c.x + c.width), left = rtl ? Math.floor(c.x) : 0;
           await at.page.screenshot({ path: join(out, `${name}-side.png`), animations: "disabled", clip: { x: left, y: 0, width: right - left, height: v.height } });
+          // Home, its In-app card with a count: the window, and the card alone.
+          await at.home();
+          measures[name].home = await at.page.evaluate(TILES);
+          await at.page.screenshot({ path: join(out, `${name}-home.png`), animations: "disabled" });
+          await at.page.locator(".app.r27 > .col .ia-card").screenshot({ path: join(out, `${name}-card.png`), animations: "disabled" });
         }
       } finally {
         await at.close();

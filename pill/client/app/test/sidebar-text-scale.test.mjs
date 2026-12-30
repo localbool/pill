@@ -5,6 +5,8 @@
 // project's letter 5px low and out of the foot of its 20px tile. The words' line grew with the text; what stands beside
 // it was placed for a 20px line.
 //
+// Home's In-app card is measured too, with a message not read yet: its count's pill is a rule of its own (in-app.css).
+//
 // Measured in the running app on a real hub: a desktop under a mouse, an iPad on its side and upright and a phone under
 // a finger, left to right and right to left, at 85, 100, 125 and 150% (sidebar-text-scale.mjs says how each is set).
 // Chrome always; WebKit too with PLAYWRIGHT_DIR (a folder with `playwright` and its WebKit installed). PILL_DIST: another
@@ -61,6 +63,12 @@ for (const [engine, launch, skip] of ENGINES) {
               assert.deepEqual(holdsOf(v).filter((h) => !held.has(h)), [], `${size}%: the sidebar holds one of each`);
               assert.ok(rows.some((r) => r.kind === "discussion" && r.lines === 1) && rows.some((r) => r.kind === "discussion" && r.lines > 1), `${size}%: a title of one line and one of two`);
               assert.ok(["project tile", ...(v.phone ? [] : ["member tile", "count pill"])].every((w) => tiles.some((x) => x.what === w)), `${size}%: a letter in each tile, and a count: ${JSON.stringify(tiles)}`);
+              await at.home();
+              const home = await at.page.evaluate(TILES), card = home.filter((x) => x.what === "card count");
+              assert.equal(card.length, 1, `${size}%: Home's In-app card holds a count: ${JSON.stringify(home)}`);
+              tiles.push(...home);
+              if (size === 100 && (card[0].w !== 24 || card[0].h !== 20)) wrong.push(`100% card count: ${card[0].w}x${card[0].h}, drawn as 24x20`);
+              await at.list();
               if (!v.finger) {
                 for (const [what, sel, shows] of HOVERS) {
                   const got = await hovered(at, sel);
@@ -70,7 +78,7 @@ for (const [engine, launch, skip] of ENGINES) {
               }
               for (const r of rows) for (const o of r.on) if (Math.abs(o.off) > NEAR) wrong.push(`${size}% ${r.kind} "${r.row}" (${r.lines} lines): ${o.what} ${o.off}px off its first line`);
               for (const x of tiles) if (Math.abs(x.off) > NEAR || x.out > 0.5) wrong.push(`${size}% ${x.what} "${x.text}" (${x.w}x${x.h}): ${x.off}px off its middle, ${x.out}px out of it`);
-              for (const x of tiles) if (x.what === "count pill" && x.w < x.h) wrong.push(`${size}% ${x.what}: taller than wide, ${x.w}x${x.h}`);
+              for (const x of tiles) if (["count pill", "card count"].includes(x.what) && x.w < x.h) wrong.push(`${size}% ${x.what}: taller than wide, ${x.w}x${x.h}`);
               // At 100% a row is as it was drawn: 32 (a finger's 44), its first line's middle at 16 (22).
               if (size === 100) for (const r of rows) if (r.lines === 1 && r.kind !== "more" && (r.h !== (v.finger ? 44 : 32) || Math.abs(r.top - r.h / 2) > NEAR)) wrong.push(`100% ${r.kind} "${r.row}": ${r.h} tall, its line at ${r.top}`);
             }
