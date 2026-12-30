@@ -247,10 +247,14 @@ export interface UnloadWatch {
  * excused and the app is still here, the frame's guard is asked to vouch again (`ask`: false until it has vouched for the
  * frame's second load), at once and then every `VOUCH_AGAIN_MS` for as long as the frame lives, since the document it
  * went to may take any time to answer. Only the app's own document holds the port, so with no answer in `VOUCH_WAIT_S`
- * the frame is ended (`end`). Nothing is asked while the app is put away.
+ * the frame is ended (`end`). Nothing is asked, or waited for, while the app is put away or its tab hidden: a browser may
+ * hold a hidden frame's timers, its answer with them, for far longer than that. Once seen again it is asked at once, its
+ * wait begun anew.
  */
 export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeEventListener">; ask: () => boolean; end: (detail: string) => void; clock?: GuardClock }): UnloadWatch {
   const { ear } = o;
+  // A window's own; an `ear` that is no window may have none.
+  const doc = (ear as { document?: Document }).document;
   const clock = o.clock ?? realClock;
   const settling = oneWait(clock);
   const checking = oneWait(clock);
@@ -262,6 +266,8 @@ export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeE
   let doubted = false;
   let out = false;
   let waited = 0;
+  const pausedNow = () => away || doc?.visibilityState === "hidden";
+  let paused = pausedNow();
   // Counted from the app's next turn: a "Leave site?" dialog holds the app's timers, and all that came due while it was
   // open would run at once as it closes, before what the frame said is heard.
   const settle = () => settling.after(0, () => settling.after(UNLOAD_SETTLE_MS, () => (asked = hidden = false)));
@@ -278,14 +284,28 @@ export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeE
   const tick = () => {
     waited += 1;
     // Its second load not vouched for yet: that has a wait of its own (`LOADED_MS`), but only once it loads.
-    if (waited >= (out ? VOUCH_WAIT_S : LOADED_MS / TICK_MS)) return o.end(LEFT);
+    if (waited >= (out ? VOUCH_WAIT_S : LOADED_MS / TICK_MS)) {
+      stop();
+      return o.end(LEFT);
+    }
     // Asked again each second: a page that clears every timer may have lost the last ask.
     const was = out;
     send();
     if (!was && out) waited = 0;
   };
+  // Only a change counts: told twice that the app is seen, a wait under way goes on.
+  const syncPause = () => {
+    const next = pausedNow();
+    if (next === paused) return;
+    paused = next;
+    if (paused) {
+      checking.clear();
+      out = false;
+      waited = 0;
+    } else if (doubted) ask();
+  };
   // The app's own window alone: a capture listener there also hears what is dispatched at any element in the page.
-  const ours = (e: Event) => !e.target || e.target === ear || e.target === (ear as { document?: unknown }).document;
+  const ours = (e: Event) => !e.target || e.target === ear || e.target === doc;
   const onBeforeUnload = (e: Event) => {
     if (!ours(e)) return;
     asked = true;
@@ -295,17 +315,30 @@ export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeE
     if (!ours(e)) return;
     hidden = away = true;
     settling.clear();
-    checking.clear();
+    syncPause();
   };
   const onPageShow = (e: Event) => {
     if (!ours(e)) return;
     away = false;
     if (asked || hidden) settle();
-    if (doubted) ask();
+    syncPause();
+  };
+  // Not every `doc` a test stands in hears events.
+  const seen = typeof doc?.addEventListener === "function" ? doc : undefined;
+  const stop = () => {
+    done = true;
+    asked = hidden = doubted = out = false;
+    settling.clear();
+    checking.clear();
+    ear.removeEventListener("beforeunload", onBeforeUnload, true);
+    ear.removeEventListener("pagehide", onPageHide, true);
+    ear.removeEventListener("pageshow", onPageShow, true);
+    seen?.removeEventListener("visibilitychange", syncPause);
   };
   ear.addEventListener("beforeunload", onBeforeUnload, true);
   ear.addEventListener("pagehide", onPageHide, true);
   ear.addEventListener("pageshow", onPageShow, true);
+  seen?.addEventListener("visibilitychange", syncPause);
   return {
     excuses() {
       if (done || (!asked && !hidden)) return false;
@@ -313,22 +346,14 @@ export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeE
       else hidden = false;
       if (!asked && !hidden) settling.clear();
       doubted = true;
-      if (!away) ask();
+      if (!paused) ask();
       return true;
     },
     heard() {
       if (!out) return;
       out = false;
-      if (!away && !done) checking.after(VOUCH_AGAIN_MS, ask);
+      if (!paused && !done) checking.after(VOUCH_AGAIN_MS, ask);
     },
-    stop() {
-      done = true;
-      asked = hidden = doubted = out = false;
-      settling.clear();
-      checking.clear();
-      ear.removeEventListener("beforeunload", onBeforeUnload, true);
-      ear.removeEventListener("pagehide", onPageHide, true);
-      ear.removeEventListener("pageshow", onPageShow, true);
-    },
+    stop,
   };
 }

@@ -344,7 +344,7 @@ const heardByTest = (): ((frame: HTMLIFrameElement, m: unknown) => void) | undef
   return g.__PILL_TEST__ && typeof g.__pillViewHeard === "function" ? g.__pillViewHeard : undefined;
 };
 
-/** Why a view's frame was ended, beyond its loads (`LOAD_ENDS`). */
+// `onEnd`'s reason when a view leaves, for those who read it here; the others are `LOAD_ENDS`.
 export { LEFT };
 
 export interface ViewLink {

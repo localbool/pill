@@ -567,9 +567,9 @@ test("6. html-view: one that navigates on the excuse a cancelled dialog left, th
   }
 });
 
-test("7. the vouch asked for after an excused leave: held while the app is put away, asked again once back, a sleep of the machine no silence, no answer the end", async () => {
+test("7. the vouch asked for after an excused leave: held while the app is put away or its tab hidden, asked again once back, a sleep of the machine no silence, no answer the end", async () => {
   const r = await page.evaluate(() => {
-    const mk = (answers) => {
+    const mk = (answers, shown) => {
       let now = 0;
       let id = 0;
       const timers = new Map();
@@ -586,7 +586,13 @@ test("7. the vouch asked for after an excused leave: held while the app is put a
         now = to;
       };
       const ear = new EventTarget();
-      const s = { asks: 0, ends: [], answers, pending: () => timers.size, run, say: (t) => ear.dispatchEvent(new Event(t)), jump: (ms) => ((now += ms), run(0)) };
+      // The app's document, where the case is about its tab being hidden; it counts who listens.
+      const doc = shown === undefined ? undefined : Object.assign(new EventTarget(), { visibilityState: shown, live: 0 });
+      if (doc) {
+        for (const [way, by] of [["addEventListener", 1], ["removeEventListener", -1]]) doc[way] = (t, ...a) => ((doc.live += t === "visibilitychange" ? by : 0), EventTarget.prototype[way].call(doc, t, ...a));
+        ear.document = doc;
+      }
+      const s = { asks: 0, ends: [], answers, pending: () => timers.size, run, say: (t) => ear.dispatchEvent(new Event(t)), jump: (ms) => ((now += ms), run(0)), doc, show: (v) => ((doc.visibilityState = v), doc.dispatchEvent(new Event("visibilitychange"))) };
       // Answered before `ask` returns, as nothing real does: heard all the same.
       s.w = window.b.watchUnload({ ear, clock, ask: () => (s.answers === "unloaded" ? false : (s.asks++, s.answers === true && s.w.heard(), true)), end: (d) => (s.ends.push(d), s.w.stop()) });
       return s;
@@ -620,6 +626,58 @@ test("7. the vouch asked for after an excused leave: held while the app is put a
     u.w.excuses();
     u.run(19000);
     out.unloaded = [u.ends.length, (u.run(1000), u.ends.length)];
+    // Hidden, with an ask out and never answered: nothing asked, nothing waited for. Seen again: asked at once, a whole
+    // wait for it, and being told again that it is seen starts no other.
+    const h = mk(false, "visible");
+    h.say("beforeunload");
+    h.w.excuses();
+    h.run(4000);
+    const asks = h.asks;
+    h.show("hidden");
+    out.hidden = [h.pending(), (h.run(60000), h.asks - asks), h.ends.length];
+    h.show("visible");
+    out.shown = h.asks - asks;
+    h.run(3000);
+    h.show("visible");
+    h.run(1900);
+    out.shownWaiting = h.ends.length;
+    h.run(200);
+    out.shownSilent = h.ends;
+    // The same, answered once seen again; hidden while it waits to be asked again, too.
+    const k = mk(false, "visible");
+    k.say("beforeunload");
+    k.w.excuses();
+    k.run(4000);
+    k.show("hidden");
+    k.run(60000);
+    k.answers = true;
+    k.show("visible");
+    k.run(20000);
+    const kept = k.asks;
+    k.show("hidden");
+    k.run(60000);
+    out.shownAnswering = [kept, k.asks - kept, k.ends.length];
+    // Hidden from the start, its `leave` excused meanwhile: asked about once seen.
+    const l = mk(true, "hidden");
+    l.say("beforeunload");
+    out.leftHidden = [l.w.excuses(), (l.run(60000), l.asks), (l.show("visible"), l.asks)];
+    // Back from the cache into a tab still hidden: put away and hidden, it takes both to end.
+    l.show("hidden");
+    l.say("pagehide");
+    l.run(5000);
+    const was = l.asks;
+    l.say("pageshow");
+    l.run(5000);
+    out.backHidden = [l.asks - was, (l.show("visible"), l.asks - was)];
+    out.listening = [l.doc.live, (l.w.stop(), l.doc.live), l.pending()];
+    // Ended by its own wait, it has stopped itself first, whatever the one told does.
+    const own = { doc: Object.assign(new EventTarget(), { visibilityState: "visible" }), ends: 0, due: [] };
+    const at = Object.assign(new EventTarget(), { document: own.doc });
+    const self = window.b.watchUnload({ ear: at, ask: () => true, end: () => (own.ends++, at.dispatchEvent(new Event("beforeunload")), (own.after = self.excuses())), clock: { set: (fn) => own.due.push(fn), clear: () => {} } });
+    at.dispatchEvent(new Event("beforeunload"));
+    self.excuses();
+    for (let i = 0; i < 50 && own.due.length; i++) own.due.shift()();
+    out.selfStopped = [own.ends, own.after];
     // A clock that runs at once what it is given: nothing is kept as still to run, and nothing hangs.
     const cleared = [];
     const ear = new EventTarget();
@@ -629,5 +687,5 @@ test("7. the vouch asked for after an excused leave: held while the app is put a
     return out;
   });
   const LEFT = "the page left for another document";
-  assert.deepEqual(r, { none: false, once: [true, false], answering: { asks: 11, ends: [] }, away: 0, back: 1, stillWaiting: 0, silent: [LEFT], left: 0, slept: 0, unloaded: [0, 1], atOnce: [false, []] });
+  assert.deepEqual(r, { none: false, once: [true, false], answering: { asks: 11, ends: [] }, away: 0, back: 1, stillWaiting: 0, silent: [LEFT], left: 0, slept: 0, unloaded: [0, 1], hidden: [0, 0, 0], shown: 1, shownWaiting: 0, shownSilent: [LEFT], shownAnswering: [16, 0, 0], leftHidden: [true, 0, 1], backHidden: [0, 1], listening: [1, 0, 0], selfStopped: [1, false], atOnce: [false, []] });
 });
