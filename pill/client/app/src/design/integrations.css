@@ -2352,9 +2352,22 @@ html[data-u-at="phone"] .us-row.um-int-segrow > .us-row-e > .u-seg {
 .um-int-only > .um-int-only-on {
   justify-self: stretch;
 }
-.um-int-only-go {
+/* Both classes: the boards' own `.lk` is 32px in a scope, which wins a tie, so an iPad's finger never got its 44. */
+.lk.um-int-only-go {
   min-height: var(--u-tap);
   padding: 0;
+}
+/* Drawn as an ask's own link beside a part (ask-view.css), open or answered, on the page and in the thread's card: never
+   as quiet as the switch's hint over it or the facts' names. All three classes: the boards' `.scr .lk` wins a tie too.
+   No ring for the keyboard (no-focus-outline.css): the underline takes the cue, thicker, as in the line that says who
+   asked (ask-origin.css). */
+:is(.um-int-card, .um-int-rqp) .lk.um-int-only-go {
+  color: var(--u-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+:is(.um-int-card, .um-int-rqp) .lk.um-int-only-go:is(:hover, :focus-visible) {
+  text-decoration-thickness: 2px;
 }
 
 /* The phone: the kind's word is the head's second line, and the buttons wrap ("Not now" on its own line under two
@@ -2465,11 +2478,6 @@ html .um-int-rqp .um-int-asked > div > dd.um-int-answer {
 }
 .um-int-rqp .akq-b > .um-int-only-go {
   justify-self: start;
-}
-/* On a phone "Answered" takes room on the line: where who asked no longer fits after it, it has the next one. */
-.phn .um-int-rqp .akv-m {
-  flex-wrap: wrap;
-  row-gap: 4px;
 }
 /* What is asked for, then the answers: a group's gap between them, wider than the one between the facts' own rows. */
 .bd .um-int-rqp .akq.um-int-q > .akq-b {

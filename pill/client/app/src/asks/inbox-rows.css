@@ -22,8 +22,9 @@
 /* Swiped, Snooze comes in on the row's middle, beside the answer and the tick, never on its first line. */
 .bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"] ul.al.akrl>li.akr[data-sw]:not(.akd-st)>.ra{align-items:center}
 /* An answer picked over the offered one may leave the row no line of its own (`pickSays`): its title keeps its weight, and
-   a wide row its height, so nothing moves under the pointer that picked it. */
-.bd .akr.akr-cs>.ar.akr>.l1{font:var(--u-t-name)}
+   a wide row its height, so nothing moves under the pointer that picked it. An access request's row, which has no such
+   line either, names itself as an ask's does. */
+.bd .akr:is(.akr-cs,.um-int-rq)>.ar.akr>.l1{font:var(--u-t-name)}
 .bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge900"] ul.al.akrl>li.akr.akr-cs>.ar.akr.akr.akr{min-height:var(--u-row-2)}
 /* From 900px: title and what its answer does, who asked, when, the answer. */
 .bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge900"] ul.al.akrl>li.akr:not(.akno)>.ar.akr.akr{grid-template-columns:20px minmax(240px,1fr) minmax(0,200px) 76px var(--akr-ans);grid-template-areas:"pi t who at an"}

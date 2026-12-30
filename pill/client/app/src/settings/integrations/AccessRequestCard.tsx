@@ -29,6 +29,7 @@ import { useRow } from "../../sync";
 import { useModel } from "../../model";
 import { Options } from "../../asks/Options";
 import { sameContent } from "../../asks/sameContent";
+import { AskOrigin } from "../../asks/AskOrigin";
 import { ProjectTag } from "../../asks/Provenance";
 import { backToList, listPlace, openAsk } from "../../asks/openAsk";
 import { collapseExpandedAsk, expandAsk, expandedFromSplit, isAskExpanded } from "../../asks/askExpand";
@@ -53,7 +54,7 @@ import "../../design/integrations.css";
 import "../../i18n/catalogs/en/settingsInline";
 import { t } from "../../i18n/t";
 import { colon, factComma, nameComma } from "../commas";
-import { factGap } from "../../i18n/join";
+import { factGap, nameGap } from "../../i18n/join";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
@@ -103,6 +104,12 @@ export function profileSays(p: Pick<ProfileRow, "name" | "account_label" | "fiel
   if (own && p.name === own.title) return own.says;
   return [p.name, own ? own.says : p.account_label].filter(Boolean).join(factComma());
 }
+
+/**
+ * Words cut where a line may end inside them: after the `@` of each email address, so a long one on a narrow screen
+ * goes on at its domain and not mid-word. A handle (`@octo`) and any other name stay whole.
+ */
+export const atBreaks = (s: string): string[] => s.split(/(?<=[^\s@]@)(?=[^\s@]+\.[^\s@])/);
 
 /**
  * Ruling 36: the "Other machines" fact where its owner turned other machines off and the asking thread runs elsewhere:
@@ -239,7 +246,7 @@ function useRequest(id: () => string) {
   const profiles = () => profilesOf(rows.profiles(), str(row()?.integration_id));
   /** What the place had is known: its policies and the profiles have both come (an empty read is never "none"). */
   const policyKnown = () => rows.policiesLoaded() && rows.profilesLoaded();
-  return { row, thread, entry, name, profile, profiles, policy, policyKnown, place, title, named, who, onlyOn, remoteCap, cannot, projectId: () => (row()?.place?.kind === "project" ? (row()!.place as { project: string }).project : "") };
+  return { row, thread, role, entry, name, profile, profiles, policy, policyKnown, place, title, named, who, onlyOn, remoteCap, cannot, projectId: () => (row()?.place?.kind === "project" ? (row()!.place as { project: string }).project : "") };
 }
 
 type Request = ReturnType<typeof useRequest>;
@@ -378,7 +385,9 @@ function Asked(props: { name: string; entry: Entry | undefined; profile: Profile
       </div>
       <div>
         <dt>{t("settingsInline.accessRequestCard.profile")}</dt>
-        <dd>{profileSays(props.profile, props.entry)}</dd>
+        <dd>
+          <For each={atBreaks(profileSays(props.profile, props.entry))}>{(s, i) => <>{i() > 0 ? <wbr /> : ""}{s}</>}</For>
+        </dd>
       </div>
       <Show when={levelWord(props.level)}>
         {(w) => (
@@ -650,7 +659,9 @@ function RequestRow(props: { request: AccessRequestRow; showProject: boolean; sw
   const q = useRequest(() => props.request.id);
   const from = () => {
     const title = str(q.thread()?.title).trim();
-    return q.named() ? [q.named(), title && t("settingsInline.accessRequestCard.in", { title })].filter(Boolean).join(factComma()) : title || q.who();
+    const where = title && t("settingsInline.accessRequestCard.in", { title });
+    // One phrase, as the head of its page says it: "Hive in Launch prep".
+    return q.named() ? `${q.named()}${where && nameGap(q.named(), where)}${where}` : title || q.who();
   };
   // Open beside the list, its row is marked as an ask's is (NeedsYou.tsx).
   const openHere = () => {
@@ -899,8 +910,7 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
                     {t("settingsInline.accessRequestCard.answered")}
                   </span>
                 </Show>
-                <ProjectTag project={q.projectId() || null} />
-                <span class="q akv-from">{[q.who(), str(q.thread()?.title) && trailThread() !== str(q.row()?.thread) ? t("settingsInline.accessRequestCard.in", { title: str(q.thread()?.title) }) : ""].filter(Boolean).join(factComma())}</span>
+                <AskOrigin ask={{ thread: r().thread, project: q.projectId() }} thread={q.thread()} role={q.role()} inThread={!!r().thread && trailThread() === str(r().thread)} class="q akv-from" tag={<ProjectTag project={q.projectId() || null} />} />
               </div>
             </header>
             <div class="akv-b">

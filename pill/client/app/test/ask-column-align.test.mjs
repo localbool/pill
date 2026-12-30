@@ -6,8 +6,8 @@
 // say goes to the sheet the build puts last, and a new lazy screen is enough to swap them. So two things are held here:
 // where the column stands, in every frame an ask is read in; and that the two sheets, put on in either order, draw the
 // ask the same. And in its head, off the phone, the title stands on the middle of the controls beside it, a mouse's 32px
-// or a finger's 44; and under it who asked, on the middle of what comes before it: a closed ask's badge, a category word,
-// a request's project. PILL_SHOTS=<folder> keeps a picture of each.
+// or a finger's 44; and under it who asked, on the middle of what comes before it: a closed ask's badge, a category word.
+// PILL_SHOTS=<folder> keeps a picture of each.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -41,9 +41,8 @@ const COLUMN = (id) => `(() => {
 /**
  * The head's two rows, off the phone (there the title's row is the page's bar): each row's own middle (`on`: the title's,
  * and who asked, the project's name `.akp-n`, never its tile's letter) and the middles of all that shares it, CSS px. Null
- * on the phone. `before` puts the two things only other asks have before who asked into its row while it is read: a
- * category word (an ask Pill raises itself) and a project's name (an integration's access request, whose head is this same
- * row).
+ * on the phone. `before` puts what only other asks have before who asked into its row while it is read: a category word
+ * (an ask Pill raises itself).
  */
 const HEAD = (id, before = false) => `(() => {
   const v = ${VIEW(id)}, t = v.querySelector('.akv-h > .akv-tr'), m = v.querySelector('.akv-h > .akv-m'), from = m?.querySelector(':scope > .akv-from');
@@ -54,13 +53,13 @@ const HEAD = (id, before = false) => `(() => {
     const word = document.createElement('span');
     word.className = 'ntc';
     word.textContent = 'Routine';
-    put.push(word, from.querySelector('.akp').cloneNode(true));
+    put.push(word);
     for (const e of put) m.insertBefore(e, from);
   }
   const row = (on, all) => ({ on: mid(on), at: Object.fromEntries(all.filter(([, e]) => e).map(([what, e]) => [what, mid(e)])) });
   const got = {
     title: row(t.querySelector('h1'), [['Open thread', t.querySelector('.akv-acts > .ask-src')], ['Copy ID', t.querySelector('.akv-acts > .cpi')]]),
-    'who asked': row(from.querySelector('.akp-n'), [['the badge', m.querySelector(':scope > .akv-st')], ['the category word', m.querySelector(':scope > .ntc')], ["a request's project", m.querySelector(':scope > .akp > .akp-n')]]),
+    'who asked': row(from.querySelector('.akp-n'), [['the badge', m.querySelector(':scope > .akv-st')], ['the category word', m.querySelector(':scope > .ntc')]]),
   };
   put.forEach((e) => e.remove());
   return got;
@@ -188,7 +187,7 @@ for (const finger of [false, true]) {
             await app.until(`!!${VIEW(closed)}?.querySelector('.akv-m > .akv-st') && !!${VIEW(closed)}.querySelector('.akv-acts > .ask-src') && !!${VIEW(closed)}.querySelector('.akv-from .akp-n')`, 20_000);
             await settled();
             headOnOneLine(at, await app.run(HEAD(closed)), ["the badge", "Open thread", "Copy ID"]);
-            headOnOneLine(`${at}, with what other asks have`, await app.run(HEAD(closed, true)), ["the badge", "the category word", "a request's project", "Open thread", "Copy ID"]);
+            headOnOneLine(`${at}, with what other asks have`, await app.run(HEAD(closed, true)), ["the badge", "the category word", "Open thread", "Copy ID"]);
             await shot(`${f.name}-${mode}-answered`);
           }
         }

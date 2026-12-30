@@ -25,6 +25,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openAppWithRoom as openApp } from "./browser.mjs";
 import { HUB, cmd, rows } from "./deliverables-seed.mjs";
+import { holdsCalls } from "./integrations-machines.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
 
 const argv = process.argv.slice(2);
@@ -100,28 +101,8 @@ async function fromElsewhere(project) {
   cmd(app.hub, "integration.update", { connection: connected.gitlab, proxy_allowed: false });
   return asked;
 }
-/** What each machine says of its sandbox, in the hub's `integration.catalog` answer: it holds a call from elsewhere, or
- *  (`sessionStorage.__gate` "cannot") it does not. As integrations-proxy-default-shots.mjs gives it: the demo's say nothing. */
-const GATE = `(() => {
-  const nodes = ${J(connected.nodes)}, reqs = new Set(), Real = globalThis.Worker;
-  const holds = () => { try { return sessionStorage.getItem('__gate') !== 'cannot'; } catch { return true; } };
-  globalThis.Worker = class extends Real {
-    constructor(...a) {
-      super(...a);
-      this.addEventListener('message', (ev) => {
-        const d = ev.data;
-        if (!d || d.op !== 'reply' || !reqs.delete(d.req) || !d.value || typeof d.value !== 'object') return;
-        const caps = d.value.node_capabilities ?? {};
-        for (const n of nodes) caps[n] = { ...caps[n], sandboxes_integrations: holds(), sandboxes_offline_integrations: holds(), online: true };
-        d.value.node_capabilities = caps;
-      });
-    }
-    postMessage(m, ...rest) {
-      if (m?.op === 'get' && m.ask?.what === 'read' && m.ask.name === 'integration.catalog') reqs.add(m.req);
-      return super.postMessage(m, ...rest);
-    }
-  };
-})();`;
+/** Each machine holds a call from elsewhere, or (`sessionStorage.__gate` "cannot") it does not. */
+const GATE = holdsCalls(connected.nodes);
 
 async function frame(f, mode) {
   if (touched && !f.finger) {

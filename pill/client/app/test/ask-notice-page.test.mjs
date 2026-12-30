@@ -314,7 +314,7 @@ test("on a phone where an ask or a notice came from never runs into what follows
         await clean(linked, `an ask of ${NAME}, its task a link, ${at}`, [NAME, TASK]);
         await shot(`row-ask-linked-${width}-${theme}`);
         await fromList(unlinked);
-        assert.equal(await app.run(`${VIEW(unlinked)}.querySelector('.akv-from > .ask-from-i')?.textContent`), TASK, "the task's title, no link");
+        assert.equal(await app.run(`${VIEW(unlinked)}.querySelector('.akv-from .ask-from-i')?.textContent`), TASK, "the task's title, no link");
         await clean(unlinked, `a Home ask, its task no link, ${at}`, ["Home", TASK]);
         assert.ok(await app.run(`(() => { const n = ${VIEW(unlinked)}.querySelector('.akv-from .akp-n'); return n.scrollWidth <= n.clientWidth; })()`), `a short place is said whole, ${at}`);
         await shot(`row-ask-unlinked-${width}-${theme}`);

@@ -246,7 +246,7 @@ const VIEW_CARD = (afterExpr, keep = false) => `(async () => {
   fx.className = 'ask stage3-fx';
   fx.setAttribute('aria-label', 'Close the stale bugs?');
   fx.innerHTML = '<h3><span>Close the stale bugs?</span><span class="ask-end"><button type="button" class="ib" aria-label="Fixture control">x</button></span></h3>' +
-    '<p class="q wh ask-from ask-from-view"><span class="ask-from-v">via view \u201c<a class="ask-from-l" href="#fx-view">Open bugs</a>\u201d</span><span>, about </span><a class="ask-from-l" href="#fx-task">Triage the stale bugs</a></p>' +
+    '<p class="q wh ask-from ask-from-view"><span class="ask-from-t" dir="auto"><span class="ask-from-v">via view \u201c<a class="ask-from-l" href="#fx-view"><bdi>Open bugs</bdi></a>\u201d</span><span>, about </span><a class="ask-from-l" href="#fx-task"><bdi>Triage the stale bugs</bdi></a></span></p>' +
     '<div class="pt"><div class="akm"><p>Close the three bugs untouched for 90 days?</p></div></div>';
   after.after(fx);
   try {
@@ -312,14 +312,14 @@ const ATT_CARD = (afterExpr, keep = false) => `(async () => {
     fx.className = 'ask stage3-fx';
     fx.setAttribute('aria-label', title);
     fx.innerHTML = '<h3><span>' + title + '</span><span class="ask-end"><button type="button" class="ib" aria-label="Fixture control">x</button></span></h3>' +
-      '<p class="q wh ask-from">' + line + '</p>' +
+      '<p class="q wh ask-from"><span class="ask-from-t" dir="auto">' + line + '</span></p>' +
       '<ul class="ask-att" aria-label="Attached"><li><button type="button" class="ask-att-pic" aria-label="Open dashboard.png" title="dashboard.png"></button></li>' +
       '<li><button type="button" class="ask-att-c" title="proxy-restart-plan.md"><span class="one">proxy-restart-plan.md</span></button></li></ul>' +
       '<div class="pt"><div class="akm"><p>Restart it now?</p></div></div>';
     return fx;
   };
-  const one = card('Restart the staging proxy?', '<span>Hive</span><span> in </span><a class="ask-from-l" href="#fx-thread">Ship the proxy fix</a>');
-  const two = card('Rotate the proxy keys?', '<span>Hive</span><span> in </span><a class="ask-from-l" href="#fx-thread">Ship the proxy fix</a><span>, about </span><a class="ask-from-l" href="#fx-task">Rotate the keys before Friday</a>');
+  const one = card('Restart the staging proxy?', '<span>Hive</span><span> in </span><a class="ask-from-l" href="#fx-thread"><bdi>Ship the proxy fix</bdi></a>');
+  const two = card('Rotate the proxy keys?', '<span>Hive</span><span> in </span><a class="ask-from-l" href="#fx-thread"><bdi>Ship the proxy fix</bdi></a><span>, about </span><a class="ask-from-l" href="#fx-task"><bdi>Rotate the keys before Friday</bdi></a>');
   after.after(one, two);
   try {
     const placed = await (${PLACE})(one, 'start', [one, two].flatMap((fx) => [...fx.querySelectorAll('.ask-from-l'), fx.querySelector('.ask-att')]));
@@ -381,12 +381,12 @@ const VIEW_ORIGIN = (keep = false, view = "Open bugs", task = "Triage the stale 
   if (!row || !real) return null;
   const fx = document.createElement('p');
   fx.className = 'q akv-from ask-from ask-from-view stage3-fx';
-  fx.innerHTML = '<span class="ask-from-v">via view \u201c<a class="ask-from-l" href="#fx-view"></a>\u201d</span><span>, about </span><a class="ask-from-l" href="#fx-task"></a>';
+  fx.innerHTML = '<span class="ask-from-t" dir="auto"><span class="ask-from-v">via view \u201c<a class="ask-from-l" href="#fx-view"><bdi></bdi></a>\u201d</span><span>, about </span><a class="ask-from-l" href="#fx-task"><bdi></bdi></a></span>';
   const tag = real.querySelector(':scope > .akp');
   if (tag) fx.prepend(tag.cloneNode(true));
   const [lv, lt] = fx.querySelectorAll('.ask-from-l');
-  lv.textContent = ${J(view)};
-  lt.textContent = ${J(task)};
+  lv.firstElementChild.textContent = ${J(view)};
+  lt.firstElementChild.textContent = ${J(task)};
   real.style.display = 'none';
   real.dataset.stage3Hid = '1';
   real.before(fx);
