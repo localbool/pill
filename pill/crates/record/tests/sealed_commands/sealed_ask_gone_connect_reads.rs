@@ -3,8 +3,8 @@
 //! (`routine::ask_in_reach`, `sealed_ask_routine_reach.rs`).
 //!
 //! `setting::named_sealed_for` (under `ask_sealed_for`, so
-//! `Viewer::sees_ask`, and `ask_parts_sealed_for`, so the hub's reads
-//! through `SqliteStore::asks_sealed_by_parts`) skipped a named account or
+//! `Viewer::sees_ask`, and so the hub's reads, through
+//! `SqliteStore::asks_kept_from`) skipped a named account or
 //! connection that was not there. Once the member removed a sealed
 //! compartment's account (`account::remove_row` removes the row, then
 //! withdraws its sign-in), the record's own sign-in for it (in no project,
@@ -80,11 +80,11 @@ fn thread_row(w: &World, thread: &ThreadId) -> Thread {
     w.store.find::<Thread>(thread.as_str()).unwrap().expect("the thread")
 }
 
-/// Whether `thread`'s check of an ask's parts holds `ask` from it
-/// (`ask_parts_sealed_for`, as the hub's reads ask it).
+/// Whether the record holds `ask`, for what its parts name, from `thread`
+/// (`SqliteStore::asks_kept_from`, as the hub's reads ask it).
 fn parts_hold(w: &World, thread: &ThreadId, ask: &AskId) -> bool {
     let row = w.ask(ask);
-    w.store.asks_sealed_by_parts(&thread_row(w, thread), [&row]).unwrap().contains(ask)
+    w.store.asks_kept_from(&thread_row(w, thread), [&row]).unwrap().contains(ask)
 }
 
 fn starting(ask: &AskId) -> Command {

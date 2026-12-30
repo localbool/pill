@@ -62,6 +62,14 @@ pub(crate) fn removed_since(conn: &Connection, id: &str, since: Revision) -> R<O
     })
 }
 
+/// Whether an item there now is owed by a thread removed after `since`
+/// ([`removed_since`]), by the two rows' columns alone: neither is read.
+pub(crate) fn owner_removed_since(conn: &Connection, item: &str, since: Revision) -> R<bool> {
+    Ok(conn
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM r_item i CROSS JOIN r_thread t ON t.id = i.thread WHERE i.id = ? AND i.gone = 0 AND t.gone = 1 AND t.rev > ?)")?
+        .query_row(params![item, since.0 as i64], |row| row.get(0))?)
+}
+
 fn origin_kind(origin: &ThreadOrigin) -> &'static str {
     match origin {
         ThreadOrigin::Member { .. } => "member",

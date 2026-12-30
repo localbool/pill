@@ -4678,30 +4678,34 @@ impl SqliteStore {
         })
     }
 
-    /// Of `asks`, the ids of those the thread `reader` is kept from by what
-    /// their setting and sign-in parts name across a sealed wall, as
-    /// `Viewer::sees_ask` keeps them (`ask_sealed_for`'s check of its
-    /// parts): a setting's project, targets, named row, thread, reach
-    /// target, places or connection; a sign-in's connection or account.
-    /// Its own project, threads and items are the caller's to weigh (the
-    /// hub's reads do, by their sight). An ask with no such part is never
-    /// among them, and none is read for it. Read as they lie, borrowed
-    /// (a slice of asks, or the asks a caller already holds by reference),
-    /// never copied.
-    pub fn asks_sealed_by_parts<'a>(&self, reader: &Thread, asks: impl IntoIterator<Item = &'a Ask>) -> Result<std::collections::HashSet<AskId>, StoreError> {
-        let naming: Vec<&Ask> = asks.into_iter().filter(|ask| reduce::setting::names_by_parts(ask)).collect();
-        if naming.is_empty() {
-            return Ok(std::collections::HashSet::new());
-        }
+    /// Of `asks`, the ids of those the thread `reader` is kept from by
+    /// `Viewer::sees_ask`, the rule its commands go by, where they name what
+    /// the hub's reads do not weigh by their own sight
+    /// (`setting::names_past_hub_sight`): what a setting or sign-in part
+    /// names, a raiser other than the thread the ask is on, and an item's
+    /// owner removed since the ask was raised. Any other ask is never among
+    /// them, seen or not: its project, threads and items are the caller's to
+    /// weigh. Read as they lie, borrowed (a slice of asks, or the asks a
+    /// caller already holds by reference), never copied.
+    pub fn asks_kept_from<'a>(&self, reader: &Thread, asks: impl IntoIterator<Item = &'a Ask>) -> Result<std::collections::HashSet<AskId>, StoreError> {
         self.reading_as(&Actor::Hub, |ctx| {
-            let viewer = reduce::sight::Viewer::thread(ctx, reader)?;
-            let mut sealed = std::collections::HashSet::new();
-            for ask in naming {
-                if reduce::setting::ask_parts_sealed_for(ctx, &viewer.mine, Some(&reader.id), reader.project.as_ref(), ask)? {
-                    sealed.insert(ask.id.clone());
+            let mut naming = Vec::new();
+            for ask in asks {
+                if reduce::setting::names_past_hub_sight(ctx, ask)? {
+                    naming.push(ask);
                 }
             }
-            Ok(sealed)
+            let mut kept = std::collections::HashSet::new();
+            if naming.is_empty() {
+                return Ok(kept);
+            }
+            let viewer = reduce::sight::Viewer::thread(ctx, reader)?;
+            for ask in naming {
+                if !viewer.sees_ask(ctx, ask)? {
+                    kept.insert(ask.id.clone());
+                }
+            }
+            Ok(kept)
         })
     }
 

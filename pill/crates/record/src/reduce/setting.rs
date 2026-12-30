@@ -3123,11 +3123,40 @@ pub(crate) fn ask_items(ask: &Ask) -> impl Iterator<Item = &ItemId> {
 /// after the ask was raised: its row as it was kept. None while it is there,
 /// and none for one removed before: the item was its project's alone by the
 /// time the ask was raised about it.
-fn owner_since_removed(ctx: &Ctx, ask: &Ask, item: &Item) -> R<Option<Thread>> {
+pub(crate) fn owner_since_removed(ctx: &Ctx, ask: &Ask, item: &Item) -> R<Option<Thread>> {
     let Some(owner) = &item.thread else { return Ok(None) };
-    // One being raised in this change has no revision yet.
-    let raised = if ask.created_rev == Revision::ZERO { ctx.rev } else { ask.created_rev };
-    super::registry::removed_since(ctx.conn, owner.as_str(), raised)
+    super::registry::removed_since(ctx.conn, owner.as_str(), raised_rev(ctx, ask))
+}
+
+/// The revision an ask was raised at: this change's for one being raised in
+/// it, which has none yet.
+fn raised_rev(ctx: &Ctx, ask: &Ask) -> Revision {
+    if ask.created_rev == Revision::ZERO {
+        ctx.rev
+    } else {
+        ask.created_rev
+    }
+}
+
+/// Whether an ask names something only the record weighs, past the project,
+/// threads and items the hub's reads weigh by their own sight
+/// (`pill_hub::reads::ask_seen`): a setting or sign-in part
+/// ([`names_by_parts`]), a raiser other than the thread it is on, or an item
+/// whose owner was removed since it was raised ([`owner_since_removed`]).
+/// The hub then goes by [`Viewer::sees_ask`] too
+/// (`SqliteStore::asks_kept_from`): what that comes to weigh besides is
+/// named here, once.
+pub(crate) fn names_past_hub_sight(ctx: &Ctx, ask: &Ask) -> R<bool> {
+    if names_by_parts(ask) || matches!(&ask.raised.by, Actor::Thread { thread } if ask.thread.as_ref() != Some(thread)) {
+        return Ok(true);
+    }
+    let raised = raised_rev(ctx, ask);
+    for item in ask_items(ask) {
+        if super::registry::owner_removed_since(ctx.conn, item.as_str(), raised)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `project`'s Hive sees the whole of `ask`, as a Hive thread of it
@@ -3238,22 +3267,10 @@ fn ask_sealed_for(ctx: &Ctx, mine: &Reaching, me: Option<&ThreadId>, own: Option
     Ok(!placed && !any_live_side && !any_sealed_resource && !open()?)
 }
 
-/// Whether what an ask's setting and sign-in parts name alone is across a
-/// sealed wall from `mine` (`ask_sealed_for`'s check of its parts, never
-/// its own project, threads or items): a setting's project, the projects
-/// it targets, a named row's projects, its thread, a reach target, a
-/// place or a connection; a sign-in's connection or account. The hub's
-/// reads hold such an ask back with it (`pill_hub::reads::ask_seen`),
-/// which decide the rest by the caller's sight.
-pub(crate) fn ask_parts_sealed_for(ctx: &Ctx, mine: &Reaching, me: Option<&ThreadId>, own: Option<&ProjectId>, ask: &Ask) -> R<bool> {
-    let named = parts_named(ctx, ask)?;
-    Ok(named_sealed_for(ctx, mine, me, own, named)?.sealed)
-}
-
-/// Whether an ask has a part [`ask_parts_sealed_for`] reads: a setting's
-/// change or a sign-in. The hub's reads skip the record's check of parts
-/// only for an ask this says has none (`pill_record::ask_names_by_parts`),
-/// so a part kind the check comes to weigh is named here, once.
+/// Whether an ask has a part [`parts_named`] reads: a setting's change or a
+/// sign-in. The hub's reads skip the record's check of an ask's parts only
+/// where this says it has none ([`names_past_hub_sight`]), so a part kind
+/// the check comes to weigh is named here, once.
 pub fn names_by_parts(ask: &Ask) -> bool {
     ask.parts.iter().any(|part| matches!(&part.spec, PartSpec::Connect { .. } | PartSpec::Change { of: Some(ChangeOf::Setting { .. }), .. }))
 }
@@ -3287,8 +3304,9 @@ fn named_sealed_for(ctx: &Ctx, mine: &Reaching, me: Option<&ThreadId>, own: Opti
     // viewer does not see (`sees_thread`, both ways: an open thread outside
     // projects from sealed work, too) keeps the ask from it outright. The
     // viewer's own thread is never sealed from it, but still places the ask.
-    // One removed places nothing, yet the wall it stood behind stands: it is
-    // read as it was kept. Only one the record never had is passed over.
+    // One removed is read as it was kept: its projects place the ask and its
+    // wall stands, as while it was there, but it is no live side of it. Only
+    // one the record never had is passed over.
     for thread in &threads {
         let other = match ctx.get::<Thread>(thread.as_str())? {
             Some(there) => {

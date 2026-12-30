@@ -3731,7 +3731,14 @@ pub(crate) fn move_(ctx: &mut Ctx, a: &ItemMove) -> R<Output> {
     let owner_carried = super::git::owner_carried(ctx, &item)?;
     item.project = Some(project);
     item.outcome = outcome;
-    item.thread = None;
+    // One removed is kept: it holds nothing of the item, its project's alone
+    // by then, but an ask raised while it was there stays behind its wall
+    // (`setting::owner_since_removed`), and moving the item never lifts that.
+    if let Some(owner) = &item.thread {
+        if ctx.exists(RowKind::Thread, owner.as_str())? {
+            item.thread = None;
+        }
+    }
     item.rank = match &a.rank {
         Some(rank) => rank.clone(),
         None => item_rank(ctx, &item)?,

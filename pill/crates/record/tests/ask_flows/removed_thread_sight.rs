@@ -15,6 +15,11 @@
 //!
 //! What was never behind a wall is told as ever, and an item whose owner went
 //! is its project's from then on: an ask raised about it after is seen.
+//! Neither moving that item nor splitting a merged ask lifts the wall.
+//!
+//! The hub's reads go by the same rule for what they do not weigh by their
+//! own sight (`SqliteStore::asks_kept_from`), so each check here is made of
+//! it too.
 //!
 //! `itm_01MB24TC9JDTMZS537TC4V04FE`, `itm_01MB24TCXNEVJJQKH38891APRW`
 //! (`waves/active #91395`).
@@ -190,11 +195,36 @@ fn imessage(w: &mut World) -> ThreadId {
     w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.expect("his assistant")
 }
 
+fn split(ask: &AskId, part: Option<&str>) -> Command {
+    Command::AskSplit(AskSplit { ask: ask.clone(), part: part.map(str::to_owned) })
+}
+
+/// Whether `watcher` may name `ask`: refused, it reads word for word as one
+/// never there.
+fn may_name(w: &mut World, watcher: &ThreadId, ask: &AskId, seen: bool, what: &str) {
+    let by = World::agent(watcher);
+    let set = wake_on(&format!("ask.answered:{ask}"), watcher);
+    if seen {
+        w.ok(by, set);
+        return;
+    }
+    let ghost = "ask_01JD00000000000000000000ZZ";
+    let said = format!("{:?}", w.refused(by.clone(), set)).replace(ask.as_str(), ghost);
+    let none = format!("{:?}", w.refused(by, wake_on(&format!("ask.answered:{ghost}"), watcher)));
+    assert_eq!(said, none, "{what}: told apart from no ask");
+}
+
+/// Whether the record keeps `ask` from `watcher` for the hub's reads.
+fn kept_from(w: &World, watcher: &ThreadId, ask: &AskId) -> bool {
+    w.store.asks_kept_from(&thread_row(w, watcher), [&w.ask(ask)]).unwrap().contains(ask)
+}
+
 /// An ask on `lead` that names `other`, and what in their open project waits
 /// on its answer: a thread's wake, an item's wait and a parked item. All set
 /// while everyone there saw it.
 struct Scene {
     w: World,
+    named: Named,
     project: ProjectId,
     lead: ThreadId,
     other: ThreadId,
@@ -246,7 +276,7 @@ fn scene(named: Named, held: bool) -> Scene {
     let parked = w.file(w.member(), item_under(&outcome, "Print the flyers")).0;
     w.ok(w.member(), Command::ItemPark(ItemPark { item: parked.clone(), until: None, event: Some(event.clone()), epoch: None }));
     assert_eq!(w.item(&parked).state, ItemState::Later, "the premise: parked");
-    Scene { w, project, lead, other, watcher, ask, event, wake, waiting, parked }
+    Scene { w, named, project, lead, other, watcher, ask, event, wake, waiting, parked }
 }
 
 impl Scene {
@@ -292,19 +322,28 @@ impl Scene {
             .events
     }
 
-    /// Whether the watcher may name the ask: refused, it reads word for word
-    /// as one never there.
+    /// Whether the watcher may name the ask ([`may_name`]), and whether the
+    /// record keeps it from the hub's reads for him. Those weigh a merged
+    /// draft's thread, and an owner still there, by their own sight.
     fn assert_named(&mut self, seen: bool, what: &str) {
-        let by = World::agent(&self.watcher);
-        let set = wake_on(&self.event, &self.watcher);
-        if seen {
-            self.w.ok(by, set);
-            return;
-        }
-        let ghost = "ask_01JD00000000000000000000ZZ";
-        let said = format!("{:?}", self.w.refused(by.clone(), set)).replace(self.ask.as_str(), ghost);
-        let none = format!("{:?}", self.w.refused(by, wake_on(&format!("ask.answered:{ghost}"), &self.watcher)));
-        assert_eq!(said, none, "{what}: told apart from no ask");
+        may_name(&mut self.w, &self.watcher, &self.ask, seen, what);
+        let gone = self.w.store.find::<Thread>(self.other.as_str()).unwrap().is_none();
+        let records = match self.named {
+            Named::Raised => true,
+            Named::Merged => false,
+            Named::OwesItem | Named::OwesWhatADraftCloses => gone,
+        };
+        assert_eq!(kept_from(&self.w, &self.watcher, &self.ask), !seen && records, "{what}: as the hub reads it");
+    }
+
+    /// The item `other` owes, that the ask names.
+    fn item(&self) -> ItemId {
+        let ask = self.w.ask(&self.ask);
+        let closes = ask.parts.iter().find_map(|p| match &p.spec {
+            PartSpec::Draft { then, .. } => then.clone(),
+            _ => None,
+        });
+        ask.item.or(closes).expect("the premise: it names an item")
     }
 }
 
@@ -397,6 +436,207 @@ each_way! { outlived_while_held:
     an_ask_that_outlives_a_held_conversation_whose_draft_joined_it_stays_out_of_sight = Merged,
     an_ask_that_outlives_its_items_held_owner_stays_out_of_sight = OwesItem,
     a_draft_that_outlives_the_held_owner_of_what_it_closes_stays_out_of_sight = OwesWhatADraftCloses,
+}
+
+/// The item, its project's once its owner is gone, may be moved by that
+/// project's own thread, within it or by the member to another: the ask
+/// raised while the owner was there stays out of sight all the same.
+fn outlived_and_its_item_moved(named: Named) {
+    for (behind, held) in [(Behind::Nothing, false), (Behind::ASealedWall, false), (Behind::Nothing, true)] {
+        let what = format!("{named:?}, behind {behind:?}, held {held}");
+        let seen = behind == Behind::Nothing && !held;
+        let mut s = scene(named, held);
+        s.put(behind);
+        let (item, other, project) = (s.item(), s.other.clone(), s.project.clone());
+        if held {
+            move_to(&mut s.w, &other, None);
+        }
+        remove(&mut s.w, &other);
+        s.assert_named(seen, &format!("{what}, before"));
+
+        let moving = |project: &ProjectId| Command::ItemMove(ItemMove { item: item.clone(), outcome: None, project: Some(project.clone()), rank: None });
+        let watcher = World::agent(&s.watcher);
+        s.w.ok(watcher, moving(&project));
+        s.assert_named(seen, &format!("{what}, moved within its project"));
+        let elsewhere = s.w.project("Summer launch");
+        s.w.ok(s.w.member(), moving(&elsewhere));
+        let row = s.w.item(&item);
+        assert_eq!((row.project.as_ref(), row.thread.as_ref()), (Some(&elsewhere), Some(&other)), "{what}: moved, whose it was still told");
+        s.assert_named(seen, &format!("{what}, moved to another"));
+        let events = s.withdraw();
+        s.assert_waiters(&events, seen, &what);
+    }
+}
+
+each_way! { outlived_and_its_item_moved:
+    an_ask_stays_out_of_sight_though_its_removed_owners_item_moves = OwesItem,
+    a_draft_stays_out_of_sight_though_the_removed_owners_item_it_closes_moves = OwesWhatADraftCloses,
+}
+
+/// A move still lets go of an owner that is there.
+#[test]
+fn a_moved_item_lets_go_of_an_owner_still_there() {
+    let mut s = scene(Named::OwesItem, false);
+    let (item, project) = (s.item(), s.project.clone());
+    s.w.ok(s.w.member(), Command::ItemMove(ItemMove { item: item.clone(), outcome: None, project: Some(project), rank: None }));
+    assert_eq!(s.w.item(&item).thread, None);
+}
+
+/// A draft merged into an ask that closes an item whose owner was removed
+/// since stays in it, as one whose own thread was: split out, it would be an
+/// ask raised after the owner went, seen by whom the owner's wall keeps this
+/// one from. Any other draft comes out, and is seen. Split out while the
+/// owner stood behind the wall, it is kept back then and once the owner goes.
+#[test]
+fn a_draft_split_out_never_loses_the_wall_of_its_items_removed_owner() {
+    for (removed_first, behind) in [(true, Behind::Nothing), (true, Behind::ASealedWall), (false, Behind::ASealedWall)] {
+        let what = format!("behind {behind:?}, removed first {removed_first}");
+        let mut w = World::new();
+        let project = w.project("Spring launch");
+        let outcome = w.outcome(&project, "The press kit");
+        let [lead, closer, plain, watcher, other] = ["Lead", "Closer", "Plain", "Watcher", "The caterer"].map(|title| w.discussion(&project, title));
+        let item = owed_by(&mut w, &outcome, &project, &other);
+        let mut ask = None;
+        for (thread, part) in [(&lead, draft("See you at six.", None)), (&closer, draft("Thank you.", Some(&item))), (&plain, draft("Bring the keys.", None))] {
+            let into = raised(&w.ok(w.member(), raising(thread, None, false, vec![part]))).id;
+            assert_eq!(ask.get_or_insert_with(|| into.clone()), &into, "{what}: the premise: one ask");
+            w.pass(MINUTE);
+        }
+        let ask = ask.unwrap();
+        let [closes, clean] = [&closer, &plain].map(|of| w.ask(&ask).merged.iter().find(|m| m.thread.as_ref() == Some(of)).expect("merged").part.clone());
+        if behind == Behind::ASealedWall {
+            let vault = sealed_project(&mut w);
+            move_to(&mut w, &other, Some(&vault));
+        }
+        let seen = behind == Behind::Nothing;
+        if removed_first {
+            remove(&mut w, &other);
+            may_name(&mut w, &watcher, &ask, seen, &format!("{what}, before"));
+            let refused = w.refused(w.member(), split(&ask, Some(&closes)));
+            assert!(matches!(&refused, Rejected::Conflict { .. }) && refused.to_string().contains("is gone"), "{what}: {refused:?}");
+        }
+        let done = w.ok(w.member(), split(&ask, None));
+        let Output::Split { asks } = &done.output else { panic!("{:?}", done.output) };
+        let own = |w: &World, thread: &ThreadId| asks.iter().find(|id| w.ask(id).thread.as_ref() == Some(thread)).cloned();
+        let out = own(&w, &plain).expect("the clean draft comes out");
+        may_name(&mut w, &watcher, &out, true, &format!("{what}, the clean draft"));
+        if removed_first {
+            assert_eq!(asks.len(), 1, "{what}: it alone");
+            let left = w.ask(&ask);
+            assert!(left.merged.iter().any(|m| m.part == closes) && left.merged.iter().all(|m| m.part != clean), "{what}: {left:?}");
+            may_name(&mut w, &watcher, &ask, seen, &format!("{what}, what stays"));
+            assert_eq!(kept_from(&w, &watcher, &ask), !seen, "{what}: as the hub reads it");
+            // Nothing else can come out.
+            assert!(matches!(w.refused(w.member(), split(&ask, None)), Rejected::Conflict { .. }), "{what}");
+        } else {
+            let walled = own(&w, &closer).expect("its owner there, it comes out");
+            may_name(&mut w, &watcher, &walled, false, &format!("{what}, split out"));
+            remove(&mut w, &other);
+            may_name(&mut w, &watcher, &walled, false, &format!("{what}, split out, its owner gone"));
+            assert!(kept_from(&w, &watcher, &walled), "{what}: as the hub reads it");
+        }
+    }
+}
+
+/// An ask in no project, its thread moved out of the one it was raised in, is
+/// kept by its removed raiser's wall as by a live one's.
+#[test]
+fn an_ask_in_no_project_that_outlives_its_sealed_raiser_stays_out_of_sight() {
+    for behind in [Behind::Nothing, Behind::ASealedWall] {
+        let seen = behind == Behind::Nothing;
+        let mut w = World::new();
+        let project = w.project("Spring launch");
+        let [lead, other] = ["Lead", "The caterer"].map(|title| w.discussion(&project, title));
+        let watcher = w.thread(None, "Watcher");
+        let ask = raised(&w.ok(World::agent(&other), raising(&lead, None, false, vec![approve()])));
+        move_to(&mut w, &lead, None);
+        let row = w.ask(&ask.id);
+        assert_eq!((row.thread.as_ref(), row.project.as_ref(), row.for_hive.as_ref()), (Some(&lead), None, None), "the premise: in no project, the member's");
+        if !seen {
+            let vault = sealed_project(&mut w);
+            move_to(&mut w, &other, Some(&vault));
+        }
+        may_name(&mut w, &watcher, &ask.id, seen, &format!("{behind:?}, before"));
+        remove(&mut w, &other);
+        assert_eq!(w.ask(&ask.id).state, AskState::Open, "{behind:?}: the premise: it outlives the thread");
+        may_name(&mut w, &watcher, &ask.id, seen, &format!("{behind:?}, after"));
+        assert_eq!(kept_from(&w, &watcher, &ask.id), !seen, "{behind:?}: as the hub reads it");
+    }
+}
+
+/// The scene's `other` is the lead's helper, so behind the wall it has a side
+/// on each. One wholly behind it, with no parent, keeps the ask it raised, or
+/// whose draft joined it, from the project alike once removed.
+#[test]
+fn an_ask_that_outlives_a_wholly_sealed_thread_stays_out_of_sight() {
+    for named in [Named::Raised, Named::Merged] {
+        for behind in [Behind::Nothing, Behind::ASealedWall] {
+            let what = format!("{named:?}, behind {behind:?}");
+            let seen = behind == Behind::Nothing;
+            let mut w = World::new();
+            let project = w.project("Spring launch");
+            // A Hive thread raises for another of its project.
+            let [lead, other, watcher] = ["Lead", "The caterer", "Watcher"].map(|title| w.discussion(&project, title));
+            let ask = match named {
+                Named::Raised => raised(&w.ok(World::agent(&other), raising(&lead, None, false, vec![approve()]))),
+                _ => {
+                    let first = raised(&w.ok(w.member(), raising(&lead, None, false, vec![draft("See you at six.", None)])));
+                    w.pass(MINUTE);
+                    let both = raised(&w.ok(w.member(), raising(&other, None, false, vec![draft("Bring the keys.", None)])));
+                    assert_eq!(first.id, both.id, "{what}: the premise: one ask");
+                    both
+                }
+            };
+            assert_eq!((ask.thread.as_ref(), ask.project.as_ref(), ask.for_hive.as_ref()), (Some(&lead), Some(&project), None), "{what}: the premise: on the lead, the member's");
+            if !seen {
+                let vault = sealed_project(&mut w);
+                move_to(&mut w, &other, Some(&vault));
+            }
+            assert!(thread_row(&w, &other).parent.is_none(), "{what}: the premise: no side but its project's");
+            may_name(&mut w, &watcher, &ask.id, seen, &format!("{what}, before"));
+            remove(&mut w, &other);
+            assert_eq!(w.ask(&ask.id).state, AskState::Open, "{what}: the premise: it outlives the thread");
+            may_name(&mut w, &watcher, &ask.id, seen, &format!("{what}, after"));
+        }
+    }
+}
+
+/// A `secret` part kept for the whole workspace is refused on an ask that a
+/// sealed thread raised, or that is about an item one owes: while it is
+/// there, and once it was removed since the ask was raised.
+#[test]
+fn a_workspaces_secret_is_never_asked_for_behind_a_named_threads_wall() {
+    let secret = || -> NewPart {
+        serde_json::from_value(serde_json::json!({ "id": "token", "kind": "secret", "name": "github-token", "what": "A GitHub token", "env": "GITHUB_TOKEN", "scope": "workspace" })).unwrap()
+    };
+    let adding = |ask: &AskId| -> Command {
+        serde_json::from_value(serde_json::json!({ "name": "ask.update", "args": { "ask": ask, "reason": "The release needs it.", "add_parts": [secret()] } })).unwrap()
+    };
+    for named in [Named::Raised, Named::OwesItem] {
+        for gone in [false, true] {
+            for behind in [Behind::Nothing, Behind::ASealedWall] {
+                let what = format!("{named:?}, behind {behind:?}, gone {gone}");
+                let mut s = scene(named, false);
+                s.put(behind);
+                let (ask, other, lead) = (s.ask.clone(), s.other.clone(), s.lead.clone());
+                if gone {
+                    remove(&mut s.w, &other);
+                }
+                if behind == Behind::Nothing {
+                    s.w.ok(s.w.member(), adding(&ask));
+                } else {
+                    let refused = s.w.refused(s.w.member(), adding(&ask));
+                    assert!(matches!(&refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("sealed compartment"), "{what}: {refused:?}");
+                }
+                // One raised about the item once its owner is gone is the
+                // project's alone.
+                if named == Named::OwesItem && gone {
+                    let item = s.item();
+                    s.w.ok(s.w.member(), raising(&lead, Some(&item), false, vec![secret()]));
+                }
+            }
+        }
+    }
 }
 
 /// An item whose sealed owner is removed is its project's from then on, as it

@@ -1717,8 +1717,8 @@ pub const SECRET_ON_CHANNEL: &str = "a `secret` part is never asked from a messa
 /// (Track 3). Never from a messaging channel's conversation (the owner's
 /// assistant thread, a contact's, a thread a channel opened), but by the
 /// member himself. A `scope` of `workspace` never from behind a sealed
-/// compartment's walls ([`ask_is_sealed`]: its project's, its item's, its
-/// asking thread's, or a wall that cannot be known), so those walls stay
+/// compartment's walls ([`ask_is_sealed`]: its project's, its item's, those
+/// of a thread it names, or a wall that cannot be known), so those walls stay
 /// whole; `project` only for an ask of a project.
 fn secret_parts_allowed<'a>(ctx: &Ctx, ask: &Ask, specs: impl IntoIterator<Item = &'a PartSpec>) -> R<()> {
     let scopes: Vec<Option<SecretAskScope>> = specs
@@ -1767,22 +1767,37 @@ fn secret_parts_allowed<'a>(ctx: &Ctx, ask: &Ask, specs: impl IntoIterator<Item 
 
 /// Whether an ask is behind a sealed wall: its project's, its item's,
 /// each merged draft's item's and each item a draft of it closes once sent
-/// (`Draft.then`, `setting::ask_items`), or any side of its asking
-/// thread's work, or of a merged draft's thread's (`reach::reaching`).
+/// (`Draft.then`, `setting::ask_items`), or any side of the work of its
+/// asking thread, of the thread that raised it, of a merged draft's or of
+/// one that owes such an item (`reach::reaching`; one removed only where it
+/// went since the ask was raised, `setting::owner_since_removed`).
 /// Fails closed: a side sealed in no known compartment (a parent missing or
 /// past `ROOT_DEPTH`) is sealed, and so is a thread named whose row (removed
 /// or not) is not there at all, as which wall it was on cannot be known.
 fn ask_is_sealed(ctx: &Ctx, ask: &Ask) -> R<bool> {
     let mut projects: Vec<ProjectId> = ask.project.clone().into_iter().collect();
+    let mut owners = Vec::new();
     for item in super::setting::ask_items(ask) {
-        projects.extend(ctx.get::<Item>(item.as_str())?.and_then(|i| i.project));
+        let Some(item) = ctx.get::<Item>(item.as_str())? else { continue };
+        if let Some(owner) = &item.thread {
+            owners.extend(match ctx.get::<Thread>(owner.as_str())? {
+                None => super::setting::owner_since_removed(ctx, ask, &item)?,
+                there => there,
+            });
+        }
+        projects.extend(item.project);
+    }
+    for owner in &owners {
+        if super::reach::reaching(ctx, owner)?.sealed() {
+            return Ok(true);
+        }
     }
     for project in &projects {
         if super::reach::of_work(ctx, Some(project))?.sealed() {
             return Ok(true);
         }
     }
-    for thread in ask.thread.iter().chain(ask.merged.iter().filter_map(|m| m.thread.as_ref())) {
+    for thread in ask.thread.iter().chain(ask.raised.by.thread()).chain(ask.merged.iter().filter_map(|m| m.thread.as_ref())) {
         match super::registry::any_thread(ctx.conn, thread.as_str())? {
             Some(row) if !super::reach::reaching(ctx, &row)?.sealed() => {}
             _ => return Ok(true),
@@ -2812,12 +2827,25 @@ pub(crate) fn split(ctx: &mut Ctx, a: &AskSplit) -> R<Output> {
     // thread's project as none), out of its project and its pause's hold.
     // One on a project's item would be placed there, but be an open ask of
     // a removed thread, which removing the thread withdraws
-    // (`run::remove_alone`).
+    // (`run::remove_alone`). So does one naming an item whose owner was
+    // removed since the ask was raised, which `merge_target` never merges
+    // either: that owner's wall holds this ask, but not one raised now
+    // (`setting::owner_since_removed`).
     let mut gone = Vec::new();
+    let mut owner_gone = Vec::new();
     for merged in &ask.merged {
         if let Some(thread) = &merged.thread {
             if !ctx.exists(RowKind::Thread, thread.as_str())? {
                 gone.push(merged.part.clone());
+                continue;
+            }
+        }
+        let closes = ask.parts.iter().find(|p| p.id == merged.part).and_then(|p| super::setting::draft_then(&p.spec));
+        for item in merged.item.iter().chain(closes) {
+            let Some(item) = ctx.get::<Item>(item.as_str())? else { continue };
+            if super::setting::owner_since_removed(ctx, &ask, &item)?.is_some() {
+                owner_gone.push(merged.part.clone());
+                break;
             }
         }
     }
@@ -2833,18 +2861,25 @@ pub(crate) fn split(ctx: &mut Ctx, a: &AskSplit) -> R<Output> {
             Some(_) if gone.contains(part) => {
                 return conflict(format!("`{part}`'s thread is gone: it stays in this ask"))
             }
+            Some(_) if owner_gone.contains(part) => {
+                return conflict(format!("the thread that owed `{part}`'s item is gone: it stays in this ask"))
+            }
             Some(one) => vec![one.clone()],
             None => return invalid(format!("`{part}` is not a merged draft of this ask")),
         },
-        // The rest: every draft but the first whose thread is still there.
+        // The rest: every draft but the first whose threads are still there.
         None => {
             let rest: Vec<MergedDraft> = ask.merged[1..]
                 .iter()
-                .filter(|m| !gone.contains(&m.part))
+                .filter(|m| !gone.contains(&m.part) && !owner_gone.contains(&m.part))
                 .cloned()
                 .collect();
             if rest.is_empty() {
-                return conflict("every other draft's thread is gone: they stay in this ask");
+                return conflict(if owner_gone.is_empty() {
+                    "every other draft's thread is gone: they stay in this ask"
+                } else {
+                    "every other draft's thread, or the one that owed its item, is gone: they stay in this ask"
+                });
             }
             rest
         }

@@ -1402,7 +1402,9 @@ impl<'a> AskSight<'a> {
         }
         // Every item it names: one that is gone cannot be told whose it
         // was. A live thread that owes one is the caller's to see too; one
-        // that is gone is left to the item's project (`Viewer::sees_item`).
+        // that is gone leaves the item to its project (`Viewer::sees_item`),
+        // but keeps the ask from whom it did where it went after the ask was
+        // raised (`Viewer::sees_ask`, below).
         for id in crate::reduce::setting::ask_items(ask) {
             let Some(item) = ctx.get::<Item>(id.as_str())? else { return Ok(false) };
             if let (Some(sees), Some(owner)) = (self.caller, &item.thread) {

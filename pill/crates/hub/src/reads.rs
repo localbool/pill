@@ -3914,7 +3914,7 @@ pub(crate) fn seen_rows(store: &SqliteStore, sight: &Sight, collection: RowColle
     // Asks are weighed as read, before they are rows.
     let rows = if collection == RowCollection::Asks {
         let asks = store.all::<pill_proto::Ask>()?;
-        about.load_sealed_typed_asks(store, sight.thread.as_ref(), &asks)?;
+        about.load_kept_typed_asks(store, sight.thread.as_ref(), &asks)?;
         asks.into_iter().map(|ask| serde_json::to_value(ask).unwrap_or(Value::Null)).collect()
     } else {
         rows_of(store, collection)?
@@ -3976,7 +3976,7 @@ pub(crate) fn seen_among(store: &SqliteStore, sight: &Sight, collection: RowColl
         about.load_project_asks(store, sight.thread.as_ref(), &rows)?;
     }
     if collection == RowCollection::Asks {
-        about.load_sealed_asks(store, sight.thread.as_ref(), &rows)?;
+        about.load_kept_asks(store, sight.thread.as_ref(), &rows)?;
     }
     about.load_swept(swept_by(store, sight), collection, &rows)?;
     let seer = Seer::new(sight, &about);
@@ -4100,9 +4100,9 @@ struct AskAbout {
     items: Vec<String>,
     /// Whether a thread raised the ask itself (not a merged draft alone).
     has_thread: bool,
-    /// Whether what a setting or sign-in part of it names is across a
-    /// sealed wall from the caller ([`asks_sealed_by_parts`]).
-    sealed: bool,
+    /// Whether the record's own rule keeps it from the caller, by what it
+    /// names past these ([`asks_kept_from`]).
+    kept: bool,
 }
 
 impl AskAbout {
@@ -4114,7 +4114,7 @@ impl AskAbout {
             _ => None,
         });
         let items = ask.item.iter().chain(ask.merged.iter().filter_map(|m| m.item.as_ref())).chain(drafts_close).map(|i| i.to_string()).collect();
-        AskAbout { project: ask.project.as_ref().map(|p| p.to_string()), threads, items, has_thread: ask.thread.is_some(), sealed: false }
+        AskAbout { project: ask.project.as_ref().map(|p| p.to_string()), threads, items, has_thread: ask.thread.is_some(), kept: false }
     }
 }
 
@@ -4122,8 +4122,8 @@ impl AskAbout {
 /// thread's sight decides each row by what it is about.
 ///
 /// An `About` is read for one reader and never shared across sights: what
-/// an ask's setting and sign-in parts name is weighed for the thread it
-/// was loaded for (`asks_checked`, `asks_sealed`, [`AskAbout::sealed`]),
+/// an ask names past its project, threads and items is weighed for the
+/// thread it was loaded for (`asks_checked`, `asks_kept`, [`AskAbout::kept`]),
 /// and [`About::load_project_asks`] skips an ask it already holds, so
 /// another reader would be told the first one's answer.
 struct About {
@@ -4170,16 +4170,15 @@ struct About {
     routines: HashMap<String, pill_proto::Routine>,
     /// From when each project remembers; none while its memory is off.
     remembered: HashMap<String, Option<pill_proto::Millis>>,
-    /// The asks, by id, whose setting and sign-in parts
-    /// [`About::load_sealed_asks`] (rows) or
-    /// [`About::load_sealed_typed_asks`] (asks read as such) weighed for
-    /// the reader (every one it read, with such parts or none): an ask not
-    /// among them is held from a thread ([`Seer::ask_seen`]), so none is
-    /// ever seen unweighed.
+    /// The asks, by id, that [`About::load_kept_asks`] (rows) or
+    /// [`About::load_kept_typed_asks`] (asks read as such) had the record
+    /// weigh for the reader (every one it read): an ask not among them is
+    /// held from a thread ([`Seer::ask_seen`]), so none is ever seen
+    /// unweighed.
     asks_checked: HashSet<String>,
-    /// Of those, the ones whose parts name something across a sealed wall
-    /// from the caller ([`asks_sealed_by_parts`]): held back.
-    asks_sealed: HashSet<String>,
+    /// Of those, the ones the record keeps from the caller
+    /// ([`asks_kept_from`]): held back.
+    asks_kept: HashSet<String>,
     /// Each playbook's project, by its id (none: the workspace's): what an
     /// outcome row's `playbook` is told by ([`Seer::sees_playbook`]). One
     /// not read, or not there, is held (fails closed).
@@ -4531,7 +4530,7 @@ impl About {
             routines: HashMap::new(),
             remembered: HashMap::new(),
             asks_checked: HashSet::new(),
-            asks_sealed: HashSet::new(),
+            asks_kept: HashSet::new(),
             playbooks: HashMap::new(),
             runs: HashMap::new(),
             notes: HashMap::new(),
@@ -4813,8 +4812,8 @@ impl About {
     /// once: only those, never every ask of the record. An entry that
     /// names no ask by a non-empty id is skipped, and an ask not there is
     /// left out; [`Seer::ask_id_seen`] fails closed on both. Each is
-    /// weighed for the thread `reader` by what its setting and sign-in
-    /// parts name too, all in one read ([`asks_sealed_by_parts`]).
+    /// weighed for the thread `reader` by the record's own rule too, all in
+    /// one read ([`asks_kept_from`]).
     fn load_project_asks(&mut self, store: &SqliteStore, reader: Option<&Thread>, rows: &[Value]) -> Result<(), StoreError> {
         let named: std::collections::BTreeSet<&str> = rows
             .iter()
@@ -4831,30 +4830,27 @@ impl About {
             found.extend(store.find::<pill_proto::Ask>(id)?);
         }
         // Weighed at once, for the one reader.
-        let sealed = asks_sealed_by_parts(store, reader, &found)?;
+        let kept = asks_kept_from(store, reader, &found)?;
         for ask in found {
             let mut about = AskAbout::from_ask(&ask);
-            about.sealed = sealed.contains(&ask.id);
+            about.kept = kept.contains(&ask.id);
             self.asks.insert(ask.id.to_string(), about);
         }
         Ok(())
     }
 
-    /// Weighs, for the thread `reader`, what the setting and sign-in parts
-    /// of each of these ask rows name ([`asks_sealed_by_parts`]), as the
-    /// record's guard does (`ask_sealed_for`), all in one read. Each row is
-    /// read as the ask it is (the whole row, as the record keeps it); one
-    /// that does not read as an ask, or shows no `parts`, as the ask of its
-    /// id. Every ask read is `asks_checked`, and those across a sealed wall
-    /// `asks_sealed`; a row read as neither is left out of both, so a
-    /// thread never sees it ([`Seer::ask_seen`]). Only the parts the record
-    /// weighs are weighed (`pill_record::ask_names_by_parts`): one kind
-    /// more there is one more here. Nothing for the member, who sees every
-    /// ask. Each row is read where it lies, never copied first; asks read
-    /// as such already are weighed by [`About::load_sealed_typed_asks`].
-    fn load_sealed_asks<'r>(&mut self, store: &SqliteStore, reader: Option<&Thread>, rows: impl IntoIterator<Item = &'r Value>) -> Result<(), StoreError> {
+    /// Has the record weigh each of these ask rows for the thread `reader`
+    /// ([`asks_kept_from`]), all in one read. Each row is read as the ask it
+    /// is (the whole row, as the record keeps it); one that does not read as
+    /// an ask, or shows no `parts`, as the ask of its id. Every ask read is
+    /// `asks_checked`, and those the record keeps from the reader
+    /// `asks_kept`; a row read as neither is left out of both, so a thread
+    /// never sees it ([`Seer::ask_seen`]). Nothing for the member, who sees
+    /// every ask. Each row is read where it lies, never copied first; asks
+    /// read as such already are weighed by [`About::load_kept_typed_asks`].
+    fn load_kept_asks<'r>(&mut self, store: &SqliteStore, reader: Option<&Thread>, rows: impl IntoIterator<Item = &'r Value>) -> Result<(), StoreError> {
         let Some(reader) = reader else { return Ok(()) };
-        let mut naming = Vec::new();
+        let mut found = Vec::new();
         for row in rows {
             let whole = match row.get("parts") {
                 Some(_) => <pill_proto::Ask as serde::Deserialize>::deserialize(row).ok(),
@@ -4867,50 +4863,28 @@ impl About {
                     None => None,
                 },
             };
-            let Some(ask) = ask else { continue };
-            if pill_record::ask_names_by_parts(&ask) {
-                naming.push(ask);
-            } else {
-                self.asks_checked.insert(ask.id.to_string());
-            }
+            found.extend(ask);
         }
-        let naming: Vec<&pill_proto::Ask> = naming.iter().collect();
-        self.weigh_naming_asks(store, reader, &naming)
+        self.load_kept_typed_asks(store, Some(reader), &found)
     }
 
     /// Weighs these asks, read as asks already (`store.all`, before they
-    /// are rows), for the thread `reader` as [`About::load_sealed_asks`]
+    /// are rows), for the thread `reader` as [`About::load_kept_asks`]
     /// weighs their rows, all in one read: never written out as rows to
-    /// be read back. An ask whose parts name nothing the record weighs
-    /// (`pill_record::ask_names_by_parts`) is `asks_checked` by its id
-    /// alone; only those that do are weighed, each borrowed where it lies,
-    /// never copied. Nothing for the member, who sees every ask.
-    fn load_sealed_typed_asks<'a>(&mut self, store: &SqliteStore, reader: Option<&Thread>, asks: impl IntoIterator<Item = &'a pill_proto::Ask>) -> Result<(), StoreError> {
+    /// be read back, each borrowed where it lies, never copied. Which of
+    /// them name what these reads leave to the record is the record's to
+    /// say (`SqliteStore::asks_kept_from`). Nothing for the member, who sees
+    /// every ask.
+    fn load_kept_typed_asks<'a>(&mut self, store: &SqliteStore, reader: Option<&Thread>, asks: impl IntoIterator<Item = &'a pill_proto::Ask>) -> Result<(), StoreError> {
         let Some(reader) = reader else { return Ok(()) };
-        let mut naming: Vec<&pill_proto::Ask> = Vec::new();
-        for ask in asks {
-            if pill_record::ask_names_by_parts(ask) {
-                naming.push(ask);
-            } else {
-                self.asks_checked.insert(ask.id.to_string());
-            }
-        }
-        self.weigh_naming_asks(store, reader, &naming)
-    }
-
-    /// Of these asks, each naming by its parts what the record weighs,
-    /// those across a sealed wall from `reader` are `asks_sealed`; every
-    /// one is `asks_checked` ([`asks_sealed_by_parts`]). Each borrowed
-    /// where it lies, never copied.
-    fn weigh_naming_asks(&mut self, store: &SqliteStore, reader: &Thread, naming: &[&pill_proto::Ask]) -> Result<(), StoreError> {
-        let sealed = store.asks_sealed_by_parts(reader, naming.iter().copied())?;
-        for &ask in naming {
-            let id = ask.id.to_string();
-            if sealed.contains(&ask.id) {
-                self.asks_sealed.insert(id.clone());
-            }
-            self.asks_checked.insert(id);
-        }
+        let checked = &mut self.asks_checked;
+        let kept = store.asks_kept_from(
+            reader,
+            asks.into_iter().inspect(|ask| {
+                checked.insert(ask.id.to_string());
+            }),
+        )?;
+        self.asks_kept.extend(kept.into_iter().map(|ask| ask.to_string()));
         Ok(())
     }
 
@@ -5007,7 +4981,7 @@ impl About {
             routines: HashMap::new(),
             remembered: HashMap::new(),
             asks_checked: HashSet::new(),
-            asks_sealed: HashSet::new(),
+            asks_kept: HashSet::new(),
             playbooks,
             runs: HashMap::new(),
             notes: HashMap::new(),
@@ -6747,11 +6721,12 @@ impl<'a> Seer<'a> {
     /// no thread, as the workspace's. On projects, threads, items and the
     /// workspace's own it is as strict as `setting::guard`'s
     /// `Viewer::sees_ask` or stricter: a merged draft's thread or an item
-    /// that is gone fails closed here, where the record may skip it. What a
-    /// setting or sign-in part names holds it as the record's guard does
-    /// (`ask_sealed_for`): weighed beside the rows
-    /// ([`About::load_sealed_asks`], or [`About::load_sealed_typed_asks`]
-    /// for asks read as such), and one not weighed there, whatever its row
+    /// that is gone fails closed here, where the record may see past it.
+    /// What it names besides (what a setting or sign-in part names, another
+    /// thread that raised it, an item's owner removed since it was raised)
+    /// holds it by `Viewer::sees_ask` itself: weighed beside the rows
+    /// ([`About::load_kept_asks`], or [`About::load_kept_typed_asks`] for
+    /// asks read as such), and one not weighed there, whatever its row
     /// shows, fails closed. A field that is neither an id nor empty, a
     /// `merged` that is not a list of drafts, or `parts` that is not a list
     /// of parts each with a `spec` of a named kind (a draft's `then` an id
@@ -6761,7 +6736,7 @@ impl<'a> Seer<'a> {
             return true;
         }
         let id = row["id"].as_str().unwrap_or_default();
-        if !self.about.asks_checked.contains(id) || self.about.asks_sealed.contains(id) {
+        if !self.about.asks_checked.contains(id) || self.about.asks_kept.contains(id) {
             return false;
         }
         // An id, or none; None when the field is neither.
@@ -6819,7 +6794,7 @@ impl<'a> Seer<'a> {
             return true;
         }
         let Some(about) = self.about.asks.get(ask) else { return false };
-        if about.sealed {
+        if about.kept {
             return false;
         }
         self.ask_parts_seen(about.project.as_deref(), about.has_thread, about.threads.iter().map(String::as_str), about.items.iter().map(String::as_str))
@@ -6856,8 +6831,8 @@ impl<'a> Seer<'a> {
     /// Of the asks its check-in ledger tracks
     /// (`check_in_ledger.pending_asks`), only those it sees
     /// ([`Seer::ask_id_seen`]), as `record.rows` of asks tells them
-    /// ([`Seer::ask_seen`]), what a setting or sign-in part of it names
-    /// (`ask_sealed_for`) included. Of the holds it keeps
+    /// ([`Seer::ask_seen`]), what the record weighs of them
+    /// ([`asks_kept_from`]) included. Of the holds it keeps
     /// (`check_in_ledger.holds`), only those on an item the caller sees
     /// ([`Seer::item`]), as `record.rows` of items tells them: its own
     /// sight, not the project's work the digest weighs (the owner's
@@ -7204,27 +7179,29 @@ fn entity(kind: pill_proto::attach::RefKind, id: &str, title: String, project: O
 /// workspace's. The member sees every ask. On projects, threads, items and
 /// the workspace's own it is as strict as `setting::guard`'s
 /// `Viewer::sees_ask` or stricter (a gone merged thread or item fails
-/// closed here). What a setting or sign-in part names (a setting's
-/// project, targets, rows, thread, places or connection; a sign-in's
-/// connection or account) holds it as the record's guard does
-/// (`ask_sealed_for`, read through `SqliteStore::asks_sealed_by_parts`).
+/// closed here). What it names besides holds it by `Viewer::sees_ask`
+/// itself, read through `SqliteStore::asks_kept_from`: what a setting or
+/// sign-in part names (a setting's project, targets, rows, thread, places
+/// or connection; a sign-in's connection or account), another thread that
+/// raised it, there or removed, and an item's owner removed since it was
+/// raised.
 pub(crate) fn ask_seen(store: &SqliteStore, sight: &Sight, ask: &pill_proto::Ask) -> Result<bool, StoreError> {
-    Ok(ask_seen_but_parts(store, sight, &mut swept_by(store, sight), ask)? && asks_sealed_by_parts(store, sight.thread.as_ref(), std::slice::from_ref(ask))?.is_empty())
+    Ok(ask_seen_by_sight(store, sight, &mut swept_by(store, sight), ask)? && asks_kept_from(store, sight.thread.as_ref(), std::slice::from_ref(ask))?.is_empty())
 }
 
 /// Of `asks`, those `sight` sees ([`ask_seen`]), in their order: each by its
-/// project, threads and items, then what the setting and sign-in parts of
-/// those left name, weighed in one read for them all.
+/// project, threads and items, then, of those left, by the record's own
+/// rule, weighed in one read for them all.
 pub(crate) fn asks_seen(store: &SqliteStore, sight: &Sight, asks: Vec<pill_proto::Ask>) -> Result<Vec<pill_proto::Ask>, StoreError> {
     let mut left = Vec::with_capacity(asks.len());
     let mut swept = swept_by(store, sight);
     for ask in asks {
-        if ask_seen_but_parts(store, sight, &mut swept, &ask)? {
+        if ask_seen_by_sight(store, sight, &mut swept, &ask)? {
             left.push(ask);
         }
     }
-    let sealed = asks_sealed_by_parts(store, sight.thread.as_ref(), &left)?;
-    left.retain(|ask| !sealed.contains(&ask.id));
+    let kept = asks_kept_from(store, sight.thread.as_ref(), &left)?;
+    left.retain(|ask| !kept.contains(&ask.id));
     Ok(left)
 }
 
@@ -7234,10 +7211,10 @@ fn swept_by<'a>(store: &'a SqliteStore, sight: &Sight) -> Option<SweptWorkers<'a
     sight.thread.as_ref().zip(sight.reaching.as_ref()).map(|(caller, mine)| store.swept_workers(caller, mine))
 }
 
-/// [`ask_seen`] but for what its setting and sign-in parts name. A thread
+/// [`ask_seen`] but for what is left to the record ([`asks_kept_from`]). A thread
 /// that is gone fails closed, but for a hidden check-in the hub has swept
 /// (`swept`, [`swept_by`]).
-fn ask_seen_but_parts(store: &SqliteStore, sight: &Sight, swept: &mut Option<SweptWorkers<'_>>, ask: &pill_proto::Ask) -> Result<bool, StoreError> {
+fn ask_seen_by_sight(store: &SqliteStore, sight: &Sight, swept: &mut Option<SweptWorkers<'_>>, ask: &pill_proto::Ask) -> Result<bool, StoreError> {
     if sight.thread.is_none() {
         return Ok(true);
     }
@@ -7268,14 +7245,13 @@ fn ask_seen_but_parts(store: &SqliteStore, sight: &Sight, swept: &mut Option<Swe
     Ok(ask.project.is_some() || ask.thread.is_some() || sight.sees_unowned())
 }
 
-/// Of `asks`, those whose setting or sign-in parts name something across
-/// a sealed wall from the thread `reader`, as the record's guard reads it
-/// (`ask_sealed_for`, through `SqliteStore::asks_sealed_by_parts`, which
-/// weighs only the parts it names, `pill_record::ask_names_by_parts`), in
-/// one read. None for the member (no reader).
-fn asks_sealed_by_parts(store: &SqliteStore, reader: Option<&Thread>, asks: &[pill_proto::Ask]) -> Result<HashSet<pill_proto::AskId>, StoreError> {
+/// Of `asks`, those the record's own rule (`Viewer::sees_ask`) keeps from
+/// the thread `reader` by what these reads do not weigh themselves
+/// (`SqliteStore::asks_kept_from`), in one read. None for the member (no
+/// reader).
+fn asks_kept_from(store: &SqliteStore, reader: Option<&Thread>, asks: &[pill_proto::Ask]) -> Result<HashSet<pill_proto::AskId>, StoreError> {
     match reader {
-        Some(reader) => store.asks_sealed_by_parts(reader, asks),
+        Some(reader) => store.asks_kept_from(reader, asks),
         None => Ok(HashSet::new()),
     }
 }
@@ -7326,7 +7302,8 @@ fn notice_seen(store: &SqliteStore, sight: &Sight, notice: &pill_proto::Notice) 
 /// Whether an item an ask names lets a thread see the ask: by its project,
 /// and by the thread that owes it and that thread's project (one that is
 /// gone hides an item in no project, and leaves one in a project to its
-/// project), else as the workspace's. One that is gone fails closed.
+/// project; where it went after the ask was raised, the record weighs it,
+/// [`asks_kept_from`]), else as the workspace's. One that is gone fails closed.
 fn ask_item_seen(store: &SqliteStore, sight: &Sight, item: &pill_proto::ItemId) -> Result<bool, StoreError> {
     let Some(row) = store.find::<pill_proto::Item>(item.as_str())? else { return Ok(false) };
     if row.project.as_ref().is_some_and(|p| !sight.sees_project(p)) {
@@ -8109,7 +8086,7 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
     let needs_member = sight.thread.is_none();
     let by_project = asked.project.is_some();
     let needs = AboutNeeds::of(collection, needs_member, by_project);
-    // Asks, by what their setting and sign-in parts name too.
+    // Asks, by what the record weighs of them too (`asks_kept_from`).
     let asker = sight.thread.clone().filter(|_| matches!(collection, RowCollection::Projects | RowCollection::Asks));
     // Who the hidden check-ins the hub has swept are weighed for.
     let swept_for = sight.thread.clone().zip(sight.reaching.clone());
@@ -8141,7 +8118,7 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
                     let asks = store.all::<pill_proto::Ask>()?;
                     // `state` is named lower case, as `AskState::as_str` tells it.
                     let told = |ask: &&pill_proto::Ask| only_id.as_deref().is_none_or(|id| ask.id.as_str() == id) && only_state.as_deref().is_none_or(|state| ask.state.as_str() == state);
-                    about.load_sealed_typed_asks(store, asker.as_ref(), asks.iter().filter(told))?;
+                    about.load_kept_typed_asks(store, asker.as_ref(), asks.iter().filter(told))?;
                     asks.into_iter().map(|ask| serde_json::to_value(ask).unwrap_or(Value::Null)).collect()
                 } else if pr_reader.is_some() {
                     // Only the ties it sees are ever rows.
@@ -11894,13 +11871,13 @@ mod tests {
         assert!(as_member.see(RowCollection::Asks, ask(json!({ "merged": "drafts" }))).is_some());
     }
 
-    /// An ask whose setting and sign-in parts were never weighed for the
-    /// reader ([`About::load_sealed_asks`]) is held from a thread whatever
+    /// An ask the record was never asked to weigh for the
+    /// reader ([`About::load_kept_asks`]) is held from a thread whatever
     /// its row shows: a sign-in naming an open connection, a plain question,
     /// and a row read as no ask nor found by its id. Weighed, the open ones
     /// are seen and one naming a sealed project's connection is held. The
     /// member sees every row, weighed or not. The same asks read as asks
-    /// already ([`About::load_sealed_typed_asks`]) are weighed exactly as
+    /// already ([`About::load_kept_typed_asks`]) are weighed exactly as
     /// their rows are, and a row whose `parts` read as no ask is the ask of
     /// its id, or, naming none, weighed not at all: held.
     #[test]
@@ -11950,7 +11927,7 @@ mod tests {
             assert!(!seer.ask_seen(row), "an unweighed ask is seen: {}", row["id"]);
         }
         let mut weighed = About::read(&store).unwrap();
-        weighed.load_sealed_asks(&store, Some(&reader), &rows).unwrap();
+        weighed.load_kept_asks(&store, Some(&reader), &rows).unwrap();
         let seer = Seer::new(&sight, &weighed);
         assert!(seer.ask_seen(&rows[0]), "a sign-in naming an open connection, weighed");
         assert!(!seer.ask_seen(&rows[1]), "a sign-in naming a sealed project's connection, weighed");
@@ -11960,25 +11937,25 @@ mod tests {
         let found: Vec<pill_proto::Ask> = [&open, &sealed, &plain].into_iter().map(|ask| store.find::<pill_proto::Ask>(ask).unwrap().unwrap()).collect();
         let ids = |ids: &[&String]| -> HashSet<String> { ids.iter().map(|id| id.to_string()).collect() };
         assert_eq!(weighed.asks_checked, ids(&[&open, &sealed, &plain]), "the premise: every ask found is weighed");
-        assert_eq!(weighed.asks_sealed, ids(&[&sealed]), "the premise: the sealed sign-in is held");
+        assert_eq!(weighed.asks_kept, ids(&[&sealed]), "the premise: the sealed sign-in is held");
         let mut typed = About::read(&store).unwrap();
-        typed.load_sealed_typed_asks(&store, Some(&reader), &found).unwrap();
-        assert_eq!((&typed.asks_checked, &typed.asks_sealed), (&weighed.asks_checked, &weighed.asks_sealed), "weighed alike as asks and as rows");
+        typed.load_kept_typed_asks(&store, Some(&reader), &found).unwrap();
+        assert_eq!((&typed.asks_checked, &typed.asks_kept), (&weighed.asks_checked, &weighed.asks_kept), "weighed alike as asks and as rows");
         let typed_seer = Seer::new(&sight, &typed);
         for row in &rows {
             assert_eq!(typed_seer.ask_seen(row), seer.ask_seen(row), "seen alike weighed as an ask and as a row: {}", row["id"]);
         }
         let mut for_member = About::read(&store).unwrap();
-        for_member.load_sealed_typed_asks(&store, None, &found).unwrap();
-        assert!(for_member.asks_checked.is_empty() && for_member.asks_sealed.is_empty(), "nothing is weighed for the member");
+        for_member.load_kept_typed_asks(&store, None, &found).unwrap();
+        assert!(for_member.asks_checked.is_empty() && for_member.asks_kept.is_empty(), "nothing is weighed for the member");
         // A row whose `parts` read as no ask is the ask of its id; with no
         // id to find it by, it is weighed not at all, and held.
         let misread = json!({ "id": sealed, "parts": "not parts", "state": "open" });
         let nameless = json!({ "parts": "not parts", "thread": thread, "project": launch, "title": "To ask", "state": "open" });
         let blank = json!({ "id": "", "parts": [], "thread": thread, "project": launch, "title": "To ask", "state": "open" });
         let mut broken = About::read(&store).unwrap();
-        broken.load_sealed_asks(&store, Some(&reader), [&misread, &nameless, &blank]).unwrap();
-        assert_eq!((&broken.asks_checked, &broken.asks_sealed), (&ids(&[&sealed]), &ids(&[&sealed])), "a misread row is weighed as the ask of its id, and only it");
+        broken.load_kept_asks(&store, Some(&reader), [&misread, &nameless, &blank]).unwrap();
+        assert_eq!((&broken.asks_checked, &broken.asks_kept), (&ids(&[&sealed]), &ids(&[&sealed])), "a misread row is weighed as the ask of its id, and only it");
         let broken_seer = Seer::new(&sight, &broken);
         assert!(!broken_seer.ask_seen(&misread) && !broken_seer.ask_seen(&nameless) && !broken_seer.ask_seen(&blank), "a row weighed as no ask, or as one sealed, is held");
         // The member, weighed or not.
@@ -12263,7 +12240,7 @@ mod tests {
     /// a thread since removed, and a sign-in (`PartSpec::Connect`) and a
     /// setting (`ChangeOf::Setting`) naming a connection kept for a project
     /// sealed since, each weighed by what its parts name on the same
-    /// `About` ([`About::load_sealed_asks`]). [`About::read`] reads no ask;
+    /// `About` ([`About::load_kept_asks`]). [`About::read`] reads no ask;
     /// only [`About::load_project_asks`] does, those the project rows track.
     #[test]
     fn a_tracked_ask_is_seen_by_its_id_as_by_its_row() {
@@ -12367,7 +12344,7 @@ mod tests {
             assert!(about.asks.is_empty(), "About::read read asks");
             about.load_project_asks(&store, sight.thread.as_ref(), &projects).unwrap();
             // The rows' parts weighed on the same `About`, as `record.rows` does.
-            about.load_sealed_asks(&store, sight.thread.as_ref(), &ask_rows).unwrap();
+            about.load_kept_asks(&store, sight.thread.as_ref(), &ask_rows).unwrap();
             let loaded: std::collections::BTreeSet<&str> = about.asks.keys().map(String::as_str).collect();
             assert_eq!(loaded, asks.iter().map(String::as_str).collect::<std::collections::BTreeSet<&str>>(), "{who}: only the tracked asks are read");
             let seer = Seer::new(sight, &about);
@@ -12628,7 +12605,7 @@ mod thread_refs {
             routines: HashMap::new(),
             remembered: HashMap::new(),
             asks_checked: HashSet::new(),
-            asks_sealed: HashSet::new(),
+            asks_kept: HashSet::new(),
             playbooks: HashMap::new(),
             runs: HashMap::new(),
             notes: HashMap::new(),
@@ -13430,7 +13407,7 @@ mod sight_among_parity {
         same_sight(&sight_among(&r.store, &row, every_thread).unwrap(), &whole, &row.title);
         let mut all = About::read(&r.store).unwrap();
         all.load_project_asks(&r.store, Some(&row), &rows_of(&r.store, C::Projects).unwrap()).unwrap();
-        all.load_sealed_asks(&r.store, Some(&row), &rows_of(&r.store, C::Asks).unwrap()).unwrap();
+        all.load_kept_asks(&r.store, Some(&row), &rows_of(&r.store, C::Asks).unwrap()).unwrap();
         all.load_item_sources(&r.store, &rows_of(&r.store, C::Items).unwrap()).unwrap();
         let mut routines = 0;
         for collection in every {
@@ -13440,7 +13417,7 @@ mod sight_among_parity {
                 lazy.load_project_asks(&r.store, Some(&row), &rows).unwrap();
             }
             if collection == C::Asks {
-                lazy.load_sealed_asks(&r.store, Some(&row), &rows).unwrap();
+                lazy.load_kept_asks(&r.store, Some(&row), &rows).unwrap();
             }
             if collection == C::Items {
                 lazy.load_item_sources(&r.store, &rows).unwrap();
@@ -14528,7 +14505,7 @@ mod sight_among_parity {
                 let mut all = About::read(&r.store).unwrap();
                 if sight.thread.is_some() {
                     all.load_project_asks(&r.store, sight.thread.as_ref(), &rows_of(&r.store, C::Projects).unwrap()).unwrap();
-                    all.load_sealed_asks(&r.store, sight.thread.as_ref(), &rows_of(&r.store, C::Asks).unwrap()).unwrap();
+                    all.load_kept_asks(&r.store, sight.thread.as_ref(), &rows_of(&r.store, C::Asks).unwrap()).unwrap();
                 }
                 for collection in every {
                     let rows = rows_of(&r.store, collection).unwrap();
@@ -14537,7 +14514,7 @@ mod sight_among_parity {
                         lazy.load_project_asks(&r.store, sight.thread.as_ref(), &rows).unwrap();
                     }
                     if sight.thread.is_some() && collection == C::Asks {
-                        lazy.load_sealed_asks(&r.store, sight.thread.as_ref(), &rows).unwrap();
+                        lazy.load_kept_asks(&r.store, sight.thread.as_ref(), &rows).unwrap();
                     }
                     let (whole, part) = (Seer::new(sight, &all), Seer::new(sight, &lazy));
                     let seen = |seer: &Seer| rows.iter().cloned().filter_map(|row| seer.see(collection, row)).collect::<Vec<_>>();
@@ -15790,6 +15767,7 @@ mod tp2_record_rows_walls {
             match applied.output {
                 pill_proto::Output::Created { row } => row.id,
                 pill_proto::Output::Filed { item, .. } => item.to_string(),
+                pill_proto::Output::Raised { ask } => ask.id.to_string(),
                 _ => String::new(),
             }
         }
@@ -15906,6 +15884,127 @@ mod tp2_record_rows_walls {
 
     fn asked(args: Value) -> RecordRowsArgs {
         serde_json::from_value(args.clone()).unwrap_or_else(|err| panic!("{args}: {err}"))
+    }
+
+    /// How an ask on another thread names the one behind a wall.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Names {
+        /// It raised the ask.
+        Raised,
+        /// A draft of its own was merged into it.
+        Merged,
+        /// It owes the item the ask is about.
+        OwesItem,
+        /// It owes an item a draft of the ask closes once sent.
+        OwesWhatADraftCloses,
+    }
+
+    /// Whether `reader` is told `ask`, tracked by `project`'s ledger, by each
+    /// read that tells a thread of asks.
+    async fn told_the_ask(w: &World, reader: &str, project: &str, ask: &str) -> Vec<(&'static str, bool)> {
+        let actor = thread_actor(reader);
+        let whole = w.ids(&actor, "asks").await.iter().any(|id| id == ask);
+        let projects = w.rows(&actor, json!({ "collection": "projects", "limit": 1000, "view": "full" })).await;
+        let row = projects["rows"].as_array().unwrap().iter().find(|row| row["id"] == project).expect("its project is told");
+        let tracked = row["check_in_ledger"]["pending_asks"].as_array().is_some_and(|asks| asks.iter().any(|entry| entry["ask"] == ask));
+        let (reader, ask) = (reader.to_owned(), ask.to_owned());
+        let mut told = w
+            .record
+            .read(move |store| {
+                let sight = sight_of(store, store.find::<Thread>(&reader)?.expect("the reader"))?;
+                let row = store.find::<pill_proto::Ask>(&ask)?.expect("the ask");
+                let has = |rows: Vec<Value>| rows.iter().any(|one| one["id"] == ask.as_str());
+                let actor = thread_actor(&reader);
+                let resolving = Resolving { sight: &sight, actor: &actor, memory: None, live: &HashMap::new(), own_icons: false };
+                Ok(vec![
+                    ("every ask", has(seen_rows(store, &sight, RowCollection::Asks)?)),
+                    ("its row", has(seen_among(store, &sight, RowCollection::Asks, vec![serde_json::to_value(&row).unwrap()])?)),
+                    ("as an ask", ask_seen(store, &sight, &row)?),
+                    ("of several", !asks_seen(store, &sight, vec![row])?.is_empty()),
+                    ("resolved", resolve_one(store, resolving, &mut None, &ask)?.is_some()),
+                ])
+            })
+            .await
+            .unwrap();
+        told.extend([("record.rows of asks", whole), ("its project's ledger", tracked)]);
+        told
+    }
+
+    /// An ask is told no thread the record's own rule keeps it from
+    /// (`Viewer::sees_ask`), by any read: not across the sealed wall of the
+    /// thread that raised it, nor of one that owes an item it names, nor out
+    /// of a conversation the assistant holds, while that thread is there and
+    /// once it is removed; nor once the item is moved after. One never behind
+    /// a wall is told as ever, but for one with a removed thread's draft
+    /// merged in, and so is an ask raised about the item once its owner went.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_ask_naming_a_thread_behind_a_wall_is_told_by_no_read_there_or_removed() {
+        use Names::*;
+        // Whom the raiser's conversation is held from does not hold the ask.
+        let ways = [Raised, Merged, OwesItem, OwesWhatADraftCloses].into_iter().flat_map(|names| ["open", "sealed", "held"].map(|behind| (names, behind))).filter(|way| *way != (Raised, "held"));
+        for (n, (names, behind)) in ways.enumerate() {
+            let what = format!("{names:?}, {behind}");
+            let mut w = World::start(&format!("asks-past-sight-{n}"));
+            let context = "A thread asks so its work can go on: this ask is a test fixture.";
+            let launch = w.member("project.create", json!({ "name": "Spring launch" })).await;
+            let lead = w.member("thread.create", json!({ "project": launch, "title": "Lead" })).await;
+            let reader = w.member("thread.create", json!({ "project": launch, "title": "Planning" })).await;
+            let parent = if behind == "held" { w.assistant().await } else { lead.clone() };
+            let other = w.member("thread.create", json!({ "project": launch, "title": "Side helper", "parent": { "thread": parent, "as": "helper" } })).await;
+            let approve = json!({ "kind": "approve", "action": "Ship the build", "does": "Ships it.", "where": "The store", "undo": "Pull it.", "required": true });
+            let draft = |text: &str, then: Option<&str>| json!({ "kind": "draft", "recipient": "Robin", "text": text, "then": then, "required": true });
+            let raise = |on: &str, item: Option<&str>, part: Value| json!({ "thread": on, "item": item, "title": "Ship the signed build?", "blocking": false, "context": context, "parts": [part] });
+            let item = match names {
+                OwesItem | OwesWhatADraftCloses => Some(w.member("item.file", json!({ "thread": other, "title": "Thank the caterer", "auto_dispatch": false })).await),
+                _ => None,
+            };
+            let ask = match names {
+                Raised => w.as_actor(thread_actor(&other), "ask.raise", raise(&lead, None, approve.clone())).await,
+                Merged => {
+                    let first = w.member("ask.raise", raise(&lead, None, draft("See you at six.", None))).await;
+                    let both = w.member("ask.raise", raise(&other, None, draft("Bring the keys.", None))).await;
+                    assert_eq!(first, both, "{what}: the premise: one ask");
+                    both
+                }
+                OwesItem => w.member("ask.raise", raise(&lead, item.as_deref(), approve.clone())).await,
+                OwesWhatADraftCloses => w.member("ask.raise", raise(&lead, None, draft("Thank you.", item.as_deref()))).await,
+            };
+            w.member("project.set_check_in_ledger", json!({ "project": launch, "pending_asks": [{ "ask": ask, "note": "the build" }] })).await;
+            let expect = |told: Vec<(&'static str, bool)>, seen: bool, when: &str| {
+                for (read, told) in told {
+                    assert_eq!(told, seen, "{what}: {when}: {read}");
+                }
+            };
+            expect(told_the_ask(&w, &reader, &launch, &ask).await, true, "in its project");
+
+            match behind {
+                "sealed" => {
+                    let vault = w.member("project.create", json!({ "name": "Client A" })).await;
+                    let wall = w.member("compartment.create", json!({ "name": "Client A's", "sealed": true })).await;
+                    w.member("project.set_compartment", json!({ "project": vault, "compartment": wall })).await;
+                    w.member("thread.move", json!({ "thread": other, "project": vault })).await;
+                }
+                "held" => {
+                    w.member("thread.move", json!({ "thread": other, "project": null })).await;
+                }
+                _ => {}
+            }
+            let open = behind == "open";
+            expect(told_the_ask(&w, &reader, &launch, &ask).await, open, "while it is there");
+            w.member("thread.remove", json!({ "thread": other })).await;
+            // A merged draft's thread that is gone fails closed in these reads.
+            let open = open && names != Merged;
+            expect(told_the_ask(&w, &reader, &launch, &ask).await, open, "once it is removed");
+
+            if let Some(item) = &item {
+                w.as_actor(thread_actor(&reader), "item.move", json!({ "item": item, "project": launch })).await;
+                expect(told_the_ask(&w, &reader, &launch, &ask).await, open, "its item moved after");
+                let fresh = w.member("ask.raise", raise(&lead, Some(item), approve.clone())).await;
+                w.member("project.set_check_in_ledger", json!({ "project": launch, "pending_asks": [{ "ask": fresh, "note": "the build" }] })).await;
+                expect(told_the_ask(&w, &reader, &launch, &fresh).await, true, "asked about once it was removed");
+            }
+            w.finish();
+        }
     }
 
     /// A small page of threads or jobs reads whole only the rows on it: a
