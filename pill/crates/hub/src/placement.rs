@@ -5619,7 +5619,7 @@ mod tests {
     /// never what the cut takes.
     #[test]
     fn the_quiet_count_outlives_the_cut_of_a_long_line() {
-        let provider = |n: u8| ProviderQueue { id: id(n), name: format!("Home Sandbox Heavy {n}"), running: 3, max: 12, queued: 0, longest_wait_s: 0, cooling_s: None, skipped_after_failures: false, over_budget: false, pinned_queued: 0, spool_waiting: 0, thread_vms: 4, threads_sleeping: 9 };
+        let provider = |n: u8| ProviderQueue { id: id(n), name: format!("Home Sandbox Heavy {n}"), running: 3, max: 12, queued: 0, longest_wait_s: 0, cooling_s: None, skipped_after_failures: false, over_budget: false, pinned_queued: 0, spool_waiting: 0, thread_vms: 4, threads_sleeping: 9, pinned_only: false, pinned_remaining_s: None };
         for busy in [8u8, 12] {
             let waiting = (1..=busy).map(|n| match n % 2 {
                 0 => ProviderQueue { cooling_s: Some(30), ..provider(n) },
