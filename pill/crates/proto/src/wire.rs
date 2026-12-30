@@ -3735,7 +3735,8 @@ pub struct VaultSyncPush {
     pub changed: Vec<crate::vault::ItemField>,
     /// The urls the hub had of the item at its last sync, by their keyed
     /// fingerprints: of upstream's, a write-back takes out none but these.
-    /// Absent where none were noted, and from an older hub.
+    /// Absent where none were noted, where the push does not change the item's
+    /// urls (or makes a new one), and from an older hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub urls_given: Option<std::collections::BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "String::is_empty")]

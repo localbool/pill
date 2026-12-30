@@ -177,9 +177,10 @@ pub struct PushRequest {
     pub changed: BTreeSet<pill_proto::vault::ItemField>,
     /// The urls Pill had of the item at its last sync, pulled or pushed, by
     /// their fingerprints ([`url_fingerprints`]): of upstream's, only one of
-    /// these is Pill's to take out. None: not noted, and told by what a pull
-    /// carries of upstream as it is now, which is right only while nothing was
-    /// pushed since that pull.
+    /// these is Pill's to take out. None: not noted, or a push that does not
+    /// change the item's urls (or makes a new one), which takes none out. One
+    /// that does goes then by what a pull carries of upstream as it is now,
+    /// which is right only while nothing was pushed since that pull.
     pub urls_given: Option<BTreeSet<String>>,
     pub secrets: SourceSecrets,
     /// Non-secret settings, the machine's own over the source's.

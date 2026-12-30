@@ -803,6 +803,11 @@ fn set_otp(obj: &mut Map<String, Value>, uri: Option<&str>) {
 /// The item's urls made `urls` (the first primary), each kept url's own
 /// label kept, and every url upstream Pill could not read (an app link)
 /// kept beside them.
+///
+/// Only ever on a new item's template, which has none. It would drop those of
+/// an existing item past the first [`crate::URLS_MOST`] a pull carries: were
+/// one ever edited, it would have to go by what Pill had
+/// ([`PushRequest::urls_given`]), as Bitwarden's and KeePassXC's do.
 fn set_urls(obj: &mut Map<String, Value>, urls: &[String]) {
     let old: Vec<Value> = match obj.remove("urls") {
         Some(Value::Array(list)) => list,
@@ -1266,6 +1271,42 @@ mod tests {
         let bad = adapter(&mock).push(&push_req(WritebackOp::Upsert, ExternalItem::new("--help", "x"), None, &[ItemField::Password])).await.unwrap_err();
         assert_eq!(bad, SyncError::Invalid("external_id".into()));
         assert!(mock.runs().is_empty());
+    }
+
+    /// #90443: an item with more urls than a pull carries loses none of them to
+    /// a change of its urls here, which is refused before anything runs, told
+    /// what Pill had or not. A new item's are all within what a pull carries.
+    #[tokio::test]
+    async fn an_oversized_items_urls_are_never_written_over() {
+        let web = |n: usize| format!("https://h{n}.example/");
+        let mut doc = full("item1", "GitHub", "Work", 7, PASSWORD);
+        doc["urls"] = (0..crate::URLS_MOST + 3).map(|n| json!({ "href": web(n), "primary": n == 0 })).collect();
+        let pulled = item_of(&doc, SALT).unwrap();
+        let had: Vec<String> = crate::urls_kept(&pulled.urls).collect();
+        assert_eq!((pulled.urls.len(), had.len()), (crate::URLS_MOST + 3, crate::URLS_MOST), "the premise");
+        let added = [&had[1..], &["https://new.example/".to_owned()]].concat();
+        for urls in [had[1..].to_vec(), added.clone()] {
+            for given in [None, Some(crate::url_fingerprints(SALT, &had))] {
+                for token in [Some(TOKEN), None] {
+                    let mock = mock();
+                    let item = pulled.clone().with(|i| i.urls = urls.clone());
+                    let req = PushRequest { urls_given: given.clone(), secrets: secrets(token), ..push_req(WritebackOp::Upsert, item, Some(&pulled.external_hash), &[ItemField::Urls]) };
+                    assert_eq!(adapter(&mock).push(&req).await.unwrap_err(), SyncError::Invalid(EDIT_UNSAFE.into()));
+                    assert!(mock.runs().is_empty(), "nothing run, nothing written");
+                }
+            }
+        }
+        let mock = mock();
+        mock.push_ok(bytes(&full("newitem1", "Example", "Work", 1, NEW_PASSWORD)));
+        let item = ExternalItem::new("", "Example").with(|i| {
+            i.urls = added.clone();
+            i.vault = Some("Work".into());
+        });
+        adapter(&mock).push(&push_req(WritebackOp::Upsert, item.clone(), None, &ItemField::ALL)).await.unwrap();
+        assert!(added.iter().all(|url| mock.any_input_contains(url.as_bytes())), "every one sent");
+        let mut made = json!({ "id": "newitem1", "title": "Example" });
+        patch(&mut made, &item, &[ItemField::Urls].into_iter().collect());
+        assert_eq!(crate::urls_kept(&urls_of(&made)).collect::<Vec<_>>(), added, "the next pull carries every one");
     }
 
     #[tokio::test]

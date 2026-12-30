@@ -623,8 +623,9 @@ fn remove_field(entry: &mut Entry, key: &str) {
 /// A url Pill added that a field left says already, in whatever way, is that
 /// one. Any other goes where one went, `URL` first, then as a new
 /// `KP2A_URL_n`. With none to put there, an entry whose `URL` went has the next
-/// url Pill holds as its own. One left past what a pull carries changes fields
-/// with one Pill does not hold ([`move_held_up`]).
+/// url Pill holds as its own, whether Pill had it before or not. One left past
+/// what a pull carries changes fields with one Pill does not hold
+/// ([`move_held_up`]).
 fn set_urls(entry: &mut Entry, urls: &[String], protect: bool, had: UrlsHad<'_>) {
     let form = |url: &str| crate::normalize_url(url).unwrap_or_else(|| url.to_owned());
     let urls: Vec<&str> = urls.iter().map(|url| url.trim()).filter(|url| !url.is_empty()).collect();
@@ -653,7 +654,7 @@ fn set_urls(entry: &mut Entry, urls: &[String], protect: bool, had: UrlsHad<'_>)
         if crate::url_fits(url) {
             there.insert(form(url));
         }
-        if had && key != URL {
+        if key != URL && crate::url_fits(url) && held.contains(&form(url)) {
             next.get_or_insert(key);
         }
     }
@@ -1701,6 +1702,28 @@ mod tests {
         assert_eq!(sorted(jira_pulled(&path).await.urls.clone()), sorted(pushed.urls.clone()));
         urls_pushed(&path, &pushed, jira.urls.clone()).await;
         assert_eq!(sorted(jira_urls(&path)), sorted(before.into_iter().filter(|url| !theirs.contains(&url.as_str())).collect()));
+    }
+
+    /// #90901: every url Pill had let go, and one kept that the entry has past
+    /// what a pull carries, in whatever way it is written: that one is the
+    /// entry's own, never left blank. One Pill does not hold never is.
+    #[tokio::test]
+    async fn an_entry_left_only_a_url_past_the_window_has_it_as_its_own() {
+        for theirs in ["https://last.example/", "https://Last.example"] {
+            let scratch = Scratch::new();
+            let mut more: Vec<(String, String)> = (1..=URLS_MOST).map(|n| (format!("KP2A_URL_{n}"), format!("https://h{n}.example/"))).collect();
+            more.push((format!("KP2A_URL_{}", URLS_MOST + 1), theirs.to_owned()));
+            let path = jira_with(&scratch, &more);
+            let jira = jira_pulled(&path).await;
+            let kept = "https://last.example/".to_owned();
+            assert!(jira.urls.len() == URLS_MOST && !jira.urls.contains(&kept), "the premise");
+            urls_pushed(&path, &jira, vec![kept.clone()]).await;
+            // The other past the window is no url Pill had: it stays where it was.
+            let after = titled(&open_db(&path, DatabaseKey::new().with_password(PASSWORD_A)), "Jira");
+            assert_eq!(after.get(URL), Some(theirs));
+            assert_eq!(jira_urls(&path), [theirs.to_owned(), format!("https://h{URLS_MOST}.example/")], "said once, and nothing else lost");
+            assert!(jira_pulled(&path).await.urls.contains(&kept));
+        }
     }
 
     /// #90485: the entry's own url, which Pill cannot read, keeps its place, and
