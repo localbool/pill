@@ -785,6 +785,17 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
     </p>
   );
 
+  // Why an answer was not taken, as the page's own bar says it (`Refused`, AskCard.tsx). Always there, so a screen reader
+  // hears its words as they come.
+  const errLine = () => (
+    <p class="um-secret-err" role="alert" hidden={!err()}>
+      <Show when={err()}>
+        <Ic i="i-fault" class="u-ic" />
+        <span>{err()}</span>
+      </Show>
+    </p>
+  );
+
   const openBar = () => (
     <>
       <div class="um-secret-acts">
@@ -810,9 +821,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
       <p class="um-secret-why" id={`${id}-why`} role="status" hidden={!whyShown() || ready()}>
         {why()}
       </p>
-      <p class="um-secret-err" role="alert" hidden={!err()}>
-        {err()}
-      </p>
+      {errLine()}
       <Show when={props.words && !props.inline && phone()}>
         <div class="um-secret-lks">
           <button type="button" class="um-secret-lk" disabled={busy()} onClick={() => ((touched = true), setMode("words"), queueMicrotask(() => words?.focus()))}>
@@ -834,9 +843,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
         </Show>
         {props.trail}
       </div>
-      <p class="um-secret-err" role="alert" hidden={!err()}>
-        {err()}
-      </p>
+      {errLine()}
     </>
   );
 
@@ -857,6 +864,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
       <p class="um-secret-alw" id={`${id}-pv`} hidden={guard()}>
         {t("asks.privateHint")}
       </p>
+      {errLine()}
       <div class="um-secret-acts" hidden={guard()}>
         <button type="button" class="u-btn pri" data-hold="" aria-busy={busy() ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={(e) => void sendWords(false, e)}>
           <span>{busy() ? SAY.sending : SAY.sendAnswer}</span>
@@ -867,9 +875,6 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
           </button>
         </Show>
       </div>
-      <p class="um-secret-err" role="alert" hidden={!err()}>
-        {err()}
-      </p>
       <div class="um-secret-guard" role="alert" hidden={!guard()}>
         <p>{looksLine(who())}</p>
         <div class="um-secret-acts">

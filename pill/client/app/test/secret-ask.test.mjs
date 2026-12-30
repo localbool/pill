@@ -910,9 +910,22 @@ test("secret.css: tokens alone, nothing animates, targets of 44 for a finger, th
   assert.match(css, /\.bd \.akv \.um-secret-stick > \.um-secret-bar \{\s*position: sticky;/);
   assert.match(css, /\.bd \.phn \.akv \.um-secret-stick > \.um-secret-bar \{\s*position: static;/);
   assert.doesNotMatch(css, /\.bd \.akv \.um-secret-bar \{\s*position: sticky/, "never every bar on the page");
-  // Why an answer was not taken: over the buttons on the ask's own page, as the page's own bar says it; in words mode,
-  // where the field is first, and on a card in a thread it stays under them.
-  assert.match(css, /\.bd \.akv \.um-secret-wrap:not\(\.um-secret-inl\) > \.um-secret-bar > \.um-secret-acts:first-child ~ \.um-secret-err \{\s*order: -1;/);
+  // Why an answer was not taken, and what a press still needs: over the buttons on the ask's own page, as the page's own
+  // bar says it; on a card in a thread they stay under them.
+  assert.match(css, /\.bd \.akv \.um-secret-wrap:not\(\.um-secret-inl\) > \.um-secret-bar > :is\(\.um-secret-err, \.um-secret-why\) \{\s*justify-self: center;\s*max-width: 100%;\s*overflow-wrap: anywhere;\s*\}/);
+  assert.match(css, /\.bd \.akv \.um-secret-wrap:not\(\.um-secret-inl\) > \.um-secret-bar > \.um-secret-acts:first-child ~ :is\(\.um-secret-err, \.um-secret-why\) \{\s*order: -1;/);
+  // A refusal is drawn as the page's own (`.ask-err`): the same type, its mark on the first line. What a press needs is quiet.
+  assert.match(css, /\n\.um-secret-err \{\s*display: flex;\s*align-items: flex-start;[^}]*color: var\(--u-fault\);\s*font: var\(--u-t-ui\);/);
+  assert.match(css, /\n\.um-secret-err > \.u-ic \{[^}]*width: 14px;\s*height: 14px;\s*margin-top: 2px;\s*stroke-width: var\(--ic-w-s, 2\.25\);/);
+  assert.match(css, /\n\.um-secret-why,[^{}]*\{\s*margin: 0;\s*color: var\(--u-text-2\);\s*font: var\(--u-t-small\);/);
+  // One line for every bar, always there for a screen reader, its mark only with its words.
+  const part = src("asks/SecretPart.tsx");
+  assert.equal(part.match(/class="um-secret-err"/g).length, 1, "one refusal line, shared by the bars");
+  assert.match(part, /<p class="um-secret-err" role="alert" hidden=\{!err\(\)\}>\s*<Show when=\{err\(\)\}>\s*<Ic i="i-fault" class="u-ic" \/>\s*<span>\{err\(\)\}<\/span>/);
+  const bar = (name) => part.slice(part.indexOf(`const ${name} = () => (`)).split("\n  );\n")[0];
+  for (const name of ["openBar", "blockedBar", "wordsBar"]) assert.equal(bar(name).match(/\{errLine\(\)\}/g)?.length, 1, `${name} says why`);
+  // In words: after what is kept of them, before the buttons, never between "Send answer" and "Answer with a secret".
+  assert.match(bar("wordsBar"), /class="um-secret-alw"[^>]*>[^<{]*<\/p>\s*\{errLine\(\)\}\s*<div class="um-secret-acts"/);
   assert.match(src("asks/SecretPart.tsx"), /onFilled=\{\(full\) => \{\s*(?:\/\/[^\n]*\s*)*setErr\(""\);/, "a typed field edited lets go of what was said of it");
   assert.match(css, /\.um-secret-bar \.um-secret-done:focus-visible \{\s*outline: 0;/, "no ring on the receipt: one class above the kit's ring");
   // The ask page's gutter at tablet widths, centred past 752px: ask-view.css's 752px column 16px in each side, the
