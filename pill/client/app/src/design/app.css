@@ -879,7 +879,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .db .prr>.fld{flex:1 1 0;width:auto;max-width:none}
 .pks{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}
 .pks .chip{margin:0;padding:0 12px}
-.pks .chip[aria-pressed=true]{background:var(--button) padding-box;color:var(--on-button)}
+.pks .chip[aria-pressed=true]{background:var(--button) padding-box;color:var(--on-button);--u-wash:var(--u-wash-pri)}
 
 /* Roles: the model, then the limit, then remove, on the value side */
 

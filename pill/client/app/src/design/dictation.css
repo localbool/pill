@@ -204,7 +204,7 @@ html[data-u-at="phone"] .u-set-voice .u-set-vimp > .u-set-mode > .u-seg {
 .nec-a .vb>.ib{border-radius:var(--u-r-pill,999px);color:var(--text-2)}
 .nec-a>.nec-rm{display:inline-flex;align-items:center;gap:6px;background:none;color:var(--text-2)}
 .nec-a>.nec-no{background:none;color:var(--text)}
-.nec-a>:is(.nec-rm,.nec-no):hover{background:var(--step);color:var(--text)}
+.nec-a>:is(.nec-rm,.nec-no):hover{--u-wash:transparent;background:var(--step);color:var(--text)}
 .nec-sp{flex:1 1 auto}
 .nec-f.vcb-rec{min-height:44px}
 .nec-vcw{margin:0}

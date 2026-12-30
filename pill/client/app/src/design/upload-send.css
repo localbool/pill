@@ -44,7 +44,7 @@
 .bd [data-phase="error"] .me-up-act .btn.me-up-b{position:relative;isolation:isolate;padding:0 12px;color:var(--text)}
 .bd [data-phase="error"] .me-up-act .btn.me-up-b::before{content:"";position:absolute;z-index:-1;inset:0;border-radius:999px;background:var(--control);transition:background-color .12s ease-out}
 .bd [data-phase="error"] .me-up-act .btn.me-up-b:active::before{background:color-mix(in srgb,var(--text) 12%,var(--control))}
-@media (hover:hover){.bd [data-phase="error"] .me-up-act .btn.me-up-b:hover::before{background:color-mix(in srgb,var(--text) 7%,var(--control))}}
+@media (hover:hover),(any-hover:hover) and (any-pointer:fine){.bd [data-phase="error"] .me-up-act .btn.me-up-b:hover::before{background:color-mix(in srgb,var(--text) 7%,var(--control))}}
 .bd .me-up-act .ib.me-up-x{width:28px;height:28px}
 .bd .me-up-act .ib.me-up-x:hover{color:var(--text)}
 

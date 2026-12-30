@@ -23,6 +23,70 @@ const sheets = readdirSync(SRC, { recursive: true, withFileTypes: true })
 const unified = bare(readFileSync(join(SRC, "design/unified.css"), "utf8"));
 const hover = bare(readFileSync(join(SRC, "design/hover-fill.css"), "utf8"));
 
+// ---- the controls the shared rule reaches, by every name a sheet may call them
+const classes = (part) => [...part.replace(/:not\([^)]*\)/g, "").matchAll(/\.([\w-]+)/g)].map((m) => m[1]);
+/** Whether an element of these classes is one the shared rule reaches. */
+const reached = (c) => {
+  const has = (...k) => k.every((x) => c.includes(x));
+  return (has("u-btn") && !has("quiet")) || ["btn", "chip", "olk", "phr", "chx", "onb-btn", "onb-chip", "ab-mini"].some((k) => has(k)) || has("ib", "tn") || has("ib", "fil") || has("ab-btn", "inv");
+};
+/** Names said of any control, which tell none from another. */
+const COMMON = new Set("btn u-btn ib tn fil pri chip on ic s one quiet ghost bad add dng inv ab-btn".split(" "));
+/** Each other name such a control has in the app's own markup (`btn akv-sz`, `<Btn class="nsto-ask">`), and where. */
+const NAMES = new Map();
+for (const e of readdirSync(SRC, { recursive: true, withFileTypes: true })) {
+  const file = join(e.parentPath, e.name);
+  if (!e.isFile() || !e.name.endsWith(".tsx") || relative(SRC, file).startsWith("sidebar-pages")) continue;
+  const tsx = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const said = [...tsx.matchAll(/<Btn\b[^>]*?\bclass="([^"]+)"/g)].map((m) => `u-btn ${m[1]}`);
+  for (const m of tsx.matchAll(/class=\{\[([^\]]*)\]/g)) said.push([...m[1].matchAll(/"([^"]*)"/g)].map((x) => x[1]).join(" "));
+  for (const m of tsx.matchAll(/"([^"\n]*)"|`([^`]*)`/g)) said.push(m[1] ?? m[2]);
+  for (const s of said) {
+    const c = s.split(/\s+/).filter(Boolean);
+    if (c.length > 9 || !c.every((x) => /^[a-z][\w-]*$/.test(x)) || !reached(c)) continue;
+    for (const k of c) if (!COMMON.has(k)) NAMES.set(k, `${relative(SRC, file)}: ${s}`);
+  }
+}
+// A list's box is a component's (`<SelectIn class="vt-cur">`): the sheets say both (`.vt-cur.sel.pd-sel > select`).
+for (const file of sheets) {
+  for (const [part] of bare(readFileSync(file, "utf8")).matchAll(/(?:\.[\w-]+)*\.pd-sel(?:\.[\w-]+)*/g)) for (const k of classes(part)) if (!["sel", "pd-sel"].includes(k) && !COMMON.has(k)) NAMES.set(k, `${relative(SRC, file)}: sel ${k}`);
+}
+/** Each rule of a sheet with the at-rules it stands in. */
+function* rules(css) {
+  const open = [];
+  let said = "";
+  for (const ch of css) {
+    if (ch === "{") { open.push(said.trim()); said = ""; }
+    else if (ch === "}") {
+      const sel = open.pop();
+      if (sel && !sel.startsWith("@")) yield { sel, body: said, at: open.filter((x) => x.startsWith("@")).join(" ") };
+      said = "";
+    } else if (ch === ";" && (!open.length || open.at(-1).startsWith("@"))) said = "";
+    else said += ch;
+  }
+}
+const each = (sel) => sel.split(/,(?![^(]*\))/).map((s) => s.trim().replace(/\s+/g, " "));
+const lastOf = (sel) => sel.split(/[\s>+~]+(?![^(]*\))/).at(-1);
+/** The control a selector's last part is, when the shared rule reaches it. */
+const control = (part) => {
+  const c = classes(part);
+  return reached(c) || /(?:^|[^\w-])select(?![\w-])/.test(part) || c.some((k) => NAMES.has(k));
+};
+const fillOf = (body) => /(?:^|[;\s])background(?:-color)?:\s*([^;]+)/.exec(body)?.[1].trim();
+/** Every rule on a control the shared rule reaches: its last part, what it fills it with, whether it is a mark drawn in it. */
+function* onControls() {
+  for (const file of sheets) {
+    if (file.endsWith("hover-fill.css")) continue;
+    for (const { sel, body, at } of rules(bare(readFileSync(file, "utf8")))) {
+      if (/forced-colors:\s*active/.test(at)) continue;
+      for (const one of each(sel)) {
+        const last = lastOf(one);
+        if (control(last)) yield { where: `${relative(SRC, file)}: ${one}`, one, last, body, at, fill: fillOf(body), drawn: /::?(?:before|after)/.test(last) };
+      }
+    }
+  }
+}
+
 /** Percent of the text in a `color-mix(in srgb, var(--u-text) N%, …)` token. */
 const share = (name) => {
   const said = [...unified.matchAll(new RegExp(`${name}: color-mix\\(in srgb, var\\(--u-(?:text|on-button)\\) (\\d+)%`, "g"))].map((m) => Number(m[1]));
@@ -57,25 +121,65 @@ test("the wash is over every fill a sheet gives, and never where the pointer can
   }
 });
 
+test("the markup tells a control by the names the sheets call it", () => {
+  for (const k of ["snd", "stp", "map-exp", "akv-sz", "akno-ca", "nec-rm", "dlc-act", "lsp-audio", "nsto-ask", "me-up-b", "dla-notice-b", "vt-cur"]) assert.ok(NAMES.has(k), k);
+});
+
 test("a control with a step of its own under the pointer takes no second one from the wash", () => {
-  // The controls the shared rule reaches, told by the last part of a selector.
-  const OWN = /(?:^|[^\w-])(?:\.u-btn|\.btn|\.olk|\.onb-btn|\.chx|\.phr|select)(?![\w-])/;
   const twice = [];
-  for (const file of sheets) {
-    if (file.endsWith("hover-fill.css")) continue;
-    for (const [, sel, body] of bare(readFileSync(file, "utf8")).matchAll(/([^{};]*:hover[^{};]*)\{([^{}]*)\}/g)) {
-      const fill = /(?:^|[;\s])background(?:-color)?:\s*([^;]+)/.exec(body)?.[1].trim();
-      if (!fill || /--u-wash/.test(body)) continue;
-      for (const one of sel.split(/,(?![^(]*\))/)) {
-        const last = one.trim().split(/[\s>+~]+(?![^(]*\))/).at(-1);
-        if (!OWN.test(last) || /::(?:before|after)/.test(last)) continue;
-        // The shared rule leaves out a quiet button (Inbox's Clear and its tabs' action are two); `.aconf`'s is `.btn.ghost`, which says it.
-        if (/\.quiet|\.ih-clear|\.mbi-tabs|\.aconf/.test(one)) continue;
-        twice.push(`${relative(SRC, file)}: ${one.trim().replace(/\s+/g, " ")}`);
-      }
+  for (const { where, one, last, body, at, fill, drawn } of onControls()) {
+    if (!/:hover/.test(last) || !fill || /^(?:none|transparent)$/.test(fill) || /--u-wash/.test(body)) continue;
+    // A pill drawn inside its button steps wherever the wash would have: a trackpad beside a finger too.
+    if (drawn) {
+      if (!/any-hover:\s*hover/.test(at)) twice.push(`${where}: not under a trackpad`);
+      continue;
     }
+    // The shared rule leaves out a quiet button (Inbox's Clear and its tabs' action are two); `.aconf`'s is `.btn.ghost`, which
+    // says it. A composer's queued row and its field's chips are plain: a name they share with a button elsewhere.
+    if (/\.quiet|\.ih-clear|\.mbi-tabs|\.aconf|\.qr>\.qa>\.qb|\.rte \.ich/.test(one)) continue;
+    // A tool on a file's own bar is none of these; the one in a notice is, and `.dla-tool:hover` says it for both.
+    if (/\.dla-tool(?:\.is-icon|:nth-child|\.pdfe-zoom-pick)/.test(last)) continue;
+    twice.push(where);
   }
   assert.deepEqual(twice, []);
+});
+
+test("a pill drawn behind its button's words steps itself: no wash on the box round it", () => {
+  const all = [...onControls()], halo = [];
+  const quiet = all.filter((r) => !r.drawn && /:hover/.test(r.last) && /--u-wash:\s*transparent/.test(r.body)).map((r) => r.one);
+  for (const { where, last, body, fill, drawn } of all) {
+    if (!drawn || /:hover|:focus|:active/.test(last) || !/z-index:\s*-1/.test(body)) continue;
+    const names = classes(last);
+    if (!quiet.some((q) => classes(q).some((k) => names.includes(k)))) halo.push(where);
+  }
+  assert.deepEqual(halo, []);
+  // The wash itself stands over a sheet's own `background:` everywhere it is said, a pill inside its button too.
+  for (const [, said] of hover.matchAll(/background-image:([^;]*);/g)) assert.match(said, /!important\s*$/);
+});
+
+test("a fill in the button's color or the text's says which wash shows on it, and a quiet one on such a button takes the page's", () => {
+  const parts = (sel) => sel.replaceAll('"', "").match(/\.[\w-]+|\[[^\]]*\]/g) ?? [];
+  // What hover-fill.css names for them: the classes and states of its last part, and of what it stands under.
+  const named = [...hover.matchAll(/:where\(((?:[^()]|\([^()]*\))*)\)\s*\{\s*--u-wash:/g)].flatMap((m) => each(m[1])).flatMap((sel) => {
+    const any = /^:is\(([^)]*)\)(.*)$/.exec(sel);
+    return any ? any[1].split(",").map((x) => x.trim() + any[2]) : [sel];
+  }).map((sel) => ({ last: parts(lastOf(sel)), under: parts(sel.slice(0, -lastOf(sel).length)) })).filter((x) => x.last.length);
+  assert.ok(named.length > 14, `${named.length} named`);
+  const covers = (one, last) => {
+    // The control as the markup has it: `.alk-go` is a `btn pri`.
+    const has = new Set([...parts(last.replace(/:not\([^)]*\)/g, "")), ...classes(last).flatMap((k) => (NAMES.get(k)?.split(": ")[1] ?? "").split(" ").map((x) => `.${x}`))]);
+    return named.some((n) => n.last.every((x) => has.has(x)) && n.under.every((x) => parts(one).includes(x)));
+  };
+  const bad = [];
+  for (const { where, one, last, body, fill, drawn } of onControls()) {
+    if (drawn || !fill || /:hover|:focus|:active|:disabled|aria-disabled|::/.test(last.replace(/:not\([^)]*\)/g, ""))) continue;
+    const solid = /^var\(--(?:u-)?(?:button|text)\b/.test(fill), says = /--u-wash:/.test(body);
+    if (solid && !says && !covers(one, last)) bad.push(`${where}: filled, and no wash that shows`);
+    // `.hc` and a composer with a textarea are no longer drawn; a filled danger has a wash of its own (hover-fill.css);
+    // the one `.dla-tool` that is a `.btn`, a notice's, is never pressed.
+    if (!solid && !says && covers(one, last) && !/^(?:none|transparent)$/.test(fill) && !/\.dng|\.hc:|textarea|\.dla-tool/.test(where)) bad.push(`${where}: quiet, under a filled button's wash`);
+  }
+  assert.deepEqual(bad, []);
 });
 
 test("a control's words, its badge and the fault's word read on the step in all twelve palettes, and the step shows", () => {
@@ -99,10 +203,16 @@ test("a control's words, its badge and the fault's word read on the step in all 
       const lit = mix(m.fault, m.text, LIT_FAULT);
       for (const on of ["ground", "panel", "control"]) if (contrast(lit, mix(m[on], lit, 0.08)) < need) low.push(`${p.id} ${shade} ${on}: outlined danger`);
       if (contrast(m.ground, mix(m.fault, m.text, 0.2)) < 4.5) low.push(`${p.id} ${shade}: filled danger`);
+      // A fill in the text's colour (Expand, Copied) under 14% of the ground, which letters it; and sound on in the live
+      // screen, a fifth of the text on the ground, under the page's own wash (thread/cua-preview.css).
+      const ink = mix(m.text, m.ground, 0.14), on20 = mix(m.ground, m.text, 0.2), lit20 = mix(on20, m.text, WASH);
+      if (contrast(m.ground, ink) < need || contrast(ink, m.text) < 1.08) low.push(`${p.id} ${shade}: ink fill ${contrast(m.ground, ink).toFixed(2)}, step ${contrast(ink, m.text).toFixed(3)}`);
+      if (contrast(m.text, lit20) < 4.5 || contrast(lit20, on20) < 1.08) low.push(`${p.id} ${shade}: sound on ${contrast(m.text, lit20).toFixed(2)}, step ${contrast(lit20, on20).toFixed(3)}`);
       const pri = C.fillWash(m.button, m.on_button);
       assert.equal(pri.color, m.on_button, `${p.id} ${shade}: the page's own wash`);
       assert.equal(pri.alpha, PRI);
-      if (contrast(m.on_button, mix(m.button, pri.color, PRI)) < need) low.push(`${p.id} ${shade}: primary`);
+      const lit14 = mix(m.button, pri.color, PRI);
+      if (contrast(m.on_button, lit14) < need || contrast(lit14, m.button) < 1.08) low.push(`${p.id} ${shade}: primary, step ${contrast(lit14, m.button).toFixed(3)}`);
     }
   }
   assert.deepEqual(low, []);
@@ -118,6 +228,7 @@ test("a filled button's words read on its step in every accent, and in any color
         const w = C.fillWash(fill, on), lit = mix(fill, w.color, w.alpha);
         assert.equal(vars["--u-wash-pri"], C.withAlpha(w.color, w.alpha));
         assert.ok(contrast(on, lit) >= 4.5, `${p.id} ${shade} ${accent}: ${contrast(on, lit).toFixed(2)}`);
+        assert.ok(contrast(fill, lit) >= 1.03, `${p.id} ${shade} ${accent}: a step of ${contrast(fill, lit).toFixed(3)}`);
       }
     }
   }

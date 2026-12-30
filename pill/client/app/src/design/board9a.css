@@ -340,7 +340,7 @@ pre.out{padding:16px;border-radius:12px;background:var(--panel);color:var(--text
 .chips{display:none;gap:4px;min-width:0}
 .sendc{display:inline-flex;align-items:center;gap:4px;margin-left:auto}
 /* Send is the one filled button of the composer, and only when there is something to send */
-.scr .comp:has(textarea:not(:placeholder-shown)) .snd{background:var(--button);color:var(--on-button)}
+.scr .comp:has(textarea:not(:placeholder-shown)) .snd{background:var(--button);color:var(--on-button);--u-wash:var(--u-wash-pri)}
 @container (min-width:640px){.tools{display:inline-flex}.chips{display:flex}}
 
 /* ---------- queued messages: a strip joined to the top of the composer and of the composer's own surface. Its header

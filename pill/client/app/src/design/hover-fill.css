@@ -15,20 +15,25 @@
    so a tap leaves none behind. High Contrast draws its own (unified.css, forms.css). `:where` weighs nothing: a sheet's
    own word on a colour wins as it did. Imported where unified.css is: main.tsx, secret-form/standalone.tsx. */
 
-/* A fill in the button's own colour takes the wash that suits its words. */
+/* A fill in the button's own colour takes the wash that suits its words. One that fills only for a while (the composer's
+   Send once there are words, Stop while there are none, a chip picked) says so where it fills; a pressed or main button
+   drawn in a quiet tone takes the page's own again there (`--u-wash: inherit`). */
 :where(
   :is(.u-btn, .btn, .onb-btn, .wk-btn).pri,
   .btn[aria-pressed="true"],
   .nt-chip[aria-pressed="true"],
   .onb-chip[aria-pressed="true"],
   .ib.fil,
-  .ab-btn.inv,
   .vcb-done,
   .me-up-retry-in,
   .dlv-tray-foot .dlv-btn.is-primary,
   .tpop-send[data-ready]
 ) {
   --u-wash: var(--u-wash-pri);
+}
+/* A fill in the text's colour, lettered in the ground's: the ground's own over it, whatever the accent. */
+:where(.ab-btn.inv, .map-exp, .mmcp .u-btn[data-copied]) {
+  --u-wash: color-mix(in srgb, var(--u-ground) 14%, transparent);
 }
 
 @media (hover: hover) and (forced-colors: none), (any-hover: hover) and (any-pointer: fine) and (forced-colors: none) {
@@ -69,6 +74,6 @@
   }
   /* A sent file's Retry: the pill is drawn inside its button, which is the finger's room round it. */
   :where(.me-up-retry:hover) > :where(.me-up-retry-in) {
-    background-image: linear-gradient(var(--u-wash), var(--u-wash));
+    background-image: linear-gradient(var(--u-wash), var(--u-wash)) !important;
   }
 }

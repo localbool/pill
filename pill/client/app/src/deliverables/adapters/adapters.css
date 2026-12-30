@@ -14,7 +14,7 @@
 .dla-tool{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:32px;height:var(--u-tap,32px);padding:0 10px;border:0;border-radius:var(--u-r-pill);background-color:var(--u-step);color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer}
 /* Pointed at, a step up, only where a pointer hovers; pressed, under a finger or a mouse, that same step, and a tool
    with a face gives a little while it is held (the surface's own grammar, deliverables.css). */
-@media (hover:hover){.dla-tool:hover:not(:disabled,[aria-pressed="true"]){background-color:var(--dlv-over,var(--u-control))}}
+@media (hover:hover){.dla-tool:hover:not(:disabled,[aria-pressed="true"]){--u-wash:transparent;background-color:var(--dlv-over,var(--u-control))}}
 .dla-tool:active:not(:disabled,[aria-pressed="true"]){background-color:var(--dlv-over,var(--u-control))}
 .dla-tool[aria-pressed="true"]{background-color:var(--dlv-on,var(--u-control));color:var(--u-text)}
 .dla-tool:disabled{opacity:.52;cursor:default}

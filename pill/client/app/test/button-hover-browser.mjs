@@ -20,21 +20,25 @@ export const FRAMES = {
 
 const PRESSED = "button, a[href], select, summary, [role=button], .chip";
 
-/** Marks what can be pressed on the page, and says how many. */
-const MARK = `(() => {
+/** Marks what can be pressed on the page (or in `within` alone), and says how many. */
+const MARK = (within) => `(() => {
   document.getElementById('hv-still')?.remove();
   document.head.append(Object.assign(document.createElement('style'), { id: 'hv-still', textContent: '*,*::before,*::after{transition:none!important;animation:none!important}' }));
   for (const e of document.querySelectorAll('[data-hv]')) e.removeAttribute('data-hv');
   let n = 0;
   for (const e of document.querySelectorAll(${J(PRESSED)})) {
     const r = e.getBoundingClientRect();
-    if (r.width < 4 || r.height < 4 || !e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+    if (${within ? `!e.closest(${J(within)}) || ` : ""}r.width < 4 || r.height < 4 || !e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
     e.setAttribute('data-hv', n++);
   }
   return n;
 })()`;
 
-/** Each marked control: its fill as painted, and the least contrast of its words (4.5) and its icons (3). */
+/**
+ * Each marked control: its fill as painted, the least contrast of its words (4.5) and its icons (3), and each fill that
+ * can answer the pointer (`skins`: its own, a pill drawn in its `::before` or `::after`, what stands in it). `wash`: how
+ * much of the shared rule's layer is over it; `bg`: the fill under that; `behind`: a pill drawn behind its words, its box bare.
+ */
 const READ = `(() => {
   const cv = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
   const seen = new Map();
@@ -69,6 +73,7 @@ const READ = `(() => {
     };
     return go(0, [255, 255, 255]);
   };
+  const marks = (e) => ['::before', '::after'].map((p) => getComputedStyle(e, p)).filter((c) => c.content !== 'none' && c.content !== 'normal' && rgba(c.backgroundColor)[3] > 0);
   const out = [];
   for (const e of document.querySelectorAll('[data-hv]')) {
     const words = [], glyphs = [];
@@ -79,10 +84,13 @@ const READ = `(() => {
       if (host.closest('.sr') || !host.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || (n !== e && n.parentElement?.closest('svg'))) continue;
       const c = of(host), p = paint(host, rgba(c.color));
       if (!p) continue;
-      (n.nodeType === 3 ? words : glyphs).push({ s: n.nodeType === 3 ? n.data.trim().slice(0, 32) : 'icon', c: ratio(p.ink, p.fill), big: parseFloat(c.fontSize) >= 24 });
+      (n.nodeType === 3 ? words : glyphs).push({ s: n.nodeType === 3 ? n.data.trim().slice(0, 32) : 'icon', c: ratio(p.ink, p.fill), ink: p.ink, big: parseFloat(c.fontSize) >= 24 });
     }
-    const own = paint(e, null);
-    out.push({ id: e.dataset.hv, cls: e.localName + '.' + [...e.classList].slice(0, 4).join('.'), off: e.matches(':disabled,[aria-disabled=true]'), at: e.parentElement?.className?.toString().slice(0, 40) ?? '', words, glyphs, fill: own?.fill ?? null, opacity: Number(of(e).opacity), step: null });
+    const own = paint(e, null), c = of(e), under = own ? marks(e) : [];
+    const skins = own ? [own.fill, ...under.map((m) => over(rgba(m.backgroundColor), own.fill))] : [];
+    for (const x of [...e.querySelectorAll('*')].filter((x) => !x.closest('svg')).slice(0, 8)) skins.push(paint(x, null)?.fill ?? null);
+    const layer = /^linear-gradient\\(((?:rgba?|color)\\([^()]*\\))/.exec(c.backgroundImage);
+    out.push({ id: e.dataset.hv, cls: e.localName + '.' + [...e.classList].slice(0, 4).join('.'), off: e.matches(':disabled,[aria-disabled=true]'), at: e.parentElement?.className?.toString().slice(0, 40) ?? '', words, glyphs, fill: own?.fill ?? null, skins, acts: e.matches('button,a,select,summary,label,[role],[tabindex]'), bg: c.backgroundColor, wash: layer ? rgba(layer[1])[3] : 0, behind: rgba(c.backgroundColor)[3] === 0 && under.some((m) => Number(m.zIndex) < 0), opacity: Number(c.opacity) });
   }
   return out;
 })()`;
@@ -102,9 +110,12 @@ const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lu
 /**
  * The page as it stands, in each of `looks` (`{ name, css }`, a palette's sheet or none): each control at rest and hovered.
  * `lost`: a word that reads at rest (4.5:1; 3:1 large, or an icon) and does not under the pointer. `least`: the lowest of
- * those that read at rest. `still`: a filled `.u-btn`, `.btn` or `.chip` whose fill does not move; `lit`: those whose does.
+ * those that read at rest. Of the controls the shared rule is for (`RULED`): `still`, those nothing of which moves, no
+ * fill and no ink; `lit`, those whose fill does; `twice`, those whose own fill steps under the wash too; `halo`, those
+ * whose pill is drawn behind them and whose box takes the wash round it. `within`: only the controls in it.
  */
-export async function hovered(app, looks = [{ name: "", css: "" }]) {
+const RULED = /\.(u-btn|btn|chip|onb-btn|olk)(?![\w-])|^\w+\.ib\.(tn|fil)(?![\w-])/;
+export async function hovered(app, looks = [{ name: "", css: "" }], within = "") {
   await app.send("DOM.enable");
   await app.send("CSS.enable");
   const all = [];
@@ -114,7 +125,7 @@ export async function hovered(app, looks = [{ name: "", css: "" }]) {
     // that none is passed by.
     let count, rest, over;
     for (let tries = 1; ; tries++) {
-      count = await app.run(MARK);
+      count = await app.run(MARK(within));
       rest = await app.run(READ);
       await hold(app, true);
       over = new Map((await app.run(READ)).map((x) => [x.id, x]));
@@ -124,7 +135,7 @@ export async function hovered(app, looks = [{ name: "", css: "" }]) {
       if (tries === 6) throw new Error(`${gone.length} of ${count} controls were drawn again at every read: ${gone.slice(0, 5).map((a) => a.cls).join(", ")}`);
       await wait(400);
     }
-    const lost = [], still = [], moved = [];
+    const lost = [], still = [], moved = [], twice = [], halo = [];
     let least = { c: 99 }, words = 0;
     for (const a of rest) {
       const b = over.get(a.id);
@@ -136,16 +147,26 @@ export async function hovered(app, looks = [{ name: "", css: "" }]) {
         if (h.c < need) lost.push({ look: look.name, cls: a.cls, at: a.at, word: w.s, rest: +w.c.toFixed(2), hover: +h.c.toFixed(2) });
         if (kind === "words" && h.c < least.c) least = { c: +h.c.toFixed(2), rest: +w.c.toFixed(2), cls: a.cls, word: w.s };
       });
-      const step = a.fill && b.fill ? ratio(a.fill, b.fill) : null;
-      if (/\.(u-btn|btn|chip)(?![\w-])/.test(a.cls) && step !== null) (step < 1.03 && b.opacity === a.opacity ? still : moved).push({ look: look.name, cls: a.cls, at: a.at, step: +step.toFixed(3), word: a.words[0]?.s ?? "" });
+      if (!RULED.test(a.cls) || !a.acts || !a.fill || !b.fill) continue;
+      const step = Math.max(...a.skins.map((x, i) => (x && b.skins[i] ? ratio(x, b.skins[i]) : 1)));
+      const ink = Math.max(1, ...["words", "glyphs"].flatMap((k) => a[k].map((w, i) => (b[k][i] ? ratio(w.ink, b[k][i].ink) : 1))));
+      const said = { look: look.name, cls: a.cls, at: a.at, step: +step.toFixed(3), word: a.words[0]?.s ?? "" };
+      if (step >= 1.03) moved.push(said);
+      else if (ink < 1.1) still.push({ ...said, ink: +ink.toFixed(3) });
+      if (b.wash > 0 && a.wash === 0 && a.bg !== b.bg) twice.push(said);
+      if (b.wash > 0 && a.behind) halo.push(said);
     }
-    all.push({ look: look.name, count, words, lost, still, moved: moved.length, lit: [...new Set(moved.map((m) => m.cls))], faded: rest.filter((a) => !a.off && (over.get(a.id)?.opacity ?? 1) < a.opacity - 0.01).map((a) => a.cls), least });
+    all.push({ look: look.name, count, words, lost, still, twice, halo, moved: moved.length, lit: [...new Set(moved.map((m) => m.cls))], faded: rest.filter((a) => !a.off && (over.get(a.id)?.opacity ?? 1) < a.opacity - 0.01).map((a) => a.cls), least });
   }
   return all;
 }
 
-/** The pages looked at: every root screen, a project's, a discussion's with its composer, and each Settings page. */
-export const pages = ({ project, thread, vm, count }) => [
+/**
+ * The pages looked at: every root screen, a project's, a discussion's with its composer, and each Settings page. And what
+ * a control is filled for only a while (`then`, button-hover-seed.mjs; `within`: that alone): Send with words typed, Stop
+ * while a turn runs, Steer beside it, a send that failed, a thread in the mini pill, a prompt just copied.
+ */
+export const pages = ({ project, thread, vm, count, running, studio, then = {} }) => [
   { name: "home", hash: "" },
   { name: "inbox", hash: "#/inbox" },
   { name: "assistant", hash: "#/assistant" },
@@ -156,11 +177,24 @@ export const pages = ({ project, thread, vm, count }) => [
   ...(thread ? [{ name: "discussion", go: thread }] : []),
   ...(vm ? [{ name: "vm-chip", go: vm, ready: `!!document.querySelector('.comp .u-mp-place-v')` }] : []),
   ...(count ? [{ name: "count-chip", go: count, ready: `!!document.querySelector('.comp .u-mp-place-b')` }] : []),
+  ...(then.draft && thread ? [
+    { name: "draft", go: thread, then: then.draft, within: ".cmp" },
+    { name: "failed-send", go: thread, then: then.failed, within: ".me-up, .cmp-up" },
+    { name: "mini-pill", hash: "", then: (app) => then.mini(app, thread.id), within: ".map" },
+    { name: "copied", hash: "#/settings/memory/upload", then: then.copied, within: ".mmcp" },
+  ] : []),
+  ...(then.draft && running ? [
+    { name: "running", go: running, ready: `!!document.querySelector('.cmp .sendc > .stp')`, within: ".cmp" },
+    { name: "steer", go: running, ready: `!!document.querySelector('.cmp .sendc > .stp')`, then: then.draft, within: ".cmp" },
+  ] : []),
+  ...(studio ? [{ name: "machine", hash: `#/settings/places/${studio}`, ready: `!!document.querySelector('.us-page .nsto-ask')` }] : []),
   ...["general", "appearance", "appearance/builder", "models", "models/claude-code", "places", "places/sandboxes", "integrations", "channels", "notifications", "devices", "vault", "updates", "mcp", "usage", "projects", "memory"].map((x) => ({ name: `settings-${x.replace(/\W/g, "-")}`, hash: `#/settings/${x}` })),
 ];
 
 export async function open(app, frame, mode, page) {
   await app.send("Emulation.setDeviceMetricsOverride", { width: frame.width, height: frame.height, deviceScaleFactor: 0, mobile: frame.width <= 600 });
+  // What a page before this one left standing, and the app brings back or asks about: the mini pill, a failed send.
+  await app.run(`(() => { globalThis.__pill?.split?.dismiss?.(); document.querySelectorAll('.me-up-x').forEach((b) => b.click()); return true; })()`).catch(() => {});
   await app.send("Page.navigate", { url: "about:blank" });
   await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}${page.hash ?? ""}` });
   await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(mode)} && !!document.querySelector('.bd .app')`, 30_000);
@@ -170,5 +204,6 @@ export async function open(app, frame, mode, page) {
   }
   if (page.ready) await app.until(page.ready, 20_000);
   await app.run(`document.fonts.ready.then(() => true)`);
+  if (page.then) await page.then(app);
   await wait(page.settle ?? 500);
 }

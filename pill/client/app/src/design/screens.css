@@ -1122,7 +1122,7 @@
 :where(.s10e) .tools,.tools:where(.s10e){display:none}
 :where(.s10e) .chips,.chips:where(.s10e){display:none;gap:4px;min-width:0}
 :where(.s10e) .sendc,.sendc:where(.s10e){display:inline-flex;align-items:center;gap:8px;margin-left:auto}
-.scr :where(.s10e) .cmp:has(textarea:not(:placeholder-shown)) .snd,.scr .cmp:has(textarea:not(:placeholder-shown)):where(.s10e) .snd,.scr .cmp:has(textarea:not(:placeholder-shown)) :where(.s10e) .snd,.scr .cmp:has(textarea:not(:placeholder-shown)) .snd:where(.s10e){background:var(--button);color:var(--on-button)}
+.scr :where(.s10e) .cmp:has(textarea:not(:placeholder-shown)) .snd,.scr .cmp:has(textarea:not(:placeholder-shown)):where(.s10e) .snd,.scr .cmp:has(textarea:not(:placeholder-shown)) :where(.s10e) .snd,.scr .cmp:has(textarea:not(:placeholder-shown)) .snd:where(.s10e){background:var(--button);color:var(--on-button);--u-wash:var(--u-wash-pri)}
 @container (min-width:640px){:where(.s10e) .tools,.tools:where(.s10e){display:inline-flex}:where(.s10e) .chips,.chips:where(.s10e){display:flex}}
 .phn :where(.s10e) textarea:is(.cmp :where(textarea)){height:44px;padding:11px 0}
 

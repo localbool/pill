@@ -7,7 +7,7 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { openApp } from "./browser.mjs";
+import { WAKE_ROOM, openApp } from "./browser.mjs";
 import { FRAMES, POINTER, hovered, open, pages, wait } from "./button-hover-browser.mjs";
 import { looksOf, seedChips } from "./button-hover-seed.mjs";
 
@@ -25,6 +25,13 @@ const SHOTS = [
   { name: "vm-chip", page: "vm-chip", at: ".comp .u-mp-place" },
   { name: "count-chip", page: "count-chip", at: ".comp .u-mp-place" },
   { name: "model-chip", page: "discussion", at: ".comp .u-mp-chip" },
+  { name: "send", page: "draft", at: ".comp .sendc > .snd" },
+  { name: "send-emerald", page: "draft", at: ".comp .sendc > .snd", look: "+emerald" },
+  { name: "stop", page: "running", at: ".comp .sendc > .stp" },
+  { name: "steer", page: "steer", at: ".comp .sendc > .snd-st" },
+  { name: "retry", page: "failed-send", at: ".me-up-retry-in" },
+  { name: "mini-expand", page: "mini-pill", at: ".map .map-exp" },
+  { name: "delete-question", page: "machine", at: ".us-page .nsto-ask", into: true },
   { name: "ask-secondary", page: "inbox-ask", at: ".ask .btn:not(.pri), .akv .btn:not(.pri), .akv .u-btn:not(.pri,.quiet)" },
   { name: "ask-primary-emerald", page: "inbox-ask", at: ".akv .btn.pri, .akv .u-btn.pri", look: "+emerald" },
   { name: "settings-button", page: "settings-places", at: ".us-page .u-btn:not(.pri,.quiet), .us-page .btn:not(.pri)" },
@@ -34,7 +41,7 @@ const SHOTS = [
 const report = [];
 for (const name of frames) {
   const frame = FRAMES[name];
-  const app = await openApp({ width: frame.width, height: frame.height, rich: true, dist: dist ? resolve(dist) : "", chrome: [`--blink-settings=${POINTER[frame.pointer]}`] });
+  const app = await openApp({ width: frame.width, height: frame.height, rich: true, room: WAKE_ROOM, dist: dist ? resolve(dist) : "", chrome: [`--blink-settings=${POINTER[frame.pointer]}`] });
   try {
     const ids = await seedChips(app);
     const list = pages(ids);
@@ -45,7 +52,7 @@ for (const name of frames) {
         for (const page of list) {
           try {
             await open(app, frame, mode, page);
-            for (const r of await hovered(app, looks)) report.push({ frame: name, mode, page: page.name, ...r });
+            for (const r of await hovered(app, looks, page.within)) report.push({ frame: name, mode, page: page.name, ...r });
           } catch (e) {
             report.push({ frame: name, mode, page: page.name, missed: String(e.message).split("\n")[0].slice(0, 160) });
           }
@@ -63,6 +70,7 @@ for (const name of frames) {
           const [look] = await looksOf([s.look ?? ""]);
           if (look.css) await app.run(`(() => { document.documentElement.dataset.uLook = 'hv'; document.head.append(Object.assign(document.createElement('style'), { textContent: ${J(look.css)} })); return true; })()`);
           await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: frame.width - 2, y: frame.height - 2 }).catch(() => {});
+          if (s.into) await app.run(`(document.querySelector(${J(s.at)})?.scrollIntoView({ block: "center" }), true)`), await wait(200);
           const b = await box(s.at);
           if (!b) throw new Error("not on the page");
           const clip = { x: Math.max(0, b.x - 60), y: Math.max(0, b.y - 36), width: Math.min(frame.width, b.w + 120), height: b.h + 72, scale: 2 };
@@ -87,4 +95,4 @@ for (const name of frames) {
 writeFileSync(join(out, "audit.json"), JSON.stringify(report, null, 1));
 const read = report.filter((r) => r.words !== undefined);
 const sum = (f) => read.reduce((n, r) => n + f(r), 0);
-console.log(J({ out, pages: read.length, controls: sum((r) => r.count), words: sum((r) => r.words), lost: sum((r) => r.lost.length), faded: sum((r) => r.faded.length), moved: sum((r) => r.moved), still: sum((r) => r.still.length), missed: report.filter((r) => r.missed).map((r) => `${r.frame} ${r.mode} ${r.page ?? r.shot}: ${r.missed}`) }));
+console.log(J({ out, pages: read.length, controls: sum((r) => r.count), words: sum((r) => r.words), lost: sum((r) => r.lost.length), faded: sum((r) => r.faded.length), moved: sum((r) => r.moved), still: sum((r) => r.still.length), twice: sum((r) => r.twice.length), halo: sum((r) => r.halo.length), missed: report.filter((r) => r.missed).map((r) => `${r.frame} ${r.mode} ${r.page ?? r.shot}: ${r.missed}`) }));
