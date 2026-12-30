@@ -914,9 +914,13 @@ test("secret.css: tokens alone, nothing animates, targets of 44 for a finger, th
   // bar says it; on a card in a thread they stay under them.
   assert.match(css, /\.bd \.akv \.um-secret-wrap:not\(\.um-secret-inl\) > \.um-secret-bar > :is\(\.um-secret-err, \.um-secret-why\) \{\s*justify-self: center;\s*max-width: 100%;\s*overflow-wrap: anywhere;\s*\}/);
   assert.match(css, /\.bd \.akv \.um-secret-wrap:not\(\.um-secret-inl\) > \.um-secret-bar > \.um-secret-acts:first-child ~ :is\(\.um-secret-err, \.um-secret-why\) \{\s*order: -1;/);
+  // Both at once: the refusal first, the hint beside the button. The same weight as the rule above, so it comes after it.
+  assert.match(css, /~ :is\(\.um-secret-err, \.um-secret-why\) \{\s*order: -1;\s*\}[\s\S]*\n\.bd \.akv \.um-secret-wrap:not\(\.um-secret-inl\) > \.um-secret-bar > \.um-secret-acts:first-child ~ \.um-secret-err \{\s*order: -2;/);
   // A refusal is drawn as the page's own (`.ask-err`): the same type, its mark on the first line. What a press needs is quiet.
   assert.match(css, /\n\.um-secret-err \{\s*display: flex;\s*align-items: flex-start;[^}]*color: var\(--u-fault\);\s*font: var\(--u-t-ui\);/);
   assert.match(css, /\n\.um-secret-err > \.u-ic \{[^}]*width: 14px;\s*height: 14px;\s*margin-top: 2px;\s*stroke-width: var\(--ic-w-s, 2\.25\);/);
+  assert.match(css, /\n\.um-secret-err > span \{[^}]*text-wrap: pretty;/, "no last word of a refusal alone on its line");
+  assert.match(css, /\n\.um-secret-wf > textarea\.u-input \{\s*display: block;/, "no line box under the field: one gap down the words bar");
   assert.match(css, /\n\.um-secret-why,[^{}]*\{\s*margin: 0;\s*color: var\(--u-text-2\);\s*font: var\(--u-t-small\);/);
   // One line for every bar, always there for a screen reader, its mark only with its words.
   const part = src("asks/SecretPart.tsx");
