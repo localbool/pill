@@ -351,6 +351,13 @@ test("every secret refusal says what happened and what becomes of the value", ()
   r = at("the secret kept under `BANK` could not be read, so it is never written over or handed to an ask: keep this one under a new name", null, { ...ctx, name: "BANK" });
   assert.equal(r.keep, false);
   assert.notEqual(r.words, at(lockedLogin, null, { ...ctx, name: "BANK" }).words);
+  // A login with every website it can hold, in the hub's own words (`answered_over`): never "Try again", and what was
+  // typed stays, for its website to be emptied.
+  const full = "a login keeps at most 32 urls, and this one has them already: leave its website blank";
+  assert.ok(hubSays.includes(full.replace("32", "{LOGIN_URLS_MOST}")), "the hub still says it so");
+  r = at(full, { why: "not_allowed" }, { ...ctx, name: "BANK", exists: true });
+  assert.equal(r.words, "BANK already has 32 websites, the most a login can hold. Leave the website blank, or remove one in Settings, Vault.");
+  assert.ok(r.keep && !r.block && !r.missing && !r.replace && !r.unpick);
   // One the hub keeps for itself blocks the name for this part.
   assert.equal(at("`signin:x` is a secret the hub keeps for itself: it is never handed to an ask").block, true);
   assert.equal(at("connection lost").words, "Not sent: no connection to the hub. Try again.");
