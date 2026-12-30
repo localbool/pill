@@ -21,7 +21,7 @@ import { Ic, cap, str } from "../ui";
 import { useRow } from "../sync";
 import { useTargets } from "../settings/useTargets";
 import type { TargetScope } from "../settings/useTargets";
-import { ModelPicker, standWidth, stoodAway, useStand } from "../kit/ModelPicker";
+import { ModelPicker, standWidth, staysUp, stoodAway, useStand } from "../kit/ModelPicker";
 import { readValue, sameValue } from "../kit/modelPick";
 import type { PickRow, PickValue } from "../kit/modelPick";
 import { isOn, serves } from "./modelHarnesses";
@@ -511,7 +511,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   // `title`: an Isolated VM's says its badge in full, any other's only while part of its name is not drawn; never on a
   // phone, where a press opens the sheet that says it.
   const lockedChip = (l: () => MobilityLock) => (
-    <Popover open={lockOpen()} onOpenChange={(o: boolean, why?: { reason: string }) => (setLockOpen(o), !o && props.onClose?.(stoodAway(lockStand, why)))}>
+    <Popover open={lockOpen()} onOpenChange={(o: boolean, why?: { reason: string; cancel?: () => void }) => void (staysUp(o, why, props.stand) || (setLockOpen(o), !o && props.onClose?.(stoodAway(lockStand, why))))}>
       <PopoverTrigger class="u-btn u-mp-place pkc plc pkc-lock" data-pkline={hold} data-locked={l().kind} data-vm={l().machine ? "" : undefined} aria-label={t("composer.place.locked", { place: targetSaid(l().label), why: whyLocked(l().kind) })} title={(l().machine || lockCut()) && !phone() ? targetSaid(l().label) : undefined}>
         <Ic i="i-lock" class="u-ic" />
         <span class="u-mp-place-n pkcm">{l().machine ?? targetSaid(l().label)}</span>
@@ -543,7 +543,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   );
   const placeChip = () => (
     <Show when={!managed() && showPlaceChoice()} fallback={<Show when={managed()?.agentManaged ? managed() : null}>{(l) => <AgentManagedPill at={l().agentManaged!} detail={l().detail} chip />}</Show>}>
-      <Popover open={popOpen()} onOpenChange={(o: boolean, why?: { reason: string }) => (setPopOpen(o), !o && props.onClose?.(stoodAway(popStand, why)))}>
+      <Popover open={popOpen()} onOpenChange={(o: boolean, why?: { reason: string; cancel?: () => void }) => void (staysUp(o, why, props.stand) || (setPopOpen(o), !o && props.onClose?.(stoodAway(popStand, why))))}>
         {/* The kit's chip (spec 7.2: named "Where it runs:" and the place), as tall and spaced as the model's beside it. */}
         <PopoverTrigger class="u-btn u-mp-place pkc plc" data-pkline={hold} data-vm={placeVm() ? "" : undefined} aria-label={props.modelless && typeof props.label === "string" && props.label ? props.label : placeSaid()} title={placeChain() || (placeVm() && !phone()) ? placeSaid() : undefined}>
           {/* Its mark, for a composer's row too narrow for its name (composer-next.css). */}

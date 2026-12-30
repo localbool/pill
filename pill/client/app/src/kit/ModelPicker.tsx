@@ -287,6 +287,16 @@ export const standWidth = (stand: HTMLElement | undefined) => ({ "max-width": st
 /** Whether a popover that closes leaves the focus no chip to go back to: it stood on something else, and the focus did not go elsewhere. */
 export const stoodAway = (stand: () => HTMLElement | undefined, why?: { reason: string }): boolean => !!untrack(stand) && why?.reason !== "outside-press" && why?.reason !== "focus-out";
 
+/**
+ * Whether a popover asked to close stays up: ui-sdk closes one whose chip is no longer drawn, and one with something else
+ * to stand on (`stand`: what `useStand` would hand it over to) moves onto that instead. A phone's sheet just stays.
+ */
+export function staysUp(o: boolean, why: { reason: string; cancel?: () => void } | undefined, stand: (() => HTMLElement | null | undefined) | undefined): boolean {
+  if (o || why?.reason !== "anchor-hidden" || !untrack(() => stand?.())) return false;
+  why.cancel?.();
+  return true;
+}
+
 /** The chip that opens the picker, and the picker. */
 export function ModelPicker(props: ModelPickerProps): JSX.Element {
   const favs = props.favs ?? useMemberFavs();
@@ -369,7 +379,8 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
     });
     seen.observe(el);
   };
-  const shut = (o: boolean, why?: { reason: string }) => {
+  const shut = (o: boolean, why?: { reason: string; cancel?: () => void }) => {
+    if (staysUp(o, why, () => props.stand?.())) return;
     const change = openChange(untrack(open), o);
     if (!change) return;
     if (change === "open") {
