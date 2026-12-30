@@ -502,6 +502,7 @@ test("the real engines: a symbol is its own author's change beside anyone's word
   const change = (tag) => (who, inner, own = ++id) => `<w:${tag} w:id="${own}"${who ? ` w:author="${who}"` : ""} w:date="2026-12-14T10:00:00Z">${inner}</w:${tag}>`;
   const [ins, del, from, to] = ["ins", "del", "moveFrom", "moveTo"].map(change);
   const gone = (t) => `<w:r><w:delText xml:space="preserve">${t}</w:delText></w:r>`;
+  const calibri = (t) => `<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/></w:rPr><w:delText xml:space="preserve">${t}</w:delText></w:r>`;
   const A = "Ann Lee";
   const B = "Bob Roy";
   const cell = (...paras) => `<w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${paras.map((x) => p(x)).join("")}</w:tc></w:tr></w:tbl>`;
@@ -530,6 +531,8 @@ test("the real engines: a symbol is its own author's change beside anyone's word
     [words("q") + del(A, gone("old")) + ins(B, words("new")), "qA-[old]B+[new]"],
     // A line of its own size, struck whole.
     [del(A, LARGE + `<w:r><w:rPr><w:sz w:val="52"/></w:rPr><w:delText xml:space="preserve"> Pilot</w:delText></w:r>`), "A-[\u2713 Pilot]"],
+    // Its words in a font of their own, with no others in the line.
+    [del(A, LARGE + calibri("a") + TICK + CROSS), "A-[\u2713a\u2713\u{1F5F6}]"],
   ];
   const cells = cell(words("one"), words("Done ") + del(B, TICK + gone(" yes")) + ins(A, CROSS), del(B, LARGE));
   const bytes = docxOf(cases.map(([x]) => p(x)).join("") + cells + section(11906, 16838), Buffer.alloc(0));
@@ -563,6 +566,10 @@ test("the real engines: a symbol is its own author's change beside anyone's word
   assert.deepEqual(marks.paragraphs.get(2).marks[0].parts.map((x) => x.css), ["font-size:18pt", ""]);
   // Words struck beside a symbol have theirs too, or the one line through both would step from one to the other.
   assert.deepEqual(marks.paragraphs.get(17).marks[0].parts.map((x) => x.css), ["font-size:26pt", "font-size:26pt"]);
+  // And a symbol has the font of the words by it, which its line is set by: a font of another height would set it higher or lower.
+  const [family] = marks.paragraphs.get(18).marks[0].parts[1].css.split(";").filter((d) => d.startsWith("font-family:"));
+  assert.match(family, /Calibri/);
+  assert.deepEqual(marks.paragraphs.get(18).marks[0].parts.map((x) => x.css), [`font-size:26pt;${family}`, family, `font-size:18pt;${family}`, family]);
   assert.deepEqual(marks.paragraphs.get(16).marks.map((m) => [m.parts, m.after]), [[undefined, undefined], [undefined, undefined]]);
   // Marked in the words, a change of symbols alone needs no bar beside it.
   assert.deepEqual([1, 4, 5].map((k) => marks.paragraphs.get(k).wordless), [false, false, false]);

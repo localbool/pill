@@ -632,7 +632,7 @@ export function redlineMarks(
           // Words and symbols struck together are of the sizes the file has, or one line would step from one to the next;
           // among a cell's words, which take no look of their own, a symbol has the cell's too.
           const plain = c.at.row !== undefined && s.runs.some((r) => !r.sym);
-          p.marks.marks.push({ what, ...mark, text: saidBy(s), ...(s.runs.some((r) => r.sym) ? { parts: s.runs.map((r) => ({ ...r, css: plain ? "" : faceOf(r.css) })) } : {}), ...(kept ? { after: s.after } : {}) });
+          p.marks.marks.push({ what, ...mark, text: saidBy(s), ...(s.runs.some((r) => r.sym) ? { parts: s.runs.map((r, k) => ({ ...r, css: plain ? "" : r.sym ? besideWords(s.runs, k) : faceOf(r.css) })) } : {}), ...(kept ? { after: s.after } : {}) });
         }
       } else if (c.text) p.marks.marks.push({ what, ...mark, text: c.text });
       else p.marks.wordless = true;
@@ -690,6 +690,12 @@ export interface RedlinePiece extends LinkedPiece {
 
 /** A run's face and size alone, of its `style` text: what words struck beside it are set in, in their own colour. */
 const faceOf = (css: string): string => css.split(";").filter((d) => /^\s*font-(?:family|size|weight|style)\s*:/.test(d)).join(";");
+
+/** The look of a symbol struck, run `at` of `runs`: its own size, and the font of the words struck by it, which its line is set by. */
+function besideWords(runs: readonly DrawnRun[], at: number): string {
+  const words = runs.slice(0, at).filter((r) => !r.sym).at(-1) ?? runs.slice(at).find((r) => !r.sym);
+  return [faceOf(runs[at]!.css), words?.css.split(";").find((d) => /^\s*font-family\s*:/.test(d))].filter(Boolean).join(";");
+}
 
 /**
  * A paragraph's pieces (its runs, cut at its links) cut again where a mark starts or ends, the words struck put where
