@@ -3202,6 +3202,9 @@ mod tests {
             ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": "{\"kind\":\"file\",\"path\":\"icon.svg\"}" }), true),
             ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": { "kind": "brand", "brand": "x" } }), false),
             ("sidebar_page_update_meta", json!({ "page": "pag_1", "title": "Prices" }), false),
+            ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "path": "out/prs.json" }), true),
+            ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "attachment": "att_1", "path": "" }), false),
+            ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "data": [1], "path": null }), false),
         ]
     }
 

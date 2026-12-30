@@ -416,6 +416,18 @@ async fn a_pages_bridge_does_only_what_its_agents_could() {
     let unknown = read_refused(&mut member, "sidebar_page.call", by_hash(&stray)).replace(&stray, "<h>");
     assert_eq!(known, unknown);
     assert!(known.contains("the hub's to fill"), "{known}");
+    // Nor from a file by its path or its id, kept or not: a View goes as the
+    // member, and would read any file of his so.
+    let kept = kept_file(&hub, "payroll.json");
+    let from = |source: Value| {
+        let mut args = json!({ "name": "prs" });
+        args.as_object_mut().unwrap().extend(source.as_object().unwrap().clone());
+        call("sidebar_page.dataset_put", args)
+    };
+    for source in [json!({ "attachment": kept }), json!({ "attachment": "att_01M9A5T4XQ0S44Q5BAK8ENDVZC" }), json!({ "path": "/etc/passwd" }), json!({ "path": "out/prs.json", "data": [1] })] {
+        let why = read_refused(&mut member, "sidebar_page.call", from(source.clone()));
+        assert!(why.contains("`path` and `attachment` are an agent's to name"), "{source}: {why}");
+    }
     read(&mut member, "sidebar_page.call", call("sidebar_page.dataset_put", json!({ "name": "prs", "data": { "open": [1, 2] } })));
     read(&mut member, "sidebar_page.call", call("sidebar_page.store_set", json!({ "key": "k", "value": 1 })));
 
@@ -2040,6 +2052,202 @@ async fn a_worker_publishes_a_view_from_its_tested_file_byte_for_byte() {
     let alone = command_refused(&mut client, "sidebar_page.upsert", json!({ "slug": "another", "title": "Another", "path": "" }));
     assert!(alone.contains("needs its `html`") && !alone.contains("could not be read"), "{alone}");
     assert_eq!(published().await.len(), 1, "no second page");
+}
+
+/// Answers every piece the hub asks of a file on the node with `bytes`, as
+/// a node reads one: how many it asked for, and the first order.
+async fn serve_file(node: &mut StandIn, bytes: &[u8]) -> (usize, pill_proto::wire::ReadFile) {
+    use pill_proto::wire::{FilePiece, NodeFrame};
+    let (mut pieces, mut first) = (0, None);
+    loop {
+        let order = node.until("a piece of the dataset's file", read_order).await;
+        let start = order.offset as usize;
+        let end = start.saturating_add(order.length.unwrap_or(u64::MAX) as usize).min(bytes.len());
+        let piece = &bytes[start..end];
+        node.send(&NodeFrame::FilePiece(FilePiece { id: order.id.clone(), path: order.path.clone(), offset: order.offset, size: bytes.len() as u64, base64: Some(pill_hub::pictures::base64_encode(piece)), length: piece.len() as u64, ..FilePiece::default() })).await;
+        pieces += 1;
+        first.get_or_insert(order);
+        // One over a dataset's most is refused from its first piece.
+        if end >= bytes.len() || bytes.len() > SIDEBAR_PAGE_DATASET_MOST {
+            return (pieces, first.unwrap());
+        }
+    }
+}
+
+/// A View's dataset filled from a file its thread made (`path`), never
+/// retyped into the call: read on the thread's own machine in the folder it
+/// works in, kept as inline `data` is. Named beside another source or an
+/// `error`, by the member, climbing out, over 1 MiB or not JSON: each
+/// refused, what was there before left as it was; and for a View the thread
+/// may not touch no machine is asked for a byte.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_fills_a_dataset_from_a_file_in_its_folder() {
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, .. } = start("sidebar-pages-dataset-path", t0).await;
+    let node_id: NodeId = IdGen::new().id(1);
+    let key = "the-key-this-node-was-given";
+    member.done("node.pair", json!({ "id": node_id, "name": "the studio", "public_key": pill_hub::keys::digest(key) }));
+    let evals = member.created("project.create", json!({ "name": "Model evals" }));
+    let elsewhere = member.created("project.create", json!({ "name": "Elsewhere" }));
+    let mut worker_of = |project: &str, folder: &str| ThreadId::parse(&member.created("thread.create", json!({ "project": project, "title": "Fills the board", "folder": folder }))).unwrap();
+    let (worker, stranger) = (worker_of(&evals, "/work/evals"), worker_of(&elsewhere, "/work/elsewhere"));
+    let (mut node, _) = StandIn::welcomed(&format!("ws://{}", hub.node_address()), node_id.as_str(), key).await;
+    wait("the node, connected", SOON, || (member.get("nodes", json!({}))["nodes"][0]["connected"] == true).then_some(()));
+    let mut client = as_thread(&hub, &worker, t0);
+    let page = id_in(&command(&mut client, "sidebar_page.upsert", json!({ "slug": "leaderboard", "title": "Leaderboard", "html": PAGE })), "spg_");
+    let put = |thread: &ThreadId, args: Value| {
+        let (way, actor) = (hub.way.clone(), Actor::Thread { thread: thread.clone() });
+        let mut whole = json!({ "page": page, "name": "scores" });
+        whole.as_object_mut().unwrap().extend(args.as_object().unwrap().clone());
+        tokio::spawn(async move { way.send(actor, None, "sidebar_page.dataset_put", whole, vec![]).await.map(|_| ()).map_err(|why| format!("{why:?}")) })
+    };
+    let kept_now = |member: &mut Client| read(member, "sidebar_page.dataset_get", json!({ "page": page, "name": "scores" }))["data"].clone();
+
+    // Inline, a blank `path` beside it none at all.
+    for (n, blank) in ["", "   "].into_iter().enumerate() {
+        put(&worker, json!({ "data": [n], "path": blank })).await.unwrap().unwrap();
+        assert_eq!(kept_now(&mut member), json!([n]));
+    }
+    // Refused before any machine is asked.
+    let att = "att_01M9A5T4XQ0S44Q5BAK8ENDVZC";
+    let hash = format!("sha256:{}", "ab".repeat(32));
+    for (args, why) in [
+        (json!({ "path": "out/scores.json", "data": [1] }), "give the dataset once"),
+        (json!({ "path": "out/scores.json", "attachment": att }), "give the dataset once"),
+        (json!({ "attachment": att, "data": [1] }), "give the dataset once"),
+        (json!({ "path": "out/scores.json", "error": "timed out" }), "not both"),
+        (json!({ "attachment": att, "error": "timed out" }), "not both"),
+        (json!({ "path": "out/scores.json", "data_sha256": hash }), "the hub's to fill"),
+        (json!({ "attachment": att, "data_sha256": hash }), "the hub's to fill"),
+        (json!({ "path": "../../etc/passwd" }), "climb"),
+        (json!({ "path": " " }), "send the dataset"),
+    ] {
+        let refused = put(&worker, args.clone()).await.unwrap().unwrap_err();
+        assert!(refused.contains(why), "{args}: {refused}");
+    }
+    let refused = command_refused(&mut member, "sidebar_page.dataset_put", json!({ "page": page, "name": "scores", "path": "out/scores.json" }));
+    assert!(refused.contains("a `path` is read from a thread's own folder"), "{refused}");
+    // Not its View: as one not there, whatever it names.
+    let mut said = Vec::new();
+    for source in [json!({ "path": "out/scores.json" }), json!({ "path": "/etc/passwd" }), json!({ "attachment": att }), json!({ "data": [1] })] {
+        said.push(put(&stranger, source).await.unwrap().unwrap_err());
+    }
+    assert!(said.iter().all(|why| why == &said[0] && why.contains("NotFound") && why.contains(&page)), "{said:?}");
+    let until = std::time::Instant::now() + Duration::from_millis(800);
+    while std::time::Instant::now() < until {
+        if let Ok(frame) = node.next(Duration::from_millis(200)).await {
+            assert!(read_order(&frame).is_none(), "no machine is asked for a file: {frame:?}");
+        }
+    }
+
+    // From its file, by its path in the folder it works in.
+    let sent = put(&worker, json!({ "path": " out/scores.json ", "error": " ", "stale_after_ms": 60000 }));
+    let (_, order) = serve_file(&mut node, b"{\n  \"rows\": [1, 2, 3]\n}\n").await;
+    assert_eq!((order.thread.as_ref(), order.path.as_str()), (Some(&worker), "/work/evals/out/scores.json"));
+    sent.await.unwrap().unwrap();
+    assert_eq!(kept_now(&mut member), json!({ "rows": [1, 2, 3] }));
+    // Exactly 1 MiB, read in pieces.
+    let most = format!("\"{}\"", "x".repeat(SIDEBAR_PAGE_DATASET_MOST - 2));
+    let sent = put(&worker, json!({ "path": "out/most.json" }));
+    let (pieces, _) = serve_file(&mut node, most.as_bytes()).await;
+    sent.await.unwrap().unwrap();
+    assert!(pieces > 1, "read in pieces: {pieces}");
+    assert_eq!(kept_now(&mut member).as_str().map(str::len), Some(SIDEBAR_PAGE_DATASET_MOST - 2));
+
+    // Over it, and what is no JSON: refused, the last good content kept.
+    let over = format!("\"{}\"", "x".repeat(SIDEBAR_PAGE_DATASET_MOST - 1));
+    for (bytes, why) in [(over.as_bytes(), "over the"), (&b"rows: [1]"[..], "is not JSON"), (&b"[1] [2]"[..], "is not JSON"), (&[b'"', 0xff, b'"'][..], "is not JSON")] {
+        let sent = put(&worker, json!({ "path": "out/bad.json" }));
+        serve_file(&mut node, bytes).await;
+        let refused = sent.await.unwrap().unwrap_err();
+        assert!(refused.contains(why) && refused.contains("out/bad.json"), "{why}: {refused}");
+    }
+    assert_eq!(kept_now(&mut member).as_str().map(str::len), Some(SIDEBAR_PAGE_DATASET_MOST - 2), "nothing refused was kept");
+}
+
+/// A View's dataset filled from a file the hub keeps (`attachment`), by the
+/// rule a wiki's picture is made of one: any for the member; for a thread of
+/// work only one carried into the View's own project, so none reaches a View
+/// across a project's or a sealed compartment's wall, nor one of Home's; one
+/// kept on another machine never. Each refused as one not kept, and the file
+/// stays kept whatever came of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dataset_takes_a_kept_file_only_within_its_walls() {
+    use pill_hub::attachments::{carry, keep_upload, own, recall, Stores, OWNER};
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, .. } = start("sidebar-pages-dataset-attachment", t0).await;
+    let [open, other, client_a] = ["Open", "Other", "Client A"].map(|name| ProjectId::parse(&member.created("project.create", json!({ "name": name }))).unwrap());
+    let sealed = member.created("compartment.create", json!({ "name": "A", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": client_a, "compartment": sealed }));
+    let [worker, insider] = [&open, &client_a].map(|project| member.created("thread.create", json!({ "project": project, "title": "Fills the board" })));
+    let mut publish = |project: Value| {
+        let mut args = json!({ "slug": "board", "title": "Board", "html": PAGE });
+        args.as_object_mut().unwrap().extend(project.as_object().unwrap().clone());
+        id_in(&command(&mut member, "sidebar_page.upsert", args), "spg_")
+    };
+    let (board, vaulted, home) = (publish(json!({ "project": open })), publish(json!({ "project": client_a })), publish(json!({ "home": true })));
+    let mut outsider = as_thread(&hub, &ThreadId::parse(&worker).unwrap(), t0);
+    let mut insider = as_thread(&hub, &ThreadId::parse(&insider).unwrap(), t0);
+    let stores = Stores::under(&hub.config.data);
+    let keep = |bytes: &[u8], into: &[&ProjectId]| {
+        let id = keep_upload(&stores, bytes, Some("prs.json"), None, t0).unwrap().id;
+        own(&stores.uploads, &id, OWNER);
+        into.iter().for_each(|project| carry(&stores.uploads, &id, project));
+        id
+    };
+    let put = |client: &mut Client, page: &str, id: &str| client.cmd("sidebar_page.dataset_put", json!({ "page": page, "name": "prs", "attachment": id }));
+    let refused = |client: &mut Client, page: &str, id: &str| said_of(&put(client, page, id).unwrap_err()).replace(id, "<att>");
+    let mut kept_now = |page: &str| read(&mut member, "sidebar_page.dataset_get", json!({ "page": page, "name": "prs" }))["data"].clone();
+    let none = refused(&mut outsider, &board, "att_01M9A5T4XQ0S44Q5BAK8ENDVZC");
+    assert!(none.contains("no file is kept under that id for you to use"), "{none}");
+
+    // Carried into its project: taken, and still kept to be used again.
+    let mine = keep(br#"{ "open": [101, 102] }"#, &[&open]);
+    for _ in 0..2 {
+        put(&mut outsider, &board, mine.as_str()).unwrap();
+        assert_eq!(kept_now(&board), json!({ "open": [101, 102] }));
+        assert!(recall(&stores.uploads, &mine).is_some(), "never let go so");
+    }
+    // Carried nowhere, into another project or across the wall: as not kept.
+    let (loose, theirs, secret) = (keep(b"[1]", &[]), keep(b"[2]", &[&other]), keep(b"[3]", &[&client_a]));
+    for id in [&loose, &theirs, &secret] {
+        assert_eq!(refused(&mut outsider, &board, id.as_str()), none, "{id}");
+    }
+    for id in [&loose, &theirs, &mine] {
+        assert_eq!(refused(&mut insider, &vaulted, id.as_str()), none, "{id} into the sealed project");
+    }
+    put(&mut insider, &vaulted, secret.as_str()).unwrap();
+    assert_eq!(kept_now(&vaulted), json!([3]));
+    // On Home's View, whose project no file is carried into.
+    assert_eq!(refused(&mut outsider, &home, mine.as_str()), none);
+    // A View it may not touch is what it hears of, never the file.
+    let (kept, unkept) = (refused(&mut outsider, &vaulted, mine.as_str()), refused(&mut outsider, &vaulted, "att_01M9A5T4XQ0S44Q5BAK8ENDVZC"));
+    assert_eq!(kept, unkept);
+    assert!(!kept.contains("no file is kept"), "{kept}");
+    // Kept on another machine: as not kept.
+    let away = keep(b"[4]", &[&open]);
+    let index = stores.uploads.join(".index").join(format!("{away}.json"));
+    let mut meta: Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+    meta["runs_at"] = json!(format!("node:{}", IdGen::new().id::<NodeId>(1)));
+    std::fs::write(&index, meta.to_string()).unwrap();
+    assert_eq!(refused(&mut outsider, &board, away.as_str()), none);
+    // Over 1 MiB, and no JSON: said so, and kept to be tried again.
+    let over = keep(format!("\"{}\"", "x".repeat(SIDEBAR_PAGE_DATASET_MOST - 1)).as_bytes(), &[&open]);
+    let words = keep(b"open: 101", &[&open]);
+    for (id, why) in [(&over, "over the 1 MiB"), (&words, "is not JSON")] {
+        let said = refused(&mut outsider, &board, id.as_str());
+        assert!(said.contains(why) && said.contains("prs.json"), "{said}");
+        assert!(recall(&stores.uploads, id).is_some());
+    }
+    assert_eq!(kept_now(&board), json!({ "open": [101, 102] }), "nothing refused was kept");
+
+    // The member's own, carried nowhere, onto any View of his.
+    drop(kept_now);
+    for page in [&board, &vaulted, &home] {
+        put(&mut member, page, loose.as_str()).unwrap();
+        assert_eq!(read(&mut member, "sidebar_page.dataset_get", json!({ "page": page, "name": "prs" }))["data"], json!([1]));
+    }
+    assert!(recall(&stores.uploads, &loose).is_some());
 }
 
 /// What a refusal says, in words.

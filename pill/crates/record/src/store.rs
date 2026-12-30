@@ -5208,6 +5208,13 @@ impl SqliteStore {
         self.reading_as(actor, |ctx| reduce::sidebar_page::icon_target(ctx, command))
     }
 
+    /// The project (none: Home's) of the page `actor` would put a dataset on
+    /// (`reduce::sidebar_page::dataset_target`): refused in the record's own
+    /// words, before the hub reads the file or the attachment it comes from.
+    pub fn sidebar_page_dataset_target(&self, actor: &Actor, page: &SidebarPageId) -> Result<Option<ProjectId>, StoreError> {
+        self.reading_as(actor, |ctx| reduce::sidebar_page::dataset_target(ctx, page))
+    }
+
     /// Every blob a sidebar page or one of its datasets names: what the
     /// hub keeps when it collects the rest.
     pub fn sidebar_page_blobs(&self) -> Result<std::collections::HashSet<String>, StoreError> {

@@ -966,9 +966,13 @@ async fn hold(record: &Record, page: &SidebarPage, sight: &Sight, member: &Membe
         Scope::OwnPage => {
             // A dataset a Page pushes is sent whole, never named by a hash
             // the hub would look up for it: no Page learns which blobs any
-            // page keeps.
+            // page keeps. Nor by a kept file's id or a path: the call goes
+            // as the member, whose files a Page never reads so.
             if name == "sidebar_page.dataset_put" && ["data_sha256", "data_bytes"].iter().any(|key| given(args, key)) {
                 return Err("a page sends its dataset's `data` itself: `data_sha256` and `data_bytes` are the hub's to fill".into());
+            }
+            if name == "sidebar_page.dataset_put" && ["path", "attachment"].iter().any(|key| given(args, key)) {
+                return Err("a page sends its dataset's `data` itself: `path` and `attachment` are an agent's to name".into());
             }
             match id_of::<pill_proto::SidebarPageId>(args, "page") {
                 Some(named) if named == page.id => Ok(()),

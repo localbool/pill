@@ -4024,6 +4024,10 @@ impl WayIn {
         // read as it is into `html` first, so it is linted, checked against
         // `expected_sha256` and staged exactly as inline `html` would be.
         Box::pin(self.read_sidebar_page_path(&envelope.actor, &mut envelope.command)).await?;
+        // A View's dataset from a file (`path`) or a kept one
+        // (`attachment`): read into `data`, so it is held to its size and
+        // staged exactly as inline `data` would be.
+        built_on_heap(|| self.read_dataset_source(&envelope.actor, &mut envelope.command)).await?;
         // A View's own icon, once its sender may touch the page: its file
         // read, its picture found, its brand one there is, its SVG written
         // again from its shapes alone.
@@ -5674,6 +5678,100 @@ impl WayIn {
         })?;
         let html = String::from_utf8(bytes).map_err(|_| Rejected::invalid(format!("{} is not UTF-8 text: a View's `index.html` is", path.trim())))?;
         up.html = Some(html);
+        Ok(())
+    }
+
+    /// `sidebar_page.dataset_put` with `path` or `attachment`: the dataset
+    /// read from the calling thread's own machine, as a View's `path` is
+    /// ([`WayIn::read_sidebar_page_path`]), or from a file the hub keeps,
+    /// and put in `data` as the JSON it holds. Either is at most a dataset's
+    /// 1 MiB as it is read (more is refused before it is read whole), and
+    /// what it holds is held to that again as it is staged.
+    ///
+    /// Nothing is read for one who may not touch the page: the record is
+    /// asked first, and refuses in its own words. A kept file is one its
+    /// sender may use for the page's project, as a wiki's picture is
+    /// ([`WayIn::keep_wiki_asset`]): a thread of work's only once carried
+    /// into that project, never one across a sealed compartment's wall, and
+    /// any other is refused as one not kept. It stays kept, whatever comes
+    /// of the dataset. A blank `path` is none; a command naming neither is
+    /// left as it is.
+    async fn read_dataset_source(&self, actor: &Actor, command: &mut Command) -> Result<(), Rejected> {
+        const NO_ATTACHMENT: &str = "no file is kept under that id for you to use";
+        const MOST: u64 = pill_proto::SIDEBAR_PAGE_DATASET_MOST as u64;
+        let Command::SidebarPageDatasetPut(put) = command else { return Ok(()) };
+        // Blank is absent: a harness may fill an optional string with "".
+        let path = put.path.take().filter(|path| !path.trim().is_empty());
+        let attachment = put.attachment.take();
+        if path.is_none() && attachment.is_none() {
+            return Ok(());
+        }
+        if put.error.as_deref().is_some_and(|error| !error.trim().is_empty()) {
+            return Err(Rejected::invalid("a dataset is filled (`data`, `path`, or `attachment`) or its attempt failed (`error`), not both"));
+        }
+        if put.data.is_some() || (path.is_some() && attachment.is_some()) {
+            return Err(Rejected::invalid("give the dataset once: `data`, `path`, or `attachment`, not more than one"));
+        }
+        if !put.data_sha256.is_empty() {
+            return Err(Rejected::invalid("`data_sha256` is the hub's to fill: give the dataset's `path` or `attachment` alone"));
+        }
+        let (who, page) = (actor.clone(), put.page.clone());
+        let project = match self.record.read(move |store| Ok(store.sidebar_page_dataset_target(&who, &page))).await.map_err(failed)? {
+            Ok(project) => project,
+            Err(pill_record::StoreError::Refused(refused)) => return Err(*refused),
+            Err(why) => return Err(failed(why)),
+        };
+        let (from, bytes) = if let Some(path) = path {
+            let Actor::Thread { thread } = actor else {
+                return Err(Rejected::invalid("a `path` is read from a thread's own folder: send the dataset's `data`, or an `attachment`"));
+            };
+            let files = self.files.get().ok_or_else(|| Rejected::invalid("this hub reads no files on its machines yet: send the dataset's `data`"))?;
+            let own_only = matches!(self.sender_of(actor).await, crate::attachments::Sender::Contact(_));
+            let path = path.trim().to_owned();
+            // A contact's conversation is told no more of its machine than
+            // that the file could not be read there, as every reader says.
+            let (_, bytes) = files.thread_file(&self.record, thread, &path, own_only, MOST).await.map_err(|why| match (&why, own_only) {
+                (crate::files::FileError::Machine(_), true) => Rejected::invalid(format!("{path} could not be read from this conversation's folder")),
+                _ => Rejected::invalid(format!("{path} could not be read: {why}")),
+            })?;
+            (path, bytes)
+        } else if let Some(asked) = attachment {
+            let stores = self.stores.get().ok_or_else(|| Rejected::invalid(NO_ATTACHMENT))?;
+            let sender = self.sender_of(actor).await;
+            let (uploads, using, within) = (stores.uploads.clone(), sender.clone(), project.clone());
+            let found = tokio::task::spawn_blocking(move || {
+                crate::attachments::recall(&uploads, &asked).filter(|meta| {
+                    meta.runs_at.is_none()
+                        && crate::attachments::may_send(&uploads, &asked, &using)
+                        // A thread of work's file only once carried into the
+                        // page's own project; never onto a View of Home's.
+                        && (!using.is_work() || within.as_ref().is_some_and(|within| crate::attachments::carried_into(&uploads, &asked, within)))
+                })
+            })
+            .await
+            .map_err(failed)?;
+            // A thread's, the owner's assistant's too, held to what it may
+            // use for this page's project ([`crate::deliverables::kept_seen`]):
+            // never a file carried only across a sealed wall.
+            let found = match (found, actor) {
+                (Some(meta), Actor::Thread { thread }) if !matches!(sender, crate::attachments::Sender::Contact(_)) => {
+                    crate::deliverables::kept_unseen(self, thread, sender, vec![meta.id.clone()], project).await.is_none().then_some(meta)
+                }
+                (found, _) => found,
+            };
+            let meta = found.ok_or_else(|| Rejected::invalid(NO_ATTACHMENT))?;
+            if meta.size > MOST {
+                return Err(Rejected::invalid(format!("{} is over the {} MiB a dataset holds", meta.name, MOST / (1024 * 1024))));
+            }
+            let (uploads, at) = (stores.uploads.clone(), meta.path);
+            let bytes = tokio::task::spawn_blocking(move || crate::visual_render::kept_bytes(&uploads, &at, MOST)).await.map_err(failed)?.map_err(|_| Rejected::invalid(NO_ATTACHMENT))?;
+            (meta.name, bytes)
+        } else {
+            unreachable!("one source, checked above");
+        };
+        // Parsed off the runtime: up to 1 MiB of it.
+        let data = tokio::task::spawn_blocking(move || serde_json::from_slice::<Value>(&bytes)).await.map_err(failed)?;
+        put.data = Some(data.map_err(|why| Rejected::invalid(format!("{from} is not JSON: {why}")))?);
         Ok(())
     }
 

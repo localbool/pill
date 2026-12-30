@@ -683,6 +683,8 @@ fn a_pages_store_is_compare_and_set_and_its_datasets_keep_their_last_good() {
             page: id.clone(),
             name: "prs".into(),
             data: None,
+            path: None,
+            attachment: None,
             data_sha256: sha.map(blob).unwrap_or_default(),
             data_bytes: if sha.is_some() { 120 } else { 0 },
             error: error.map(String::from),
@@ -700,14 +702,62 @@ fn a_pages_store_is_compare_and_set_and_its_datasets_keep_their_last_good() {
     // Neither data nor an error, or both: refused; and the bytes are the hub's.
     assert!(matches!(w.refused(worker.clone(), put(None, None)), Rejected::Invalid { .. }));
     assert!(matches!(w.refused(worker.clone(), put(Some(8), Some("x"))), Rejected::Invalid { .. }));
-    let with_bytes = Command::SidebarPageDatasetPut(SidebarPageDatasetPut { page: id.clone(), name: "prs".into(), data: Some(json!([1])), data_sha256: String::new(), data_bytes: 0, error: None, stale_after_ms: None });
+    let with_bytes = Command::SidebarPageDatasetPut(SidebarPageDatasetPut { page: id.clone(), name: "prs".into(), data: Some(json!([1])), path: None, attachment: None, data_sha256: String::new(), data_bytes: 0, error: None, stale_after_ms: None });
     assert!(matches!(w.refused(worker.clone(), with_bytes), Rejected::Invalid { .. }));
+    // A file or a kept one to read it from is the hub's to read, never the
+    // record's to keep, whatever else is said beside it.
+    for (path, attachment) in [(Some("out/prs.json"), None), (None, Some("att_01JD0000000000000000000001"))] {
+        for (data_sha256, error) in [(blob(8), None), (String::new(), Some("x".to_owned()))] {
+            let named = SidebarPageDatasetPut { page: id.clone(), name: "prs".into(), data: None, path: path.map(String::from), attachment: attachment.map(|id| id.parse().unwrap()), data_sha256, data_bytes: 0, error, stale_after_ms: None };
+            let why = w.refused(worker.clone(), Command::SidebarPageDatasetPut(named));
+            assert!(matches!(&why, Rejected::Invalid { reason } if reason.contains("`path` and `attachment` are read by the hub")), "{why:?}");
+        }
+    }
     // Filled again, then stale once its time is past.
     w.ok(worker.clone(), put(Some(9), None));
     let at = w.store.all::<SidebarPageEntry>().unwrap().into_iter().find(|e| e.key == "prs").unwrap();
     let good_at = at.dataset.as_ref().unwrap().last_good.as_ref().unwrap().at;
     let later = w.store.sidebar_page_read(&worker, &SidebarPageReadArgs { page: Some(id.clone()), ..Default::default() }, good_at + 120_000).unwrap().0;
     assert_eq!(later["datasets"][0]["state"], "stale");
+}
+
+/// What the hub asks before it reads a file for a dataset
+/// (`sidebar_page_dataset_target`): the page's project (none: Home's) to one
+/// who may fill it, and to any other the very refusal the put itself gets.
+#[test]
+fn a_datasets_target_is_told_only_to_who_may_fill_it() {
+    let mut w = World::new();
+    let (open, other, vaulted) = (w.project("Spring launch"), w.project("Autumn launch"), w.project("Client A"));
+    let member = w.member();
+    let vault: CompartmentId = made(&w.ok(member.clone(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Vault".into(), sealed: true })));
+    w.ok(member.clone(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vaulted.clone(), compartment: Some(vault) }));
+    let mut publish_on = |project: Option<&ProjectId>, slug: &str, n: u64| page_of(&w.ok(w.member(), Command::SidebarPageUpsert(publish(project, slug, n)))).0;
+    let (open_page, sealed_page, home_page) = (publish_on(Some(&open), "board", 1), publish_on(Some(&vaulted), "client", 2), publish_on(None, "portfolio", 3));
+    let forecast = deliverable(&mut w, Some(&open), "Forecast.xlsx", SHEET);
+    let pinned = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(pin(Some(&open), &forecast)))).0;
+    let missing: SidebarPageId = "spg_01M9A5T4XQ0S44Q5BAK8ENDVZC".parse().unwrap();
+    let [worker, stranger, insider] = [&open, &other, &vaulted].map(|project| World::agent(&w.thread(Some(project), "Fills it")));
+
+    for (actor, page, project) in [
+        (&worker, &open_page, Some(&open)),
+        (&worker, &home_page, None),
+        (&insider, &sealed_page, Some(&vaulted)),
+        (&member, &open_page, Some(&open)),
+        (&member, &sealed_page, Some(&vaulted)),
+        (&member, &home_page, None),
+        (&Actor::Hub, &open_page, Some(&open)),
+    ] {
+        assert_eq!(w.store.sidebar_page_dataset_target(actor, page).unwrap().as_ref(), project, "{actor:?} on {page}");
+    }
+    let put = |page: &SidebarPageId| Command::SidebarPageDatasetPut(SidebarPageDatasetPut { page: page.clone(), name: "prs".into(), data: None, path: None, attachment: None, data_sha256: blob(7), data_bytes: 2, error: None, stale_after_ms: None });
+    for (actor, page, there) in [(&stranger, &open_page, false), (&worker, &sealed_page, false), (&insider, &open_page, false), (&insider, &home_page, false), (&worker, &missing, false), (&member, &missing, false), (&worker, &pinned, true), (&member, &pinned, true)] {
+        let asked = match w.store.sidebar_page_dataset_target(actor, page) {
+            Err(pill_record::StoreError::Refused(why)) => *why,
+            other => panic!("{actor:?} on {page}: {other:?}"),
+        };
+        assert_eq!(asked, w.refused(actor.clone(), put(page)), "{actor:?} on {page}: as the put itself");
+        assert_eq!(not_found(&asked, RowKind::SidebarPage), !there, "{asked:?}");
+    }
 }
 
 #[test]
@@ -1881,7 +1931,7 @@ fn a_refresh_is_marked_by_the_hub_and_ended_by_its_answer_with_failures_in_diagn
     let dataset = |w: &World| w.store.sidebar_page_dataset_entry(&id, "prs").unwrap().unwrap().dataset.unwrap();
     assert_eq!(dataset(&w).state_at(w.now), SidebarPageDatasetState::Refreshing);
     // A good answer: fresh, and the refresh over.
-    let good = SidebarPageDatasetPut { page: id.clone(), name: "prs".into(), data: None, data_sha256: blob(7), data_bytes: 2, error: None, stale_after_ms: None };
+    let good = SidebarPageDatasetPut { page: id.clone(), name: "prs".into(), data: None, path: None, attachment: None, data_sha256: blob(7), data_bytes: 2, error: None, stale_after_ms: None };
     w.hub(Command::SidebarPageDatasetPut(good)).unwrap();
     let now = dataset(&w);
     assert_eq!((now.state_at(w.now), now.refreshing_since, now.waiting.clone()), (SidebarPageDatasetState::Fresh, None, None));
@@ -1906,7 +1956,7 @@ fn a_refresh_is_marked_by_the_hub_and_ended_by_its_answer_with_failures_in_diagn
     w.hub(bound(Some(of(Vec::new())), false)).unwrap();
     // A failure never replaces the last good content, and its stderr's
     // tail is kept in the page's diagnostics.
-    let failed = SidebarPageDatasetPut { page: id.clone(), name: "prs".into(), data: None, data_sha256: String::new(), data_bytes: 0, error: Some("it exited 3".into()), stale_after_ms: None };
+    let failed = SidebarPageDatasetPut { page: id.clone(), name: "prs".into(), data: None, path: None, attachment: None, data_sha256: String::new(), data_bytes: 0, error: Some("it exited 3".into()), stale_after_ms: None };
     w.hub(Command::SidebarPageDatasetPut(failed)).unwrap();
     let after = dataset(&w);
     assert_eq!(after.state, SidebarPageDatasetState::Failed);
@@ -3304,7 +3354,7 @@ fn a_pin_refuses_every_verb_of_an_html_view_and_runs_nothing() {
         w.refused(member.clone(), Command::SidebarPageReportError(SidebarPageReportError { page: on(), version: 1, source: SidebarPageErrorSource::Runtime, message: "x".into(), stack: None, console: Vec::new(), action: None })),
         w.refused(member.clone(), Command::SidebarPageStoreSet(SidebarPageStoreSet { page: on(), key: "k".into(), value: json!(1), expected_rev: None, scope: SidebarPageStoreScope::Page })),
         w.refused(member.clone(), Command::SidebarPageStoreSet(SidebarPageStoreSet { page: on(), key: "k".into(), value: json!(1), expected_rev: None, scope: SidebarPageStoreScope::Member })),
-        w.hub(Command::SidebarPageDatasetPut(SidebarPageDatasetPut { page: on(), name: "prs".into(), data: None, data_sha256: blob(7), data_bytes: 2, error: None, stale_after_ms: None })).unwrap_err(),
+        w.hub(Command::SidebarPageDatasetPut(SidebarPageDatasetPut { page: on(), name: "prs".into(), data: None, path: None, attachment: None, data_sha256: blob(7), data_bytes: 2, error: None, stale_after_ms: None })).unwrap_err(),
         w.refused(member.clone(), Command::SidebarPageActionApprove(SidebarPageActionApprove::of(on(), &SidebarPageAction { name: "prs".into(), ..Default::default() }))),
         w.hub(Command::HubSidebarPageRefresh(SidebarPageRefreshMark { page: on(), name: "prs".into(), waiting: None, waiting_for: None, over: false, failed: None, ran: None })).unwrap_err(),
     ] {
@@ -3932,7 +3982,7 @@ fn a_wiki_doc_pin_is_walled_as_its_project_and_an_archived_doc_is_never_pinned_b
         w.refused(member.clone(), Command::SidebarPageRevert(SidebarPageRevert { page: on(), version: Some(1) })),
         w.refused(member.clone(), Command::SidebarPageReadyAck(SidebarPageReadyAck { page: on(), version: 1 })),
         w.refused(member.clone(), Command::SidebarPageStoreSet(SidebarPageStoreSet { page: on(), key: "k".into(), value: json!(1), expected_rev: None, scope: SidebarPageStoreScope::Page })),
-        w.hub(Command::SidebarPageDatasetPut(SidebarPageDatasetPut { page: on(), name: "prs".into(), data: None, data_sha256: blob(7), data_bytes: 2, error: None, stale_after_ms: None })).unwrap_err(),
+        w.hub(Command::SidebarPageDatasetPut(SidebarPageDatasetPut { page: on(), name: "prs".into(), data: None, path: None, attachment: None, data_sha256: blob(7), data_bytes: 2, error: None, stale_after_ms: None })).unwrap_err(),
         w.refused(member.clone(), Command::SidebarPageActionApprove(SidebarPageActionApprove::of(on(), &SidebarPageAction { name: "prs".into(), ..Default::default() }))),
     ] {
         assert!(says(&refused, "a pinned wiki doc does not support"), "{refused:?}");

@@ -589,6 +589,7 @@ pub fn reads_from_folder(tool: &str, arguments: &Value) -> bool {
         "media_render_update" => named("output_file_path"),
         "sidebar_page_upsert" => named("path") || named_in("custom_icon", "path"),
         "sidebar_page_update_meta" => named_in("custom_icon", "path"),
+        "sidebar_page_dataset_put" => named("path"),
         "deliverable_commit" => named("file_path") || named("deliverable"),
         "deliverable_register" => named("deliverable") || named_in("source", "path"),
         "deliverable_commit_revision" | "deliverable_patch" => true,
@@ -1094,6 +1095,11 @@ mod tests {
             ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": { "kind": "picture", "at": "sha256:00" } }), false),
             ("sidebar_page_update_meta", json!({ "page": "pag_1", "title": "Prices", "custom_icon": null }), false),
             ("sidebar_page_update_meta", json!({ "page": "pag_1", "title": "Prices" }), false),
+            ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "path": "out/prs.json" }), true),
+            ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "data": { "path": "out/prs.json" } }), false),
+            ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "data": [1], "path": null }), false),
+            ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "attachment": kept, "path": " " }), false),
+            ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "error": "timed out", "path": "" }), false),
             ("deliverable_pin", json!({ "path": file }), false),
         ]
     }

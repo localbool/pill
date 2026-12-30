@@ -1518,22 +1518,42 @@ pub(crate) fn set_badge(ctx: &mut Ctx, a: &SidebarPageSetBadge) -> R<Output> {
     Ok(output(&page, false))
 }
 
-pub(crate) fn dataset_put(ctx: &mut Ctx, a: &SidebarPageDatasetPut) -> R<Output> {
+/// The page a dataset is put on, as whoever puts it reaches it: there and
+/// seen, and no pin.
+fn dataset_page(ctx: &Ctx, page: &SidebarPageId) -> R<SidebarPage> {
     let caller = caller_of(ctx.conn, &ctx.actor)?;
-    let page = page_for(ctx.conn, &caller, &a.page)?;
+    let page = page_for(ctx.conn, &caller, page)?;
     if page.is_pin() {
         return pin_refuses(&page, "datasets");
     }
+    Ok(page)
+}
+
+/// The project of the page a dataset is put on (none: Home's), by the rule
+/// [`dataset_put`] holds it to. Asked by the hub before it reads the file or
+/// the attachment a dataset comes from, so one who may not touch the page
+/// hears of the page alone, as one not there.
+pub(crate) fn dataset_target(ctx: &Ctx, page: &SidebarPageId) -> R<Option<ProjectId>> {
+    dataset_page(ctx, page).map(|page| page.project)
+}
+
+pub(crate) fn dataset_put(ctx: &mut Ctx, a: &SidebarPageDatasetPut) -> R<Output> {
+    let page = dataset_page(ctx, &a.page)?;
     let name = sidebar_page_name(&a.name, "a dataset's name").or_else(invalid)?;
     if a.data.is_some() {
         return invalid("a dataset's `data` is kept by the hub, never the record: send it through the hub");
     }
+    // Read into `data` by the hub (`WayIn::read_dataset_source`); never
+    // taken here, so none is kept in the log or silently ignored.
+    if a.path.is_some() || a.attachment.is_some() {
+        return invalid("a dataset's `path` and `attachment` are read by the hub, never the record: send it through the hub");
+    }
     let error = a.error.as_deref().map(str::trim).filter(|e| !e.is_empty()).map(|e| sidebar_page_cut(e, SIDEBAR_PAGE_ERROR_MOST));
     if error.is_none() && !sidebar_page_blob(&a.data_sha256) {
-        return invalid("send the dataset in `data`, or say why the attempt failed in `error`");
+        return invalid("send the dataset (`data`, `path` or `attachment`), or say why the attempt failed in `error`");
     }
     if error.is_some() && !a.data_sha256.is_empty() {
-        return invalid("a dataset is filled (`data`) or its attempt failed (`error`), not both");
+        return invalid("a dataset is filled (`data`, `path` or `attachment`) or its attempt failed (`error`), not both");
     }
     let mut kept = match entry(ctx.conn, &page.id, SidebarPageEntryKind::Dataset, &name)? {
         Some(found) => found,

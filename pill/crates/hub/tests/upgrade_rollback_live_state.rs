@@ -594,6 +594,8 @@ fn live_record(path: &Path, wiki: bool) -> LiveState {
                 page,
                 name: "prs".into(),
                 data: None,
+                path: None,
+                attachment: None,
                 data_sha256: format!("sha256:{:064x}", 200 + projects.len()),
                 data_bytes: 64,
                 error: None,

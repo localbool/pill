@@ -34,7 +34,7 @@ use sha2::{Digest, Sha256};
 
 use crate::deliverable::DeliverableSource;
 use crate::page_icon::{SidebarPageCustomIcon, SidebarPageCustomIconInput};
-use crate::ids::{DeliverableId, MemberId, Millis, NodeId, ProjectId, SidebarPageEntryId, SidebarPageId, ThreadId, WikiPageId};
+use crate::ids::{AttachmentId, DeliverableId, MemberId, Millis, NodeId, ProjectId, SidebarPageEntryId, SidebarPageId, ThreadId, WikiPageId};
 use crate::rank::Rank;
 use crate::rows::{Actor, Revision};
 
@@ -1280,6 +1280,12 @@ pub struct SidebarPageDatasetPut {
     /// The dataset, any JSON of 1 MiB at most. Kept by the hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
+    /// Or a JSON file in your folder, 1 MiB at most, read as is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Or a kept JSON attachment (`att_…`), 1 MiB at most.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<AttachmentId>,
     /// Where the hub keeps it. Filled by the hub.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub data_sha256: String,
