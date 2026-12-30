@@ -2252,12 +2252,31 @@ fn plain_key_ok(id: &str, name: &str, key: &str) -> Result<(), String> {
 /// `invisible::hidden` holds). A name is said in job and status lines (`sandbox: on
 /// {name}`), where such a character would forge or hide a line. Spaces,
 /// punctuation and any other text pass, emoji sequences and Persian or Indic
-/// words with their joiners included.
+/// words with their joiners included. At least one of its characters shows
+/// ([`sandbox_provider_name_shows`]): joiners and variation selectors alone
+/// would read as no name.
 pub fn check_sandbox_provider_name(name: &str) -> Result<(), String> {
-    if name.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || crate::invisible::hidden(c, crate::invisible::Joiners::Allowed)) {
+    if !name.chars().all(sandbox_provider_name_takes) {
         return Err("the provider's name holds a control or invisible character: name it in plain text on one line".into());
     }
+    if !name.chars().any(sandbox_provider_name_shows) {
+        return Err("the provider's name shows nothing: give it at least one visible character".into());
+    }
     Ok(())
+}
+
+/// Whether a sandbox provider's name may hold `c`
+/// ([`check_sandbox_provider_name`]).
+pub fn sandbox_provider_name_takes(c: char) -> bool {
+    !(c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || crate::invisible::hidden(c, crate::invisible::Joiners::Allowed))
+}
+
+/// Whether `c`, in a sandbox provider's name, is seen on its own: not a
+/// space, the blank Braille pattern, nor what only shapes the characters
+/// beside it (the zero-width joiners, the variation selectors).
+pub fn sandbox_provider_name_shows(c: char) -> bool {
+    let shapes = matches!(c, '\u{200C}' | '\u{200D}' | '\u{180B}'..='\u{180D}' | '\u{180F}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}');
+    sandbox_provider_name_takes(c) && !(c.is_whitespace() || c == '\u{2800}' || shapes)
 }
 
 /// The most bytes a provider's fields, packed as JSON, may be.
@@ -2626,10 +2645,44 @@ mod tests {
             "Boat\u{1BCA3}",
             "Boat\u{1D173}",
             "Boat\u{1D17A}",
+            "Boat\u{2065}",
+            "Boat\u{FFF0}",
+            "Boat\u{FFF8}",
+            "Boat\u{E0080}",
+            "Boat\u{E0FFF}",
         ] {
             let said = check_sandbox_provider_name(bad).unwrap_err();
             assert!(said.contains("control or invisible character"), "{bad:?}: {said}");
         }
+    }
+
+    /// What a name may hold but shows nothing alone is no name: joiners,
+    /// variation selectors and spaces, however mixed. Beside a character
+    /// that shows, each passes.
+    #[test]
+    fn a_sandbox_providers_name_shows_at_least_one_character() {
+        for blank in [
+            "",
+            "  ",
+            "\u{A0}\u{3000}",
+            "\u{2800}",
+            "\u{200C}",
+            "\u{200D}",
+            "\u{FE0F}",
+            "\u{200C}\u{FE0E}",
+            "\u{180B}\u{180F}",
+            "\u{E0100}",
+            "\u{E01EF}",
+            " \u{200D} \u{FE0F}\u{A0}\u{E0100} ",
+        ] {
+            let said = check_sandbox_provider_name(blank).unwrap_err();
+            assert!(said.contains("shows nothing"), "{blank:?}: {said}");
+        }
+        for good in ["a", "1", "-", "沙", "\u{2601}\u{FE0F}", "\u{1F468}\u{200D}\u{1F4BB}", "می\u{200C}خواهم", "क्\u{200D}ष", "葛\u{E0100}", "ᠠ\u{180B}", " \u{200D}x"] {
+            assert_eq!(check_sandbox_provider_name(good), Ok(()), "{good:?}");
+        }
+        // One that holds what no name may is told that, blank or not.
+        assert!(check_sandbox_provider_name("\u{200B}").unwrap_err().contains("control or invisible character"));
     }
 
     #[test]

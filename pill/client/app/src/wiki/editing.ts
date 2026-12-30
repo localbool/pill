@@ -144,10 +144,10 @@ export function pastedName(file: { name: string; type: string }, n = 1): string 
 export const FILENAME_MOST = 255;
 // What shows nothing or turns text around, as the hub's `invisible` says it: controls, the soft hyphen, the Arabic
 // letter and Mongolian vowel marks, zero-width and bidirectional marks, joiners and invisible operators, the byte order
-// mark, interlinear annotation marks, tags, and the fillers that draw as blank (Hangul, Khmer, the grapheme joiner,
-// shorthand and musical controls). Taken out of a file's name; format marks that show (Arabic number signs)
-// stay.
-const INVISIBLE = /[\p{Cc}\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\u3164\uFEFF\uFFA0\uFFF9-\uFFFB\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E007F}]/gu;
+// mark, interlinear annotation marks, tags, the fillers that draw as blank (Hangul, Khmer, the grapheme joiner,
+// shorthand and musical controls), and the code points Unicode keeps for more of these. Taken out of a file's name;
+// format marks that show (Arabic number signs) stay.
+const INVISIBLE = /[\p{Cc}\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFEFF\uFFA0\uFFF0-\uFFFB\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E00FF}\u{E01F0}-\u{E0FFF}]/gu;
 
 /**
  * A picture's file name as the hub keeps it, made so before it is sent: one name (a folder mark reads `-`), nothing

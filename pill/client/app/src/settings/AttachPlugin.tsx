@@ -111,6 +111,21 @@ export function attachable(kind: "sandbox" | "channel", v: Pick<Validation, "ok"
   return kind === "sandbox" && !!name.trim() && failed.length > 0 && failed.every((c) => c.name === "name");
 }
 
+// What no provider's name may hold, and what shows on its own in one, as the hub's `check_sandbox_provider_name` has
+// them: a joiner or a variation selector (`\p{VS}`) shapes an emoji or a word, and is no name alone.
+const NAME_REFUSED = /[\p{Cc}\u2028\u2029\uFFF9-\uFFFB]|(?![\u200C\u200D\p{VS}])\p{Default_Ignorable_Code_Point}/u;
+const NAME_SHOWS = /[^\s\u2800\u200C\u200D\p{VS}]/u;
+
+/**
+ * The checked plugin's own name, where it can stand as the Name field's placeholder: "" for one the hub's check failed,
+ * or that would turn the field's text around, hide some of it or show nothing (a channel plugin's is not checked).
+ */
+export function ownName(v: Pick<Validation, "name" | "checks"> | null): string {
+  const name = v?.name.trim() ?? "";
+  if (v?.checks.some((c) => !c.ok && c.name === "name")) return "";
+  return NAME_SHOWS.test(name) && !NAME_REFUSED.test(name) ? name : "";
+}
+
 /** The checks as rows: passed or failed, what it is, and what the hub saw. */
 function Checks(props: { v: Validation }): JSX.Element {
   return (
@@ -298,7 +313,7 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
           </FormRow>
         </Show>
         <FormRow label={t("settingsInline.devices.name")} id={`${id}-n`}>
-          <TextIn id={`${id}-n`} value={name()} onInput={setName} placeholder={current()?.name || t("settings.attachPlugin.manifest2")} />
+          <TextIn id={`${id}-n`} value={name()} onInput={setName} placeholder={ownName(current()) || t("settings.attachPlugin.manifest2")} />
         </FormRow>
         <Show when={props.kind === "sandbox"}>
           <FormRow label={t("settings.sandboxes.apiKey")} id={`${id}-k`}>

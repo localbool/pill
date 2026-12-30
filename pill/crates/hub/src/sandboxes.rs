@@ -613,13 +613,18 @@ fn own_name_check(says: &str, name: &str, given: Option<&str>) -> Option<pill_pr
 }
 
 /// A plugin's own name as a check says it: each character a provider's name
-/// may not hold written out (`\u{202e}`), so none forges or hides a line.
+/// may not hold written out (`\u{202e}`), so none forges or hides a line. Of
+/// a name that shows nothing, every one but a plain space is, so what it
+/// holds is seen.
 fn shown_name(name: &str) -> String {
+    use pill_proto::places::{sandbox_provider_name_shows, sandbox_provider_name_takes};
+    let blank = !name.chars().any(sandbox_provider_name_shows);
     let mut said = String::with_capacity(name.len());
     for c in name.chars() {
-        match pill_proto::places::check_sandbox_provider_name(c.encode_utf8(&mut [0; 4])) {
-            Ok(()) => said.push(c),
-            Err(_) => said.extend(c.escape_unicode()),
+        if c == ' ' || (!blank && sandbox_provider_name_takes(c)) {
+            said.push(c);
+        } else {
+            said.extend(c.escape_unicode());
         }
     }
     said
@@ -1516,7 +1521,7 @@ impl Sandboxes {
         let (value, _) = self.keys.secret(name).ok_or_else(|| format!("no secret is kept under `{name}`"))?;
         if described.fields.active_count {
             let env = secret_env(&described.secrets, &value);
-            call(Path::new(program), &["count"], &env, CALL_WITHIN).await.and_then(|c| answer(c, "count")).map_err(|why| format!("{} refused the key: {why}", described.name))?;
+            call(Path::new(program), &["count"], &env, CALL_WITHIN).await.and_then(|c| answer(c, "count")).map_err(|why| format!("{} refused the key: {why}", shown_name(&described.name)))?;
         }
         Ok(())
     }
@@ -1535,7 +1540,8 @@ impl Sandboxes {
         let finish = |mut v: PluginValidation, found: Option<(PathBuf, Described)>| {
             v.ok = !v.checks.is_empty() && v.checks.iter().all(|c| c.ok) && found.is_some();
             v.summary = match v.failed().first() {
-                None if v.ok => format!("{} can be attached", v.name.clone().unwrap_or_else(|| "the plugin".into())),
+                // By the name it would be attached under.
+                None if v.ok => format!("{} can be attached", given.map(str::to_owned).or_else(|| v.name.as_deref().map(shown_name)).unwrap_or_else(|| "the plugin".into())),
                 None => "the plugin was not checked whole".into(),
                 Some(c) => format!("{}: {}", c.name, c.detail),
             };
@@ -1615,7 +1621,9 @@ impl Sandboxes {
                     v.secrets.push(s.clone());
                 }
             }
-            if m.name.trim() != d.name {
+            // Which of its two names is used: said only where one of them
+            // is, neither refused above nor put aside for the one given.
+            if given.is_none() && m.name.trim() != d.name && pill_proto::places::check_sandbox_provider_name(m.name.trim()).is_ok() {
                 v.checks.push(PluginCheck { name: "name".into(), ok: true, detail: format!("its manifest says {} and `describe` says {}: the manifest's is used", shown_name(&m.name), shown_name(&d.name)) });
             }
         } else {
@@ -15319,6 +15327,72 @@ esac
             // `pill-hub plugin test` says so too.
             let checks = conformance(&plugin, &[]).await;
             assert!(checks.iter().any(|c| c.name == "name" && !c.ok), "{:?}", checks.iter().map(|c| (&c.name, c.ok, &c.said)).collect::<Vec<_>>());
+        }
+    }
+
+    /// A sandbox plugin that names itself `name` in `describe`, counts its
+    /// sandboxes when `counts` and is refused its key when it does.
+    #[cfg(unix)]
+    fn names_itself(name: &str, counts: bool) -> String {
+        let said = json!({ "api": 1, "name": name, "fields": { "active_count": counts } }).to_string();
+        format!("#!/bin/sh\nif [ \"$1\" = describe ]; then\ncat <<'EOF'\n{said}\nEOF\nexit 0\nfi\necho '{{\"error\":{{\"code\":\"unsupported\",\"message\":\"no\"}}}}'\nexit 2\n")
+    }
+
+    /// Which name a folder's plugin is used under is said once, and never
+    /// two ways: the manifest's where `describe` differs, the one given
+    /// where one is, and none where the manifest's is refused. The summary
+    /// says the same name.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_plugin_s_checks_say_one_name_is_used() {
+        const BAD: &str = "Lab\u{202E}ved";
+        for (manifest, describe, given, checks, summary) in [
+            // The two differ: the manifest's, said once.
+            ("Lab", "Bench", None, vec![(true, "its manifest says Lab and `describe` says Bench: the manifest's is used")], "Lab can be attached"),
+            ("Lab", BAD, None, vec![(true, "its manifest says Lab and `describe` says Lab\\u{202e}ved: the manifest's is used")], "Lab can be attached"),
+            ("Lab", "Lab", None, vec![], "Lab can be attached"),
+            // The manifest's is refused: never also said to be used.
+            (BAD, "Bench", None, vec![(false, "its manifest gives Lab\\u{202e}ved: the provider's name holds a control or invisible character")], "name: its manifest gives Lab\\u{202e}ved: "),
+            ("\u{200D}\u{FE0F}", "Bench", None, vec![(false, "its manifest gives \\u{200d}\\u{fe0f}: the provider's name shows nothing")], "name: its manifest gives \\u{200d}\\u{fe0f}: "),
+            // One given: it is used, whatever the two say.
+            ("Lab", "Bench", Some(" Mine "), vec![], "Mine can be attached"),
+            (BAD, "Bench", Some("Mine"), vec![(true, "its manifest gives Lab\\u{202e}ved, which no provider may be named: Mine is used")], "Mine can be attached"),
+        ] {
+            let what = format!("{manifest:?}, {describe:?}, {given:?}");
+            let (dir, plugin) = script("pill-sandbox-names", &names_itself(describe, false));
+            let folder = dir.0.join("folder");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::copy(&plugin, folder.join("provider")).unwrap();
+            let text = json!({ "id": "dev.example.names", "name": manifest, "version": "1.0.0", "kind": "sandbox", "run": { "command": "./provider" } });
+            std::fs::write(folder.join(pill_plugin::manifest::FILE), text.to_string()).unwrap();
+            let sandboxes = Sandboxes::new(Arc::new(Keys::open(&dir.0.join("keys.db"), &dir.0.join("local.key")).unwrap()));
+            let (v, found) = sandboxes.validate(&folder.display().to_string(), given, None).await;
+            let said: Vec<(bool, &str)> = v.checks.iter().filter(|c| c.name == "name").map(|c| (c.ok, c.detail.as_str())).collect();
+            assert_eq!(said.len(), checks.len(), "{what}: {said:?}");
+            for ((ok, detail), (is_ok, starts)) in said.iter().zip(&checks) {
+                assert!(ok == is_ok && detail.starts_with(starts), "{what}: {said:?}");
+            }
+            assert!(v.summary.starts_with(summary), "{what}: {}", v.summary);
+            assert_eq!((v.ok, found.is_some()), (checks.iter().all(|c| c.0), v.ok), "{what}: {v:?}");
+        }
+        // A program alone, attached under another name: that one is said.
+        let (dir, plugin) = script("pill-sandbox-names", &names_itself(BAD, false));
+        let sandboxes = Sandboxes::new(Arc::new(Keys::open(&dir.0.join("keys.db"), &dir.0.join("local.key")).unwrap()));
+        let (v, _) = sandboxes.validate(&plugin.display().to_string(), Some("Mine"), None).await;
+        assert_eq!((v.ok, v.summary.as_str()), (true, "Mine can be attached"), "{v:?}");
+    }
+
+    /// A new key a custom plugin refuses is said with the plugin's own name
+    /// in plain text, as its checks say it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_key_names_its_plugin_in_plain_text() {
+        for (name, said) in [("Lab\u{202E}ved\nx", "Lab\\u{202e}ved\\u{a}x refused the key: "), ("\u{200D}", "\\u{200d} refused the key: "), ("Lab \u{1F468}\u{200D}\u{1F4BB}", "Lab \u{1F468}\u{200D}\u{1F4BB} refused the key: ")] {
+            let (dir, plugin) = script("pill-sandbox-refuses", &names_itself(name, true));
+            let keys = Keys::open(&dir.0.join("keys.db"), &dir.0.join("local.key")).unwrap();
+            keys.put_secret("sandbox:lab", SECRET, 1).unwrap();
+            let why = Sandboxes::new(Arc::new(keys)).custom_ready(&plugin.display().to_string(), Some("sandbox:lab")).await.unwrap_err();
+            assert!(why.starts_with(said), "{name:?}: {why}");
         }
     }
 

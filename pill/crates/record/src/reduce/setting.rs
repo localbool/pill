@@ -4310,7 +4310,11 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         // there, a host or host key not one) is refused now, never asked.
         Command::AgentNodeAttach(a) => super::places::agent_node_checked(ctx, a, &row.id).map(|_| ()),
         // A provider's name his yes would refuse, wherever one is given.
-        // Left out, it is the provider's or the plugin's own.
+        // Left out, it is the provider's or the plugin's own. A blank one is
+        // refused here though a custom plugin added (`SandboxKind::Custom`)
+        // or attached directly with one takes the plugin's own name: the ask
+        // would show him an empty `Name:`. A thread that wants the plugin's
+        // own name leaves `name` out.
         Command::SandboxProviderAdd(a) => a.name.as_deref().map_or(Ok(()), super::places::provider_named),
         // A channel plugin's name is no provider's.
         Command::PluginAttach(a) if a.kind == PluginAttachKind::Sandbox => a.name.as_deref().map_or(Ok(()), super::places::provider_named),
@@ -8689,6 +8693,8 @@ mod tests {
             ("Boat\nsandbox: on evil", "control or invisible character"),
             ("Boat\u{202E}ved", "control or invisible character"),
             ("Boat\u{3164}", "control or invisible character"),
+            ("\u{200D}", "shows nothing"),
+            (" \u{200C}\u{FE0F} ", "shows nothing"),
         ] {
             for (command, args) in named(Some(bad), &provider) {
                 match s.send(&inside, command, args) {

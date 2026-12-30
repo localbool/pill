@@ -26,8 +26,10 @@ pub(crate) enum Joiners {
 /// mark, interlinear annotation marks, tag characters (text hidden in plain
 /// sight), and the fillers that draw as blank or not at all (the combining
 /// grapheme joiner, Hangul fillers, Khmer inherent vowels, shorthand and
-/// musical format controls). Controls and line or paragraph separators are
-/// not in it: a check that refuses them says so itself.
+/// musical format controls), with the code points Unicode keeps for more of
+/// these: assigned to nothing, they are drawn as nothing already. Controls
+/// and line or paragraph separators are not in it: a check that refuses
+/// them says so itself.
 pub(crate) fn hidden(c: char, joiners: Joiners) -> bool {
     match c {
         '\u{200C}' | '\u{200D}' => joiners == Joiners::Refused,
@@ -42,15 +44,15 @@ pub(crate) fn hidden(c: char, joiners: Joiners) -> bool {
                 | '\u{200B}'
                 | '\u{200E}'..='\u{200F}'
                 | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{206F}'
+                | '\u{2060}'..='\u{206F}'
                 | '\u{3164}'
                 | '\u{FEFF}'
                 | '\u{FFA0}'
-                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{FFF0}'..='\u{FFFB}'
                 | '\u{1BCA0}'..='\u{1BCA3}'
                 | '\u{1D173}'..='\u{1D17A}'
-                | '\u{E0000}'..='\u{E007F}'
+                | '\u{E0000}'..='\u{E00FF}'
+                | '\u{E01F0}'..='\u{E0FFF}'
         ),
     }
 }
@@ -72,6 +74,19 @@ mod tests {
         }
     }
 
+    /// The code points kept for more default-ignorables are held to their
+    /// ends, and what is assigned beside them is not: a variation selector
+    /// and the object replacement character pass.
+    #[test]
+    fn the_reserved_default_ignorables_are_hidden_and_their_neighbours_are_not() {
+        for c in ['\u{2065}', '\u{FFF0}', '\u{FFF8}', '\u{E0080}', '\u{E00FF}', '\u{E01F0}', '\u{E0FFF}'] {
+            assert!(hidden(c, Joiners::Allowed) && hidden(c, Joiners::Refused), "U+{:04X}", c as u32);
+        }
+        for c in ['\u{FFEF}', '\u{FFFC}', '\u{FFFD}', '\u{E0100}', '\u{E01EF}', '\u{E1000}'] {
+            assert!(!hidden(c, Joiners::Refused), "U+{:04X}", c as u32);
+        }
+    }
+
     /// What `is_invisible` holds and this does not, each for a reason: a
     /// character added there is weighed here too.
     #[test]
@@ -86,8 +101,6 @@ mod tests {
                     | '\u{180B}'..='\u{180D}' | '\u{180F}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}'
                     // Egyptian hieroglyph format controls.
                     | '\u{13430}'..='\u{1343F}'
-                    // Reserved, assigned to nothing.
-                    | '\u{2065}' | '\u{FFF0}'..='\u{FFF8}' | '\u{E0080}'..='\u{E00FF}' | '\u{E01F0}'..='\u{E0FFF}'
                 ),
                 "U+{:04X}",
                 c as u32

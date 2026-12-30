@@ -14,6 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { asEnglish } from "./i18n-english.mjs";
+import { hubHidden } from "./hub-hidden.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
@@ -445,4 +446,36 @@ test("Attach a plugin: off until every check passed, but for a sandbox plugin's 
   }
   assert.equal(attachable("sandbox", v("name"), "Lab"), true);
   assert.equal(attachable("channel", v("name"), "Lab"), false, "a channel plugin's checks are all needed");
+});
+
+test("Attach a plugin: the Name field's placeholder is the plugin's own name, never one that turns or hides text", async () => {
+  const { ownName } = await loadTsx("settings/AttachPlugin");
+  const v = (name, ...failed) => ({ name, checks: [{ name: "manifest", ok: true, detail: "" }, ...failed.map((f) => ({ name: f, ok: false, detail: "" }))] });
+  for (const good of ["Lab Boxes", "Café 沙箱", "Lab \u{1F468}\u200D\u{1F4BB}", "Lab \u2601\uFE0F", "می\u200Cخواهم", "क्\u200Dष", "葛\u{E0100}"]) {
+    assert.equal(ownName(v(good)), good);
+    assert.equal(ownName(v(good, "errors")), good, "another check's failing is no matter of its name");
+    assert.equal(ownName(v(good, "name")), "", "the hub refused it");
+  }
+  assert.equal(ownName(null), "", "not checked");
+  for (const bad of ["", "  ", "Lab\u202Eved", "Lab\u2066x\u2069", "Lab\nx", "Lab\u2028x", "Lab\u3164", "Lab\uFFF9x", "Lab\uFFF0", "\u200D", "\uFE0F", "\u200C\uFE0E", "\u{E0100}", "\u2800", " \u200D "]) {
+    assert.equal(ownName(v(bad)), "", JSON.stringify(bad));
+  }
+  // The field takes it from there alone, else the default.
+  assert.match(A, /<TextIn id=\{`\$\{id\}-n`\} value=\{name\(\)\} onInput=\{setName\} placeholder=\{ownName\(current\(\)\) \|\| "[^"]+"\} \/>/);
+  // As the hub's `check_sandbox_provider_name` (crates/proto/src/places.rs), every code point: what a name may hold, and
+  // what is a name alone.
+  const proto = readFileSync(resolve(SRC, "../../../crates/proto/src/places.rs"), "utf8");
+  assert.match(proto, /pub fn sandbox_provider_name_takes\(c: char\) -> bool \{\s*!\(c\.is_control\(\) \|\| matches!\(c, '\\u\{2028\}' \| '\\u\{2029\}'\) \|\| crate::invisible::hidden\(c, crate::invisible::Joiners::Allowed\)\)\s*\}/);
+  const shapes = proto.match(/let shapes = matches!\(c, ([^)]*)\);/)[1].split(" | ").map((part) => [...part.matchAll(/\\u\{([0-9A-F]+)\}/g)].map((m) => parseInt(m[1], 16)));
+  assert.match(proto, /sandbox_provider_name_takes\(c\) && !\(c\.is_whitespace\(\) \|\| c == '\\u\{2800\}' \|\| shapes\)/);
+  const hidden = hubHidden();
+  const differ = [];
+  for (let cp = 0; cp <= 0x10ffff && differ.length <= 16; cp++) {
+    if (cp >= 0xd800 && cp <= 0xdfff) continue; // a Rust char is never a surrogate
+    const c = String.fromCodePoint(cp);
+    const takes = !(cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) || cp === 0x2028 || cp === 0x2029 || hidden(cp));
+    const shows = takes && !(/\p{White_Space}/u.test(c) || cp === 0x2800 || shapes.some(([lo, hi = lo]) => cp >= lo && cp <= hi));
+    if ((ownName(v(`a${c}b`)) !== "") !== takes || (ownName(v(c)) !== "") !== shows) differ.push(cp.toString(16).padStart(4, "0"));
+  }
+  assert.deepEqual(differ, [], "code points the hub takes and the placeholder does not, or the other way");
 });
