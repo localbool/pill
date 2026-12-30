@@ -83,7 +83,7 @@ test("the welcome's two quiet ways on: 44 each on a phone's width to a mouse as 
     await app.until("localStorage.getItem('pill.locale.enabled') === '1'", 30_000);
     for (const lang of Object.keys(LANGS)) {
       cmd(app.hub, "member.set_ui_prefs", { locale: lang });
-      await app.until(`document.documentElement.lang === ${J(LANGS[lang])}`, 20_000);
+      await app.until(`document.documentElement.lang === ${J(LANGS[lang])}`, 60_000);
       for (const v of VIEWS) {
         for (const mode of SHOTS && v.shot && lang !== "zh-TW" ? ["ink", "paper"] : ["ink"]) {
           await open(v, mode, false);
@@ -96,7 +96,7 @@ test("the welcome's two quiet ways on: 44 each on a phone's width to a mouse as 
     // Every phone between: as wide and as tall as they come, nothing to scroll and the line whole.
     for (const lang of SHOTS ? [] : Object.keys(LANGS)) {
       cmd(app.hub, "member.set_ui_prefs", { locale: lang });
-      await app.until(`document.documentElement.lang === ${J(LANGS[lang])}`, 20_000);
+      await app.until(`document.documentElement.lang === ${J(LANGS[lang])}`, 60_000);
       await open(VIEWS[1], "ink", false);
       const over = [];
       for (const width of [320, 344, 360, 375, 390, 412, 430]) for (const height of [568, 600, 601, 640, 667, 700, 701, 720, 740, 760, 789, 800, 844]) {

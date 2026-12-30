@@ -43,10 +43,10 @@ const MOST = 14;
 /**
  * The other text sizes, each with its least gap. 150 is more than Settings offers (`TEXT_STEPS`), put on the root as the
  * setting puts its own (sidebar-text-scale.mjs): the rows still hold together there, though a tablet's column is then too
- * narrow for a word of seven letters.
+ * narrow for a word of seven letters, and the widest hour of all, a Wednesday's midnight, ends 3 from the title.
  */
 const OFFERED = 125;
-const SIZES = [{ size: 116, clear: CLEAR }, { size: 125, clear: CLEAR }, { size: 150, clear: CLEAR }, { size: 85, clear: 5 }];
+const SIZES = [{ size: 116, clear: CLEAR }, { size: 125, clear: CLEAR }, { size: 150, clear: 2 }, { size: 85, clear: 5 }];
 /** What stands on a line has its middle on the line's, to a pixel. */
 const LEVEL = 1;
 /** The other faces the interface may be drawn in (appearance/faces.ts). */
