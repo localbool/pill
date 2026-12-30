@@ -1069,12 +1069,14 @@ test("thread-unified.css: the Queued section is a flat hairline, its rows never 
   // Open, the list scrolls inside itself as the group's does.
   const list = rule(".th .th-qnext-l");
   // Sized by the shell's height (--app-h, the keyboard taken out), never vh (review P2-2).
-  for (const d of ["max-height:min(264px,calc(var(--app-h,100dvh) * 0.34))", "overflow-y:auto", "overscroll-behavior:contain", "padding:0 0 4px"]) assert.ok(decls(list).includes(d), d);
+  for (const d of ["max-height:min(264px,calc(var(--app-h,100dvh) * 0.34),var(--_foot-l,100dvh))", "overflow-y:auto", "overscroll-behavior:contain", "padding:0 0 4px"]) assert.ok(decls(list).includes(d), d);
   assert.doesNotMatch(list, /\d+vh\b/, "no vh: it ignores the keyboard");
-  assert.match(css, /:is\(\.phn,\.phw\) \.th \.th-qnext-l\{max-height:min\(308px,calc\(var\(--app-h,100dvh\) \* 0\.34\)\)\}/);
+  assert.match(css, /:is\(\.phn,\.phw\) \.th \.th-qnext-l\{max-height:min\(308px,calc\(var\(--app-h,100dvh\) \* 0\.34\),var\(--_foot-l,100dvh\)\)\}/);
   // Queued and the group both open share the foot's room: each list half as tall (review P2-2).
-  assert.equal(rule(".th>.th-foot:has(>.th-qnext[data-open]):has(>.tray[data-open]) :is(.th-qnext-l,.tray-l)"), "max-height:min(132px,calc(var(--app-h,100dvh) * 0.18))");
-  assert.equal(rule(":is(.phn,.phw) .th>.th-foot:has(>.th-qnext[data-open]):has(>.tray[data-open]) :is(.th-qnext-l,.tray-l)"), "max-height:min(154px,calc(var(--app-h,100dvh) * 0.18))");
+  assert.equal(rule(".th>.th-foot:has(>.th-qnext[data-open]):has(>.tray[data-open]) :is(.th-qnext-l,.tray-l)"), "max-height:min(132px,calc(var(--app-h,100dvh) * 0.18),var(--_foot-l,100dvh))");
+  assert.equal(rule(":is(.phn,.phw) .th>.th-foot:has(>.th-qnext[data-open]):has(>.tray[data-open]) :is(.th-qnext-l,.tray-l)"), "max-height:min(154px,calc(var(--app-h,100dvh) * 0.18),var(--_foot-l,100dvh))");
+  // The group's own, the same way: its share of the shell's height, never the window's (the keys leave `vh` as it was).
+  for (const [sel, px] of [[".tray-l", 264], [":is(.phn,.phw) .tray-l", 308]]) assert.ok(rule(sel).includes(`max-height:min(${px}px,calc(var(--app-h,100dvh) * 0.4),var(--_foot-l,100dvh))`), sel);
   // The list clips at its edge: a row's own ring is drawn inside it, as .tray-r's (review P2-1).
   assert.equal(rule(".th .th-qnext-l :is(.sys-btn,.sys-go):focus-visible"), "outline-offset:-2px");
   assert.match(rule(".tray-r:focus-visible"), /outline-offset:-2px/);

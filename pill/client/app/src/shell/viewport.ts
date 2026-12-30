@@ -138,7 +138,7 @@ const FRAME_MS = 36;
 /** A field the focus moves on to, the keys already up: its pane eased to it this long. */
 const FIELD_MS = 180;
 /** The slide: as long, and eased, as iOS's own keyboard (the native app says its own length, `nativeDuration`). */
-const SLIDE_MS = 250;
+export const SLIDE_MS = 250;
 const SLIDE_EASE = "cubic-bezier(0.38, 0.7, 0.125, 1)";
 const SLIDE_ID = "pill-kb";
 /**
@@ -488,9 +488,11 @@ function markFoot(): () => void {
 }
 
 /** How tall the page is laid out, what is fixed to its foot included: the root, or where the foot's mark stands,
- * whichever was left the taller. Never sized by `--app-h`. */
+ * whichever was left the taller. Never sized by `--app-h`. The mark is read from the root's own top: Safari's pan under
+ * the keys moves the two up together, and from the window's top the page would read short by the pan. */
 function pageHeight(): number {
-  return Math.max(root.clientHeight || 0, footMark?.getBoundingClientRect().bottom || 0);
+  const foot = footMark ? footMark.getBoundingClientRect().bottom - root.getBoundingClientRect().top : 0;
+  return Math.max(root.clientHeight || 0, foot);
 }
 
 /** The screen's height the way it is held now (iOS says its screen upright whichever way that is); 0: not known. */
@@ -730,6 +732,7 @@ function write(h: Heights | null, field: Element | null): void {
   put("--vv-top", top);
   keyboard(fullKb, nativeKbUp);
   accessoryBar(bar, nativeBarUp);
+  if (was.appH !== (appH ?? "")) markPanes?.();
   for (const fn of keysHeard) fn({ up: fullKb, covers: fullKb && h ? Math.max(0, fullH - h.appH) : 0 });
   // 4. The thread read to its end stays at its end.
   if (msgs && atEnd) {
@@ -744,7 +747,11 @@ function write(h: Heights | null, field: Element | null): void {
   // measured at the composer, which reads where it slid from once its own slide is on.
   const slides = feet
     .filter(({ el }) => !unseenLine(el))
-    .map(({ el, at, top: from, inset, held }) => ({ el, dy: inset === undefined ? from - at.getBoundingClientRect().top : (held ?? 0) + insetOf(el) - inset }));
+    .map(({ el, at, top, on, inset, held }) => {
+      if (inset !== undefined) return { el, dy: (held ?? 0) + insetOf(el) - inset };
+      const by = on && on.el.getBoundingClientRect().height > 0 ? on : { el: at, top };
+      return { el, dy: by.top - by.el.getBoundingClientRect().top };
+    });
   for (const { el, dy } of slides) if (Math.abs(dy) >= 2) slideFrom(el, dy, ms);
   if (msgs && msgsFrom !== null && !h?.top) {
     const dy = msgsFrom - msgs.getBoundingClientRect().bottom;
@@ -780,12 +787,14 @@ const moving = (el: Element) =>
  * script (a resize observer, before paint), so the host's move is its inset's change, not what its sheet shows yet; so
  * does the host of a pointer-driver sheet its driver still moves (its retarget keeps the sheet's extent from the host's
  * foot). A pointer-driver sheet at rest, its spring held, is laid out in its host's flow at once and is measured by its
- * top as any foot is.
+ * top as any foot is. `on`: the line the Desk stands on, where it is drawn, and where that stood: what the Desk is
+ * measured by while the line is still drawn after the write (`at`, the composer, once it is not).
  */
 interface Foot {
   el: HTMLElement;
   at: HTMLElement;
   top: number;
+  on?: { el: HTMLElement; top: number };
   inset?: number;
   held?: number;
 }
@@ -893,18 +902,23 @@ function restOnceLaid(e: Event): void {
 function foot(native: boolean): Foot[] {
   const out: Foot[] = [];
   const layoutH = root.clientHeight || window.innerHeight;
-  const add = (el: HTMLElement, at: HTMLElement, inset?: number) => {
+  const add = (el: HTMLElement, at: HTMLElement, inset?: number, on?: Foot["on"]) => {
     const r = at.getBoundingClientRect();
     // Not drawn, or off the screen: nothing to see slide. One still under the screen as its rise starts (its first
     // frames, `translateY(100%)`) comes into sight on its way up: slid, or it would rise from where the keys put it.
-    if (r.height > 0 && r.bottom > 0 && (r.top < layoutH || rising(at))) out.push({ el, at, top: r.top, inset });
+    if (r.height > 0 && r.bottom > 0 && (r.top < layoutH || rising(at))) out.push({ el, at, top: r.top, on, inset });
   };
   for (const el of document.querySelectorAll<HTMLElement>(FOOT)) {
     if (el.matches(NOT_FOOT) || el.closest("[data-settled]") || moving(el)) continue;
     // Measured at the composer it stands on, or will, whose move is its own: the Desk's fade, left where it comes to rest,
     // would cut across the composer on its way there.
-    const on = el.matches(DESK) || unseenLine(el) ? el.parentElement?.querySelector<HTMLElement>(":scope > .cmp") : null;
-    add(el, on ?? el);
+    const desk = el.matches(DESK);
+    const cmp = desk || unseenLine(el) ? el.parentElement?.querySelector<HTMLElement>(":scope > .cmp") : null;
+    // Over a line drawn between the two (Queued, the background group) it goes with that line: an open list is as tall as
+    // the keys leave it room for (thread-unified.css), so its top goes further than the composer's.
+    const line = desk ? el.parentElement?.querySelector<HTMLElement>(":scope > .th-foot") : null;
+    const r = line?.getBoundingClientRect();
+    add(el, cmp ?? el, undefined, line && r && r.height > 0 ? { el: line, top: r.top } : undefined);
   }
   for (const sheet of document.querySelectorAll<HTMLElement>(PICKER)) {
     const host = sheet.parentElement;
@@ -1358,11 +1372,25 @@ export function paneTokens(w: number): string {
   }).join(" ");
 }
 
+/**
+ * The heights a thread pane is read at, as `PANE_TOKENS` are its widths: a phone's with the keys up, where what stands
+ * at its foot no longer fits over the composer (thread-unified.css `.th-foot`, whose sums they are). `[data-ph~="..."]`.
+ */
+export const PANE_HEIGHTS = ["lt310", "lt355", "lt402", "lt447"] as const;
+
+/** The tokens that hold at a content box `h` px tall, in `PANE_HEIGHTS` order, space separated. */
+export function paneHeights(h: number): string {
+  return PANE_HEIGHTS.filter((t) => h < Number(t.slice(2))).join(" ");
+}
+
 /** Where a thread pane stands, for the marks it was last given there: its place in a split, and the side region beside it. */
 type PanePlace = { split?: string | null; dl?: string | null; lin?: string | null };
 const placeKey = (p: PanePlace) => `${p.split ?? ""}|${p.dl ?? ""}|${p.lin ?? ""}`;
 /** The marks each place's thread pane had last (`watchPane`), for the next one drawn there (`seedPane`). */
-const lastMarks = new Map<string, { pw: string; h: string }>();
+const lastMarks = new Map<string, { pw: string; ph: string; h: string }>();
+/** Every pane marked as it stands now (`watchPane`): the keys' own write asks it, or what they slide would be measured in
+ * a layout its marks change a moment later, at the ResizeObserver's step. */
+let markPanes: (() => void) | undefined;
 
 /**
  * Gives a thread pane the marks the last one in its place had, as it is made (its `ref`, before it is in the page), so
@@ -1374,6 +1402,7 @@ export function seedPane(el: HTMLElement, place: PanePlace = {}): void {
   const m = lastMarks.get(placeKey(place));
   if (!m) return;
   el.setAttribute("data-pw", m.pw);
+  if (m.ph) el.setAttribute("data-ph", m.ph);
   el.style.setProperty("--th-h", m.h);
 }
 
@@ -1393,7 +1422,7 @@ function contentBox(el: Element): { width: number; height: number } {
  * draws two `.th` side by side, each its own: `paneWidth` is the first's. It gives every thread pane, on every surface,
  * and beside a sidebar (not a phone, `.phn`) the sidebar's head, Inbox's pane (`.main.akn`) and Inbox's list (`.akn-l`)
  * too, what their container queries read before: the width as tokens (`data-pw`, `PANE_TOKENS`) and the thread pane's
- * height as `--th-h`; each written only when it changes, so a drag between two steps writes neither. A phone's thread
+ * height as `--th-h` and tokens (`data-ph`, `PANE_HEIGHTS`); each written only when it changes, so a drag between two steps writes neither. A phone's thread
  * pane is no query container either: WebKit's two-pass container query layout clamps a container's scroller upward
  * while a turn streams in (`.msgs.scrollTop`, unpinning the follow: itm_01MADGC702TKDTENNP4TVFYRE7). A phone's head and
  * Inbox keep their containers and none of these. They land at the ResizeObserver's step: before the frame is painted,
@@ -1436,7 +1465,12 @@ export function watchPane(app: HTMLElement): () => void {
       measured.add(el);
       const h = `${Math.round(box.height * 100) / 100}px`;
       if (el.style.getPropertyValue("--th-h") !== h) el.style.setProperty("--th-h", h);
-      lastMarks.set(placeKey({ split: el.getAttribute("data-split-role"), dl: el.getAttribute("data-dl"), lin: el.getAttribute("data-lin") }), { pw: tokens, h });
+      const ph = paneHeights(box.height);
+      if ((el.getAttribute("data-ph") ?? "") !== ph) {
+        if (ph) el.setAttribute("data-ph", ph);
+        else el.removeAttribute("data-ph");
+      }
+      lastMarks.set(placeKey({ split: el.getAttribute("data-split-role"), dl: el.getAttribute("data-dl"), lin: el.getAttribute("data-lin") }), { pw: tokens, ph, h });
     }
   };
   const width = (px: number) => {
@@ -1524,7 +1558,10 @@ export function watchPane(app: HTMLElement): () => void {
   const mo = new MutationObserver(find);
   mo.observe(app, { childList: true, attributes: true, attributeFilter: ["class", "data-screen"] });
   find();
+  const all = () => measure(panes);
+  markPanes = all;
   return () => {
+    if (markPanes === all) markPanes = undefined;
     mo.disconnect();
     sides.disconnect();
     ro.disconnect();

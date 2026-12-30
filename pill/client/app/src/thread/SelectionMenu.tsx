@@ -188,6 +188,8 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
   /** The room the message box folded away had, and the background group's line that goes with it (`folds`); 0 while they
    *  are there. */
   let folded = 0;
+  /** That line's own part of it. */
+  let line = 0;
   /** How far over the keys the cite box stands (`lift`), to clear what is dictated into at its pane's foot, whose controls
    *  are the recording's only way out: an ask's bar, where it is docked, or a thread's composer (its own words, or a file's
    *  comment over them). In a short window the box keeps its least height, over the composer's words or the file's place,
@@ -216,8 +218,13 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
     // What of it the pane has no room for: held to what is left there (app.css), it is no measure of what it needs.
     const past = Math.max(0, cmp.scrollHeight - cmp.clientHeight);
     // So much stands over a file's comment that its strip has no room for the bar over the keys, wherever it is scrolled.
+    // Folded, that is read as it would be with the message box back, never as it is now, or the room the fold made would
+    // undo it: the strip lower by the line that comes back over it, less what the thread's words have to give up first.
     const strip = controls?.closest(".acs");
-    const under = !!strip && over(strip) + CITE_OFF < controls!.getBoundingClientRect().height;
+    const msgs = folded ? cmp.parentElement?.querySelector(":scope > .msgs") : null;
+    const pad = msgs ? getComputedStyle(msgs) : null;
+    const spare = msgs && pad ? Math.max(0, msgs.clientHeight - parseFloat(pad.paddingTop) - parseFloat(pad.paddingBottom)) : 0;
+    const under = !!strip && over(strip) + CITE_OFF + spare - line < controls!.getBoundingClientRect().height;
     return {
       lift: Math.max(0, Math.round(Math.max(Math.min(over(cmp), most), controls ? over(controls) : 0))),
       fold: "uKb" in document.documentElement.dataset && !dictatingIn(comp) && (under || over(cmp) + past + folded > most),
@@ -236,7 +243,7 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
       const foot = () => [cmp, strip].reduce((n, el) => n + (el ? parseFloat(getComputedStyle(el).paddingBottom) || 0 : 0), 0);
       // The message box itself, never how much less the foot is without it: a foot with less room than it needs is as tall
       // either way, and none would seem given up. A pixel over: what is rounded never folds it in turns.
-      const line = pane.querySelector(":scope > .th-foot")?.getBoundingClientRect().height ?? 0;
+      line = pane.querySelector(":scope > .th-foot")?.getBoundingClientRect().height ?? 0;
       const was = comp.getBoundingClientRect().height + line + foot();
       pane.dataset.citeFold = "";
       folded = Math.ceil(was - foot()) + 1;
@@ -244,7 +251,7 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
     });
     return () => {
       cancelAnimationFrame(frame);
-      folded = 0;
+      folded = line = 0;
       delete pane.dataset.citeFold;
     };
   });

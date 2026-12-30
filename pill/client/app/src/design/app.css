@@ -154,15 +154,17 @@ html .bd .app.r27:not(.phn)>.th>.msgs>.ag>:is(p,.tnote),html .bd .app.r27:not(.p
    two on a phone). Measured against the thread's own height (`100cqh`: the frame's notch, status bar and dock already
    outside it, where `--app-h` counted them), less what stands over and around the words: the header, the Desk's band,
    the composer's frame and its model row and a strip of the turns (`--_cmp-x`, the 300px it always kept), a new
-   discussion's intro over the band (compacted with the keys up), a queued strip or the chips over the words, and the
-   safe area under the composer. On an iPhone 16 Pro Max with the keys up on a new
+   discussion's intro over the band (compacted with the keys up), a queued strip or the chips over the words, an open
+   list in the thread's foot, and the safe area under the composer. On an iPhone 16 Pro Max with the keys up on a new
    discussion, `--app-h - 300px` kept 240px where 190px was left, and the composer's model row and corners went under
    the thread's edge (waves/active #26622). */
 .bd .app.r27>.th{--_cmp-x:300px}
 .bd .app.r27>.th>.desk[data-desk=new]~.cmp{--_cmp-desk:72px}
 html[data-u-kb] .bd .app.r27>.th>.desk[data-desk=new]~.cmp{--_cmp-desk:20px}
 .bd .app.r27>.th>.cmp[data-more]{--_cmp-more:48px}
-.bd .app.r27>.th .comp .rte{max-height:min(240px,max(64px,calc(var(--th-h,100cqh) - var(--_cmp-x) - var(--_cmp-desk,0px) - var(--_cmp-more,0px) - var(--u-safe-b,0px))))}
+/* An open Queued or background list over the composer, at most as tall as it can be (thread-unified.css). */
+.bd .app.r27>.th>.th-foot:has(>[data-open])~.cmp{--_cmp-foot:min(308px,calc(var(--app-h,100dvh) * 0.4),max(0px,calc(var(--th-h,100cqh) - 310px)))}
+.bd .app.r27>.th .comp .rte{max-height:min(240px,max(64px,calc(var(--th-h,100cqh) - var(--_cmp-x) - var(--_cmp-desk,0px) - var(--_cmp-more,0px) - var(--_cmp-foot,0px) - var(--u-safe-b,0px))))}
 /* And structurally bounded where those fall short (a short window with the keys up, two queued messages and a wrapped
    row of chips, waves/active #26622 P2-4): the turns give up their room first (their flex basis is 0, so they never
    share a shrink with the composer), then the composer itself, inside which only the strips over the box (the queued

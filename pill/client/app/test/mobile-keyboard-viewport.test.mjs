@@ -56,6 +56,8 @@ function rootEl(win) {
   });
   r.hasAttribute = (a) => (a === "data-u-kb" && "uKb" in data) || (a === "data-u-kb-bar" && "uKbBar" in data);
   Object.defineProperty(r, "clientHeight", { get: () => (r.layoutReads++, win.layoutH ?? win.innerHeight) });
+  // Safari's pan under the keys (`win.pan`) moves the page and all that is fixed in it up from the window's top.
+  r.getBoundingClientRect = () => ({ top: -win.pan, bottom: r.clientHeight - win.pan, height: r.clientHeight });
   return r;
 }
 
@@ -137,7 +139,7 @@ let stopLast = null;
 async function page({ innerHeight = 844, innerWidth = 390, touch = true, reduce = false, native = false, foot = [], countSeen = false, screen = null } = {}) {
   // The engine before this one is stopped (its listeners off, its timers cleared) before this page takes the globals.
   stopLast?.();
-  const win = { innerHeight, innerWidth, layoutH: undefined, scrollX: 0, scrollY: 0, scrolled: 0 };
+  const win = { innerHeight, innerWidth, layoutH: undefined, pan: 0, scrollX: 0, scrollY: 0, scrolled: 0 };
   const root = rootEl(win);
   const listeners = new Map();
   const on = (type, fn) => listeners.set(type, [...(listeners.get(type) ?? []), fn]);
@@ -173,7 +175,7 @@ async function page({ innerHeight = 844, innerWidth = 390, touch = true, reduce 
         assert.ok(marks.includes(el), "measured in the page");
         const said = Object.fromEntries(el.style.cssText.split(";").map((d) => d.split(":")));
         assert.deepEqual([said.position, said.bottom, said.width, said.height], ["fixed", "0", "0", "0"], "of no size, fixed to the foot");
-        const foot = win.fixedH ?? rootH();
+        const foot = (win.fixedH ?? rootH()) - win.pan;
         return { top: foot, bottom: foot, height: 0 };
       },
     };
@@ -778,7 +780,7 @@ for (const height of [0, 44])
       line.matches = (sel) => sel === ".app.r27 > .th:not([data-parked]) > .th-foot";
       desk.matches = (sel) => sel === ".app.r27 > .th:not([data-parked]) > .desk";
       let composer = cmp;
-      line.parentElement = desk.parentElement = { querySelector: (sel) => (sel === ":scope > .cmp" ? composer : null) };
+      line.parentElement = desk.parentElement = { querySelector: (sel) => (sel === ":scope > .cmp" ? composer : sel === ":scope > .th-foot" ? line : null) };
       const stack = [cmp, line, desk];
       const keys = async (up) => {
         if (up) p.focus(p.field());
@@ -803,6 +805,35 @@ for (const height of [0, 44])
       if (!height) assert.deepEqual((await keys(true)).slid, [], `${what}: no composer, no slide`);
     }
   });
+
+test("the Desk goes with an open Queued list, whose height the keys change, never with the composer under it", async () => {
+  // The composer (80px), the open list on it (as tall as 34% of the shell, thread-unified.css) and the Desk on that.
+  const p = await page({ foot: [1, 1, 1] });
+  const [cmp, line, desk] = p.feet;
+  const shell = () => parseFloat(p.prop("--app-h")) || 844;
+  const box = (bottom, height) => ({ top: bottom - height, bottom, height, left: 0, right: 390, width: 390 });
+  const list = () => Math.round(shell() * 0.34);
+  line.box = () => box(shell() - 80, list());
+  desk.box = () => box(shell() - 80 - list(), 0);
+  line.matches = (sel) => sel === ".app.r27 > .th > .th-foot";
+  desk.matches = (sel) => sel === ".app.r27 > .th > .desk";
+  line.parentElement = desk.parentElement = { querySelector: (sel) => ({ ":scope > .cmp": cmp, ":scope > .th-foot": line })[sel] ?? null };
+  for (const [up, composer, stack] of [[true, 336, 222], [false, -336, -222]]) {
+    if (up) p.focus(p.field());
+    else p.blur();
+    p.vv.height = up ? 508 : 844;
+    p.resize();
+    p.frame();
+    const by = (el) => el.getAnimations().map((a) => a.frames[0].translate);
+    assert.deepEqual([by(cmp), by(line), by(desk)], [[`0 ${composer}px`], [`0 ${stack}px`], [`0 ${stack}px`]], up ? "up" : "down");
+    for (const progress of [0, 0.3, 0.7, 1]) {
+      for (const el of p.feet) for (const a of el.getAnimations()) a.progress = progress;
+      assert.ok(Math.abs(desk.getBoundingClientRect().bottom - line.getBoundingClientRect().top) < 0.01, `on the list at ${progress}, ${up ? "up" : "down"}`);
+    }
+    for (const el of p.feet) for (const a of el.getAnimations()) a.playState = "finished";
+    await sleep(60);
+  }
+});
 
 test("a background line that had no room over the keys comes back on the composer as they go, never where it will be", async () => {
   // The composer (80px) and the line on it (45px), which gives up its room while a cite is written over a comment that
@@ -2558,6 +2589,31 @@ test("#59804 Minor 2: what is fixed alone left too tall: --kb is from its foot, 
   assert.ok(p.kb());
   assert.equal(p.prop("--app-h"), "600px");
   assert.equal(p.prop("--kb"), "776px", "1376 - 600");
+});
+
+test("#90616: Safari's pan under the keys moves the foot's mark and the root's top alike: --kb is no shorter for it", async () => {
+  for (const [what, fixedH, foot] of [
+    ["the page whole", undefined, 1032],
+    ["#59804: what is fixed alone left too tall", 1376, 1376],
+  ]) {
+    const p = await ipad();
+    p.win.fixedH = fixedH;
+    p.fire("resize");
+    p.frame();
+    p.focus(p.field());
+    p.vv.height = 600;
+    p.resize();
+    p.frame();
+    assert.equal(p.prop("--kb"), `${foot - 600}px`, `${what}: before the pan`);
+    p.win.pan = p.vv.offsetTop = 200;
+    p.panned();
+    p.frame();
+    assert.deepEqual([p.prop("--vv-top"), p.prop("--app-h"), p.prop("--kb")], ["200px", "600px", `${foot - 200 - 600}px`], `${what}: panned, what is left under the shell`);
+    p.win.pan = p.vv.offsetTop = 0;
+    p.panned();
+    p.frame();
+    assert.equal(p.prop("--kb"), `${foot - 600}px`, `${what}: put back`);
+  }
 });
 
 test("#59804: a desktop: focus and blur still read no layout, and a window's resize or focus writes nothing", async () => {
