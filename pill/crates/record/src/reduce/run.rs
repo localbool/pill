@@ -1510,7 +1510,9 @@ pub(crate) fn thread_send(ctx: &mut Ctx, a: &ThreadText) -> R<Output> {
 /// checked before it comes back, so a refused one leaves it settled. A
 /// thread of an archived project stays settled, as with Restore. Anyone
 /// else (a thread, a routine, a contact, the hub) is refused as before:
-/// only the member brings a settled thread back. The one exception is
+/// only the member brings a settled thread back here (a card's action
+/// brings back an auto-settled one before it comes to this:
+/// [`card_action`]). The one exception is
 /// another thread writing to an archived hidden Hive check-in: its message
 /// goes to a live Hive worker of that scope instead, marked as sent to the
 /// earlier one ([`reroute_to_live_check_in`]).
@@ -8856,7 +8858,7 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     // Auto-settled with its parent, and so not settled by anyone: a new task
     // brings it back first.
     // Not in an archived project, though: it stays settled with its project.
-    let helper = if helper.state == ThreadState::Archived && settled_with_parent(ctx, &helper.id)? && !project_is_archived(ctx, &helper)? {
+    let helper = if helper.state == ThreadState::Archived && settled_with_parent(ctx.conn, &helper.id)? && !project_is_archived(ctx.conn, &helper)? {
         revive_settled(ctx, helper, "brought back for a new task from its parent")?
     } else {
         helper
@@ -9897,16 +9899,15 @@ pub(crate) fn archive_auto_settled(ctx: &mut Ctx, mut row: Thread, reason: &str)
 /// Whether an archived thread was last settled as an idle helper with its
 /// auto-settled parent ([`AUTO_SETTLED_WITH_PARENT`]), as its history's
 /// latest `thread.archived` or `thread.unarchived` says.
-fn settled_with_parent(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
-    Ok(settle_reason(ctx, thread)?.as_deref() == Some(AUTO_SETTLED_WITH_PARENT))
+fn settled_with_parent(conn: &rusqlite::Connection, thread: &ThreadId) -> R<bool> {
+    Ok(settle_reason(conn, thread)?.as_deref() == Some(AUTO_SETTLED_WITH_PARENT))
 }
 
 /// The reason its history's latest `thread.archived` or `thread.unarchived`
 /// gives, if any: one archived or brought back by hand gives none.
-fn settle_reason(ctx: &Ctx, thread: &ThreadId) -> R<Option<String>> {
+fn settle_reason(conn: &rusqlite::Connection, thread: &ThreadId) -> R<Option<String>> {
     use rusqlite::OptionalExtension;
-    let reason: Option<String> = ctx
-        .conn
+    let reason: Option<String> = conn
         .prepare_cached(
             "SELECT json_extract(detail, '$.reason') FROM events \
              WHERE row_kind = ?1 AND row_id = ?2 AND kind IN (?3, ?4) ORDER BY seq DESC LIMIT 1",
@@ -9927,7 +9928,7 @@ fn settle_reason(ctx: &Ctx, thread: &ThreadId) -> R<Option<String>> {
 /// ([`revive_auto_settled`]). One archived by hand, in an archived
 /// project, or under an ancestor that can't come back, stays settled.
 pub(crate) fn revivable(ctx: &Ctx, row: &Thread) -> R<bool> {
-    Ok(revive_root(ctx, row)?.is_some())
+    Ok(revive_root(ctx.conn, row)?.is_some())
 }
 
 /// Where bringing back an archived thread starts, so it is never brought
@@ -9938,8 +9939,8 @@ pub(crate) fn revivable(ctx: &Ctx, row: &Thread) -> R<bool> {
 /// is live. `None` when the chain is broken: a link missing, not a helper,
 /// archived by hand, or in an archived project (each link is checked, so
 /// [`revive_helpers_settled_with`] from the root reaches the thread).
-fn revive_root(ctx: &Ctx, row: &Thread) -> R<Option<Thread>> {
-    if row.state != ThreadState::Archived || project_is_archived(ctx, row)? {
+fn revive_root(conn: &rusqlite::Connection, row: &Thread) -> R<Option<Thread>> {
+    if row.state != ThreadState::Archived || project_is_archived(conn, row)? {
         return Ok(None);
     }
     let mut current = row.clone();
@@ -9948,7 +9949,7 @@ fn revive_root(ctx: &Ctx, row: &Thread) -> R<Option<Thread>> {
         if !seen.insert(current.id.clone()) {
             return Ok(None);
         }
-        match settle_reason(ctx, &current.id)?.as_deref() {
+        match settle_reason(conn, &current.id)?.as_deref() {
             Some(AUTO_SETTLED) => return Ok(Some(current)),
             Some(AUTO_SETTLED_WITH_PARENT) => {}
             _ => return Ok(None),
@@ -9956,7 +9957,7 @@ fn revive_root(ctx: &Ctx, row: &Thread) -> R<Option<Thread>> {
         let Some(under) = current.parent.as_ref().filter(|under| under.parent_as == ParentAs::Helper) else {
             return Ok(None);
         };
-        let Some(parent) = ctx.get::<Thread>(under.thread.as_str())? else {
+        let Some(parent) = ctx::get::<Thread>(conn, under.thread.as_str())? else {
             return Ok(None);
         };
         if parent.state != ThreadState::Archived {
@@ -9964,7 +9965,7 @@ fn revive_root(ctx: &Ctx, row: &Thread) -> R<Option<Thread>> {
             // settles with that parent again in time.
             return Ok(Some(current));
         }
-        if project_is_archived(ctx, &parent)? {
+        if project_is_archived(conn, &parent)? {
             return Ok(None);
         }
         current = parent;
@@ -9979,7 +9980,7 @@ fn revive_root(ctx: &Ctx, row: &Thread) -> R<Option<Thread>> {
 /// as that ancestor's helpers settled with it all do. `None`, and nothing
 /// changed, for one that is not.
 pub(crate) fn revive_auto_settled(ctx: &mut Ctx, row: Thread, why: &str) -> R<Option<Thread>> {
-    let Some(root) = revive_root(ctx, &row)? else {
+    let Some(root) = revive_root(ctx.conn, &row)? else {
         return Ok(None);
     };
     let root = revive_settled(ctx, root, why)?;
@@ -9991,11 +9992,36 @@ pub(crate) fn revive_auto_settled(ctx: &mut Ctx, row: Thread, why: &str) -> R<Op
     Ok(Some(target).filter(|t| t.state != ThreadState::Archived))
 }
 
+/// Whether [`card_action`] would reach `thread`: it is there and its
+/// project is not archived, and, where it is settled, the hub settled it by
+/// itself ([`revivable`]). Asked before a card's viewer is told the action
+/// was taken, so the two are one rule.
+pub(crate) fn takes_card_actions(conn: &rusqlite::Connection, thread: &ThreadId) -> R<bool> {
+    let Some(row) = ctx::get::<Thread>(conn, thread.as_str())? else { return Ok(false) };
+    if row.state == ThreadState::Archived {
+        return Ok(revive_root(conn, &row)?.is_some());
+    }
+    Ok(!crate::derive::project_archived(conn, &row)?)
+}
+
+/// `hub.card_action`: what a card's viewers sent, queued for its thread as
+/// the hub's `thread.send` is. A thread the hub auto-settled comes back for
+/// it, as for a late agent-to-agent message ([`revive_auto_settled`]): no
+/// one settled it, and its card still stands. Any other archived thread is
+/// left as it is, and [`thread_send`] refuses it.
+pub(crate) fn card_action(ctx: &mut Ctx, a: &CardActionTold) -> R<Output> {
+    let row: Thread = ctx.need(a.thread.as_str())?;
+    if row.state == ThreadState::Archived {
+        revive_auto_settled(ctx, row, "brought back for a card's action")?;
+    }
+    thread_send(ctx, &ThreadText { thread: a.thread.clone(), text: a.text.clone(), mentions: Vec::new(), execution_target: None, draft: None })
+}
+
 /// Whether the thread is in a project that is archived (or gone): a helper
 /// auto-settled with its parent is not brought back into one.
-fn project_is_archived(ctx: &Ctx, thread: &Thread) -> R<bool> {
+fn project_is_archived(conn: &rusqlite::Connection, thread: &Thread) -> R<bool> {
     match &thread.project {
-        Some(project) => Ok(ctx.get::<Project>(project.as_str())?.is_none_or(|p| p.state == ProjectState::Archived)),
+        Some(project) => Ok(ctx::get::<Project>(conn, project.as_str())?.is_none_or(|p| p.state == ProjectState::Archived)),
         None => Ok(false),
     }
 }
@@ -10021,7 +10047,7 @@ fn revive_helpers_settled_with(ctx: &mut Ctx, parent: &ThreadId) -> R<()> {
     while let Some(at) = next.pop() {
         let helpers = ctx.list::<Thread>(SETTLED_HELPERS, &[Sql::Text(at.to_string())])?;
         for helper in helpers {
-            if !settled_with_parent(ctx, &helper.id)? || project_is_archived(ctx, &helper)? {
+            if !settled_with_parent(ctx.conn, &helper.id)? || project_is_archived(ctx.conn, &helper)? {
                 continue;
             }
             let helper = revive_settled(ctx, helper, "brought back with its parent")?;

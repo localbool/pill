@@ -5598,6 +5598,18 @@ pub struct CancelPeer {
     pub reason: Option<String>,
 }
 
+/// `hub.card_action`: what a card's viewers sent, on its way to the card's
+/// thread as a message of the hub's own, queued for a turn as `thread.send`
+/// queues one. A thread the hub auto-settled is brought back for it first,
+/// in the same write; one settled by hand, or in an archived project,
+/// refuses it. No other word of the hub's brings a settled thread back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardActionTold {
+    pub thread: ThreadId,
+    /// The whole message, its viewers' words already fenced as untrusted.
+    pub text: String,
+}
+
 /// How replies and asks are read aloud when Play is pressed: a voice by
 /// its name (as the device's speech lists it; none, the device's own) and
 /// a speed.
@@ -8715,6 +8727,7 @@ commands! {
     "hub.job_observed" => HubJobObserved(JobObserved), Hub, None, "A thread read the output of a job that ended: its wake on that end is let go.";
     "hub.peer_reading" => HubPeerReading(PeerObserved), Hub, None, "A thread's wait is about to answer it with a peer's answer still queued for it: the turn that reads it is marked as whose doing the answer is, and the message stays queued until the wait's answer is had.";
     "hub.peer_observed" => HubPeerObserved(PeerObserved), Hub, None, "A thread's wait answered it what came back for a question it asked a peer: the message that would have told it, still queued, is let go.";
+    "hub.card_action" => HubCardAction(CardActionTold), Hub, None, "What a card's viewers sent, queued as a message to the card's thread. One the hub auto-settled is brought back for it; one settled by hand or in an archived project refuses it.";
     "hub.cancel_peer" => HubCancelPeer(CancelPeer), Hub, None, "A thread withdrew a question it asked a peer: it leaves the peer's open questions and comes back unanswered, never told to the asker.";
 
     "consult.cancel" => ConsultCancel(ConsultCancel), Anyone, None, "Cancel a running `consult_model` by `consult_id`, or every consult running for a `thread` (any other operation: `op_cancel`). Stops the model's run, settles its card as cancelled and frees its slot; answers with the ids it cancelled. The member, the thread that asked, a thread over it, or its project's Hive.";

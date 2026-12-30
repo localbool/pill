@@ -1709,6 +1709,13 @@ impl SqliteStore {
         Ok(ctx::get::<T>(&self.conn, key)?)
     }
 
+    /// Whether a card's action for `thread` would reach it
+    /// (`hub.card_action`): never one settled by hand or in an archived
+    /// project, and one the hub auto-settled comes back for it.
+    pub fn takes_card_actions(&self, thread: &ThreadId) -> Result<bool, StoreError> {
+        Ok(reduce::run::takes_card_actions(&self.conn, thread)?)
+    }
+
     /// A thread's row, removed or not (`reduce::registry::any_thread`): a
     /// removed thread's row is kept whole, so whose its work was can still
     /// be told. `None` only for a thread the record never had.
