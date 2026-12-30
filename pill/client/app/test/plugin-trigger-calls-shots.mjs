@@ -328,9 +328,9 @@ for (const [view, width, height, finger] of VIEWS) {
       // own, so its last words and the button that runs it are read together.
       for (const [name, from, says] of last ? [["card-command", carded, COMMAND], ["card-longest", longest, MOST]] : []) {
         await (async () => {
-          const at = `[...document.querySelectorAll('article.ask')].find((a) => a.querySelector('.rbk-code'))`;
+          const at = `[...document.querySelectorAll('.th:not([data-parked]) article.ask')].find((a) => a.querySelector('.rbk-code'))`;
           await page.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(from)} } })`);
-          await page.until(`(${at})?.querySelector('.rbk-code diffs-container')?.shadowRoot?.querySelector('[data-word]') && [...document.querySelectorAll('article.ask')].length === 1`, 20_000);
+          await page.until(`(${at})?.querySelector('.rbk-code diffs-container')?.shadowRoot?.querySelector('[data-word]') && [...document.querySelectorAll('.th:not([data-parked]) article.ask')].length === 1`, 20_000);
           const run = `[...(${at}).querySelectorAll('.pt .acts .btn')].find((b) => b.textContent.trim() === 'Run command')`;
           await page.run(name === "card-command" ? `(${at}).scrollIntoView({ block: 'center', behavior: 'instant' })` : `(${run}).scrollIntoView({ block: 'center', behavior: 'instant' })`);
           await shot(name);
