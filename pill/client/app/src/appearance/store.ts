@@ -5,8 +5,9 @@
 // change it, and whether this hub offers it at all (`hub.ts` joins the app's own). Until one is connected the choices
 // are held here, on this device. So a screen reads and writes the same functions either way.
 //
-// `prefs` says two things apart. The member's record not here yet is `undefined`: what this device last knew stays. The
-// record here is whatever it holds, and one with no choices in it (null, or {}) is every choice at its default: that is
+// `prefs` says two things apart. The member's record not here yet, or here only as this device kept it, before the first
+// catch-up has brought the hub's own (`status().first`), is `undefined`: what this device last knew stays. From then on
+// it is whatever the record holds, and one with no choices in it (null, or {}) is every choice at its default: that is
 // how a hub says a reset made on another device, as it keeps no field for it.
 //
 // A hub that does not offer it (older than this app) is sent nothing, and the page is at its defaults: with no screen
@@ -30,7 +31,10 @@ import type { AppearancePatch, AppearancePrefs, DevicePrefs, Palette } from "./t
 export interface AppearanceSync {
   /** Whether this hub keeps them; null before it has said. */
   offered(): boolean | null;
-  /** What it keeps. Undefined only before the member's record is here; a record with no choices in it is null or {}. */
+  /**
+   * What it keeps. Undefined until the member's record is here and the first catch-up is in (`status().first`): one kept
+   * from before may be older than the choices here. A record with no choices in it is null or {}.
+   */
   prefs(): unknown;
   /** Sends a change. Refused, it throws or rejects, and what was drawn at once goes back. */
   save(patch: AppearancePatch): unknown;

@@ -18,6 +18,24 @@ const reset = async (app) => {
   await device(app, DEFAULTS);
   await synced(app, NONE);
 };
+/**
+ * Keeps the device's rows from being written until this page goes, as a slow disk would: a transaction on them is held
+ * open here, and the worker's saves wait behind it. It only reads: one that writes would hold back the outbox's own
+ * writes too, where an engine lets one writer into a database at a time (WebKit). True once it holds.
+ */
+const HOLD_ROWS = `(async () => {
+  const { name } = (await indexedDB.databases()).find((d) => d.name.startsWith('pill-sync:'));
+  const db = (window.__db = await new Promise((r, no) => { const q = indexedDB.open(name); q.onsuccess = () => r(q.result); q.onerror = () => no(q.error); }));
+  const rows = db.transaction('rows').objectStore('rows');
+  await new Promise((r) => { const again = () => { rows.count('-').onsuccess = again; r(); }; rows.count('-').onsuccess = again; });
+  return true;
+})()`;
+/** True once no command waits on the device to be sent again: one left would be drawn over the older row. */
+const SENT = `(async () => {
+  const left = () => new Promise((r, no) => { const q = window.__db.transaction('outbox').objectStore('outbox').count(); q.onsuccess = () => r(q.result); q.onerror = () => no(q.error); });
+  for (const end = Date.now() + 10_000; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) if ((await left()) === 0) return true;
+  return false;
+})()`;
 /** A length or a color as the page computes it, on an element made for it inside the app's frame. */
 const computed = (prop, value, where = ".scr.pd") => `(() => { const e = document.createElement('i'); e.style.cssText = 'position:absolute;${prop}:${value}'; document.querySelector(${J(where)}).append(e); const v = getComputedStyle(e).getPropertyValue(${J(prop)}); e.remove(); return v; })()`;
 const rgb = (hex) => `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(", ")})`;
@@ -172,6 +190,20 @@ export const CHECKS = [
     },
   },
   {
+    name: "a theme chosen just before a reload stays: the older row the device still has never takes it away",
+    async run(app) {
+      await app.run(HOLD_ROWS);
+      await synced(app, { theme: "nord" });
+      assert.equal(await app.run(SENT), true, "the choice reached the hub");
+      const ground = (await app.run("document.documentElement.dataset.mode")) === "ink" ? "#2E3440" : "#ECEFF4";
+      await app.reload();
+      await app.until("__pill.the().status.first === true", 30_000);
+      const got = await app.run(`${FRAMES}.then(() => ({ kept: window.__kept, grounds: [...new Set(window.__looks.map((l) => l.slice(0, l.indexOf(')') + 1)))], theme: ${A}.synced().theme }))`);
+      assert.deepEqual(got, { kept: [], grounds: [rgb(ground)], theme: "nord" }, "the kept choice is never written over, nor another ground drawn");
+      await reset(app);
+    },
+  },
+  {
     name: "another window of the app takes a device choice on at once",
     async run(app) {
       const got = await app.run(`(async () => {
@@ -187,10 +219,21 @@ export const CHECKS = [
   },
 ];
 
-/** Runs in every document before the page's own scripts: what each frame shows of the look, from the first with a body. */
+/**
+ * Runs in every document before the page's own scripts: what each frame shows of the look, from the first with a body
+ * (`__looks`), and every write over the member's kept choices (`__kept`: null where they are taken away).
+ */
 export const WATCH = `
   globalThis.__PILL_TEST__ = true;
   window.__looks = [];
+  window.__kept = [];
+  for (const act of ['setItem', 'removeItem']) {
+    const was = Storage.prototype[act];
+    Storage.prototype[act] = function (key, value) {
+      if (key === 'pill.appearance.synced') window.__kept.push(value ?? null);
+      return was.apply(this, arguments);
+    };
+  }
   (() => {
     let n = 0;
     const look = () => {
