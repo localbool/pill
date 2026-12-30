@@ -373,7 +373,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // record keeps the kit each needs. Unsaid, the hub publishes no View that
     // needs kit 3, and its guide and its lint are kit 2's
     // (`sidebar_pages::SidebarPages::with_kit`).
-    hidden("views_kit_3", "Views: the workbench kit, its colours and icons, and the Workbench shape"),
+    redpill("views_kit_3", "Views: the workbench kit, its colours and icons, and the Workbench shape"),
     // The app opens the page, once the person has pressed for it and said
     // yes to the site; the hub keeps who publishes a View
     // (`SidebarPage::author`) whatever is said here. Unsaid, the app refuses
@@ -674,16 +674,17 @@ mod tests {
         }
     }
 
-    /// Merged before the kit itself is: on neither track until the owner has
-    /// seen it, and only where a hub is told to by name.
+    /// Approved for Redpill by the owner, and lived with there first: a public
+    /// build offers kit 3 only when told to by its name or with the track.
     #[test]
-    fn views_kit_3_is_a_hidden_feature_on_every_track_until_named() {
-        let at = PRODUCT_FEATURES.iter().find(|feature| feature.id == "views_kit_3").expect("in the table");
-        assert_eq!(at.stage, FeatureStage::Hidden);
-        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:views_kit_3");
-        for channel in [Stable, Redpill] {
-            assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")), "{channel:?}");
-            assert!(says(channel, Some("views_kit_3")) && !says(channel, Some("all,-views_kit_3")), "{channel:?}");
+    fn views_kit_3_is_offered_by_a_redpill_build_and_no_public_one() {
+        const ID: &str = "views_kit_3";
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
+        assert!(offers("1.0.4-redpill.7", None) && !offers("1.0.4-redpill.7", Some(&format!("-{ID}"))));
+        for public in ["0.1.1", "1.0.4", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && !offers(public, Some("stable")), "{public}");
+            assert!(offers(public, Some(ID)) && offers(public, Some("redpill")), "{public}, told to");
         }
     }
 
