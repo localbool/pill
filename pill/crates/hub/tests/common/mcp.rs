@@ -90,8 +90,7 @@ pub fn request_in(call_id: &str, thread: &ThreadId, server: &str, session: &str,
 
 /// The answer under the caller's own call id.
 pub async fn reply(node: &mut StandIn, call_id: &str) -> McpProxyReply {
-    let call_id = call_id.to_owned();
-    node.until("an MCP reply", move |frame| match frame {
+    node.until(&format!("an MCP reply to {call_id}"), |frame| match frame {
         HubFrame::McpProxyReply(reply) if reply.call_id == call_id => Some(reply.clone()),
         _ => None,
     })
