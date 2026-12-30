@@ -3110,8 +3110,8 @@ fn an_mcp_servers_events_are_told_only_on_a_hub_that_polls_its_tools() {
 
 use crate::integrations::ToldOf;
 
-/// A catalog that counts the connections it is asked of: one read of the
-/// integrations asks once of each that is on.
+/// A catalog that counts how often it is gone through: one read of the
+/// integrations goes through it once.
 struct Counted {
     plugins: crate::integrations::AgentsCatalog,
     asked: std::cell::Cell<usize>,
@@ -3119,10 +3119,10 @@ struct Counted {
 
 impl ToldOf for Counted {
     fn catalog(&self) -> &crate::integrations::Catalog {
+        self.asked.set(self.asked.get() + 1);
         self.plugins.catalog()
     }
     fn withholds(&self, id: &str) -> bool {
-        self.asked.set(self.asked.get() + 1);
         self.plugins.withholds(id)
     }
     fn polls_tools(&self) -> bool {
@@ -3179,14 +3179,15 @@ fn an_openings_integrations_are_read_once_and_as_each_alone() {
                 (said, plugins.asked.get())
             };
             let alone = OpeningIntegrations { clis: if want_clis { listed.clone() } else { Vec::new() }, has_events: want_events && waits };
-            assert_eq!(read(&row), (alone, if want_clis || want_events { on.len() } else { 0 }), "{what}");
+            assert_eq!(read(&row), (alone, usize::from(want_clis || want_events)), "{what}");
             assert_eq!(read(&contact), (OpeningIntegrations::default(), 0), "{what}: a contact's");
         }
-        // The opening itself asks for both, in one read.
+        // The opening itself asks for both, in one read, and once more for
+        // what those that bound what Pill keeps let it keep.
         let tools = held_as_row(&w.store, catalog(), &row).unwrap();
         plugins.asked.set(0);
         let said = integrations_said(&w.store, &row, w.now, &tools, &plugins).unwrap();
-        assert_eq!(plugins.asked.get(), on.len(), "{ids:?}");
+        assert_eq!(plugins.asked.get(), 2, "{ids:?}");
         assert_eq!((said.contains(prompt::CLI_INTEGRATIONS_HEAD), said.contains(prompt::INTEGRATION_EVENTS_RULE)), (!clis.is_empty(), has_events), "{ids:?}: {said}");
     }
 }
@@ -7800,5 +7801,41 @@ fn a_thread_moved_out_of_its_vm_is_opened_as_on_the_machine_and_held_until_it_is
         assert_eq!(opened(&w), on_the_machine, "placed there, work left {work_left}");
         works(&mut w, false);
         ends(&mut w);
+    }
+}
+
+/// What an integration that bounds what Pill keeps lets it keep is said to a
+/// thread, and to a wiki review, past another integration whose connection,
+/// profile, policy or Allow once does not read, one that bounds nothing or
+/// one that does; one whose own does not is left out alone. A store that does
+/// not answer is an error for both.
+#[test]
+fn what_pill_may_keep_is_said_past_an_integration_whose_rows_do_not_read() {
+    use crate::integrations::tests::{also_bounding, Unread};
+    const BOUND: [&str; 2] = ["docker", "google-workspace"];
+    let mut w = Unread::new("retention-said-past", &["docker", "github", "google-workspace"]);
+    ["docker", "github", "google-workspace"].iter().for_each(|integration| w.once(integration));
+    let project = w.project.clone();
+    w.owner("wiki.review_start", serde_json::json!({ "project": project }));
+    let review = w.store.all::<Thread>().unwrap().into_iter().find(|t| matches!(&t.origin, pill_proto::ThreadOrigin::Hub { why, .. } if why == pill_proto::WIKI_REVIEW_WHY)).expect("the review");
+    let review = Thread { node: Some(w.node.clone()), ..review };
+    let (w, plugins) = (&w, also_bounding(&["docker"]));
+    let said_to = |row: &Thread| -> Result<Vec<String>, StoreError> {
+        let rules = opening_held(&w.store, row, None, Unread::NOW, &held_as_row(&w.store, catalog(), row)?, &plugins, false)?.rules;
+        Ok(rules.iter().flat_map(|rule| rule.lines()).filter(|line| line.starts_with("Retention: ")).map(str::to_owned).collect())
+    };
+    let line = |of: &[&str]| crate::retention::prompt_line(&of.iter().map(|id| plugins.get(id).unwrap()).collect::<Vec<_>>()).into_iter().collect::<Vec<_>>();
+    for (who, row) in [("a thread", &w.row), ("a wiki review", &review)] {
+        assert_eq!(said_to(row).unwrap(), line(&BOUND), "{who}: the premise");
+        for table in [Unread::CONNECTIONS, Unread::PROFILES, Unread::POLICIES, Unread::GRANTS] {
+            for integration in ["docker", "github", "google-workspace"] {
+                // An Allow once is the thread's own: the review has none.
+                let unread = table != Unread::GRANTS || row.id == w.row.id;
+                let rest: Vec<&str> = BOUND.into_iter().filter(|of| !unread || *of != integration).collect();
+                w.spoiled(table, integration, || assert_eq!(said_to(row).unwrap(), line(&rest), "{who}: {integration}'s {table}"));
+            }
+            w.refused_without(table, || said_to(row));
+        }
+        assert_eq!(said_to(row).unwrap(), line(&BOUND), "{who}: read again");
     }
 }

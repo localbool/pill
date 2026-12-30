@@ -32,7 +32,7 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
 use pill_proto::integrations_exec::{AppDropEndpointKind, AppDropMetadata, AppDropUploadToken, IntegrationOp, IntegrationResult, APPDROP_ORIGIN};
 use pill_proto::wire::ToolSpec;
-use pill_proto::{Actor, AttachmentId, CapabilityTier, Deliverable, DeliverableId, DeliverableRevisionId, EffectiveRuntime, IntegrationConnectionRow, IntegrationProfileRow, OutcomeId, Output, ProjectId, Rejected, Thread, ThreadId};
+use pill_proto::{Actor, AttachmentId, CapabilityTier, Deliverable, DeliverableId, DeliverableRevisionId, EffectiveRuntime, OutcomeId, Output, ProjectId, Rejected, Thread, ThreadId};
 use serde_json::{json, Map, Value};
 
 use super::{kind, plan_install, text_arg, usable, Entry, ANSWER_GRACE, INSTALL_WAIT, RUNTIME_UNKNOWN};
@@ -215,13 +215,13 @@ async fn allowed(way: &WayIn, thread: &ThreadId, least: CapabilityTier, writes: 
                 return Ok(Err("this thread only reads: it may list AppDrop links and read crash reports, never publish".to_owned()));
             }
             let Some(runtime) = crate::access_policy::runtime_of(store, &row)? else { return Ok(Err(RUNTIME_UNKNOWN.to_owned())) };
-            let Some(connection) = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == INTEGRATION) else {
+            let Some(connection) = store.integration_connection_of(INTEGRATION)? else {
                 return Ok(Err("AppDrop is not connected: suggest it to the owner (`integration_suggest`)".to_owned()));
             };
             if !connection.enabled {
                 return Ok(Err("AppDrop is turned off: the owner turns it on in Settings, Integrations".to_owned()));
             }
-            let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == INTEGRATION).collect();
+            let profiles = store.integration_profiles_of(INTEGRATION)?;
             let usable = usable(store, &id, INTEGRATION, &profiles, Some(&runtime), now)?;
             let reach = checked.proxy_allowed_for(Some(&connection));
             let fits = usable.iter().any(|(profile, access)| {
@@ -1917,5 +1917,22 @@ mod tests {
         assert_eq!((row.outcome, row.name.as_str()), (None, "Other"), "registered without the outcome the record refused");
         drop(at_record.record);
         let _ = std::fs::remove_dir_all(&at_record.dir);
+    }
+
+    /// Whether a thread may use AppDrop is read past another integration's
+    /// connection or profile that does not read; its own that does not is an
+    /// error.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn whether_a_thread_may_publish_is_read_past_another_integrations_rows() {
+        use crate::integrations::tests::{Unread, UnreadHub};
+        let w = UnreadHub::new("appdrop-past", &[INTEGRATION, "docker"]).await;
+        let may = async || allowed(&w.hub.way, &w.thread, CapabilityTier::Standard, true).await.map(|(entry, _)| entry.id);
+        assert_eq!(may().await, Ok(INTEGRATION.to_owned()), "the premise");
+        for table in [Unread::CONNECTIONS, Unread::PROFILES] {
+            assert_eq!(w.spoiled(table, "docker", may()).await, Ok(INTEGRATION.to_owned()), "another's {table}");
+            let own = w.spoiled(table, INTEGRATION, may()).await;
+            assert!(own.is_err(), "its own {table}: {own:?}");
+        }
+        w.end().await;
     }
 }

@@ -739,37 +739,47 @@ pub(super) fn integrations_said(store: &SqliteStore, row: &Thread, now: Millis, 
 /// manifest bounds what Pill keeps (`retention`) that `row` may use, by the
 /// record's access (any of their profiles, or the whole integration): a
 /// built-in, or a plugin of the owner's own (`catalog`). None with none: a
-/// workspace with no such integration connected reads no more than its
-/// connections.
+/// workspace with no such integration connected reads no more than whether
+/// each is.
+///
+/// Each is read from its own rows alone: another integration's that does not
+/// read is no error. One whose own does not is left out, said in the hub's
+/// log, as the thread is not let use it either, and keeps no other from being
+/// said. Any other error is the whole's.
 fn retention_said(store: &SqliteStore, row: &Thread, catalog: &crate::integrations::Catalog) -> Result<Option<String>, StoreError> {
-    let connections = store.all::<pill_proto::IntegrationConnectionRow>()?;
-    let bound: Vec<&crate::integrations::Entry> =
-        connections.iter().filter(|connection| connection.enabled).filter_map(|connection| catalog.get(&connection.integration_id)).filter(|entry| entry.manifest.retention.is_some()).collect();
-    if bound.is_empty() {
-        return Ok(None);
-    }
-    let profiles = store.all::<pill_proto::IntegrationProfileRow>()?;
     let now = crate::now_ms();
     let mut offered = Vec::new();
-    for entry in bound {
-        let own: Vec<&pill_proto::IntegrationProfileId> = profiles.iter().filter(|profile| profile.integration_id == entry.id).map(|profile| &profile.id).collect();
-        let usable = if own.is_empty() {
-            pill_record::resolve_integration_access_for_thread(store, &row.id, &entry.id, None, None, now)?.is_some()
-        } else {
-            let mut any = false;
-            for profile in own {
-                if pill_record::resolve_integration_access_for_thread(store, &row.id, &entry.id, Some(profile), None, now)?.is_some() {
-                    any = true;
-                    break;
-                }
+    for entry in catalog.iter().filter(|entry| entry.manifest.retention.is_some()) {
+        match may_use_any_of(store, row, &entry.id, now) {
+            Ok(true) => offered.push(entry),
+            Ok(false) => {}
+            Err(err) if crate::mcp_proxy::is_unreadable_row_error(&err) => {
+                eprintln!("pill-hub: thread {} is not told what {} lets Pill keep, as what it may use of it could not be read: {err}", row.id, entry.name());
             }
-            any
-        };
-        if usable {
-            offered.push(entry);
+            Err(err) => return Err(err),
         }
     }
     Ok(crate::retention::prompt_line(&offered))
+}
+
+/// Whether `row` may use `integration`, connected and on: any of its
+/// profiles, or, with none, the whole of it. Read from its own rows alone,
+/// and no further than its connection where it is off.
+fn may_use_any_of(store: &SqliteStore, row: &Thread, integration: &str, now: Millis) -> Result<bool, StoreError> {
+    if !store.integration_connection_of(integration)?.is_some_and(|connection| connection.enabled) {
+        return Ok(false);
+    }
+    let own = store.integration_profiles_of(integration)?;
+    let may = |profile: Option<&pill_proto::IntegrationProfileId>| Ok::<_, StoreError>(pill_record::resolve_integration_access_for_thread(store, &row.id, integration, profile, None, now)?.is_some());
+    if own.is_empty() {
+        return may(None);
+    }
+    for profile in &own {
+        if may(Some(&profile.id))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The workspace's other projects a thread sees: not archived, not its own,

@@ -29,7 +29,7 @@ use pill_proto::integration_subscriptions::{
 };
 use pill_proto::integrations_exec::DEFAULT_PROFILE;
 use pill_proto::wire::{IntegrationTriggerRun, ToolSpec, TriggerStateFrom};
-use pill_proto::{EffectiveRuntime, IntegrationConnectionRow, IntegrationProfileRow, IntegrationTriggerWatch, Millis, Node, NodeId, NormalizedTriggerEvent, Project, ProjectState, RoutineId, Thread, ThreadId, ThreadState, TriggerMatchFilter};
+use pill_proto::{EffectiveRuntime, IntegrationTriggerWatch, Millis, Node, NodeId, NormalizedTriggerEvent, Project, ProjectState, RoutineId, Thread, ThreadId, ThreadState, TriggerMatchFilter};
 use pill_record::{SqliteStore, StoreError};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -600,10 +600,10 @@ pub fn standing(store: &SqliteStore, entry: Option<&Entry>, thread: &ThreadId, i
     let Some(runtime) = listens_from(store, &row)? else { return Ok(Standing::Waits(super::RUNTIME_UNKNOWN.to_owned())) };
     let hosted_by_hub = entry.manifest.runtime.mode == pill_plugin::integration::RuntimeMode::RemoteMcp;
     let lost = || Ok(Standing::Lost(format!("this thread may no longer use that profile of {}", entry.name())));
-    let Some(connection) = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == integration && c.enabled) else {
+    let Some(connection) = store.integration_connection_of(integration)?.filter(|c| c.enabled) else {
         return Ok(Standing::Lost(format!("{} is not connected, or is turned off", entry.name())));
     };
-    let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == integration).collect();
+    let profiles = store.integration_profiles_of(integration)?;
     let kept = match profile {
         Some(id) => match profiles.into_iter().find(|p| p.id.as_str() == id) {
             Some(kept) => Some(kept),
@@ -1000,7 +1000,7 @@ async fn subscribe(way: &WayIn, thread: &ThreadId, args: SubscribeArgs) -> Resul
                 return Ok(Err("a contact's conversation subscribes to nothing".to_owned()));
             }
             let Some(runtime) = crate::access_policy::runtime_of(store, &row)? else { return Ok(Err(super::RUNTIME_UNKNOWN.to_owned())) };
-            let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
+            let profiles = store.integration_profiles_of(&key)?;
             let usable = super::usable(store, &id, &key, &profiles, Some(&runtime), now)?;
             let live: Vec<_> = usable.iter().filter(|(p, access)| super::live(&offered, p.as_ref(), access)).cloned().collect();
             let picked = match super::pick(if live.is_empty() { &usable } else { &live }, named.as_deref(), &key) {
@@ -1402,5 +1402,32 @@ mod tests {
         assert_eq!((&events[0]["id"], &events[1]["payload"]["chat"], &events[1]["payload_cut"]), (&json!("m1"), &json!("c1"), &json!(true)));
         assert!(lines[4].len() < 2 * EVENT_PAYLOAD_BYTES);
         assert!(message(&one, &[&hostile], Some(SubscriptionStatus::Completed)).contains("\"status\":\"completed\""));
+    }
+
+    /// A thread subscribes to an integration's events past another's
+    /// connection or profile that does not read, and what it is given stands;
+    /// its own that does not is an error.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_subscribes_past_another_integrations_rows() {
+        use crate::integrations::tests::{Unread, UnreadHub};
+        let w = UnreadHub::new("subscribed-past", &["github", "docker"]).await;
+        let subscribes = async || call(&w.hub.way, &w.thread, SUBSCRIBE_TOOL, &json!({ "integration": "github", "trigger": "prs.opened" })).await.map(|said| (said["profile"].clone(), said["status"].clone()));
+        let stands = async || {
+            let thread = w.thread.clone();
+            let standing = move |store: &SqliteStore| {
+                let profile = store.integration_profiles_of("github")?.remove(0).id;
+                standing(store, crate::integrations::catalog().get("github"), &thread, "github", Some(profile.as_str()), 1_900_000_000_000)
+            };
+            matches!(w.hub.record.read(standing).await, Ok(Standing::Given(_)))
+        };
+        let given = Ok((json!("work"), json!("active")));
+        assert_eq!((subscribes().await, stands().await), (given.clone(), true), "the premise");
+        for table in [Unread::CONNECTIONS, Unread::PROFILES] {
+            let said = w.spoiled(table, "docker", async { (subscribes().await, stands().await) }).await;
+            assert_eq!(said, (given.clone(), true), "another's {table}");
+            let (own, stood) = w.spoiled(table, "github", async { (subscribes().await, stands().await) }).await;
+            assert!(own.is_err() && !stood, "its own {table}: {own:?}");
+        }
+        w.end().await;
     }
 }

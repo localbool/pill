@@ -1739,7 +1739,7 @@ async fn reach_of_thread(way: &WayIn, thread: &ThreadId, forge: ForgeKind) -> Re
                 return Ok(Err("this conversation does not use the forges".to_owned()));
             }
             let Some(runtime) = crate::access_policy::runtime_of(store, &row)? else { return Ok(Err(super::RUNTIME_UNKNOWN.to_owned())) };
-            let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == forge.id()).collect();
+            let profiles = store.integration_profiles_of(forge.id())?;
             let usable = super::usable(store, &id, forge.id(), &profiles, Some(&runtime), now)?
                 .into_iter()
                 .filter_map(|(profile, access)| usable_of(profile?, access.capability_tier, access.node_id.clone()))
@@ -1762,7 +1762,7 @@ async fn reach_of_place(way: &WayIn, project: Option<ProjectId>, forge: ForgeKin
                 None => IntegrationPlace::Home,
             };
             let mut usable = Vec::new();
-            for profile in store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == forge.id()) {
+            for profile in store.integration_profiles_of(forge.id())? {
                 if let Some(access) = pill_record::resolve_integration_access_for_place(store, &place, forge.id(), Some(&profile.id), now)? {
                     usable.extend(usable_of(profile, access.capability_tier, access.node_id.clone()));
                 }

@@ -1127,3 +1127,25 @@ async fn only_the_member_acts_and_no_thread_writes_a_cards_revision_by_hand() {
     drop(hub);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What a thread and a place may use of a forge is read past another
+/// integration's connection or profile that does not read; its own profile
+/// that does not is an error for both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forges_reach_is_read_past_another_integrations_rows() {
+    use crate::integrations::tests::{Unread, UnreadHub};
+    let w = UnreadHub::new("forge-reach-past", &["github", "docker"]).await;
+    let slugs = |reach: Reach| reach.usable.into_iter().map(|one| one.profile.slug).collect::<Vec<_>>();
+    let reach = async || {
+        let of_thread = reach_of_thread(&w.hub.way, &w.thread, ForgeKind::Github).await.map(slugs);
+        (of_thread, reach_of_place(&w.hub.way, Some(w.project.clone()), ForgeKind::Github).await.map(slugs))
+    };
+    let given = || (Ok(vec!["work".to_owned()]), Ok(vec!["work".to_owned()]));
+    assert_eq!(reach().await, given(), "the premise");
+    for table in [Unread::CONNECTIONS, Unread::PROFILES] {
+        assert_eq!(w.spoiled(table, "docker", reach()).await, given(), "another's {table}");
+    }
+    let own = w.spoiled(Unread::PROFILES, "github", reach()).await;
+    assert!(own.0.is_err() && own.1.is_err(), "its own: {own:?}");
+    w.end().await;
+}

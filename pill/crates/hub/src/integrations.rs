@@ -3803,10 +3803,10 @@ fn run_as(store: &SqliteStore, thread: &ThreadId, key: &str, named: Option<&str>
     let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(Err(format!("there is no thread {thread}"))) };
     let runtime = crate::access_policy::runtime_of(store, &row)?;
     let Some(runtime) = runtime else { return Ok(Err(RUNTIME_UNKNOWN.to_owned())) };
-    let Some(connection) = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == key) else {
+    let Some(connection) = store.integration_connection_of(key)? else {
         return Ok(Err(not_connected(key, withheld)));
     };
-    let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
+    let profiles = store.integration_profiles_of(key)?;
     let usable = usable(store, thread, key, &profiles, Some(&runtime), now)?;
     // Picked among those the live manifest lets run, as the catalog
     // lists them: one held below every offered level never asks a
@@ -4495,6 +4495,10 @@ fn is_connected(integration: &str, connection: Option<&IntegrationConnectionRow>
 /// as the bridge that gives its tools reads it
 /// ([`crate::mcp_proxy::remote_ready`]), never from its last check alone: one
 /// whose sign-in is not kept is signed out here too, whatever its row says.
+///
+/// One whose own policies, or the thread's grants of it, do not read is told
+/// of as one the thread may use nothing of (`usable` empty), said in the
+/// hub's log. Any other error is the whole's.
 #[allow(clippy::too_many_arguments)]
 pub fn described(store: &SqliteStore, entry: &Entry, thread: &ThreadId, runtime: Option<&EffectiveRuntime>, connections: &[IntegrationConnectionRow], profiles: &[IntegrationProfileRow], tokens: Option<&crate::remote_mcp::RemoteMcpTokenStore>, now: pill_proto::Millis) -> Result<Value, pill_record::StoreError> {
     let connection = connections.iter().find(|c| c.integration_id == entry.id);
@@ -4517,7 +4521,14 @@ pub fn described(store: &SqliteStore, entry: &Entry, thread: &ThreadId, runtime:
     let remote_ok = reach_allowed(entry, connection);
     let mut listed = Vec::new();
     if connected {
-        let mut uses = usable(store, thread, &entry.id, profiles, runtime, now)?;
+        let mut uses = match usable(store, thread, &entry.id, profiles, runtime, now) {
+            Ok(uses) => uses,
+            Err(err) if crate::mcp_proxy::is_unreadable_row_error(&err) => {
+                eprintln!("pill-hub: {} is listed to thread {thread} as none it may use, as what it may use of it could not be read: {err}", entry.name());
+                Vec::new()
+            }
+            Err(err) => return Err(err),
+        };
         uses.retain(|(p, _)| p.as_ref().is_none_or(|p| signed_in.contains(&&p.id)));
         for (p, tier) in described_tiers(entry, remote_ok, uses, runtime) {
             listed.push(match p {
@@ -4748,10 +4759,10 @@ fn usable_cli(entry: &Entry, mut given: Vec<(Option<IntegrationProfileRow>, Capa
 /// reads its connections alone, and one with none signed in its profiles
 /// besides: never where the thread runs, nor what it is given.
 ///
-/// What it is given of each is read alone ([`ThreadUse::usable`]): one whose
-/// own policies, or the thread's grants of it, do not read is left out, said
-/// in the hub's log, and keeps no other from being. Any other error is the
-/// whole's.
+/// Each is read alone, its connection and profiles as what it is given of it
+/// ([`ThreadUse::usable`]): one whose own rows, or the thread's grants of it,
+/// do not read is left out, said in the hub's log, and keeps no other from
+/// being. Any other error is the whole's.
 fn usable_up_to<T>(
     store: &SqliteStore,
     row: &Thread,
@@ -4764,25 +4775,31 @@ fn usable_up_to<T>(
     if row.contact_conversation() {
         return Ok(Vec::new());
     }
-    let wanted = |entry: &&Entry| !catalog.withholds(&entry.id) && wanted(entry);
-    let connections = store.all::<IntegrationConnectionRow>()?;
-    let mut on: Vec<(&IntegrationConnectionRow, &Entry)> = connections.iter().filter(|c| c.enabled).filter_map(|c| Some((c, catalog.catalog().get(&c.integration_id).filter(wanted)?))).collect();
-    if on.is_empty() {
-        return Ok(Vec::new());
-    }
-    let profiles = store.all::<IntegrationProfileRow>()?;
-    on.retain(|(connection, entry)| is_connected(&entry.id, Some(connection), &profiles));
-    if on.is_empty() {
-        return Ok(Vec::new());
-    }
-    let Some(runtime) = effective_runtime_for_opening(store, row)? else { return Ok(Vec::new()) };
-    let uses = ThreadUse::read(store, row)?;
+    // Where the thread runs and its work's reach, read once, with the first
+    // that is on and signed in.
+    let mut at: Option<(EffectiveRuntime, ThreadUse<'_>)> = None;
     let mut found = Vec::new();
-    for (connection, entry) in on {
+    for entry in catalog.catalog().iter().filter(|entry| !catalog.withholds(&entry.id) && wanted(entry)) {
         if found.len() >= most {
             break;
         }
-        let used = match uses.usable(&entry.id, Some(connection), &profiles, Some(&runtime), now) {
+        let (connection, profiles) = match signed_in_rows_of(store, &entry.id) {
+            Ok(Some(rows)) => rows,
+            Ok(None) => continue,
+            Err(err) if crate::mcp_proxy::is_unreadable_row_error(&err) => {
+                eprintln!("pill-hub: thread {} is not told of {}, as what the record holds of it could not be read: {err}", row.id, entry.name());
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        let (runtime, uses): &(EffectiveRuntime, ThreadUse<'_>) = match &mut at {
+            Some(at) => at,
+            None => {
+                let Some(runtime) = effective_runtime_for_opening(store, row)? else { return Ok(Vec::new()) };
+                at.insert((runtime, ThreadUse::read(store, row)?))
+            }
+        };
+        let used = match uses.usable(&entry.id, Some(&connection), &profiles, Some(runtime), now) {
             Ok(used) => used,
             Err(err) if crate::mcp_proxy::is_unreadable_row_error(&err) => {
                 eprintln!("pill-hub: thread {} is not told of {}, as what it may use of it could not be read: {err}", row.id, entry.name());
@@ -4790,12 +4807,44 @@ fn usable_up_to<T>(
             }
             Err(err) => return Err(err),
         };
-        let given = described_tiers(entry, reach_allowed(entry, Some(connection)), used, Some(&runtime));
+        let given = described_tiers(entry, reach_allowed(entry, Some(&connection)), used, Some(runtime));
         if !given.is_empty() {
             found.extend(said(entry, given));
         }
     }
     Ok(found)
+}
+
+/// The connection of `integration` and its profiles, where it can be used by
+/// someone ([`is_connected`]): its profiles are read only where it is on, and
+/// no other integration's row is.
+fn signed_in_rows_of(store: &SqliteStore, integration: &str) -> Result<Option<(IntegrationConnectionRow, Vec<IntegrationProfileRow>)>, pill_record::StoreError> {
+    let Some(connection) = store.integration_connection_of(integration)?.filter(|c| c.enabled) else { return Ok(None) };
+    let profiles = store.integration_profiles_of(integration)?;
+    Ok(is_connected(integration, Some(&connection), &profiles).then_some((connection, profiles)))
+}
+
+/// An integration's connection, if it has one, and its profiles.
+type OwnRows = (Option<IntegrationConnectionRow>, Vec<IntegrationProfileRow>);
+
+/// The connection of `integration`, if it has one, and its profiles, on or
+/// not: no other integration's row is read.
+fn rows_of(store: &SqliteStore, integration: &str) -> Result<OwnRows, pill_record::StoreError> {
+    Ok((store.integration_connection_of(integration)?, store.integration_profiles_of(integration)?))
+}
+
+/// [`rows_of`] one of those a thread is listed: none where its own do not
+/// read, which leaves it out of the list, said in the hub's log, and keeps no
+/// other from being on it. Any other error is the whole's.
+fn listed_rows_of(store: &SqliteStore, entry: &Entry, thread: &ThreadId) -> Result<Option<OwnRows>, pill_record::StoreError> {
+    match rows_of(store, &entry.id) {
+        Ok(rows) => Ok(Some(rows)),
+        Err(err) if crate::mcp_proxy::is_unreadable_row_error(&err) => {
+            eprintln!("pill-hub: {} is not listed to thread {thread}, as what the record holds of it could not be read: {err}", entry.name());
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// Whether every way in to an integration is finished with a code its page
@@ -4814,9 +4863,30 @@ fn told_of(entry: &Entry, code_sign_in: bool, connected: &BTreeSet<String>) -> b
     code_sign_in || connected.contains(&entry.id) || !signs_in_by_code_alone(entry)
 }
 
-/// The integrations the owner has a connection to, by id.
-async fn connected_ids(way: &WayIn) -> Result<BTreeSet<String>, String> {
-    way.record.read(|store| Ok(store.all::<IntegrationConnectionRow>()?.into_iter().map(|c| c.integration_id).collect())).await.map_err(|err| err.to_string())
+/// Those of `known` the owner has a connection to, by id. One whose
+/// connection does not read is taken for one not connected, said in the hub's
+/// log, and keeps no other from being told. Any other error is the whole's.
+async fn connected_ids(way: &WayIn, known: &crate::custom_plugins::Known) -> Result<BTreeSet<String>, String> {
+    let known = known.clone();
+    way.record
+        .read(move |store| {
+            let mut connected = BTreeSet::new();
+            for entry in known.iter() {
+                match store.integration_connection_of(&entry.id) {
+                    Ok(Some(_)) => {
+                        connected.insert(entry.id.clone());
+                    }
+                    Ok(None) => {}
+                    Err(err) if crate::mcp_proxy::is_unreadable_row_error(&err) => {
+                        eprintln!("pill-hub: {} is taken for not connected, as its connection could not be read: {err}", entry.name());
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            Ok(connected)
+        })
+        .await
+        .map_err(|err| err.to_string())
 }
 
 /// `integration_catalog`.
@@ -4828,7 +4898,7 @@ async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Str
     // listed only where it was connected before and is on still.
     let known = way.custom_plugins.for_agents();
     let all = &*known;
-    let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way).await?);
+    let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way, &known).await?);
     let withheld = |id: &str| is_withheld_built_in(id, |feature| way.offers_feature(feature));
     let entries: Vec<Entry> = all.iter().filter(|e| !withheld(&e.id) || connected.contains(&e.id)).filter(|e| told_of(e, code_sign_in, &connected)).filter(|e| query.as_deref().is_none_or(|q| asked_for(all, e, q))).cloned().collect();
     let mut listed = described_for(way, thread, entries, usable_only).await?;
@@ -4895,7 +4965,8 @@ fn listing(shown: &[Value], total: usize, note: &str) -> Value {
 
 /// What `thread` is told of each of `entries` ([`described`], with its
 /// [`catalog_note`]), in their order; with `usable_only`, only of those it
-/// may use now.
+/// may use now. One whose own connection or profiles do not read is left out
+/// ([`listed_rows_of`]).
 async fn described_for(way: &WayIn, thread: &ThreadId, entries: Vec<Entry>, usable_only: bool) -> Result<Vec<Value>, String> {
     let (id, now) = (thread.clone(), way.clock.now());
     let tokens = crate::remote_mcp::RemoteMcpTokenStore::new(way.keys.clone());
@@ -4903,11 +4974,10 @@ async fn described_for(way: &WayIn, thread: &ThreadId, entries: Vec<Entry>, usab
         .read(move |store| {
             let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(None) };
             let runtime = crate::access_policy::runtime_of(store, &row)?;
-            let connections = store.all::<IntegrationConnectionRow>()?;
-            let profiles = store.all::<IntegrationProfileRow>()?;
             let mut out = Vec::new();
             for entry in &entries {
-                let mut one = described(store, entry, &id, runtime.as_ref(), &connections, &profiles, Some(&tokens), now)?;
+                let Some((connection, profiles)) = listed_rows_of(store, entry, &id)? else { continue };
+                let mut one = described(store, entry, &id, runtime.as_ref(), connection.as_slice(), &profiles, Some(&tokens), now)?;
                 if !usable_only || one["usable"].as_array().is_some_and(|u| !u.is_empty()) {
                     if let Some(fields) = one.as_object_mut() {
                         fields.extend(catalog_note(entry));
@@ -5880,7 +5950,7 @@ async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, 
     // The built-ins and the owner's approved plugins: one in test, or held
     // back, is never suggested.
     let known = way.custom_plugins.for_agents();
-    let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way).await?);
+    let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way, &known).await?);
     let renders = way.offers_feature(media_render::FEATURE);
     let leases = way.offers_feature(vault_lease::FEATURE);
     // Where drafts are not offered, what is said of one says nothing of them.
@@ -5895,13 +5965,12 @@ async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, 
             let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(None) };
             let runtime = crate::access_policy::runtime_of(store, &row)?;
             let in_vm = crate::file_write::runs_in_vm(store, &row)?;
-            let connections = store.all::<IntegrationConnectionRow>()?;
-            let profiles = store.all::<IntegrationProfileRow>()?;
             let mut out = Vec::new();
             for (_, entry) in &ranked {
-                let mut one = described(store, entry, &id, runtime.as_ref(), &connections, &profiles, Some(&tokens), now)?;
+                let Some((connection, profiles)) = listed_rows_of(store, entry, &id)? else { continue };
+                let mut one = described(store, entry, &id, runtime.as_ref(), connection.as_slice(), &profiles, Some(&tokens), now)?;
                 // A thread on the machine that keeps it may still ask.
-                let on_host = matches!(runtime.as_ref(), Some(EffectiveRuntime::Node { node }) if hosts_of(&connections, &profiles, &entry.id, None).contains(node));
+                let on_host = matches!(runtime.as_ref(), Some(EffectiveRuntime::Node { node }) if hosts_of(connection.as_slice(), &profiles, &entry.id, None).contains(node));
                 let next = if on_host && one["connected"] == true && one["usable"].as_array().is_some_and(Vec::is_empty) { "ask for it: `integration_request_access`" } else { next_step(entry, &one, in_vm) };
                 one["next"] = json!(next);
                 if let Some(fields) = one.as_object_mut() {
@@ -6477,8 +6546,12 @@ async fn request_access(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<
     // passing its checks, is not one an agent may ask for: said as any
     // integration not in the catalog is, and so is an id nothing has: the
     // two are never told apart by what is refused, or in what order.
-    if entry.is_none() && (way.custom_plugins.kept_as(&integration).is_some() || !connected_ids(way).await?.contains(&integration)) {
-        return Err(format!("no integration `{integration}` in the catalog: `integration_catalog` lists them"));
+    if entry.is_none() {
+        let key = integration.clone();
+        let there = way.custom_plugins.kept_as(&integration).is_none() && way.record.read(move |store| store.integration_connection_of(&key)).await.map_err(|err| err.to_string())?.is_some();
+        if !there {
+            return Err(format!("no integration `{integration}` in the catalog: `integration_catalog` lists them"));
+        }
     }
     // Asked within the manifest's levels: none named, the most it offers;
     // one it does not offer is refused before any card is made.
@@ -6503,13 +6576,12 @@ async fn request_access(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<
             if runtime.is_none() {
                 return Ok(Err(RUNTIME_UNKNOWN.to_owned()));
             }
-            let connections = store.all::<IntegrationConnectionRow>()?;
+            let (connection, profiles) = rows_of(store, &key)?;
             // One held back is never one to suggest connecting instead, as
             // the record says of any other not connected.
-            if withheld && !connections.iter().any(|c| c.integration_id == key) {
+            if withheld && connection.is_none() {
                 return Ok(Err(not_connected(&key, withheld)));
             }
-            let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
             // A profile is asked for by name; one not found is said so with
             // no other's name.
             let profile = match named.as_deref() {
@@ -6522,12 +6594,12 @@ async fn request_access(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<
             // A grant alone could never let this thread reach a tool kept
             // elsewhere that its owner turned off for other machines.
             if let Some(entry) = &entry {
-                let hosts = hosts_of(&connections, &profiles, &key, profile.as_ref());
+                let hosts = hosts_of(connection.as_slice(), &profiles, &key, profile.as_ref());
                 let mut names = Vec::new();
                 for host in &hosts {
                     names.push(store.find::<pill_proto::Node>(host.as_str())?.map_or_else(|| host.to_string(), |n| n.name));
                 }
-                let connection = connections.iter().find(|c| c.integration_id == key);
+                let connection = connection.as_ref();
                 let remote_ok = reach_allowed(entry, connection);
                 if let Err(why) = reachable_from(entry, remote_ok, &hosts, &names, runtime.as_ref()) {
                     // Its owner turned off Other machines and sandboxes
@@ -19649,5 +19721,220 @@ pub(crate) mod tests {
         }
         w.spoiled(Unread::POLICIES, "github", || assert!(sees().is_err(), "its own policy"));
         w.refused_without(Unread::POLICIES, sees);
+    }
+
+    /// The bundled catalog, with each of `also` bounding what Pill keeps as
+    /// Google Workspace does.
+    pub(crate) fn also_bounding(also: &[&str]) -> Catalog {
+        let mut catalog = bundled();
+        let retention = catalog.get("google-workspace").unwrap().manifest.retention.clone();
+        assert!(retention.is_some(), "the premise");
+        for id in also {
+            catalog.entries.get_mut(*id).unwrap().manifest.retention.clone_from(&retention);
+        }
+        catalog
+    }
+
+    /// An opening lists the command-line integrations a thread may use, and
+    /// whether any has an event to wait on, past one whose connection or
+    /// profile does not read, an MCP server it never asks of among them; one
+    /// whose own does not is left out alone. A store that does not answer is
+    /// an error.
+    #[test]
+    fn an_opening_lists_past_an_integration_whose_connection_or_profile_does_not_read() {
+        const CLIS: [&str; 3] = ["docker", "github", "wacli"];
+        let w = Unread::new("opened-past", &["docker", "exa", "github", "wacli"]);
+        assert!(is_mcp(catalog().get("exa").unwrap()), "the premise");
+        let opened = || opening_integrations(&w.store, &w.row, catalog(), Unread::NOW, true, true).map(|opened| (opened.clis.into_iter().map(|cli| cli.id).collect::<Vec<_>>(), opened.has_events));
+        let any = || has_usable_cli(&w.store, &w.row, catalog(), Unread::NOW);
+        let events = || has_usable_events(&w.store, &w.row, catalog(), Unread::NOW);
+        let all = (CLIS.map(str::to_owned).to_vec(), true);
+        assert_eq!((opened().unwrap(), any().unwrap(), events().unwrap()), (all.clone(), true, true), "the premise");
+        for table in [Unread::CONNECTIONS, Unread::PROFILES] {
+            for integration in ["docker", "exa", "github", "wacli"] {
+                w.spoiled(table, integration, || {
+                    // At read-only, GitHub alone of them has an event to wait on.
+                    let but: Vec<&str> = CLIS.into_iter().filter(|of| *of != integration).collect();
+                    let (clis, has_events) = opened().unwrap();
+                    assert_eq!((clis, has_events), (but.iter().map(|id| (*id).to_owned()).collect(), integration != "github"), "{integration}'s {table}");
+                    assert_eq!((any().unwrap(), events().unwrap()), (true, integration != "github"), "{integration}'s {table}");
+                });
+                assert_eq!(opened().unwrap(), all, "{integration}'s {table}: read again");
+            }
+            w.refused_without(table, opened);
+            w.refused_without(table, any);
+        }
+    }
+
+    /// An integration whose own policy, or the thread's Allow once of it, does
+    /// not read is told of as one the thread may use nothing of; another's
+    /// changes nothing. A store that does not answer is an error.
+    #[test]
+    fn an_integration_whose_access_does_not_read_is_told_of_as_one_not_given() {
+        let mut w = Unread::new("described-closed", &["docker", "github"]);
+        ["docker", "github"].iter().for_each(|integration| w.once(integration));
+        let runtime = w.runtime();
+        let (connection, profiles) = rows_of(&w.store, "github").unwrap();
+        let told = || described(&w.store, catalog().get("github").unwrap(), &w.row.id, Some(&runtime), connection.as_slice(), &profiles, None, Unread::NOW);
+        let whole = told().unwrap();
+        assert_eq!((&whole["connected"], whole["usable"].as_array().unwrap().len()), (&json!(true), 1), "the premise: {whole}");
+        let closed = {
+            let mut closed = whole.clone();
+            closed["usable"] = json!([]);
+            closed
+        };
+        for table in [Unread::POLICIES, Unread::GRANTS] {
+            w.spoiled(table, "docker", || assert_eq!(told().unwrap(), whole, "another's {table}"));
+            w.spoiled(table, "github", || assert_eq!(told().unwrap(), closed, "its own {table}"));
+            assert_eq!(told().unwrap(), whole, "{table}: read again");
+            w.refused_without(table, told);
+        }
+    }
+
+    /// [`Unread`] on a hub that runs: a thread of a project, at a machine that
+    /// is not connected.
+    pub(crate) struct UnreadHub {
+        pub(crate) hub: crate::Hub,
+        pub(crate) node: NodeId,
+        pub(crate) project: pill_proto::ProjectId,
+        pub(crate) thread: ThreadId,
+        owner: Actor,
+        dir: PathBuf,
+    }
+
+    impl UnreadHub {
+        /// With each of `integrations` connected on the machine, its one
+        /// profile (`work`) signed in, and the whole of it given the project
+        /// at `standard`.
+        pub(crate) async fn new(name: &str, integrations: &[&str]) -> UnreadHub {
+            let (dir, hub, owner) = crate::remote_mcp_oauth::tests::a_hub(name, None).await;
+            let made = async |id: String, name: &str, args: Value| match send_wiped(&hub, &owner, &id, json!({ "name": name, "args": args })).await {
+                pill_proto::Output::Created { row } => row.id,
+                _ => String::new(),
+            };
+            let node: NodeId = made("pair".into(), "node.pair", json!({ "name": "Studio", "public_key": crate::keys::digest("a-studios-key") })).await.parse().unwrap();
+            let project: pill_proto::ProjectId = made("project".into(), "project.create", json!({ "name": "Ops" })).await.parse().unwrap();
+            let thread: ThreadId = made("thread".into(), "thread.create", json!({ "title": "look", "project": project, "target": format!("node:{node}") })).await.parse().unwrap();
+            for integration in integrations {
+                made(format!("connect-{integration}"), "integration.connect", json!({ "integration_id": integration, "default_node": node })).await;
+                let profile = made(format!("add-{integration}"), "integration.profile_add", json!({ "integration_id": integration, "name": "Work", "slug": "work", "capability_tier": "standard" })).await;
+                let found = pill_proto::IntegrationProfileChecked::found(profile.parse().unwrap(), ProfileAuthState::Ok, None);
+                hub.record.hub(format!("found-{integration}"), Command::HubIntegrationProfileChecked(found)).await.unwrap();
+                made(format!("access-{integration}"), "integration.set_access", json!({ "place": { "kind": "project", "project": project }, "integration_id": integration, "all_profiles": true, "max_capability_tier": "standard" })).await;
+            }
+            UnreadHub { hub, node, project, thread, owner, dir }
+        }
+
+        /// What the owner does: the id of what it made, if anything.
+        pub(crate) async fn owner(&self, id: &str, name: &str, args: Value) -> String {
+            match send_wiped(&self.hub, &self.owner, id, json!({ "name": name, "args": args })).await {
+                pill_proto::Output::Created { row } => row.id,
+                _ => String::new(),
+            }
+        }
+
+        /// What `read` says while the one row of `integration` in `table`
+        /// does not read.
+        pub(crate) async fn spoiled<T>(&self, table: &'static str, integration: &str, read: impl std::future::Future<Output = T>) -> T {
+            let path = self.hub.config.record_path();
+            let set = |body: &str| crate::remote_mcp_oauth::tests::in_one_row(&path, &format!("UPDATE {table} SET body = {body} WHERE integration_id = '{integration}'"));
+            set("'~' || body");
+            let whole = self.hub.record.read(move |store| match table {
+                Unread::CONNECTIONS => store.all::<IntegrationConnectionRow>().map(|rows| rows.len()),
+                Unread::PROFILES => store.all::<IntegrationProfileRow>().map(|rows| rows.len()),
+                _ => store.all::<pill_proto::IntegrationAccessPolicy>().map(|rows| rows.len()),
+            });
+            assert!(whole.await.is_err(), "{integration}'s {table}: the premise, the whole table does not read");
+            let said = read.await;
+            set("substr(body, 2)");
+            said
+        }
+
+        /// What `read` says while the store has no `table`.
+        pub(crate) async fn without<T>(&self, table: &str, read: impl std::future::Future<Output = T>) -> T {
+            let raw = rusqlite::Connection::open(self.hub.config.record_path()).unwrap();
+            raw.busy_timeout(Duration::from_secs(10)).unwrap();
+            raw.execute_batch(&format!("PRAGMA legacy_alter_table = ON; ALTER TABLE {table} RENAME TO its_away")).unwrap();
+            let said = read.await;
+            raw.execute_batch(&format!("ALTER TABLE its_away RENAME TO {table}")).unwrap();
+            said
+        }
+
+        pub(crate) async fn end(self) {
+            self.hub.stop().await;
+            let _ = std::fs::remove_dir_all(self.dir);
+        }
+    }
+
+    /// `integration_catalog` and `integration_suggest` answer past another
+    /// integration's connection, profile or policy that does not read. One
+    /// whose own connection or profile does not is left out alone; one whose
+    /// own policy does not is told of as one the thread may use nothing of. A
+    /// store that does not answer is an error for both.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_catalog_and_what_is_suggested_are_told_past_an_integration_whose_rows_do_not_read() {
+        const ALL: [&str; 3] = ["docker", "github", "wacli"];
+        let w = UnreadHub::new("listed-past", &ALL).await;
+        let listed = async |args: Value| super::list(&w.hub.way, &w.thread, &args).await.map(|mut said| said["integrations"].take());
+        let github = async || listed(json!({ "query": "github" })).await;
+        let suggested = async || super::suggest(&w.hub.way, &w.thread, &json!({ "task": "open a github pull request" })).await.map(|mut said| said["suggestions"].take());
+        let one = |rows: &Value, id: &str| rows.as_array().unwrap().iter().find(|row| row["id"] == id).cloned();
+        let but = |rows: &Value, id: &str| Value::Array(rows.as_array().unwrap().iter().filter(|row| row["id"] != id).cloned().collect());
+        // The room one leaves in an answer goes to more of what is said of the
+        // others, so those of a listing are held to their line of its index.
+        let index_but = |rows: &Value, id: &str| Value::Array(but(rows, id).as_array().unwrap().iter().map(|row| super::index_row(row, &["id", "name", "connected", "usable"])).collect());
+        let usable = async || {
+            let rows = listed(json!({ "usable_only": true })).await.unwrap();
+            let mut ids: Vec<String> = rows.as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect();
+            ids.sort();
+            ids
+        };
+        let (said, offered) = (github().await.unwrap(), suggested().await.unwrap());
+        assert_eq!(usable().await, ALL, "the premise");
+        for rows in [&said, &offered] {
+            let own = one(rows, "github").unwrap_or_else(|| panic!("the premise: {rows}"));
+            assert_eq!(own["usable"].as_array().unwrap().len(), 1, "the premise: {own}");
+        }
+        for table in [Unread::CONNECTIONS, Unread::PROFILES, Unread::POLICIES] {
+            let (now, then, given) = w.spoiled(table, "docker", async { (github().await, suggested().await, usable().await) }).await;
+            assert_eq!((now.unwrap(), then.unwrap()), (said.clone(), offered.clone()), "another's {table}");
+            assert_eq!(given, ["github", "wacli"], "docker's {table}");
+
+            let (now, then, given) = w.spoiled(table, "github", async { (github().await.unwrap(), suggested().await.unwrap(), usable().await) }).await;
+            assert_eq!(given, ["docker", "wacli"], "its own {table}");
+            assert_eq!((index_but(&now, "github"), but(&then, "github")), (index_but(&said, "github"), but(&offered, "github")), "its own {table}: the rest");
+            for rows in [&now, &then] {
+                match one(rows, "github") {
+                    Some(own) => assert_eq!((table, &own["connected"], &own["usable"]), (Unread::POLICIES, &json!(true), &json!([])), "{own}"),
+                    None => assert_ne!(table, Unread::POLICIES, "told of still: {rows}"),
+                }
+            }
+
+            let (now, then) = w.without(table, async { (github().await, suggested().await) }).await;
+            assert!(now.is_err() && then.is_err(), "no {table}: {now:?} {then:?}");
+            assert_eq!((github().await.unwrap(), suggested().await.unwrap()), (said.clone(), offered.clone()), "{table}: read again");
+        }
+        w.end().await;
+    }
+
+    /// What a run uses, and a request for more, are worked out past another
+    /// integration's connection or profile that does not read, and an id
+    /// nothing has is refused in the same words; its own that does not is an
+    /// error.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_and_a_request_for_access_are_worked_out_past_another_integrations_rows() {
+        let w = UnreadHub::new("run-as-past", &["docker", "github"]).await;
+        let way = &w.hub.way;
+        let runs = async || super::run_profile(way, &w.thread, "github", None).await.map(|profile| profile.map(|profile| profile.slug));
+        let asks = async |integration: &str| super::request_access(way, &w.thread, &json!({ "integration": integration, "tier": "standard", "reason": "To open one issue." })).await.map(|said| said["asked"].clone());
+        let unknown = asks("no-such-one").await.unwrap_err();
+        assert_eq!((runs().await, asks("github").await), (Ok(Some("work".to_owned())), Ok(json!(true))), "the premise");
+        for table in [Unread::CONNECTIONS, Unread::PROFILES] {
+            let said = w.spoiled(table, "docker", async { (runs().await, asks("github").await, asks("no-such-one").await) }).await;
+            assert_eq!(said, (Ok(Some("work".to_owned())), Ok(json!(true)), Err(unknown.clone())), "another's {table}");
+            let said = w.spoiled(table, "github", async { (runs().await, asks("github").await) }).await;
+            assert!(said.0.is_err() && said.1.is_err(), "its own {table}: {said:?}");
+        }
+        w.end().await;
     }
 }
