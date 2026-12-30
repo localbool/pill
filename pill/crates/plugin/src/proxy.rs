@@ -54,8 +54,8 @@ pub enum Why {
     /// as it was looked up: a sign-in page, a DNS filter or a VPN answers so
     /// for a while.
     Address,
-    /// The TLS of a tunnel opened for another host named it. It may well be
-    /// approved: what was refused is that connection, not the host.
+    /// It is approved, but the TLS of a tunnel opened for another host named
+    /// it: what was refused is that connection, not the host.
     TlsName,
 }
 
@@ -260,7 +260,10 @@ async fn serve(mut client: TcpStream, rules: &Rules) -> Option<()> {
                     Err(named) => {
                         // Told by its end: TLS was already to begin.
                         if let Some(named) = named {
-                            rules.refused.keep(&named, Why::TlsName);
+                            // One no entry names is refused however it is
+                            // asked for: that does not pass.
+                            let why = if rules.allowed.allows(&named) { Why::TlsName } else { Why::Host };
+                            rules.refused.keep(&named, why);
                         }
                         return Some(());
                     }
@@ -605,7 +608,7 @@ mod tests {
             }
         }
         assert!(seen.lock().unwrap().iter().all(Vec::is_empty), "not one byte went on");
-        assert_eq!(proxy.refused().iter().map(|one| (one.to_string(), one.why)).collect::<Vec<_>>(), [("evil.example.net".to_owned(), Why::TlsName)], "the host it named is told");
+        assert_eq!(proxy.refused().iter().map(|one| (one.to_string(), one.why)).collect::<Vec<_>>(), [("evil.example.net".to_owned(), Why::Host)], "the host it named is told");
         let hello = client_hello::for_tests(Some("api.example.com"), &[], whole);
         let (mut stream, _) = ask(&proxy, connect).await;
         stream.write_all(&hello).await.unwrap();

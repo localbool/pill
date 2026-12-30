@@ -749,15 +749,15 @@ fallback wait.
   else `degraded` while the plugin says it works, and `failing` with
   `plugin_failed` when it is in trouble as the host is refused. One that says
   it is `degraded` by a kind of its own stays so: with `unreachable` or
-  `provider_error` the refused host is named in `reason` and its own words go
-  to `detail`; with any other, such as `rate_limited`, nothing is changed.
+  `provider_error` the refused host is named in `reason` after its own words;
+  with any other, such as `rate_limited`, nothing is changed.
   `auth_failed` with a host refused only between two checks reads as
   `plugin_failed` once, then as it is until the plugin works again.
   An approved host refused because its name led to a private address (said as
   that, not as a missing permission), or because a tunnel opened for another
   host named it in its TLS, counts only until the next `health` that is
-  refused nothing; the second is never laid to a setting whose address is
-  approved.
+  refused nothing; the second is never laid to a setting. A host no entry
+  names, in a tunnel's TLS too, counts as long as the plugin runs.
   The proxy looks the host up itself and reaches it only at a public
   address, on the ports its entry allows; a tunnel (`CONNECT`) carries TLS
   whose `server_name` is that very host, so plain `http://` goes as an

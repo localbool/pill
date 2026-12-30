@@ -2253,8 +2253,9 @@ impl Lately {
 /// said, unless a host was refused `lately`: then that is what failed, and
 /// its own words go to `detail`. One that is `degraded` by a kind of its own
 /// still works in part, and stays so: where a refused host may be behind that
-/// kind (`unreachable`, `provider_error`) the host is named, its own words in
-/// `detail`; else (`rate_limited`) it says more.
+/// kind (`unreachable`, `provider_error`) the host is named after its own
+/// words, which may tell of an outage no refusal made; else (`rate_limited`)
+/// it says more.
 fn apply_proxy_refusals(manifest: &Manifest, spec: &ChannelSpec, refused: &[Refusal], lately: Lately, health: Health) -> Health {
     let from = lately.from(&health);
     let refused = standing(refused, from);
@@ -2265,24 +2266,23 @@ fn apply_proxy_refusals(manifest: &Manifest, spec: &ChannelSpec, refused: &[Refu
     if let Some(blocked) = blocked_setting(manifest, spec, &refused, working) {
         return blocked;
     }
-    let reason = Some(tried_to_reach(&refused));
+    let tried = tried_to_reach(&refused);
     if health.state == HealthState::Ok {
-        return Health { state: HealthState::Degraded, reason, ..health };
+        return Health { state: HealthState::Degraded, reason: Some(tried), ..health };
     }
     let in_part = health.state == HealthState::Degraded && !keys_refused(&health);
     let counts = if in_part { matches!(health.error_kind.as_deref(), Some("unreachable" | "provider_error")) } else { refused.iter().any(|one| one.last > from) };
     if !counts {
         return health;
     }
-    let said: Vec<String> = [&health.reason, &health.detail].into_iter().flatten().filter(|said| !said.trim().is_empty()).cloned().collect();
-    let detail = (!said.is_empty()).then(|| said.join(" "));
     if in_part {
-        return Health { reason, detail, ..health };
+        return Health { reason: Some(said_after(health.reason.as_deref(), &tried)), ..health };
     }
+    let said: Vec<String> = [health.reason, health.detail].into_iter().flatten().filter(|said| !said.trim().is_empty()).collect();
     Health {
         state: HealthState::Failing,
-        reason,
-        detail,
+        reason: Some(tried),
+        detail: (!said.is_empty()).then(|| said.join(" ")),
         error_kind: Some("plugin_failed".into()),
         retry_after_ms: None,
         invalid: Vec::new(),
@@ -2356,16 +2356,31 @@ fn tried_to_reach(refused: &[Refusal]) -> String {
         [
             |hosts| format!("it tried to reach {hosts}, which it may not"),
             |hosts| format!("{hosts} resolved to a private address, which Pill blocks for this plugin"),
-            |hosts| format!("it asked for {hosts} over a connection to another host, which Pill blocks"),
+            |hosts| format!("{hosts} went over a connection to another host, which Pill blocks for this plugin"),
         ],
     )
+}
+
+/// What a plugin says is wrong (`own`), then what it `tried`
+/// ([`tried_to_reach`]) as a sentence that names it: after "Telegram did not
+/// answer", "it" would be Telegram.
+fn said_after(own: Option<&str>, tried: &str) -> String {
+    let tried = tried.strip_prefix("it ").map_or_else(|| tried.to_owned(), |rest| format!("The plugin {rest}"));
+    match own.map(str::trim).filter(|own| !own.is_empty()) {
+        Some(own) if own.ends_with(['.', '!', '?', '…', '。', '！', '？']) => format!("{own} {tried}"),
+        Some(own) => format!("{own}. {tried}"),
+        None => tried,
+    }
 }
 
 /// The health of a channel refused hosts, when an address among its settings
 /// is one it may not reach, for its host or its port: `invalid_settings`,
 /// naming those settings. While the plugin is `working`, only an address
 /// that was itself refused: another it may not reach, it may never have
-/// tried. An approved one named in another host's tunnel was not refused.
+/// tried. One named in another host's tunnel ([`Why::TlsName`]) is approved,
+/// and was not itself refused. Each sentence of its `reason` starts "Pill
+/// blocks … for this plugin": by that the setup wizard knows the provider was
+/// never asked (`HOST_NOT_ALLOWED` in the app's `setupWords.ts`).
 fn blocked_setting(manifest: &Manifest, spec: &ChannelSpec, refused: &[Refusal], working: bool) -> Option<Health> {
     let tried: Vec<(String, Why)> = refused.iter().map(|one| (plain_host(&one.host), one.why)).collect();
     let set = |name: &str| spec.settings.get(name).filter(|value| value.as_str().is_some_and(|text| !text.trim().is_empty()));
@@ -2382,7 +2397,7 @@ fn blocked_setting(manifest: &Manifest, spec: &ChannelSpec, refused: &[Refusal],
                         && match why {
                             Why::Host | Why::Address => true,
                             Why::Port(other) => *other == port,
-                            Why::TlsName => !approved,
+                            Why::TlsName => false,
                         }
                 });
                 refused || (!working && !approved)
@@ -2398,8 +2413,8 @@ fn blocked_setting(manifest: &Manifest, spec: &ChannelSpec, refused: &[Refusal],
             " ",
             [
                 |hosts| format!("Pill blocks {hosts} for this plugin."),
-                |hosts| format!("{hosts} resolved to a private address, which Pill blocks for this plugin."),
-                |hosts| format!("The plugin asked for {hosts} over a connection to another host, which Pill blocks."),
+                |hosts| format!("Pill blocks {hosts} for this plugin while it resolves to a private address."),
+                |hosts| format!("Pill blocks {hosts} for this plugin over a connection to another host."),
             ],
         )),
         detail: Some(said_by_cause(
@@ -2565,7 +2580,7 @@ mod tests {
             let during = apply_proxy_refusals(&manifest, &spec, &private, DURING, said.clone());
             assert!(blames_base_url(&during), "{during:?}");
             // Its permissions name it: they are not what is said to block it.
-            assert_eq!(during.reason.as_deref(), Some("api.example.com resolved to a private address, which Pill blocks for this plugin."));
+            assert_eq!(during.reason.as_deref(), Some("Pill blocks api.example.com for this plugin while it resolves to a private address."));
             assert_eq!(during.detail.as_deref(), Some("Private network address blocked: api.example.com"));
             assert_eq!(apply_proxy_refusals(&manifest, &spec, &private, BEFORE, said.clone()), said, "neither the setting nor the plugin");
         }
@@ -2579,7 +2594,7 @@ mod tests {
         assert_eq!((told.state, told.reason.as_deref()), (HealthState::Degraded, Some("it tried to reach cdn.example.net, which it may not")));
         // Both lately: each said as what it is.
         let told = apply_proxy_refusals(&manifest, &spec, &both, DURING, Health::default());
-        assert_eq!(told.reason.as_deref(), Some("Pill blocks cdn.example.net for this plugin. api.example.com resolved to a private address, which Pill blocks for this plugin."));
+        assert_eq!(told.reason.as_deref(), Some("Pill blocks cdn.example.net for this plugin. Pill blocks api.example.com for this plugin while it resolves to a private address."));
         assert_eq!(told.detail.as_deref(), Some("Blocked by plugin permissions.network: cdn.example.net; Private network address blocked: api.example.com"));
         // One no setting names: laid to the plugin, in the same words.
         let own = apply_proxy_refusals(&manifest, &spec, &[refusal("files.example.com", Why::Address, 1)], DURING, Health::default());
@@ -2595,7 +2610,7 @@ mod tests {
     fn an_approved_host_named_in_anothers_tunnel_never_blames_its_setting() {
         let (manifest, spec) = webhook_channel(json!({}));
         let named = [refusal("api.example.com", Why::TlsName, 1)];
-        let said = "it asked for api.example.com over a connection to another host, which Pill blocks";
+        let said = "api.example.com went over a connection to another host, which Pill blocks for this plugin";
         let working = apply_proxy_refusals(&manifest, &spec, &named, DURING, Health::default());
         assert_eq!((working.state, working.error_kind.as_deref(), working.reason.as_deref(), working.invalid.len()), (HealthState::Degraded, None, Some(said), 0));
         assert_eq!(watched_refusals(&manifest, &spec, &named, DURING, None).and_then(|health| health.reason).as_deref(), Some(said));
@@ -2606,11 +2621,29 @@ mod tests {
             assert_eq!(apply_proxy_refusals(&manifest, &spec, &named, BEFORE, health.clone()), health);
         }
         assert_eq!(watched_refusals(&manifest, &spec, &named, BEFORE, None), None);
-        // One that no entry names is still its setting's trouble.
-        let (_, set) = webhook_channel(json!({ "base_url": "https://other.example.net" }));
-        let blamed = apply_proxy_refusals(&manifest, &set, &[refusal("other.example.net", Why::TlsName, 1)], DURING, Health::default());
-        assert!(blames_base_url(&blamed), "{blamed:?}");
-        assert_eq!(blamed.detail.as_deref(), Some("TLS name of another host blocked: other.example.net"));
+    }
+
+    /// The setup wizard reads by how `reason` starts that Pill blocked an
+    /// address and the provider was never asked (`HOST_NOT_ALLOWED`,
+    /// `/^Pill blocks .+ for this plugin/i`, in `setupWords.ts`; its test,
+    /// `channel-setup.test.mjs`, reads these very sentences).
+    #[test]
+    fn a_blocked_settings_reason_starts_as_the_setup_wizard_reads_it() {
+        let (manifest, spec) = webhook_channel(json!({ "base_url": "https://other.example.net" }));
+        for (why, said) in [
+            (Why::Host, "Pill blocks api.example.com for this plugin."),
+            (Why::Port(22), "Pill blocks api.example.com:22 for this plugin."),
+            (Why::Address, "Pill blocks api.example.com for this plugin while it resolves to a private address."),
+            (Why::TlsName, "Pill blocks api.example.com for this plugin over a connection to another host."),
+        ] {
+            // In trouble, with an address set that it may not reach: that is
+            // blamed, whatever was refused.
+            let blocked = apply_proxy_refusals(&manifest, &spec, &[refusal("api.example.com", why, 1)], DURING, refused_keys());
+            assert!(blames_base_url(&blocked), "{blocked:?}");
+            assert_eq!(blocked.reason.as_deref(), Some(said));
+            let hosts = said.strip_prefix("Pill blocks ").and_then(|rest| rest.split_once(" for this plugin"));
+            assert!(hosts.is_some_and(|(hosts, _)| !hosts.is_empty()), "{said}");
+        }
     }
 
     #[test]
@@ -2684,15 +2717,20 @@ mod tests {
         assert_eq!(apply_proxy_refusals(&manifest, &unused, &refused("cdn.example.net"), DURING, two.clone()), two);
 
         // Degraded by a kind of its own: it still works in part. One a
-        // refused host may be behind names it, all else as it said; another
-        // is no 403. Keys refused are, whatever its state.
+        // refused host may be behind names it after its own words, all else
+        // as it said; another is no 403. Keys refused are, whatever its state.
         let partly = |kind: &str| Health { error_kind: Some(kind.into()), detail: Some("code 7".into()), retry_after_ms: Some(5), ..Health::of(HealthState::Degraded, Some("half of it is down".into())) };
         for lately in [DURING, BEFORE] {
             let read = |said: &Health| apply_proxy_refusals(&manifest, &spec(json!({})), &refused("cdn.example.net"), lately, said.clone());
             for kind in ["unreachable", "provider_error"] {
                 let said = partly(kind);
-                let named = Health { reason: Some("it tried to reach cdn.example.net, which it may not".into()), detail: Some("half of it is down code 7".into()), ..said.clone() };
-                assert_eq!(read(&said), named, "{kind}");
+                let named = |reason: &str| Health { reason: Some(reason.into()), ..said.clone() };
+                assert_eq!(read(&said), named("half of it is down. The plugin tried to reach cdn.example.net, which it may not"), "{kind}");
+                // A whole sentence keeps its own end; none leaves the host alone.
+                assert_eq!(read(&named("Telegram did not answer.")), named("Telegram did not answer. The plugin tried to reach cdn.example.net, which it may not"), "{kind}");
+                for none in [Some(" ".to_owned()), None] {
+                    assert_eq!(read(&Health { reason: none, ..said.clone() }), named("The plugin tried to reach cdn.example.net, which it may not"), "{kind}");
+                }
             }
             for kind in ["rate_limited", "conflict_in_use"] {
                 assert_eq!(read(&partly(kind)), partly(kind), "{kind}");
@@ -2701,7 +2739,7 @@ mod tests {
         // One that may pass is named only while it is lately.
         let private = [refusal("files.example.com", Why::Address, 1)];
         let read = |lately: Lately| apply_proxy_refusals(&manifest, &spec(json!({})), &private, lately, partly("unreachable"));
-        assert_eq!(read(DURING).reason.as_deref(), Some("files.example.com resolved to a private address, which Pill blocks for this plugin"));
+        assert_eq!(read(DURING).reason.as_deref(), Some("half of it is down. files.example.com resolved to a private address, which Pill blocks for this plugin"));
         assert_eq!(read(BEFORE), partly("unreachable"));
         let partly = apply_proxy_refusals(&manifest, &spec(json!({})), &refused("cdn.example.net"), DURING, Health { state: HealthState::Degraded, ..keys.clone() });
         assert_eq!((partly.state, partly.error_kind.as_deref()), (HealthState::Failing, Some("plugin_failed")));
