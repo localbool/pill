@@ -2,6 +2,7 @@
 // is, the pairing itself, and why it did not work, in words. The sign-in page (`SignIn.tsx`) and the guide's connect
 // screen (`onboarding/flow/Join.tsx`) both go by this and by `usePairing.ts`, so there is one way to pair.
 
+import type { DeviceAuth } from "@pill/sync";
 import { PairError, PairLinkError, isLanHost, isLoopbackHost, isTailnetHost, pageIsSecure, pair, pairRelay, parsePairLink, relayLineUrl, relaySocket, signOutDevice, withScheme } from "@pill/sync";
 import { isConnectOnly } from "../platform";
 import { offerUnpaired } from "../i18n/store";
@@ -25,6 +26,10 @@ export interface Config {
   relayUrl?: string;
   hubId?: string;
   hubKey?: string;
+  /** How this browser says which device it is: `token` then only names it (`shell/link.ts` `markOf`), and is not kept. */
+  auth?: DeviceAuth;
+  /** The hub that made this pairing takes a browser without its token (`shell/deviceAuth.ts`). Never kept. */
+  hardens?: true;
 }
 
 /** A pairing link's parts: its hub key (`k`) and token (`t`), and the whole link when it was opened or pasted whole. */
@@ -288,7 +293,7 @@ export async function pairWith(link: Link, address = location.origin, onWaiting?
       if (givenUp()) return null;
       if (parsed.mode === "relay") {
         const { relayUrl, hubId, hubKey } = parsed;
-        const configOf = (d: { device: string; token: string }): Config => ({ url: relayLineUrl({ relayUrl, hubId, hubKey }), token: d.token, device: d.device, mode: "relay", relayUrl, hubId, hubKey });
+        const configOf = (d: { device: string; token: string; hardens?: true }): Config => ({ url: relayLineUrl({ relayUrl, hubId, hubKey }), token: d.token, device: d.device, mode: "relay", relayUrl, hubId, hubKey, ...(d.hardens ? { hardens: true } : {}) });
         const got = await pairRelay(parsed, deviceName(), undefined, { ...about, onDropped: (d) => drop(configOf(d)) });
         if (givenUp()) return drop(configOf(got)), null;
         if (got.hub_key !== hubKey) return "elsewhere";
@@ -318,7 +323,7 @@ export async function pairWith(link: Link, address = location.origin, onWaiting?
     const got = await pair(at.url, link.t, deviceName(), link.k, 15_000, { ...about, onDropped: (d) => drop({ url: at.url, token: d.token, device: d.device }) });
     if (givenUp()) return drop({ url: at.url, token: got.token, device: got.device }), null;
     if (got.hub_key !== link.k) return "elsewhere";
-    return { url: at.url, token: got.token, device: got.device };
+    return { url: at.url, token: got.token, device: got.device, ...(got.hardens ? { hardens: true } : {}) };
   } catch (e) {
     if (givenUp() || (e instanceof PairError && e.aborted)) return null;
     const why = e instanceof Error ? e.message : String(e);

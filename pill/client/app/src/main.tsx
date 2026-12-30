@@ -131,7 +131,7 @@ import { companionApi, shouldMountTray } from "./shell/desktopCompanion";
 import { back, brief, go, marks, navTransition, place, replaceAddress, setBrief } from "./route";
 import type { Brief } from "./route";
 import { showLowBandwidth as putUpLowBandwidth } from "./lowBandwidth";
-import { askPlainThrough, changeHub, editHub, hubConfig, readPageSecureWith, start, started, status, the, warm } from "./sync";
+import { askPlainThrough, changeHub, editHub, hardenWhere, hubConfig, readPageSecureWith, start, started, status, the, warm } from "./sync";
 import { loadWords } from "./md/Words";
 import { lateSheets } from "./kit/lateSheets";
 import { openSystem } from "./settings/state";
@@ -158,6 +158,7 @@ import { isApplePlatform } from "./shell/newShortcut";
 import { startScrollPassThrough } from "./shell/scrollPassThrough";
 import { HUB_KEY, cutOff, holdHub, keptConfig, noteKeptHub, openHub, sealHub, unsealed, wipePending, wipeUnopened } from "./shell/link";
 import { migrate } from "./hubConfig";
+import { keepsInBrowser, sealFresh } from "./shell/deviceAuth";
 import type { HubConfig } from "./hubConfig";
 import { connectionOf, defaultVia } from "./settings/deviceState";
 import { getPlatform, screensComeWithApp, shouldProbeOwnOrigin } from "./platform";
@@ -201,6 +202,7 @@ if ((globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__) (globalThis as { 
 // Whether this page refuses plain ways to other machines, as the platform reads it: a browser's https page does, the
 // iOS and Android apps never (`sync.ts` tells the engine, and Settings' Connections offers those ways).
 readPageSecureWith(refusesPlain);
+hardenWhere(() => keepsInBrowser(getPlatform().connectOnly));
 // A page brought back to the front takes a hub update it missed while away, when nothing would be lost (`Update.tsx`).
 watchResume();
 
@@ -390,6 +392,11 @@ async function main() {
     const signedIn = (got: Config) => {
       if (finished) return;
       finished = true;
+      // Where the hub takes a browser without its token, it is never written down, not even now (`sealFresh`).
+      if (got.hardens && keepsInBrowser(platform.connectOnly)) return void sealFresh(got, true).then(keep, () => keep(got));
+      keep(got);
+    };
+    const keep = ({ hardens: _hardens, ...got }: Config) => {
       holdHub(got);
       // Through a relay its hub was asked nothing: English until its welcome says.
       if (got.mode === "relay") offerUnpaired(false);

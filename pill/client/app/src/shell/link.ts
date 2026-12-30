@@ -1,6 +1,8 @@
 // The hub line's state in a word, for the health mark: what the sync client's line says, never a guess from
 // whether a health row is held (the device keeps its last one while the line is down).
 
+import { askSession, dropKeys } from "@pill/sync/browserKeys";
+import type { DeviceAuth } from "@pill/sync/browserKeys";
 import "../i18n/catalogs/en/shell";
 import { t } from "../i18n/t";
 import type { Key } from "../i18n/types";
@@ -343,9 +345,54 @@ export function sealedHubToken(): string | null {
  * without one) the vault's token put back, in memory only. Anything else as it is.
  */
 export function unsealed<T>(v: T): T {
-  if (!sealedToken || !v || typeof v !== "object" || Array.isArray(v)) return v;
+  if (!v || typeof v !== "object" || Array.isArray(v)) return v;
   const t = (v as { token?: unknown }).token;
-  return typeof t === "string" && t ? v : ({ ...(v as object), token: sealedToken } as unknown as T);
+  if (typeof t === "string" && t) return v;
+  const auth = sealedToken ? null : authIn(v);
+  const token = sealedToken ?? (auth && markOf(auth));
+  return token ? ({ ...(v as object), token } as unknown as T) : v;
+}
+
+// ------------------------------------------------------------------------------------ a browser that keeps no token
+
+/** What a config with no token of its own is told from another by, in place of one: opens nothing, and never leaves here. */
+const MARK = "auth:";
+export const markOf = (auth: Pick<DeviceAuth, "id">): string => MARK + auth.id;
+/** Whether a config's `token` only names its device (`markOf`): what opens the hub is held by the browser. */
+export const isMark = (token: unknown): boolean => typeof token === "string" && token.startsWith(MARK);
+
+/** A kept config's ways in without a token (`DeviceAuth`), or null when it has none that read. */
+export function authIn(v: unknown): DeviceAuth | null {
+  const a = (v as { auth?: unknown } | null | undefined)?.auth as Partial<DeviceAuth> | null | undefined;
+  if (!a || typeof a !== "object" || a.v !== 1) return null;
+  const said = (x: unknown): x is string => typeof x === "string" && !!x;
+  if (!said(a.id) || !said(a.device) || !/^[0-9a-f]{64}$/.test(String(a.bind))) return null;
+  return {
+    v: 1,
+    id: a.id,
+    bind: a.bind!,
+    device: a.device,
+    ...(said(a.session?.origin) ? { session: { origin: a.session!.origin } } : {}),
+    ...(said(a.key?.name) && said(a.key?.hub) ? { key: { name: a.key!.name, hub: a.key!.hub } } : {}),
+    ...(a.sealed === true ? { sealed: true } : {}),
+  };
+}
+
+/** Lets go of what the browser holds for a device: its keys, and its session, here and at the hub. Best effort. */
+async function releaseAuth(auth: DeviceAuth | null, ms = RELEASE_MS): Promise<void> {
+  if (!auth) return;
+  const drops: Array<Promise<unknown>> = [dropKeys(auth.id)];
+  if (auth.session) drops.push(askSession(auth.session.origin, "end", auth.bind));
+  await settleWithin(Promise.allSettled(drops), ms);
+}
+
+/** The ways in of the config kept now, before it is forgotten. */
+function authKept(store?: Pick<Storage, "getItem">): DeviceAuth | null {
+  try {
+    return authIn(configOf((store ?? globalThis.localStorage).getItem(HUB_KEY)));
+  } catch {
+    return null;
+  }
 }
 
 /** What the desktop app's window has of its shell (`pill/desktop/src/script.rs`): hands over this computer's token, once. */
@@ -392,7 +439,8 @@ function sameHub(kept: Record<string, unknown>, entry: HubEntry): boolean {
 
 /** What `pill.hub` is written as: without the device token while something else keeps that very token, else as given. */
 function storedForm(got: object): object {
-  if (!sealedToken || (got as { token?: unknown }).token !== sealedToken) return got;
+  const token = (got as { token?: unknown }).token;
+  if (!isMark(token) && (!sealedToken || token !== sealedToken)) return got;
   const { token: _vaulted, ...rest } = got as Record<string, unknown>;
   return rest;
 }
@@ -572,6 +620,8 @@ export async function openHub(device: DeviceKeys | null | undefined, store?: Hub
   const desk = deskToken();
   const raw = heldHub(store);
   if (desk !== undefined) return openDesk(raw, desk, globalThis.location.origin, desktopWorkspace());
+  // A browser that keeps no token: its config is read with its mark.
+  if (raw && !device?.connectOnly && !plainToken(raw) && authIn(configOf(raw))) return JSON.stringify(unsealed(configOf(raw)));
   if (!raw || !device?.connectOnly) return raw;
   const now = await sealHub(device, store);
   if (!now || plainToken(now)) return now;
@@ -631,8 +681,9 @@ export async function releaseDevice(device: DeviceKeys, ms = RELEASE_MS): Promis
  * and the vault's device token. A `pill.hub` left for another device (`forgetHub` false) keeps its keys.
  */
 export async function forgetDevice(device: DeviceKeys | null | undefined, store?: Pick<Storage, "getItem" | "removeItem">, seen: string | null = kept): Promise<boolean> {
+  const auth = authKept(store);
   const gone = forgetHub(store, seen);
-  if (gone && device) await releaseDevice(device);
+  if (gone) await Promise.all([device ? releaseDevice(device) : null, releaseAuth(auth)]);
   return gone;
 }
 
@@ -648,7 +699,10 @@ export function signInAgain(reload: () => void = () => location.reload(), store?
     if (gone) markWipe(store, copy);
   };
   if (!device) {
-    marked(forgetHub(store));
+    const auth = authKept(store);
+    const gone = forgetHub(store);
+    marked(gone);
+    if (gone) void releaseAuth(auth);
     return reload();
   }
   return forgetDevice(device, store).then(
