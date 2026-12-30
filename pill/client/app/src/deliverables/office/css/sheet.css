@@ -117,6 +117,10 @@
   .dlv-ss-find-anchor{block-size:auto}
   .dlv-ss-find{position:static;inline-size:auto;border-radius:0;box-shadow:none;padding:6px 8px}
 }
+/* Over the grid it has a frame in Windows' High Contrast, which draws no shadow; as a row, above, none. */
+@media (forced-colors:active){
+  @container dlv not (max-width:600px){.dlv-ss-find:not(.dlv-mfind){outline:1px solid CanvasText;outline-offset:-1px}}
+}
 @media (pointer:coarse){
   .dlv-ss-find .dlv-input,.dlv-ss-find .dlv-tool,.dlv-ss-find .dlv-btn{min-height:44px}
   .dlv-ss-find .dlv-tool.is-icon{min-width:44px}

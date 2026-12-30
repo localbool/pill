@@ -521,6 +521,12 @@ button.acb:focus-visible{outline:2px solid var(--text);outline-offset:2px;border
   .vhv .vta .lk.on{background-color:Highlight!important;color:HighlightText!important;box-shadow:none}
   .vhv .vta .lk:disabled{color:GrayText!important;box-shadow:inset 0 0 0 1px GrayText;opacity:1}
 }
+/* In full screen the window over the app has a frame, and the page in it an edge: its shadow and its mat's tone are not
+   drawn. A phone's is the whole screen, with no frame of its own (`max-width:700px`, above). */
+@media (forced-colors:active){
+  .vhv.vfull>.vpw:not([data-staged]),.vhv.vfull>.vpw[data-staged] :is(.vps.sc,.vps:not(.sc)>.vfr){outline:1px solid CanvasText}
+  @media not (max-width:700px){.viz.vhv.vfull{outline:1px solid CanvasText;outline-offset:-1px}}
+}
 
 /* ------------------------------------------------------------ prompt-to-top (thread/promptAnchor.ts)
    The room below a message just sent: how far down the thread may scroll, from the scroller's top, an empty box out

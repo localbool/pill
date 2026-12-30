@@ -1600,7 +1600,7 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
     &:where(.is-icon,.is-quiet,.dlv-icon-btn,.dlv-rev-btn,.dlv-compare-btn,.dlv-notes-btn,.dlv-link:not(.is-primary),.pdfe-tool,.pdfe-chip:not(.pdfe-apply-redactions),.pdfe-mini,.pdfe-act,:is([data-strip],.dlv-rl-bar,.dlv-doc-picbar,.dlv-prov-row,.dlv-sheet-foot,.dlv-sp-new,.dla-stepper,.dla-zoomer,.dla-seg,.dlv-office-viewswitch) *){--_bare:transparent;--_off:transparent;--_line:transparent}
     &:where(:active,[aria-expanded=true],.dlv-tab-edit){--_line:ButtonBorder}
     @media (hover:hover){&:where(:hover){--_line:ButtonBorder}}
-    &:where(:is(.dla-seg,.dlv-office-viewswitch,.pdfe-seg:not(.pdfe-size,.pdfe-fsheet-steps,.pdfe-apply-seg)) *){--_line:transparent}
+    &:where(:is(.dla-seg,.dlv-office-viewswitch) *,.pdfe-seg:not(.pdfe-size,.pdfe-type *)>.pdfe-chip:where(:is([aria-pressed],[aria-checked],[aria-selected]):not(:only-child))){--_line:transparent}
     &:where([aria-pressed=true],[aria-checked=true],[aria-selected=true],[data-selected],.is-primary:not(.dlv-prov-row *,.dlv-link),.dlv-sp-present-btn){--_face:Highlight;--_ink:HighlightText;--_line:transparent}
     &:where(:disabled,[aria-disabled=true],.is-blocked,.is-off){--_face:var(--_bare);--_ink:GrayText;--_line:var(--_off);opacity:1!important}
     /* Twice, to outweigh a screen's own `.scr :focus-visible{outline-offset:2px}`: in its @scope (board9c.css) it wins a draw. */
@@ -1628,6 +1628,15 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
   .dlv-pick>select{--u-text:ButtonText;forced-color-adjust:none;background-color:ButtonFace!important;box-shadow:inset 0 0 0 1px ButtonBorder}
   .dlv-pick>select:disabled{--u-text:GrayText;box-shadow:inset 0 0 0 1px GrayText;opacity:1}
   .dlv-pick>select:focus-visible{outline-offset:calc(2px - var(--u-clear,0px))}
+}
+/* There too, by an outline, which moves nothing and leaves the forced colours on all inside: a new note, a reply and an edit
+   have a field's edge round the whole box, 2px in the selection's colour while typed in, as a message box has; and a PDF's
+   page in view has the selection's round it among the others, said by a shadow alone elsewhere. */
+@media (forced-colors:active){
+  .dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose){outline:var(--_fw,1px) solid var(--_fl,ButtonBorder);outline-offset:calc(-1*var(--_fw,1px))}
+  .dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose):has(textarea:focus-visible){--_fw:2px;--_fl:Highlight}
+  :is(.pdfe-thumb,.pdfe-rail-item)[data-current]{outline:2px solid Highlight;outline-offset:2px}
+  .pdfe-rail-item[data-current]{border-radius:4px}
 }
 /* All's face ends 14px from the edge, where Present's under it and Send's at the foot do. */
 .dlv[data-short-wide=true]>.dlv-bar:has(>.dlv-bar-find:not(:empty)){padding-inline:4px 8px}

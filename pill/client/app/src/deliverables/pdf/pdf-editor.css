@@ -525,9 +525,14 @@ html[data-mode="paper"] .pdfe-thumb[data-chosen]{--dlv-on:color-mix(in srgb,var(
    Split have; a name's faces, which wrap, and a tool alone have none. */
 @media (forced-colors:active){
   .pdfe-seg:not(.pdfe-size,.pdfe-type *):has(>.pdfe-chip:is([aria-pressed],[aria-checked],[aria-selected])+.pdfe-chip){isolation:isolate}
-  .pdfe-seg:not(.pdfe-size,.pdfe-type *):has(>.pdfe-chip:is([aria-pressed],[aria-checked],[aria-selected])+.pdfe-chip)::before{content:"";position:absolute;z-index:-1;inset-inline:0;top:50%;height:min(100%,32px);transform:translateY(-50%);border-radius:var(--u-r-pill);forced-color-adjust:none;background:ButtonFace;box-shadow:inset 0 0 0 1px ButtonBorder;pointer-events:none}
-  /* The corner that says a tool has more under it, whole in its ink. */
-  .pdfe-tool[data-menu]::after{opacity:1}
+  .pdfe-seg:not(.pdfe-size,.pdfe-type *):has(>.pdfe-chip:is([aria-pressed],[aria-checked],[aria-selected])+.pdfe-chip)::before{content:"";position:absolute;z-index:-1;inset-inline:var(--_in,0px);top:50%;height:min(100%,32px);transform:translateY(-50%);border-radius:var(--u-r-pill);forced-color-adjust:none;background:ButtonFace;box-shadow:inset 0 0 0 1px ButtonBorder;pointer-events:none}
+  /* As wide as its faces too: a finger's have a clear border at each end. */
+  @media (pointer:coarse){.pdfe-seg{--_in:6px}}
+  /* The corner that says a tool has more under it: whole, outside its face, and in the bar's ink whether the tool is on or
+     not. In the face it was a bite out of the selection. */
+  .pdfe-tool[data-menu]::after{opacity:1;right:0;bottom:0}
+  .pdfe-tool[data-menu][aria-pressed="true"]::after{color:ButtonText}
+  @media (pointer:coarse){.pdfe-tool[data-menu]::after{right:-2px;bottom:-2px}}
   /* The size, in its stepper's pill: the pill has the edge, and says the keyboard is in it, as the page box's does. */
   .pdfe-size-pick select{--u-text:ButtonText;forced-color-adjust:none;background-color:transparent!important}
   .pdfe-size-pick option{background-color:Field;color:FieldText}
@@ -547,4 +552,10 @@ html[data-mode="paper"] .pdfe-thumb[data-chosen]{--dlv-on:color-mix(in srgb,var(
   .pdfe-pop-sep{background:CanvasText}
   /* A page's grip, on paper that stays white. */
   .pdfe-thumb-grip{forced-color-adjust:none;background-color:ButtonFace;color:ButtonText;box-shadow:inset 0 0 0 1px ButtonBorder}
+}
+/* What a shadow alone said, said by an outline, which moves nothing and leaves the forced colours on all inside: the
+   signature's window has a frame and paper an edge. The page in view is marked in deliverables.css. */
+@media (forced-colors:active){
+  .pdfe-dialog{outline:1px solid CanvasText;outline-offset:-1px}
+  :is(.pdfe-thumb-page,.pdfe-rail-page) canvas{outline:1px solid CanvasText}
 }

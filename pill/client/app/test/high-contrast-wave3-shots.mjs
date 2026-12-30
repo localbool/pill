@@ -521,8 +521,8 @@ export async function take(out, older, { wave = 3, open = openWave, of = picture
               };
               if (p.focus) await keyboard();
               await app.run(HOLD);
-              // A field's caret blinks on a clock of its own.
-              await app.run(`(document.head.append(Object.assign(document.createElement('style'), { textContent: '*{caret-color:transparent!important}' })), true)`);
+              // A field's caret blinks on a clock of its own: not drawn, or, where High Contrast draws it all the same, held.
+              await app.run(`(document.head.append(Object.assign(document.createElement('style'), { textContent: '*{caret-color:transparent!important;caret-animation:manual!important}' })), true)`);
               await wait(400);
               await quiet(app);
               const say = { name, scene: p.name, view: v.view, mode, forced };
@@ -587,7 +587,7 @@ const SAYS = {
   "keys-more": "More", "keys-unified": "Unified, the chosen half", "keys-split": "Split, the other half", "keys-match-case": "Match case, switched on", "keys-markup": "Tracked changes, the chosen part", "keys-replace": "Replace", "keys-sheet-tab": "A sheet's tab", "keys-accept": "Accept", "keys-done-chat": "Done, in-app chat", "keys-done-comment": "Done, comment",
 };
 export const PLACE = { phone: "Phone", landscape: "Phone on its side", tablet: "Tablet", desktop: "Desktop" };
-const PDF_NEXT = "Still with the thick ring, and next: the PDF editor's tools, Reply and Resolve in a file's notes, a web page's Preview, size and theme switches, New slide on a phone on its side, archive search, the slide font box, and workbook filter links.";
+const REST = "The PDF editor's tools, a file's notes, an archive, a web page's switches, New slide and a workbook's filter are the fourth wave's (high-contrast-wave4-shots.mjs).";
 /** The sheets, from the pictures taken: `rows` a heading and the scenes under it, at one size, in one mode. */
 function deck(result) {
   const modes = MODES.map((mode) => [mode, mode === "ink" ? "dark" : "light"]), group = (view, scenes, mode, words = "") => ({ head: `${PLACE[view]}${words}`, view, mode, scenes });
@@ -597,8 +597,8 @@ function deck(result) {
   const { same, rounded, meant } = result, whole = same.length + rounded.length + meant.length, most = Math.max(0, ...rounded.map((x) => x.pixels + x.moving));
   return [
     ...modes.flatMap(([mode, word]) => [
-      { name: `1-${word}`, title: `High Contrast, ${word}: files on a phone and a tablet`, foot: PDF_NEXT, rows: [group("phone", files, mode), group("tablet", files, mode)] },
-      { name: `2-${word}`, title: `High Contrast, ${word}: Office files on a phone and a tablet`, foot: PDF_NEXT, rows: [group("phone", ["docx", "docx-pages", "xlsx", "pptx", "redline-open"], mode), group("landscape", ["docx", "docx-pages", "xlsx", "pptx"], mode), group("tablet", ["docx", "docx-pages", "xlsx", "pptx", "redline-open"], mode)] },
+      { name: `1-${word}`, title: `High Contrast, ${word}: files on a phone and a tablet`, foot: REST, rows: [group("phone", files, mode), group("tablet", files, mode)] },
+      { name: `2-${word}`, title: `High Contrast, ${word}: Office files on a phone and a tablet`, foot: REST, rows: [group("phone", ["docx", "docx-pages", "xlsx", "pptx", "redline-open"], mode), group("landscape", ["docx", "docx-pages", "xlsx", "pptx"], mode), group("tablet", ["docx", "docx-pages", "xlsx", "pptx", "redline-open"], mode)] },
       { name: `3-${word}`, title: `High Contrast, ${word}: files on a desktop`, rows: [group("desktop", ["diff", "docx", "docx-notes"], mode)] },
     ]),
     { name: "4", title: "High Contrast: the way back to the latest message", rows: both(["phone", "tablet", "desktop"].map((v) => [v, ["jump-latest", "jump-viewing-odd", "jump-viewing-even"]])) },

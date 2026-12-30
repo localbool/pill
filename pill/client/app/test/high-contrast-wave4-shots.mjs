@@ -13,6 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { launchKit, zip } from "./archive-fixtures.mjs";
 import { cmd, hubRead, registerKept, rows } from "./deliverables-seed.mjs";
+import { fileFind } from "./high-contrast-followup-shots.mjs";
 import { MODES, mouse, wait } from "./high-contrast-forced-colors-shots.mjs";
 import { BAR, FOOT, HOME, MAIN, PLACE, both, click, framed, go, inSight, named, openWave, quiet, seen, sheets, take, top, waves } from "./high-contrast-wave3-shots.mjs";
 import { samplePdf } from "./pdf-fixtures.mjs";
@@ -62,6 +63,11 @@ export async function openFour(o) {
     files.noted = keep("Opening order.md", "text/markdown", "# Opening order\n\nThe Gulf opens first, then the Levant.\n");
     const revision = hubRead(app.hub, "deliverables.get", { deliverable: files.noted }).head.id;
     for (const [body, send] of [["Say who signs off the Levant.", true], ["Add the date the Gulf opens.", true], ["Name the third region too.", false]]) cmd(app.hub, "deliverable.note_add", { deliverable: files.noted, revision, selector: { kind: "whole" }, body, send }, send ? thread : undefined);
+    // Two notes on a file's own words, each a number in its margin, the second's settled.
+    files.marked = keep("Field plan.md", "text/markdown", "# Field plan\n\nThe Gulf opens first, then the Levant.\n\nThe third region waits for its lead.\n");
+    const first = hubRead(app.hub, "deliverables.get", { deliverable: files.marked }).head.id;
+    for (const [exact, body] of [["opens first", "Say on which day."], ["waits for its lead", "Rana leads it."]]) cmd(app.hub, "deliverable.note_add", { deliverable: files.marked, revision: first, selector: { kind: "text", exact }, body, send: true }, thread);
+    cmd(app.hub, "deliverable.note_update", { note: rows(app.hub, "deliverable_note").find((n) => n.deliverable === files.marked && n.body === "Rana leads it.").id, status: "resolved" });
     const page = J(cmd(app.hub, "page.create", { project, title: "Pricing page", kind: "html", content: PAGE })).match(/"(pag_[0-9A-HJKMNP-TV-Z]{26})"/)[1];
     cmd(app.hub, "ask.raise", { thread, title: PAGE_ASK, context: "The pricing page.", blocks: [{ kind: "page", page }], parts: [{ kind: "sign_off", what: "The pricing page", proofs: [{ what: "The page", version: "v1" }] }] }, thread);
     app.wave.pageAsk = rows(app.hub, "ask").find((a) => a.title === PAGE_ASK).id;
@@ -168,6 +174,16 @@ export function fours(app) {
       await a.run(`(document.querySelector('.pdfe-thumb-check input').click(), true)`);
       await a.until(`!!document.querySelector('.pdfe-pick-bar')`, 10_000);
     }),
+    // The pages beside the page, the one in view among them.
+    pdfRail: () => file("pdf", {
+      name: "pdf-rail",
+      act: async (a) => {
+        if (!(await a.run(`!!document.querySelector('.pdfe-rail')`))) await click(a, seen(".pdfe-rail-toggle"));
+        if (await a.run(`!!document.querySelector('.pdfe-rail-tab[data-tab="pages"]')`)) await click(a, `document.querySelector('.pdfe-rail-tab[data-tab="pages"]')`);
+        await a.until(`!!(${seen(".pdfe-rail-item[data-current] canvas")})`, 15_000);
+        await wait(700);
+      },
+    }),
     // A signature typed: the name's field, and the faces it can have.
     pdfSign: () => pdf("sign", async (a) => {
       await tool(a, "Sign");
@@ -197,6 +213,9 @@ export function fours(app) {
         await bring(a, `${MAIN} .dlv-sheet-find`);
       },
     }),
+    // And open, over the grid.
+    bookFindOpen: () => ({ ...w.sheetFind(), name: "xlsx-find-open" }),
+    deckFind: () => file("pptx", { name: "pptx-find", act: async (a) => (await wait(500), await fileFind(a, ".dlv-sp-find-input", ".dlv-sp-find-n", "review")) }),
     // Find in a PDF being read, open and empty.
     pdfFind: () => file("pdf", {
       name: "pdf-find",
@@ -241,6 +260,18 @@ export function fours(app) {
         await a.send("Input.insertText", { text: "Rana does." });
       },
     }),
+    // A note not sent yet, its words taken up again.
+    editing: () => ({
+      ...kind("notes-edit"),
+      open: go(project, { kind: "deliverable", id: files.noted }),
+      act: async (a) => {
+        await notes(a);
+        await click(a, named(`${MAIN} .dlv-notes-list .dlv-link`, "Edit"));
+        await a.until(`!!document.querySelector(${J(`${MAIN} .dlv-edit-compose textarea`)})`, 10_000);
+      },
+    }),
+    // A file of words with a note's number beside them: the open one's (the settled one's comes with its list, `Resolved`).
+    marked: () => ({ ...kind("note-marks"), open: go(project, { kind: "deliverable", id: files.marked }), opened: `document.querySelectorAll(${J(`${MAIN} .dla-mk`)}).length === 1` }),
     archive: () => ({ ...kind("archive-list"), open: go(project, { kind: "deliverable", id: files.kit }), opened: `!!document.querySelector(${J(`${MAIN} .dlva-row`)})` }),
     archiveFile: () => ({
       ...kind("archive-file"),
@@ -272,6 +303,11 @@ export function fours(app) {
         await bring(a, `${MAIN} .dlv-sp-new`, "end");
       },
     }),
+    // The slide in view and its strip, the one it is marked in it.
+    deckStrip: () => file("pptx", {
+      name: "pptx-strip",
+      act: async (a) => (await a.until(`!!(${seen(`${MAIN} .dlv-film[aria-current=true] .dlv-film-thumb`)}) && !!(${seen(`${MAIN} .dlv-od-slide`)})`, 20_000), await wait(700)),
+    }),
     filter: () => file("xlsx", {
       name: "xlsx-filter",
       open: go(project, { kind: "deliverable", id: files.towns }),
@@ -291,6 +327,18 @@ export function fours(app) {
         await a.until(`!!(${seen(`${MAIN} .dlv-sheet-foot .dlv-tab-add`)})`, 30_000);
         await bring(a, `${MAIN} .dlv-sheet-foot .dlv-tab-add`);
       },
+    }),
+    // Its alt text's box, beside it or at the surface's foot.
+    altText: () => ({
+      ...fours(app).picture(),
+      name: "docx-alt",
+      act: async (a) => {
+        await fours(app).picture().act(a);
+        await click(a, seen(`${MAIN} .dlv-doc-picalt`));
+        await a.until(`!!(${seen(".dlv-docalt")})`, 10_000);
+        await wait(400);
+      },
+      sight: `!!(${seen(".dlv-docalt")})`,
     }),
     picture: () => ({
       ...kind("docx-picture"),
@@ -354,22 +402,25 @@ function pictures(app, v) {
     ...at("phone tablet desktop", f.pdfMark(), [".pdfe-sel-actions", ".pdfe-rail-tabs"], loose),
     ...at("phone tablet desktop", f.pdfWords(), [".pdfe-markup"], { wide: "", pad: 40 }),
     ...at("phone tablet desktop", f.pdfPages(), [".pdfe-organizer-head", ".pdfe-pick-bar", ".pdfe-thumb:nth-child(-n+2)"], loose),
-    ...at("phone tablet desktop", f.pdfSign(), [".pdfe-dialog"], loose),
+    ...at("tablet desktop", f.pdfRail(), [".pdfe-rail-item:nth-child(-n+3)", `${MAIN} .dla-pdf-page`], loose),
+    ...at("phone tablet desktop", f.pdfSign(), [".pdfe-dialog"], { wide: "", pad: 24 }),
     ...at("phone", f.pdfForm(), [".pdfe-fsheet"], loose),
     ...at("phone tablet desktop", f.pdfFind(), top(`${MAIN} .dla-tools`)),
     ...at("landscape tablet desktop", f.bookFind(), both(`${MAIN} .dlv-sheet-tools`)),
+    ...at("tablet desktop", f.bookFindOpen(), [".dlv-ss-find"], { wide: "", pad: 40 }),
     ...at("tablet desktop", f.csvFind(), top(`${MAIN} .dla-tools`)),
-    ...at("phone tablet desktop", f.noted(), [`${MAIN} .dlv-notes-list .dlv-note:nth-child(-n+2)`, `${MAIN} .dlv-notes-list .dlv-note`], loose),
+    ...at("phone tablet desktop", f.noted(), [`${MAIN} .dlv-notes-list .dlv-note:nth-child(-n+2)`, `${MAIN} .dlv-notes-list .dlv-note`, `${MAIN} .dlv-notes-field`], loose),
     ...at("phone tablet desktop", f.replying(), [`${MAIN} .dlv-reply-compose`], { wide: "", pad: 20 }),
     ...at(all, f.archive(), [BAR, ARCHIVE, `${MAIN} .dlva-list > .dlva-facts`]),
-    ...at("phone tablet desktop", f.archiveFile(), [BAR, ARCHIVE, `${MAIN} .dlva-preview .dlva-head`]),
+    ...at("tablet desktop", f.archiveFile(), [BAR, ARCHIVE, `${MAIN} .dlva-preview .dlva-head`]),
     ...at(all, f.page(), both(`${MAIN} .dla-page-tools`)),
     ...at(all, f.pageFull(), [".vhv.vfull > .vh"], { wide: "", pad: 12 }),
     ...at(all, f.slideText(), both(`${MAIN} .dlv-office-tools`)),
     ...at(hands, f.newSlide(), [`${MAIN} .dlv-od-film`, `${MAIN} .dlv-sp-new`]),
+    ...at(all, f.deckStrip(), [`${MAIN} .dlv-od-film > li:nth-child(-n+3)`, `${MAIN} .dlv-od-slide`], loose),
     ...at("phone tablet desktop", f.filter(), [".dlv-filter-pop"], loose),
-    ...at(all, f.addSheet(), [`${MAIN} .dlv-sheet-foot`]),
     ...at("phone tablet desktop", f.picture(), [`${MAIN} .dlv-doc-picbar`], { wide: "", pad: 28 }),
+    ...at("tablet desktop", f.altText(), [".dlv-docalt"], { wide: "", pad: 28 }),
     ...at("phone tablet desktop", f.held(), [".th .rdk-q"], { wide: ".th", pad: 60 }),
     // Where the keyboard is.
     ...keyed("tablet desktop", f.pdfDraw(), "pdf-tool", seen(`${PDFE} .pdfe-groups .pdfe-tool[aria-pressed=true]`), EDITOR, { wide: MAIN, pad: 0 }),
@@ -377,35 +428,36 @@ function pictures(app, v) {
     ...keyed("tablet desktop", f.pdfDraw(), "pdf-colour", seen(`${PDFE} .pdfe-swatch[aria-checked=true]`), EDITOR, { wide: MAIN, pad: 0 }),
     ...keyed("tablet desktop", f.pdfText(), "pdf-size", seen(`${PDFE} .pdfe-size-pick select`), EDITOR, { wide: MAIN, pad: 0 }),
     ...keyed("tablet", f.pdfFind(), "pdf-find", seen(`${MAIN} .dla-search input`), [`${MAIN} .dla-tools`], { wide: MAIN, pad: 0 }),
-    ...keyed("phone tablet", f.noted(), "note-reply", named(`${MAIN} .dlv-notes-list .dlv-link`, "Reply"), [`${MAIN} .dlv-note-acts`]),
+    ...keyed("phone tablet", f.noted(), "note-reply", named(`${MAIN} .dlv-notes-list .dlv-link`, "Reply"), [`${MAIN} .dlv-note-acts:has([data-hc-key])`]),
+    ...keyed("phone tablet desktop", f.replying(), "note-typing", seen(`${MAIN} .dlv-reply-compose textarea`), [`${MAIN} .dlv-reply-compose`], { pad: 20 }),
+    ...keyed("phone tablet desktop", f.marked(), "note-number", seen(`${MAIN} .dla-mk`), [`${MAIN} .dla-md-part`], { pad: 12 }),
     ...keyed("phone desktop", f.page(), "page-choice", seen(`${MAIN} .vsg > [data-slot=segmented-control-item][aria-checked=true]`), [`${MAIN} .dla-page-tools`], { pad: 6 }),
     ...keyed("phone", f.pageFull(), "page-note", seen(".vhv.vfull .vta .lk"), [".vhv.vfull > .vh"], { pad: 8 }),
     ...keyed("tablet", f.archive(), "archive-search", seen(`${MAIN} .dlva-field > input`), [ARCHIVE], { wide: "", pad: 8 }),
     ...keyed("landscape", f.newSlide(), "new-slide", seen(`${MAIN} .dlv-sp-new-add`), [`${MAIN} .dlv-sp-new`]),
     ...keyed("tablet desktop", f.picture(), "picture", seen(`${MAIN} .dlv-doc-picalt`), [`${MAIN} .dlv-doc-picbar`], { pad: 24 }),
     ...keyed("tablet desktop", f.filter(), "filter-link", seen(".dlv-filter-bulk > .dlv-link"), [".dlv-filter-pop"]),
-    ...keyed("tablet desktop", f.addSheet(), "add-sheet", seen(`${MAIN} .dlv-sheet-foot .dlv-tab-add`), [`${MAIN} .dlv-sheet-foot`], { pad: 4 }),
   ];
 }
 
 /** What each picture is of, on a sheet. */
 const SAYS = {
-  "pdf-draw": "PDF, Draw", "pdf-text": "PDF, a text box", "pdf-stamp": "PDF, a stamp", "pdf-redact": "PDF, an area to redact", "pdf-mark": "PDF, a mark chosen", "pdf-words": "PDF, words chosen", "pdf-pages": "PDF, its pages", "pdf-sign": "PDF, a signature typed", "pdf-form": "PDF, a form's field",
-  "pdf-find": "Find in a PDF", "xlsx-find": "Find in a workbook", "csv-filter": "Filter in a table", "notes-rail": "A file's notes", "notes-reply": "A reply to a note", "archive-list": "An archive", "archive-file": "A file in an archive", "page-tools": "A web page", "page-full": "A web page in full screen",
-  "pptx-size": "PowerPoint, words picked", "pptx-new": "PowerPoint, New slide", "xlsx-filter": "Excel, a column's filter", "xlsx-tabs": "Excel, the sheets", "docx-picture": "Word, a picture picked", "question-held": "The question, held over a thread",
-  "keys-pdf-tool": "A tool that is on", "keys-pdf-choice": "A choice that is on", "keys-pdf-colour": "A colour", "keys-pdf-size": "The text's size", "keys-pdf-find": "Find in a PDF", "keys-note-reply": "Reply", "keys-page-choice": "Preview", "keys-page-note": "Note", "keys-archive-search": "An archive's search", "keys-new-slide": "New slide", "keys-picture": "Alt text", "keys-filter-link": "Select all", "keys-add-sheet": "Add a sheet",
+  "pdf-draw": "PDF, Draw", "pdf-text": "PDF, a text box", "pdf-stamp": "PDF, a stamp", "pdf-redact": "PDF, an area to redact", "pdf-mark": "PDF, a mark chosen", "pdf-words": "PDF, words chosen", "pdf-pages": "PDF, its pages", "pdf-rail": "PDF, the page in view", "pdf-sign": "PDF, a signature typed", "pdf-form": "PDF, a form's field",
+  "pdf-find": "Find in a PDF", "xlsx-find": "Find in a workbook", "xlsx-find-open": "Find, open over a workbook", "csv-filter": "Filter in a table", "notes-rail": "A file's notes", "notes-reply": "A reply to a note", "archive-list": "An archive", "archive-file": "A file in an archive", "page-tools": "A web page", "page-full": "A web page in full screen",
+  "pptx-size": "PowerPoint, words picked", "pptx-new": "PowerPoint, New slide", "pptx-strip": "PowerPoint, the slide in view", "xlsx-filter": "Excel, a column's filter", "docx-picture": "Word, a picture picked", "docx-alt": "Word, a picture's alt text", "question-held": "The question, held over a thread",
+  "keys-pdf-tool": "A tool that is on", "keys-pdf-choice": "A choice that is on", "keys-pdf-colour": "A colour", "keys-pdf-size": "The text's size", "keys-pdf-find": "Find in a PDF", "keys-note-reply": "Reply", "keys-note-typing": "A reply, being typed", "keys-note-number": "A note's number", "keys-page-choice": "Preview", "keys-page-note": "Note", "keys-archive-search": "An archive's search", "keys-new-slide": "New slide", "keys-picture": "Alt text", "keys-filter-link": "Select all",
 };
 function deck(result) {
   const group = (view, scenes, mode, words = "") => ({ head: `${PLACE[view]}${words}`, view, mode, scenes }), modes = MODES.map((mode) => [mode, mode === "ink" ? "dark" : "light"]);
   const { same, rounded } = result, most = Math.max(0, ...rounded.map((x) => x.pixels + x.moving));
-  const editor = ["pdf-draw", "pdf-text", "pdf-stamp", "pdf-redact", "pdf-mark", "pdf-words", "pdf-pages", "pdf-sign", "pdf-form"], but = (list, ...out) => list.filter((x) => !out.includes(x));
+  const editor = ["pdf-draw", "pdf-text", "pdf-stamp", "pdf-redact", "pdf-mark", "pdf-words", "pdf-pages", "pdf-rail", "pdf-sign", "pdf-form"], but = (list, ...out) => list.filter((x) => !out.includes(x));
   return [
     ...modes.flatMap(([mode, word]) => [
-      { name: `1-${word}`, title: `High Contrast, ${word}: editing a PDF`, rows: [group("phone", editor, mode), group("landscape", ["pdf-draw", "pdf-text"], mode), group("tablet", but(editor, "pdf-form"), mode), group("desktop", but(editor, "pdf-stamp", "pdf-form"), mode)] },
-      { name: `2-${word}`, title: `High Contrast, ${word}: notes, archives and web pages`, rows: [group("phone", ["notes-rail", "notes-reply", "archive-list", "archive-file", "page-tools", "page-full"], mode), group("landscape", ["archive-list", "page-tools", "page-full"], mode), group("tablet", ["notes-rail", "notes-reply", "archive-list", "archive-file", "page-tools", "page-full"], mode), group("desktop", ["notes-rail", "notes-reply", "archive-list", "archive-file", "page-tools", "page-full"], mode)] },
-      { name: `3-${word}`, title: `High Contrast, ${word}: Office files`, rows: [group("phone", ["pptx-size", "pptx-new", "xlsx-filter", "xlsx-tabs", "docx-picture"], mode), group("landscape", ["pptx-size", "pptx-new", "xlsx-tabs"], mode), group("tablet", ["pptx-size", "pptx-new", "xlsx-filter", "xlsx-tabs", "docx-picture"], mode), group("desktop", ["pptx-size", "xlsx-filter", "xlsx-tabs", "docx-picture"], mode)] },
-      { name: `4-${word}`, title: `High Contrast, ${word}: Find, and the question held over a thread`, rows: [group("phone", ["pdf-find", "question-held"], mode), group("landscape", ["xlsx-find"], mode), group("tablet", ["pdf-find", "xlsx-find", "csv-filter", "question-held"], mode), group("desktop", ["pdf-find", "xlsx-find", "csv-filter", "question-held"], mode)] },
-      { name: `5-${word}`, title: `High Contrast, ${word}: where the keyboard is`, rows: [group("phone", ["keys-note-reply", "keys-page-choice", "keys-page-note"], mode), group("landscape", ["keys-new-slide"], mode), group("tablet", ["keys-pdf-tool", "keys-pdf-choice", "keys-pdf-colour", "keys-pdf-size", "keys-pdf-find", "keys-note-reply", "keys-archive-search", "keys-picture", "keys-filter-link", "keys-add-sheet"], mode), group("desktop", ["keys-pdf-tool", "keys-pdf-choice", "keys-pdf-colour", "keys-pdf-size", "keys-page-choice", "keys-picture", "keys-filter-link", "keys-add-sheet"], mode)] },
+      { name: `1-${word}`, title: `High Contrast, ${word}: editing a PDF`, rows: [group("phone", but(editor, "pdf-rail"), mode), group("landscape", ["pdf-draw", "pdf-text"], mode), group("tablet", but(editor, "pdf-form"), mode), group("desktop", but(editor, "pdf-stamp", "pdf-form"), mode)] },
+      { name: `2-${word}`, title: `High Contrast, ${word}: notes, archives and web pages`, rows: [group("phone", ["notes-rail", "notes-reply", "archive-list", "page-tools", "page-full"], mode), group("landscape", ["archive-list", "page-tools", "page-full"], mode), group("tablet", ["notes-rail", "notes-reply", "archive-list", "archive-file", "page-tools", "page-full"], mode), group("desktop", ["notes-rail", "notes-reply", "archive-list", "archive-file", "page-tools", "page-full"], mode)] },
+      { name: `3-${word}`, title: `High Contrast, ${word}: Office files`, rows: [group("phone", ["pptx-size", "pptx-strip", "pptx-new", "xlsx-filter", "docx-picture"], mode), group("landscape", ["pptx-size", "pptx-strip", "pptx-new"], mode), group("tablet", ["pptx-size", "pptx-strip", "pptx-new", "xlsx-filter", "docx-picture", "docx-alt"], mode), group("desktop", ["pptx-size", "pptx-strip", "xlsx-filter", "docx-picture", "docx-alt"], mode)] },
+      { name: `4-${word}`, title: `High Contrast, ${word}: Find, and the question held over a thread`, rows: [group("phone", ["pdf-find", "question-held"], mode), group("landscape", ["xlsx-find"], mode), group("tablet", ["pdf-find", "xlsx-find", "xlsx-find-open", "csv-filter", "question-held"], mode), group("desktop", ["pdf-find", "xlsx-find", "xlsx-find-open", "csv-filter", "question-held"], mode)] },
+      { name: `5-${word}`, title: `High Contrast, ${word}: where the keyboard is`, rows: [group("phone", ["keys-note-reply", "keys-note-typing", "keys-note-number", "keys-page-choice", "keys-page-note"], mode), group("landscape", ["keys-new-slide"], mode), group("tablet", ["keys-pdf-tool", "keys-pdf-choice", "keys-pdf-colour", "keys-pdf-size", "keys-pdf-find", "keys-note-reply", "keys-note-typing", "keys-note-number", "keys-archive-search", "keys-picture", "keys-filter-link"], mode), group("desktop", ["keys-pdf-tool", "keys-pdf-choice", "keys-pdf-colour", "keys-pdf-size", "keys-note-typing", "keys-note-number", "keys-page-choice", "keys-picture", "keys-filter-link"], mode)] },
     ]),
     {
       name: "6", title: "With High Contrast off, Dark and Light: nothing changes", normal: true,
