@@ -290,11 +290,12 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
   .dlv-sp-new>.dlv-tool.dlv-sp-new-menu:is([dir=rtl],[dir=rtl] *){box-shadow:inset -1px 0 0 ButtonBorder,inset 0 0 0 1px var(--_line)!important}
 }
 /* And there a deck's Find has a frame where it floats, a slide an edge, and the one in view the selection's: each was said
-   by a shadow alone. With the keyboard on that one, whose ring is round it all, its picture has the selection's edge. */
+   by a shadow alone. The one in view says it on its picture, as without High Contrast: a press leaves the focus on the slide
+   itself, whose own outline goes with it (no-focus-outline.css). Clear of the keyboard's ring, which is round it all. */
 @media (forced-colors:active){
   @container deck not (max-width:600px){.dlv-sp-find:not(.dlv-mfind){outline:1px solid CanvasText;outline-offset:-1px}}
   .dlv-od-slide{outline:1px solid CanvasText}
-  .dlv-film-thumb{outline:var(--_pw,1px) solid var(--_pl,CanvasText)}
-  .dlv-film[aria-current=true]{outline:2px solid Highlight;outline-offset:2px}
-  .dlv-film[aria-current=true]:focus-visible{--_pw:2px;--_pl:Highlight}
+  .dlv-film-thumb{outline:1px solid CanvasText}
+  .dlv-film[aria-current=true] .dlv-film-thumb{outline:2px solid Highlight;outline-offset:var(--_po,2px)}
+  .dlv-film[aria-current=true]:focus-visible{--_po:0px}
 }

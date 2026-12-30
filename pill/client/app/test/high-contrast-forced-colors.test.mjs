@@ -353,20 +353,21 @@ function atRules(css, index) {
 }
 /** The selectors a sheet opts out of the forced colours wherever they are, as they are said: one that holds for a mouse alone, or at some widths, is none for a finger. */
 const optedIn = (css) => [...css.matchAll(/forced-color-adjust: ?none/g)].filter(({ index }) => atRules(css, index).every((at) => /^@media \(forced-colors: ?active\)$/.test(at))).map(({ index }) => css.slice(0, css.lastIndexOf("{", index)).match(/[^{};]+$/)[0].trim());
-/** Whether a rule draws a border clear: any side of it, its width a length, a variable or a sum, in one word or in several. */
-function clearEdge(body) {
+/** What a rule says of its borders: whether any side of them is clear, and how wide each it says is, in one word or in several (a variable, a sum or an `em` is as wide as may be). */
+function edgeOf(body) {
   const said = body.split(";").map((d) => d.match(/^\s*border((?:-(?:block|inline|top|right|bottom|left))?(?:-(?:start|end))?)(-width|-style|-color)?\s*:\s*([\s\S]*?)\s*(?:!important)?\s*$/)).filter(Boolean).map(([, , part = "", value]) => ({ part, value, words: value.replace(/[\w-]*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g, (f) => (/^(?:var|calc|min|max|clamp)\(/.test(f) ? "@" : "colour")).split(/\s+/) }));
-  if (!said.some((d) => /^(?:-color)?$/.test(d.part) && d.words.includes("transparent"))) return false;
-  const wide = said.filter((d) => /^(?:-width)?$/.test(d.part)).flatMap((d) => d.words.filter((w) => w === "@" || /^[\d.]+(?:px|r?em)?$/.test(w)));
+  const wide = said.filter((d) => /^(?:-width)?$/.test(d.part)).flatMap((d) => d.words.filter((w) => w === "@" || /^[\d.]+(?:px|r?em)?$/.test(w))).map((w) => (/^[\d.]+(?:px)?$/.test(w) || parseFloat(w) === 0 ? parseFloat(w) : Infinity));
   // `solid transparent` with no width at all is as wide as the browser has it: 3px.
-  return wide.length ? wide.some((w) => w === "@" || parseFloat(w) > 0) : said.some((d) => !d.part && d.words.includes("solid"));
+  return { clear: said.some((d) => /^(?:-color)?$/.test(d.part) && d.words.includes("transparent")), wide: wide.length ? wide : said.some((d) => !d.part && d.words.includes("solid")) ? [3] : [] };
 }
-/** Clear edges no opt-out is found for, each with why it is none of the guard's. */
+/** Whether a rule draws a border clear, on any side of it. */
+const clearEdge = (body) => { const { clear, wide } = edgeOf(body); return clear && wide.some((n) => n > 0); };
+/** Clear edges no opt-out is found for, each with why it is none of the guard's: the opt-out it has by another name, or how wide it may be. */
 const KNOWN = {
   // Opted out as `.dlv-find-input:not(.dlv-find-well>*)`: in this row it stands in no well (deliverables.css).
   "deliverables/deliverables.css: .dlv-find-row .dlv-find-input": ".dlv-find-input:not(.dlv-find-well>*)",
   // A mark on a PDF's page, 1.5px: no thick ring, and the fifth wave's (itm_01MB2N39BWANX9Z1TCTA56Q3K2).
-  "deliverables/pdf/pdf-editor.css: .pdfe-mark": null,
+  "deliverables/pdf/pdf-editor.css: .pdfe-mark": 1.5,
 };
 /** Every sheet of the file viewer, a Word page's, a workbook's and a deck's own among them, and what else is drawn in it or beside it. */
 const VIEWER_SHEETS = [...readdirSync(resolve(SRC, "deliverables"), { recursive: true }).filter((f) => f.endsWith(".css")).map((f) => `deliverables/${f}`), "design/canvas.css"];
@@ -398,6 +399,7 @@ test("one selector covers another where whatever the other matches it matches, i
 test("a clear border is known however it is written, and an opt-out counts only where a finger has it", () => {
   for (const body of ["border:6px solid transparent", "border:solid 6px transparent", "border:var(--e) solid transparent", "border:solid calc((44px - 32px)/2) transparent", "border:solid transparent;border-width:var(--p) 0", "border-block:6px solid transparent", "border-top:6px solid transparent", "border-inline-end:6px solid transparent", "border-width:6px;border-style:solid;border-color:transparent", "border-left-width:6px;border-color:transparent", "color:red;border:6px solid transparent !important"]) assert.ok(clearEdge(body), body);
   for (const body of ["border:0", "border:0 solid transparent", "border:1px solid ButtonBorder", "border-bottom:1px solid color-mix(in srgb,var(--u-line) 60%,transparent)", "border-color:transparent", "border-radius:6px;background:transparent", "border:var(--e) solid var(--c)"]) assert.ok(!clearEdge(body), body);
+  for (const [body, wide] of [["border:1.5px solid transparent", [1.5]], ["border-width:6px", [6]], ["border-inline:var(--e) solid transparent", [Infinity]], ["border:.4em solid transparent", [Infinity]], ["border:solid transparent", [3]], ["border-color:transparent", []]]) assert.deepEqual(edgeOf(body).wide, wide, body);
   const out = (at) => optedIn(`.x{color:red}${at.replace("*", ".a>.b{color:red;forced-color-adjust:none}")}.y{color:red}`);
   for (const at of ["*", "@media (forced-colors:active){*}", "@media (forced-colors: active){.z{color:red}*}"]) assert.deepEqual(out(at), [".a>.b"], at);
   for (const at of ["@media not (pointer:coarse){*}", "@media (forced-colors:active){@media not (pointer:coarse){*}}", "@media (forced-colors:active) and (hover:hover){*}", "@media (forced-colors:active){@container dlv (max-width:600px){*}}"]) assert.deepEqual(out(at), [], at);
@@ -421,7 +423,13 @@ test("a clear border is opted out where it is, and says how wide it is beside it
       }
     }
   assert.deepEqual([...new Set(bare)].sort(), Object.keys(KNOWN).sort(), "a clear edge High Contrast would draw");
-  for (const by of Object.values(KNOWN).filter(Boolean)) assert.ok(opts.some((o) => cut(o, /,/).includes(by)), `${by} is opted out`);
+  for (const [known, by] of Object.entries(KNOWN)) {
+    if (typeof by === "string") { assert.ok(opts.some((o) => cut(o, /,/).includes(by)), `${by} is opted out`); continue; }
+    // Held to its width wherever the sheet says one of it, in a state or by touch too.
+    const [file, sel] = known.split(": "), own = (one) => one.endsWith(sel) || new RegExp(`${sel.replace(".", "\\.")}[\\[:][^\\s>+~]*$`).test(one);
+    const wide = rulesIn(file).filter(([s]) => cut(s, /,/).some((one) => own(one.trim()))).flatMap(([, body]) => edgeOf(body).wide);
+    assert.ok(wide.length && wide.every((n) => n <= by), `${known} is at most ${by}px: ${wide}`);
+  }
   assert.ok(edges >= 90, `${edges} clear edges`);
   // Every button of the viewer's with the same clear border all round (a field has no ring), the way back's and Done's: the width said is the border's own.
   const FIELD = /(?:\.dlv-input|\.dlv-find-well|\.dlv-sp-font-input|\binput(?:\[[^\]]*\])?(?::focus)?|\.dlv-input\.dlv-mfind-by\))$/;
@@ -501,7 +509,7 @@ test("what a shadow alone said, High Contrast says by an outline: a frame round 
     const bodies = [...block.matchAll(/\{([^{}]*)\}/g)].map((m) => m[1]);
     assert.equal(bodies.filter((b) => /(?:^|;)outline:/.test(b)).length, said, file);
     // An outline moves nothing. `forced-color-adjust` is inherited: on these it would undo High Contrast for all inside.
-    for (const b of bodies) assert.match(b, /^(?:(?:background:Canvas|border-radius:4px|outline:(?:1px solid CanvasText|2px solid Highlight|var\(--_[fp]w,1px\) solid var\(--_[fp]l,(?:ButtonBorder|CanvasText)\))|outline-offset:(?:-1px|2px|calc\(-1\*var\(--_fw,1px\)\))|--_[fp]w:2px|--_[fp]l:Highlight)(?:;|$))+$/, file);
+    for (const b of bodies) assert.match(b, /^(?:(?:background:Canvas|border-radius:4px|outline:(?:1px solid CanvasText|2px solid Highlight|var\(--_fw,1px\) solid var\(--_fl,ButtonBorder\))|outline-offset:(?:-1px|2px|var\(--_po,2px\)|calc\(-1\*var\(--_fw,1px\)\))|--_fw:2px|--_fl:Highlight|--_po:0px)(?:;|$))+$/, file);
   }
 });
 
@@ -1241,9 +1249,9 @@ const OFF_FILL = (sel, n) => `(() => {
   return out;
 })()`;
 
-/** The first `selector` in sight pressed as a person presses it, by a mouse or a finger. */
-async function pressed(app, sel, finger) {
-  const [x, y] = await app.run(`(() => { const e = [...document.querySelectorAll(${J(sel)})].find((x) => x.getClientRects().length); e.scrollIntoView({ block: 'nearest' }); e.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopImmediatePropagation(); }, { capture: true, once: true }); const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+/** The first `selector` in sight pressed as a person presses it, by a mouse or a finger: it does nothing of its own unless `through`. */
+async function pressed(app, sel, finger, through = false) {
+  const [x, y] = await app.run(`(() => { const e = [...document.querySelectorAll(${J(sel)})].find((x) => x.getClientRects().length); e.scrollIntoView({ block: 'nearest' }); if (!${through}) e.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopImmediatePropagation(); }, { capture: true, once: true }); const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
   if (finger) {
     await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id: 1 }] });
     await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
@@ -2777,6 +2785,9 @@ const FILL = { ink: "HighlightText" };
  * its ring's ink where that is the selection's.
  */
 const PDF = `${MAIN} .pdfe-bar`, NOTE = `${MAIN} .dlv-notes-list`;
+const ALONE = `${PDF} .pdfe-seg > .pdfe-chip[aria-pressed]:only-child`;
+/** An area to redact, and what is under it shown as it will be: that choice is on. */
+const previewed = (scene) => ({ ...scene, name: "pdf-redact-preview", act: async (a, o) => { await scene.act(a, o); await a.run(`(${seen(ALONE)}.click(), true)`); await a.until(`!!(${seen(`${ALONE}[aria-pressed=true]`)})`, 10_000); } });
 const BUTTONS = (f, v) => [
   [f.pdfDraw(), [
     ["a PDF's tool", `${PDF} .pdfe-groups .pdfe-tool:not([aria-pressed=true], :disabled)`, BARE, [4, 0]],
@@ -2785,7 +2796,8 @@ const BUTTONS = (f, v) => [
     ["the choice made", `${PDF} .pdfe-seg > [role=radio][aria-checked=true]`, TAKEN, [-2, -2], FILL],
   ]],
   [f.pdfText(), [["a step of the text's size", `${PDF} .pdfe-size > .pdfe-chip:not(:disabled)`, BARE, [0, 0]]]],
-  [f.pdfRedact(), [["Apply redactions", ".pdfe-apply-redactions", FACED, [4, 0]], ["Redact preview, a choice alone", `${PDF} .pdfe-seg > .pdfe-chip[aria-pressed]:only-child`, BARE, [4, 0]]]],
+  [f.pdfRedact(), [["Apply redactions", ".pdfe-apply-redactions", FACED, [4, 0]], ["Redact preview, a choice alone", ALONE, BARE, [4, 0]]]],
+  [previewed(f.pdfRedact()), [["Redact preview, on", `${ALONE}[aria-pressed=true]`, TAKEN, [4, -2], v.finger ? {} : FILL]]],
   [f.pdfMark(), [["a chosen mark's action", ".pdfe-sel-actions .pdfe-act", BARE, [4, 0]]]],
   [f.pdfPages(), [["a page's own tool", ".pdfe-thumb .pdfe-mini:not(:disabled)", BARE, [4, 0]]]],
   [f.pdfSign(), [["Draw, of a signature", ".pdfe-dialog-head .pdfe-chip[aria-selected=false]", BARE, [0, 0]], ["Type, chosen", ".pdfe-dialog-head .pdfe-chip[aria-selected=true]", TAKEN, [-2, -2], FILL], ["a face for the name", ".pdfe-type .pdfe-face[aria-checked=false]", BARE, [4, 4]], ["the face chosen", ".pdfe-type .pdfe-face[aria-checked=true]", TAKEN, [4, 4]]]],
@@ -2928,19 +2940,30 @@ for (const v of VIEWS)
 const lined = (app, sel, layer = null) => app.run(`((e) => { if (!e) return null; const s = getComputedStyle(e, ${J(layer)}); return { line: s.outlineStyle === 'none' ? 'none' : [s.outlineWidth, s.outlineStyle, s.outlineColor, s.outlineOffset].join(' '), bg: s.backgroundColor }; })(${seen(sel)})`);
 /**
  * What of a line `d` out from the box of what `sel` finds is not on the screen in `colour` (over `ground`, where the
- * system's lets some through): along the straight of each side, between its corners, where that is in sight.
+ * system's lets some through): along the straight of each side, between its corners, where that is in sight. Of `paper`,
+ * which scrolls out of its place and under what floats over it, where its own edge is: there its line is to be whole.
  */
-async function drawnAt(app, sel, d, colour, ground, layer = null) {
+async function drawnAt(app, sel, d, colour, ground, layer = null, paper = false) {
   const points = await app.run(`(() => {
     const e = ${seen(sel)}, l = ${J(layer)}, s = getComputedStyle(e, l), q = e.getBoundingClientRect(), n = (v) => parseFloat(v) || 0, out = {};
     const b = l ? { left: q.left + n(s.left), top: q.top + n(s.top), right: q.right - n(s.right), bottom: q.bottom - n(s.bottom) } : q, w = b.right - b.left, h = b.bottom - b.top;
     const r = Math.min(Math.max(n(s.borderTopLeftRadius), n(s.borderTopRightRadius), n(s.borderBottomLeftRadius), n(s.borderBottomRightRadius)), w / 2, h / 2) + 2;
+    const shows = ([x, y]) => {
+      for (let p = e.parentElement; p; p = p.parentElement) {
+        if (getComputedStyle(p).overflow === 'visible') continue;
+        const c = p.getBoundingClientRect(), at = [c.left + p.clientLeft, c.top + p.clientTop];
+        if (x < at[0] || y < at[1] || x > at[0] + p.clientWidth || y > at[1] + p.clientHeight) return false;
+      }
+      const on = document.elementFromPoint(x, y);
+      return !!on && (e.parentElement.contains(on) || on.contains(e));
+    };
+    const own = ([x, y]) => [Math.min(Math.max(x, b.left + 1), b.right - 1), Math.min(Math.max(y, b.top + 1), b.bottom - 1)];
     for (let i = 0; i <= 8; i++) {
       const x = b.left + r + ((w - 2 * r) * i) / 8, y = b.top + r + ((h - 2 * r) * i) / 8;
       if (w - 2 * r > 8) Object.assign(out, { ['top ' + i]: [x, b.top - ${d}], ['foot ' + i]: [x, b.bottom + ${d}] });
       if (h - 2 * r > 8) Object.assign(out, { ['left ' + i]: [b.left - ${d}, y], ['right ' + i]: [b.right + ${d}, y] });
     }
-    return Object.fromEntries(Object.entries(out).filter(([, [x, y]]) => x >= 0 && y >= 0 && x < innerWidth && y < innerHeight));
+    return Object.fromEntries(Object.entries(out).filter(([, [x, y]]) => x >= 0 && y >= 0 && x < innerWidth && y < innerHeight && (!${paper} || shows(own([x, y])))));
   })()`);
   const got = Object.entries((await pixels(app, { at: Object.fromEntries(Object.entries(points).map(([k, p]) => [k, J(p)])) })).at);
   return { n: got.length, off: got.filter(([, c]) => !near(c, rgb(colour, ground))).map(([k, c]) => `${k}: ${c}`) };
@@ -2956,7 +2979,7 @@ const FRAMED = (f, v, sys) => {
     [f.pdfSign(), [["a signature's window", ".pdfe-dialog", frame]]],
     [f.pdfPages(), [["a page of a PDF's", ".pdfe-thumb-page canvas", paper], ["the page in view, among its pages", ".pdfe-thumb[data-current]", on]]],
     ...(phone ? [] : [[f.pdfRail(), [["a page beside the page", ".pdfe-rail-page canvas", paper], ["the page in view, beside it", ".pdfe-rail-item[data-current]", on]]]]),
-    [f.deckStrip(), [["a slide", `${MAIN} .dlv-od-slide`, paper], ["a slide in the strip", `${MAIN} .dlv-film:not([aria-current=true]) .dlv-film-thumb`, paper], ["the slide in view, in the strip", `${MAIN} .dlv-film[aria-current=true]`, on]]],
+    [f.deckStrip(), [["a slide", `${MAIN} .dlv-od-slide`, paper], ["a slide in the strip", `${MAIN} .dlv-film:not([aria-current=true]) .dlv-film-thumb`, paper], ["the slide in view, in the strip", `${MAIN} .dlv-film[aria-current=true] .dlv-film-thumb`, on]]],
     [f.find(), [["Find over a Word file", ".dlv-docfind", phone ? null : frame]]],
     [f.bookFindOpen(), [["Find over a workbook", ".dlv-ss-find", phone ? null : frame]]],
     [f.deckFind(), [["Find over a deck", ".dlv-sp-find", phone ? null : frame]]],
@@ -3001,8 +3024,8 @@ for (const v of VIEWS)
                   if (ground) assert.equal(got.bg, ground, "its ground");
                   assert.equal(await app.run(`getComputedStyle(${seen(sel)}).forcedColorAdjust`), "auto", "High Contrast is left on for all inside it");
                   // On the screen too: nothing in it or round it covers its line or cuts it.
-                  const [wide, far] = [parseFloat(line), parseFloat(line.split(" ").at(-1))], ink = line.startsWith("2px") ? sys.Highlight : typed ? sys.ButtonBorder : sys.CanvasText, shown = await drawnAt(app, sel, far + wide / 2, ink, sys.Canvas, layer);
-                  if (far !== 0) assert.ok(shown.n >= 18 && shown.off.length <= shown.n * 0.05, `its line on the screen: ${J(shown)}`);
+                  const [wide, far] = [parseFloat(line), parseFloat(line.split(" ").at(-1))], ink = line.startsWith("2px") ? sys.Highlight : typed ? sys.ButtonBorder : sys.CanvasText, shown = await drawnAt(app, sel, far + wide / 2, ink, sys.Canvas, layer, far === 0);
+                  assert.ok(shown.n >= (far === 0 ? 9 : 18) && shown.off.length <= shown.n * 0.05, `its line on the screen: ${J(shown)}`);
                   if (!typed) return;
                   assert.ok((await focused(app, `${sel} ${typed}`)).on, "takes the keyboard");
                   await fadesOver(app, 200);
@@ -3017,11 +3040,25 @@ for (const v of VIEWS)
                 assert.equal((await lined(app, row)).line, "none", "Find as a row");
                 await app.run(`(document.querySelector(${J(MAIN)}).style.maxWidth = '', true)`);
               }
-              if (forced && scene.name === "pptx-strip") {
-                assert.ok((await focused(app, `${MAIN} .dlv-film[aria-current=true]`)).on, "the slide in view takes the keyboard");
+              if (scene.name === "pptx-strip") {
+                const now = `${MAIN} .dlv-film[aria-current=true]`, mark = `${now} .dlv-film-thumb`;
+                if (forced) {
+                  assert.ok((await focused(app, now)).on, "the slide in view takes the keyboard");
+                  await fadesOver(app, 200);
+                  assert.equal((await lined(app, now)).line, `2px solid ${sys.CanvasText} 2px`, "the keyboard's ring");
+                  assert.equal((await lined(app, mark)).line, `2px solid ${sys.Highlight} 0px`, "and it is still the one in view");
+                }
+                // Another opened by a press, which leaves the focus on it, and none of the keyboard's: it is marked all the same.
+                const other = await pin(app, `${MAIN} .dlv-film:not([aria-current=true])`, "opened");
+                await pressed(app, other, v.finger, true);
+                await app.until(`document.querySelector(${J(other)})?.getAttribute('aria-current') === 'true'`, 10_000);
                 await fadesOver(app, 200);
-                assert.equal((await lined(app, `${MAIN} .dlv-film[aria-current=true]`)).line, `2px solid ${sys.CanvasText} 2px`, "the keyboard's ring");
-                assert.equal((await lined(app, `${MAIN} .dlv-film[aria-current=true] .dlv-film-thumb`)).line, `2px solid ${sys.Highlight} 0px`, "and it is still the one in view");
+                assert.deepEqual(await app.run(`((e) => [document.activeElement === e, e.matches(':focus-visible')])(document.querySelector(${J(other)}))`), [true, false], "the slide pressed has the focus, and not the keyboard's");
+                assert.deepEqual([(await lined(app, now)).line, (await lined(app, mark)).line], ["none", forced ? `2px solid ${sys.Highlight} 2px` : "none"], "the slide pressed is the one in view");
+                if (forced) {
+                  const shown = await drawnAt(app, mark, 3, sys.Highlight, sys.Canvas);
+                  assert.ok(shown.n >= 18 && shown.off.length <= shown.n * 0.05, `the pressed slide's mark on the screen: ${J(shown)}`);
+                }
               }
               if (forced && scene.name === "pdf-draw") {
                 // A track is as wide as its faces, and the corner of a tool that is on is in the bar's ink, outside its face.

@@ -131,7 +131,7 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   @media not (pointer: coarse){
     :is(.dlv-sheet-foot :is(.dlv-tab,.dlv-tab-add,.dlv-sheet-stat-pick),.dlv-proposal-actions .dlv-btn,.pdfe-bar :is(.pdfe-tool,.pdfe-chip,.pdfe-swatch),.pdfe-mini,.pdfe-act):focus-visible,.pdfe-swatch:has(>.pdfe-color:focus-visible){outline-offset:-2px !important}
     .pdfe-pop-ink:focus-visible{outline-offset:0 !important}
-    :is(.dlv-sheet-foot .dlv-tab[aria-selected=true],.dlv-proposal-actions .dlv-btn.is-primary,.pdfe-bar .pdfe-tool[aria-pressed=true]):focus-visible{outline-color:HighlightText !important;outline-offset:-4px !important}
+    :is(.dlv-sheet-foot .dlv-tab[aria-selected=true],.dlv-proposal-actions .dlv-btn.is-primary,.pdfe-bar :is(.pdfe-tool,.pdfe-chip)[aria-pressed=true]):focus-visible{outline-color:HighlightText !important;outline-offset:-4px !important}
   }
   :is(:is(.dla-seg,.dlv-office-viewswitch,.dlv .seg.dlv-seg,.vsg,.dlv-sp-new,.dlv-doc-picbar)>:is(button,[role=radio]),.pdfe-seg:not(.pdfe-size,.pdfe-type *)>.pdfe-chip:where(:is([aria-pressed],[aria-checked],[aria-selected]):not(:only-child))):focus-visible{position:relative;outline:none !important}
   :is(:is(.dla-seg,.dlv-office-viewswitch,.dlv .seg.dlv-seg,.vsg,.dlv-sp-new,.dlv-doc-picbar)>:is(button,[role=radio]),.pdfe-seg:not(.pdfe-size,.pdfe-type *)>.pdfe-chip:where(:is([aria-pressed],[aria-checked],[aria-selected]):not(:only-child))):focus-visible::after{content:"";position:absolute;inset:0;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
