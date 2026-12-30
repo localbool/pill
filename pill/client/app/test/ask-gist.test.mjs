@@ -130,7 +130,56 @@ test("a fence four columns in or more is dropped too, closed at most three furth
     ["\t```\n\t\t```\n\tno()\n```\nAfter", "After"],
     ["- ```\n      ```\n  no()\n     ```\nAfter", "After"],
     ["- ```\n      ```\n  no()", ""],
+    // A tab goes on to the next fourth column, not four further: this one stands at four.
+    ["  \t```\n        ```\n    no()", ""],
+    ["  \t```\n       ```\nAfter", "After"],
     ["- Run:\n    this first\n\n    then that", "Run: this first then that"],
+  ])
+    assert.equal(plain(md), says, JSON.stringify(md));
+});
+
+test("a fence left open on a list item's own line ends at the next item, not at a list in its code", () => {
+  for (const [md, says] of [
+    ["- ```sh\n  cmd\n- After", "After"],
+    ["1. ```sh\n   cmd\n2. After", "After"],
+    ["- ```sh\n  cmd\n- ```sh\n  cmd2\n  ```\n- After", "After"],
+    ["- ```sh\n  cmd\n- ```sh\n  cmd2\n- After", "After"],
+    ["1. - ```sh\n     cmd\n   - After", "After"],
+    ["> - ```sh\n>   cmd\n> - After", "After"],
+    ["- ```sh\n  cmd\n - After", "After"],
+    ["- ```sh\n  - no()\n  1. no()\n  ```\n- After", "After"],
+    ["- ```sh\n  - no()", ""],
+    ["- ```sh\n-no()\n  ```\n- After", "After"],
+    // One on no item's line: a list mark left of it is its code.
+    ["  ```\n- code\n  ```\nAfter", "After"],
+    ["```\n- code\n```\nAfter", "After"],
+  ])
+    assert.equal(plain(md), says, JSON.stringify(md));
+});
+
+test("a fence in a quote in a list is dropped, whichever mark is first, and ends with its quote", () => {
+  for (const [md, says] of [
+    ["- > ```sh\n  > cmd\n  > ```\n- After", "After"],
+    ["- > ```sh\n  > cmd\n- After", "After"],
+    ["- > ```sh\n  > cmd\n\nAfter", "After"],
+    ["- > ```sh\n  > cmd\n- > ```sh\n  > cmd2\n  > ```\n- After", "After"],
+    ["-\t> ```sh\n\t> cmd\n\t> ```\n- After", "After"],
+    ["- >```sh\n  >cmd\n  >```\n- After", "After"],
+    ["- >\t```sh\n  >\tcmd\n  >\t```\n- After", "After"],
+    ["> - > ```sh\n>   > cmd\n>   > ```\n> - After", "After"],
+    ["> - > ```sh\n>   > cmd\n> - After", "After"],
+    ["- > - ```sh\n  >   cmd\n  > - After", "After"],
+    ["- > > ```sh\n  > > cmd\n  > After", "After"],
+    ["10. Note:\n    > ```sh\n    > cmd\n    > ```\n11. After", "Note: After"],
+    ["- Note:\n\t> ```sh\n\t> cmd\n\t> ```\n- After", "Note: After"],
+    ["10. Note:\n    > ```sh\n    > cmd\n11. After", "Note: After"],
+    ["- > ```a_b```\n- After", "a_b After"],
+    // More quote marks than its own, or one too far in, are not its quote's.
+    ["- > ```sh\n  > > ```\n  > no()\n  > ```\n- After", "After"],
+    ["> ```\n> no()\n    > Words\nAfter", "Words After"],
+    // Columns count from the quote's words, and a list mark before the quote is not one in it.
+    [">```\n>no()\n   >    ```\n>After", "After"],
+    ["- >  ```sh\n  > - no()\n  >  ```\n- After", "After"],
   ])
     assert.equal(plain(md), says, JSON.stringify(md));
 });
@@ -139,6 +188,7 @@ test("crafted lengths are read in one pass", () => {
   const n = 200_000;
   const started = performance.now();
   for (const md of ["- ".repeat(n / 2), "1. ".repeat(n / 3) + "```", " ".repeat(n) + "x", "\t".repeat(n) + "```", "`".repeat(n), "- ```\n".repeat(n / 6), "9".repeat(n)]) plain(md);
+  for (const marks of ["- > ", "> - ", "> ", ">", ">\t- "]) for (const end of ["", "```", "```\nno()", `\`\`\`\n${marks.repeat(n / 8)}`]) plain(marks.repeat(n / marks.length) + end);
   assert.ok(performance.now() - started < 5000, "never quadratic");
 });
 

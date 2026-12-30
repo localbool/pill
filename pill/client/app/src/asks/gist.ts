@@ -20,61 +20,78 @@ const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 /** The longest a gist runs before its row cuts it: about two lines on a phone. */
 const MOST = 180;
 
-const QUOTE = /^ {0,3}> ?/;
 /** A list item's own mark, at `lastIndex`: a bullet or a number, then a space or a tab. */
 const ITEM = /(?:[-*+]|\d{1,9}[.)])(?=[ \t])/y;
 /** A fence's mark, at `lastIndex`: three or more. */
 const MARK = /`{3,}|~{3,}/y;
 
-/** A fence's mark on a line: the column it stands at, whether a list item's mark is before it, and what follows it. */
-type Fence = { mark: string; col: number; listed: boolean; after: string };
+/**
+ * How a line starts, its quote and list marks passed. Columns count from its last quote mark's words, or the margin.
+ * `quotes`: for each quote mark passed, the furthest column its next line's may stand at. `col`: where what follows
+ * them stands, `listed` when a list mark is before it there. `item`: that is a list mark. `mark`: that is a fence's.
+ */
+type Start = { quotes: number[]; col: number; listed: boolean; item: boolean; mark: string; after: string };
+
+/** The furthest column a mark's match may stand at: three in from the margin, or from its own in a list or further in. */
+const reach = (col: number, listed: boolean): number => (listed || col > 3 ? col + 3 : 3);
 
 /**
- * The fence mark a line (its quote marks off) starts with, if any, however far in: a tab goes on to the next fourth
- * column. With `items`, list items' own marks may stand before it (`1. - ```sh`). One pass, left to right.
+ * A line's start: a tab goes on to the next fourth column, and quote and list marks may stand in any order
+ * (`> 1. - > ```sh`). Inside a fence (`inside`: its `quotes`) only its own quotes' marks are passed: any more, and a
+ * list's, are its code. One pass, left to right.
  */
-function fenceOn(line: string, items: boolean): Fence | null {
+function startOf(line: string, inside?: readonly number[]): Start {
+  const quotes: number[] = [];
   let at = 0;
   let col = 0;
+  let from = 0;
   let listed = false;
+  let item = false;
   for (;;) {
     for (; line[at] === " " || line[at] === "\t"; at++) col += line[at] === "\t" ? 4 - (col % 4) : 1;
+    if (line[at] === ">" && (!inside || col - from <= (inside[quotes.length] ?? -1))) {
+      quotes.push(reach(col - from, listed));
+      at++;
+      col++;
+      // One column after the mark is the mark's own, a tab's first too.
+      from = line[at] === " " || line[at] === "\t" ? col + 1 : col;
+      listed = false;
+      continue;
+    }
     ITEM.lastIndex = at;
-    const item = items ? ITEM.exec(line)?.[0] : undefined;
-    if (!item) break;
-    at += item.length;
-    col += item.length;
+    const found = ITEM.exec(line)?.[0];
+    item = !!found;
+    if (!found || inside) break;
+    at += found.length;
+    col += found.length;
     listed = true;
   }
   MARK.lastIndex = at;
-  const mark = MARK.exec(line)?.[0];
-  return mark ? { mark, col, listed, after: line.slice(at + mark.length) } : null;
+  const mark = MARK.exec(line)?.[0] ?? "";
+  return { quotes, col: col - from, listed, item, mark, after: mark && line.slice(at + mark.length) };
 }
 
 /**
  * Markdown without its fenced code, a blank line in each block's place, so the words on its two sides stay apart. As
  * CommonMark reads them: a backtick fence's info string holds no backtick (```` ```a_b``` ```` is code in a line), only
  * its own mark, as long or longer, closes it, and one left open ends with its quote, or with the text. One in a list, on
- * its item's own line or four columns in or more, is closed by a mark at most three columns further in than its own.
+ * its item's own line or four columns in or more, is closed by a mark at most three columns further in than its own; one
+ * on its item's own line ends too at a list mark left of it, the next item's.
  */
 function unfenced(md: string): string {
   const out: string[] = [];
-  let open: { mark: string; depth: number; most: number } | null = null;
+  let open: Start | null = null;
   for (const line of md.split("\n")) {
-    let rest = line;
-    let depth = 0;
-    // Inside a fence only its own quote's marks are marks: any more are its code.
-    while ((!open || depth < open.depth) && QUOTE.test(rest)) {
-      rest = rest.replace(QUOTE, "");
-      depth++;
+    let start: Start = startOf(line, open?.quotes);
+    if (open && (start.quotes.length < open.quotes.length || (open.listed && start.item && start.col < open.col))) {
+      open = null;
+      start = startOf(line);
     }
-    if (open && depth < open.depth) open = null;
-    // Inside a fence a list's marks are its code too.
-    const fence = fenceOn(rest, !open);
+    const { mark, after } = start;
     if (open) {
-      if (fence && fence.col <= open.most && fence.mark[0] === open.mark[0] && fence.mark.length >= open.mark.length && !fence.after.trim()) open = null;
-    } else if (fence && !(fence.mark[0] === "`" && fence.after.includes("`"))) {
-      open = { mark: fence.mark, depth, most: fence.listed || fence.col > 3 ? fence.col + 3 : 3 };
+      if (mark[0] === open.mark[0] && mark.length >= open.mark.length && start.col <= reach(open.col, open.listed) && !after.trim()) open = null;
+    } else if (mark && !(mark[0] === "`" && after.includes("`"))) {
+      open = start;
       out.push("");
     } else out.push(line);
   }
