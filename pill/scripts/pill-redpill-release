@@ -589,7 +589,7 @@ check_windows_dist() { # dir version sums dry
   [ -f "$sums" ] || fail "no pill-v$v-windows-x86_64.sums beside the Windows files: nothing says what was built"
   for f in "$dir"/*; do
     is_windows_file "$(basename "$f")" || continue
-    windows_files "$v" | grep -qxF "$(basename "$f")" || fail "$(basename "$f") is not one of v$v's Windows files"
+    grep -qxF "$(basename "$f")" <<<"$(windows_files "$v")" || fail "$(basename "$f") is not one of v$v's Windows files"
   done
   while IFS= read -r f; do
     [ -f "$dir/$f" ] || fail "no $f: a Windows release is its tarball and its installer"
@@ -789,9 +789,11 @@ highest_version() {
 changelog_channel() { jq -r '.channel // empty' "$1"; }
 changelog_versions() { jq -r '.releases[]?.version // empty' "$1"; }
 
-# Whether the changelog has an entry for the version (v or not).
+# Whether the changelog has an entry for the version (v or not). Never a pipe
+# into grep -q, which ends at the match, the newest entry's first line: what
+# still writes to it dies of SIGPIPE, and pipefail calls the entry missing.
 changelog_has() { # file version
-  changelog_versions "$1" | sed 's/^v//' | grep -qxF "$2"
+  jq -e --arg v "$2" 'any(.releases[]?.version // empty; ltrimstr("v") == $v)' "$1" >/dev/null
 }
 
 # The live channel file into <out>: prints `found` or `none` (a 404, the

@@ -716,6 +716,19 @@ check "version_cmp orders N as a number" bash -c ". '$script'; [ \"\$(version_cm
 check "version_cmp orders the core first" bash -c ". '$script'; [ \"\$(version_cmp 0.1.1-redpill.9 0.2.0-redpill.1)\" = -1 ]"
 check "version_cmp: equal" bash -c ". '$script'; [ \"\$(version_cmp 1.2.3-redpill.4 1.2.3-redpill.4)\" = 0 ]"
 check "highest_version skips what is not Redpill" bash -c ". '$script'; [ \"\$(printf '0.1.1-redpill.2\n9.9.9\n0.1.1-redpill.10\nv0.1.1-redpill.3\n' | highest_version)\" = 0.1.1-redpill.10 ]"
+# An entry is found however long the changelog: this one's versions are more
+# than a pipe holds, the newest first, so a reader that ended at the match
+# (grep -q) would kill what writes to it, and pipefail say there is no entry.
+jq -n '{schema: 1, channel: "redpill", releases: [range(20000; 0; -1) | {version: "0.1.1-redpill.\(.)"}]}' >"$tmp/long.json"
+has() { bash -c '. "$1"; changelog_has "$2" "$3"' _ "$script" "$1" "$2"; }
+exits "changelog_has: the newest entry of a long changelog" 0 has "$tmp/long.json" 0.1.1-redpill.20000
+exits "  ... its oldest" 0 has "$tmp/long.json" 0.1.1-redpill.1
+exits "  ... none it does not have" 1 has "$tmp/long.json" 0.1.1-redpill.20001
+printf '{"releases":[{"title":"no version"},{"version":"v0.1.1-redpill.30"}]}\n' >"$tmp/vees.json"
+exits "  ... one written with a v, past one with no version" 0 has "$tmp/vees.json" 0.1.1-redpill.30
+exits "  ... never by a part of it" 1 has "$tmp/vees.json" 0.1.1-redpill.3
+exits "  ... never by a pattern" 1 has "$tmp/vees.json" 0.1.1-redpill..0
+exits "  ... none in a changelog with no releases" 1 has "$live1" 0.1.1-redpill.1
 check "next_seq after none is 1" bash -c ". '$script'; [ \"\$(next_seq none /dev/null)\" = 1 ]"
 check "next_seq after 7 is 8" bash -c ". '$script'; [ \"\$(next_seq found '$live1')\" = 8 ]"
 
@@ -1069,6 +1082,14 @@ says "  ... said" "$tmp/err" "looks for its updates at http://127.0.0.1:8899: fo
 exits "  ... as it is in one" 0 check_dist_of 1
 winsums "$tmp/winonly" https://releases.pill.dev
 exits "  ... one that looks at the live site passes both" 0 check_dist_of 0
+# Its two names written one at a time: a reader that ended at the first would
+# leave the second's writer a closed pipe, and the tarball called not Windows'.
+slow_names_dist() {
+  (cd "$tmp" && bash -c '. "$1"
+    windows_files() { printf "%s\n" "pill-v$1-windows-x86_64.tar.gz"; sleep 0.2; printf "%s\n" "pill-desktop-v$1-windows-x86_64.exe"; }
+    check_windows_dist "$2" 0.1.1-redpill.2 "$2.sums" 0' _ "$script" "$tmp/winonly")
+}
+exits "  ... however slowly its files' names are read" 0 slow_names_dist
 PATH="$no7z" exits "with no 7-Zip the installer is not passed for a publish" 1 check_dist_of 0
 says "  ... saying what is needed" "$tmp/err" "no 7-Zip (7z or 7zz) here to check v0.1.1-redpill.2's Windows installer with"
 PATH="$no7z" exits "  ... a dry run goes on" 0 check_dist_of 1
