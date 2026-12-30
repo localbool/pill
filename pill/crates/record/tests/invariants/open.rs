@@ -1,8 +1,8 @@
 //! Opening a record that is there already, as a hub does each time it
 //! starts: what it costs is said step by step, a look at whether a
 //! workspace has been made changes nothing in the file, and Memory's
-//! curated tier is still brought in step with the rows each time, however
-//! cheaply it is checked.
+//! curated tier is brought in step with the rows where the record does not
+//! say it is already (`curated_in_step.rs` holds when it does).
 //!
 //! `a_large_record_opens_step_by_step` is run by hand, in a release build,
 //! to time an open of a record of a busy workspace's size:
@@ -166,7 +166,8 @@ fn an_open_says_each_of_its_steps() {
     assert!(SqliteStore::open_reader(&path).unwrap().open_steps().is_empty());
 }
 
-/// What the check at each open is for: where the index and the rows differ
+/// What the check at an open is for, on a record a build before
+/// `curated_state` left: where the index and the rows differ
 /// (a project walled off since its posts were indexed, a document an older
 /// build wrote unredacted, one whose row is gone, one never written), the
 /// open puts the index right.
@@ -210,6 +211,8 @@ fn an_open_brings_the_curated_tier_in_step_with_rows_changed_under_it() {
         [beta.as_str()],
     )
     .unwrap();
+    // As the build that left it so would: with no word of its index.
+    conn.execute_batch("DROP TABLE curated_state").unwrap();
 
     drop(SqliteStore::open(&path).unwrap());
     let walled: Docs = alphas.into_iter().map(|(doc, _, body)| (doc, Some(wall.to_string()), body)).collect();
@@ -218,9 +221,12 @@ fn an_open_brings_the_curated_tier_in_step_with_rows_changed_under_it() {
 }
 
 /// Timed by hand (see the module's notes): a workspace whose board holds
-/// `PILL_OPEN_POSTS` posts of about 2.6 KB in one project, opened three
-/// times, each open said step by step. The first writes their documents,
-/// the others only check them, as a hub's start does.
+/// `PILL_OPEN_POSTS` posts of about 2.6 KB in one project, each open said
+/// step by step. The first writes their documents; the next two find them
+/// in step, as a hub's start does; the fourth checks every one, as every
+/// open did before the record said so (and as the first of a new build that
+/// reads the rows otherwise does); the last makes what a search finds them
+/// by again too, as the one after a search failed on it does.
 #[test]
 #[ignore = "a measurement, run by hand in a release build"]
 fn a_large_record_opens_step_by_step() {
@@ -263,14 +269,17 @@ fn a_large_record_opens_step_by_step() {
         post["body"] = body.into();
         conn.execute("INSERT INTO r_board_post (id, rev, created_rev, gone, body, project) VALUES (?1, 2, 2, 0, ?2, ?3)", params![id, post.to_string(), project.as_str()]).unwrap();
     }
-    conn.execute_batch("COMMIT").unwrap();
+    conn.execute_batch("DROP TABLE curated_state; COMMIT").unwrap();
     drop(conn);
     let began = Instant::now();
     assert!(SqliteStore::holds_workspace(&path).unwrap());
     eprintln!("{posts} posts: a look at whether a workspace is made: {:?}", began.elapsed());
-    for open in 1..=3 {
+    for (open, what) in [(1, "written"), (2, "in step"), (3, "in step"), (4, "checked whole"), (5, "put right")] {
+        if open >= 4 {
+            Connection::open(&path).unwrap().execute_batch(if open == 4 { "DROP TABLE curated_state" } else { "UPDATE curated_state SET dirty = 1" }).unwrap();
+        }
         let began = Instant::now();
         let store = SqliteStore::open(&path).unwrap();
-        eprintln!("open {open}: {:?} {:?}", began.elapsed(), store.open_steps());
+        eprintln!("open {open} ({what}): {:?} {:?}", began.elapsed(), store.open_steps());
     }
 }

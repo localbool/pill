@@ -10,6 +10,7 @@ mod common;
 mod contact_wikis;
 mod curated;
 mod curated_backfill;
+mod curated_in_step;
 mod decisions;
 mod memory;
 mod memory_filters;

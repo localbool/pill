@@ -28,6 +28,50 @@ use std::borrow::Cow;
 
 mod logins;
 
+/// The version of what [`secrets`] takes out. **Raise it with any change to
+/// what it leaves of a text** (a shape read otherwise, a mark reworded):
+/// Memory's curated index is redacted again, every document, the first time
+/// a build with another version opens a record (`crate::curated`), and only
+/// then. A prefix or a name added to, or taken out of, [`TOKEN_PREFIXES`],
+/// [`LONG_NAMES`], [`SHORT_NAMES`] or the words a login is told by
+/// ([`logins::WORDS`]) needs no new version: [`fingerprint`] tells it. A
+/// test holds this version to the code of both files, so none of it changes
+/// unseen (`the_rules_change_only_with_their_version`).
+///
+/// Version 2: logins as people write them down ([`logins`]).
+pub(crate) const RULES_VERSION: u32 = 2;
+
+/// A stable stamp of the words secrets are told by, as the tables of this
+/// file hold them: another where any of them is changed.
+pub(crate) fn fingerprint() -> u64 {
+    let names: Vec<&[&str]> = [LONG_NAMES, SHORT_NAMES].iter().chain(logins::WORDS).copied().collect();
+    fingerprint_of(TOKEN_PREFIXES, &names)
+}
+
+/// FNV-1a, 64 bits, over each table's length, then its words, each ended
+/// by a byte no text holds.
+fn fingerprint_of(prefixes: &[(&str, usize)], tables: &[&[&str]]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut add = |bytes: &[u8]| {
+        for byte in bytes.iter().chain(&[0xff]) {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    add(&(prefixes.len() as u64).to_le_bytes());
+    for (prefix, least) in prefixes {
+        add(prefix.as_bytes());
+        add(&(*least as u64).to_le_bytes());
+    }
+    for names in tables {
+        add(&(names.len() as u64).to_le_bytes());
+        for name in *names {
+            add(name.as_bytes());
+        }
+    }
+    hash
+}
+
 /// What a redacted token reads as.
 pub const TOKEN: &str = "[redacted token]";
 /// What a redacted private key block reads as.
@@ -754,6 +798,60 @@ fn cards(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Any word secrets are told by added, taken out, moved to another
+    /// table or read from another length is told by the fingerprint.
+    #[test]
+    fn the_fingerprint_tells_any_change_to_the_words_secrets_are_told_by() {
+        let (prefixes, long, short): (&[(&str, usize)], &[&str], &[&str]) = (&[("sk-", 20), ("hf_", 30)], &["password", "apikey"], &["token", "key"]);
+        let others = [
+            fingerprint_of(&[("sk-", 20), ("hf_", 30), ("npm_", 30)], &[long, short]),
+            fingerprint_of(&[("sk-", 20)], &[long, short]),
+            fingerprint_of(&[("sk-", 21), ("hf_", 30)], &[long, short]),
+            fingerprint_of(prefixes, &[&["password"], short]),
+            fingerprint_of(prefixes, &[&["password", "api", "key"], short]),
+            fingerprint_of(prefixes, &[&["password"], &["apikey", "token", "key"]]),
+            fingerprint_of(prefixes, &[long, &["token", "key", "pat"]]),
+            fingerprint_of(prefixes, &[long, short, &[]]),
+            fingerprint_of(prefixes, &[long, short, &["root"]]),
+            fingerprint_of(prefixes, &[long, short]),
+        ];
+        assert_eq!(others.iter().collect::<std::collections::BTreeSet<_>>().len(), others.len(), "{others:x?}");
+        assert_eq!(fingerprint(), fingerprint(), "the same each time");
+        // The words a login is told by are among them, each table.
+        let mut tables: Vec<&[&str]> = [LONG_NAMES, SHORT_NAMES].iter().chain(logins::WORDS).copied().collect();
+        assert_eq!(fingerprint(), fingerprint_of(TOKEN_PREFIXES, &tables));
+        for at in 0..tables.len() {
+            let whole = std::mem::take(&mut tables[at]);
+            assert_ne!(fingerprint(), fingerprint_of(TOKEN_PREFIXES, &tables), "without {whole:?}");
+            tables[at] = whole;
+        }
+    }
+
+    /// The code of the rules, at the version that says so: Memory's index is
+    /// redacted again only where [`RULES_VERSION`] moves, so a rule changed
+    /// without it would leave what is indexed already as it was. Where this
+    /// fails, the code of `redact.rs` or `redact/logins.rs` changed: raise
+    /// [`RULES_VERSION`] (of a table of words alone [`fingerprint`] tells
+    /// already), then put here the version and the hash it gives now.
+    /// Comments, blank lines, indents and tests are not in the hash.
+    #[test]
+    fn the_rules_change_only_with_their_version() {
+        const MADE_AT: (u32, &str) = (2, "06da2b1cf9786a11228546d46aabb393e7acc46a7fc88660144dcaa7a9d022b0");
+        let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
+        let code = |file: &'static str| {
+            let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
+            rules.filter(|line| !line.is_empty() && !line.starts_with("//")).collect::<Vec<_>>()
+        };
+        let modules: Vec<&str> = files.into_iter().flat_map(code).filter(|line| line.ends_with(';') && line.split(' ').any(|word| word == "mod")).collect();
+        assert_eq!(modules, ["mod logins;"], "a file of rules of its own is hashed here as well");
+        let mut hash = <sha2::Sha256 as sha2::Digest>::new();
+        for line in files.into_iter().flat_map(|file| code(file).into_iter().chain([""])) {
+            sha2::Digest::update(&mut hash, format!("{line}\n"));
+        }
+        let hash: String = sha2::Digest::finalize(hash).iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!((RULES_VERSION, hash.as_str()), MADE_AT, "what is redacted may have changed: raise RULES_VERSION with it, then put its hash here");
+    }
 
     #[test]
     fn plain_text_is_borrowed_untouched() {

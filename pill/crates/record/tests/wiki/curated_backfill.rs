@@ -120,6 +120,7 @@ fn a_record_opened_again_keeps_what_an_enrichment_gave_and_brings_back_what_a_wr
     conn.execute("UPDATE curated_fts SET alias = '' WHERE rowid = ?1", [fts]).unwrap();
     conn.execute("UPDATE r_wiki_page SET archived = 1 WHERE json_extract(body, '$.slug') = 'dunlin-gone'", []).unwrap();
     drop(conn);
+    before_state(&path);
 
     // Opened again: in step with its rows, what its enrichment gave kept.
     let store = SqliteStore::open(&path).unwrap();
@@ -202,6 +203,13 @@ fn shape(path: &std::path::Path) -> Vec<(String, Option<String>)> {
     let mut stmt = conn.prepare("SELECT name, sql FROM sqlite_master WHERE name IN ('curated_doc', 'curated_doc_scope', 'curated_fts') ORDER BY name").unwrap();
     let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
     rows
+}
+
+/// A record as a build before `curated_state` leaves it: with no word of
+/// whether its index is in step, so it is checked when next opened. (What
+/// an open does where the record does say so is `curated_in_step.rs`'s.)
+fn before_state(path: &std::path::Path) {
+    raw(path, "DROP TABLE curated_state");
 }
 
 fn raw(path: &std::path::Path, sql: &str) {
@@ -300,6 +308,10 @@ fn a_record_opened_again_unchanged_keeps_every_kind_byte_for_byte() {
     for _ in 0..2 {
         drop(SqliteStore::open(&path).unwrap());
         assert_eq!(tier(&path), before, "opened again, nothing in the tier changes");
+        // And so every time where each document is checked.
+        before_state(&path);
+        drop(SqliteStore::open(&path).unwrap());
+        assert_eq!(tier(&path), before, "checked, nothing in the tier changes");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -352,6 +364,7 @@ fn a_record_opened_again_takes_out_what_supersedes_nothing_now_and_derives_its_w
              UPDATE curated_doc SET audience = 'contact' WHERE doc_id = '{removed_doc}';"
         ),
     );
+    before_state(&path);
     assert_eq!(doc_column(&path, &removed_doc, "audience").as_deref(), Some("contact"), "the premise: a stale wall under the index");
     assert_eq!(doc_column(&path, &stint_old, "superseded_by").as_deref(), Some(stint_new.as_str()));
     assert_eq!(doc_column(&path, &knot_old, "superseded_by").as_deref(), Some(knot_new.as_str()));
@@ -411,6 +424,7 @@ fn a_record_opened_again_redacts_what_the_index_carries_as_the_rules_now_redact(
     conn.execute("UPDATE curated_fts SET alias = ?2 WHERE rowid = (SELECT fts FROM curated_doc WHERE doc_id = ?1)", rusqlite::params![plover, leaked]).unwrap();
     conn.execute("UPDATE curated_doc SET title = 'Avocet token sk-ant-api03-ZyXwVuTsRqPoNmLkJiHg' WHERE doc_id = ?1", [&avocet]).unwrap();
     drop(conn);
+    before_state(&path);
 
     let store = SqliteStore::open(&path).unwrap();
     for doc in [&plover, &avocet] {
@@ -487,7 +501,8 @@ fn a_curated_tier_that_cannot_be_brought_in_step_is_rolled_back_and_made_again()
     let (dir, path, built, old) = shaped("broken");
     // The shape is this build's, but nothing indexed may be taken out (a
     // trigger an older build left), and one document is stale, so
-    // bringing it in step fails in SQL.
+    // bringing it in step fails in SQL. The record still says it is in
+    // step: the trigger alone has it checked.
     raw(
         &path,
         &format!(

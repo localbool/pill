@@ -193,6 +193,14 @@ fn refusable<T>(done: R<T>) -> Result<T, StoreError> {
     })
 }
 
+/// What was done in `tx`, committed where it was done, rolled back where
+/// it was not.
+fn kept<T>(tx: rusqlite::Transaction<'_>, done: R<T>) -> R<T> {
+    let done = done?;
+    tx.commit()?;
+    Ok(done)
+}
+
 impl From<Stop> for StoreError {
     fn from(stop: Stop) -> StoreError {
         match stop {
@@ -677,6 +685,10 @@ pub const READER_MMAP_BYTES: i64 = 64 * 1024 * 1024;
 /// folded it back: 64 MiB.
 pub const WAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;
 
+/// Set to `1`, every open checks Memory's curated tier whole against the
+/// rows, whatever the record says of it: for a look at a record in doubt.
+const RECONCILE_ENV: &str = "PILL_CURATED_RECONCILE";
+
 /// Why a command with `expect` from anyone but a member or the hub is
 /// refused. It names no row, so it reads the same whatever was named.
 const EXPECT_REFUSED: &str = "`expect` is a member's: send the command without it";
@@ -1006,8 +1018,8 @@ impl SqliteStore {
     /// the whole of it: `file` (the file opened and its version read, its
     /// log recovered), `pragmas`, `migrate` (the steps from an older
     /// schema), `tables` (the tables and indexes there, made where not),
-    /// `curated` (Memory's curated tier brought in step), `verify` and
-    /// `last`. Empty for a reader.
+    /// `curated` (Memory's curated tier brought in step, or found to be),
+    /// `verify` and `last`. Empty for a reader.
     pub fn open_steps(&self) -> &[(&'static str, Duration)] {
         &self.opened
     }
@@ -1157,7 +1169,7 @@ impl SqliteStore {
     fn with(mut conn: Connection, mut laps: schema::Laps) -> Result<SqliteStore, StoreError> {
         // A record written by a newer build is refused before anything,
         // even the journal mode, is written to it.
-        migrate::refuse_newer(&conn, CURRENT_SCHEMA_VERSION)?;
+        let found = migrate::refuse_newer(&conn, CURRENT_SCHEMA_VERSION)?;
         laps.lap("file");
         conn.execute_batch(&format!(
             "PRAGMA journal_mode = WAL;\
@@ -1179,7 +1191,10 @@ impl SqliteStore {
         laps.lap("migrate");
         // Indexes this version declares that the record lacks are made, as
         // they always were; a table or column that differs is refused.
-        schema::create_timed(&conn, &mut laps)?;
+        // A step may have written any row, so what it left is checked whole;
+        // so is it where whoever runs the hub asks for it.
+        let check = found != CURRENT_SCHEMA_VERSION || std::env::var_os(RECONCILE_ENV).is_some_and(|set| set == "1");
+        schema::create_timed(&conn, &mut laps, check)?;
         schema::verify(&conn)?;
         crate::reduce::remote::keep_said_off(&conn)?;
         laps.lap("verify");
@@ -3862,6 +3877,16 @@ impl SqliteStore {
             .optional()?)
     }
 
+    /// What a read or a write of Memory's curated tier gave, its own
+    /// transaction over: where it failed because the tier is damaged, the
+    /// next open is told so ([`crate::curated::note_damage`]).
+    fn curated<T>(&self, done: R<T>) -> Result<T, StoreError> {
+        if let Err(Stop::Sql(err)) = &done {
+            crate::curated::note_damage(&self.conn, self.reader, err);
+        }
+        refusable(done)
+    }
+
     /// Memory's curated tier (`curated_fts`, schema 5): the documents of
     /// `kinds` that hold any of `words` (as [`Self::curated_terms`] takes
     /// them), best first by BM25, said within `[after, before)`, at most
@@ -3872,7 +3897,7 @@ impl SqliteStore {
     #[allow(clippy::too_many_arguments)]
     pub fn curated_search(&self, reach: &crate::curated::CuratedReach, words: &str, kinds: &[&str], after: Option<Millis>, before: Option<Millis>, limit: u32) -> Result<Vec<crate::curated::CuratedHit>, StoreError> {
         let terms = recall_terms(words);
-        refusable(crate::curated::search(&self.conn, reach, &terms, kinds, after, before, limit))
+        self.curated(crate::curated::search(&self.conn, reach, &terms, kinds, after, before, limit))
     }
 
     /// The documents named by `ids` (`<kind>:<row id>`, three at most) of
@@ -3881,7 +3906,7 @@ impl SqliteStore {
     /// an id from outside the record (a planner's answer) never reads a
     /// document the caller could not have found.
     pub fn curated_get_by_ids(&self, reach: &crate::curated::CuratedReach, ids: &[String], kinds: &[&str], after: Option<Millis>, before: Option<Millis>) -> Result<Vec<crate::curated::CuratedHit>, StoreError> {
-        refusable(crate::curated::get_by_ids(&self.conn, reach, ids, kinds, after, before))
+        self.curated(crate::curated::get_by_ids(&self.conn, reach, ids, kinds, after, before))
     }
 
     /// The catalogue Memory's planner chooses from: ids, kinds, titles and
@@ -3889,13 +3914,13 @@ impl SqliteStore {
     /// board posts, then the `matched` that hold the most of `words`).
     pub fn curated_catalogue(&self, reach: &crate::curated::CuratedReach, words: &str, kinds: &[&str], newest: u32, matched: u32) -> Result<Vec<crate::curated::CatalogueEntry>, StoreError> {
         let terms = recall_terms(words);
-        refusable(crate::curated::catalogue(&self.conn, reach, &terms, kinds, newest, matched))
+        self.curated(crate::curated::catalogue(&self.conn, reach, &terms, kinds, newest, matched))
     }
 
     /// Every superseded document of `kinds` `reach` lets in whose newer
     /// document it lets in too, at most `limit`, newest first.
     pub fn curated_superseded(&self, reach: &crate::curated::CuratedReach, kinds: &[&str], limit: u32) -> Result<Vec<crate::curated::Superseded>, StoreError> {
-        refusable(crate::curated::superseded(&self.conn, reach, kinds, limit))
+        self.curated(crate::curated::superseded(&self.conn, reach, kinds, limit))
     }
 
     /// Of the documents a caller found (by id, and wiki pages by project
@@ -3903,13 +3928,13 @@ impl SqliteStore {
     /// along its chain that `reach` lets in (every hop held to it in SQL,
     /// cycle-safe and bounded): only those named are read.
     pub fn curated_superseded_for(&self, reach: &crate::curated::CuratedReach, doc_ids: &[String], pages: &[(ProjectId, String)]) -> Result<Vec<crate::curated::Superseded>, StoreError> {
-        refusable(crate::curated::superseded_for(&self.conn, reach, doc_ids, pages))
+        self.curated(crate::curated::superseded_for(&self.conn, reach, doc_ids, pages))
     }
 
     /// What an enrichment of one curated document is made from: none for
     /// one not there, not enriched, or a contact's.
     pub fn curated_enrich_source(&self, doc_id: &str, candidates_most: u32) -> Result<Option<crate::curated::EnrichSource>, StoreError> {
-        refusable(crate::curated::enrich_source(&self.conn, doc_id, candidates_most))
+        self.curated(crate::curated::enrich_source(&self.conn, doc_id, candidates_most))
     }
 
     /// Writes what an enrichment of `doc_id` gave (alias phrases, the
@@ -3919,16 +3944,15 @@ impl SqliteStore {
     /// writes, between commands.
     pub fn curated_apply_enrichment(&self, doc_id: &str, stamp: &str, aliases: &[String], replaces: &[String]) -> Result<crate::curated::Enriched, StoreError> {
         let tx = self.conn.unchecked_transaction()?;
-        let done = refusable(crate::curated::apply_enrichment(&tx, doc_id, stamp, aliases, replaces))?;
-        tx.commit()?;
-        Ok(done)
+        let done = crate::curated::apply_enrichment(&tx, doc_id, stamp, aliases, replaces);
+        self.curated(kept(tx, done))
     }
 
     /// The next curated documents of `kinds` after `at` for a backfill's
     /// walk, at most `limit`, in a stable order, with where the walk stands
     /// after them (none: done).
     pub fn curated_backfill_ids(&self, kinds: &[&str], at: &crate::curated::BackfillAt, limit: u32) -> Result<(Vec<String>, crate::curated::BackfillAt), StoreError> {
-        refusable(crate::curated::doc_ids_after(&self.conn, kinds, at, limit))
+        self.curated(crate::curated::doc_ids_after(&self.conn, kinds, at, limit))
     }
 
     /// The curated documents of `kinds` after `at` (at most `limit`) made
@@ -3938,20 +3962,19 @@ impl SqliteStore {
     /// between commands. How many, and where the walk stands after them.
     pub fn curated_refresh(&self, kinds: &[&str], at: &crate::curated::BackfillAt, limit: u32) -> Result<(usize, crate::curated::BackfillAt), StoreError> {
         let tx = self.conn.unchecked_transaction()?;
-        let done = refusable(crate::curated::refresh_after(&tx, kinds, at, limit))?;
-        tx.commit()?;
-        Ok(done)
+        let done = crate::curated::refresh_after(&tx, kinds, at, limit);
+        self.curated(kept(tx, done))
     }
 
     /// How many documents the curated tier holds: one count (Wave HM-6's
     /// BM25 floor reads it with every turn it weighs).
     pub fn curated_doc_count(&self) -> Result<u64, StoreError> {
-        refusable(crate::curated::doc_count(&self.conn))
+        self.curated(crate::curated::doc_count(&self.conn))
     }
 
     /// How much of the curated tier is enriched and superseded, per kind.
     pub fn curated_stats(&self) -> Result<crate::curated::CuratedStats, StoreError> {
-        refusable(crate::curated::stats(&self.conn))
+        self.curated(crate::curated::stats(&self.conn))
     }
 
     /// A question's words as the curated tier is searched for them: lower
@@ -5842,6 +5865,12 @@ fn write_events(conn: &Connection, events: &[Event]) -> R<()> {
             event.detail.to_string(),
         ])?;
     }
+    // The one place an event is written: what Memory's curated tier says it
+    // is in step with moves in the same transaction. One change's events
+    // have one revision, and numbers in a row.
+    if let (Some(first), Some(last)) = (events.first(), events.last()) {
+        crate::curated::advanced(conn, last.rev, first.seq, last.seq)?;
+    }
     Ok(())
 }
 
@@ -6328,6 +6357,7 @@ impl SqliteStore {
                     Err(error) => {
                         let _ = self.conn.execute_batch("ROLLBACK");
                         (self.rev, self.seq) = before;
+                        crate::curated::note_damage(&self.conn, self.reader, &error);
                         Err(Rejected::Failed { error: error.to_string() })
                     }
                 }
@@ -6335,6 +6365,11 @@ impl SqliteStore {
             Err(stop) => {
                 let _ = self.conn.execute_batch("ROLLBACK");
                 (self.rev, self.seq) = before;
+                // A document the change wrote may be what failed: said
+                // once nothing of the change is left.
+                if let Stop::Sql(error) = &stop {
+                    crate::curated::note_damage(&self.conn, self.reader, error);
+                }
                 Err(stop.into_rejected())
             }
         };
@@ -6362,6 +6397,11 @@ impl SqliteStore {
             return (failed(error.to_string(), commands.len()), spans.timing());
         }
         let mut results = Vec::with_capacity(commands.len());
+        // The first error of a command that says the index is damaged: told
+        // once this transaction is over. Inside it SQLite may take no write
+        // after a damaged page, not even past the rollback to a savepoint,
+        // and a commit that fails would undo it.
+        let mut damage = None;
         for command in commands {
             let before = (self.rev, self.seq);
             let step = match self.conn.execute_batch("SAVEPOINT one") {
@@ -6376,16 +6416,31 @@ impl SqliteStore {
                 Err(stop) => {
                     let _ = self.conn.execute_batch("ROLLBACK TO one; RELEASE one");
                     (self.rev, self.seq) = before;
-                    results.push(Err(stop.into_rejected()));
+                    results.push(Err(match stop {
+                        Stop::Sql(error) => {
+                            let rejected = Rejected::Failed { error: error.to_string() };
+                            if damage.is_none() && crate::curated::damaged(&error) {
+                                damage = Some(error);
+                            }
+                            rejected
+                        }
+                        stop => stop.into_rejected(),
+                    }));
                 }
             }
         }
         let committing = Instant::now();
         let committed = self.conn.execute_batch("COMMIT");
         spans.commit = committing.elapsed();
-        if let Err(error) = committed {
+        if committed.is_err() {
             let _ = self.conn.execute_batch("ROLLBACK");
             (self.rev, self.seq) = start;
+        }
+        // Whichever way it ended, and whatever the commit itself failed on.
+        for error in damage.iter().chain(committed.as_ref().err()) {
+            crate::curated::note_damage(&self.conn, self.reader, error);
+        }
+        if let Err(error) = committed {
             return (failed(error.to_string(), commands.len()), spans.timing());
         }
         for applied in results.iter().flatten() {
@@ -6490,8 +6545,10 @@ impl SqliteStore {
             Ok(events) => {
                 let at = Instant::now();
                 if let Err(error) = self.conn.execute_batch("COMMIT") {
+                    // Never left open: no change after it could begin.
                     let _ = self.conn.execute_batch("ROLLBACK");
                     self.check_ins.undone();
+                    crate::curated::note_damage(&self.conn, self.reader, &error);
                     return Err(error.into());
                 }
                 t.commit_ms = whole_ms(at.elapsed());
@@ -6518,6 +6575,9 @@ impl SqliteStore {
             Err(stop) => {
                 let _ = self.conn.execute_batch("ROLLBACK");
                 self.check_ins.undone();
+                if let Stop::Sql(error) = &stop {
+                    crate::curated::note_damage(&self.conn, self.reader, error);
+                }
                 Err(stop.into())
             }
         }

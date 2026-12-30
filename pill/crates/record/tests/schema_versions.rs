@@ -398,6 +398,7 @@ fn a_record_made_new_and_one_brought_up_have_one_shape() {
         "table curated_doc on curated_doc",
         "index curated_doc_scope on curated_doc",
         "table curated_fts on curated_fts",
+        "table curated_state on curated_state",
         "table r_outward_action on r_outward_action",
         "index r_outward_action_i0 on r_outward_action",
         "index r_outward_action_i1 on r_outward_action",

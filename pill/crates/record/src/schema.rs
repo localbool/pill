@@ -816,19 +816,20 @@ impl Laps {
 
 /// The whole record as this build writes it, on an empty file.
 pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
-    create_timed(conn, &mut Laps::start())
+    create_timed(conn, &mut Laps::start(), true)
 }
 
 /// [`create`], as every open runs it, its time told apart: the tables and
 /// indexes (`tables`), and Memory's curated tier made or brought in step
-/// (`curated`), which reads every curated row there is.
-pub(crate) fn create_timed(conn: &Connection, laps: &mut Laps) -> rusqlite::Result<()> {
+/// (`curated`), which reads every curated row there is unless the record
+/// says it is in step already and `check` does not ask for it anyway.
+pub(crate) fn create_timed(conn: &Connection, laps: &mut Laps, check: bool) -> rusqlite::Result<()> {
     create_first(conn)?;
     create_wiki(conn)?;
     create_assistant(conn)?;
     create_wiki_assets(conn)?;
     laps.lap("tables");
-    ensure_curated(conn)?;
+    ensure_curated(conn, check)?;
     laps.lap("curated");
     create_outward_actions(conn)?;
     create_skills_mcp(conn)?;
@@ -1014,24 +1015,73 @@ pub(crate) fn create_curated(conn: &Connection) -> rusqlite::Result<()> {
 /// the index's alone, with no row to make them again from, so opening a
 /// record never drops them.
 ///
-/// The tier is a derived index, so it never keeps a record from opening:
-/// where its tables are not the shape this build makes
-/// ([`crate::curated::shaped_as_built`]), or bringing them in step fails
-/// in SQL (a damaged FTS table, a trigger an older build left), what that
-/// did is rolled back and the tier is made again from the live rows.
-pub(crate) fn ensure_curated(conn: &Connection) -> rusqlite::Result<()> {
+/// Bringing it in step reads every curated row, so it is left out where the
+/// record says nothing has changed since it was last done
+/// ([`crate::curated::in_step`]), unless `check` asks for it: a schema step
+/// ran on this open, or whoever runs the hub wants it. Whatever is done
+/// here, `curated_state` says so in the same transaction.
+///
+/// The tier is a derived index, so what is wrong with it is put right here,
+/// and as little as can be keeps a record from opening:
+///
+/// - Where looking at it fails in SQL, or a search or a change failed on it
+///   since ([`crate::curated::doubted`]), what a search finds documents by
+///   is made again first ([`crate::curated::mend`]), in a transaction of its
+///   own. Where that fails (a page of the file is damaged, which can be
+///   neither cleared nor dropped), all of it is rolled back and the tier is
+///   brought in step as it is: searches go on failing, the record opens, and
+///   `curated_state` stays `dirty`, so the next open tries again.
+/// - Where its tables are not the shape this build makes
+///   ([`crate::curated::shaped_as_built`]), or bringing them in step fails
+///   (a table of its own gone, a trigger an older build left), what that did
+///   is rolled back and the tier is made again from the live rows. Only
+///   where that fails too is the record not opened: who may be given each
+///   document could not be checked.
+pub(crate) fn ensure_curated(conn: &Connection, check: bool) -> rusqlite::Result<()> {
     let there: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('curated_doc', 'curated_fts')", [], |row| row.get(0))?;
     if there != 2 {
-        return create_curated(conn);
+        return in_savepoint(conn, "curated_create", make_curated);
     }
     if !crate::curated::shaped_as_built(conn)? {
         eprintln!("pill-record: the curated tier's tables are not the shape this build makes: made again from the live rows (what enrichments wrote is let go)");
-        return in_savepoint(conn, "curated_rebuild", create_curated);
+        return in_savepoint(conn, "curated_rebuild", make_curated);
     }
+    if !check {
+        match crate::curated::in_step(conn) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(err) if transient(&err) => return Err(err),
+            Err(err) => eprintln!("pill-record: warning: the curated tier does not read ({err}): checked whole"),
+        }
+    }
+    let doubted = match crate::curated::doubted(conn) {
+        Ok(doubted) => doubted,
+        Err(err) if transient(&err) => return Err(err),
+        Err(_) => true,
+    };
+    // Never inside another transaction, the check's below or a caller's:
+    // where it fails on a damaged page, SQLite takes no write after it, not
+    // even past a rollback to a savepoint, until the whole transaction is
+    // rolled back. An open has none here; a caller's leaves it to the next.
+    let mended = !doubted
+        || conn.is_autocommit()
+            && match in_savepoint(conn, "curated_mend", crate::curated::mend) {
+                Ok(()) => true,
+                Err(err) if transient(&err) => return Err(err),
+                Err(err) => {
+                    eprintln!("pill-record: warning: what Memory's curated index is searched by could not be made again ({err}): left as it is, to be tried again at the next open");
+                    false
+                }
+            };
     // In one transaction where none is open (one commit, not one a
     // write); inside the caller's where one is. A failure is rolled back
     // to here, never half applied.
-    match in_savepoint(conn, "curated_reconcile", crate::curated::reconcile) {
+    let bring_in_step = |conn: &Connection| {
+        crate::curated::make_state(conn)?;
+        crate::curated::reconcile(conn)?;
+        crate::curated::mark_in_step(conn, mended)
+    };
+    match in_savepoint(conn, "curated_reconcile", bring_in_step) {
         Ok(()) => Ok(()),
         // Busy, locked, a full disk, an I/O error: nothing is wrong with
         // the tier, so what enrichments wrote is never let go for it. The
@@ -1042,9 +1092,17 @@ pub(crate) fn ensure_curated(conn: &Connection) -> rusqlite::Result<()> {
         }
         Err(err) => {
             eprintln!("pill-record: warning: the curated tier could not be brought in step ({err}): rolled back, and made again from the live rows (what enrichments wrote is let go)");
-            in_savepoint(conn, "curated_rebuild", create_curated)
+            in_savepoint(conn, "curated_rebuild", make_curated)
         }
     }
+}
+
+/// The curated tier made from the live rows ([`create_curated`]), and said
+/// to be in step with them.
+fn make_curated(conn: &Connection) -> rusqlite::Result<()> {
+    crate::curated::make_state(conn)?;
+    create_curated(conn)?;
+    crate::curated::mark_in_step(conn, true)
 }
 
 /// Whether an error says nothing of the tier itself, only of this moment:
@@ -1056,19 +1114,21 @@ fn transient(err: &rusqlite::Error) -> bool {
 }
 
 /// `step` in a savepoint of its own: released where it succeeds, rolled
-/// back to where it began where it fails. A transaction of its own where
-/// none is open; nested in the caller's where one is.
+/// back to where it began where it, or its release, fails. A transaction of
+/// its own where none is open, rolled back whole and never left open; nested
+/// in the caller's where one is.
 fn in_savepoint(conn: &Connection, name: &str, step: impl FnOnce(&Connection) -> rusqlite::Result<()>) -> rusqlite::Result<()> {
+    let own = conn.is_autocommit();
     conn.execute_batch(&format!("SAVEPOINT {name}"))?;
-    match step(conn) {
-        Ok(()) => conn.execute_batch(&format!("RELEASE {name}")),
-        Err(err) => {
-            if let Err(undo) = conn.execute_batch(&format!("ROLLBACK TO {name}; RELEASE {name}")) {
-                eprintln!("pill-record: the curated tier's step was not rolled back: {undo}");
-            }
-            Err(err)
+    let done = step(conn).and_then(|()| conn.execute_batch(&format!("RELEASE {name}")));
+    // SQLite rolls some failures back whole by itself (a full disk).
+    if done.is_err() && !conn.is_autocommit() {
+        let undo = if own { "ROLLBACK".to_owned() } else { format!("ROLLBACK TO {name}; RELEASE {name}") };
+        if let Err(undo) = conn.execute_batch(&undo) {
+            eprintln!("pill-record: the curated tier's step was not rolled back: {undo}");
         }
     }
+    done
 }
 
 /// The sixth step (schema version 6): the outward actions threads record

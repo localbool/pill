@@ -1395,6 +1395,8 @@ pub(crate) fn project_set_compartment(ctx: &mut Ctx, a: &ProjectSetCompartment) 
     }
     row.compartment = a.compartment.clone();
     ctx.put(&mut row)?;
+    // Memory's curated documents of it are behind the same wall at once.
+    crate::curated::set_project_compartment(ctx.conn, &row.id, row.compartment.as_ref())?;
     let words = match &a.compartment {
         Some(c) => ctx.need::<Compartment>(c.as_str())?.name,
         None => "no compartment".to_owned(),

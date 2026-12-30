@@ -128,6 +128,10 @@ pub(crate) fn purge(ctx: &mut Ctx, a: &RetentionPurge) -> R<Output> {
                 let Some(mut ask) = ctx.get::<Ask>(&id)? else { continue };
                 ask.retention_sources.retain(|s| !takes(s));
                 scrub_ask(&mut ask);
+                // Its words leave Memory's curated tier whole, before it is
+                // written anew: no alias kept, and an answered one indexed
+                // as it reads now, as a check of the index would leave it.
+                crate::curated::on_remove(ctx.conn, RowKind::Ask, &id)?;
                 if ask.state == AskState::Open {
                     // Asked of nobody any more: withdrawn as the record's
                     // own doing, what waits on its answer let go.
@@ -135,8 +139,6 @@ pub(crate) fn purge(ctx: &mut Ctx, a: &RetentionPurge) -> R<Output> {
                 } else {
                     ctx.put(&mut ask)?;
                 }
-                // Its words leave Memory's curated tier whole: no alias kept.
-                crate::curated::on_remove(ctx.conn, RowKind::Ask, &id)?;
                 scrub_events(ctx.conn, RowKind::Ask, &id, ASK_EVENT_WORDS)?;
                 asks += 1;
             }

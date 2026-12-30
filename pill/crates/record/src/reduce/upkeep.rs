@@ -474,7 +474,12 @@ pub(crate) fn scrub_tool_userinfo(ctx: &mut Ctx) -> R<usize> {
                 ctx.put(&mut ask)?;
                 ctx.emit(EventKind::AskUpdated, ctx::row_ref(&ask), json!({ "by": ctx.actor, "reason": "an address it quoted with a user name, token or password in it was cut", "scrubbed": parts }));
             }
-            Err(_) => write_body(ctx, RowKind::Ask, &id, &body)?,
+            Err(_) => {
+                write_body(ctx, RowKind::Ask, &id, &body)?;
+                // Not through `Ctx::put`, so Memory's index is told here: a
+                // document an earlier hub made of it, uncut, goes.
+                crate::curated::on_put(ctx.conn, RowKind::Ask, &id, &body.to_string(), ctx.now)?;
+            }
         }
         changed += 1;
     }
