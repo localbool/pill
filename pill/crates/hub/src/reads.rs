@@ -7643,6 +7643,15 @@ pub(crate) fn rewind_version(versions: &[pill_proto::ThreadVersion], asked: Opti
 /// It touches no file, its node takes no checkpoint for it, and it is no
 /// turn to the member. One opened by a message, or a harness's own that did
 /// anything at all, counts, compacted on its way or not.
+///
+/// A member's message run again after its turn failed is not written a
+/// second time ([`pill_proto::QueuedMessage::in_transcript`]), so a run that
+/// fails again with nothing said has no message and no piece of its own, as
+/// a refused compaction has none. Its start tells them apart: it says a
+/// member's message opens it (`TurnMark::Started::member`), as a
+/// compaction's never does. Its node took a checkpoint for it, so left out
+/// it would hide another turn that has none. The same run of a message of
+/// the hub's or another thread's has no such word and is still not counted.
 #[derive(Default)]
 struct TurnsRead {
     /// The turn open now: where it began, and whether it counts.
@@ -7657,9 +7666,10 @@ impl TurnsRead {
         use pill_proto::transcript::EntryBody;
         use pill_proto::wire::TurnMark;
         match &piece.turn {
-            Some(TurnMark::Started { .. }) => {
+            Some(TurnMark::Started { member, .. }) => {
                 let closed = self.close();
-                self.open = Some((piece.seq, std::mem::take(&mut self.said)));
+                let said = std::mem::take(&mut self.said);
+                self.open = Some((piece.seq, said || *member));
                 return closed;
             }
             Some(TurnMark::Ended { .. }) => {
@@ -18048,6 +18058,41 @@ mod rewind_targets {
         assert_eq!(counts(1), (4, 4), "the member's turn running now is one");
         drop(transcripts);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A member's message run again after its turn failed is not written a
+    /// second time: a run that fails again with nothing said still counts,
+    /// by its start alone, and never hides a turn with no checkpoint. A
+    /// compaction refused between them has the same pieces and does not.
+    #[test]
+    fn a_run_again_that_wrote_nothing_is_a_turn_and_a_refused_compaction_is_not() {
+        let mut ids = IdGen::new();
+        let (member, thread): (MemberId, ThreadId) = (ids.id(1), ids.id(1));
+        let piece = |entry: Option<EntryBody>, turn: Option<TurnMark>| EntryFrame { thread: thread.clone(), seq: 0, at: 0, block: 0, open: false, entry, detail: None, turn, ask: None, retract: false };
+        let said = || piece(Some(EntryBody::Message { from: MessageFrom::Member { member: member.clone() }, text: "Count the links".into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: None }), None);
+        let started = |member: bool| piece(None, Some(TurnMark::Started { harness: None, model: None, member, grant: None, turn_id: None }));
+        let failed = || piece(None, Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("400".into()), how: None, grant: None, prompt_persisted: false, turn_id: None }));
+        // The starts of the turns counted, numbered from 1.
+        let counted = |pieces: Vec<EntryFrame>| -> Vec<u64> {
+            let mut turns = TurnsRead::default();
+            let mut began: Vec<u64> = pieces.into_iter().zip(1..).filter_map(|(piece, seq)| turns.read(&EntryFrame { seq, ..piece })).collect();
+            began.extend(turns.close());
+            began
+        };
+
+        // First run (2), a refused compaction (4), two silent runs (6, 8).
+        let pieces = vec![said(), started(true), failed(), started(false), failed(), started(true), failed(), started(true), failed()];
+        assert_eq!(counted(pieces), [2, 6, 8]);
+        // The first run had no checkpoint, the two after it had one each.
+        let target = RewindTarget { turns_after: 3, ..RewindTarget::default() };
+        assert_eq!(turns_without_checkpoints(&target, true, 2, 0), 1, "the first is not hidden by theirs");
+        // One running now, nothing said yet, is a turn too.
+        assert_eq!(counted(vec![said(), started(true), failed(), started(true)]), [2, 4]);
+        // Of the hub's or another thread's message, nothing tells it from a
+        // compaction: not counted, until it does anything at all.
+        assert_eq!(counted(vec![said(), started(true), failed(), started(false), failed()]), [2]);
+        let text = piece(Some(EntryBody::Text { text: "On it".into() }), None);
+        assert_eq!(counted(vec![said(), started(true), failed(), started(false), text, failed()]), [2, 4]);
     }
 }
 

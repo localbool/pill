@@ -2430,6 +2430,21 @@ impl Runner {
         message.in_transcript = tokio::task::spawn_blocking(move || message_shown(&transcripts, &id, since, u64::MAX, &asked, &prompts)).await.unwrap_or(false);
     }
 
+    /// [`Runner::note_shown`] of a held turn's message whose run again ended
+    /// at piece `seq`, for an end the record was never told of
+    /// ([`Runner::settle_untold_end`]): kept in flight, so it is held again
+    /// saying so, and what its next run writes is looked for after that end,
+    /// as when its end is told ([`Runner::unanswered`]). An end known before
+    /// the message was last handed says nothing of that run.
+    pub(super) async fn note_held_shown(&mut self, thread: &ThreadId, seq: u64) {
+        let Some((since, mut message)) = self.in_flight.get(thread).filter(|flight| flight.held && flight.since_seq < seq).map(|flight| (flight.since_seq, flight.message.clone())) else { return };
+        self.note_shown(thread, since, &mut message).await;
+        if let Some(flight) = self.in_flight.get_mut(thread) {
+            flight.message.in_transcript = message.in_transcript;
+            flight.since_seq = seq;
+        }
+    }
+
     /// The message a turn cut under it at `seq` was handed from its queue
     /// (a member's, a peer's, a held message's run again) is let go, as
     /// any cut turn's is ([`Runner::unanswered`]); where its harness wrote
@@ -4452,6 +4467,10 @@ impl Runner {
             // An outage probe failing on it again is neither held
             // nor run again: the watch stops it again below.
             let probe_failed = self.outage_probe_failed(&row.id, view.error.as_deref());
+            // What that run wrote of the message it was handed (a steer
+            // joined to it makes its words new) is noted before it is held,
+            // so its next run shows none of it a second time.
+            Box::pin(self.note_held_shown(&row.id, view.ended_seq)).await;
             if !probe_failed && view.error.as_deref().is_some_and(retryable) && self.hold(&row.id, view.ended_seq, view.error.as_deref().unwrap_or_default(), retried, None).await {
                 return true;
             }

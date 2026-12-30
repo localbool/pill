@@ -45,7 +45,13 @@ struct Shown {
 
 impl Shown {
     async fn start(scratch: &Scratch) -> Shown {
-        let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_RETRY_LEAST_MS", "100"), ("PILL_HUB_RETRY_MS", "400")]);
+        Shown::start_with(scratch, &[]).await
+    }
+
+    /// [`Shown::start`] on a hub with `env` too.
+    async fn start_with(scratch: &Scratch, env: &[(&str, &str)]) -> Shown {
+        let env = [&[("PILL_HUB_RETRY_LEAST_MS", "100"), ("PILL_HUB_RETRY_MS", "400")], env].concat();
+        let hub = HubProcess::start(&scratch.dir, &env);
         let mut client = hub.client();
         client.harness("a-harness");
         let (node_id, key) = hub.pair("the laptop");
@@ -274,6 +280,43 @@ async fn a_held_turns_message_is_shown_again_only_with_what_joined_it() {
     s.runs(&third, failed(REJECTED)).await;
     assert_eq!(s.put_back(), (joined.clone(), true), "shown by the run that failed");
     assert_eq!(s.shown(), ["Count the links".to_owned(), joined]);
+}
+
+/// The run a steer joined writes the new words, then stops at the limit
+/// again, and that end never reaches the runner
+/// (`PILL_HUB_TEST_DROP_END_MARKS`): a reconcile reads it first, as its node
+/// comes back or as the hub starts again. The next run says the words are
+/// shown, as when the end is told, and shows them no second time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_joined_a_held_turn_is_shown_once_though_its_end_was_missed() {
+    for restart in [false, true] {
+        let scratch = Scratch::new(if restart { "shown-once-missed-restart" } else { "shown-once-missed" });
+        let dropped = scratch.dir.join("dropped-ends");
+        std::fs::create_dir_all(&dropped).unwrap();
+        let mut s = Shown::start_with(&scratch, &[("PILL_HUB_TEST_DROP_END_MARKS", dropped.display().to_string().as_str())]).await;
+        s.says("Count the links");
+        let first = s.turn().await;
+        s.runs(&first, failed(LIMIT)).await;
+        s.client.done("thread.steer", json!({ "thread": s.thread, "text": "Skip the docs" }));
+        let second = s.turn().await;
+        let joined = second.message.text.clone();
+        assert!(joined.starts_with("Count the links") && joined.contains("Skip the docs"), "{joined:?}");
+        assert!(!second.message.silent, "these words are shown nowhere yet");
+        // Its end is kept from the runner; its node's line drops.
+        std::fs::write(dropped.join(s.tid.as_str()), b"").unwrap();
+        s.runs(&second, failed(LIMIT)).await;
+        if restart {
+            s.hub.stop();
+            s.hub.start_again();
+            s.client = s.hub.client();
+        }
+        s.node = StandIn::welcomed(&s.hub.address(), &s.node_id, &s.key).await.0;
+        let third = s.turn().await;
+        std::fs::remove_file(dropped.join(s.tid.as_str())).unwrap();
+        assert_eq!((third.message.text.as_str(), third.message.silent), (joined.as_str(), true), "restart {restart}: shown by the run before");
+        s.answers(&third).await;
+        assert_eq!(s.shown(), ["Count the links".to_owned(), joined], "restart {restart}");
+    }
 }
 
 /// A held turn's run again its node refuses before anything is written: the
