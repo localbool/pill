@@ -3,7 +3,8 @@
 // own. One viewer a page: one element, moved to the form on screen, so opening the enlarged view never connects anew.
 //
 // The hub passes on whatever is sent, so what holds a watcher back is here: noVNC sends no key, press or paste while it is
-// `viewOnly`, and it is so but while the row says a person drives, the enlarged view is open and the stream draws.
+// `viewOnly`, and it is so but while the row says a person drives, this device asked to, the enlarged view is open and the
+// stream draws.
 
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
@@ -16,7 +17,7 @@ import { liveRetryWait } from "../liveSession";
 import { SCREEN_WITHIN_MS, vncEnd } from "../sandboxScreen";
 import type { ScreenPhase, VncEnd } from "../sandboxScreen";
 import { BACKSPACE, createKeyboard, typedInto } from "./keys";
-import { NoVnc, VncLine } from "./line";
+import { NoVnc, seat } from "./line";
 import type { VncSocket } from "./line";
 import { WHOLE, createTouch, heldIn, zoomAt } from "./touch";
 import type { Finger, View } from "./touch";
@@ -26,7 +27,7 @@ export interface VncScreenOptions {
   session: Accessor<string | null>;
   /** The machine runs macOS. */
   toMac: Accessor<boolean>;
-  /** A person drives it here: the enlarged view of a session the row says is a person's. */
+  /** A person drives it here: the enlarged view of a session the row says is a person's, which this device asked to drive. */
   driving: Accessor<boolean>;
   /** The screen's name, for a reader. */
   label: Accessor<string>;
@@ -47,8 +48,8 @@ export interface VncScreen {
   drew: Accessor<boolean>;
   /** Gives the screen the keys. */
   focus: () => void;
-  /** Gives it the keys, and raises a phone's keyboard. */
-  keyboard: () => void;
+  /** Gives it the keys, with a phone's keyboard raised or put away. */
+  keyboard: (up: boolean) => void;
 }
 
 /** What a phone's keyboard finds in the field it types into, so its Backspace always has something to take. */
@@ -85,9 +86,16 @@ export function createVncScreen(o: VncScreenOptions): VncScreen {
   let canvas: HTMLCanvasElement | null = null;
   const live = () => phase() === "live";
 
+  /**
+   * noVNC draws the pointer itself on a touch screen, over the whole page, where the last tap was, and takes it away only as
+   * a mouse leaves the screen, which no finger does. So it is told that one did.
+   */
+  const hideCursor = () => void canvas?.dispatchEvent(new MouseEvent("mouseleave", { relatedTarget: null }));
+
   // ── The view, zoomed by a finger ──
   let view: View = WHOLE;
   const show = (next: View) => {
+    if (next !== view) hideCursor();
     view = next;
     const whole = next.zoom === 1;
     inner.style.width = inner.style.height = whole ? "" : `${next.zoom * 100}%`;
@@ -201,7 +209,12 @@ export function createVncScreen(o: VncScreenOptions): VncScreen {
     if (pasting) clearTimeout(pasting.timer);
     pasting = null;
     // noVNC holds the page's mouse from a press to its end: ended here, as the press may outlast the hand back.
-    if ((document as { captureElement?: Element | null }).captureElement) window.dispatchEvent(new MouseEvent("mouseup", { clientX: at.x, clientY: at.y, buttons: 0 }));
+    if ((document as { captureElement?: Element | null }).captureElement) {
+      window.dispatchEvent(new MouseEvent("mouseup", { clientX: at.x, clientY: at.y, buttons: 0 }));
+      // It looks once more for the pointer after a press's end, a moment later.
+      setTimeout(hideCursor, 0);
+    }
+    hideCursor();
   };
   createEffect(
     () => o.driving() && live(),
@@ -284,8 +297,7 @@ export function createVncScreen(o: VncScreenOptions): VncScreen {
         if (over || mine !== n) return;
         const socket = await o.open(id);
         if (over || mine !== n) return void socket.close();
-        const line = socket instanceof VncLine ? socket : new VncLine(socket);
-        const next = new Rfb(inner, line, { shared: true });
+        const { line, viewer: next } = seat(socket, (channel) => new Rfb(inner, channel, { shared: true }));
         next.viewOnly = !(untrack(o.driving) && untrack(live));
         next.scaleViewport = true;
         next.focusOnClick = false;
@@ -361,11 +373,11 @@ export function createVncScreen(o: VncScreenOptions): VncScreen {
     phase,
     drew,
     focus,
-    keyboard() {
-      field.setAttribute("inputmode", "text");
-      // Raised by a focus given within the press: one that has it already gives it back first.
+    keyboard(up) {
+      // Raised, or put away, by a focus given within the press: one that has it already gives it back first. Put away, the
+      // field still has the keys of a keyboard of the device's own.
       if (document.activeElement === field) field.blur();
-      field.setAttribute("inputmode", "text");
+      field.setAttribute("inputmode", up ? "text" : "none");
       focus();
     },
   };

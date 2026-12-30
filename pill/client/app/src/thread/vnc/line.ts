@@ -65,10 +65,16 @@ export async function openVnc(session: string): Promise<VncSocket> {
   if (!way) throw new NoVnc("no way that may carry a screen");
   if (way.kind === "plain") return new WebSocket(`${way.origin.replace(/^http/, "ws")}${path}`, protocols);
   const Sealed = way.kind === "relay" ? relaySocket(way.relay) : e2eSocket(way.key);
-  return new VncSealed(new Sealed(way.url), JSON.stringify({ t: "session_vnc", session_id: session, ticket: ticket.ticket }));
+  return new VncLine(new Sealed(way.url), JSON.stringify({ t: "session_vnc", session_id: session, ticket: ticket.ticket }));
 }
 
-/** A line's four words, passed on from the socket under it, and how it ended. */
+/**
+ * A line's four words, passed on from the socket under it, and how it ended. `hello`: a sealed stream's first message, said
+ * as it opens, asks for the screen; all after it is the screen's own bytes.
+ *
+ * One class with none under it: noVNC takes a channel only where `send`, `close` and the rest are its own or its class's
+ * (`Websock.attach`), never those of a class that one extends.
+ */
 export class VncLine implements VncSocket {
   binaryType: BinaryType = "arraybuffer";
   readonly protocol = "";
@@ -82,7 +88,10 @@ export class VncLine implements VncSocket {
   /** It opened: its other end is the hub. */
   opened = false;
 
-  constructor(protected readonly under: VncSocket) {
+  constructor(
+    private readonly under: VncSocket,
+    private readonly hello?: string,
+  ) {
     under.binaryType = "arraybuffer";
     under.onopen = () => this.open();
     under.onmessage = (e) => {
@@ -97,7 +106,8 @@ export class VncLine implements VncSocket {
     if (under.readyState === 1) this.open(false);
   }
 
-  protected open(say = true): void {
+  private open(say = true): void {
+    if (this.hello !== undefined) this.under.send(this.hello);
     this.readyState = 1;
     this.opened = true;
     if (say) this.onopen?.call(this as never, new Event("open"));
@@ -116,17 +126,16 @@ export class VncLine implements VncSocket {
   }
 }
 
-/** A sealed stream's: its first message, said as it opens, asks for the screen. All after it is the screen's own bytes. */
-class VncSealed extends VncLine {
-  constructor(
-    under: VncSocket,
-    private readonly hello: string,
-  ) {
-    super(under);
-  }
-
-  protected override open(say = true): void {
-    this.under.send(this.hello);
-    super.open(say);
+/**
+ * Gives a socket to what draws it. One it cannot take is closed before that is said, as a provider has few places for a
+ * viewer and an open one holds its own; and it is never asked again (`NoVnc`), as it would be refused again.
+ */
+export function seat<T>(socket: VncSocket, take: (line: VncLine) => T): { line: VncLine; viewer: T } {
+  try {
+    const line = socket instanceof VncLine ? socket : new VncLine(socket);
+    return { line, viewer: take(line) };
+  } catch (e) {
+    socket.close();
+    throw new NoVnc(`the viewer cannot take this line: ${String((e as { message?: unknown })?.message ?? e)}`);
   }
 }

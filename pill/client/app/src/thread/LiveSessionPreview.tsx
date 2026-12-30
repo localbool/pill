@@ -21,8 +21,10 @@
 // A cloud sandbox's screen (Linux, Windows, macOS, Android) is drawn by VNC through the hub (`vnc/screen.ts`), else in its
 // provider's own viewer, else by its pictures, as its row says (`live_stream_mode`). Its Take over is the hub's: the agent
 // is held back while a person drives, and the row alone says who does (`controller`), so what is said here is true on
-// every device. Handed back as the view closes, another session or thread is shown, or the preview goes; never as the page
-// is hidden, which a code fetched from another app does.
+// every device. What is done here reaches the machine only once this device asked for it too (`here`): a person who took
+// over elsewhere, at the provider's own page even, never makes every open view of the screen a second pair of hands. Handed
+// back as the view closes, another session or thread is shown, or the preview goes; never as the page is hidden, which a
+// code fetched from another app does.
 
 import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
@@ -41,6 +43,7 @@ import { openVnc } from "./vnc/line";
 import { createVncScreen } from "./vnc/screen";
 import { onPark, useParked } from "./parked";
 import { onForegroundEvent } from "../platform/foreground";
+import { onKeys } from "../shell/viewport";
 import { isApplePlatform } from "../shell/newShortcut";
 import { toast } from "../kit/Toast";
 import { clearLiveUrl, deadFixtureViews, framesRefused, giveScreen, harnessEmbedUrl, hearRefusal, hydrateFrames, liveMoved, refreshed, refreshLiveUrl, sessionFixture as fixture, stopSession, useFramesOnWake, useLiveViewRetry, useLiveViewUrl, usePending, useReadFull, useSessionFrames, useSessionRows, viewerEnded } from "./sessionStore";
@@ -158,12 +161,20 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
   const [asked, setAsked] = createSignal<{ id: string; to: "human" | "agent" } | null>(null, { ownedWrite: true });
   let askedFor: ReturnType<typeof setTimeout> | undefined;
   let mine: string | null = null;
+  // The session this device drives while the row says a person does: by its own Take over, or by a press on the screen of
+  // one taken over elsewhere. Never by the row alone.
+  const [here, setHere] = createSignal<string | null>(null, { ownedWrite: true });
+  const letHere = (id: string) => void (untrack(here) === id && setHere(null));
   const give = (id: string, to: "human" | "agent") => {
+    const had = untrack(here) === id;
     clearTimeout(askedFor);
     const ask = { id, to };
     setAsked(ask);
-    if (to === "human") mine = id;
-    else if (mine === id) mine = null;
+    if (to === "human") (mine = id), setHere(id);
+    else {
+      if (mine === id) mine = null;
+      letHere(id);
+    }
     const still = () => humanDrives(untrack(screens).find((s) => s.id === id));
     const failed = (late: boolean) => {
       if (untrack(asked) !== ask) return;
@@ -173,9 +184,13 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
       if (to === "agent" && !still()) return;
       if (to === "human") {
         mine = null;
+        letHere(id);
         // Said not to have happened, so it may not happen yet: a take over still on its way is given back.
         if (late) void giveScreen(id, "agent");
-      } else if (untrack(big) && untrack(sessionId) === id) mine = id;
+      } else if (untrack(big) && untrack(sessionId) === id) {
+        mine = id;
+        if (had) setHere(id);
+      }
       toast(t(to === "human" ? "thread.note.live.notTakenOver" : "thread.note.live.notHandedBack"));
     };
     askedFor = setTimeout(() => failed(true), TAKEOVER_WITHIN_MS);
@@ -185,7 +200,10 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
     });
   };
   /** Hands back what was taken over here: the view closed, another session or thread shown, or the preview gone. */
-  const giveBack = () => void (mine && give(mine, "agent"));
+  const giveBack = () => {
+    setHere(null);
+    if (mine) give(mine, "agent");
+  };
   onCleanup(giveBack);
   const parked = useParked();
   onPark(parked, giveBack);
@@ -212,7 +230,7 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
     if (untrack(big)) queueMicrotask(() => bigEl?.querySelector<HTMLElement>(".cua-big-x")?.focus({ preventScroll: true }));
   };
   createEffect(sessionId, (_, was) => void (was !== undefined && (endTakeover(), resetDevice(), giveBack())));
-  createEffect(active, (on) => void (!on && (endTakeover(), (mine = null))));
+  createEffect(active, (on) => void (!on && (endTakeover(), setHere(null), (mine = null))));
   // Who drives a sandbox's screen, as its row says it; `held`: a person does, and it is not on its way back.
   const human = () => humanDrives(current());
   const asking = () => (asked()?.id === sessionId() ? asked()!.to : null);
@@ -251,11 +269,12 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
   /** How the stylesheet knows what stands on a stage in its own shape: a phone (`""`), or a computer's screen. */
   const framed = () => (device() ? "" : desktop() ? "desktop" : undefined);
   // The shape its screen is framed in, picture and stream alike: said once to the stylesheet (`--lsp-ar`), with how round
-  // its corners are for its short side (`--lsp-rr`: a phone's, or a tablet's), so the two never stand apart by an edge.
+  // its corners are for its short side (`--lsp-rr`: a phone's in its frame, a phone's bare screen, whose clock a rounder one
+  // would cut, or a tablet's), so the two never stand apart by an edge.
   const shape = createMemo(() => (sandbox() ? sandboxShape(current()!, frame()) : device() ? deviceShape(frame(), orientation(), head()) : null));
   const shapeVars = (): Record<string, string> => {
     const r = shape();
-    return r ? { "--lsp-ar": r.toFixed(4), "--lsp-rr": Math.min(r, 1 / r) < 0.6 ? "0.14" : "0.04" } : {};
+    return r ? { "--lsp-ar": r.toFixed(4), "--lsp-rr": Math.min(r, 1 / r) >= 0.6 ? "0.04" : sandbox() ? "0.08" : "0.14" } : {};
   };
   // An upright device's compact stage stands upright too: the Wide strip's always (as tall as it was, half as wide), the
   // Tile's where the pane has the room.
@@ -318,7 +337,9 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
   // Fitted whole where the stage is small: a phone, a Tile, a fold. One viewer at a time: none under the enlarged view.
   const watchSrc = () => (big() ? null : embedSrc({ interactive: false, fit: props.phone || form() === "tile" || form() === "fold" }));
   // Driven by the member here, in the enlarged view alone: a sandbox's screen as its row says, any other as pressed.
-  const driving = () => big() && (sandbox() ? held() : takeover());
+  const driving = () => big() && (sandbox() ? held() && here() === sessionId() : takeover());
+  // Taken over elsewhere: a press on the screen here drives it from here too. That press is not the machine's.
+  const joins = () => big() && sandbox() && held() && !driving() && phase() === "live";
   const bigSrc = () => embedSrc({ interactive: driving(), fit: props.phone });
   // Computer use holds the slot row: its bar under computer use's preview, on the phone too (never two folds).
   const asBar = () => !!props.underCua || (form() !== "fold" && (minimized() || !room()));
@@ -361,6 +382,7 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
     }
     if (by === "human" || was !== `${id}|human`) return;
     if (mine === id) mine = null;
+    letHere(id);
     const at = document.activeElement;
     if (!untrack(big) || (at && at !== document.body && !at.closest(".lsp-live-wrap"))) return;
     queueMicrotask(() => bigEl?.querySelector<HTMLElement>(".lsp-takeover")?.focus({ preventScroll: true }));
@@ -382,6 +404,8 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
     if (sandbox() && active() && frame() && (phase() === "connecting" || phase() === "reconnecting")) return screenStatus(phase(), "");
     return stepSaid(frame()?.label || "");
   };
+  /** A person's control is said in the text's own tone; a step is quiet. */
+  const lineClass = () => (held() ? "cua-line one" : "cua-line one q");
   const stopping = () => {
     const s = current();
     return !!s && isPending(s, pending());
@@ -450,18 +474,21 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
       {stopping() ? pendingWord(current()?.kind ?? "") : actionWord(current()?.kind ?? "")}
     </button>
   );
+  // None yet, none offered: it would open an empty strip.
   const shotsBtn = () => (
-    <button
-      type="button"
-      class="btn lsp-shots"
-      aria-pressed={props.shotsOpen === sessionId() ? "true" : "false"}
-      aria-controls={sessionId() ? `ssp-${sessionId()}` : undefined}
-      onClick={() => props.onShots(props.shotsOpen === sessionId() ? null : sessionId())}
-    >
-      <span class="lsp-shots-t">
-        {t("thread.live.screenshots")} <span class="num">({count()})</span>
-      </span>
-    </button>
+    <Show when={count() > 0 || props.shotsOpen === sessionId()}>
+      <button
+        type="button"
+        class="btn lsp-shots"
+        aria-pressed={props.shotsOpen === sessionId() ? "true" : "false"}
+        aria-controls={sessionId() ? `ssp-${sessionId()}` : undefined}
+        onClick={() => props.onShots(props.shotsOpen === sessionId() ? null : sessionId())}
+      >
+        <span class="lsp-shots-t">
+          {t("thread.live.screenshots")} <span class="num">({count()})</span>
+        </span>
+      </button>
+    </Show>
   );
   const liveLink = () => (
     <Show when={openUrl()}>
@@ -547,6 +574,9 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
             </div>
           </Show>
         )}
+      </Show>
+      <Show when={inBig && joins()}>
+        <button type="button" class="lsp-join" aria-label={t("thread.live.takeOver")} onClick={() => setHere(sessionId())} />
       </Show>
     </>
   );
@@ -667,10 +697,19 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
       {handBackBtn()}
     </Show>
   );
-  // A finger's: raises the keyboard over a screen it drives.
+  // A finger's: raises the keyboard over a screen it drives, and puts it away again, as a phone's may have no key that does.
+  // Whether it is up is read as the press lands: the press itself may take the focus, and the keyboard with it.
+  const keysShown = () => typeof document !== "undefined" && document.documentElement.hasAttribute("data-u-kb");
+  const [keysUp, setKeysUp] = createSignal(keysShown(), { ownedWrite: true });
+  onCleanup(onKeys((k) => setKeysUp(k.up)));
+  let pressedOver: boolean | undefined;
+  const pressKeys = () => {
+    vnc.keyboard(!(pressedOver ?? keysShown()));
+    pressedOver = undefined;
+  };
   const keyboardBtn = () => (
     <Show when={props.coarse && driving() && mode() === "vnc"}>
-      <button type="button" class="btn lsp-keys" onClick={() => vnc.keyboard()}>
+      <button type="button" class="btn lsp-keys" aria-pressed={keysUp() ? "true" : "false"} onPointerDown={() => void (pressedOver = keysShown())} onClick={pressKeys}>
         {t("thread.live.keyboard")}
       </button>
     </Show>
@@ -704,7 +743,7 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
                   <span class="one">{name()}</span>
                   {/* Who drives it, said here only while closed: open, the line under the picture says it. */}
                   <Show when={held() && !foldShown() ? control() : label() !== name() && label()}>
-                    <span class="one q">{held() && !foldShown() ? control() : label()}</span>
+                    <span class={held() && !foldShown() ? "one" : "one q"}>{held() && !foldShown() ? control() : label()}</span>
                   </Show>
                 </span>
               </button>
@@ -718,7 +757,7 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
               {picture("cua-pic cua-pic-f", watchFrame)}
               <div class="lsp-foot">
                 <Show when={line()}>
-                  <p class="cua-line one q">{line()}</p>
+                  <p class={lineClass()}>{line()}</p>
                 </Show>
                 <Show when={openUrl() || expandable()}>
                   <div class="lsp-acts">
@@ -783,7 +822,7 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
               </span>
             </div>
             {switcher()}
-            <div class="lsp-stage" data-screen={desktop() ? "desktop" : undefined}>
+            <div class="lsp-stage" data-screen={desktop() ? "desktop" : sandbox() ? "phone" : undefined}>
               <button type="button" class="cua-open" aria-label={t("thread.live.expandScreen", { name: name() })} aria-haspopup="dialog" aria-expanded={big() ? "true" : "false"} onClick={(e) => openBig(e.currentTarget)}>
                 {picture("cua-pic")}
               </button>
@@ -791,7 +830,7 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
             </div>
             <div class="cua-ft2">
               <Show when={line()}>
-                <span class="cua-line one q" title={line()}>
+                <span class={lineClass()} title={line()}>
                   {line()}
                 </span>
               </Show>

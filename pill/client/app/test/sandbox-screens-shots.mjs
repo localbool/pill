@@ -82,6 +82,7 @@ const MEASURE = (finger) => `(() => {
     if (under) { const p = under.getBoundingClientRect(); if ([p.left - a.left, p.top - a.top, p.right - a.right, p.bottom - a.bottom].some((d) => Math.abs(d) > 0.7)) issues.push(at + ' picture and stream stand apart'); }
     const c = w.querySelector('.lsp-vnc-in > div:not(.lsp-vnc-last) > canvas');
     if (c && w.hasAttribute('data-streaming') && !w.hasAttribute('data-dim')) { const q = c.getBoundingClientRect(); if (Math.abs(q.width - a.width) > 2 || Math.abs(q.height - a.height) > 2) issues.push(at + ' stream ' + Math.round(q.width) + 'x' + Math.round(q.height) + ' in ' + Math.round(a.width) + 'x' + Math.round(a.height)); }
+    if (at === 'enlarged' && w.dataset.device === 'desktop' && a.left - s.left < 9 && Math.abs(a.left - s.left - (a.top - s.top)) > 0.7) issues.push('enlarged screen ' + (a.left - s.left).toFixed(1) + ' in at its side and ' + (a.top - s.top).toFixed(1) + ' at its top');
     if (at === 'enlarged' && w.dataset.device === 'desktop') { const h = w.closest('.lsp-big').querySelector('.cua-hd').getBoundingClientRect(); if (Math.abs(h.left - s.left) > 1 || Math.abs(h.right - s.right) > 1) issues.push('enlarged head off its stage'); }
   }
   const px = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
@@ -129,8 +130,30 @@ async function sidebar(off) {
 
 let HERE_T = "";
 let OTHER = "";
-/** The thread whose turn began last, so it runs the longest from now. */
-const atWork = () => rows(app.hub, "thread").filter((t) => t.state === "running" && !t.archived_at).sort((a, b) => String(b.last_activity_at ?? b.updated_at ?? "").localeCompare(String(a.last_activity_at ?? a.updated_at ?? "")))[0]?.id ?? "";
+let WORK = { id: "", at: 0 };
+/** A thread whose one turn the demo holds open for ten minutes (demo/seed.mjs `CODE_MODE_LIVE_ASK`): made anew before those are over. */
+const atWork = async () => {
+  const running = () => rows(app.hub, "thread").find((t) => t.id === WORK.id)?.state === "running";
+  if (Date.now() - WORK.at < 420_000 && running()) return WORK.id;
+  WORK = { id: await made("Export the ledger on Windows"), at: Date.now() };
+  cmd(app.hub, "thread.send", { thread: WORK.id, text: "Show me a long script at work" });
+  for (let i = 0; i < 60 && !running(); i++) await wait(250);
+  // Told whole, so nothing of it moves between two shots.
+  await wait(1_500);
+  return running() ? WORK.id : "";
+};
+const made = async (title) => (await app.run(`__pill.the().send("thread.create", { project: null, title: ${J(title)}, harness: "claude-code" }).answer`)).output.row.id;
+/** The demo's providers have made-up keys, so each list of their sandboxes is answered here: none is running. */
+const EMPTY_LISTS = `(() => {
+  const timer = setInterval(() => {
+    let p;
+    try { p = window.__pill.the(); } catch { return; }
+    if (!p) return;
+    clearInterval(timer);
+    const read = p.read.bind(p);
+    p.read = (name, args) => (name === "sandboxes.list" ? Promise.resolve({ items: [], total: 0, page: 1, running: 0, running_other: 0, projects: [] }) : read(name, args));
+  }, 5);
+})()`;
 const go = async (thread) => {
   await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(thread)} } })`);
   await until("the thread", `!!document.querySelector('#th-title')`, 15_000);
@@ -186,7 +209,7 @@ async function preview(f, mode) {
         // The keyboard up, as iOS has it: the visual viewport shortened and said, a band drawn where the keys would be.
         await click(".lsp-big .lsp-keys");
         await app.run(`(() => { Object.defineProperty(visualViewport, 'height', { configurable: true, get: () => ${f.height - 336} }); visualViewport.dispatchEvent(new Event('resize')); const k = document.createElement('div'); k.id = 'sim-kb'; k.textContent = 'keyboard (simulated)'; k.style.cssText = 'position:fixed;inset:auto 0 0;z-index:9999;height:336px;background:#cfd2d7;display:grid;place-items:center;font:600 13px system-ui;color:#2a2b2e;pointer-events:none'; document.body.append(k); return true; })()`);
-        await until("the keyboard", `document.documentElement.hasAttribute('data-u-kb')`, 3_000);
+        await until("the keyboard", `document.documentElement.hasAttribute('data-u-kb') && document.querySelector('.lsp-keys')?.getAttribute('aria-pressed') === 'true'`, 3_000);
         await shot("win-enlarged-driving-keyboard-up", f, mode);
         await app.run(`(document.activeElement?.blur(), delete visualViewport.height, visualViewport.dispatchEvent(new Event('resize')), document.getElementById('sim-kb')?.remove(), true)`);
         await until("the keyboard gone", `!document.documentElement.hasAttribute('data-u-kb')`, 3_000);
@@ -196,9 +219,8 @@ async function preview(f, mode) {
     await close();
   }
   // Named by what it runs alone, with no label of its own; and the agent at work: its turn runs.
-  // Picked as it is needed: a demo's turn ends by itself, and another thread's begins.
-  const busy = atWork();
-  if (!busy) audit.notes.push(`${f.name}-${mode}: no thread at work`);
+  const busy = await atWork();
+  if (!busy) audit.issues.push(`${f.name}-${mode}: no thread at work`);
   else {
     await go(busy);
     await fixture("win", { thread: busy, unnamed: true });
@@ -206,9 +228,27 @@ async function preview(f, mode) {
     await live("a working thread");
     await until("Agent driving", `document.querySelector('.lsp-said')?.textContent.trim() === 'Agent driving'`, 5_000);
     await shot("win-enlarged-agent-driving", f, mode);
+    if (rows(app.hub, "thread").find((t) => t.id === busy)?.state !== "running") audit.issues.push(`${f.name}-${mode}: its turn was over`);
     await close();
     await go(HERE_T);
   }
+  // Asked for, and not on the row yet.
+  await fixture("win", { takes: { human: "silent" } });
+  await enlarge();
+  await until("a screen to take over", `${LIVE} && ${TAKE}?.getAttribute('aria-disabled') !== 'true'`);
+  await click(".lsp-big .lsp-takeover");
+  await until("Taking over", `${TAKE}?.textContent.trim() === 'Taking over'`, 3_000);
+  await shot("win-enlarged-taking-over", f, mode);
+  await close();
+  // A dark app on a phone's bare screen, its hardest against a dark page.
+  await fixture("sbx_android", { dark: true });
+  if (phone) await openFold();
+  await live("a dark app");
+  await shot(`sbx_android_dark-${phone ? "fold-open" : "compact"}`, f, mode);
+  await enlarge();
+  await live("a dark app");
+  await shot("sbx_android_dark-enlarged", f, mode);
+  await close();
   // On its way, with a picture and with none; lost; by its pictures alone.
   await fixture("win_connecting");
   if (phone) await openFold();
@@ -323,6 +363,7 @@ async function settings(f, mode, ids) {
   const row = (name) => `[...document.querySelectorAll('.us-page .us-rows > li')].find((l) => l.querySelector('.us-row-n')?.textContent.trim() === ${J(name)})`;
   await page("settings-providers", "#/settings/places/sandboxes", `document.querySelectorAll('.us-page .sbx-chip').length > 2`);
   await page("settings-provider", `#/settings/places/sandboxes/${ids.instabox}`, `!!${row("Supports")} && !!${row("Allow Windows")}`);
+  if (await app.run(`/Couldn't load/.test(document.querySelector('.us-page').innerText)`)) audit.issues.push(`${f.name}-${mode}: a list that did not load`);
   await app.run(`(${row("Allow Windows")}?.scrollIntoView({ block: 'center' }), true)`);
   await shot("settings-provider-allow-windows", f, mode);
   await page("settings-add", "#/settings/places/sandboxes/add", `${row("instabox.sh")}?.querySelectorAll('.sbx-chip').length >= 3`);
@@ -337,6 +378,8 @@ for (const finger of [false, true]) {
   if (!group.length) continue;
   heardTo = 0;
   app = await withHubEnv({ PILL_HUB_FEATURES: "sandbox_screens" }, () => openApp({ listen: true, ...(finger ? { chrome: FINGER } : { hover: true }) }));
+  await app.send("Page.addScriptToEvaluateOnNewDocument", { source: EMPTY_LISTS });
+  WORK = { id: "", at: 0 };
   const sandboxes = () => rows(app.hub, "workspace")[0].sandbox_providers;
   for (const a of [{ plugin: "instabox.sh", key: "ibk_demo_0123456789abcdef" }, { plugin: "daytona.io", key: "dtn_demo_0123456789abcdef0123456789ab" }]) cmd(app.hub, "sandbox_provider.add", { kind: "integrated", ...a });
   const ids = { instabox: sandboxes().find((p) => p.plugin === "instabox.sh").id };
@@ -350,7 +393,6 @@ for (const finger of [false, true]) {
       await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${mode === "paper" ? "?mode=paper" : ""}` });
       await until("the app", `typeof __pill !== 'undefined' && !!__pill.sessions && !!document.querySelector('.col') && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
       if (!HERE_T || !rows(app.hub, "thread").some((t) => t.id === HERE_T)) {
-        const made = async (title) => (await app.run(`__pill.the().send("thread.create", { project: null, title: ${J(title)}, harness: "claude-code" }).answer`)).output.row.id;
         HERE_T = await made("Check the ledger's export");
         OTHER = await made("Printer drivers on a clean image");
       }

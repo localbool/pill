@@ -1721,7 +1721,7 @@ test("watched, the live view is inert and passes the pointer through; the fold c
   assert.match(t, /if \(!active\(\)\) return null;/, "only while it runs");
   assert.match(t, /if \(!provider \|\| provider !== providerOfKind\(current\(\)\?\.kind \?\? ""\) \|\| framesRefused\(\)\.has\(provider\)\) return null;/, "its own provider's viewer alone, never once that provider's frame was refused");
   assert.match(t, /<Show when=\{foldShown\(\)\}>[\s\S]*?\{picture\("cua-pic cua-pic-f", watchFrame\)\}[\s\S]*?class="btn lsp-expand"[\s\S]*?Expand/, "mounted only in the opened fold, with Expand");
-  assert.match(t, /<div class="lsp-stage" data-screen=\{desktop\(\) \? "desktop" : undefined\}>\s*<button type="button" class="cua-open"[\s\S]*?<\/button>\s*\{watchFrame\(\)\}\s*<\/div>/, "laid over the picture beside the expand button, never inside it");
+  assert.match(t, /<div class="lsp-stage" data-screen=\{desktop\(\) \? "desktop" : sandbox\(\) \? "phone" : undefined\}>\s*<button type="button" class="cua-open"[\s\S]*?<\/button>\s*\{watchFrame\(\)\}\s*<\/div>/, "laid over the picture beside the expand button, never inside it");
   const css = source("thread/cua-preview.css");
   assert.match(css, /\n\.lsp-live-wrap\{position:absolute;inset:0;[^}]*pointer-events:none\}/);
   assert.match(css, /\n\.lsp-live-wrap\[data-takeover\]\{pointer-events:auto\}/, "no box drawn round a frame taken over: the pressed pill says it");
@@ -1740,13 +1740,14 @@ test("Take over is the enlarged view's one button: Hand back once taken, focused
   assert.match(t, /if \(!sandbox\(\)\) return void setTakeover\(!takeover\(\)\);/, "Run Cloud's and Browser Use's ask the hub nothing");
   assert.doesNotMatch(t, /"Watch"/);
   const css = source("thread/cua-preview.css");
-  assert.match(css, /\.btn\.lsp-takeover\[data-taken\]\{background:var\(--u-button,var\(--button\)\);color:var\(--u-on-button,var\(--on-button\)\)\}/, "pressed: the solid pill in both modes");
-  assert.match(css, /\n\.lsp-big\{container-type:inline-size\}\n@container \(max-width:520px\)\{\.lsp-big>\.cua-hd\{flex-wrap:wrap;row-gap:8px\}\.lsp-big>\.cua-hd>\.cua-h\{flex:1 1 0\}\.lsp-big>\.cua-hd>\.cua-tools\{flex:1 1 100%;flex-wrap:wrap\}/, "a narrow view's title keeps a row of its own, by the view's own width");
+  assert.match(css, /\.btn\.lsp-takeover\[data-taken\]\{background:var\(--u-button,var\(--button\)\);color:var\(--u-on-button,var\(--on-button\)\);--u-wash:var\(--u-wash-pri\)\}/, "pressed: the solid pill in both modes, and its hover step");
+  assert.match(css, /\n\.lsp-big\{container-type:inline-size\}\n@container \(max-width:520px\)\{\.lsp-big>\.cua-hd\{flex-wrap:wrap;row-gap:8px\}\.lsp-big>\.cua-hd>\.cua-h\{flex:1 1 0;max-width:max-content\}\.lsp-big>\.cua-hd>\.cua-tools\{flex:1 1 100%;flex-wrap:wrap\}/, "a narrow view's title keeps a row of its own, by the view's own width");
+  assert.match(css, /@container \(max-width:520px\)\{\.lsp-big>\.cua-hd:has\(>\.lsp-said\)>\.cua-h\{flex:1 1 0\}\.lsp-big>\.cua-hd>\.lsp-said\{margin-inline-start:auto\}\}/, "what it says stands at the row's end, so its OS never moves");
   assert.doesNotMatch(css, /@media \(max-width:520px\)\{\.lsp-big/, "never the viewport's width");
   assert.match(t, /const \[takeover, setTakeover\] = createSignal\(false/);
   assert.match(t, /const closeBig = \(byHand = true\) => \{\s*setBig\(false\);\s*setTakeover\(false\);/, "closed");
   assert.match(t, /createEffect\(sessionId, \(_, was\) => void \(was !== undefined && \(endTakeover\(\), resetDevice\(\), giveBack\(\)\)\)\);/, "another session");
-  assert.match(t, /createEffect\(active, \(on\) => void \(!on && \(endTakeover\(\), \(mine = null\)\)\)\);/, "no longer running");
+  assert.match(t, /createEffect\(active, \(on\) => void \(!on && \(endTakeover\(\), setHere\(null\), \(mine = null\)\)\)\);/, "no longer running");
   assert.match(t, /const endTakeover = \(\) => \{\s*if \(!untrack\(takeover\)\) return;\s*setTakeover\(false\);\s*if \(untrack\(big\)\) queueMicrotask\(\(\) => bigEl\?\.querySelector<HTMLElement>\("\.cua-big-x"\)\?\.focus/, "ended by itself: the focus goes to Close, never the body");
   assert.match(t, /setFoldSuppressed\(false\);\s*setTakeover\(false\);/, "another thread");
   assert.match(t, /<>\s*\{takeover\(\) \? \(\s*<div class="lsp-live-wrap" data-takeover="" [^>]*>\s*<iframe ref=\{\(el\) => \(\(bigFrame = el\), \(liveFrame = el\)\)\}/, "switched as Take over is pressed, even on the same address (Run Cloud's)");

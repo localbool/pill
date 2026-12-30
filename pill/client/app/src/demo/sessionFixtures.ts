@@ -8,6 +8,7 @@ import { screenPicture } from "./desktopPaint";
 import type { ScreenOs } from "./desktopPaint";
 import { fakeScreen } from "./fakeScreen";
 import type { FakeScreen } from "./fakeScreen";
+export { loseLines } from "./fakeScreen";
 import type { SessionFixture } from "../thread/sessionStore";
 import type { SessionRow, ShownFrame } from "../thread/liveSession";
 
@@ -44,6 +45,10 @@ export interface FixtureOpts {
   embed?: boolean;
   /** How a cloud sandbox's screen is drawn live: by VNC (as it is unless told), or in its provider's viewer's stand-in. */
   stream?: "vnc" | "iframe";
+  /** How its line fails, on a desktop of Windows: no room for another viewer, or one the viewer cannot take. */
+  line?: "full" | "unfit";
+  /** The phone's app is a dark one. */
+  dark?: boolean;
   /** A sandbox's session with no label of its own: named by what it runs alone. */
   unnamed?: boolean;
   /** What a take over and a hand back are answered with (`SessionFixture.takes`). */
@@ -260,9 +265,9 @@ export function install(name: string, opts: FixtureOpts = {}): { rows: SessionRo
       }),
     );
     const now = Date.now();
-    shots[id] = Array.from({ length: count }, (_, i) => ({ session: id, seq: i + 1, at: now - (count - i) * 22_000, src: screenPicture(os, width, height, i), width, height, label: steps[i % steps.length]!, url: "" }));
+    shots[id] = Array.from({ length: count }, (_, i) => ({ session: id, seq: i + 1, at: now - (count - i) * 22_000, src: screenPicture(os, width, height, i, opts.dark), width, height, label: steps[i % steps.length]!, url: "" }));
     embeds[id] = `/__demo/live-desktop?os=${os}&w=${width}&h=${height}`;
-    screens[id] = fakeScreen({ os, width, height, fails, heard: (what, said) => heard.push([`vnc.${what}`, { session_id: id, ...said }]) });
+    screens[id] = fakeScreen({ os, width, height, fails, dark: opts.dark, heard: (what, said) => heard.push([`vnc.${what}`, { session_id: id, ...said }]) });
   };
   const windows = (thread: string | null, more: Partial<SessionRow> = {}, fails?: FakeScreen["fails"]) => screen(ID.windows, "windows", thread, "Ledger export check", more, undefined, fails);
   const unknown = (thread: string | null) => {
@@ -318,7 +323,7 @@ export function install(name: string, opts: FixtureOpts = {}): { rows: SessionRo
       ios(here);
       break;
     case "win":
-      windows(here);
+      windows(here, {}, opts.line);
       break;
     case "mac":
       screen(ID.macos, "macos", here, "Installer smoke test");
@@ -374,6 +379,12 @@ export function install(name: string, opts: FixtureOpts = {}): { rows: SessionRo
 /** Takes the stand-in out: the hub's own rows again. */
 export function remove(): void {
   setSessionFixture(null);
+}
+
+/** Who drives every sandbox's screen from now on, as another device or the provider says it: the rows alone move. */
+export function control(to: "human" | "agent"): void {
+  const f = sessionFixture();
+  if (f) setSessionFixture({ ...f, rows: f.rows.map((r) => (r.controller ? { ...r, controller: to, agent_paused: to === "human" } : r)) });
 }
 
 /** The stops pressed while the stand-in was in. */

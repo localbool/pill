@@ -498,7 +498,7 @@ function HomeThreads(): JSX.Element {
 /**
  * The metered sessions' stand-in (`demo/sessionFixtures.ts`, its own chunk), for the tests and the screenshots:
  * `__pill.sessions.fixture(name)` puts a scenario's rows and frames in, `clear()` takes them out, `sent()` reads the
- * stops pressed. Never in a shipped build: only in dev, or when a test harness sets `__PILL_TEST__` before the page loads.
+ * stops pressed, `control(to)` has a screen taken over or handed back elsewhere, `lose(ms)` drops every screen's line. Never in a shipped build: only in dev, or when a test harness sets `__PILL_TEST__` before the page loads.
  */
 function exposeSessionHooks(): void {
   if (!(import.meta.env.DEV || import.meta.env.MODE === "test" || (globalThis as { __PILL_TEST__?: unknown }).__PILL_TEST__ === true)) return;
@@ -506,6 +506,8 @@ function exposeSessionHooks(): void {
     fixture: async (name: string, opts: Record<string, unknown> = {}) => (await import("./demo/sessionFixtures")).install(name, opts),
     clear: async () => (await import("./demo/sessionFixtures")).remove(),
     sent: async () => (await import("./demo/sessionFixtures")).sent(),
+    control: async (to: "human" | "agent") => (await import("./demo/sessionFixtures")).control(to),
+    lose: async (ms: number) => (await import("./demo/sessionFixtures")).loseLines(ms),
     scenarios: async () => (await import("./demo/sessionFixtures")).SCENARIOS,
   };
   // `main.tsx` puts `__pill` up right after the first draw: the hooks join it once it is there.

@@ -11,10 +11,24 @@ export interface FakeScreen {
   os: ScreenOs;
   width: number;
   height: number;
-  /** Told each opening (`open`), and each thing a person did there: `["key", { keysym, down }]`, `["pointer", { x, y, buttons }]`, `["paste", { text }]`. */
+  /** Told each opening (`open`) and each time the app closes it (`close`), and each thing a person did there: `["key", { keysym, down }]`, `["pointer", { x, y, buttons }]`, `["paste", { text }]`. */
   heard: (what: string, said: Record<string, unknown>) => void;
-  /** `never`: it opens and says nothing. `drops`: the line is lost a moment after it draws, and never opens again. */
-  fails?: "never" | "drops";
+  /**
+   * `never`: it opens and says nothing. `drops`: the line is lost a moment after it draws, and never opens again. `full`:
+   * the provider has no room for another viewer (4429). `unfit`: a line the viewer cannot take.
+   */
+  fails?: "never" | "drops" | "full" | "unfit";
+  /** Its app is a dark one. */
+  dark?: boolean;
+}
+
+/** Every line that is open now, and until when a new one waits. */
+const lines = new Set<() => void>();
+let away = 0;
+/** Loses every line there is, as a network does; none opens again for `ms`. */
+export function loseLines(ms: number): void {
+  away = Date.now() + ms;
+  for (const lose of [...lines]) lose();
 }
 
 /** How often the agent's work moves on. */
@@ -25,7 +39,7 @@ const DROPS_MS = 500;
 /** How each call opens it, as `SessionFixture.screens` holds one. */
 export function fakeScreen(o: FakeScreen): () => VncSocket {
   let opened = 0;
-  const scene: Scene = { step: 11, typed: "", pointer: null };
+  const scene: Scene = { step: 11, typed: "", pointer: null, dark: o.dark };
   return () => {
     const again = opened++ > 0;
     o.heard("open", {});
@@ -46,8 +60,19 @@ export function fakeScreen(o: FakeScreen): () => VncSocket {
       onclose: null,
       onerror: null,
       send: (data) => take(new Uint8Array(ArrayBuffer.isView(data) ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) : (data as ArrayBuffer))),
-      close: () => end(1000),
+      close: () => {
+        if (socket.readyState !== 3) o.heard("close", {});
+        end(1000);
+      },
     };
+    const lose = () => end(1006);
+    lines.add(lose);
+    if (o.fails === "unfit")
+      Object.defineProperty(socket, "binaryType", {
+        set() {
+          throw new Error("this line carries words alone");
+        },
+      });
     const state = (n: 0 | 1 | 2 | 3) => void ((socket as { readyState: number }).readyState = n);
     const say = (bytes: Uint8Array | number[]) => {
       const data = Uint8Array.from(bytes).buffer;
@@ -56,6 +81,7 @@ export function fakeScreen(o: FakeScreen): () => VncSocket {
     function end(code: number): void {
       if (socket.readyState === 3) return;
       state(3);
+      lines.delete(lose);
       clearInterval(step);
       setTimeout(() => socket.onclose?.call(socket as never, new CloseEvent("close", { code })), 0);
     }
@@ -160,13 +186,14 @@ export function fakeScreen(o: FakeScreen): () => VncSocket {
       if (socket.readyState !== 0) return;
       state(1);
       socket.onopen?.call(socket as never, new Event("open"));
+      if (o.fails === "full") return end(4429);
       say(new TextEncoder().encode("RFB 003.008\n"));
       step = setInterval(() => {
         // A person's pointer stays where they left it: the agent's moves only while it drives.
         if (!scene.pointer) scene.step++;
         draw();
       }, STEP_MS);
-    }, 60);
+    }, Math.max(60, away - Date.now()));
     return socket;
   };
 }

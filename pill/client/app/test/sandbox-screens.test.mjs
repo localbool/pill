@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { load, loadMany } from "./ts.mjs";
 import { asEnglish } from "./i18n-english.mjs";
 
@@ -75,6 +75,7 @@ test("the words for who drives: never You're in control while the agent can stil
 
 test("a closed line: asked again, given one new ticket, or left to the pictures", () => {
   for (const over of [4410, 4404, 4409, 4429]) assert.equal(S.vncEnd(over, true, false), "frames", String(over));
+  assert.equal(S.vncEnd(4429, true, true), "frames", "no room for another viewer: at once, however it was asked");
   assert.equal(S.vncEnd(4403, true, false), "ticket");
   assert.equal(S.vncEnd(4403, true, true), "frames", "once");
   assert.equal(S.vncEnd(4403, false, false), "frames", "no tunnel: a host that is not the hub");
@@ -325,7 +326,117 @@ test("each connection asks a ticket of its own: among the subprotocols in the cl
   await assert.rejects(V.openVnc("ise_1"), V.NoVnc);
 });
 
-test("watching sends nothing: view-only from the first byte, and driven only as the row says, in the enlarged view", () => {
+/** noVNC's own reader of a line, as `RFB` gives it one: it takes a channel by the names on it and on its class alone. */
+globalThis.window ??= globalThis; // its log asks for one as it loads
+const { default: Websock } = await import(pathToFileURL(resolve(HERE, "../node_modules/@novnc/novnc/core/websock.js")).href);
+delete globalThis.window;
+const attached = (channel) => {
+  const ws = new Websock();
+  ws.attach(channel);
+  return ws;
+};
+/** A socket under the screen's line, kept in `made`: what was sent on it, and how often it was closed. */
+const socketsIn = (made) =>
+  class {
+    readyState = 0;
+    sent = [];
+    closed = 0;
+    constructor(url) {
+      this.url = String(url);
+      made.push(this);
+    }
+    send(x) {
+      this.sent.push(x);
+    }
+    close() {
+      this.closed++;
+    }
+  };
+
+test("noVNC takes every way's line: in the clear, sealed end to end, and through a relay", async (t) => {
+  const was = globalThis.WebSocket;
+  t.after(() => ((globalThis.WebSocket = was), delete globalThis.__vnc));
+  const made = [];
+  const Sock = socketsIn(made);
+  globalThis.WebSocket = Sock;
+  const ticket = "e".repeat(64);
+  const relay = { relayUrl: "https://pill.link", hubKey: KEY };
+  const w = (globalThis.__vnc = { ways: [], sealed: (kind) => (w.ways.push(kind), Sock), read: async () => ({ path: "/api/integration-sessions/ise_1/vnc", ticket, protocols: ["pill.vnc.v1", `pill.ticket.${ticket}`] }) });
+  for (const [way, status, conf] of [["plain", { direct: "https://hub.tail" }, config()], ["e2e", {}, config()], ["relay", {}, config({ mode: "relay", ...relay })]]) {
+    Object.assign(w, { status, config: conf, ways: [] });
+    const { line, viewer } = V.seat(await V.openVnc("ise_1"), attached);
+    assert.deepEqual(w.ways, way === "plain" ? [] : [way]);
+    const under = made.at(-1);
+    assert.equal(under.closed, 0, way);
+    let opened = 0;
+    let heard = null;
+    viewer.on("open", () => opened++);
+    viewer.on("message", () => (heard = viewer.rQshiftStr(viewer._rQlen)));
+    under.readyState = 1;
+    under.onopen();
+    assert.equal(opened, 1, `${way}: noVNC hears it open`);
+    if (way !== "plain") assert.deepEqual(JSON.parse(under.sent.shift()), { t: "session_vnc", session_id: "ise_1", ticket }, `${way}: the ticket first`);
+    under.onmessage({ data: new TextEncoder().encode("RFB 003.008\n").buffer });
+    assert.equal(heard, "RFB 003.008\n", way);
+    viewer.sQpushString("RFB 003.008\n");
+    viewer.flush();
+    assert.equal(new TextDecoder().decode(under.sent[0]), "RFB 003.008\n", `${way}: and is heard`);
+    viewer.close();
+    assert.equal(under.closed, 1, way);
+    assert.equal(line.readyState, 2);
+  }
+});
+
+test("a line the viewer cannot take is closed, once, and never asked again: a provider has few places for one", () => {
+  const made = [];
+  const Sock = socketsIn(made);
+  assert.throws(() => V.seat(new Sock("wss://hub"), () => attached({ send() {} })), (e) => e instanceof V.NoVnc && /missing property/.test(e.message), "noVNC's own refusal");
+  assert.equal(made[0].closed, 1);
+  assert.throws(() => V.seat(new V.VncLine(new Sock("wss://hub"), "hello"), () => attached({})), V.NoVnc);
+  assert.deepEqual([made[1].closed, made[1].sent], [1, []], "a sealed one too, its ticket never said");
+  const v = code(source("thread/vnc/screen.ts"));
+  assert.match(v, /= seat\(socket, \(channel\) => new Rfb\(inner, channel, \{ shared: true \}\)\);/);
+  assert.match(v, /lost\(e instanceof NoVnc \? "frames" : "retry"\)/);
+});
+
+test("two panes that drive a screen each keep every key pressed in them", async (t) => {
+  const was = [globalThis.window, globalThis.Node];
+  const page = new EventTarget();
+  class El {
+    constructor(...kids) {
+      this.kids = kids;
+    }
+    contains(x) {
+      return x === this || this.kids.some((k) => k.contains(x));
+    }
+  }
+  Object.assign(globalThis, { window: page, Node: El });
+  t.after(() => Object.assign(globalThis, { window: was[0], Node: was[1] }));
+  const M = await load("thread/machineKeys");
+  const pills = [];
+  page.addEventListener("keydown", (e) => pills.push(e.key), true);
+  const heard = { a: [], b: [] };
+  const [a, b, inA] = [new El(), new El(), new El()];
+  a.kids.push(inA);
+  const press = (target, key) => page.dispatchEvent(Object.defineProperty(Object.assign(new Event("keydown"), { key }), "target", { value: target }));
+  const freeA = M.holdKeys(a, (e) => heard.a.push(e.key));
+  const freeB = M.holdKeys(b, (e) => heard.b.push(e.key));
+  press(inA, "Escape");
+  press(b, "k");
+  press(new El(), "j");
+  assert.deepEqual([heard, pills], [{ a: ["Escape"], b: ["k"] }, ["j"]], "each its own; Pill hears what is pressed elsewhere alone");
+  freeB();
+  press(a, "x");
+  press(b, "y");
+  assert.deepEqual([heard, pills], [{ a: ["Escape", "x"], b: ["k"] }, ["j", "y"]]);
+  // Held anew before the last hold was let go: the old one's end takes nothing away.
+  M.holdKeys(a, (e) => heard.b.push(e.key));
+  freeA();
+  press(a, "z");
+  assert.deepEqual(heard.b, ["k", "z"]);
+});
+
+test("watching sends nothing: view-only from the first byte, and driven only as the row says and this device asked, in the enlarged view", () => {
   const v = code(source("thread/vnc/screen.ts"));
   assert.match(v, /next\.viewOnly = !\(untrack\(o\.driving\) && untrack\(live\)\);/, "before it says a word");
   assert.match(v, /\(\) => o\.driving\(\) && live\(\),\s*\(on\) => \{\s*if \(!rfb\) return;\s*if \(!on\) letUp\(\);\s*rfb\.viewOnly = !on;/, "what is held is let up while it may still be said");
@@ -335,7 +446,10 @@ test("watching sends nothing: view-only from the first byte, and driven only as 
   const p = code(source("thread/LiveSessionPreview.tsx"));
   assert.match(p, /const human = \(\) => humanDrives\(current\(\)\);/, "the row's word, never a flag kept here");
   assert.match(p, /const held = \(\) => active\(\) && human\(\) && asking\(\) !== "agent";/, "a hand back stops the input at once");
-  assert.match(p, /const driving = \(\) => big\(\) && \(sandbox\(\) \? held\(\) : takeover\(\)\);/);
+  assert.match(p, /const driving = \(\) => big\(\) && \(sandbox\(\) \? held\(\) && here\(\) === sessionId\(\) : takeover\(\)\);/);
+  // Asked for here by two presses alone, Take over's and one on the screen; and by a hand back that did not happen.
+  assert.deepEqual([...p.matchAll(/setHere\((?!null)([^)]*\)?)\)/g)].map((m) => m[1]).sort(), ["id", "id", "sessionId()"]);
+  assert.match(p, /const giveBack = \(\) => \{\s*setHere\(null\);/, "closed, another shown, or gone: asked for no more");
   assert.match(p, /inert=\{inBig && driving\(\) \? undefined : true\}/);
   for (const [why, at] of [["closed", /const closeBig = [\s\S]{0,120}?giveBack\(\);/], ["another session", /resetDevice\(\), giveBack\(\)\)/], ["the preview gone", /onCleanup\(giveBack\);/], ["the thread put away", /onPark\(parked, giveBack\);/]]) assert.match(p, at, why);
   assert.doesNotMatch(p, /visibilitychange|"hidden"/, "never as the page is hidden");

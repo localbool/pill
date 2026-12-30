@@ -290,7 +290,7 @@ test("Windows: off until it is turned on, its sizes smallest to largest and its 
 
 test("Supports: each thing a provider's sandboxes may be, a word; no row for Linux alone with no screens", () => {
   const words = (r, screens) => sb.supportsWords(sb.resourcesOf(r), screens);
-  assert.deepEqual(words({ ...INSTABOX.resources, windows: WINDOWS, android: {} }, true), ["Linux", "Android", "Windows", "macOS", "Screens"]);
+  assert.deepEqual(words({ ...INSTABOX.resources, windows: WINDOWS, android: {} }, true), ["Linux", "macOS", "Windows", "Android", "Screens"]);
   assert.deepEqual(words({ sizes: [size("default", 2, 4)] }, false), []);
   assert.deepEqual(words({}, false), [], "one that says nothing");
   assert.deepEqual(words({ sizes: [size("default", 2, 4)] }, true), ["Linux", "Screens"]);

@@ -867,7 +867,7 @@ export function hasScreens(p: Row, integrated: Row[]): boolean {
 /** What a provider's sandboxes may be, each a word; none for one that has Linux alone and no screens, which every one has. */
 export function supportsWords(r: Resources, screens: boolean): string[] {
   const { macos, windows, android, ...linux } = r;
-  const words = [hasResources(linux) || !(macos || windows || android) ? "Linux" : "", android ? "Android" : "", windows ? "Windows" : "", macos ? "macOS" : "", screens ? t("settings.sandboxes.screens") : ""].filter(Boolean);
+  const words = [hasResources(linux) || !(macos || windows || android) ? "Linux" : "", macos ? "macOS" : "", windows ? "Windows" : "", android ? "Android" : "", screens ? t("settings.sandboxes.screens") : ""].filter(Boolean);
   return words.length === 1 && words[0] === "Linux" ? [] : words;
 }
 
@@ -2292,7 +2292,7 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
                 find="Supports"
                 name={t("settings.sandboxes.supports")}
                 line={
-                  <span class="sbx-line sbx-sup">
+                  <span class="sbx-line">
                     <For each={supports()}>{(word) => <Chip class="sbx-chip">{word}</Chip>}</For>
                   </span>
                 }

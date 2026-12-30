@@ -9,6 +9,8 @@ export interface Scene {
   step: number;
   typed: string;
   pointer: { x: number; y: number; down: boolean } | null;
+  /** The phone's app is a dark one. */
+  dark?: boolean;
 }
 
 const SANS = "system-ui, -apple-system, sans-serif";
@@ -87,23 +89,26 @@ function pointer(c: CanvasRenderingContext2D, x: number, y: number, down: boolea
 
 function phone(c: CanvasRenderingContext2D, w: number, h: number, s: Scene): void {
   const u = w / 720;
-  c.fillStyle = "#f4f6f3";
+  const [ground, ink, quiet, field, card, lit, bar, tab, on] = s.dark
+    ? ["#121411", "#eceee9", "#a3aba0", "#232822", "#1b1f1a", "#264a2c", "#1a1d19", "#2a2f29", "#35663d"]
+    : ["#f4f6f3", "#1a1c19", "#5d655a", "#e3e8e0", "#ffffff", "#cfe8d2", "#e9ede6", "#dbe1d8", "#b9dcbe"];
+  c.fillStyle = ground!;
   c.fillRect(0, 0, w, h);
-  text(c, "9:41", 40 * u, 52 * u, `600 ${28 * u}px ${SANS}`, "#1a1c19");
-  text(c, "Orders", 40 * u, 170 * u, `700 ${56 * u}px ${SANS}`, "#1a1c19");
-  box(c, 40 * u, 210 * u, w - 80 * u, 88 * u, 44 * u, "#e3e8e0");
-  text(c, s.typed || "Search orders", 80 * u, 265 * u, `400 ${30 * u}px ${SANS}`, s.typed ? "#1a1c19" : "#5d655a");
+  text(c, "9:41", 40 * u, 52 * u, `600 ${28 * u}px ${SANS}`, ink!);
+  text(c, "Orders", 40 * u, 170 * u, `700 ${56 * u}px ${SANS}`, ink!);
+  box(c, 40 * u, 210 * u, w - 80 * u, 88 * u, 44 * u, field!);
+  text(c, s.typed || "Search orders", 80 * u, 265 * u, `400 ${30 * u}px ${SANS}`, s.typed ? ink! : quiet!);
   for (let k = 0; k < 5; k++) {
     const y = (330 + k * 168) * u;
     if (y > h - 300 * u) break;
-    box(c, 40 * u, y, w - 80 * u, 148 * u, 32 * u, k === s.step % 5 ? "#cfe8d2" : "#ffffff");
-    box(c, 68 * u, y + 28 * u, 92 * u, 92 * u, 24 * u, k % 2 ? "#dfe6f5" : "#e6efe6");
-    text(c, `Order ${2041 + k}`, 188 * u, y + 66 * u, `600 ${32 * u}px ${SANS}`, "#1a1c19");
-    text(c, ["Packed", "On its way", "Delivered", "Packed", "New"][k]!, 188 * u, y + 108 * u, `400 ${27 * u}px ${SANS}`, "#5d655a");
+    box(c, 40 * u, y, w - 80 * u, 148 * u, 32 * u, k === s.step % 5 ? lit! : card!);
+    box(c, 68 * u, y + 28 * u, 92 * u, 92 * u, 24 * u, s.dark ? (k % 2 ? "#2c3550" : "#2a3a2d") : k % 2 ? "#dfe6f5" : "#e6efe6");
+    text(c, `Order ${2041 + k}`, 188 * u, y + 66 * u, `600 ${32 * u}px ${SANS}`, ink!);
+    text(c, ["Packed", "On its way", "Delivered", "Packed", "New"][k]!, 188 * u, y + 108 * u, `400 ${27 * u}px ${SANS}`, quiet!);
   }
-  box(c, 0, h - 150 * u, w, 150 * u, 0, "#e9ede6");
-  for (let k = 0; k < 3; k++) box(c, w * ((k + 0.5) / 3) - 48 * u, h - 122 * u, 96 * u, 52 * u, 26 * u, k === 0 ? "#b9dcbe" : "#dbe1d8");
-  box(c, w / 2 - 100 * u, h - 26 * u, 200 * u, 8 * u, 4 * u, "#1a1c19");
+  box(c, 0, h - 150 * u, w, 150 * u, 0, bar!);
+  for (let k = 0; k < 3; k++) box(c, w * ((k + 0.5) / 3) - 48 * u, h - 122 * u, 96 * u, 52 * u, 26 * u, k === 0 ? on! : tab!);
+  box(c, w / 2 - 100 * u, h - 26 * u, 200 * u, 8 * u, 4 * u, ink!);
   if (s.pointer?.down) {
     c.fillStyle = "rgba(31,157,107,.35)";
     c.beginPath();
@@ -170,12 +175,12 @@ export function paintScreen(c: CanvasRenderingContext2D, os: ScreenOs, w: number
 }
 
 /** One picture of it, as the agent's screenshot of a step. */
-export function screenPicture(os: ScreenOs, w: number, h: number, step: number): string {
+export function screenPicture(os: ScreenOs, w: number, h: number, step: number, dark = false): string {
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
   const c = canvas.getContext("2d");
   if (!c) return "";
-  paintScreen(c, os, w, h, { step, typed: "", pointer: null });
+  paintScreen(c, os, w, h, { step, typed: "", pointer: null, dark });
   return canvas.toDataURL("image/png");
 }

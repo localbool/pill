@@ -184,6 +184,92 @@ describe("a cloud sandbox's screen, with a mouse", { skip: process.env.CHROME ? 
     await w.app.until(`${shown(".lsp")}?.innerText.includes("Shared control")`, 5_000);
   });
 
+  test("taken over elsewhere: nothing goes from here, nor the keys to it, until this device asks for it", async () => {
+    await w.show("win");
+    await w.big();
+    await w.app.until(LIVE, 10_000);
+    const told = async () => [...(await w.sent("vnc.key")), ...(await w.sent("vnc.pointer")), ...(await w.sent("vnc.paste"))].length;
+    const from = await told();
+    const at = await w.app.run(`(() => { const r = document.querySelector('.lsp-big canvas').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    await w.app.run(`document.activeElement?.blur()`);
+    await w.app.run(`__pill.sessions.control("human")`);
+    await w.app.until(`document.querySelector('.lsp-big .lsp-said')?.textContent.trim() === "You're in control"`, 5_000);
+    await wait(200);
+    assert.equal(await w.app.run(`document.activeElement?.classList.contains('lsp-vnc-keys')`), false, "the keys stay where they were");
+    await w.key("a", "KeyA");
+    await w.app.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
+    await w.app.run(`document.querySelector('.lsp-vnc-keys').focus()`);
+    await w.key("b", "KeyB");
+    await wait(200);
+    assert.equal(await told(), from);
+    // A press on the screen asks for it: that press is Pill's, the next is the machine's.
+    const press = async () => { for (const type of ["mousePressed", "mouseReleased"]) await w.app.send("Input.dispatchMouseEvent", { type, ...at, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 }); };
+    await press();
+    await w.app.until(`document.activeElement?.classList.contains('lsp-vnc-keys') && !document.querySelector('.lsp-join')`, 3_000);
+    assert.deepEqual((await w.sent("vnc.pointer")).filter((p) => p.buttons), [], "never the press that asked");
+    assert.equal((await w.sent("integration_session.takeover")).length, 0, "the row is theirs still: nothing asked of the hub");
+    await press();
+    await w.key("c", "KeyC");
+    await wait(200);
+    assert.deepEqual((await w.sent("vnc.pointer")).filter((p, i, all) => p.buttons && p.buttons !== all[i - 1]?.buttons).length, 1);
+    assert.deepEqual((await w.sent("vnc.key")).filter((k) => k.down).map((k) => k.keysym), [0x63]);
+    // Handed back there and taken again: asked for anew here.
+    await w.app.run(`__pill.sessions.control("agent")`);
+    await w.app.until(`${TAKE}?.textContent.trim() === 'Take over'`, 5_000);
+    await w.app.run(`__pill.sessions.control("human")`);
+    await w.app.until(`!!document.querySelector('.lsp-join')`, 5_000);
+    const then = await told();
+    await w.app.run(`document.querySelector('.lsp-vnc-keys').focus()`);
+    await w.key("d", "KeyD");
+    await wait(200);
+    assert.equal(await told(), then);
+    // Closed: not this device's to hand back.
+    await w.click(".lsp-big .cua-big-x");
+    await wait(200);
+    assert.equal((await w.sent("integration_session.takeover")).length, 0);
+  });
+
+  test("the line lost while a person drives: no press, key or paste goes until it draws again, and none is kept for then", async () => {
+    await w.show("win");
+    await w.big();
+    await w.take();
+    await w.key("a", "KeyA");
+    await wait(150);
+    const at = await w.app.run(`(() => { const r = document.querySelector('.lsp-big canvas').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    const told = async () => [...(await w.sent("vnc.key")), ...(await w.sent("vnc.pointer")), ...(await w.sent("vnc.paste"))].length;
+    const from = await told();
+    assert.ok(from > 0);
+    await w.app.run(`__pill.sessions.lose(4000)`);
+    await w.app.until(`document.querySelector('.lsp-big .lsp-said')?.textContent.trim() === 'Reconnecting'`, 3_000);
+    assert.equal(await w.app.run(`document.querySelector('.lsp-big').hasAttribute('data-driving') && ${TAKE}.textContent.trim() === 'Hand back'`), true, "the row still says a person drives");
+    await w.app.run(`document.querySelector('.lsp-vnc-keys').focus()`);
+    const all = async () => {
+      await w.key("b", "KeyB");
+      for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await w.app.send("Input.dispatchMouseEvent", { type, ...at, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
+      await w.app.run(`(() => { const d = new DataTransfer(); d.setData("text/plain", "INV-1044"); document.querySelector('.lsp-vnc-keys').dispatchEvent(new ClipboardEvent("paste", { clipboardData: d, bubbles: true, cancelable: true })); return true; })()`);
+    };
+    await all();
+    assert.equal(await w.app.run(`document.querySelector('.lsp-big .lsp-said').textContent.trim()`), "Reconnecting", "all of it while the line was down");
+    await w.app.until(`${LIVE} && document.querySelector('.lsp-big .lsp-said')?.textContent.trim() === "You're in control"`, 15_000);
+    await wait(300);
+    assert.equal(await told(), from, "nothing said, then or after");
+    await all();
+    await wait(300);
+    assert.deepEqual((await w.sent("vnc.key")).filter((k) => k.down).map((k) => k.keysym), [0x61, 0x62]);
+    assert.deepEqual((await w.sent("vnc.paste")).map((p) => p.text), ["INV-1044"]);
+    assert.equal((await w.sent("vnc.pointer")).some((p) => p.buttons === 1), true);
+  });
+
+  test("no room for another viewer, or a line the viewer cannot take: its pictures at once, asked for once, the line closed", async () => {
+    for (const [line, closes] of [["full", 0], ["unfit", 1]]) {
+      await w.show("win", { line });
+      await w.big();
+      await w.app.until(`document.querySelector('.lsp-big .lsp-said')?.textContent.trim() === 'Not live'`, 5_000);
+      await wait(1_500);
+      assert.deepEqual([(await w.sent("vnc.open")).length, (await w.sent("vnc.close")).length], [1, closes], `${line}: opened, and closed by the app`);
+    }
+  });
+
   test("lost after it drew: its last frame at half strength; by its pictures alone: Not live, and Screenshots for Take over", async () => {
     await w.show("win_reconnecting");
     await w.big();
@@ -215,7 +301,7 @@ describe("a cloud sandbox's screen, with a mouse", { skip: process.env.CHROME ? 
     await w.app.run(`(location.hash = ${J(`#/settings/places/sandboxes/${id}`)}, true)`);
     const row = (name) => `[...document.querySelectorAll('.us-page .us-rows > li')].find((l) => l.querySelector('.us-row-n')?.textContent.trim() === ${J(name)})`;
     await w.app.until(`!!${row("Allow Windows")}`, 15_000);
-    assert.deepEqual(await w.app.run(`[...${row("Supports")}.querySelectorAll('.sbx-chip')].map((c) => c.textContent.trim())`), ["Linux", "Android", "Windows", "macOS", "Screens"]);
+    assert.deepEqual(await w.app.run(`[...${row("Supports")}.querySelectorAll('.sbx-chip')].map((c) => c.textContent.trim())`), ["Linux", "macOS", "Windows", "Android", "Screens"]);
     assert.match(await w.app.run(`${row("Allow Windows")}.innerText`), /4c\/8G–16c\/32G · License extra/);
     assert.equal(await w.app.run(`${row("Allow macOS")}.nextElementSibling === ${row("Allow Windows")}`), true);
     const sizing = () => rows(w.app.hub, "workspace")[0].sandbox_providers.find((p) => p.id === id).sizing ?? {};
@@ -242,7 +328,11 @@ describe("a cloud sandbox's screen, under a finger", { skip: process.env.CHROME 
     await w.show("win");
     assert.equal(await w.app.run(`!!document.querySelector('.lsp-vnc')?.isConnected`), false, "a closed fold draws no stream");
     await w.big();
+    const os = () => w.app.run(`document.querySelector('.lsp-big .lsp-os').getBoundingClientRect().left`);
+    await w.app.until(LIVE, 10_000);
+    const stood = await os();
     await w.take();
+    assert.equal(await os(), stood, "its OS stays where it is as the words beside it change");
     const r = await w.app.run(`(() => { const r = document.querySelector('.lsp-big .lsp-vnc').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
     const at = [r.x + r.w / 2, r.y + r.h / 2];
     const heard = async () => (await w.sent("vnc.pointer")).map((p) => p.buttons);
@@ -279,6 +369,30 @@ describe("a cloud sandbox's screen, under a finger", { skip: process.env.CHROME 
     await touch("touchEnd");
     assert.ok((await left()) > from + 10, "moved with the finger");
     assert.equal((await heard()).length, n, "none of it told to the machine");
+    // The pointer noVNC draws over the page itself, where a tap was: gone as the view moves, and as the screen is handed back.
+    const pointer = () => w.app.run(`[...document.querySelectorAll('body > canvas')].filter((c) => c.style.position === 'fixed' && c.style.visibility !== 'hidden').length`);
+    const tap = async () => (await touch("touchStart", at), await touch("touchEnd"), await wait(150));
+    assert.equal(await pointer(), 0, "moved");
+    await tap();
+    assert.equal(await pointer(), 1, "a tap shows it");
+    await touch("touchStart", at);
+    await touch("touchMove", [at[0] - 30, at[1]]);
+    await touch("touchEnd");
+    assert.equal(await pointer(), 0, "moved with one finger");
+    await tap();
+    assert.equal(await pointer(), 1);
+    await w.click(".lsp-big .lsp-takeover");
+    await w.app.until(`${TAKE}?.textContent.trim() === 'Take over'`, 5_000);
+    await wait(100);
+    assert.equal(await pointer(), 0, "handed back");
+    await w.take();
+    await tap();
+    assert.equal(await pointer(), 1);
+    await w.click(".lsp-big .cua-big-x");
+    await wait(300);
+    assert.equal(await pointer(), 0, "closed");
+    await w.big();
+    await w.take();
   });
 
   test("Keyboard raises the phone's; what it writes is typed; every button is a finger's", async () => {
@@ -298,6 +412,17 @@ describe("a cloud sandbox's screen, under a finger", { skip: process.env.CHROME 
     await wait(400);
     assert.ok(Math.abs((await box(".lsp-big .lsp-vnc")).w - width) < 1, "as wide as with the keys down");
     assert.equal(await w.app.run(`document.activeElement?.classList.contains('lsp-vnc-keys')`), true, "the keys still the machine's");
+    // The same pill puts it away, the field still the one a keyboard of the device's own writes to; and raises it again.
+    const pill = () => w.app.run(`[document.querySelector('.lsp-keys').getAttribute('aria-pressed'), document.activeElement?.classList.contains('lsp-vnc-keys') && document.activeElement.getAttribute('inputmode')]`);
+    assert.deepEqual(await pill(), ["true", "text"]);
+    // The press lands with the keyboard up, and may have taken it down by the time it is a click.
+    await w.app.run(`(() => { const b = document.querySelector('.lsp-keys'); b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); return true; })()`);
+    await keys(false);
+    await w.app.until(`!document.documentElement.hasAttribute('data-u-kb')`, 3_000);
+    await w.click(".lsp-big .lsp-keys");
+    assert.deepEqual(await pill(), ["false", "none"]);
+    await w.click(".lsp-big .lsp-keys");
+    assert.deepEqual(await pill(), ["false", "text"], "pressed says where the keyboard is, never what was asked");
     await keys(false);
     await w.app.until(`!document.documentElement.hasAttribute('data-u-kb')`, 3_000);
     await wait(500);
