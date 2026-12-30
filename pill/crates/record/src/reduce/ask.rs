@@ -5381,7 +5381,9 @@ pub(crate) fn reroute_for_hive(ctx: &mut Ctx, gone: &ThreadId, why: &str) -> R<(
 /// sent (`Draft.then`), a setting or sign-in it names, and
 /// no conversation the assistant holds from work, the owner's or a
 /// contact's), tested before any Hive thread is told or opened, so none is
-/// told of it across a sealed wall or out of a held conversation.
+/// told of it across a sealed wall or out of a held conversation. `gone`,
+/// and what went with it, may be removed by then: each is read as it was
+/// kept, and keeps the ask from Hive as it did.
 fn hand_on(ctx: &mut Ctx, mut ask: Ask, gone: &ThreadId, why: &str) -> R<()> {
     let asker = match &ask.thread {
         Some(thread) => ctx.get::<Thread>(thread.as_str())?,

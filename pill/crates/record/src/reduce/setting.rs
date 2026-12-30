@@ -1854,6 +1854,14 @@ impl Viewer {
     /// resource it names is kept for a sealed compartment: then by work
     /// that resource covers alone, as `routine::ask_in_reach` sets routines
     /// off.
+    ///
+    /// A thread an ask of a project names keeps the ask from whom it did
+    /// once it is removed: it is read as it was kept (`registry::any_thread`),
+    /// its wall and whose conversation it was with it, whether it went in
+    /// this change or long before. So is the thread that owed an item the ask
+    /// names, where it was removed since the ask was raised
+    /// ([`owner_since_removed`]): the item alone is its project's from then
+    /// on (`sees_item`), and an ask raised about it after is too.
     pub(crate) fn sees_ask(&self, ctx: &Ctx, ask: &Ask) -> R<bool> {
         if let Some(project) = &ask.project {
             if !self.sees_project(ctx, project)? {
@@ -1862,14 +1870,15 @@ impl Viewer {
         }
         let threads = ask.thread.iter().chain(ask.merged.iter().filter_map(|m| m.thread.as_ref()));
         for thread in threads {
-            match ctx.get::<Thread>(thread.as_str())? {
-                Some(other) => {
-                    if !self.sees_other(ctx, &other)? {
-                        return Ok(false);
-                    }
-                }
+            let other = match ctx.get::<Thread>(thread.as_str())? {
                 None if ask.project.is_none() => return Ok(false),
-                None => {}
+                None => super::registry::any_thread(ctx.conn, thread.as_str())?,
+                there => there,
+            };
+            if let Some(other) = other {
+                if !self.sees_other(ctx, &other)? {
+                    return Ok(false);
+                }
             }
         }
         for item in ask_items(ask) {
@@ -1877,6 +1886,11 @@ impl Viewer {
                 Some(item) => {
                     if !self.sees_item(ctx, &item)? {
                         return Ok(false);
+                    }
+                    if let Some(owner) = owner_since_removed(ctx, ask, &item)? {
+                        if !self.sees_other(ctx, &owner)? {
+                            return Ok(false);
+                        }
                     }
                 }
                 None if ask.project.is_none() => return Ok(false),
@@ -3105,6 +3119,17 @@ pub(crate) fn ask_items(ask: &Ask) -> impl Iterator<Item = &ItemId> {
         .chain(ask.parts.iter().filter_map(|p| draft_then(&p.spec)))
 }
 
+/// The thread that owes `item`, an item `ask` names, where it was removed
+/// after the ask was raised: its row as it was kept. None while it is there,
+/// and none for one removed before: the item was its project's alone by the
+/// time the ask was raised about it.
+fn owner_since_removed(ctx: &Ctx, ask: &Ask, item: &Item) -> R<Option<Thread>> {
+    let Some(owner) = &item.thread else { return Ok(None) };
+    // One being raised in this change has no revision yet.
+    let raised = if ask.created_rev == Revision::ZERO { ctx.rev } else { ask.created_rev };
+    super::registry::removed_since(ctx.conn, owner.as_str(), raised)
+}
+
 /// Whether `project`'s Hive sees the whole of `ask`, as a Hive thread of it
 /// would before any is picked or opened: the project's own work
 /// (`reach::of_work`) reading it as a routine of the project reads it
@@ -3127,7 +3152,9 @@ pub(crate) fn hive_sees_ask(ctx: &Ctx, project: &ProjectId, ask: &Ask) -> R<bool
 /// that raised it, of each merged draft's thread and of the thread that
 /// owes each of its items (as a reach reads it, `reach::reaching`: a
 /// helper outside projects is its nearest project's work, and every
-/// parent's project up to its root counts too), or any a setting it
+/// parent's project up to its root counts too; one removed is read as it
+/// was kept, an item's owner only when it went after the ask was raised:
+/// [`owner_since_removed`]), or any a setting it
 /// changes names (the project it is about, the targets of it, a row of a
 /// project it names, the work of a thread it names, a resource kept for
 /// one: an account, a place, a connection, a Git account or a line), or
@@ -3189,8 +3216,13 @@ fn ask_sealed_for(ctx: &Ctx, mine: &Reaching, me: Option<&ThreadId>, own: Option
                 if item.project.is_none() && item.thread.is_none() && !open()? {
                     return Ok(true);
                 }
+                // An owner gone before the ask was raised is no side of it.
+                if let Some(owner) = &item.thread {
+                    if ctx.exists(RowKind::Thread, owner.as_str())? || owner_since_removed(ctx, ask, &item)?.is_some() {
+                        named.threads.push(owner.clone());
+                    }
+                }
                 named.projects.extend(item.project);
-                named.threads.extend(item.thread);
             }
             None if ask.project.is_none() => return Ok(true),
             None => {}
@@ -3255,9 +3287,19 @@ fn named_sealed_for(ctx: &Ctx, mine: &Reaching, me: Option<&ThreadId>, own: Opti
     // viewer does not see (`sees_thread`, both ways: an open thread outside
     // projects from sealed work, too) keeps the ask from it outright. The
     // viewer's own thread is never sealed from it, but still places the ask.
+    // One removed places nothing, yet the wall it stood behind stands: it is
+    // read as it was kept. Only one the record never had is passed over.
     for thread in &threads {
-        let Some(other) = ctx.get::<Thread>(thread.as_str())? else { continue };
-        any_live_side = true;
+        let other = match ctx.get::<Thread>(thread.as_str())? {
+            Some(there) => {
+                any_live_side = true;
+                there
+            }
+            None => match super::registry::any_thread(ctx.conn, thread.as_str())? {
+                Some(gone) => gone,
+                None => continue,
+            },
+        };
         if Some(thread) == me {
             continue;
         }

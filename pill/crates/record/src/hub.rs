@@ -2891,6 +2891,8 @@ pub(crate) fn declined_or_withdrawn(ctx: &mut Ctx, id: &str, withdrawn: bool) ->
         return Ok(());
     }
     // An answer is weighed as things are: its thread may be there still.
+    // The first verdict kept is the one read with the most of the threads it
+    // names still there, and an entry may hold none: `find_map`, not `find`.
     let before_removal = if withdrawn {
         ctx.removed_ask_sight.iter().filter(|sight| sight.ask == ask.id && sight.project == item.project).find_map(|sight| sight.work)
     } else {
@@ -3745,7 +3747,9 @@ pub(crate) fn reject_reserved_event(event: Option<&str>) -> R<()> {
 /// assistant holds from the target, behind a sealed wall, or otherwise out
 /// of its sight never reaches it. That check runs only on a target the ask
 /// would otherwise reach, so every other waiter costs no walk of sight
-/// when an answer, or the sweep, looks it over.
+/// when an answer, or the sweep, looks it over. A thread the ask names that
+/// was removed, the lead's helper gone just before the lead's ask is
+/// withdrawn above all, still keeps the ask from whom it did.
 fn ask_reaches(ctx: &Ctx, ask: &Ask, named: bool, target: &WakeTarget) -> R<bool> {
     match target {
         WakeTarget::Thread { thread } => {
@@ -8714,6 +8718,9 @@ fn top_up_held_claim(ctx: &mut Ctx, ask: &str, item: Option<ItemId>) -> R<()> {
         return Ok(());
     }
     let Some(thread) = ctx.get::<Thread>(claim.thread.as_str())? else { return Ok(()) };
+    // An ask raised to Hive as one thread went (no `digest` kept) may be the
+    // member's as another goes, and be kept twice: `find_map` passes over the
+    // entry with no verdict, where `find` would stop at it.
     let before_removal = ctx.removed_ask_sight.iter().filter(|sight| sight.ask == ask.id && sight.project.as_ref() == Some(&project)).find_map(|sight| sight.digest);
     if crate::check_in_ops::failed_turn(&thread).is_some()
         || !keeps_claim_for_ask(ctx, &item, ask.raised.at)?

@@ -48,6 +48,20 @@ pub(crate) fn any_thread(conn: &Connection, id: &str) -> R<Option<Thread>> {
     })
 }
 
+/// A thread's row as it was kept, where it was removed after `since`; none
+/// for one still there, removed by then, or never there. A row removed is
+/// marked at the revision that removed it (`Ctx::remove`).
+pub(crate) fn removed_since(conn: &Connection, id: &str, since: Revision) -> R<Option<Thread>> {
+    let body: Option<String> = conn
+        .prepare_cached("SELECT body FROM r_thread WHERE id = ? AND gone = 1 AND rev > ?")?
+        .query_row(params![id, since.0 as i64], |row| row.get(0))
+        .optional()?;
+    Ok(match body {
+        Some(body) => Some(serde_json::from_str(&body)?),
+        None => None,
+    })
+}
+
 fn origin_kind(origin: &ThreadOrigin) -> &'static str {
     match origin {
         ThreadOrigin::Member { .. } => "member",
