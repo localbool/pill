@@ -8982,6 +8982,57 @@ mod silent_cut_tests {
         world.end().await;
     }
 
+    /// What a node is given of the hub's Google sign-in goes by its row, not
+    /// by its word alone: the refresh token for the workspace's own machine,
+    /// never for a sandbox or an Agent-Managed server that leaves out what it
+    /// is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn only_a_machine_by_its_row_is_given_googles_refresh_token() {
+        use crate::grants::GoogleGrant::{self, Renewing, TokenOnly, TooOld};
+        let world = World::start("google-grant").await;
+        let grants = crate::grants::Grants::new();
+        world.nodes.set_grants(grants.clone());
+        let (address, listening) = world.nodes.listen("127.0.0.1:0").await.unwrap();
+        let sandbox = "sbx_01JD0000000000000000000001";
+        let server = serde_json::json!({
+            "integration_id": "dev.pill.hetzner-cloud", "integration_name": "Hetzner Cloud", "profile_id": "ipf_01JD0000000000000000000001",
+            "label": "web", "owner_project": null, "owner_thread": null, "transport": "ssh_tunnel", "persistent": false, "created_at": 0,
+        });
+        let feature = [pill_proto::wire::ANTIGRAVITY_TOKEN_ONLY_FEATURE];
+        // Its row's mark, what its hello says of a sandbox, its features.
+        let cases: [(Option<(&str, serde_json::Value)>, Option<&str>, &[&str], GoogleGrant); 6] = [
+            (None, None, &[], Renewing),
+            (None, Some(sandbox), &feature, TokenOnly),
+            (None, Some(sandbox), &[], TooOld),
+            (Some(("$.agent_managed", server)), None, &feature, TokenOnly),
+            (Some(("$.sandbox", sandbox.into())), None, &feature, TokenOnly),
+            (Some(("$.sandbox", sandbox.into())), None, &[], TooOld),
+        ];
+        for (mark, says, features, wanted) in cases {
+            {
+                let raw = rusqlite::Connection::open(world.hub.config.record_path()).unwrap();
+                raw.busy_timeout(Duration::from_secs(5)).unwrap();
+                raw.execute("UPDATE r_node SET body = json_remove(body, '$.sandbox', '$.agent_managed') WHERE id = ?1", [world.node.as_str()]).unwrap();
+                if let Some((path, value)) = &mark {
+                    assert_eq!(raw.execute("UPDATE r_node SET body = json_set(body, ?1, json(?2)) WHERE id = ?3", [*path, value.to_string().as_str(), world.node.as_str()]).unwrap(), 1);
+                }
+            }
+            let mut said: serde_json::Value = serde_json::from_str(&hello(&world.node)).unwrap();
+            said["features"] = serde_json::json!(features);
+            if let Some(provider) = says {
+                said["sandbox"] = provider.into();
+            }
+            let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/")).await.unwrap();
+            socket.send(Message::Text(said.to_string())).await.unwrap();
+            world.online_becomes(&world.node, true, Duration::from_secs(5)).await;
+            assert_eq!(grants.google_of(&world.node), wanted, "{mark:?} {says:?} {features:?}");
+            drop(socket);
+            world.online_becomes(&world.node, false, Duration::from_secs(5)).await;
+        }
+        listening.abort();
+        world.end().await;
+    }
+
     /// A turn's end on `thread` that failed with `error` on `grant`, as its
     /// node sends it.
     fn failed_end(thread: &str, seq: u64, how: Option<pill_proto::wire::TurnEnd>, error: &str, grant: &pill_proto::wire::TurnGrant) -> NodeFrame {

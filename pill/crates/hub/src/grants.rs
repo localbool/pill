@@ -3712,6 +3712,61 @@ pub(crate) mod tests {
         assert_eq!(codex_last_refresh(&held(&codex_jwt(r#"{"iat":1799990000,"exp":1800003600}"#)), NOW), 1_799_990_000_000);
     }
 
+    /// Google's refresh token and client go to the workspace's own machine
+    /// alone. A sandbox or an Agent-Managed server, and a node nothing is
+    /// known of, get the access token, renewed by the hub while they are
+    /// connected. One whose Pill cannot run on that is refused, and what it
+    /// holds taken back.
+    #[tokio::test]
+    async fn only_the_workspaces_own_machine_is_given_googles_refresh_token() {
+        let ag = account("Antigravity", AccountKind::SignIn, "google-antigravity");
+        let (accounts, routing) = (std::slice::from_ref(&ag), Routing::default());
+        let (_dir, keys, feed) = feed_of(&[&ag], &[("account:Antigravity", held("ya29.one"))]);
+        let grants = Grants::default();
+        let node = |n: u32| NodeId::parse(&format!("nod_01JD000000000000000000000{n}")).unwrap();
+        let (own, cloud, unknown) = (node(1), node(2), node(3));
+        let token_only = vec![pill_proto::wire::ANTIGRAVITY_TOKEN_ONLY_FEATURE.to_owned()];
+        grants.note_google(&own, GoogleGrant::of(true, &[]));
+        grants.note_google(&cloud, GoogleGrant::of(false, &token_only));
+        let given = |grant: &HarnessGrant| {
+            let token = token_file(grant);
+            ["token", "refresh_token", "client_id", "client_secret"].map(|key| token[key].as_str().unwrap_or("none").to_owned())
+        };
+        for (node, renews) in [(&own, true), (&cloud, false), (&unknown, false)] {
+            let (auth, back) = grants.for_turn(Some(&feed), node, "antigravity", &routing, accounts, TurnOf::default(), NOW).await;
+            let Ok(TurnAuth::Account { grant: Some(grant) }) = auth else { panic!("{auth:?}") };
+            assert_eq!((grant.account.as_str(), grant.expires_at, back), ("Antigravity", Some(NOW + 3_600_000), None));
+            assert_eq!(given(&grant), if renews { ["ya29.one", "1//refresh-secret", "client", "client-secret"] } else { ["ya29.one", "", "", ""] }, "{node}");
+        }
+
+        // Renewed: sent to each while it is connected, one away once it is back.
+        keys.put_secret("account:Antigravity", &held("ya29.two").to_secret(), NOW).unwrap();
+        grants.node_up(&own, NOW);
+        let sent = |frames: Vec<(NodeId, HubFrame)>| frames.into_iter().map(|(node, frame)| match frame { HubFrame::Grant(grant) => (node, given(&grant)), other => panic!("{other:?}") }).collect::<Vec<_>>();
+        let two = |refresh: &str, client: &str, secret: &str| ["ya29.two", refresh, client, secret].map(str::to_owned);
+        assert_eq!(sent(grants.keep_up(Some(&feed), &routing, accounts, NOW).await), [(own.clone(), two("1//refresh-secret", "client", "client-secret"))]);
+        grants.node_up(&cloud, NOW);
+        assert_eq!(sent(grants.keep_up(Some(&feed), &routing, accounts, NOW).await), [(cloud.clone(), two("", "", ""))]);
+
+        // On an older Pill: refused, told once, and no other harness is.
+        grants.note_google(&cloud, GoogleGrant::of(false, &[]));
+        let (auth, back) = grants.for_turn(Some(&feed), &cloud, "antigravity", &routing, accounts, TurnOf::default(), NOW).await;
+        assert_eq!(auth, Err(TOO_OLD_FOR_TOKEN_ONLY.to_owned()));
+        assert!(back.is_some_and(|back| back.revoked && back.account == "Antigravity"));
+        let (auth, _) = grants.for_turn(Some(&feed), &cloud, "claude-code", &routing, accounts, TurnOf::default(), NOW).await;
+        assert!(auth.is_ok(), "{auth:?}");
+    }
+
+    /// A sign-in that does not say when it lapses is given for an hour.
+    #[test]
+    fn a_google_token_with_no_expiry_is_given_for_an_hour() {
+        let mut unsaid = held("ya29.one");
+        unsaid.expires_at = None;
+        let grant = grant_for(GoogleGrant::TokenOnly, "agy", "Antigravity", &unsaid, 2, NOW).unwrap();
+        assert_eq!((grant.expires_at, token_file(&grant)["expiry"].as_str()), (Some(NOW + 3_600_000), Some(rfc3339(NOW + 3_600_000).as_str())));
+        assert_eq!(grant_for(GoogleGrant::Renewing, "agy", "Antigravity", &unsaid, 2, NOW).unwrap().expires_at, None);
+    }
+
     #[test]
     fn antigravity_gets_its_own_token_file_and_settings() {
         let grant = grant_of("agy", "Antigravity", &held("ya29.access"), 2, NOW).unwrap();
