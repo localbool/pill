@@ -14,7 +14,8 @@ use pill_proto::{AttachmentId, InlineSpent, ThreadId, TurnId};
 const TURN: &str = "turn:";
 
 /// How many turns on a frame given up unanswered is still remembered, in
-/// case its node's answer comes after all.
+/// case its node's answer, or its turn's start, comes after all. A turn made
+/// again (its line replaced before its node took it) is one more.
 const LEFT_FOR: u8 = 8;
 
 /// What one thread's session holds since it last started afresh or was
@@ -23,7 +24,9 @@ const LEFT_FOR: u8 = 8;
 pub struct SessionInline {
     /// Of frames their node took, no longer told apart.
     settled: InlineSpent,
-    /// Of each frame sent since the last turn's, by its id.
+    /// Of each frame not settled yet, by its id: those sent since the last
+    /// turn's, a steer's that still waits for its answer, and those given up
+    /// unanswered up to [`LEFT_FOR`] turns back ([`Counted::left`]).
     frames: HashMap<String, Counted>,
 }
 

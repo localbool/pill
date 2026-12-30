@@ -1120,7 +1120,18 @@ impl Runner {
             // sent again of a turn long over, or lost to the record: never
             // let in, as a turn the node began by itself would be. Unread, a
             // reconcile finds it open.
-            TurnMark::Started { .. } if matches!(stands, MarkStands::Astray | MarkStands::Unread) => {}
+            TurnMark::Started { .. } if matches!(stands, MarkStands::Astray | MarkStands::Unread) => {
+                // Another turn's start, come after the turn made since: its
+                // node took that one's frame all the same, so the files it
+                // brought are the session's, though it was given up unheard.
+                // By its name alone: never the running turn's frame, nor,
+                // unread, anyone's.
+                if let Some(turn) = of.as_ref().filter(|turn| stands == MarkStands::Astray && !self.compaction_ahead_of(&thread, turn)) {
+                    if let Some(held) = self.inline_spent.get_mut(&thread) {
+                        held.begun(Some(turn));
+                    }
+                }
+            }
             // Its last turn too, but stopped by a member: it stays stopped.
             // Its end behind it (a run refused as it was let go) is that
             // turn's own, and ends nothing; one that does run is stopped.
@@ -1753,6 +1764,16 @@ impl Runner {
             Some(view) => view.record_turn(Some(named)).cloned(),
             None => Some(named.clone()),
         }
+    }
+
+    /// Whether what `thread`'s node was handed last is a compaction of the
+    /// hub's own ahead of `turn`: a start naming that turn is the
+    /// compaction's then, which brought no files.
+    fn compaction_ahead_of(&self, thread: &ThreadId, turn: &TurnId) -> bool {
+        self.transcripts.view(thread).is_some_and(|view| {
+            let (sent_turn, message) = sent_parts(&view.sent);
+            message.starts_with(COMPACT_MESSAGE) && sent_turn == Some(turn.as_str())
+        })
     }
 
     /// Whose `mark`, at `seq`, of the record's turn `of` is

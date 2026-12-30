@@ -5083,6 +5083,8 @@ impl Runner {
         }
         // Counted by this turn's frame: one made again (its line replaced
         // before its node took it) takes the place of what it counted before.
+        // Each turn made, one made again too, ages what was given up before
+        // it ([`inline::SessionInline::next_turn`]).
         let frame_id = turn_frame_id(thread, turn_key.as_deref(), &message.id);
         if let Some(held) = self.inline_spent.get_mut(thread) {
             let kept = self.kept.get(thread);
@@ -5100,8 +5102,9 @@ impl Runner {
                 // Each attachment routed by what this turn's model
                 // takes, decided again every turn: a model switched
                 // mid-thread is judged by its own input.
-                // A clip's or recording's smaller copy the hub made in
-                // the background since it was kept is read now.
+                // A clip's or recording's smaller copy, or a HEIC's
+                // preview, the hub made in the background since it was
+                // kept is read now.
                 let uploads = crate::attachments::Stores::under(&self.config.data).uploads;
                 let (notes, attachments, staged) = with_attachments_now(&message, &uploads, &input, &share, speaks.staged_by_path, &mut spent);
                 inline::sent(&mut self.inline_spent, thread, &frame_id, beside, spent, &staged);
@@ -7362,8 +7365,7 @@ impl Runner {
         // A refusal counts from the machine that runs the thread alone: the
         // frame goes under the same id to the next one, whose session may
         // hold them though the machine it left refuses it late.
-        let holds = self.transcripts.view(&thread).is_some_and(|view| view.held_by(node));
-        if (kind == "turn" || kind == "steer") && (applied.ok || holds) {
+        if (kind == "turn" || kind == "steer") && (applied.ok || self.transcripts.view(&thread).is_some_and(|view| view.held_by(node))) {
             if let Some(held) = self.inline_spent.get_mut(&thread) {
                 held.answered(&applied.id, applied.ok);
             }

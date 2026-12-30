@@ -312,12 +312,13 @@ const ORPHAN_CLAIMS = { PILL_ORPHAN_CLAIM_GRACE_MS: "86400000", PILL_ORPHAN_CLAI
 /** models.dev is not read by a demo's hub on this machine, which the tests run on, unless given a stand-in: nothing answers here. */
 const NO_MODELS_DEV = CONTAINER ? {} : { PILL_MODELS_DEV_URL: "http://127.0.0.1:9/api.json" };
 /**
- * No ffmpeg pinned for a demo's hub, so a photo or a recording it cannot read never has it download one from GitHub, unless
- * given a catalog ([`dictationHooks`]). The setting names a file, so an empty catalog is one.
+ * No ffmpeg pinned for a demo's hub on this machine, so a photo or a recording it cannot read never has it download one from
+ * GitHub, unless given a catalog ([`dictationHooks`]). The setting names a file, so an empty catalog is one. In a container
+ * it installs the pinned one, as any hub does.
  */
 const FFMPEG_NONE = join(DIR, "ffmpeg-none.json");
-writeFileSync(FFMPEG_NONE, "[]\n");
-const NO_FFMPEG = { PILL_HUB_FFMPEG_CATALOG: FFMPEG_NONE };
+if (!CONTAINER) writeFileSync(FFMPEG_NONE, "[]\n");
+const NO_FFMPEG = CONTAINER ? {} : { PILL_HUB_FFMPEG_CATALOG: FFMPEG_NONE };
 async function startHub(at = { nodes: "127.0.0.1:0", clients: HUB_CLIENTS }, more = {}) {
   for (const f of ["clients.addr", "nodes.addr", "hooks.addr"]) if (existsSync(join(DATA, f))) writeFileSync(join(DATA, f), "");
   hubLog?.close();
