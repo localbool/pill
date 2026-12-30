@@ -3633,7 +3633,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
     let far = Duration::from_secs(3600);
     // Stopped for the thread's foreground moving to another chat.
     let mut rechat = false;
-    // How the last turn read here ended.
+    // How the last turn read here ended: cut, where it was let go unbegun.
     let mut last_end: Option<TurnEnd> = None;
     // Steers that begin a turn, or may, whose start is not said yet; and
     // whether they are looked at again at once, a turn's end kept first.
@@ -3781,10 +3781,16 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                             tracing::info!(%thread, %message, "a turn asked again for a message whose turn was just ending: nothing run again");
                         }
                     }
-                    Some(Note::TurnGone { message, turn_id }) => match turn_id {
-                        Some(turn_id) => merge.turn_gone(&message, &turn_id),
-                        None => merge.unnamed_turn_gone(&message),
-                    },
+                    Some(Note::TurnGone { message, turn_id }) => {
+                        match turn_id {
+                            Some(turn_id) => merge.turn_gone(&message, &turn_id),
+                            None => merge.unnamed_turn_gone(&message),
+                        }
+                        // Let go unbegun, by a stop say: no end of it is to be
+                        // read, and what was kept for it starts nothing, as
+                        // after a turn that was cut.
+                        last_end = Some(TurnEnd::Cut);
+                    }
                     Some(Note::Look) => {
                         if !merge.turn_open() {
                             token_check = Some(Instant::now() + TOKEN_KEPT);
@@ -6736,6 +6742,32 @@ mod held_across_a_move {
             assert!(!Threads::has(&node.threads.kept_for_step, thread) && !node.engine.turn_running(&row.chat), "{what}: nothing begun after it");
         };
         tokio::join!(ends(true), ends(false));
+    }
+
+    /// That turn let go before it began, as by a stop while its harness still
+    /// starts: it has no end to read, and what was kept for it starts nothing
+    /// either, whether the hub named the turn or not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_was_kept_for_a_turn_that_never_began_starts_nothing() {
+        let place = Place::new("kept-turn-gone");
+        let node = place.node().await;
+        let gone = async |what: &str, turn_id: Option<TurnId>| {
+            let row = place.thread(node.store(), what, None);
+            let thread = &row.thread;
+            made(&node, &row).await;
+            followed(&node, thread).await;
+            Threads::flag(&node.threads.for_next_turn, thread, true);
+            hold(&node, thread, members(what, None)).await;
+            note(&node, thread, Note::TurnWaits { message: "m1".into(), turn_id: turn_id.clone() });
+            note(&node, thread, Note::TurnGone { message: "m1".into(), turn_id });
+            give_kept(&node, &row).await;
+            until(&format!("{what}: it waits for the hub's next turn again"), async || node.threads.for_next_turn(thread)).await;
+            looked_at().await;
+            assert_eq!(held(&node, thread).await, [what]);
+            assert!(node.threads.for_next_turn(thread) && !Threads::has(&node.threads.kept_for_step, thread), "{what}: still for that turn");
+            assert!(untouched(&node, &row.chat), "{what}: nothing begun after it");
+        };
+        tokio::join!(gone("named", Some(pill_proto::IdGen::new().id(now_ms()))), gone("unnamed", None));
     }
 
     /// The follower of the new chat fails as it starts: what was held goes on
