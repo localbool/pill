@@ -794,7 +794,10 @@ describe("only where the hub offers it", () => {
   test("flat and round: no line, no ring, no small corner on a control, and no shadow: a drawer and a sheet are a tone's step from the paper", () => {
     const css = read("deliverables/office/css/redline.css").replace(/\/\*[\s\S]*?\*\//g, "");
     assert.doesNotMatch(css, /inset 0 0 0|\bborder(?:-(?!radius)[\w-]+)?:(?!0)\d/);
-    for (const [, r] of css.matchAll(/border-radius:([^;}]+)/g)) assert.match(r, /--u-r-pill|--u-r-panel|--u-r-window|--u-r-hover|--_sheet-r/, r);
+    // A finger's thumb says its corner twice, across and down: half its face, past a clear edge thicker over it than beside it.
+    const THUMB = "calc(22px - var(--_in))/22px";
+    assert.equal(css.split(`border-radius:${THUMB}`).length, 2, "said once, for High Contrast and without it");
+    for (const [, r] of css.matchAll(/border-radius:([^;}]+)/g)) if (r !== THUMB) assert.match(r, /--u-r-pill|--u-r-panel|--u-r-window|--u-r-hover|--_sheet-r/, r);
     for (const [, s] of css.matchAll(/box-shadow:([^;}]+)/g)) assert.equal(s, "none");
     for (const [, words] of Object.entries(R.REDLINE_WORDS)) assert.doesNotMatch(words, /w:|block|para_id|\bid\b/i);
   });
