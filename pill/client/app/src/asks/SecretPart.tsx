@@ -520,10 +520,11 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
     // Never once the question was left: nothing is written over that was not still being asked for.
     if (!got.ok && got.off && untrack(replacing)) return keep(v);
     if (!got.ok && got.why && untrack(replacing)) {
-      // Said on the part, as above, where the password was turned off meanwhile: its field is gone.
+      // Said on the part, as above, where the password was turned off meanwhile: its field is gone, and what was wrong with
+      // it would read there as said of the login's own password. The line lost is said as it is.
       if (!untrack(asksPassword)) {
         shutReplace();
-        return void setErr(got.why);
+        return void setErr(got.reason === "connection" ? got.why : t("asks.secret.notReplaced"));
       }
       setProofWhy(got.why);
       return void proof?.focus();

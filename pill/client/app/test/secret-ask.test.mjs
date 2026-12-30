@@ -847,7 +847,7 @@ test("the password goes with the login once, is emptied as it goes, and never wa
   assert.match(part, /onPark\(useParked\(\), \(\) => away\(\)\);/, "and as its thread goes out of sight");
   // Not it, too many, or the line lost: said under the field, the question up and the login as typed. It is emptied after.
   const keep = part.slice(part.indexOf("const keep = async"), part.indexOf("const sayWhy = "));
-  assert.match(keep, /if \(!got\.ok && got\.why && untrack\(replacing\)\) \{[^{}]*if \(!untrack\(asksPassword\)\) \{\s*shutReplace\(\);\s*return void setErr\(got\.why\);\s*\}\s*setProofWhy\(got\.why\);\s*return void proof\?\.focus\(\);\s*\}\s*shutReplace\(\);\s*if \(got\.ok\) \{\s*field\?\.clear\(false\);/, "and on the part, the question closed, where its field went meanwhile");
+  assert.match(keep, /if \(!got\.ok && got\.why && untrack\(replacing\)\) \{[^{}]*if \(!untrack\(asksPassword\)\) \{\s*shutReplace\(\);\s*return void setErr\(got\.reason === "connection" \? got\.why : "The login was not replaced\. Try again\."\);\s*\}\s*setProofWhy\(got\.why\);\s*return void proof\?\.focus\(\);\s*\}\s*shutReplace\(\);\s*if \(got\.ok\) \{\s*field\?\.clear\(false\);/, "and on the part, the question closed, where its field went meanwhile");
   // What cannot be undone is read out as the question opens, though the focus starts past it.
   assert.match(part, /describedBy=\{`\$\{id\}-rl`\}/);
   assert.match(part, /<p id=\{`\$\{id\}-rl`\}>\{SAY\.replaceLead\}<\/p>/);

@@ -1007,6 +1007,7 @@ export const asks: Translated<typeof en> = {
   "secret.saving": "正在保存",
   "secret.unlockReplace": "解锁并替换",
   "secret.replacing": "正在替换",
+  "secret.notReplaced": "登录项未替换，请重试。",
   "secret.inWords": "用文字回答",
   "secret.with": "用机密回答",
   "secret.yourAnswer": "你的回答",

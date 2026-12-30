@@ -222,6 +222,9 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
      with it. Its weight is over what takes a composer's ring off, above and in mobile-composer-fixes.css. */
   :is(.comp,.iac-field):is(.comp,.iac-field):is(.comp,.iac-field){outline:1px solid ButtonBorder !important;outline-offset:-1px !important}
   :is(.comp,.iac-field):is(.comp,.iac-field):is(.comp,.iac-field):has(:is(textarea,input:not([type="file"]),.rte):focus-visible){outline:2px solid Highlight !important;outline-offset:-2px !important}
+  /* So has the Vault password's field, which takes the forced colours whole and has its edge at rest as an outline too
+     (vault-password.css): while it is out with the hub its caret is dim and does not blink, too little to find it by. */
+  .vpf-box:has(>.vpf-in:focus-visible){outline:2px solid Highlight !important;outline-offset:-2px !important}
   /* A phone's box holds its chips 4px in: its line grows outward, clear of them. */
   .bd .app.r27.phn>.th>.cmp>.comp{outline-offset:0 !important}
   /* A label over the page (a tooltip, a help's) is told from the words it covers by its edge. */
