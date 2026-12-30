@@ -32,7 +32,8 @@ const dayHere = (at: number): number => ((d) => Date.UTC(d.getFullYear(), d.getM
  * another time, a day or more from the first: days, then now. Now is on this device's day, unless that is before the day
  * ahead of it (west of UTC, in the evening): then it is a plain date too, its own in UTC, and the line keeps one calendar.
  * Else, all at one time of day by this device's clock or by UTC's (which no change of the clocks moves), to the minute,
- * that time tells none from another, and the date alone does.
+ * that time tells none from another, and the date alone does: so too now, in the first minute of a day that starts here
+ * as it does in UTC.
  */
 export function datedBy(ats: readonly number[]): Dated {
   if (!ats.length || !ats.every(isTime)) return "";
@@ -45,8 +46,8 @@ export function datedBy(ats: readonly number[]): Dated {
   const own = one(clock);
   const utc = one((at) => Math.floor(ms(at) / 60_000) % 1440);
   // One time of day here and not in UTC is days by this device's clock, over a change of it: its midnights in London in
-  // late March, 20:00 in New York in early November. No last one is live there.
-  if (long >= DAY_MS && (utc || !own) && ats.slice(0, -1).every(isPlain)) return dayHere(ats.at(-1)!) < dayUtc(ats.at(-2)!) ? "utc" : "live";
+  // late March, 20:00 in New York in early November. No last one is live there, nor at this device's own midnight.
+  if (long >= DAY_MS && (!own || (utc && clock(ats[0]!) !== 0)) && ats.slice(0, -1).every(isPlain)) return dayHere(ats.at(-1)!) < dayUtc(ats.at(-2)!) ? "utc" : "live";
   return own || utc ? "here" : "";
 }
 /** `end`: a point named under the end of its line, where a range of days needs no hour. `dated`: how its line's points are

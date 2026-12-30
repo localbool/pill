@@ -105,12 +105,12 @@ propTest(
 
 propTest(
   "a scale in a stat's words is on every point of its line, or on none: only where the words start with the last point",
-  property(gen.int({ min: -99_999, max: 99_999 }), gen.int({ min: 0, max: 3 }), gen.constantFrom("M", "k", " bn", "B", "%", "", "4M", " mln", "rd", "x2"), gen.array(gen.int({ min: -9999, max: 9999 }), { minLength: 0, maxLength: 8 }), gen.constantFrom(true, false), gen.constantFrom("USD", "AED", ""), gen.constantFrom(undefined, undefined, 0, 2), (n, places, scale, rest, meets, currency, asked) => {
+  property(gen.int({ min: -99_999, max: 99_999 }), gen.int({ min: 0, max: 3 }), gen.constantFrom("M", "k", " bn", "B", "%", " mln", " million", " Mio", "", "4M", " a day", "rd", "x2"), gen.array(gen.int({ min: -9999, max: 9999 }), { minLength: 0, maxLength: 8 }), gen.constantFrom(true, false), gen.constantFrom("USD", "AED", ""), gen.constantFrom(undefined, undefined, 0, 2), (n, places, scale, rest, meets, currency, asked) => {
     const last = n / 10 ** places;
     const words = `${last.toFixed(places)}${scale}`;
     const points = [...rest.map((v) => v / 100), meets ? last : last + 1];
     const b = M.blocksOf("stat", { value: words, points, currency, decimals: asked })[0];
-    const carried = meets && ["M", "k", " bn", "B", "%"].includes(scale);
+    const carried = meets && ["M", "k", " bn", "B", "%", " mln", " million", " Mio"].includes(scale);
     assert.equal(b.num.scale, carried ? scale : undefined, words);
     if (!carried) return;
     // One number of decimals for the line: never fewer than the words have, nor than the card asks.
@@ -147,12 +147,12 @@ propTest(
 
 propTest(
   "a line's last point never reads a day before the one ahead of it, on either side of UTC",
-  property(gen.constantFrom("Pacific/Pago_Pago", "Pacific/Honolulu", "America/New_York", "America/St_Johns", "Europe/London", "Asia/Dubai", "Asia/Kolkata", "Pacific/Kiritimati"), gen.int({ min: 0, max: 700 }), gen.array(gen.int({ min: 1, max: 60 }), { minLength: 1, maxLength: 12 }), gen.int({ min: 0, max: 3 * 1440 }), gen.constantFrom(true, false), (zone, from, steps, after, end) => {
+  property(gen.constantFrom("Pacific/Pago_Pago", "Pacific/Honolulu", "America/New_York", "America/St_Johns", "Europe/London", "Asia/Dubai", "Asia/Kolkata", "Pacific/Kiritimati"), gen.int({ min: 0, max: 700 }), gen.array(gen.int({ min: 1, max: 60 }), { minLength: 1, maxLength: 12 }), gen.oneOf(gen.int({ min: 0, max: 59 }), gen.int({ min: 0, max: 3 * 1440 }).map((m) => m * 60)), gen.constantFrom(true, false), (zone, from, steps, after, end) => {
     const was = process.env.TZ;
     process.env.TZ = zone;
     try {
       const plain = steps.reduce((all, s) => [...all, all.at(-1) + s * 86_400_000], [Date.UTC(2025, 0, 1 + from)]);
-      const ats = [...plain, plain.at(-1) + after * 60_000];
+      const ats = [...plain, plain.at(-1) + after * 1000];
       const [ahead, last] = ats.slice(-2).map((at) => {
         const said = W.whenAt(at, ats[0], ats.at(-1), end, W.datedBy(ats)).split(",")[0];
         return Date.parse(`${/ \d{4}$/.test(said) ? `1 ${said}` : `${said} 2025`} UTC`);

@@ -105,6 +105,11 @@ test("a unit the words end with is said once, after a scale or a leading sign to
     ["120\u4e07\u3064", "\u3064", "120\u4e07\u3064"],
     ["120\ub9cc\uba85", "\uba85", "120\ub9cc\uba85"],
     ["120\u4e07", "\u30c9\u30eb", "120\u4e07 \u30c9\u30eb"],
+    // Nor between such a scale and a unit in Latin letters.
+    ["1.2\u4e07km", "km", "1.2\u4e07km"],
+    ["1.2\ub9cckg", "kg", "1.2\ub9cckg"],
+    ["1.2\u30ad\u30edm", "m", "1.2\u30ad\u30edm"],
+    ["1.2\u4e07km", "m", "1.2\u4e07km m"],
     // Not that unit, or only the end of another word or number.
     ["1.2M", "people", "1.2M people"],
     ["5 km", "m", "5 km m"],
@@ -151,6 +156,9 @@ test("a scale in a figure's words is each of its points' too, where they are wri
     ["1.2\u4e07\u4eba", "\u4eba", ["0.8\u4e07 \u4eba", "1.2\u4e07 \u4eba"]],
     ["1.2\u4e07\u30c9\u30eb", "\u30c9\u30eb", ["0.8\u4e07 \u30c9\u30eb", "1.2\u4e07 \u30c9\u30eb"]],
     ["1.2\ub9cc\uba85", "\uba85", ["0.8\ub9cc \uba85", "1.2\ub9cc \uba85"]],
+    ["1.2\u4e07km", "km", ["0.8\u4e07 km", "1.2\u4e07 km"]],
+    ["1.2\ub9cckg", "kg", ["0.8\ub9cc kg", "1.2\ub9cc kg"]],
+    ["1.2M people+", "people", ["0.8M people", "1.2M people"]],
     ["$1.2/h", "/h", ["$0.80 /h", "$1.20 /h"], "USD"],
   ]) assert.deepEqual(under(words, [0.8, 1.2], { unit, currency }), is, `${words} in ${unit}`);
   assert.deepEqual(under("1.2M people", [800_000, 1_200_000], { unit: "people" }), ["800,000 people", "1,200,000 people"], "points in full");
@@ -159,7 +167,7 @@ test("a scale in a figure's words is each of its points' too, where they are wri
   assert.deepEqual(under("1.2M", [800_000, 1_200_000], { currency: "AED" }), ["AED 800,000", "AED 1,200,000"], "points in full");
   assert.deepEqual(under("1.2M", [0.8, 0.9], { currency: "AED" }), ["AED 0.80", "AED 0.90"], "not its last point");
   assert.deepEqual([under("100+", [80, 100]), under("5.", [3, 5]), under("1.2M+", [0.8, 1.2])], [["80", "100"], ["3", "5"], ["0.8M", "1.2M"]], "a mark is no scale");
-  for (const [words, last] of [["1.2 mln", 1.2], ["12-14", 12], ["42 of 50", 42], ["$1.2M", 1.2], ["about 3", 3], ["3rd", 3], ["1,2M", 1]]) assert.equal(M.scaleIn(words, last), null, words);
+  for (const [words, last] of [["12-14", 12], ["42 of 50", 42], ["$1.2M", 1.2], ["about 3", 3], ["3rd", 3], ["1,2M", 1]]) assert.equal(M.scaleIn(words, last), null, words);
   assert.equal(M.scaleIn("1.2M", undefined), null, "no line");
   // What is said beside the figure already is never said twice.
   assert.deepEqual(under("42 kg", [40, 42], { unit: "kg" }), ["40 kg", "42 kg"]);
@@ -168,6 +176,54 @@ test("a scale in a figure's words is each of its points' too, where they are wri
   const rest = (value, more) => ((b) => M.wordedSaid(b.num, b.words))(M.blocksOf("stat", { value, ...more })[0]);
   assert.deepEqual([rest("42 kg", { unit: "kg" }), rest("12%", { unit: "%" }), rest("5€", { currency: "EUR" }), rest("1.2M", { unit: "people" })], ["42 kg", "12%", "5€", "1.2M people"]);
   assert.equal("scale" in M.blocksOf("stat", { value: 1.2, points: [0.8, 1.2] })[0].num, false, "a number has none");
+});
+
+test("a scale written as a word is each point's too; other words are not one", () => {
+  const under = (value, more = {}) => {
+    const b = M.blocksOf("stat", { value, points: [0.8, 1.2], ...more })[0];
+    return b.ranges[0].pts.map(([, v]) => M.said(b.num, v));
+  };
+  for (const scale of ["thousand", "million", "Million", "billion", "trillion", "mln", "Mio", "Mio.", "Mrd", "Mrd.", "Tsd.", "Millionen", "crore", "lakh", "millones", "mil millones", "milh\u00f5es", "\u043c\u043b\u043d", "\u043c\u043b\u0440\u0434."])
+    for (const gap of [" ", "\u00a0", ""]) assert.deepEqual(under(`1.2${gap}${scale}`), [`0.8${gap}${scale}`, `1.2${gap}${scale}`], "its space and its letters as written");
+  // Beside its unit, whether the words end with it or not, and its currency.
+  for (const words of ["1.2 million people", "1.2 million+ people", "1.2 million"]) assert.deepEqual(under(words, { unit: "people" }), ["0.8 million people", "1.2 million people"], words);
+  assert.deepEqual(under("$1.2 million", { currency: "USD" }), ["$0.8 million", "$1.2 million"]);
+  assert.deepEqual(under("1.2 Mio. \u20ac", { currency: "EUR" }), ["\u20ac0.8 Mio.", "\u20ac1.2 Mio."]);
+  assert.deepEqual(under("AED 1.2 million / month", { currency: "AED", unit: "/ month" }), ["AED 0.8 million / month", "AED 1.2 million / month"]);
+  // The unit itself is no scale, and is said once.
+  assert.deepEqual(under("1.2 million", { unit: "million" }), ["0.8 million", "1.2 million"]);
+  assert.equal(M.scaleIn("1.2 million", 1.2, "million"), null);
+  for (const words of ["1.2 people", "1.2 million a day", "1.2 millionaires", "1.2 and rising", "1.2 million 5", "1.2 of a million"]) assert.equal(M.scaleIn(words, 1.2), null, words);
+  for (const words of ["1st", "2nd", "3rd", "4th"]) assert.equal(M.scaleIn(words, parseInt(words, 10)), null, words);
+});
+
+test("a currency after the scale is said once, before it, and the scale is kept", () => {
+  const under = (value, currency, more = {}) => {
+    const b = M.blocksOf("stat", { value, currency, points: [0.8, 1.2], ...more })[0];
+    return b.ranges[0].pts.map(([, v]) => M.said(b.num, v));
+  };
+  for (const [words, currency, is] of [
+    ["1.2M AED", "AED", ["AED 0.8M", "AED 1.2M"]],
+    ["1.2M+ AED", "AED", ["AED 0.8M", "AED 1.2M"]],
+    ["1.2M USD", "USD", ["$0.8M", "$1.2M"]],
+    ["$1.2M USD", "USD", ["$0.8M", "$1.2M"]],
+    ["1.2M US$", "USD", ["$0.8M", "$1.2M"]],
+    ["US$1.2M", "USD", ["$0.8M", "$1.2M"]],
+    ["1.2MUSD", "USD", ["$0.8M", "$1.2M"]],
+    ["1.2M\u20ac", "EUR", ["\u20ac0.8M", "\u20ac1.2M"]],
+    ["1.2M \u20ac", "EUR", ["\u20ac0.8M", "\u20ac1.2M"]],
+    ["1.2M EUR", "EUR", ["\u20ac0.8M", "\u20ac1.2M"]],
+    ["1.2 million AED", "AED", ["AED 0.8 million", "AED 1.2 million"]],
+    // With no scale there is none, and no sign twice.
+    ["1.2 US$", "USD", ["$0.80", "$1.20"]],
+    ["1.2 AED", "AED", ["AED 0.80", "AED 1.20"]],
+    // Another currency than the card's is not taken off.
+    ["1.2M EUR", "USD", ["$0.80", "$1.20"]],
+    ["1.2M USD", "AED", ["AED 0.80", "AED 1.20"]],
+  ]) assert.deepEqual(under(words, currency), is, `${words} in ${currency}`);
+  assert.deepEqual(under("1.2M\u20ac", undefined), ["0.8M\u20ac", "1.2M\u20ac"], "the words alone say it");
+  assert.deepEqual(under("1.2M AED/mo", "AED", { unit: "/mo" }), ["AED 0.8M /mo", "AED 1.2M /mo"], "its unit after it");
+  assert.deepEqual(under("-1.2M AED", "AED", { points: [-0.8, -1.2] }), ["AED \u22120.8M", "AED \u22121.2M"]);
 });
 
 test("a stat's change is said as given: never turned round, worked out again or lost", () => {
@@ -430,6 +486,29 @@ test("points at one time of day here are its own dates over a change of the cloc
     // At any other minute the last is live, and the rest are plain dates.
     const live = [...autumn.slice(0, -1), autumn.at(-1) + 20 * 60_000];
     assert.deepEqual(say(live), ["30 Oct", "31 Oct", "1 Nov", "1 Nov, 20:20"]);
+  } finally {
+    if (was === undefined) delete process.env.TZ;
+    else process.env.TZ = was;
+  }
+});
+
+test("now, in the first minute of a day that starts here as it does in UTC, is that day's date alone", () => {
+  const was = process.env.TZ;
+  const say = (ats, end = false) => ats.map((at) => W.whenAt(at, ats[0], ats.at(-1), end, W.datedBy(ats)));
+  const line = (month, late) => [22, 23, 24].map((d, i) => Date.UTC(2026, month, d) + (i === 2 ? late : 0));
+  try {
+    for (const zone of ["UTC", "Europe/London", "Africa/Accra"]) {
+      process.env.TZ = zone;
+      for (const late of [1000, 5000, 59_000]) for (const end of [false, true]) for (const unit of [1, 1000]) assert.deepEqual(say(line(11, late).map((x) => x / unit), end), ["22 Dec", "23 Dec", "24 Dec"], `${zone}, ${late} ms past`);
+      assert.deepEqual(say(line(11, 60_000)), ["22 Dec", "23 Dec", "24 Dec, 00:01"], `${zone}, a minute past`);
+    }
+    // Where the day starts at another hour than in UTC, that hour is said: it is none of the others'.
+    process.env.TZ = "Europe/London";
+    assert.deepEqual(say(line(5, 5000)), ["22 Jun", "23 Jun", "24 Jun, 01:00"]);
+    process.env.TZ = "Asia/Dubai";
+    assert.deepEqual(say(line(11, 5000)), ["22 Dec", "23 Dec", "24 Dec, 04:00"]);
+    process.env.TZ = "America/New_York";
+    assert.deepEqual(say(line(11, 5000)), ["22 Dec", "23 Dec", "23 Dec, 19:00"]);
   } finally {
     if (was === undefined) delete process.env.TZ;
     else process.env.TZ = was;
