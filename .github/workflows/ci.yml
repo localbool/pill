@@ -36,7 +36,8 @@
 # - scripts-and-lint: the release-path and installer checks, the e2e
 #   harness's own unit tests, the scripts' offline tests, the mobile
 #   shell's static checks (pill/mobile: npm ci, no Xcode or Gradle),
-#   actionlint, and last the prebuilt Office WASM's sources fingerprint.
+#   actionlint, and last what holds committed files to the tree they came
+#   from (the prebuilt WASM, the licences, the merge train's tables).
 #
 # What keeps untrusted code off Boat VMs is Boat CI itself: on a public
 # repository it runs jobs only for the accounts in its publicRepoUsers
@@ -567,3 +568,22 @@ jobs:
       - name: The client's bundled licences match their sources
         if: ${{ !cancelled() }}
         run: node pill/scripts/client-licenses.mjs --check
+      # The merge train's hand-kept tables (which crate compiles in or reads
+      # which file, what the mobile checks read, the separate workspaces' path
+      # crates) against the whole tree: a change anywhere can leave one behind.
+      # Only these three of pill-merge-train.test.mjs, some 5 s; the rest of it
+      # and check-brand-icons.test.mjs (web runs that gate itself) run in the
+      # merge train and green-main-watch. Each guard must be seen to pass by its
+      # title: node --test exits 0, and counts one pass, for a pattern that
+      # matches nothing.
+      - name: The merge train's tables match the tree
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          guards=("compiled-in drift guard" "mobile reads drift guard" "#54668 #54823 drift guard")
+          said="$(mktemp)"
+          node --test --test-reporter=spec "${guards[@]/#/--test-name-pattern=}" pill/scripts/tests/pill-merge-train.test.mjs | tee "$said"
+          for guard in "${guards[@]}"; do
+            passed="$(grep '^✔ ' "$said" | grep -cF -- "$guard" || true)"
+            [ "$passed" = 1 ] || { echo "$passed tests named '$guard' passed, not 1: renamed or skipped?" >&2; exit 1; }
+          done

@@ -42,7 +42,7 @@ import {
   stepsFor,
   suiteEnv,
 } from "../green-main-watch.mjs";
-import { LOCKS, makeGit, makeWorktree, run } from "../pill-merge-train.mjs";
+import { LOCKS, makeGit, makeWorktree, planVerification, run, treeFs } from "../pill-merge-train.mjs";
 
 const SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), "../green-main-watch.mjs");
 
@@ -1801,6 +1801,61 @@ test("windows-msvc: CI's Windows ratchet is in the default suite; a red one is b
   assert.match(incident.body, /not green for x86_64-pc-windows-msvc/);
   assert.equal(board.labels(board.state).last_green, lastGreen, "held at the last green commit");
   assert.ok(board.labels(board.state)["inc.rust-windows-check-and-clippy-msvc"]);
+});
+
+test("scripts: every pill/scripts node test runs first by default, as the merge train's step; a red one is bisected alone and files its incident; none found is red", (t) => {
+  const train = "pill/scripts/pill-merge-train.mjs";
+  const name = "pill/scripts: node tests";
+  const has = (paths) => ({ exists: (p) => paths.includes(p) });
+  const steps = fullSuite(has([train, "pill/Cargo.toml", "pill/crates/node/Cargo.toml", "pill/scripts/ci/check-windows-msvc.sh", "pill/e2e/scripts/offbox-verify.sh"]));
+  assert.deepEqual(steps.map((s) => s.suite), ["scripts", "rust-pill", "rust-pill", "rust-node", "rust-node", "windows-msvc", "e2e", "e2e"], "on by default, before every build");
+  const step = steps[0];
+  assert.equal(step.name, name);
+  assert.equal(step.cwd, ".");
+  assert.equal(step.needs, undefined, "a bisect probe runs it alone");
+  assert.equal(slugOf(name), "pill-scripts-node-tests", "built-in: plain slug");
+  assert.deepEqual(fullSuite(has([train, "pill/Cargo.toml"]), { suite: ["scripts"] }), [step], "--suite picks");
+  assert.deepEqual(fullSuite(has([train]), { suite: ["rust-pill"] }), []);
+  assert.deepEqual(parseArgs(["--dry-run", "--suite", "scripts"], {}).suite, ["scripts"]);
+  assert.deepEqual(fullSuite(has(["pill/Cargo.toml"]), { suite: ["scripts"] }), [], "a commit from before the merge train: nothing to run");
+
+  // Over this checkout, the files it runs are the ones the merge train's own step names.
+  const root = resolve(dirname(SCRIPT), "../..");
+  const planned = planVerification([train], treeFs(root), { lane: "A" }).find((s) => s.name === name);
+  const listed = run("sh", ["-c", step.cmd.replace(/node --test "\$@"$/, 'echo node --test "$@"')], { cwd: root });
+  assert.equal(listed.stdout.trim(), planned.cmd);
+  assert.ok(listed.stdout.includes("pill/scripts/tests/green-main-watch.test.mjs"), listed.stdout);
+
+  // A tick over the real step: green, then three merges of which the second adds what a drift guard refuses.
+  const { fx, board, git, tick } = setup(t);
+  const guard = 'import { existsSync } from "node:fs";\nimport { test } from "node:test";\ntest("drift guard", () => { if (existsSync("undeclared")) throw new Error("undeclared is not in the table"); });\n';
+  const lastGreen = fx.land({ [train]: "", "pill/scripts/tests/fine.test.mjs": 'import { test } from "node:test";\ntest("fine", () => {});\n', "pill/scripts/tests/guard.test.mjs": guard });
+  const logDir = mkdtempSync(join(fx.root, "suite-"));
+  const worktree = makeWorktree(git, logDir);
+  t.after(() => worktree.dispose());
+  // Under this file's own `node --test`, a nested one that inherits NODE_TEST_CONTEXT runs nothing and passes.
+  const runStep = (s, { cwd, env: { NODE_TEST_CONTEXT: _, ...env } }) => run("sh", ["-c", s.cmd], { cwd, env, replaceEnv: true });
+  const verify = makeSuiteVerifier({ git, worktree, opts: { logDir, stepTimeoutMs: 60_000 }, fsOf: (dir) => ({ exists: (p) => existsSync(join(dir, p)) }), runStep });
+  tick(verify, { lastGreen });
+  assert.equal(board.labels(board.state).last_green, lastGreen);
+  fx.merge("wip/fine", { "a.txt": "a\n" });
+  const bad = fx.merge("wip/undeclared", { undeclared: "x\n" });
+  fx.merge("wip/after", { "b.txt": "b\n" });
+  tick(verify);
+  const [incident, ...others] = board.posts("ops/deploys", "incident");
+  assert.deepEqual(others, []);
+  assert.equal(incident.labels.severity, "p0");
+  assert.ok(bad.sha.startsWith(incident.labels.culprit), `${incident.labels.culprit} is the merge the guard refuses`);
+  assert.match(incident.body, /undeclared is not in the table/);
+  assert.equal(board.labels(board.state).last_green, lastGreen, "held at the last green commit");
+  assert.ok(board.labels(board.state)["inc.pill-scripts-node-tests"]);
+
+  // The tests moved away or renamed: red, not a quiet pass.
+  const tip = fx.land({ "pill/scripts/tests/fine.test.mjs": null, "pill/scripts/tests/guard.test.mjs": null });
+  git(["fetch", "--quiet", "origin", "main"]);
+  const empty = verify({ tip });
+  assert.deepEqual(empty.failures.map((f) => [f.step, f.code, f.infra]), [[name, 1, false]]);
+  assert.match(empty.tail, /no pill\/scripts\/tests\/\*\.test\.mjs to run/);
 });
 
 test("Minor #7: loop mode prunes verify logs past --log-keep or a week old; other files untouched", (t) => {

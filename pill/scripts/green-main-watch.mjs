@@ -9,7 +9,7 @@
 //   node pill/scripts/green-main-watch.mjs [--once] [--interval 300] [--dry-run] [--json]
 //        [--repo DIR] [--remote origin] [--main main] [--holder thr_...]
 //        [--state-seq N | --state-file FILE] [--last-green SHA]
-//        [--suite rust-pill,rust-node,windows-msvc,app,e2e] [--step 'name=cmd']... [--verify-cmd CMD]
+//        [--suite scripts,rust-pill,rust-node,windows-msvc,app,e2e] [--step 'name=cmd']... [--verify-cmd CMD]
 //        [--revert off|queue|main] [--incident-channel ops/deploys] [--log-dir DIR] [--log-keep 200]
 //        [--break-stale-lock MIN] [--reclaim-own]
 //   node pill/scripts/green-main-watch.mjs --init-state      (posts the state post, prints its seq)
@@ -83,13 +83,16 @@
 // --last-green (kept even when that tick is red) or from a green head.
 //
 // Suite (default, the CI's Boat and Chrome jobs together; Chrome must be on
-// the box or found by pill/client/sync/bench/chrome.sh): `rust-pill` pill/
-// workspace nextest (profile boat) + doc tests, `rust-node` pill-node's
-// workspace nextest, `windows-msvc` the Windows compile and clippy ratchet
-// cross-checked from Linux (pill/scripts/ci/check-windows-msvc.sh, which sets
-// itself up: root or passwordless sudo, for Clang 19), `e2e: build` (the
-// release pill-hub and clients, via pill/e2e/scripts/offbox-verify.sh), `app`
-// the boot gate's tests on the built client/app/dist
+// the box or found by pill/client/sync/bench/chrome.sh): `scripts` every
+// pill/scripts/tests/*.test.mjs, as the merge train's `scripts:node` step (its
+// drift guards read the whole tree, so any lane's merge can turn them red; none
+// found is red too), `rust-pill` pill/ workspace nextest (profile boat) + doc
+// tests, `rust-node` pill-node's workspace nextest, `windows-msvc` the Windows
+// compile and clippy ratchet cross-checked from Linux
+// (pill/scripts/ci/check-windows-msvc.sh, which sets itself up: root or
+// passwordless sudo, for Clang 19), `e2e: build` (the release pill-hub and
+// clients, via pill/e2e/scripts/offbox-verify.sh), `app` the boot gate's tests
+// on the built client/app/dist
 // (pill/scripts/tests/app-boot-gate.sh, Chrome required:
 // its negative controls and the real app) and pill/client/app `npm test`
 // (Chrome tests included; both need the build), `e2e` pill-e2e --fast. --suite
@@ -130,7 +133,7 @@ const LOG_TAIL_LINES = 60;
 const USAGE = `usage: node pill/scripts/green-main-watch.mjs [--once] [--interval SECS] [--dry-run] [--json]
        [--repo DIR] [--remote origin] [--main main] [--holder ID]
        [--state-seq N | --state-file FILE] [--last-green SHA]
-       [--suite rust-pill,rust-node,windows-msvc,app,e2e] [--step NAME=CMD]... [--verify-cmd CMD] [--step-timeout SECS]
+       [--suite scripts,rust-pill,rust-node,windows-msvc,app,e2e] [--step NAME=CMD]... [--verify-cmd CMD] [--step-timeout SECS]
        [--revert off|queue|main] [--incident-channel CHANNEL] [--break-stale-lock MIN] [--reclaim-own] [--log-dir DIR] [--log-keep N]
        node pill/scripts/green-main-watch.mjs --init-state | --self-test | --help
 A live run needs a stable holder (--holder, PILL_GREEN_MAIN_HOLDER or PILL_THREAD) and a state (--state-seq or --state-file).
@@ -258,7 +261,9 @@ export function parseStep(text) {
 // ---------------------------------------------------------------------------
 // The suite
 
-export const SUITES = Object.freeze(["rust-pill", "rust-node", "windows-msvc", "app", "e2e"]);
+export const SUITES = Object.freeze(["scripts", "rust-pill", "rust-node", "windows-msvc", "app", "e2e"]);
+/** Run from the root. The files are found in the tree checked out, so a new one runs unasked; none is a failure, not a pass. */
+const SCRIPTS_NODE_TESTS = 'set -- pill/scripts/tests/*.test.mjs && { [ -f "$1" ] || { echo "no pill/scripts/tests/*.test.mjs to run" >&2; exit 1; }; } && node --test "$@"';
 const RUST_SETUP = "bash scripts/boat-rust-tools.sh >&2 && . scripts/boat-rust-env.sh && export PATH=\"$HOME/.local/bin:$PATH\"";
 /** CI's own env (.github/workflows/ci.yml `env:`), so a step runs as it does there: no hub asks releases.pill.dev, one collation. */
 export const CI_ENV = Object.freeze({
@@ -296,6 +301,11 @@ export function fullSuite(fs, { suite = null, extra = [], verifyCmd = null } = {
   if (verifyCmd) return [{ name: "verify-cmd", suite: "custom", cwd: ".", cmd: verifyCmd }];
   const want = (s) => !suite || suite.includes(s);
   const steps = [];
+  // The merge train runs these only for a change to pill/scripts/*.mjs (and two of the drift guards for some others),
+  // yet the guards hold its tables to the whole tree. By the train itself, not the tests' folder: that gone is red.
+  if (want("scripts") && fs.exists("pill/scripts/pill-merge-train.mjs")) {
+    steps.push({ name: "pill/scripts: node tests", suite: "scripts", cwd: ".", cmd: SCRIPTS_NODE_TESTS });
+  }
   if (want("rust-pill") && fs.exists("pill/Cargo.toml")) {
     const profile = fs.exists("pill/.config/nextest.toml") ? " --profile boat" : "";
     steps.push({ name: "rust: pill workspace nextest", suite: "rust-pill", cwd: "pill", cmd: `${RUST_SETUP} && cargo nextest run --locked${profile} --no-fail-fast` });
@@ -581,6 +591,7 @@ export const MAX_STEP_INCIDENTS = 16;
 
 /** The built-in suite's step names: their slugs are plain (and on live state posts already), and never collide with each other. */
 export const BUILTIN_STEPS = Object.freeze([
+  "pill/scripts: node tests",
   "rust: pill workspace nextest",
   "rust: pill workspace doc tests",
   "rust: hub gateway end-to-end",
