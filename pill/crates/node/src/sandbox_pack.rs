@@ -138,11 +138,21 @@ impl LeftOut {
     }
 }
 
+/// How hard a pack is compressed: 2, as the hub does what a job brings back
+/// (its `PULL_REMAKE_LEVEL`). It is sent twice, to the hub and on to the
+/// sandbox, so its size counts as its making does. Of a 336 MB source tree
+/// it makes 106.6 MB in 2.1 s, where 6 (gzip's own) makes 93.4 MB in 4.6 s;
+/// 1, the fastest, makes 135.1 MB in 1.2 s, and what does not compress 5.5%
+/// larger than it was (`zlib-rs` writes fixed codes alone there).
+const PACK_LEVEL: flate2::Compression = flate2::Compression::new(2);
+
 /// Writes the files and links `names` names in `root` to `out`, a gzipped
 /// tar, each read as its name comes. A name not there, or that cannot be
 /// read, fails the pack.
+///
+/// Compressed at [`PACK_LEVEL`], which any `gzip` or `tar -xz` reads.
 fn pack(root: Dir, names: impl Iterator<Item = io::Result<Vec<u8>>>, out: impl Write) -> io::Result<Packed> {
-    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(io::BufWriter::new(out), flate2::Compression::default()));
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(io::BufWriter::new(out), PACK_LEVEL));
     let mut folders = Folders { root, open: Vec::new(), past: None };
     let mut packed = Packed::default();
     for name in names {
@@ -422,6 +432,41 @@ mod tests {
         assert_eq!(sent[0].mode, 0o755);
         assert_eq!((sent[4].kind, sent[4].link.as_deref()), (tar::EntryType::Symlink, Some(Path::new("../outside/f.txt"))));
         assert_eq!((sent[5].kind, sent[5].link.as_deref()), (tar::EntryType::Symlink, Some(Path::new(&far))));
+    }
+
+    /// Packed at [`PACK_LEVEL`], it is a gzipped tar like any other: the
+    /// `tar` a sandbox unpacks it with gives back every byte, of what
+    /// compresses and of what does not, which comes out hardly larger.
+    #[test]
+    fn a_pack_at_its_level_unpacks_whole_with_tar() {
+        let dir = Scratch::new("level");
+        let text = "the same line, over and over\n".repeat(40_000);
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let noise: Vec<u8> = (0..1_500_000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        std::fs::write(dir.work().join("text"), &text).unwrap();
+        std::fs::write(dir.work().join("noise"), &noise).unwrap();
+        let mut out = Vec::new();
+        let names = ["./text", "./sub/f.txt", "./noise"].map(|name| Ok(name.as_bytes().to_vec()));
+        let packed = pack(at::open_path(&dir.work()).unwrap(), names.into_iter(), &mut out).unwrap();
+        assert!(packed.changed.is_empty() && packed.left_out == LeftOut::default(), "{packed:?}");
+        // RFC 1952: a gzip member, deflated, by neither the fastest algorithm
+        // (4, level 1 alone) nor the slowest (2).
+        assert_eq!((&out[..3], out[8]), (&[0x1f, 0x8b, 8][..], 0));
+        // The text to a hundredth, the noise at most 1% over: level 1 is 5.5%.
+        assert!(out.len() < noise.len() + noise.len() / 100 + text.len() / 100, "{} bytes", out.len());
+        let (archive, to) = (dir.0.join("level.tgz"), dir.0.join("unpacked"));
+        std::fs::write(&archive, &out).unwrap();
+        std::fs::create_dir(&to).unwrap();
+        assert!(std::process::Command::new("tar").arg("-xzf").arg(&archive).arg("-C").arg(&to).status().unwrap().success());
+        assert!(std::fs::read(to.join("text")).unwrap() == text.as_bytes() && std::fs::read(to.join("noise")).unwrap() == noise);
+        assert_eq!(std::fs::read(to.join("sub/f.txt")).unwrap(), b"inside");
     }
 
     /// The race this program is for: a folder swapped for a link after the

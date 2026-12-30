@@ -3554,9 +3554,26 @@ pub(crate) const RUNNING_WITHIN: Duration = Duration::from_secs(300);
 /// One piece of the folder's archive sent: just under 1 MiB, about
 /// 1.33 MiB in base64, so one piece is quick to send again when its
 /// answer is lost (a plugin may take stdin to 5 MiB; `pill-sandbox-boat`
-/// does). A multiple of 3 (and of 1024), so no piece's base64 but the
-/// last ends in `=`, and the pieces' base64 put end to end is the whole's.
+/// does). No larger, though several go at once: a provider that takes 1 MiB
+/// of stdin a request (`pill-sandbox-instabox`) stages more in a row, all
+/// within the piece's [`UPLOAD_PART_WITHIN`]. A multiple of 3 (and of
+/// 1024), so no piece's base64 but the last ends in `=`, and the pieces'
+/// base64 put end to end is the whole's.
 pub const UPLOAD_PIECE: usize = 1023 * 1024;
+/// How many pieces of one job's upload are on their way at once, at most
+/// ([`send_pieces`]).
+const UPLOAD_CONCURRENCY: usize = 8;
+/// How many pieces are on their way at once into all of one provider's
+/// sandboxes beyond the one each job always may have ([`UploadPace::lane`]),
+/// shared by the jobs that send there ([`upload_slots`]): without it a few
+/// large folders sent at once would share the hub's one way out so thinly
+/// that no piece arrives within its [`UPLOAD_PART_WITHIN`]. The pushes of
+/// `pill-node` have as many of their own
+/// ([`crate::sandbox_bin::PROVIDER_UPLOAD_PARTS`]).
+const PROVIDER_UPLOAD_PIECES: usize = 12;
+/// How long dropping what was sent of an upload let go of may take, in a
+/// sandbox that outlives it ([`drop_sent`]).
+const UPLOAD_CLEAN_WITHIN: Duration = Duration::from_secs(15);
 /// How often one piece is sent at most ([`upload_part`]): once, and again
 /// twice after a transient failure (a lost answer, a provider busy).
 pub(crate) const UPLOAD_PART_TRIES: u32 = 3;
@@ -3572,7 +3589,7 @@ const UPLOAD_WITHIN: Duration = Duration::from_secs(180);
 /// How long one piece of the folder (or of its prune script) has to be
 /// sent ([`upload_part`]): about 1.33 MiB of base64, quick on any working
 /// sandbox, so one whose `exec` hangs is found in a minute, not three.
-/// Never past the upload's own deadline ([`UploadPace::until`]).
+/// Never past the upload's own deadline ([`UploadPace::ends`]).
 pub(crate) const UPLOAD_PART_WITHIN: Duration = Duration::from_secs(60);
 /// The least time a whole upload (the folder and its prune script) has
 /// before its sandbox is said stalled ([`upload_budget`]).
@@ -3583,10 +3600,11 @@ const UPLOAD_PER_MIB: Duration = Duration::from_secs(4);
 /// as the most a pull may take, `SANDBOX_PULL_MOST_S`).
 const UPLOAD_MOST_WITHIN: Duration = Duration::from_secs(900);
 /// Transient failures sent again in all, across every piece of one upload
-/// (each piece is still tried at most [`UPLOAD_PART_TRIES`] times): past
-/// them the sandbox is said flaky and a fresh one may take the job
-/// ([`Came::transient_failed`]), rather than every piece of a large folder
-/// grinding through its own tries.
+/// (each piece is still tried at most [`UPLOAD_PART_TRIES`] times), one that
+/// hits several pieces on their way at once counted once
+/// ([`UploadPace::again`]): past them the sandbox is said flaky and a fresh
+/// one may take the job ([`Came::transient_failed`]), rather than every piece
+/// of a large folder grinding through its own tries.
 pub(crate) const UPLOAD_TOTAL_RETRIES: u32 = 6;
 /// How often an upload says how far it got (on stderr): every this many
 /// bytes sent, or [`UPLOAD_PROGRESS_EVERY`], whichever comes first; never
@@ -3837,6 +3855,13 @@ impl JobRun {
         format!("{}/pill-job-{}.prune", self.state_dir.trim_end_matches('/'), self.job)
     }
 
+    /// The mark that what was sent for the job was let go of
+    /// ([`drop_sent_line`]), beside what was sent: a file only a job that
+    /// never started leaves, in a sandbox that outlives it.
+    fn gone(&self) -> String {
+        format!("{}/pill-job-{}.gone", self.state_dir.trim_end_matches('/'), self.job)
+    }
+
     /// How much longer than its job a sandbox made for it lives for its
     /// pull, where it brings files back: the most a pull takes.
     fn pull_margin(&self) -> u32 {
@@ -4068,13 +4093,31 @@ async fn halting<T>(step: impl std::future::Future<Output = T>, stop: &mut tokio
 pub use pill_proto::sandbox_jobs::sh_quote;
 
 /// The line that puts one piece of the folder's base64 in its own file
-/// (`<sent>.p000000`, `<sent>.p000001`, ..., [`upload_part`]): written
-/// whole beside it first (in a file of its own shell's, so two sends of the
-/// same piece that overlap never write one file), then moved over it, so a
-/// piece sent again after a lost answer replaces itself and never adds to
-/// what is there.
-pub fn upload_line() -> &'static str {
-    "mkdir -p \"$(dirname \"$1\")\" && { cat > \"$1.tmp.$$\" && mv -f \"$1.tmp.$$\" \"$1\" || { rm -f \"$1.tmp.$$\"; exit 1; }; }"
+/// (`<sent>.p000000`, `<sent>.p000001`, ..., [`upload_part`]), given the
+/// mark of an upload let go of ([`JobRun::gone`]), how many bytes the piece
+/// is, and its file: written whole beside it first (in a file of its own
+/// shell's, so two sends of the same piece that overlap never write one
+/// file), then moved over it, so a piece sent again after a lost answer
+/// replaces itself and never adds to what is there.
+///
+/// One cut short on its way (its plugin ended while it was sent, so its
+/// input ends early) is never put in place, over a whole one least of all,
+/// and says so in words that have it sent again ([`UNRESPONSIVE_SAID`]);
+/// where the sandbox has no `wc` to tell, it is taken as whole. One that
+/// arrives once its upload was let go of ([`drop_sent`]) removes itself: the
+/// mark is looked for after the piece is put in place, and is made before
+/// the pieces are removed, so whichever comes last leaves none.
+pub(crate) fn upload_line() -> &'static str {
+    "mkdir -p \"$(dirname \"$3\")\" && { cat > \"$3.tmp.$$\" && { _pill_n=$(wc -c < \"$3.tmp.$$\" 2>/dev/null) || _pill_n=; \
+[ -z \"$_pill_n\" ] || [ \"$_pill_n\" -ge \"$2\" ] || { echo 'unexpected eof: the piece was cut short' >&2; false; }; } && mv -f \"$3.tmp.$$\" \"$3\" || { rm -f \"$3.tmp.$$\"; exit 1; }; } && \
+{ [ ! -e \"$1\" ] || { rm -f \"$3\"; exit 1; }; }"
+}
+
+/// The line that drops what was sent of an upload let go of (`sent`, and
+/// `prune`), leaving its mark (`gone`, an empty file) first, so a piece
+/// still on its way removes itself as it arrives ([`upload_line`]).
+fn drop_sent_line(gone: &str, sent: &str, prune: &str) -> String {
+    format!("mkdir -p \"$(dirname {gone})\" && : > {gone}; rm -f {sent}.p* {prune}.p*", gone = sh_quote(gone), sent = sh_quote(sent), prune = sh_quote(prune))
 }
 
 /// Where piece `n` of what is sent to `to` is put ([`upload_line`]): six
@@ -4122,6 +4165,9 @@ pub const B64_DECODE_FLAG: &str = "_pill_b64=-d; [ \"$(printf eA== | base64 -d 2
 /// short prune script. Sent and found in neither form, the unpack fails
 /// as one that could not be unpacked, so a command never runs on a
 /// folder that is missing.
+///
+/// When it began and ended is left in the job's files ([`UNPACK_TIMES`]),
+/// for the hub to say how long it took ([`SetupTiming`]).
 fn unpack_first(dir: &str, sent: &str, prune: Option<&str>) -> String {
     let dir = dir.trim_end_matches('/');
     let m = sh_quote(&format!("{dir}/{UNPACK_MARK}"));
@@ -4151,16 +4197,39 @@ fn unpack_first(dir: &str, sent: &str, prune: Option<&str>) -> String {
         .unwrap_or_default();
     // Sent and found in neither form: never run on a folder missing.
     format!(
-        "if [ -f {s} ] || [ -f {first} ]; then {B64_DECODE_FLAG}{pruned}_pill_tar_w=; tar --warning=no-unknown-keyword --version > /dev/null 2>&1 && _pill_tar_w=--warning=no-unknown-keyword; _pill_tar_ok=1; \
+        "if [ -f {s} ] || [ -f {first} ]; then {UP_NOW}_pill_up_now; _pill_t0=$_pill_up; {B64_DECODE_FLAG}{pruned}_pill_tar_w=; tar --warning=no-unknown-keyword --version > /dev/null 2>&1 && _pill_tar_w=--warning=no-unknown-keyword; _pill_tar_ok=1; \
 {{ if [ -f {s} ]; then base64 $_pill_b64 < {s}; else cat {parts} | base64 $_pill_b64; fi; }} | tar $_pill_tar_w -xozf - 2> {e} || _pill_tar_ok=; \
 if [ -s {e} ]; then if command -v grep > /dev/null 2>&1; then grep -v {quiet} {e} >&2; else cat {e} >&2; fi; fi; rm -f {e}; \
 [ -n \"$_pill_tar_ok\" ] || {{ {drop_parts}; : > {m}; echo 'sandbox: the folder could not be unpacked' >&2; exit {UNPACK_FAILED}; }}; unset _pill_tar_w _pill_tar_ok _pill_b64; rm -f {s}; {drop_parts}; \
+_pill_up_now; echo \"$_pill_t0 $_pill_up\" > {t} 2>/dev/null; unset _pill_t0 _pill_up _pill_rest; unset -f _pill_up_now; \
 else {drop_prune}{drop_parts}; : > {m}; echo 'sandbox: the folder could not be unpacked' >&2; exit {UNPACK_FAILED}; fi\n",
         first = sh_quote(&upload_part_path(sent, 0)),
         parts = upload_parts_glob(sent),
         e = sh_quote(&format!("{dir}/{UNPACK_SAID}")),
+        t = sh_quote(&format!("{dir}/{UNPACK_TIMES}")),
         quiet = sh_quote(UNKNOWN_KEYWORD_SAID),
     )
+}
+
+/// Defines `_pill_up_now`, which sets `_pill_up` to the seconds since the
+/// sandbox's kernel started, to a hundredth (`/proc/uptime`); where there is
+/// none (a Mac), to the time in whole seconds. Only ever taken from another
+/// it gave.
+const UP_NOW: &str = "_pill_up_now() { { read -r _pill_up _pill_rest < /proc/uptime; } 2>/dev/null || _pill_up=$(date +%s); }; ";
+
+/// The file in a job's files that says when its folder's unpack (and its
+/// prune before it) began and ended ([`UP_NOW`]), once it is unpacked.
+const UNPACK_TIMES: &str = "unpack-times";
+/// How much longer than the hub saw it take an unpack may say it took: its
+/// times may be whole seconds ([`UP_NOW`]).
+const UNPACK_TIMES_SLACK: Duration = Duration::from_secs(1);
+
+/// How long an unpack took, as a look says it of [`UNPACK_TIMES`]. The
+/// command may write over that file: anything but two times in order is none.
+fn unpack_took(times: &str) -> Option<Duration> {
+    let mut times = times.split_whitespace().map(|t| t.parse::<f64>().ok());
+    let (Some(Some(began)), Some(Some(ended)), None) = (times.next(), times.next(), times.next()) else { return None };
+    Duration::try_from_secs_f64(ended - began).ok()
 }
 
 /// The file in a job's files that holds what tar said unpacking the
@@ -5072,7 +5141,8 @@ pub fn env_file(env: &[(String, String)]) -> Vec<u8> {
 /// or is a zombie no one reaps, as where the sandbox's first process is no
 /// init, and no exit was written), the signal it was cut short by, empty
 /// where none ([`SIGNAL_MARK`]; `?` where its file does not name one, as on
-/// a full disk), and what it printed past `out` and
+/// a full disk), when its folder's unpack began and ended, empty until it
+/// has ([`UNPACK_TIMES`]), and what it printed past `out` and
 /// `err` bytes, at most `most` of each, in base64. A zombie is told by
 /// `/proc` where there is one (Linux), so `ps` (not in every image, and
 /// slow in a busy one) runs only where there is none.
@@ -5109,7 +5179,8 @@ l=; o=; e=; if [ -f \"$d/{JOB_LOG}\" ]; then \
 l=$(tail -c +{l} \"$d/{JOB_LOG}\" 2>/dev/null | head -c {most} | base64 | tr -d '\\n\\r'); else \
 o=$(tail -c +{o} \"$d/out\" 2>/dev/null | head -c {most} | base64 | tr -d '\\n\\r'); \
 e=$(tail -c +{e} \"$d/err\" 2>/dev/null | head -c {most} | base64 | tr -d '\\n\\r'); fi; \
-printf '{{\"done\":%s,\"dead\":%s,\"unpack_failed\":%s,\"signalled\":\"%s\",\"exit\":\"%s\",\"log\":\"%s\",\"out\":\"%s\",\"err\":\"%s\"}}\\n' \"$done\" \"$dead\" \"$u\" \"$s\" \"$x\" \"$l\" \"$o\" \"$e\"",
+t=$(head -c 64 \"$d/{UNPACK_TIMES}\" 2>/dev/null | tr -cd '0-9. '); \
+printf '{{\"done\":%s,\"dead\":%s,\"unpack_failed\":%s,\"signalled\":\"%s\",\"unpacked\":\"%s\",\"exit\":\"%s\",\"log\":\"%s\",\"out\":\"%s\",\"err\":\"%s\"}}\\n' \"$done\" \"$dead\" \"$u\" \"$s\" \"$t\" \"$x\" \"$l\" \"$o\" \"$e\"",
         dir = sh_quote(dir),
         l = log + 1,
         o = out + 1,
@@ -6706,22 +6777,72 @@ impl Trouble {
     }
 }
 
+/// The slots of the pieces on their way into the sandboxes of `run`'s
+/// provider beyond each job's own one ([`PROVIDER_UPLOAD_PIECES`]), shared by
+/// every job sent there now. Kept here, by the provider and its plugin, for
+/// as long as a job holds them: a [`JobRun`] is given nothing its hub's other
+/// jobs share.
+fn upload_slots(run: &JobRun) -> Arc<tokio::sync::Semaphore> {
+    type Slots = HashMap<(String, PathBuf), std::sync::Weak<tokio::sync::Semaphore>>;
+    static ALL: std::sync::LazyLock<Mutex<Slots>> = std::sync::LazyLock::new(Mutex::default);
+    let mut all = ALL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = (run.provider_id.clone(), run.program.clone());
+    if let Some(slots) = all.get(&key).and_then(std::sync::Weak::upgrade) {
+        return slots;
+    }
+    all.retain(|_, slots| slots.strong_count() > 0);
+    let slots = Arc::new(tokio::sync::Semaphore::new(PROVIDER_UPLOAD_PIECES));
+    all.insert(key, Arc::downgrade(&slots));
+    slots
+}
+
+/// One of `slots`, waited for in turn: held until dropped.
+async fn upload_slot(slots: &Arc<tokio::sync::Semaphore>) -> tokio::sync::OwnedSemaphorePermit {
+    slots.clone().acquire_owned().await.expect("never closed")
+}
+
+/// What a piece holds while it is sent ([`UploadPace::lane`]).
+struct Lane {
+    /// Its job's own, which no other job ever takes; else one of its
+    /// provider's slots.
+    own: bool,
+    _held: tokio::sync::OwnedSemaphorePermit,
+}
+
 /// What one upload (the folder's pieces, then its prune script's) shares
-/// across its pieces: its deadline, its transient failures sent again in
-/// all, how far it got, and where it says so.
+/// across its pieces, several on their way at once: its deadline, the lanes
+/// they take, its transient failures sent again in all, how far it got, and
+/// where it says so.
 struct UploadPace<'a> {
-    /// When the whole upload must have ended ([`JobRun::upload_within`]
-    /// from its start, never past the job's own deadline).
-    until: tokio::time::Instant,
     /// How long it was given, as said when it runs out.
     budget: Duration,
     /// Whether its sandbox was made for the job (kept after it or not):
     /// only such a one is given up for a fresh one for want of the job's
     /// time ([`JobEnd::retry_fresh`]). One the job was given (named) runs
-    /// out of `until` all the same: it fails early, said so (`… did not
+    /// out of its own time all the same: it fails early, said so (`… did not
     /// finish within N s`), but never fails over, as no fresh sandbox may
     /// take its job.
     fails_over: bool,
+    /// When the whole upload must have ended ([`JobRun::upload_within`]
+    /// from its start, never past the job's own deadline).
+    ends: tokio::time::Instant,
+    /// The one piece it may always have on its way.
+    own: Arc<tokio::sync::Semaphore>,
+    /// The slots its other pieces take, shared with its provider's other jobs.
+    slots: Arc<tokio::sync::Semaphore>,
+    /// Whether its sandbox answers: its last piece to end arrived. Not yet,
+    /// before its first.
+    answers: tokio::sync::watch::Sender<bool>,
+    now: Mutex<PaceNow>,
+    printed: &'a (dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync),
+}
+
+/// How an upload stands ([`UploadPace`]).
+#[derive(Default)]
+struct PaceNow {
+    /// Whether any piece was sent, arrived or not: its sandbox may hold
+    /// some of it.
+    tried: bool,
     /// Transient failures sent again so far, across every piece
     /// ([`UPLOAD_TOTAL_RETRIES`]).
     retries: u32,
@@ -6730,28 +6851,161 @@ struct UploadPace<'a> {
     /// never says the folder's progress beside it.
     sent: u64,
     size: Option<u64>,
-    printed: &'a (dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync),
+    /// Every byte sent, the prune script's too, and in how many pieces.
+    bytes: u64,
+    pieces: u32,
 }
 
-impl UploadPace<'_> {
-    /// Why an upload that ran out of its own time (`until`, before the
-    /// job's) ended: its sandbox stalled, so a fresh one may take the job.
+impl<'a> UploadPace<'a> {
+    /// That of an upload of `size` bytes, when known, into a sandbox `made`
+    /// for `run` or not, begun now: over within `budget`, never past `until`.
+    fn begin(run: &JobRun, made: bool, budget: Duration, until: tokio::time::Instant, size: Option<u64>, printed: &'a (dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync)) -> UploadPace<'a> {
+        UploadPace {
+            budget,
+            fails_over: made,
+            ends: (tokio::time::Instant::now() + budget).min(until),
+            own: Arc::new(tokio::sync::Semaphore::new(1)),
+            slots: upload_slots(run),
+            answers: tokio::sync::watch::Sender::new(false),
+            now: Mutex::new(PaceNow { size, ..PaceNow::default() }),
+            printed,
+        }
+    }
+
+    fn now(&self) -> std::sync::MutexGuard<'_, PaceNow> {
+        self.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The lane of its next piece: its own whenever that is free, whatever
+    /// its provider's other jobs send, so it is never slower than one piece
+    /// at a time and never waits with nothing on its way (its time then runs
+    /// for its own sandbox alone). One of its provider's slots besides, only
+    /// while its sandbox answers: one that never did takes none from the
+    /// others, and one that stops answering gives back those it has as its
+    /// pieces fail, and takes no more until one arrives.
+    async fn lane(&self) -> Lane {
+        let shared = async {
+            let mut answers = self.answers.subscribe();
+            loop {
+                let _ = answers.wait_for(|answers| *answers).await;
+                let stopped = async {
+                    let _ = answers.wait_for(|answers| !*answers).await;
+                };
+                tokio::select! {
+                    biased;
+                    () = stopped => {}
+                    held = upload_slot(&self.slots) => return Lane { own: false, _held: held },
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            held = upload_slot(&self.own) => Lane { own: true, _held: held },
+            lane = shared => lane,
+        }
+    }
+
+    /// Notes how a piece ended: whether it arrived ([`UploadPace::lane`]).
+    fn answered(&self, arrived: bool) {
+        self.answers.send_if_modified(|answers| std::mem::replace(answers, arrived) != arrived);
+    }
+
+    /// Counts a transient failure of a piece sent when `seen` were counted
+    /// ([`PaceNow::retries`]): whether it may be sent again, else how many
+    /// were. One counted since the piece was sent is the same trouble, met by
+    /// every piece on its way then, so it counts once: a moment's trouble
+    /// never gives up a sandbox for how many pieces were on their way.
+    fn again(&self, seen: u32) -> Result<(), u32> {
+        let mut now = self.now();
+        if now.retries > seen {
+            return Ok(());
+        }
+        if now.retries >= UPLOAD_TOTAL_RETRIES {
+            return Err(now.retries);
+        }
+        now.retries += 1;
+        Ok(())
+    }
+
+    /// Why an upload that ran out of its own time (before the job's) ended:
+    /// its sandbox stalled, so a fresh one may take the job.
     fn stalled(&self, what: &str) -> Came {
         let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
-        let got = match self.size {
-            Some(size) => format!(" ({:.1} MiB / {:.1} MiB)", mib(self.sent), mib(size)),
+        let now = self.now();
+        let got = match now.size {
+            Some(size) => format!(" ({:.1} MiB / {:.1} MiB)", mib(now.sent), mib(size)),
             None => String::new(),
         };
         Came::transient_failed(format!("{what} did not finish within {} s{got}", self.budget.as_secs()))
     }
 
-    /// What a send (or the pause before the next) let go by `halt` came
-    /// to: out of the upload's own time while the job's (`until`) is not,
-    /// a sandbox stalled; else the job's stop or end.
-    fn ran_out(&self, halt: Halt, what: &str, until: tokio::time::Instant) -> Came {
-        match halt {
-            Halt::TimedOut if tokio::time::Instant::now() < until => self.stalled(what),
-            halt => Came::Halted(halt),
+    /// What an upload out of time came to: out of its own while the job's
+    /// (`until`) is not, a sandbox stalled; else the job's end.
+    fn ran_out(&self, what: &str, until: tokio::time::Instant) -> Came {
+        if tokio::time::Instant::now() < until {
+            self.stalled(what)
+        } else {
+            Came::Halted(Halt::TimedOut)
+        }
+    }
+}
+
+/// Sends all of `from` to `to` in a job's sandbox, in pieces of
+/// [`UPLOAD_PIECE`] each in a file of its own ([`upload_part`]), as many as
+/// [`UPLOAD_CONCURRENCY`] at once, each read once it has its lane
+/// ([`UploadPace::lane`]): the first goes alone, and those after it several
+/// at once as it arrives. They may arrive in any order: their names say it
+/// ([`upload_part_path`]). The first that fails (its tries over), the
+/// job's stop or end, or the upload's own time running out ends it at once:
+/// no more is read, and those on their way are dropped, their plugins killed.
+/// `arrived` is told the size of each as it arrives.
+#[allow(clippy::too_many_arguments)]
+async fn send_pieces(run: &JobRun, id: &str, to: &str, mut from: impl tokio::io::AsyncRead + Unpin + Send, what: &str, hidden: &[&str], stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, pace: &UploadPace<'_>, mut arrived: impl FnMut(u64) + Send) -> Result<(), Came> {
+    use futures_util::stream::{FuturesUnordered, StreamExt};
+    use tokio::io::AsyncReadExt;
+    let send = |n: usize, piece: Vec<u8>, lane: Lane| async move {
+        let text = crate::pictures::base64_encode(&piece).into_bytes();
+        let size = piece.len() as u64;
+        drop(piece);
+        upload_part(run, id, n, &upload_part_path(to, n), text, what, hidden, until, pace, lane).await.map(|()| size)
+    };
+    let mut on_their_way = FuturesUnordered::new();
+    // Its place in turn for the next piece's lane, kept while others arrive.
+    let mut turn = None;
+    let (mut next, mut read_all) = (0usize, false);
+    loop {
+        if turn.is_none() && !read_all && on_their_way.len() < UPLOAD_CONCURRENCY {
+            turn = Some(Box::pin(pace.lane()));
+        }
+        if turn.is_none() && on_their_way.is_empty() {
+            return Ok(());
+        }
+        let lane = tokio::select! {
+            biased;
+            () = stop_asked(stop) => return Err(Came::Halted(Halt::Stopped)),
+            () = tokio::time::sleep_until(pace.ends) => return Err(pace.ran_out(what, until)),
+            Some(sent) = on_their_way.next() => {
+                arrived(sent?);
+                continue;
+            }
+            lane = async { turn.as_mut().expect("asked").await }, if turn.is_some() => lane,
+        };
+        turn = None;
+        // A whole piece, unless it ends first.
+        let mut piece = vec![0u8; UPLOAD_PIECE];
+        let mut filled = 0;
+        while filled < piece.len() {
+            match from.read(&mut piece[filled..]).await {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(err) => return Err(Came::Unsent(format!("the folder's archive could not be read: {err}"))),
+            }
+        }
+        read_all = filled < piece.len();
+        if filled > 0 {
+            piece.truncate(filled);
+            on_their_way.push(send(next, piece, lane));
+            next += 1;
         }
     }
 }
@@ -6760,24 +7014,34 @@ impl UploadPace<'_> {
 /// `part` ([`upload_line`], [`upload_part_path`]), sent again, a moment
 /// later, after a failure that may pass ([`Trouble`]), at most
 /// [`UPLOAD_PART_TRIES`] times in all (and [`UPLOAD_TOTAL_RETRIES`] again
-/// across the upload's pieces), each try said on stderr: the piece
-/// replaces itself there, so one whose answer was lost is never there
-/// twice. Each send has [`UPLOAD_PART_WITHIN`], never past the upload's
-/// deadline (`pace.until`); one that runs out of it before the job's
-/// (`until`) is a sandbox stalled, given up for a fresh one. A failure no
-/// wait gets past is said at once, as `what`.
+/// across the upload's pieces, [`UploadPace::again`]), each try said on
+/// stderr: the piece replaces itself there, so one whose answer was lost is
+/// never there twice. Each send has [`UPLOAD_PART_WITHIN`], never past the
+/// upload's deadline, which ends it from outside ([`send_pieces`]), as the
+/// job's stop does. It holds `lane` while it is sent: the job's own through
+/// all its tries, as a folder sent a piece at a time would be; one of its
+/// provider's slots only until it fails, then takes another lane in its turn,
+/// so a sandbox that hangs never keeps its provider's other jobs waiting. A
+/// failure no wait gets past is said at once, as `what`.
 #[allow(clippy::too_many_arguments)]
-async fn upload_part(run: &JobRun, id: &str, n: usize, part: &str, text: Vec<u8>, what: &str, hidden: &[&str], stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, pace: &mut UploadPace<'_>) -> Result<(), Came> {
+async fn upload_part(run: &JobRun, id: &str, n: usize, part: &str, text: Vec<u8>, what: &str, hidden: &[&str], until: tokio::time::Instant, pace: &UploadPace<'_>, lane: Lane) -> Result<(), Came> {
+    let args = vec![run.gone(), text.len().to_string(), part.to_owned()];
+    let mut lane = Some(lane);
     let mut tries = 1u32;
     loop {
-        let left = pace.until.saturating_duration_since(tokio::time::Instant::now());
-        let within = UPLOAD_PART_WITHIN.min(left.max(Duration::from_secs(1)));
-        let called = match halting(job_exec(run, id, upload_line().into(), Some(text.clone()), within, vec![part.to_owned()]), stop, pace.until).await {
-            Ok(called) => called,
-            Err(halt) => return Err(pace.ran_out(halt, what, until)),
+        let seen = {
+            let mut now = pace.now();
+            now.tried = true;
+            now.retries
         };
+        let left = pace.ends.saturating_duration_since(tokio::time::Instant::now());
+        let within = UPLOAD_PART_WITHIN.min(left.max(Duration::from_secs(1)));
+        let called = job_exec(run, id, upload_line().into(), Some(text.clone()), within, args.clone()).await;
+        let arrived = matches!(&called, Ok(c) if c.code == Some(0));
+        pace.answered(arrived);
+        lane = lane.filter(|lane| lane.own);
         let (why, trouble) = match called {
-            Ok(c) if c.code == Some(0) => return Ok(()),
+            Ok(_) if arrived => return Ok(()),
             Ok(c) => (said(what, &c, hidden), Trouble::of_called(&c)),
             Err(why) => (format!("{what}: {why}"), Trouble::of_unanswered(&why)),
         };
@@ -6787,26 +7051,152 @@ async fn upload_part(run: &JobRun, id: &str, n: usize, part: &str, text: Vec<u8>
             // sent, so a fresh one may take it ([`Came::transient_failed`]).
             return Err(if trouble.transient() { Came::transient_failed(why) } else { Came::failed(why) });
         }
-        // A sandbox flaky piece after piece: given up for a fresh one.
-        if pace.retries >= UPLOAD_TOTAL_RETRIES {
-            return Err(Came::transient_failed(format!("{why} (too many transient upload retries: {})", pace.retries)));
-        }
         let pause = (run.look_every.max(Duration::from_millis(10)) * 2 * tries).min(Duration::from_secs(5));
         // A sandbox made for the job, with too little of the job's own
         // time left for the pause and another send that may take all its
         // [`UPLOAD_PART_WITHIN`]: given up now, so a fresh sandbox (with
         // its own time) may take the job rather than it timing out here,
         // as a `status` that blips is ([`drive`]).
-        if pace.fails_over && until.saturating_duration_since(tokio::time::Instant::now()) < pause + UPLOAD_PART_WITHIN {
+        let short = pace.fails_over && until.saturating_duration_since(tokio::time::Instant::now()) < pause + UPLOAD_PART_WITHIN;
+        // A sandbox flaky piece after piece: given up for a fresh one.
+        if let Err(retries) = pace.again(seen) {
+            return Err(Came::transient_failed(format!("{why} (too many transient upload retries: {retries})")));
+        }
+        if short {
             return Err(Came::transient_failed(format!("{why} (too little time left to send it again)")));
         }
-        pace.retries += 1;
         (pace.printed)(pill_proto::wire::JobStream::Stderr, retry_line(&why, n, tries + 1, hidden));
-        if let Err(halt) = halting(tokio::time::sleep(pause), stop, pace.until).await {
-            return Err(pace.ran_out(halt, what, until));
+        tokio::time::sleep(pause).await;
+        if lane.is_none() {
+            lane = Some(pace.lane().await);
         }
         tries += 1;
     }
+}
+
+/// Drops what was sent of a job's upload that was let go of before its
+/// command's start was asked, in a sandbox it was given, which outlives it
+/// (one made for it is destroyed): best effort, in a moment.
+async fn drop_sent(run: &JobRun, id: &str) {
+    let _ = job_exec(run, id, drop_sent_line(&run.gone(), &run.sent(), &run.prune()), None, UPLOAD_CLEAN_WITHIN, Vec::new()).await;
+}
+
+/// How long each part of a job's way into its sandbox took, said once in the
+/// hub's own log ([`SetupTiming::line`]): as its folder is unpacked and its
+/// command starts, or as the job ends without that.
+struct SetupTiming<'a> {
+    run: &'a JobRun,
+    /// How long its `create` took: none for a sandbox it was given.
+    create: Option<Duration>,
+    began: Instant,
+    /// How long the sandbox took to be running, once made or given.
+    running: Option<Duration>,
+    upload: Option<Duration>,
+    /// Whether any piece was sent, so its sandbox may hold some of it.
+    sent_any: bool,
+    upload_bytes: u64,
+    chunks: u32,
+    /// From `began` to its command's start confirmed: its unpack runs from
+    /// about then.
+    started: Option<Duration>,
+    unpack: Option<Duration>,
+    said: bool,
+}
+
+impl<'a> SetupTiming<'a> {
+    fn begin(run: &'a JobRun, id: &str, made: bool) -> SetupTiming<'a> {
+        let create = made.then(|| create_took(&run.provider_id, id)).flatten();
+        SetupTiming { run, create, began: Instant::now(), running: None, upload: None, sent_any: false, upload_bytes: 0, chunks: 0, started: None, unpack: None, said: false }
+    }
+
+    /// A look's word of its unpack ([`UNPACK_TIMES`]), if it has one: the
+    /// folder is there, and its command runs. The command may have written
+    /// any time there: one longer than the job was in its sandbox is none.
+    fn looked(&mut self, times: Option<&str>) {
+        if let Some(took) = times.filter(|_| !self.said).and_then(unpack_took) {
+            self.unpack = Some(took).filter(|&took| took <= self.began.elapsed().saturating_add(UNPACK_TIMES_SLACK));
+            self.say("ready");
+        }
+    }
+
+    /// The job is no longer looked at: said now, if it was not yet.
+    fn ended(&mut self, came: &Came) {
+        self.say(match came {
+            Came::Exited(..) | Came::PullFailed(_) => "ready",
+            Came::NotUnpacked => "unpack_failed",
+            Came::Failed { .. } => "failed",
+            Came::Unsent(_) => "unsent",
+            Came::Halted(Halt::Stopped) => "stopped",
+            Came::Halted(Halt::TimedOut) => "timed_out",
+        });
+    }
+
+    fn say(&mut self, outcome: &str) {
+        if std::mem::replace(&mut self.said, true) {
+            return;
+        }
+        let line = self.line(outcome);
+        #[cfg(test)]
+        TIMINGS_SAID.lock().unwrap().push((self.run.job.clone(), line.clone()));
+        eprintln!("pill-hub: pill_hub::sandbox_timing {line}");
+    }
+
+    /// What is said, as a thread's sandbox is (`crate::sandbox_links`): each
+    /// value after its name and `=`, none with a space in it (the provider by
+    /// its id, never the name a member gave it), `-` for one there is none
+    /// of. Its total is how long the sandbox took to be ready, not until a
+    /// look found it so: from its `create` to its folder unpacked.
+    fn line(&self, outcome: &str) -> String {
+        let ms = |took: Option<Duration>| took.map_or_else(|| "-".to_owned(), |took| took.as_millis().to_string());
+        let since = match (self.started, self.unpack) {
+            (Some(started), Some(unpack)) => started.saturating_add(unpack),
+            (Some(started), None) if outcome == "ready" => started,
+            _ => self.began.elapsed(),
+        };
+        format!(
+            "kind=job job={} provider={} outcome={outcome} create_ms={} running_ms={} upload_ms={} unpack_ms={} upload_bytes={} chunks={} total_ms={}",
+            self.run.job,
+            self.run.provider_id,
+            ms(self.create),
+            ms(self.running),
+            ms(self.upload),
+            ms(self.unpack),
+            self.upload_bytes,
+            self.chunks,
+            ms(Some(self.create.unwrap_or_default().saturating_add(since))),
+        )
+    }
+}
+
+/// Let go of before it ended (its job's runner dropped): said all the same.
+impl Drop for SetupTiming<'_> {
+    fn drop(&mut self) {
+        self.say("dropped");
+    }
+}
+
+/// Every [`SetupTiming`] said in this process's tests, by its job.
+#[cfg(test)]
+static TIMINGS_SAID: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// How long the last sandboxes made for jobs took to make, each by its
+/// provider and id, until its job runs in it ([`SetupTiming`]): one whose
+/// job never does is let go by those after it.
+static CREATES_TOOK: Mutex<std::collections::VecDeque<(String, String, Duration)>> = Mutex::new(std::collections::VecDeque::new());
+const CREATES_TOOK_MOST: usize = 256;
+
+fn note_create_took(provider: &str, id: &str, took: Duration) {
+    let mut all = CREATES_TOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if all.len() >= CREATES_TOOK_MOST {
+        all.pop_front();
+    }
+    all.push_back((provider.to_owned(), id.to_owned(), took));
+}
+
+fn create_took(provider: &str, id: &str) -> Option<Duration> {
+    let mut all = CREATES_TOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let at = all.iter().rposition(|(p, i, _)| p == provider && i == id)?;
+    all.remove(at).map(|(_, _, took)| took)
 }
 
 /// The line on stderr that says piece `n` is sent again (try `next` of
@@ -7526,11 +7916,15 @@ pub async fn create_sandbox_said(run: &JobRun) -> Result<(String, Option<String>
     let refused = |e: PluginError| if sized && matches!(e.code.as_deref(), Some("invalid_input" | "unsupported")) { PluginError { code: Some(SIZE_REFUSED.into()), ..e } } else { e };
     let args = run.create_args().map_err(|why| refused(PluginError { code: Some("unsupported".into()), message: why, transport: false, leaked: false }))?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let asked = Instant::now();
     let called = call(&run.program, &args, &run.env, CREATE_WITHIN).await.map_err(PluginError::transport)?;
+    let took = asked.elapsed();
     let out = answer_err(called, "create").map_err(refused).map_err(|e| base_refused(e, Some(run.effective_image())))?;
     let id = out["id"].as_str().ok_or_else(|| PluginError::transport("create: the plugin gave no sandbox `id`".into()))?;
     let image = image_said(&out);
-    sandbox_id(id).map(|id| (id.to_owned(), image)).map_err(PluginError::transport)
+    let id = sandbox_id(id).map_err(PluginError::transport)?;
+    note_create_took(&run.provider_id, id, took);
+    Ok((id.to_owned(), image))
 }
 
 /// Notes the sandbox `id` a job's runner just made in the hub's ledger, at
@@ -7606,6 +8000,7 @@ pub async fn run_in_reached(run: &JobRun, id: String, made: bool, until: tokio::
     use pill_proto::wire::JobStream;
     let hidden: Vec<&str> = run.hidden.iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
     let say = |text: String| printed(JobStream::Stderr, format!("sandbox: {}\n", told_plain(&text, &hidden)));
+    let mut timing = SetupTiming::begin(run, &id, made);
     if made {
         if let Some(ledger) = ledger {
             // Noted already by a runner that made it (`note_made`, at once):
@@ -7651,7 +8046,14 @@ pub async fn run_in_reached(run: &JobRun, id: String, made: bool, until: tokio::
         }
         _ => None,
     };
-    let (phase, came) = drive(run, &id, made, printed, &mut stop, until, &hidden, upload.as_ref()).await;
+    let (phase, came) = drive(run, &id, made, printed, &mut stop, until, &hidden, upload.as_ref(), &mut timing).await;
+    timing.ended(&came);
+    // Let go of with some of its folder sent, or on its way, in a sandbox
+    // that outlives it: never where nothing was sent (the folder could not
+    // be read here, say), so no mark is left for nothing.
+    if phase == StartPhase::BeforeStart && !made && timing.sent_any {
+        drop_sent(run, &id).await;
+    }
     // Unpacked whole (its command ran): exactly what it held is noted,
     // unless another folder was sent there meanwhile ([`Ledger::note_upload_end`]).
     // Anything else, once its start was asked, leaves what it may have
@@ -7694,7 +8096,7 @@ pub async fn reattach_in_reached(run: &JobRun, active: &ActiveJob, until: tokio:
     let say = |text: String| printed(JobStream::Stderr, format!("sandbox: {}\n", told_plain(&text, &hidden)));
     let id = active.sandbox_id.clone();
     let past_deadline = until <= tokio::time::Instant::now();
-    let (phase, came) = drive_looks(run, &id, active.made, None, printed, &mut stop, until, &hidden, &active.read, past_deadline).await;
+    let (phase, came) = drive_looks(run, &id, active.made, None, printed, &mut stop, until, &hidden, &active.read, past_deadline, None).await;
     // Said once it is no longer looked at, past all it printed: its output
     // read again from where the hub's disk had it keeps the offsets it had
     // before the restart, so a reader part way through it (past what was
@@ -8515,14 +8917,58 @@ fn status_pause(look_every: Duration, blips: u32) -> Duration {
     }
 }
 
+/// Sends a job's folder (its archive, to `sent`) and then the script that
+/// removes what the folder sent there before held and this one does not
+/// (`prune`, and where to), run before the folder is unpacked, saying how
+/// far it got as it goes.
+#[allow(clippy::too_many_arguments)]
+async fn send_upload(run: &JobRun, id: &str, folder: &Path, sent: &str, prune: Option<(&String, &String)>, hidden: &[&str], stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, pace: &UploadPace<'_>) -> Result<(), Came> {
+    use pill_proto::wire::JobStream;
+    let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
+    let file = tokio::fs::File::open(folder).await.map_err(|err| Came::Unsent(format!("the folder's archive could not be read: {err}")))?;
+    // When it last said how far it got, and at how many bytes.
+    let (mut said_at, mut said_when) = (0u64, tokio::time::Instant::now());
+    send_pieces(run, id, sent, file, "sending the folder", hidden, stop, until, pace, |size| {
+        let (total, whole) = {
+            let mut now = pace.now();
+            now.sent += size;
+            now.bytes += size;
+            now.pieces += 1;
+            (now.sent, now.size)
+        };
+        // How far it got, while more is left (never for one piece).
+        if let Some(whole) = whole.filter(|&whole| total < whole && (total - said_at >= UPLOAD_PROGRESS_BYTES || said_when.elapsed() >= UPLOAD_PROGRESS_EVERY)) {
+            (pace.printed)(JobStream::Stderr, format!("sandbox: sending folder ({:.1} MiB / {:.1} MiB)\n", mib(total), mib(whole)));
+            (said_at, said_when) = (total, tokio::time::Instant::now());
+        }
+    })
+    .await?;
+    // All sent: a stall from here on (its prune script) says no folder's
+    // progress beside it.
+    let total = {
+        let mut now = pace.now();
+        now.size = None;
+        now.sent
+    };
+    (pace.printed)(JobStream::Stderr, format!("sandbox: sent the folder ({:.1} MiB)\n", mib(total)));
+    if let Some((script, to)) = prune {
+        send_pieces(run, id, to, script.as_bytes(), "sending what to remove", hidden, stop, until, pace, |size| {
+            let mut now = pace.now();
+            now.bytes += size;
+            now.pieces += 1;
+        })
+        .await?;
+    }
+    Ok(())
+}
+
 /// From a sandbox there to how its command ended: running, sent the
 /// folder, started, and looked at until it exited. How far it got
 /// ([`StartPhase`]): once its start was asked it may run, and is ended when
-/// the job is let go.
+/// the job is let go. How long each part took is noted in `timing`.
 #[allow(clippy::too_many_arguments)]
-async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync), stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, hidden: &[&str], upload: Option<&Upload<'_>>) -> (StartPhase, Came) {
+async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync), stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, hidden: &[&str], upload: Option<&Upload<'_>>, timing: &mut SetupTiming<'_>) -> (StartPhase, Came) {
     use pill_proto::wire::JobStream;
-    use tokio::io::AsyncReadExt;
     let exec = |script: String, stdin: Option<Vec<u8>>, within: Duration, args: Vec<String>| job_exec(run, id, script, stdin, within, args);
     // Running. A sandbox it reuses (kept, named) whose provider takes a
     // time to live has its auto-stop moved to the job's time
@@ -8641,74 +9087,28 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
             return (StartPhase::BeforeStart, Came::Halted(halt));
         }
     }
-    // The folder's archive, read a piece at a time and sent in base64, and
+    timing.running = Some(timing.began.elapsed());
+    // The folder's archive, sent in base64, several pieces at once, and
     // the prune script after it: one deadline for both, by the archive's
     // size ([`JobRun::upload_within`]), never past the job's. A sandbox the
     // job was given that stalls past it fails early all the same, said so,
     // though it never fails over ([`UploadPace::fails_over`]).
     let sent = run.folder.as_ref().map(|_| run.sent());
     let prune_script = upload.and_then(|u| u.prune.as_ref());
-    let size = match &run.folder {
-        Some(folder) => tokio::fs::metadata(folder).await.ok().map(|m| m.len()),
-        None => None,
-    };
-    let budget = run.upload_within(size.unwrap_or(0) + prune_script.map_or(0, |s| s.len() as u64));
-    let mut pace = UploadPace { until: (tokio::time::Instant::now() + budget).min(until), budget, fails_over: made, retries: 0, sent: 0, size, printed };
-    if let (Some(folder), Some(sent)) = (&run.folder, &sent) {
-        let mut file = match tokio::fs::File::open(folder).await {
-            Ok(file) => file,
-            Err(err) => return (StartPhase::BeforeStart, Came::Unsent(format!("the folder's archive could not be read: {err}"))),
-        };
-        let mut total = 0u64;
-        let mut piece = vec![0u8; UPLOAD_PIECE];
-        let mut part = 0usize;
-        // When it last said how far it got, and at how many bytes.
-        let (mut said_at, mut said_when) = (0u64, tokio::time::Instant::now());
-        loop {
-            // A whole piece, unless the file ends first.
-            let mut filled = 0;
-            while filled < piece.len() {
-                match file.read(&mut piece[filled..]).await {
-                    Ok(0) => break,
-                    Ok(n) => filled += n,
-                    Err(err) => return (StartPhase::BeforeStart, Came::Unsent(format!("the folder's archive could not be read: {err}"))),
-                }
-            }
-            if filled == 0 {
-                break;
-            }
-            let text = crate::pictures::base64_encode(&piece[..filled]).into_bytes();
-            if let Err(came) = upload_part(run, id, part, &upload_part_path(sent, part), text, "sending the folder", hidden, stop, until, &mut pace).await {
-                return (StartPhase::BeforeStart, came);
-            }
-            total += filled as u64;
-            pace.sent = total;
-            // How far it got, while more is left (never for one piece).
-            if let Some(size) = size.filter(|&size| total < size && (total - said_at >= UPLOAD_PROGRESS_BYTES || said_when.elapsed() >= UPLOAD_PROGRESS_EVERY)) {
-                let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
-                printed(JobStream::Stderr, format!("sandbox: sending folder ({:.1} MiB / {:.1} MiB)\n", mib(total), mib(size)));
-                (said_at, said_when) = (total, tokio::time::Instant::now());
-            }
-            part += 1;
-            if filled < piece.len() {
-                break;
-            }
-        }
-        printed(JobStream::Stderr, format!("sandbox: sent the folder ({:.1} MiB)\n", total as f64 / (1024.0 * 1024.0)));
-        // All sent: a stall from here on (its prune script) says no
-        // folder's progress beside it.
-        pace.size = None;
-    }
-    // The script that removes what the folder sent there before held and
-    // this one does not, sent the same way, run before the folder is
-    // unpacked.
     let prune = prune_script.map(|_| run.prune());
-    if let (Some(script), Some(to)) = (prune_script, &prune) {
-        for (n, piece) in script.as_bytes().chunks(UPLOAD_PIECE).enumerate() {
-            let text = crate::pictures::base64_encode(piece).into_bytes();
-            if let Err(came) = upload_part(run, id, n, &upload_part_path(to, n), text, "sending what to remove", hidden, stop, until, &mut pace).await {
-                return (StartPhase::BeforeStart, came);
-            }
+    if let (Some(folder), Some(sent)) = (&run.folder, &sent) {
+        let began = Instant::now();
+        let size = tokio::fs::metadata(folder).await.ok().map(|m| m.len());
+        let budget = run.upload_within(size.unwrap_or(0) + prune_script.map_or(0, |s| s.len() as u64));
+        let pace = UploadPace::begin(run, made, budget, until, size, printed);
+        let came = send_upload(run, id, folder, sent, prune_script.zip(prune.as_ref()), hidden, stop, until, &pace).await;
+        timing.upload = Some(began.elapsed());
+        (timing.sent_any, timing.upload_bytes, timing.chunks) = {
+            let now = pace.now();
+            (now.tried, now.bytes, now.pieces)
+        };
+        if let Err(came) = came {
+            return (StartPhase::BeforeStart, came);
         }
     }
     // From its start on, the work folder may hold what was there before
@@ -8758,6 +9158,11 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
         Ok(Err(why)) => return (StartPhase::StartAsked, Came::failed(format!("starting the command: {why}"))),
         Err(halt) => return (StartPhase::StartAsked, Came::Halted(halt)),
     };
+    timing.started = Some(timing.began.elapsed());
+    // Sent no folder: nothing is unpacked, and its command runs.
+    if run.folder.is_none() {
+        timing.say("ready");
+    }
     match upload {
         Some(u) if u.stale > 0 => printed(JobStream::Stderr, format!("sandbox: pruning {} stale file(s) from previous upload\n", u.stale)),
         Some(u) if u.prev.is_none() && !made => printed(JobStream::Stderr, format!("sandbox: warning: no prior upload manifest for {}; files deleted since an earlier upload may still remain\n", told_plain(id, hidden))),
@@ -8771,7 +9176,7 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
             let _ = tokio::fs::remove_file(folder).await;
         }
     }
-    drive_looks(run, id, made, Some(&baseline), printed, stop, until, hidden, &ReadFrom::default(), false).await
+    drive_looks(run, id, made, Some(&baseline), printed, stop, until, hidden, &ReadFrom::default(), false, Some(timing)).await
 }
 
 /// How long a job the hub reattached to past its deadline is looked at
@@ -8798,9 +9203,10 @@ fn note_read(run: &JobRun, read: ReadFrom, look_end: bool) {
 /// (within [`LOOK_GRACE`]) and, unless it exited, stopped as out of time,
 /// what it printed meanwhile read whole either way. `baseline`: what the
 /// sandbox was as it started, none where the hub restarted since; `made`:
-/// the sandbox was made for the job.
+/// the sandbox was made for the job; `timing`: told of its folder's unpack,
+/// none where the hub restarted since.
 #[allow(clippy::too_many_arguments)]
-async fn drive_looks(run: &JobRun, id: &str, made: bool, baseline: Option<&StartBaseline>, printed: &(dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync), stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, hidden: &[&str], read: &ReadFrom, past_deadline: bool) -> (StartPhase, Came) {
+async fn drive_looks(run: &JobRun, id: &str, made: bool, baseline: Option<&StartBaseline>, printed: &(dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync), stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, hidden: &[&str], read: &ReadFrom, past_deadline: bool, mut timing: Option<&mut SetupTiming<'_>>) -> (StartPhase, Came) {
     use pill_proto::wire::JobStream;
     let exec = |script: String, stdin: Option<Vec<u8>>, within: Duration, args: Vec<String>| job_exec(run, id, script, stdin, within, args);
     let until = if past_deadline { tokio::time::Instant::now() + LOOK_GRACE } else { until };
@@ -9060,6 +9466,9 @@ async fn drive_looks(run: &JobRun, id: &str, made: bool, baseline: Option<&Start
                 Ok(seen) => gone("lost", at, &diagnose_lost(baseline, made, &seen, &run.state_dir), err_nl),
                 Err(halt) => (StartPhase::Running, Came::Halted(halt)),
             };
+        }
+        if let Some(timing) = timing.as_deref_mut() {
+            timing.looked(seen["unpacked"].as_str());
         }
         let (log_bytes, out_bytes, err_bytes) = decoded(&seen).unwrap_or_default();
         let (mut full, mut got) = (false, false);
@@ -10359,7 +10768,10 @@ esac
     /// `upload-refused` refuses every one for good; `upload-slow` holding a
     /// number of seconds has each send take that long first (only those
     /// to a piece whose path holds what `upload-slow-on` does, when it is
-    /// there), and `upload-flaky` loses the first send of every piece (each noted in
+    /// there), how many were under way then noted in `upload-widths`;
+    /// `upload-refused-on` refuses at once those to a piece whose path holds
+    /// what it does; `upload-cut` has the next one's input end early; and
+    /// `upload-flaky` loses the first send of every piece (each noted in
     /// `flaky-parts`). `flaky-looks` (and `flaky-reads`, a pull's reads) holding a
     /// number fails that many (all of them when it is empty), noted in
     /// `flaked`: a look as an `exec` stopped past its time (124), or as
@@ -10407,8 +10819,11 @@ exec) shift; id="$1"; shift; cd "$root/$id" || exit 1
   case "$*" in *'"started":true'*) if [ -f "$here/start-says" ]; then "$@" > /dev/null || exit $?; cat "$here/start-says"; exit 0; fi ;; esac
   case "$*" in *"mv -f"*) for a; do last="$a"; done; printf '%s\n' "$last" >> "$here/uploads"
     printf '%s\n' "${PILL_SANDBOX_TIMEOUT_S:-none}" >> "$here/upload-timeouts"
-    if [ -f "$here/upload-slow" ]; then case "$last" in *"$(cat "$here/upload-slow-on" 2>/dev/null)"*) sleep "$(cat "$here/upload-slow")" ;; esac; fi
+    if [ -f "$here/upload-refused-on" ]; then case "$last" in *"$(cat "$here/upload-refused-on")"*) echo '{"error":{"code":"invalid_input","message":"refused for good"}}'; exit 1 ;; esac; fi
+    if [ -f "$here/upload-slow" ]; then case "$last" in *"$(cat "$here/upload-slow-on" 2>/dev/null)"*) mkdir -p "$here/sending"; : > "$here/sending/$$"
+      ls "$here/sending" | wc -l >> "$here/upload-widths"; sleep "$(cat "$here/upload-slow")"; rm -f "$here/sending/$$" ;; esac; fi
     if [ -f "$here/upload-refused" ]; then echo '{"error":{"code":"invalid_input","message":"refused for good"}}'; exit 1; fi
+    if [ -f "$here/upload-cut" ]; then rm -f "$here/upload-cut"; head -c 100 > "$here/cut"; cat > /dev/null; "$@" < "$here/cut"; exit $?; fi
     if [ -f "$here/upload-flaky" ] && ! grep -qxF "$last" "$here/flaky-parts" 2>/dev/null; then printf '%s\n' "$last" >> "$here/flaky-parts"
       echo '{"error":{"code":"sandbox_unresponsive","message":"boat.dev answered 504 (gateway_timeout): upstream"}}'; exit 1; fi
     if [ -f "$here/upload-lost" ]; then n=$(cat "$here/upload-lost"); if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$here/upload-lost"
@@ -16979,6 +17394,463 @@ esac
         assert_eq!(retry_line("", 0, 2, &[]), format!("sandbox: it failed (piece 1); trying again (2 of {UPLOAD_PART_TRIES})\n"));
     }
 
+    /// Holds every slot of `run`'s provider ([`upload_slots`]), as its other
+    /// jobs may, so its pieces are sent one at a time, in order, until it is
+    /// dropped.
+    #[cfg(target_os = "linux")]
+    async fn one_at_a_time(run: &JobRun) -> tokio::sync::OwnedSemaphorePermit {
+        upload_slots(run).acquire_many_owned(PROVIDER_UPLOAD_PIECES as u32).await.unwrap()
+    }
+
+    /// The most pieces the mock saw under way at once.
+    #[cfg(target_os = "linux")]
+    fn most_at_once(dir: &Path) -> usize {
+        lines(&dir.join("upload-widths")).iter().map(|n| n.trim().parse().unwrap()).max().unwrap_or(0)
+    }
+
+    /// What is left in the sandbox's state of what `run` was sent.
+    #[cfg(target_os = "linux")]
+    fn left_of(run: &JobRun) -> Vec<String> {
+        let ours = format!("pill-job-{}.", run.job);
+        let mut left: Vec<String> = std::fs::read_dir(&run.state_dir).into_iter().flatten().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(&ours)).collect();
+        left.sort();
+        left
+    }
+
+    /// What was said of how long `run`'s way into its sandbox took, each.
+    #[cfg(target_os = "linux")]
+    fn timings_of(run: &JobRun) -> Vec<Value> {
+        // A number as one, `-` as null, anything else as words.
+        let read = |v: &str| if v == "-" { Value::Null } else { v.parse::<u64>().map_or_else(|_| json!(v), |n| json!(n)) };
+        let fields = |line: &str| line.split(' ').map(|f| f.split_once('=').map(|(k, v)| (k.to_owned(), read(v))).unwrap()).collect::<serde_json::Map<_, _>>();
+        TIMINGS_SAID.lock().unwrap().iter().filter(|(job, _)| *job == run.job).map(|(_, line)| Value::Object(fields(line))).collect()
+    }
+
+    /// A large folder's pieces go several at once, never more than
+    /// [`UPLOAD_CONCURRENCY`], each sent once, and the folder arrives byte
+    /// for byte whichever arrives first: its second piece last, too. The
+    /// first goes alone. Nothing of what was sent is left.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_large_folders_pieces_go_at_once_and_unpack_in_order_however_they_arrive() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let archive = noisy_archive(&dir.0, "many", 11 * UPLOAD_PIECE + UPLOAD_PIECE / 2);
+        let size = std::fs::metadata(&archive).unwrap().len();
+        let pieces = size.div_ceil(UPLOAD_PIECE as u64) as usize;
+        assert!(pieces > UPLOAD_CONCURRENCY, "{pieces}");
+        let command = format!("cmp big.bin {} && echo same", sh_quote(&dir.0.join("many-src/big.bin").to_string_lossy()));
+        // Each as slow as the others, then the second alone.
+        for (slow, on) in [("0.5", ""), ("2", ".p000001")] {
+            std::fs::write(dir.0.join("upload-slow"), slow).unwrap();
+            std::fs::write(dir.0.join("upload-slow-on"), on).unwrap();
+            let mut run = job_run(&plugin, &command, pill_proto::JobSandbox::default());
+            run.folder = Some(archive.clone());
+            let (end, seen) = run_seen(&run, no_stop(), None).await;
+            assert_eq!(end.state, JobState::Done, "{:?} {}", end.reason, seen.all());
+            assert_eq!(seen.text(Stdout), "same\n");
+            let mut sent = lines(&dir.0.join("uploads"));
+            sent.sort();
+            assert_eq!(sent, (0..pieces).map(|n| upload_part_path(&run.sent(), n)).collect::<Vec<_>>(), "each piece once");
+            assert_eq!(left_of(&run), Vec::<String>::new());
+            if on.is_empty() {
+                let most = most_at_once(&dir.0);
+                assert!((2..=UPLOAD_CONCURRENCY).contains(&most), "{most} at once");
+                assert_eq!(lines(&dir.0.join("upload-widths"))[0].trim(), "1", "the first alone");
+            }
+            let said = timings_of(&run);
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert_eq!((said[0]["chunks"].as_u64(), said[0]["upload_bytes"].as_u64()), (Some(pieces as u64), Some(size)), "{said:?}");
+            std::fs::remove_file(dir.0.join("uploads")).unwrap();
+        }
+    }
+
+    /// A job stopped while pieces of its folder are on their way lets go of
+    /// them at once, their plugins killed and no more sent. In a sandbox it
+    /// was given nothing of them is left, and a piece that arrives there only
+    /// after removes itself.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_stopped_as_its_pieces_are_sent_leaves_none_not_even_one_that_arrives_late() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::create_dir_all(dir.0.join("boxes/sb-given")).unwrap();
+        let archive = noisy_archive(&dir.0, "stopped", 11 * UPLOAD_PIECE + UPLOAD_PIECE / 2);
+        // One piece hangs; those beside it arrive.
+        std::fs::write(dir.0.join("upload-slow"), "30").unwrap();
+        std::fs::write(dir.0.join("upload-slow-on"), ".p000002").unwrap();
+        let given = pill_proto::JobSandbox { sandbox: Some("sb-given".into()), ..pill_proto::JobSandbox::default() };
+        let mut run = job_run(&plugin, "echo never", given);
+        run.folder = Some(archive);
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let (first, hangs) = (PathBuf::from(upload_part_path(&run.sent(), 0)), dir.0.join("sending"));
+        let stopping = async {
+            while !first.exists() || std::fs::read_dir(&hangs).map_or(0, |d| d.count()) == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            stop.send(true).unwrap();
+            Instant::now()
+        };
+        let ((end, seen), asked) = tokio::join!(run_seen(&run, stopped, None), stopping);
+        assert!(asked.elapsed() < Duration::from_secs(10), "{:?}", asked.elapsed());
+        assert_eq!((end.state, end.fail_over), (JobState::Stopped, false), "{end:?} {}", seen.all());
+        for pid in std::fs::read_dir(&hangs).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()) {
+            let runs = std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| !line.is_empty());
+            assert!(!runs, "the plugin of the piece that hung is killed");
+        }
+        let mark = format!("pill-job-{}.gone", run.job);
+        assert_eq!(left_of(&run), std::slice::from_ref(&mark), "only the mark, an empty file");
+        assert_eq!(std::fs::metadata(run.gone()).unwrap().len(), 0);
+        assert!(lines(&dir.0.join("destroyed")).is_empty() && lines(&dir.0.join("ended")).is_empty());
+        // It arrives now, in the sandbox, its plugin long gone.
+        let late = upload_part_path(&run.sent(), 2);
+        assert!(!put_piece(&run.gone(), 4, &late, b"late"), "said not taken");
+        assert_eq!(left_of(&run), std::slice::from_ref(&mark));
+        let said = timings_of(&run);
+        assert!(said.len() == 1 && said[0]["outcome"] == "stopped" && said[0]["create_ms"].is_null(), "{said:?}");
+    }
+
+    /// Runs [`upload_line`] as a sandbox does: whether it took the piece.
+    #[cfg(unix)]
+    fn put_piece(gone: &str, size: usize, part: &str, input: &[u8]) -> bool {
+        use std::io::Write;
+        let mut child = std::process::Command::new("sh").args(["-c", upload_line(), "pill", gone, &size.to_string(), part]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait().unwrap().success()
+    }
+
+    /// A piece cut short on its way is never put in place, over a whole one
+    /// least of all; a whole one replaces itself, and one its provider added
+    /// a line's end to is taken; none leaves a file beside it.
+    #[cfg(unix)]
+    #[test]
+    fn a_piece_cut_short_never_replaces_a_whole_one() {
+        let dir = tempdir::Dir::new("piece-cut");
+        let (gone, part) = (dir.0.join("state/j.gone"), dir.0.join("state/j.b64.p000000"));
+        let (gone, at) = (gone.to_string_lossy().into_owned(), part.to_string_lossy().into_owned());
+        assert!(!put_piece(&gone, 8, &at, b"QUJD") && !part.exists(), "cut short");
+        assert!(put_piece(&gone, 8, &at, b"QUJDREVG"));
+        assert!(!put_piece(&gone, 8, &at, b"QUJD"));
+        assert_eq!(std::fs::read(&part).unwrap(), b"QUJDREVG", "the whole one stands");
+        assert!(put_piece(&gone, 8, &at, b"QUJDREVG\n"));
+        assert_eq!(std::fs::read_dir(dir.0.join("state")).unwrap().count(), 1, "nothing beside it");
+        // Let go of: dropped, and one that comes after removes itself.
+        let (sent, prune) = (at.strip_suffix(".p000000").unwrap(), dir.0.join("state/j.prune").to_string_lossy().into_owned());
+        assert!(std::process::Command::new("sh").args(["-c", &drop_sent_line(&gone, sent, &prune)]).status().unwrap().success());
+        assert!(!part.exists() && !put_piece(&gone, 8, &at, b"QUJDREVG") && !part.exists());
+    }
+
+    /// The first piece refused for good ends the upload at once: those on
+    /// their way are let go of, never waited out, no more are sent, and
+    /// nothing of them is left in a sandbox the job was given.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_piece_refused_for_good_lets_go_of_every_other_at_once() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::create_dir_all(dir.0.join("boxes/sb-given")).unwrap();
+        let archive = noisy_archive(&dir.0, "refused", 11 * UPLOAD_PIECE + UPLOAD_PIECE / 2);
+        std::fs::write(dir.0.join("upload-slow"), "30").unwrap();
+        std::fs::write(dir.0.join("upload-slow-on"), ".p000001").unwrap();
+        std::fs::write(dir.0.join("upload-refused-on"), ".p000003").unwrap();
+        let given = pill_proto::JobSandbox { sandbox: Some("sb-given".into()), ..pill_proto::JobSandbox::default() };
+        let mut run = job_run(&plugin, "echo never", given);
+        run.folder = Some(archive);
+        let started = Instant::now();
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert!(started.elapsed() < Duration::from_secs(20), "never waits for the others: {:?}", started.elapsed());
+        assert_eq!((end.state, end.fail_over), (JobState::Failed, false), "{end:?} {}", seen.all());
+        assert!(end.reason.clone().unwrap_or_default().starts_with("sending the folder exited 1: refused for good"), "{end:?}");
+        assert!(lines(&dir.0.join("uploads")).len() < 12, "no more sent");
+        assert_eq!(left_of(&run), [format!("pill-job-{}.gone", run.job)]);
+        assert_eq!(upload_slots(&run).available_permits(), PROVIDER_UPLOAD_PIECES, "every slot back");
+        assert_eq!(timings_of(&run)[0]["outcome"], "failed");
+    }
+
+    /// Every piece on its way lost at once is one trouble, sent again: a
+    /// moment's outage never gives up a sandbox for how many pieces were
+    /// under way, though more than [`UPLOAD_TOTAL_RETRIES`] were (all but the
+    /// first, which goes alone and is lost alone).
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pieces_lost_together_count_as_one_trouble() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let archive = noisy_archive(&dir.0, "blip", 7 * UPLOAD_PIECE + UPLOAD_PIECE / 2);
+        // Slow enough that all are under way before the first is lost.
+        std::fs::write(dir.0.join("upload-slow"), "1").unwrap();
+        std::fs::write(dir.0.join("upload-flaky"), "").unwrap();
+        let mut run = job_run(&plugin, "test -s big.bin && echo here", pill_proto::JobSandbox::default());
+        run.folder = Some(archive);
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Done, "{:?} {}", end.reason, seen.all());
+        assert_eq!(seen.text(Stdout), "here\n");
+        assert_eq!(seen.text(Stderr).matches("; trying again (2 of 3)\n").count(), 8, "{}", seen.all());
+
+        // Counted when sent, not when lost: one sent after is trouble anew.
+        let printed = |_, _| {};
+        let until = tokio::time::Instant::now() + Duration::from_secs(60);
+        let pace = UploadPace::begin(&run, true, Duration::from_secs(60), until, None, &printed);
+        assert_eq!((0..8).map(|_| pace.again(0)).collect::<Vec<_>>(), vec![Ok(()); 8]);
+        assert_eq!(pace.now().retries, 1);
+        for seen in 1..UPLOAD_TOTAL_RETRIES {
+            assert_eq!(pace.again(seen), Ok(()));
+        }
+        assert_eq!(pace.again(UPLOAD_TOTAL_RETRIES), Err(UPLOAD_TOTAL_RETRIES), "too often in all");
+        assert_eq!(pace.again(UPLOAD_TOTAL_RETRIES - 1), Ok(()), "met by one sent before the last was counted");
+    }
+
+    /// The jobs that send to one provider share its slots, so together they
+    /// never have more than [`PROVIDER_UPLOAD_PIECES`] on their way and one
+    /// each besides, and each arrives; another provider's are its own.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn jobs_sending_to_one_provider_share_its_slots() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let archive = noisy_archive(&dir.0, "shared", 7 * UPLOAD_PIECE + UPLOAD_PIECE / 2);
+        std::fs::write(dir.0.join("upload-slow"), "0.7").unwrap();
+        let runs: Vec<JobRun> = (0..3)
+            .map(|_| {
+                let mut run = job_run(&plugin, "test -s big.bin && echo here", pill_proto::JobSandbox::default());
+                run.folder = Some(archive.clone());
+                run
+            })
+            .collect();
+        let ends = tokio::join!(run_seen(&runs[0], no_stop(), None), run_seen(&runs[1], no_stop(), None), run_seen(&runs[2], no_stop(), None));
+        for (end, seen) in [&ends.0, &ends.1, &ends.2] {
+            assert_eq!(end.state, JobState::Done, "{:?} {}", end.reason, seen.all());
+        }
+        let most = most_at_once(&dir.0);
+        assert!((runs.len() + 1..=PROVIDER_UPLOAD_PIECES + runs.len()).contains(&most), "{most} at once");
+        let slots = upload_slots(&runs[0]);
+        assert!(Arc::ptr_eq(&slots, &upload_slots(&runs[1])));
+        assert_eq!(slots.available_permits(), PROVIDER_UPLOAD_PIECES, "every slot back");
+        let other = JobRun { provider_id: "sbx_01JD0000000000000000000004".into(), ..runs[0].clone() };
+        assert!(!Arc::ptr_eq(&slots, &upload_slots(&other)));
+    }
+
+    /// Two sandboxes that never answer take none of their provider's slots,
+    /// so a healthy job beside them sends its folder as if alone.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn stuck_sandboxes_never_keep_a_healthy_jobs_folder_waiting() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let archive = noisy_archive(&dir.0, "beside", 9 * UPLOAD_PIECE + UPLOAD_PIECE / 2);
+        std::fs::write(dir.0.join("upload-slow"), "30").unwrap();
+        std::fs::write(dir.0.join("upload-slow-on"), "-stuck.").unwrap();
+        let with_folder = |command: &str| {
+            let mut run = job_run(&plugin, command, pill_proto::JobSandbox::default());
+            run.folder = Some(archive.clone());
+            run
+        };
+        let mut stuck = [with_folder("echo never"), with_folder("echo never")];
+        for run in &mut stuck {
+            run.job.push_str("-stuck");
+        }
+        let healthy = with_folder("test -s big.bin && echo here");
+        let slots = upload_slots(&healthy);
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let beside = async {
+            while std::fs::read_dir(dir.0.join("sending")).map_or(0, |d| d.count()) < 2 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(slots.available_permits(), PROVIDER_UPLOAD_PIECES, "the stuck ones hold none");
+            let started = Instant::now();
+            let ended = run_seen(&healthy, no_stop(), None).await;
+            let took = started.elapsed();
+            stop.send(true).unwrap();
+            (ended, took)
+        };
+        let (first, second, ((end, seen), took)) = tokio::join!(run_seen(&stuck[0], stopped.clone(), None), run_seen(&stuck[1], stopped, None), beside);
+        assert_eq!(end.state, JobState::Done, "{:?} {}", end.reason, seen.all());
+        assert_eq!(seen.text(Stdout), "here\n");
+        assert!(took < Duration::from_secs(20), "never waits for a stuck one's piece: {took:?}");
+        for (run, (end, seen)) in stuck.iter().zip([first, second]) {
+            assert_eq!(end.state, JobState::Stopped, "{end:?} {}", seen.all());
+            let sent = lines(&dir.0.join("uploads")).iter().filter(|part| part.contains(&run.job)).count();
+            assert_eq!(sent, 1, "one piece, never more, into one that never answered");
+        }
+        assert_eq!(slots.available_permits(), PROVIDER_UPLOAD_PIECES, "every slot back");
+    }
+
+    /// A job whose provider's slots are all other jobs' sends its folder a
+    /// piece at a time, waiting for none of them, one sent again too, and is
+    /// never said stalled for them.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_left_no_slot_sends_a_piece_at_a_time_and_never_waits() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let archive = noisy_archive(&dir.0, "alone", 4 * UPLOAD_PIECE + UPLOAD_PIECE / 2);
+        std::fs::write(dir.0.join("upload-slow"), "0.1").unwrap();
+        std::fs::write(dir.0.join("upload-flaky"), "").unwrap();
+        let mut run = job_run(&plugin, "test -s big.bin && echo here", pill_proto::JobSandbox::default());
+        run.folder = Some(archive);
+        let _held = one_at_a_time(&run).await;
+        let (end, seen) = tokio::time::timeout(Duration::from_secs(60), run_seen(&run, no_stop(), None)).await.expect("waits for no slot");
+        assert_eq!(end.state, JobState::Done, "{:?} {}", end.reason, seen.all());
+        let each_twice: Vec<String> = (0..5).flat_map(|n| [n, n]).map(|n| upload_part_path(&run.sent(), n)).collect();
+        assert_eq!(lines(&dir.0.join("uploads")), each_twice, "in order, each lost once and sent again before the next");
+        assert_eq!(most_at_once(&dir.0), 1);
+    }
+
+    /// An upload's own lane is its first, whatever its provider's other jobs
+    /// hold; it takes slots besides only while its sandbox answers, and one
+    /// waiting for a slot as it stops answering takes none.
+    #[tokio::test]
+    async fn an_upload_takes_shared_slots_only_while_its_sandbox_answers() {
+        let mut run = job_run(Path::new("/opt/mock/pill-sandbox-lanes"), "true", pill_proto::JobSandbox::default());
+        run.provider_id = "sbx_01JD000000000000000000000L".into();
+        let printed = |_, _| {};
+        let until = tokio::time::Instant::now() + Duration::from_secs(600);
+        let pace = UploadPace::begin(&run, true, Duration::from_secs(60), until, None, &printed);
+        let slots = upload_slots(&run);
+        async fn soon<T>(lane: impl std::future::Future<Output = T>) -> Option<T> {
+            tokio::time::timeout(Duration::from_millis(50), lane).await.ok()
+        }
+        let own = soon(pace.lane()).await.expect("free");
+        assert!(own.own);
+        assert!(soon(pace.lane()).await.is_none(), "nothing arrived yet");
+        pace.answered(true);
+        let shared = soon(pace.lane()).await.expect("answers");
+        assert!(!shared.own && slots.available_permits() == PROVIDER_UPLOAD_PIECES - 1);
+
+        // Every slot held: it waits; then its sandbox stops answering, and a
+        // slot let go of is not taken.
+        let rest = slots.clone().acquire_many_owned(PROVIDER_UPLOAD_PIECES as u32 - 1).await.unwrap();
+        let mut waits = Box::pin(pace.lane());
+        assert!(soon(&mut waits).await.is_none());
+        pace.answered(false);
+        drop(rest);
+        assert!(soon(&mut waits).await.is_none(), "not while it does not answer");
+        assert_eq!(slots.available_permits(), PROVIDER_UPLOAD_PIECES - 1);
+        drop(own);
+        assert!(soon(&mut waits).await.expect("its own, free again").own);
+        // Its own first, though slots are free.
+        pace.answered(true);
+        assert!(soon(pace.lane()).await.expect("free").own);
+        drop(shared);
+        assert_eq!(slots.available_permits(), PROVIDER_UPLOAD_PIECES);
+    }
+
+    /// A piece cut short on its way, its plugin none the wiser, is sent
+    /// again, said so, and the folder arrives.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_piece_cut_short_on_its_way_is_sent_again() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::write(dir.0.join("upload-cut"), "").unwrap();
+        let mut run = job_run(&plugin, "cat hello.txt", pill_proto::JobSandbox::default());
+        run.folder = Some(small_archive(&dir.0));
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Done, "{:?} {}", end.reason, seen.all());
+        assert_eq!(seen.text(Stdout), "hello\n");
+        let err = seen.text(Stderr);
+        assert!(err.contains("unexpected eof: the piece was cut short (piece 1); trying again (2 of 3)\n"), "{err}");
+        assert_eq!(lines(&dir.0.join("uploads")).len(), 2);
+    }
+
+    /// A folder that cannot be read here is never begun to be sent: a
+    /// sandbox the job was given is left as it was, no mark in it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_never_sent_leaves_nothing_in_a_sandbox_it_was_given() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::create_dir_all(dir.0.join("boxes/sb-given")).unwrap();
+        let given = pill_proto::JobSandbox { sandbox: Some("sb-given".into()), ..pill_proto::JobSandbox::default() };
+        let mut run = job_run(&plugin, "echo never", given);
+        run.folder = Some(dir.0.join("no-such.tgz"));
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Failed, "{end:?} {}", seen.all());
+        assert!(end.reason.clone().unwrap_or_default().starts_with("the folder's archive could not be read"), "{end:?}");
+        assert_eq!(left_of(&run), Vec::<String>::new());
+        assert_eq!(timings_of(&run)[0]["outcome"], "unsent");
+    }
+
+    /// How long each part of a job's way into its sandbox took is said once,
+    /// on one line whatever its provider is called: ready as its
+    /// folder is unpacked (or, sent none, as its command starts), or how it
+    /// ended before that.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn how_long_a_jobs_sandbox_took_is_said_once_however_it_ends() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let archive = small_archive(&dir.0);
+        let size = std::fs::metadata(&archive).unwrap().len();
+        let mut run = job_run(&plugin, "cat hello.txt; exit 3", pill_proto::JobSandbox::default());
+        run.folder = Some(archive.clone());
+        run.provider = "My \"box\"\nkind=x".into();
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.exit_code, Some(3), "{}", seen.all());
+        let said = timings_of(&run);
+        assert_eq!(said.len(), 1, "{said:?}");
+        let said = &said[0];
+        assert_eq!((&said["kind"], &said["outcome"], &said["provider"]), (&json!("job"), &json!("ready"), &json!(run.provider_id)));
+        assert_eq!((&said["upload_bytes"], &said["chunks"]), (&json!(size), &json!(1)));
+        let ms = |field: &str| said[field].as_u64().unwrap_or_else(|| panic!("{field}: {said}"));
+        assert!(ms("total_ms") + 3 >= ms("create_ms") + ms("running_ms") + ms("upload_ms") + ms("unpack_ms"), "{said}");
+        assert!(!TIMINGS_SAID.lock().unwrap().iter().any(|(_, line)| line.contains('\n')), "one line each");
+
+        // Sent no folder: ready as its command starts.
+        let run = job_run(&plugin, "true", pill_proto::JobSandbox::default());
+        run_seen(&run, no_stop(), None).await;
+        let said = timings_of(&run);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0]["outcome"] == "ready" && said[0]["upload_ms"].is_null() && said[0]["unpack_ms"].is_null() && said[0]["chunks"] == 0, "{said:?}");
+
+        // One that cannot be unpacked.
+        let broken = dir.0.join("broken.tgz");
+        std::fs::write(&broken, "no archive").unwrap();
+        let mut run = job_run(&plugin, "echo never", pill_proto::JobSandbox::default());
+        run.folder = Some(broken);
+        let (end, _) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.exit_code, Some(UNPACK_FAILED));
+        let said = timings_of(&run);
+        assert!(said.len() == 1 && said[0]["outcome"] == "unpack_failed", "{said:?}");
+
+        // Its runner let go of partway.
+        std::fs::write(dir.0.join("upload-slow"), "30").unwrap();
+        let mut run = job_run(&plugin, "echo never", pill_proto::JobSandbox::default());
+        run.folder = Some(archive);
+        assert!(tokio::time::timeout(Duration::from_secs(2), run_seen(&run, no_stop(), None)).await.is_err());
+        let said = timings_of(&run);
+        assert!(said.len() == 1 && said[0]["outcome"] == "dropped", "{said:?}");
+    }
+
+    /// An unpack's time is two times in order, as the sandbox wrote them:
+    /// anything else its command may have left there is none.
+    #[test]
+    fn an_unpacks_time_is_read_from_two_times_alone() {
+        assert_eq!(unpack_took("100.25 101.50\n"), Some(Duration::from_millis(1250)));
+        assert_eq!(unpack_took("1798652482 1798652482"), Some(Duration::ZERO));
+        for none in ["", "1", "2 1", "1 2 3", "1.2.3 4", ". .", "1 99999999999999999999999999999999"] {
+            assert_eq!(unpack_took(none), None, "{none}");
+        }
+    }
+
+    /// The command may write any time over its unpack's: one longer than its
+    /// job was in its sandbox is said as none, and no sum overflows.
+    #[test]
+    fn an_unpack_said_longer_than_its_job_is_none_and_never_overflows() {
+        const MOST: &str = "0 18446744073709549568";
+        let most = unpack_took(MOST).unwrap();
+        assert!(most.checked_add(Duration::from_secs(3000)).is_none(), "one that would overflow");
+        let run = job_run(Path::new("/opt/mock/pill-sandbox-mock"), "true", pill_proto::JobSandbox::default());
+        let set_up = || {
+            let mut timing = SetupTiming::begin(&run, "sb-long", false);
+            (timing.create, timing.started) = (Some(Duration::from_secs(1500)), Some(Duration::from_secs(1500)));
+            timing
+        };
+        let mut timing = set_up();
+        timing.looked(Some(MOST));
+        assert!(timing.said && timing.unpack.is_none());
+        let line = timing.line("ready");
+        assert!(line.contains(" unpack_ms=- ") && line.ends_with(" total_ms=3000000"), "{line}");
+        // One it may have taken stands.
+        let mut timing = set_up();
+        timing.looked(Some("100.25 100.75"));
+        assert!(timing.line("ready").contains(" unpack_ms=500 "), "{}", timing.line("ready"));
+        // However it came by it, it is said and never panics.
+        let mut timing = set_up();
+        timing.unpack = Some(most);
+        assert!(timing.line("ready").ends_with(&format!(" total_ms={}", Duration::MAX.as_millis())));
+    }
+
     /// A sandbox that loses a send of piece after piece is given up once
     /// [`UPLOAD_TOTAL_RETRIES`] were sent again in all, though no one piece
     /// ran out of its own tries: a fresh one may take the job.
@@ -16992,12 +17864,14 @@ esac
         std::fs::write(dir.0.join("upload-flaky"), "").unwrap();
         let mut run = job_run(&plugin, "echo never", pill_proto::JobSandbox::default());
         run.folder = Some(archive);
+        let _held = one_at_a_time(&run).await;
         let (end, seen) = run_seen(&run, no_stop(), None).await;
         assert_eq!((end.state, end.fail_over, end.retry_fresh, end.timed_out), (JobState::Failed, true, true, false), "{end:?} {}", seen.all());
         let why = end.reason.clone().unwrap_or_default();
         assert!(why.contains("answered 504") && why.ends_with(&format!("(too many transient upload retries: {UPLOAD_TOTAL_RETRIES})")), "{why}");
         let retries = UPLOAD_TOTAL_RETRIES as usize;
-        assert_eq!(lines(&dir.0.join("uploads")).len(), 2 * retries + 1, "each piece sent again once, until the last one lost");
+        let sent = lines(&dir.0.join("uploads"));
+        assert!((retries + 1..=2 * retries + 1).contains(&sent.len()), "each piece sent again once at most, until the last one lost: {sent:?}");
         assert_eq!(seen.text(Stderr).matches("; trying again (2 of 3)\n").count(), retries, "{}", seen.all());
         assert_eq!(lines(&dir.0.join("destroyed")), lines(&dir.0.join("made")), "the flaky one is destroyed");
     }

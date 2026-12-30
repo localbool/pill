@@ -226,7 +226,8 @@ pill uses only the required commands:
    its own (`<file>.p000000`, `<file>.p000001`, ...). Each is written whole
    beside its file first (`<file>.p000000.tmp.$$`) and then moved over it
    (`mv -f`), so a piece sent again after a lost answer replaces itself
-   and never adds to what is there.
+   and never adds to what is there. The first piece goes alone; once it
+   arrives, up to 8 go at once, each an `exec` of its own.
 3. The command, started on its own with `setsid` (or `nohup`), its output
    written to files under `/tmp`. It unpacks the folder first, reading the
    pieces in order into `base64 -d | tar -xozf -`, so unpacking is not
@@ -247,6 +248,11 @@ So that this works, `exec` must:
 - run its command in the sandbox's work folder (the folder `sync` copies
   back), the same one each time;
 - pass stdin through to the command;
+- take up to 8 calls at once in one sandbox, each with its own stdin
+  (about 1.33 MiB), output and exit code, in any order: anything your
+  plugin stages for a call (stdin in a file, say) needs a name no other
+  call uses. A call it cannot take now fails with `rate_limited`, and is
+  sent again a moment later, a few times at most;
 - let a process the command started with `setsid` outlive the call;
 - have a POSIX `sh` with `base64`, `tar`, `head`, `tail` and `setsid`.
 
