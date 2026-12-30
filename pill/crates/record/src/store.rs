@@ -6820,7 +6820,7 @@ mod pulse {
         let weighty = vec![
             ("Decisions:", decisions),
             ("Rules added or changed:", rules),
-            ("Asks answered:", asks_answered(store, &project, &changed, &mut viewer, &mut held, remembered)?),
+            ("Asks answered:", asks_answered(store, &me, &project, &changed, &mut viewer, &mut held, remembered)?),
             ("Outcomes new or changed:", outcomes_changed(store, &project, &changed)?),
         ];
         let rows = discussion_rows(store, &me, &project, &mut viewer, current)?;
@@ -7071,11 +7071,16 @@ mod pulse {
     /// Its project's asks answered since and still answered, every thread
     /// on it (`thread`, `via`, `for_hive`) one it may see (never past its
     /// compartment) and none held from it (a contact's conversation: the
-    /// asks raised in it are held as it is, [`Held`]): id and title, the
+    /// asks raised in it are held as it is, [`Held`]), and each one the
+    /// thread `me` may name by all else it names (who raised it, drafts
+    /// merged into it, its items' owners, there or removed since, and its
+    /// parts: `reduce::sight::Viewer::sees_ask`): id and title, the
     /// title only while the project remembers (a thread's words) and only
     /// for an ask raised since its memory came on.
-    fn asks_answered(store: &SqliteStore, project: &ProjectId, changed: &[(RowKind, String, EventKind)], viewer: &mut Viewer, held: &mut Held, remembered: Option<Millis>) -> Result<Vec<String>, StoreError> {
+    fn asks_answered(store: &SqliteStore, me: &Thread, project: &ProjectId, changed: &[(RowKind, String, EventKind)], viewer: &mut Viewer, held: &mut Held, remembered: Option<Millis>) -> Result<Vec<String>, StoreError> {
         let conn = &store.conn;
+        // Its sight of all an ask names, worked out for the first one to weigh.
+        let mut naming: Option<crate::reduce::sight::Viewer> = None;
         let mut out = Vec::new();
         for (kind, id, what) in changed {
             if *kind != RowKind::Ask || !ASK_ANSWERS.contains(what) || out.len() >= DELTA_ROWS_MOST {
@@ -7093,6 +7098,13 @@ mod pulse {
                 }
             }
             if !seen {
+                continue;
+            }
+            let naming = match &mut naming {
+                Some(naming) => naming,
+                none => none.insert(store.reading_as(&Actor::Hub, |ctx| crate::reduce::sight::Viewer::thread(ctx, me))?),
+            };
+            if !store.reading_as(&Actor::Hub, |ctx| naming.sees_ask(ctx, &ask))? {
                 continue;
             }
             match remembered.filter(|since| ask.raised.at >= *since) {

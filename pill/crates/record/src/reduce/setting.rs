@@ -3128,6 +3128,25 @@ pub(crate) fn owner_since_removed(ctx: &Ctx, ask: &Ask, item: &Item) -> R<Option
     super::registry::removed_since(ctx.conn, owner.as_str(), raised_rev(ctx, ask))
 }
 
+/// Whether a removed owner of an item keeps an ask about it from any work,
+/// so that an item moved between `projects` (none: no project) goes on
+/// naming it ([`owner_since_removed`]). It does unless open work sees the
+/// thread as it was kept, and the work of both projects does
+/// ([`Viewer::sees_other`]): one wholly or partly behind a sealed wall keeps
+/// it wherever the item goes, as does one held from work (the owner's
+/// assistant's conversation, a contact's), and an open one whose item was in
+/// a sealed project, or goes into one. One still there, or that the record
+/// never had, keeps nothing.
+pub(crate) fn removed_owner_keeps(ctx: &Ctx, owner: &ThreadId, projects: [Option<&ProjectId>; 2]) -> R<bool> {
+    let Some(gone) = super::registry::removed_since(ctx.conn, owner.as_str(), Revision::ZERO)? else { return Ok(false) };
+    for work in [None].into_iter().chain(projects) {
+        if !Viewer::work(ctx, work)?.sees_other(ctx, &gone)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The revision an ask was raised at: this change's for one being raised in
 /// it, which has none yet.
 fn raised_rev(ctx: &Ctx, ask: &Ask) -> Revision {

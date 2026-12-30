@@ -3731,13 +3731,17 @@ pub(crate) fn move_(ctx: &mut Ctx, a: &ItemMove) -> R<Output> {
     let owner_carried = super::git::owner_carried(ctx, &item)?;
     item.project = Some(project);
     item.outcome = outcome;
-    // One removed is kept: it holds nothing of the item, its project's alone
-    // by then, but an ask raised while it was there stays behind its wall
-    // (`setting::owner_since_removed`), and moving the item never lifts that.
-    if let Some(owner) = &item.thread {
-        if ctx.exists(RowKind::Thread, owner.as_str())? {
-            item.thread = None;
-        }
+    // One there is let go of, and so is one removed that work sees. One
+    // removed behind a wall, or held, is kept: it holds nothing of the item,
+    // its project's alone by then, but an ask raised while it was there stays
+    // out of the sight it kept it from (`setting::owner_since_removed`), and
+    // moving the item never lifts that.
+    let kept = match &item.thread {
+        Some(owner) => super::setting::removed_owner_keeps(ctx, owner, [from.0.as_ref(), item.project.as_ref()])?,
+        None => false,
+    };
+    if !kept {
+        item.thread = None;
     }
     item.rank = match &a.rank {
         Some(rank) => rank.clone(),

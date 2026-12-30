@@ -353,6 +353,38 @@ fn wakes_and_waits_on_a_job_end_fire_before_and_after_it_ends() {
     assert_eq!(wake(&w, &iw).state, WakeState::Fired);
 }
 
+/// An item its owner filed for itself, moved on once that thread is removed,
+/// is its project's as any other: under an outcome it is owed by no thread,
+/// and the worker that claims it parks it on its own job; under none, it goes
+/// to the end of the project's unfiled ones.
+#[test]
+fn an_item_moved_on_from_a_removed_owner_waits_on_its_workers_job() {
+    let mut w = World::new();
+    let (p, worker) = project(&mut w, "Web");
+    let outcome = w.outcome(&p, "The release");
+    let owner = w.discussion(&p, "Planning");
+    let filing = |thread: Option<&ThreadId>, title: &str| ItemFile { outcome: None, project: thread.is_none().then(|| p.clone()), thread: thread.cloned(), ..item_under(&outcome, title) };
+    let (item, _) = w.file(w.member(), filing(Some(&owner), "Cut the build"));
+    let (unfiled, _) = w.file(w.member(), filing(None, "Tidy the notes"));
+    let (last, _) = w.file(w.member(), filing(None, "Tidy the drafts"));
+    assert_eq!((w.item(&item).thread.as_ref(), w.item(&unfiled).thread.as_ref()), (Some(&owner), None), "the premise");
+    w.ok(w.member(), Command::ThreadRemove(OnThread { thread: owner.clone() }.into()));
+
+    let moving = |outcome: Option<&OutcomeId>| Command::ItemMove(ItemMove { item: item.clone(), outcome: outcome.cloned(), project: Some(p.clone()), rank: None });
+    w.ok(w.member(), moving(None));
+    assert!(w.item(&item).rank > w.item(&last).rank && w.item(&last).rank > w.item(&unfiled).rank, "at the end of the unfiled");
+    w.ok(w.member(), moving(Some(&outcome)));
+    let row = w.item(&item);
+    assert_eq!((row.outcome.as_ref(), row.thread.as_ref()), (Some(&outcome), None), "owed by no thread");
+
+    w.claim(&worker, &item, 60 * MINUTE).unwrap();
+    let job = own_job(&mut w, &worker, Some(false));
+    w.ok(World::agent(&worker), Command::ItemPark(ItemPark { item: item.clone(), until: None, event: Some(named(&job)), epoch: None }));
+    assert_eq!(w.item(&item).state, ItemState::Later, "the premise: parked");
+    ends(&mut w, &job, JobState::Done, Some(0), None, 0, None);
+    assert_eq!(w.item(&item).state, ItemState::Open, "back as the job ends");
+}
+
 /// Told once per job however it is reached: its own end wake and an
 /// explicit `job.ended:<job>` wake (and the bare `job.ended`), a replay,
 /// and the tick.

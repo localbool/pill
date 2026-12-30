@@ -440,7 +440,8 @@ each_way! { outlived_while_held:
 
 /// The item, its project's once its owner is gone, may be moved by that
 /// project's own thread, within it or by the member to another: the ask
-/// raised while the owner was there stays out of sight all the same.
+/// raised while the owner was there stays out of sight all the same. An owner
+/// that was never behind a wall, nor held, is let go of.
 fn outlived_and_its_item_moved(named: Named) {
     for (behind, held) in [(Behind::Nothing, false), (Behind::ASealedWall, false), (Behind::Nothing, true)] {
         let what = format!("{named:?}, behind {behind:?}, held {held}");
@@ -461,7 +462,7 @@ fn outlived_and_its_item_moved(named: Named) {
         let elsewhere = s.w.project("Summer launch");
         s.w.ok(s.w.member(), moving(&elsewhere));
         let row = s.w.item(&item);
-        assert_eq!((row.project.as_ref(), row.thread.as_ref()), (Some(&elsewhere), Some(&other)), "{what}: moved, whose it was still told");
+        assert_eq!((row.project.as_ref(), row.thread.as_ref()), (Some(&elsewhere), (!seen).then_some(&other)), "{what}: moved, its owner kept only where it keeps the ask");
         s.assert_named(seen, &format!("{what}, moved to another"));
         let events = s.withdraw();
         s.assert_waiters(&events, seen, &what);
@@ -471,6 +472,69 @@ fn outlived_and_its_item_moved(named: Named) {
 each_way! { outlived_and_its_item_moved:
     an_ask_stays_out_of_sight_though_its_removed_owners_item_moves = OwesItem,
     a_draft_stays_out_of_sight_though_the_removed_owners_item_it_closes_moves = OwesWhatADraftCloses,
+}
+
+/// The removed owner's wall holds wherever its item goes: behind that very
+/// wall, on within it, and back out.
+#[test]
+fn an_ask_stays_out_of_sight_though_its_removed_owners_item_goes_behind_the_wall_and_back() {
+    for named in [Named::OwesItem, Named::OwesWhatADraftCloses] {
+        let mut s = scene(named, false);
+        s.put(Behind::ASealedWall);
+        let (item, other, project) = (s.item(), s.other.clone(), s.project.clone());
+        let vault = thread_row(&s.w, &other).project.expect("the premise: in the sealed project");
+        remove(&mut s.w, &other);
+        for to in [&vault, &vault, &project, &project] {
+            s.w.ok(s.w.member(), Command::ItemMove(ItemMove { item: item.clone(), outcome: None, project: Some(to.clone()), rank: None }));
+            assert_eq!(s.w.item(&item).thread.as_ref(), Some(&other), "{named:?}: kept");
+            s.assert_named(false, &format!("{named:?}, its item in {to}"));
+        }
+    }
+}
+
+/// The scene's `other` has a side on each, so not even the sealed project's
+/// work sees it. One wholly behind the wall is seen by that work, and is kept
+/// all the same as its item moves within: the item may come back out.
+#[test]
+fn a_wholly_sealed_removed_owner_is_kept_as_its_item_moves_within_the_wall() {
+    for named in [Named::OwesItem, Named::OwesWhatADraftCloses] {
+        let mut w = World::new();
+        let project = w.project("Spring launch");
+        let outcome = w.outcome(&project, "The press kit");
+        let [lead, other, watcher] = ["Lead", "The caterer", "Watcher"].map(|title| w.discussion(&project, title));
+        let item = owed_by(&mut w, &outcome, &project, &other);
+        let raise = match named {
+            Named::OwesItem => raising(&lead, Some(&item), false, vec![approve()]),
+            _ => raising(&lead, None, false, vec![draft("Thank you.", Some(&item))]),
+        };
+        let ask = raised(&w.ok(w.member(), raise)).id;
+        let vault = sealed_project(&mut w);
+        move_to(&mut w, &other, Some(&vault));
+        assert!(thread_row(&w, &other).parent.is_none(), "{named:?}: the premise: no side but its project's");
+        remove(&mut w, &other);
+        for to in [&vault, &vault, &project, &project] {
+            w.ok(w.member(), Command::ItemMove(ItemMove { item: item.clone(), outcome: None, project: Some(to.clone()), rank: None }));
+            assert_eq!(w.item(&item).thread.as_ref(), Some(&other), "{named:?}: kept, to {to}");
+            let what = format!("{named:?}, its item in {to}");
+            may_name(&mut w, &watcher, &ask, false, &what);
+            assert!(kept_from(&w, &watcher, &ask), "{what}: as the hub reads it");
+        }
+    }
+}
+
+/// A removed owner nothing hid keeps no ask from open work, but does from a
+/// sealed project's: its item goes there, and out of there, still naming it.
+#[test]
+fn an_open_removed_owner_is_kept_as_its_item_crosses_a_wall() {
+    let mut s = scene(Named::OwesItem, false);
+    let (item, other, project) = (s.item(), s.other.clone(), s.project.clone());
+    remove(&mut s.w, &other);
+    let vault = sealed_project(&mut s.w);
+    for (to, kept) in [(&vault, true), (&project, true), (&project, false)] {
+        s.w.ok(s.w.member(), Command::ItemMove(ItemMove { item: item.clone(), outcome: None, project: Some(to.clone()), rank: None }));
+        assert_eq!(s.w.item(&item).thread.as_ref(), kept.then_some(&other), "to {to}");
+    }
+    s.assert_named(true, "back among open work");
 }
 
 /// A move still lets go of an owner that is there.
