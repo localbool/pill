@@ -93,8 +93,17 @@ export function CardApproveForm(props: {
         // It may have gone, its answer alone lost: said as neither.
         return void fail(say("noAnswer"));
       }
-      const wait = vaultRefusal(e.message);
-      if (wait.why === "wait") return void fail(wait.words);
+      const no = vaultRefusal(e.message);
+      if (no.why === "wait") return void fail(no.words);
+      if (no.why === "unread") {
+        // Its link is as good as it was. Said of the answer pressed, as a no not taken never reads as one that was, and
+        // nothing of the card's link, which may be out already.
+        const line = say("share.refusal.answerNotSent", { answer: optionWord(options().find((o) => o.id === choice)?.label ?? "") });
+        if (!guarded) return void fail(line);
+        // The password went with it: said under its emptied field, to be typed again.
+        setWhy(line);
+        return void field?.focus();
+      }
       if (!e.spec?.card) {
         // Good no more with time left on it: the share was answered or withdrawn elsewhere, which spends its link.
         const spent = /expired/i.test(e.message);

@@ -84,6 +84,9 @@ const FILL = { cardholder: "Alex Member", number: ["4242", "4242", "4242", "4242
 const UNLOCK = { ...ATLAS, mode: "vault_unlock", action: "login_fill", title: "", what: "Check in for the Lisbon flight", requester: "Trip \u202eplanner\u200b\n", name: "AIRLINE_LOGIN", label: "Airline", secret_kind: "password", target: "airline.example.com", attempts_remaining: 3, fields: [] };
 const SETUP = { ...ATLAS, mode: "vault_password_setup", title: "", what: "", requester: "Your assistant", name: "VAULT_PASSWORD", secret_kind: "generic", fields: [] };
 const SHARE = { ...ATLAS, mode: "card_approve", title: "", what: "", requester: "Trip planner", name: "CARD_SHARE", secret_kind: "generic", fields: [], card: { title: "Lisbon offsite costs", kind: "stat", expires_in_days: 7, expires_label: "In 7 days", password: null, replaces_yours: false, preview_hidden: false, already_public: false, options: [{ id: "allow_once", label: "Allow once" }, { id: "in_app_only", label: "Keep in-app" }, { id: "decline", label: "Decline" }] } };
+const ALWAYS = { ...SHARE, card: { ...SHARE.card, options: [SHARE.card.options[0], { id: "always", label: "Always in Assistant" }, ...SHARE.card.options.slice(1)] } };
+const DECLINED = { name: "CARD_SHARE", kind: "generic", label: "Lisbon offsite costs", denied: true, meta: { choice: "decline", password_set: false } };
+const RETRY = '[data-state="fault"] .vf-acts .pri';
 const TYPED = { type: "not a real one", in: "#vf-proof" };
 const SENT = { press: ".vf-send .pri" };
 const REFUSED = { see: ".vpf-why:not([hidden])" };
@@ -92,6 +95,10 @@ const ANSWERED = { see: '.vpf-why:not([hidden]), [data-state="fault"]' };
 // Pressed with a pointer, as a person does: the button has the focus after, unless the form moves it.
 const DENY = { click: ".vf-send .quiet" };
 const UNREAD = "the hub could not read this request: try again";
+// An answer to a card's share: its line is under the answers, or under its password's field.
+const PRESS = (choice) => ({ click: `[data-choice="${choice}"]` });
+const TOLD = { see: '.vf-err:not([hidden]), .vpf-why:not([hidden]), [data-state="fault"]' };
+const CARD_PASSWORD = { type: "not a real one", in: "#cs-password" };
 const LAST_TRY = { ok: false, error: "that is not the Vault password", spec: { attempts_remaining: 1 } };
 const NEW = [{ type: "not a real one", in: "#vf-np-new" }, { type: "not a real one", in: "#vf-np-again" }, SENT, { state: "recovery" }];
 // A key's shape alone: `PRK1` and thirteen groups of four.
@@ -154,8 +161,26 @@ const SHOTS = [
   { name: "share", spec: SHARE },
   { name: "share-short", spec: SHARE, steps: [{ type: "abc", in: "#cs-password" }, SENT, { see: ".vpf-why:not([hidden])" }] },
   { name: "share-done", spec: SHARE, steps: [SENT, { state: "done" }], kept: { name: "CARD_SHARE", kind: "generic", label: "Lisbon offsite costs", meta: { choice: "allow_once", password_set: false } } },
-  { name: "share-declined", spec: SHARE, steps: [{ press: '[data-choice="decline"]' }, { state: "done" }], kept: { name: "CARD_SHARE", kind: "generic", label: "Lisbon offsite costs", denied: true, meta: { choice: "decline", password_set: false } } },
+  { name: "share-declined", spec: SHARE, steps: [{ press: '[data-choice="decline"]' }, { state: "done" }], kept: DECLINED },
+  // Its answer not read, a hub sends no form back: the form stays, with what the answer pressed is called and the focus on
+  // it. Each no is said as itself, and nothing is said of the card's link.
+  { name: "share-allow-untold", spec: SHARE, steps: [PRESS("allow_once"), TOLD], why: "\u201cAllow once\u201d not sent. Try again", focus: PRESS("allow_once").click, replies: [{ ok: false, error: UNREAD }] },
+  // With *Always* too the form fills the desktop's window, and any line under it takes the room over the card: a finger's.
+  { name: "share-always-untold", finger: true, spec: ALWAYS, steps: [PRESS("always"), TOLD], why: "\u201cAlways in Assistant\u201d not sent. Try again", focus: PRESS("always").click, replies: [{ ok: false, error: UNREAD }] },
+  { name: "share-in-app-untold", spec: SHARE, steps: [PRESS("in_app_only"), TOLD], why: "\u201cKeep in-app\u201d not sent. Try again", focus: PRESS("in_app_only").click, replies: [{ ok: false, error: UNREAD }] },
+  { name: "share-decline-untold", spec: SHARE, steps: [PRESS("decline"), TOLD], why: "\u201cDecline\u201d not sent. Try again", focus: PRESS("decline").click, replies: [{ ok: false, error: UNREAD }] },
+  { name: "share-decline-untold-then-declined", title: "Declined", spec: SHARE, steps: [PRESS("decline"), TOLD, PRESS("decline"), { state: "done" }], replies: [{ ok: false, error: UNREAD }], kept: DECLINED },
+  // A password went with it, and left its field: said there, to be typed again; and no yes goes without one unasked.
+  { name: "share-password-untold", spec: SHARE, steps: [CARD_PASSWORD, PRESS("allow_once"), TOLD], why: "\u201cAllow once\u201d not sent. Try again", focus: CARD_PASSWORD.in, replies: [{ ok: false, error: UNREAD }] },
+  { name: "share-password-untold-then-none", spec: SHARE, steps: [CARD_PASSWORD, PRESS("allow_once"), TOLD, PRESS("allow_once")], why: "Type it again, or press again for no password", focus: CARD_PASSWORD.in, replies: [{ ok: false, error: UNREAD }] },
+  { name: "share-password-untold-then-done", title: "Allowed once", spec: SHARE, steps: [CARD_PASSWORD, PRESS("allow_once"), TOLD, CARD_PASSWORD, PRESS("allow_once"), { state: "done" }], replies: [{ ok: false, error: UNREAD }], kept: { name: "CARD_SHARE", kind: "generic", label: "Lisbon offsite costs", meta: { choice: "allow_once", password_set: true } } },
+  // A secret sent and not read: its link is not spent, so its form stays, emptied.
+  { name: "card-untold", ...CARD, fill: FILL, steps: [SENT, TOLD], why: "Not sent. Enter it again.", replies: [{ ok: false, error: UNREAD }], kept: undefined },
   { name: "expired", refuse: "the link expired" },
+  // Not read as it was opened: the link is as good as it was, and Retry opens it.
+  { name: "open-unread", refuse: UNREAD, title: "Couldn't load this request", retry: true },
+  { name: "open-unread-then-card", ...CARD, kept: undefined, refuse: UNREAD, refusals: 1, steps: [{ click: RETRY }, { state: "form" }], title: "Add a card", ops: ["get_spec", "get_spec"] },
+  { name: "open-unread-then-share", spec: SHARE, refuse: UNREAD, refusals: 1, steps: [{ click: RETRY }, { state: "form" }], ops: ["get_spec", "get_spec"] },
   { name: "confirm-relay", relay: "https://relay.example.org" },
 ].filter((s) => !flag("only", "") || list("only", "").includes(s.name));
 
@@ -245,7 +270,7 @@ function hubInPage({ jwk, pub, shot }) {
       said.ops.push(ask.op);
       const told = ask.op === "submit" ? shot.replies?.[said.ops.filter((o) => o === "submit").length - 1] : null;
       if (told?.lost) return this.close();
-      const reply = shot.refuse ? { ok: false, error: shot.refuse } : told ? { ...told, ...(told.spec ? { spec: had({ ...shot.spec, ...told.spec, expires_at: Date.now() + 14.5 * 60_000 }) } : {}) } : ask.op === "submit" ? { ok: true, kept: shot.kept } : { ok: true, spec: { ...shot.spec, expires_at: Date.now() + 14.5 * 60_000 } };
+      const reply = shot.refuse && said.ops.length <= (shot.refusals ?? Infinity) ? { ok: false, error: shot.refuse } : told ? { ...told, ...(told.spec ? { spec: had({ ...shot.spec, ...told.spec, expires_at: Date.now() + 14.5 * 60_000 }) } : {}) } : ask.op === "submit" ? { ok: true, kept: shot.kept } : { ok: true, spec: { ...shot.spec, expires_at: Date.now() + 14.5 * 60_000 } };
       // In pieces of the size agreed, each marked 1 while more follow, as the hub sends a long reply.
       const body = cat([1, 0], enc.encode(JSON.stringify({ t: "secret_intake_reply", ...reply })));
       for (let from = 0; from < body.length; from += l.size) {
@@ -336,6 +361,7 @@ for (const finger of [false, true]) {
   };
   const raw = (method, params = {}, sessionId) => new Promise((resolve, reject) => (waiting.set(++n, { resolve, reject }), ws.send(J({ id: n, method, params, ...(sessionId ? { sessionId } : {}) }))));
   for (const f of frames) for (const mode of MODES) for (const shot of SHOTS) {
+    if (shot.finger && !f.finger) continue;
     // A tab each: a fresh page, as a link opened is.
     const { targetId } = await raw("Target.createTarget", { url: "about:blank" });
     const { sessionId } = await raw("Target.attachToTarget", { targetId, flatten: true });
@@ -400,7 +426,7 @@ for (const finger of [false, true]) {
       const mark = n.querySelector(":scope > .vf-band-av, :scope > .vf-done-mk");
       return { title: t.textContent.replace(/\\s+/g, " ").trim(), drawn: !!img && img.complete && img.naturalWidth > 0, round: !!av && getComputedStyle(av).borderRadius === "50%" && av.offsetWidth === av.offsetHeight, side: av?.offsetWidth ?? 0, marks: n.children.length - 2, beside: !mark || (mark.offsetHeight === 44 && Math.abs(box(mark).top + box(mark).bottom - box(b).top - box(b).bottom) < 1), edge: Math.abs(box(n.querySelector(".vf-band-c")).left - left) < 0.5, check: !!n.querySelector(".vf-done-mk"), flush: Math.abs(box(b).left - left) < 0.5, send: w?.textContent.trim() };
     })()`);
-    const named = !shot.relay && !shot.refuse && shot.spec.assistant_name;
+    const named = !shot.relay && (!shot.refuse || shot.refusals) && shot.spec.assistant_name;
     const whom = named || `Hub ${hubId.slice(0, 8)}`;
     if (band.title !== (shot.send ? `Sent to ${whom}` : whom)) findings.push(`goes to: ${band.title}`);
     if (shot.send ? !band.check || band.marks !== 1 : named && shot.spec.assistant_picture && !shot.bad ? !band.drawn || !band.round || band.marks !== 1 : band.marks || !band.flush) findings.push(`its mark: ${J(band)}`);
@@ -412,13 +438,14 @@ for (const finger of [false, true]) {
       if (drawn !== shot.amount) findings.push(`its amount: ${J(drawn)}`);
     }
     if (shot.why) {
-      const drawn = await run(`document.querySelector(".vpf-why:not([hidden])")?.textContent`);
+      const drawn = await run(`document.querySelector(".vpf-why:not([hidden]), .vf-err:not([hidden])")?.textContent`);
       if (drawn !== shot.why) findings.push(`what was wrong: ${J(drawn)}, not ${J(shot.why)}`);
     }
     if (shot.title) {
       const drawn = await run(`document.querySelector("#vf-h")?.textContent.trim()`);
       if (drawn !== shot.title) findings.push(`its title: ${J(drawn)}`);
     }
+    if (shot.retry && (await run(`document.querySelector(${J(RETRY)})?.textContent.trim()`)) !== "Retry") findings.push("no Retry");
     if (shot.focus && !(await run(`document.activeElement.matches(${J(shot.focus)})`))) findings.push(`the focus is not on ${shot.focus}: ${await run("document.activeElement.id || document.activeElement.outerHTML.slice(0, 80)")}`);
     for (const [k, v] of Object.entries(shot.rows ?? {})) {
       const drawn = await run(`[...document.querySelectorAll(".vf-r")].find((r) => r.querySelector("dt").textContent === ${J(k)})?.querySelector("dd").textContent`);
@@ -430,7 +457,7 @@ for (const finger of [false, true]) {
     if (seen.href.includes("#")) findings.push("the link is still in the address");
     // A relay other than pill.link: nothing is dialled, and nothing asked, before it is confirmed.
     if (shot.relay ? seen.dialled.length : !seen.dialled.length || seen.dialled.some((u) => !u.startsWith("wss://pill.link/"))) findings.push(`dialled: ${seen.dialled}`);
-    if (J(seen.ops) !== J(shot.relay ? [] : shot.replies ? ["get_spec", ...shot.replies.map(() => "submit"), ...(shot.kept ? ["submit"] : [])] : shot.send || shot.steps?.some((s) => s.state) ? ["get_spec", "submit"] : ["get_spec"])) findings.push(`asked: ${seen.ops}`);
+    if (J(seen.ops) !== J(shot.ops ?? (shot.relay ? [] : shot.replies ? ["get_spec", ...shot.replies.map(() => "submit"), ...(shot.kept ? ["submit"] : [])] : shot.send || shot.steps?.some((s) => s.state) ? ["get_spec", "submit"] : ["get_spec"]))) findings.push(`asked: ${seen.ops}`);
     // The page scrolls inside itself (`.vf-page`): drawn at its whole height, so nothing under the fold is left out.
     const fold = await run(`document.querySelector(".vf-page").scrollHeight`);
     if (fold > f.height) await send("Emulation.setDeviceMetricsOverride", { width: f.width, height: fold, deviceScaleFactor: 2, mobile: f.finger });

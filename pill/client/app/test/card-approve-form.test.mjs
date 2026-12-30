@@ -61,6 +61,16 @@ test("a refusal is said in the page's words, never the hub's", () => {
   assert.equal(W.shareRefusal("<b>anything</b>"), "Not sent. Try again");
 });
 
+test("not read by the hub: the form stays, and names the answer that was not taken", async () => {
+  const { say } = await load("secret-form/say");
+  const lines = ["Allow once", "Always in project", "Keep in-app", "Decline"].map((label) => say("share.refusal.answerNotSent", { answer: W.optionWord(label) }));
+  assert.deepEqual(lines, ["“Allow once” not sent. Try again", "“Always in project” not sent. Try again", "“Keep in-app” not sent. Try again", "“Decline” not sent. Try again"]);
+  const form = code("secret-form/CardApproveForm.tsx");
+  const unread = form.indexOf('no.why === "unread"');
+  assert.ok(unread > 0 && unread < form.indexOf("if (!e.spec?.card)"), "before a reply with no form ends the link");
+  assert.ok(form.indexOf("lost = guarded") < unread, "a password that went with it is asked for again");
+});
+
 test("the form keeps its password in its field alone, and draws no words of the hub's as markup", () => {
   const form = code("secret-form/CardApproveForm.tsx");
   for (const bad of ["localStorage", "sessionStorage", "indexedDB", "console.", "innerHTML", "createSignal(password", "setPassword"]) assert.ok(!form.includes(bad), bad);
