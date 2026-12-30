@@ -172,6 +172,18 @@ fn a_folder_the_thread_was_given_is_never_widened_to_the_sandbox_workspace() {
     assert_eq!(b.tried(&t, pull(&["dist"], Some("/workspace"))), "asked");
 }
 
+/// A thread moved to a cloud sandbox works in its workspace there, never in
+/// the folder a machine gave it: another thread's own folder left on its row
+/// refuses no pull that names none.
+#[test]
+fn anothers_folder_left_on_a_thread_in_a_cloud_sandbox_refuses_no_pull() {
+    let mut b = bench();
+    let other = b.thread(None);
+    let t = b.thread(Some(&format!("~/.pill/node/threads/{other}/tree")));
+    b.runs_in(&t, Some("/workspace"));
+    assert_ne!(b.tried(&t, pull(&["dist"], None)), "refused");
+}
+
 /// A pull asked for in such a turn is told the sandbox's workspace among
 /// the folders it could land in.
 #[test]

@@ -283,6 +283,9 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
             if let Some(why) = pill_proto::sandbox_jobs::pull_dest_refused(folder, &pull.paths) {
                 return invalid(why);
             }
+            if works_in_anothers(ctx, &thread, folder)? {
+                return invalid(WORKS_IN_ANOTHERS);
+            }
         }
         let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
         // A sandbox a job kept, named with no provider, runs on the one it
@@ -418,6 +421,26 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
         }
     }
     Ok((thread, remote))
+}
+
+/// Why a pull that names no folder is refused where [`works_in_anothers`].
+/// Names no path: a Hive starting it for its worker is not told that one's.
+const WORKS_IN_ANOTHERS: &str = "the folder a pull lands in: the folder this thread works in is not its own but another thread's in Pill's state, where nothing is brought back: name a folder in `sandbox.pull.to`, this thread's own or another it may write";
+
+/// Whether `folder`, which `thread` works in, lies where a machine keeps its
+/// threads' own folders and is not `thread`'s: a helper working in its
+/// starter's, say. Its machine never unpacks a pull there, whoever gave it
+/// the folder (`sandbox_jobs`' `folder_guard`: of its state, the thread's own
+/// alone), so none is asked of the member first. By any name the folder goes
+/// ([`pill_proto::thread_workspace_named`],
+/// [`pill_proto::anothers_thread_folder`]). Never for a thread whose folders
+/// are a cloud sandbox's ([`thread_in_cloud_sandbox`]): it works in the
+/// sandbox's workspace, not in the folder it was given.
+fn works_in_anothers(ctx: &Ctx, thread: &Thread, folder: &str) -> R<bool> {
+    let threads_dir = super::item::threads_dir_of(ctx, thread)?;
+    let anothers = !pill_proto::own_thread_workspace_path_under(folder, thread.id.as_str(), threads_dir.as_deref())
+        && (pill_proto::thread_workspace_named(folder).is_some() || pill_proto::anothers_thread_folder(folder, thread.id.as_str(), threads_dir.as_deref(), &[]));
+    Ok(anothers && !thread_in_cloud_sandbox(ctx, thread)?)
 }
 
 /// Why a job naming `sandbox` is refused for a `node` or a top-level
@@ -1458,7 +1481,7 @@ pub(crate) fn folder_sent_unasked(ctx: &Ctx, caller: &Thread, folder: &str) -> R
     if pill_proto::anothers_thread_folder(folder, caller.id.as_str(), threads_dir.as_deref(), &own) {
         return Ok(false);
     }
-    let any_task_names = pill_proto::thread_workspace_of(folder).is_none() && pill_proto::task_paths_ok_for(&[folder.to_owned()], Some(caller.id.as_str())).is_ok();
+    let any_task_names = pill_proto::thread_workspace_named(folder).is_none() && pill_proto::task_paths_ok_for(&[folder.to_owned()], Some(caller.id.as_str())).is_ok();
     if !caller.contact_conversation() && any_task_names && !pill_proto::folder_sent_only_when_asked(folder) {
         return Ok(true);
     }

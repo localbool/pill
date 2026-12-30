@@ -6432,7 +6432,7 @@ fn threads_named(found: &pill_proto::wire::FilesFound) -> Vec<String> {
     let mut named: Vec<String> = found.hits.iter().filter_map(|hit| hit.thread_id.clone()).chain(found.thread_matches.keys().cloned()).collect();
     if let Some(jump) = &found.path_jump {
         named.extend(jump.thread_id.clone());
-        named.extend(pill_proto::thread_workspace_of(&jump.path));
+        named.extend(pill_proto::thread_workspace_named(&jump.path));
     }
     named.sort();
     named.dedup();
@@ -6718,7 +6718,7 @@ fn scope_from(store: &SqliteStore, sight: Option<&crate::reads::Sight>) -> Resul
         .take(FIND_THREAD_FOLDERS_MOST)
         // Never a thread's own folder in Pill's state: those are the node's
         // to index, by thread.
-        .filter_map(|t| t.folder.as_deref().filter(|f| pill_proto::thread_workspace_of(f).is_none()).and_then(|f| pill_proto::task_paths_ok(&[f.to_owned()]).ok()).and_then(|mut ok| ok.pop()))
+        .filter_map(|t| t.folder.as_deref().filter(|f| pill_proto::thread_workspace_named(f).is_none()).and_then(|f| pill_proto::task_paths_ok(&[f.to_owned()]).ok()).and_then(|mut ok| ok.pop()))
         .collect();
     add(working);
     let active: Vec<String> = seen_threads.iter().take(RECENT_LOOKED_MOST).map(|t| t.id.to_string()).collect();
@@ -6738,7 +6738,7 @@ fn held_hits(seen: Option<&HashSet<String>>, found: &mut pill_proto::wire::Files
     if let Some(jump) = &mut found.path_jump {
         let by_node = jump.thread_id.as_ref().is_some_and(|thread| !seen.contains(thread));
         // A path shaped as a thread's own folder: held the same, whichever node said it.
-        let by_shape = pill_proto::thread_workspace_of(&jump.path).is_some_and(|thread| !seen.contains(&thread));
+        let by_shape = pill_proto::thread_workspace_named(&jump.path).is_some_and(|thread| !seen.contains(&thread));
         if by_node || by_shape {
             // Said as if it were not there: a sealed thread's folder tells nothing.
             *jump = pill_proto::PathJump { path: jump.path.clone(), status: pill_proto::JumpStatus::NotFound, ..pill_proto::PathJump::default() };

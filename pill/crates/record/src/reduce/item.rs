@@ -595,7 +595,7 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
     let item_target = super::targets::confine_work(ctx, project_id.as_ref(), super::targets::role_of_holder(&holder), a.target.as_ref())?;
     // A thread's own folder is never an item's: whoever claims it works
     // elsewhere. Say so plainly, ahead of the general refusal.
-    if let Some(path) = a.paths.iter().find(|path| pill_proto::thread_workspace_of(path).is_some()) {
+    if let Some(path) = a.paths.iter().find(|path| pill_proto::thread_workspace_named(path).is_some()) {
         let path = pill_proto::normal_path(path).unwrap_or_else(|| path.trim().to_owned());
         return invalid(format!("an item never names a thread's own folder: `{path}`; leave `paths` out and share the files another way (a page, a board post, the repo), or name a path outside `~/.pill` you already hold; to hand a worker your own folder, start it with `thread_create` `paths` and `claim_item`"));
     }
@@ -1186,7 +1186,7 @@ pub(crate) fn paths_the_caller_holds(ctx: &Ctx, paths: &[String]) -> R<()> {
             // its machine said it keeps them (there the folder it works in,
             // its starter's perhaps, was given it too).
             let line_gave: Vec<String> = held.iter().chain(&folders).cloned().collect();
-            let anothers = |path: &String| (!given(path) && pill_proto::thread_workspace_of(path).is_some()) || pill_proto::anothers_thread_folder(path, thread.as_str(), threads_dir.as_deref(), &line_gave);
+            let anothers = |path: &String| (!given(path) && pill_proto::thread_workspace_named(path).is_some()) || pill_proto::anothers_thread_folder(path, thread.as_str(), threads_dir.as_deref(), &line_gave);
             if let Some(path) = paths.iter().find(|path| anothers(path)) {
                 return not_allowed(format!("of a thread's folders in Pill's state, only its own or a folder its line gave it is passed on: `{path}` is neither; share the files another way (a page, a board post, the repo)"));
             }

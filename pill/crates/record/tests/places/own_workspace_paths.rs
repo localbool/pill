@@ -73,6 +73,11 @@ fn never() -> Vec<String> {
         own("/.netrc"),
         format!("~/.PILL/Node/Threads/{OTHER}"),
         format!("~\\.pill\\node\\threads\\{SELF}\\repo"),
+        // Lookalikes a drive may fold, of its own folder too.
+        format!("~/.p\u{200B}ill/node/threads/{OTHER}/out"),
+        format!("~/.pill/node/thread\u{17F}/{OTHER}"),
+        format!("~/.p\u{200B}ill/node/threads/{SELF}/repo"),
+        own("/.\u{17F}sh"),
     ]
 }
 
