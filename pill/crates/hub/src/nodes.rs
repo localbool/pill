@@ -42,7 +42,7 @@ use crate::outbox::{Acks, Out, Outbox, Put, Speaks, NEWER_CONNECTION};
 use crate::runner::delegation::CallSummary;
 use crate::runner::Msg;
 use crate::settings::NodeSettings;
-use crate::transcripts::{Meta, Taken, Transcripts};
+use crate::transcripts::{Host, Meta, Taken, Transcripts};
 
 /// How often a thread may show a gap before its pieces are left with the
 /// node. Each of the first times, the connection is dropped so that the node
@@ -5970,9 +5970,26 @@ impl Inner {
             }
             // What the node holds for a running turn, and what it ended
             // after a stop, are shown with the thread.
-            NodeFrame::Held(frame) => {
-                if self.transcripts.view(&frame.thread).is_some_and(|view| view.held_by(node)) {
-                    self.transcripts.set(&frame.thread, Meta::Held(frame.messages));
+            // What it hands back ([`HeldFrame::returned`]) is the runner's
+            // to take or refuse ([`crate::runner::Msg::HeldReturned`]), at
+            // most so many a frame: from a node the hub sent it to, or that
+            // holds the thread or ran its last turn (`host`), so a thread
+            // that moved since is still handed back what its last node held.
+            // A sandbox's link never gets here for a thread it does not run
+            // (`link_scope` dropped the frame whole above). It is no longer
+            // shown held.
+            NodeFrame::Held(mut frame) => {
+                let returned = std::mem::take(&mut frame.returned);
+                let view = self.transcripts.view(&frame.thread);
+                let holds = view.as_ref().is_some_and(|view| view.held_by(node));
+                let ran_last = view.as_ref().and_then(|view| view.prev_host()).is_some_and(|host| matches!(&host, Host::Node(h) | Host::Sandbox(h) if h == node));
+                if holds {
+                    let messages = frame.messages.into_iter().filter(|id| !returned.iter().any(|back| &back.id == id)).collect();
+                    self.transcripts.set(&frame.thread, Meta::Held(messages));
+                }
+                if !returned.is_empty() {
+                    let messages: Vec<_> = returned.into_iter().take(crate::runner::MOST_RETURNED_PER_FRAME).collect();
+                    let _ = self.runner.send(Msg::HeldReturned { node: node.clone(), thread: frame.thread, messages, host: holds || ran_last });
                 }
             }
             NodeFrame::Ended(frame) => {

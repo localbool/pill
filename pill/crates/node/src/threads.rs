@@ -48,9 +48,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pill_proto::{ThreadId, TurnId};
-use pill_proto::transcript::{ActionState, MessageFrom, Progress};
+use pill_proto::transcript::{ActionState, MessageFrom, Progress, SELF_SENT};
 use zeron_proto::QuestionOrigin;
-use pill_proto::wire::{AskAnswer, AskQuestion, ContextFrame, HeldFrame, LiveState, NodeFrame, QuietFrame, StateFrame, TurnEnd, TurnOutcome};
+use pill_proto::wire::{AskAnswer, AskQuestion, ContextFrame, HeldFrame, HeldReturned, LiveState, NodeFrame, QuietFrame, ReturnedMessage, StateFrame, TurnEnd, TurnOutcome};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -419,6 +419,12 @@ pub struct Threads {
     /// queued as ([`watch_steer`]): given, but never counted so until the
     /// engine's verdict. Sent again meanwhile, one is not given twice.
     steers_watched: Mutex<HashMap<(ThreadId, String), WatchedSteer>>,
+    /// The durable messages of the hub's own each thread held, their frames
+    /// answered already, handed back to the hub with no turn to take them
+    /// ([`hand_back`]), in the order they were: never given by the node,
+    /// said in every held frame until the hub says it took them
+    /// ([`returned_taken`]).
+    returned: Mutex<HashMap<ThreadId, Vec<MessageRow>>>,
 }
 
 /// A steer whose verdict is watched for ([`Threads::steers_watched`]): the
@@ -539,7 +545,13 @@ impl Threads {
             giving: Mutex::new(HashMap::new()),
             unconfirmed_steers: Mutex::new(HashMap::new()),
             steers_watched: Mutex::new(HashMap::new()),
+            returned: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// What the thread handed back that the hub has not said it took.
+    fn returned_of(&self, thread: &ThreadId) -> Vec<MessageRow> {
+        self.returned.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(thread).cloned().unwrap_or_default()
     }
 
     /// The engine's verdict on `message`, queued as `command`, is watched
@@ -1594,8 +1606,233 @@ fn steer_only_frame(frame: &Value, usage_before: Option<&Value>, is_steer: impl 
         })
 }
 
+/// Say what is held for a thread: `queue`, and what it handed back that the
+/// hub has not said it took ([`hand_back`]), which is said every time, so a
+/// frame lost on the way is said again.
 fn say_held(node: &Node, thread: &ThreadId, queue: &VecDeque<MessageRow>) {
-    node.link.held(HeldFrame { thread: thread.clone(), messages: queue.iter().map(|message| message.id.clone()).collect(), at: now_ms() });
+    say_held_on(&node.link, &node.threads, thread, queue);
+}
+
+/// [`say_held`], on the node's link and threads alone.
+fn say_held_on(link: &crate::link::Link, threads: &Threads, thread: &ThreadId, queue: &VecDeque<MessageRow>) {
+    link.held(held_frame(thread, queue, &threads.returned_of(thread), now_ms()));
+}
+
+/// [`say_held`]'s frame: every message held or handed back, by id, and
+/// what is handed back with its words.
+fn held_frame(thread: &ThreadId, queue: &VecDeque<MessageRow>, returned: &[MessageRow], at: pill_proto::Millis) -> HeldFrame {
+    let mut messages: Vec<String> = queue.iter().map(|message| message.id.clone()).collect();
+    for message in returned {
+        if !messages.contains(&message.id) {
+            messages.push(message.id.clone());
+        }
+    }
+    let returned = returned.iter().map(|message| ReturnedMessage { id: message.id.clone(), text: message.text.clone() }).collect();
+    HeldFrame { thread: thread.clone(), messages, at, returned }
+}
+
+/// Whether a message can be handed back by its words alone: one sent as the
+/// system's ([`MessageFrom::System`]: an ask's answer, a wake, a routine's
+/// run), with no line it came in on and no files, which the hub would not
+/// have again from what the node says. Never someone outside's on the
+/// thread's line ([`MessageFrom::Thread`]), nor what the thread sent itself
+/// (also [`MessageFrom::System`], told apart by its summary, [`SELF_SENT`]):
+/// a hub that no longer remembers sending it would tell it as the system's
+/// own, without its line (Review 2 P1-A). Such a message waits for the hub's
+/// next turn, as before.
+fn returnable(message: &MessageRow) -> bool {
+    message.via.is_none()
+        && matches!(serde_json::from_str::<MessageFrom>(&message.sender), Ok(MessageFrom::System { summary }) if summary.as_deref() != Some(SELF_SENT))
+        && message.attachments.is_empty()
+        && (message.files.trim().is_empty() || serde_json::from_str::<Vec<Value>>(&message.files).is_ok_and(|files| files.is_empty()))
+}
+
+/// N1: durable messages of the hub's own given before
+/// ([`answered_already`]), which no turn runs to take: handed back to a hub
+/// that takes them ([`pill_proto::wire::HELD_RETURN_FEATURE`]). Only the
+/// record says when the thread may run, so the node never begins a turn
+/// with one; held for the hub's next turn, with the thread left at rest,
+/// one would wait for ever. The hub queues it in the thread and says it
+/// took it ([`returned_taken`]); until then it is said in every held frame
+/// and never given here, so it goes once. Returns those not handed back (a
+/// hub that does not take them, one with files): they wait for the hub's
+/// next turn, as before. Each is noted arrived only once the hub took it,
+/// so a node that stops first puts it back, and hands it back again
+/// ([`hold_for_next_turn_by_id`]).
+fn hand_back(node: &Node, thread: &ThreadId, messages: Vec<MessageRow>) -> Vec<MessageRow> {
+    hand_back_on(&node.threads, &node.link, thread, messages)
+}
+
+/// [`hand_back`], on the node's threads and link alone, in order. A hub
+/// that says it takes nothing back (a welcome without the feature) between
+/// the look and the keep has it drained already, or it is taken back out
+/// here and waits for the hub's next turn: never left where nothing gives it.
+fn hand_back_on(threads: &Threads, link: &crate::link::Link, thread: &ThreadId, messages: Vec<MessageRow>) -> Vec<MessageRow> {
+    if messages.is_empty() || !link.hub_takes_returns() {
+        return messages;
+    }
+    let mut keep = Vec::new();
+    for message in messages {
+        if !returnable(&message) {
+            keep.push(message);
+            continue;
+        }
+        let id = message.id.clone();
+        keep_returned(threads, thread, message.clone());
+        if !link.hub_takes_returns() && unkeep_returned(threads, thread, &id) {
+            keep.push(message);
+            continue;
+        }
+        tracing::info!(%thread, message = %id, "a message of the hub's own given before, with no turn to take it: handed back to the hub");
+    }
+    keep
+}
+
+/// [`hold_for_next_turn_by_id`]'s hand-back of the hub's durable own whose
+/// frame was answered already (one never answered is handed back on it
+/// instead, [`crate::drive::put_back`]): to a hub that takes it, or before
+/// any hub said whether it does, until one says ([`hub_takes_returns`]).
+/// Returns the message when it is not handed back: it is held for the
+/// hub's next turn, as before. One a hub that says no drains before or after
+/// the keep is held once, by whichever took it out.
+fn hand_back_cut(threads: &Threads, link: &crate::link::Link, thread: &ThreadId, message: MessageRow) -> Option<MessageRow> {
+    let open = || link.hub_takes_returns() || link.hub_returns_unsaid();
+    if !(keeps_answered(thread, &message, threads.has_deferred(thread, &message.id)) && returnable(&message) && open()) {
+        return Some(message);
+    }
+    keep_returned(threads, thread, message.clone());
+    if open() || !unkeep_returned(threads, thread, &message.id) {
+        return None;
+    }
+    Some(message)
+}
+
+/// Keep `message` among what the thread handed back ([`Threads::returned`]),
+/// once.
+fn keep_returned(threads: &Threads, thread: &ThreadId, message: MessageRow) {
+    let mut all = threads.returned.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let returned = all.entry(thread.clone()).or_default();
+    if !returned.iter().any(|known| known.id == message.id) {
+        returned.push(message);
+    }
+}
+
+/// Take `message` out of what the thread handed back, if it is there.
+fn unkeep_returned(threads: &Threads, thread: &ThreadId, message: &str) -> bool {
+    let mut all = threads.returned.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(returned) = all.get_mut(thread) else { return false };
+    let before = returned.len();
+    returned.retain(|known| known.id != message);
+    let taken = returned.len() != before;
+    if returned.is_empty() {
+        all.remove(thread);
+    }
+    taken
+}
+
+/// Take out of what `taken.thread` handed back what the hub says it took,
+/// in order. One not handed back (an answer to an earlier frame) is none.
+fn take_returned(threads: &Threads, taken: &HeldReturned) -> Vec<MessageRow> {
+    let mut all = threads.returned.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(returned) = all.get_mut(&taken.thread) else { return Vec::new() };
+    let (gone, left): (Vec<MessageRow>, Vec<MessageRow>) = std::mem::take(returned).into_iter().partition(|message| taken.messages.contains(&message.id));
+    *returned = left;
+    if returned.is_empty() {
+        all.remove(&taken.thread);
+    }
+    gone
+}
+
+/// Note in the store that the hub took `gone` back: arrived, and untaken no
+/// longer, so a restart never puts them back.
+fn note_returned_taken(store: &crate::store::Store, thread: &ThreadId, gone: &[MessageRow]) {
+    for message in gone {
+        if let Err(err) = store.message_arrived(thread, &message.id) {
+            tracing::warn!(%thread, message = %message.id, error = %err, "a message the hub took back could not be noted: a restart hands it back again");
+        }
+        if let Err(err) = store.forget_untaken(thread, &message.id) {
+            tracing::warn!(%thread, message = %message.id, error = %err, "a message the hub took back could not be noted untaken no longer");
+        }
+    }
+}
+
+/// The hub took messages the thread handed back ([`hand_back`]): held no
+/// longer at once, then noted arrived in the store, off the link's reader
+/// that calls this, so a restart never puts them back; and what is held is
+/// said again without them.
+pub fn returned_taken(node: &Arc<Node>, taken: HeldReturned) {
+    let gone = take_returned(&node.threads, &taken);
+    if gone.is_empty() {
+        return;
+    }
+    for message in &gone {
+        tracing::info!(thread = %taken.thread, message = %message.id, "the hub took a message handed back to it");
+    }
+    let node = node.clone();
+    let thread = taken.thread;
+    tokio::spawn(async move {
+        let (store_node, store_thread) = (node.clone(), thread.clone());
+        if let Err(err) = tokio::task::spawn_blocking(move || note_returned_taken(store_node.store(), &store_thread, &gone)).await {
+            tracing::warn!(%thread, error = %err, "messages the hub took back could not be noted: a restart hands them back again");
+        }
+        let held = node.threads.held.lock(&thread).await;
+        say_held(&node, &thread, &held);
+    });
+}
+
+/// How often what a thread handed back, not yet taken, is said again
+/// ([`resay_returned`]): a hub that could not take it for a passing reason
+/// is asked again without waiting for a reconnect.
+const RETURNED_SAID_AGAIN: Duration = Duration::from_secs(30);
+
+/// Say again what the thread holds and handed back, when it handed back
+/// anything the hub has not taken yet.
+async fn resay_returned(node: &Arc<Node>, thread: &ThreadId) {
+    if node.threads.returned_of(thread).is_empty() {
+        return;
+    }
+    let held = node.threads.held.lock(thread).await;
+    say_held(node, thread, &held);
+}
+
+/// What the hub's welcome said of taking back what the node held
+/// ([`pill_proto::wire::HELD_RETURN_FEATURE`]). A hub that does not takes
+/// nothing handed back to an earlier one, or put back as the node started
+/// ([`hold_for_next_turn_by_id`]): it waits for the hub's next turn again,
+/// ahead of what is held, as before ([`give_kept`]).
+pub fn hub_takes_returns(node: &Arc<Node>, takes: bool) {
+    node.link.set_hub_takes_returns(takes);
+    if takes {
+        return;
+    }
+    for (thread, messages) in drain_returned(&node.threads) {
+        let node = node.clone();
+        tokio::spawn(async move {
+            ensure(&node, &thread);
+            hold_again_ahead(&node.threads, &node.link, &thread, messages).await;
+            note(&node, &thread, Note::Held);
+        });
+    }
+}
+
+/// Everything every thread handed back, taken out.
+fn drain_returned(threads: &Threads) -> HashMap<ThreadId, Vec<MessageRow>> {
+    std::mem::take(&mut *threads.returned.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+}
+
+/// What a thread handed back, held again for the hub's next turn ahead of
+/// what is held, in its own order, as [`release_held`] keeps such messages.
+async fn hold_again_ahead(threads: &Threads, link: &crate::link::Link, thread: &ThreadId, messages: Vec<MessageRow>) {
+    let mut held = threads.held.lock(thread).await;
+    for message in messages.into_iter().rev() {
+        tracing::info!(%thread, message = %message.id, "the hub takes nothing back: a message handed back waits for its next turn");
+        if !held.iter().any(|known| known.id == message.id) {
+            held.push_front(message);
+        }
+    }
+    say_held_on(link, threads, thread, &held);
+    drop(held);
+    Threads::flag(&threads.for_next_turn, thread, true);
 }
 
 /// How a message for a thread's turn went.
@@ -1973,6 +2210,16 @@ pub(crate) async fn hold_for_next_turn_by_id(node: &Arc<Node>, thread: &ThreadId
         forget_untaken(node, thread, &message.id);
         return;
     }
+    // The hub's durable own, its frame answered already: nothing takes it
+    // while the thread is at rest, so it is handed back to a hub that takes
+    // it ([`hand_back_cut`]), never held for a turn that may not come.
+    let id = message.id.clone();
+    let Some(message) = hand_back_cut(&node.threads, &node.link, thread, message) else {
+        tracing::info!(%thread, message = %id, "the hub's own message for a turn that was cut, given before: handed back to the hub");
+        let queue = node.threads.held.lock(thread).await;
+        say_held(node, thread, &queue);
+        return;
+    };
     let (id, only_running) = (message.id.clone(), turn_only(thread, &message));
     let mut queue = node.threads.held.lock(thread).await;
     if !queue.iter().any(|known| known.id == message.id) {
@@ -2416,6 +2663,8 @@ trait Releaser: Sync {
     /// What is held waits for the hub's next turn, never tried again at
     /// once (`for_next_turn`).
     fn keep_for_next_turn(&self);
+    /// [`hand_back`]: returns what was not handed back.
+    fn hand_back(&self, messages: Vec<MessageRow>) -> Vec<MessageRow>;
 
     /// What only goes into a running turn and is still held missed its
     /// turn ([`miss_turn_only`]). Returns whether any did.
@@ -2504,6 +2753,10 @@ impl Releaser for NodeRelease<'_> {
     fn keep_for_next_turn(&self) {
         Threads::flag(&self.node.threads.for_next_turn, &self.row.thread, true);
     }
+
+    fn hand_back(&self, messages: Vec<MessageRow>) -> Vec<MessageRow> {
+        hand_back(self.node, &self.row.thread, messages)
+    }
 }
 
 /// [`release`]'s giving of what is held for the thread (`queue`), in order:
@@ -2537,18 +2790,27 @@ async fn release_held<R: Releaser>(release: &R, mut queue: VecDeque<MessageRow>)
     // into that turn at the next release, while it runs.
     let given = release_queue(release, &mut queue, running).await;
     if !aside.is_empty() {
+        // No turn runs (none began, or the engine does not show it yet):
+        // nothing takes it here. Not when a give failed: what failed is
+        // tried again at the next pass (B67 follow-up Review 2, P2-B), its
+        // frame answered already, so the hub would never send it again. Nor
+        // while a stop begun mid-release settles: [`settle_after_stop`]
+        // decides what waits.
+        let waits = given.is_ok() && !release.turn_running() && !release.stopping();
+        // N1: handed back to a hub that takes it, which queues it in the
+        // thread ([`hand_back`]): held for the hub's next turn, it would
+        // wait for ever on a thread left at rest. Out of what is held from
+        // now, never given here.
+        let aside = if waits { release.hand_back(aside) } else { aside };
+        let kept = !aside.is_empty();
         for message in aside.into_iter().rev() {
             if !queue.iter().any(|known| known.id == message.id) {
                 queue.push_front(message);
             }
         }
-        // No turn runs (none began, or the engine does not show it yet):
-        // it waits for the hub's next turn, never tried again at once. Not
-        // when a give failed: what failed is tried again at the next pass
-        // (B67 follow-up Review 2, P2-B), its frame answered already, so
-        // the hub would never send it again. Nor while a stop begun
-        // mid-release settles: [`settle_after_stop`] decides what waits.
-        if given.is_ok() && !release.turn_running() && !release.stopping() {
+        // What is not handed back waits for the hub's next turn, never
+        // tried again at once.
+        if waits && kept {
             tracing::info!(thread = %release.thread(), held = queue.len(), "a message of the hub's own given before waits for a turn that runs");
             release.keep_for_next_turn();
         }
@@ -3208,6 +3470,8 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
     // A message is held for the thread. One kept from before a restart of
     // the node is given again by the node's start, not from here.
     let mut holding = false;
+    // When what the thread handed back was last said again ([`resay_returned`]).
+    let mut returned_said = Instant::now();
     // What is held has the member's message from a channel in it
     // ([`Note::ChannelBypass`]): it goes even while an action is in
     // progress ([`release_action_bypass`]).
@@ -3425,6 +3689,12 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
             Woken::Chat(Chat::BegunDue) => {}
             Woken::Chat(Chat::Second) => {
                 merge.close_returned(now_ms(), RETURN_GRACE_MS);
+                // What it handed back that the hub has not taken (it could
+                // not, for a passing reason) is said again now and then.
+                if returned_said.elapsed() >= RETURNED_SAID_AGAIN {
+                    returned_said = Instant::now();
+                    resay_returned(node, &thread).await;
+                }
                 // A turn the list shows as open, with no process and no turn
                 // in the engine: its end was never written. Close it.
                 if merge.turn_open()
@@ -4844,6 +5114,10 @@ mod release_held_queue {
         pending: Mutex<Vec<String>>,
         /// The messages whose frame the release answered.
         answered: Mutex<Vec<String>>,
+        /// Whether the hub takes back what is handed back ([`hand_back`]).
+        takes_returns: bool,
+        /// What was handed back to the hub.
+        returned: Mutex<Vec<String>>,
     }
 
     impl Fake {
@@ -4862,7 +5136,13 @@ mod release_held_queue {
                 for_next_turn: Mutex::new(false),
                 pending: Mutex::new(Vec::new()),
                 answered: Mutex::new(Vec::new()),
+                takes_returns: false,
+                returned: Mutex::new(Vec::new()),
             }
+        }
+
+        fn returned(&self) -> Vec<String> {
+            self.returned.lock().unwrap().clone()
         }
 
         fn given(&self) -> Vec<String> {
@@ -4935,6 +5215,15 @@ mod release_held_queue {
         fn keep_for_next_turn(&self) {
             *self.for_next_turn.lock().unwrap() = true;
         }
+
+        fn hand_back(&self, messages: Vec<MessageRow>) -> Vec<MessageRow> {
+            if !self.takes_returns {
+                return messages;
+            }
+            let (back, keep): (Vec<MessageRow>, Vec<MessageRow>) = messages.into_iter().partition(returnable);
+            self.returned.lock().unwrap().extend(back.into_iter().map(|message| message.id));
+            keep
+        }
     }
 
     fn message(id: &str, sender: &MessageFrom, ephemeral: Option<bool>) -> MessageRow {
@@ -4969,6 +5258,20 @@ mod release_held_queue {
 
     fn ids(queue: &VecDeque<MessageRow>) -> Vec<&str> {
         queue.iter().map(|message| message.id.as_str()).collect()
+    }
+
+    /// The system's own ([`MessageFrom::System`]): the only sender a held
+    /// message is handed back from ([`returnable`]).
+    fn system() -> MessageFrom {
+        MessageFrom::System { summary: Some("Ask was answered".into()) }
+    }
+
+    /// [`held`], its `A` the system's own: one the node may hand back.
+    fn held_system(fake: &Fake) -> VecDeque<MessageRow> {
+        let mut queue = held(fake);
+        queue[0].sender = serde_json::to_string(&system()).unwrap();
+        assert!(fake.answered_already(&queue[0]) && turn_only(&fake.thread, &queue[0]));
+        queue
     }
 
     /// B67 follow-up Review 2, P2-B (1): with no turn running, `D` behind
@@ -5441,6 +5744,275 @@ mod release_held_queue {
         assert_eq!(fake.given(), ["D"]);
         assert_eq!(ids(&queue), ["A"]);
         assert!(fake.for_next_turn());
+    }
+
+    /// N1 (#26382): held `[A, D]` with no turn running, to a hub that takes
+    /// back what was held. `D` begins a turn the engine does not show yet;
+    /// `A`, with no turn to take it, is handed back to the hub, out of what
+    /// is held, never kept for a next turn that may not come, and never
+    /// given here.
+    #[tokio::test]
+    async fn an_answered_hub_message_with_no_turn_to_take_it_is_handed_back() {
+        let fake = Fake { shows_begun: false, takes_returns: true, ..Fake::new(false) };
+        let (queue, given) = release_held(&fake, held_system(&fake)).await;
+        assert!(given.is_ok());
+        assert_eq!(fake.given(), ["D"], "A is never given by the node");
+        assert_eq!(fake.returned(), ["A"]);
+        assert!(queue.is_empty(), "A is held no longer: {:?}", ids(&queue));
+        assert!(!fake.for_next_turn(), "nothing waits for the hub's next turn");
+        assert!(fake.missed_ids().is_empty() && fake.answered.lock().unwrap().is_empty(), "no frame to answer: it was answered before");
+
+        // With no token too: A is handed back, D waits for the hub's next
+        // turn as before.
+        let fake = Fake { tokenless: true, takes_returns: true, ..Fake::new(false) };
+        let (queue, given) = release_held(&fake, held_system(&fake)).await;
+        assert!(given.is_ok());
+        assert_eq!(fake.returned(), ["A"]);
+        assert_eq!(ids(&queue), ["D"]);
+        assert!(fake.for_next_turn(), "D, with no token, waits for the hub's next turn");
+        assert!(fake.given().is_empty());
+    }
+
+    /// N1: what is handed back only when nothing else decides. A give that
+    /// failed is tried again (A put back, nothing handed back); a stop
+    /// begun mid-release settles first; and one with files, which its
+    /// words alone would not carry, waits for the hub's next turn.
+    #[tokio::test]
+    async fn an_answered_hub_message_is_handed_back_only_once_nothing_else_decides() {
+        let fake = Fake { takes_returns: true, ..Fake::new(false) };
+        fake.fail_once.lock().unwrap().push("D".into());
+        let (queue, given) = release_held(&fake, held_system(&fake)).await;
+        assert!(given.is_err());
+        assert_eq!(ids(&queue), ["A", "D"]);
+        assert!(fake.returned().is_empty(), "a failed give is tried again first");
+
+        let fake = Fake { stops_after: Some("D"), shows_begun: false, takes_returns: true, ..Fake::new(false) };
+        let (queue, given) = release_held(&fake, held_system(&fake)).await;
+        assert!(given.is_ok());
+        assert_eq!(ids(&queue), ["A"]);
+        assert!(fake.returned().is_empty() && !fake.for_next_turn(), "the stop settles first");
+
+        let fake = Fake { shows_begun: false, takes_returns: true, ..Fake::new(false) };
+        let mut queue = held_system(&fake);
+        queue[0].files = r#"[{"id":"att_1"}]"#.into();
+        let (queue, given) = release_held(&fake, queue).await;
+        assert!(given.is_ok());
+        assert!(fake.returned().is_empty());
+        assert_eq!(ids(&queue), ["A"]);
+        assert!(fake.for_next_turn(), "with files, it waits for the hub's next turn as before");
+    }
+
+    /// N1: a held frame says what is handed back among what is held, once,
+    /// with its words; only a message with no files is handed back.
+    #[test]
+    fn a_held_frame_says_what_is_handed_back_with_its_words() {
+        let fake = Fake::new(false);
+        let queue = held(&fake);
+        let mut back = message("B", &system(), Some(false));
+        back.text = "Ask was answered".into();
+        let frame = held_frame(&fake.thread, &queue, &[back.clone(), queue[0].clone()], 7);
+        assert_eq!(frame.messages, ["A", "D", "B"]);
+        assert_eq!(frame.returned.iter().map(|message| (message.id.as_str(), message.text.as_str())).collect::<Vec<_>>(), [("B", "Ask was answered"), ("A", "hi")]);
+        assert_eq!(frame.at, 7);
+        assert!(held_frame(&fake.thread, &queue, &[], 7).returned.is_empty());
+        assert!(returnable(&back));
+        // Review 2 P1-A: only the system's own, never what came in on a
+        // line or what the thread's own sender names.
+        assert!(!returnable(&queue[0]), "the thread's own sender: someone on its line");
+        let mut on_a_line = back.clone();
+        on_a_line.via = Some("telegram".into());
+        assert!(!returnable(&on_a_line));
+        back.files = String::new();
+        assert!(returnable(&back), "no files said");
+        back.files = r#"[{"id":"att_1"}]"#.into();
+        assert!(!returnable(&back));
+        back.files = "[]".into();
+        back.attachments = vec!["/tmp/a.png".into()];
+        assert!(!returnable(&back));
+    }
+}
+
+#[cfg(test)]
+mod returned_back {
+    //! N1 Step 4 (P2-2): the node's own hand-back, on real [`Threads`],
+    //! [`crate::link::Link`] and [`crate::store::Store`], never a fake.
+    use super::*;
+    use crate::link::Link;
+
+    fn thread() -> ThreadId {
+        "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap()
+    }
+
+    /// The system's durable own (an ask's answer), its frame answered.
+    fn hubs(id: &str) -> MessageRow {
+        let sender = serde_json::to_string(&MessageFrom::System { summary: Some("Ask was answered".into()) }).unwrap();
+        MessageRow { id: id.into(), sender, text: format!("words of {id}"), prompt: format!("words of {id}"), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral: Some(false), files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None }
+    }
+
+    fn members(id: &str) -> MessageRow {
+        MessageRow { sender: serde_json::to_string(&MessageFrom::Member { member: "mem_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap() }).unwrap(), ..hubs(id) }
+    }
+
+    fn ids(messages: &[MessageRow]) -> Vec<&str> {
+        messages.iter().map(|message| message.id.as_str()).collect()
+    }
+
+    fn link(takes: Option<bool>) -> Link {
+        let link = Link::new();
+        if let Some(takes) = takes {
+            link.set_hub_takes_returns(takes);
+        }
+        link
+    }
+
+    /// To a hub that takes them, the hub's own given before go back, in
+    /// order, and what has files stays; to one that does not, all stay.
+    #[test]
+    fn hand_back_follows_what_the_hub_said() {
+        let threads = Threads::new();
+        let mut with_files = hubs("F");
+        with_files.files = r#"[{"id":"att_1"}]"#.into();
+        let kept = hand_back_on(&threads, &link(Some(true)), &thread(), vec![hubs("A"), with_files.clone(), hubs("B")]);
+        assert_eq!(ids(&kept), ["F"]);
+        assert_eq!(ids(&threads.returned_of(&thread())), ["A", "B"]);
+
+        let threads = Threads::new();
+        let kept = hand_back_on(&threads, &link(Some(false)), &thread(), vec![hubs("A"), hubs("B")]);
+        assert_eq!(ids(&kept), ["A", "B"]);
+        assert!(threads.returned_of(&thread()).is_empty());
+        let kept = hand_back_on(&threads, &link(None), &thread(), vec![hubs("A")]);
+        assert_eq!(ids(&kept), ["A"], "a release hands nothing back before a hub said");
+    }
+
+    /// M2: a welcome without the feature racing releases that hand back.
+    /// However they interleave, each message ends up exactly once either
+    /// kept by its release or drained to be held again, and nothing is
+    /// left handed back to a hub that never takes it.
+    #[test]
+    fn a_refusing_welcome_racing_hand_backs_strands_nothing() {
+        for round in 0..50 {
+            let threads = Arc::new(Threads::new());
+            let link = Arc::new(link(Some(true)));
+            let releases = {
+                let (threads, link) = (threads.clone(), link.clone());
+                std::thread::spawn(move || {
+                    let mut kept = Vec::new();
+                    for n in 0..200 {
+                        kept.extend(hand_back_on(&threads, &link, &thread(), vec![hubs(&format!("m{n}"))]));
+                    }
+                    kept
+                })
+            };
+            for _ in 0..round {
+                std::thread::yield_now();
+            }
+            link.set_hub_takes_returns(false);
+            let drained = drain_returned(&threads).remove(&thread()).unwrap_or_default();
+            let kept = releases.join().unwrap();
+            let left = threads.returned_of(&thread());
+            assert!(left.is_empty(), "round {round}: stranded {:?}", ids(&left));
+            let mut all: Vec<&str> = ids(&kept).into_iter().chain(ids(&drained)).collect();
+            all.sort_unstable();
+            let mut want: Vec<String> = (0..200).map(|n| format!("m{n}")).collect();
+            want.sort_unstable();
+            assert_eq!(all, want, "round {round}: each once");
+        }
+    }
+
+    /// Review 2 P1-A: what the thread's own sender names (someone outside
+    /// on its line, whether or not it says which) and what the thread sent
+    /// itself (told as the system's, under [`SELF_SENT`]) are never handed
+    /// back, whatever the hub says: a hub that no longer remembers sending
+    /// one would tell it as the system's own, without its line. It waits for
+    /// the hub's next turn, as before; so does the system's own on a line.
+    #[test]
+    fn only_the_systems_own_with_no_line_is_ever_handed_back() {
+        let mut outside = hubs("O");
+        outside.sender = serde_json::to_string(&MessageFrom::Thread { thread: thread() }).unwrap();
+        outside.via = Some("telegram".into());
+        let mut no_line = hubs("N");
+        no_line.sender = serde_json::to_string(&MessageFrom::Thread { thread: thread() }).unwrap();
+        let mut its_own = hubs("S");
+        its_own.sender = serde_json::to_string(&MessageFrom::System { summary: Some(SELF_SENT.into()) }).unwrap();
+        let mut systems_on_a_line = hubs("L");
+        systems_on_a_line.via = Some("imessage".into());
+        for message in [outside, no_line, its_own, systems_on_a_line] {
+            assert!(keeps_answered(&thread(), &message, false), "{}: the hub's durable own, answered", message.id);
+            let threads = Threads::new();
+            let kept = hand_back_on(&threads, &link(Some(true)), &thread(), vec![message.clone()]);
+            assert_eq!(ids(&kept), [message.id.as_str()], "kept for the hub's next turn");
+            assert!(hand_back_cut(&threads, &link(Some(true)), &thread(), message.clone()).is_some(), "{}: held as the node starts", message.id);
+            assert!(threads.returned_of(&thread()).is_empty());
+        }
+    }
+
+    /// The hub's durable own put back as the node starts: handed back before
+    /// any hub said and to one that takes it; held to one that does not.
+    /// The member's, and one whose frame still waits, are always held.
+    #[test]
+    fn a_cut_turns_answered_message_is_handed_back_unless_the_hub_refuses() {
+        for (takes, back) in [(None, true), (Some(true), true), (Some(false), false)] {
+            let threads = Threads::new();
+            let held = hand_back_cut(&threads, &link(takes), &thread(), hubs("A"));
+            assert_eq!(held.is_none(), back, "{takes:?}");
+            assert_eq!(threads.returned_of(&thread()).len(), usize::from(back));
+        }
+        let threads = Threads::new();
+        assert!(hand_back_cut(&threads, &link(Some(true)), &thread(), members("D")).is_some());
+        threads.defer(&thread(), "A", "frame-1");
+        assert!(hand_back_cut(&threads, &link(Some(true)), &thread(), hubs("A")).is_some(), "its frame hands it back");
+        assert!(threads.returned_of(&thread()).is_empty());
+    }
+
+    /// M3: a hub that takes nothing back has what was handed back held for
+    /// its next turn ahead of what is held, in its own order, and said so.
+    #[tokio::test]
+    async fn what_a_refusing_hub_is_not_handed_is_held_again_ahead() {
+        let threads = Threads::new();
+        let link = link(Some(true));
+        assert!(hand_back_on(&threads, &link, &thread(), vec![hubs("A"), hubs("B")]).is_empty());
+        threads.held.lock(&thread()).await.push_back(members("X"));
+        link.set_hub_takes_returns(false);
+        for (thread, messages) in drain_returned(&threads) {
+            hold_again_ahead(&threads, &link, &thread, messages).await;
+        }
+        let held: Vec<String> = threads.held.lock(&thread()).await.iter().map(|message| message.id.clone()).collect();
+        assert_eq!(held, ["A", "B", "X"]);
+        assert!(threads.for_next_turn(&thread()));
+        assert!(threads.returned_of(&thread()).is_empty());
+        let said = link.take_helds_for_test(false);
+        assert_eq!(said.last().map(|frame| frame.messages.clone()), Some(vec!["A".into(), "B".into(), "X".into()]));
+        assert!(said.last().is_some_and(|frame| frame.returned.is_empty()));
+    }
+
+    /// The hub's word: what it took is held no longer (what it did not
+    /// take stays, said again), and the store notes it arrived, so a
+    /// restart never puts it back.
+    #[test]
+    fn what_the_hub_took_is_let_go_and_noted_arrived() {
+        let dir = std::env::temp_dir().join(format!("pill-node-returned-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = crate::store::Store::open(&dir.join("node.sqlite3")).unwrap();
+        for id in ["A", "B"] {
+            store.add_message(&thread(), &hubs(id)).unwrap();
+        }
+        let put_back = |store: &crate::store::Store| store.steers_to_put_back(&thread()).unwrap().into_iter().map(|(message, _)| message.id).collect::<Vec<_>>();
+        assert_eq!(put_back(&store), ["A", "B"]);
+
+        let threads = Threads::new();
+        let link = link(Some(true));
+        assert!(hand_back_on(&threads, &link, &thread(), vec![hubs("A"), hubs("B")]).is_empty());
+        let gone = take_returned(&threads, &HeldReturned { thread: thread(), messages: vec!["A".into(), "Z".into()] });
+        assert_eq!(ids(&gone), ["A"], "only what was handed back");
+        assert_eq!(ids(&threads.returned_of(&thread())), ["B"]);
+        note_returned_taken(&store, &thread(), &gone);
+        assert_eq!(put_back(&store), ["B"], "A never put back again");
+
+        say_held_on(&link, &threads, &thread(), &VecDeque::new());
+        let frame = link.take_helds_for_test(false).pop().unwrap();
+        assert_eq!((frame.messages, ids(&threads.returned_of(&thread()))), (vec!["B".to_owned()], vec!["B"]));
+        assert_eq!(frame.returned.iter().map(|message| message.id.as_str()).collect::<Vec<_>>(), ["B"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

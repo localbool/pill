@@ -510,10 +510,7 @@ pub(super) const PAGE_SENT: &str = "Sent via a view";
 /// The summary of what a routine sends a thread.
 pub(super) const ROUTINE_RAN: &str = "Routine ran";
 
-/// The summary of what a thread sends itself (`thread_send`,
-/// `thread_send_attached`, `thread_steer` or a `continue_with`): its own
-/// words, never shown as the member's.
-pub(super) const SELF_SENT: &str = "Sent by this thread";
+pub(super) use pill_proto::transcript::SELF_SENT;
 
 /// The summary of a carry-on of the hub's that holds someone else's words
 /// folded into it ([`Runner::again_steered`]).

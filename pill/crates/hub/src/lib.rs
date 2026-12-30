@@ -1437,6 +1437,8 @@ impl Hub {
             kept,
             orders,
             steers,
+            returnable: Default::default(),
+            returns_refused: 0,
             turn_tags: HashMap::new(),
             turn_via: HashMap::new(),
             turn_default_reply: HashMap::new(),

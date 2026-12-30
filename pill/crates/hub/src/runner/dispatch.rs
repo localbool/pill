@@ -7590,6 +7590,12 @@ impl Runner {
             // A steer or a stop the node could not carry out.
             "steer" => {
                 if let Some(sent) = self.steers.remove(&applied.id) {
+                    // Taken: one of the hub's own durable steers, which the
+                    // node may hand back should the turn never take it
+                    // ([`returned`]), is kept here with its words.
+                    if applied.ok {
+                        self.returnable.note_taken(node, &sent);
+                    }
                     // Its turn was gone: what it said is not lost, unless it
                     // was only for that turn; nor where it came from, who
                     // sent it, or its files.

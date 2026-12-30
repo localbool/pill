@@ -1065,6 +1065,11 @@ pub struct Link {
     hub_previews_made: AtomicBool,
     /// [`Link::hub_reads_helper_in_vm`].
     hub_helper_in_vm: AtomicBool,
+    /// The hub takes back what the node held for a turn that no longer
+    /// runs ([`pill_proto::wire::HELD_RETURN_FEATURE`]), as its last
+    /// welcome said: only then is anything handed back. [`HELD_RETURN_UNSAID`]
+    /// until a hub has welcomed the node.
+    hub_held_return: std::sync::atomic::AtomicU8,
     /// Time from the node first having a piece to the piece leaving, for the
     /// pieces made while connected, since the last heartbeat.
     delays: Mutex<Vec<u32>>,
@@ -1081,6 +1086,13 @@ pub struct Link {
     /// ([`crate::os_alerts`]).
     pub alerts: crate::os_alerts::OsAlerts,
 }
+
+/// [`Link::hub_takes_returns`] before any hub said.
+const HELD_RETURN_UNSAID: u8 = 0;
+/// [`Link::hub_takes_returns`]: the hub does not take back what was held.
+const HELD_RETURN_REFUSED: u8 = 1;
+/// [`Link::hub_takes_returns`]: the hub takes back what was held.
+const HELD_RETURN_TAKEN: u8 = 2;
 
 /// Milliseconds on a clock that only goes forward, from the first read of
 /// it: what the watchdog's thread and Tokio's tasks compare.
@@ -1162,6 +1174,7 @@ impl Link {
             hub_system_message: AtomicBool::new(false),
             hub_previews_made: AtomicBool::new(false),
             hub_helper_in_vm: AtomicBool::new(false),
+            hub_held_return: std::sync::atomic::AtomicU8::new(HELD_RETURN_UNSAID),
             delays: Mutex::new(Vec::new()),
             pong_pending: AtomicBool::new(false),
             expire_log: Mutex::new(ExpireLog::default()),
@@ -1606,6 +1619,24 @@ impl Link {
         question
     }
 
+    /// Whether the hub takes back what the node held for a turn that no
+    /// longer runs ([`pill_proto::wire::HeldFrame::returned`]), as its last
+    /// welcome said.
+    pub fn hub_takes_returns(&self) -> bool {
+        self.hub_held_return.load(Ordering::Acquire) == HELD_RETURN_TAKEN
+    }
+
+    /// Whether no hub has welcomed the node yet, to say whether it takes
+    /// back what the node held ([`Link::hub_takes_returns`]).
+    pub fn hub_returns_unsaid(&self) -> bool {
+        self.hub_held_return.load(Ordering::Acquire) == HELD_RETURN_UNSAID
+    }
+
+    /// What the hub's welcome said of [`Link::hub_takes_returns`].
+    pub fn set_hub_takes_returns(&self, on: bool) {
+        self.hub_held_return.store(if on { HELD_RETURN_TAKEN } else { HELD_RETURN_REFUSED }, Ordering::Release);
+    }
+
     /// Whether the hub has welcomed the node on a connection that stands.
     pub fn connected(&self) -> bool {
         self.connected.load(Ordering::Acquire)
@@ -1619,6 +1650,12 @@ impl Link {
         helds.0.insert(frame.thread.clone(), frame);
         drop(helds);
         self.wake.notify_one();
+    }
+
+    /// [`Link::take_helds`], for tests elsewhere in the node.
+    #[cfg(test)]
+    pub(crate) fn take_helds_for_test(&self, all: bool) -> Vec<HeldFrame> {
+        self.take_helds(all)
     }
 
     /// With `all`, every thread that has a message held as well as those
@@ -2558,6 +2595,10 @@ where
             }
         })
     }));
+    // What the node held for a turn that no longer runs is handed back only
+    // to a hub that takes it; to one that does not, it waits for the hub's
+    // next turn again ([`crate::threads::hub_takes_returns`]).
+    crate::threads::hub_takes_returns(node, welcome.features.iter().any(|feature| feature == pill_proto::wire::HELD_RETURN_FEATURE));
     // The node's own skills linked before are taken away only on a hub
     // that gives turns the hub's skills.
     node.shared.set_hub_skills(welcome.features.iter().any(|feature| feature == pill_proto::wire::HUB_SKILLS_FEATURE));
@@ -2840,6 +2881,8 @@ where
                         }
                     }
                     Ok(HubFrame::UsageAck(ack)) => usage_acks.take(ack.upto, ack.epoch),
+                    // The hub took what the node handed back: held no longer.
+                    Ok(HubFrame::HeldReturned(taken)) => crate::threads::returned_taken(&node, taken),
                     Ok(HubFrame::Welcome(_)) | Ok(HubFrame::Unknown) => {}
                     Ok(frame) => {
                         if orders_tx.send((frame, text)).is_err() {

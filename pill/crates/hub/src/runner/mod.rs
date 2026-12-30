@@ -79,6 +79,8 @@ mod retry;
 mod limits;
 mod asks;
 mod steer;
+mod returned;
+pub(crate) use returned::MOST_RETURNED_PER_FRAME;
 mod recovery;
 pub(crate) mod compaction;
 pub(crate) mod idle_compaction;
@@ -342,6 +344,13 @@ pub enum Msg {
     Helper { node: NodeId, frame: HelperFrame },
     /// A node no longer waits to hear whether a helper may start.
     HelperWithdrawn { node: NodeId, frame: wire::HelperWithdrawn },
+    /// Durable messages of the hub's own a node held for a thread, its
+    /// frames answered already, handed back with no turn to take them
+    /// ([`wire::HeldFrame::returned`]), at most
+    /// [`returned::MOST_RETURNED_PER_FRAME`] of them. `host`: the node holds
+    /// the thread, or ran its last turn ([`Runner::on_held_returned`]
+    /// takes from any other only what the hub sent it).
+    HeldReturned { node: NodeId, thread: ThreadId, messages: Vec<wire::ReturnedMessage>, host: bool },
     /// A piece of a thread is missing and the node no longer sends it.
     Gap { node: NodeId, thread: ThreadId, at: u64 },
     /// Something asked of a running turn from the command socket.
@@ -566,6 +575,7 @@ impl Msg {
             Msg::ActionJudged { .. } => "msg:action_judged",
             Msg::Helper { .. } => "msg:helper",
             Msg::HelperWithdrawn { .. } => "msg:helper_withdrawn",
+            Msg::HeldReturned { .. } => "msg:held_returned",
             Msg::Gap { .. } => "msg:gap",
             Msg::Settle(_) => "msg:settle",
             Msg::Pause { .. } => "msg:pause",
@@ -845,6 +855,13 @@ pub(crate) struct Runner {
     /// node could not take goes into the thread's next message, unless it
     /// was only for its turn.
     pub steers: HashMap<String, SentSteer>,
+    /// Durable steers of the hub's own a node said it took, kept past that
+    /// word, a bounded number of the latest: what a node may hand back when
+    /// no turn takes one ([`returned::ReturnLedger`]).
+    pub(crate) returnable: returned::ReturnLedger,
+    /// Messages handed back that the hub would not take: from a node that
+    /// neither holds the thread, last ran it, nor was sent them.
+    pub(crate) returns_refused: u64,
     /// What the running turn of each thread was given to tag: its message's
     /// tags and its steers'. A turn taken up again (cut, or retried after a
     /// limit) is told them again, since the directive is never in history.
@@ -2399,6 +2416,7 @@ impl Runner {
                 Msg::ActionJudged { thread, ask, detail, judged } => Box::pin(self.on_action_judged(thread, ask, detail, judged)).await,
                 Msg::Helper { node, frame } => Box::pin(self.on_helper(node, frame)).await,
                 Msg::HelperWithdrawn { node, frame } => built_on_heap(|| self.on_helper_withdrawn(node, frame)).await,
+                Msg::HeldReturned { node, thread, messages, host } => built_on_heap(|| self.on_held_returned(node, thread, messages, host)).await,
                 Msg::Gap { node: _, thread, at } => {
                     let text = format!(
                         "Piece {at} of thread {thread} never reached the hub and its node no longer holds it. The thread's list stops before it."

@@ -285,6 +285,12 @@ pub const BULK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// Said on every system: one that is no Mac asks nothing and opens none.
 /// `helper_in_vm`: the node says whether the thread that asks for a run is
 /// in one of its Isolated VMs ([`HELPER_IN_VM_FEATURE`]).
+/// `held_return`: the node hands back to the hub, in [`HeldFrame::returned`],
+/// a durable message of the hub's own it holds whose frame it answered
+/// already, once no turn runs to take it, and lets it go when the hub says
+/// it took it ([`HubFrame::HeldReturned`]) ([`HELD_RETURN_FEATURE`]). A
+/// node without it keeps such a message for the hub's next turn, as before;
+/// a hub without it is never handed one, nor sent the frame.
 /// `integration_sandbox` and `integration_egress_confinement` are not
 /// among them: a node says them only where it can hold a call from
 /// elsewhere in the OS's own sandbox, its network included
@@ -392,6 +398,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE,
     crate::verification::VERIFICATION_REQUIRED_FEATURE,
     HELPER_IN_VM_FEATURE,
+    HELD_RETURN_FEATURE,
 ];
 
 /// `helper_in_vm`: the node says in [`HelperFrame::in_vm`] whether the thread
@@ -603,6 +610,11 @@ pub const HUB_MCP_PROXY_FEATURE: &str = "hub_mcp_proxy";
 /// The feature that says a node reads [`MessageFrom::System`]: see
 /// [`WIRE_FEATURES`].
 pub const SYSTEM_MESSAGE_FEATURE: &str = "system_message";
+
+/// The feature that says a node hands back what it held for a turn that no
+/// longer runs ([`HeldFrame::returned`], [`HubFrame::HeldReturned`]): see
+/// [`WIRE_FEATURES`].
+pub const HELD_RETURN_FEATURE: &str = "held_return";
 
 /// The feature that says a node rotates a thread's harness session in place
 /// ([`StartTurn::fresh_session`], [`StartTurn::rotation_brief`],
@@ -2158,6 +2170,35 @@ pub struct HeldFrame {
     #[serde(default)]
     pub messages: Vec<String>,
     pub at: Millis,
+    /// Of `messages`, the durable messages of the hub's own whose frames the
+    /// node answered already (given into a turn that was then cut, or ended
+    /// before the agent took them), which no turn runs to take now: the node
+    /// hands them back, never giving them itself, for the hub to carry into
+    /// the thread's queue as it does any steer that missed its turn. Said
+    /// again in every frame for the thread (and after every reconnect) until
+    /// the hub says it took them ([`HubFrame::HeldReturned`]). Only to a hub
+    /// that says [`HELD_RETURN_FEATURE`]; left out when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub returned: Vec<ReturnedMessage>,
+}
+
+/// A held message the node hands back to the hub ([`HeldFrame::returned`]):
+/// the id the hub gave it, and its words as the hub sent them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReturnedMessage {
+    pub id: String,
+    pub text: String,
+}
+
+/// The hub took the messages a node handed back for a thread
+/// ([`HeldFrame::returned`]): carried into its queue, or let go with an
+/// archived thread. The node holds them no longer. Sent each time the node
+/// hands them back, so one that is lost is sent again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldReturned {
+    pub thread: ThreadId,
+    #[serde(default)]
+    pub messages: Vec<String>,
 }
 
 /// What the node ended after a turn was stopped. A stopped turn takes with
@@ -2697,6 +2738,10 @@ pub enum HubFrame {
     /// with [`Applied`] under its id as it is taken. Only to a machine that
     /// says [`crate::spotlight::NODE_SPOTLIGHT_EXCLUSIONS_FEATURE`].
     SpotlightRefresh(SpotlightRefreshFrame),
+    /// The hub took what the node handed back for a thread
+    /// ([`HeldFrame::returned`]). Only to a node that says
+    /// [`HELD_RETURN_FEATURE`].
+    HeldReturned(HeldReturned),
     /// A frame from a newer hub.
     #[serde(other)]
     Unknown,
@@ -9768,6 +9813,36 @@ mod tests {
         assert_eq!(serde_json::from_str::<HubFrame>(&older).unwrap(), HubFrame::Unknown, "a node from before passes it over");
     }
 
+    /// `held_return`: what the node hands back rides on its held frame, left
+    /// out when none (a hub from before reads the frame as it always did);
+    /// the hub's word that it took them is a frame a node from before
+    /// passes over.
+    #[test]
+    fn a_held_frame_hands_back_and_the_hub_says_it_took_them() {
+        assert!(WIRE_FEATURES.contains(&HELD_RETURN_FEATURE) && known_features().contains(&HELD_RETURN_FEATURE));
+        assert_eq!(HELD_RETURN_FEATURE, "held_return");
+        let plain = NodeFrame::Held(HeldFrame { thread: thread(), messages: vec!["m".into()], at: 5, returned: Vec::new() });
+        let text = serde_json::to_string(&plain).unwrap();
+        assert!(!text.contains("returned"), "left out when none: {text}");
+        let before: HeldFrame = serde_json::from_str(&format!(r#"{{"thread":"{}","messages":["m"],"at":5}}"#, thread())).unwrap();
+        assert!(before.returned.is_empty(), "a node from before hands nothing back");
+        let returned = NodeFrame::Held(HeldFrame {
+            thread: thread(),
+            messages: vec!["a".into(), "m".into()],
+            at: 6,
+            returned: vec![ReturnedMessage { id: "a".into(), text: "Ask was answered".into() }],
+        });
+        let text = serde_json::to_string(&returned).unwrap();
+        assert!(text.contains(r#""returned":[{"id":"a","text":"Ask was answered"}]"#), "{text}");
+        assert_eq!(serde_json::from_str::<NodeFrame>(&text).unwrap(), returned);
+        let taken = HubFrame::HeldReturned(HeldReturned { thread: thread(), messages: vec!["a".into()] });
+        let text = serde_json::to_string(&taken).unwrap();
+        assert!(text.contains(r#""frame":"held_returned""#), "{text}");
+        assert_eq!(serde_json::from_str::<HubFrame>(&text).unwrap(), taken);
+        let older = text.replace("\"held_returned\"", "\"held_returned_from_a_newer_hub\"");
+        assert_eq!(serde_json::from_str::<HubFrame>(&older).unwrap(), HubFrame::Unknown, "a node from before passes it over");
+    }
+
     fn grant() -> HarnessGrant {
         HarnessGrant {
             harness: "claude-code".into(),
@@ -10351,7 +10426,7 @@ mod tests {
                 ask: None,
                 retract: false,
             }),
-            NodeFrame::Held(HeldFrame { thread: thread(), messages: vec!["m".into()], at: 5 }),
+            NodeFrame::Held(HeldFrame { thread: thread(), messages: vec!["m".into()], at: 5, returned: Vec::new() }),
             NodeFrame::Ended(EndedFrame { thread: thread(), what: vec!["sleep 600".into()], processes: true, at: 6 }),
             NodeFrame::HelperWithdrawn(HelperWithdrawn { helper: thread(), parent: thread(), reason: "why".into(), at: 7 }),
             NodeFrame::ToolCall(ToolCallFrame {

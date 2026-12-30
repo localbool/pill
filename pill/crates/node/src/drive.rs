@@ -104,7 +104,7 @@ fn id_of(frame: &HubFrame) -> Option<&str> {
         // The hub's MCP servers' frames are taken beside the line
         // (`crate::mcp_proxy`), never as orders.
         HubFrame::McpHostCatalog(_) | HubFrame::McpProxyReq(_) | HubFrame::McpProxyReply(_) | HubFrame::McpProxyCancel(_) | HubFrame::McpProxyClose(_) | HubFrame::McpProxyServerNotice(_) | HubFrame::McpTest(_) => None,
-        HubFrame::Welcome(_) | HubFrame::Ack(_) | HubFrame::UsageAck(_) | HubFrame::Unknown => None,
+        HubFrame::Welcome(_) | HubFrame::Ack(_) | HubFrame::UsageAck(_) | HubFrame::HeldReturned(_) | HubFrame::Unknown => None,
     }
 }
 
@@ -178,6 +178,7 @@ fn thread_of(frame: &HubFrame) -> Option<&ThreadId> {
         | HubFrame::Welcome(_)
         | HubFrame::Ack(_)
         | HubFrame::UsageAck(_)
+        | HubFrame::HeldReturned(_)
         | HubFrame::Unknown => None,
     }
 }
@@ -331,6 +332,7 @@ fn frame_kind(frame: &HubFrame) -> &'static str {
         HubFrame::VaultSyncJitFetch(_) => "VaultSyncJitFetch",
         HubFrame::RunReader(_) => "RunReader",
         HubFrame::UsageAck(_) => "UsageAck",
+        HubFrame::HeldReturned(_) => "HeldReturned",
         HubFrame::VmStop(_) => "VmStop",
         HubFrame::RunJob(_) => "RunJob",
         HubFrame::StopJob(_) => "StopJob",
@@ -1305,6 +1307,8 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
             return;
         }
         HubFrame::Harness(_) | HubFrame::ReadSession(_) | HubFrame::LookAround(_) | HubFrame::Welcome(_) | HubFrame::Ack(_) | HubFrame::UsageAck(_) | HubFrame::Unknown => Ok(()),
+        // Taken by the link as it comes ([`crate::threads::returned_taken`]).
+        HubFrame::HeldReturned(_) => Ok(()),
         HubFrame::ListFolder(_) | HubFrame::ReadFile(_) | HubFrame::SearchFiles(_) | HubFrame::StopSearch(_) | HubFrame::ListVolumes(_) | HubFrame::FindFiles(_) | HubFrame::RecentFiles(_) | HubFrame::RevealFile(_) | HubFrame::SignIn(_) | HubFrame::HarnessSignIn(_) | HubFrame::HarnessUpdates(_) | HubFrame::OauthCapture(_) | HubFrame::OauthCaptureCancel(_) | HubFrame::OauthCaptureDeliver(_) => Ok(()),
         HubFrame::FileStat(_) | HubFrame::FileStage(_) | HubFrame::FileCommit(_) | HubFrame::FileHistory(_) | HubFrame::FileRestore(_) | HubFrame::FileAbortStages(_) | HubFrame::FileEdit(_) | HubFrame::FileMkdir(_) | HubFrame::FileMove(_) | HubFrame::FileDelete(_) => Ok(()),
         HubFrame::RunJob(_) | HubFrame::StopJob(_) => Ok(()),
