@@ -9650,10 +9650,11 @@ fn every_built_in_icon_is_a_safe_color_svg() {
 // ------------------------- Figma Code Connect ./.env (itm_01M9YB1QXRYSG17323WWP42F0N)
 /// Code Connect calls `require('dotenv').config()` (`dist/cli.js` line 39,
 /// `dist/client/figma_client.js` line 6): it loads `./.env` from its
-/// working folder, a local run's being the profile's `home`. A planted one
+/// working folder, an empty one of the run's own. Were that ever the
+/// profile's `home` again, a planted one
 /// sets what Pill leaves unset (`NODE_TLS_REJECT_UNAUTHORIZED=0`, read per
 /// connection, under every call carrying `X-Figma-Token`; `INIT_CWD`,
-/// where `create` writes), so it is blanked before every run.
+/// where `create` writes), so `home/.env` is blanked before every run.
 #[test]
 fn figma_code_connect_blanks_its_dotenv_before_every_run() {
     let all = shipped();
@@ -10939,9 +10940,11 @@ fn mlflow_tracking_server_takes_ports_one_to_65535() {
         let value = format!("https://mlflow.example.com{port}");
         assert!(!rule.is_match(&value), "refuses {value:?}");
     }
-    for local in ["file:///tmp/mlruns", "sqlite:///tmp/mlflow.db"] {
+    for local in ["sqlite:///mlflow.db", "sqlite:////tmp/mlflow.db"] {
         assert!(rule.is_match(local), "takes {local:?}");
     }
+    // The pinned 3.18.2 refuses a file store (`mlflow/AUDIT.md`, Store).
+    assert!(!rule.is_match("file:///tmp/mlruns"), "refuses a file store");
 }
 
 /// Telegram's own sign-in (`auth.telegram_auth`, `#53416`): the built-in's

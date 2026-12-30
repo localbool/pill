@@ -16419,12 +16419,15 @@ pub(crate) mod tests {
         for id in ["bruno", "mlflow", "pandoc", "ffmpeg", "typst"] {
             assert!(hint(id).contains("this thread's folder"), "{id}");
         }
-        for id in ["blender", "jupyter", "opa", "kicad", "lighthouse", "seqkit"] {
-            assert_eq!(hint(id).contains("full paths"), id != "blender", "{id}: {}", hint(id));
-        }
-        for id in ["github", "kubectl", "agent-browser", "better-stack"] {
+        // A built-in with no `run_folder` names files by full path in its
+        // examples (`audit-integrations.mjs` holds it), so has none to explain.
+        for id in ["blender", "jupyter", "opa", "kicad", "lighthouse", "seqkit", "github", "kubectl", "agent-browser", "better-stack"] {
             assert_eq!(hint(id), "", "{id}");
         }
+        // A custom plugin's may still name one beside it.
+        let mut beside = catalog.get("jupyter").unwrap().clone();
+        beside.manifest.agent_hints.quick_examples = vec!["jupyter-nbconvert --to html notebook.ipynb".into()];
+        assert!(files_hint(&beside).is_some_and(|said| said.contains("full paths")));
     }
 
     /// `integration_exec`'s `input_files`, as named: a path that keeps its

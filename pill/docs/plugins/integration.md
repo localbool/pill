@@ -1234,6 +1234,23 @@ end; a plugin kept before that was checked has its notes made one line
 when the hub reads it, and the hub and the machine make every note one
 line again (no hidden, zero-width or direction characters) as they add it.
 
+A run starts in a fresh, empty working folder of its own, removed when the
+run ends, unless the manifest names a `runtime.run_folder` (with
+`allow_input_files`, the files a call gives are put there first): nothing a
+run leaves there reaches the next one. Write `quick_examples` and
+`safety_notes` to match: name files and folders by absolute path
+(`trivy fs /absolute/path/to/repo`, `duckdb /absolute/path/sales.duckdb`),
+since a relative input names nothing, a scan of `.` finds nothing and a
+relative output is deleted with the folder. Give the program's own flags
+for a project, never a link or context it keeps in the working folder
+(`--site`, `--project`, `--root`, `--workdir`, `--config`, `-chdir`). A call
+from another machine or a sandbox may name no host path at all. The
+built-in audit (`scripts/audit-integrations.mjs`) refuses a relative path in
+a CLI's quick examples. One with a `run_folder` starts in the thread's own
+folder on the thread's own machine (elsewhere, see `run_folder` above), so
+its examples name files relative to it (`pandoc notes.md -o notes.docx`) and
+are not held to this.
+
 `recommend_when` says when an agent should reach for it or suggest it to
 the member: the tasks it fits, what it does that is easy to miss, and the
 neighbour to take instead. A clause starting "Not" or "Never" (after a

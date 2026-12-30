@@ -6459,8 +6459,9 @@ pub const LAUNCHERS: &[&str] = &[
     "npx", "pnpx", "bunx", "uvx", "pipx", "xargs", "nohup", "timeout", "nice", "ionice", "sudo", "doas", "su", "runuser", "script", "open", "launchctl", "setsid", "stdbuf", "chroot", "nsenter", "unshare", "exec",
     "command", "start", "cscript", "wscript", "mshta", "rundll32", "osascript", "busybox", "toybox", "coreutils", "env", "watch", "flock", "strace", "ltrace", "gdb", "lldb", "time", "caffeinate", "systemd-run",
     // TypeScript runners: a pinned `./main.ts` still compiles under the
-    // working folder's `tsconfig.json` (`paths`, `ts-node.require`), and the
-    // working folder is the profile's. A TypeScript package ships its built
+    // working folder's `tsconfig.json` (`paths`, `ts-node.require`) and its
+    // parents' (a run's own `runs/<id>` sits under the node's data folder; a
+    // `run_folder` is the thread's own). A TypeScript package ships its built
     // JavaScript and runs as `node ./dist/main.js`.
     "tsx", "ts-node", "ts-node-esm", "ts-node-script", "ts-node-cwd", "ts-node-transpile-only", "ts-script", "esno", "esmo", "babel-node", "ts-node-dev", "tsnd", "vite-node",
     // Runners that keep parsing their own options (`-e`, `--file`, `-eval`,
