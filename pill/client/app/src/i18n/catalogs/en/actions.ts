@@ -929,6 +929,7 @@ export const actions = english("actions", {
   "tool.sidebarPageStoreSet": "Update a View's store",
   "tool.sidebarPageDatasetPut": "Update a View's data",
   "tool.sidebarPageBadgeSet": "Set a View's badge",
+  "tool.sidebarPageCustomize": "Change a View's settings",
   "tool.sidebarPageGuide": "Read the View guide",
   "tool.sidebarPageList": "List Views",
   "tool.sidebarPageRead": "Read a View",

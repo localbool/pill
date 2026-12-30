@@ -924,6 +924,7 @@ export const actions: Translated<typeof en> = {
   "tool.sidebarPageStoreSet": "更新檢視的儲存區",
   "tool.sidebarPageDatasetPut": "更新檢視的資料",
   "tool.sidebarPageBadgeSet": "設定檢視的標記",
+  "tool.sidebarPageCustomize": "變更檢視的設定",
   "tool.sidebarPageGuide": "查閱檢視指南",
   "tool.sidebarPageList": "列出檢視",
   "tool.sidebarPageRead": "讀取檢視",

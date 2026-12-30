@@ -541,6 +541,7 @@ mod tests {
             origin: Some(SidebarPageOrigin { state, ..spec.origin() }),
             contracts: spec.contracts(),
             author: None,
+            custom: None,
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         }

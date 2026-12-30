@@ -4376,6 +4376,128 @@ fn a_badge_is_its_own_views_and_never_a_pins() {
     assert!(says(&w.refused(member, set_badge(&pinned, Some(count(3)))), "does not support a badge"));
 }
 
+// ---- Settings of a page's own ----
+
+fn customize(page: &SidebarPageId, set: serde_json::Value) -> SidebarPageCustomize {
+    SidebarPageCustomize { page: page.clone(), set: serde_json::from_value(set).unwrap(), clear: false, expected_rev: None }
+}
+
+/// The values chosen for a page's settings, and their revision.
+fn chosen(w: &World, id: &SidebarPageId) -> (serde_json::Value, u64) {
+    page(w, id).custom.map_or((json!({}), 0), |custom| (json!(custom.values), custom.rev))
+}
+
+#[test]
+fn a_views_settings_are_changed_key_by_key_and_nothing_else_of_it_changes() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let worker = w.thread(Some(&launch), "Builds");
+    let me = World::agent(&worker);
+    let (id, ..) = page_of(&w.ok(me.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "prs", 1))));
+    let made = page(&w, &id);
+    assert_eq!(made.custom, None);
+
+    w.now += 60_000;
+    let set = w.ok(me.clone(), Command::SidebarPageCustomize(customize(&id, json!({ "start": "proof", "owners": ["Ana"], "stale_days": 7 }))));
+    let told = events_of(&set.events, EventKind::SidebarPageCustomized);
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].detail, json!({ "page": id, "project": launch, "rev": 1, "set": ["owners", "stale_days", "start"], "removed": [], "by": me }), "their ids alone, never a value");
+    let now = page(&w, &id);
+    let custom = now.custom.clone().unwrap();
+    assert_eq!((json!(custom.values), &custom.by, custom.at, custom.rev), (json!({ "owners": ["Ana"], "stale_days": 7, "start": "proof" }), &me, w.now, 1));
+    // No edit of the View: its version, bundle, history, author and when it
+    // was last updated stay.
+    assert_eq!(SidebarPage { custom: None, rev: made.rev, ..now.clone() }, made);
+
+    // By key: the rest stay. `null` puts one back.
+    let member = w.member();
+    let set = w.ok(member.clone(), Command::SidebarPageCustomize(customize(&id, json!({ "start": "all", "owners": null, "never_set": null }))));
+    let told = &events_of(&set.events, EventKind::SidebarPageCustomized)[0].detail;
+    assert_eq!((&told["set"], &told["removed"], &told["rev"]), (&json!(["start"]), &json!(["owners"]), &json!(2)));
+    assert_eq!(chosen(&w, &id), (json!({ "stale_days": 7, "start": "all" }), 2));
+    assert_eq!(page(&w, &id).custom.unwrap().by, member);
+
+    // The same again: nothing written, nobody told.
+    let (rev, same) = (page(&w, &id).rev, w.ok(me.clone(), Command::SidebarPageCustomize(customize(&id, json!({ "start": "all", "owners": null })))));
+    assert!(same.events.is_empty() && page(&w, &id).rev == rev);
+
+    // A new version, a revert and a move keep what was chosen.
+    let kept = chosen(&w, &id);
+    w.ok(me.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "prs", 2)));
+    assert_eq!((chosen(&w, &id), page(&w, &id).version), (kept.clone(), 2));
+    w.ok(me.clone(), Command::SidebarPageRevert(SidebarPageRevert { page: id.clone(), version: Some(1) }));
+    assert_eq!((chosen(&w, &id), page(&w, &id).version, page(&w, &id).versions.len()), (kept.clone(), 3, 3));
+    w.ok(member.clone(), Command::SidebarPageUpdateMeta(SidebarPageUpdateMeta { home: true, ..meta(&id) }));
+    assert_eq!(chosen(&w, &id), kept);
+
+    // `clear` puts all back first, then sets; with nothing left the row says none.
+    w.ok(member.clone(), Command::SidebarPageCustomize(SidebarPageCustomize { clear: true, ..customize(&id, json!({ "compact": true })) }));
+    assert_eq!(chosen(&w, &id), (json!({ "compact": true }), 3));
+    let gone = w.ok(member.clone(), Command::SidebarPageCustomize(SidebarPageCustomize { clear: true, ..customize(&id, json!({})) }));
+    let told = &events_of(&gone.events, EventKind::SidebarPageCustomized)[0].detail;
+    assert_eq!((&told["rev"], &told["removed"]), (&json!(0), &json!(["compact"])));
+    assert_eq!(page(&w, &id).custom, None);
+    assert!(w.ok(member, Command::SidebarPageCustomize(SidebarPageCustomize { clear: true, ..customize(&id, json!({})) })).events.is_empty());
+}
+
+#[test]
+fn a_change_of_settings_says_the_revision_it_read_and_is_held_to_its_size_and_shape() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let member = w.member();
+    let (id, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "prs", 1))));
+    let at = |rev: u64, set: serde_json::Value| Command::SidebarPageCustomize(SidebarPageCustomize { expected_rev: Some(rev), ..customize(&id, set) });
+
+    assert!(matches!(w.refused(member.clone(), at(1, json!({ "start": "all" }))), Rejected::Conflict { reason } if reason.contains("at revision 0, not 1")));
+    w.ok(member.clone(), at(0, json!({ "start": "all" })));
+    assert!(matches!(w.refused(member.clone(), at(0, json!({ "start": "proof" }))), Rejected::Conflict { reason } if reason.contains("at revision 1, not 0")));
+    w.ok(member.clone(), at(1, json!({ "start": "proof" })));
+    let kept = (json!({ "start": "proof" }), 2);
+    assert_eq!(chosen(&w, &id), kept);
+
+    for (bad, why) in [
+        (json!({ "Start": "all" }), "a setting's id is lowercase"),
+        (json!({ "a".repeat(33): "all" }), "a setting's id is lowercase"),
+        (json!({ "Start": null }), "a setting's id is lowercase"),
+        (json!({ "start": { "of": "it" } }), "a yes or no, a number, text, or a list of texts"),
+        (json!({ "start": [1] }), "a yes or no, a number, text, or a list of texts"),
+        (json!({}), "say what to change"),
+        (json!({ "note": "x".repeat(SIDEBAR_PAGE_CUSTOM_MOST) }), "at most 8 KiB in all"),
+    ] {
+        assert!(says(&w.refused(member.clone(), Command::SidebarPageCustomize(customize(&id, bad.clone()))), why), "{bad}");
+    }
+    assert_eq!(chosen(&w, &id), kept, "nothing of a refused change is kept");
+    // Counted together, to the byte: `{"note":"…","start":"proof"}`.
+    let room = SIDEBAR_PAGE_CUSTOM_MOST - json!({ "note": "", "start": "proof" }).to_string().len();
+    assert!(says(&w.refused(member.clone(), Command::SidebarPageCustomize(customize(&id, json!({ "note": "x".repeat(room + 1) })))), "at most 8 KiB in all"));
+    w.ok(member, Command::SidebarPageCustomize(customize(&id, json!({ "note": "x".repeat(room) }))));
+}
+
+/// Settings are changed by whoever may rename the View: never across a
+/// wall, never by the View itself, and a pin has none.
+#[test]
+fn a_views_settings_are_changed_by_who_may_rename_it_and_never_by_itself() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let other = w.project("Other");
+    let member = w.member();
+    let (ours, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "ours", 1))));
+    let change = |page: &SidebarPageId| Command::SidebarPageCustomize(customize(page, json!({ "start": "all" })));
+
+    let elsewhere = w.thread(Some(&other), "Elsewhere");
+    let why = w.refused(World::agent(&elsewhere), change(&ours));
+    assert!(not_found(&why, RowKind::SidebarPage));
+    assert_eq!(why, w.refused(World::agent(&elsewhere), Command::SidebarPageUpdateMeta(SidebarPageUpdateMeta { title: Some("Mine".into()), ..meta(&ours) })), "as its rename is");
+
+    let view = Actor::Page { page: ours.clone(), member: w.owner.clone() };
+    assert!(matches!(w.refused(view, change(&ours)), Rejected::NotAllowed { .. }));
+    assert_eq!(page(&w, &ours).custom, None);
+
+    let forecast = deliverable(&mut w, Some(&launch), "Forecast.xlsx", SHEET);
+    let (pinned, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(pin(Some(&launch), &forecast))));
+    assert!(says(&w.refused(member, change(&pinned)), "does not support settings"));
+}
+
 #[test]
 fn a_page_wears_an_icon_of_its_own_beside_its_standard_one() {
     use SidebarPageCustomIconInput as Input;

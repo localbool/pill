@@ -103,6 +103,7 @@ export const PRODUCT_FEATURE_IDS = [
   "antigravity_verification",
   "views_kit_3",
   "view_open_links",
+  "view_customize",
   "asks_notices_ux_v2",
   "low_bandwidth_mode",
   "vault_card_save",

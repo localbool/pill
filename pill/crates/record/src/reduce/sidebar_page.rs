@@ -872,6 +872,7 @@ fn pin_wiki_create(ctx: &mut Ctx, caller: &Caller, a: &SidebarPageUpsert, doc: &
         origin: None,
         contracts: Vec::new(),
         author: None,
+        custom: None,
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
@@ -977,6 +978,7 @@ fn pin_create(ctx: &mut Ctx, caller: &Caller, a: &SidebarPageUpsert, del: &Deliv
         origin: None,
         contracts: Vec::new(),
         author: None,
+        custom: None,
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
@@ -1046,6 +1048,7 @@ fn create(ctx: &mut Ctx, a: &SidebarPageUpsert, project: Option<ProjectId>, slug
         origin,
         contracts,
         author: Some(SidebarPageAuthor::next(None, &ctx.actor, 1, None)),
+        custom: None,
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
@@ -1515,6 +1518,62 @@ pub(crate) fn set_badge(ctx: &mut Ctx, a: &SidebarPageSetBadge) -> R<Output> {
     page.badge = badge;
     ctx.put(&mut page)?;
     ctx.emit(EventKind::SidebarPageBadgeSet, ctx::row_ref(&page), json!({ "page": page.id, "project": page.project, "badge": page.badge, "by": ctx.actor }));
+    Ok(output(&page, false))
+}
+
+/// `sidebar_page.customize`: a View's settings, by whoever may change the
+/// View (rename it), and never by the View itself, which reads what was
+/// chosen and chooses nothing ([`SIDEBAR_PAGE_SENDS`]). A pin has none.
+///
+/// Held here to what the record can tell: each id and value well formed,
+/// all of them within [`SIDEBAR_PAGE_CUSTOM_MOST`]. Whether the live bundle
+/// has the setting, and it takes the value, is the hub's to say
+/// (`sidebar_pages::stage`), which reads the bundle.
+///
+/// The View's bundle, version, history, stock origin and when it was last
+/// updated stay as they were: a setting chosen is no edit of the View.
+pub(crate) fn customize(ctx: &mut Ctx, a: &SidebarPageCustomize) -> R<Output> {
+    let caller = caller_of(ctx.conn, &ctx.actor)?;
+    let mut page = page_for(ctx.conn, &caller, &a.page)?;
+    if page.is_pin() {
+        return pin_refuses(&page, "settings");
+    }
+    let at = page.custom.as_ref().map_or(0, |custom| custom.rev);
+    if let Some(expected) = a.expected_rev {
+        if expected != at {
+            return no(Rejected::Conflict { reason: format!("the View's settings are at revision {at}, not {expected}: read them again (`sidebar_page_read`) and change them from what they are now") });
+        }
+    }
+    if a.set.is_empty() && !a.clear {
+        return invalid("say what to change: `set`, or `clear` to put every setting back");
+    }
+    let had = page.custom.as_ref().map(|custom| custom.values.clone()).unwrap_or_default();
+    let mut values = if a.clear { Default::default() } else { had.clone() };
+    for (id, value) in &a.set {
+        sidebar_page_custom_id(id).or_else(invalid)?;
+        if value.is_null() {
+            values.remove(id);
+        } else if sidebar_page_custom_value(value) {
+            values.insert(id.clone(), value.clone());
+        } else {
+            return invalid(format!("the setting `{id}` is a yes or no, a number, text, or a list of texts"));
+        }
+    }
+    // The same again: nothing written, and nobody told.
+    if values == had {
+        return Ok(output(&page, false));
+    }
+    if serde_json::to_string(&values)?.len() > SIDEBAR_PAGE_CUSTOM_MOST {
+        return invalid(format!("a View's settings hold at most {} KiB in all", SIDEBAR_PAGE_CUSTOM_MOST / 1024));
+    }
+    let set: Vec<&String> = values.iter().filter(|(id, value)| had.get(*id) != Some(*value)).map(|(id, _)| id).collect();
+    let removed: Vec<&String> = had.keys().filter(|id| !values.contains_key(*id)).collect();
+    let rev = if values.is_empty() { 0 } else { at + 1 };
+    // Their ids alone: a value may be the member's own words.
+    let detail = json!({ "page": page.id, "project": page.project, "rev": rev, "set": set, "removed": removed, "by": ctx.actor });
+    page.custom = (rev > 0).then(|| SidebarPageCustom { values, by: ctx.actor.clone(), at: ctx.now, rev });
+    ctx.put(&mut page)?;
+    ctx.emit(EventKind::SidebarPageCustomized, ctx::row_ref(&page), detail);
     Ok(output(&page, false))
 }
 

@@ -389,6 +389,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // (`SidebarPage::author`) whatever is said here. Unsaid, the app refuses
     // `pill.open` an address, and the guide has a View copy it.
     hidden("view_open_links", "Views: a web page opened from a press, asked about the first time for each site"),
+    // The hub waits for it too (`sidebar_pages::VIEW_CUSTOMIZE_FEATURE`):
+    // unsaid, it changes no View's settings, whoever asks, `sidebar_page.read`
+    // and the guide say nothing of them, and no agent is offered the tool. A
+    // View's `pill-customize` block is held to its lint rule either way.
+    hidden("view_customize", "Views: settings of a View's own, changed with no new version, and Customize in its bar"),
     // The app's alone: nothing new is asked of the hub. The rest of the redesign
     // (the answers at an ask's head, its figures and money first, one foot to
     // answer in) is drawn whatever is said here. Unsaid, files stand under each
@@ -687,6 +692,19 @@ mod tests {
         for channel in [Stable, Redpill] {
             assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")) && !says(channel, Some("views_kit_3")), "{channel:?}");
             assert!(says(channel, Some("view_open_links")) && !says(channel, Some("all,-view_open_links")), "{channel:?}");
+        }
+    }
+
+    /// Merged ahead of its panel: on neither track until that is whole and
+    /// the owner has seen it, and only where a hub is told to by name.
+    #[test]
+    fn view_customize_is_a_hidden_feature_on_every_track_until_named() {
+        let at = PRODUCT_FEATURES.iter().find(|feature| feature.id == "view_customize").expect("in the table");
+        assert_eq!(at.stage, FeatureStage::Hidden);
+        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:view_customize");
+        for channel in [Stable, Redpill] {
+            assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")) && !says(channel, Some("views_kit_3")), "{channel:?}");
+            assert!(says(channel, Some("view_customize")) && !says(channel, Some("all,-view_customize")), "{channel:?}");
         }
     }
 

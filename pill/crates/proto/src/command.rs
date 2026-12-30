@@ -8838,6 +8838,7 @@ commands! {
     "sidebar_page.store_set" => SidebarPageStoreSet(crate::sidebar_page::SidebarPageStoreSet), Anyone, None, "Set one key of a View's store (`null` removes it); with `expected_rev`, only if the key is still at that revision.";
     "sidebar_page.dataset_put" => SidebarPageDatasetPut(crate::sidebar_page::SidebarPageDatasetPut), Anyone, None, "Fill a View's named dataset with JSON, 1 MiB at most (`data`, a file's `path` in your folder, or an `attachment`), or say an attempt to fill it failed (`error`); the View shows it with its freshness.";
     "sidebar_page.badge_set" => SidebarPageSetBadge(crate::sidebar_page::SidebarPageSetBadge), Anyone, None, "Set a View's status badge on the sidebar: a `count` waiting on the owner (`attention`, or an `icon`), or a quiet `neutral` total. Left out or `count: 0` clears it.";
+    "sidebar_page.customize" => SidebarPageCustomize(crate::sidebar_page::SidebarPageCustomize), Anyone, None, "Change a View's settings for everyone who sees it (`set`, by id), without editing the View: no new version, and a built-in View stays built in. `sidebar_page_read` gives the settings it has and what is chosen (`customize`).";
     "sidebar_page.action_approve" => SidebarPageActionApprove(crate::sidebar_page::SidebarPageActionApprove), Member, None, "Approve a View action, as it was shown (`expected_closure_sha256`, `expected_schedule_ms`), to run on its target node: the node's owner alone. Refused once the live one is another. Kept with the View, so bringing an earlier version back never asks again.";
     "sidebar_page.allow_paths" => SidebarPageAllowPaths(crate::sidebar_page::SidebarPageAllowPaths), Member, None, "Let a View read more folders on a machine (`node`, `paths`) beside its project's own, or take them back (`remove`). Always asked of that machine's owner. Keys, logins and Pill's own data are never opened by it.";
     "sidebar_page.auth_disconnect" => SidebarPageAuthDisconnect(SidebarPageAuthDisconnect), Member, None, "Let go of one of your own sign-ins for Views: a View's own (`page`), or every View's (`scope: workspace`). A thread sends it through `sidebar_page_auth`, which reads how they stand too.";
@@ -10747,7 +10748,7 @@ mod tests {
             ("composer_draft", vec!["put", "clear", "transfer"]),
             (
                 "sidebar_page",
-                vec!["upsert", "update_meta", "archive", "unarchive", "delete", "revert", "ready_ack", "report_error", "store_set", "dataset_put", "badge_set", "action_approve", "allow_paths", "auth_disconnect"],
+                vec!["upsert", "update_meta", "archive", "unarchive", "delete", "revert", "ready_ack", "report_error", "store_set", "dataset_put", "badge_set", "customize", "action_approve", "allow_paths", "auth_disconnect"],
             ),
             ("deliverable", vec!["register", "commit_revision", "resolve_proposal", "note_add", "note_update", "note_send_batch", "note_discard", "archive", "promote", "pin", "answer_review"]),
             (
@@ -10987,7 +10988,8 @@ mod tests {
         // its ask with the Vault password).
         // `sidebar_page.allow_paths` (+1, folders a View may read).
         // `wiki.clear_review` (+1, a mistaken review mark withdrawn).
-        assert_eq!(wanted.len(), 488);
+        // `sidebar_page.customize` (+1, a View's settings).
+        assert_eq!(wanted.len(), 489);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))

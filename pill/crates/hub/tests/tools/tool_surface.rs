@@ -765,13 +765,15 @@ async fn the_full_surface_lists_every_tool_and_no_tool_find_or_tool_run() {
     // A pull request card's two, the three of live subscriptions,
     // `secret_store`, the snippet tools and a View's badge are among them, on
     // this hub of the Stable track; but not the card tools, for it does not
-    // say its cards are on (`WayIn::cards_enabled`).
+    // say its cards are on (`WayIn::cards_enabled`), nor the one that changes
+    // a View's settings, hidden on every track.
     let forge = pill_hub::integrations::git_forge::TOOLS;
     assert!(forge.iter().all(|tool| names.contains(tool)), "{names:?}");
     let cards = pill_hub::cards::TOOLS;
     assert!(cards.iter().all(|card| pill_hub::tools::WORKER_TOOLS.contains(card) && !names.contains(card)), "{names:?}");
     assert!(names.contains(&pill_hub::vault_store::TOOL), "{names:?}");
     assert!(pill_hub::tools::WORKER_TOOLS.contains(&"sidebar_page_badge_set") && names.contains(&"sidebar_page_badge_set"), "{names:?}");
+    assert!(pill_hub::tools::WORKER_TOOLS.contains(&"sidebar_page_customize") && !names.contains(&"sidebar_page_customize"), "{names:?}");
     let snippets = pill_hub::tools::SNIPPET_TOOLS;
     assert!(snippets.iter().all(|snippet| pill_hub::tools::WORKER_TOOLS.contains(snippet) && names.contains(snippet)), "{names:?}");
     let live = pill_hub::integrations::subscriptions::TOOLS;
@@ -779,7 +781,8 @@ async fn the_full_surface_lists_every_tool_and_no_tool_find_or_tool_run() {
     // Nor a cloud sandbox's screen, a feature this hub does not say it has.
     let screens = pill_hub::sandbox_screens::TOOLS;
     assert!(screens.iter().all(|screen| pill_hub::tools::WORKER_TOOLS.contains(screen) && !names.contains(screen)), "{names:?}");
-    assert_eq!(names.len(), pill_hub::tools::WORKER_TOOLS.len() - cards.len() - screens.len() + pill_hub::tools::sandbox_read_tools().len(), "{names:?}");
+    // The one more left out is `sidebar_page_customize`.
+    assert_eq!(names.len(), pill_hub::tools::WORKER_TOOLS.len() - cards.len() - screens.len() - 1 + pill_hub::tools::sandbox_read_tools().len(), "{names:?}");
     for (n, tool) in [TOOL_FIND, TOOL_RUN].into_iter().enumerate() {
         let why = call(&mut w, &format!("meta-{n}"), &tid, tool, json!({ "query": "wiki", "name": "wiki_index" })).await.unwrap_err();
         assert!(why.contains("is not one of this thread's tools"), "{tool}: {why}");

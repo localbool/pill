@@ -1709,6 +1709,7 @@ pub async fn before_publish(actions: Option<&Arc<Actions>>, record: &Record, act
         origin: None,
         contracts: Vec::new(),
         author: None,
+        custom: None,
         rev: pill_proto::Revision::ZERO,
         created_rev: pill_proto::Revision::ZERO,
     };

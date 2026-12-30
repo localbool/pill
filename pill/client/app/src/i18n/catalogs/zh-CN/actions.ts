@@ -924,6 +924,7 @@ export const actions: Translated<typeof en> = {
   "tool.sidebarPageStoreSet": "更新视图的存储",
   "tool.sidebarPageDatasetPut": "更新视图的数据",
   "tool.sidebarPageBadgeSet": "设置视图的角标",
+  "tool.sidebarPageCustomize": "更改视图的设置",
   "tool.sidebarPageGuide": "查阅视图指南",
   "tool.sidebarPageList": "列出视图",
   "tool.sidebarPageRead": "读取视图",

@@ -288,6 +288,9 @@ pub const BLOCKED_COMMANDS: &[&str] = &[
     "settings",
     "sidebar_page.action_approve",
     "sidebar_page.archive",
+    // Its own settings are chosen by whoever may change the View, and read
+    // by it: never chosen by its own code.
+    "sidebar_page.customize",
     "sidebar_page.delete",
     "sidebar_page.ready_ack",
     "sidebar_page.report_error",
@@ -1746,6 +1749,21 @@ mod tests {
             assert_eq!(command_scope(name), None, "{name}");
             assert!(BLOCKED_COMMANDS.contains(&name), "{name} is refused by name");
         }
+    }
+
+    /// A View reads what was chosen for it and never chooses: refused by
+    /// name, by either name a View may write it, in neither list of what a
+    /// View sends, and carried for no thread.
+    #[test]
+    fn a_page_never_changes_its_own_settings() {
+        const NAME: &str = "sidebar_page.customize";
+        assert!(BLOCKED_COMMANDS.contains(&NAME), "refused by name");
+        assert_eq!(command_scope(NAME), None);
+        assert!(!pill_proto::SIDEBAR_PAGE_SENDS.contains(&NAME));
+        for said in [NAME, "sidebar_page_customize"] {
+            assert_eq!(resolve(said), Some((NAME, false)), "{said}");
+        }
+        assert!(!carried_for_a_thread(NAME));
     }
 
     #[test]

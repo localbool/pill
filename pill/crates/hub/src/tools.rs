@@ -1509,6 +1509,7 @@ const CURATED: &[(&str, &str)] = &[
     ("sidebar_page_store_set", "Update a View's store"),
     ("sidebar_page_dataset_put", "Update a View's data"),
     ("sidebar_page_badge_set", "Set a View's badge"),
+    ("sidebar_page_customize", "Change a View's settings"),
     ("sidebar_page_guide", "Read the View guide"),
     ("sidebar_page_list", "List Views"),
     ("sidebar_page_read", "Read a View"),
@@ -2769,6 +2770,7 @@ pub const WORKER_TOOLS: &[&str] = &[
     "sidebar_page_store_set",
     "sidebar_page_dataset_put",
     "sidebar_page_badge_set",
+    "sidebar_page_customize",
     "sidebar_page_action_preflight",
     // Pill's built-in workflow guides, read on demand
     // (`crate::workflow_guides`): never core, found with `tool_find`.
@@ -3598,6 +3600,9 @@ const LOGIN_FILL_ON_ITS_SITES: &str = "Type one field of a vaulted login (userna
 /// The tool that sets a View's badge, a thread's only on a hub that offers
 /// them ([`Catalog::without_view_badges`]).
 const VIEW_BADGE_TOOL: &str = "sidebar_page_badge_set";
+/// The tool that changes a View's settings, a thread's only on a hub that
+/// offers them ([`Catalog::without_view_customize`]).
+const VIEW_CUSTOMIZE_TOOL: &str = "sidebar_page_customize";
 /// The tools that give a View its icon.
 const VIEW_ICON_TOOLS: [&str; 2] = ["sidebar_page_upsert", "sidebar_page_update_meta"];
 /// The most changes `settings_propose` says it takes, and where, on a hub
@@ -7579,6 +7584,19 @@ impl Catalog {
         self
     }
 
+    /// The tools of a hub that does not offer Views' settings
+    /// ([`crate::sidebar_pages::VIEW_CUSTOMIZE_FEATURE`]):
+    /// `sidebar_page_customize` is neither listed, found nor run.
+    pub fn without_view_customize(mut self) -> Catalog {
+        for list in [&mut self.list, &mut self.sandbox_list] {
+            list.retain(|tool| tool.name != VIEW_CUSTOMIZE_TOOL);
+        }
+        self.commands.remove(VIEW_CUSTOMIZE_TOOL);
+        self.schemas.remove(VIEW_CUSTOMIZE_TOOL);
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The tools of a hub that does not offer cards of blocks
     /// ([`crate::cards::blocks::FEATURE`]): `card_create` says nothing of
     /// them, nor it or `card_update` of the card kit, and both are as they
@@ -10589,6 +10607,20 @@ pub(crate) mod tests {
         assert_eq!(differ, ["sidebar_page_update_meta", "sidebar_page_upsert"]);
     }
 
+    /// Where Views' settings are not offered no tool changes them, and every
+    /// other tool is as it was.
+    #[test]
+    fn a_views_settings_have_a_tool_only_where_they_are_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_view_customize());
+        assert_ne!(on.digest, off.digest);
+        let names = |c: &Catalog| c.list.iter().map(|tool| tool.name.clone()).collect::<Vec<_>>();
+        assert!(names(&on).iter().any(|name| name == VIEW_CUSTOMIZE_TOOL));
+        let rest: Vec<&ToolSpec> = on.list.iter().filter(|tool| tool.name != VIEW_CUSTOMIZE_TOOL).collect();
+        assert_eq!(off.list.iter().collect::<Vec<_>>(), rest);
+        assert!(!off.commands.contains_key(VIEW_CUSTOMIZE_TOOL) && !off.schemas.contains_key(VIEW_CUSTOMIZE_TOOL));
+        assert!(!serde_json::to_string(&off.list).unwrap().contains(VIEW_CUSTOMIZE_TOOL), "no other tool names it");
+    }
+
     /// Where cards of blocks and the card kit are not offered, `card_create`
     /// and `card_update` say nothing of them and every other tool is as it was, as is what a call's arguments
     /// are read against; where they are, a thread that looks the tool up is
@@ -13473,6 +13505,7 @@ pub(crate) mod tests {
             "sidebar_page_store_set",
             "sidebar_page_dataset_put",
             "sidebar_page_badge_set",
+            "sidebar_page_customize",
             "sidebar_page_action_preflight",
             "sidebar_page_contract_store_list",
             "sidebar_page_contract_store_upsert",
@@ -17638,6 +17671,7 @@ pub(crate) mod tests {
                 "sidebar_page_store_set",
                 "sidebar_page_dataset_put",
                 "sidebar_page_badge_set",
+                "sidebar_page_customize",
                 "sidebar_page_allow_paths",
                 "sidebar_page_action_preflight",
                 "sidebar_page_contract_store_list",

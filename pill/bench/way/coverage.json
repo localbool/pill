@@ -3984,6 +3984,12 @@
         "A1.sidebar.view-kept-rows"
       ]
     },
+    "sidebar_page_customize": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Changes a View's settings; hidden until its panel is whole, and no scenario has a View that declares any: a probe for the bench's next version."
+    },
     "sidebar_page_dataset_get": {
       "kind": "read",
       "core": null,

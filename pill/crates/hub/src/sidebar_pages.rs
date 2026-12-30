@@ -56,6 +56,9 @@ pub struct SidebarPages {
     /// ([`SidebarPages::with_kit`]). One made with a newer one still opens:
     /// drawing is the app's.
     kit: u32,
+    /// Whether Views' settings are offered here
+    /// ([`VIEW_CUSTOMIZE_FEATURE`]).
+    customize: bool,
 }
 
 impl SidebarPages {
@@ -68,16 +71,24 @@ impl SidebarPages {
             root: dir,
             gc: Arc::default(),
             kit: pill_proto::SIDEBAR_PAGE_KIT_LEAST,
+            customize: false,
         }
     }
 
     /// The same, offering the kit a hub that says `features` does: the
     /// newest where it says [`VIEWS_KIT_3_FEATURE`], else
-    /// [`pill_proto::SIDEBAR_PAGE_KIT_LEAST`].
+    /// [`pill_proto::SIDEBAR_PAGE_KIT_LEAST`]. Views' settings with it, where
+    /// it says [`VIEW_CUSTOMIZE_FEATURE`].
     pub fn with_kit(mut self, features: &[String]) -> SidebarPages {
-        let said = features.iter().any(|said| said.strip_prefix(pill_proto::features::FEATURE_PREFIX) == Some(VIEWS_KIT_3_FEATURE));
-        self.kit = if said { pill_proto::SIDEBAR_PAGE_KIT_VERSION } else { pill_proto::SIDEBAR_PAGE_KIT_LEAST };
+        let says = |id: &str| features.iter().any(|said| said.strip_prefix(pill_proto::features::FEATURE_PREFIX) == Some(id));
+        self.kit = if says(VIEWS_KIT_3_FEATURE) { pill_proto::SIDEBAR_PAGE_KIT_VERSION } else { pill_proto::SIDEBAR_PAGE_KIT_LEAST };
+        self.customize = says(VIEW_CUSTOMIZE_FEATURE);
         self
+    }
+
+    /// Whether Views' settings are offered here.
+    pub fn customizes(&self) -> bool {
+        self.customize
     }
 
     /// The newest kit a View may be published with here.
@@ -139,6 +150,15 @@ impl SidebarPages {
     /// yet written there.
     pub fn bundle(&self, blob: &str) -> Option<String> {
         self.bundles.get(blob).or_else(|| self.stock().get(blob).map(|spec| spec.html.to_owned()))
+    }
+
+    /// The settings a kept bundle declares; none of them for one with no
+    /// block, or (published before the lint had a rule for it) a bad one.
+    /// `None`: the bundle is not kept.
+    pub fn settings(&self, blob: &str) -> Option<crate::sidebar_page_customize::Block> {
+        let html = self.bundle(blob)?;
+        let block = crate::sidebar_page_lint::customize_text(&html).and_then(|text| crate::sidebar_page_customize::parse(text).ok());
+        Some(block.unwrap_or_default())
     }
 
     /// A kept dataset.
@@ -625,6 +645,10 @@ impl RunsIn {
 /// told whether it runs in one ([`pill_proto::SidebarPageUpsert`]'s
 /// `from_sandbox`), whatever the caller sent there.
 pub async fn stage(record: &Record, pages: &SidebarPages, actor: &Actor, command: &mut Command, runs: RunsIn) -> Result<Option<Staged>, Rejected> {
+    if let Command::SidebarPageCustomize(change) = command {
+        settle_custom(record, pages, actor, change).await?;
+        return Ok(None);
+    }
     if !matches!(command, Command::SidebarPageUpsert(_) | Command::SidebarPageUpdateMeta(_) | Command::SidebarPageDatasetPut(_)) {
         return Ok(None);
     }
@@ -746,6 +770,43 @@ pub async fn stage(record: &Record, pages: &SidebarPages, actor: &Actor, command
     Ok(Some(staged))
 }
 
+/// The refusal to a View's settings changed on a hub that does not offer
+/// them ([`VIEW_CUSTOMIZE_FEATURE`]).
+pub const VIEW_CUSTOMIZE_NOT_OFFERED: &str = "this hub does not offer Views' settings";
+
+/// `sidebar_page.customize`, held to the live version's own settings before
+/// the record is told: the record never reads a bundle. Each name is put as
+/// the setting's id now ([`crate::sidebar_page_customize::Block::settle`]).
+/// Refused whoever asks where the hub does not offer them: nothing is chosen
+/// that no screen shows. A View the caller may not change, or a pin, is left
+/// to the record, whose refusal is then all it hears.
+///
+/// A version published between this and the record's own word may take a
+/// value no more: such a value is kept and does not hold, as one an update
+/// leaves behind ([`crate::sidebar_page_customize::Block::chosen`]).
+async fn settle_custom(record: &Record, pages: &SidebarPages, actor: &Actor, change: &mut pill_proto::SidebarPageCustomize) -> Result<(), Rejected> {
+    if !pages.customizes() {
+        return Err(Rejected::not_allowed(VIEW_CUSTOMIZE_NOT_OFFERED));
+    }
+    let failed = |error: String| Rejected::Failed { error };
+    let (who, id) = (actor.clone(), change.page.clone());
+    let found = record
+        .read(move |store| {
+            let Some(page) = store.find::<pill_proto::SidebarPage>(id.as_str())? else { return Ok(None) };
+            let sees = matches!(who, Actor::Member { .. } | Actor::Hub) || store.sidebar_page_names_blob(&who, &page.id, &page.bundle_sha256)?;
+            Ok((sees && !page.is_pin()).then_some((page.bundle_sha256, page.custom)))
+        })
+        .await
+        .map_err(|err| failed(err.to_string()))?;
+    let Some((bundle, custom)) = found else { return Ok(()) };
+    let pages = pages.clone();
+    let block = tokio::task::spawn_blocking(move || pages.settings(&bundle)).await.map_err(|err| failed(err.to_string()))?;
+    let block = block.ok_or_else(|| refused("the View's bundle is not kept on this hub, so its settings cannot be read: publish it again"))?;
+    let kept = custom.map(|custom| custom.values).unwrap_or_default();
+    change.set = block.settle(std::mem::take(&mut change.set), &kept).map_err(refused)?;
+    Ok(())
+}
+
 /// The View a publish lands on, read from the record, when [`prepare_kept`]
 /// needs it: for its slots, a bundle sent without `contracts`, or the other
 /// way round; for its kit, anything sent without a bundle, or with the one it
@@ -813,7 +874,8 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
             let _: pill_proto::SidebarPageGuideArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
             let kit = with.way.map_or(pill_proto::SIDEBAR_PAGE_KIT_LEAST, |way| way.sidebar_pages.kit());
             let links = with.way.is_some_and(|way| way.offers_feature(VIEW_OPEN_LINKS_FEATURE));
-            Ok(guide(with.way.is_none_or(|way| way.offers_feature(VIEW_BADGES_FEATURE)), links, kit))
+            let said = guide(with.way.is_none_or(|way| way.offers_feature(VIEW_BADGES_FEATURE)), links, kit);
+            Ok(if with.way.is_some_and(|way| way.sidebar_pages.customizes()) { said } else { without_customize(said) })
         }
         "sidebar_page.list" => {
             let asked: SidebarPageListArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
@@ -830,6 +892,14 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
             let (rev, answer) = record.read(move |store| Ok((store.revision(), store.sidebar_page_read(&who, &asked, now)))).await.map_err(|err| err.to_string())?;
             let (mut page, bundle, version) = answer.map_err(|err| err.to_string())?;
             page["rev"] = json!(rev);
+            // The settings the version read has, and what is chosen for each:
+            // worked out here, never kept twice. A pin has none.
+            if let Some(way) = with.way.filter(|way| way.sidebar_pages.customizes() && !bundle.is_empty()) {
+                let (pages, blob) = (way.sidebar_pages.clone(), bundle.clone());
+                let block = tokio::task::spawn_blocking(move || pages.settings(&blob)).await.map_err(|err| err.to_string())?.unwrap_or_default();
+                let kept = page["custom"]["values"].as_object().map(|values| values.clone().into_iter().collect()).unwrap_or_default();
+                page["customize"] = json!({ "controls": block.controls(), "values": block.chosen(&kept) });
+            }
             if html {
                 let way = with.way.ok_or("a page's bundle is read on the hub")?;
                 let pages = way.sidebar_pages.clone();
@@ -956,6 +1026,11 @@ pub const VIEWS_KIT_3_FEATURE: &str = "views_kit_3";
 /// not offer it the app opens none, and the guide has a View copy the address.
 pub const VIEW_OPEN_LINKS_FEATURE: &str = "view_open_links";
 
+/// Views' settings (`pill_proto::features`): where the hub does not offer
+/// them none is changed, whoever asks, and a read and the guide say nothing
+/// of them. A block a View declares them in is held to its rule either way.
+pub const VIEW_CUSTOMIZE_FEATURE: &str = "view_customize";
+
 /// The brands a View's icon may be, sorted: each built-in integration's own
 /// mark, by its folder, and the few no integration carries
 /// ([`pill_proto::PAGE_ICON_BRAND_EXTRAS`]). Read from what this hub was
@@ -985,7 +1060,11 @@ pub fn is_svg_file(name: &str, bytes: &[u8]) -> bool {
 fn guide(badges: bool, links: bool, kit: u32) -> Value {
     let rules: Vec<Value> = crate::sidebar_page_lint::RULES
         .iter()
-        .map(|rule| json!({ "rule": rule, "fix": crate::sidebar_page_lint::fix_of(rule, kit) }))
+        .map(|rule| {
+            let fix = crate::sidebar_page_lint::fix_of(rule, kit);
+            // Where a setting may be put, but for the badge where none is offered.
+            json!({ "rule": rule, "fix": if badges { fix.to_owned() } else { fix.replace(BADGE_PLACE_SAID, " or layout") } })
+        })
         .collect();
     let mut said = json!({
         "guide": guide_said(badges, links, kit),
@@ -1060,6 +1139,24 @@ fn guide_said(badges: bool, links: bool, kit: u32) -> String {
         }
     }
     said.replace(", `sidebar_page.badge_set`", "")
+}
+
+/// The badge as a place for a setting, as the `customize` rule's fix says it.
+const BADGE_PLACE_SAID: &str = ", layout or badge";
+
+/// What [`GUIDE`] says of a View's settings, in its lint rules.
+const CUSTOMIZE_SAID: &str = " Settings: customize.";
+
+/// The guide's answer where the hub does not offer Views' settings
+/// ([`VIEW_CUSTOMIZE_FEATURE`]): the same without a word of them.
+fn without_customize(mut said: Value) -> Value {
+    if let Some(text) = said["guide"].as_str() {
+        said["guide"] = json!(text.replacen(CUSTOMIZE_SAID, "", 1));
+    }
+    if let Some(rules) = said["lint_rules"].as_array_mut() {
+        rules.retain(|rule| rule["rule"] != "customize");
+    }
+    said
 }
 
 /// `text` as `kit` says it: what `{{2}}…{{/2}}` holds under kit 2,
@@ -1393,7 +1490,7 @@ Declare `actions: [{ name, interpreter: "sh"|"py", script, target_node?, timeout
 Name the viewing member's own sign-ins (from `pill.auth.connect`) by environment name: `auth_refs: { "GITHUB": "github" }` (this View's own; `workspace:github` for the one all their Views share, never in a sealed project), at most 8. The run is given `GITHUB` (the key, the bearer or `oauth` access token, or for `cookies` the path of a 0600 cookie jar, also in `GITHUB_COOKIE_JAR`), `GITHUB_TOKEN_TYPE`, `GITHUB_REFRESH_TOKEN` and `GITHUB_EXPIRES_AT` for `oauth`, `GITHUB_HEADERS_FILE` (a JSON object of extra headers) when it has any, and `GITHUB_WRITEBACK_FILE`: write a renewed sign-in there as JSON of the same kind (`{ "kind": "oauth", "access_token": "…", "expires_at": 1900000000000 }`, `expires_at` in milliseconds since the epoch) and Pill keeps it when the run exits 0, unless the member signed in again meanwhile: a field left out keeps its value (a refresh that returns no new `refresh_token` keeps the old one, its headers and label too), and a field Pill does not know (`expires_in`) refuses the whole write-back. A cookie jar the script changed (`curl -b "$GITHUB" -c "$GITHUB"`) is kept on its own. What it prints is scrubbed of every value, a renewed one too. Such an action runs only when the member viewing the View runs it, only on a machine that member owns (on another's it is refused, and their sign-in is never sent), and answers them alone (`{ state: "ran", data }`): it never fills a `dataset` and has no `schedule_ms` (the publish is refused), it is refused while its machine is away, and its failures go back to that member, never to `sidebar_page_diagnostics`. Without a sign-in a run is refused with `auth_required`; one expired that cannot be renewed with `auth_expired`: offer `pill.auth.connect` then.
 
 ## Lint rules (a publish is refused on any)
-Core: raw-color, shadow, gradient (CSS, SVG `<linearGradient>`/`<radialGradient>`, canvas), radius, font, emoji, h1, position-fixed, viewport-height (`100vh`, `dvh`, `svh`, `lvh`), inline-handler (`on…=` attributes, `javascript:` URIs), eval (`eval`, `new Function`), external-url (`http(s)://`, `ws(s)://` or `//` in `src`, `href`, `url()`, `@import`, `fetch`, XHR, `WebSocket`, `import()`; `<meta http-equiv="refresh">`; `location.reload`/`assign`/`replace`/`href =`). Structure: empty, size (2 MiB), script-src (`<script src>`, SVG `<script href>`), stylesheet-link, embed (`<iframe>`, `<object>`, `<embed>`), icon (a `<pill-icon>` off the list). SDK: clipboard-api (`navigator.clipboard.writeText`, `readText`, `write` or `read`). {{2}}Kit 2{{/2}}{{3}}Kit{{/3}}: kit-api (a `pill.…` the contract above does not declare), undeclared-port (`pill.contract.call`/`subscribe` with a slot name no slot has, or none of the View's `contracts`), port-escape (`pill.call` of `view_contract.*`, `view_offer.*`, `integration(s).*`, `secrets.*` or `sidebar_page.contract_store_*`; `parent.postMessage`, `top.postMessage`, `window.top`), unlabelled-control (an icon-only button or link with no `aria-label` or `title`; an input, select or textarea with no `aria-label`, `placeholder` or `<label>`), status-dot (a decorative dot: say the state {{2}}in words with `.u-chip`{{/2}}{{3}}with a `<pill-icon data-tone>` and its label, or in words with `.u-chip`{{/3}}), drag-only (`draggable="true"` or `dragstart` with no keyboard way: `aria-keyshortcuts` and `keydown`, a Move control, or `pill.menu`). The page runs in a sandbox with no network and no other origin: read everything through `window.pill`.
+Core: raw-color, shadow, gradient (CSS, SVG `<linearGradient>`/`<radialGradient>`, canvas), radius, font, emoji, h1, position-fixed, viewport-height (`100vh`, `dvh`, `svh`, `lvh`), inline-handler (`on…=` attributes, `javascript:` URIs), eval (`eval`, `new Function`), external-url (`http(s)://`, `ws(s)://` or `//` in `src`, `href`, `url()`, `@import`, `fetch`, XHR, `WebSocket`, `import()`; `<meta http-equiv="refresh">`; `location.reload`/`assign`/`replace`/`href =`). Structure: empty, size (2 MiB), script-src (`<script src>`, SVG `<script href>`), stylesheet-link, embed (`<iframe>`, `<object>`, `<embed>`), icon (a `<pill-icon>` off the list). SDK: clipboard-api (`navigator.clipboard.writeText`, `readText`, `write` or `read`). {{2}}Kit 2{{/2}}{{3}}Kit{{/3}}: kit-api (a `pill.…` not declared above), undeclared-port (`pill.contract.call`/`subscribe` with a slot name no slot has, or none of the View's `contracts`), port-escape (`pill.call` of `view_contract.*`, `view_offer.*`, `integration(s).*`, `secrets.*` or `sidebar_page.contract_store_*`; `parent.postMessage`, `top.postMessage`, `window.top`), unlabelled-control (an icon-only button or link with no `aria-label` or `title`; an input, select or textarea with no `aria-label`, `placeholder` or `<label>`), status-dot (a decorative dot: say the state {{2}}in words with `.u-chip`{{/2}}{{3}}with a `<pill-icon data-tone>` and its label, or in words with `.u-chip`{{/3}}), drag-only (`draggable="true"` or `dragstart` with no keyboard way: `aria-keyshortcuts` and `keydown`, a Move control, or `pill.menu`). Settings: customize. The page runs in a sandbox with no network or other origin: read everything through `window.pill`.
 "#;
 
 #[cfg(test)]
@@ -1455,10 +1552,27 @@ mod tests {
         for word in ["badge", "Badge", "custom_icon", "brand_icons"] {
             assert!(!serde_json::to_string(&off).unwrap().contains(word), "{word}");
         }
+        // A setting's places, but for the badge.
+        let place = |said: &Value| said["lint_rules"].as_array().unwrap().iter().find(|rule| rule["rule"] == "customize").unwrap()["fix"].as_str().unwrap().to_owned();
+        assert!(place(&on).contains("`at` show, layout or badge;") && place(&off).contains("`at` show or layout;"));
         for kept in ["## Publish\n", "## The canvas\n", "- `pill.route.get()`", "interface ChartSpec {", "  discuss(brief:", "`ask.raise`, `sidebar_page.allow_paths`"] {
             assert!(less.contains(kept) && text.contains(kept.trim_end_matches("`sidebar_page.allow_paths`").trim_end_matches(", ")), "{kept}");
         }
         assert!(less.len() < text.len());
+    }
+
+    /// Where the hub does not offer Views' settings the guide says nothing of
+    /// them, in its words or its rules, and the rest just as it was.
+    #[test]
+    fn the_guide_says_settings_only_where_they_are_offered() {
+        for kit in [2, 3] {
+            let on = guide(true, true, kit);
+            assert_eq!(on["guide"].as_str().unwrap().matches(CUSTOMIZE_SAID).count(), 1, "kit {kit}");
+            let off = without_customize(on.clone());
+            assert!(!off.to_string().contains("customize"), "kit {kit}");
+            assert_eq!(off["guide"].as_str().unwrap(), on["guide"].as_str().unwrap().replace(CUSTOMIZE_SAID, ""));
+            assert_eq!(off["lint_rules"].as_array().unwrap()[..], on["lint_rules"].as_array().unwrap()[..25]);
+        }
     }
 
     /// Where the hub offers kit 2, the guide's answer is kit 2's: its number,
@@ -1486,7 +1600,7 @@ mod tests {
         let two = kit_said(GUIDE, 2);
         // Kit 2's words, before `pill.call`'s are written in. Changed on
         // purpose? Say the new hash. By a kit 3 edit? Put it in `{{3}}`.
-        assert_eq!(Pages::blob_of(&two), "sha256:846d098b7ad03b41a29ad0258c6c3933e697608ed3b9e70b257916811ba0d1aa");
+        assert_eq!(Pages::blob_of(&two), "sha256:5141e24111fa95b54ab837d47b43f63ec3373a1b6e9e71343550e98b7d439b4e");
         assert_eq!(guide_said(true, false, 2), guide_text(2));
         let words = |text: &str, name: &str| text.match_indices(name).any(|(at, _)| !text[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-'));
         for badges in [true, false] {
@@ -2365,7 +2479,7 @@ mod tests {
             assert!(text.contains(word), "{word}");
         }
         assert_eq!(guide["icons"].as_array().unwrap().len(), pill_proto::SIDEBAR_PAGE_ICONS.len());
-        assert_eq!(guide["lint_rules"].as_array().unwrap().len(), 25);
+        assert_eq!(guide["lint_rules"].as_array().unwrap().len(), 26);
         for gone in ["pill.dataset(", "pill.refresh(", "--u-raised", "--u-ink", "--u-line", "--u-font", "--u-r-1", "data-virtual"] {
             assert!(!text.contains(gone), "{gone} is no longer the kit's");
         }
