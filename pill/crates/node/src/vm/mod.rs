@@ -3599,6 +3599,12 @@ impl VmManager {
         let until = tokio::time::Instant::now() + REMOVE_WITHIN;
         let mut backoff = driver::Backoff::new();
         while let Err(err) = self.remove_folders(id) {
+            // On a disk that is away it goes once that is back, however long: no archive or
+            // removal of its thread, which is asked for once, fails for it.
+            if is_away(&self.data.join("vm")) {
+                tracing::warn!(vm = id, error = %err, "a VM was stopped; its folder is removed once the disk it is on is back");
+                return Ok(true);
+            }
             if !cfg!(windows) || tokio::time::Instant::now() >= until {
                 if cfg!(windows) {
                     // It did stop, and is no VM's any more: only its folder
@@ -3875,7 +3881,7 @@ impl VmManager {
     /// of VMs that were no more as the node started: none that is being
     /// removed now. (Which those are is not held meanwhile: a turn that lets its thread out
     /// asks for it.)
-    fn remove_leftovers(&self) {
+    pub(crate) fn remove_leftovers(&self) {
         for id in self.unremoved.left() {
             let Some(mut removing) = self.unremoved.again(&id) else { continue };
             if self.remove_folders(&id).is_ok() {
@@ -5886,7 +5892,7 @@ mod share_tests {
         }
     }
 
-    /// A VM on a disk that is away is not gone for that: its stop fails, and it goes, its
+    /// A VM on a disk that is away is not gone for that: it is stopped, and it goes, its
     /// thread let out meanwhile, once the disk is back.
     #[cfg(unix)]
     #[tokio::test]
@@ -5900,8 +5906,10 @@ mod share_tests {
         assert_eq!(node.id_for("thr_a").as_deref(), Some("vm-a"));
         std::fs::rename(&disk, &away).unwrap();
         assert!(image::remove_instance(&w.data, "vm-a").is_err() && image::kept_ids(&w.data).is_err() && !image::is_forgotten(&w.data, "vm-a"));
-        node.stop_for_good("thr_a").await.unwrap_err();
+        assert!(node.stop_for_good("thr_a").await.unwrap());
+        assert_eq!(node.unremoved.left(), ["vm-a"]);
         node.let_out("thr_a").unwrap();
+        assert!(!node.is_kept_in("thr_a"), "its turn on the machine is refused");
         node.remove_leftovers();
         assert_eq!(node.unremoved.ids(), ["vm-a"]);
         std::fs::rename(&away, &disk).unwrap();

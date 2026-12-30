@@ -10560,6 +10560,44 @@ mod tests {
         node.engine.shutdown().await;
     }
 
+    /// A thread whose VM is on a disk that is away is archived, or removed, at the first
+    /// order, for the hub sends no other: the VM's folder goes once the disk is back.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_is_archived_or_removed_while_its_vms_disk_is_away() {
+        for remove in [false, true] {
+            let place = crate::node::test_node::Place::new("archived-away");
+            let (disk, away) = (place.work().join("disk"), place.work().join("away"));
+            std::fs::create_dir(&disk).unwrap();
+            std::os::unix::fs::symlink(&disk, place.data().join("vm")).unwrap();
+            let row = place.thread(&Store::open(&place.data().join("node.sqlite3")).unwrap(), "away", None);
+            place.vm_left_for(&row.thread, "vm-1");
+            let node = place.node().await;
+            let vm = &node.shared.vm;
+            assert_eq!(vm.id_for(row.thread.as_str()).as_deref(), Some("vm-1"), "the premise");
+            let own = place.data().join("threads").join(row.thread.as_str());
+            std::fs::create_dir_all(&own).unwrap();
+            std::fs::write(own.join("note"), "its own").unwrap();
+            std::fs::rename(&disk, &away).unwrap();
+
+            archive(&node, ArchiveThread { id: uuid::Uuid::new_v4().to_string(), thread: row.thread.clone(), remove }).await.unwrap();
+            assert!(vm.id_for(row.thread.as_str()).is_none());
+            if remove {
+                assert!(node.store().thread(&row.thread).unwrap().is_none() && !own.exists(), "what was its own stays");
+            } else {
+                assert!(node.store().archived_at(&row.thread).unwrap().is_some() && own.join("note").exists());
+            }
+
+            vm.remove_leftovers();
+            std::fs::rename(&away, &disk).unwrap();
+            let (folder, meta) = (crate::vm::image::instances_dir(&place.data()).join("vm-1"), crate::vm::image::meta_path(&place.data(), "vm-1"));
+            assert!(folder.exists() && meta.exists(), "it went, or was taken for gone, with the disk away");
+            vm.remove_leftovers();
+            assert!(!folder.exists() && !meta.exists(), "remove: {remove}");
+            node.engine.shutdown().await;
+        }
+    }
+
     /// A removed thread's worktree whose repository is gone goes, with a VM
     /// elsewhere, where the repository was, or once its own is ended: a leftover
     /// folder. Not where one writes in the worktree.
