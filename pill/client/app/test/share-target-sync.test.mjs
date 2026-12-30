@@ -7,17 +7,17 @@ import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./ts.mjs";
 
-const { createShareTargetSync, shareThumbnail, SHARE_PICTURES_A_CALL } = await load("platform/shareTargetSync");
+const { createShareTargetSync, shareThumbnail, stopShareTargetSyncs, SHARE_PICTURES_A_CALL } = await load("platform/shareTargetSync");
 
 const at = (n) => `sha256:${String(n).padStart(64, "0")}`;
 const places = (...pictures) => ({ assistantName: "Assistant", projects: pictures.map((p, i) => ({ id: `prj_${i}`, name: `P${i}`, ...(p ? { picture: p } : {}) })) });
 /** Lets every promise already due settle (timers are the test's own). */
 const settle = async () => {
-  for (let i = 0; i < 20; i++) await Promise.resolve();
+  for (let i = 0; i < 600; i++) await Promise.resolve();
 };
 
 /** An app that keeps the pictures its places name and forgets the rest, and the page's pictures; `t` moves by hand. */
-function setup(t, { memory = [], sync } = {}) {
+function setup(t, { memory = [], sync, thumbnail = async (src) => (src.includes("bad") ? null : `small(${src})`) } = {}) {
   mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
   t.after(() => mock.timers.reset());
   const calls = [];
@@ -42,7 +42,7 @@ function setup(t, { memory = [], sync } = {}) {
       waiting.set(p, give);
       return () => waiting.get(p) === give && waiting.delete(p);
     },
-    thumbnail: async (src) => (src.includes("bad") ? null : `small(${src})`),
+    thumbnail,
   });
   const read = (p, src = `src:${p}`) => {
     loaded.set(p, src);
@@ -104,6 +104,31 @@ test("a picture is counted as sent only once the app kept it", async (t) => {
   assert.ok(held.has(at(1)));
 });
 
+test("a refused call is made once more, never a third time, and a later change starts over", async (t) => {
+  let ok = false;
+  const { s, calls, pass, held } = setup(t, { sync: async () => ok });
+  s.set(places());
+  await pass(60_000);
+  await pass(60_000);
+  assert.equal(calls.length, 2, "once more, and no more");
+  s.set({ ...places(), assistantName: "Robo" });
+  await pass(1000);
+  assert.equal(calls.length, 3);
+  ok = true;
+  await pass(2000);
+  assert.equal(calls.length, 4, "the change's own second try");
+  assert.equal(calls.at(-1).assistantName, "Robo");
+  await pass(60_000);
+  assert.equal(calls.length, 4);
+  ok = false;
+  s.set(places(at(1)));
+  await pass(10);
+  s.clear();
+  await pass(60_000);
+  assert.equal(calls.at(-1), null, "none after a sign-out");
+  assert.equal(held.size, 0);
+});
+
 test("a project given its earlier picture back has it sent again: the app forgot it", async (t) => {
   const { s, pass, held } = setup(t, { memory: [at(1), at(2)] });
   for (const p of [at(1), at(2), at(1)]) {
@@ -128,6 +153,114 @@ test("changes while a call is under way wait for it, so what the app has is neve
   }
   assert.deepEqual([...held], [at(1)]);
   assert.deepEqual(calls.at(-1).projects, places(at(1)).projects);
+});
+
+/** An app whose every call waits to be let through, in order. */
+function gated(t, options) {
+  const gates = [];
+  const app = setup(t, { ...options, sync: () => new Promise((done) => gates.push(() => done(true))) });
+  const through = async () => {
+    while (gates.length) {
+      gates.shift()();
+      await app.pass(200);
+    }
+  };
+  return { ...app, gates, through };
+}
+
+test("the list emptied and filled again while the call that emptied it is under way: every picture goes again", async (t) => {
+  const all = [at(1), at(2), at(3)];
+  const { s, pass, held, through, gates } = gated(t, { memory: all });
+  s.set(places(...all));
+  await through();
+  assert.equal(held.size, 3);
+  s.set(places());
+  await pass(10);
+  assert.equal(gates.length, 1, "the empty list is on its way");
+  s.set(places(...all));
+  await through();
+  assert.deepEqual([...held].sort(), all, "3 of 3");
+});
+
+test("an icon changed and changed back while its call is under way: every picture is there", async (t) => {
+  const { s, pass, held, through, gates } = gated(t, { memory: [at(1), at(2), at(3)] });
+  s.set(places(at(1), at(2)));
+  await through();
+  s.set(places(at(3), at(2)));
+  await pass(10);
+  assert.equal(gates.length, 1);
+  s.set(places(at(1), at(2)));
+  await through();
+  assert.deepEqual([...held].sort(), [at(1), at(2)]);
+});
+
+test("stopped as the page signs out: a picture, a change, a second try or a clear after it makes no call", async (t) => {
+  const { s, calls, pass, read, waiting } = setup(t, { memory: [at(1)], sync: async () => false });
+  s.set(places(at(1), at(2)));
+  await pass(10);
+  // One picture made small and waiting for its call, one still to be read, and the refused call's second try to come.
+  const before = calls.length;
+  const give = waiting.get(at(2));
+  stopShareTargetSyncs();
+  give(`src:${at(2)}`);
+  read(at(2));
+  s.set(places(at(1), at(2)));
+  s.clear();
+  await pass(60_000);
+  assert.equal(calls.length, before, "nothing written back");
+  assert.equal(waiting.size, 0, "nothing waited for");
+});
+
+test("stopped while a call is under way or a picture is being made small: nothing follows", async (t) => {
+  let made;
+  const { s, calls, pass, through, gates } = gated(t, { memory: [at(1)], thumbnail: () => new Promise((done) => (made = done)) });
+  s.set(places(at(1)));
+  await pass(10);
+  assert.equal(gates.length, 1);
+  s.stop();
+  made("small");
+  await through();
+  await pass(60_000);
+  assert.equal(calls.length, 1);
+});
+
+test("pictures are made small one at a time, those no longer named not at all", async (t) => {
+  let now = 0;
+  let most = 0;
+  const seen = [];
+  const all = Array.from({ length: 19 }, (_, i) => at(i));
+  const { s, pass, held, pictures } = setup(t, {
+    memory: all,
+    thumbnail: async (src) => {
+      seen.push(src);
+      most = Math.max(most, ++now);
+      await Promise.resolve();
+      now--;
+      return `small(${src})`;
+    },
+  });
+  s.set(places(...all));
+  s.set(places(...all.slice(0, 10)));
+  await pass(200);
+  await pass(60_000);
+  assert.equal(most, 1);
+  assert.equal(seen.length, 10, "the nine no longer named are left alone");
+  assert.equal(held.size, 10);
+  assert.deepEqual(pictures().filter(Boolean), [10], "all in one call");
+});
+
+test("a picture sent by the loop leaves no timer behind to send nothing", async (t) => {
+  const { s, calls, pass, read, through, held } = gated(t);
+  s.set(places(at(1)));
+  await pass(10);
+  // A change waits for the call under way; the picture that comes meanwhile goes with it.
+  s.set({ ...places(at(1)), assistantName: "Robo" });
+  read(at(1));
+  await pass(10);
+  await through();
+  await pass(60_000);
+  assert.deepEqual([...held], [at(1)]);
+  assert.equal(calls.length, 2, "no empty call after them");
 });
 
 test("signed out: the app forgets at once, what was under way counts for nothing, and the next sign-in sends all again", async (t) => {

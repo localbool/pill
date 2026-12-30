@@ -423,7 +423,7 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
     const places = createShareTargetSync({ sync: (targets) => syncTargets(targets), inMemory: pictureInMemory, warm: warmPicture, whenRead: awaitPicture, thumbnail: shareThumbnail });
     let sent = "";
     createEffect(
-      () => (status()?.member ? JSON.stringify(shareTargetsOf(m.projects(), str(m.workspace()?.assistant_name))) : ""),
+      () => (status()?.member && !status()?.signedOut ? JSON.stringify(shareTargetsOf(m.projects(), str(m.workspace()?.assistant_name))) : ""),
       (json) => {
         if (json === sent) return;
         const was = sent;

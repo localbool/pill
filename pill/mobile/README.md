@@ -366,8 +366,10 @@ limits and `file_paths.xml` in step.
   `cacheDir/pill-share-inbox/`, then `MainActivity` opened on `pill://share`.
 - **Project icons** in both sheets, as the app shows them: a picture (sent by the page as an 80 x 80 PNG with the places,
   kept as `pill-share-icons/<64 hex>` in the App Group container, or `noBackupFilesDir` on Android, and gone on sign-out), a
-  capsule (`share_capsule_*`, copied from the web app's art by `scripts/gen-share-assets.mjs`) or a tinted glyph; else the
-  name's first letter. Debug builds show every kind at `pill://debug-share-preview?theme=dark|light&state=several|fifty-all`.
+  capsule (`share_capsule_*`, the web app's art for a light page, in Dark too, copied by `scripts/gen-share-assets.mjs`) or a
+  tinted glyph; else the name's first letter. Debug builds show every kind at
+  `pill://debug-share-preview?theme=dark|light&state=several|fifty-all`, and one chosen at `fifty-chosen` (a picture),
+  `fifty-capsule` and `fifty-capsule-all` (a capsule, in the grid and the list).
 - Caps on both: 10 files, 50 MiB each, 100 MiB a share; batches left behind are swept after an hour.
 - **iOS App Intents** (`App/App/AppIntents/`): Ask Pill, Dictate to Pill and Open Inbox, with `PillAppShortcuts`
   phrases for Siri, Shortcuts and the Action Button. Each keeps its request as `share.intent` (never in a link) and

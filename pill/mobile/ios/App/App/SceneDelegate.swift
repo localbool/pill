@@ -20,7 +20,7 @@ import PillCore
 import SwiftUI
 
 /// Debug builds only, compiled out of Release:
-/// `pill://debug-share-preview?theme=dark|light&state=several|one|saved|message|fifty|fifty-all|fifty-search|fifty-none|fifty-chosen`
+/// `pill://debug-share-preview?theme=dark|light&state=several|one|saved|message|fifty|fifty-all|fifty-search|fifty-none|fifty-chosen|fifty-capsule|fifty-capsule-all`
 /// presents the real share sheet (`ShareSheetView`) or its outcome (`ShareOutcomeView`) with the build spec's sample
 /// (waves/active #41744 section 12; the `fifty` states #43189 section K), in the theme asked (Dark when none), over a
 /// page standing in for the app shared from (the sheet draws its own scrim), for visual sign-off where a simulator cannot pair (Run Cloud cannot reach a private hub). Nothing is
@@ -32,6 +32,7 @@ enum DebugSharePreview {
     enum State: String {
         case several, one, saved, message
         case fifty, fiftyAll = "fifty-all", fiftySearch = "fifty-search", fiftyNone = "fifty-none", fiftyChosen = "fifty-chosen"
+        case fiftyCapsule = "fifty-capsule", fiftyCapsuleAll = "fifty-capsule-all"
 
         var isFifty: Bool { rawValue.hasPrefix("fifty") }
     }
@@ -167,8 +168,15 @@ enum DebugSharePreview {
         }
     }
 
-    /// Zebra Ops, for `fifty-chosen`.
-    static var zebra: ShareTargets.Project { fiftyTargets.projects.first { $0.name == "Zebra Ops" }! }
+    /// The project chosen: Zebra Ops, a picture, for `fifty-chosen`; Security, the ink capsule, the hardest to see on the
+    /// strong tone, for `fifty-capsule` (the grid) and `fifty-capsule-all` (the list).
+    static func chosen(in state: State) -> ShareTargets.Project? {
+        switch state {
+        case .fiftyChosen: return fiftyTargets.projects.first { $0.name == "Zebra Ops" }
+        case .fiftyCapsule, .fiftyCapsuleAll: return fiftyTargets.projects.first { $0.name == "Security" }
+        default: return nil
+        }
+    }
 
     /// `several`: the dusk photo, the report, and pill.dev with no title.
     static var severalWords: PendingShare { PendingShare(url: "https://pill.dev") }
@@ -285,22 +293,21 @@ final class DebugSharePreviewController: UIViewController {
             showOutcome(.saved, place: "Design System", goesAway: false)
         case .message:
             showOutcome(.notPaired, place: nil, goesAway: false)
-        case .fifty, .fiftyAll, .fiftySearch, .fiftyNone, .fiftyChosen:
-            // The `one` link, no recents; the Assistant chosen, or Zebra Ops chosen from the list.
-            let zebra = DebugSharePreview.zebra
-            let chosen = state == .fiftyChosen
+        case .fifty, .fiftyAll, .fiftySearch, .fiftyNone, .fiftyChosen, .fiftyCapsule, .fiftyCapsuleAll:
+            // The `one` link, no recents; the Assistant chosen, or a project chosen from the list.
+            let chosen = DebugSharePreview.chosen(in: state)
             let model = ShareSheetModel(
                 words: DebugSharePreview.oneWords,
                 files: [],
                 skipped: 0,
                 filesUnavailable: false,
                 targets: DebugSharePreview.fiftyTargets,
-                selected: chosen ? .project(id: zebra.id, name: zebra.name) : .assistant,
-                picked: chosen ? zebra.id : nil,
+                selected: chosen.map { .project(id: $0.id, name: $0.name) } ?? .assistant,
+                picked: chosen?.id,
                 readPicture: DebugSharePreview.picture
             )
-            if chosen { model.note = "Mood reference for the dark theme." }
-            model.showingList = [.fiftyAll, .fiftySearch, .fiftyNone].contains(state)
+            if chosen != nil { model.note = "Mood reference for the dark theme." }
+            model.showingList = [.fiftyAll, .fiftySearch, .fiftyNone, .fiftyCapsuleAll].contains(state)
             if state == .fiftySearch {
                 model.query = "ops"
                 model.focusSearchOnOpen = true

@@ -228,7 +228,6 @@ final class ShareSheetModel: ObservableObject {
 struct ShareSheetView: View {
     @ObservedObject var model: ShareSheetModel
     @Environment(\.sizeCategory) private var sizeCategory
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// How far the grabber line has been pulled down.
     @State private var pull: CGFloat = 0
@@ -516,8 +515,9 @@ struct ShareSheetView: View {
         .accessibilityLabel("Where to save")
     }
 
-    /// A place's icon, centred in an 18 box: its picture (20 x 20, its corners the app's 22.5%) or its capsule (20 x 20,
-    /// whole), both in their own colours whether chosen or not; its glyph at 18, tinted; or its letter tile (20 x 20).
+    /// A place's icon, centred in an 18 box: its picture (20 x 20, its corners the app's 22.5%) or its capsule (24 x 24,
+    /// whole: with the clear space around it, the capsule itself is as tall as a picture), both in their own colours whether
+    /// chosen or not; its glyph at 18, tinted; or its letter tile (20 x 20).
     private func placeIcon(_ place: ShareSheetModel.Place, chosen: Bool) -> some View {
         ZStack {
             if let picture = model.picture(of: place) {
@@ -529,13 +529,13 @@ struct ShareSheetView: View {
                     .frame(width: 20, height: 20)
                     .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
                     .accessibilityHidden(true)
-            } else if let capsule = ShareArt.capsule(place.capsule, dark: colorScheme == .dark) {
+            } else if let capsule = ShareArt.capsule(place.capsule) {
                 Image(uiImage: capsule)
                     .renderingMode(.original)
                     .resizable()
                     .interpolation(.high)
                     .scaledToFit()
-                    .frame(width: 20, height: 20)
+                    .frame(width: 24, height: 24)
                     .accessibilityHidden(true)
             } else if let glyph = place.glyph {
                 ShareGlyph(asset: glyph, size: 18, color: chosen ? ShareTone.onStrong : ShareTone.second)

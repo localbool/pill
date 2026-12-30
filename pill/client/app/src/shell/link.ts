@@ -8,6 +8,7 @@ import { t } from "../i18n/t";
 import type { Key } from "../i18n/types";
 import { desktopWorkspace } from "./workspace";
 import type { DesktopWorkspace, HubEntry } from "./workspace";
+import { stopShareTargetSyncs } from "../platform/shareTargetSync";
 
 /** The parts of the sync client's status the word is read from. */
 export interface LineSeen {
@@ -735,6 +736,8 @@ export function signInAgain(reload: () => void = () => location.reload(), store?
     marked(gone);
     return gone && auth ? releaseAuth(auth).then(reload) : reload();
   }
+  // As a sign-out's: the app forgets the share sheet's places with the token, and this page, still up, writes none back.
+  stopShareTargetSyncs();
   return forgetDevice(device, store).then(
     (gone) => (marked(gone), reload()),
     () => reload(),
@@ -924,6 +927,9 @@ export async function signOutHere(opts: {
     }
   }
   const leaving = screenDevice();
+  // The app forgets the share sheet's projects and pictures as the token goes; this page is up until it loads again, and a
+  // picture that comes meanwhile must not write them back.
+  stopShareTargetSyncs();
   try {
     const gone = await forgetDevice(opts.device, opts.store);
     if (!gone && anotherDevice(opts.store)) return;

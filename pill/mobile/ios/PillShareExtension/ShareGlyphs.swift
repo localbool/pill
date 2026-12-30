@@ -52,14 +52,13 @@ enum ShareArt {
         "calendar": "ShareGlyphCalendar",
     ]
 
-    /// A capsule's picture for the sheet's theme, in full colour, or nil for a name this build has none of. Read once.
+    /// A capsule's picture, the same in Dark and Light, in full colour, or nil for a name this build has none of. Read once.
     @MainActor
-    static func capsule(_ name: String?, dark: Bool) -> UIImage? {
+    static func capsule(_ name: String?) -> UIImage? {
         guard let name, capsules.contains(name) else { return nil }
-        let file = "share_\(name)_\(dark ? "dark" : "light")"
-        if let image = drawn[file] { return image }
-        guard let url = ShareBundle.current.url(forResource: file, withExtension: "webp"), let image = UIImage(contentsOfFile: url.path) else { return nil }
-        drawn[file] = image
+        if let image = drawn[name] { return image }
+        guard let url = ShareBundle.current.url(forResource: "share_\(name)", withExtension: "webp"), let image = UIImage(contentsOfFile: url.path) else { return nil }
+        drawn[name] = image
         return image
     }
 

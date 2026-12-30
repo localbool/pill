@@ -6,6 +6,9 @@
 // counts as sent only once the app said it kept them, and only until the places stop naming it: a project given its
 // earlier picture back has it sent again. One call at a time, so "sent" is always said of the places the app has.
 //
+// A sign-out here deletes the device's token first, and the app then forgets all of this by itself, while the page stays a
+// few seconds more, its member still known: stopped before that (`stopShareTargetSyncs`), it writes nothing back.
+//
 // A leaf: what it reads and calls is handed to it (`shell/BridgeRuntime.tsx`), so `test/share-target-sync.test.mjs` runs it
 // with no page.
 
@@ -21,6 +24,8 @@ export const SHARE_PICTURES_A_CALL = 24;
 const BATCH_AFTER = 150;
 /** but none waits longer than this for the ones after it. */
 const BATCH_WITHIN = 1000;
+/** A call the app refused is made once more, this long after. */
+const RETRY_AFTER = 2000;
 
 export interface ShareTargetSyncDeps {
   /** Tells the app (null: forget everything); whether it kept what it was told. */
@@ -38,6 +43,16 @@ export interface ShareTargetSync {
   set(targets: ShareTargets): void;
   /** Signed out: the app forgets its places and pictures, and nothing begun before is counted. */
   clear(): void;
+  /** For good: the app is told nothing more, whatever comes after. */
+  stop(): void;
+}
+
+/** Those that have not stopped: one, in the app. */
+const live = new Set<ShareTargetSync>();
+
+/** This page is signing out and loads again after: nothing of it reaches the native sheets any more. */
+export function stopShareTargetSyncs(): void {
+  for (const s of [...live]) s.stop();
 }
 
 export function createShareTargetSync(deps: ShareTargetSyncDeps): ShareTargetSync {
@@ -58,6 +73,12 @@ export function createShareTargetSync(deps: ShareTargetSyncDeps): ShareTargetSyn
   let running = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let waitingSince = 0;
+  let retry: ReturnType<typeof setTimeout> | null = null;
+  /** The next call is the second try: refused too, it is not made a third time. */
+  let again = false;
+  let stopped = false;
+  /** Pictures are made small one at a time: each may be 1 MiB, and a phone opens with all its projects' at once. */
+  let making: Promise<unknown> = Promise.resolve();
 
   const unschedule = () => {
     if (timer !== null) clearTimeout(timer);
@@ -75,6 +96,8 @@ export function createShareTargetSync(deps: ShareTargetSyncDeps): ShareTargetSyn
 
   const send = () => {
     unschedule();
+    if (retry !== null) clearTimeout(retry);
+    retry = null;
     due = true;
     if (!running) void run();
   };
@@ -85,51 +108,87 @@ export function createShareTargetSync(deps: ShareTargetSyncDeps): ShareTargetSyn
       due = false;
       const from = epoch;
       const told = named;
+      const second = again;
+      again = false;
       const batch = [...ready].slice(0, SHARE_PICTURES_A_CALL);
+      // All that came go now: the timer set for them has nothing left to send.
+      if (batch.length === ready.size) unschedule();
       const kept = await deps.sync(batch.length ? { ...targets, pictures: Object.fromEntries(batch) } : targets).catch(() => false);
       if (from !== epoch) continue;
       // The app let go of every picture these places do not name.
       for (const at of sentPictures) if (!told.has(at)) sentPictures.delete(at);
-      if (!kept) continue;
-      for (const [at] of batch) {
-        sentPictures.add(at);
-        ready.delete(at);
+      if (kept) {
+        for (const [at] of batch) {
+          sentPictures.add(at);
+          ready.delete(at);
+        }
+        // More than one call takes, or come meanwhile: those still coming about now have their own timer.
+        if (ready.size && timer === null) due = true;
+      } else if (!second && !due) {
+        retry = setTimeout(() => {
+          again = true;
+          send();
+        }, RETRY_AFTER);
       }
-      if (ready.size) due = true;
+      // One named again while the call that left it out was under way was let go of all the same: it goes again.
+      for (const at of named) want(at);
     }
     running = false;
   };
 
-  const got = async (at: string, src: string) => {
+  const got = (at: string, src: string) => {
     const from = epoch;
     const mine = () => {};
     coming.get(at)?.();
     coming.set(at, mine);
-    const small = await deps.thumbnail(src).catch(() => null);
-    if (from !== epoch || coming.get(at) !== mine) return;
-    coming.delete(at);
-    if (!small) return void unusable.add(at);
-    ready.set(at, small);
-    schedule();
+    const wanted = () => from === epoch && coming.get(at) === mine;
+    making = making.then(async () => {
+      if (!wanted()) return;
+      const small = await deps.thumbnail(src).catch(() => null);
+      if (!wanted()) return;
+      coming.delete(at);
+      if (!small) return void unusable.add(at);
+      ready.set(at, small);
+      schedule();
+    });
   };
 
   const want = (at: string) => {
     if (sentPictures.has(at) || ready.has(at) || coming.has(at) || unusable.has(at)) return;
     const src = deps.inMemory(at);
-    if (src) return void got(at, src);
+    if (src) return got(at, src);
     coming.set(at, () => {});
     let once = false;
     const stop = deps.whenRead(at, (read) => {
       if (once) return;
       once = true;
-      void got(at, read);
+      got(at, read);
     });
     if (!once) coming.set(at, stop);
     deps.warm(at);
   };
 
-  return {
+  /** What was begun counts for nothing, and nothing is kept of it. */
+  const forget = () => {
+    epoch += 1;
+    unschedule();
+    if (retry !== null) clearTimeout(retry);
+    retry = null;
+    again = false;
+    due = false;
+    targets = null;
+    named = new Set();
+    sentPictures.clear();
+    ready.clear();
+    unusable.clear();
+    for (const stop of coming.values()) stop();
+    coming.clear();
+  };
+
+  const self: ShareTargetSync = {
     set(next) {
+      if (stopped) return;
+      again = false;
       targets = next;
       named = new Set(next.projects.flatMap((p) => (p.picture ? [p.picture] : [])));
       for (const [at, stop] of coming) {
@@ -143,19 +202,18 @@ export function createShareTargetSync(deps: ShareTargetSyncDeps): ShareTargetSyn
       for (const at of named) want(at);
     },
     clear() {
-      epoch += 1;
-      unschedule();
-      due = false;
-      targets = null;
-      named = new Set();
-      sentPictures.clear();
-      ready.clear();
-      unusable.clear();
-      for (const stop of coming.values()) stop();
-      coming.clear();
+      if (stopped) return;
+      forget();
       void deps.sync(null).catch(() => {});
     },
+    stop() {
+      stopped = true;
+      live.delete(self);
+      forget();
+    },
   };
+  live.add(self);
+  return self;
 }
 
 /** A data address' bytes as base64, when there are few enough to send as they are. */

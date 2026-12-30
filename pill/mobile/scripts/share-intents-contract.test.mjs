@@ -397,17 +397,26 @@ test("a project's picture: its hash with the places, its bytes on disk alone, go
   match(androidPlugin, /SharePayloadStore\.iconsRoot\(context\.noBackupFilesDir\)/);
 });
 
-test("a picture or a capsule is drawn in its own colours, chosen or not, 20 across, in the grid and the list", () => {
+test("a picture or a capsule is drawn in its own colours, chosen or not, whole, in the grid and the list", () => {
   const sheet = swiftCode(read("ios/PillShareExtension/ShareSheetView.swift"));
   const icon = sheet.slice(sheet.indexOf("private func placeIcon("), sheet.indexOf("private func lane("));
   assert.equal((icon.match(/\.renderingMode\(\.original\)/g) ?? []).length, 2, "the picture and the capsule");
   match(icon, /model\.picture\(of: place\)[\s\S]*?\.scaledToFill\(\)\s*\.frame\(width: 20, height: 20\)\s*\.clipShape\(RoundedRectangle\(cornerRadius: 4\.5, style: \.continuous\)\)/);
-  match(icon, /ShareArt\.capsule\(place\.capsule, dark: colorScheme == \.dark\)[\s\S]*?\.scaledToFit\(\)\s*\.frame\(width: 20, height: 20\)\s*\.accessibilityHidden/, "whole, never clipped");
+  match(icon, /ShareArt\.capsule\(place\.capsule\)[\s\S]*?\.scaledToFit\(\)\s*\.frame\(width: 24, height: 24\)\s*\.accessibilityHidden/, "whole, never clipped");
   assert.equal((sheet.match(/placeIcon\(place, chosen: chosen\)/g) ?? []).length, 2, "iOS: the grid and the list");
   const code = kotlinCode(read(`${KOTLIN}/share/ShareTargetActivity.kt`));
   const own = code.slice(code.indexOf("private fun ownIcon("), code.indexOf("private fun tileParams("));
   noMatch(own, /tint/i, "Android: never tinted");
-  match(own, /ShareGlyphs\.capsule\(t\?\.glyph, dark = palette == Palette\.DARK\)/, "by the sheet's theme, not the phone's");
+  match(own, /LinearLayout\.LayoutParams\(dp\(24\), dp\(24\)\)\.apply \{\s*marginStart = -dp\(3\)\s*marginEnd = -dp\(3\)/, "a capsule at 24 in the 18 box");
+  match(own, /capsules\.getOrPut\(res\)/, "each capsule read once");
+  // An icon reaches past the 18 box into the padding, which a LinearLayout cuts at unless it is told not to.
+  for (const [what, from, to] of [["the list", "private fun row(", "private fun filter("], ["the grid", "private fun lane(", "private fun letterTile("]]) {
+    match(code.slice(code.indexOf(from), code.indexOf(to)), /setPadding\(dp\(14\), 0, dp\(14\), 0\)\s*clipToPadding = false/, `Android: ${what} draws it whole`);
+  }
+  // One picture of each capsule, the light page's, in both themes.
+  const art = [...plan().keys()].filter((p) => /share_capsule_/.test(p)).map((p) => p.split("/").at(-1)).sort();
+  assert.deepEqual(art, capsules().flatMap((c) => [`share_capsule_${c}.webp`, `share_capsule_${c}.webp`]).sort());
+  for (const c of capsules()) assert.ok(readFileSync(join(APP, `craft/art/${c}-light.webp`)).equals(readFileSync(join(MOBILE, `ios/PillShareExtension/Capsules/share_capsule_${c}.webp`))), c);
   match(own, /setRoundRect\(0, 0, view\.width, view\.height, dpf\(4\.5f\)\)[\s\S]*?clipToOutline = true/);
   match(code, /row\.addView\(own\)/, "Android: the list");
   match(code, /lane\.addView\(own\)/, "Android: the grid");
@@ -467,12 +476,17 @@ test("round 2: Instrument Sans in the extension, read by the app's preview from 
 
 test("round 2: the preview states, Dark and Light, on both platforms (fifty projects replace many)", () => {
   const ios = previewSwift();
-  match(ios, /case several, one, saved, message\s*\n\s*case fifty, fiftyAll = "fifty-all", fiftySearch = "fifty-search", fiftyNone = "fifty-none", fiftyChosen = "fifty-chosen"/);
+  match(ios, /case several, one, saved, message\s*\n\s*case fifty, fiftyAll = "fifty-all", fiftySearch = "fifty-search", fiftyNone = "fifty-none", fiftyChosen = "fifty-chosen"\s*\n\s*case fiftyCapsule = "fifty-capsule", fiftyCapsuleAll = "fifty-capsule-all"/);
   match(ios, /modalPresentationStyle = \.overFullScreen/, "over the app's own screen");
   match(ios, /struct DebugHostPage: View/, "a stand-in page behind");
   noMatch(ios, /Color\.black\.opacity/, "the stand-in page has no dim of its own: the sheet draws the scrim");
   const android = read(`${KOTLIN}/share/ShareTargetActivity.kt`);
-  match(android, /DEBUG_PREVIEW_STATES = setOf\("several", "one", "saving", "message", "fifty", "fifty-all", "fifty-search", "fifty-none", "fifty-chosen"\)/);
+  match(android, /DEBUG_PREVIEW_STATES = setOf\("several", "one", "saving", "message", "fifty", "fifty-all", "fifty-search", "fifty-none", "fifty-chosen", "fifty-capsule", "fifty-capsule-all"\)/);
+  // The ink capsule chosen, in the grid and in the list, on both.
+  match(ios, /case \.fiftyCapsule, \.fiftyCapsuleAll: return fiftyTargets\.projects\.first \{ \$0\.name == "Security" \}/);
+  match(ios, /model\.showingList = \[[^\]]*\.fiftyCapsuleAll\]\.contains\(state\)/);
+  match(android, /"fifty-capsule", "fifty-capsule-all" -> "Security"/);
+  match(android, /"fifty-capsule-all"\)\) showList\(\)/);
   for (const [side, src] of [["iOS", ios], ["Android", android]]) {
     noMatch(src, /"many"|case many|== \.many/, `${side}: many is gone`);
     for (const sample of ["IMG_2041.HEIC", "Quarterly-Report.pdf", "https://pill.dev", "https://ridgeline.example/blue-hour", "Mood reference for the dark theme.", "Zebra Ops", "Observability & Incident Response", "Everything Else", '"ops"', '"zzz"']) {
@@ -486,6 +500,7 @@ test("round 2: the preview states, Dark and Light, on both platforms (fifty proj
   assert.deepEqual(androidFifty, iosFifty, "the same fifty on both");
   // Every kind of icon is there to be looked at: each capsule, each sample picture, glyphs and letters.
   const shown = iosFifty.map((p) => p.slice(p.lastIndexOf(":") + 1));
+  assert.ok(iosFifty.includes("Security:capsule_ink"), "the one chosen is the ink capsule");
   for (const c of capsules()) assert.ok(shown.includes(`capsule_${c}`), `the ${c} capsule`);
   const samples = /static let pictures = \[([^\]]*)\]/.exec(ios)?.[1];
   assert.equal(/val SAMPLE_PICTURES = listOf\(([^)]*)\)/.exec(android)?.[1], samples, "the same sample pictures on both");

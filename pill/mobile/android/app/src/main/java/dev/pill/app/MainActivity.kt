@@ -141,7 +141,7 @@ class MainActivity : BridgeActivity() {
     }
 
     /**
-     * Debug builds only: `pill://debug-share-preview?theme=dark|light&state=several|one|saving|message|fifty|fifty-all|fifty-search|fifty-none|fifty-chosen` as its theme
+     * Debug builds only: `pill://debug-share-preview?theme=dark|light&state=several|one|saving|message|fifty|fifty-all|fifty-search|fifty-none|fifty-chosen|fifty-capsule|fifty-capsule-all` as its theme
      * (Dark when it is anything else) and state (`several` when it is not one of the five), or null for any other intent.
      * Release builds never call it (`BuildConfig.DEBUG`), and the page's link list never has it.
      */

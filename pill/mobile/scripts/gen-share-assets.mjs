@@ -6,8 +6,8 @@
 // twice: Close, and Clear) and the 22 project glyphs of `GLYPH_DRAWINGS` (ui.tsx), all at the icon system's one line
 // (`LINE`), but a bare sign's own heavier one (`i-x` carries 2.5): `sprite-glyph.mjs` reads each symbol and writes it for each platform, its lines as
 // lines with round caps and joins, its solid parts solid. And the eight capsules a project's icon can be
-// (`CAPSULES` in `client/app/src/craft/capsules.ts`), the web app's own pictures of them (`craft/art/`), a dark and a
-// light one each, copied byte for byte.
+// (`CAPSULES` in `client/app/src/craft/capsules.ts`), the web app's own pictures of them (`craft/art/`), copied byte
+// for byte: the one for a light page alone, in Dark too, where the other's dark half is lost on the sheet.
 //
 //   node scripts/gen-share-assets.mjs           writes them
 //   node scripts/gen-share-assets.mjs --check   exits 1 when a written file differs from what it would write
@@ -77,7 +77,6 @@ export function capsules() {
   if (out.length !== 8) throw new Error(`expected 8 capsules in CAPSULES, found ${out.length}`);
   return out;
 }
-const MODES = ["dark", "light"];
 
 // ---------------------------------------------------------------------------------------------------- SVG reading
 
@@ -229,14 +228,13 @@ ${icons.map((i) => `    static let ${i.name} = "ShareIcon${camel(i.name)}"`).joi
 ${projectGlyphs.map((g) => line(g.name, `ShareGlyph${camel(g.name)}`)).join("\n")}
     ]
 
-    /// A capsule's picture for the sheet's theme, in full colour, or nil for a name this build has none of. Read once.
+    /// A capsule's picture, the same in Dark and Light, in full colour, or nil for a name this build has none of. Read once.
     @MainActor
-    static func capsule(_ name: String?, dark: Bool) -> UIImage? {
+    static func capsule(_ name: String?) -> UIImage? {
         guard let name, capsules.contains(name) else { return nil }
-        let file = "share_\\(name)_\\(dark ? "dark" : "light")"
-        if let image = drawn[file] { return image }
-        guard let url = ShareBundle.current.url(forResource: file, withExtension: "webp"), let image = UIImage(contentsOfFile: url.path) else { return nil }
-        drawn[file] = image
+        if let image = drawn[name] { return image }
+        guard let url = ShareBundle.current.url(forResource: "share_\\(name)", withExtension: "webp"), let image = UIImage(contentsOfFile: url.path) else { return nil }
+        drawn[name] = image
         return image
     }
 
@@ -258,7 +256,7 @@ import dev.pill.app.R
 /**
  * The share sheet's drawings by name, each by its R id (none looked up by a built string, so resource shrinking keeps
  * them): Glossy Buddy's two cuts, the sheet's own glyphs, the 22 project glyphs (\`share.targets\` \`glyph\`) and the eight
- * capsules, dark and light.
+ * capsules.
  * Plain vals, not constants: AGP 8's R ids are not final, so a \`const\` of one would not be a constant.
  */
 object ShareGlyphs {
@@ -273,12 +271,12 @@ ${projectGlyphs.map((g) => `        "${g.name}" to R.drawable.share_glyph_${g.na
     /** A project glyph's drawable, or null for a name this build cannot draw (the letter tile shows). */
     fun glyph(name: String?): Int? = name?.let { GLYPHS[it] }
 
-    private val CAPSULES: Map<String, Pair<Int, Int>> = mapOf(
-${capsuleIds.map((c) => `        "capsule_${c}" to (R.drawable.share_capsule_${c}_dark to R.drawable.share_capsule_${c}_light),`).join("\n")}
+    private val CAPSULES: Map<String, Int> = mapOf(
+${capsuleIds.map((c) => `        "capsule_${c}" to R.drawable.share_capsule_${c},`).join("\n")}
     )
 
-    /** A capsule's picture for the sheet's theme (never the phone's: the two may differ), or null for a name this build has none of. */
-    fun capsule(name: String?, dark: Boolean): Int? = name?.let { CAPSULES[it] }?.let { if (dark) it.first else it.second }
+    /** A capsule's picture, the same in Dark and Light, or null for a name this build has none of. */
+    fun capsule(name: String?): Int? = name?.let { CAPSULES[it] }
 }
 `;
 }
@@ -308,11 +306,9 @@ export function plan(sprite = readFileSync(SPRITE, "utf8")) {
   }
   const capsuleIds = capsules();
   for (const c of capsuleIds) {
-    for (const mode of MODES) {
-      const art = readFileSync(join(CAPSULE_ART, `${c}-${mode}.webp`));
-      files.set(join(CAPSULES_IOS, `share_capsule_${c}_${mode}.webp`), art);
-      files.set(join(DRAWABLE, `share_capsule_${c}_${mode}.webp`), art);
-    }
+    const art = readFileSync(join(CAPSULE_ART, `${c}-light.webp`));
+    files.set(join(CAPSULES_IOS, `share_capsule_${c}.webp`), art);
+    files.set(join(DRAWABLE, `share_capsule_${c}.webp`), art);
   }
   files.set(SWIFT, swiftMap(ICONS, projectGlyphs, capsuleIds));
   files.set(KOTLIN, kotlinMap(ICONS, projectGlyphs, capsuleIds));

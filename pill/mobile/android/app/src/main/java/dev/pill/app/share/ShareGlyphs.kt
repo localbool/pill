@@ -6,7 +6,7 @@ import dev.pill.app.R
 /**
  * The share sheet's drawings by name, each by its R id (none looked up by a built string, so resource shrinking keeps
  * them): Glossy Buddy's two cuts, the sheet's own glyphs, the 22 project glyphs (`share.targets` `glyph`) and the eight
- * capsules, dark and light.
+ * capsules.
  * Plain vals, not constants: AGP 8's R ids are not final, so a `const` of one would not be a constant.
  */
 object ShareGlyphs {
@@ -51,17 +51,17 @@ object ShareGlyphs {
     /** A project glyph's drawable, or null for a name this build cannot draw (the letter tile shows). */
     fun glyph(name: String?): Int? = name?.let { GLYPHS[it] }
 
-    private val CAPSULES: Map<String, Pair<Int, Int>> = mapOf(
-        "capsule_moss" to (R.drawable.share_capsule_moss_dark to R.drawable.share_capsule_moss_light),
-        "capsule_porcelain" to (R.drawable.share_capsule_porcelain_dark to R.drawable.share_capsule_porcelain_light),
-        "capsule_cobalt" to (R.drawable.share_capsule_cobalt_dark to R.drawable.share_capsule_cobalt_light),
-        "capsule_butter" to (R.drawable.share_capsule_butter_dark to R.drawable.share_capsule_butter_light),
-        "capsule_ink" to (R.drawable.share_capsule_ink_dark to R.drawable.share_capsule_ink_light),
-        "capsule_lilac" to (R.drawable.share_capsule_lilac_dark to R.drawable.share_capsule_lilac_light),
-        "capsule_plum" to (R.drawable.share_capsule_plum_dark to R.drawable.share_capsule_plum_light),
-        "capsule_celadon" to (R.drawable.share_capsule_celadon_dark to R.drawable.share_capsule_celadon_light),
+    private val CAPSULES: Map<String, Int> = mapOf(
+        "capsule_moss" to R.drawable.share_capsule_moss,
+        "capsule_porcelain" to R.drawable.share_capsule_porcelain,
+        "capsule_cobalt" to R.drawable.share_capsule_cobalt,
+        "capsule_butter" to R.drawable.share_capsule_butter,
+        "capsule_ink" to R.drawable.share_capsule_ink,
+        "capsule_lilac" to R.drawable.share_capsule_lilac,
+        "capsule_plum" to R.drawable.share_capsule_plum,
+        "capsule_celadon" to R.drawable.share_capsule_celadon,
     )
 
-    /** A capsule's picture for the sheet's theme (never the phone's: the two may differ), or null for a name this build has none of. */
-    fun capsule(name: String?, dark: Boolean): Int? = name?.let { CAPSULES[it] }?.let { if (dark) it.first else it.second }
+    /** A capsule's picture, the same in Dark and Light, or null for a name this build has none of. */
+    fun capsule(name: String?): Int? = name?.let { CAPSULES[it] }
 }
