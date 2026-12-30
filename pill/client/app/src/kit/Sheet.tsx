@@ -209,6 +209,8 @@ export interface SheetProps {
   lead?: JSX.Element;
   /** Its name, where the title alone does not say it. */
   label?: string;
+  /** The id of what describes it (`aria-describedby`): words in `children` to be read out as it opens, wherever the focus starts. */
+  describedBy?: string;
   /** 720 wide on the desktop, not 480. */
   wide?: boolean;
   /** The buttons at its foot: the safe one first. */
@@ -249,6 +251,7 @@ export function Sheet(props: SheetProps): JSX.Element {
         finalFocus="none"
         aria-labelledby={props.label ? undefined : tid}
         aria-label={props.label}
+        aria-describedby={props.describedBy}
         ref={(el: HTMLElement) => (win = el)}
       >
         <Show when={isOpen()}>

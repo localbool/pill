@@ -1022,6 +1022,13 @@ test("where a browser cannot cover the letters, a covered field draws none of th
   assert.match(none, /input\.vpf-in\[data-covered\],\s*\.vpf-box > input\.vpf-in\[data-covered\]::selection \{\s*color: transparent;/);
 });
 
+test("a field out with the hub shows no caret, where a browser cannot cover the letters too", () => {
+  const css = code("design/vault-password.css");
+  const busy = css.search(/\.vpf-box\[data-busy\] > input\.vpf-in \{[^}]*caret-color: transparent;/);
+  assert.ok(busy > css.indexOf("caret-color: var(--u-text);"), "after the covered field's own caret, and as exact");
+  assert.match(code("secret-form/VaultPassword.tsx"), /<div class="vpf-box"[^>]* data-busy=\{props\.busy \? "" : undefined\}>/);
+});
+
 test("the recovery key's sheet holds the screen till the key is saved, and goes with its hub", () => {
   const sheets = code("settings/VaultLockParts.tsx");
   assert.match(sheets, /onCleanup\(\s*beforeLeave\(\(\) => \{[^}]*return !telling && !untrack\(held\);/);

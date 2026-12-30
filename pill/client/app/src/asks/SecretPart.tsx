@@ -520,7 +520,12 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
     // Never once the question was left: nothing is written over that was not still being asked for.
     if (!got.ok && got.off && untrack(replacing)) return keep(v);
     if (!got.ok && got.why && untrack(replacing)) {
-      if (untrack(asksPassword)) setProofWhy(got.why);
+      // Said on the part, as above, where the password was turned off meanwhile: its field is gone.
+      if (!untrack(asksPassword)) {
+        shutReplace();
+        return void setErr(got.why);
+      }
+      setProofWhy(got.why);
       return void proof?.focus();
     }
     shutReplace();
@@ -1061,6 +1066,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
           </>
         }
         class={waits() ? "um-secret-rs um-secret-rs-held" : "um-secret-rs"}
+        describedBy={`${id}-rl`}
         initialFocus={asksPassword() ? ".um-secret-rs .vpf-in" : ".um-secret-keep"}
         onClose={leave}
         onAway={away}
@@ -1087,7 +1093,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
           </>
         }
       >
-        <p>{SAY.replaceLead}</p>
+        <p id={`${id}-rl`}>{SAY.replaceLead}</p>
         <Show when={asksPassword()}>
           <ProofField id={`${id}-p`} busy={busy()} why={proofWhy()} onFilled={setProofFilled} onEdit={() => setProofWhy("")} onEnter={replaceNow} handleRef={(h) => (proof = h)} />
         </Show>

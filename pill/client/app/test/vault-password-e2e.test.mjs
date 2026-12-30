@@ -41,6 +41,9 @@ const answered = async (app, ask) => {
  */
 const HOLD_CHANGES = `(() => { const p = __pill.the(); const send = p.send; window.__sent = []; window.__held = []; window.__came = 0; p.send = function (name, ...rest) { window.__sent.push(name); const sent = send.call(p, name, ...rest); if (!window.__holding || name !== "vault.password_change") return sent; window.__holding = false; void sent.answer.then((a) => (window.__came += a.ok ? 1 : 0)); return { id: sent.id, answer: new Promise((r) => window.__held.push(() => void sent.answer.then(r))) }; }; return true; })()`;
 
+/** The next login replaced goes to the hub, and its answer is kept in `__held` once it is in, until `LET_GO` (after `HOLD`). */
+const HOLD_ANSWER = `(() => { const p = __pill.the(); const send = p.send; p.send = function (name, ...rest) { const sent = send.call(p, name, ...rest); if (name !== "vault.replace_secret_for_ask") return sent; p.send = send; return { id: sent.id, answer: new Promise((r) => void sent.answer.then((a) => window.__held.push(() => r(a)))) }; }; return true; })()`;
+
 /** The window at a size, under a finger or a mouse, in High Contrast or not; the page stays loaded (a reload locks the vault). */
 async function frame(app, { width, height, finger = false, forced = false }) {
   await app.send("Emulation.setTouchEmulationEnabled", finger ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
@@ -324,6 +327,8 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
       await replaceLogin(app, ".akv", login);
       await app.until(`document.activeElement === document.querySelector('${rs} .vpf-in')`, 5_000);
       assert.equal(await app.run(`document.querySelector('${rs} .vpf-pri').getAttribute("aria-disabled")`), "true", "waits for a password");
+      // The focus opens past the words over the field, so the dialog is described by them.
+      assert.match(await app.run(`(() => { const by = document.querySelector('${rs}[role=dialog]')?.getAttribute("aria-describedby"); const p = by && document.getElementById(by); return p?.matches('${rs} .u-sheet-b > p') ? p.textContent : ""; })()`), /This cannot be undone\.$/);
       for (const mode of ["ink", "paper"]) {
         await lit(app, mode);
         assert.deepEqual(await focusFaults(app, [`${rs} .vpf-in`, `${rs} .vpf-pri`, `${rs} .vpf-alt`, `${rs} .um-secret-keep`]), [], mode);
@@ -666,11 +671,11 @@ test("the line lost once Unlock & Replace is pressed: never said to be kept, and
     const idle = `!!document.querySelector('${primary}') && !document.querySelector('${primary}').getAttribute("aria-busy")`;
     const went = () => app.run("window.__sent.filter((name) => name === 'ask.answer' || name === 'vault.replace_secret_for_ask')");
     /** The ask on its page, its login typed, the password in its question, and Unlock & Replace pressed, what `held` names kept from the hub. */
-    const pressed = async (title, held, more) => {
+    const pressed = async (title, held, more, password = PASSWORD) => {
       const ask = askLogin(app, thread, title, more);
       await openAsk(app, ask);
       await replaceLogin(app, ".akv", login);
-      await app.run(type(`${rs} .vpf-in`, PASSWORD));
+      await app.run(type(`${rs} .vpf-in`, password));
       await sleep(50);
       await app.run(`(window.__sent = [], window.__hold = ${J(held)}, true)`);
       await app.run(press(rs, "Unlock & Replace"));
@@ -682,6 +687,8 @@ test("the line lost once Unlock & Replace is pressed: never said to be kept, and
     await t.test("the login may be written over yet, so it is never said to be kept; closed, the part says Replacing until the hub answers", async () => {
       const ask = await pressed("Sign in, the line lost", "vault.replace_secret_for_ask");
       assert.equal(await app.run(`document.querySelector('${rs} .vpf-in').value`), "", "emptied as it went");
+      const caret = () => app.run(`(() => { const box = document.querySelector('${rs} .vpf-box'); return [box.hasAttribute("data-busy"), getComputedStyle(box.querySelector(".vpf-in")).caretColor === "rgba(0, 0, 0, 0)"]; })()`);
+      assert.deepEqual(await caret(), [true, true], "no caret in a field that takes nothing");
       assert.equal(await keep(), "true");
       await escape();
       await sleep(300);
@@ -727,6 +734,20 @@ test("the line lost once Unlock & Replace is pressed: never said to be kept, and
       assert.equal((await answered(app, ask)).value.how_kept, "replaced");
       assert.deepEqual(await went(), ["vault.replace_secret_for_ask", "ask.answer"]);
       await app.until(`!document.querySelector('${rs}')`, 10_000);
+      cmd(app.hub, "vault.password_enable", { password: PASSWORD });
+    });
+
+    await t.test("a wrong password, and the Vault password turned off before the answer is in: said on the part, the question closed", async () => {
+      await app.run(HOLD_ANSWER);
+      const ask = await pressed("Sign in, a wrong password, then none", "", undefined, "wrong wrong");
+      cmd(app.hub, "vault.password_disable", { password: PASSWORD });
+      await app.until(`!!document.querySelector('${rs} .u-btn.danger') && !document.querySelector('${rs} .vpf-in')`, 10_000);
+      await app.run(LET_GO);
+      await app.until(`/Wrong password/.test(document.querySelector('.akv .um-secret-err:not([hidden])')?.innerText ?? "")`, 10_000);
+      await app.until(`!document.querySelector('${rs}') && ${idle}`, 10_000);
+      assert.deepEqual(await typed(), [login.username, login.password], "the login is kept for the next try");
+      assert.deepEqual(await went(), ["vault.replace_secret_for_ask"], "nothing goes by itself");
+      assert.equal(partOf(app, ask).answer ?? null, null);
       cmd(app.hub, "vault.password_enable", { password: PASSWORD });
     });
 
