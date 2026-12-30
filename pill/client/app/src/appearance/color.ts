@@ -94,10 +94,17 @@ export function fromLch(L: number, C: number, H: number): Hex {
 const other = (shade: Shade): Shade => (shade === "dark" ? "light" : "dark");
 
 /**
- * Which of Dark and Light a ground itself is, whatever its mode is called: a member's own theme may have a dark ground for
- * its Light. The mode where its own ink (white on Dark, black on Light) has 3:1 on `ground`, else the other.
+ * Each tone's own ink: Pill Default's text, and the wordmark's two drawings (design/pill-dev-lockup-on-dark.svg,
+ * -on-light.svg). Neither is pure white or black, so what has 3:1 in one of them has it in those too.
  */
-export const toneOf = (ground: Hex, shade: Shade): Shade => (contrast(shade === "dark" ? "#FFFFFF" : "#000000", ground) >= 3 ? shade : other(shade));
+const INK: Readonly<Record<Shade, Hex>> = { dark: "#F4F4F1", light: "#121311" };
+
+/**
+ * Which of Dark and Light a ground itself is, whatever its mode is called: a member's own theme may have a dark ground for
+ * its Light. The mode where its own ink has 3:1 on `ground`, else the other. The one measure of it: the page's colors, the
+ * root's `data-ground` (`groundTone.ts`) and the system's words over the page (`theme.ts`) all go by this.
+ */
+export const toneOf = (ground: Hex, shade: Shade): Shade => (contrast(INK[shade], ground) >= 3 ? shade : other(shade));
 
 /** Text that reads on a fill: always at least 4.5:1, as white or black always is. */
 export function onFill(fill: Hex): Hex {

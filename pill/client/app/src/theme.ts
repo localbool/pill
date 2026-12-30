@@ -2,7 +2,6 @@
 // one (`?mode=paper` is Light, `?mode=ink` Dark), as the tests and shared links do; the CSS reads `data-mode`.
 
 import { createSignal } from "solid-js";
-import { contrast } from "./appearance/color";
 import { wordsBy } from "./kit/wordsBy";
 import { getPlatform, isConnectOnly } from "./platform";
 import { type Mode, type Theme, resolveMode, shownThemeFor } from "./themeChoice";
@@ -100,7 +99,7 @@ export const groundOf = (m: Mode): string => (grounds ?? THEME_COLOR)[m];
  * the page's, but where a theme of the member's own has a ground they would not read on (a dark page for its Light), the
  * other. The page moves its own text there by the same measure (`appearance/palettes.ts` `wholeCustom`).
  */
-const wordsMode = (m: Mode): Mode => (contrast(m === "paper" ? "#000000" : "#FFFFFF", groundOf(m)) >= 3 ? m : m === "paper" ? "ink" : "paper");
+const wordsMode = (m: Mode): Mode => groundTone(m, groundOf(m));
 
 /** Takes a palette's grounds, or null for Pill Default's: the title bar and the native window follow at once. */
 export function setGrounds(next: Readonly<Record<Mode, string>> | null): void {

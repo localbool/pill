@@ -3,7 +3,7 @@
 // is `#RRGGBB` (or an exact form of it that becomes one) before it leaves this file, so nothing a file says can reach a
 // style as anything but a color. Nothing is fetched: a theme that names another file is told so.
 
-import { contrast, isHex, mix, oklch } from "./color";
+import { contrast, isHex, mix, oklch, toneOf } from "./color";
 import { autoFixContrast, baseOf, movedColors, presetOf, PILL } from "./palettes";
 import { NAME_MOST, themeName } from "./prefs";
 import type { CustomSyntaxPalette, CustomTheme, CustomThemePalette, Hex, Shade } from "./types";
@@ -218,29 +218,31 @@ function readCode(v: Record<string, unknown>): ImportResult {
   if (!ground) return refuse(typeof own(v, "include") === "string" ? t("appearance.importExport.needsBaseTheme") : t("appearance.importExport.notThemeFile"));
   const type = own(v, "type");
   const shade: Shade = type === "light" || type === "hcLight" || type === "hc-light" ? "light" : type === "dark" || type === "hc" || type === "hcDark" || type === "hc-black" ? "dark" : oklch(ground)[0] < 0.6 ? "dark" : "light";
-  const from = PILL[shade];
+  // The mode it goes in is the file's word; how its surfaces step and what its text falls back on go by its page's own
+  // tone, as the page draws it (`wholeCustom`): a dark page may be said to be a light theme's.
+  const tone = toneOf(ground, shade);
   /**
-   * A surface the file says, if it is a clear step from `under` the right way: lighter on Dark, deeper on Light. And no
-   * more than a step: some themes mark the chosen row in their accent (Nord's is a bright blue), which is no surface.
+   * A surface the file says, if it is a clear step from `under` the right way: lighter on a dark page, deeper on a light
+   * one. And no more than a step: some themes mark the chosen row in their accent (Nord's is a bright blue), which is no surface.
    */
   const step = (keys: readonly string[], under: Hex, least: number): Hex | undefined => {
     for (const k of keys) {
       const c = flatHex(own(said, k), ground);
       if (!c || contrast(c, under) < least || contrast(c, under) > STEP_MOST) continue;
-      if (oklch(c)[0] > oklch(under)[0] === (shade === "dark")) return c;
+      if (oklch(c)[0] > oklch(under)[0] === (tone === "dark")) return c;
     }
     return undefined;
   };
   const toward = (under: Hex, least: number): Hex => {
     for (let i = 1; i <= 60; i++) {
-      const x = mix(under, shade === "dark" ? "#FFFFFF" : "#000000", i / 100);
+      const x = mix(under, tone === "dark" ? "#FFFFFF" : "#000000", i / 100);
       if (contrast(x, under) >= least) return x;
     }
     return under;
   };
   const panel = step(["editorWidget.background", "sideBar.background"], ground, 1.09) ?? toward(ground, 1.12);
   const float = step(["list.activeSelectionBackground", "dropdown.background"], panel, 1.08) ?? toward(panel, 1.12);
-  const text = first(["editor.foreground", "foreground"], ground) ?? from.text;
+  const text = first(["editor.foreground", "foreground"], ground) ?? PILL[tone].text;
   const syntax: CustomSyntaxPalette = {};
   const put = (k: keyof CustomSyntaxPalette, c: Hex | undefined): void => void (c && (syntax[k] = c));
   put("key", scopeColor(rules, ["keyword", "keyword.control", "storage.type"], ground));

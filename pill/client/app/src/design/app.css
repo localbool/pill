@@ -26,6 +26,14 @@ body{overflow:clip}
 html[data-mode=paper],html[data-mode=paper] body{background:var(--u-ground,#F4F4F1);color-scheme:light}
 .scr[data-mode=ink]{color-scheme:dark}
 .scr[data-mode=paper]{color-scheme:light}
+/* The browser's own parts (a scrollbar, a select's list, a date's picker) go by the ground's own tone where a member's
+   theme has one of the other tone than its mode's name (`data-ground` on the root, theme.ts). */
+html[data-ground="ink"][data-mode="paper"],
+html[data-ground="ink"][data-mode="paper"] body,
+html[data-ground="ink"][data-mode="paper"] .scr[data-mode="paper"]{color-scheme:dark}
+html[data-ground="paper"][data-mode="ink"],
+html[data-ground="paper"][data-mode="ink"] body,
+html[data-ground="paper"][data-mode="ink"] .scr[data-mode="ink"]{color-scheme:light}
 /* Light's raised controls: the boards set Paper's `--control` to the ground itself, so a control raised by it vanished
    on the page. Now a step down from the ground (1.23:1 on #F4F4F1, 1.09:1 on the panel), light enough that what is
    written on a raised surface still reads: the fault colour 4.57:1, the second text colour 5.03:1. Ink is unchanged. */
@@ -622,10 +630,11 @@ html[data-u-kb] .bd .app.r27.phn>.main:not(:where(.tm-host)):has(.u-phone-foot){
 .pf .clr:hover{background:var(--control-g);color:var(--text)}
 .scr[data-mode=ink] .srw .veil{background:rgba(0,0,0,.58);opacity:1}
 .scr[data-mode=paper] .srw .veil{background:rgba(20,21,18,.28);opacity:1;backdrop-filter:blur(2px)}
-/* A theme whose ground is of the other tone than its mode's name: the page's own scrim, and the boards' shadows
+/* A theme whose ground is of the other tone than its mode's name: the page's own scrim, under Search and under a system
+   modal (`.dlw`, below: how priority works, what stops, What's New), and the boards' shadows
    (board9c.css, screens.css) by its own shade, never by the mode's (unified.css). */
-html[data-ground="ink"][data-mode="paper"] .scr[data-mode="paper"] .srw .veil,
-html[data-ground="paper"][data-mode="ink"] .scr[data-mode="ink"] .srw .veil{background:var(--u-scrim);backdrop-filter:none}
+html[data-ground="ink"][data-mode="paper"] .scr[data-mode="paper"] :is(.srw .veil,.dlw),
+html[data-ground="paper"][data-mode="ink"] .scr[data-mode="ink"] :is(.srw .veil,.dlw){background:var(--u-scrim);backdrop-filter:none}
 html[data-ground="ink"][data-mode="paper"] .scr[data-mode="paper"],
 html[data-ground="ink"][data-mode="paper"] .scr[data-mode="paper"] :is(.s10h,.s10e),
 html[data-ground="paper"][data-mode="ink"] .scr[data-mode="ink"],
@@ -1403,6 +1412,11 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .ab-veil{position:fixed;inset:0;background:rgba(10,10,9,.55)}
 .ab-dlg{position:fixed;inset:var(--vv-top,0px) 0 var(--kb,0px) 0;margin:auto;width:min(480px,calc(100vw - 24px));height:fit-content;max-height:calc(var(--app-h,100dvh) - 24px);overflow:auto;padding:0;border:0;border-radius:16px;background:var(--ab-surface,#1D1E1B);color:var(--text);box-shadow:var(--ab-float)}
 .ab-dlg::backdrop{background:rgba(10,10,9,.55)}
+/* A ground of the other tone than its mode's name is dimmed by the page's own scrim, as Search is. */
+html[data-ground="ink"][data-mode="paper"] .ab-veil,
+html[data-ground="ink"][data-mode="paper"] .ab-dlg::backdrop,
+html[data-ground="paper"][data-mode="ink"] .ab-veil,
+html[data-ground="paper"][data-mode="ink"] .ab-dlg::backdrop{background:var(--u-scrim)}
 .ab-dlg .ab-form{display:grid;gap:14px;padding:20px}
 .ab-dlg .ab-dt{margin:0;font:var(--t-title);letter-spacing:-.01em}
 .ab-dlg .ab-fld{display:grid;gap:6px;min-width:0}
